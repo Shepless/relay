@@ -7,9 +7,10 @@ import { IconButton } from './Button';
  * middle pane's bar does (the page puts them there itself, through `slots`); ✕, Escape, or a click outside it closes
  * it (a drag on the canvas is not a click; a dialog or a menu over it is part of it).
  */
-export function SlideOver({ label, onClose, foot, auto, sheet, children }: { label: string; onClose(): void; /** Its foot, under what scrolls: a line on what its button does, then its buttons (removing a project). */ foot?: ReactNode; /** Sizes to content up to 86% height on mobile instead of fixed 92%. */ auto?: boolean; /** Renders as a bottom sheet layer above drawers (Esc closes sheet before file viewer and drawer). */ sheet?: boolean; children(slots: { title: HTMLElement | null; actions: HTMLElement | null }): ReactNode }) {
+export function SlideOver({ label, onClose, foot, auto, sheet, footActions, children }: { label: string; onClose(): void; /** Its foot, under what scrolls: a line on what its button does, then its buttons (removing a project). */ foot?: ReactNode; /** Sizes to content up to 86% height on mobile instead of fixed 92%. */ auto?: boolean; /** Renders as a bottom sheet layer above drawers (Esc closes sheet before file viewer and drawer). */ sheet?: boolean; /** Renders an empty footer slot for portaling mobile sheet actions into `.k-slide-foot`. */ footActions?: boolean; children(slots: { title: HTMLElement | null; actions: HTMLElement | null; foot: HTMLElement | null }): ReactNode }) {
   const [title, setTitle] = useState<HTMLElement | null>(null);
   const [actions, setActions] = useState<HTMLElement | null>(null);
+  const [footSlot, setFootSlot] = useState<HTMLElement | null>(null);
   const [shown, setShown] = useState(false);
   const box = useRef<HTMLElement>(null);
   // (what closes it is read when it is needed: the listeners are put on once, not again each time the page under it draws)
@@ -71,8 +72,8 @@ export function SlideOver({ label, onClose, foot, auto, sheet, children }: { lab
           <div className="k-pagebar-do" ref={setActions} />
           <IconButton icon="close" label="Close" onClick={onClose} />
         </header>
-        <div className="k-slide-body">{children({ title, actions })}</div>
-        {foot ? <footer className="k-slide-foot">{foot}</footer> : null}
+        <div className="k-slide-body">{children({ title, actions, foot: footSlot })}</div>
+        {foot ? <footer className="k-slide-foot">{foot}</footer> : footActions ? <footer className="k-slide-foot" ref={setFootSlot} /> : null}
       </aside>
     </>
   );

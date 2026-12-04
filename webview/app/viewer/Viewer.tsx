@@ -35,10 +35,10 @@ export function Viewer({ bridge, file, src, line, sessionId, pdfWorker, onFile }
   useEffect(() => bridge.onRefresh(() => setVersion((n) => n + 1)), [bridge]);
   const act = (action: Act) => void bridge.host('host.viewer.act', { file, action, sessionId, line });
   if (failed) {
-    return <p className="empty">This file could not be read.</p>;
+    return <p className="k-empty">This file could not be read.</p>;
   }
   if (!shown) {
-    return <p className="empty">Loading…</p>;
+    return <p className="k-empty">Loading…</p>;
   }
   // (the same address with the version on it, so a picture or a PDF that changed is loaded again)
   const address = version ? `${src}${src.includes('?') ? '&' : '?'}v=${version}` : src;
@@ -256,7 +256,7 @@ const ROWS_SHOWN = 5000;
 export function Table({ text, tabs }: { text: string; tabs: boolean }) {
   const rows = useMemo(() => parseTable(text, tabs), [text, tabs]);
   if (!rows.length) {
-    return <p className="empty">This file is empty.</p>;
+    return <p className="k-empty">This file is empty.</p>;
   }
   const [head, ...rest] = rows;
   return (

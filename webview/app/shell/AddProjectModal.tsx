@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Chip, IconButton, Spinner } from '../kit';
+import { Button, Chip, IconButton, SegControl, Spinner } from '../kit';
 
 interface BrowseEntry {
   name: string;
@@ -166,25 +166,32 @@ export function AddProjectModal({
         }
       }}
     >
-      <div className="k-dialog rl-addm" role="dialog" aria-modal="true" aria-label="Add a project">
+      <div className="k-dialog rl-addm" role="dialog" aria-modal="true" aria-label="Add project">
+        <div className="k-slide-grab" aria-hidden="true" />
         <header className="rl-addm-head">
-          <h2>Add a project</h2>
+          <h2>Add project</h2>
           <IconButton icon="close" label="Close" disabled={cloning} onClick={onClose} />
         </header>
 
-        <div className="k-tabs" role="tablist">
-          <button type="button" role="tab" className="k-tab" aria-selected={tab === 'github'} disabled={cloning} onClick={() => setTab('github')}>
-            Clone from GitHub
-          </button>
-          <button type="button" role="tab" className="k-tab" aria-selected={tab === 'browse'} disabled={cloning} onClick={() => setTab('browse')}>
-            Browse ~/Development
-          </button>
-        </div>
+        <SegControl<'github' | 'browse'>
+          label="How to add a project"
+          full
+          value={tab}
+          options={[
+            { value: 'browse', label: 'A folder on the server' },
+            { value: 'github', label: 'Clone from git' },
+          ]}
+          onChange={(next) => {
+            if (!cloning) {
+              setTab(next);
+            }
+          }}
+        />
 
         {tab === 'github' ? (
           <form className="k-stack rl-addm-body" onSubmit={(e) => void handleClone(e)}>
             <label className="rl-addm-field">
-              <span>GitHub repository</span>
+              <span>Repository address</span>
               <input
                 className="k-input"
                 type="text"
@@ -216,8 +223,9 @@ export function AddProjectModal({
                   setCloneError(null);
                 }}
               />
-              <small className="rl-muted">Clones into ~/Development/{effectiveFolder || '<repo>'}</small>
+              <small className="rl-addm-hint">Clones into ~/Development/{effectiveFolder || '<repo>'}</small>
             </label>
+            <p className="rl-addm-hint">Relay checks the project can be built once it is added.</p>
             {cloneError ? <div className="k-box k-box-bad">{cloneError}</div> : null}
             <footer className="rl-addm-foot">
               {cloning ? (
@@ -286,9 +294,7 @@ export function AddProjectModal({
 
             <div className="rl-addm-list">
               {browseLoading && !browse ? (
-                <p className="rl-muted" style={{ padding: 12 }}>
-                  Loading folders…
-                </p>
+                <p className="k-empty">Loading folders…</p>
               ) : browse?.entries?.length ? (
                 browse.entries.map((entry) => (
                   <div key={entry.relPath} className="rl-addm-row">
@@ -303,17 +309,12 @@ export function AddProjectModal({
                   </div>
                 ))
               ) : (
-                <p className="rl-muted" style={{ padding: 12 }}>
-                  No subfolders here yet. Create a folder above or clone from GitHub.
-                </p>
+                <p className="k-empty">No subfolders here yet. Create a folder above or clone from git.</p>
               )}
             </div>
 
             <footer className="rl-addm-foot">
-              <span className="rl-muted" style={{ fontSize: 'var(--k-t-xs)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {rel ? `~/Development/${rel}` : '~/Development'}
-              </span>
-              <span className="k-grow" />
+              <span className="rl-addm-path">{rel ? `~/Development/${rel}` : '~/Development'}</span>
               <Button onClick={onClose}>Cancel</Button>
               {rel && browse?.currentPath ? (
                 <Button variant="primary" onClick={() => onSelectFolder(browse.currentPath!)}>

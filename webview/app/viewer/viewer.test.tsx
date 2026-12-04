@@ -16,10 +16,15 @@ suite('The Relay Viewer page', () => {
     assert.match(html, /<div class="viewer-where">In the copy of the project for &quot;Build it&quot;: not in your project yet\.<\/div>/);
   });
 
-  test('code with line numbers and the asked-for line marked; tables; JSON as a tree; anything else described', () => {
-    assert.match(page({ name: 'a.ts', kind: 'text', text: 'one\ntwo\nthree\n' }, 2), /<div class="code-line at"><span class="code-n">2<\/span><span class="code-t">two<\/span><\/div>/);
-    assert.match(page({ name: 'd.csv', kind: 'csv', text: 'name,note\nAda,"likes, commas"\n' }), /<thead><tr><th>name<\/th><th>note<\/th><\/tr><\/thead><tbody><tr><td>Ada<\/td><td>likes, commas<\/td><\/tr><\/tbody>/);
-    assert.match(page({ name: 'p.json', kind: 'json', text: '{"a":[1,2],"b":null}' }), /<details class="json-node" open=""><summary>\{<span class="json-count">2 keys<\/span>\}<\/summary>.*<span class="json-key">b: <\/span><span class="json-null">null<\/span>/);
+  test('code with line numbers and wrapping; asked-for line marked; tables wrap words; JSON as a tree; anything else described', () => {
+    const codeHtml = page({ name: 'a.ts', kind: 'text', text: 'one\ntwo\nthree\n' }, 2);
+    assert.match(codeHtml, /<div class="viewer-body">/);
+    assert.match(codeHtml, /<div class="viewer-code" role="document">/);
+    assert.match(codeHtml, /<div class="code-line at"><span class="code-n">2<\/span><span class="code-t">two<\/span><\/div>/);
+    const tableHtml = page({ name: 'd.csv', kind: 'csv', text: 'name,note\nAda,"likes, commas"\n' });
+    assert.match(tableHtml, /<div class="viewer-table"><table><thead><tr><th>name<\/th><th>note<\/th><\/tr><\/thead><tbody><tr><td>Ada<\/td><td>likes, commas<\/td><\/tr><\/tbody><\/table><\/div>/);
+    const jsonHtml = page({ name: 'p.json', kind: 'json', text: '{"a":[1,2],"b":null}' });
+    assert.match(jsonHtml, /<div class="viewer-json"><details class="json-node" open=""><summary>\{<span class="json-count">2 keys<\/span>\}<\/summary>.*<span class="json-key">b: <\/span><span class="json-null">null<\/span>/);
     assert.match(page({ name: 'p.json', kind: 'json', text: '{ // a comment\n}' }), /not valid JSON/);
     assert.match(page({ name: 'x.zip', kind: 'other', size: 2048, text: null }), /2\.0 KB\. Relay does not show this kind of file itself\..*Open in VS Code/);
   });
@@ -28,6 +33,13 @@ suite('The Relay Viewer page', () => {
     const html = page({ name: 'gone.md', kind: 'missing', looked: ['/w', '/w-copy'] });
     assert.match(html, /<b>gone\.md is not there\.<\/b>.*<li><code>\/w<\/code><\/li><li><code>\/w-copy<\/code><\/li>/);
     assert.equal(html.includes('Edit'), false);
+  });
+
+  test('empty CSV tables use the kit empty state and long lines render cleanly in code view', () => {
+    const emptyCsv = page({ name: 'empty.csv', kind: 'csv', text: '' });
+    assert.match(emptyCsv, /<p class="k-empty">This file is empty\.<\/p>/);
+    const longCode = page({ name: 'long.ts', kind: 'text', text: `${'x'.repeat(300)}\n` });
+    assert.match(longCode, /<div class="viewer-code" role="document"><div class="code-chunk"><div class="code-line"><span class="code-n">1<\/span><span class="code-t">x{300}<\/span><\/div><\/div><\/div>/);
   });
 
   test('CSV fields with quotes, commas and line breaks; sizes in plain words', () => {

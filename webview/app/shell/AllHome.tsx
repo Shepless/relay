@@ -6,11 +6,12 @@ import { chatsAtWork, NEED_KINDS, projectNeedsSummary, type NeedKind } from '../
 import { usePlan } from '../cockpit/Plan';
 import { DialogHost } from '../dialogs';
 import type { useFeedback } from '../feedback';
-import { Button } from '../kit';
+import { ActionBar, PageTitle } from '../inside';
+import { About, BarActions, Chip, Disclosure, Mark, Spinner } from '../kit';
 import { bridgeTo, closeBridge, type ProjectRow } from '../projects';
 import { useView } from '../views';
 import { feedOf, inboxActs, roadmapActs, sliceActs } from './acts';
-import { ActionCards, DoneRows, homeActions, MilestoneBar, NeedDots, ProjectMark, WorkingRows, type HomeAction, type ProjectTag } from './Home';
+import { ActionCards, DoneRows, homeActions, MilestoneBar, NeedDots, Part, ProjectMark, WorkingRows, type HomeAction, type ProjectTag } from './Home';
 import { doneThisWeek, inGroup, milestoneNow, tagOf, type SliceEntry } from './model';
 
 /** One project's part of Home across every project, read over its own line to its engine. */
@@ -133,113 +134,88 @@ export function AllHome({
       onInvalidNeed();
     }
   }, [needKey, onInvalidNeed, allSettled, actions]);
+  const summaryLine = [
+    `${rows.length} project${rows.length === 1 ? '' : 's'}`,
+    needsCount ? `${needsCount} thing${needsCount === 1 ? '' : 's'} need${needsCount === 1 ? 's' : ''} you across ${asking} project${asking === 1 ? '' : 's'}` : 'nothing needs you',
+    agents ? `${agents} at work` : null,
+  ].filter(Boolean).join(' · ');
+
   return (
     <div className="k-home">
       {up.map((row) => (
         <ProjectFeed key={row.id} row={row} feedback={feedback} onFeed={onFeed} onOpen={onOpen} />
       ))}
-      <header className="k-hhead">
-        <span className="k-pmark k-pmark-all k-pmark-lg" aria-hidden="true">
-          ALL
-        </span>
-        <div className="k-hhead-name">
-          <h1>All projects</h1>
-          <span className="k-hhead-path">
-            {rows.length} project{rows.length === 1 ? '' : 's'} in Relay
-          </span>
-        </div>
-        <Button icon="add" onClick={onAdd}>
-          Add a project
-        </Button>
-      </header>
-      <p className="k-hline">
-        {needsCount ? (
-          <>
-            <b>
-              {needsCount} thing{needsCount === 1 ? '' : 's'}
-            </b>{' '}
-            need{needsCount === 1 ? 's' : ''} you across {asking} project{asking === 1 ? '' : 's'}
-          </>
-        ) : (
-          'Nothing needs you in any project'
-        )}
-        ; <b>{agents}</b> agent{agents === 1 ? ' is' : 's are'} at work.
-      </p>
-      <div className="k-pcards">
-        {shown.map(({ row, feed }) => {
-          const current = feed ? milestoneNow(feed.milestones) : undefined;
-          const needs = feed ? feed.needs : (row.needs ?? 0);
-          const kinds = feed ? feed.kinds : row.kinds;
-          return (
-            <button key={row.id} type="button" className="k-pcard" onClick={() => onOpen(row.id)} title={`Open ${row.name}`}>
-              <span className="k-pcard-top">
-                <ProjectMark project={{ id: row.id, name: row.name }} />
-                <b>{row.name}</b>
-              </span>
-              {row.problem ? (
-                <span className="k-pcard-bad">{row.problem}</span>
-              ) : !row.up || !feed ? (
-                <span className="k-pcard-line">Starting…</span>
-              ) : current ? (
-                <>
-                  <span className="k-pcard-line">
-                    <span>
-                      {tagOf(current)} · {current.title}
-                    </span>
-                    {current.slices.length ? (
-                      <span>
-                        {feed.entries.filter((entry) => entry.milestone.id === current.id && entry.phase === 'done').length} / {current.slices.length}
+      <PageTitle>Home</PageTitle>
+      <ActionBar>
+        <BarActions actions={[{ label: 'Add project', icon: 'add', primary: true, run: onAdd }]} />
+      </ActionBar>
+      <div className="sf-col">
+        <About where={summaryLine} />
+        <Part title="Needs you" count={actions.length} needs>
+          <ActionCards actions={actions} projects openKey={needKey} onOpenKey={onNeedKey} />
+        </Part>
+        <Part title="Projects" count={rows.length}>
+          {rows.length ? (
+            <div className="k-stack">
+              {shown.map(({ row, feed }) => {
+                const current = feed ? milestoneNow(feed.milestones) : undefined;
+                const needs = feed ? feed.needs : (row.needs ?? 0);
+                const kinds = feed ? feed.kinds : row.kinds;
+                const doneSlices = current ? feed.entries.filter((entry) => entry.milestone.id === current.id && entry.phase === 'done').length : 0;
+                const statusLine = row.problem
+                  ? row.problem
+                  : !row.up || !feed
+                    ? 'Starting…'
+                    : current
+                      ? `${tagOf(current)} · ${current.title}${current.slices.length ? ` · ${doneSlices} of ${current.slices.length}` : ''}`
+                      : feed.milestones.length
+                        ? 'Every planned slice is in'
+                        : 'No roadmap yet';
+                return (
+                  <button key={row.id} type="button" className="k-row" onClick={() => onOpen(row.id)} title={`Open ${row.name}`}>
+                    <ProjectMark project={{ id: row.id, name: row.name }} size="lg" />
+                    <span className="k-row-title">{row.name}</span>
+                    <span className="k-row-when">
+                      <span className="k-line">
+                        {needs ? (
+                          <Chip tone="needs">
+                            <NeedDots kinds={kinds} />
+                            {needs} need{needs === 1 ? 's' : ''} you
+                          </Chip>
+                        ) : null}
+                        {row.working ? (
+                          <Chip tone="work">
+                            <Spinner />
+                            {row.working}
+                          </Chip>
+                        ) : null}
+                        <Mark of={row.problem ? 'bad' : row.working ? 'work' : 'next'} />
                       </span>
-                    ) : null}
-                  </span>
-                  <MilestoneBar milestone={current} entries={feed.entries} />
-                </>
-              ) : (
-                <span className="k-pcard-line">{feed.milestones.length ? 'Every planned slice is in' : 'No roadmap yet'}</span>
-              )}
-              <span className="k-pcard-counts">
-                {needs ? (
-                  <span className="k-pcard-needs">
-                    <NeedDots kinds={kinds} counts />
-                    {needs} need{needs === 1 ? 's' : ''} you
-                  </span>
-                ) : (
-                  <span>Nothing needs you</span>
-                )}
-                {row.working ? (
-                  <span>
-                    <span className="k-map-dot k-map-dot-work" aria-hidden="true" />
-                    {row.working} at work
-                  </span>
-                ) : null}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-      <div className="k-hgrid">
-        <div className="k-hcol">
-          <section className="k-hpart" aria-label="Needs you">
-            <h2 className="k-hpart-head">
-              Needs you<span className={`k-hpart-n${actions.length ? ' k-hpart-needs' : ''}`}>{actions.length}</span>
-            </h2>
-            <ActionCards actions={actions} projects openKey={needKey} onOpenKey={onNeedKey} />
-          </section>
-          <section className="k-hpart" aria-label="Working now">
-            <h2 className="k-hpart-head">
-              Working now<span className="k-hpart-n">{working.length}</span>
-            </h2>
+                    </span>
+                    <span className="k-row-sub">
+                      <span>{statusLine}</span>
+                      {current && feed ? <MilestoneBar milestone={current} entries={feed.entries} /> : null}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="k-hempty">No projects yet. Add one to get started.</p>
+          )}
+        </Part>
+        {working.length ? (
+          <Part title="Working now" count={working.length}>
             <WorkingRows rows={working} now={now} empty="Nothing is being built or answered in any project." />
-          </section>
-        </div>
-        <div className="k-hcol">
-          <section className="k-hpart" aria-label="Done in the last 7 days">
-            <h2 className="k-hpart-head">
-              Done in the last 7 days<span className="k-hpart-n">{allDone.length}</span>
-            </h2>
-            <DoneRows rows={done} now={now} among={allDoneEntries} />
-          </section>
-        </div>
+          </Part>
+        ) : null}
+        {allDone.length ? (
+          <div>
+            <Disclosure label={`Done in the last 7 days · ${allDone.length}`} openLabel="Hide done this week">
+              <DoneRows rows={done} now={now} among={allDoneEntries} />
+            </Disclosure>
+          </div>
+        ) : null}
       </div>
     </div>
   );

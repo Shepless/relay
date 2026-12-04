@@ -1,7 +1,7 @@
 import { Markdown } from '../Markdown';
 import { useClock } from '../ui';
 import { milestoneProgress, milestoneStanding } from '../../../src/shared/needs';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { readySaid } from '../../../src/shared/core';
 import type { CoreView } from '../../../src/shared/contracts/core';
 import type { Dashboard } from '../../../src/shared/contracts/dashboard';
@@ -25,7 +25,7 @@ import { Viewer } from '../viewer/Viewer';
 import { liveStates, modelName } from '../team/TeamTab';
 import { Dot, FailureCard, Num, SliceItem, StatusDot } from './Slices';
 import { Panel } from '../kit/Panel';
-import { Chip, About, Bar, BarActions, Box, Code, Delta, Empty, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Spinner, Switch, Tabs, TextInput } from '../kit';
+import { Chip, About, Bar, BarActions, Box, Code, Delta, Disclosure, Empty, FileRow, Hint, KeyValue, Label, Line, PaneBar, Row, Select, Setting, Settings, Spinner, Switch, Tabs, TextInput } from '../kit';
 import { getWebPushState, subscribeWebPush, unsubscribeWebPush, webUpdateController, type ServerStatusData, type WebServerUpdateSnapshot } from '../webClient';
 import {
   NOTIFICATION_EVENTS,
@@ -1889,7 +1889,7 @@ export function ReleaseBox({ milestone, more, now }: { milestone: PlanMilestone;
     );
   }
   return (
-    <section className={`k-box${release.notYet ? '' : ' k-box-needs'}`} aria-label="Its release">
+    <section className={`k-box${release.notYet ? '' : ' k-box-release'}`} aria-label="Its release">
       <h3>Ready to release</h3>
       <p className="rl-muted">
         {release.version ? `It would be ${release.version}. ` : ''}
@@ -1907,8 +1907,8 @@ export function ReleaseBox({ milestone, more, now }: { milestone: PlanMilestone;
 }
 
 /**
- * A milestone's own page: what it is for, its branch and how far it is, the one step when something is
- * asked of the owner (plan its slices, commit first, retry), and its slices, each opening in its place.
+ * A milestone's own page: what it is for, how far it is, what is asked of the owner (plan, release, or fix),
+ * its slices, and closed Dependency graph / More details disclosures.
  */
 export function MilestonePage({ milestone, entries, actions, more, onSlice, now: given }: { milestone: PlanMilestone; entries: SliceEntry[]; actions: Pick<PlanActions, 'planMilestone' | 'openChat' | 'build'>; more: RoadmapActions; onSlice(specPath: string): void; /** The time now; left out, the shared clock's (`useClock`). */ now?: number }) {
   const now = useClock(given);
@@ -1917,11 +1917,20 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now:
   const stands = milestoneStanding(milestone, milestone.status);
   const into = record?.baseBranch ?? 'your branch';
   const commitFirst = record?.failure?.owner === 'commit';
-  // (what can be started now, here as well as on its row in the list)
   const ready = entries.filter((entry) => milestone.ready.includes(entry.slice.specPath) && entry.phase === 'plan');
+  const releaseReady = milestone.release?.state === 'ready' && !milestone.release.notYet;
+  const chipClass = releaseReady ? 'k-chip-release' : stands.tone === 'quiet' ? '' : `k-chip-${stands.tone}`;
+  const hasDeps = entries.some((entry) => entry.slice.needs.length > 0);
+  const details: [string, ReactNode][] = [
+    ['Release', milestone.release?.state === 'released' ? `Released${milestone.release.version ? ` ${milestone.release.version}` : ''}` : 'When its last slice merges'],
+    ['Merges into', into],
+    ...(record?.branch ? [['Branch', <Code>{record.branch}</Code>] as [string, ReactNode]] : []),
+    ...(record?.mergeCommit ? [['Merge commit', <Code>{record.mergeCommit}</Code>] as [string, ReactNode]] : []),
+    ['Slices', `${done} of ${entries.length} merged`],
+  ];
   return (
     <>
-      <PageTitle>{milestone.title}</PageTitle>
+      <PageTitle>{`Milestone · ${tagOf(milestone)}`}</PageTitle>
       {/* (its buttons are all in the bar: build what is ready, or plan its slices; Delete under More unless it is all there is) */}
       <ActionBar>
         <BarActions
@@ -1935,20 +1944,21 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now:
           ]}
         />
       </ActionBar>
-      <About chip={<span className={`k-chip k-chip-lg k-chip-accent${stands.tone === 'quiet' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>} where={record ? <code className="k-code">{record.branch}</code> : null}>
+      <About
+        chip={<span className={`k-chip k-chip-accent${chipClass ? ` ${chipClass}` : ''}`}>{stands.word}</span>}
+        where={tagOf(milestone)}
+        heading={milestone.title}
+      >
         {milestone.summary[0] ?? milestone.hint}
       </About>
       {entries.length ? (
-        <div>
-          <div className="k-label">Slices done</div>
-          <div className="rl-bar">
-            <span>
-              {done} / {entries.length}
-            </span>
-            <div className="rl-track" role="img" aria-label={`${done} of ${entries.length} done`}>
-              <i style={{ width: `${Math.round((done / entries.length) * 100)}%` }} />
-            </div>
+        <div className="rl-bar">
+          <div className="rl-track" role="img" aria-label={`${done} of ${entries.length} merged`}>
+            <i style={{ width: `${Math.round((done / entries.length) * 100)}%` }} />
           </div>
+          <span>
+            {done} of {entries.length} merged
+          </span>
         </div>
       ) : null}
       {/* (its release, the last step: ready for the owner's go, released, or what went wrong) */}
@@ -1974,53 +1984,31 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now:
             </p>
           </FailureCard>
         </>
-      ) : (
-        <section className="k-box">
-          <div className="k-line">
-            {record?.state === 'done' ? <Dot of="ok" /> : record?.state === 'merging' ? <span className="k-spin" aria-hidden="true" /> : <Dot of="no" />}
-            <b>
-              {record?.state === 'done' ? (
-                <>
-                  Merged into <code>{into}</code>
-                  {record.mergeCommit ? (
-                    <>
-                      {' '}
-                      as <code>{record.mergeCommit}</code>
-                    </>
-                  ) : null}
-                  .
-                </>
-              ) : record?.state === 'merging' ? (
-                <>
-                  Being merged into <code>{into}</code>: brought up to date with it and tested first.
-                </>
-              ) : (
-                done === entries.length ? (
-                  <>
-                    Every slice is merged into <code>{into}</code>.
-                  </>
-                ) : (
-                  <>
-                    Each slice is merged into <code>{into}</code> by itself as soon as its tests pass and its check is passed.
-                  </>
-                )
-              )}
-            </b>
-          </div>
-        </section>
-      )}
-      {ready.length ? (
-        <section className="k-box">
-          <h3>{ready.length === 1 ? 'One slice can be built now' : `${ready.length} slices can be built now`}</h3>
-          <p className="rl-muted">Nothing it waits for is still to come. Each is built in a copy of its own, tested, checked and merged into <code>{into}</code> by itself.</p>
-          <p className="rl-muted">
-            Ready: {ready.map((entry) => `${entry.n} ${entry.slice.title}`).join(', ')}. Build {ready.length === 1 ? 'it' : 'them'} from the bar above.
-          </p>
-        </section>
+      ) : record?.state === 'done' && done === entries.length ? (
+        <div className="k-line">
+          <Dot of="ok" />
+          <span>
+            Merged into <code>{into}</code>
+            {record.mergeCommit ? (
+              <>
+                {' '}
+                as <code>{record.mergeCommit}</code>
+              </>
+            ) : null}
+            .
+          </span>
+        </div>
+      ) : record?.state === 'merging' ? (
+        <div className="k-line">
+          <span className="k-spin" aria-hidden="true" />
+          <span>
+            Being merged into <code>{into}</code>: brought up to date with it and tested first.
+          </span>
+        </div>
       ) : null}
       {entries.length ? (
         <>
-          <h2 className="rl-s">Its slices</h2>
+          <Label>Slices</Label>
           <div className="k-stack">
             {entries.map((entry) => (
               <SliceItem key={entry.slice.specPath} entry={entry} onPick={onSlice} now={now} />
@@ -2028,6 +2016,29 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now:
           </div>
         </>
       ) : null}
+      {hasDeps ? (
+        <div>
+          <Disclosure label="Dependency graph">
+            <div className="k-stack">
+              {entries.map((entry) => {
+                const deps = entry.slice.needs.map((spec) => entries.find((candidate) => candidate.slice.specPath === spec)).filter((candidate): candidate is SliceEntry => Boolean(candidate));
+                return (
+                  <div key={entry.slice.specPath} className="k-line">
+                    <Code>{entry.n}</Code>
+                    <span>{entry.slice.title}</span>
+                    <span className="rl-muted">{deps.length ? `← ${deps.map((dep) => dep.n).join(', ')}` : '· ready'}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </Disclosure>
+        </div>
+      ) : null}
+      <div>
+        <Disclosure label="More details">
+          <KeyValue rows={details} />
+        </Disclosure>
+      </div>
     </>
   );
 }
@@ -2103,6 +2114,7 @@ export function FileModal({ bridge, path, cwd, sessionId, line, onClose, onFile,
   return (
     <div className="k-fmodal" onClick={(event) => (event.target === event.currentTarget ? onClose() : undefined)}>
       <div className="k-fbox" role="dialog" aria-label={name}>
+        <div className="k-slide-grab" aria-hidden="true" />
         <header className="k-fbar">
           <svg viewBox="0 0 16 16" aria-hidden="true">
             <path d="M4 2.5h5l3 3v8H4z M9 2.5v3h3" fill="none" stroke="currentColor" strokeWidth="1.2" />

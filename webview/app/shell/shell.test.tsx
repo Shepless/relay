@@ -22,6 +22,9 @@ import type { GitCommit } from '../../../src/shared/contracts/git';
 import { RoadmapList, sliceAction } from '../next/Roadmap';
 import { MilestoneBox, mapLayout, openedOn, readingAt } from './Roadmap';
 import { crosses, mapRoutes, pathOf } from './mapRoutes';
+import { AllHome } from './AllHome';
+import { AddProjectModal } from './AddProjectModal';
+import { CommandBar } from '../next/CommandBar';
 import { ActionCards, DoneRows, WorkingRows, homeActions, questionOf, sentKeyOf, withCode } from './Home';
 import { QuestionDrawer } from './Questions';
 import { DONE_SHOWN, ProjectPage, runSaid } from './Project';
@@ -136,7 +139,7 @@ suite('A slice whose job asks the owner something', () => {
     const item = renderToStaticMarkup(<SliceItem entry={failed} onPick={noop} now={NOW} />);
     assert.match(item, /rl-is-needs.*<span class="rl-dot rl-dot-needs" aria-hidden="true"><\/span><b>Scrapbook grid<\/b>.*<span class="rl-sub">v1 · waits for your answer, Lead asks<\/span>/);
     const html = renderToStaticMarkup(<SlicePage bridge={bridge} entry={failed} tab="overview" onTab={noop} act={sliceAct} history={[]} now={NOW} />);
-    assert.match(html, /<h1 class="k-page-title">Scrapbook grid<\/h1>.*<div class="k-about"><div class="k-line"><span class="k-chip k-chip-needs">Waits for your answer<\/span>/);
+    assert.match(html, /<h1 class="k-page-title">Slice · v1 · 03<\/h1>.*<div class="k-about"><div class="k-line"><span class="k-hint">Foundation · slice 03<\/span><span class="k-chip k-chip-needs">Waits for your answer<\/span><\/div><h1 class="k-heading">Scrapbook grid<\/h1>/);
     assert.match(html, /Waiting on you<\/h2>.*?<h3>Lead asks<\/h3><p class="rl-need-text">The plan contradicts itself\. Which way\?<\/p><div class="rl-answers"><button[^>]*>Edit the test<\/button><button[^>]*>Stop<\/button><\/div>.*?Its build stopped on this question\. Answering it is all there is to do/);
     assert.doesNotMatch(html, />Retry<\/button>/);
   });
@@ -331,7 +334,7 @@ suite('The full layout: the Slices list and the slice page', () => {
 
   test('the page: its phase, its milestone and branch, its number and title, its one line, its steps and its tabs', () => {
     const html = page('02', 'overview', history);
-    assert.match(html, /^<h1 class="k-page-title">Job queue<\/h1><footer class="editor-actions"><button type="button" class="k-btn"[^>]*>.*?Review plan<\/button><button type="button" class="k-btn" title="Opens Coder\&#x27;s chat">Open its work<\/button><\/footer><div class="k-about"><div class="k-line"><span class="k-chip k-chip-work">Merging<\/span><span class="k-hint">Foundation · slice 02 <code class="k-code">milestone\/v1<\/code> ?<\/span><\/div>(?!<h1)/);
+    assert.match(html, /^<h1 class="k-page-title">Slice · v1 · 02<\/h1><footer class="editor-actions"><button type="button" class="k-btn"[^>]*>.*?Review plan<\/button><button type="button" class="k-btn" title="Opens Coder\&#x27;s chat">Open its work<\/button><\/footer><div class="k-about"><div class="k-line"><span class="k-hint">Foundation · slice 02<\/span><span class="k-chip k-chip-work">Merging<\/span><\/div><h1 class="k-heading">Job queue<\/h1>/);
     assert.match(html, /<p class="k-lede">Merging · settling a clash in index\.ts, then the tests again<\/p>/);
     assert.deepEqual([...html.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Overview:true', 'Steps:false', 'Evidence:false', 'Changes:false', 'Git:false', 'Knowledge:false']);
     // How far it is is the row of steps under its title, on every tab: no bar, no list of phases. Nothing waits on the owner while it is merged
@@ -349,7 +352,7 @@ suite('The full layout: the Slices list and the slice page', () => {
 
   test('Overview says what waits on the owner, only when it failed, with buttons that name what they do; a plan is never theirs to agree; a ready slice is built with Build', () => {
     const failed = page('03');
-    assert.match(failed, /<div class="k-about"><div class="k-line"><span class="k-chip k-chip-bad">Failed<\/span>/);
+    assert.match(failed, /<div class="k-about"><div class="k-line"><span class="k-hint">Foundation · slice 03<\/span><span class="k-chip k-chip-bad">Failed<\/span>/);
     // A failure is never a line and a Retry: Lead can be given it, and "Try again" says what it runs
     assert.match(failed, /<h2 class="rl-s">Waiting on you<\/h2><section class="k-box k-box-bad rl-failure">.*<h3>The tests still fail after 3 tries \(npm test\)\.<\/h3>.*>Fix it with Lead<\/button>.*>Try again<\/button>.*>Open its work<\/button>/);
     assert.doesNotMatch(failed, />Retry<\/button>/);
@@ -393,7 +396,9 @@ suite('The full layout: the Slices list and the slice page', () => {
     // (a slice that was never sent back shows none of it)
     assert.doesNotMatch(page('06'), /Sent back|rl-step-try|sent it back/);
     const done = page('01');
-    assert.match(done, /<span class="k-chip k-chip-done">Done<\/span><span class="k-hint">[^<]*<code class="k-code">[^<]*<\/code> <code class="k-code">3f2a91c<\/code><\/span>/);
+    assert.match(done, /<span class="k-hint">Foundation · slice 01<\/span><span class="k-chip k-chip-done">Done<\/span>/);
+    assert.match(done, /class="k-disc" aria-expanded="false">.*More details/);
+    assert.doesNotMatch(done.split('k-lede')[0], /3f2a91c/);
     // (no box on a done slice's Overview: its steps say it is merged, and its receipt is in the bar)
     assert.doesNotMatch(done, /Done\. Merged into/);
     // (nothing out of the ordinary happened on its way: nothing is said of it)
@@ -421,7 +426,7 @@ suite('The full layout: the Slices list and the slice page', () => {
     assert.match(page('01', 'steps'), /<p class="k-empty">Reading what happened…<\/p>$/);
     // (git has its own tab: Steps says nothing of branches)
     assert.doesNotMatch(page('01', 'steps'), /Where it merges/);
-    assert.match(page('01', 'git'), /<div class="k-stack"><section class="k-panel" aria-label="Where it merges" data-open="true">/);
+    assert.match(page('01', 'git'), /<div class="k-stack"><dl class="k-kv">/);
     assert.match(page('04', 'git'), /Merges into<\/dt><dd><code class="k-code">milestone\/v1<\/code>, then <code class="k-code">main<\/code><\/dd>.*?<dt>Merged<\/dt><dd>Not yet<\/dd>.*It has no branch or build copy yet/);
     assert.match(page('01', 'git'), /Into <code class="k-code">milestone\/v1<\/code> as <code class="k-code">3f2a91c<\/code>/);
   });
@@ -471,9 +476,8 @@ suite('The plan: outcome, checks and tasks', () => {
 
   test('its outcome is under its title; Overview lists its plan\'s tasks, not its checks; a failed slice names the checks not met', () => {
     const html = at(planned({}), 'overview');
-    // (its name once, in the page's bar; its outcome under where it belongs)
-    assert.match(html, /<h1 class="k-page-title">Timeline<\/h1>.*<\/div><p class="k-lede">Shots are ordered on a timeline and stitched into one video\.<\/p>/);
-    assert.doesNotMatch(html, /k-heading/);
+    // (its number in the bar, its title as a heading, and its outcome under it)
+    assert.match(html, /<h1 class="k-page-title">Slice · v1 · 07<\/h1>.*<h1 class="k-heading">Timeline<\/h1><p class="k-lede">Shots are ordered on a timeline and stitched into one video\.<\/p>/);
     // (its plan as lists: its tasks, then the whole plan one click away, in Relay's viewer; its checks are on Evidence)
     assert.doesNotMatch(html, /<span>Checks<\/span>/);
     assert.match(html, /<span>Tasks<\/span>.*Add the queue service/);
@@ -746,18 +750,18 @@ suite('The full layout: the Roadmap as a list, and a milestone\'s page', () => {
   test('a milestone\'s page: what it is, how far, the one step asked of the owner, and its slices', () => {
     const page = (m: PlanMilestone, rows = entries) => renderToStaticMarkup(<MilestonePage milestone={m} entries={rows} actions={noopPlan} more={more} onSlice={noop} now={NOW} />);
     const open = page(milestone({ summary: ['The scrapbook and the queue.'] }));
-    assert.match(open, /<h1 class="k-page-title">Foundation<\/h1>.*>Delete<\/button>.*<span class="k-chip k-chip-lg k-chip-accent k-chip-work">Being built<\/span>.*<code class="k-code">milestone\/v1<\/code>.*<p class="k-lede">The scrapbook and the queue\.<\/p>/);
-    assert.match(open, /Slices done<\/div><div class="rl-bar"><span>1 \/ 8<\/span>/);
-    assert.match(open, /Each slice is merged into <code>main<\/code> by itself as soon as its tests pass and its check is passed\./);
+    assert.match(open, /<h1 class="k-page-title">Milestone · v1<\/h1>.*>Delete<\/button>.*<span class="k-hint">v1<\/span><span class="k-chip k-chip-accent k-chip-work">Being built<\/span>.*<h1 class="k-heading">Foundation<\/h1><p class="k-lede">The scrapbook and the queue\.<\/p>/);
+    assert.match(open, /<div class="rl-bar">.*<span>1 of 8 merged<\/span>/);
+    assert.match(open, /class="k-disc" aria-expanded="false">.*More details/);
     assert.equal((open.match(/class="rl-item rl-item-slice/g) ?? []).length, 8, 'each of its slices, to open');
-    // What can be built now is said at the top, with its button
-    assert.match(open, /<footer class="editor-actions">.*<button type="button" class="k-btn k-btn-primary"[^>]*>Build slice 04<\/button><\/footer>.*<h3>One slice can be built now<\/h3>.*Ready: 04 Prompts\. Build it from the bar above\./);
-    assert.doesNotMatch(page(milestone({ ready: [] })), /can be built now/);
+    // What can be built now is offered in the top bar
+    assert.match(open, /<footer class="editor-actions">.*<button type="button" class="k-btn k-btn-primary"[^>]*>Build slice 04<\/button><\/footer>/);
+    assert.doesNotMatch(page(milestone({ ready: [] })), /Build slice/);
     // How each stands is said the same way there: done, failed, at work, planned, or with no plan yet
     assert.deepEqual([...open.matchAll(/class="rl-item rl-item-slice rl-is-(\w+)" title="(.*?): /g)].map((m) => `${m[1]}:${m[2]}`), ['done:Done', 'work:Merging', 'bad:Failed', 'quiet:Planned', 'quiet:Planned', 'quiet:Planned', 'work:Building', 'quiet:Planned']);
     assert.deepEqual([standingOf({ ...entry('04'), slice: { ...slices[3], hasSpec: false } }), standingOf({ ...entry('05'), slice: { ...slices[4], status: 'drifted' } }), standingOf({ ...entry('07'), phase: 'test' }), standingOf({ ...entry('07'), phase: 'review' })], [{ word: 'No plan yet', tone: 'quiet' }, { word: 'Planned', tone: 'quiet' }, { word: 'Testing', tone: 'work' }, { word: 'Check', tone: 'work' }]);
     const waiting = page(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'commit first: your uncommitted changes to notes.txt are in the way', mergeCommit: null, mergedAt: null, failure: { owner: 'commit', branch: null, again: 'Merges it again.', output: null, tried: [] } } }));
-    assert.match(waiting, /<span class="k-chip k-chip-lg k-chip-accent k-chip-bad">Not merged<\/span>.*Waiting on you.*<h3>Commit first: your uncommitted changes to notes\.txt are in the way\.<\/h3>.*>Commit and carry on<\/button>/);
+    assert.match(waiting, /<span class="k-chip k-chip-accent k-chip-bad">Not merged<\/span>.*Waiting on you.*<h3>Commit first: your uncommitted changes to notes\.txt are in the way\.<\/h3>.*>Commit and carry on<\/button>/);
     assert.match(page(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'it clashes with main in a.txt', mergeCommit: null, mergedAt: null } })), /k-chip-bad">Not merged<\/span>.*k-box k-box-bad.*>Try again<\/button>/);
     // (merged: every slice of it done. One given a new slice after it was merged is not "Merged" as it stands)
     const allDone = slices.map((one) => ({ ...one, record: record('done') as never }));
@@ -916,7 +920,7 @@ suite('The full layout: chats, agents and knowledge', () => {
     );
     assert.match(drawer, /<div class="q-from"><span class="k-actpill k-act-question">Question<\/span><span class="q-where">v1 · 03<\/span><b>Scrapbook grid<\/b><span>asked 11h ago<\/span><\/div>/);
     assert.match(drawer, /<div class="k-ask-q q-full"><p>Slice &quot;Move collector tests.*folder\.<\/p><p>I rewrote its plan to match what the build found\. What changed in the plan:<\/p><ul><li>8 more files in scope<\/li><li>New check 4: Alembic has exactly one head\.<\/li><\/ul><p>To continue, press &quot;Agree the plan&quot;\.<\/p><\/div>/);
-    assert.match(drawer, /<div class="k-ask-opts"><button type="button" class="k-ask-opt"><kbd>1<\/kbd><span>I&#x27;ve agreed the plan: try it again<\/span><\/button><button type="button" class="k-ask-opt"><kbd>2<\/kbd><span>Keep the original scope: tell me what would have to give<small>Nothing is built meanwhile<\/small><\/span><\/button><\/div>/);
+    assert.match(drawer, /<div class="k-ask-opts" role="radiogroup" aria-label="Lead asks"><button type="button" role="radio" aria-checked="false" class="k-ask-opt"><span class="k-ask-rad" aria-hidden="true"><\/span><span>I&#x27;ve agreed the plan: try it again<\/span><\/button><button type="button" role="radio" aria-checked="false" class="k-ask-opt"><span class="k-ask-rad" aria-hidden="true"><\/span><span>Keep the original scope: tell me what would have to give<small>Nothing is built meanwhile<\/small><\/span><\/button><\/div>/);
     assert.match(drawer, /<label class="q-own-l" for="q-own">Or write your own answer<\/label><div class="k-own q-own"><textarea class="k-input k-ask-own" id="q-own" rows="2" placeholder="Something else…"><\/textarea><button type="button" class="k-btn k-btn-primary" disabled="">Send<\/button><\/div>/);
     assert.match(drawer, /<p class="q-hint">Choosing an answer sends it to Lead straight away\.<\/p>/);
     assert.doesNotMatch(drawer, /k-deck-nav/);
@@ -1675,11 +1679,11 @@ suite('Release is the last step, and pull requests (docs/plans/relay-core.md, ru
 
   test('the milestone\'s page: Ready to release with what will run, its notes and Release; "Not yet" keeps it there, quietly; Released says its version and when', () => {
     const page = (m: PlanMilestone) => renderToStaticMarkup(<MilestonePage milestone={m} entries={entriesOf(plan(m))} actions={{ planMilestone: noop, openChat: noop, build: noop } as never} more={more} onSlice={noop} now={NOW} />);
-    assert.match(page(finished()), /<span class="k-chip k-chip-lg k-chip-accent k-chip-needs">Ready to release<\/span>.*<section class="k-box k-box-needs" aria-label="Its release"><h3>Ready to release<\/h3><p class="rl-muted">Runs npm run release in the project&#x27;s folder\. It can push to GitHub\.<\/p><details class="k-fold"><summary><b>Release notes<\/b><\/summary>.*<\/details><div class="k-line"><button type="button" class="k-btn k-btn-primary">Release<\/button><button type="button" class="k-btn">Not yet<\/button><\/div><\/section>/);
+    assert.match(page(finished()), /<span class="k-chip k-chip-accent k-chip-release">Ready to release<\/span>.*<section class="k-box k-box-release" aria-label="Its release"><h3>Ready to release<\/h3><p class="rl-muted">Runs npm run release in the project&#x27;s folder\. It can push to GitHub\.<\/p><details class="k-fold"><summary><b>Release notes<\/b><\/summary>.*<\/details><div class="k-line"><button type="button" class="k-btn k-btn-primary">Release<\/button><button type="button" class="k-btn">Not yet<\/button><\/div><\/section>/);
     const quiet = page(finished({ notYet: true }));
     assert.match(quiet, /<section class="k-box" aria-label="Its release"><h3>Ready to release<\/h3>.*<button type="button" class="k-btn k-btn-primary">Release<\/button><\/div><\/section>/);
     assert.doesNotMatch(quiet, />Not yet</);
-    assert.match(page(finished({ state: 'released', version: 'v1.4.0', releasedAt: NOW - 120 * MIN })), /<span class="k-chip k-chip-lg k-chip-accent k-chip-done">Released v1\.4\.0<\/span>.*<section class="k-box" aria-label="Its release"><div class="k-line">.*<b>Released v1\.4\.0<\/b><span class="k-hint">2h ago<\/span><\/div><details class="k-fold">/);
+    assert.match(page(finished({ state: 'released', version: 'v1.4.0', releasedAt: NOW - 120 * MIN })), /<span class="k-chip k-chip-accent k-chip-done">Released v1\.4\.0<\/span>.*<section class="k-box" aria-label="Its release"><div class="k-line">.*<b>Released v1\.4\.0<\/b><span class="k-hint">2h ago<\/span><\/div><details class="k-fold">/);
     assert.doesNotMatch(page(milestone()), /Its release/);
   });
 
@@ -1701,7 +1705,7 @@ suite('Release is the last step, and pull requests (docs/plans/relay-core.md, ru
     const put = slice('11-pr.md', 'Export', 'Merging', { record: record('merging', { pullRequest: { number: 7, url: 'https://github.com/owner/project/pull/7', state: 'open' } }) as never });
     const open = entriesOf(plan(milestone({ slices: [put] })))[0];
     assert.deepEqual([standingOf(open), open.group, boardColumnOf(open), needsOf(plan(milestone({ slices: [put] })), undefined)], [{ word: 'Pull request open', tone: 'work' }, 'active', 'progress', []]);
-    assert.match(renderToStaticMarkup(<SlicePage bridge={bridge} entry={open} tab="overview" onTab={noop} act={sliceAct} history={[]} now={NOW} />), /<span class="k-chip k-chip-work">Pull request open<\/span>.*<code class="k-code">github\.com\/owner\/project\/pull\/7<\/code>/);
+    assert.match(renderToStaticMarkup(<SlicePage bridge={bridge} entry={open} tab="overview" onTab={noop} act={sliceAct} history={[]} now={NOW} />), /<span class="k-chip k-chip-work">Pull request open<\/span>.*class="k-disc" aria-expanded="false">.*More details/);
     const closed = slice('11-pr.md', 'Export', 'Failed', { record: record('failed', { reason: 'its pull request #7 was closed without being merged', retry: 'build', pullRequest: { number: 7, url: 'https://github.com/owner/project/pull/7', state: 'closed' }, failure: { owner: 'closed', branch: null, again: '', output: null, tried: [] } }) as never });
     const entry = entriesOf(plan(milestone({ slices: [closed] })))[0];
     const asked: string[] = [];
@@ -1917,8 +1921,8 @@ suite('Stage 5, delivered and in progress: the screens (docs/design/mockups/deli
     assert.match(html, /<section class="k-box rl-done" aria-label="Done"><dl class="k-facts"><div style="display:contents"><dt>Asked<\/dt><dd>I can see the core backend\.<\/dd><\/div><div style="display:contents"><dt>Does now<\/dt><dd>It answers every request\.<\/dd><\/div><div style="display:contents"><dt>Proof<\/dt><dd>3 new tests, all 47 pass · 7 of 7 checks proven · checked by Reviewer and UIDesigner, 2 small fixes made<\/dd><\/div><div style="display:contents"><dt>Where<\/dt><dd>Live in your running product<\/dd><\/div><\/dl>/);
     assert.equal((html.match(/I can see the core backend/g) ?? []).length, 1, 'Asked once, in the card');
     assert.doesNotMatch(html, /k-lede/);
-    // (the commit stays on the page's top line)
-    assert.match(html, /<code class="k-code">3f2a91c<\/code>/);
+    // (the commit is tucked inside More details, not on the top line)
+    assert.match(html, /<span class="k-chip k-chip-done">Done<\/span>.*More details/);
   });
 
   test('Needs you is only decisions (needsOf): a slice to settle (re-plan or stop) is in it; a done slice, seen or not, never is, nor what Relay itself suggests (the tests to set up); there is no work to add', () => {
@@ -1956,7 +1960,7 @@ suite('Stage 5, delivered and in progress: the screens (docs/design/mockups/deli
     const changes = { ...entry('04'), n: '09', slice: { ...entry('04').slice, specPath: '.relay/milestones/v1/09-changes.md', title: 'Changes to Core backend', follows: original.slice.specPath } };
     const all = [original, changes];
     assert.deepEqual(linksOf(original, all).map((link) => [link.kind, link.entry.n]), [['followedBy', '09']]);
-    assert.match(page(original, all), /<span class="k-chip k-chip-done">Done<\/span><span class="k-hint">[^]*?<\/span><button type="button" class="k-btn k-btn-quiet k-btn-sm k-follow">Followed by 09 · Changes to Core backend<span class="codicon codicon-arrow-right" aria-hidden="true"><\/span><\/button><\/div>/);
+    assert.match(page(original, all), /<span class="k-hint">[^]*?<\/span><span class="k-chip k-chip-done">Done<\/span><button type="button" class="k-btn k-btn-quiet k-btn-sm k-follow">Followed by 09 · Changes to Core backend<span class="codicon codicon-arrow-right" aria-hidden="true"><\/span><\/button><\/div>/);
     assert.match(renderToStaticMarkup(<SlicePage bridge={bridge} entry={changes} tab="overview" onTab={noop} act={sliceAct} history={[]} now={NOW} entries={all} />), /k-follow">Follows 01 · Core backend<span class="codicon codicon-arrow-right"/);
   });
 });
@@ -1998,7 +2002,7 @@ suite('Stage 4, proven by tests: the screens (docs/design/mockups/proven-by-test
   test('its Overview box: Needs you after 2 rounds of checking, where they stand, the two buttons and its work; its size as the check badge in its top line', () => {
     const asked: string[] = [];
     const html = renderToStaticMarkup(<SlicePage bridge={bridge} entry={settled()} tab="overview" onTab={noop} act={{ ...sliceAct, replan: (specPath: string) => void asked.push(`replan ${specPath}`), stop: noop } as SliceActions} history={[]} now={NOW} />);
-    assert.match(html, /<span class="k-hint">Foundation · slice 04 <span class="k-check k-check-normal" title="Normal check: its reviewers read the change"><span class="k-check-bars" aria-hidden="true"><i class="on"><\/i><i class="on"><\/i><i><\/i><i><\/i><\/span>Normal check<\/span> <code class="k-code">milestone\/v1<\/code>/);
+    assert.match(html, /<span class="k-hint">Foundation · slice 04 <span class="k-check k-check-normal" title="Normal check: its reviewers read the change"><span class="k-check-bars" aria-hidden="true"><i class="on"><\/i><i class="on"><\/i><i><\/i><i><\/i><\/span>Normal check<\/span><\/span>/);
     assert.match(html, /<span class="k-chip k-chip-needs">Needs you<\/span>/);
     assert.match(html, /<section class="k-box k-box-needs rl-failure"><div class="k-line"><span class="k-chip k-chip-accent k-chip-needs">Needs you<\/span><span class="k-hint">after 2 rounds of checking<\/span><\/div><h3>Two rounds of checking were not enough\.<\/h3>/);
     assert.match(html, /<span>Where they stand<\/span><\/div><div class="rl-tried-row"><b>Reviewer still wants<\/b>.*?Save the draft at most once every 300 ms\..*?<b>Coder says<\/b>/);
@@ -2016,7 +2020,7 @@ suite('Stage 4, proven by tests: the screens (docs/design/mockups/proven-by-test
     // (what needs the owner there is only its slices: nothing of the project's own)
     assert.deepEqual(needsOf(without, undefined).filter((need) => need.about !== 'slice'), []);
     const notProven = entriesOf(plan(milestone({ slices: [slice('09-dark.md', 'Dark mode', 'Build', { record: record('building', { tier: 'normal', notProven: true }) as never, checkSize: 'normal' })] })))[0];
-    assert.match(renderToStaticMarkup(<SlicePage bridge={bridge} entry={notProven} tab="overview" onTab={noop} act={sliceAct as SliceActions} history={[]} now={NOW} />), /<span class="k-hint">Foundation · slice 09 <span class="k-check k-check-normal"[^>]*>.*?Normal check<\/span> · not proven by tests /);
+    assert.match(renderToStaticMarkup(<SlicePage bridge={bridge} entry={notProven} tab="overview" onTab={noop} act={sliceAct as SliceActions} history={[]} now={NOW} />), /<span class="k-hint">Foundation · slice 09 <span class="k-check k-check-normal"[^>]*>.*?Normal check<\/span> · not proven by tests<\/span>/);
   });
 
   test('the size of a check is one badge, its own outlined look with a bar a step: on the Board\'s card beside its number, as on the slice\'s page; none when it is not known', () => {
@@ -2832,13 +2836,14 @@ suite('Spatial Focus kit primitives, responsive desktop/mobile frame, and Esc la
     };
   }
 
-  function makeShellTestBridge() {
-    const samplePlan = plan();
+  function makeShellTestBridge(extra: { plan?: Plan; dashboard?: Partial<Dashboard>; requests?: string[] } = {}) {
+    const samplePlan = extra.plan ?? plan();
     const views: Record<string, unknown> = {
       plan: samplePlan,
       dashboard: {
         needsYou: [{ kind: 'answer', text: 'Pick?', question: 'Keep strip per project?', own: true, agent: 'Coder', sessionId: 's-q', chatId: 's-q', runId: 'r-q', questionId: 'q1', gateId: null, at: NOW - MIN, options: [{ id: 'a', label: 'Yes' }] }],
         yourTurn: [], now: [], recent: [], usage: [],
+        ...extra.dashboard,
       },
       proposals: [],
       sessions: [{ id: 'lead-1', agentName: 'Lead', runnerKind: 'claude', runnerSessionId: 'r1', worktreeId: null, parentSessionId: null, dispatchId: null, state: 'idle', cwd: '/w', runner: null, baseTree: null, createdAt: NOW, updatedAt: NOW, doneAt: null, project: true }],
@@ -2854,6 +2859,7 @@ suite('Spatial Focus kit primitives, responsive desktop/mobile frame, and Esc la
     };
     const b = {
       request: async (name: string) => {
+        extra.requests?.push(name);
         if (name === 'session.transcript') {
           return { ok: true, value: { session: { id: 'lead-1', agentName: 'Lead', runnerKind: 'claude', runnerSessionId: 'r1', worktreeId: null, parentSessionId: null, dispatchId: null, state: 'idle', cwd: '/w', runner: null, baseTree: null, createdAt: NOW, updatedAt: NOW, doneAt: null }, turns: [], items: [], draft: '', nextBefore: null } };
         }
@@ -3159,6 +3165,358 @@ suite('Spatial Focus kit primitives, responsive desktop/mobile frame, and Esc la
       });
       delete dom.win.relayApp;
       registerHostAdapter(null);
+      dom.restore();
+    }
+  });
+
+  const flush = async () => {
+    for (let i = 0; i < 6; i++) {
+      await Promise.resolve();
+    }
+  };
+  const click = (n: any) => n.dispatchEvent({ type: 'click', bubbles: true, cancelable: true, button: 0 });
+
+  test('Needs page (needs-page-spatial): hairline left-accent cards, keptSentNeeds filtering decrements header count, and clean empty state', async () => {
+    const dom = createSpatialDom(1440, 900);
+    registerHostAdapter({ kind: 'web', platformLabel: 'this server', capabilities: buildCapabilities('web'), isStandaloneApp: true });
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { createRoot } = require('react-dom/client') as { createRoot: typeof CreateRootFn };
+    const root: Root = createRoot(dom.container as unknown as Element);
+    const reqs: string[] = [];
+    const oneQuestionBridge = makeShellTestBridge({
+      plan: plan(milestone({ slices: [slices[0], slices[3]] })),
+      requests: reqs,
+    });
+    try {
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/p/p1/needs']}>
+            <RelayRoot bridge={oneQuestionBridge} projectId="p1" />
+          </MemoryRouter>,
+        );
+        await flush();
+      });
+      assert.ok(dom.container.querySelector('.k-acards'), 'renders vertical stack .k-acards');
+      assert.equal(dom.container.findAll((n) => n.matches('.k-acard')).length, 1, 'one left-accent card before answering');
+      assert.ok(dom.container.textContent.includes('1 thing only you can decide'), 'header count matches unfiltered cards');
+      const qCard = dom.container.querySelector('.k-acard');
+      assert.ok(qCard, 'question card present');
+      await act(async () => {
+        click(qCard);
+        await flush();
+      });
+      const answerBtn = dom.container.findAll((n) => n.matches('[role="radio"]') && n.textContent.includes('Yes'))[0];
+      assert.ok(answerBtn, 'plain-English answer radio option present inside QuestionDrawer');
+      await act(async () => {
+        click(answerBtn);
+        await flush();
+      });
+      assert.ok(reqs.includes('session.answer'), 'answer dispatched');
+      assert.equal(dom.container.findAll((n) => n.matches('.k-acard')).length, 0, 'answered card removed via keptSentNeeds');
+      assert.ok(dom.container.textContent.includes('Nothing needs you right now'), 'empty state shown when zero cards remain');
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      registerHostAdapter(null);
+      dom.restore();
+    }
+  });
+
+  test('Slice and Milestone drawers (slice-and-milestone-drawers): SlicePage header hierarchy, More details toggle, MilestonePage Dependency graph & Release box, and mobile footer portal', async () => {
+    const dom = createSpatialDom(1440, 900);
+    registerHostAdapter({ kind: 'web', platformLabel: 'this server', capabilities: buildCapabilities('web'), isStandaloneApp: true });
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { createRoot } = require('react-dom/client') as { createRoot: typeof CreateRootFn };
+    const root: Root = createRoot(dom.container as unknown as Element);
+    const richSlice = entriesOf(
+      plan(
+        milestone({
+          slices: [
+            slice('01-core.md', 'Core backend', 'Done · merged into milestone/v1 as 3f2a91c', {
+              needs: ['.relay/milestones/v1/00-init.md'],
+              record: record('done', {
+                mergeCommit: '3f2a91c',
+                mergedInto: 'milestone/v1',
+                mergedAt: NOW - 10 * MIN,
+                pullRequest: { number: 7, url: 'https://github.com/owner/project/pull/7', state: 'merged' },
+              }) as never,
+            }),
+          ],
+        }),
+      ),
+    )[0];
+    try {
+      await act(async () => {
+        root.render(
+          <SlicePage
+            bridge={makeShellTestBridge()}
+            entry={richSlice}
+            tab="overview"
+            onTab={noop}
+            act={{ openChat: noop, build: noop, retry: noop, stop: noop, replan: noop, seen: noop } as never}
+            history={[]}
+            now={NOW}
+          />,
+        );
+        await flush();
+      });
+      const disc = dom.container.findAll((n: any) => n.className === 'k-disc' && n.textContent.includes('More details'))[0];
+      assert.ok(disc, 'More details disclosure rendered');
+      assert.equal(disc.getAttribute('aria-expanded'), 'false', 'starts closed so technical facts do not clutter header');
+      assert.ok(!dom.container.textContent.includes('github.com/owner/project/pull/7'), 'PR URL hidden before opening More details');
+      await act(async () => {
+        click(disc);
+        await flush();
+      });
+      assert.equal(disc.getAttribute('aria-expanded'), 'true', 'disclosure opens on click');
+      assert.ok(dom.container.querySelector('.k-kv'), 'KeyValue table rendered inside More details');
+      assert.ok(dom.container.textContent.includes('github.com/owner/project/pull/7'), 'PR URL visible inside More details');
+      assert.ok(dom.container.textContent.includes('3f2a91c'), 'merge commit visible inside More details');
+      assert.ok(dom.container.textContent.includes('.relay/milestones/v1/01-core.md'), 'plan path visible inside More details');
+
+      const depsDisc = dom.container.findAll((n) => n.className === 'k-disc' && n.textContent.includes('Dependency graph'))[0];
+      assert.equal(depsDisc, undefined, 'no Dependency graph on SlicePage');
+
+      // MilestonePage: ReleaseBox teal card + closed Dependency graph & More details disclosures open on click
+      const relMilestone = milestone({
+        slices: slices.map((one, idx) => ({ ...one, ...(idx === 1 ? { needs: [slices[0].specPath] } : {}), record: record('done') as never })),
+        record: { branch: 'milestone/v1', baseBranch: 'main', state: 'done', reason: null, mergeCommit: 'abc1234', mergedAt: NOW - 5 * MIN },
+        release: { command: 'npm run release', notes: '## New\n- Release v1', version: null, state: 'ready', releasedAt: null, output: null, found: null, safe: null, already: null, canRetry: false, canFix: false, canReset: false, why: null, notYet: false } as never,
+      });
+      await act(async () => {
+        root.render(
+          <MilestonePage
+            milestone={relMilestone}
+            entries={entriesOf(plan(relMilestone))}
+            actions={{ planMilestone: noop, openChat: noop, build: noop } as never}
+            more={{ retry: noop, retryMilestone: noop, commitFirst: noop, release: noop, notYetRelease: noop } as never}
+            onSlice={noop}
+            now={NOW}
+          />,
+        );
+        await flush();
+      });
+      assert.ok(dom.container.querySelector('.k-box-release'), 'Milestone ReleaseBox uses .k-box-release');
+      assert.ok(dom.container.querySelector('.k-chip-release'), 'Milestone standing uses .k-chip-release');
+      const mDepsDisc = dom.container.findAll((n) => n.className === 'k-disc' && n.textContent.includes('Dependency graph'))[0];
+      const mMoreDisc = dom.container.findAll((n) => n.className === 'k-disc' && n.textContent.includes('More details'))[0];
+      assert.ok(mDepsDisc && mMoreDisc, 'MilestonePage renders Dependency graph and More details disclosures');
+      assert.equal(mMoreDisc.getAttribute('aria-expanded'), 'false', 'Milestone More details starts closed');
+      await act(async () => {
+        click(mDepsDisc);
+        click(mMoreDisc);
+        await flush();
+      });
+      assert.equal(mDepsDisc.getAttribute('aria-expanded'), 'true', 'Dependency graph opens on click');
+      assert.equal(mMoreDisc.getAttribute('aria-expanded'), 'true', 'Milestone More details opens on click');
+      assert.ok(dom.container.textContent.includes('milestone/v1'), 'Milestone branch revealed inside More details');
+
+      // Mobile SlideOver footer portal check at 390px
+      const mobileDom = createSpatialDom(390, 844);
+      const mobileRoot: Root = createRoot(mobileDom.container as unknown as Element);
+      try {
+        await act(async () => {
+          mobileRoot.render(
+            <MemoryRouter initialEntries={['/p/p1/roadmap?slice=.relay%2Fmilestones%2Fv1%2F04-prompts.md']}>
+              <RelayRoot bridge={makeShellTestBridge()} projectId="p1" />
+            </MemoryRouter>,
+          );
+          await flush();
+        });
+        const foot = mobileDom.container.querySelector('.k-slide-foot');
+        assert.ok(foot, 'mobile SlideOver renders .k-slide-foot');
+        assert.ok(foot!.textContent.includes('Build'), 'mobile footer receives primary Build action');
+      } finally {
+        await act(async () => {
+          mobileRoot.unmount();
+        });
+        mobileDom.restore();
+      }
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      registerHostAdapter(null);
+      dom.restore();
+    }
+  });
+
+  test('Question deck drawer (question-deck-drawer): deck dots, radio rows, preserving custom answer across dot jumps, and mobile thumb footer', async () => {
+    const dom = createSpatialDom(390, 844);
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { createRoot } = require('react-dom/client') as { createRoot: typeof CreateRootFn };
+    const root: Root = createRoot(dom.container as unknown as Element);
+    const sent: Record<string, unknown>[] = [];
+    const deckQuestion = {
+      key: 'deck-test',
+      who: 'Lead',
+      where: 'v1 · 03',
+      title: 'Two questions',
+      at: NOW - 5 * MIN,
+      kind: 'question',
+      deck: {
+        key: 'deck-test',
+        who: 'Lead',
+        questions: [
+          { id: 'q1', text: 'First question?', options: [{ id: 'o1', label: 'Option A' }] },
+          { id: 'q2', text: 'Second question?', options: [{ id: 'o2', label: 'Option B' }] },
+        ],
+        send: async (answers: any) => {
+          sent.push(answers);
+          return true;
+        },
+      },
+    };
+    try {
+      await act(async () => {
+        root.render(<QuestionDrawer question={deckQuestion as never} now={NOW} onClose={noop} onSent={noop} />);
+        await flush();
+      });
+      const dotsBox = dom.container.querySelector('.deck-dots');
+      const dots = dotsBox ? dotsBox.findAll((n) => n.tagName === 'BUTTON') : [];
+      assert.equal(dots.length, 2, '2 question dots rendered');
+      assert.equal(dots[0].getAttribute('aria-current'), 'step', 'first dot active');
+      assert.equal(dom.container.findAll((n) => n.matches('[role="radio"]')).filter((n) => Boolean(n.querySelector('.k-ask-rad'))).length, 1, 'radio ring rendered inside role=radio button');
+      const foot = dom.container.querySelector('.k-slide-foot');
+      assert.ok(foot?.textContent.includes('Not now'), 'mobile footer has Not now');
+      assert.ok(foot?.textContent.includes('Skip'), 'mobile footer has Skip when unanswered');
+
+      // Type custom text into q1 textarea, then click dot 2 directly -> custom text must be saved on review screen
+      const input = dom.container.querySelector('[id="q-own"]') as any;
+      assert.ok(input, 'deck custom input present');
+      await act(async () => {
+        input.attachEvent = noop;
+        input.detachEvent = noop;
+        input.focus();
+        input.dispatchEvent({ type: 'focusin', bubbles: true });
+        const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set;
+        if (setter) {
+          setter.call(input, 'Keep drafts locally');
+        } else {
+          input.value = 'Keep drafts locally';
+        }
+        input.dispatchEvent({ type: 'input', bubbles: true });
+        input.dispatchEvent({ type: 'keyup', bubbles: true });
+        input.dispatchEvent({ type: 'change', bubbles: true });
+        await flush();
+      });
+      await act(async () => {
+        click(dots[1]);
+        await flush();
+      });
+      assert.equal(dots[1].getAttribute('aria-current'), 'step', 'dot jump moves to second question');
+      const skipBtn = foot!.findAll((n) => n.tagName === 'BUTTON' && n.textContent === 'Skip')[0];
+      assert.ok(skipBtn, 'Skip button present in mobile footer on second question');
+      await act(async () => {
+        click(skipBtn);
+        await flush();
+      });
+      assert.ok(dom.container.textContent.includes('Keep drafts locally'), 'typed answer preserved across dot jump onto review step');
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      dom.restore();
+    }
+  });
+
+  test('Viewer, Modals and AllHome parity (viewer-modals-allhome-parity): FileModal grabber, AddProjectModal tab order, Remove drawer auto sheet, and AllHome hairline list', () => {
+    const fileHtml = renderToStaticMarkup(<FileModal bridge={makeShellTestBridge()} path="README.md" onFile={noop} onClose={noop} />);
+    assert.match(fileHtml, /class="k-fmodal".*class="k-slide-grab"/);
+
+    const addHtml = renderToStaticMarkup(<AddProjectModal onClose={noop} onSelectFolder={noop} onCloned={noop} />);
+    assert.match(addHtml, /class="k-dialog rl-addm"[^>]*>.*?class="k-slide-grab"/);
+    assert.match(addHtml, /A folder on the server.*Clone from git/, 'server folder option precedes clone option in SegControl');
+    assert.doesNotMatch(addHtml, /style="/, 'no inline styles in AddProjectModal');
+
+    const removeHtml = renderToStaticMarkup(
+      <RemoveChoices
+        view={{
+          name: 'relay',
+          folder: '/w/relay',
+          branch: 'main',
+          kept: '~/.relay/projects/p1',
+          milestones: 1,
+          slices: 2,
+          merged: 1,
+          chats: 1,
+          knowledge: 0,
+          backups: 0,
+          unfinished: [],
+          sizes: { store: 0, records: 0, backups: 0, logs: 0, copies: 0, data: 0, total: 0 },
+        }}
+        onClose={noop}
+        onGo={noop}
+      />,
+    );
+    assert.match(removeHtml, /class="k-slide k-slide-auto" role="dialog" aria-label="Remove relay from Relay"/);
+
+    const allHtml = renderToStaticMarkup(
+      <AllHome
+        rows={[
+          { id: 'p1', name: 'active-proj', root: '/w/active', up: true, needs: 1, working: 1, problem: null },
+          { id: 'p2', name: 'idle-proj', root: '/w/idle', up: true, needs: 0, working: 0, problem: null },
+          { id: 'p3', name: 'broken-proj', root: '/w/broken', up: false, needs: 0, working: 0, problem: 'crash' },
+        ]}
+        feedback={{ ask: noop, say: noop, fail: noop, confirm: async () => false } as never}
+        now={NOW}
+        onOpen={noop}
+        onAdd={noop}
+      />,
+    );
+    assert.match(allHtml, /<h1 class="k-page-title">Home<\/h1>.*Add project<\/button>/);
+    assert.equal((allHtml.match(/class="k-row"/g) ?? []).length, 3, 'single-column hairline .k-row per project');
+    assert.doesNotMatch(allHtml, /k-pcards|k-pcard/, 'no dense card grid on AllHome');
+    assert.doesNotMatch(allHtml, /k-mark-done/, 'active/idle/problem projects do not render done checkmark on AllHome');
+  });
+
+  test('CommandBar keyboard flow: ArrowDown updates aria-activedescendant, Enter invokes selected command, Escape closes and stops propagation', async () => {
+    const dom = createSpatialDom(1440, 900);
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { createRoot } = require('react-dom/client') as { createRoot: typeof CreateRootFn };
+    const root: Root = createRoot(dom.container as unknown as Element);
+    const ran: string[] = [];
+    let closed = 0;
+    let bubbledEsc = 0;
+    dom.container.addEventListener('keydown', (e: any) => {
+      if (e.key === 'Escape') {
+        bubbledEsc += 1;
+      }
+    });
+    const cmds = [
+      { label: 'First', hint: 'Go to', icon: 'map', run: () => void ran.push('first') },
+      { label: 'Second', hint: 'Go to', icon: 'bell', run: () => void ran.push('second') },
+    ];
+    try {
+      await act(async () => {
+        root.render(<CommandBar open commands={cmds} onClose={() => void (closed += 1)} />);
+        await flush();
+      });
+      const input = dom.container.querySelector('[id="relay-command"]');
+      assert.ok(input, 'command input mounted');
+      assert.equal(input!.getAttribute('aria-activedescendant'), 'relay-cmd-0');
+      await act(async () => {
+        input!.dispatchEvent({ type: 'keydown', key: 'ArrowDown', bubbles: true });
+        await flush();
+      });
+      assert.equal(input!.getAttribute('aria-activedescendant'), 'relay-cmd-1');
+      await act(async () => {
+        input!.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true });
+        await flush();
+      });
+      assert.equal(closed, 1, 'Escape calls onClose');
+      assert.equal(bubbledEsc, 0, 'Escape stops propagation');
+      await act(async () => {
+        input!.dispatchEvent({ type: 'keydown', key: 'Enter', bubbles: true });
+        await flush();
+      });
+      assert.deepEqual(ran, ['second'], 'Enter runs active second command');
+      assert.equal(closed, 2, 'Enter closes command bar');
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
       dom.restore();
     }
   });

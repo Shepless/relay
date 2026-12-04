@@ -21,8 +21,13 @@ export function RemoveDrawer({ bridge, name, onClose, onDone }: { bridge: Bridge
   return view ? (
     <RemoveChoices view={view} problem={problem} onClose={onClose} onGo={(work, data, typed) => bridge.host('host.project.remove', { work, data, name: typed }).then((answer) => (!answer.ok ? setProblem(answer.error.issues[0] ?? 'It could not be removed.') : answer.value.problem ? setProblem(answer.value.problem) : onDone(answer.value.said ?? `${view.name} was removed from Relay.`)))} />
   ) : (
-    <SlideOver label={`Remove ${name} from Relay`} onClose={onClose}>
-      {() => <p className="k-hint">{problem ?? 'Reading what removing it would do…'}</p>}
+    <SlideOver label={`Remove ${name} from Relay`} auto onClose={onClose}>
+      {(slots) => (
+        <>
+          {slots.title ? createPortal(<h2>Remove {name} from Relay</h2>, slots.title) : null}
+          <p className="k-hint">{problem ?? 'Reading what removing it would do…'}</p>
+        </>
+      )}
     </SlideOver>
   );
 }
@@ -109,7 +114,7 @@ export function RemoveChoices({ view, problem, onClose, onGo, initial }: { view:
     </>
   );
   return (
-    <SlideOver label={`Remove ${view.name} from Relay`} onClose={onClose} foot={foot}>
+    <SlideOver label={`Remove ${view.name} from Relay`} auto onClose={onClose} foot={foot}>
       {(slots) => (
         <>
           {slots.title ? createPortal(<h2>Remove {view.name} from Relay</h2>, slots.title) : null}

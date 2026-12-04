@@ -1677,11 +1677,12 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     switch (route.section) {
       case 'lead':
         return renderLeadOrAll(pid);
-      case 'needs':
+      case 'needs': {
+        const visibleActions = projectActions.filter((action) => !keptSentNeeds.includes(sentKeyOf(action)));
         return (
           <div className="sf-col">
             <PageTitle>Needs you</PageTitle>
-            <About where={projectActions.length ? `${projectActions.length} thing${projectActions.length === 1 ? '' : 's'} only you can decide` : 'Nothing needs you right now'} />
+            <About where={visibleActions.length ? `${visibleActions.length} thing${visibleActions.length === 1 ? '' : 's'} only you can decide` : 'Nothing needs you right now'} />
             <ActionCards
               actions={projectActions}
               projectId={pid}
@@ -1693,6 +1694,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
             <Hint>Needs you holds only questions, releases, usage limits and failures Relay could not settle. Relay’s own suggestions stay in the conversation.</Hint>
           </div>
         );
+      }
       case 'preview':
         if (route.preview.page === 'log') {
           return <LogView bridge={bridge} />;
@@ -2149,12 +2151,13 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         <SlideOver
           key={panelOf.kind === 'slice' ? panelOf.specPath : panelOf.kind === 'milestone' ? panelOf.id : panelOf.kind === 'commit' ? panelOf.hash : panelOf.key}
           label={DETAIL_LABEL[panelOf.kind]}
+          footActions={narrow}
           onClose={closeDrawer}
         >
           {(slots) => (
             <InsideRelay.Provider
               value={{
-                actions: slots.actions,
+                actions: narrow ? slots.foot : slots.actions,
                 title: slots.title,
                 openAgent: (name) => navigateToRoute({ kind: 'agents', agents: name ? { view: 'edit', name } : { view: 'new' } }),
                 openFile: openFileInside,

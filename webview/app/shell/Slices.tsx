@@ -1,11 +1,11 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import type { Work, WorkNode } from '../../../src/shared/contracts/dashboard';
-import type { ActivityEntry, ActivityKind, ActivityPart, Failure, SentBack, SliceEvent, SliceKnowledge, SliceStep } from '../../../src/shared/contracts/slices';
+import { CHECK_WORD, type ActivityEntry, type ActivityKind, type ActivityPart, type Failure, type SentBack, type SliceEvent, type SliceKnowledge, type SliceStep } from '../../../src/shared/contracts/slices';
 import type { Bridge, HostResult } from '../bridge';
 import { useView } from '../views';
 import { Button } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, Changes, ChatCard, CheckBadge, Choices, Code, ConfirmDialog, Delta, Empty, Facts, FileRow, GoHead, Hint, Label, NowLine, PaneBar, Row, Spinner, StepGroup, StepGroups, Switch } from '../kit';
+import { About, BarActions, Changes, ChatCard, CheckBadge, Choices, Code, ConfirmDialog, Delta, Disclosure, Empty, Facts, FileRow, GoHead, Hint, KeyValue, Label, NowLine, PaneBar, Row, Spinner, StepGroup, StepGroups, Switch } from '../kit';
 import type { SliceChanges } from '../../../src/shared/contracts/git';
 import { JobGit } from '../next/GitPanel';
 import { Markdown } from '../Markdown';
@@ -444,7 +444,7 @@ function SliceQuestion({ bridge, entry }: { bridge: Bridge; entry: SliceEntry })
   );
 }
 
-function Waiting({ bridge, entry, act, reverted }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; /** A slice reverts it (being built, or in): its Revert is not offered again. */ reverted?: boolean }) {
+function Waiting({ bridge, entry, act, reverted, alertsOnly, skipAlerts }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; /** A slice reverts it (being built, or in): its Revert is not offered again. */ reverted?: boolean; /** Only render alerts (question / failure) above tabs. */ alertsOnly?: boolean; /** Skip alerts already rendered above tabs. */ skipAlerts?: boolean }) {
   const { slice, phase } = entry;
   // (the chat of whoever works on it, or last had something to show: the engine's one rule, `workChat`. None: no button)
   const work = slice.record?.workChat ?? null;
@@ -452,10 +452,10 @@ function Waiting({ bridge, entry, act, reverted }: { bridge: Bridge; entry: Slic
   const unmet = (slice.checks ?? []).filter((check) => check.status === 'not-met' || check.status === 'unknown');
   // (asked something by its own job: that comes before anything its record says, even "failed")
   if (entry.question && phase !== 'done') {
-    return <SliceQuestion bridge={bridge} entry={entry} />;
+    return skipAlerts ? null : <SliceQuestion bridge={bridge} entry={entry} />;
   }
   if (phase === 'failed') {
-    return (
+    return skipAlerts ? null : (
       <>
         <h2 className="rl-s">Waiting on you</h2>
         <FailureCard
@@ -481,6 +481,9 @@ function Waiting({ bridge, entry, act, reverted }: { bridge: Bridge; entry: Slic
         </FailureCard>
       </>
     );
+  }
+  if (alertsOnly) {
+    return null;
   }
   if (phase === 'stopped') {
     return (
@@ -592,16 +595,30 @@ export function RevertDialog({ title, restoreAt, onAnswer }: { title: string; /*
   );
 }
 
-/** Overview: what waits on the owner (or how it stands), what sent it back while it is worked on, and its plan as written. */
-function Overview({ bridge, entry, act, reverted, checks }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; reverted?: boolean; /** Its checks are shown here (a slice with no Evidence tab, `hasEvidenceTab`). */ checks?: boolean }) {
-  const { slice, phase } = entry;
+/** Overview: what waits on the owner (or how it stands), what sent it back while it is worked on, its plan as written, and technical details behind More details. */
+function Overview({ bridge, entry, act, now, reverted, checks }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; now: number; reverted?: boolean; /** Its checks are shown here (a slice with no Evidence tab, `hasEvidenceTab`). */ checks?: boolean }) {
+  const { slice, milestone, phase } = entry;
+  const details: [string, ReactNode][] = [
+    ['Check size', slice.checkSize ? `${CHECK_WORD[slice.checkSize]} check` : 'Not sized'],
+    ['Depends on', slice.needs.length ? (slice.blockedOn.length ? `${slice.blockedOn.join(', ')} (waiting)` : `${slice.needs.length} slice${slice.needs.length === 1 ? '' : 's'} (done)`) : 'Nothing'],
+    ['Branch', milestone.record?.branch ? <Code>{milestone.record.branch}</Code> : 'Direct to your branch'],
+    ['Started', slice.record?.createdAt ? agoOf(slice.record.createdAt, now) : 'Not yet'],
+    ...(slice.record?.mergedAt ? [['Merged', `${agoOf(slice.record.mergedAt, now)}${slice.record.mergeCommit ? ` · ${slice.record.mergeCommit}` : ''}`] as [string, ReactNode]] : []),
+    ...(slice.record?.pullRequest?.url ? [['Pull request', <Code>{slice.record.pullRequest.url.replace(/^https?:\/\//, '')}</Code>] as [string, ReactNode]] : []),
+    ['Plan file', <Code>{slice.specPath}</Code>],
+  ];
   return (
     <>
-      <Waiting bridge={bridge} entry={entry} act={act} reverted={reverted} />
+      <Waiting bridge={bridge} entry={entry} act={act} reverted={reverted} skipAlerts />
       {/* (while it is worked on: each time it was sent back, and what for. Once done, that is in its History) */}
       {phase !== 'done' ? <SentBackList entry={entry} /> : null}
       {/* (the plan: the whole file one click away, then its checks where they are not on Evidence, then its tasks. It is changed by talking to Lead: "Review plan", in the bar) */}
       {slice.hasSpec ? <PlanLists entry={entry} act={act} checks={checks} /> : <p className="k-empty">Its plan is not written yet.</p>}
+      <div>
+        <Disclosure label="More details">
+          <KeyValue rows={details} />
+        </Disclosure>
+      </div>
     </>
   );
 }
@@ -1576,9 +1593,10 @@ export function SlicePage({ bridge, entry, tab: asked, onTab, act, history, now:
       act.seen?.(slice.specPath);
     }
   }, [slice.specPath, unseen]);
+  const heading = slice.reverts ? `Revert: ${slice.title.replace(/^Revert\s+/, '')}` : slice.title;
   return (
     <>
-      <PageTitle>{slice.reverts ? `Revert: ${slice.title.replace(/^Revert\s+/, '')}` : slice.title}</PageTitle>
+      <PageTitle>{`Slice · ${tagOf(milestone)} · ${entry.n}`}</PageTitle>
       {/* (its buttons are all in the bar, on every tab: its chat, Build when it can be built. No More menu (the owner,
           2026-11-28): a build is stopped from the Board or its chat, and a slice is taken out by asking Lead) */}
       <ActionBar>
@@ -1595,19 +1613,16 @@ export function SlicePage({ bridge, entry, tab: asked, onTab, act, history, now:
         />
       </ActionBar>
       <About
-        // (where it belongs, then how it stands in the same word and colour as its row in every list: one reading, standingOf)
+        // (where it belongs, then status chip, then 22/19px title, then outcome: Approach B header hierarchy)
         where={
           <>
-            {/* (the check's size, as the one badge the Board and the Roadmap show too; a project with no tests says so: decision 9) */}
             {milestone.title} · slice {entry.n}
             {slice.checkSize ? <> <CheckBadge size={slice.checkSize} /></> : null}
             {slice.record?.notProven ? ' · not proven by tests' : ''}
-            {/* (in a project that opens pull requests instead of merging: which one, as its address) */}
-            {slice.record?.pullRequest?.url ? <> · <code className="k-code">{slice.record.pullRequest.url.replace(/^https?:\/\//, '')}</code></> : null} {milestone.record ? <code className="k-code">{milestone.record.branch}</code> : null} {slice.record?.mergeCommit ? <code className="k-code">{slice.record.mergeCommit}</code> : null}
           </>
         }
         chip={<span className={`k-chip${stands.tone === 'quiet' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>}
-        // (its name is in the page's bar, which stays in sight: not said again here, the owner 2026-11-29)
+        heading={heading}
         // (the slice it follows or reverts, and those that follow or revert it: a quiet link each, on both pages)
         after={links.map((link) => (
           <Button key={`${link.kind}:${link.entry.slice.specPath}`} to size="sm" className="k-follow" onClick={() => onSlice?.(link.entry.slice.specPath)}>
@@ -1631,6 +1646,7 @@ export function SlicePage({ bridge, entry, tab: asked, onTab, act, history, now:
           ) : null}
         </>
       )}
+      <Waiting bridge={bridge} entry={entry} act={act} alertsOnly />
       <div className="k-tabs" role="tablist">
         {tabs.map(([id, label]) => (
           <button type="button" key={id} role="tab" className="k-tab" aria-selected={tab === id} onClick={() => onTab(id)}>
@@ -1638,26 +1654,22 @@ export function SlicePage({ bridge, entry, tab: asked, onTab, act, history, now:
           </button>
         ))}
       </div>
-      {tab === 'overview' ? <Overview bridge={bridge} entry={entry} act={act} reverted={links.some((link) => link.kind === 'revertedBy')} checks={!hasEvidenceTab(slice, coreProject)} /> : null}
+      {tab === 'overview' ? <Overview bridge={bridge} entry={entry} act={act} now={now} reverted={links.some((link) => link.kind === 'revertedBy')} checks={!hasEvidenceTab(slice, coreProject)} /> : null}
       {tab === 'evidence' ? <EvidenceTab entry={entry} act={act} now={now} /> : null}
       {tab === 'changes' ? <ChangesTab bridge={bridge} entry={entry} act={act} /> : null}
       {/* (Steps: what happened to it, grouped by its steps, the one it is in open) */}
       {tab === 'steps' ? <StepsTab bridge={bridge} entry={entry} act={act} now={now} focus={focus} /> : null}
       {tab === 'knowledge' ? <KnowledgeTab bridge={bridge} entry={entry} act={act} now={now} /> : null}
-      {/* (Git: where it merges, then where its work is in git, each part a panel) */}
+      {/* (Git: where it merges, then where its work is in git, flat hairline rows) */}
       {tab === 'git' ? (
         <div className="k-stack">
-          <Panel title="Where it merges" open>
-            <div className="git-body">
-              <Facts
-                rows={[
-                  // (a milestone branch only for one left by an earlier version: it is brought into the project as it is)
-                  ['Merges into', milestone.record ? <><Code>{milestone.record.branch}</Code>, then <Code>{milestone.record.baseBranch ?? 'your branch'}</Code></> : 'Your project, once it is proven'],
-                  ['Merged', slice.record?.mergeCommit ? <>Into <Code>{slice.record.mergedInto ?? 'your branch'}</Code> as <Code>{slice.record.mergeCommit}</Code></> : phase === 'done' ? 'Yes' : 'Not yet'],
-                ]}
-              />
-            </div>
-          </Panel>
+          <KeyValue
+            rows={[
+              // (a milestone branch only for one left by an earlier version: it is brought into the project as it is)
+              ['Merges into', milestone.record ? <><Code>{milestone.record.branch}</Code>, then <Code>{milestone.record.baseBranch ?? 'your branch'}</Code></> : 'Your project, once it is proven'],
+              ['Merged', slice.record?.mergeCommit ? <>Into <Code>{slice.record.mergedInto ?? 'your branch'}</Code> as <Code>{slice.record.mergeCommit}</Code></> : phase === 'done' ? 'Yes' : 'Not yet'],
+            ]}
+          />
           {runId ? <JobGit bridge={bridge} runId={runId} now={now} /> : <p className="rl-muted">It has no branch or build copy yet: they are made when it is built.</p>}
         </div>
       ) : null}

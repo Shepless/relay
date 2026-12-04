@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, SlideOver } from '../kit';
 import { DISMISS } from '../../../src/shared/needs';
@@ -86,7 +86,7 @@ export function QuestionDrawer({ question, projectId, now: given, onClose, onSen
   const at = atOf(question);
   const targetProjectId = question.project?.id ?? projectId;
   return (
-    <SlideOver label="Question" onClose={onClose}>
+    <SlideOver label="Question" footActions onClose={onClose}>
       {(slots) => (
         <>
           {slots.title ? createPortal(<h2>{many ? `${question.deck?.questions.length} questions from ${who}` : `Question from ${who}`}</h2>, slots.title) : null}
@@ -105,11 +105,11 @@ export function QuestionDrawer({ question, projectId, now: given, onClose, onSen
             {at ? <span>asked {agoOf(at, now)}</span> : null}
           </div>
           {many && question.deck ? (
-            <DeckAsked deck={question.deck} projectId={targetProjectId} onSent={onSent} />
+            <DeckAsked deck={question.deck} projectId={targetProjectId} footSlot={slots.foot} onClose={onClose} onSent={onSent} />
           ) : question.ask ? (
-            <OneAsked ask={question.ask} projectId={targetProjectId} onSent={onSent} />
+            <OneAsked ask={question.ask} projectId={targetProjectId} footSlot={slots.foot} onClose={onClose} onSent={onSent} />
           ) : question.deck ? (
-            <DeckAsked deck={question.deck} projectId={targetProjectId} onSent={onSent} />
+            <DeckAsked deck={question.deck} projectId={targetProjectId} footSlot={slots.foot} onClose={onClose} onSent={onSent} />
           ) : null}
         </>
       )}
@@ -117,8 +117,8 @@ export function QuestionDrawer({ question, projectId, now: given, onClose, onSen
   );
 }
 
-/** One question: picking an answer sends it at once; the owner's own words (and/or uploaded files) go with their own Send. */
-function OneAsked({ ask, projectId, onSent }: { ask: QuestionAsk; projectId?: string; onSent(): void }) {
+/** One question: picking an answer sends it at once; the owner's own words (and/or uploaded files) go with Send in the drawer footer. */
+function OneAsked({ ask, projectId, footSlot, onClose, onSent }: { ask: QuestionAsk; projectId?: string; footSlot: HTMLElement | null; onClose(): void; onSent(): void }) {
   const [own, setOwn] = useState('');
   const [sending, setSending] = useState(false);
   const canUpload = Boolean(ask.say) && Boolean(projectId) && hostCapabilities().usesBrowserFileUpload;
@@ -161,18 +161,31 @@ function OneAsked({ ask, projectId, onSent }: { ask: QuestionAsk; projectId?: st
     window.addEventListener('keydown', press);
     return () => window.removeEventListener('keydown', press);
   }, [ask, busy, uploads.readyFiles]);
+  const footContent = (
+    <>
+      <Button variant="quiet" disabled={sending} onClick={onClose}>
+        Not now
+      </Button>
+      {ask.say ? (
+        <Button variant="primary" disabled={busy || !canSendOwn} onClick={send}>
+          {uploads.uploading ? `Uploading… ${uploads.percent}%` : sending ? 'Sending…' : 'Send'}
+        </Button>
+      ) : null}
+    </>
+  );
   return (
     <>
+      {footSlot ? createPortal(footContent, footSlot) : null}
       <div className="k-ask k-deck q-ask" role="group" aria-label={`${ask.who} asks`}>
         <div className="k-ask-head k-deck-head">
           <span>{ask.who} asks</span>
         </div>
         <div className="k-ask-q q-full">{wholeQuestion(ask.text)}</div>
         {ask.options.length ? (
-          <div className="k-ask-opts">
-            {ask.options.map((option, index) => (
-              <button key={option.id} type="button" className="k-ask-opt" disabled={busy} onClick={() => pick(option.id)}>
-                {index < 9 ? <kbd>{index + 1}</kbd> : <span />}
+          <div className="k-ask-opts" role="radiogroup" aria-label={`${ask.who} asks`}>
+            {ask.options.map((option) => (
+              <button key={option.id} type="button" role="radio" aria-checked="false" className="k-ask-opt" disabled={busy} onClick={() => pick(option.id)}>
+                <span className="k-ask-rad" aria-hidden="true" />
                 <span>
                   {option.label}
                   {option.description ? <small>{option.description}</small> : null}
@@ -214,9 +227,11 @@ function OneAsked({ ask, projectId, onSent }: { ask: QuestionAsk; projectId?: st
                   }
                 }}
               />
-              <Button variant="primary" disabled={busy || !canSendOwn} onClick={send}>
-                {uploads.uploading ? `Uploading… ${uploads.percent}%` : sending ? 'Sending…' : 'Send'}
-              </Button>
+              {!footSlot ? (
+                <Button variant="primary" disabled={busy || !canSendOwn} onClick={send}>
+                  {uploads.uploading ? `Uploading… ${uploads.percent}%` : sending ? 'Sending…' : 'Send'}
+                </Button>
+              ) : null}
             </div>
           </>
         ) : null}
@@ -227,7 +242,7 @@ function OneAsked({ ask, projectId, onSent }: { ask: QuestionAsk; projectId?: st
 }
 
 /** Several questions asked together: one at a time, each answer kept (also while the drawer is closed), sent together at the end. */
-function DeckAsked({ deck, projectId, onSent }: { deck: DeckAsk; projectId?: string; onSent(): void }) {
+function DeckAsked({ deck, projectId, footSlot, onClose, onSent }: { deck: DeckAsk; projectId?: string; footSlot: HTMLElement | null; onClose(): void; onSent(): void }) {
   const ids = deck.questions.map((question) => question.id);
   const key = deckKeptKey(ids);
   const [state, setState] = useState<DeckState>(() => KEPT.get(key) ?? DECK_START);
@@ -256,6 +271,8 @@ function DeckAsked({ deck, projectId, onSent }: { deck: DeckAsk; projectId?: str
     setTyped(shown && 'text' in shown ? shown.text : '');
     uploads.syncReady(shown?.files ?? []);
   };
+  const keyPickRef = useRef<(optionId: string) => void>(() => undefined);
+  keyPickRef.current = (optionId: string) => move(deckPick({ ...state, at }, ids, optionId, uploads.readyFiles));
   useEffect(() => {
     if (!question || !question.options.length || busy) {
       return;
@@ -268,12 +285,12 @@ function DeckAsked({ deck, projectId, onSent }: { deck: DeckAsk; projectId?: str
       const index = Number(event.key) - 1;
       if (!typing && !event.metaKey && !event.ctrlKey && !event.altKey && index >= 0 && index < Math.min(9, question.options.length)) {
         event.preventDefault();
-        move(deckPick({ ...state, at }, ids, question.options[index].id, uploads.readyFiles));
+        keyPickRef.current(question.options[index].id);
       }
     };
     window.addEventListener('keydown', press);
     return () => window.removeEventListener('keydown', press);
-  });
+  }, [question, busy]);
   const answered = ids.filter((id) => state.answers[id]).length;
   const saidOf = (index: number) => {
     const answer = state.answers[ids[index]];
@@ -283,6 +300,33 @@ function DeckAsked({ deck, projectId, onSent }: { deck: DeckAsk; projectId?: str
     const base = 'text' in answer ? answer.text : (deck.questions[index].options.find((option) => option.id === answer.optionId)?.label ?? answer.optionId);
     return formatDeckAnswer(base, answer.files);
   };
+  const jump = (index: number) => {
+    if (busy) {
+      return;
+    }
+    const saved = at < ids.length ? deckNext({ ...state, at }, ids, typed, uploads.readyFiles) : state;
+    move(deckGo(saved, index));
+  };
+  const dots = (
+    <div className="deck-dots" aria-label="Questions in this deck">
+      {deck.questions.map((one, index) => {
+        const current = index === at;
+        const isAnswered = Boolean(state.answers[one.id]);
+        return (
+          <button
+            key={one.id}
+            type="button"
+            className={isAnswered ? 'done' : undefined}
+            aria-current={current ? 'step' : undefined}
+            aria-label={`Question ${index + 1}${isAnswered ? ' (answered)' : ''}`}
+            title={`Question ${index + 1}`}
+            disabled={busy}
+            onClick={() => jump(index)}
+          />
+        );
+      })}
+    </div>
+  );
   if (!question) {
     const submit = () => {
       if (sending) {
@@ -300,8 +344,20 @@ function DeckAsked({ deck, projectId, onSent }: { deck: DeckAsk; projectId?: str
         () => setSending(false),
       );
     };
+    const sendLabel = sending ? 'Sending…' : `Send ${answered} answer${answered === 1 ? '' : 's'}`;
+    const reviewFoot = (
+      <>
+        <Button variant="quiet" disabled={sending} onClick={() => move(deckBack({ ...state, at }))}>
+          Back
+        </Button>
+        <Button variant="primary" disabled={sending} onClick={submit}>
+          {sendLabel}
+        </Button>
+      </>
+    );
     return (
       <>
+        {footSlot ? createPortal(reviewFoot, footSlot) : null}
         <div className="k-ask k-deck q-ask" role="group" aria-label={`${deck.who} asks, your answers`}>
           <div className="k-ask-head k-deck-head">
             <span>{deck.who} asks</span>
@@ -309,6 +365,7 @@ function DeckAsked({ deck, projectId, onSent }: { deck: DeckAsk; projectId?: str
               Your answers · {answered} of {ids.length}
             </span>
           </div>
+          {dots}
           <div className="k-rev">
             {deck.questions.map((one, index) => (
               <button key={one.id} type="button" className="k-rev-row" title="Change this answer" disabled={sending} onClick={() => move(deckGo(state, index))}>
@@ -318,15 +375,17 @@ function DeckAsked({ deck, projectId, onSent }: { deck: DeckAsk; projectId?: str
               </button>
             ))}
           </div>
-          <div className="k-deck-nav">
-            <Button size="sm" disabled={sending} onClick={() => move(deckBack({ ...state, at }))}>
-              Back
-            </Button>
-            <span className="k-grow" />
-            <Button variant="primary" size="sm" disabled={sending} onClick={submit}>
-              {sending ? 'Sending…' : 'Send'}
-            </Button>
-          </div>
+          {!footSlot ? (
+            <div className="k-deck-nav">
+              <Button size="sm" disabled={sending} onClick={() => move(deckBack({ ...state, at }))}>
+                Back
+              </Button>
+              <span className="k-grow" />
+              <Button variant="primary" size="sm" disabled={sending} onClick={submit}>
+                {sendLabel}
+              </Button>
+            </div>
+          ) : null}
         </div>
         <p className="q-hint">Click an answer to change it. Nothing has been sent yet.</p>
       </>
@@ -343,8 +402,33 @@ function DeckAsked({ deck, projectId, onSent }: { deck: DeckAsk; projectId?: str
       move(deckBack({ ...deckNext({ ...state, at }, ids, typed, uploads.readyFiles), at }));
     }
   };
+  const questionFoot = (
+    <>
+      {at > 0 ? (
+        <Button variant="quiet" disabled={busy} onClick={back}>
+          Back
+        </Button>
+      ) : (
+        <Button variant="quiet" disabled={sending} onClick={onClose}>
+          Not now
+        </Button>
+      )}
+      {uploads.uploading ? (
+        <Button variant="primary" disabled>
+          Uploading… {uploads.percent}%
+        </Button>
+      ) : has ? (
+        <Button variant="primary" onClick={next}>
+          Next
+        </Button>
+      ) : (
+        <Button onClick={next}>Skip</Button>
+      )}
+    </>
+  );
   return (
     <>
+      {footSlot ? createPortal(questionFoot, footSlot) : null}
       <div className="k-ask k-deck q-ask" role="group" aria-label={`${deck.who} asks, question ${at + 1} of ${ids.length}`}>
         <div className="k-ask-head k-deck-head">
           <span>{deck.who} asks</span>
@@ -353,25 +437,31 @@ function DeckAsked({ deck, projectId, onSent }: { deck: DeckAsk; projectId?: str
             {answered ? ` · ${answered} answered` : ''}
           </span>
         </div>
+        {dots}
         <div className="k-ask-q q-full">{wholeQuestion(question.text)}</div>
         {question.options.length ? (
-          <div className="k-ask-opts">
-            {question.options.map((option, index) => (
-              <button
-                key={option.id}
-                type="button"
-                className="k-ask-opt"
-                disabled={busy}
-                aria-pressed={kept && 'optionId' in kept && kept.optionId === option.id ? true : undefined}
-                onClick={() => move(deckPick({ ...state, at }, ids, option.id, uploads.readyFiles))}
-              >
-                {index < 9 ? <kbd>{index + 1}</kbd> : <span />}
-                <span>
-                  {option.label}
-                  {option.description ? <small>{option.description}</small> : null}
-                </span>
-              </button>
-            ))}
+          <div className="k-ask-opts" role="radiogroup" aria-label={question.text}>
+            {question.options.map((option) => {
+              const selected = kept && 'optionId' in kept && kept.optionId === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={Boolean(selected)}
+                  className="k-ask-opt"
+                  disabled={busy}
+                  aria-pressed={selected ? true : undefined}
+                  onClick={() => move(deckPick({ ...state, at }, ids, option.id, uploads.readyFiles))}
+                >
+                  <span className="k-ask-rad" aria-hidden="true" />
+                  <span>
+                    {option.label}
+                    {option.description ? <small>{option.description}</small> : null}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         ) : null}
         {canUpload ? (
@@ -406,27 +496,29 @@ function DeckAsked({ deck, projectId, onSent }: { deck: DeckAsk; projectId?: str
             }}
           />
         </div>
-        <div className="k-deck-nav">
-          {at > 0 ? (
-            <Button size="sm" disabled={busy} onClick={back}>
-              Back
-            </Button>
-          ) : null}
-          <span className="k-grow" />
-          {uploads.uploading ? (
-            <Button variant="primary" size="sm" disabled>
-              Uploading… {uploads.percent}%
-            </Button>
-          ) : has ? (
-            <Button variant="primary" size="sm" onClick={next}>
-              Next
-            </Button>
-          ) : (
-            <Button size="sm" onClick={next}>
-              Skip
-            </Button>
-          )}
-        </div>
+        {!footSlot ? (
+          <div className="k-deck-nav">
+            {at > 0 ? (
+              <Button size="sm" disabled={busy} onClick={back}>
+                Back
+              </Button>
+            ) : null}
+            <span className="k-grow" />
+            {uploads.uploading ? (
+              <Button variant="primary" size="sm" disabled>
+                Uploading… {uploads.percent}%
+              </Button>
+            ) : has ? (
+              <Button variant="primary" size="sm" onClick={next}>
+                Next
+              </Button>
+            ) : (
+              <Button size="sm" onClick={next}>
+                Skip
+              </Button>
+            )}
+          </div>
+        ) : null}
       </div>
       <p className="q-hint">Your answers are held and sent together at the end.</p>
     </>

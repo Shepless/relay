@@ -1,6 +1,7 @@
 import { limitTone } from '../../../src/shared/limits';
 import * as assert from 'node:assert/strict';
 import { Button, IconButton } from '../Button';
+import { CommandBar, matchCommands, type Command } from './CommandBar';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Mark, Pip, statusOfLoop, statusOfWork } from './status';
 import { checklistOf } from '../chat/Items';
@@ -343,5 +344,30 @@ suite("Relay's buttons", () => {
       /class="k-btn k-btn-danger" disabled=""/,
     );
     assert.equal(renderToStaticMarkup(<IconButton icon="close" label="Close this panel" tone="danger" />), '<button type="button" class="k-btn k-btn-quiet k-btn-icon k-btn-icon-danger" aria-label="Close this panel" title="Close this panel"><span class="codicon codicon-close" aria-hidden="true"></span></button>');
+  });
+});
+
+suite('Command bar: grouping, accessibility, and keyboard hints', () => {
+  test('groups commands cleanly in Go to -> Slices -> Chats -> Actions order without duplicate headers or inline styles', () => {
+    const noop = () => undefined;
+    const commands: Command[] = [
+      { label: 'New chat', hint: 'Lead', icon: 'plus', run: noop },
+      { label: 'Chat: Lead', hint: '10m ago', icon: 'comment', run: noop },
+      { label: 'Go to Roadmap', hint: 'Go to', icon: 'map', run: noop },
+      { label: 'Slice 04', hint: 'Ready', icon: 'package', run: noop },
+      { label: 'Chat: Lead', hint: '2h ago', icon: 'comment', run: noop },
+      { label: 'Go to Needs', hint: 'Section', icon: 'bell', run: noop },
+    ];
+    const html = renderToStaticMarkup(<CommandBar open commands={commands} onClose={noop} />);
+    assert.match(html, /aria-activedescendant="relay-cmd-0"/);
+    assert.match(html, /<ul id="relay-command-list" role="listbox" aria-label="Commands">/);
+    assert.doesNotMatch(html, /style="/, 'no inline style blocks in CommandBar');
+    const groups = [...html.matchAll(/class="cmd-group"[^>]*>([^<]+)</g)].map((m) => m[1]);
+    assert.deepEqual(groups, ['Go to', 'Slices', 'Chats', 'Actions']);
+    const options = [...html.matchAll(/<span class="cmd-name">([^<]+)</g)].map((m) => m[1]);
+    assert.deepEqual(options, ['Go to Roadmap', 'Go to Needs', 'Slice 04', 'Chat: Lead', 'Chat: Lead', 'New chat']);
+    assert.match(html, /<div class="cmd-foot"><span>↑↓ move<\/span><span>Enter open<\/span><span>Esc close<\/span><\/div>/);
+    assert.deepEqual(matchCommands(commands, 'lead').map((c) => c.hint), ['Lead', '10m ago', '2h ago']);
+    assert.match(renderToStaticMarkup(<CommandBar open commands={[]} onClose={noop} />), /Nothing matches\./);
   });
 });
