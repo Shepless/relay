@@ -813,7 +813,7 @@ suite('A chat as signed off (the owner, 2026-11-27, docs/design/mockups/chat.htm
     assert.match(html, /<div class="k-ev k-ev-quiet"><i aria-hidden="true"><\/i><span>Fable 5\.2 ran out · Lead carries on on Opus 5\.5 in this chat\.<\/span><\/div>/);
     assert.doesNotMatch(html, /This reply failed|hit your Fable limit|Nothing changed/);
     // Nothing has room: the one line says so, and what the owner can do
-    const stuck = renderToStaticMarkup(<ExchangeView exchange={of({ text: 'Every option for Lead is out of usage until Dec 4 at 5pm. Pick another model below, or add one under "If its usage runs out" on the Agents page.' })} actions={actions} agent="Lead" />);
+    const stuck = renderToStaticMarkup(<ExchangeView exchange={of({ text: 'Every option for Lead is out of usage until Dec 4 at 5pm. Pick another model below, or add one to its tier in the model tiers (Global Settings).' })} actions={actions} agent="Lead" />);
     assert.match(stuck, /<div class="k-ev k-ev-bad"><i aria-hidden="true"><\/i><span>Every option for Lead is out of usage until Dec 4 at 5pm\./);
     assert.equal(stuck.match(/k-ev-bad/g)?.length, 1);
   });

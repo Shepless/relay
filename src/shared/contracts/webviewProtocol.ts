@@ -270,7 +270,7 @@ export const hostRequests = {
   // (`newCore`: whether Relay's new core is on for THIS project, docs/plans/relay-core.md; the rest are the app's own)
   'host.app.get': { params: z.object({}), result: z.object({ startAtLogin: z.boolean(), notify: z.boolean(), notifyEvents: notificationEventPrefsSchema.optional(), newCore: z.boolean().optional() }).nullable() },
   'host.app.set': { params: z.object({ startAtLogin: z.boolean().optional(), notify: z.boolean().optional(), notifyEvents: partialNotificationEventPrefsSchema.optional(), newCore: z.boolean().optional() }), result: z.object({ problem: z.string().nullable().optional() }) },
-  /** Global Settings › Model tiers: the Fast, Standard and Deep tiers (`relay.modelTiers.*`), pools empty and efforts at their defaults when not set. */
+  /** Global Settings › Model tiers: the Fast, Standard and Deep tiers (`relay.modelTiers.*`), the shipped pools and default efforts when not set; a pool saved as '' is empty. */
   'host.tiers.get': { params: z.object({}), result: modelTiersSchema },
   /** Saves any of the tiers' pools (in order; empty clears the tier) and efforts, checked as `project_setting_set` checks them; a problem writes nothing. */
   'host.tiers.set': { params: modelTiersChangeSchema, result: z.object({ problem: z.string().nullable().optional() }) },

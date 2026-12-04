@@ -596,13 +596,13 @@ suite('Sessions on the fake runner', function () {
     send(critic, script({ say: "You've hit your Fable limit · resets Dec 4 at 5pm (Europe/London)." }));
     await runtime.sessions.settled(critic.id);
     assert.deepEqual([runtime.journal.listTurns(critic.id).length, model(critic)], [1, 'fake-smart']);
-    assert.deepEqual(items(critic).filter((item) => item.kind === 'notice').map((item) => item.payload.text), ['Every option for Critic is out of usage until Dec 4 at 5pm. Pick another model below, or add one under "If its usage runs out" on the Agents page.']);
+    assert.deepEqual(items(critic).filter((item) => item.kind === 'notice').map((item) => item.payload.text), ['Every option for Critic is out of usage until Dec 4 at 5pm. Pick another model below, or add one to its tier in the model tiers (Global Settings).']);
     assert.equal((runtime.journal.getSession(critic.id)?.runner?.limited as { turnId?: string } | undefined)?.turnId, runtime.journal.listTurns(critic.id)[0].id);
     // No other option at all
     const lead = await open('Lead');
     send(lead, script({ say: 'Rate limit exceeded.' }));
     await runtime.sessions.settled(lead.id);
-    assert.match(String(items(lead).find((item) => item.payload.noticeKind === 'usage_limit')?.payload.text), /^Smart is out of usage, and Lead has nothing else set to run on\. Pick another model below, or add one under "If its usage runs out" on the Agents page\.$/);
+    assert.match(String(items(lead).find((item) => item.payload.noticeKind === 'usage_limit')?.payload.text), /^Smart is out of usage, and Lead has nothing else set to run on\. Pick another model below, or add one to its tier in the model tiers \(Global Settings\)\.$/);
     // An ordinary reply changes nothing
     const other = await open('Docs');
     send(other, script({ say: 'All done.' }));
@@ -1465,5 +1465,36 @@ suite('Token spend recorded as each reply settles', function () {
     assert.deepEqual(antigravityTurnTokens(text, undefined), { tokens: { input: 5, cacheRead: 50, output: 2 }, last: 3 });
     assert.deepEqual(antigravityTurnTokens(text, 0), { tokens: { input: 15, cacheRead: 50, output: 3 }, last: 3 });
     assert.deepEqual(antigravityTurnTokens(text, 3), { tokens: undefined, last: 3 });
+  });
+});
+
+suite('Sessions: a read-only chat with nothing to run on', function () {
+  this.timeout(30000);
+  let world: TestWorld;
+  teardown(() => world.shutdown());
+
+  test('the stop line points the owner at the model tiers in Global Settings, not the Agents page', async () => {
+    world = new TestWorld();
+    world.permissions = 'auto';
+    world.settings = { Lead: { access: 'read' } };
+    world.routeFor = () => ({ runner: 'Antigravity', runnerKind: 'antigravity', model: 'gemini-4-neon', why: 'on Antigravity', tag: 'on Antigravity' });
+    fs.writeFileSync(path.join(world.dir, 'antigravity-settings.json'), JSON.stringify({ model: 'Gemini 4 Neon (Medium)', toolPermission: 'always-proceed' }));
+    const runtime = world.open();
+    const stopLine = async () => {
+      assert.equal((await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir })).ok, false);
+      const failed = runtime.journal.listSessions().filter((session) => session.agentName === 'Lead' && session.state === 'failed').at(-1);
+      return String(runtime.journal.listItems(failed?.id ?? '').find((item) => item.payload.noticeKind === 'runner_start_failed')?.payload.text);
+    };
+    // (no option that can be held)
+    world.nextRouteFor = () => undefined;
+    const none = await stopLine();
+    assert.match(none, /^Lead only reads here, and Antigravity cannot be kept read-only: .* Add a Claude Code or Codex model to Lead's tier in the model tiers \(Global Settings\), and send your message again\.$/);
+    // (the one that can be held is out of usage)
+    world.nextRouteFor = () => ({ runner: 'Claude Code', runnerKind: 'generic', model: 'opus', why: '', tag: '', sameTool: false, room: false });
+    const full = await stopLine();
+    assert.match(full, /is at its usage limit\. Send your message again once it has room, or add another Claude Code or Codex model to Lead's tier in the model tiers \(Global Settings\)\.$/);
+    for (const line of [none, full]) {
+      assert.doesNotMatch(line, /Settings › Agents|If its usage runs out/);
+    }
   });
 });

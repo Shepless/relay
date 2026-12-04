@@ -291,17 +291,17 @@
         },
         "relay.modelTiers.fast": {
           "type": "string",
-          "default": "",
-          "description": "The Fast model tier: an ordered list of Tool/model, comma separated, for example \"Claude Code/haiku, Antigravity/gemini-4-hydrogen\". Runs mechanical steps: Round 2 re-checks, quick evidence checks and knowledge checks. Empty with every tier empty: each agent runs on its own model and fallbacks."
+          "default": "Claude Code/haiku, Antigravity/gemini-4-hydrogen",
+          "description": "The Fast model tier: an ordered list of Tool/model, comma separated, for example \"Claude Code/haiku, Antigravity/gemini-4-hydrogen\". Runs mechanical steps: Round 2 re-checks, quick evidence checks and knowledge checks. Every tier emptied: work runs on the first AI tool that is set up."
         },
         "relay.modelTiers.standard": {
           "type": "string",
-          "default": "",
+          "default": "Claude Code/opus, Antigravity/gemini-4-argon",
           "description": "The Standard model tier: an ordered list of Tool/model, comma separated. Runs normal builds and Round 1 Normal and UI checks."
         },
         "relay.modelTiers.deep": {
           "type": "string",
-          "default": "",
+          "default": "Claude Code/fable, Antigravity/gemini-4-carbon",
           "description": "The Deep model tier: an ordered list of Tool/model, comma separated. Runs Lead, Architect, Security and Risky checks."
         },
         "relay.modelTiers.fastEffort": {

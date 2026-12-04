@@ -420,7 +420,7 @@ suite('The agent in charge\'s own tools, at work', function () {
     assert.equal((await call('project_setting_set', { setting: 'modelTiers.deepEffort', value: 'medium' })).isError, false);
     assert.equal((await call('project_setting_set', { setting: 'modelTiers.standard', value: 'none' })).isError, false);
     assert.deepEqual(written, [{ key: 'modelTiers.fast', value: 'Claude Code/haiku, Antigravity/gemini-4-hydrogen' }, { key: 'modelTiers.deepEffort', value: 'medium' }, { key: 'modelTiers.standard', value: '' }]);
-    assert.deepEqual(lines().slice(-3), ['Lead set the Fast model tier (in order) to Claude Code/haiku, Antigravity/gemini-4-hydrogen.', 'Lead set the Deep tier\'s effort to medium.', 'Lead set the Standard model tier (in order) to Relay\'s usual choice.']);
+    assert.deepEqual(lines().slice(-3), ['Lead set the Fast model tier (in order) to Claude Code/haiku, Antigravity/gemini-4-hydrogen.', 'Lead set the Deep tier\'s effort to medium.', 'Lead set the Standard model tier (in order) to an empty pool.']);
   });
 
   test('agent_save and agent_read: an agent\'s model tier is set and shown, a word that is not one refused, and "none" clears it', async () => {
@@ -593,17 +593,27 @@ suite('Slice scope warnings: files a plan names outside its lanes, and slices to
 modelTiersSuite();
 
 suite('Global model tiers: settings and agent files', () => {
-  test('settings: the tiers persist as three ordered pools with their efforts, read back cleaned; unset, there are none', () => {
-    assert.deepEqual([DEFAULTS['modelTiers.fast'], DEFAULTS['modelTiers.standard'], DEFAULTS['modelTiers.deep'], DEFAULTS['modelTiers.fastEffort'], DEFAULTS['modelTiers.standardEffort'], DEFAULTS['modelTiers.deepEffort']], ['', '', '', 'low', 'medium', 'high']);
-    assert.equal(readSettings(() => undefined).modelTiers(), undefined);
-    const stored: Record<string, unknown> = { 'modelTiers.fast': ' Claude Code/haiku, , claude code/HAIKU, Antigravity/gemini-4-hydrogen ', 'modelTiers.deep': 'Claude Code/fable', 'modelTiers.deepEffort': 'HIGH', 'modelTiers.fastEffort': 'turbo' };
+  test('settings: the tiers persist as three ordered pools with their efforts, read back cleaned; unset, the shipped pools', () => {
+    const shipped = 'Claude Code/haiku, Antigravity/gemini-4-hydrogen|Claude Code/opus, Antigravity/gemini-4-argon|Claude Code/fable, Antigravity/gemini-4-carbon'.split('|');
+    assert.deepEqual([DEFAULTS['modelTiers.fast'], DEFAULTS['modelTiers.standard'], DEFAULTS['modelTiers.deep'], DEFAULTS['modelTiers.fastEffort'], DEFAULTS['modelTiers.standardEffort'], DEFAULTS['modelTiers.deepEffort']], [...shipped, 'low', 'medium', 'high']);
+    // (package.json ships the same pools as DEFAULTS)
+    const manifest = (JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8')) as { contributes: { configuration: { properties: Record<string, { default?: unknown }> } } }).contributes.configuration.properties;
+    assert.deepEqual(['fast', 'standard', 'deep'].map((tier) => manifest[`relay.modelTiers.${tier}`].default), shipped);
+    const fresh = { fast: ['Claude Code/haiku', 'Antigravity/gemini-4-hydrogen'], standard: ['Claude Code/opus', 'Antigravity/gemini-4-argon'], deep: ['Claude Code/fable', 'Antigravity/gemini-4-carbon'], effort: { fast: 'low', standard: 'medium', deep: 'high' } };
+    assert.deepEqual(readSettings(() => undefined).modelTiers(), fresh);
+    // (an install that never set tiers inherits them; a pool the owner stored as '' stays empty, and all three empty: none)
+    assert.deepEqual(readSettings((key) => (key === 'modelTiers.fastEffort' ? 'medium' : undefined)).modelTiers(), { ...fresh, effort: { ...fresh.effort, fast: 'medium' } });
+    assert.deepEqual(readSettings((key) => (key === 'modelTiers.standard' ? '' : undefined)).modelTiers(), { ...fresh, standard: [] });
+    assert.equal(readSettings((key) => (key.startsWith('modelTiers.') && !key.endsWith('Effort') ? '' : undefined)).modelTiers(), undefined);
+    const stored: Record<string, unknown> = { 'modelTiers.fast': ' Claude Code/haiku, , claude code/HAIKU, Antigravity/gemini-4-hydrogen ', 'modelTiers.standard': '', 'modelTiers.deep': 'Claude Code/fable', 'modelTiers.deepEffort': 'HIGH', 'modelTiers.fastEffort': 'turbo' };
     const read = readSettings((key) => stored[key]);
     assert.deepEqual(read.modelTiers(), { fast: ['Claude Code/haiku', 'Antigravity/gemini-4-hydrogen'], standard: [], deep: ['Claude Code/fable'], effort: { fast: 'low', standard: 'medium', deep: 'high' } });
     // (quick and deep knowledge checks run on the Fast and Deep tiers when their own settings are empty)
     assert.deepEqual([read.quickRunsOn(), read.deepRunsOn()], ['Claude Code/haiku@low', 'Claude Code/fable@high']);
     stored['knowledge.quickRunsOn'] = 'Antigravity/gemini-4-hydrogen@medium';
     assert.equal(read.quickRunsOn(), 'Antigravity/gemini-4-hydrogen@medium');
-    assert.deepEqual([readSettings(() => undefined).quickRunsOn(), readSettings(() => undefined).deepRunsOn()], ['', '']);
+    // (a fresh install's knowledge checks run on the heads of the shipped Fast and Deep pools)
+    assert.deepEqual([readSettings(() => undefined).quickRunsOn(), readSettings(() => undefined).deepRunsOn()], ['Claude Code/haiku@low', 'Claude Code/fable@high']);
   });
 
   test('Lead is told the six tier keys and their form in project_setting_set, and agent_save takes a tier', () => {

@@ -138,7 +138,7 @@ export function projectRiskRules(): { reviewed: string[]; uiPaths: string[] } {
  */
 export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime): RuntimeDeps {
   const { settings } = options;
-  /** The tiers as set now; with no pool set, three empty pools at the tiers' own efforts (every step takes the last resort). */
+  /** The tiers as set now; with every pool emptied by the owner, three empty pools at the tiers' own efforts (every step takes the last resort). */
   const tiersNow = (): ModelTiersConfig =>
     settings.modelTiers?.() ?? { fast: [], standard: [], deep: [], effort: { fast: DEFAULTS['modelTiers.fastEffort'], standard: DEFAULTS['modelTiers.standardEffort'], deep: DEFAULTS['modelTiers.deepEffort'] } };
   /** The AI tools that are set up (the `relay.agents` entries that are not agents). */

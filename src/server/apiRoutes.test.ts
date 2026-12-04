@@ -298,11 +298,11 @@ suite('Server API routes: POST /api/push/test & fallback app prefs', () => {
     fs.writeFileSync(file, '// keep comment\n{\n  "modelTiers.deepEffort": "medium"\n}\n');
     const { ask, close } = await noEngineServer(tmpDir, relayHome);
     try {
-      assert.deepEqual((await ask(1, 'host.tiers.get')).value, { fast: [], standard: [], deep: [], effort: { fast: 'low', standard: 'medium', deep: 'medium' } });
+      assert.deepEqual((await ask(1, 'host.tiers.get')).value, { fast: ['Claude Code/haiku', 'Antigravity/gemini-4-hydrogen'], standard: ['Claude Code/opus', 'Antigravity/gemini-4-argon'], deep: ['Claude Code/fable', 'Antigravity/gemini-4-carbon'], effort: { fast: 'low', standard: 'medium', deep: 'medium' } });
 
       const saved = await ask(2, 'host.tiers.set', { fast: ['Antigravity/gemini-4-hydrogen', 'Claude Code/haiku'], effort: { fast: 'high' } });
       assert.deepEqual(saved, { ok: true, value: { problem: null } });
-      assert.deepEqual((await ask(3, 'host.tiers.get')).value, { fast: ['Antigravity/gemini-4-hydrogen', 'Claude Code/haiku'], standard: [], deep: [], effort: { fast: 'high', standard: 'medium', deep: 'medium' } });
+      assert.deepEqual((await ask(3, 'host.tiers.get')).value, { fast: ['Antigravity/gemini-4-hydrogen', 'Claude Code/haiku'], standard: ['Claude Code/opus', 'Antigravity/gemini-4-argon'], deep: ['Claude Code/fable', 'Antigravity/gemini-4-carbon'], effort: { fast: 'high', standard: 'medium', deep: 'medium' } });
       const written = fs.readFileSync(file, 'utf8');
       assert.match(written, /\/\/ keep comment/);
       assert.match(written, /"modelTiers\.fast": "Antigravity\/gemini-4-hydrogen, Claude Code\/haiku"/);

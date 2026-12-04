@@ -379,10 +379,10 @@ suite("Saving a setting keeps the rest of Relay's settings file", () => {
       const get = h['host.tiers.get'];
       const set = (change: unknown) => h['host.tiers.set'](change as ModelTiersChange);
 
-      // (nothing set: empty pools and the default efforts, as the contract says)
-      const empty = await get();
-      assert.deepStrictEqual(empty, { fast: [], standard: [], deep: [], effort: { fast: 'low', standard: 'medium', deep: 'high' } });
-      hostRequests['host.tiers.get'].result.parse(empty);
+      // (nothing set: the shipped pools and the default efforts, as the contract says)
+      const fresh = await get();
+      assert.deepStrictEqual(fresh, { fast: ['Claude Code/haiku', 'Antigravity/gemini-4-hydrogen'], standard: ['Claude Code/opus', 'Antigravity/gemini-4-argon'], deep: ['Claude Code/fable', 'Antigravity/gemini-4-carbon'], effort: { fast: 'low', standard: 'medium', deep: 'high' } });
+      hostRequests['host.tiers.get'].result.parse(fresh);
       assert.strictEqual(hostRequests['host.tiers.set'].params.safeParse({ effort: { deep: 'max' } }).success, false);
       assert.strictEqual(hostRequests['host.tiers.set'].params.safeParse({ deep: ['Claude Code/opus'] }).success, true);
 
@@ -390,7 +390,7 @@ suite("Saving a setting keeps the rest of Relay's settings file", () => {
       assert.deepStrictEqual(await set({ standard: ['Claude Code/sonnet', 'Antigravity/gemini-4-argon'], effort: { standard: 'high' } }), { problem: null });
       const saved = await get();
       assert.deepStrictEqual(saved.standard, ['Claude Code/sonnet', 'Antigravity/gemini-4-argon']);
-      assert.deepStrictEqual(settings.read.modelTiers(), { fast: [], standard: ['Claude Code/sonnet', 'Antigravity/gemini-4-argon'], deep: [], effort: { fast: 'low', standard: 'high', deep: 'high' } });
+      assert.deepStrictEqual(settings.read.modelTiers(), { fast: ['Claude Code/haiku', 'Antigravity/gemini-4-hydrogen'], standard: ['Claude Code/sonnet', 'Antigravity/gemini-4-argon'], deep: ['Claude Code/fable', 'Antigravity/gemini-4-carbon'], effort: { fast: 'low', standard: 'high', deep: 'high' } });
       assert.match(fs.readFileSync(globalFile, 'utf8'), /"modelTiers\.standard": "Claude Code\/sonnet, Antigravity\/gemini-4-argon"/);
       assert.strictEqual(fs.existsSync(projectFile), false, 'the tiers are global, not the project\'s');
 
@@ -401,9 +401,10 @@ suite("Saving a setting keeps the rest of Relay's settings file", () => {
       assert.match(String((await set({ fast: ['Claude Code/haiku'], effort: { fast: 'max' } })).problem), /modelTiers\.fastEffort is one of low, medium, high, not "max"/);
       assert.strictEqual(fs.readFileSync(globalFile, 'utf8'), before);
 
-      // (an empty pool clears its tier; none left: routing has no tiers)
+      // (an empty pool clears its tier, and stays empty rather than taking the shipped pool back; none left: routing has no tiers)
       assert.deepStrictEqual(await set({ standard: [] }), { problem: null });
       assert.deepStrictEqual((await get()).standard, []);
+      assert.deepStrictEqual(await set({ fast: [], deep: [] }), { problem: null });
       assert.strictEqual(settings.read.modelTiers(), undefined);
       assert.deepStrictEqual((await get()).effort, { fast: 'low', standard: 'high', deep: 'high' });
 

@@ -22,10 +22,13 @@ export const DEFAULTS = {
   'knowledge.deepBelowUsagePercent': 70,
   'knowledge.quickRunsOn': '',
   'knowledge.deepRunsOn': '',
-  /** The three global model tiers (`ModelTiersConfig`): each an ordered list of "Tool/model", comma separated; empty: not set. */
-  'modelTiers.fast': '',
-  'modelTiers.standard': '',
-  'modelTiers.deep': '',
+  /**
+   * The three global model tiers (`ModelTiersConfig`): each an ordered list of "Tool/model", comma separated. A fresh
+   * install ships these pools (what Relay's own agents run on); a pool the owner saved as '' stays empty.
+   */
+  'modelTiers.fast': 'Claude Code/haiku, Antigravity/gemini-4-hydrogen',
+  'modelTiers.standard': 'Claude Code/opus, Antigravity/gemini-4-argon',
+  'modelTiers.deep': 'Claude Code/fable, Antigravity/gemini-4-carbon',
   /** Each tier's default effort. */
   'modelTiers.fastEffort': 'low',
   'modelTiers.standardEffort': 'medium',
@@ -157,7 +160,7 @@ export function readSettings(get: (key: SettingKey) => unknown) {
     quickRunsOn: () => setting('knowledge.quickRunsOn') || tierRunsOn('fast'),
     /** What deep knowledge research runs on: the setting, else the first of the Deep tier at its effort, else Relay's usual (''). */
     deepRunsOn: () => setting('knowledge.deepRunsOn') || tierRunsOn('deep'),
-    /** The global model tiers, or nothing while no tier has a pool (then every agent runs on its own model and fallbacks). */
+    /** The global model tiers (a fresh install has the shipped pools), or nothing when the owner emptied every pool. */
     modelTiers,
   };
   function modelTiers(): ModelTiersConfig | undefined {
@@ -172,7 +175,8 @@ export function readSettings(get: (key: SettingKey) => unknown) {
     return { ...pools, effort: { fast: effortOf('fast'), standard: effortOf('standard'), deep: effortOf('deep') } };
   }
   /**
-   * The head of a tier's pool, as knowledge upkeep names what it runs on ("Tool/model@effort"). Only the first entry
+   * The head of a tier's pool (on a fresh install, the shipped pool's first model), as knowledge upkeep names what it
+   * runs on ("Tool/model@effort"). Only the first entry
    * is taken: knowledge checks do not fail over inside the pool or look at quota, and when that entry's AI tool is not
    * set up they run on Researcher's usual choice.
    */

@@ -918,11 +918,11 @@ export class SessionManager {
       ? { ...session, runnerKind: next.runnerKind, runner: { ...(session.runner ?? {}), route: { runner: next.runner, runnerKind: next.runnerKind, ...(next.model ? { model: next.model } : {}), ...(next.effort ? { effort: next.effort } : {}), why: next.why, tag: next.tag } } }
       : undefined;
     if (!next || !finalCandidate || !holds(next.runnerKind, finalCandidate)) {
-      return { problem: `${session.agentName} only reads here, and ${tool} cannot be kept read-only: it runs commands and changes files without asking Relay. Give ${session.agentName} an option on Claude Code or Codex (Settings › Agents), and send your message again.` };
+      return { problem: `${session.agentName} only reads here, and ${tool} cannot be kept read-only: it runs commands and changes files without asking Relay. Add a Claude Code or Codex model to ${session.agentName}'s tier in the model tiers (Global Settings), and send your message again.` };
     }
     // (every option that can be held is out of usage: not started there to be cut off at once, and moved back here again)
     if (next.room === false) {
-      return { problem: `${session.agentName} only reads here, and ${tool} cannot be kept read-only; ${next.runner}${next.model ? ` · ${next.model}` : ''}, its next option that can be, is at its usage limit. Send your message again once it has room, or give ${session.agentName} another option on Claude Code or Codex (Settings › Agents).` };
+      return { problem: `${session.agentName} only reads here, and ${tool} cannot be kept read-only; ${next.runner}${next.model ? ` · ${next.model}` : ''}, its next option that can be, is at its usage limit. Send your message again once it has room, or add another Claude Code or Codex model to ${session.agentName}'s tier in the model tiers (Global Settings).` };
     }
     const why = `${session.agentName} runs on ${next.runner}${next.model ? ` · ${next.model}` : ''} here: ${tool} cannot be kept read-only.`;
     const route: SessionRoute = { runner: next.runner, runnerKind: next.runnerKind, ...(next.model ? { model: next.model } : {}), ...(next.effort ? { effort: next.effort } : {}), why, tag: `${tool} cannot be kept read-only` };
@@ -2351,7 +2351,7 @@ export class SessionManager {
       if (!next || next.room === false || tried.some((route) => route.runner === next.runner && route.model === next.model)) {
         // (said in its chat, and kept on the chat as the reply a limit stopped: while that reply is its last, the limit is
         // one thing in "Needs you", `stoppedByLimit`)
-        say(`${next ? `Every option for ${agent} is out of usage` : `${was} is out of usage, and ${agent} has nothing else set to run on`}${until ? ` until ${until}` : ''}. Pick another model below, or add one under "If its usage runs out" on the Agents page.`, false);
+        say(`${next ? `Every option for ${agent} is out of usage` : `${was} is out of usage, and ${agent} has nothing else set to run on`}${until ? ` until ${until}` : ''}. Pick another model below, or add one to its tier in the model tiers (Global Settings).`, false);
         limited();
         return false;
       }

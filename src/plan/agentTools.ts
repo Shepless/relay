@@ -720,9 +720,11 @@ export function agentTools(
             return refused(`${input.setting} is one of ${words.join(', ')}, not "${value}"`);
           }
           // (what knowledge upkeep runs on: an AI tool, and a model; "usual" for Relay's own choice)
-          if (!words && /^(usual|default|none)$/i.test(text)) {
+          // (a model tier's pool is emptied only by "none": "usual" is no pool, and the shipped pools are not a word)
+          const isPool = (Object.values(TIER_POOL_KEYS) as string[]).includes(key);
+          if (!words && (isPool ? /^none$/i : /^(usual|default|none)$/i).test(text)) {
             next = '';
-          } else if ((Object.values(TIER_POOL_KEYS) as string[]).includes(key)) {
+          } else if (isPool) {
             // (a model tier's pool: an ordered list, each an AI tool that is set up and a model)
             const entries = parseTierPool(text);
             const problem = entries.find((entry) => !entry.includes('/')) ? `each of ${input.setting} is an AI tool and a model, as "Claude Code/haiku", not "${entries.find((entry) => !entry.includes('/'))}"` : fallbacksProblem(entries, settings.runners?.());
@@ -746,7 +748,7 @@ export function agentTools(
           }
         }
         await settings.write(key, next);
-        return said1({ kind: 'setting', label: SETTING_LABELS[key], value: typeof next === 'boolean' ? (next ? 'on' : 'off') : next === '' ? 'Relay\'s usual choice' : String(next) });
+        return said1({ kind: 'setting', label: SETTING_LABELS[key], value: typeof next === 'boolean' ? (next ? 'on' : 'off') : next === '' ? ((Object.values(TIER_POOL_KEYS) as string[]).includes(key) ? 'an empty pool' : 'Relay\'s usual choice') : String(next) });
       }
       // An agent's own settings for this project, over the shared agent's
       if (setting !== 'access' && setting !== 'model' && setting !== 'fallbacks') {
