@@ -8,7 +8,7 @@
 export const PROJECT_SETTINGS_TABS = ['general', 'approvals', 'tests', 'logs'] as const;
 export type ProjectSettingsTab = (typeof PROJECT_SETTINGS_TABS)[number];
 
-export const GLOBAL_SETTINGS_TABS = ['general', 'server', 'logs', 'health'] as const;
+export const GLOBAL_SETTINGS_TABS = ['general', 'notifications', 'server', 'logs', 'health'] as const;
 export type GlobalSettingsTab = (typeof GLOBAL_SETTINGS_TABS)[number];
 
 export const SLICE_DRAWER_TABS = ['overview', 'steps', 'evidence', 'changes', 'git', 'knowledge'] as const;
@@ -593,6 +593,7 @@ function baseLabelForTitle(route: BaseRoute, projectName?: string): string[] {
     case 'globalSettings': {
       const labels: Record<GlobalSettingsTab, string> = {
         general: 'Settings',
+        notifications: 'Notifications · Settings',
         server: 'Server · Settings',
         logs: 'Logs · Settings',
         health: 'Health · Settings',

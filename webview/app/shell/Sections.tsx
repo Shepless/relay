@@ -25,8 +25,15 @@ import { Viewer } from '../viewer/Viewer';
 import { liveStates, modelName } from '../team/TeamTab';
 import { Dot, FailureCard, Num, SliceItem, StatusDot } from './Slices';
 import { Panel } from '../kit/Panel';
-import { About, Bar, BarActions, Box, Code, Delta, Empty, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Spinner, Switch, Tabs, TextInput } from '../kit';
+import { Chip, About, Bar, BarActions, Box, Code, Delta, Empty, FileRow, Hint, Label, Line, PaneBar, Row, Select, Setting, Settings, Spinner, Switch, Tabs, TextInput } from '../kit';
 import { getWebPushState, subscribeWebPush, unsubscribeWebPush, webUpdateController, type ServerStatusData, type WebServerUpdateSnapshot } from '../webClient';
+import {
+  NOTIFICATION_EVENTS,
+  NOTIFICATION_GROUPS,
+  normalizeNotificationPrefs,
+  type NotificationEvent,
+  type NotificationEventPrefs,
+} from '../../../src/shared/notifications';
 import { hostAdapter } from '../hostAdapter';
 import { hostCapabilities } from '../hostCapabilities';
 import { ServerOpsPanel } from './ServerOpsPanel';
@@ -267,9 +274,6 @@ function useServerStatus(enabled: boolean) {
   const ctrl = enabled ? webUpdateController() : undefined;
   const [snap, setSnap] = useState<WebServerUpdateSnapshot>(() => ctrl?.status() ?? { status: null, checking: false, updating: false, restarting: false, lastResult: null });
   const [confirmRestart, setConfirmRestart] = useState(false);
-  const [pushState, setPushState] = useState<{ supported: boolean; subscribed: boolean } | null>(null);
-  const [pushBusy, setPushBusy] = useState(false);
-  const [pushNote, setPushNote] = useState<string | undefined>();
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -288,11 +292,6 @@ function useServerStatus(enabled: boolean) {
       setSnap(ctrl.status());
       void ctrl.check();
     }
-    void getWebPushState().then((s) => {
-      if (mounted.current) {
-        setPushState({ supported: s.supported, subscribed: s.subscribed });
-      }
-    });
     return () => {
       mounted.current = false;
       off?.();
@@ -301,11 +300,6 @@ function useServerStatus(enabled: boolean) {
 
   const checkNow = () => {
     void ctrl?.check();
-    void getWebPushState().then((s) => {
-      if (mounted.current) {
-        setPushState({ supported: s.supported, subscribed: s.subscribed });
-      }
-    });
   };
 
   const applyUpdate = () => {
@@ -318,108 +312,47 @@ function useServerStatus(enabled: boolean) {
     void ctrl?.restart();
   };
 
-  const togglePush = () => {
-    if (!pushState || pushBusy) {
-      return;
-    }
-    setPushBusy(true);
-    setPushNote(undefined);
-    if (pushState.subscribed) {
-      void unsubscribeWebPush()
-        .then((res) => {
-          if (!mounted.current) {
-            return;
-          }
-          setPushState((prev) => (prev ? { ...prev, subscribed: !res.ok } : prev));
-          setPushNote(res.ok ? (res.message ?? 'Push notifications disabled on this device.') : res.message);
-        })
-        .catch((err) => {
-          if (mounted.current) {
-            setPushNote(err instanceof Error ? err.message : 'Could not disable push notifications.');
-          }
-        })
-        .finally(() => {
-          if (mounted.current) {
-            setPushBusy(false);
-          }
-        });
-    } else {
-      void subscribeWebPush()
-        .then((res) => {
-          if (!mounted.current) {
-            return;
-          }
-          setPushState((prev) => (prev ? { ...prev, subscribed: res.ok } : prev));
-          setPushNote(res.ok ? 'Push notifications enabled on this device.' : res.message);
-        })
-        .catch((err) => {
-          if (mounted.current) {
-            setPushNote(err instanceof Error ? err.message : 'Could not enable push notifications.');
-          }
-        })
-        .finally(() => {
-          if (mounted.current) {
-            setPushBusy(false);
-          }
-        });
-    }
-  };
-
-  return { snap, confirmRestart, setConfirmRestart, pushState, pushBusy, pushNote, checkNow, applyUpdate, restartNow, togglePush };
+  return { snap, confirmRestart, setConfirmRestart, checkNow, applyUpdate, restartNow };
 }
 
 function ServerStatusRows({ state }: { state: ReturnType<typeof useServerStatus> }) {
-  const { snap, confirmRestart, setConfirmRestart, pushState, pushBusy, pushNote, checkNow, applyUpdate, restartNow, togglePush } = state;
+  const { snap, confirmRestart, setConfirmRestart, checkNow, applyUpdate, restartNow } = state;
   const status = snap.status;
-  if (!status && !pushState?.supported) {
+  if (!status) {
     return null;
   }
-  const summary = status ? formatServerSummary(status, snap.lastResult) : undefined;
-  const help = summary ? (snap.note ? `${summary} — ${snap.note}` : summary) : undefined;
+  const summary = formatServerSummary(status, snap.lastResult);
+  const help = snap.note ? `${summary} — ${snap.note}` : summary;
   const busy = snap.updating || snap.restarting || snap.checking;
   return (
-    <>
-      {status ? (
-        <Setting name="Relay server" help={help}>
-          <div className="k-line">
-            {status.updateAvailable ? (
-              <Button variant="primary" disabled={snap.updating || snap.restarting} onClick={applyUpdate}>
-                {snap.updating ? 'Updating…' : status.latestTag ? `Update to ${status.latestTag}` : 'Update available'}
-              </Button>
-            ) : null}
-            {confirmRestart ? (
-              <>
-                <Button variant="danger" disabled={snap.updating || snap.restarting} onClick={restartNow}>
-                  {snap.restarting ? 'Restarting…' : 'Confirm restart'}
-                </Button>
-                <Button variant="quiet" disabled={snap.restarting} onClick={() => setConfirmRestart(false)}>
-                  Cancel
-                </Button>
-              </>
-            ) : (
-              <>
-                <Button variant="link" disabled={busy} onClick={checkNow}>
-                  {snap.checking ? 'Checking…' : 'Check for updates'}
-                </Button>
-                <Button variant="quiet" disabled={busy} onClick={() => setConfirmRestart(true)}>
-                  {snap.restarting ? 'Restarting…' : 'Restart'}
-                </Button>
-              </>
-            )}
-          </div>
-        </Setting>
-      ) : null}
-      {pushState?.supported ? (
-        <Setting
-          name="Push notifications (this device)"
-          help={pushNote ?? (pushState.subscribed ? 'Enabled on this device for questions, approvals, and finished releases.' : 'Receive Needs-you alerts on this phone or browser.')}
-        >
-          <Button variant={pushState.subscribed ? 'secondary' : 'primary'} disabled={pushBusy} onClick={togglePush}>
-            {pushBusy ? (pushState.subscribed ? 'Disabling…' : 'Enabling…') : pushState.subscribed ? 'Disable on this device' : 'Enable on this device'}
+    <Setting name="Relay server" help={help}>
+      <div className="k-line">
+        {status.updateAvailable ? (
+          <Button variant="primary" disabled={snap.updating || snap.restarting} onClick={applyUpdate}>
+            {snap.updating ? 'Updating…' : status.latestTag ? `Update to ${status.latestTag}` : 'Update available'}
           </Button>
-        </Setting>
-      ) : null}
-    </>
+        ) : null}
+        {confirmRestart ? (
+          <>
+            <Button variant="danger" disabled={snap.updating || snap.restarting} onClick={restartNow}>
+              {snap.restarting ? 'Restarting…' : 'Confirm restart'}
+            </Button>
+            <Button variant="quiet" disabled={snap.restarting} onClick={() => setConfirmRestart(false)}>
+              Cancel
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button variant="link" disabled={busy} onClick={checkNow}>
+              {snap.checking ? 'Checking…' : 'Check for updates'}
+            </Button>
+            <Button variant="quiet" disabled={busy} onClick={() => setConfirmRestart(true)}>
+              {snap.restarting ? 'Restarting…' : 'Restart'}
+            </Button>
+          </>
+        )}
+      </div>
+    </Setting>
   );
 }
 
@@ -645,52 +578,98 @@ function StagedUploadsRow({ projectId, now }: { projectId: string; now: number }
   );
 }
 
-type AppPrefs = { startAtLogin: boolean; notify: boolean; newCore?: boolean };
+type AppPrefs = { startAtLogin: boolean; notify: boolean; notifyEvents?: NotificationEventPrefs; newCore?: boolean };
 
 function useAppPrefs(bridge: Bridge, projectId?: string) {
   const feedback = useFeedback();
   const [appPrefs, setAppPrefs] = useState<AppPrefs | null | undefined>(undefined);
-  const seqRef = useRef(0);
+  const scopeSeqRef = useRef(0);
+  const readSeqRef = useRef(0);
   const readPrefs = useCallback(() => {
-    const seq = ++seqRef.current;
+    const scopeSeq = scopeSeqRef.current;
+    const readSeq = ++readSeqRef.current;
     void bridge.host('host.app.get', {}).then((answer) => {
-      if (seq === seqRef.current && answer.ok) {
+      if (scopeSeq === scopeSeqRef.current && readSeq === readSeqRef.current && answer.ok) {
         setAppPrefs(answer.value);
       }
     });
   }, [bridge]);
   useEffect(() => {
-    const seq = ++seqRef.current;
+    const scopeSeq = ++scopeSeqRef.current;
+    const readSeq = ++readSeqRef.current;
     setAppPrefs(undefined);
     feedback.clear();
     void bridge.host('host.app.get', {}).then((answer) => {
-      if (seq === seqRef.current && answer.ok) {
+      if (scopeSeq === scopeSeqRef.current && readSeq === readSeqRef.current && answer.ok) {
         setAppPrefs(answer.value);
       }
     });
     return () => {
-      seqRef.current += 1;
+      scopeSeqRef.current += 1;
+      readSeqRef.current += 1;
     };
   }, [bridge, projectId]);
   // (the new core is turned on or off only once the owner has agreed to what it does, in a dialog: the switch shows what was really set)
   const choosePref = (key: 'startAtLogin' | 'notify' | 'newCore', on: boolean) => {
-    const seq = seqRef.current;
+    const scopeSeq = scopeSeqRef.current;
+    feedback.clear();
     if (key === 'newCore') {
       void bridge.host('host.app.set', { [key]: on }).then((answer) => {
-        if (seq !== seqRef.current) {
+        if (scopeSeq !== scopeSeqRef.current) {
           return;
         }
         if (answer.ok && answer.value.problem) {
           feedback.fail(answer.value.problem);
+        } else if (!answer.ok) {
+          feedback.fail(answer.error?.issues?.[0] ?? 'Could not save setting.');
+        } else {
+          feedback.clear();
         }
         readPrefs();
       });
       return;
     }
+    readSeqRef.current += 1;
     setAppPrefs((now) => (now ? { ...now, [key]: on } : now));
-    void bridge.host('host.app.set', { [key]: on });
+    void bridge.host('host.app.set', { [key]: on }).then((answer) => {
+      if (scopeSeq !== scopeSeqRef.current) {
+        return;
+      }
+      const problem = !answer.ok ? (answer.error?.issues?.[0] ?? 'Could not save setting.') : answer.value?.problem;
+      if (problem) {
+        feedback.fail(problem);
+        readPrefs();
+      } else {
+        feedback.clear();
+      }
+    });
   };
-  return { appPrefs, choosePref, feedback };
+  const chooseNotifyEvent = (event: NotificationEvent, on: boolean) => {
+    const scopeSeq = scopeSeqRef.current;
+    feedback.clear();
+    readSeqRef.current += 1;
+    setAppPrefs((now) =>
+      now
+        ? {
+            ...now,
+            notifyEvents: { ...normalizeNotificationPrefs(now.notifyEvents), [event]: on },
+          }
+        : now,
+    );
+    void bridge.host('host.app.set', { notifyEvents: { [event]: on } }).then((answer) => {
+      if (scopeSeq !== scopeSeqRef.current) {
+        return;
+      }
+      const problem = !answer.ok ? (answer.error?.issues?.[0] ?? 'Could not save notification setting.') : answer.value?.problem;
+      if (problem) {
+        feedback.fail(problem);
+        readPrefs();
+      } else {
+        feedback.clear();
+      }
+    });
+  };
+  return { appPrefs, choosePref, chooseNotifyEvent, feedback };
 }
 
 function useThemePref(bridge: Bridge) {
@@ -773,7 +752,7 @@ function HealthFindings({ health, onCopyHealth, onClearHealth, emptyWhenNone }: 
   );
 }
 
-function GlobalGeneralRows({ hasServerStatus, serverStatus, theme, appPrefs, onChooseTheme, onTogglePref }: { hasServerStatus: boolean; serverStatus?: ReturnType<typeof useServerStatus>; theme: Theme | null | undefined; appPrefs: AppPrefs | null | undefined; onChooseTheme(value: Theme): void; onTogglePref(key: 'startAtLogin' | 'notify', on: boolean): void }) {
+function GlobalGeneralRows({ hasServerStatus, serverStatus, theme, appPrefs, onChooseTheme, onTogglePref }: { hasServerStatus: boolean; serverStatus?: ReturnType<typeof useServerStatus>; theme: Theme | null | undefined; appPrefs: AppPrefs | null | undefined; onChooseTheme(value: Theme): void; onTogglePref(key: 'startAtLogin', on: boolean): void }) {
   return (
     <>
       {hasServerStatus ? (
@@ -802,12 +781,378 @@ function GlobalGeneralRows({ hasServerStatus, serverStatus, theme, appPrefs, onC
           />
         </Setting>
       ) : null}
-      {appPrefs ? (
-        <Setting name="Notifications" help="Only for what needs you: a question, a decision, something agents couldn’t settle, a usage limit that stopped work. Clicking one opens it.">
-          <Switch label="Notifications" on={appPrefs.notify} onChange={(on) => onTogglePref('notify', on)} />
-        </Setting>
-      ) : null}
     </>
+  );
+}
+
+type WebPushSnapshot = {
+  supported: boolean;
+  subscribed: boolean;
+  permission: NotificationPermission | 'unsupported';
+};
+
+function readBrowserPermission(fallback: NotificationPermission | 'unsupported'): NotificationPermission | 'unsupported' {
+  if (typeof Notification !== 'undefined' && typeof Notification.permission === 'string') {
+    return Notification.permission;
+  }
+  return fallback;
+}
+
+async function showLocalBrowserNotification(): Promise<boolean> {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') {
+    return false;
+  }
+  const title = 'Relay · Test notification';
+  const body = 'Notifications are working on this device.';
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg && typeof reg.showNotification === 'function') {
+        await reg.showNotification(title, {
+          body,
+          icon: '/resources/icon-192.png',
+          tag: 'relay:test',
+          data: { url: '/settings/notifications' },
+        });
+        return true;
+      }
+    } catch {
+      // Fall back to window.Notification
+    }
+  }
+  try {
+    new Notification(title, { body, tag: 'relay:test' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function NotificationsTab({
+  appPrefs,
+  feedback,
+  onToggleNotify,
+  onToggleEvent,
+}: {
+  appPrefs: AppPrefs;
+  feedback: ReturnType<typeof useFeedback>;
+  onToggleNotify(on: boolean): void;
+  onToggleEvent(event: NotificationEvent, on: boolean): void;
+}) {
+  const caps = hostCapabilities();
+  const desktop = typeof window !== 'undefined'
+    ? (window as unknown as { relayDesktop?: { notify?(payload: { title: string; body: string; url?: string }): void } }).relayDesktop
+    : undefined;
+  const hasDesktopNotify = typeof desktop?.notify === 'function';
+  const showWebPush = caps.isWeb && !hasDesktopNotify;
+  const [pushState, setPushState] = useState<WebPushSnapshot | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushNote, setPushNote] = useState<string | undefined>();
+  const [testingPush, setTestingPush] = useState(false);
+  const mountedRef = useRef(true);
+
+  const refreshPushState = useCallback(async () => {
+    if (hasDesktopNotify) {
+      if (mountedRef.current) {
+        setPushState({ supported: false, subscribed: false, permission: readBrowserPermission('granted') });
+      }
+      return;
+    }
+    const next = await getWebPushState();
+    if (mountedRef.current) {
+      setPushState({
+        supported: next.supported,
+        subscribed: next.subscribed,
+        permission: readBrowserPermission(next.permission),
+      });
+    }
+  }, [hasDesktopNotify]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    void refreshPushState();
+    return () => {
+      mountedRef.current = false;
+    };
+  }, [refreshPushState]);
+
+  const togglePush = async () => {
+    if (!pushState || pushBusy) {
+      return;
+    }
+    setPushBusy(true);
+    setPushNote(undefined);
+    feedback.clear();
+    try {
+      if (pushState.subscribed) {
+        const res = await unsubscribeWebPush();
+        if (!mountedRef.current) {
+          return;
+        }
+        await refreshPushState();
+        if (!mountedRef.current) {
+          return;
+        }
+        if (res.ok) {
+          setPushNote(res.message ?? 'Push notifications disabled on this device.');
+        } else {
+          setPushNote(res.message ?? 'Could not disable push notifications.');
+        }
+      } else {
+        const res = await subscribeWebPush();
+        if (!mountedRef.current) {
+          return;
+        }
+        await refreshPushState();
+        if (!mountedRef.current) {
+          return;
+        }
+        setPushNote(res.ok ? 'Push notifications enabled on this device.' : (res.message ?? 'Could not enable push notifications.'));
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setPushNote(err instanceof Error ? err.message : 'Could not update push notifications.');
+      }
+    } finally {
+      if (mountedRef.current) {
+        setPushBusy(false);
+      }
+    }
+  };
+
+  const requestBrowserPermission = async () => {
+    if (pushBusy || typeof Notification === 'undefined' || typeof Notification.requestPermission !== 'function') {
+      return;
+    }
+    setPushBusy(true);
+    setPushNote(undefined);
+    feedback.clear();
+    try {
+      const permission = await Notification.requestPermission();
+      if (!mountedRef.current) {
+        return;
+      }
+      setPushState((prev) => (prev ? { ...prev, permission } : { supported: false, subscribed: false, permission }));
+      setPushNote(
+        permission === 'granted'
+          ? 'Browser notifications allowed on this device.'
+          : 'Notification permission was not granted.',
+      );
+    } catch (err) {
+      if (mountedRef.current) {
+        setPushNote(err instanceof Error ? err.message : 'Could not request notification permission.');
+      }
+    } finally {
+      if (mountedRef.current) {
+        setPushBusy(false);
+      }
+    }
+  };
+
+  const sendTestNotification = async () => {
+    if (testingPush) {
+      return;
+    }
+    setTestingPush(true);
+    feedback.clear();
+    try {
+      if (caps.isWeb) {
+        let serverDelivered = false;
+        let serverMessage: string | undefined;
+        try {
+          const res = await fetch('/api/push/test', {
+            method: 'POST',
+            headers: { 'X-Relay-Action': '1' },
+          });
+          const data = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string };
+          serverMessage = data.message;
+          serverDelivered = Boolean(res.ok && data.ok);
+        } catch (err) {
+          serverMessage = err instanceof Error ? err.message : 'Could not reach server to send test notification.';
+        }
+
+        let localDelivered = false;
+        if (hasDesktopNotify) {
+          desktop!.notify!({
+            title: 'Relay · Test notification',
+            body: 'Notifications are working on this device.',
+            url: '/settings/notifications',
+          });
+          localDelivered = true;
+        } else if (!pushState?.subscribed) {
+          localDelivered = await showLocalBrowserNotification();
+        }
+
+        if (mountedRef.current) {
+          if (serverDelivered && localDelivered) {
+            feedback.done(
+              hasDesktopNotify
+                ? (serverMessage ? `${serverMessage} Also sent on this device.` : 'Sent test notification.')
+                : (serverMessage ? `${serverMessage} Also sent local browser notification.` : 'Sent local browser test notification.'),
+            );
+          } else if (serverDelivered) {
+            feedback.done(serverMessage || 'Sent test notification.');
+          } else if (localDelivered) {
+            feedback.done(hasDesktopNotify ? 'Sent test notification on this device.' : 'Sent local browser test notification.');
+          } else {
+            feedback.fail(serverMessage || 'Could not send test notification.');
+          }
+        }
+        return;
+      }
+
+      if (hasDesktopNotify) {
+        desktop!.notify!({
+          title: 'Relay · Test notification',
+          body: 'Notifications are working on this device.',
+          url: '/settings/notifications',
+        });
+        if (mountedRef.current) {
+          feedback.done('Sent test notification.');
+        }
+        return;
+      }
+      if (typeof Notification !== 'undefined') {
+        if (Notification.permission === 'default' && typeof Notification.requestPermission === 'function') {
+          const nextPerm = await Notification.requestPermission();
+          if (mountedRef.current) {
+            setPushState((prev) => (prev ? { ...prev, permission: nextPerm } : prev));
+          }
+        }
+        if (await showLocalBrowserNotification()) {
+          if (mountedRef.current) {
+            feedback.done('Sent test notification.');
+          }
+          return;
+        }
+      }
+      if (mountedRef.current) {
+        feedback.fail('Notifications are not permitted on this device.');
+      }
+    } finally {
+      if (mountedRef.current) {
+        setTestingPush(false);
+      }
+    }
+  };
+
+  const masterEnabled = appPrefs.notify;
+  const eventPrefs = normalizeNotificationPrefs(appPrefs.notifyEvents);
+  const permission = pushState ? readBrowserPermission(pushState.permission) : 'unsupported';
+
+  const deviceStatusHelp = (() => {
+    if (pushNote) {
+      return pushNote;
+    }
+    if (hasDesktopNotify) {
+      return masterEnabled
+        ? 'Desktop notifications are active on this device.'
+        : 'Turn on Notifications above to receive desktop alerts.';
+    }
+    if (!pushState) {
+      return 'Checking browser notification status…';
+    }
+    if (pushState.supported) {
+      if (pushState.subscribed) {
+        return 'Subscribed on this device · browser permission granted.';
+      }
+      if (permission === 'denied') {
+        return 'Blocked in browser settings. Allow notifications for this site in your browser to enable Web Push.';
+      }
+      if (permission === 'granted') {
+        return 'Browser permission granted, but Web Push is not subscribed on this device yet.';
+      }
+      return 'Not enabled on this device yet. Enable Web Push to receive alerts even when Relay is closed.';
+    }
+    if (showWebPush) {
+      if (permission === 'granted') {
+        return 'Browser permission granted. Background Web Push is not supported in this browser.';
+      }
+      if (permission === 'denied') {
+        return 'Blocked in browser settings and Web Push is not supported in this browser.';
+      }
+      if (permission === 'default') {
+        return 'Background Web Push is not supported in this browser, but foreground browser notifications can be enabled.';
+      }
+      return 'Web Push is not supported in this browser (install Relay as an app or open over HTTPS).';
+    }
+    if (permission === 'denied') {
+      return 'Notifications are blocked for Relay in your system settings.';
+    }
+    return masterEnabled ? 'Desktop notifications are active on this device.' : 'Turn on Notifications above to receive desktop alerts.';
+  })();
+
+  return (
+    <div className="k-stack rl-narrowcol">
+      <Settings>
+        <Setting
+          name="Notifications"
+          help={masterEnabled ? 'Notifications are on. Choose which events trigger an alert below.' : 'Notifications are paused across all events.'}
+        >
+          <Switch label="Notifications" on={masterEnabled} onChange={onToggleNotify} />
+        </Setting>
+        <Setting name={showWebPush ? 'Push notifications (this device)' : 'This device'} help={deviceStatusHelp}>
+          {hasDesktopNotify ? (
+            <Chip tone={masterEnabled ? 'done' : 'quiet'}>{masterEnabled ? 'Active' : 'Paused'}</Chip>
+          ) : !pushState ? (
+            <Spinner label="Checking" />
+          ) : showWebPush && pushState.supported ? (
+            <Button variant={pushState.subscribed ? 'secondary' : 'primary'} disabled={pushBusy} onClick={() => void togglePush()}>
+              {pushBusy ? (pushState.subscribed ? 'Disabling…' : 'Enabling…') : pushState.subscribed ? 'Disable on this device' : 'Enable on this device'}
+            </Button>
+          ) : showWebPush && permission === 'default' && typeof Notification !== 'undefined' && typeof Notification.requestPermission === 'function' ? (
+            <Button variant="primary" disabled={pushBusy} onClick={() => void requestBrowserPermission()}>
+              {pushBusy ? 'Enabling…' : 'Enable in browser'}
+            </Button>
+          ) : showWebPush ? (
+            <Chip tone={permission === 'granted' ? 'done' : permission === 'denied' ? 'bad' : 'quiet'}>
+              {permission === 'granted' ? 'Allowed' : permission === 'denied' ? 'Blocked' : 'Unavailable'}
+            </Chip>
+          ) : (
+            <Chip tone={permission === 'denied' ? 'bad' : masterEnabled ? 'done' : 'quiet'}>
+              {permission === 'denied' ? 'Blocked' : masterEnabled ? 'Active' : 'Paused'}
+            </Chip>
+          )}
+        </Setting>
+        <Setting name="Test notification" help="Verify that notifications reach this device right now.">
+          <Button disabled={testingPush} onClick={() => void sendTestNotification()}>
+            {testingPush ? 'Sending…' : 'Send test notification'}
+          </Button>
+        </Setting>
+      </Settings>
+      <Feedback said={feedback.said} />
+      {NOTIFICATION_GROUPS.map((group) => {
+        const events = NOTIFICATION_EVENTS.filter((ev) => ev.group === group.id);
+        return (
+          <div key={group.id} className="k-stack">
+            <Label end={!masterEnabled ? <span className="rl-muted">Paused</span> : undefined}>{group.label}</Label>
+            <Hint>{group.description}</Hint>
+            <div
+              aria-disabled={!masterEnabled || undefined}
+              inert={!masterEnabled || undefined}
+              style={!masterEnabled ? { opacity: 0.5, pointerEvents: 'none' } : undefined}
+            >
+              <Settings>
+                {events.map((ev) => (
+                  <Setting key={ev.key} name={ev.label} help={ev.description}>
+                    <Switch
+                      label={ev.label}
+                      on={eventPrefs[ev.key]}
+                      onChange={(on) => {
+                        if (!masterEnabled) {
+                          return;
+                        }
+                        onToggleEvent(ev.key, on);
+                      }}
+                    />
+                  </Setting>
+                ))}
+              </Settings>
+            </div>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -1171,7 +1516,7 @@ export function GlobalSettingsSection({
 }) {
   const caps = hostCapabilities();
   const { theme, chooseTheme } = useThemePref(bridge);
-  const { appPrefs, choosePref } = useAppPrefs(bridge);
+  const { appPrefs, choosePref, chooseNotifyEvent, feedback } = useAppPrefs(bridge);
 
   const controlledTab = activeTab ?? givenTab;
   const [internalTab, setInternalTab] = useState<GlobalSettingsTab | undefined>(initialTab);
@@ -1181,7 +1526,11 @@ export function GlobalSettingsSection({
     }
   }, [initialTab]);
   const visibleTabs = GLOBAL_SETTINGS_TABS.filter(
-    ([id]) => (id !== 'general' || theme !== null || controlledTab === 'general') && (id !== 'server' || caps.hasServerStatus) && (id !== 'logs' || caps.hasServerLogs),
+    ([id]) =>
+      (id !== 'general' || theme !== null || controlledTab === 'general') &&
+      (id !== 'notifications' || appPrefs !== null || controlledTab === 'notifications') &&
+      (id !== 'server' || caps.hasServerStatus) &&
+      (id !== 'logs' || caps.hasServerLogs),
   );
   const defaultTab: GlobalSettingsTab = theme === null ? 'health' : 'general';
   const requestedTab = controlledTab ?? internalTab ?? defaultTab;
@@ -1192,14 +1541,17 @@ export function GlobalSettingsSection({
     }
     onTabChange?.(next);
   };
+  useEffect(() => {
+    feedback.clear();
+  }, [currentTab]);
 
   const serverStatus = useServerStatus(caps.hasServerStatus && currentTab === 'general');
-  const hasServerRows = caps.hasServerStatus && Boolean(serverStatus.snap.status || serverStatus.pushState?.supported);
-  const hasGeneralRows = hasServerRows || Boolean(theme) || Boolean(appPrefs);
+  const hasServerRows = caps.hasServerStatus && Boolean(serverStatus.snap.status);
+  const hasGeneralRows = hasServerRows || Boolean(theme) || (!caps.hasServerStatus && Boolean(appPrefs));
   const pendingGeneralRead =
     theme === undefined ||
-    appPrefs === undefined ||
-    (caps.hasServerStatus && !hasServerRows && (serverStatus.snap.checking || serverStatus.pushState === null));
+    (!caps.hasServerStatus && appPrefs === undefined) ||
+    (caps.hasServerStatus && !hasServerRows && serverStatus.snap.checking);
 
   return (
     <>
@@ -1223,7 +1575,25 @@ export function GlobalSettingsSection({
               />
             </Settings>
           )}
+          <Feedback said={feedback.said} />
         </div>
+      ) : currentTab === 'notifications' ? (
+        appPrefs === undefined ? (
+          <div className="rl-narrowcol">
+            <Empty>Reading…</Empty>
+          </div>
+        ) : appPrefs === null ? (
+          <div className="rl-narrowcol">
+            <Empty>Notifications follow your editor’s settings.</Empty>
+          </div>
+        ) : (
+          <NotificationsTab
+            appPrefs={appPrefs}
+            feedback={feedback}
+            onToggleNotify={(on) => void choosePref('notify', on)}
+            onToggleEvent={(event, on) => void chooseNotifyEvent(event, on)}
+          />
+        )
       ) : currentTab === 'server' && caps.hasServerStatus ? (
         <div className="rl-narrowcol">
           <ServerOpsPanel />
@@ -1318,9 +1688,10 @@ export const PROJECT_SETTINGS_TABS: [ProjectSettingsTab, string][] = [
   ['logs', 'Logs'],
 ];
 
-export type GlobalSettingsTab = 'general' | 'server' | 'logs' | 'health';
+export type GlobalSettingsTab = 'general' | 'notifications' | 'server' | 'logs' | 'health';
 export const GLOBAL_SETTINGS_TABS: [GlobalSettingsTab, string][] = [
   ['general', 'General'],
+  ['notifications', 'Notifications'],
   ['server', 'Server'],
   ['logs', 'Logs'],
   ['health', 'Health'],

@@ -948,13 +948,25 @@ suite('Shell React Router navigation, rail reorganization, drawers, and fallback
     });
     assert.equal(probe.current.path, '/p/proj-1/settings/general');
 
-    // 5. Global Settings tabs also push
+    // 5. Global Settings tabs also push (including Notifications)
     await act(async () => {
       click(railButtonByLabel('Settings'));
       await flushMicrotasks();
     });
     assert.equal(probe.current.path, '/settings/general');
     assert.equal(probe.current.type, 'PUSH');
+
+    const notificationsTab = container.findAll((n) => n.getAttribute('role') === 'tab' && n.textContent === 'Notifications')[0];
+    assert.ok(notificationsTab, 'Notifications tab present in Global Settings');
+    await act(async () => {
+      click(notificationsTab);
+      await flushMicrotasks();
+    });
+    assert.equal(probe.current.path, '/settings/notifications');
+    assert.equal(probe.current.type, 'PUSH');
+    assert.equal(dom.doc.title, 'Notifications · Settings · Relay');
+    assert.ok(container.textContent.includes('Needs your attention'));
+    assert.ok(container.textContent.includes('Progress & updates'));
 
     const healthTab = container.findAll((n) => n.getAttribute('role') === 'tab' && n.textContent === 'Health')[0];
     await act(async () => {

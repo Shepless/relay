@@ -43,6 +43,7 @@ import { PreviewSwitcher } from './PreviewSwitcher';
 import { hostCapabilities } from '../hostCapabilities';
 import {
   baseUrlForRoute,
+  isGlobalSettingsTab,
   isProjectRoute,
   isSliceDrawerTab,
   navigateOptionsFor,
@@ -319,8 +320,11 @@ export function routeFromOpen(open: string | undefined, projectId: string | unde
   if (head === 'usage' || head === 'subscriptions') {
     return { kind: 'subscriptions', subscriptions: { view: 'index' } };
   }
+  if (head === 'settings' && (page === 'notifications' || page === 'server' || page === 'health')) {
+    return { kind: 'globalSettings', tab: page };
+  }
   if (!projectId) {
-    return head === 'settings' ? { kind: 'globalSettings', tab: 'general' } : { kind: 'all' };
+    return head === 'settings' ? { kind: 'globalSettings', tab: isGlobalSettingsTab(page) ? page : 'general' } : { kind: 'all' };
   }
   if (head === 'product' || head === 'preview') {
     const preview: PreviewRoute =

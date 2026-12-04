@@ -221,6 +221,7 @@ suite('Shell URL codec (routes.ts)', () => {
     const pSettingsGeneral: RelayRoute = { kind: 'project', projectId: 'p1', section: 'settings', tab: 'general' };
     const pSettingsApprovals: RelayRoute = { kind: 'project', projectId: 'p1', section: 'settings', tab: 'approvals' };
     const gSettingsGeneral: RelayRoute = { kind: 'globalSettings', tab: 'general' };
+    const gSettingsNotifications: RelayRoute = { kind: 'globalSettings', tab: 'notifications' };
     const gSettingsServer: RelayRoute = { kind: 'globalSettings', tab: 'server' };
 
     const sliceOverview = withDrawer(board, { kind: 'slice', specPath: 'M5/02.md', tab: 'overview' });
@@ -234,6 +235,7 @@ suite('Shell URL codec (routes.ts)', () => {
     assert.equal(historyModeFor(board, sliceOverview), 'push');
     assert.equal(historyModeFor(sliceOverview, otherSlice), 'push');
     assert.equal(historyModeFor(pSettingsGeneral, pSettingsApprovals), 'push');
+    assert.equal(historyModeFor(gSettingsGeneral, gSettingsNotifications), 'push');
     assert.equal(historyModeFor(gSettingsGeneral, gSettingsServer), 'push');
     assert.deepEqual(navigateOptionsFor(lead, board), { replace: false });
 
@@ -262,6 +264,7 @@ suite('Shell URL codec (routes.ts)', () => {
       titleForRoute({ kind: 'project', projectId: 'p1', section: 'settings', tab: 'approvals' }, { projectName: 'App' }),
       'Approvals · Project Settings · App · Relay',
     );
+    assert.equal(titleForRoute({ kind: 'globalSettings', tab: 'notifications' }), 'Notifications · Settings · Relay');
     assert.equal(titleForRoute({ kind: 'globalSettings', tab: 'health' }), 'Health · Settings · Relay');
     assert.equal(titleForRoute({ kind: 'agents', agents: { view: 'agent', name: 'Coder' } }), 'Coder · Agents · Relay');
     assert.equal(titleForRoute({ kind: 'subscriptions', subscriptions: { view: 'sub', name: 'Claude Code' } }), 'Claude Code · Subscriptions · Relay');

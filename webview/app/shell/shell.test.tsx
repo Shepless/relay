@@ -681,6 +681,12 @@ suite('The full layout: getting around', () => {
     });
     assert.deepEqual(routeFromOpen('usage', 'p1'), { kind: 'subscriptions', subscriptions: { view: 'index' } });
     assert.deepEqual(routeFromOpen('agents', 'p1'), { kind: 'agents', agents: { view: 'index' } });
+    assert.deepEqual(routeFromOpen('settings/notifications', 'p1'), { kind: 'globalSettings', tab: 'notifications' });
+    assert.deepEqual(routeFromOpen('settings/server', 'p1'), { kind: 'globalSettings', tab: 'server' });
+    assert.deepEqual(routeFromOpen('settings/health', 'p1'), { kind: 'globalSettings', tab: 'health' });
+    assert.deepEqual(routeFromOpen('settings', 'p1'), { kind: 'project', projectId: 'p1', section: 'settings', tab: 'general' });
+    assert.deepEqual(routeFromOpen('settings/logs', undefined), { kind: 'globalSettings', tab: 'logs' });
+    assert.deepEqual(routeFromOpen('settings', undefined), { kind: 'globalSettings', tab: 'general' });
   });
 
   test('the command bar: the slices under way, earlier chats, every section, and the window; each goes straight there; there is no New chat', () => {
