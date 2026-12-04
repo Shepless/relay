@@ -1,3 +1,4 @@
+// test-seconds: 10
 import * as assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';

@@ -1,3 +1,4 @@
+// test-seconds: 13
 import { Consents } from '../store/Consents';
 import * as assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';

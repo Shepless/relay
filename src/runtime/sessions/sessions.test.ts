@@ -1,3 +1,4 @@
+// test-seconds: 10
 import { chatTitle } from '../../shared/title';
 import * as assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';

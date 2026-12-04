@@ -1,3 +1,4 @@
+// test-seconds: 10
 import * as assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -508,11 +509,13 @@ suite('The new core: the merge', function () {
     clean();
   });
 
-  test('runtime-test.mjs calibrates default RELAY_TEST_JOBS without oversubscribing small hosts and keeps LONG weights valid', () => {
+  test('runtime-test.mjs calibrates default RELAY_TEST_JOBS without oversubscribing small hosts and reads each long file its own seconds', () => {
     const repoRoot = path.resolve(__dirname, '..', '..', '..');
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const runtimeTest = require(path.join(repoRoot, 'scripts', 'runtime-test.mjs')) as {
-      LONG: Record<string, number>;
+      LONG?: unknown;
+      testSeconds(source: string): number | undefined;
+      sourceOf(rel: string, root?: string): string | undefined;
       resolveTestJobs(cores: number, envJobs?: string): number;
     };
     assert.equal(runtimeTest.resolveTestJobs(1), 1);
@@ -525,12 +528,20 @@ suite('The new core: the merge', function () {
     assert.equal(runtimeTest.resolveTestJobs(6, '1'), 1);
     assert.equal(runtimeTest.resolveTestJobs(6, ''), 5);
     assert.equal(runtimeTest.resolveTestJobs(6, '0'), 5);
-    const entries = Object.entries(runtimeTest.LONG);
-    assert.ok(entries.length > 0);
-    for (const [rel, seconds] of entries) {
-      assert.ok(Number.isFinite(seconds) && seconds > 0, `LONG[${rel}] must be positive: ${seconds}`);
-      assert.equal(fs.existsSync(path.join(repoRoot, 'out', rel)), true, `LONG[${rel}] missing under out/`);
-    }
+    // (no central table: each long file says its seconds in its own first lines)
+    assert.equal(runtimeTest.LONG, undefined);
+    const { testSeconds, sourceOf } = runtimeTest;
+    assert.equal(testSeconds('// test-seconds: 90\nimport x;\n'), 90);
+    assert.equal(testSeconds('/** header */\n\n// test-seconds: 2.5\n'), 2.5);
+    assert.equal(testSeconds('import x;\n'), undefined, 'a file with no marker runs whole');
+    assert.equal(testSeconds('// test-seconds: 0\n'), undefined);
+    assert.equal(testSeconds('// test-seconds: soon\n'), undefined);
+    assert.equal(testSeconds('a\nb\nc\nd\ne\n// test-seconds: 9\n'), undefined, 'only the first lines count');
+    assert.equal(testSeconds("const s = 'x // test-seconds: 9';\n"), undefined);
+    assert.equal(sourceOf('runtime/core/merge.test.js', repoRoot), path.join(repoRoot, 'src', 'runtime', 'core', 'merge.test.ts'));
+    assert.equal(sourceOf('runtime/core/nothing-here.test.js', repoRoot), undefined);
+    // (this file is one of the long ones, and its compiled test maps back to it)
+    assert.equal(testSeconds(fs.readFileSync(sourceOf('runtime/core/merge.test.js', repoRoot)!, 'utf8')), 10);
   });
 
   test('preTested when main has moved (intervening commit or outside change) still runs furnish and test', async () => {

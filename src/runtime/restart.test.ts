@@ -1,3 +1,4 @@
+// test-seconds: 3
 import * as assert from 'node:assert/strict';
 import type { Session } from '../shared/contracts/journal';
 import type { Runtime } from './Runtime';

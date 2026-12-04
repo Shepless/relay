@@ -12,7 +12,7 @@
 //   npm test -- --grep "The kit"               only the tests whose names match
 //   npm test -- src/runtime/core/merge.test.ts one file (or its out/….test.js), in one process
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -23,38 +23,36 @@ const OUT = path.join(ROOT, "out");
 const require = createRequire(import.meta.url);
 const mocha = require.resolve("mocha/bin/mocha.js");
 
-// The long files: relative seconds each took across workers (2026-12-04). They start first, and multi-test files
-// longer than PART_SECONDS run in parts side by side, so that no one file holds the run up at its end. (a part is
-// every n-th test of the file, see test-env.cjs). Single-test long files (NO_SPLIT) start first without sharding.
-// The rest start after them, biggest first.
-export const LONG = {
-  "runtime/core/pipeline.test.js": 90,
-  "runtime/review/reviewLoop.test.js": 85,
-  "plan/auditFixes.test.js": 17,
-  "runtime/release/release.test.js": 15,
-  "runtime/worktrees/worktrees.test.js": 13,
-  "plan/coreJoined.test.js": 12,
-  "runtime/review/pipeline.test.js": 11,
-  "runtime/core/core.test.js": 11,
-  "runtime/core/merge.test.js": 10,
-  "runtime/sessions/sessions.test.js": 10,
-  "runtime/core/baseline.test.js": 10,
-  "runtime/store/blobs.test.js": 10,
-  "runtime/core/joined.test.js": 9,
-  "runtime/slices/fileChanges.test.js": 9,
-  "runtime/soak/soak.test.js": 7,
-  "plan/leadTools.test.js": 6,
-  "runtime/slices/delivered.test.js": 5,
-  "runtime/core/copies.test.js": 5,
-  "app/morning.test.js": 4,
-  "runtime/core/update.test.js": 3,
-  "runtime/orchestration/orchestration.test.js": 3,
-  "plan/screens.test.js": 3,
-  "runtime/checks/fullRuns.test.js": 3,
-  "runtime/restart.test.js": 3,
-  "runtime/slices/oneQuestion.test.js": 3,
-  "runtime/product/startRun.test.js": 3,
-};
+// The long files say how many seconds they take (relative, across workers) in a `// test-seconds: N` line among their
+// first lines. They start first, and multi-test files longer than PART_SECONDS run in parts side by side, so that no
+// one file holds the run up at its end (a part is every n-th test of the file, see test-env.cjs). Single-test long files
+// (NO_SPLIT) start first without sharding. The rest start after them, biggest first.
+const MARKER_LINES = 5;
+const MARKER = /^\/\/ test-seconds: (\d+(?:\.\d+)?)\s*$/;
+
+/** The seconds a test's source says it takes in its first lines, or undefined when it says none. */
+export function testSeconds(source) {
+  for (const line of source.split("\n", MARKER_LINES)) {
+    const found = MARKER.exec(line.trim());
+    if (found && Number(found[1]) > 0) {
+      return Number(found[1]);
+    }
+  }
+  return undefined;
+}
+
+/** The source a compiled test under out/ came from (rel as "runtime/core/merge.test.js"), or undefined. */
+export function sourceOf(rel, root = ROOT) {
+  const webview = /^webview-test\/(webview\/.+)\.test\.js$/.exec(rel);
+  const stem = webview ? webview[1] : `src/${rel.replace(/\.test\.js$/, "")}`;
+  return [".test.ts", ".test.tsx"].map((ext) => path.join(root, stem + ext)).find((file) => existsSync(file));
+}
+
+function secondsOf(rel) {
+  const source = sourceOf(rel);
+  return source ? testSeconds(readFileSync(source, "utf8")) : undefined;
+}
+
 export const NO_SPLIT = new Set(["runtime/soak/soak.test.js"]);
 export const PART_SECONDS = 5;
 
@@ -94,7 +92,7 @@ function units(parallel, testRoot) {
   return files
     .flatMap((file) => {
       const rel = path.relative(OUT, file).split(path.sep).join("/");
-      const seconds = LONG[rel];
+      const seconds = secondsOf(rel);
       const parts = parallel && seconds && !NO_SPLIT.has(rel) ? Math.ceil(seconds / PART_SECONDS) : 1;
       // (a long file by its seconds, any other after them all, by its size)
       const weight = seconds ? 1e9 + seconds / parts : statSync(file).size;

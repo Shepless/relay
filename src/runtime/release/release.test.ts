@@ -1,3 +1,4 @@
+// test-seconds: 15
 import * as assert from 'node:assert/strict';
 import { exec, execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';

@@ -1,3 +1,4 @@
+// test-seconds: 85
 import { composeServices } from '../product/ProductRuns';
 import * as assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
