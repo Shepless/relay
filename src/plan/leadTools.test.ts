@@ -391,17 +391,16 @@ suite('The agent in charge\'s own tools, at work', function () {
     assert.match((await call('project_setting_set', { setting: 'colour', value: 'dark' })).text, /^Refused: the arguments are not valid \(setting: invalid_value/);
     assert.deepEqual(await call('project_setting_set', { setting: 'release_by_itself', value: 'maybe' }), { text: 'Refused: release_by_itself is "on" or "off", not "maybe"', isError: true });
     assert.deepEqual(await call('project_setting_set', { setting: 'access', agent: 'Coder', value: 'root' }), { text: 'Refused: access is one of read-only, auto or asks, not "root"', isError: true });
-    assert.deepEqual(await call('project_setting_set', { setting: 'model', agent: 'Nobody', value: 'opus' }), { text: 'Refused: There is no agent called Nobody.', isError: true });
-    assert.match((await call('project_setting_set', { setting: 'fallbacks', agent: 'Coder', value: 'Codex/gpt-6' })).text, /^Refused: "Codex\/gpt-6" is not an AI tool and a model this computer has set up/);
+    assert.deepEqual(await call('project_setting_set', { setting: 'access', agent: 'Nobody', value: 'auto' }), { text: 'Refused: There is no agent called Nobody.', isError: true });
+    // (an agent has no model or fallbacks of its own: it runs on its model tier)
+    for (const setting of ['model', 'fallbacks']) {
+      assert.deepEqual(await call('project_setting_set', { setting, agent: 'Coder', value: 'Claude Code/opus' }), { text: `Refused: an agent has no ${setting} of its own: it runs on its model tier. Change the tier's pool (modelTiers.fast, modelTiers.standard or modelTiers.deep), or the agent's tier with agent_save`, isError: true });
+    }
     assert.deepEqual([written, saved], [[], []], 'nothing refused was written');
     assert.equal((await call('project_setting_set', { setting: 'release_by_itself', value: 'on' })).isError, false);
-    assert.equal((await call('project_setting_set', { setting: 'model', agent: 'Coder', value: 'opus' })).isError, false);
-    assert.equal((await call('project_setting_set', { setting: 'fallbacks', agent: 'Coder', value: 'Antigravity/gemini-4-argon,  Claude Code/opus' })).isError, false);
     assert.equal((await call('project_setting_set', { setting: 'access', agent: 'Coder', value: 'Read only' })).isError, false);
     assert.deepEqual(written, [{ key: 'release.byItself', value: true }]);
     assert.deepEqual(saved.map((one) => [one.name, one.scope, one.values]), [
-      ['Coder', 'shared', { effort: 'low', model: 'opus' }],
-      ['Coder', 'shared', { effort: 'low', fallbacks: 'Antigravity/gemini-4-argon, Claude Code/opus' }],
       ['Coder', 'shared', { effort: 'low', access: 'read-only' }],
     ]);
     // Stopped but still on the new core: put back to Planned first, then the new core can be turned off (SSOT with Settings)
@@ -410,7 +409,7 @@ suite('The agent in charge\'s own tools, at work', function () {
     const off = await call('project_setting_set', { setting: 'new_core', value: 'off' });
     assert.equal(off.isError, false, off.text);
     assert.deepEqual([runtime.newCore.on(repo), core], [false, [false]]);
-    assert.deepEqual(lines().slice(-5), ['Lead set releasing by itself to on.', 'Lead set Coder\'s model to opus.', 'Lead set Coder\'s fallbacks to Antigravity/gemini-4-argon, Claude Code/opus.', 'Lead set Coder\'s access to read-only.', 'Lead set Relay\'s new core to off.']);
+    assert.deepEqual(lines().slice(-3), ['Lead set releasing by itself to on.', 'Lead set Coder\'s access to read-only.', 'Lead set Relay\'s new core to off.']);
     // The global model tiers: each pool an ordered list of set-up AI tools and models, each effort one of its words
     written.length = 0;
     assert.match((await call('project_setting_set', { setting: 'modelTiers.fast', value: 'Codex/gpt-6-mini' })).text, /^Refused: "Codex\/gpt-6-mini" is not an AI tool and a model this computer has set up/);
@@ -423,7 +422,7 @@ suite('The agent in charge\'s own tools, at work', function () {
     assert.deepEqual(lines().slice(-3), ['Lead set the Fast model tier (in order) to Claude Code/haiku, Antigravity/gemini-4-hydrogen.', 'Lead set the Deep tier\'s effort to medium.', 'Lead set the Standard model tier (in order) to an empty pool.']);
   });
 
-  test('agent_save and agent_read: an agent\'s model tier is set and shown, a word that is not one refused, and "none" clears it', async () => {
+  test('agent_save and agent_read: an agent\'s model tier and effort are set and shown, a word that is not one refused, and "none" clears it', async () => {
     await start();
     const places = { relay: path.join(world.dir, 'relay-team'), runners: ['Claude Code', 'Antigravity'], builtins: [] };
     const real: LeadSettings['team'] = {
@@ -442,14 +441,18 @@ suite('The agent in charge\'s own tools, at work', function () {
       },
     };
     runtime.relayActions = agentTools(runtime, plan, () => repo, undefined, undefined, async () => null, { write: async () => undefined, team: real, runners: () => ['Claude Code', 'Antigravity'] });
-    const made = await call('agent_save', { name: 'Scout', new: true, runs_on: 'Claude Code', model: 'opus', tier: 'Deep', instructions: 'Look around.' });
+    // (a new agent needs no AI tool, model or fallbacks: its tier alone says where it runs)
+    const made = await call('agent_save', { name: 'Scout', new: true, tier: 'Deep', effort: 'high', instructions: 'Look around.' });
     assert.equal(made.isError, false, made.text);
-    assert.match((await call('agent_read', { name: 'Scout' })).text, /^- Scout: every project\. Runs on Claude Code · opus; access Relay's own; tier deep\./);
-    assert.match((await call('agent_read', {})).text, /\n- Scout: every project\. Runs on Claude Code · opus; access Relay's own; tier deep\./);
+    assert.match((await call('agent_read', { name: 'Scout' })).text, /^- Scout: every project\. Tier deep, effort high; access Relay's own\./);
+    assert.match((await call('agent_read', {})).text, /\n- Scout: every project\. Tier deep, effort high; access Relay's own\./);
+    assert.doesNotMatch((await call('agent_read', {})).text, /Runs on|fallbacks/);
     assert.deepEqual(await call('agent_save', { name: 'Scout', tier: 'turbo' }), { text: 'Refused: the model tier is fast, standard or deep, or none to clear it, not "turbo"', isError: true });
     assert.equal((await call('agent_save', { name: 'Scout', tier: 'none' })).isError, false);
     const read = (await call('agent_read', { name: 'Scout' })).text;
-    assert.match(read, /^- Scout: every project\. Runs on Claude Code · opus; access Relay's own; tier standard\./);
+    assert.match(read, /^- Scout: every project\. Tier standard, effort high; access Relay's own\./);
+    // (the old fields are not taken: an agent cannot be given an AI tool, model or fallbacks)
+    assert.equal((await call('agent_save', { name: 'Scout', runs_on: 'Claude Code', model: 'opus', fallbacks: ['Claude Code/opus'] })).text, 'Refused: say what changes: instructions, tier, effort, access, handoffs, knowledge, description, icon, max_rounds, default or native_subagents');
   });
 
   test('backup_restore: a card to the owner; nothing is restored until they click "Restore it", which restores through the Run page\'s own path with a fresh backup first', async () => {
@@ -622,7 +625,9 @@ suite('Global model tiers: settings and agent files', () => {
       assert.ok(tool?.description.includes(key), `${key} is not named`);
     }
     assert.match(tool?.description ?? '', /"Claude Code\/haiku, Antigravity\/gemini-4-hydrogen", or "none" to empty the pool\) and modelTiers\.fastEffort, modelTiers\.standardEffort and modelTiers\.deepEffort \(low, medium, high\)/);
-    assert.ok('tier' in (TOOLS.find((one) => one.name === 'agent_save')?.input.shape ?? {}));
+    const shape = TOOLS.find((one) => one.name === 'agent_save')?.input.shape ?? {};
+    assert.ok('tier' in shape && 'effort' in shape);
+    assert.deepEqual(['runs_on', 'model', 'fallbacks'].filter((key) => key in shape), []);
   });
 });
 

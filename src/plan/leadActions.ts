@@ -15,10 +15,12 @@ import { CHANGED_NOTICE, changeSaid, type AgentWhere, type RelayChange } from '.
 import { chatTitle } from '../shared/title';
 import { areaSlug, createArea, refreshContents, type KnowledgeArea } from '../team/Knowledge';
 import { projectAreas } from '../team/AgentKnowledge';
+import { defaultTierOf } from '../team/ModelTiers';
 import { relayDir } from '../utils/RelayHome';
 import { rulesTemplate } from '../team/HouseRules';
 import { topicSettings, type TopicSettings } from '../team/TopicEdit';
 import type { createPlan } from './PlanService';
+import { removalDetail } from './subscriptions';
 
 /**
  * What the agent in charge (Lead) is given of Relay's screens to manage the project it runs in (docs/how-relay-works.md,
@@ -106,13 +108,14 @@ export const cardWaits = (yes: string) => `Waiting for the owner's click on the 
 const said = (text: string): Said => ({ problem: null, said: text });
 const refused = (problem: string): Said => ({ problem });
 const names = (list: string[]) => list.join(', ');
-const AGENT_FIELDS: Record<string, string> = { instructions: 'instructions', description: 'description', icon: 'icon', runs_on: 'AI tool', model: 'model', effort: 'effort', access: 'access', fallbacks: 'fallbacks', tier: 'model tier', handoffs: 'hand-offs', knowledge: 'knowledge', max_rounds: 'tries', default: 'default', native_subagents: 'own helpers' };
-const AGENT_KEYS: Record<string, string> = { description: 'description', icon: 'icon', runs_on: 'agent', model: 'model', effort: 'effort', access: 'access', fallbacks: 'fallbacks', tier: 'tier', handoffs: 'handoffs', knowledge: 'knowledge', max_rounds: 'max-rounds', default: 'default', native_subagents: 'native-subagents' };
+// (where an agent runs is its tier's pool alone: no AI tool, model or fallbacks of its own, the owner, 2026-12-04)
+const AGENT_FIELDS: Record<string, string> = { instructions: 'instructions', description: 'description', icon: 'icon', effort: 'effort', access: 'access', tier: 'model tier', handoffs: 'hand-offs', knowledge: 'knowledge', max_rounds: 'tries', default: 'default', native_subagents: 'own helpers' };
+const AGENT_KEYS: Record<string, string> = { description: 'description', icon: 'icon', effort: 'effort', access: 'access', tier: 'tier', handoffs: 'handoffs', knowledge: 'knowledge', max_rounds: 'max-rounds', default: 'default', native_subagents: 'native-subagents' };
 const legacyWhereProblem = (where: string | undefined): string | null =>
   where && where !== 'app' ? `agents are global across every project; per-project agent scope "${where}" is retired` : null;
 const TOPIC_FIELDS: Record<string, string> = { title: 'its name', description: 'what it covers', covers: 'the files it points at', everyone: 'who gets it', review_every: 'how often it is confirmed', min_effort: 'the least effort', reviewers: 'who must review' };
 
-/** A fallback list is checked as `project_setting_set` checks one: each an AI tool this computer has set up, and a model. */
+/** A model tier's pool is checked entry by entry: each an AI tool this computer has set up, and a model. */
 export function fallbacksProblem(entries: string[], runners: string[] | undefined): string | null {
   const wrong = entries.find((entry) => !/^([\w .-]+\/)?[\w.:[\]-]{1,80}$/.test(entry) || (entry.includes('/') && runners && !runners.includes(entry.slice(0, entry.indexOf('/')).trim())));
   return !entries.length || wrong ? `${wrong ? `"${wrong}" is not` : 'that is not'} an AI tool and a model this computer has set up, as "Antigravity/gemini-4-argon"${runners ? ` (set up: ${runners.join(', ')})` : ''}` : null;
@@ -129,7 +132,7 @@ export type LeadActions = Pick<
  * ONE line in the chat (`changeSaid`); what cannot be undone is a card (`OwnerCard`), and only the owner's click on it
  * acts. `tell` keeps the line with the reply under way.
  */
-export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan>, rootOf: () => string | undefined, parts: LeadParts | undefined, tell: (sessionId: string, change: RelayChange) => string, runners: () => string[] | undefined): LeadActions & { card: PutCard } {
+export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan>, rootOf: () => string | undefined, parts: LeadParts | undefined, tell: (sessionId: string, change: RelayChange) => string, _runners: () => string[] | undefined): LeadActions & { card: PutCard } {
   const project = () => nodePath.basename(rootOf() ?? '') || 'the project';
   const request = async (name: Parameters<Runtime['request']>[0], params: unknown): Promise<string | null> => {
     const answer = await runtime.request(name, params);
@@ -255,7 +258,7 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
   const agentOf = (name: string): TeamAgent | undefined => team()?.agents.find((agent) => agent.name === name) ?? team()?.agents.find((agent) => agent.name.toLowerCase() === name.trim().toLowerCase());
   const builtIn = (agent: TeamAgent) => agent.source === 'builtin' || agent.source === 'builtin_changed';
   const noAgent = (name: string) => refused(`there is no agent called ${name}. The agents: ${names(team()?.agents.map((agent) => agent.name) ?? [])}`);
-  const agentLine = (agent: TeamAgent) => `- ${agent.name}${agent.isDefault ? ' (in charge)' : ''}: ${builtIn(agent) ? `built in${agent.source === 'builtin_changed' ? ', changed' : ''}` : 'every project'}. Runs on ${agent.runsOn}${agent.model ? ` · ${agent.model}` : ''}${agent.effort ? ` · ${agent.effort}` : ''}; access ${agent.access === 'read' ? 'read only' : agent.access === 'ask' ? 'asks' : agent.access === 'auto' ? 'auto' : 'Relay\'s own'}${agent.fallbacks.length ? `; fallbacks ${names(agent.fallbacks)}` : ''}${agent.tier ? `; tier ${agent.tier}` : ''}${agent.handoffs.length ? `; hands to ${names(agent.handoffs)}` : ''}${agent.knowledge.length ? `; knowledge ${names(agent.knowledge)}` : ''}.${agent.description ? ` ${agent.description}` : ''}${agent.checks.length ? ` Will not work as written: ${agent.checks.join(' ')}` : ''}`;
+  const agentLine = (agent: TeamAgent) => `- ${agent.name}${agent.isDefault ? ' (in charge)' : ''}: ${builtIn(agent) ? `built in${agent.source === 'builtin_changed' ? ', changed' : ''}` : 'every project'}. Tier ${agent.tier ?? 'standard'}, effort ${agent.effort ?? 'the tier\'s'}; access ${agent.access === 'read' ? 'read only' : agent.access === 'ask' ? 'asks' : agent.access === 'auto' ? 'auto' : 'Relay\'s own'}${agent.handoffs.length ? `; hands to ${names(agent.handoffs)}` : ''}${agent.knowledge.length ? `; knowledge ${names(agent.knowledge)}` : ''}.${agent.description ? ` ${agent.description}` : ''}${agent.checks.length ? ` Will not work as written: ${agent.checks.join(' ')}` : ''}`;
 
   // ---- The Knowledge page --------------------------------------------------------------------------------
   const topicOf = (name: string): KnowledgeArea | undefined => {
@@ -362,9 +365,6 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
         if (given === undefined) {
           continue;
         }
-        if (key === 'model' && !/^[\w.:[\]-]{1,80}$/.test(String(given).trim())) {
-          return refused(`"${String(given)}" is not a model's name`);
-        }
         if (key === 'tier') {
           // (a global model tier, or "none": the step decides again)
           const word = String(given).trim().toLowerCase();
@@ -374,12 +374,6 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
           values[file] = word === 'none' ? '' : word;
           fields.push(AGENT_FIELDS[key]);
           continue;
-        }
-        if (key === 'fallbacks') {
-          const problem = fallbacksProblem((given as string[]).map((entry) => entry.trim()).filter(Boolean), runners());
-          if (problem && (given as string[]).length) {
-            return refused(problem);
-          }
         }
         if ((key === 'handoffs' || key === 'knowledge') && team()) {
           const known = key === 'handoffs' ? team()?.agents.map((agent) => agent.name) : team()?.topics.map((topic) => topic.name);
@@ -395,7 +389,11 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
         fields.unshift('instructions');
       }
       if (!fields.length && input.rename_to === undefined && !input.new) {
-        return refused('say what changes: instructions, runs_on, model, effort, access, fallbacks, tier, handoffs, knowledge, description, icon, max_rounds, default or native_subagents');
+        return refused('say what changes: instructions, tier, effort, access, handoffs, knowledge, description, icon, max_rounds, default or native_subagents');
+      }
+      if (input.new && !values.tier) {
+        // (a new agent's file says its tier, its default one when none is given: it needs no AI tool, and its file is never empty)
+        values.tier = defaultTierOf({ name: real, isDefault: !!input.default });
       }
       const instructions = input.instructions ?? read.edit.instructions;
       if (input.rename_to !== undefined) {
@@ -859,8 +857,8 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
         void parts.subs.update(tool.name, input.version).catch(() => undefined);
         return said(`${tell(who.sessionId, { kind: 'ai_tool', did: `is trying ${tool.name} on ${input.version ?? tool.version.available ?? 'its listed version'}: it moves to it only if it starts` })} list says how it went in a minute.`);
       }
-      const users = team()?.agents.filter((agent) => agent.runsOn === tool.name).map((agent) => agent.name) ?? [];
-      return card(who, { steps: [{ do: 'tool_remove', name: tool.name }], what: `remove the AI tool ${tool.name}`, did: `${tool.name} is removed`, yes: 'Remove it', no: 'Keep it' }, `Remove the AI tool ${tool.name}?${users.length ? ` ${names(users)} run${users.length === 1 ? 's' : ''} on it and will not start until moved to another.` : ''}`);
+      // (what removing it means is the tiers whose pools name it, said as the Subscriptions tab says it)
+      return card(who, { steps: [{ do: 'tool_remove', name: tool.name }], what: `remove the AI tool ${tool.name}`, did: `${tool.name} is removed`, yes: 'Remove it', no: 'Keep it' }, `Remove the AI tool ${tool.name}? ${removalDetail(tool.tiers ?? [])}`);
     },
 
     async setup(who, input) {

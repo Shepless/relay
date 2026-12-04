@@ -751,7 +751,11 @@ export function agentTools(
         return said1({ kind: 'setting', label: SETTING_LABELS[key], value: typeof next === 'boolean' ? (next ? 'on' : 'off') : next === '' ? ((Object.values(TIER_POOL_KEYS) as string[]).includes(key) ? 'an empty pool' : 'Relay\'s usual choice') : String(next) });
       }
       // An agent's own settings for this project, over the shared agent's
-      if (setting !== 'access' && setting !== 'model' && setting !== 'fallbacks') {
+      if (setting === 'model' || setting === 'fallbacks') {
+        // (an agent runs on its tier's pool alone: the owner, 2026-12-04)
+        return refused(`an agent has no ${setting} of its own: it runs on its model tier. Change the tier's pool (modelTiers.fast, modelTiers.standard or modelTiers.deep), or the agent's tier with agent_save`);
+      }
+      if (setting !== 'access') {
         return refused(`there is no setting "${input.setting}"`);
       }
       const agent = input.agent?.trim();
@@ -761,23 +765,9 @@ export function agentTools(
       if (!settings.team) {
         return refused('agents cannot be changed from a chat here');
       }
-      let text = value.trim();
-      if (setting === 'access') {
-        text = text.toLowerCase().replace(/\s+/g, '-');
-        if (!['read-only', 'auto', 'asks'].includes(text)) {
-          return refused(`access is one of read-only, auto or asks, not "${value}"`);
-        }
-      } else if (setting === 'model') {
-        if (!/^[\w.:[\]-]{1,80}$/.test(text)) {
-          return refused(`"${value}" is not a model's name`);
-        }
-      } else {
-        const entries = text.split(',').map((entry) => entry.trim()).filter(Boolean);
-        const problem = fallbacksProblem(entries, settings.runners?.());
-        if (problem) {
-          return refused(problem);
-        }
-        text = entries.join(', ');
+      const text = value.trim().toLowerCase().replace(/\s+/g, '-');
+      if (!['read-only', 'auto', 'asks'].includes(text)) {
+        return refused(`access is one of read-only, auto or asks, not "${value}"`);
       }
       const read = settings.team.read(agent, 'shared');
       if (read.problem !== null) {

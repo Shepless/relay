@@ -81,7 +81,7 @@ interface Tool<S extends z.ZodObject = z.ZodObject> {
 
 const tool = <S extends z.ZodObject>(definition: Tool<S>): Tool => definition as unknown as Tool;
 const id = (what: string) => z.string().min(1).describe(what);
-/** Every setting `project_setting_set` takes: an agent's own three, the app's own, and every key of the settings' schema (`DEFAULTS`). */
+/** Every setting `project_setting_set` takes: an agent's access (model and fallbacks only to be refused: an agent runs on its tier), the app's own, and every key of the settings' schema (`DEFAULTS`). */
 const SETTINGS = ['access', 'model', 'fallbacks', 'new_core', 'pull_requests', 'release_by_itself', 'theme', 'startAtLogin', 'notify', ...(Object.keys(DEFAULTS) as (keyof typeof DEFAULTS)[])] as [string, ...string[]];
 const SLICE = 'The slice, by the path of its plan file as roadmap_status shows it (".relay/milestones/M1/03-parentheses.md").';
 const MILESTONE = 'The milestone, by its id as roadmap_status shows it ("M1").';
@@ -387,11 +387,11 @@ export const TOOLS: readonly Tool[] = [
     name: 'project_setting_set',
     audience: 'lead',
     description:
-      'Change one of Relay\'s settings, as the Settings pages do: any of them, by its key. For a global agent (applies across every project): access (read-only, auto or asks), model, fallbacks (in order, "Antigravity/gemini-4-argon, Claude Code/opus"), with agent. This project\'s: plan.buildAtOnce, plan.tickWhenDone, release.byItself, merge.pullRequests (refused while pull requests cannot be opened), review.effortFollowsSize, tests.fullRunBudget (minutes), new_core (refused while a slice is between building and merged). The app\'s: theme (original, graphite, midnight, carbon), startAtLogin, notify, permissions (auto or ask), fallbacks.switchAtPercent, chats.doneAfterDays, health.watch, knowledge.checkSources, knowledge.deepWhenShareFlagged, knowledge.deepPerDay, knowledge.deepBelowUsagePercent, knowledge.quickRunsOn and knowledge.deepRunsOn ("Claude Code/opus", or "usual"), the global model tiers modelTiers.fast, modelTiers.standard and modelTiers.deep (each in order, "Claude Code/haiku, Antigravity/gemini-4-hydrogen", or "none" to empty the pool) and modelTiers.fastEffort, modelTiers.standardEffort and modelTiers.deepEffort (low, medium, high). On and off are "on" and "off". Each value is checked; secrets and sign-ins are never reached.',
+      'Change one of Relay\'s settings, as the Settings pages do: any of them, by its key. For a global agent (applies across every project): access (read-only, auto or asks), with agent; an agent has no model or fallbacks of its own (it runs on its model tier: set its tier and effort with agent_save). This project\'s: plan.buildAtOnce, plan.tickWhenDone, release.byItself, merge.pullRequests (refused while pull requests cannot be opened), review.effortFollowsSize, tests.fullRunBudget (minutes), new_core (refused while a slice is between building and merged). The app\'s: theme (original, graphite, midnight, carbon), startAtLogin, notify, permissions (auto or ask), fallbacks.switchAtPercent, chats.doneAfterDays, health.watch, knowledge.checkSources, knowledge.deepWhenShareFlagged, knowledge.deepPerDay, knowledge.deepBelowUsagePercent, knowledge.quickRunsOn and knowledge.deepRunsOn ("Claude Code/opus", or "usual"), the global model tiers modelTiers.fast, modelTiers.standard and modelTiers.deep (each in order, "Claude Code/haiku, Antigravity/gemini-4-hydrogen", or "none" to empty the pool) and modelTiers.fastEffort, modelTiers.standardEffort and modelTiers.deepEffort (low, medium, high). On and off are "on" and "off". Each value is checked; secrets and sign-ins are never reached.',
     input: z.object({
       setting: z.enum(SETTINGS).describe('The setting, by its key.'),
-      agent: z.string().min(1).optional().describe('For access, model and fallbacks: the agent, by name.'),
-      value: z.string().min(1).describe('"on" or "off"; a number; one of its words; a model; or the fallbacks, comma separated.'),
+      agent: z.string().min(1).optional().describe('For access: the agent, by name.'),
+      value: z.string().min(1).describe('"on" or "off"; a number; one of its words; or a tier\'s pool, comma separated.'),
     }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.setSetting(who, args)),
   }),
@@ -420,7 +420,7 @@ export const TOOLS: readonly Tool[] = [
   tool({
     name: 'agent_read',
     audience: 'lead',
-    description: 'The Agents page: every global agent (shared across every project) with whether it is built in or yours, what it runs on, its access, fallbacks, hand-offs and knowledge; with name, that agent in full with its instructions. It only reads.',
+    description: 'The Agents page: every global agent (shared across every project) with whether it is built in or yours, its model tier and effort, its access, hand-offs and knowledge; with name, that agent in full with its instructions. It only reads.',
     input: z.object({ name: z.string().min(1).optional().describe('One agent, by name.') }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.agents(who, args)),
   }),
@@ -428,7 +428,7 @@ export const TOOLS: readonly Tool[] = [
     name: 'agent_save',
     audience: 'lead',
     description:
-      'Make a global agent, or change one across every project, as the agent editor does: give only what changes. rename_to renames one (never a built-in). The Agents page shows it at once.',
+      'Make a global agent, or change one across every project, as the agent editor does: give only what changes. Where it runs is its model tier (and effort) alone: it has no AI tool, model or fallbacks of its own. rename_to renames one (never a built-in). The Agents page shows it at once.',
     input: z.object({
       name: id('The agent, by name.'),
       new: z.boolean().optional().describe('Make a new agent of this name.'),
@@ -437,12 +437,9 @@ export const TOOLS: readonly Tool[] = [
       instructions: z.string().optional().describe('Its whole instructions, replacing what is there.'),
       description: z.string().max(300).optional(),
       icon: z.string().max(40).optional(),
-      runs_on: z.string().min(1).optional().describe('The AI tool it runs on, as set up ("Claude Code"). Needed for a new one.'),
-      model: z.string().min(1).optional(),
-      effort: z.string().min(1).max(20).optional().describe('As its AI tool names it ("low", "medium", "high").'),
+      effort: z.string().min(1).max(20).optional().describe('"low", "medium" or "high".'),
       access: z.enum(['read-only', 'auto', 'asks']).optional(),
-      fallbacks: z.array(z.string().min(1)).optional().describe('In order, each "AI tool/model". An empty list: none.'),
-      tier: z.string().min(1).max(20).optional().describe('The global model tier it runs on: fast, standard or deep; "none" clears it, so the step decides (relay.modelTiers).'),
+      tier: z.string().min(1).max(20).optional().describe('The global model tier it runs on (relay.modelTiers), which alone decides its AI tool and model: fast, standard or deep; "none" clears it, so its default tier applies.'),
       handoffs: z.array(z.string().min(1)).optional().describe('The agents it may give work to.'),
       knowledge: z.array(z.string().min(1)).optional().describe('The knowledge topics that are its own, by name.'),
       max_rounds: z.number().int().min(1).max(99).optional(),

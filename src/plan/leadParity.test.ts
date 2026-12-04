@@ -79,7 +79,7 @@ suite('Lead can do everything the owner can do in Relay: one table, and nothing 
   test('every Relay setting can be set by Lead: project_setting_set takes every key of the settings\' schema, and the app\'s own', () => {
     const tool = TOOLS.find((one) => one.name === 'project_setting_set');
     const settings = (tool?.input.shape.setting as z.ZodEnum).options as string[];
-    for (const key of [...Object.keys(DEFAULTS), 'theme', 'startAtLogin', 'notify', 'new_core', 'access', 'model', 'fallbacks']) {
+    for (const key of [...Object.keys(DEFAULTS), 'theme', 'startAtLogin', 'notify', 'new_core', 'access']) {
       assert.ok(settings.includes(key), `${key} cannot be set by Lead`);
     }
     assert.ok(!settings.includes('agents'), 'the AI tools\' commands (where keys are kept) are never reached');
@@ -243,7 +243,7 @@ suite('Lead managing a project, at work', function () {
 
     const five = ['TikTok', 'Instagram', 'UniFi', 'Signer-Transport', 'Frontend-UX'];
     for (const name of five) {
-      const made = await call('agent_save', { name, new: true, runs_on: 'Claude Code', description: `${name} work`, instructions: `You handle ${name}.` });
+      const made = await call('agent_save', { name, new: true, description: `${name} work`, instructions: `You handle ${name}.` });
       assert.equal(made.isError, false, made.text);
     }
     assert.equal(lines().at(-1), 'Lead made the agent Frontend-UX, for every project.');
@@ -278,20 +278,23 @@ suite('Lead managing a project, at work', function () {
     await waitFor('Lead to be told', () => runtime.journal.listItems(lead.id).some((item) => item.kind === 'user_message' && /^The user said "Remove them": The agents TikTok/.test(String(item.payload.text))));
   });
 
-  test('Lead edits Coder\'s fallbacks globally, rejects legacy project scopes, renames a custom agent, and asks before a built-in is reset', async () => {
-    assert.match((await call('agent_save', { name: 'Coder', fallbacks: ['Codex/gpt-6'] })).text, /^Refused: "Codex\/gpt-6" is not an AI tool and a model this computer has set up/);
+  test('Lead edits Coder\'s tier and effort globally, rejects legacy project scopes, renames a custom agent, and asks before a built-in is reset', async () => {
     assert.match((await call('agent_save', { name: 'Coder' })).text, /^Refused: say what changes/);
-    const saved = await call('agent_save', { name: 'Coder', fallbacks: ['Antigravity/gemini-4-argon', 'Claude Code/opus'] });
+    // (an AI tool, model or fallbacks of its own are not taken: an agent runs on its tier's pool alone)
+    assert.match((await call('agent_save', { name: 'Coder', fallbacks: ['Claude Code/opus'], model: 'opus', runs_on: 'Claude Code' })).text, /^Refused: say what changes/);
+    const saved = await call('agent_save', { name: 'Coder', tier: 'deep', effort: 'high' });
     assert.equal(saved.isError, false, saved.text);
-    assert.equal(lines().at(-1), 'Lead changed Coder\'s fallbacks for every project.');
-    assert.deepEqual(team.get().agents.find((agent) => agent.name === 'Coder')?.fallbacks, ['Antigravity/gemini-4-argon', 'Claude Code/opus']);
-    assert.match(fs.readFileSync(path.join(home, 'agents', 'Coder.agent.md'), 'utf8'), /fallbacks: \[Antigravity\/gemini-4-argon, Claude Code\/opus\]/);
+    assert.equal(lines().at(-1), 'Lead changed Coder\'s effort and model tier for every project.');
+    assert.deepEqual(['tier', 'effort'].map((key) => team.get().agents.find((agent) => agent.name === 'Coder')?.[key as 'tier' | 'effort']), ['deep', 'high']);
+    assert.match((await call('agent_read', { name: 'Coder' })).text, /^- Coder: built in, changed\. Tier deep, effort high;/);
     // Legacy per-project scopes are rejected clearly
-    assert.match((await call('agent_save', { name: 'Coder', where: 'project_change', fallbacks: ['Claude Code/opus'], model: 'opus' })).text, /^Refused: agents are global across every project; per-project agent scope "project_change" is retired/);
-    assert.match((await call('agent_save', { name: 'Scout', new: true, where: 'project', runs_on: 'Claude Code' })).text, /^Refused: agents are global across every project; per-project agent scope "project" is retired/);
+    assert.match((await call('agent_save', { name: 'Coder', where: 'project_change', tier: 'fast' })).text, /^Refused: agents are global across every project; per-project agent scope "project_change" is retired/);
+    assert.match((await call('agent_save', { name: 'Scout', new: true, where: 'project' })).text, /^Refused: agents are global across every project; per-project agent scope "project" is retired/);
     // A built-in is reset only by the owner's click; a custom global agent is renamed
     assert.match((await call('agent_save', { name: 'Coder', rename_to: 'Builder' })).text, /^Refused: Coder is built in: Relay knows it by that name/);
-    assert.equal((await call('agent_save', { name: 'TikTok', new: true, runs_on: 'Claude Code' })).isError, false);
+    // (a new agent given only its name is made on its default tier)
+    assert.equal((await call('agent_save', { name: 'TikTok', new: true })).isError, false);
+    assert.match((await call('agent_read', { name: 'TikTok' })).text, /^- TikTok: every project\. Tier standard, effort the tier's;/);
     assert.equal((await call('agent_save', { name: 'TikTok', rename_to: 'Shop' })).isError, false);
     assert.equal(lines().at(-1), 'Lead renamed the agent TikTok to Shop.');
     assert.deepEqual([agents().includes('Shop'), agents().includes('TikTok')], [true, false]);
@@ -456,8 +459,8 @@ suite('Lead managing a project, at work', function () {
 
   test('the rest: the Agents page read, a slice moved, how it is released, the AI tools, the set-up, git, a failure and the project itself, each card waiting for the click', async () => {
     // The Agents page, read
-    assert.match((await call('agent_read', {})).text, /^The agents \(8\):\n- Lead \(in charge\): built in\. Runs on Claude Code · fable · medium; access Relay's own;[\s\S]*\n- Architect: built in\. Runs on Claude Code · fable · high; access read only;/);
-    assert.match((await call('agent_read', { name: 'lead' })).text, /^- Lead \(in charge\): built in\. Runs on Claude Code · fable · medium[\s\S]*Its instructions:\n\nYou lead the team\./);
+    assert.match((await call('agent_read', {})).text, /^The agents \(8\):\n- Lead \(in charge\): built in\. Tier deep, effort medium; access Relay's own;[\s\S]*\n- Architect: built in\. Tier deep, effort high; access read only\./);
+    assert.match((await call('agent_read', { name: 'lead' })).text, /^- Lead \(in charge\): built in\. Tier deep, effort medium[\s\S]*Its instructions:\n\nYou lead the team\./);
     assert.match((await call('agent_read', { name: 'Nobody' })).text, /^Refused: there is no agent called Nobody/);
     // A slice never built, moved to another milestone
     const write = (file: string, text: string) => (fs.mkdirSync(path.dirname(file), { recursive: true }), fs.writeFileSync(file, text));
@@ -525,7 +528,7 @@ suite('Lead managing a project, at work', function () {
     assert.match((await call('ai_tools', { do: 'list' })).text, /^- Claude Code \(/m);
     assert.match((await call('ai_tools', { do: 'update', name: 'Nope' })).text, /^Refused: there is no AI tool "Nope"/);
     assert.equal((await call('ai_tools', { do: 'remove', name: 'Antigravity' })).isError, false);
-    assert.equal(card().payload.title, 'Remove the AI tool Antigravity? Researcher, Reviewer, Security run on it and will not start until moved to another.');
+    assert.equal(card().payload.title, 'Remove the AI tool Antigravity? The Fast, Standard and Deep tiers use it: their pools lose it, and a tier with nothing else set up has nowhere to run until another AI tool is added to it.');
     click('Keep it');
     await waitFor('"kept"', () => lines().at(-1) === 'Nothing was done: you chose not to remove the AI tool Antigravity.');
     // The set-up: listed, the test command set as the window would have asked it, an allowance forgotten
