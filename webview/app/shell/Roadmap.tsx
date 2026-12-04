@@ -26,7 +26,7 @@ const MOBILE_BREAKPOINT = 900;
 export type BandKind = 'open' | 'folded' | 'line';
 type MilestoneData = { milestone: PlanMilestone; current: boolean; kind: BandKind; folds: boolean };
 
-/** Kept for legacy canvas tests (`shell.test.tsx`) while Roadmap renders the Approach B outline-first view. */
+/** Kept for legacy canvas tests (`shellRoadmapBoard.test.tsx`) while Roadmap renders the Approach B outline-first view. */
 export function MilestoneBox({ data, width, height }: { data: MilestoneData; width?: number; height?: number }) {
   const { milestone, current, kind, folds } = data;
   const { done, total } = milestoneProgress(milestone);
