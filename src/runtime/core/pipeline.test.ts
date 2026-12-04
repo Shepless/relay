@@ -4,7 +4,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CommandRunner } from '../commands/CommandRunner';
 import { composeDownCommand, composeNameOf } from './compose';
-import { useRecordsRoot } from '../records';
+import { recordPath, useRecordsRoot } from '../records';
+import { capDiff, capStat, DIFF_INLINE_MAX, STAT_MAX_FILES } from './pipeline';
 import type { Runtime } from '../Runtime';
 import { TestWorld } from '../testing/harness';
 import { LocalTestSlots, runsAtOnce, SlotQueue } from './testSlots';
@@ -1479,5 +1480,107 @@ suite('The new core: the slice pipeline', function () {
     const failedRuns = events().filter((event) => event.kind === 'test' && !event.data.merged && event.data.exit !== 0);
     assert.equal(failedRuns.length, 3, 'two early failures plus one post-review failure were all retried cleanly');
     assert.equal(triesOf(events()).testsFailed, 1, 'triesOf counts only the single failure since the closed review round');
+  });
+
+  test('the review brief is pre-packed: the diff stat, the whole unified diff, the plan\'s acceptance checks and the passing test proof', async () => {
+    const page = recordPath(repo, SPEC);
+    fs.mkdirSync(path.dirname(page), { recursive: true });
+    fs.writeFileSync(page, '# Parser\n\n## Outcome\n\nIt parses.\n\n## Acceptance\n\n- [ ] It reads every line (proof: tests | id: lines)\n- [ ] It prints them\n\n## Tasks\n\n- [ ] Write it\n');
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built\n' }, unless: NOT_ASKED }, { write: { path: 'c.txt', text: 'brand new\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
+    await startOn();
+    await build();
+    await merged();
+    const brief = events().find((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started' && event.data.role === 'review')?.data.brief ?? '';
+    assert.match(brief, /What changed \(`git diff --stat`\):\n\n```\n a\.txt \| 2 \+-/);
+    assert.match(brief, / c\.txt \(new file\)/);
+    assert.match(brief, /```diff\ndiff --git a\/a\.txt b\/a\.txt[\s\S]*-original\n\+built\n/);
+    assert.match(brief, /\+brand new\n/, 'a new file not yet added is in the diff too');
+    assert.doesNotMatch(brief, /cut short/);
+    assert.match(brief, /Its acceptance checks:\n- \[ \] It reads every line \(proof: tests \| id: lines\)\n- \[ \] It prints them/);
+    assert.doesNotMatch(brief, /Write it/, 'only the acceptance list, not the tasks');
+    assert.match(brief, /Open surrounding files only when the diff alone cannot settle a point/);
+    assert.match(brief, /they passed \(`[^`]+`/);
+  });
+
+  test('heavy retries start fresh and compact: after a check asks for changes the builder gets a new chat with the diff stat and the points; small fixes and failing tests go on in the warm chat', async () => {
+    const count = marker('critic-count');
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built by $dispatch\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
+    world.agents.Critic.onDispatch = steps(verdictOf('changes_needed', [{ text: 'It loses the last line.', severity: 'must', file: 'a.txt', line: 1 }], { nth: { file: count, is: [1] } }), verdictOf('approve_with_fixes', [{ text: 'Name the constant.', severity: 'small' }], { nth: { file: count, is: [2] } }));
+    tests.results = [{ code: 0 }, { code: 1, tail: '1 failing: parser\n' }, { code: 0 }];
+    await startOn();
+    await build();
+    await merged();
+    const goes = events().filter((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started' && event.data.role === 'build');
+    assert.deepEqual(goes.map((event) => event.data.reason), ['build', 'tests', 'review', 'small']);
+    const sessions = runtime.orchestration.listRunDispatches(record()?.runId as string).filter((dispatch) => goes.some((event) => event.data.taskId === dispatch.taskId)).map((dispatch) => ({ reason: goes.find((event) => event.data.taskId === dispatch.taskId)?.data.reason, sessionId: dispatch.sessionId }));
+    const of = (reason: string) => sessions.find((one) => one.reason === reason)?.sessionId;
+    assert.ok(of('build'));
+    assert.equal(of('tests'), of('build'), 'failing tests are fixed in the warm chat');
+    assert.notEqual(of('review'), of('build'), 'changes a check asks for start a fresh chat');
+    assert.equal(of('small'), of('review'), 'small fixes go on in the warm chat');
+    const review = goes[2].data.brief ?? '';
+    assert.match(review, /1\. \[Must\] a\.txt:1: It loses the last line\./);
+    assert.match(review, /You start this in a fresh session/);
+    assert.match(review, /`git diff --stat` against where it began\):\n\n```\n a\.txt \| 2 \+-/);
+    assert.match(review, /The slice's plan is at /);
+    assert.doesNotMatch(goes[1].data.brief ?? '', /fresh session/);
+    assert.doesNotMatch(goes[3].data.brief ?? '', /fresh session/);
+    assert.deepEqual(questions(), []);
+  });
+
+  test('a clash retry starts fresh and compact: a new chat, the clash files, and a stat of its own side only, never the files main brought in', async () => {
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built by $dispatch\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
+    await startOn();
+    let changed = false;
+    tests.before = async () => {
+      if (!changed) {
+        changed = true;
+        fs.writeFileSync(path.join(repo, 'a.txt'), 'changed outside Relay\n');
+        fs.writeFileSync(path.join(repo, 'b.txt'), 'main moved b too\n');
+      }
+    };
+    await build();
+    await merged();
+    const goes = events().filter((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started' && event.data.role === 'build');
+    assert.deepEqual(goes.map((event) => event.data.reason), ['build', 'clash']);
+    const dispatches = runtime.orchestration.listRunDispatches(record()?.runId as string);
+    const sessionOf = (taskId: string) => dispatches.find((dispatch) => dispatch.taskId === taskId)?.sessionId;
+    assert.ok(sessionOf(goes[0].data.taskId));
+    assert.notEqual(sessionOf(goes[1].data.taskId), sessionOf(goes[0].data.taskId), 'a clash starts a fresh chat');
+    const brief = goes[1].data.brief ?? '';
+    assert.match(brief, /both changed a\.txt/);
+    assert.match(brief, /You start this in a fresh session/);
+    assert.match(brief, /Your own work, as committed before main was brought in[^\n]*\n\n```\n a\.txt \| 2 \+-\n 1 file changed/);
+    assert.doesNotMatch(brief, /b\.txt/, 'what main brought in is not listed as its work');
+    assert.deepEqual(questions(), []);
+  });
+});
+
+suite('The new core: a review diff packed for its brief', () => {
+  const part = (file: string, lines: number) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1,${lines} @@\n${Array.from({ length: lines }, (_, index) => `+line ${index} of ${file}`).join('\n')}\n`;
+
+  test('a small diff is given whole', () => {
+    const parts = [part('a.ts', 3), part('b.ts', 2)];
+    assert.deepEqual(capDiff(parts), { diff: parts.join(''), truncated: false });
+  });
+
+  test('a diff above 16 KB is cut short safely: each file capped, never above the limit, with what is left out said', () => {
+    const parts = Array.from({ length: 40 }, (_, index) => part(`f${index}.ts`, 400));
+    assert.ok(parts.join('').length > DIFF_INLINE_MAX);
+    const { diff, truncated } = capDiff(parts);
+    assert.equal(truncated, true);
+    assert.ok(diff.length <= DIFF_INLINE_MAX + 200, `${diff.length}`);
+    assert.match(diff, /^diff --git a\/f0\.ts b\/f0\.ts\n/);
+    assert.match(diff, /\.\.\. \(\d+ more lines of this file: read it in your folder\)\n/);
+    assert.match(diff, /\.\.\. \(\d+ more files left out: see the stat above and read them in your folder\)\n$/);
+  });
+
+  test('a stat of hundreds of files is capped, with how many are left out, and its summary line kept', () => {
+    const lines = Array.from({ length: 200 }, (_, index) => ` src/f${index}.ts | 2 +-`);
+    const capped = capStat([...lines, ' 200 files changed, 200 insertions(+), 200 deletions(-)'].join('\n')).split('\n');
+    assert.equal(capped.length, STAT_MAX_FILES + 2);
+    assert.equal(capped[STAT_MAX_FILES], ' ... and 140 more files');
+    assert.equal(capped.at(-1), ' 200 files changed, 200 insertions(+), 200 deletions(-)');
+    assert.equal(capStat(' a.txt | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n'), ' a.txt | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)');
   });
 });

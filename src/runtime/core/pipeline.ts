@@ -1031,16 +1031,20 @@ export class Pipeline {
     const n = events.filter((event) => event.kind === 'agent_started' && event.data.role === 'build').length + 1;
     const step = `build#${n}`;
     const adopted = this.adopt(at, step);
-    const brief = this.buildBrief(at, reason, reason === 'clash' ? await this.clashFiles(at) : []);
+    // A rebuild after a check's changes, a clash or a new plan starts in a fresh compact chat, told where the work stands;
+    // a quick fix of failing tests or small points goes on in the warm chat that has the work so far
+    const heavy = reason === 'review' || reason === 'clash' || reason === 'replanned';
     const stamp = at.copy ? await changes.snapshot(at.copy.path, { runId: run.id }) : undefined;
     const syncHead = reason === 'clash' && at.copy ? (await this.deps.git.run(at.copy.path, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).stdout.trim() || undefined : undefined;
     if (adopted) {
       this.add(at, 'agent_started', { role: 'build', step, taskId: adopted.id, agent: begun.data.builder, reason, stamp, brief: adopted.spec, ...(syncHead ? { syncHead } : {}) });
       return true;
     }
+    const said = this.buildBrief(at, reason, reason === 'clash' ? await this.clashFiles(at) : []);
+    const brief = heavy ? [said, await this.freshContext(at, reason, syncHead)].filter(Boolean).join('\n\n') : said;
     // The same chat, which has the work so far, unless it is out of allowance or its folder is gone
     const before = events.filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'build' && !!event.data.sessionId && goOf(events).includes(event)).at(-1)?.data.sessionId;
-    const chat = before && !how.fresh ? journal.getSession(before) : undefined;
+    const chat = before && !how.fresh && !heavy ? journal.getSession(before) : undefined;
     const sessionId = chat && chat.agentName === begun.data.builder && (!chat.cwd || fs.existsSync(chat.cwd)) ? chat.id : undefined;
     const title = reason === 'build' ? begun.data.title : `${begun.data.title}: ${reason === 'tests' ? 'fix the failing tests' : reason === 'review' ? 'what the check asks for' : reason === 'small' ? 'the small fixes' : reason === 'nochange' ? 'nothing was changed' : reason === 'replanned' ? 'the new plan' : 'settle a clash'} (try ${n})`;
     const started = orchestrator.startTask(run, { title, spec: brief, role: 'build', agent: begun.data.builder, sessionId, route: how.route, core: { ends: 'turn', step } });
@@ -1091,6 +1095,77 @@ export class Pipeline {
   private async clashFiles(at: At): Promise<string[]> {
     const marked = at.copy ? (await this.deps.git.run(at.copy.path, ['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').map((line) => line.trim()).filter(Boolean) : [];
     return marked.length ? marked : (goOf(at.events).filter((event): event is LogEvent<'merge'> => event.kind === 'merge' && event.data.step === 'gave_way').at(-1)?.data.files ?? []);
+  }
+
+  /** What a builder starting a heavy retry in a fresh chat is told of the work so far: its plan, its lanes and the `git diff --stat`. */
+  private async freshContext(at: At, reason: BuildReason, syncHead?: string): Promise<string> {
+    const { begun, project } = at;
+    const packed = await this.packDiff(at, false, syncHead);
+    return [
+      'You start this in a fresh session, without the earlier chat: what you need is here and in this folder.',
+      reason === 'replanned' ? '' : `The slice's plan is at ${recordPath(project, begun.data.specPath)}.`,
+      reason === 'replanned' || !begun.data.lanes.length ? '' : `You may change files only under: ${begun.data.lanes.join(', ')}.`,
+      packed?.stat
+        ? syncHead
+          ? `Your own work, as committed before main was brought in (\`git diff --stat\` of your side against where it began). The other files main brings in are not yours to rework:\n\n\`\`\`\n${packed.stat}\n\`\`\``
+          : `The work in this folder so far (\`git diff --stat\` against where it began):\n\n\`\`\`\n${packed.stat}\n\`\`\``
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
+  /** Where the work in its copy began: the base its tests passed on, else where its copy started from main. */
+  private diffBase(at: At): string | undefined {
+    const tested = planOf(at.events).filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged && !!event.data.base).at(-1)?.data.base;
+    return tested || at.begun.data.base || at.copy?.baseCommit;
+  }
+
+  /**
+   * The work in its copy against where it began, packed for a brief: its `git diff --stat` (new files not yet added
+   * included), and its unified diff whole when it is at most `DIFF_INLINE_MAX`, else capped excerpts of each file.
+   * Undefined when there is no copy or git cannot say. While main is being brought in (`syncHead`, its MERGE_HEAD), only
+   * its own side is measured: HEAD against where it forked from what is coming in, so main's files are not listed as its work.
+   */
+  private async packDiff(at: At, withDiff = true, syncHead?: string): Promise<Packed | undefined> {
+    const { git } = this.deps;
+    if (!at.copy) {
+      return undefined;
+    }
+    const cwd = at.copy.path;
+    const forked = syncHead ? (await git.run(cwd, ['merge-base', 'HEAD', syncHead])).stdout.trim() : '';
+    const base = forked || this.diffBase(at);
+    if (!base) {
+      return undefined;
+    }
+    const range = syncHead ? [base, 'HEAD'] : [base];
+    const [stat, untracked] = await Promise.all([git.run(cwd, ['diff', '--stat=120', ...range, '--']), syncHead ? Promise.resolve(undefined) : git.run(cwd, ['ls-files', '--others', '--exclude-standard'])]);
+    if (stat.code !== 0) {
+      return undefined;
+    }
+    const added = untracked?.code === 0 ? untracked.stdout.split('\n').map((line) => line.trim()).filter(Boolean) : [];
+    const statText = [capStat(stat.stdout), ...added.slice(0, 60).map((file) => ` ${file} (new file)`), added.length > 60 ? ` and ${added.length - 60} more new files` : ''].filter(Boolean).join('\n');
+    if (!withDiff) {
+      return { stat: statText, diff: '', truncated: false };
+    }
+    const parts: string[] = [];
+    const tracked = await git.run(cwd, ['diff', '--no-color', '--no-ext-diff', ...range, '--']);
+    if (tracked.code === 0 && tracked.stdout.trim()) {
+      parts.push(...splitDiff(tracked.stdout));
+    }
+    let size = parts.reduce((sum, part) => sum + part.length, 0);
+    for (const file of added) {
+      if (size > DIFF_INLINE_MAX * 2) {
+        break;
+      }
+      // (exit code 1: the files differ, which is what is asked)
+      const fresh = await git.run(cwd, ['diff', '--no-color', '--no-ext-diff', '--no-index', '--', '/dev/null', file]);
+      if (fresh.stdout.trim()) {
+        parts.push(fresh.stdout.endsWith('\n') ? fresh.stdout : `${fresh.stdout}\n`);
+        size += fresh.stdout.length;
+      }
+    }
+    return { stat: statText, ...capDiff(parts) };
   }
 
   private buildBrief(at: At, reason: BuildReason, clash: string[] = []): string {
@@ -1612,6 +1687,7 @@ export class Pipeline {
     const opened = check.seq;
     const verdicts = () => this.log.of(at.sliceId).filter((event): event is LogEvent<'verdict'> => event.kind === 'verdict' && event.data.round === round && event.seq > opened);
     let moved = false;
+    let packed: Promise<Packed | undefined> | undefined;
     for (const seat of seats) {
       const key = seatKey(seat);
       if (verdicts().some((verdict) => verdict.data.key === key)) {
@@ -1647,7 +1723,9 @@ export class Pipeline {
             : 'fallback'
           : nextAsk(ended.length);
       if (ask !== 'none') {
-        moved = this.startReviewer({ ...at, events: now }, seat, round, ask, check.data.tier as Tier, ended.at(-1)) || moved;
+        // (the diff is the same for every seat of the round: packed once, for the first that needs it)
+        packed ??= ask !== 'verdict' && round === 1 ? this.packDiff(at).catch(() => undefined) : undefined;
+        moved = (await this.startReviewer({ ...at, events: now }, seat, round, ask, check.data.tier as Tier, ended.at(-1), packed)) || moved;
         continue;
       }
       // If every attempt was cut off by a usage limit, never silently auto-approve: hold for usage instead.
@@ -1761,7 +1839,7 @@ export class Pipeline {
     return { tier, why: sized.why, seats };
   }
 
-  private startReviewer(at: At, seat: Seat, round: number, ask: 'review' | 'verdict' | 'fallback', tier: Tier, before: LogEvent<'agent_ended'> | undefined): boolean {
+  private async startReviewer(at: At, seat: Seat, round: number, ask: 'review' | 'verdict' | 'fallback', tier: Tier, before: LogEvent<'agent_ended'> | undefined, packed?: Promise<Packed | undefined>): Promise<boolean> {
     const { orchestrator, journal } = this.deps;
     const { begun, run, events } = at;
     const key = seatKey(seat);
@@ -1791,7 +1869,7 @@ export class Pipeline {
             tag: before?.data.why === 'runner_start_failed' ? 'earlier AI tool did not start' : 'no verdict from earlier check',
           }
         : rawRoute;
-    const brief = this.reviewBrief(at, seat, round, ask);
+    const brief = await this.reviewBrief(at, seat, round, ask, packed);
     const started = orchestrator.startTask(run, { title: `Check${seat.shard ? ` (${seat.shard})` : ''}: ${begun.data.title} (round ${round})`, spec: brief, role: 'review', agent: seat.agent, sessionId: usable, differFromSession: ask === 'fallback' && !route ? (lastChat?.id ?? builderChat) : builderChat, secondOpinion: seat.shard === SECOND_OPINION, tier, round, route, core: { ends: 'verdict', step } });
     if (!started.ok) {
       // (it could not even be started: counted as an ask that gave no verdict, so it cannot go round for ever)
@@ -1805,24 +1883,34 @@ export class Pipeline {
     return false;
   }
 
-  private reviewBrief(at: At, seat: Seat, round: number, ask: 'review' | 'verdict' | 'fallback'): string {
+  private async reviewBrief(at: At, seat: Seat, round: number, ask: 'review' | 'verdict' | 'fallback', packing?: Promise<Packed | undefined>): Promise<string> {
     const { begun, events, project } = at;
     if (ask === 'verdict') {
       return 'You ended your reply without a verdict. Nothing else is needed from you: call the `verdict` tool now, once, with "approve", "approve_with_fixes" or "changes_needed" (and your findings, if you have any), and end your reply.';
     }
     const test = planOf(events).filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged).at(-1);
-    const ran = test?.data.none ? 'This project has no tests Relay can run, so it ran none. See for yourself that what covers this change works, and say what you ran.' : `Relay ran the project's tests on exactly this state and they passed (\`${test?.data.command ?? ''}\`). Do not run them again.`;
+    const counts = test && !test.data.none && typeof test.data.passed === 'number' ? `: ${test.data.passed} passed${test.data.failed ? `, ${test.data.failed} failed` : ''}` : '';
+    const ran = test?.data.none ? 'This project has no tests Relay can run, so it ran none. See for yourself that what covers this change works, and say what you ran.' : `Relay ran the project's tests on exactly this state and they passed (\`${test?.data.command ?? ''}\`${counts}). Do not run them again.`;
     const changed = planOf(events).filter((event): event is LogEvent<'diff'> => event.kind === 'diff' && event.data.files > 0).flatMap((event) => event.data.paths);
     const files = [...new Set(changed)];
     if (round > 1) {
       const mine = findingsOf(events, round - 1).filter((point) => point.agent === seat.agent);
       return ['Look again at your own points only, as the work stands now. Do not change any file.', `Your points:\n${mine.map((point) => `${point.n}. [${point.severity === 'must' ? 'Must' : 'Small'}] ${point.file ? `${point.file}: ` : ''}${point.text}`).join('\n')}`, ran, 'Give "approve" when none of them still has to change; else "changes_needed" with what is left as findings.'].join('\n\n');
     }
+    // (pre-packed: the diff, the plan's checks and the test proof are in the brief, so the check reads them without tool calls)
+    const packed = await (packing ?? this.packDiff(at));
+    const checks = acceptanceOf(recordPath(project, begun.data.specPath));
     return [
       `Check the work for this slice. Do not change any file.${seat.shard ? ` Your part: ${seat.shard}.` : ''}`,
       `The task was:\n\n${begun.data.spec}`,
       `The slice's plan is at ${recordPath(project, begun.data.specPath)}: go through what it asks for against the files as they are.`,
-      files.length ? `Files changed (read the diff in your folder):\n${files.slice(0, 60).map((file) => `- ${file}`).join('\n')}` : '',
+      checks.length ? `Its acceptance checks:\n${checks.join('\n')}` : '',
+      packed
+        ? `The change is below: start from it. Open surrounding files only when the diff alone cannot settle a point (a caller, a type, a test it relies on).${packed.truncated ? ' The diff is too large to give whole: each file is cut short; read the rest in your folder.' : ''}`
+        : '',
+      packed?.stat ? `What changed (\`git diff --stat\`):\n\n\`\`\`\n${packed.stat}\n\`\`\`` : '',
+      packed?.diff ? `The diff${packed.truncated ? ' (cut short)' : ''}:\n\n\`\`\`diff\n${packed.diff}\`\`\`` : '',
+      !packed && files.length ? `Files changed (read the diff in your folder):\n${files.slice(0, 60).map((file) => `- ${file}`).join('\n')}` : '',
       ran,
     ]
       .filter(Boolean)
@@ -2097,6 +2185,83 @@ const sinceUsage = (events: LogEvent[]): LogEvent[] => {
     }
   });
   return events.slice(from);
+};
+
+/** A slice's work packed for a brief (`packDiff`). */
+type Packed = { stat: string; diff: string; truncated: boolean };
+
+/** The most file lines of a `git diff --stat` given in a brief; its summary line is always kept. */
+export const STAT_MAX_FILES = 60;
+
+/** A `git diff --stat` cut to `STAT_MAX_FILES` file lines, with how many are left out, and its summary line. */
+export const capStat = (text: string): string => {
+  const lines = text.trimEnd().split('\n').filter((line) => line.trim());
+  const summary = lines.length && /\d+ files? changed/.test(lines[lines.length - 1]) ? lines.pop() : undefined;
+  const left = lines.length - STAT_MAX_FILES;
+  return [...lines.slice(0, STAT_MAX_FILES), left > 0 ? ` ... and ${left} more file${left === 1 ? '' : 's'}` : '', summary ?? ''].filter(Boolean).join('\n');
+};
+
+/** The most of a unified diff given whole in a review brief; above it, each file is cut short. */
+export const DIFF_INLINE_MAX = 16 * 1024;
+/** The most of one file's diff given when the whole diff is too large. */
+const DIFF_FILE_MAX = 2 * 1024;
+
+/** A unified diff split at each file (`diff --git`), each part ending in a newline. */
+const splitDiff = (text: string): string[] =>
+  text
+    .split(/^(?=diff --git )/m)
+    .filter((part) => part.trim())
+    .map((part) => (part.endsWith('\n') ? part : `${part}\n`));
+
+/** The parts of a diff whole when they fit `DIFF_INLINE_MAX`; else each cut to `DIFF_FILE_MAX`, as many as fit, with a note of what is left out. */
+export const capDiff = (parts: string[]): { diff: string; truncated: boolean } => {
+  const whole = parts.join('');
+  if (whole.length <= DIFF_INLINE_MAX) {
+    return { diff: whole, truncated: false };
+  }
+  let out = '';
+  let left = 0;
+  for (const part of parts) {
+    const lines = part.split('\n');
+    let cut = part;
+    if (part.length > DIFF_FILE_MAX) {
+      cut = '';
+      let kept = 0;
+      for (const line of lines) {
+        if (cut.length + line.length + 1 > DIFF_FILE_MAX) {
+          break;
+        }
+        cut += `${line}\n`;
+        kept += 1;
+      }
+      cut += `... (${lines.length - 1 - kept} more lines of this file: read it in your folder)\n`;
+    }
+    if (out.length + cut.length > DIFF_INLINE_MAX) {
+      left += 1;
+      continue;
+    }
+    out += cut;
+  }
+  if (left) {
+    out += `... (${left} more file${left === 1 ? '' : 's'} left out: see the stat above and read ${left === 1 ? 'it' : 'them'} in your folder)\n`;
+  }
+  return { diff: out, truncated: true };
+};
+
+/** The acceptance checks of a slice's plan page (its "## Acceptance" list), or none when the page or the list is not there. */
+const acceptanceOf = (file: string): string[] => {
+  let page = '';
+  try {
+    page = fs.readFileSync(file, 'utf8');
+  } catch {
+    return [];
+  }
+  const section = /^## Acceptance\s*$([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(page)?.[1] ?? '';
+  return section
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => /^- /.test(line))
+    .slice(0, 30);
 };
 
 const isInitialBuild = (reason: BuildReason): boolean => reason === 'build' || reason === 'nochange' || reason === 'replanned';
