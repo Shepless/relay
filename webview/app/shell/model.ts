@@ -192,7 +192,7 @@ export function chatRows(sessions: Session[], entries: SliceEntry[], dashboard: 
   return sessions
     // (the owner's own chats: one Relay began (a slice's build, knowledge upkeep) opens from its slice or topic)
     // (never one with nothing to show: a chat Relay opened for a slice's job holds nothing until its agent is told how it ended)
-    // (never the project's own chat: that is the conversation on the Project page)
+    // (never the project's own chat: that is the conversation on the Lead page)
     .filter((session) => !session.parentSessionId && session.runner?.byOwner !== false && session.shows !== false && !session.project)
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, 300)
@@ -570,8 +570,8 @@ export function doneThisWeek(entries: SliceEntry[], now: number): SliceEntry[] {
 }
 
 /**
- * Whether the product runs, in a word and a colour: the one way it is said, on the Project page's pill and as the
- * name of Run's page. (Which state it is in is the engine's one rule, `ProductRuns.standing`, read through
+ * Whether the product runs, in a word and a colour: the one way it is said, on the Lead page's pill and as the
+ * name of App Preview's page. (Which state it is in is the engine's one rule, `ProductRuns.standing`, read through
  * `useRunning`.) One that is up though Relay did not start it is running too, with `note` to say so.
  */
 export function runSaid(product: { state: string; url: string | null; outside?: boolean; goneAt?: number } | undefined): { tone: 'done' | 'bad' | 'work' | 'quiet'; word: string; url?: string; note?: string } {
@@ -653,11 +653,11 @@ export function replyLinkSaid(link: ReplyLink, milestones: PlanMilestone[], entr
     case 'roadmap':
       return { label: 'Roadmap' };
     case 'run':
-      return { label: 'Run' };
+      return { label: 'App Preview' };
     case 'data':
       return { label: 'Your data' };
     case 'settings':
-      return { label: 'Settings' };
+      return { label: 'Project Settings' };
     case 'agents':
       return { label: 'Agents' };
     case 'knowledge':

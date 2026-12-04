@@ -30,7 +30,7 @@ import { Markdown } from '../Markdown';
 import { starting, withSlice } from '../actions';
 import { HowPage, ProductPage, type ProductPick } from './Product';
 import type { ProductService, ProductStep } from '../../../src/shared/contracts/product';
-import { CANVASED, HOME_ACROSS, LISTED, SECTIONS, SHOWS_MODELS, START, commandsOf, go, milestoneRow, placeOf, shown, toastMs, type Place, type View } from './Shell';
+import { CANVASED, EVERY_PROJECT, GLOBAL_SECTIONS, HOME_ACROSS, LISTED, PROJECT_SECTIONS, SECTIONS, SHOWS_MODELS, commandsOf, milestoneRow, routeFromOpen, toastMs } from './Shell';
 import { connect } from '../bridge';
 import { webviewToHostSchema } from '../../../src/shared/contracts/webviewProtocol';
 import { Activity, Inline, Timeline, NeedPage, SLICE_TABS, SliceCard, WordsBox, RevertDialog, SliceItem, notesKey, type SliceActions, SliceList, SlicePage, checkStanding, checkStandingOf, hasEvidenceTab, knowledgeByAgent } from './Slices';
@@ -646,80 +646,67 @@ suite('The plan: outcome, checks and tasks', () => {
 });
 
 suite('The full layout: getting around', () => {
-  const sliceView = (specPath: string): View => ({ kind: 'slice', specPath, tab: 'overview' });
-
-  test('the rail has eight sections, Project first, then Run, with Settings last, and no Chats; three of them have a list, and the Project page, the Roadmap and the Board are drawn on the whole middle', () => {
-    assert.deepEqual(SECTIONS.map(([, label]) => label), ['Project', 'Run', 'Roadmap', 'Board', 'Knowledge', 'Git', 'Agents', 'Subscriptions']);
-    // (the old names are nowhere on the rail; with every project together its first section is still Home across them)
-    assert.ok(!SECTIONS.some(([id, label]) => (id as string) === 'chats' || label === 'Chats' || label === 'Product' || label === 'Home'));
+  test('the rail separates top project sections (Lead, App Preview, Roadmap, Board, Knowledge, Git, Project Settings) from bottom global sections (Agents, Subscriptions, Settings)', () => {
+    assert.deepEqual(
+      PROJECT_SECTIONS.map(([, label]) => label),
+      ['Lead', 'App Preview', 'Roadmap', 'Board', 'Knowledge', 'Git', 'Project Settings'],
+    );
+    assert.deepEqual(
+      GLOBAL_SECTIONS.map(([, label]) => label),
+      ['Agents', 'Subscriptions', 'Settings'],
+    );
+    assert.deepEqual(
+      SECTIONS.map(([, label]) => label),
+      ['Lead', 'App Preview', 'Roadmap', 'Board', 'Knowledge', 'Git', 'Project Settings', 'Agents', 'Subscriptions', 'Settings'],
+    );
+    // (the old names are nowhere on the rail; with every project together its first section is Home across them)
+    assert.ok(!SECTIONS.some(([id, label]) => (id as string) === 'chats' || label === 'Chats' || label === 'Product' || label === 'Project' || label === 'Run' || label === 'Home'));
     assert.equal(HOME_ACROSS, 'Home');
     assert.deepEqual(LISTED, ['agents', 'usage', 'knowledge']);
     assert.deepEqual(CANVASED, ['slices', 'roadmap', 'board']);
-    // (closing the panel over them puts what was picked there away)
-    assert.equal(shown(go.unpick(go.pick(go.section(START, 'roadmap'), sliceView('a.md')))), undefined);
-    assert.deepEqual([START.section, START.over, START.opened, shown(START)], ['slices', [], false, undefined]);
+    assert.deepEqual(EVERY_PROJECT, ['slices', 'agents', 'usage', 'settings']);
   });
 
-  test('left: only the rail changes the section, and each section keeps what was picked in it', () => {
-    // A slice picked from the Roadmap is shown beside the roadmap: the section does not move to Home
-    const onRoadmap = go.pick(go.section(START, 'roadmap'), sliceView('a.md'));
-    assert.deepEqual([onRoadmap.section, shown(onRoadmap), onRoadmap.opened], ['roadmap', sliceView('a.md'), true]);
-    const home = go.pick(go.section(onRoadmap, 'slices'), sliceView('b.md'));
-    assert.deepEqual([home.section, shown(home)], ['slices', sliceView('b.md')]);
-    // Back on the Roadmap, its panel stays closed until a slice is picked again (the owner, 2026-11-27); a section
-    // with a list keeps its pick
-    const again = go.section(home, 'roadmap');
-    assert.deepEqual([shown(again), again.opened, again.over], [undefined, false, []]);
-    const agent = go.section(go.pick(go.section(START, 'agents'), { kind: 'agent', name: 'Coder' }), 'roadmap');
-    assert.deepEqual(shown(go.section(agent, 'agents')), { kind: 'agent', name: 'Coder' });
-  });
-
-  test('a chat has no section of its own: it opens over the Project page, and Back returns to the page', () => {
-    // (from "Earlier chats", the command bar, or a notification clicked in another project: "chat/<its id>")
-    const chat = go.chat(go.pick(go.section(START, 'roadmap'), sliceView('a.md')), 's1');
-    assert.deepEqual([chat.section, shown(chat), chat.over.length, chat.picked.roadmap], ['slices', { kind: 'chat', id: 's1' }, 1, undefined]);
-    assert.deepEqual([shown(go.back(chat)), go.back(chat).section], [undefined, 'slices'], 'Back: the Project page itself');
-    assert.deepEqual(placeOf('chat/s1'), go.chat(START, 's1'));
-    // (the rail's Project puts it away)
-    assert.deepEqual(go.section(chat, 'slices').over, []);
-  });
-
-  test('middle: a link in it opens in place, in the same section, and Back returns to what was shown before', () => {
-    const at = go.pick(START, sliceView('a.md'));
-    // Its chat, then a file the chat names, then an agent: each over the last
-    const chat = go.open(at, { kind: 'chat', id: 's1' });
-    const file = go.open(chat, { kind: 'file', path: 'src/a.ts', sessionId: 's1' });
-    assert.deepEqual([file.section, shown(file)?.kind, file.over.length], ['slices', 'file', 2]);
-    assert.deepEqual([shown(go.back(file))?.kind, shown(go.back(go.back(file))), go.back(go.back(file)).opened], ['chat', sliceView('a.md'), true]);
-    // Back with nothing open over the pick: (narrow) to the list, the pick kept
-    const list = go.back(go.back(go.back(file)));
-    assert.deepEqual([list.opened, shown(list)], [false, sliceView('a.md')]);
-    // Another pick from the list clears what was open over the last one
-    assert.deepEqual(go.pick(file, sliceView('b.md')).over, []);
-    // The rail too
-    assert.deepEqual(go.section(file, 'agents').over, []);
-  });
-
-  test('what is in the middle can become something else in the same spot: a slice\'s other tab, a new chat that was started', () => {
-    const at = go.pick(START, sliceView('a.md'));
-    assert.deepEqual(shown(go.swap(at, { kind: 'slice', specPath: 'a.md', tab: 'steps' })), { kind: 'slice', specPath: 'a.md', tab: 'steps' });
-    const fresh = go.open(at, { kind: 'chat', id: 'new' });
-    const started = go.swap(fresh, { kind: 'chat', id: 's9' });
-    assert.deepEqual([shown(started), started.over.length, shown(go.back(started))], [{ kind: 'chat', id: 's9' }, 1, sliceView('a.md')]);
+  test('routeFromOpen resolves legacy boot and notification open strings into React Router routes', () => {
+    assert.deepEqual(routeFromOpen(undefined, 'p1', false), { kind: 'project', projectId: 'p1', section: 'lead' });
+    assert.deepEqual(routeFromOpen(undefined, undefined, true), { kind: 'all' });
+    assert.deepEqual(routeFromOpen('product/how', 'p1'), { kind: 'project', projectId: 'p1', section: 'preview', preview: { page: 'how' } });
+    assert.deepEqual(routeFromOpen('chat/s1', 'p1'), { kind: 'project', projectId: 'p1', section: 'chat', sessionId: 's1' });
+    assert.deepEqual(routeFromOpen('milestone/M1', 'p1'), { kind: 'project', projectId: 'p1', section: 'roadmap', drawer: { kind: 'milestone', id: 'M1' } });
+    assert.deepEqual(routeFromOpen('slice/changes/.relay/M1/01.md', 'p1'), {
+      kind: 'project',
+      projectId: 'p1',
+      section: 'lead',
+      drawer: { kind: 'slice', specPath: '.relay/M1/01.md', tab: 'changes' },
+    });
+    assert.deepEqual(routeFromOpen('usage', 'p1'), { kind: 'subscriptions', subscriptions: { view: 'index' } });
+    assert.deepEqual(routeFromOpen('agents', 'p1'), { kind: 'agents', agents: { view: 'index' } });
   });
 
   test('the command bar: the slices under way, earlier chats, every section, and the window; each goes straight there; there is no New chat', () => {
-    const went: string[] = [];
-    const commands = commandsOf({ entries, chats: [{ id: 's1', title: 'Plan the Foundation milestone' }], go: (to) => went.push(JSON.stringify(to(go.open(go.section(START, 'git'), { kind: 'log' })))), full: () => went.push('full'), narrow: false });
-    assert.deepEqual(commands.map((command) => command.label), ['Slice v1 · 02: Job queue', 'Slice v1 · 03: Scrapbook grid', 'Slice v1 · 04: Prompts', 'Slice v1 · 07: Timeline', 'Chat: Plan the Foundation milestone', 'Project', 'Run', 'Roadmap', 'Board', 'Knowledge', 'Git', 'Agents', 'Subscriptions', 'Settings', 'Collapse: put Relay beside your code']);
+    const went: unknown[] = [];
+    const commands = commandsOf({
+      entries,
+      chats: [{ id: 's1', title: 'Plan the Foundation milestone' }],
+      projectId: 'p1',
+      go: (to) => went.push(to),
+      full: () => went.push('full'),
+      narrow: false,
+    });
+    assert.deepEqual(
+      commands.map((command) => command.label),
+      ['Slice v1 · 02: Job queue', 'Slice v1 · 03: Scrapbook grid', 'Slice v1 · 04: Prompts', 'Slice v1 · 07: Timeline', 'Chat: Plan the Foundation milestone', 'Lead', 'App Preview', 'Roadmap', 'Board', 'Knowledge', 'Git', 'Project Settings', 'Agents', 'Subscriptions', 'Settings', 'Collapse: put Relay beside your code'],
+    );
     assert.deepEqual(matchCommands(commands, 'grid').map((command) => command.label), ['Slice v1 · 03: Scrapbook grid']);
     matchCommands(commands, 'slice 03')[0].run();
     matchCommands(commands, 'collapse')[0].run();
     assert.deepEqual(matchCommands(commands, 'new chat'), []);
     matchCommands(commands, 'plan the foundation')[0].run();
-    const [slice, , chat] = [JSON.parse(went[0]) as Place, went[1], JSON.parse(went[2]) as Place];
-    assert.deepEqual([slice.section, shown(slice), slice.over, went[1]], ['slices', sliceView('.relay/milestones/v1/03-grid.md'), [], 'full']);
-    assert.deepEqual([chat.section, shown(chat)], ['slices', { kind: 'chat', id: 's1' }]);
+    assert.deepEqual(went, [
+      { kind: 'project', projectId: 'p1', section: 'lead', drawer: { kind: 'slice', specPath: '.relay/milestones/v1/03-grid.md', tab: 'overview' } },
+      'full',
+      { kind: 'project', projectId: 'p1', section: 'chat', sessionId: 's1' },
+    ]);
     assert.equal(commandsOf({ entries: [], chats: [], go: noop, full: noop, narrow: true }).at(-1)?.label, 'Open full view');
     // Standalone app omits VS Code full-view / collapse command
     assert.equal(commandsOf({ entries: [], chats: [], go: noop, full: noop, narrow: true, inApp: true }).some((command) => /full view|Collapse/i.test(command.label)), false);
@@ -1776,7 +1763,7 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
   test('the Project page (the owner, 2026-11-29): one slim line on the project, the conversation with Lead, and a narrow column on where the project is', () => {
     const html = renderToStaticMarkup(page());
     // The top line: the project's mark and name, whether it runs (the pill opens Run), and the one line on where it is
-    assert.match(html, /^<div class="k-proj"><header class="k-proj-head"><span class="k-pmark k-pmark-\d+" aria-hidden="true">WE<\/span><h1>wan-editor<\/h1><button type="button" class="k-hprod" title="Open Run"><span class="k-map-dot k-map-dot-done" aria-hidden="true"><\/span>Running<span class="k-hprod-url">127\.0\.0\.1:8765<\/span><\/button><p class="k-hline"><b>v1 Foundation<\/b> is under way/);
+    assert.match(html, /^<div class="k-proj"><header class="k-proj-head"><span class="k-pmark k-pmark-\d+" aria-hidden="true">WE<\/span><h1>wan-editor<\/h1><button type="button" class="k-hprod" title="Open App Preview"><span class="k-map-dot k-map-dot-done" aria-hidden="true"><\/span>Running<span class="k-hprod-url">127\.0\.0\.1:8765<\/span><\/button><p class="k-hline"><b>v1 Foundation<\/b> is under way/);
     assert.doesNotMatch(html, /~\/Development\/wan-editor|Product/);
     // While Relay moves the project to its new core, the same line says so, with how far along its first check is
     const moving = renderToStaticMarkup(page({ core: { on: false, switching: true, main: null, baseline: { state: 'none', running: true, doing: { step: 'test', since: NOW - 70_000 }, recipe: null, at: null, tookMs: null, commit: null, tail: null, missing: [], hooks: [] }, need: null, outside: [] } }));
@@ -1801,7 +1788,7 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
     assert.deepEqual(runSaid({ state: 'running', url: 'http://localhost:3000/' }), { tone: 'done', word: 'Running', url: 'localhost:3000' });
     assert.deepEqual([runSaid({ state: 'starting', url: null }), runSaid({ state: 'stopping', url: null }), runSaid({ state: 'failed', url: null })], [{ tone: 'work', word: 'Starting' }, { tone: 'work', word: 'Stopping' }, { tone: 'bad', word: 'Could not start' }]);
     assert.deepEqual([runSaid({ state: 'stopped', url: null }), runSaid(undefined)], [{ tone: 'quiet', word: 'Not running' }, { tone: 'quiet', word: 'Not running' }]);
-    assert.match(renderToStaticMarkup(page({ product: { state: 'stopped', url: null } })), /<button type="button" class="k-hprod" title="Open Run"><span class="k-map-dot k-map-dot-quiet" aria-hidden="true"><\/span>Not running<\/button>/);
+    assert.match(renderToStaticMarkup(page({ product: { state: 'stopped', url: null } })), /<button type="button" class="k-hprod" title="Open App Preview"><span class="k-map-dot k-map-dot-quiet" aria-hidden="true"><\/span>Not running<\/button>/);
   });
 
   test('Done in the last 7 days shows the latest five, then "Show all N"; its count is all of them', () => {

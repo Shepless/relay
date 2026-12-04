@@ -12,7 +12,7 @@ import { runSaid, serviceSaid } from './model';
 import { StatusDot } from './Slices';
 
 /**
- * Run (named Product until 2026-11-29; docs/plans/relay-app.md, B.3a and B.3b; the approved design's Product screens): each project's running
+ * App Preview (named Product until 2026-11-29, then Run): each project's running
  * product has its own place: one page (the owner, 2026-11-29), its state said once with Open in browser, Restart and
  * Start or Stop; its services; your data; how it runs. A service's live log, the backups with Restore, and how it runs
  * in full each open in place, with a way back.
@@ -25,7 +25,7 @@ import { StatusDot } from './Slices';
  * Whether it runs is the engine's one rule (`ProductRuns.standing`): one started outside Relay is running too
  * ("Running · started outside Relay"), with Open, Restart and Stop, never Start. Every word of a start is
  * `src/shared/runStart.ts`'s; a service's, `serviceSaid`. What was added lately is not listed here (the owner,
- * 2026-11-30): that is the Project page's Done.
+ * 2026-11-30): that is the Lead page's Done.
  */
 export type ProductPick = { page: 'overview' } | { page: 'how' } | { page: 'backups' } | { page: 'service'; name: string };
 
@@ -55,7 +55,7 @@ const dayOf = (at: number) => {
 };
 const sizeOf = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : bytes >= 1e6 ? `${Math.round(bytes / 1e6)} MB` : bytes >= 1e3 ? `${Math.round(bytes / 1e3)} KB` : `${bytes} bytes`);
 
-/** Run: its one page, and the pages it opens in place (a service, the backups, how it runs). */
+/** App Preview: its one page, and the pages it opens in place (a service, the backups, how it runs). */
 export function ProductPage({ bridge, project, running, services, picked, onPick, act, now: given }: { bridge: Bridge; project: string; running: Running; services: ProductService[]; picked: ProductPick; onPick(pick: ProductPick): void; act: ProductActions; /** The time now (a test, a mock-up); else read every second while it starts. */ now?: number }) {
   const view = running.view;
   // (the start's clock: read every second while it starts, and only then)
@@ -75,7 +75,7 @@ export function ProductPage({ bridge, project, running, services, picked, onPick
   if (!view.recipe) {
     return (
       <>
-        <PageTitle>Run</PageTitle>
+        <PageTitle>App Preview</PageTitle>
         <ActionBar>
           <BarActions actions={[{ label: 'Ask Lead to set it up', primary: true, run: () => running.setup() }]} />
         </ActionBar>

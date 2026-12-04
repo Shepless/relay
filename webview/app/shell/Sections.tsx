@@ -1688,7 +1688,7 @@ export function FileView({ bridge, path, cwd, sessionId, line, onFile }: { bridg
  * chat-files-options.html): its name and folder, ⋯ for the apps that suit it (a page in the browser, a picture or a
  * PDF in Preview, any file in VS Code or Finder, its path copied), and ✕. Escape, ✕ or a click outside it closes it.
  */
-export function FileModal({ bridge, path, cwd, sessionId, line, onClose, onFile, at = 'file', entries = [], onSlice }: { bridge: Bridge; path: string; cwd?: string; sessionId?: string; line?: number; onClose(): void; onFile(path: string, from: { cwd?: string; line?: number; sessionId?: string }): void; /** Which of its tabs it opens at: the file, or its history. */ at?: 'file' | 'history'; /** The project's slices, to name the ones in its history. */ entries?: SliceEntry[]; /** A slice in its history is picked. */ onSlice?(specPath: string): void }) {
+export function FileModal({ bridge, path, cwd, sessionId, line, onClose, onFile, at = 'file', onTab, entries = [], onSlice }: { bridge: Bridge; path: string; cwd?: string; sessionId?: string; line?: number; onClose(): void; onFile(path: string, from: { cwd?: string; line?: number; sessionId?: string }): void; /** Which of its tabs it opens at: the file, or its history. */ at?: 'file' | 'history'; /** Syncs tab changes with the URL `?file=...&tab=...`. */ onTab?(tab: 'file' | 'history'): void; /** The project's slices, to name the ones in its history. */ entries?: SliceEntry[]; /** A slice in its history is picked. */ onSlice?(specPath: string): void }) {
   const found = useQuery(bridge, async () => {
     const answer = await bridge.host('host.viewer.inRelay', { path, ...(cwd ? { cwd } : {}), ...(sessionId ? { sessionId } : {}) });
     return answer.ok ? answer.value : null;
@@ -1697,6 +1697,9 @@ export function FileModal({ bridge, path, cwd, sessionId, line, onClose, onFile,
   // Its history: which slices and agents changed it, when and why (fileHistory, the one rule); a tab only when it has one
   const history = useView<FileHistoryRow[]>(bridge, `fileHistory:${path}`);
   const [tab, setTab] = useState<'file' | 'history'>(at);
+  useEffect(() => {
+    setTab(at);
+  }, [at]);
   const tabbed = !!history?.length || tab === 'history';
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -1769,7 +1772,11 @@ export function FileModal({ bridge, path, cwd, sessionId, line, onClose, onFile,
                   { id: 'history', label: 'History', ...(history ? { n: history.length } : {}) },
                 ]}
                 value={tab}
-                onChange={(id) => setTab(id === 'history' ? 'history' : 'file')}
+                onChange={(id) => {
+                  const next = id === 'history' ? 'history' : 'file';
+                  setTab(next);
+                  onTab?.(next);
+                }}
                 label={path}
               />
             </div>

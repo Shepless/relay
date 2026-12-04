@@ -164,10 +164,37 @@ export const questionOf = (action: HomeAction & { project?: ProjectTag }): Quest
  * projects). A question is a small card of one height; a click opens the whole of it in the side drawer, where it is
  * answered, and once it is the card is gone.
  */
-export function ActionCards({ actions, projects, projectId, now }: { actions: (HomeAction & { project?: ProjectTag })[]; projects?: boolean; projectId?: string; /** The time now (a test, a mock-up); left out, the shared clock's. */ now?: number }) {
+export function ActionCards({
+  actions,
+  projects,
+  projectId,
+  now,
+  openKey,
+  onOpenKey,
+  sentKeys,
+  renderDrawer = true,
+}: {
+  actions: (HomeAction & { project?: ProjectTag })[];
+  projects?: boolean;
+  projectId?: string;
+  /** The time now (a test, a mock-up); left out, the shared clock's. */
+  now?: number;
+  /** Controlled open need key (from URL `?need=...`). Omit for uncontrolled local state in standalone tests. */
+  openKey?: string | null;
+  onOpenKey?(key: string | null, opts?: { replace?: boolean }): void;
+  /** Answered question keys hidden optimistically by the parent when `renderDrawer` is false. */
+  sentKeys?: readonly string[];
+  /** Render the `QuestionDrawer` locally (set false when the shell renders it from URL state). */
+  renderDrawer?: boolean;
+}) {
   const [asking, setAsking] = useState<string | null>(null);
   const [sent, setSent] = useState<string[]>([]);
-  const keyOf = (action: { key: string; project?: ProjectTag }) => `${action.project?.id ?? ''}:${action.key}`;
+  const controlled = openKey !== undefined || onOpenKey !== undefined;
+  const activeKey = controlled ? (openKey ?? null) : asking;
+  const keyOf = (action: { key: string; project?: ProjectTag }) =>
+    action.project ? `${action.project.id}:${action.key}` : action.key;
+  const matchesKey = (action: { key: string; project?: ProjectTag }, target: string | null) =>
+    Boolean(target) && (keyOf(action) === target || action.key === target);
   // (answered: gone at once, not when the engine next says so. Kept by the question itself, not the card's key, which
   // comes back when the same slice or chat asks again; forgotten as soon as the list no longer has it)
   const answered = actions.map(sentKeyOf);
@@ -177,31 +204,39 @@ export function ActionCards({ actions, projects, projectId, now }: { actions: (H
       setSent(kept);
     }
   });
-  const shown = actions.filter((action) => !kept.includes(sentKeyOf(action)));
-  const open = shown.find((action) => keyOf(action) === asking);
+  const hidden = new Set([...kept, ...(sentKeys ?? [])]);
+  const shown = actions.filter((action) => !hidden.has(sentKeyOf(action)));
+  const open = activeKey ? shown.find((action) => matchesKey(action, activeKey)) : undefined;
   const openQuestion = open && questionOf(open);
+  const setOpen = (next: string | null, opts?: { replace?: boolean }) => {
+    if (onOpenKey) {
+      onOpenKey(next, opts);
+    } else {
+      setAsking(next);
+    }
+  };
   if (!shown.length) {
     return <p className="k-hempty">Nothing needs you. Relay carries on by itself.</p>;
   }
   return (
     <>
-      {openQuestion && open ? (
+      {renderDrawer && openQuestion && open ? (
         <QuestionDrawer
-          key={asking ?? ''}
+          key={keyOf(open)}
           question={openQuestion}
           projectId={openQuestion.project?.id ?? projectId}
           now={now}
-          onClose={() => setAsking(null)}
+          onClose={() => setOpen(null)}
           onSent={() => {
             setSent((was) => [...was.filter((key) => answered.includes(key)), sentKeyOf(open)]);
-            setAsking(null);
+            setOpen(null, { replace: true });
           }}
         />
       ) : null}
       <div className="k-acards">
         {shown.map((action) => {
           const question = questionOf(action);
-          return question ? <QuestionCard key={keyOf(action)} question={question} open={asking === keyOf(action)} projects={projects} now={now} onOpen={() => setAsking(keyOf(action))} /> : (
+          return question ? <QuestionCard key={keyOf(action)} question={question} open={matchesKey(action, activeKey)} projects={projects} now={now} onOpen={() => setOpen(keyOf(action))} /> : (
           <article key={`${action.project?.id ?? ''}:${action.key}`} className={`k-acard k-act k-act-${action.kind}`} aria-label={`${action.word ?? ACTION_WORD[action.kind]}: ${action.title}`}>
             <div className="k-acard-head">
               <span className={`k-actpill k-act-${action.kind}`}>{action.word ?? ACTION_WORD[action.kind]}</span>

@@ -42,12 +42,17 @@ export interface ProjectPageProps {
   onRun(): void;
   /** Shown when there is no roadmap yet. */
   empty?: ReactNode;
+  /** Controlled open need key (from URL `?need=...`). */
+  needKey?: string | null;
+  onOpenNeed?(key: string | null): void;
+  /** Question keys optimistically answered while waiting for the next snapshot. */
+  sentNeedKeys?: readonly string[];
   /** A window too narrow for two columns: where the project is goes under the conversation. */
   narrow?: boolean;
 }
 
 /**
- * The Project page (the owner, 2026-11-29, mock-up docs/design/mockups/first-use-fixes.html, screens A): one slim
+ * The Lead page (the owner, 2026-11-29, mock-up docs/design/mockups/first-use-fixes.html, screens A): one slim
  * line on the project (its mark, its name, whether it runs, where it is); then the one conversation with the agent
  * in charge, and beside it a narrow column on where the project is: Needs you, Working now, Done in the last 7 days
  * (the latest five) and Milestones. A part with nothing in it is not shown. What is next to build is not here:
@@ -69,7 +74,7 @@ export function ProjectPage(props: ProjectPageProps) {
       <header className="k-proj-head">
         <ProjectMark project={project} />
         <h1>{project.name}</h1>
-        <button type="button" className="k-hprod" onClick={props.onRun} title={run.note ? `Open Run · ${run.note}` : 'Open Run'}>
+        <button type="button" className="k-hprod" onClick={props.onRun} title={run.note ? `Open App Preview · ${run.note}` : 'Open App Preview'}>
           <span className={`k-map-dot k-map-dot-${run.tone}`} aria-hidden="true" />
           {run.word}
           {run.url ? <span className="k-hprod-url">{run.url}</span> : null}
@@ -107,7 +112,14 @@ export function ProjectPage(props: ProjectPageProps) {
           {/* (a part with nothing in it is not shown: the line at the top says, once, that nothing needs you or is being built) */}
           {actions.length ? (
             <Part title="Needs you" count={actions.length} needs>
-              <ActionCards actions={actions} projectId={project.id} />
+              <ActionCards
+                actions={actions}
+                projectId={project.id}
+                openKey={props.needKey}
+                onOpenKey={props.onOpenNeed}
+                sentKeys={props.sentNeedKeys}
+                renderDrawer={!props.onOpenNeed}
+              />
             </Part>
           ) : null}
           {working.length + chats.length ? (

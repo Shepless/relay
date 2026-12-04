@@ -367,11 +367,36 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
     }
   };
 
-  const applySpaRoute = (to: string, open?: string, pushHistory = true) => {
+  const applySpaRoute = (
+    to: string,
+    open?: string,
+    opts: { pushHistory?: boolean; url?: string; replace?: boolean } = {},
+  ) => {
     const everyProject = to === 'all';
     const projectId = everyProject ? undefined : to;
+    const nextScope = everyProject ? 'all' : to;
+    const prevScope = currentRoute.everyProject ? 'all' : (currentRoute.projectId ?? '');
+    const scopeChanged = nextScope !== prevScope;
     const query = open ? `?open=${encodeURIComponent(open)}` : '';
-    const targetUrl = everyProject ? `/all${query}` : `/p/${encodeURIComponent(to)}${query}`;
+    const targetUrl = opts.url ?? (everyProject ? `/all${query}` : `/p/${encodeURIComponent(to)}${query}`);
+
+    if (!scopeChanged) {
+      // Only update the URL when an explicit navigation target was requested (e.g. shell:navigate), never on intra-project popstate.
+      if (opts.url || (opts.pushHistory && open)) {
+        if (routeHandlers.size > 0) {
+          const next: HostRoute = { ...currentRoute, open, url: targetUrl, replace: opts.replace };
+          routeHandlers.forEach((handler) => handler(next));
+        } else if (typeof history !== 'undefined' && typeof history.pushState === 'function') {
+          try {
+            history.pushState({ to, open }, '', targetUrl);
+          } catch {
+            // ignore history error
+          }
+        }
+      }
+      return;
+    }
+
     currentRoute = { projectId, everyProject, open };
     for (const entry of mainInFlight.values()) {
       if (entry.timer !== null) {
@@ -382,14 +407,19 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
     mainQueued.length = 0;
     mainWatched.clear();
     sendRaw({ ch: 'projects:switch', to });
-    if (pushHistory && typeof history !== 'undefined' && typeof history.pushState === 'function') {
+    if (opts.pushHistory && routeHandlers.size === 0 && typeof history !== 'undefined' && typeof history.pushState === 'function') {
       try {
         history.pushState({ to, open }, '', targetUrl);
       } catch {
         // ignore history error
       }
     }
-    const next: HostRoute = { ...currentRoute };
+    const next: HostRoute = {
+      projectId,
+      everyProject,
+      open,
+      ...(opts.pushHistory && routeHandlers.size > 0 ? { url: targetUrl, replace: opts.replace } : {}),
+    };
     routeHandlers.forEach((handler) => handler(next));
   };
 
@@ -554,7 +584,7 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
         } else if (parsed.type === 'navigate' && typeof parsed.url === 'string' && parsed.url.startsWith('/') && !parsed.url.startsWith('//')) {
           const spa = parseSpaUrl(parsed.url);
           if (spa) {
-            applySpaRoute(spa.to, spa.open, true);
+            applySpaRoute(spa.to, spa.open, { pushHistory: true, url: parsed.url });
           } else {
             navigating = true;
             location.assign(parsed.url);
@@ -726,7 +756,7 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
   window.addEventListener('popstate', () => {
     const spa = parseSpaUrl(location.pathname + location.search);
     if (spa) {
-      applySpaRoute(spa.to, spa.open, false);
+      applySpaRoute(spa.to, spa.open, { pushHistory: false });
     }
   });
 
@@ -735,7 +765,10 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
   }
 
   void updateController.check();
-  setInterval(() => void updateController.check(), 5 * 60_000);
+  const updateTimer = setInterval(() => void updateController.check(), 5 * 60_000);
+  if (typeof updateTimer === 'object' && updateTimer !== null && 'unref' in updateTimer && typeof (updateTimer as { unref?: () => void }).unref === 'function') {
+    (updateTimer as { unref: () => void }).unref();
+  }
 
   openSocket();
 
@@ -752,8 +785,8 @@ export function installWebClient(boot?: { projectId?: string; everyProject?: boo
         projectHandlers.add(handler);
         return () => projectHandlers.delete(handler);
       },
-      switchTo(to: string, open?: string) {
-        applySpaRoute(to, open, true);
+      switchTo(to: string, open?: string, opts?: { history?: boolean; replace?: boolean }) {
+        applySpaRoute(to, open, { pushHistory: opts?.history !== false, replace: opts?.replace });
       },
       add() {
         addRequestHandlers.forEach((fn) => fn());

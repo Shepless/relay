@@ -3875,6 +3875,30 @@ button.composer-file {
   min-height: 0;
   overflow-y: auto;
 }
+.rl-rail-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rail-group {
+  align-items: stretch;
+  gap: 2px;
+}
+.rl-rail-sep {
+  width: calc(100% - 16px);
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 6px 0;
+  flex: none;
+}
+.rl-rail-row .rl-rail-group {
+  display: contents;
+}
+.rl-rail-row .rl-rail-sep {
+  display: none;
+}
 .rl-ver {
   font-size: var(--k-t-xs);
   color: var(--muted);

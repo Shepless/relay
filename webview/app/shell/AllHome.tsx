@@ -78,7 +78,27 @@ function Reader({ bridge, row, feedback, onFeed, onOpen }: { bridge: NonNullable
  * project (its milestone under way, what needs the owner, who is at work), then every project's Needs you,
  * Working now and Done this week together, each labelled with its project. A project's card opens it.
  */
-export function AllHome({ rows, feedback, now: given, onOpen, onAdd }: { rows: ProjectRow[]; feedback: ReturnType<typeof useFeedback>; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; onOpen: Open; onAdd(): void }) {
+export function AllHome({
+  rows,
+  feedback,
+  now: given,
+  onOpen,
+  onAdd,
+  needKey,
+  onNeedKey,
+  onInvalidNeed,
+}: {
+  rows: ProjectRow[];
+  feedback: ReturnType<typeof useFeedback>;
+  /** The time now; left out, the shared clock's (`useClock`). */
+  now?: number;
+  onOpen: Open;
+  onAdd(): void;
+  /** Controlled open need key (from URL `?need=...`). */
+  needKey?: string | null;
+  onNeedKey?(key: string | null, opts?: { replace?: boolean }): void;
+  onInvalidNeed?(): void;
+}) {
   const now = useClock(given);
   const [feeds, setFeeds] = useState<Record<string, Feed>>({});
   const onFeed = useCallback((id: string, feed: Feed) => setFeeds((current) => ({ ...current, [id]: feed })), []);
@@ -103,6 +123,16 @@ export function AllHome({ rows, feedback, now: given, onOpen, onAdd }: { rows: P
   const done = allDone.slice(0, 8);
   const allDoneEntries = allDone.map((item) => item.entry);
   const asking = shown.filter(({ row, feed }) => (feed ? feed.needs : (row.needs ?? 0)) > 0).length;
+  const allSettled = rows.every((row) => Boolean(row.problem) || (row.up && Boolean(feeds[row.id])));
+  useEffect(() => {
+    if (!needKey || !onInvalidNeed || !allSettled) {
+      return;
+    }
+    const exists = actions.some((action) => `${action.project.id}:${action.key}` === needKey || action.key === needKey);
+    if (!exists) {
+      onInvalidNeed();
+    }
+  }, [needKey, onInvalidNeed, allSettled, actions]);
   return (
     <div className="k-home">
       {up.map((row) => (
@@ -193,7 +223,7 @@ export function AllHome({ rows, feedback, now: given, onOpen, onAdd }: { rows: P
             <h2 className="k-hpart-head">
               Needs you<span className={`k-hpart-n${actions.length ? ' k-hpart-needs' : ''}`}>{actions.length}</span>
             </h2>
-            <ActionCards actions={actions} projects />
+            <ActionCards actions={actions} projects openKey={needKey} onOpenKey={onNeedKey} />
           </section>
           <section className="k-hpart" aria-label="Working now">
             <h2 className="k-hpart-head">

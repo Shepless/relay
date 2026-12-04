@@ -5,6 +5,10 @@ export interface HostRoute {
   projectId?: string;
   everyProject: boolean;
   open?: string;
+  /** Target URL to push/replace via React Router when initiated outside Shell (e.g. `shell:navigate`). */
+  url?: string;
+  /** Whether React Router should replace the current entry instead of pushing. */
+  replace?: boolean;
 }
 
 export interface RelayHostAdapter {

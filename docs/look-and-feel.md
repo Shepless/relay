@@ -35,8 +35,8 @@ Relay always opens filling the window, with four columns. There is no setting fo
 
 | Column | What it holds |
 | --- | --- |
-| The rail | The sections: Project, Run, Roadmap, Board, Knowledge, Git, Agents, Subscriptions, then Settings at the foot. Relay's version is at its foot. There is no Chats (the owner, 2026-11-29). With every project shown together the first section is Home across them. |
-| The list | What the section holds, as rows: Agents, Knowledge, Subscriptions. Project, Run, the Roadmap and the Board have none: they take the width. |
+| The rail | Project sections at top (**Lead**, **App Preview**, **Roadmap**, **Board**, **Knowledge**, **Git**, **Project Settings** — or **Home** in `/all`), separated from global sections at bottom (**Agents**, **Subscriptions**, **Settings**). Relay's version is at its foot. There is no Chats (the owner, 2026-11-29). |
+| The list | What the section holds, as rows: Agents, Knowledge, Subscriptions. Lead, App Preview, the Roadmap and the Board have none: they take the width. |
 | The middle | The one thing that is open. It starts with the page bar. |
 | The right | Context for what is open: a slice's agents, tasks and timeline; a commit's files. |
 
@@ -76,7 +76,7 @@ for itself:
 | Milestone to plan | Review plan, **Plan its slices** | Delete |
 | Subscription | Sign in, **Read usage again** | Edit how it is started, Remove |
 | Chat | | Rename, Delete |
-| Project | Nothing: the page is the conversation and where the project is | |
+| Lead | Nothing: the page is the conversation and where the project is | |
 | A question, Git, Settings | Open its chat, or nothing | |
 
 What is not in the bar: how the thing stands, where it belongs, a line on what it is for, and its tabs. These open
@@ -85,11 +85,11 @@ the page under the bar (the About piece, then Tabs) and scroll away with it.
 A page puts its name in the bar with `PageTitle` and its buttons with `ActionBar` and `BarActions`. A list and the
 right pane use `PaneBar`.
 
-### The Project page
+### The Lead page
 
 One page for the project (the mock-up: `docs/design/mockups/first-use-fixes.html`, screens A). It replaced Home.
 
-- **A slim top line:** the project's mark and name, whether it runs as a pill that opens Run ("Not running",
+- **A slim top line:** the project's mark and name, whether it runs as a pill that opens App Preview ("Not running",
   "Running" with its address), and the one sentence on where it is.
 - **Left, most of the width: the conversation with Lead.** The project's one permanent chat, its message box at
   its foot. Its head says who it is with and holds one quiet button, "Earlier chats". It has no name, and nothing
@@ -100,7 +100,7 @@ One page for the project (the mock-up: `docs/design/mockups/first-use-fixes.html
 - **Not on this page:** what is next to build (Build and "Plan it" are on the Roadmap, the Board and a slice's
   page), and a New chat button.
 - **Nothing is said twice.** A question from a slice's agent is a card in Needs you, never in the conversation. A
-  question Lead itself asks is in the conversation only; it adds one to the count on the rail's Project.
+  question Lead itself asks is in the conversation only; it adds one to the count on the rail's Lead.
 - **Earlier chats** opens in the side panel: the old chats, one line each (a name and when), with no state, and
   "Delete chats older than a week" at its foot. A chat opened from it takes the middle, with Back.
 - **A question in Needs you is a small card of one height** (the owner, 2026-11-30, the mock-up
@@ -179,7 +179,7 @@ The canvas is read at 100% (the mock-up: `docs/design/mockups/first-use-fixes.ht
   they can be built; one that needs another first waits its turn. It is there only while it would start something.
   Nothing is confirmed: Stop exists.
 
-### Run
+### App Preview
 
 - **Its state is the page's name**, said once, with its address beside it. One that is up though Relay did not start
   it reads "Running · started outside Relay", with Open in browser, Restart and Stop, never Start.
@@ -200,7 +200,7 @@ The canvas is read at 100% (the mock-up: `docs/design/mockups/first-use-fixes.ht
 ### Adding a project
 
 The owner, 2026-11-30, `docs/design/mockups/add-project.html`. "Add a project…" in the project menu, then macOS's
-folder picker; a folder new to Relay opens on the adding screen in place of the Project page (a folder already in
+folder picker; a folder new to Relay opens on the adding screen in place of the Lead page (a folder already in
 Relay is shown, and said to be; one removed with its data kept comes back with "Add it again").
 
 - **Looking** (step 2): "Adding tiktok" with a clock, "looking · reads only", and Cancel. One row a part of the look
@@ -208,22 +208,22 @@ Relay is shown, and said to be; one removed with its data kept comes back with "
   and one line of what it found, the one under way with the file it reads, the rest ahead. Nothing is asked.
 - **Here's what I found** (step 3): one list, one word each, **Found**, **Guessed** or **Needs you**, in a plain
   sentence; why, under a guess, in the waiting colour. A control only where one is needed: "Looks right" and
-  "Change" on how it runs (Change opens Start, Stop and Address in the row, checked as the Run page's recipe edit
+  "Change" on how it runs (Change opens Start, Stop and Address in the row, checked as App Preview's recipe edit
   is), "Bring it in" / "Leave it out" on its plan. The bar holds Cancel and "Add tiktok"; the counts are beside the
   name ("6 found, 1 guessed, nothing needs you"). A guess does not stop it being added: its first Run proves it.
 - **Proving it** (step 4): "Checking tiktok can be built" with its clock. The four steps of the baseline as rows
   (a fresh copy of main, what it is given, Install with its command, its tests with their command), each with its own
   time and its latest line; "Also under way": its knowledge, N of M topics, and the plan brought in. The owner can
-  leave: the check carries on, and the Project page's top line says how far along it is.
-- **Done** (step 5): the Project page, with Relay's note "What Relay did" in the conversation: a tick for each thing
+  leave: the check carries on, and the Lead page's top line says how far along it is.
+- **Done** (step 5): the Lead page, with Relay's note "What Relay did" in the conversation: a tick for each thing
   done (added, can be built and how long, the plan brought in), a spinner for its knowledge until every topic is
   built, and one button, the next step: "Start the first slice" when the first milestone has slices, else "Plan with
   Lead".
 - **Its tests fail** (step 6): "Can't be built yet". The failure box: Failed at which step, what is missing, **What
   Lead found** (it read the output first), the output folded, and three buttons: "Let Lead fix it as a first slice",
   "Add it anyway, without tests", "Open the output". Then the steps, the one that failed in red.
-- The step rows are the Run page's own: one component in the kit for both pages (`StepRows`, `StepRow`, `StepSub`,
-  `StepClock` in `webview/app/kit/Steps.tsx`; the Run page's `StartStep` puts its services inside its step). The
+- The step rows are App Preview's own: one component in the kit for both pages (`StepRows`, `StepRow`, `StepSub`,
+  `StepClock` in `webview/app/kit/Steps.tsx`; App Preview's `StartStep` puts its services inside its step). The
   page's clock and step times count up each second while something is under way: the only page that reads the time
   that often.
 
@@ -368,7 +368,7 @@ All are exported from `webview/app/kit`. Their one look is in `webview/app/kit/k
 | `MemoryMeter` | An agent's memory beside a chat's message box: a small bar, "Lead's memory: 62% used", and "Start fresh". Its colour is the usage bars' rule (`fullnessTone`). |
 | `RelayNote` | A note from Relay in a conversation: who and when, what it says, its buttons and "Not now"; at rest, one line on what became of it. One that only says what Relay did by itself (a release) has no buttons and no line. |
 | `k-acard` with `k-act-release`, `k-act-limit` | The two newer kinds of card in "Needs you", made of the same pieces as a question's and a failure's: the pill, where, the title, one plain line, and its buttons. A release's notes (or a failed one's output) are folded under the line (`k-fold`). |
-| `k-proj`, `k-conv`, `k-side` | The Project page: its slim top line, the conversation, the narrow column beside it. Classes only. |
+| `k-proj`, `k-conv`, `k-side` | The Lead page: its slim top line, the conversation, the narrow column beside it. Classes only. |
 | `k-acard-q`, `k-own`, `k-deck-*`, `k-rev`, `k-answers` | Who asks and the question's first lines; the box for the owner's own words with Send; a deck's head, its Back and Next, the answers to look over, and the answers once sent. Classes only; the rows are the chat's own `k-ask-opt`. |
 | `q-card`, `q-n`, `q-title`; `q-from`, `q-ask`, `q-full`, `q-own`, `q-hint` | A question in Needs you as a card of one height (`QuestionCard`), and the whole of it in the side drawer (`QuestionDrawer`, webview/app/shell/Questions.tsx). Classes only. |
 | `ChatCard`, `openDetail` | A large thing linked from a chat, compact: one header line that opens its detail, its live steps, its "Now:" line when it has one (`now`), and the rest under one fold (`k-ccard-*`). `openDetail` is the one route to a thing's detail: the drawer, or the Viewer for a file. |
@@ -381,7 +381,7 @@ All are exported from `webview/app/kit`. Their one look is in `webview/app/kit/k
 | `k-files`, `k-flist`, `k-fitem`, `k-fpage` | The files of one thing as a narrow list beside the one that is open (a knowledge topic). Classes only. |
 | `k-missing` | The small mark after a link's words when its file is not there. Class only. |
 | `Code`, `Delta`, `FileRow` | A commit or branch name; lines added and removed; one changed file. |
-| `k-hrow-says`, `k-hrow-new` | The Project page's Done row (stage 5): its line is the slice's one sentence of what it does now, up to two lines; a small dot in Relay's accent before the time while the owner has not opened it. Classes only. |
+| `k-hrow-says`, `k-hrow-new` | The Lead page's Done row (stage 5): its line is the slice's one sentence of what it does now, up to two lines; a small dot in Relay's accent before the time while the owner has not opened it. Classes only. |
 | `k-card`, `k-pop`, `k-compose` | Surfaces for a thing with parts of its own: a bordered card with no padding, what opens over the page from a button, and where a message is written. Classes only. |
 | `Empty`, `Hint` | "Nothing here", in a line; small print. |
 | `Line`, `Stack` | Things side by side; things one under another. |
@@ -435,7 +435,7 @@ names a `--vscode-*` colour.
 - **One main button a page, in its bar.** Nothing below repeats it. There is no New chat button: the project has its one conversation, and a chat with one agent starts from that agent's page.
 - **A slice's Overview shows its plan as lists:** the whole plan file first, on its own row (it opens in Relay's
   viewer), then its checks (a slice of the new core), then its tasks.
-- **Running the product is its own section, Run** (named Product until 2026-11-29), not a card on the Project page.
+- **Running the product is its own section, App Preview** (named Product until 2026-11-29, then Run), not a card on the Lead page.
 
 ### How something stands
 
@@ -465,7 +465,7 @@ Grey is "still to come". Relay's indigo marks what is selected, and the one prim
   suggestion of Relay's own: that is a note in the conversation. A "Needs you" page shows the thing to decide, never
   chat history.
 - **The running state has four words:** "Running", "Starting", "Could not start", "Not running": the same on the
-  Project page's pill and on Run. Running is said of a product that is up, whoever started it.
+  Lead page's pill and on App Preview. Running is said of a product that is up, whoever started it.
 
 ## Keeping it this way
 

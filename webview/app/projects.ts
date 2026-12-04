@@ -33,7 +33,7 @@ export interface ProjectsNow {
 interface ProjectsApi {
   get(): unknown;
   on(handler: (value: unknown) => void): () => void;
-  switchTo(to: string, open?: string): void;
+  switchTo(to: string, open?: string, opts?: { history?: boolean; replace?: boolean }): void;
   add(): void;
   /** Subscribes to web-mode Add Project modal open requests (replaces ad-hoc DOM events). */
   onAddRequested?(handler: () => void): () => void;
