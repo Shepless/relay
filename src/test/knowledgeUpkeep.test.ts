@@ -2,9 +2,10 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import type { ModelTiersConfig } from '../shared/settings';
 import { readArea } from '../team/Knowledge';
 import { addTopicFile, saveTopicSettings, topicFileRows, topicSettings } from '../team/TopicEdit';
-import { defaultRunsOn, fixRenames, parseRunsOn, planFor, resultOf, stampVerified, upkeepTask } from '../team/KnowledgeUpkeep';
+import { fixRenames, parseRunsOn, planFor, resultOf, stampVerified, upkeepRunsOnTiers, upkeepTask } from '../team/KnowledgeUpkeep';
 
 suite('Keeping knowledge up to date', () => {
   let dir: string;
@@ -96,16 +97,38 @@ suite('Keeping knowledge up to date', () => {
     assert.match(String(addTopicFile(load(), '  ')), /Say what the file is about/);
   });
 
-  test('what the two kinds run on comes from the researcher unless it is set', () => {
+  test('with nothing set, a quick check runs on the Fast tier and deep research on the Deep tier, each at its tier\'s effort', () => {
     const runners = ['Claude Code', 'Antigravity'];
-    assert.deepStrictEqual(defaultRunsOn({ agent: 'Antigravity', model: 'gemini-4-carbon', fallbacks: ['Claude Code/fable', 'Antigravity/gemini-4-flash'] }, runners), {
-      quick: { runner: 'Antigravity', model: 'gemini-4-flash', effort: 'low' },
-      deep: { runner: 'Antigravity', model: 'gemini-4-carbon', effort: 'high' },
+    const tiers = { fast: ['Codex/mini', 'Claude Code/haiku'], standard: ['Claude Code/opus'], deep: ['Antigravity/gemini-4-carbon', 'Claude Code/fable'], effort: { fast: 'medium', standard: 'low', deep: 'low' } } satisfies ModelTiersConfig;
+    const none = { quick: '', deep: '' };
+    // The home route of each tier: its first entry on an AI tool that is set up
+    assert.deepStrictEqual(upkeepRunsOnTiers(tiers, runners, none), {
+      quick: { runner: 'Claude Code', model: 'haiku', effort: 'medium' },
+      deep: { runner: 'Antigravity', model: 'gemini-4-carbon', effort: 'low' },
     });
-    // No fast model listed: its own model, at low effort
-    assert.deepStrictEqual(defaultRunsOn({ agent: 'Claude Code', model: 'opus', fallbacks: [] }, runners).quick, { runner: 'Claude Code', model: 'opus', effort: 'low' });
-    // (a model is not small because its name contains one: "gemini" is not "mini")
-    assert.deepStrictEqual(defaultRunsOn({ agent: 'Antigravity', model: 'gemini-4-carbon', fallbacks: ['Claude Code/gpt-5-mini'] }, runners).quick.model, 'gpt-5-mini');
+    // A pool naming no set-up tool falls to the next pool (as homeRoute does), still at its own tier's effort
+    assert.deepStrictEqual(upkeepRunsOnTiers({ ...tiers, fast: ['Codex/mini'] }, runners, none).quick, { runner: 'Claude Code', model: 'opus', effort: 'medium' });
+    // No tiers and nothing set: nothing to run on
+    assert.deepStrictEqual(upkeepRunsOnTiers(undefined, runners, none), { quick: undefined, deep: undefined });
+  });
+
+  test('the settings for what each kind runs on still win over the tiers', () => {
+    const runners = ['Claude Code', 'Antigravity'];
+    const tiers = { fast: ['Claude Code/haiku'], standard: ['Claude Code/opus'], deep: ['Claude Code/fable'], effort: { fast: 'low', standard: 'medium', deep: 'high' } } satisfies ModelTiersConfig;
+    assert.deepStrictEqual(upkeepRunsOnTiers(tiers, runners, { quick: 'Antigravity/gemini-4-flash@medium', deep: 'opus' }), {
+      quick: { runner: 'Antigravity', model: 'gemini-4-flash', effort: 'medium' },
+      // (a bare model is on the tier's own tool)
+      deep: { runner: 'Claude Code', model: 'opus', effort: undefined },
+    });
+    assert.deepStrictEqual(upkeepRunsOnTiers(undefined, runners, { quick: '', deep: 'Claude Code/fable@high' }).deep, { runner: 'Claude Code', model: 'fable', effort: 'high' });
     assert.deepStrictEqual([parseRunsOn('Claude Code/haiku@low', 'Antigravity', runners), parseRunsOn('gemini-4-flash', 'Antigravity', runners), parseRunsOn('  ', 'Antigravity', runners)], [{ runner: 'Claude Code', model: 'haiku', effort: 'low' }, { runner: 'Antigravity', model: 'gemini-4-flash', effort: undefined }, undefined]);
+  });
+
+  test('upkeep never reads an agent\'s own AI tool, model or fallbacks', () => {
+    const root = path.resolve(__dirname, '..', '..', 'src');
+    for (const file of ['team/KnowledgeUpkeep.ts', 'host/knowledgeUpkeep.ts']) {
+      const text = fs.readFileSync(path.join(root, file), 'utf8');
+      assert.doesNotMatch(text, /\bfallbacks\b|definition\??\.(agent|model)\b|researcher\??\.(agent|model)\b|\bagent\.(agent|model)\b/, file);
+    }
   });
 });

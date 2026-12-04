@@ -6,7 +6,7 @@ import type { UpkeepHost, UpkeepResult, UpkeepTask } from '../runtime/knowledge/
 import type { SessionRoute } from '../runtime/sessions/SessionManager';
 import { areaOwners } from '../team/AgentKnowledge';
 import { knowledgeDirs, listAreas, type KnowledgeArea } from '../team/Knowledge';
-import { defaultRunsOn, fixRenames, parseRunsOn, planFor, resultOf, stampVerified, upkeepTask, type Flag, type UpkeepPlan, type UpkeepRunsOn } from '../team/KnowledgeUpkeep';
+import { fixRenames, planFor, resultOf, stampVerified, upkeepRunsOnTiers, upkeepTask, type Flag, type UpkeepPlan, type UpkeepRunsOn } from '../team/KnowledgeUpkeep';
 import { checkLibrarian } from '../team/Librarian';
 import { log } from '../utils/Logger';
 
@@ -28,26 +28,17 @@ export function upkeepSettings() {
   return settings.upkeep();
 }
 
-/** What quick checks and deep research run on: the settings when given, else taken from Researcher's file. */
-export function upkeepRunsOn(): { quick: UpkeepRunsOn; deep: UpkeepRunsOn } | undefined {
-  const configs = getAgentConfigs();
-  const runners = Object.entries(configs).filter(([, config]) => !config.definition).map(([name]) => name);
-  const agents = Object.values(configs).flatMap((config) => (config.definition && !config.definition.variantOf ? [config.definition] : []));
-  const researcher = agents.find((agent) => agent.name === 'Researcher') ?? agents.find((agent) => agent.isDefault) ?? agents[0];
-  if (!researcher) {
-    return undefined;
-  }
-  const usual = defaultRunsOn(researcher, runners);
-  return {
-    quick: parseRunsOn(settings.quickRunsOn(), researcher.agent, runners) ?? usual.quick,
-    deep: parseRunsOn(settings.deepRunsOn(), researcher.agent, runners) ?? usual.deep,
-  };
+/** What quick checks and deep research run on: the settings when given, else the Fast and Deep tiers. */
+export function upkeepRunsOn(): { quick?: UpkeepRunsOn; deep?: UpkeepRunsOn } {
+  const runners = Object.entries(getAgentConfigs()).filter(([, config]) => !config.definition).map(([name]) => name);
+  // The raw settings, on purpose: `upkeepRunsOnTiers` owns the tier fallback, so it must not be applied twice here
+  return upkeepRunsOnTiers(settings.modelTiers(), runners, { quick: String(settings.setting('knowledge.quickRunsOn') ?? ''), deep: String(settings.setting('knowledge.deepRunsOn') ?? '') });
 }
 
 const say = (on: UpkeepRunsOn) => [on.runner, on.model, on.effort].filter(Boolean).join(' · ');
 export const runsOnText = () => {
   const on = upkeepRunsOn();
-  return on ? { quick: say(on.quick), deep: say(on.deep) } : { quick: '', deep: '' };
+  return { quick: on.quick ? say(on.quick) : '', deep: on.deep ? say(on.deep) : '' };
 };
 
 /** Who looks after a topic: the agent that has it as its own, else Researcher, else the agent new chats start with. */
@@ -59,7 +50,7 @@ function agentFor(topic: string): string | undefined {
 /** A plan as a task for an agent, on what its kind runs on. `folder`: where it will work; `area`: the topic as it is there. */
 export function taskOf(plan: UpkeepPlan, area: KnowledgeArea, folder: string, changed: string[]): UpkeepTask | undefined {
   const agent = agentFor(plan.topic);
-  const on = upkeepRunsOn()?.[plan.kind];
+  const on = upkeepRunsOn()[plan.kind];
   if (!agent) {
     return undefined;
   }

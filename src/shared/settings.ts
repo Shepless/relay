@@ -156,10 +156,10 @@ export function readSettings(get: (key: SettingKey) => unknown) {
         deepBelowUsage: within('knowledge.deepBelowUsagePercent', setting('knowledge.deepBelowUsagePercent')),
       };
     },
-    /** What quick knowledge checks run on: the setting, else the first of the Fast tier at its effort, else Relay's usual (''). */
-    quickRunsOn: () => setting('knowledge.quickRunsOn') || tierRunsOn('fast'),
-    /** What deep knowledge research runs on: the setting, else the first of the Deep tier at its effort, else Relay's usual (''). */
-    deepRunsOn: () => setting('knowledge.deepRunsOn') || tierRunsOn('deep'),
+    /** What quick knowledge checks run on, as the owner set it ('' when not: the tiers decide, in `upkeepRunsOnTiers`). */
+    quickRunsOn: () => setting('knowledge.quickRunsOn'),
+    /** What deep knowledge research runs on, as the owner set it ('' when not: the tiers decide, in `upkeepRunsOnTiers`). */
+    deepRunsOn: () => setting('knowledge.deepRunsOn'),
     /** The global model tiers (a fresh install has the shipped pools), or nothing when the owner emptied every pool. */
     modelTiers,
   };
@@ -173,16 +173,5 @@ export function readSettings(get: (key: SettingKey) => unknown) {
       return (TIER_EFFORTS as readonly string[]).includes(value) ? (value as TierEffort) : (DEFAULTS[TIER_EFFORT_KEYS[tier]] as TierEffort);
     };
     return { ...pools, effort: { fast: effortOf('fast'), standard: effortOf('standard'), deep: effortOf('deep') } };
-  }
-  /**
-   * The head of a tier's pool (on a fresh install, the shipped pool's first model), as knowledge upkeep names what it
-   * runs on ("Tool/model@effort"). Only the first entry
-   * is taken: knowledge checks do not fail over inside the pool or look at quota, and when that entry's AI tool is not
-   * set up they run on Researcher's usual choice.
-   */
-  function tierRunsOn(tier: ModelTier): string {
-    const tiers = modelTiers();
-    const first = tiers?.[tier][0];
-    return first && first.includes('/') ? `${first}@${tiers.effort[tier]}` : '';
   }
 }

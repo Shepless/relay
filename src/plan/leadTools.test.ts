@@ -611,12 +611,10 @@ suite('Global model tiers: settings and agent files', () => {
     const stored: Record<string, unknown> = { 'modelTiers.fast': ' Claude Code/haiku, , claude code/HAIKU, Antigravity/gemini-4-hydrogen ', 'modelTiers.standard': '', 'modelTiers.deep': 'Claude Code/fable', 'modelTiers.deepEffort': 'HIGH', 'modelTiers.fastEffort': 'turbo' };
     const read = readSettings((key) => stored[key]);
     assert.deepEqual(read.modelTiers(), { fast: ['Claude Code/haiku', 'Antigravity/gemini-4-hydrogen'], standard: [], deep: ['Claude Code/fable'], effort: { fast: 'low', standard: 'medium', deep: 'high' } });
-    // (quick and deep knowledge checks run on the Fast and Deep tiers when their own settings are empty)
-    assert.deepEqual([read.quickRunsOn(), read.deepRunsOn()], ['Claude Code/haiku@low', 'Claude Code/fable@high']);
+    // (the knowledge-upkeep settings are read as set; with none, the tiers decide in upkeepRunsOnTiers)
+    assert.deepEqual([read.quickRunsOn(), read.deepRunsOn()], ['', '']);
     stored['knowledge.quickRunsOn'] = 'Antigravity/gemini-4-hydrogen@medium';
     assert.equal(read.quickRunsOn(), 'Antigravity/gemini-4-hydrogen@medium');
-    // (a fresh install's knowledge checks run on the heads of the shipped Fast and Deep pools)
-    assert.deepEqual([readSettings(() => undefined).quickRunsOn(), readSettings(() => undefined).deepRunsOn()], ['Claude Code/haiku@low', 'Claude Code/fable@high']);
   });
 
   test('Lead is told the six tier keys and their form in project_setting_set, and agent_save takes a tier', () => {

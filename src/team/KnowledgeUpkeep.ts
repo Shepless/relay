@@ -3,7 +3,9 @@ import * as nodePath from 'node:path';
 import type { KnowledgeArea } from './Knowledge';
 import { codeRefs, withVerified } from './KnowledgeHealth';
 import { applyPathRenameInText } from './Librarian';
-import { isFastTierModel, parseRoute } from './ModelRouting';
+import type { ModelTiersConfig } from '../shared/settings';
+import { parseRoute } from './ModelRouting';
+import { homeRoute } from './ModelTiers';
 
 /**
  * Keeping knowledge up to date (design, section 9): which topics need a look, whether a quick check
@@ -164,14 +166,18 @@ export function parseRunsOn(text: string, ownRunner: string, runners: string[]):
 }
 
 /**
- * What the two kinds run on when nothing is set: taken from the researcher's own file. Deep
- * research on its own model at high effort; quick checks on the fastest model it lists, at low.
+ * What the two kinds run on: the setting when one is given (`Tool/model@effort`), else the tiers. A quick check on
+ * the Fast tier's home route at the Fast tier's effort; deep research on the Deep tier's home route at the Deep
+ * tier's effort. Nothing for a kind when neither names an AI tool that is set up.
  */
-export function defaultRunsOn(researcher: { agent: string; model?: string; fallbacks: string[] }, runners: string[]): { quick: UpkeepRunsOn; deep: UpkeepRunsOn } {
-  const listed = [{ runner: researcher.agent, model: researcher.model }, ...researcher.fallbacks.map((entry) => parseRoute(entry, researcher.agent, runners))].filter((route) => runners.includes(route.runner));
-  const fast = listed.find((route) => isFastTierModel(route.model));
-  return {
-    quick: { runner: (fast ?? listed[0])?.runner ?? researcher.agent, model: (fast ?? listed[0])?.model ?? researcher.model, effort: 'low' },
-    deep: { runner: researcher.agent, model: researcher.model, effort: 'high' },
+export function upkeepRunsOnTiers(tiers: ModelTiersConfig | undefined, runners: string[], set: { quick: string; deep: string }): { quick?: UpkeepRunsOn; deep?: UpkeepRunsOn } {
+  const on = (tier: 'fast' | 'deep', text: string): UpkeepRunsOn | undefined => {
+    const home = tiers ? homeRoute(tiers, tier, runners) : undefined;
+    const own = parseRunsOn(text, home?.runner ?? runners[0] ?? '', runners);
+    if (own) {
+      return own;
+    }
+    return home && tiers ? { runner: home.runner, model: home.model, effort: tiers.effort[tier] } : undefined;
   };
+  return { quick: on('fast', set.quick), deep: on('deep', set.deep) };
 }
