@@ -6,6 +6,7 @@ import { MemoryRouter, useLocation, useNavigate } from 'react-router';
 import type { PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
 import { crosses, milestoneGraphLayout } from './mapRoutes';
 import { entriesOf } from './model';
+import { RoadmapList } from '../next/Roadmap';
 import { RoadmapMap, milestoneFilterKind, roadmapMilestoneStanding, sliceRowStatus } from './Roadmap';
 import { routeFromLocation, urlForRoute, withDrawer } from './routes';
 
@@ -808,5 +809,25 @@ suite('Roadmap outline + per-milestone graph (Approach B)', () => {
         dom.restore();
       }
     })();
+  });
+});
+
+suite('Roadmap rows: a quiet token total where one was recorded', () => {
+  const tokens = { input: 400_000, cacheRead: 300_000, output: 77_000, total: 477_000 };
+  const spent = makeSlice('M9', '05-spend.md', 'Spend', { record: record('done', { tokens, mergedAt: NOW - MIN }) as never });
+  const none = makeSlice('M9', '06-none.md', 'None', { record: record('building') as never });
+  const planActions = { build: noop, tick: noop, open: noop, openChat: noop, planMilestone: noop, planRoadmap: noop };
+  const more = { retry: noop, retryMilestone: noop, commitFirst: noop };
+  const html = renderToStaticMarkup(<RoadmapList plan={{ title: 'R', hasRoadmap: true, hasProject: true, planning: null, parallel: true, limit: 3, check: 'npm test', news: [], recent: [], problems: [], total: 2, done: 1, milestones: [makeMilestone('M9', 'M9', 'Spend', [spent, none])] }} actions={planActions} more={more} onSlice={noop} />);
+  const row = (title: string) => html.match(new RegExp(`<span class="rm-slice-title">${title}</span><span class="rm-slice-line">(.*?)</span></button>`))?.[1] ?? '';
+
+  test('a slice with recorded spend shows it, short, inside its wrapping status line (never widening the row on a phone)', () => {
+    assert.match(row('Spend'), /<span class="rl-muted" title="400k in \(300k from cache\) · 77k out">477k tokens<\/span>$/);
+    assert.doesNotMatch(row('Spend'), /style="/);
+  });
+
+  test('a slice with none recorded shows nothing of tokens', () => {
+    assert.ok(row('None'), 'its row is drawn');
+    assert.doesNotMatch(row('None'), /tokens/);
   });
 });

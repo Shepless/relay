@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import type { Work, WorkNode } from '../../../src/shared/contracts/dashboard';
-import { CHECK_WORD, type ActivityEntry, type ActivityKind, type ActivityPart, type Failure, type SentBack, type SliceEvent, type SliceKnowledge, type SliceStep } from '../../../src/shared/contracts/slices';
+import { CHECK_WORD, type TokenSum, type ActivityEntry, type ActivityKind, type ActivityPart, type Failure, type SentBack, type SliceEvent, type SliceKnowledge, type SliceStep } from '../../../src/shared/contracts/slices';
 import type { Bridge, HostResult } from '../bridge';
 import { useView } from '../views';
 import { Button } from '../Button';
@@ -36,6 +36,24 @@ export const hasEvidenceTab = (slice: SliceEntry['slice'], coreProject?: boolean
 
 /** The tabs a slice's page shows, in order. */
 export const sliceTabsOf = (slice: SliceEntry['slice'], coreProject?: boolean): [SliceTab, string][] => SLICE_TABS.filter(([id]) => id !== 'evidence' || hasEvidenceTab(slice, coreProject));
+/** A count of tokens, short: `950`, `477k`, `17.0M`, `1.2B`. */
+export function tokenCount(n: number): string {
+  const whole = Math.max(0, Math.round(n));
+  if (whole < 1000) {
+    return String(whole);
+  }
+  if (Math.round(whole / 1000) < 1000) {
+    return `${Math.round(whole / 1000)}k`;
+  }
+  return whole < 999_950_000 ? `${(whole / 1e6).toFixed(1)}M` : `${(whole / 1e9).toFixed(1)}B`;
+}
+
+/** A slice's total spend, as one quiet phrase ("17.0M tokens"). */
+export const tokensSaid = (sum: Pick<TokenSum, 'total'>): string => `${tokenCount(sum.total)} tokens`;
+
+/** What a spend is made of: "12.0M in (10.0M from cache) · 400k out". */
+export const tokenSplit = (sum: TokenSum): string => `${tokenCount(sum.input)} in${sum.cacheRead ? ` (${tokenCount(sum.cacheRead)} from cache)` : ''} · ${tokenCount(sum.output)} out`;
+
 /** The step of a slice's timeline each step of its strip opens. */
 const STRIP_STEP: Record<Step, SliceStep['step']> = { plan: 'plan', build: 'build', test: 'test', review: 'check', done: 'merge' };
 
@@ -595,6 +613,15 @@ export function RevertDialog({ title, restoreAt, onAnswer }: { title: string; /*
   );
 }
 
+/** A slice's token spend as rows of More details: the whole, then its build and its check where they were recorded. None, no rows. */
+export function tokenRows(tokens: NonNullable<SliceEntry['slice']['record']>['tokens']): [string, ReactNode][] {
+  if (!tokens) {
+    return [];
+  }
+  const row = (label: string, sum: TokenSum): [string, ReactNode] => [label, `${tokensSaid(sum)} · ${tokenSplit(sum)}`];
+  return [row('Tokens', tokens), ...(tokens.byRole?.build ? [row('Build tokens', tokens.byRole.build)] : []), ...(tokens.byRole?.review ? [row('Check tokens', tokens.byRole.review)] : [])];
+}
+
 /** Overview: what waits on the owner (or how it stands), what sent it back while it is worked on, its plan as written, and technical details behind More details. */
 function Overview({ bridge, entry, act, now, reverted, checks }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; now: number; reverted?: boolean; /** Its checks are shown here (a slice with no Evidence tab, `hasEvidenceTab`). */ checks?: boolean }) {
   const { slice, milestone, phase } = entry;
@@ -606,6 +633,8 @@ function Overview({ bridge, entry, act, now, reverted, checks }: { bridge: Bridg
     ...(slice.record?.mergedAt ? [['Merged', `${agoOf(slice.record.mergedAt, now)}${slice.record.mergeCommit ? ` · ${slice.record.mergeCommit}` : ''}`] as [string, ReactNode]] : []),
     ...(slice.record?.pullRequest?.url ? [['Pull request', <Code>{slice.record.pullRequest.url.replace(/^https?:\/\//, '')}</Code>] as [string, ReactNode]] : []),
     ['Plan file', <Code>{slice.specPath}</Code>],
+    // (what its job spent in tokens, and of that its build and its check: once a reply of it recorded any)
+    ...tokenRows(slice.record?.tokens),
   ];
   return (
     <>
@@ -1619,6 +1648,8 @@ export function SlicePage({ bridge, entry, tab: asked, onTab, act, history, now:
             {milestone.title} · slice {entry.n}
             {slice.checkSize ? <> <CheckBadge size={slice.checkSize} /></> : null}
             {slice.record?.notProven ? ' · not proven by tests' : ''}
+            {/* (what it spent, one quiet phrase: what that is made of is a hover away, and under More details) */}
+            {slice.record?.tokens ? <> · <span title={tokenSplit(slice.record.tokens)}>{tokensSaid(slice.record.tokens)}</span></> : null}
           </>
         }
         chip={<span className={`k-chip${stands.tone === 'quiet' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>}

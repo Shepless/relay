@@ -42,7 +42,7 @@ import type { ProductService, ProductStep } from '../../../src/shared/contracts/
 import { CANVASED, EVERY_PROJECT, GLOBAL_SECTIONS, HOME_ACROSS, LISTED, NARROW_PX, PROJECT_SECTIONS, RelayRoot, SECTIONS, SHOWS_MODELS, commandsOf, milestoneRow, routeFromOpen, toastMs } from './Shell';
 import { connect } from '../bridge';
 import { webviewToHostSchema } from '../../../src/shared/contracts/webviewProtocol';
-import { Activity, Inline, Timeline, NeedPage, SLICE_TABS, SliceCard, WordsBox, RevertDialog, SliceItem, notesKey, type SliceActions, SliceList, SlicePage, checkStanding, checkStandingOf, hasEvidenceTab, knowledgeByAgent } from './Slices';
+import { Activity, Inline, Timeline, NeedPage, SLICE_TABS, SliceCard, WordsBox, RevertDialog, SliceItem, notesKey, type SliceActions, SliceList, SlicePage, checkStanding, tokenCount, tokenRows, tokenSplit, tokensSaid, checkStandingOf, hasEvidenceTab, knowledgeByAgent } from './Slices';
 import { serviceSaid, startAllOf, cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, actionOf, boardColumnOf, boardMove, tagOf, listedKeys, markOf, agoOf, chatRows, checksOf, deletedSaid, entriesOf, firstSlice, groupOf, inGroup, numberOf, oldChats, onTheWay, PHASES, phaseOf, reachedAt, standingOf, withQuestions, worksOn, type SliceEntry, linksOf, replyLinkSaid } from './model';
 
 const noop = () => undefined;
@@ -3226,6 +3226,7 @@ suite('Spatial Focus kit primitives, responsive desktop/mobile frame, and Esc la
                 mergedInto: 'milestone/v1',
                 mergedAt: NOW - 10 * MIN,
                 pullRequest: { number: 7, url: 'https://github.com/owner/project/pull/7', state: 'merged' },
+                tokens: { input: 900_000, cacheRead: 600_000, output: 50_000, total: 950_000, byRole: { build: { input: 700_000, cacheRead: 500_000, output: 40_000, total: 740_000 }, review: { input: 200_000, cacheRead: 100_000, output: 10_000, total: 210_000 } } },
               }) as never,
             }),
           ],
@@ -3251,6 +3252,7 @@ suite('Spatial Focus kit primitives, responsive desktop/mobile frame, and Esc la
       assert.ok(disc, 'More details disclosure rendered');
       assert.equal(disc.getAttribute('aria-expanded'), 'false', 'starts closed so technical facts do not clutter header');
       assert.ok(!dom.container.textContent.includes('github.com/owner/project/pull/7'), 'PR URL hidden before opening More details');
+      assert.ok(!dom.container.textContent.includes('Build tokens'), 'token breakdown hidden before opening More details');
       await act(async () => {
         click(disc);
         await flush();
@@ -3260,6 +3262,9 @@ suite('Spatial Focus kit primitives, responsive desktop/mobile frame, and Esc la
       assert.ok(dom.container.textContent.includes('github.com/owner/project/pull/7'), 'PR URL visible inside More details');
       assert.ok(dom.container.textContent.includes('3f2a91c'), 'merge commit visible inside More details');
       assert.ok(dom.container.textContent.includes('.relay/milestones/v1/01-core.md'), 'plan path visible inside More details');
+      assert.ok(dom.container.textContent.includes('950k tokens · 900k in (600k from cache) · 50k out'), 'the job\'s token total inside More details');
+      assert.ok(dom.container.textContent.includes('Build tokens740k tokens · 700k in (500k from cache) · 40k out'), 'the build\'s tokens inside More details');
+      assert.ok(dom.container.textContent.includes('Check tokens210k tokens · 200k in (100k from cache) · 10k out'), 'the check\'s tokens inside More details');
 
       const depsDisc = dom.container.findAll((n) => n.className === 'k-disc' && n.textContent.includes('Dependency graph'))[0];
       assert.equal(depsDisc, undefined, 'no Dependency graph on SlicePage');
@@ -3507,5 +3512,38 @@ suite('Spatial Focus kit primitives, responsive desktop/mobile frame, and Esc la
       KEPT.clear();
       dom.restore();
     }
+  });
+});
+
+suite('Token spend: one quiet phrase on a slice\'s page, what it is made of under More details', () => {
+  const spent = { input: 16_500_000, cacheRead: 15_000_000, output: 477_000, total: 16_977_000, byRole: { build: { input: 12_000_000, cacheRead: 10_000_000, output: 400_000, total: 12_400_000 }, review: { input: 4_500_000, cacheRead: 5_000_000, output: 77_000, total: 4_577_000 } } };
+  const page = (tokens?: unknown) => {
+    const made = entriesOf(plan(milestone({ slices: [slice('11-spend.md', 'Spend', 'Build', { record: record('building', tokens ? { tokens } : {}) as never })] })))[0];
+    return renderToStaticMarkup(<SlicePage bridge={bridge} entry={made} tab="overview" onTab={noop} act={sliceAct} history={[]} now={NOW} />);
+  };
+
+  test('counts are short: 950, 477k, 17.0M, 1.2B', () => {
+    assert.deepEqual([0, 950, 999, 1_000, 476_600, 999_499, 999_500, 16_977_000, 1_234_000_000].map(tokenCount), ['0', '950', '999', '1k', '477k', '999k', '1.0M', '17.0M', '1.2B']);
+    assert.equal(tokensSaid(spent), '17.0M tokens');
+    assert.equal(tokenSplit(spent), '16.5M in (15.0M from cache) · 477k out');
+    assert.equal(tokenSplit({ input: 900, cacheRead: 0, output: 40, total: 940 }), '900 in · 40 out');
+  });
+
+  test('a slice with recorded spend says it once, by where it belongs, with what it is made of a hover away', () => {
+    const html = page(spent);
+    assert.match(html, /· <span title="16\.5M in \(15\.0M from cache\) · 477k out">17\.0M tokens<\/span>/);
+    assert.equal(html.match(/tokens</g)?.length, 1, 'said once on the page');
+    assert.doesNotMatch(html, /style="/, 'no style written by hand');
+  });
+
+  test('More details holds the whole and its build and its check; a slice with none says nothing of tokens', () => {
+    assert.deepEqual(tokenRows(spent as never), [
+      ['Tokens', '17.0M tokens · 16.5M in (15.0M from cache) · 477k out'],
+      ['Build tokens', '12.4M tokens · 12.0M in (10.0M from cache) · 400k out'],
+      ['Check tokens', '4.6M tokens · 4.5M in (5.0M from cache) · 77k out'],
+    ]);
+    assert.deepEqual(tokenRows({ input: 10, cacheRead: 0, output: 5, total: 15 }), [['Tokens', '15 tokens · 10 in · 5 out']]);
+    assert.deepEqual(tokenRows(undefined), []);
+    assert.doesNotMatch(page(), /tokens/);
   });
 });

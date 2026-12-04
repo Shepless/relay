@@ -5,6 +5,7 @@ import { Button } from '../Button';
 import type { PlanActions } from '../cockpit/Plan';
 import { detailOf, entriesOf, markOf, phaseOf, standingOf, type SliceEntry } from '../shell/model';
 import { Panel, useHolding } from '../kit/Panel';
+import { tokenSplit, tokensSaid } from '../shell/Slices';
 import { Mark } from './status';
 
 /** What the roadmap's buttons do, beyond the Plan's own. */
@@ -171,6 +172,8 @@ function MilestoneCard({ milestone, entries, actions, more, onSlice, onMilestone
               <span className="rm-slice-line">
                 <span className={`k-chip k-chip-${standing.tone}`}>{standing.word}</span>
                 {detail ? <span>{detail}</span> : null}
+                {/* (what its job spent, short: the row's line wraps, so it never pushes the row wider than a phone) */}
+                {slice.record?.tokens ? <span className="rl-muted" title={tokenSplit(slice.record.tokens)}>{tokensSaid(slice.record.tokens)}</span> : null}
               </span>
             </button>
             {action ? (
