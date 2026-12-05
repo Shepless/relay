@@ -1,5 +1,6 @@
 import { fingerprint } from '../utils/Logger';
 import type { PlanData, PlanSpec } from '../shared/planData';
+import { isSliceKind, SLICE_KINDS, type SliceKind } from '../shared/sliceKinds';
 import { parseFrontMatter, parseList, posix } from './frontMatter';
 
 /** How a check is shown to be met: in the running product, by the tests, or by hand. Null: none is given, and the reviewers judge it from the code. */
@@ -31,6 +32,8 @@ export interface SliceSpec {
   outcome?: string;
   /** Its `## Tasks` list. */
   tasks: PlanTask[];
+  /** What it is (`kind:`); none for a slice planned before kinds, or one Relay wrote itself. */
+  kind?: SliceKind;
   /** The done slice it changes, by its plan's path (`follows:`, made by Request changes, stage 5). */
   follows?: string;
   /** The done slice it takes back out, by its plan's path (`reverts:`, made by Revert, stage 5). */
@@ -74,11 +77,13 @@ export function parseSliceSpec(text: string, filePath: string): SliceSpec {
     if (acceptance.some((other) => other.id === check.id)) { errors.push(`acceptance item ${acceptance.length + 1}: the id "${check.id}" is used twice`); check.id = `c${acceptance.length + 1}`; }
     acceptance.push({ checked: item[1] !== ' ', ...check });
   }
+  if (meta.kind && !isSliceKind(meta.kind)) { errors.push(`kind: "${meta.kind}" is not one of ${SLICE_KINDS.join(', ')}`); }
   return {
     file: filePath, title, milestone: meta.milestone, slice: meta.slice, issue: meta.issue,
     agreedHash: meta['agreed-hash'] || undefined,
     lanes: parseList(meta.lanes),
     reviewers: parseList(meta.reviewers),
+    ...(isSliceKind(meta.kind) ? { kind: meta.kind } : {}),
     ...(meta.follows ? { follows: posix(meta.follows) } : {}),
     ...(meta.reverts ? { reverts: posix(meta.reverts) } : {}),
     ...(meta['restore-data'] ? { restoreData: meta['restore-data'] } : {}),
@@ -124,12 +129,14 @@ export function specFromStore(data: PlanData, specPath: string, abs: string): { 
   if (!row || row.problem !== null) {
     return { problem: row?.problem ?? 'not found' };
   }
+  const kind = parseFrontMatter(row.front).meta.kind;
   return {
     spec: {
       file: abs, title: row.title, milestone: row.milestone ?? undefined, slice: row.slice ?? undefined, issue: row.issue ?? undefined,
       agreedHash: row.agreedHash ?? undefined,
       lanes: [...row.lanes],
       reviewers: [...row.reviewers],
+      ...(isSliceKind(kind) ? { kind } : {}),
       ...(row.follows ? { follows: row.follows } : {}),
       ...(row.reverts ? { reverts: row.reverts } : {}),
       ...(row.restoreData ? { restoreData: row.restoreData } : {}),
@@ -140,4 +147,9 @@ export function specFromStore(data: PlanData, specPath: string, abs: string): { 
       errors: [...row.errors],
     },
   };
+}
+
+/** What the plan view says of a slice's links and kind: what it follows, what it reverts, what it is. */
+export function sliceLinks(spec: SliceSpec | undefined): { follows: string | null; reverts: string | null; kind: SliceKind | null } {
+  return { follows: spec?.follows ?? null, reverts: spec?.reverts ?? null, kind: spec?.kind ?? null };
 }

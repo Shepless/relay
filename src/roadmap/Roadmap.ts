@@ -11,14 +11,13 @@ import {
   milestoneStanding, type DerivedMilestoneStatus, type MilestoneRoadmap, type MilestoneState, type MilestoneStatus, type ProjectMilestone, type ProjectRoadmap,
   type RoadmapOptions, type SliceEntry, type SliceState, type SliceStatus, type WorkspaceRoadmap,
 } from './roadmapTypes';
+import { KINDS_FORMAT } from '../shared/sliceKinds';
 import { parseMilestoneRoadmap, parseProjectRoadmap, slugOf } from './roadmapParse';
 import { CHECK_KIND_WORD, parseSliceSpec, specBodyHash, specFromStore, type AcceptanceItem, type CheckKind, type PlanTask, type SliceSpec } from './SliceSpec';
 
 // What moved to files of their own is still read from here.
-export { milestoneStanding };
 export type { DerivedMilestoneStatus, MilestoneRoadmap, MilestoneState, MilestoneStatus, ProjectMilestone, ProjectRoadmap, RoadmapOptions, SliceEntry, SliceState, SliceStatus, WorkspaceRoadmap };
-export { parseMilestoneRoadmap, parseProjectRoadmap };
-export { CHECK_KIND_WORD, parseSliceSpec, specBodyHash };
+export { CHECK_KIND_WORD, milestoneStanding, parseMilestoneRoadmap, parseProjectRoadmap, parseSliceSpec, specBodyHash };
 export type { AcceptanceItem, CheckKind, PlanTask, SliceSpec };
 
 /**
@@ -391,7 +390,7 @@ export const SLICE_PLAN_FORMAT = [
   '- `## Outcome`: one sentence, in the user\'s words, on what they will be able to do or see when it is done. Not how it is built.',
   '- `## Acceptance`: the checks that say what done means, written before any code, one per line: `- [ ] A sentence that can be checked (proof: tests | id: short-name)`. "proof" is `tests` (a test covers it), `in the product` (it is seen in the running product) or `by hand`; "id" is a short name that stays the same when the sentence is reworded.',
   '- `## Tasks`: the work in order, three to seven `- [ ] ...` lines; its builder ticks them as it goes.',
-  '',
+  `\n${KINDS_FORMAT}\n`,
   'What you write under .relay/ appears on the user\'s Roadmap by itself. Do not ask them whether to go ahead with a plan: one with its checks written is ready to build. A choice they must make about a slice belongs in that slice\'s plan.',
 ].join('\n');
 

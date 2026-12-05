@@ -3,6 +3,7 @@ import { planFiles } from './PlanFiles';
 import { outsideRelayReason, parseMilestoneRoadmap, parseSliceSpec, slicePlanFormat, type WorkspaceRoadmap } from './Roadmap';
 import { recordPath, recordsRoot } from '../runtime/records';
 import { SIDE_REQUESTS } from '../shared/contracts/slices';
+import { kindGaps, type SliceKind } from '../shared/sliceKinds';
 
 /**
  * Changes to the roadmap's own files, made as text: a milestone added to or changed in `.relay/roadmap.md`,
@@ -191,21 +192,37 @@ export function withSliceLine(text: string, specFile: string, edit: SliceEdit): 
 
 const FRONT = /^﻿?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
 
+/** A plan's text with these front-matter keys set (a key already there is replaced); front matter is made when there is none. */
+export function withFront(text: string, keys: Record<string, string>): string {
+  const entries = Object.entries(keys);
+  if (!entries.length) {
+    return text;
+  }
+  const lines = (FRONT.exec(text)?.[0] ?? '---\n---\n').replace(/\r\n/g, '\n').split('\n');
+  const end = lines.findIndex((line, index) => index > 0 && line.trim() === '---');
+  const kept = lines.slice(1, end).filter((line) => !entries.some(([key]) => new RegExp(`^${key}\\s*:`).test(line)));
+  return `---\n${[...kept, ...entries.map(([key, value]) => `${key}: ${value}`)].join('\n')}\n---\n${text.replace(FRONT, '')}`;
+}
+
 /**
  * A slice's plan file with its plan replaced by `plan` (markdown). What Relay keeps at its top, such as that
  * it was agreed, stays: a plan changed after it was agreed then reads as changed, and is agreed again.
  * Refused when the plan does not say what it is for, what done means and the work in order.
  */
-export function withPlan(existing: string | undefined, title: string, plan: string, meta?: Record<string, string>): Edited {
+export function withPlan(existing: string | undefined, title: string, plan: string, meta?: Record<string, string>, kind?: SliceKind): Edited {
   // (a new plan may carry front matter Relay writes: what it follows or reverts, stage 5)
   const given = Object.entries(meta ?? {}).filter(([, value]) => value);
   const front = existing ? (FRONT.exec(existing)?.[0] ?? '') : given.length ? `---\n${given.map(([key, value]) => `${key}: ${value}`).join('\n')}\n---\n` : '';
   const body = plan.replace(/\r\n/g, '\n').replace(FRONT, '').trim();
-  const text = `${front}${/^#\s+\S/m.test(body) ? '' : `# ${title}\n\n`}${body}\n`;
+  const text = withFront(`${front}${/^#\s+\S/m.test(body) ? '' : `# ${title}\n\n`}${body}\n`, kind ? { kind } : {});
   const spec = parseSliceSpec(text, 'plan.md');
   const missing = [...(spec.outcome ? [] : ['"## Outcome" with one sentence on what the user will be able to do or see']), ...(spec.acceptance.length ? [] : ['"## Acceptance" with at least one "- [ ] ..." check']), ...(spec.tasks.length ? [] : ['"## Tasks" with the work as "- [ ] ..." lines'])];
   if (missing.length) {
     return { problem: `the plan needs ${missing.join(', and ')}` };
+  }
+  const gaps = kindGaps(spec.kind, spec);
+  if (gaps.length) {
+    return { problem: `a ${spec.kind} needs ${gaps.join(', and ')}` };
   }
   if (spec.errors.length) {
     return { problem: `the plan cannot be read: ${spec.errors.join('; ')}` };
@@ -279,6 +296,8 @@ export interface SliceSave extends SliceEdit {
   /** The slice to change, by its plan's path or its file's name. Left out: a new one. */
   slice?: string;
   plan?: string;
+  /** What it is; kept in the plan's front matter. Needed by the tool for a new slice, left out it stays as it was. */
+  kind?: SliceKind;
   /** Front matter for a new slice's plan, written by Relay (`follows`, `reverts`, `restore-data`): never an agent's. */
   meta?: Record<string, string>;
 }
@@ -317,7 +336,7 @@ export function saveSliceFiles(root: string, roadmap: WorkspaceRoadmap, input: S
     return { problem: `${specPath} ${outside}` };
   }
   const state = stateOf(specPath);
-  if (input.plan && state && state !== 'failed') {
+  if ((input.plan || input.kind) && state && state !== 'failed') {
     return { problem: state === 'done' ? 'this slice is done, so its plan stays as what was built. Add a new slice for more work.' : 'this slice is being worked on, so its plan cannot be changed under its builder. Its title, its place and what it needs can be.' };
   }
   const title = input.title ?? existing?.title ?? specFile;
@@ -333,19 +352,36 @@ export function saveSliceFiles(root: string, roadmap: WorkspaceRoadmap, input: S
     } catch {
       return { problem: 'its plan could not be read' };
     }
-    const plan = withPlan(before, title, input.plan, before ? undefined : input.meta);
+    const plan = withPlan(before, title, input.plan, before ? undefined : input.meta, input.kind);
     if ('problem' in plan) {
       return { problem: `${plan.problem}.\n\n${slicePlanFormat(root)}` };
     }
     planText = plan.text;
   }
+  let kindText: string | undefined;
+  if (input.kind && planText === undefined && existing) {
+    let before: string;
+    try {
+      before = files.read(specAbs);
+    } catch {
+      return { problem: 'its plan could not be read' };
+    }
+    const gaps = kindGaps(input.kind, parseSliceSpec(before, 'plan.md'));
+    if (gaps.length) {
+      return { problem: `a ${input.kind} needs ${gaps.join(', and ')}: change its plan with its kind` };
+    }
+    kindText = withFront(before, { kind: input.kind });
+  }
   try {
     files.write(recordPath(root, listPath), line.text);
+    if (kindText !== undefined) {
+      files.write(specAbs, kindText);
+    }
     if (planText !== undefined) {
       files.write(specAbs, planText);
     }
   } catch {
     return { problem: 'the slice\'s files could not be changed' };
   }
-  return { touched: [listPath, ...(planText !== undefined ? [specPath] : [])], specPath, added: line.added, title };
+  return { touched: [listPath, ...(planText !== undefined || kindText !== undefined ? [specPath] : [])], specPath, added: line.added, title };
 }

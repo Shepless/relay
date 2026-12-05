@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SLICE_KINDS } from '../sliceKinds';
 import { coreViewSchema } from './core';
 import { failureSchema, sliceDeliveredSchema, sliceEvidenceSchema, sliceRevisionSchema, sliceViewSchema } from './slices';
 
@@ -70,6 +71,8 @@ export const planSliceSchema = z.object({
   /** The done slice it changes (Request changes) or takes back out (Revert), by its plan's path: its plan's `follows:` and `reverts:`. */
   follows: z.string().nullable().optional(),
   reverts: z.string().nullable().optional(),
+  /** What it is, from its plan's `kind:`; null for a slice planned before kinds. */
+  kind: z.enum(SLICE_KINDS).nullable().optional(),
   /** The job whose own copy of the project holds its work (building it now, or built and not yet added): its git is shown from this. */
   copyRunId: z.string().nullable().optional(),
 });

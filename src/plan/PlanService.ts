@@ -9,6 +9,7 @@ import { riskOf } from '../runtime/review/risk';
 import type { Plan } from '../shared/contracts/plan';
 import { listRunReceipts } from '../roadmap/Receipts';
 import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, receiptVerified, slicePlanFormat, sliceSteps, tickSliceChecklistItem, withoutMilestone, withoutSliceLine } from '../roadmap/Roadmap';
+import { sliceLinks } from '../roadmap/SliceSpec';
 import { ensureSideRequests, saveMilestoneFiles, saveSliceFiles } from '../roadmap/RoadmapEdit';
 import { planFiles } from '../roadmap/PlanFiles';
 import { planStore, type MoveResult, type PlanStoreLog } from './PlanStore';
@@ -533,8 +534,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
                 tasks: tasksDone(slice.spec?.tasks ?? [], { ticked, merged: isFinished(slice) }),
                 // (done: its card, from the engine's one reading; the product is read once for the milestone)
                 delivered: record?.state === 'done' ? runtime.delivered(root, slice.specPath, { met: (slice.spec?.acceptance ?? []).filter((item) => ruled.get(item.id)?.status === 'met').length, total: slice.spec?.acceptance.length ?? 0 }, product()) : null,
-                follows: slice.spec?.follows ?? null,
-                reverts: slice.spec?.reverts ?? null,
+                ...sliceLinks(slice.spec),
                 report: report?.file ? { path: path.relative(root, report.file).replace(/\\/g, '/'), date: report.date, verdict: report.verdict, tries: report.rounds } : null,
                 noTests: !!report && report.checkPassed === undefined,
                 landing: ((): { state: 'waiting' | 'adding' | 'clash' | 'tests_failed' | 'refused' | 'blocked' | 'in_the_way'; files: string[]; text: string } | null => {

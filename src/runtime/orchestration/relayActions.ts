@@ -4,6 +4,7 @@
  * provides them (it knows the project and its files); without a host there are none, and the tools say so.
  */
 
+import type { SliceKind } from '../../shared/sliceKinds';
 import type { RefreshRule } from '../../shared/contracts/product';
 
 /** How an action went: why it was refused, or what to tell the agent. */
@@ -35,6 +36,8 @@ export interface SliceInput {
   depends?: string[];
   lanes?: string[];
   after?: string;
+  /** What it is: a new slice states it; left out on an existing one, it stays. */
+  kind?: SliceKind;
   /** Front matter Relay writes on a new slice's plan (`follows`, `reverts`, `restore-data`): never an agent's. */
   meta?: Record<string, string>;
 }

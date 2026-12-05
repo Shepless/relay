@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { KINDS_FORMAT, SLICE_KINDS } from '../../shared/sliceKinds';
 import { MILESTONE, SLICE, id, relay, tool, type Tool } from './toolBase';
 
 /** The tools that change the roadmap: milestones and slices, building them, trying again, marking. */
@@ -46,11 +47,14 @@ export const PLAN_TOOLS: readonly Tool[] = [
       slice: z.string().min(1).optional().describe('The slice to change, by its plan file. Leave out to add a new one: Relay names its file.'),
       title: z.string().min(2).max(120).optional().describe('Its title. Needed for a new one.'),
       plan: z.string().min(40).optional().describe('Its whole plan, in markdown, with "## Outcome", "## Acceptance" and "## Tasks" as roadmap_status describes. Needed for a new one; for an existing one it replaces the plan.'),
+      kind: z.enum(SLICE_KINDS).optional().describe(`What it is. Needed for a new one; with only slice and kind, it changes the kind of an existing slice. ${KINDS_FORMAT}`),
       depends: z.array(z.string().min(1)).optional().describe('The slices of this milestone that must be done first, by file name ("02-guard-digits.md"). An empty list: none.'),
       lanes: z.array(z.string().min(1)).optional().describe('The files it changes, as paths or globs from the project\'s top folder. Slices are built side by side only when these do not meet.'),
       after: z.string().min(1).optional().describe('Move it to just after this slice (its file name), or "first".'),
     }),
-    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.saveSlice(who, args)),
+    run: (context, caller, args) => (!args.slice && !args.kind
+      ? { ok: false, reason: 'conflict', detail: `a new slice states its kind: ${SLICE_KINDS.join(', ')}. ${KINDS_FORMAT}` }
+      : relay(context, caller, (actions, who) => actions.saveSlice(who, args))),
   }),
   tool({
     name: 'slice_remove',

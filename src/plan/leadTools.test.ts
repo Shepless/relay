@@ -194,19 +194,19 @@ suite('The agent in charge\'s own tools, at work', function () {
   test('slice_save: still saves, but warns when its plan names files outside its lanes or its scope is too big; silent when they match', async () => {
     await start();
     const scoped = (files: string) => `## Outcome\n\nRoutes pick well.\n\n## Acceptance\n\n- [ ] ${files} pick the route (proof: tests | id: route)\n\n## Tasks\n\n- [ ] Change it\n`;
-    const missing = await call('slice_save', { milestone: 'm1', title: 'Route picking', plan: scoped('`src/team/RoutePick.ts` and src/plan/Other.ts'), lanes: ['src/team/**'] });
+    const missing = await call('slice_save', { milestone: 'm1', title: 'Route picking', kind: 'bug', plan: scoped('`src/team/RoutePick.ts` and src/plan/Other.ts'), lanes: ['src/team/**'] });
     assert.equal(missing.isError, false, missing.text);
     assert.match(missing.text, /^Added the slice .*\n\nWarning \(it is saved; [^\n]*\n- Its plan names src\/plan\/Other\.ts, which is not in its lanes/);
     assert.doesNotMatch(missing.text, /RoutePick/);
     assert.ok(plan.get().milestones.flatMap((one) => one.slices).some((one) => one.title === 'Route picking'), 'saved all the same');
-    const clean = await call('slice_save', { milestone: 'm1', title: 'Route picking too', plan: scoped('src/team/RoutePick.ts and src/plan/Other.ts'), lanes: ['src/team/**', 'src/plan/Other.ts'] });
+    const clean = await call('slice_save', { milestone: 'm1', title: 'Route picking too', kind: 'bug', plan: scoped('src/team/RoutePick.ts and src/plan/Other.ts'), lanes: ['src/team/**', 'src/plan/Other.ts'] });
     assert.equal(clean.isError, false, clean.text);
     assert.doesNotMatch(clean.text, /Warning/);
     // (only its lanes changed: read back from the saved plan)
     const spec = path.posix.basename(plan.get().milestones.flatMap((one) => one.slices).find((one) => one.title === 'Route picking too')?.specPath as string);
     const relaned = await call('slice_save', { milestone: 'm1', slice: spec, lanes: ['src/team/**'] });
     assert.match(relaned.text, /Its plan names src\/plan\/Other\.ts, which is not in its lanes/);
-    const big = await call('slice_save', { milestone: 'm1', title: 'Everything', plan: scoped('Routes'), lanes: ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts', 'src/e.ts', 'src/f.ts', 'src/g.ts'] });
+    const big = await call('slice_save', { milestone: 'm1', title: 'Everything', kind: 'bug', plan: scoped('Routes'), lanes: ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts', 'src/e.ts', 'src/f.ts', 'src/g.ts'] });
     assert.match(big.text, /Its lanes list 7 files \(more than 6\): split it/);
   });
 
