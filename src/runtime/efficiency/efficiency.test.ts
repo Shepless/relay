@@ -24,7 +24,10 @@ suite('the efficiency query', function () {
   const core = () => runtime['core'];
   const slice = (id: string, specPath: string, milestone: string, state: string, runId: string | null, events: Step[], at = T0) => {
     core().run('INSERT INTO slices (id, project, spec_path, state, run_id, merged_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', id, P, specPath, state, runId, state === 'done' ? at + 50 * MIN : null, at, at);
-    core().run('INSERT INTO plan_specs (project, path, title, milestone, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)', P, specPath, `Title ${id}`, milestone, at, at);
+    core().run('INSERT INTO plan_specs (project, path, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)', P, specPath, `Title ${id}`, at, at);
+    const list = specPath.replace(/[^/]*$/, 'roadmap.md');
+    core().run('INSERT OR IGNORE INTO plan_lists (project, path, title, milestone) VALUES (?, ?, ?, ?)', P, list, milestone, milestone);
+    core().run('INSERT INTO plan_slices (project, list_path, position, slice_id, spec_file, spec_path, title, checked, line, line_text) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1, \'\')', P, list, id.charCodeAt(0), id, specPath.split('/').pop() ?? '', specPath, `Title ${id}`);
     events.forEach(([kind, data], i) => core().run('INSERT INTO slice_log (slice_id, seq, at, kind, data_json) VALUES (?, ?, ?, ?, ?)', id, i + 1, at + i * 10 * MIN, kind, JSON.stringify(data)));
   };
   const begun = (runId: string): Step => ['begun', { runId, title: 't', builder: 'Coder', spec: '', specPath: 'p', lanes: [], reviewers: [] }];

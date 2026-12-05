@@ -23,11 +23,14 @@ interface SliceRow {
   state: string;
   runId: string | null;
   mergedAt: number | null;
-  milestone: string | null;
+  listPath: string | null;
   title: string | null;
 }
+interface SliceMilestone extends Omit<SliceRow, 'listPath'> {
+  milestone: string | null;
+}
 interface Measured {
-  row: Omit<SliceRow, 'title'> & { title: string };
+  row: Omit<SliceMilestone, 'title'> & { title: string };
   merged: boolean;
   /** Absent for a slice built by the old loop (no event list). */
   derived: Derived | null;
@@ -126,7 +129,14 @@ export class Efficiency {
   milestones(): EfficiencyRow[] {
     const measured = this.measure();
     const names = new Map(this.core.all<{ id: string; title: string }>('SELECT DISTINCT id, title FROM plan_milestones').map((row) => [row.id, row.title]));
-    const planned = new Map(this.core.all<{ milestone: string; n: number }>(`SELECT milestone, COUNT(*) AS n FROM plan_specs WHERE milestone IS NOT NULL GROUP BY milestone`).map((row) => [row.milestone, row.n]));
+    const lists = this.listMilestones();
+    const planned = new Map<string, number>();
+    for (const row of this.core.all<{ project: string; listPath: string }>('SELECT project, list_path AS listPath FROM plan_slices')) {
+      const id = lists.get(`${row.project}\n${row.listPath}`);
+      if (id) {
+        planned.set(id, (planned.get(id) ?? 0) + 1);
+      }
+    }
     const planIds = new Map<string, string[]>();
     for (const row of this.core.all<{ project: string; id: string }>('SELECT project, id FROM plan_milestones ORDER BY project, position')) {
       planIds.set(row.project, [...(planIds.get(row.project) ?? []), row.id]);
@@ -200,17 +210,30 @@ export class Efficiency {
     };
   }
 
+  /** The milestone each list of the plan belongs to, by project and list path: the one the list names, else its folder's name. */
+  private listMilestones(): Map<string, string> {
+    return new Map(
+      this.core
+        .all<{ project: string; path: string; milestone: string | null }>('SELECT project, path, milestone FROM plan_lists')
+        .map((row) => [`${row.project}\n${row.path}`, row.milestone || row.path.split('/').slice(-2, -1)[0] || ''] as const),
+    );
+  }
+
   /** The slices of a project's plan that have a record (all, or the one at `specPath`), measured. */
   private measure(specPath?: string): Measured[] {
     const rows = this.core.all<SliceRow>(
-      `SELECT s.id AS id, s.project AS project, s.spec_path AS specPath, s.state AS state, s.run_id AS runId, s.merged_at AS mergedAt, ps.milestone AS milestone, ps.title AS title
+      `SELECT s.id AS id, s.project AS project, s.spec_path AS specPath, s.state AS state, s.run_id AS runId, s.merged_at AS mergedAt, psl.list_path AS listPath, ps.title AS title
        FROM slices s LEFT JOIN plan_specs ps ON ps.project = s.project AND ps.path = s.spec_path
+       LEFT JOIN plan_slices psl ON psl.project = s.project AND psl.spec_path = s.spec_path
+         AND psl.list_path = (SELECT MIN(list_path) FROM plan_slices WHERE project = s.project AND spec_path = s.spec_path)
        ${specPath ? 'WHERE s.spec_path = ?' : ''}
        ORDER BY s.updated_at DESC`,
       ...(specPath ? [specPath] : []),
     );
     const now = this.core.clock.now();
-    return (specPath ? rows.slice(0, 1) : rows).map((row) => {
+    const lists = this.listMilestones();
+    return (specPath ? rows.slice(0, 1) : rows).map(({ listPath, ...slice }) => {
+      const row = { ...slice, milestone: listPath ? lists.get(`${slice.project}\n${listPath}`) || null : null };
       const events = this.log.of(row.id);
       const logged = events.length > 0;
       const state = logged ? stateOf(events) : null;
