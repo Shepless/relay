@@ -1,163 +1,32 @@
-import { fork, type ChildProcess } from 'node:child_process';
-import * as fs from 'node:fs';
-import * as os from 'node:os';
+import { fork } from 'node:child_process';
 import * as path from 'node:path';
 import { type VirtualPortEnvelope, isVirtualPortEnvelope } from '../app/engine/parentTransport';
 import { type CachedReading } from '../app/main/readingsCache';
-import { addProject, forgetProjectData, listProjects, projectHome, projectId, rememberRemoved, removedProjects, removeProject, type ProjectEntry } from '../app/projectList';
-import { buildProjectsSnapshot, EngineCoordinator, recordEngineCrash } from '../app/supervisorCore';
+import { forgetProjectData, listProjects, rememberRemoved, removeProject, type ProjectEntry } from '../app/projectList';
+import { EngineCoordinator, recordEngineCrash } from '../app/supervisorCore';
 import { type WarmChat } from '../app/warmChats';
-import { freeDiskBytes } from '../runtime/core/diskGuard';
-import { listStoreBackups, restoreStoreBackup } from '../runtime/store/storeBackups';
 import { THEMES, type Theme } from '../shared/contracts/webviewProtocol';
 import { NOTIFICATION_EVENT_KEYS, type NotificationEvent } from '../shared/notifications';
-import { parseLoopbackTarget, readProjectPreviewUrl } from './previewProxy';
-import { readProcessRssBytes } from './serverOps';
+import {
+  addProjectFolder,
+  engineStats,
+  findFallbackEngineId,
+  health,
+  listProjectStoreBackups,
+  previewStatus,
+  projectsSnapshot,
+  restoreProjectStoreBackup,
+  selectActivePreview,
+} from './engineOps';
+import { GLOBAL_ENGINE_ID, type EngineSupervisorOptions, type ManagedEngine } from './engineSupervisorTypes';
+import { parseLoopbackTarget } from './previewProxy';
+import { RecentRequestIds } from './recentRequestIds';
 
-export const GLOBAL_ENGINE_ID = '__global__';
+export { RecentRequestIds } from './recentRequestIds';
+export { GLOBAL_ENGINE_ID } from './engineSupervisorTypes';
+export type { EngineSupervisorHost, EngineSupervisorOptions, ManagedEngine, SupervisorHooks } from './engineSupervisorTypes';
 
 const BENIGN_IPC_ERROR_CODES = new Set(['EPIPE', 'ERR_IPC_CHANNEL_CLOSED', 'ECONNRESET']);
-
-export interface ManagedEngine {
-  key: string;
-  entry: ProjectEntry | null;
-  child: ChildProcess;
-  up: boolean;
-  startingPhase: string | null;
-  needs: number | null;
-  kinds: Record<string, number>;
-  working: number;
-  problem: string | null;
-  crashes: number[];
-  restartTimer?: ReturnType<typeof setTimeout>;
-  ports: Map<string, (data: unknown) => void>;
-}
-
-/** Deduplicates retried `session.send` mutations across flaky mobile reconnects, replaying the real response. */
-export class RecentRequestIds {
-  private readonly entries = new Map<
-    string,
-    { portId: string; reqId?: number; resolved: boolean; response?: unknown; waiters: ((resp: unknown) => void)[] }
-  >();
-  private readonly inflightByEngineReq = new Map<string, string>();
-  private readonly order: string[] = [];
-  constructor(private readonly cap = 200) {}
-
-  dedupe(clientReqId: string, reqId: number | undefined, reply: (msg: unknown) => void): boolean {
-    const existing = this.entries.get(clientReqId);
-    if (!existing) {
-      return false;
-    }
-    if (typeof reqId === 'number') {
-      if (existing.resolved) {
-        reply({ type: 'response', id: reqId, response: existing.response });
-      } else {
-        existing.waiters.push((response) => reply({ type: 'response', id: reqId, response }));
-      }
-    }
-    return true;
-  }
-
-  track(clientReqId: string, portId: string, reqId: number | undefined): void {
-    this.entries.set(clientReqId, { portId, reqId, resolved: false, waiters: [] });
-    if (typeof reqId === 'number') {
-      this.inflightByEngineReq.set(`${portId}:${reqId}`, clientReqId);
-    }
-    this.order.push(clientReqId);
-    while (this.order.length > this.cap) {
-      const oldest = this.order.shift();
-      if (oldest) {
-        const evicted = this.entries.get(oldest);
-        this.entries.delete(oldest);
-        if (evicted) {
-          if (typeof evicted.reqId === 'number') {
-            this.inflightByEngineReq.delete(`${evicted.portId}:${evicted.reqId}`);
-          }
-          if (!evicted.resolved) {
-            const errResp = { ok: false, error: { code: 'evicted', issues: ['Request superseded before responding.'] } };
-            for (const waiter of evicted.waiters.splice(0)) {
-              waiter(errResp);
-            }
-          }
-        }
-      }
-    }
-  }
-
-  clearPort(portId: string): void {
-    const errResp = { ok: false, error: { code: 'engine_disconnected', issues: ['Engine disconnected before responding.'] } };
-    for (const [clientReqId, entry] of [...this.entries]) {
-      if (entry.portId === portId && !entry.resolved) {
-        this.entries.delete(clientReqId);
-        if (typeof entry.reqId === 'number') {
-          this.inflightByEngineReq.delete(`${portId}:${entry.reqId}`);
-        }
-        for (const waiter of entry.waiters.splice(0)) {
-          waiter(errResp);
-        }
-      }
-    }
-  }
-
-  clearPorts(portIds: Iterable<string>): void {
-    for (const portId of portIds) {
-      this.clearPort(portId);
-    }
-  }
-
-  recordResponse(portId: string, data: unknown): void {
-    if (!data || typeof data !== 'object' || (data as { type?: unknown }).type !== 'response') {
-      return;
-    }
-    const id = (data as { id?: unknown }).id;
-    if (typeof id !== 'number') {
-      return;
-    }
-    const key = `${portId}:${id}`;
-    const clientReqId = this.inflightByEngineReq.get(key);
-    if (!clientReqId) {
-      return;
-    }
-    this.inflightByEngineReq.delete(key);
-    const entry = this.entries.get(clientReqId);
-    if (!entry) {
-      return;
-    }
-    entry.resolved = true;
-    entry.response = (data as { response?: unknown }).response;
-    for (const waiter of entry.waiters.splice(0)) {
-      waiter(entry.response);
-    }
-  }
-}
-
-export interface SupervisorHooks {
-  onProjectsChanged(): void;
-  onThemeChanged(theme: Theme): void;
-  onOpenUrl(engineKey: string, url: string): void;
-  onNotify(payload: { title: string; body: string; tag: string; url: string; event?: NotificationEvent }): void;
-  onEngineRestarted(engineKey: string, engine: ManagedEngine): void;
-  onProjectAdded(entry: ProjectEntry): void;
-  onProjectRemoved(removedId: string, nextProjectId: string | null, nextUrl: string): void;
-  onSharedTeamChanged?(sourceEngineKey: string): void;
-  hasActiveClients(): boolean;
-  clientCount(): number;
-}
-
-export interface EngineSupervisorOptions {
-  installRoot: string;
-  engineEntry: string;
-  homeDir: string;
-  relayHomeOverride?: string;
-  version: string;
-  previewHost: string;
-  spawnEngines: boolean;
-  startedAt: number;
-  withRelayHome<T>(fn: () => T): T;
-  readHomeSettings(): Record<string, unknown>;
-  log(level: 'info' | 'warn', message: string, facts?: Record<string, unknown>): void;
-  hooks: SupervisorHooks;
-}
 
 export class EngineSupervisor {
   readonly engines = new Map<string, ManagedEngine>();
@@ -166,10 +35,10 @@ export class EngineSupervisor {
 
   private readonly coordinator: EngineCoordinator<ManagedEngine>;
   private nextPortSeq = 1;
-  private lastSaid: { at: number; text: string } | undefined;
-  private closing = false;
+  lastSaid: { at: number; text: string } | undefined;
+  closing = false;
 
-  constructor(private readonly opts: EngineSupervisorOptions) {
+  constructor(readonly opts: EngineSupervisorOptions) {
     this.activePreviewProjectId = opts.withRelayHome(() => listProjects())[0]?.id ?? null;
     this.coordinator = new EngineCoordinator<ManagedEngine>(
       (engine, msg) => this.safeSend(engine, msg),
@@ -233,28 +102,11 @@ export class EngineSupervisor {
   }
 
   projectsSnapshot(shown: string) {
-    return buildProjectsSnapshot({
-      shown,
-      project: shown === 'all' ? null : shown,
-      listed: this.opts.withRelayHome(() => listProjects()),
-      removed: this.opts.withRelayHome(() => removedProjects()),
-      engineFor: (id) => this.engines.get(id),
-      includeMissing: true,
-      lastSaid: this.lastSaid,
-      saidTtlMs: 30_000,
-    });
+    return projectsSnapshot(this, shown);
   }
 
   findFallbackEngineId(): string | null {
-    const upProject = [...this.engines.values()].find((one) => one.up && one.entry !== null);
-    if (upProject) {
-      return upProject.key;
-    }
-    const anyProject = [...this.engines.values()].find((one) => one.entry !== null);
-    if (anyProject) {
-      return anyProject.key;
-    }
-    return this.engines.get(GLOBAL_ENGINE_ID)?.key ?? null;
+    return findFallbackEngineId(this);
   }
 
   openVirtualPort(engine: ManagedEngine, onData: (data: unknown) => void): string | null {
@@ -322,77 +174,11 @@ export class EngineSupervisor {
   }
 
   health() {
-    const listed = this.opts.withRelayHome(() => listProjects());
-    const enginesUp = [...this.engines.values()].filter((e) => e.up).length;
-    const enginesReady =
-      !this.opts.spawnEngines ||
-      listed.length === 0 ||
-      listed.every((entry) => {
-        const eng = this.engines.get(entry.id);
-        return Boolean(eng && eng.up && eng.problem === null);
-      });
-    const freeDisk = freeDiskBytes(this.opts.homeDir);
-    let totalDisk: number | null = null;
-    try {
-      const st = fs.statfsSync(this.opts.homeDir);
-      totalDisk = Number(st.blocks) * Number(st.bsize);
-    } catch {
-      totalDisk = null;
-    }
-    const totalSystem = os.totalmem();
-    const freeSystem = os.freemem();
-    let availableSystem = freeSystem;
-    if (process.platform === 'linux') {
-      try {
-        const meminfo = fs.readFileSync('/proc/meminfo', 'utf8');
-        const match = /^MemAvailable:\s+(\d+)\s+kB/m.exec(meminfo);
-        if (match) {
-          availableSystem = Number(match[1]) * 1024;
-        }
-      } catch {
-        // fallback to os.freemem()
-      }
-    }
-    return {
-      ok: enginesReady,
-      version: this.opts.version,
-      uptimeSec: Math.floor((Date.now() - this.opts.startedAt) / 1000),
-      projects: listed.length,
-      enginesUp,
-      clients: this.opts.hooks.clientCount(),
-      freeDiskBytes: freeDisk,
-      disk: {
-        freeBytes: freeDisk,
-        totalBytes: totalDisk,
-      },
-      cpuCount: os.cpus().length,
-      memory: {
-        rss: process.memoryUsage().rss,
-        freeSystem,
-        availableSystem,
-        totalSystem,
-      },
-      loadAvg: os.loadavg(),
-    };
+    return health(this);
   }
 
   engineStats() {
-    const listed = this.opts.withRelayHome(() => listProjects());
-    return listed.map((entry) => {
-      const eng = this.engines.get(entry.id);
-      const pid = eng?.child.pid ?? null;
-      return {
-        id: entry.id,
-        name: entry.name,
-        up: eng?.up ?? false,
-        pid,
-        rssBytes: pid ? readProcessRssBytes(pid) : null,
-        working: eng?.working ?? 0,
-        needs: eng?.needs ?? null,
-        problem: eng?.problem ?? null,
-        startingPhase: eng && !eng.up ? eng.startingPhase : null,
-      };
-    });
+    return engineStats(this);
   }
 
   async stopProjectEngine(id: string): Promise<boolean> {
@@ -425,109 +211,23 @@ export class EngineSupervisor {
   }
 
   previewStatus() {
-    const listed = this.opts.withRelayHome(() => listProjects());
-    const projects = listed
-      .map((entry) => {
-        const url = readProjectPreviewUrl(entry.id, this.opts.homeDir);
-        return url ? { id: entry.id, name: entry.name, url } : null;
-      })
-      .filter((one): one is { id: string; name: string; url: string } => Boolean(one));
-    const activeId =
-      this.activePreviewProjectId && projects.some((p) => p.id === this.activePreviewProjectId)
-        ? this.activePreviewProjectId
-        : projects[0]?.id ?? null;
-    return {
-      previewHost: this.opts.previewHost ?? null,
-      activeProjectId: activeId,
-      projects,
-    };
+    return previewStatus(this);
   }
 
   selectActivePreview(id: string): { ok: boolean; activeProjectId: string | null; message: string } {
-    const listed = this.opts.withRelayHome(() => listProjects());
-    const entry = listed.find((one) => one.id === id);
-    if (!entry) {
-      return { ok: false, activeProjectId: this.activePreviewProjectId, message: 'Project not found.' };
-    }
-    this.activePreviewProjectId = entry.id;
-    return { ok: true, activeProjectId: entry.id, message: `Preview switched to ${entry.name}.` };
+    return selectActivePreview(this, id);
   }
 
   listProjectStoreBackups(id: string): { id: string; fromVersion: number; toVersion: number; at: number }[] {
-    const listed = this.opts.withRelayHome(() => listProjects());
-    if (!listed.some((one) => one.id === id)) {
-      return [];
-    }
-    const storePath = path.join(this.opts.withRelayHome(() => projectHome(id)), 'relay.db');
-    return listStoreBackups(storePath).map((one) => ({
-      id: one.id,
-      fromVersion: one.fromVersion,
-      toVersion: one.toVersion,
-      at: one.at,
-    }));
+    return listProjectStoreBackups(this, id);
   }
 
-  async restoreProjectStoreBackup(id: string, backupId: string): Promise<{ ok: boolean; message: string }> {
-    const listed = this.opts.withRelayHome(() => listProjects());
-    const entry = listed.find((one) => one.id === id);
-    if (!entry) {
-      return { ok: false, message: 'Project not found.' };
-    }
-    const storePath = path.join(this.opts.withRelayHome(() => projectHome(id)), 'relay.db');
-    const target = listStoreBackups(storePath).find((one) => one.id === backupId);
-    if (!target) {
-      return { ok: false, message: 'Database backup not found.' };
-    }
-    const existing = this.engines.get(id);
-    if (existing) {
-      this.engines.delete(id);
-      await this.stopEngineChild(existing);
-    }
-    try {
-      restoreStoreBackup(storePath, target.dir);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (this.opts.spawnEngines && !this.closing) {
-        const restarted = this.startEngine(entry);
-        this.opts.hooks.onEngineRestarted(id, restarted);
-        this.opts.hooks.onProjectsChanged();
-      }
-      return { ok: false, message };
-    }
-    this.opts.log('info', 'restored project store backup', { project: entry.name, backupId: target.id });
-    if (this.opts.spawnEngines && !this.closing) {
-      const restarted = this.startEngine(entry);
-      this.opts.hooks.onEngineRestarted(id, restarted);
-    }
-    this.opts.hooks.onProjectsChanged();
-    return { ok: true, message: `Restored ${entry.name} database backup (v${target.fromVersion}). Restarting project…` };
+  restoreProjectStoreBackup(id: string, backupId: string): Promise<{ ok: boolean; message: string }> {
+    return restoreProjectStoreBackup(this, id, backupId);
   }
 
   addProjectFolder(folder: string): { ok: true; entry: ProjectEntry } | { ok: false; problem: string } {
-    const raw = folder.trim();
-    const expanded = raw === '~' ? os.homedir() : raw.startsWith('~/') ? path.join(os.homedir(), raw.slice(2)) : raw;
-    const clean = expanded && path.isAbsolute(expanded) ? path.resolve(expanded) : expanded;
-    if (!clean || !path.isAbsolute(clean) || !fs.existsSync(clean) || !fs.statSync(clean).isDirectory()) {
-      return { ok: false, problem: `That folder does not exist: ${raw || '(empty)'}` };
-    }
-    const existingId = projectId(clean);
-    const known = this.opts.withRelayHome(() => listProjects()).find((one) => one.id === existingId);
-    const fresh = !known && !fs.existsSync(this.opts.withRelayHome(() => projectHome(existingId)));
-    const entry = this.opts.withRelayHome(() => addProject(clean));
-    if (this.opts.spawnEngines) {
-      this.startEngine(entry, fresh);
-      this.opts.hooks.onProjectAdded(entry);
-      const globalEng = this.engines.get(GLOBAL_ENGINE_ID);
-      if (globalEng) {
-        this.engines.delete(GLOBAL_ENGINE_ID);
-        void this.stopEngineChild(globalEng);
-      }
-    }
-    if (!this.activePreviewProjectId) {
-      this.activePreviewProjectId = existingId;
-    }
-    this.opts.hooks.onProjectsChanged();
-    return { ok: true, entry };
+    return addProjectFolder(this, folder);
   }
 
   startEngine(entry: ProjectEntry | null, adding = false): ManagedEngine {
@@ -692,7 +392,7 @@ export class EngineSupervisor {
     this.coordinator.pickReader(preferred, all);
   }
 
-  private async stopEngineChild(engine: ManagedEngine): Promise<void> {
+  async stopEngineChild(engine: ManagedEngine): Promise<void> {
     if (engine.restartTimer) {
       clearTimeout(engine.restartTimer);
     }
