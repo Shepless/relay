@@ -2,15 +2,13 @@ import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { makeBranch } from '../host/projectSetup';
 import { withCheckCommand } from '../runtime/checks/projectCheck';
-import type { RelayActions, Said, Who } from '../runtime/orchestration/relayActions';
+import type { RelayActions } from '../runtime/orchestration/relayActions';
 import { dryRunSaid, validateRegistryRecipe } from '../runtime/release/recipe';
 import { recordsRoot } from '../runtime/records';
 import { loadWorkspaceRoadmap } from '../roadmap/Roadmap';
 import type { Runtime } from '../runtime/Runtime';
 import type { AgentEdit, AgentSave, EditScope, Team, TeamAgent } from '../shared/contracts/team';
-import { MAIN_TARGET } from '../shared/contracts/product';
 import type { Subscription } from '../shared/contracts/subscriptions';
-import type { HostRequestName } from '../shared/contracts/webviewProtocol';
 import { CHANGED_NOTICE, changeSaid, type AgentWhere, type RelayChange } from '../shared/relayChanged';
 import { chatTitle } from '../shared/title';
 import { areaSlug, createArea, refreshContents, type KnowledgeArea } from '../team/Knowledge';
@@ -22,92 +20,15 @@ import { topicSettings, type TopicSettings } from '../team/TopicEdit';
 import type { createPlan } from './PlanService';
 import { limitSaid } from './leadUsage';
 import { removalDetail } from './subscriptions';
+import { listenForCards, putCard, type PutCard, type Step } from './leadCards';
+import { refused, said, type LeadParts, type LeadShared } from './leadTypes';
 
-/**
- * What the agent in charge (Lead) is given of Relay's screens to manage the project it runs in (docs/how-relay-works.md,
- * "Lead manages the project"): the Agents page, the Knowledge page, the house rules, the AI tools, Relay's set-up
- * notes, and the window's own handlers for the rest. Each is the same path the owner's button takes. What the app
- * gives (src/app/engine/main.ts) and what a test gives are the same parts.
- */
-export interface LeadParts {
-  /** The Agents page (`teamHost`): the team as it shows it, and its edits. Every edit tells the page at once. */
-  team?: {
-    read(name: string, scope: EditScope): { problem: string } | { problem: null; edit: AgentEdit };
-    save(save: AgentSave): { problem: string | null };
-    get?(): Team;
-    remove?(name: string, scope: EditScope): { problem: string | null };
-    reset?(name: string): { problem: string | null };
-  };
-  /** The Knowledge page (`knowledgeHost`): this project's topics, made, saved and removed as the page does. */
-  topics?: {
-    list(): KnowledgeArea[];
-    create(title: string, description: string): { name: string } | { problem: string };
-    save(name: string, settings: TopicSettings): { problem: string | null };
-    /** Removed without asking again: the owner's click on Lead's card was the asking. Its folder goes to the bin. */
-    remove(name: string): Promise<{ problem: string | null }>;
-    /** Tells the page its topics changed (a file written, moved). */
-    changed?(): void;
-  };
-  /** The house rules' files: this project's, and every project's (`rulesFiles`). */
-  rulesFile?(scope: 'project' | 'app'): string | undefined;
-  /** Called when house rules or the test command change, to clear setup caches and notify screens. */
-  setupChanged?(): void;
-  /** The Subscriptions page (`subscriptionsHost`): the AI tools that are set up. */
-  subs?: {
-    list(): Subscription[];
-    update(name: string, version?: string): Promise<void>;
-    readModels(name?: string): Promise<void>;
-    /** Removed without asking again (the owner's click on Lead's card was the asking). */
-    remove(name: string): Promise<void>;
-  };
-  /** The window's own handler for a request, answered as the window's button is: for what has no part of its own here. */
-  host?(name: HostRequestName, params: Record<string, unknown>): Promise<unknown>;
-}
+export type { LeadParts, LeadShared } from './leadTypes';
+export { cardWaits, doStep, listenForCards, putCard, type OwnerCard, type PutCard, type Step } from './leadCards';
 
 /** What Lead may never remove: Relay runs the project with them (Lead leads, Coder builds every slice, Reviewer checks it). */
 export const KEPT_AGENTS = ['Lead', 'Coder', 'Reviewer'];
 
-/** A card's steps: what the owner's click does, each through the path its button takes. Kept on the card, so a restart loses nothing. */
-type Step =
-  | { do: 'agent_remove'; name: string; scope: EditScope }
-  | { do: 'agent_reset'; name: string }
-  | { do: 'topic_remove'; name: string }
-  | { do: 'chat_delete'; sessionId: string }
-  | { do: 'chat_undo'; sessionId: string; path: string }
-  | { do: 'tool_remove'; name: string }
-  | { do: 'stash_drop'; stash: string }
-  | { do: 'copy_discard'; worktreeId: string }
-  | { do: 'commit'; message: string }
-  | { do: 'settle'; specPath?: string; milestoneId?: string; action: 'switch' | 'allow' }
-  | { do: 'project_remove'; work: 'later' | 'merge' | 'discard'; data: 'keep' | 'delete'; name: string }
-  | { do: 'slice_delete'; specPath: string }
-  | { do: 'milestone_delete'; id: string }
-  /** The run recipe's commands allowed as the card showed them; then, when given, the product started, stopped or restarted. */
-  | { do: 'run'; start: string; stop: string; then?: 'start' | 'stop' | 'restart'; target?: string }
-  /** A one-off operational shell command the owner clicked "Run it" on. */
-  | { do: 'command'; command: string; cwd?: string };
-/**
- * A card an agent put up for what only the owner's click does (`what`: "remove the agents A and B from tiktok"; `did`:
- * what is true once it is done; `next`: what the agent is told to do then, when there is more). The ONE way an agent's
- * action is put to the owner: never the app's dialog, which a missing window would lose. It waits in the chat and in
- * Needs you until the owner clicks, through a reload or a restart.
- */
-export interface OwnerCard {
-  act: 'card';
-  steps: Step[];
-  what: string;
-  did: string;
-  yes: string;
-  no: string;
-  next?: string;
-}
-/** Puts an owner's-click card up in the agent's chat and says, in one line, that it waits for the owner's click. */
-export type PutCard = (who: Who, made: Omit<OwnerCard, 'act'>, title: string) => Said;
-/** What an agent is told when its card is up: it waits for the owner's click, never "the user did not confirm". */
-export const cardWaits = (yes: string) => `Waiting for the owner's click on the card in this chat: only "${yes}" does it, and nothing is done yet. End your turn: what came of it arrives as a message.`;
-
-const said = (text: string): Said => ({ problem: null, said: text });
-const refused = (problem: string): Said => ({ problem });
 const names = (list: string[]) => list.join(', ');
 // (where an agent runs is its tier's pool alone: no AI tool, model or fallbacks of its own, the owner, 2026-12-04)
 const AGENT_FIELDS: Record<string, string> = { instructions: 'instructions', description: 'description', icon: 'icon', effort: 'effort', access: 'access', tier: 'model tier', handoffs: 'hand-offs', knowledge: 'knowledge', max_rounds: 'tries', default: 'default', native_subagents: 'own helpers' };
@@ -144,116 +65,6 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
     return value && typeof value === 'object' && typeof value.problem === 'string' ? value.problem : null;
   };
 
-  // ---- Cards: what only the owner's click does -------------------------------------------------------------
-  const card: PutCard = (who, made, title) => {
-    const go: OwnerCard = { act: 'card', ...made };
-    const asked = runtime.sessions.askUser(who.sessionId, { title, options: [{ id: 'yes', label: made.yes }, { id: 'no', label: made.no }], context: { ownerGo: go } });
-    if (!asked.ok) {
-      return refused(asked.detail ?? 'the question could not be put to the user');
-    }
-    tell(who.sessionId, { kind: 'asked', what: made.what });
-    return said(cardWaits(made.yes));
-  };
-  const doStep = async (step: Step): Promise<string | { problem: string | null; output?: string } | null> => {
-    const root = rootOf();
-    switch (step.do) {
-      case 'agent_remove':
-        return parts?.team?.remove?.(step.name, step.scope).problem ?? (parts?.team?.remove ? null : 'agents cannot be removed here');
-      case 'agent_reset':
-        return parts?.team?.reset?.(step.name).problem ?? (parts?.team?.reset ? null : 'agents cannot be reset here');
-      case 'topic_remove':
-        return parts?.topics ? (await parts.topics.remove(step.name)).problem : 'topics cannot be removed here';
-      case 'chat_delete':
-        return request('session.delete', { sessionId: step.sessionId });
-      case 'chat_undo':
-        return request('session.undo', { sessionId: step.sessionId, path: step.path });
-      case 'tool_remove':
-        return parts?.subs ? (await parts.subs.remove(step.name), null) : 'AI tools cannot be removed here';
-      case 'stash_drop':
-        return root ? request('git.drop', { cwd: root, stash: step.stash }) : 'no project folder is open';
-      case 'copy_discard':
-        return request('worktree.remove', { worktreeId: step.worktreeId, discard: true });
-      case 'commit':
-        return root ? request('project.commitFirst', { project: root, message: step.message }) : 'no project folder is open';
-      case 'settle':
-        return plan.settleFailure({ specPath: step.specPath, milestoneId: step.milestoneId, action: step.action });
-      case 'project_remove': {
-        const done = parts?.host ? ((await parts.host('host.project.remove', { work: step.work, data: step.data, name: step.name })) as { problem: string | null } | undefined) : undefined;
-        return done ? done.problem : 'the project cannot be removed from here';
-      }
-      // (asked at the click again: it may have gone, or begun to be worked on, since the card was put up)
-      case 'slice_delete':
-        return plan.deleteSlice(step.specPath, true);
-      case 'milestone_delete':
-        return plan.deleteMilestone(step.id, true);
-      case 'run': {
-        plan.allowCommands({ start: step.start, stop: step.stop });
-        if (!step.then) {
-          return null;
-        }
-        // (through the Run page's own paths, as an agent: what changed since the card is said, never asked in a dialog)
-        const problem = step.then === 'start' ? await plan.runStart(step.target ?? MAIN_TARGET, true) : step.then === 'stop' ? await plan.runStop(true) : await plan.runRestart(true);
-        const now = problem || step.then === 'stop' ? undefined : (await plan.runGet()).run;
-        return problem ?? (now?.state === 'failed' ? `it could not be started: ${now.reason ?? 'no reason was given'}` : null);
-      }
-      case 'command': {
-        const cwd = step.cwd ? nodePath.resolve(root ?? process.cwd(), step.cwd) : root;
-        if (!cwd || !fs.existsSync(cwd)) {
-          return { problem: `the folder ${step.cwd ?? '(none)'} does not exist` };
-        }
-        const ran = await runtime.commands.run({ cwd, command: step.command, timeoutMs: 120_000, tailChars: 4000 });
-        const tail = ran.tail.trim();
-        if (ran.timedOut) {
-          return { problem: 'the command timed out after 2 minutes', output: tail };
-        }
-        if (ran.code !== 0) {
-          return { problem: `the command exited with code ${ran.code ?? 'none'}`, output: tail };
-        }
-        return { problem: null, output: tail };
-      }
-    }
-  };
-  runtime.sessions.onRuntimeAnswer((sessionId, question, answer) => {
-    const go = question.payload.ownerGo as OwnerCard | undefined;
-    if (go?.act !== 'card' || !('optionId' in answer)) {
-      return;
-    }
-    void (async () => {
-      if (answer.optionId !== 'yes') {
-        tell(sessionId, { kind: 'card_kept', what: go.what });
-        runtime.orchestrator.tellChat(sessionId, `The user chose "${go.no}": nothing was done. Do not ask again unless they tell you to.`);
-        return;
-      }
-      const cmdStep = go.steps.find((step): step is Extract<Step, { do: 'command' }> => step.do === 'command');
-      const runStep = go.steps.find((step): step is Extract<Step, { do: 'run' }> => step.do === 'run' && !!step.then);
-      if (cmdStep) {
-        runtime.journal.upsertItem({ sessionId, turnId: runtime.journal.runningTurn(sessionId)?.id ?? null, kind: 'notice', payload: { noticeKind: 'card_running', text: `Running \`${cmdStep.command}\`…` } });
-      } else if (runStep) {
-        const verb = runStep.then === 'start' ? 'Starting' : runStep.then === 'stop' ? 'Stopping' : 'Restarting';
-        runtime.journal.upsertItem({ sessionId, turnId: runtime.journal.runningTurn(sessionId)?.id ?? null, kind: 'notice', payload: { noticeKind: 'card_running', text: `${verb} ${project()}…` } });
-      }
-      const problems: string[] = [];
-      const outputs: string[] = [];
-      for (const step of go.steps) {
-        const result = await doStep(step).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
-        if (typeof result === 'string') {
-          problems.push(result);
-        } else if (result) {
-          if (result.problem) {
-            problems.push(result.problem);
-          }
-          if (result.output) {
-            outputs.push(result.output);
-          }
-        }
-      }
-      const problem = problems.length ? problems.join('; ') : null;
-      const outputBlock = outputs.length ? `\n\nOutput:\n\`\`\`\n${outputs.join('\n').slice(-4000)}\n\`\`\`` : '';
-      tell(sessionId, { kind: 'card_done', did: go.did, problem });
-      runtime.orchestrator.tellChat(sessionId, problem ? `The user said "${go.yes}", and it did not all go through: ${problem}${outputBlock}` : `The user said "${go.yes}": ${go.did}.${go.next ? ` ${go.next}` : ''}${outputBlock}`);
-    })().catch(() => undefined);
-  });
-
   // ---- The Agents page -----------------------------------------------------------------------------------
   const team = () => parts?.team?.get?.();
   const agentOf = (name: string): TeamAgent | undefined => team()?.agents.find((agent) => agent.name === name) ?? team()?.agents.find((agent) => agent.name.toLowerCase() === name.trim().toLowerCase());
@@ -266,6 +77,9 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
     const all = parts?.topics?.list() ?? [];
     return all.find((area) => area.name === name) ?? all.find((area) => area.title.toLowerCase() === name.trim().toLowerCase());
   };
+  const shared: LeadShared = { runtime, plan, rootOf, parts, tell, project, request, team, agentOf, topicOf };
+  const card = putCard(shared);
+  listenForCards(shared);
   const noTopic = (name: string) => refused(`there is no knowledge topic "${name}". Topics: ${names((parts?.topics?.list() ?? []).map((area) => area.name)) || 'none'}`);
   /** A topic file's name from what Lead called it: a slug ending .md, never the topic's front page. */
   const fileName = (file: string) => `${areaSlug(file.replace(/\.md$/i, ''))}.md`;

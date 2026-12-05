@@ -94,7 +94,7 @@ suite('No agent\'s action goes through a window dialog: the owner is asked on a 
 
   test('what agents call never asks in a dialog: deletes are asked already, runs are an agent\'s, and the window handlers Lead uses have their dialogs answered from the tool', () => {
     const source = (file: string) => fs.readFileSync(path.join(ROOT, 'src', ...file.split('/')), 'utf8');
-    const agentSide = ['plan/agentTools.ts', 'plan/leadActions.ts'].map(source).join('\n');
+    const agentSide = ['plan/agentTools.ts', 'plan/leadActions.ts', 'plan/leadCards.ts'].map(source).join('\n');
     assert.doesNotMatch(agentSide, /\benv\.(confirm|ask|pick)\(/);
     const calls = (name: string) => [...agentSide.matchAll(new RegExp(`plan\\.${name}\\(([^)]*)\\)`, 'g'))].map((found) => found[1]);
     for (const name of ['deleteSlice', 'deleteMilestone']) {
@@ -110,7 +110,7 @@ suite('No agent\'s action goes through a window dialog: the owner is asked on a 
     }
     assert.deepEqual(calls('stopSlice').filter((args) => /,/.test(args)), [], 'slice_stop never asks');
     // (the window's own handlers Lead is given: none that asks in a dialog is reached; its value comes with the tool)
-    const lead = source('plan/leadActions.ts');
+    const lead = ['plan/leadActions.ts', 'plan/leadCards.ts'].map(source).join('\n');
     assert.deepEqual([...new Set([...lead.matchAll(/host\('(host\.[\w.]+)'/g)].map((found) => found[1]))].sort(), ['host.note.act', 'host.project.remove', 'host.setup.fix', 'host.setup.get', 'host.setup.hide']);
     for (const asks of ['setCheck', 'branch', 'releaseOther', 'scm']) {
       assert.match(lead, new RegExp(`if \\(action === '${asks}'\\) \\{`), `${asks} asks in a dialog: Lead's project_setup answers it before the window's handler is reached`);
