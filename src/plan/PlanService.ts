@@ -22,99 +22,12 @@ import { SIDE_REQUESTS, sliceLine } from '../shared/contracts/slices';
 import { waitsToBuild } from '../shared/core';
 import { tasksDone } from '../shared/tasks';
 import { MAIN_TARGET, type ProductService, type ProductView, type RunRecipe } from '../shared/contracts/product';
-import type { readSettings } from '../shared/settings';
 import { recordPath, recordsInProject, recordsRoot } from '../runtime/records';
-import { globMatches } from '../shared/refresh';
+import { BASELINE_FIX, RUN_NOT_ALLOWED, recordsShown, type PlanEnv } from './planTypes';
+import { planScopeLines, sliceScopeWarnings } from './sliceScope';
 
-/**
- * What the plan needs from where Relay runs (docs/plans/relay-app.md, A.3): the VS Code extension gives it VS Code's
- * folder, dialogs and workspace state (src/host/plan.ts); the app gives it the engine's (src/app/engine).
- */
-export interface PlanEnv {
-  /** The project's main folder. */
-  root(): string | undefined;
-  /** Calls `touched` when the project's roadmap, slice plans or reports change on disk; returns what stops it. */
-  watchRecords(touched: () => void): () => void;
-  /** Small things kept for the project between runs. */
-  state: { get<T>(key: string): T | undefined; set(key: string, value: unknown): void };
-  settings: ReturnType<typeof readSettings>;
-  /** The agent in charge, which plans and starts work. */
-  leadAgent(): string | undefined;
-  openChat(sessionId: string): void;
-  /** Shows a file to read (a roadmap, a plan, a report). */
-  openToRead(file: string): Promise<void>;
-  /** Asks the owner for one line of text; undefined when they cancel. */
-  ask(question: { title: string; prompt: string; placeHolder?: string; value?: string }): Promise<string | undefined>;
-  /** Asks the owner to confirm; true only when they chose `action`. */
-  confirm(question: { message: string; detail?: string; action: string }): Promise<boolean>;
-  openExternal(url: string): Promise<void>;
-  /** Shows a piece of text to read (a log). */
-  showText(content: string, language: string): Promise<void>;
-  /** Something to stop when the plan is no longer needed. */
-  onDispose(dispose: () => void): void;
-}
-
-/** How a project's records are named to an agent: `.relay/…` while they are in the project, their real folder otherwise. */
-/** The slice Relay offers when a project cannot be installed and tested in a fresh copy: the one slice that may build until it can. */
-export const BASELINE_FIX = 'Make the project install and pass its tests in a fresh copy';
-/** What an agent's run is told when the recipe's commands are not allowed yet: it never asks in a dialog, it puts a card up first. */
-export const RUN_NOT_ALLOWED = 'the user has not allowed Relay to run these commands yet: ask on a card (product_run puts one up)';
-const recordsShown = (root: string) => (recordsInProject(root) ? '.relay' : recordsRoot(root));
-
-/** More concrete files than this in a slice's lanes is a slice to split (the house rule: about 5–6 core files). */
-export const SLICE_FILES_MAX = 6;
-/**
- * A project file named in a line: a relative path of folders and a file with an extension (`src/team/RoutePick.ts`).
- * Not a piece of a longer path (an absolute record path, a URL, `.relay/…`): what comes before it is no letter, dot,
- * slash or `~`.
- */
-const NAMED_FILE = /(?<![\w./~\\-])((?:[\w-]+\/)+[\w-]+(?:\.[\w-]+)*\.[A-Za-z][A-Za-z0-9]{0,4})(?![\w/*])/g;
-
-/** The lines of a plan's `## Acceptance` and `## Tasks`, where the files a slice changes are named. */
-export function planScopeLines(plan: string): string[] {
-  const lines: string[] = [];
-  let inside = false;
-  for (const line of plan.split(/\r?\n/)) {
-    const heading = /^##\s+(.*)$/.exec(line);
-    if (heading) {
-      inside = /^(acceptance|tasks)\b/i.test(heading[1].trim());
-    } else if (inside) {
-      lines.push(line);
-    }
-  }
-  return lines;
-}
-
-/**
- * What saving a slice warns about, without refusing it: project files its plan names (in `lines`, see
- * `planScopeLines`) that no lane covers, and a scope too big for one pass (more than `SLICE_FILES_MAX` concrete files
- * in its lanes, or production code both in `src/` and in `webview/app/`). Empty: nothing to say.
- */
-export function sliceScopeWarnings(lines: readonly string[], lanes: readonly string[]): string[] {
-  const warnings: string[] = [];
-  const named = new Set<string>();
-  for (const line of lines) {
-    for (const found of line.matchAll(NAMED_FILE)) {
-      const file = found[1];
-      if (!file.startsWith('.relay/')) {
-        named.add(file);
-      }
-    }
-  }
-  const uncovered = [...named].filter((file) => !lanes.some((lane) => globMatches(lane, file)));
-  if (uncovered.length) {
-    warnings.push(`Its plan names ${uncovered.join(', ')}, which ${uncovered.length === 1 ? 'is' : 'are'} not in its lanes: add ${uncovered.length === 1 ? 'it' : 'them'} to lanes if the slice changes ${uncovered.length === 1 ? 'it' : 'them'}, or say in the plan which later slice does, so its review does not reject it for missing work.`);
-  }
-  const concrete = lanes.filter((lane) => !/[*?]/.test(lane));
-  const production = (prefix: string) => lanes.some((lane) => lane.replace(/^\.\//, '').startsWith(prefix) && !/\.test\.[A-Za-z]+$/.test(lane));
-  if (concrete.length > SLICE_FILES_MAX) {
-    warnings.push(`Its lanes list ${concrete.length} files (more than ${SLICE_FILES_MAX}): split it into smaller single-purpose slices (one page or one subsystem each) so each lands on its first build.`);
-  }
-  if (production('src/') && production('webview/app/')) {
-    warnings.push('Its lanes change both backend code (src/) and the UI (webview/app/): split it into a backend slice and a UI slice so each is small and checked on its own.');
-  }
-  return warnings;
-}
+export { BASELINE_FIX, RUN_NOT_ALLOWED, type PlanEnv } from './planTypes';
+export { SLICE_FILES_MAX, planScopeLines, sliceScopeWarnings } from './sliceScope';
 
 /**
  * The Plan tab's side of the host: the roadmap read from the project's `.relay/` files, and what
