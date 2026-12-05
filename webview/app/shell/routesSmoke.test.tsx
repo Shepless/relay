@@ -60,6 +60,15 @@ const COMMIT: GitCommitDetail = { hash: '3f2a91c0', subject: 'Router URLs', body
 const REMOVAL: RemovalView = { name: 'Demo', folder: '/w', branch: 'main', kept: '~/.relay/projects/p1', milestones: 1, slices: 6, merged: 1, chats: 1, knowledge: 0, backups: 0, unfinished: [], sizes: { store: 0, records: 0, backups: 0, logs: 0, copies: 0, data: 0, total: 0 } };
 const TEAM = { runners: ['Claude Code'], topics: [], agents: [{ name: 'Lead', description: 'Coordinator', icon: null, effort: null, mode: null, tier: 'deep', handoffs: [], knowledge: [], maxRounds: 3, readOnly: false, access: 'auto', isDefault: true, nativeSubagents: true, source: 'builtin', canReset: false, checks: [] }], catalog: {} };
 
+/** v1's decisions (`trace:<project folder>:v1`), newest first, the second from Security's question; every view of it asked for is noted. */
+const traced: string[] = [];
+const TRACE = {
+  investigations: [{ id: 'v1/i1', n: 1, question: 'Where are the seams?', mode: 'look', state: 'answered', agent: 'Security', working: null, sessionId: null, askedIn: null, answer: 'Here.', shortAnswer: 'Here', reportPath: null, startedAt: 1, answeredAt: 2, tokens: null, minutes: null }],
+  decisions: [{ id: 'v1/d2', n: 2, date: '2026-12-04', sentence: 'One pipeline.', reason: 'Two doubled every fix.', investigationId: 'v1/i1' }, { id: 'v1/d1', n: 1, date: '2026-12-01', sentence: 'Small files.', reason: 'Easier to change.', investigationId: null }],
+  investigationTokens: null,
+};
+const traceOf = (view: string) => (traced.push(view), view.endsWith(':v1') ? TRACE : undefined);
+
 /** The shell's shared test bridge, with the few answers these pages need that its defaults leave empty: a team with an agent, a commit, and what removing the project would do. */
 function smokeBridge() {
   const base = makeShellTestBridge() as unknown as Record<string, any>;
@@ -67,8 +76,8 @@ function smokeBridge() {
     ...base,
     host: async (name: string, params: unknown) =>
       name === 'host.git.commit' ? { ok: true, value: COMMIT } : name === 'host.project.removal' ? { ok: true, value: REMOVAL } : base.host(name, params),
-    peekView: (view: string) => (view === 'team' ? TEAM : base.peekView(view)),
-    watchView: (view: string, fn: (value: unknown) => void) => (view === 'team' ? (fn(TEAM), noop) : base.watchView(view, fn)),
+    peekView: (view: string) => (view === 'team' ? TEAM : view.startsWith('trace:') ? traceOf(view) : base.peekView(view)),
+    watchView: (view: string, fn: (value: unknown) => void) => (view === 'team' ? (fn(TEAM), noop) : view.startsWith('trace:') ? (fn(traceOf(view)), noop) : base.watchView(view, fn)),
   } as never;
 }
 
@@ -234,6 +243,18 @@ suite('Route and navigation smoke: every page and overlay opens and goes Back cl
     await step(() => click(item));
     assert.match(here(), /^\/p\/p1\/roadmap\/v1\?slice=/, 'a slice row opens the slice drawer');
     assertNoErrors('choosing a milestone');
+  });
+
+  test('/roadmap/v1/d2 shows v1 with decision 2 marked; its question link goes to /roadmap/v1/i1 (dec-address)', async () => {
+    await mount(`/p/${PROJECT}/roadmap/v1/d2`);
+    assert.ok(traced.some((view) => /^trace:.+:v1$/.test(view)), 'the decisions are read from trace:<project folder>:v1');
+    const marked = dom.container.findAll((node) => node.className === 'dec' && node.getAttribute('aria-current') === 'true');
+    assert.deepEqual(marked.map((node) => node.getAttribute('data-decision')), ['v1/d2']);
+    const from = marked[0].findAll((node) => node.tagName === 'BUTTON' && /From Security's question/.test(node.textContent))[0];
+    assert.ok(from, 'the link to the question it came from');
+    await step(() => click(from));
+    assert.equal(here(), `/p/${PROJECT}/roadmap/v1/i1`);
+    assertNoErrors('a decision in the address');
   });
 
   test('?need opens from a Needs card, ✕ closes it back to Needs, and Back/Forward reopen and close it (overlays-and-back)', async () => {

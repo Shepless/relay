@@ -1,5 +1,6 @@
 import { useContext, useEffect, useState } from 'react';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
+import type { Bridge } from '../bridge';
 import type { PlanActions } from '../cockpit/Plan';
 import type { RoadmapActions } from '../next/Roadmap';
 import { InsideRelay, PageTitle } from '../inside';
@@ -8,9 +9,11 @@ import { Board, type BoardActions } from '../shell/Board';
 import { MilestonePage } from '../shell/Milestone';
 import type { SliceEntry } from '../shell/model';
 import { useIsMobile } from '../shell/useIsMobile';
-import { MilestoneItems, type ItemsView } from './MilestoneItems';
+import { Decisions } from './Decisions';
+import { MilestoneItems, type ItemsView, type MilestoneItemsProps } from './MilestoneItems';
 import { MilestoneList, defaultMilestone } from './MilestoneList';
 import type { RoadmapFilter } from './standing';
+import { useTrace } from './useTrace';
 
 /** The page's two tabs; each is a route of its own (`/p/:id/roadmap`, `/p/:id/board`). */
 export type RoadmapTab = 'roadmap' | 'board';
@@ -64,6 +67,13 @@ export interface RoadmapPageProps {
   onSlice(specPath: string): void;
   /** Test override for the phone layout (< 900px). */
   mobile?: boolean;
+  /** Where the milestone's decisions are read from (the view `trace:<project folder>:<milestone>`); left out, none show. */
+  bridge?: Bridge;
+  projectRoot?: string;
+  /** The decision the address names (`/roadmap/<milestone>/d<n>`), by its number. */
+  decision?: number;
+  /** Opens a question's address (`/roadmap/<milestone>/i<n>`), from the decision it led to. */
+  onInvestigation?(id: string): void;
 }
 
 /**
@@ -91,7 +101,7 @@ function BoardTab({ milestones, entries, selectedSlice, board, mobile }: Roadmap
   );
 }
 
-function MilestonesTab({ projectId, milestoneId, milestones, entries, selectedSlice, actions, more, onMilestone, onSlice, mobile: mobileOverride }: RoadmapPageProps) {
+function MilestonesTab({ projectId, milestoneId, milestones, entries, selectedSlice, actions, more, onMilestone, onSlice, mobile: mobileOverride, ...trace }: RoadmapPageProps) {
   const [filter, setFilter] = useState<RoadmapFilter>('all');
   const [view, setView] = useItemsView(projectId);
   const mobile = useIsMobile(mobileOverride);
@@ -111,10 +121,38 @@ function MilestonesTab({ projectId, milestoneId, milestones, entries, selectedSl
       {drawn ? (
         <div className="rp-milestone">
           <MilestonePage milestone={drawn} entries={entries.filter((entry) => entry.milestone.id === drawn.id)} actions={actions} more={more}>
-            <MilestoneItems milestone={drawn} entries={entries} view={view} onView={setView} selected={selectedSlice ? { kind: 'slice', specPath: selectedSlice } : undefined} onSlice={onSlice} />
+            <ItemsAndDecisions {...trace} decision={named ? trace.decision : undefined} items={{ milestone: drawn, entries, view, onView: setView, selected: selectedSlice ? { kind: 'slice', specPath: selectedSlice } : undefined, onSlice }} />
           </MilestonePage>
         </div>
       ) : null}
     </ListDetail>
+  );
+}
+
+type TraceProps = Pick<RoadmapPageProps, 'bridge' | 'projectRoot' | 'decision' | 'onInvestigation'>;
+
+/** The milestone's items, and beside or under them its decisions, when there are any and a bridge to read them from. */
+function ItemsAndDecisions({ bridge, projectRoot, items, ...rest }: TraceProps & { items: MilestoneItemsProps }) {
+  return bridge && projectRoot ? <Traced bridge={bridge} projectRoot={projectRoot} items={items} {...rest} /> : <MilestoneItems {...items} />;
+}
+
+function Traced({ bridge, projectRoot, items, decision, onInvestigation }: TraceProps & { bridge: Bridge; projectRoot: string; items: MilestoneItemsProps }) {
+  const trace = useTrace(bridge, projectRoot, items.milestone.id);
+  const decisions = trace?.decisions ?? [];
+  // (with no decisions there is no column and no heading)
+  return (
+    <div className="dec-grid" data-decisions={decisions.length ? 'true' : 'false'}>
+      <MilestoneItems {...items} />
+      {decisions.length ? (
+        <Decisions
+          decisions={decisions}
+          investigations={trace?.investigations ?? []}
+          entries={items.entries.filter((entry) => entry.milestone.id === items.milestone.id)}
+          highlight={decision}
+          onSlice={items.onSlice}
+          onInvestigation={onInvestigation}
+        />
+      ) : null}
+    </div>
   );
 }

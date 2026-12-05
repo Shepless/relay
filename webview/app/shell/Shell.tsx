@@ -1354,6 +1354,16 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
             onTab={(tab) => navigateToRoute({ kind: 'project', projectId: pid, section: tab })}
             onMilestone={(id) => navigateToRoute(id ? { kind: 'project', projectId: pid, section: 'roadmap', milestone: id } : { kind: 'project', projectId: pid, section: 'roadmap' })}
             onSlice={(specPath) => openDrawer({ kind: 'slice', specPath, tab: 'overview' })}
+            bridge={bridge}
+            projectRoot={projectRoot ?? undefined}
+            decision={route.section === 'roadmap' && route.item?.kind === 'decision' ? route.item.n : undefined}
+            onInvestigation={(id) => {
+              // ("<milestone>/i<n>", the id the trace gives a question)
+              const at = /^(.+)\/i(\d+)$/.exec(id);
+              if (at) {
+                navigateToRoute({ kind: 'project', projectId: pid, section: 'roadmap', milestone: at[1], item: { kind: 'investigation', n: Number(at[2]) } });
+              }
+            }}
           />
         );
       case 'knowledge':
