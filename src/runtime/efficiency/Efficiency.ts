@@ -15,6 +15,7 @@ interface TurnRow {
   at: number;
   input: number;
   cacheRead: number;
+  written: number;
   output: number;
 }
 interface SliceRow {
@@ -36,15 +37,16 @@ interface Measured {
   mergedAt: number | null;
 }
 
-const sumOf = (turns: readonly TurnRow[]): TokenSum => {
+const sumOf = (turns: readonly TurnRow[]): TokenSum & { written: number } => {
   const input = turns.reduce((n, turn) => n + turn.input, 0);
   const cacheRead = turns.reduce((n, turn) => n + turn.cacheRead, 0);
+  const written = turns.reduce((n, turn) => n + turn.written, 0);
   const output = turns.reduce((n, turn) => n + turn.output, 0);
-  return { input, cacheRead, output, total: input + cacheRead + output };
+  return { input, cacheRead, written, output, total: input + cacheRead + written + output };
 };
-const split = (sum: TokenSum) => ({ input: sum.input, cached: sum.cacheRead, output: sum.output });
-const addTokens = (a: ReturnType<typeof split>, b: ReturnType<typeof split>) => ({ input: a.input + b.input, cached: a.cached + b.cached, output: a.output + b.output });
-const none = { input: 0, cached: 0, output: 0 };
+const split = (sum: TokenSum & { written: number }) => ({ input: sum.input, cached: sum.cacheRead, written: sum.written, output: sum.output });
+const addTokens = (a: ReturnType<typeof split>, b: ReturnType<typeof split>) => ({ input: a.input + b.input, cached: a.cached + b.cached, written: a.written + b.written, output: a.output + b.output });
+const none = { input: 0, cached: 0, written: 0, output: 0 };
 const noSteps = { build: 0, test: 0, review: 0, merge: 0 };
 
 /**
@@ -203,7 +205,7 @@ export class Efficiency {
     }
     const marks = runIds.map(() => '?').join(', ');
     return this.core.all<TurnRow>(
-      `SELECT tasks.role AS role, turns.created_at AS at, COALESCE(turns.input_tokens, 0) AS input, COALESCE(turns.cache_read_tokens, 0) AS cacheRead, COALESCE(turns.output_tokens, 0) AS output
+      `SELECT tasks.role AS role, turns.created_at AS at, COALESCE(turns.input_tokens, 0) AS input, COALESCE(turns.cache_read_tokens, 0) AS cacheRead, COALESCE(turns.cache_write_tokens, 0) AS written, COALESCE(turns.output_tokens, 0) AS output
        FROM turns
        JOIN dispatches ON dispatches.id = COALESCE(
          (SELECT d.id FROM dispatches d WHERE d.session_id = turns.session_id AND d.created_at <= turns.created_at ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1),

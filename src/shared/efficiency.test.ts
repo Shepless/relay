@@ -36,7 +36,7 @@ suite('trend-and-wording', () => {
 });
 
 suite('contract-shapes', () => {
-  const tokens = { input: 1, cached: 2, output: 3 };
+  const tokens = { input: 1, cached: 2, written: 4, output: 3 };
   const stepMinutes = { build: 1, test: 1, review: 1, merge: 1 };
   test('parses the spec data', () => {
     milestoneRowSchema.parse({ projectId: 'p', milestoneId: 'M12', name: 'n', finishedAt: 1, slicesMerged: 2, firstTryMerged: 1, minutesTotal: 9, tokens });

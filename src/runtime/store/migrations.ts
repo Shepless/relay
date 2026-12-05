@@ -3,6 +3,7 @@
  * entry with the next version. Times are milliseconds since the epoch; `*_json` columns hold JSON text.
  */
 import { PLAN_MIGRATIONS } from './planMigrations';
+import { CACHE_WRITE_MIGRATIONS } from './migrations/cacheWrite';
 
 /** How much of what a chat was first asked is kept on the chat (`first_line`): enough for any list's line. */
 export const FIRST_LINE_CHARS = 400;
@@ -873,8 +874,7 @@ UPDATE usage_limits SET read_at = updated_at WHERE status IS NULL;
     columns: [{ table: 'processes', name: 'home', type: 'TEXT' }],
   },
   {
-    // Indexes for hot queries: open questions across chats, incremental transcript catch-up (`listItemsSince`),
-    // runs by coordinator chat, dispatches by worker chat, and worktrees by run.
+    // Indexes for hot queries: open questions, transcript catch-up (`listItemsSince`), runs, dispatches and worktrees.
     version: 67,
     sql: `
 CREATE INDEX IF NOT EXISTS items_open_questions ON items (session_id, created_at, ordinal) WHERE kind = 'question';
@@ -885,8 +885,7 @@ CREATE INDEX IF NOT EXISTS worktrees_run ON worktrees (run_id);
 `,
   },
   {
-    // What each reply cost in tokens, as its AI tool reported it once the reply settled (`SessionManager`): the input,
-    // the part of it read from the tool's cache, and the output. Null where the tool reported nothing.
+    // What each reply cost in tokens, as its AI tool reported it once it settled: input, cache read and output; null if none.
     version: 68,
     sql: '',
     columns: [
@@ -895,4 +894,5 @@ CREATE INDEX IF NOT EXISTS worktrees_run ON worktrees (run_id);
       { table: 'turns', name: 'output_tokens', type: 'INTEGER' },
     ],
   },
+  ...CACHE_WRITE_MIGRATIONS,
 ];

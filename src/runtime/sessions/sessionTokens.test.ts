@@ -49,7 +49,7 @@ suite('Token spend recorded as each reply settles', function () {
 
   test('the turns table carries nullable token columns from its own migration; a turn starts with none', () => {
     const columns = runtime['core'].all<{ name: string; type: string; notnull: number }>('PRAGMA table_info(turns)').filter((column) => column.name.endsWith('_tokens'));
-    assert.deepEqual(columns.map((column) => [column.name, column.type, column.notnull]), [['input_tokens', 'INTEGER', 0], ['cache_read_tokens', 'INTEGER', 0], ['output_tokens', 'INTEGER', 0]]);
+    assert.deepEqual(columns.map((column) => [column.name, column.type, column.notnull]), [['input_tokens', 'INTEGER', 0], ['cache_read_tokens', 'INTEGER', 0], ['output_tokens', 'INTEGER', 0], ['cache_write_tokens', 'INTEGER', 0]]);
     const session = runtime.journal.createSession({ agentName: 'Coder', runnerKind: 'generic' });
     const turn = value(runtime.journal.createTurn({ sessionId: session.id, source: 'user' }));
     assert.deepEqual(tokensOf(turn), [null, null, null]);
@@ -144,6 +144,10 @@ suite('Token spend recorded as each reply settles', function () {
   test('token counts are read from ACP usage shapes and an Antigravity transcript without double counting', () => {
     assert.deepEqual(tokensFromUsage({ inputTokens: 3, outputTokens: 2, cachedReadTokens: 1 }), { input: 3, cacheRead: 1, output: 2 });
     assert.deepEqual(tokensFromUsage({ usage: { input_tokens: 3, cache_read_tokens: 4 } }), { input: 3, cacheRead: 4, output: 0 });
+    // cache writes arrive as their own figure; where none is sent the field is absent, not 0
+    assert.deepEqual(tokensFromUsage({ inputTokens: 3, outputTokens: 2, cachedWriteTokens: 7 }), { input: 3, cacheRead: 0, cacheWrite: 7, output: 2 });
+    assert.deepEqual(tokensFromUsage({ usage: { input_tokens: 3, cache_creation_input_tokens: 5 } }), { input: 3, cacheRead: 0, cacheWrite: 5, output: 0 });
+    assert.equal('cacheWrite' in (tokensFromUsage({ inputTokens: 3 }) ?? {}), false);
     assert.equal(tokensFromUsage({ used: 1, size: 2 }), undefined);
     assert.equal(tokensFromUsage(null), undefined);
     const text = [

@@ -9,7 +9,7 @@ const count = (value: unknown): number | undefined => (typeof value === 'number'
 
 /**
  * A reply's token counts from what an AI tool sent: an ACP `usage` object (`inputTokens`, `outputTokens`,
- * `cachedReadTokens`), the same in snake case, or an update carrying one under `usage`. Nothing without input or output.
+ * `cachedReadTokens`, `cachedWriteTokens`), the same in snake case, or an update carrying one under `usage`. Nothing without input or output.
  */
 export function tokensFromUsage(value: unknown): TurnTokens | undefined {
   if (typeof value !== 'object' || value === null) {
@@ -25,7 +25,9 @@ export function tokensFromUsage(value: unknown): TurnTokens | undefined {
     return undefined;
   }
   const cacheRead = count(usage.cachedReadTokens ?? usage.cacheReadTokens ?? usage.cache_read_tokens ?? usage.cache_read_input_tokens) ?? 0;
-  return { input: input ?? 0, cacheRead, output: output ?? 0 };
+  // Measured 2026-12-05: writes arrive apart from `inputTokens` (Claude Code's own records: `cache_creation_input_tokens`); Antigravity's have none: absent, not 0.
+  const cacheWrite = count(usage.cachedWriteTokens ?? usage.cacheWriteTokens ?? usage.cache_write_tokens ?? usage.cache_creation_input_tokens);
+  return { input: input ?? 0, cacheRead, ...(cacheWrite === undefined ? {} : { cacheWrite }), output: output ?? 0 };
 }
 
 /**
@@ -62,7 +64,7 @@ export function antigravityTurnTokens(text: string, after: number | undefined): 
   let tokens: TurnTokens | undefined;
   for (const step of steps) {
     if (step.index > from && step.tokens) {
-      tokens = { input: (tokens?.input ?? 0) + step.tokens.input, cacheRead: (tokens?.cacheRead ?? 0) + step.tokens.cacheRead, output: (tokens?.output ?? 0) + step.tokens.output };
+      tokens = { input: (tokens?.input ?? 0) + step.tokens.input, cacheRead: (tokens?.cacheRead ?? 0) + step.tokens.cacheRead, ...(tokens?.cacheWrite === undefined && step.tokens.cacheWrite === undefined ? {} : { cacheWrite: (tokens?.cacheWrite ?? 0) + (step.tokens.cacheWrite ?? 0) }), output: (tokens?.output ?? 0) + step.tokens.output };
     }
   }
   return { tokens, last: last ?? after };

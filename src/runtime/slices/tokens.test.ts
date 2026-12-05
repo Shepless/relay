@@ -40,7 +40,7 @@ suite('Slice token rollup', function () {
       core.run(`INSERT INTO tasks (id, run_id, title, spec, role, depends_on_json, state, created_at, updated_at) VALUES (?, ?, ?, '', ?, '[]', 'done', ?, ?)`, id, job.runId, id, role, at, at);
     const dispatch = (id: string, taskId: string, sessionId: string, at: number) =>
       core.run(`INSERT INTO dispatches (id, task_id, attempt, agent_name, session_id, state, created_at, updated_at) VALUES (?, ?, 1, 'x', ?, 'ended', ?, ?)`, id, taskId, sessionId, at, at);
-    const turn = (sessionId: string, at: number, tokens?: { input: number; cacheRead: number; output: number }) => {
+    const turn = (sessionId: string, at: number, tokens?: { input: number; cacheRead: number; cacheWrite?: number; output: number }) => {
       const made = value(runtime.journal.createTurn({ sessionId, source: 'dispatch' }));
       core.run('UPDATE turns SET created_at = ? WHERE id = ?', at, made.id);
       if (tokens) {
@@ -56,15 +56,18 @@ suite('Slice token rollup', function () {
     task('t-other', 'other', 3000);
     dispatch('d-other', 't-other', coder.id, 3000);
 
-    const built = turn(coder.id, 1100, { input: 100, cacheRead: 1000, output: 10 });
-    turn(coder.id, 1200, { input: 50, cacheRead: 500, output: 5 });
+    const built = turn(coder.id, 1100, { input: 100, cacheRead: 1000, cacheWrite: 40, output: 10 });
+    const second = turn(coder.id, 1200, { input: 50, cacheRead: 500, output: 5 });
     turn(coder.id, 1300); // (a reply its AI tool reported nothing for)
     turn(reviewer.id, 2100, { input: 30, cacheRead: 300, output: 3 });
     turn(coder.id, 3100, { input: 7, cacheRead: 0, output: 1 });
     // (Lead's own chat is not the job's spend)
     turn(lead.id, 1500, { input: 9999, cacheRead: 0, output: 9999 });
 
-    assert.deepEqual(runtime.journal.getTurn(built.id), { ...runtime.journal.getTurn(built.id), inputTokens: 100, cacheReadTokens: 1000, outputTokens: 10 });
+    assert.deepEqual(runtime.journal.getTurn(built.id), { ...runtime.journal.getTurn(built.id), inputTokens: 100, cacheReadTokens: 1000, cacheWriteTokens: 40, outputTokens: 10 });
+    // (a reply recorded without a cache-write figure reads as not recorded, never 0)
+    assert.equal(runtime.journal.getTurn(second.id)?.cacheWriteTokens, null);
+    // (this header rollup does not count cache writes yet: `built`'s 40 is not in the totals below)
     const tokens = runtime.sliceRecords.view(record).tokens;
     assert.deepEqual(tokens, {
       input: 187,

@@ -83,6 +83,8 @@ export const turnSchema = z.object({
    */
   inputTokens: z.number().nullable().optional(),
   cacheReadTokens: z.number().nullable().optional(),
+  /** What the reply wrote to the tool's cache; null where the tool gave no such figure or the reply was recorded before it was kept. */
+  cacheWriteTokens: z.number().nullable().optional(),
   outputTokens: z.number().nullable().optional(),
 });
 export type Turn = z.infer<typeof turnSchema>;
@@ -91,6 +93,8 @@ export type Turn = z.infer<typeof turnSchema>;
 export interface TurnTokens {
   input: number;
   cacheRead: number;
+  /** Absent where the tool sent no cache-write figure (never 0 for "not recorded"). */
+  cacheWrite?: number;
   output: number;
 }
 

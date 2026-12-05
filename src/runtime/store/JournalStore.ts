@@ -10,7 +10,7 @@ const SESSION_COLUMNS = `id, agent_name AS agentName, runner_kind AS runnerKind,
   first_line AS firstLine, first_at AS firstAt`;
 const TURN_COLUMNS = `id, session_id AS sessionId, ordinal, source, state, stop_reason AS stopReason,
   created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt, tree_before AS treeBefore, tree_after AS treeAfter,
-  input_tokens AS inputTokens, cache_read_tokens AS cacheReadTokens, output_tokens AS outputTokens`;
+  input_tokens AS inputTokens, cache_read_tokens AS cacheReadTokens, cache_write_tokens AS cacheWriteTokens, output_tokens AS outputTokens`;
 const ITEM_COLUMNS = `session_id AS sessionId, item_id AS itemId, turn_id AS turnId, ordinal, revision, kind,
   payload_json AS payloadJson, hidden, created_at AS createdAt, updated_at AS updatedAt`;
 
@@ -210,7 +210,7 @@ export class JournalStore {
 
   /** Records what a reply cost in tokens, once it settled. Counts only; written once per turn. */
   setTurnTokens(id: string, tokens: TurnTokens): void {
-    this.core.run('UPDATE turns SET input_tokens = ?, cache_read_tokens = ?, output_tokens = ? WHERE id = ?', tokens.input, tokens.cacheRead, tokens.output, id);
+    this.core.run('UPDATE turns SET input_tokens = ?, cache_read_tokens = ?, cache_write_tokens = ?, output_tokens = ? WHERE id = ?', tokens.input, tokens.cacheRead, tokens.cacheWrite ?? null, tokens.output, id);
   }
 
   // Turns

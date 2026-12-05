@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { FINDING_KINDS } from '../findingKinds';
 
 /** The numbers of the Efficiency page and the Lead's tool: one shape, so they cannot disagree. */
-const tokensSchema = z.object({ input: z.number(), cached: z.number(), output: z.number() });
+/** `written` is 0 where no reply recorded a cache write (older replies, Antigravity): not a measured zero. */
+const tokensSchema = z.object({ input: z.number(), cached: z.number(), written: z.number(), output: z.number() });
 const stepMinutesSchema = z.object({ build: z.number(), test: z.number(), review: z.number(), merge: z.number() });
 
 export const TRY_OUTCOMES = ['merged', 'sent_back', 'failed_tests', 'again'] as const;

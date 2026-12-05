@@ -34,7 +34,7 @@ suite('the efficiency query', function () {
     const lead = runtime.journal.createSession({ agentName: 'Lead', runnerKind: 'generic' });
     core().run(`INSERT OR IGNORE INTO runs (id, objective, coordinator_session_id, state, created_at, updated_at) VALUES (?, 'x', ?, 'running', ?, ?)`, runId, lead.id, T0, T0);
   };
-  const spend = (runId: string, role: string, at: number, tokens: { input: number; cacheRead: number; output: number }) => {
+  const spend = (runId: string, role: string, at: number, tokens: { input: number; cacheRead: number; cacheWrite?: number; output: number }) => {
     run(runId);
     const session = runtime.journal.createSession({ agentName: 'Coder', runnerKind: 'generic' });
     core().run(`INSERT INTO tasks (id, run_id, title, spec, role, depends_on_json, state, created_at, updated_at) VALUES (?, ?, 'x', '', ?, '[]', 'done', ?, ?)`, `t-${runId}-${at}`, runId, role, at - 1, at - 1);
@@ -50,11 +50,11 @@ suite('the efficiency query', function () {
     core().run('INSERT INTO plan_milestones (project, position, id, title, line, section) VALUES (?, 2, ?, ?, 1, ?)', P, 'M13', 'Later', '');
     // first try: one build, merged
     slice('a', path('a'), 'M12', 'done', 'ra', [begun('ra'), to('building'), build('build'), to('testing'), to('checking'), to('merged')]);
-    spend('ra', 'build', T0 + 5 * MIN, { input: 100, cacheRead: 1000, output: 10 });
+    spend('ra', 'build', T0 + 5 * MIN, { input: 100, cacheRead: 1000, cacheWrite: 200, output: 10 });
     // sent back: two jobs (stopped, built again), two tries
     slice('b', path('b'), 'M12', 'done', 'rb2', [begun('rb1'), to('building'), build('build'), begun('rb2'), build('review'), to('testing'), to('checking'), to('merged')], T0 + 100 * MIN);
     spend('rb1', 'build', T0 + 125 * MIN, { input: 10, cacheRead: 0, output: 1 });
-    spend('rb2', 'build', T0 + 145 * MIN, { input: 20, cacheRead: 0, output: 2 });
+    spend('rb2', 'build', T0 + 145 * MIN, { input: 20, cacheRead: 0, cacheWrite: 5, output: 2 });
     // no token records
     slice('c', path('c'), 'M12', 'done', 'rc', [begun('rc'), to('building'), build('build'), to('merged')], T0 + 200 * MIN);
     // a milestone still being built: one merged, one not
@@ -69,10 +69,10 @@ suite('the efficiency query', function () {
     const { efficiency } = runtime.sliceRecords;
     const rows = efficiency.milestones();
     assert.deepEqual(rows.map((r) => [r.milestoneId, r.name, r.slicesMerged, r.firstTryMerged, r.allMerged]), [['M12', 'Efficiency', 3, 2, true], ['M13', 'Later', 1, 1, false]]);
-    assert.deepEqual(rows[0].tokens, { input: 130, cached: 1000, output: 13 });
+    assert.deepEqual(rows[0].tokens, { input: 130, cached: 1000, written: 205, output: 13 });
     const report = efficiency.report('M12');
     assert.ok(report);
-    assert.deepEqual(report.slices.map((s) => [s.sliceId, s.tokensTotal, s.tokensRecorded, s.retries]), [['c', 0, false, 0], ['b', 33, true, 1], ['a', 1110, true, 0]].sort((x, y) => report.slices.findIndex((s) => s.sliceId === x[0]) - report.slices.findIndex((s) => s.sliceId === y[0])));
+    assert.deepEqual(report.slices.map((s) => [s.sliceId, s.tokensTotal, s.tokensRecorded, s.retries]), [['c', 0, false, 0], ['b', 38, true, 1], ['a', 1310, true, 0]].sort((x, y) => report.slices.findIndex((s) => s.sliceId === x[0]) - report.slices.findIndex((s) => s.sliceId === y[0])));
     assert.equal(efficiency.report('nope'), null);
     assert.equal(efficiency.slice(path('zzz')), null);
     assert.equal(efficiency.slice(path('c'))?.tokensRecorded, false);
@@ -82,9 +82,9 @@ suite('the efficiency query', function () {
     seed();
     const usage = runtime.sliceRecords.efficiency.slice(path('b'));
     assert.ok(usage);
-    assert.deepEqual(usage.tokens, { input: 30, cached: 0, output: 3 });
+    assert.deepEqual(usage.tokens, { input: 30, cached: 0, written: 5, output: 3 });
     assert.equal(usage.retries, 1);
-    assert.deepEqual(usage.tries.map((t) => [t.n, t.tokens, t.outcome]), [[1, 11, 'sent_back'], [2, 22, 'merged']]);
+    assert.deepEqual(usage.tries.map((t) => [t.n, t.tokens, t.outcome]), [[1, 11, 'sent_back'], [2, 27, 'merged']]); // (a try's tokens count what was written to the cache too)
   });
 
   test('view-answers: milestones, report and slice by one key, the first colon splitting it', () => {
