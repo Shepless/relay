@@ -1,7 +1,9 @@
 import { type ChildProcess } from 'node:child_process';
 import { type ProjectEntry } from '../app/projectList';
+import { type EngineCoordinator } from '../app/supervisorCore';
 import { type Theme } from '../shared/contracts/webviewProtocol';
 import { type NotificationEvent } from '../shared/notifications';
+import { type RecentRequestIds } from './recentRequestIds';
 
 export const GLOBAL_ENGINE_ID = '__global__';
 
@@ -48,13 +50,18 @@ export interface EngineSupervisorOptions {
   hooks: SupervisorHooks;
 }
 
-/** The members of `EngineSupervisor` that the functions in `engineOps.ts` reach. */
+/** The members of `EngineSupervisor` that the functions in `engineOps.ts`, `engineStart.ts` and `engineStop.ts` reach. */
 export interface EngineSupervisorHost {
   readonly engines: Map<string, ManagedEngine>;
+  readonly recentSendIds: RecentRequestIds;
+  readonly coordinator: EngineCoordinator<ManagedEngine>;
   activePreviewProjectId: string | null;
   readonly opts: EngineSupervisorOptions;
-  readonly lastSaid: { at: number; text: string } | undefined;
-  readonly closing: boolean;
+  lastSaid: { at: number; text: string } | undefined;
+  closing: boolean;
+  safeSend(engine: ManagedEngine | undefined, message: unknown): boolean;
+  broadcastAttended(): void;
+  broadcastSharedTeamChanged(source?: ManagedEngine): void;
   startEngine(entry: ProjectEntry | null, adding?: boolean): ManagedEngine;
   stopEngineChild(engine: ManagedEngine): Promise<void>;
 }
