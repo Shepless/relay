@@ -36,7 +36,7 @@ export const STORE_TABLES = [
   'project_state',
   'file_changes',
   'review_findings',
-  'baselines',
+  'baselines', 'investigations', 'decisions',
   // (a project's plan in Relay's store, `plan_*`: the id is the project)
   'plan',
 ] as const;

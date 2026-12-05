@@ -1,6 +1,7 @@
 import type { Check, Loop, Run } from '../../shared/contracts/orchestration';
 import type { Failure, SentBack, SliceCheck, SliceEvent, SliceEvidence, SliceRecord, SliceRevision, SliceState, SliceTokens, SliceView } from '../../shared/contracts/slices';
 import { Efficiency } from '../efficiency/Efficiency';
+import { Trace } from '../trace/Trace';
 import { liveStep } from '../board/activity';
 import { sliceProgress } from '../board/progress';
 import { workChat } from '../board/workChat';
@@ -77,14 +78,13 @@ export class SliceRecords {
   private timer: NodeJS.Timeout | undefined;
   private stopListening: (() => void) | undefined;
   private stopped = true;
-
-  /** Every usage number (tokens, tries, minutes) is read through this one module. */
+  /** Every usage number (tokens, tries, minutes) is read through `efficiency`; a milestone's questions and decisions are `trace`. */
   readonly efficiency: Efficiency;
-
+  readonly trace: Trace;
   constructor(private readonly deps: SliceRecordsDeps) {
     this.efficiency = new Efficiency(deps.core);
+    this.trace = new Trace(deps.core, this.efficiency);
   }
-
   /** Keeps the records in step from now on: whenever the engine records something about a job, and every half minute. */
   start(): void {
     this.stopped = false;

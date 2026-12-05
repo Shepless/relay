@@ -3,7 +3,7 @@
  * entry with the next version. Times are milliseconds since the epoch; `*_json` columns hold JSON text.
  */
 import { PLAN_MIGRATIONS } from './planMigrations';
-import { CACHE_WRITE_MIGRATIONS } from './migrations/cacheWrite';
+import { LATER_MIGRATIONS } from './migrations/index';
 import { V001_MIGRATIONS } from './migrations/v001';
 import { V002_TO_019_MIGRATIONS } from './migrations/v002to019';
 import { V020_TO_035_MIGRATIONS } from './migrations/v020to035';
@@ -150,5 +150,5 @@ CREATE INDEX IF NOT EXISTS worktrees_run ON worktrees (run_id);
       { table: 'turns', name: 'output_tokens', type: 'INTEGER' },
     ],
   },
-  ...CACHE_WRITE_MIGRATIONS,
+  ...LATER_MIGRATIONS,
 ];

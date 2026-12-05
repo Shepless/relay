@@ -93,6 +93,21 @@ export class Efficiency {
     return { ...sum(rows), byRole: { ...(build.length ? { build: sum(build) } : {}), ...(review.length ? { review: sum(review) } : {}) } };
   }
 
+  /** What one task's chat replies cost in all (input, cache read, cache write and output, as the report counts them); null while none recorded any. */
+  taskTokens(taskId: string): number | null {
+    const row = this.core.get<{ total: number | null }>(
+      `SELECT SUM(COALESCE(turns.input_tokens, 0) + COALESCE(turns.cache_read_tokens, 0) + COALESCE(turns.cache_write_tokens, 0) + COALESCE(turns.output_tokens, 0)) AS total
+       FROM turns
+       JOIN dispatches ON dispatches.id = COALESCE(
+         (SELECT d.id FROM dispatches d WHERE d.session_id = turns.session_id AND d.created_at <= turns.created_at ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1),
+         (SELECT d.id FROM dispatches d WHERE d.session_id = turns.session_id ORDER BY d.created_at, d.rowid LIMIT 1))
+       WHERE dispatches.task_id = ? AND (turns.input_tokens IS NOT NULL OR turns.output_tokens IS NOT NULL)
+         AND turns.session_id IN (SELECT d.session_id FROM dispatches d WHERE d.task_id = ? AND d.session_id IS NOT NULL)`,
+      taskId, taskId,
+    );
+    return row?.total ?? null;
+  }
+
   /**
    * What a view of this feature answers, by what follows `efficiency:` in its name: `milestones`, `report:<milestone id>`
    * or `slice:<spec path>` (the first colon splits it, so an id may hold more).

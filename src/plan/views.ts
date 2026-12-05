@@ -114,6 +114,8 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
       tables: ['slices'],
       everyMs: 1000,
     },
+    // (what was looked into and decided for a milestone, by what follows the colon: "<project>:<milestone id>"; its helpers' state and tokens are in dispatches and turns)
+    'trace:': { build: (of?: string) => (of ? runtime.sliceRecords.trace.answerFor(of) : undefined), tables: ['investigations', 'decisions', 'dispatches', 'turns'], everyMs: 500 },
     'job:': {
       build: async (runId?: string) => {
         if (!runId) {
