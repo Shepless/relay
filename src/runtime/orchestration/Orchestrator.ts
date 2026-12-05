@@ -4,6 +4,7 @@ import { contentsKey, packKnowledge, type TaskKnowledge } from './knowledge';
 import type { Item, Session, Turn } from '../../shared/contracts/journal';
 import type { Dispatch, DispatchOutcome, Gate, Message, MessageType, Run, Task, TaskRole } from '../../shared/contracts/orchestration';
 import type { AgentInfo } from '../../shared/contracts/runtimeApi';
+import type { VerdictFinding } from '../../shared/findingKinds';
 import type { ProcessRegistry } from '../processes/ProcessRegistry';
 import { cutOffByUsage } from '../sessions/limits';
 import type { OwnAnswer, SessionManager, SessionRoute, TurnEnded } from '../sessions/SessionManager';
@@ -56,7 +57,7 @@ export type Verdict = 'approved' | 'approved_with_fixes' | 'changes_needed';
 /** What a report adds for a check (D.3, D.5): the tests that prove the checks, the points raised, the builder's answers and the reviewer's rulings. Kept on the task's result. */
 export interface ReportedProof {
   covers?: { item: number; test: string; reused: boolean }[];
-  findings?: { text: string; severity?: 'must' | 'small'; file?: string; line?: number }[];
+  findings?: VerdictFinding[];
   answers?: { finding: number; answer: 'fixed' | 'disputed'; why?: string }[];
   rulings?: { finding: number; state: 'fixed' | 'dropped' | 'open'; why?: string }[];
   /** For a slice's build: what it does now, in one sentence for the owner (stage 5, the done card's "Does now"). */
@@ -1005,9 +1006,8 @@ export class Orchestrator {
    * A reviewer's verdict, through the one small tool for it (`verdict`): the verdict field and its findings, and
    * nothing else. It is the report of the review task the caller is on; no ids are asked of it.
    */
-  giveVerdict(caller: string, input: { verdict: 'approve' | 'approve_with_fixes' | 'changes_needed'; findings?: { text: string; severity?: 'must' | 'small'; file?: string; line?: number }[]; plain?: string }): Reply {
-    const dispatch = this.currentDispatch(caller);
-    const task = dispatch && this.deps.store.getTask(dispatch.taskId);
+  giveVerdict(caller: string, input: { verdict: 'approve' | 'approve_with_fixes' | 'changes_needed'; findings?: VerdictFinding[]; plain?: string }): Reply {
+    const dispatch = this.currentDispatch(caller), task = dispatch && this.deps.store.getTask(dispatch.taskId);
     if (!dispatch || !task || task.role !== 'review') {
       return refuse('conflict', 'you are not on a check that waits for a verdict');
     }

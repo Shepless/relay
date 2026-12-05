@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Session } from '../../shared/contracts/journal';
 import type { Touch } from '../../shared/touched';
+import { FINDING_KINDS } from '../../shared/findingKinds';
 import { validate } from '../../shared/validate';
 import type { Outcome } from '../store/StoreCore';
 import type { ReviewLoopInput } from '../review/ReviewLoop';
@@ -662,8 +663,7 @@ export const TOOLS: readonly Tool[] = [
     input: z.object({
       verdict: z.enum(['approve', 'approve_with_fixes', 'changes_needed']),
       findings: z
-        .array(z.object({ text: z.string().min(1).max(2000).describe('What is wrong and what to do about it.'), severity: z.enum(['must', 'small']).describe('"must": it has to change before the work is added. "small": a small fix, made without another check.'), file: z.string().optional(), line: z.number().int().optional() }))
-        .optional()
+        .array(z.object({ text: z.string().min(1).max(2000).describe('What is wrong and what to do about it.'), severity: z.enum(['must', 'small']).describe('"must": it has to change before the work is added. "small": a small fix, made without another check.'), file: z.string().optional(), line: z.number().int().optional(), kind: z.enum(FINDING_KINDS).optional().describe('Always give one. bug: it does the wrong thing or breaks something. missing_test: a behaviour or check has no test proving it. missed_file: a caller, consumer or file that had to change was left out. unmet_check: one of the plan\'s checks is not met. style: naming, wording, layout or tidiness; nothing behaves wrongly.') })).optional()
         .describe('Each point you raise, one per entry. None for a plain approval.'),
       plain: z
         .string()

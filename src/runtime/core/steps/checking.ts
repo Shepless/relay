@@ -285,7 +285,7 @@ async function watchReviewer(host: PipelineHost, at: At, open: LogEvent<'agent_s
   if (!verdict) {
     return true;
   }
-  let findings: CoreFinding[] = (result.findings ?? []).map((finding) => ({ text: finding.text, severity: finding.severity ?? (verdict === 'approve_with_fixes' ? 'small' : 'must'), ...(finding.file ? { file: finding.file } : {}), ...(finding.line ? { line: finding.line } : {}) }));
+  let findings: CoreFinding[] = (result.findings ?? []).map((finding) => ({ text: finding.text, severity: finding.severity ?? (verdict === 'approve_with_fixes' ? 'small' : 'must'), ...(finding.file ? { file: finding.file } : {}), ...(finding.line ? { line: finding.line } : {}), ...(finding.kind ? { kind: finding.kind } : {}) }));
   // (changes asked for with no point given: its own words are the one point, so its builder has something to go on)
   if (verdict !== 'approve' && !findings.length) {
     findings = [{ text: (result.summary ?? '').trim() || 'It asked for changes and did not say which.', severity: verdict === 'changes_needed' ? 'must' : 'small' }];

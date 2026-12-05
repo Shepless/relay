@@ -1,6 +1,7 @@
 import type { ActivityEntry, ActivityKind, ActivityPart, SliceNow, SliceState, SliceStep } from '../../shared/contracts/slices';
 import { CHECK_WORD } from '../../shared/contracts/slices';
 import { tookSaid } from '../../shared/core';
+import type { VerdictFinding } from '../../shared/findingKinds';
 import { numberOf } from '../../shared/sliceTag';
 import type { StoreCore } from '../store/StoreCore';
 
@@ -19,11 +20,8 @@ export type CoreState = (typeof CORE_STATES)[number];
 export const VERDICTS = ['approve', 'approve_with_fixes', 'changes_needed'] as const;
 export type CoreVerdict = (typeof VERDICTS)[number];
 
-export interface CoreFinding {
-  text: string;
+export interface CoreFinding extends VerdictFinding {
   severity: 'must' | 'small';
-  file?: string;
-  line?: number;
 }
 
 /** A reviewer of one round of a check: an agent, and its part when the check is split. */
