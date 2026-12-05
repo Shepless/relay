@@ -1,47 +1,25 @@
 import type { Runtime } from '../runtime/Runtime';
-import type { RelayActions, Said, Who } from '../runtime/orchestration/relayActions';
+import type { RelayActions, Who } from '../runtime/orchestration/relayActions';
 import type { Recipe } from '../shared/contracts/core';
-import type { PlanMilestone, PlanSlice } from '../shared/contracts/plan';
 import { MAIN_TARGET, type RunRecipe } from '../shared/contracts/product';
 import type { HealthReport } from '../shared/contracts/health';
 import type { KnowledgeMap } from '../shared/contracts/knowledge';
-import type { AgentEdit, AgentSave, EditScope } from '../shared/contracts/team';
 import { releaseWaits } from '../shared/needs';
-import { sliceStands } from '../shared/planStatus';
 import { CHANGED_NOTICE, changeSaid, type RelayChange } from '../shared/relayChanged';
 import * as nodePath from 'node:path';
 import type { createPlan } from './PlanService';
-import { cardWaits, fallbacksProblem, leadActions, type LeadParts } from './leadActions';
-import { DEFAULTS, parseTierPool, SETTING_LABELS, SETTING_LIMITS, TIER_POOL_KEYS, type SettingKey } from '../shared/settings';
-import { THEMES } from '../shared/contracts/webviewProtocol';
+import { cardWaits, leadActions } from './leadActions';
 import { efficiencySaid } from '../runtime/efficiency/said';
-import { noMilestone, traceActions, traceLines } from './traceActions';
+import { noMilestone, traceActions } from './traceActions';
+import { BUILD_FIELDS, RUN_FIELDS, setSetting, type LeadSettings } from './agentSettingTools';
+import { day, find, milestoneText, noSlice, refused, runCard, said, section, sliceText, type AgentTextParts } from './agentToolsText';
 
-/**
- * What the agent in charge may change (`project_setting_set` and the rest of its own tools), written the way the
- * screens write it. Secrets and sign-ins are not here: they cannot be reached from a chat.
- */
-export interface LeadSettings extends Omit<LeadParts, 'team'> {
-  /** Any of Relay's settings, as Settings writes it: the project's own file for a project's key, Relay's for the rest. */
-  write(key: SettingKey | 'theme' | 'startAtLogin' | 'notify', value: unknown): Promise<void>;
-  /** The Team page's global agent settings (`~/.relay/agents`). */
-  team?: LeadParts['team'] & {
-    read(name: string, scope: EditScope): { problem: string } | { problem: null; edit: AgentEdit };
-    save(save: AgentSave): { problem: string | null };
-  };
-  /** The AI tools that are set up, by name (what a fallback may name). */
-  runners?(): string[];
-}
+// (moved out, kept here under their old path)
+export { BUILD_FIELDS, OFF, ON, RUN_FIELDS, SETTING_ALIASES, setSetting, type LeadSettings, type SettingParts } from './agentSettingTools';
+export { day, find, folderOfRun, milestoneText, noSlice, norm, refused, runCard, said, section, sliceText, type AgentTextParts } from './agentToolsText';
 
 /** The owner's go a card Lead put up waits for (`backup_restore`, `release_go`), kept on the card. */
 type OwnerGo = { act: 'restore'; backup: string; at: string; project: string } | { act: 'release'; milestone: string; what: string };
-
-/** The names `project_setting_set` took before it took every setting by its own key. */
-const SETTING_ALIASES: Record<string, string> = { pull_requests: 'merge.pullRequests', release_by_itself: 'release.byItself', start_at_login: 'startAtLogin', notifications: 'notify' };
-const ON = /^(on|yes|true|1)$/i, OFF = /^(off|no|false|0)$/i;
-/** The run recipe's fields as the line says them. */
-const RUN_FIELDS: Record<string, string> = { start: 'its start command', stop: 'its stop command', url: 'its address', content: 'where its data is', backup: 'its backup command', restore: 'its restore command', refresh: 'what is done to it after a merge' };
-const BUILD_FIELDS: Record<string, string> = { install: 'what it installs', test: 'its test command', link: 'the folders a copy is linked', copy: 'the files a copy is given', ports: 'its ports', data: 'its data files' };
 
 /** The knowledge topics, as the Knowledge screen has them (the extension's knowledge part; the app's in stage 1 step 4). */
 export interface AgentKnowledge {
@@ -57,12 +35,8 @@ export interface AgentHealth {
   clear?(): void;
 }
 
-const day = (at: number) => new Date(at).toISOString().slice(0, 16).replace('T', ' ');
-const said = (text: string): Said => ({ problem: null, said: text });
-const refused = (problem: string): Said => ({ problem });
 /** Who asked, as it is kept with what they changed. */
 const by = (who: Who) => `${who.agent}, in the chat "${who.chat}"`;
-const section = (title: string, lines: string[]) => (lines.length ? ['', `${title}:`, ...lines] : []);
 
 /**
  * Relay's own actions as agents are given them (see relayActions.ts): each one is what a button on a screen
@@ -130,100 +104,10 @@ export function agentTools(
   // The roadmap as agents read it whole (`roadmap_status`, a fresh start's project state): the plan service's own
   // text, from the plan the screens are drawn from. One place decides where a slice stands, for a screen and a tool alike
   runtime.roadmapText = (project) => ((root) => (root && nodePath.resolve(root) === nodePath.resolve(project) ? plan.statusText() : undefined))(rootOf());
-  const norm = (file: string) => file.replace(/\\/g, '/').replace(/^\.\//, '');
-  const find = (slice: string): { milestone: PlanMilestone; slice: PlanSlice } | undefined => {
-    const want = norm(slice);
-    for (const milestone of plan.get().milestones) {
-      const found = milestone.slices.find((candidate) => candidate.specPath === want) ?? milestone.slices.find((candidate) => candidate.specFile === want);
-      if (found) {
-        return { milestone, slice: found };
-      }
-    }
-    return undefined;
-  };
-  const noSlice = (slice: string) => refused(`${slice} is not a slice of this project's roadmap. Read roadmap_status for the slices there are.`);
-  const folderOfRun = (runId: string | null | undefined) => {
-    const run = runId ? runtime.orchestration.getRun(runId) : undefined;
-    const copy = run?.worktreeId ? runtime.worktrees?.get(run.worktreeId) : undefined;
-    return copy?.state === 'ready' ? copy : undefined;
-  };
-
-  const sliceText = async (root: string, milestone: PlanMilestone, slice: PlanSlice): Promise<string> => {
-    const record = slice.record;
-    const copy = folderOfRun(record?.runId);
-    const history = await plan.history(slice.specPath);
-    const spec = plan.spec(slice.specPath);
-    return [
-      `Slice: ${slice.title} (${slice.specPath}), in ${milestone.id}: ${milestone.title}`,
-      `Stands: ${sliceStands(slice)}`,
-      ...(slice.blockedOn.length ? [`Waits for: ${slice.blockedOn.join(', ')}`] : []),
-      ...(record?.state === 'failed'
-        ? [
-            `Why it failed: ${record.reason ?? 'no reason was recorded'}`,
-            ...(record.failure ? [`Trying again: ${record.failure.again}`, ...(record.failure.owner ? [`Only the user can settle it: ${{ switch: 'they switch back to the branch it needs', commit: 'they commit their own uncommitted changes first', allow: 'they allow the test command to run', rebuild: 'they have it built again', settle: 'two rounds of checking were not enough; they let Lead re-plan it, or stop it', closed: 'its pull request was closed without being merged; they have it built again, or drop the slice', replan: 'its check was still not satisfied after its rounds and a re-plan; they have it built again from a new plan, or stop it', declined: 'its builder did not build it, on purpose; they put it back to Planned, or have it built again' }[record.failure.owner]}.`] : [])] : []),
-          ]
-        : []),
-      copy ? (record?.core ? `Its work: in ${copy.path}, on the branch ${copy.branch}. Read it there: its builder changes it, and Relay merges it.` : `Its work: in ${copy.path}, on the branch ${copy.branch}. Work there, never in the project's own folder.`) : record ? 'Its work: not in a folder of its own (it was merged, or the folder was removed).' : 'Its work: it has never been built.',
-      ...section('What was already tried', (record?.failure?.tried ?? []).map((tried) => `- ${tried.agent}: ${tried.said}`)),
-      ...(record?.failure?.output ? ['', 'The end of the output of what failed:', '```', record.failure.output, '```'] : []),
-      // (a slice of the pipeline's is proven as a whole, from its event list: its checks are what it asks, never ruled one by one)
-      ...(record?.core
-        ? [...(record.core.proof ? ['', `Proof: ${record.core.proof}`] : []), ...section('Checks', (slice.checks ?? []).map((check) => `- ${check.text} (${check.id})`))]
-        : section('Checks', (slice.checks ?? []).map((check) => `- [${check.status === 'met' ? 'met' : check.status === 'not-met' ? 'not met' : 'not ruled yet'}] ${check.text} (${check.id})${check.why ? `: ${check.why}` : ''}`))),
-      ...section('Tasks', (slice.tasks ?? []).map((task, index) => `${index + 1}. [${task.done ? 'x' : ' '}] ${task.text}`)),
-      ...section('Evidence, newest last', (slice.evidence ?? []).slice(-8).map((entry) => `- ${day(entry.at)} ${entry.result}${entry.current ? '' : ' (on older code)'}, ${entry.kind === 'tests' ? 'tests' : entry.by || entry.kind}: ${entry.text}`)),
-      ...section('What happened to it, newest last', history.slice(-15).map((event) => `- ${day(event.at)} ${event.kind === 'state' ? (event.state ?? '') : event.kind}${event.text ? `: ${event.text}` : ''}`)),
-      '',
-      spec === null ? 'Its plan has not been written yet.' : `Its plan (${root ? slice.specPath : ''}):\n\n${spec.trim()}`,
-    ].join('\n');
-  };
-
-  const milestoneText = (root: string, milestone: PlanMilestone): string => {
-    const record = milestone.record;
-    const kept = runtime.milestones.get(root, milestone.id);
-    const copy = kept?.worktreeId ? runtime.worktrees?.get(kept.worktreeId) : undefined;
-    return [
-      `Milestone: ${milestone.id}: ${milestone.title}`,
-      `Stands: ${milestone.status} (${milestone.done} of ${milestone.total} slices done)`,
-      ...(milestone.summary.length ? [`For: ${milestone.summary.join(' ')}`] : []),
-      ...(record?.state === 'failed'
-        ? [`Why it could not be merged: ${record.reason ?? 'no reason was recorded'}`, ...(record.failure ? [`Trying again: ${record.failure.again}`] : [])]
-        : []),
-      copy?.state === 'ready' ? `Its work: in ${copy.path}, on the branch ${copy.branch} (its slices are merged there, then it is merged into ${record?.baseBranch ?? 'the user\'s branch'}).` : 'Its work: it has no folder of its own now.',
-      ...section('What was already tried', (record?.failure?.tried ?? []).map((tried) => `- ${tried.agent}: ${tried.said}`)),
-      ...(record?.failure?.output ? ['', 'The end of the output of what failed:', '```', record.failure.output, '```'] : []),
-      ...section('Its slices, in order', milestone.slices.map((slice) => `- ${slice.specPath}: ${slice.title}. ${sliceStands(slice)}`)),
-      ...(milestone.slices.length ? [] : ['', 'It has no slices yet. Add them with slice_save.']),
-      ...traceLines(runtime, root, milestone.id),
-    ].join('\n');
-  };
-
   // (the rest of what the owner does in Relay: the Agents and Knowledge pages, the rules, the AI tools, other chats…;
   // and the ONE way an agent's action is put to the owner, a card in its chat that waits for their click)
   const { card, ...lead } = leadActions(runtime, plan, rootOf, settings, tell, () => settings?.runners?.());
-  /**
-   * An agent's run of the product, when the recipe's commands are not allowed yet: a card that allows them, as shown,
-   * and then does `then`. Never the app's dialog. Undefined when they are allowed (it runs at once).
-   */
-  const runCard = (who: Who, recipe: { start: string; stop: string }, then: 'start' | 'stop' | 'restart' | undefined, target = MAIN_TARGET, next = then ? undefined : 'Save the run recipe again with prove now: its commands may run.'): Said | undefined => {
-    if (plan.commandsAllowed(recipe)) {
-      return undefined;
-    }
-    const project = projectName();
-    const doing = then === 'start' ? 'start it' : then === 'stop' ? 'stop it' : then === 'restart' ? 'restart it' : '';
-    return card(
-      who,
-      {
-        steps: [{ do: 'run', start: recipe.start, stop: recipe.stop, ...(then ? { then, target } : {}) }],
-        what: `let Relay run ${project} with the commands \`${recipe.start}\` and \`${recipe.stop}\`${doing ? `, and ${doing}` : ''}`,
-        did: `Relay may run ${project} with those commands${then === 'start' ? ', and it is started' : then === 'stop' ? ', and it is stopped' : then === 'restart' ? ', and it is started again' : ''}`,
-        yes: doing ? `Allow and ${doing}` : 'Allow them',
-        no: 'Not now',
-        ...(next ? { next } : {}),
-      },
-      `Run ${project} with these commands? To start it: ${recipe.start}. To stop it: ${recipe.stop}. Relay runs them for you from now on.`,
-    );
-  };
+  const parts: AgentTextParts = { runtime, plan, card, projectName };
 
   return {
     ...lead, ...traceActions(runtime, plan, rootOf),
@@ -233,11 +117,11 @@ export function agentTools(
         return refused('no project folder is open');
       }
       if (input.slice) {
-        const found = find(input.slice);
-        return found ? said(await sliceText(root, found.milestone, found.slice)) : noSlice(input.slice);
+        const found = find(parts, input.slice);
+        return found ? said(await sliceText(parts, root, found.milestone, found.slice)) : noSlice(input.slice);
       }
       const milestone = plan.get().milestones.find((candidate) => candidate.id === input.milestone);
-      return milestone ? said(milestoneText(root, milestone)) : input.milestone ? noMilestone(plan, input.milestone) : refused('say which slice or which milestone');
+      return milestone ? said(milestoneText(parts, root, milestone)) : input.milestone ? noMilestone(plan, input.milestone) : refused('say which slice or which milestone');
     },
     async saveMilestone(who, input) {
       const saved = await plan.saveMilestone(input, by(who));
@@ -269,7 +153,7 @@ export function agentTools(
         const started = await plan.buildReady(milestone.id);
         return started.problem ? refused(started.problem) : said(started.said ?? `Nothing of ${milestone.title} is ready to build.`);
       }
-      const found = find(input.slice);
+      const found = find(parts, input.slice);
       if (!root || !found) {
         return noSlice(input.slice);
       }
@@ -300,7 +184,7 @@ export function agentTools(
         const problem = await plan.retryMilestone(input.milestone);
         return problem ? refused(problem) : said(`Merging the milestone ${input.milestone} is being tried again. Read roadmap_item in a moment to see how it went.`);
       }
-      const found = input.slice ? find(input.slice) : undefined;
+      const found = input.slice ? find(parts, input.slice) : undefined;
       if (!found) {
         return input.slice ? noSlice(input.slice) : refused('say which slice or which milestone');
       }
@@ -311,7 +195,7 @@ export function agentTools(
       return problem ? refused(problem) : said(`${found.slice.title} is being tried again. Read roadmap_item in a moment to see how it went.`);
     },
     async mark(who, input) {
-      const found = find(input.slice);
+      const found = find(parts, input.slice);
       if (!found) {
         return noSlice(input.slice);
       }
@@ -376,7 +260,7 @@ export function agentTools(
       }
       // (the recipe's commands not allowed yet: the owner allows them on a card here, and their click runs it)
       if (input.do === 'restart') {
-        const asking = view.recipe ? runCard(who, view.recipe, 'restart') : undefined;
+        const asking = view.recipe ? runCard(parts, who, view.recipe, 'restart') : undefined;
         if (asking) {
           return asking;
         }
@@ -387,7 +271,7 @@ export function agentTools(
         if (!running) {
           return refused('nothing is running');
         }
-        const asking = running.outside && view.recipe ? runCard(who, view.recipe, 'stop') : undefined;
+        const asking = running.outside && view.recipe ? runCard(parts, who, view.recipe, 'stop') : undefined;
         if (asking) {
           return asking;
         }
@@ -401,7 +285,7 @@ export function agentTools(
       if (!view.targets.some((candidate) => candidate.key === target)) {
         return refused(`"${target}" cannot be run. What can: ${view.targets.map((candidate) => candidate.key).join(', ') || 'nothing yet'}`);
       }
-      const asking = runCard(who, view.recipe, 'start', target);
+      const asking = runCard(parts, who, view.recipe, 'start', target);
       if (asking) {
         return asking;
       }
@@ -419,7 +303,7 @@ export function agentTools(
       if (!root) {
         return refused('no project folder is open');
       }
-      const found = input.slice ? find(input.slice) : undefined;
+      const found = input.slice ? find(parts, input.slice) : undefined;
       if (input.slice && !found) {
         return noSlice(input.slice);
       }
@@ -436,7 +320,7 @@ export function agentTools(
         return refused('no project folder is open');
       }
       if (input.slice) {
-        const found = find(input.slice);
+        const found = find(parts, input.slice);
         if (!found) {
           return noSlice(input.slice);
         }
@@ -550,7 +434,7 @@ export function agentTools(
       }
       // (commands the owner has not allowed yet: a card first, and nothing changed until their click; then it is proved)
       const running = (await plan.runGet()).run;
-      const asking = before && running?.outside && running.state !== 'stopped' && running.state !== 'failed' ? runCard(who, before, 'stop', MAIN_TARGET, 'Save the run recipe again with prove now.') : runCard(who, next, undefined);
+      const asking = before && running?.outside && running.state !== 'stopped' && running.state !== 'failed' ? runCard(parts, who, before, 'stop', MAIN_TARGET, 'Save the run recipe again with prove now.') : runCard(parts, who, next, undefined);
       if (asking) {
         return asking;
       }
@@ -613,7 +497,7 @@ export function agentTools(
     },
     async stopSlice(who, input) {
       const root = rootOf();
-      const found = find(input.slice);
+      const found = find(parts, input.slice);
       if (!root || !found) {
         return noSlice(input.slice);
       }
@@ -633,7 +517,7 @@ export function agentTools(
     },
     async revertSlice(who, input) {
       const root = rootOf();
-      const found = find(input.slice);
+      const found = find(parts, input.slice);
       if (!root || !found) {
         return noSlice(input.slice);
       }
@@ -644,122 +528,7 @@ export function agentTools(
       runtime.sliceRecords.asked(root, done.specPath, `${by(who)}, asked for "${found.slice.title}" to be reverted`);
       return said(`${tell(who.sessionId, { kind: 'slice_revert', title: found.slice.title })} Its slice is ${done.specPath}; you do not need to watch it.`);
     },
-    async setSetting(who, input) {
-      const root = rootOf();
-      if (!root) {
-        return refused('no project folder is open');
-      }
-      if (!settings) {
-        return refused('this project\'s settings cannot be changed from a chat here');
-      }
-      const value = input.value;
-      const setting = SETTING_ALIASES[input.setting] ?? input.setting;
-      const said1 = (change: Extract<RelayChange, { kind: 'setting' }>) => said(tell(who.sessionId, change));
-      const onOff = (): boolean | undefined => (ON.test(value.trim()) ? true : OFF.test(value.trim()) ? false : undefined);
-      // (the app's own: Settings › General)
-      if (setting === 'theme') {
-        const theme = value.trim().toLowerCase();
-        if (!(THEMES as readonly string[]).includes(theme)) {
-          return refused(`the theme is one of ${THEMES.join(', ')}, not "${value}"`);
-        }
-        await settings.write('theme', theme);
-        return said1({ kind: 'setting', label: 'the theme', value: theme });
-      }
-      if (setting === 'startAtLogin' || setting === 'notify') {
-        const on = onOff();
-        if (on === undefined) {
-          return refused(`${input.setting} is "on" or "off", not "${value}"`);
-        }
-        await settings.write(setting, on);
-        return said1({ kind: 'setting', label: setting === 'notify' ? 'notifications' : 'starting Relay at log-in', value: on ? 'on' : 'off' });
-      }
-      // (every other setting, from the settings' own schema: its kind is its default's, its limits SETTING_LIMITS)
-      if (Object.hasOwn(DEFAULTS, setting)) {
-        const key = setting as SettingKey;
-        const limit = SETTING_LIMITS[key];
-        let next: boolean | number | string;
-        if (typeof DEFAULTS[key] === 'boolean') {
-          const on = onOff();
-          if (on === undefined) {
-            return refused(`${input.setting} is "on" or "off", not "${value}"`);
-          }
-          next = on;
-        } else if (typeof DEFAULTS[key] === 'number') {
-          const number = Number(value.trim());
-          const range = limit && 'min' in limit ? limit : undefined;
-          if (!value.trim() || !Number.isFinite(number) || (range && (number < range.min || number > range.max || (range.whole && !Number.isInteger(number))))) {
-            return refused(`${input.setting} is ${range ? `a${range.whole ? ' whole' : ''} number from ${range.min} to ${range.max}` : 'a number'}, not "${value}"`);
-          }
-          next = number;
-        } else {
-          const text = value.trim();
-          const words = limit && 'oneOf' in limit ? limit.oneOf : undefined;
-          if (words && !words.includes(text)) {
-            return refused(`${input.setting} is one of ${words.join(', ')}, not "${value}"`);
-          }
-          // (what knowledge upkeep runs on: an AI tool, and a model; "usual" for Relay's own choice)
-          // (a model tier's pool is emptied only by "none": "usual" is no pool, and the shipped pools are not a word)
-          const isPool = (Object.values(TIER_POOL_KEYS) as string[]).includes(key);
-          if (!words && (isPool ? /^none$/i : /^(usual|default|none)$/i).test(text)) {
-            next = '';
-          } else if (isPool) {
-            // (a model tier's pool: an ordered list, each an AI tool that is set up and a model)
-            const entries = parseTierPool(text);
-            const problem = entries.find((entry) => !entry.includes('/')) ? `each of ${input.setting} is an AI tool and a model, as "Claude Code/haiku", not "${entries.find((entry) => !entry.includes('/'))}"` : fallbacksProblem(entries, settings.runners?.());
-            if (problem) {
-              return refused(problem);
-            }
-            next = entries.join(', ');
-          } else {
-            const problem = words ? null : fallbacksProblem([text], settings.runners?.());
-            if (problem) {
-              return refused(problem);
-            }
-            next = text;
-          }
-        }
-        if (key === 'merge.pullRequests' && next === true) {
-          const cannot = await runtime.request('pullRequests.cannot', { project: root });
-          const problem = cannot.ok ? cannot.value.problem : 'Relay could not check whether pull requests can be opened';
-          if (problem) {
-            return refused(problem);
-          }
-        }
-        await settings.write(key, next);
-        return said1({ kind: 'setting', label: SETTING_LABELS[key], value: typeof next === 'boolean' ? (next ? 'on' : 'off') : next === '' ? ((Object.values(TIER_POOL_KEYS) as string[]).includes(key) ? 'an empty pool' : 'Relay\'s usual choice') : String(next) });
-      }
-      // An agent's own settings for this project, over the shared agent's
-      if (setting === 'model' || setting === 'fallbacks') {
-        // (an agent runs on its tier's pool alone: the owner, 2026-12-04)
-        return refused(`an agent has no ${setting} of its own: it runs on its model tier. Change the tier's pool (modelTiers.fast, modelTiers.standard or modelTiers.deep), or the agent's tier with agent_save`);
-      }
-      if (setting !== 'access') {
-        return refused(`there is no setting "${input.setting}"`);
-      }
-      const agent = input.agent?.trim();
-      if (!agent) {
-        return refused(`say which agent's ${setting} to set (agent)`);
-      }
-      if (!settings.team) {
-        return refused('agents cannot be changed from a chat here');
-      }
-      const text = value.trim().toLowerCase().replace(/\s+/g, '-');
-      if (!['read-only', 'auto', 'asks'].includes(text)) {
-        return refused(`access is one of read-only, auto or asks, not "${value}"`);
-      }
-      const read = settings.team.read(agent, 'shared');
-      if (read.problem !== null) {
-        return refused(read.problem);
-      }
-      if (!read.edit.exists) {
-        return refused(`There is no agent called ${agent}.`);
-      }
-      const saved = settings.team.save({ name: agent, scope: 'shared', values: { ...read.edit.own, [setting]: text }, instructions: read.edit.instructions });
-      if (saved.problem) {
-        return refused(saved.problem);
-      }
-      return said1({ kind: 'setting', label: setting, value: text, agent });
-    },
+    setSetting: (who, input) => setSetting({ runtime, rootOf, settings, tell }, who, input),
     async askRestore(who, input) {
       const root = rootOf();
       if (!root) {
