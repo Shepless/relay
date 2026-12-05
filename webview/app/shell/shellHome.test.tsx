@@ -47,10 +47,10 @@ suite('The bar: what a page can do', () => {
 });
 
 suite('The full layout: getting around', () => {
-  test('the rail separates top project sections (Lead, App Preview, Roadmap, Board, Knowledge, Git, Project Settings) from bottom global sections (Agents, Subscriptions, Settings)', () => {
+  test('the rail separates top project sections (Lead, App Preview, Roadmap, Knowledge, Git, Project Settings) from bottom global sections (Agents, Subscriptions, Settings)', () => {
     assert.deepEqual(
       PROJECT_SECTIONS.map(([, label]) => label),
-      ['Lead', 'App Preview', 'Roadmap', 'Board', 'Knowledge', 'Git', 'Project Settings'],
+      ['Lead', 'App Preview', 'Roadmap', 'Knowledge', 'Git', 'Project Settings'],
     );
     assert.deepEqual(
       GLOBAL_SECTIONS.map(([, label]) => label),
@@ -58,7 +58,7 @@ suite('The full layout: getting around', () => {
     );
     assert.deepEqual(
       SECTIONS.map(([, label]) => label),
-      ['Lead', 'App Preview', 'Roadmap', 'Board', 'Knowledge', 'Git', 'Project Settings', 'Agents', 'Subscriptions', 'Efficiency', 'Settings'],
+      ['Lead', 'App Preview', 'Roadmap', 'Knowledge', 'Git', 'Project Settings', 'Agents', 'Subscriptions', 'Efficiency', 'Settings'],
     );
     // (the old names are nowhere on the rail; with every project together its first section is Home across them)
     assert.ok(!SECTIONS.some(([id, label]) => (id as string) === 'chats' || label === 'Chats' || label === 'Product' || label === 'Project' || label === 'Run' || label === 'Home'));

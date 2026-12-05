@@ -4,6 +4,8 @@ import type { createRoot as CreateRootFn, Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router';
 import type { PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
+import { InsideRelay } from '../inside';
+import { RoadmapPage } from '../roadmap/RoadmapPage';
 import { Board, type BoardActions } from './Board';
 import { entriesOf } from './model';
 import { routeFromLocation, urlForRoute, withDrawer } from './routes';
@@ -419,7 +421,7 @@ suite('Board desktop and mobile views (Approach B)', () => {
     }
   });
 
-  test('mobile (<900px) renders one column at a time via column chips and Plan Board/Roadmap segmented switch', async () => {
+  test('mobile (<900px): the Roadmap page\'s Board tab shows one column at a time via column chips, under the Milestones · Board tabs', async () => {
     const { milestones, entries } = buildBoardSample();
     const dom = createDom(390, 844);
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -431,13 +433,21 @@ suite('Board desktop and mobile views (Approach B)', () => {
     try {
       await act(async () => {
         root.render(
-          <Board
-            milestones={milestones}
-            entries={entries}
-            act={{ build: async () => 'moved', stop: async () => 'moved', retry: async () => 'moved', refuse: noop, open: noop }}
-            mobile
-            onSwitchPlan={(view) => switched.push(view)}
-          />,
+          <InsideRelay.Provider value={{ actions: null, title: null }}>
+            <RoadmapPage
+              projectId="p1"
+              tab="board"
+              milestones={milestones}
+              entries={entries}
+              actions={{ planMilestone: noop, openChat: noop, build: noop }}
+              more={{} as never}
+              board={{ build: async () => 'moved', stop: async () => 'moved', retry: async () => 'moved', refuse: noop, open: noop }}
+              onTab={(tab) => switched.push(tab)}
+              onMilestone={noop}
+              onSlice={noop}
+              mobile
+            />
+          </InsideRelay.Provider>,
         );
       });
 
@@ -446,13 +456,12 @@ suite('Board desktop and mobile views (Approach B)', () => {
       assert.equal(cols.length, 1);
       assert.equal(cols[0].getAttribute('aria-label'), 'In progress');
 
-      // Plan bar has Board / Roadmap segmented switch
-      const seg = dom.container.findAll((n) => n.className.includes('k-seg'))[0];
-      assert.ok(seg);
-      const roadmapBtn = seg.findAll((n) => n.tagName === 'BUTTON' && n.textContent === 'Roadmap')[0];
-      assert.ok(roadmapBtn);
+      // The page's tabs, Milestones · Board, take the place of the old Board ⇄ Roadmap switch
+      assert.equal(dom.container.findAll((n) => n.className.includes('k-seg')).length, 0, 'no Board ⇄ Roadmap switch');
+      const tabs = dom.container.findAll((n) => n.getAttribute('role') === 'tab');
+      assert.deepEqual(tabs.map((n) => `${n.textContent}${n.getAttribute('aria-selected') === 'true' ? '*' : ''}`), ['Milestones', 'Board*']);
       await act(async () => {
-        click(roadmapBtn);
+        click(tabs[0]);
       });
       assert.deepEqual(switched, ['roadmap']);
 

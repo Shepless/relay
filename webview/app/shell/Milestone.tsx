@@ -98,9 +98,21 @@ export function ReleaseBox({ milestone, more, now }: { milestone: PlanMilestone;
 
 /**
  * A milestone's own page: what it is for, how far it is, what is asked of the owner (plan, release, or fix),
- * its slices, and closed Dependency graph / More details disclosures.
+ * its slices (or the `children` given in their place), and closed Dependency graph / More details disclosures.
  */
-export function MilestonePage({ milestone, entries, actions, more, onSlice, now: given }: { milestone: PlanMilestone; entries: SliceEntry[]; actions: Pick<PlanActions, 'planMilestone' | 'openChat' | 'build'>; more: RoadmapActions; onSlice(specPath: string): void; /** The time now; left out, the shared clock's (`useClock`). */ now?: number }) {
+export function MilestonePage({ milestone, entries, actions, more, onSlice, now: given, pane, children }: {
+  milestone: PlanMilestone;
+  entries: SliceEntry[];
+  actions: Pick<PlanActions, 'planMilestone' | 'openChat' | 'build'>;
+  more: RoadmapActions;
+  onSlice(specPath: string): void;
+  /** The time now; left out, the shared clock's (`useClock`). */
+  now?: number;
+  /** Shown as the right pane of the Roadmap page: no page title of its own (its buttons still go to the page bar). */
+  pane?: boolean;
+  /** In place of its Slices list and Dependency graph: the Roadmap page's items. */
+  children?: ReactNode;
+}) {
   const now = useClock(given);
   const record = milestone.record;
   const { done } = milestoneProgress(milestone);
@@ -110,7 +122,7 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now:
   const ready = entries.filter((entry) => milestone.ready.includes(entry.slice.specPath) && entry.phase === 'plan');
   const releaseReady = milestone.release?.state === 'ready' && !milestone.release.notYet;
   const chipClass = releaseReady ? 'k-chip-release' : stands.tone === 'quiet' ? '' : `k-chip-${stands.tone}`;
-  const hasDeps = entries.some((entry) => entry.slice.needs.length > 0);
+  const hasDeps = !children && entries.some((entry) => entry.slice.needs.length > 0);
   const details: [string, ReactNode][] = [
     ['Release', milestone.release?.state === 'released' ? `Released${milestone.release.version ? ` ${milestone.release.version}` : ''}` : 'When its last slice merges'],
     ['Merges into', into],
@@ -120,7 +132,7 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now:
   ];
   return (
     <>
-      <PageTitle>{`Milestone · ${tagOf(milestone)}`}</PageTitle>
+      {pane ? null : <PageTitle>{`Milestone · ${tagOf(milestone)}`}</PageTitle>}
       {/* (its buttons are all in the bar: build what is ready, or plan its slices; Delete under More unless it is all there is) */}
       <ActionBar>
         <BarActions
@@ -194,7 +206,7 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now:
           </span>
         </div>
       ) : null}
-      {entries.length ? (
+      {children ?? (entries.length ? (
         <>
           <Label>Slices</Label>
           <div className="ms-slices">
@@ -203,7 +215,7 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now:
             ))}
           </div>
         </>
-      ) : null}
+      ) : null)}
       {hasDeps ? (
         <div>
           <Disclosure label="Dependency graph">

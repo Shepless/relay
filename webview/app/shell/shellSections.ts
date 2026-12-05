@@ -3,13 +3,12 @@ import { isGlobalSettingsTab, isSliceDrawerTab, type PreviewRoute, type RelayRou
 export type Section = 'slices' | 'needs' | 'product' | 'roadmap' | 'board' | 'knowledge' | 'git' | 'projectSettings' | 'agents' | 'usage' | 'efficiency' | 'terminal' | 'settings';
 /**
  * Top rail sections (scoped to the active project): Lead first (the conversation with the agent in charge and where
- * the project is), then App Preview, Roadmap, Board, Knowledge, Git, and Project Settings.
+ * the project is), then App Preview, Roadmap (its Milestones and Board tabs), Knowledge, Git, and Project Settings.
  */
 export const PROJECT_SECTIONS: [Section, string][] = [
   ['slices', 'Lead'],
   ['product', 'App Preview'],
   ['roadmap', 'Roadmap'],
-  ['board', 'Board'],
   ['knowledge', 'Knowledge'],
   ['git', 'Git'],
   ['projectSettings', 'Project Settings'],
@@ -153,9 +152,8 @@ export function sectionOfRoute(route: RelayRoute): Section {
         case 'preview':
           return 'product';
         case 'roadmap':
-          return 'roadmap';
         case 'board':
-          return 'board';
+          return 'roadmap';
         case 'knowledge':
           return 'knowledge';
         case 'git':

@@ -823,7 +823,7 @@ suite('Shell React Router navigation, rail reorganization, drawers, and fallback
 
     const topLabels = railButtonsIn('project').map((b) => b.findAll((c) => c.className === 'rl-rb-l')[0]?.textContent);
     const bottomLabels = railButtonsIn('global').map((b) => b.findAll((c) => c.className === 'rl-rb-l')[0]?.textContent);
-    assert.deepEqual(topLabels, ['Lead', 'App Preview', 'Roadmap', 'Board', 'Knowledge', 'Git', 'Project Settings']);
+    assert.deepEqual(topLabels, ['Lead', 'App Preview', 'Roadmap', 'Knowledge', 'Git', 'Project Settings']);
     assert.deepEqual(bottomLabels, ['Agents', 'Subscriptions', 'Terminal', 'Efficiency', 'Settings']);
     assert.equal(railButtonByLabel('Lead').getAttribute('aria-current'), 'page');
     assert.equal(dom.doc.title, 'Lead · Demo · Relay');
@@ -842,7 +842,7 @@ suite('Shell React Router navigation, rail reorganization, drawers, and fallback
     assert.equal(railButtonByLabel('Lead').getAttribute('aria-current'), null);
     assert.deepEqual(
       railButtonsIn('project').map((b) => b.findAll((c) => c.className === 'rl-rb-l')[0]?.textContent),
-      ['Lead', 'App Preview', 'Roadmap', 'Board', 'Knowledge', 'Git', 'Project Settings'],
+      ['Lead', 'App Preview', 'Roadmap', 'Knowledge', 'Git', 'Project Settings'],
     );
     assert.equal(dom.doc.title, 'Agents · Relay');
 
@@ -899,9 +899,16 @@ suite('Shell React Router navigation, rail reorganization, drawers, and fallback
     assert.equal(probe.current.path, '/p/proj-1/settings/approvals');
     assert.equal(probe.current.type, 'PUSH');
 
-    // 2. Navigate to Board (PUSH) and open a slice drawer (PUSH)
+    // 2. Navigate to the Roadmap, then its Board tab (PUSH), and open a slice drawer (PUSH)
     await act(async () => {
-      click(railButtonByLabel('Board'));
+      click(railButtonByLabel('Roadmap'));
+      await flushMicrotasks();
+    });
+    assert.equal(probe.current.path, '/p/proj-1/roadmap');
+    const boardTab = container.findAll((n) => n.getAttribute('role') === 'tab' && n.textContent === 'Board')[0];
+    assert.ok(boardTab, 'the Roadmap page has its Board tab');
+    await act(async () => {
+      click(boardTab);
       await flushMicrotasks();
     });
     assert.equal(probe.current.path, '/p/proj-1/board');
@@ -928,13 +935,19 @@ suite('Shell React Router navigation, rail reorganization, drawers, and fallback
     assert.equal(probe.current.type, 'REPLACE');
 
     // 4. Browser Back closes the drawer first (stepping directly back to /p/proj-1/board, NOT ?slice=...&tab=overview),
-    // then steps back through Settings tabs Approvals -> General -> Lead
+    // then steps back through the Roadmap's Milestones tab and Settings tabs Approvals -> General -> Lead
     await act(async () => {
       probe.current.back();
       await flushMicrotasks();
     });
     assert.equal(probe.current.path, '/p/proj-1/board');
     assert.equal(container.findAll((n) => n.className.includes('k-slide')).length, 0, 'Slice drawer closed on Back');
+
+    await act(async () => {
+      probe.current.back();
+      await flushMicrotasks();
+    });
+    assert.equal(probe.current.path, '/p/proj-1/roadmap');
 
     await act(async () => {
       probe.current.back();
@@ -1089,7 +1102,7 @@ suite('Shell React Router navigation, rail reorganization, drawers, and fallback
     });
     assert.deepEqual(
       railButtonsIn('project').map((b) => b.findAll((c) => c.className === 'rl-rb-l')[0]?.textContent),
-      ['Lead', 'App Preview', 'Roadmap', 'Board', 'Knowledge', 'Git', 'Project Settings'],
+      ['Lead', 'App Preview', 'Roadmap', 'Knowledge', 'Git', 'Project Settings'],
     );
     assert.equal(container.findAll((n) => n.className.includes('rl-switch-name') || n.textContent.includes('Second')).length > 0, true);
 

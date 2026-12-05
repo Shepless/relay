@@ -25,7 +25,7 @@ import { useTeam } from '../team/TeamTab';
 import { ClockProvider } from '../ui';
 import { AgentList, AgentSide, CommitSide, EarlierChats, FileModal, GlobalSettingsSection, GitSection, MilestonePage, ProjectSettingsSection, Suggestions, TopicList, topicStanding } from './Sections';
 import { NeedPage, Num, SliceCard, SlicePage, useSlice, type SliceActions } from './Slices';
-import { About, Hint, PaneBar, SegControl, SlideOver, Spinner, openDetail, type DetailTarget } from '../kit';
+import { About, Hint, PaneBar, SlideOver, Spinner, openDetail, type DetailTarget } from '../kit';
 import type { BoardOutcome } from './Board';
 import { ActionCards, homeActions, ProjectMark, questionOf, sentKeyOf } from './Home';
 import { ProjectPage } from './Project';
@@ -60,8 +60,7 @@ const RunView = lazy(() => import(/* webpackChunkName: "run-view" */ '../board/R
 const TopicEditor = lazy(() => import(/* webpackChunkName: "topic-editor" */ '../cockpit/TopicEditor').then((m) => ({ default: m.TopicEditor })));
 const AgentEditor = lazy(() => import(/* webpackChunkName: "agent-editor" */ '../team/AgentEditor').then((m) => ({ default: m.AgentEditor })));
 const TeamMap = lazy(() => import(/* webpackChunkName: "team-map" */ '../team/TeamMap').then((m) => ({ default: m.TeamMap })));
-const RoadmapMap = lazy(() => import(/* webpackChunkName: "roadmap" */ './Roadmap').then((m) => ({ default: m.RoadmapMap })));
-const Board = lazy(() => import(/* webpackChunkName: "board" */ './Board').then((m) => ({ default: m.Board })));
+const RoadmapPage = lazy(() => import(/* webpackChunkName: "roadmap" */ '../roadmap/RoadmapPage').then((m) => ({ default: m.RoadmapPage })));
 const AddProjectModal = lazy(() => import(/* webpackChunkName: "add-project-modal" */ './AddProjectModal').then((m) => ({ default: m.AddProjectModal })));
 const HostTerminalPage = lazy(() => import(/* webpackChunkName: "host-terminal" */ './HostTerminal').then((m) => ({ default: m.HostTerminalPage })));
 import { agentsAsking, chatsAtWork, needsCount, needsOf } from '../../../src/shared/needs';
@@ -180,29 +179,6 @@ export function RelayRoot(props: RootProps) {
   return <MemoryRouter initialEntries={[initial]}>{content}</MemoryRouter>;
 }
 
-/**
- * Which finished milestones are unfolded on the Roadmap, by project, for as long as the window is open: the window's
- * own memory for the session (it outlives going to another project and back), never the store.
- */
-const UNFOLDED = {
-  key: (project: string) => `relay.roadmap.unfolded:${project}`,
-  get(project: string): ReadonlySet<string> {
-    try {
-      const kept = JSON.parse(sessionStorage.getItem(this.key(project)) ?? '[]') as unknown;
-      return new Set(Array.isArray(kept) ? kept.filter((id): id is string => typeof id === 'string') : []);
-    } catch {
-      return new Set();
-    }
-  },
-  set(project: string, ids: ReadonlySet<string>): void {
-    try {
-      sessionStorage.setItem(this.key(project), JSON.stringify([...ids]));
-    } catch {
-      // (a window with no storage of its own: it is remembered while this page is shown)
-    }
-  },
-};
-
 function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootProps) {
   const every = everyProject === true;
   const isInApp = inApp();
@@ -268,17 +244,11 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const [railWide, setRailWide] = useState(() => readBoolStorage(RAIL_WIDE_KEY, false));
   const [stripOpen, setStripOpen] = useState(() => readBoolStorage('relay.leadStrip', true));
   const [mobileSheet, setMobileSheet] = useState<'more' | 'switch' | null>(null);
-  const [lastPlanSection, setLastPlanSection] = useState<'board' | 'roadmap'>('board');
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   // Removing a project (B): the drawer, for this project or one picked from the project menu's "…"
   const [removing, setRemoving] = useState<string | null>(null);
   // "Earlier chats", at the head of the Lead conversation: the old chats, in the panel over the page's right
   const [earlier, setEarlier] = useState(false);
-  useEffect(() => {
-    if (isProject && (route.section === 'board' || route.section === 'roadmap')) {
-      setLastPlanSection(route.section);
-    }
-  }, [isProject, route.kind === 'project' ? route.section : undefined]);
   useEffect(() => {
     setStripOpen(readBoolStorage(activeProjectId ? `relay.leadStrip:${activeProjectId}` : 'relay.leadStrip', true));
   }, [activeProjectId]);
@@ -557,11 +527,6 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     [navigateToRoute],
   );
 
-  // The Roadmap's finished milestones the owner unfolded: kept per project for the session
-  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => UNFOLDED.get(activeProjectId ?? ''));
-  const unfold = useCallback((id: string, open: boolean) => setUnfolded((was) => new Set(open ? [...was, id] : [...was].filter((one) => one !== id))), []);
-  useEffect(() => setUnfolded(UNFOLDED.get(activeProjectId ?? '')), [activeProjectId]);
-  useEffect(() => UNFOLDED.set(activeProjectId ?? '', unfolded), [activeProjectId, unfolded]);
 
   const openFileDrawer = useCallback(
     (path: string, from?: { cwd?: string; line?: number; sessionId?: string; tab?: 'file' | 'history' }) => {
@@ -1357,28 +1322,6 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
           />
         );
       case 'roadmap':
-        if (!plan.plan) {
-          return <p className="rl-muted rl-mid">Loading…</p>;
-        }
-        if (!plan.plan.milestones.length) {
-          return (
-            <div className="rl-canvas-empty">
-              <NoRoadmap planning={plan.plan.planning} onPlan={plan.actions.planRoadmap} onChat={showChat} />
-            </div>
-          );
-        }
-        return (
-          <RoadmapMap
-            milestones={plan.plan.milestones}
-            entries={entries}
-            selected={panelOf?.kind === 'slice' ? { kind: 'slice', specPath: panelOf.specPath } : panelOf?.kind === 'milestone' ? { kind: 'milestone', id: panelOf.id } : undefined}
-            onSlice={(specPath) => openDrawer({ kind: 'slice', specPath, tab: 'overview' })}
-            onMilestone={(id) => openDrawer({ kind: 'milestone', id })}
-            covered={panelOf ? Math.min(560, width * 0.94) : 0}
-            unfolded={unfolded}
-            onUnfold={unfold}
-          />
-        );
       case 'board':
         if (!plan.plan) {
           return <p className="rl-muted rl-mid">Loading…</p>;
@@ -1391,17 +1334,25 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
           );
         }
         return (
-          <Board
+          <RoadmapPage
+            projectId={pid}
+            tab={route.section}
+            milestoneId={route.section === 'roadmap' ? route.milestone : undefined}
             milestones={plan.plan.milestones}
             entries={entries}
-            selected={panelOf?.kind === 'slice' ? panelOf.specPath : undefined}
-            act={{
+            selectedSlice={panelOf?.kind === 'slice' ? panelOf.specPath : undefined}
+            actions={planActions}
+            more={roadmap}
+            board={{
               build: (specPath) => bridge.host('host.plan.buildWhenReady', { specPath }).then((answer) => (feedback.tell(answer, answer.ok && answer.value.queued ? 'Queued: it starts by itself as soon as it can.' : 'Building.'), moveOutcome(answer, answer.ok && answer.value.queued))),
               stop: (specPath) => bridge.host('host.plan.stop', { specPath }).then((answer) => (feedback.tell(answer, 'Stopped. Its work is kept; building it again carries on from there.'), moveOutcome(answer))),
               retry: (specPath) => bridge.host('host.plan.retry', { specPath }).then((answer) => (feedback.tell(answer, 'Trying again.'), moveOutcome(answer))),
               refuse: (why) => feedback.fail(why),
               open: (specPath) => openDrawer({ kind: 'slice', specPath, tab: 'overview' }),
             }}
+            onTab={(tab) => navigateToRoute({ kind: 'project', projectId: pid, section: tab })}
+            onMilestone={(id) => navigateToRoute(id ? { kind: 'project', projectId: pid, section: 'roadmap', milestone: id } : { kind: 'project', projectId: pid, section: 'roadmap' })}
+            onSlice={(specPath) => openDrawer({ kind: 'slice', specPath, tab: 'overview' })}
           />
         );
       case 'knowledge':
@@ -1719,17 +1670,6 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     >
       <header className="k-pagebar">
         {isOver ? back('Back') : narrow && hasList && inListDetail ? back('Back to the list') : null}
-        {narrow && isProject && (route.section === 'board' || route.section === 'roadmap') ? (
-          <SegControl<'board' | 'roadmap'>
-            label="Plan view"
-            value={route.section}
-            options={[
-              { value: 'board', label: 'Board' },
-              { value: 'roadmap', label: 'Roadmap' },
-            ]}
-            onChange={(next) => navigateToRoute({ kind: 'project', projectId: route.projectId, section: next })}
-          />
-        ) : null}
         <div className="k-pagebar-title" ref={setTitleSlot} />
         <div className="k-pagebar-do" ref={setActionsSlot} />
       </header>
@@ -1866,11 +1806,9 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
               ? 'Needs you'
               : route.section === 'preview'
                 ? 'App Preview'
-                : route.section === 'roadmap'
+                : route.section === 'roadmap' || route.section === 'board'
                   ? 'Roadmap'
-                  : route.section === 'board'
-                    ? 'Board'
-                    : route.section === 'knowledge'
+                  : route.section === 'knowledge'
                       ? 'Knowledge'
                       : route.section === 'git'
                         ? 'Git'
@@ -2135,12 +2073,11 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
                   navigateToRoute({ kind: 'all' });
                   return;
                 }
-                const nextPlan = isProject && route.section === 'board' ? 'roadmap' : isProject && route.section === 'roadmap' ? 'board' : lastPlanSection;
-                navigateToRoute({ kind: 'project', projectId: targetProjectId, section: nextPlan });
+                navigateToRoute({ kind: 'project', projectId: targetProjectId, section: 'roadmap' });
               }}
             >
               <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.board}</svg>
-              <span>Plan</span>
+              <span>Roadmap</span>
             </button>
             <button
               type="button"
@@ -2475,7 +2412,8 @@ export function commandsOf(input: {
 }): Command[] {
   const pid = input.projectId ?? 'default';
   const inAll = Boolean(input.sections);
-  const sectionList = SECTIONS.filter(([id]) => !input.sections || input.sections.includes(id));
+  // (the Board is a tab of the Roadmap, not on the rail: ⌘K still goes straight to it, after the Roadmap)
+  const sectionList = SECTIONS.filter(([id]) => !input.sections || input.sections.includes(id)).flatMap((one): [Section, string][] => (one[0] === 'roadmap' ? [one, ['board', 'Board']] : [one]));
   return [
     ...input.entries
       .filter((entry) => entry.group === 'needs' || entry.group === 'active' || entry.group === 'next')

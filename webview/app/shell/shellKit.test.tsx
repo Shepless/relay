@@ -185,7 +185,7 @@ suite('Spatial Focus kit primitives, responsive desktop/mobile frame, and Esc la
       assert.ok(dom.container.querySelector('[aria-label="Search"]'), 'search button in mobile header');
 
       const dockBtns = dom.container.findAll((n) => n.className.split(/\s+/).includes('sf-dk'));
-      assert.deepEqual(dockBtns.map((b) => b.findAll((c) => c.tagName === 'SPAN' && !c.className)[0]?.textContent), ['Lead', 'Needs', 'Plan', 'More']);
+      assert.deepEqual(dockBtns.map((b) => b.findAll((c) => c.tagName === 'SPAN' && !c.className)[0]?.textContent), ['Lead', 'Needs', 'Roadmap', 'More']);
       assert.ok(dockBtns[1].querySelector('.sf-bdg'), 'Needs tab has badge');
 
       // Esc order with FileModal + More sheet + ⌘K open at once: ⌘K -> sheet -> file viewer
@@ -218,13 +218,23 @@ suite('Spatial Focus kit primitives, responsive desktop/mobile frame, and Esc la
       });
       assert.ok(!dom.container.querySelector('.k-fmodal'), '3rd Esc closed FileModal');
 
-      // Tap Plan -> Board, then tap Plan again -> Roadmap (with Board/Roadmap segmented control in page bar)
+      // Tap Roadmap -> the Roadmap page, with its Milestones · Board tabs (no Board ⇄ Roadmap switch in the page bar);
+      // its Board tab opens the Board, and Roadmap in the dock again returns to Milestones
+      const pageTabs = () => dom.container.findAll((n) => n.getAttribute('role') === 'tab');
       await act(async () => {
         click(dockBtns[2]);
         await flush();
       });
+      assert.equal(currentPath, '/p/p1/roadmap');
+      assert.equal(dockBtns[2].getAttribute('aria-current'), 'page', 'the dock marks Roadmap');
+      assert.deepEqual(pageTabs().map((n) => `${n.textContent}${n.getAttribute('aria-selected') === 'true' ? '*' : ''}`), ['Milestones*', 'Board']);
+      assert.ok(!dom.container.querySelector('.k-pagebar .k-seg'), 'no Board/Roadmap segmented control in the mobile page bar');
+      await act(async () => {
+        click(pageTabs()[1]);
+        await flush();
+      });
       assert.equal(currentPath, '/p/p1/board');
-      assert.ok(dom.container.querySelector('.k-seg'), 'Board/Roadmap segmented control in mobile page bar');
+      assert.equal(dockBtns[2].getAttribute('aria-current'), 'page', 'the Board tab is still the Roadmap in the dock');
       await act(async () => {
         click(dockBtns[2]);
         await flush();

@@ -206,6 +206,37 @@ suite('Route and navigation smoke: every page and overlay opens and goes Back cl
     assertNoErrors('/efficiency on a phone');
   });
 
+  test('one Roadmap page: the rail has Roadmap and no Board; /roadmap opens Milestones and /board the Board tab (page-tabs)', async () => {
+    await mount(`/p/${PROJECT}/roadmap`);
+    const rail = (label: string) => dom.container.findAll((node) => node.tagName === 'BUTTON' && node.className.includes('rl-rb') && node.findAll((c) => c.className === 'rl-rb-l')[0]?.textContent === label);
+    assert.ok(rail('Roadmap').length, 'the rail has Roadmap');
+    assert.equal(rail('Board').length, 0, 'the rail has no Board button');
+    const tabs = () => dom.container.findAll((node) => node.getAttribute('role') === 'tab').map((node) => `${node.textContent}${node.getAttribute('aria-selected') === 'true' ? '*' : ''}`);
+    assert.deepEqual(tabs(), ['Milestones*', 'Board']);
+    await step(() => click(dom.container.findAll((node) => node.getAttribute('role') === 'tab' && node.textContent === 'Board')[0]));
+    assert.equal(here(), `/p/${PROJECT}/board`);
+    assert.deepEqual(tabs(), ['Milestones', 'Board*']);
+    assert.ok(dom.container.findAll((node) => node.className.split(/\s+/).includes('k-bcol')).length > 0, 'the Board tab shows its columns');
+    await step(() => probe.current?.back());
+    assert.equal(here(), `/p/${PROJECT}/roadmap`);
+    assertNoErrors('the Roadmap page');
+  });
+
+  test('with no milestone in the address the default one shows and the address stays; choosing one puts it in the address (page-select)', async () => {
+    await mount(`/p/${PROJECT}/roadmap`);
+    assert.equal(here(), `/p/${PROJECT}/roadmap`, 'the address did not change');
+    assert.ok(dom.container.findAll((node) => node.className === 'k-heading' && node.textContent === 'Foundation').length, 'the default milestone is shown on the right');
+    const row = dom.container.findAll((node) => node.className === 'k-ld-row' && /Foundation/.test(node.getAttribute('aria-label') ?? ''))[0];
+    assert.ok(row, 'the list has the milestone');
+    await step(() => click(row));
+    assert.equal(here(), `/p/${PROJECT}/roadmap/v1`);
+    const item = dom.container.findAll((node) => node.className === 'mi-row')[0];
+    assert.ok(item, 'the right pane lists the milestone\'s items');
+    await step(() => click(item));
+    assert.match(here(), /^\/p\/p1\/roadmap\/v1\?slice=/, 'a slice row opens the slice drawer');
+    assertNoErrors('choosing a milestone');
+  });
+
   test('?need opens from a Needs card, ✕ closes it back to Needs, and Back/Forward reopen and close it (overlays-and-back)', async () => {
     const page = `/p/${PROJECT}/needs`;
     await mount(page);
