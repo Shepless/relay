@@ -13,7 +13,14 @@ import * as path from 'node:path';
  *    KIT_BASELINE=write to shrink the list.
  */
 const root = path.resolve(__dirname, '..', '..', '..', '..', '..');
-const read = (file: string) => fs.readFileSync(path.join(root, 'webview', 'app', file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { styleFiles } = require(path.join(root, 'scripts', 'app-styles.cjs')) as { styleFiles(root: string): { theme: string; screens: string[]; kit: string[] } };
+const files = styleFiles(root);
+const readFile = (file: string) => fs.readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const readAll = (list: string[]) => list.map(readFile).join('\n');
+const theme = readFile(files.theme);
+const kitCss = readAll(files.kit);
+const appCss = readAll(files.screens);
 const baselinePath = path.join(root, 'webview', 'app', 'kit', 'baseline.json');
 
 /** Kinds of piece the kit owns: a class with one of these names is a piece of its own. */
@@ -65,8 +72,8 @@ suite('The kit: one look for every piece', () => {
   // (a block left open makes the browser read every rule after it as nested inside it: 2.1.2's chat card lost its
   // border, and the add-a-project styles applied only inside a chat card)
   test('every block in the app\'s stylesheets is closed', () => {
-    for (const file of [path.join('kit', 'kit.css'), 'app.css', 'theme.css']) {
-      assert.equal(unbalanced(read(file)), null, `${file}: ${unbalanced(read(file))}`);
+    for (const file of [files.theme, ...files.screens, ...files.kit]) {
+      assert.equal(unbalanced(readFile(file)), null, `${file}: ${unbalanced(readFile(file))}`);
     }
   });
 
@@ -74,7 +81,7 @@ suite('The kit: one look for every piece', () => {
   // topic's files, so each took the others' rules: a topic's lists lost their bullets and its text turned green mono,
   // and the changed-files rows were laid out in two columns)
   test('the changed-files card, the chat\'s folded changes and a topic\'s files each have a class of their own', () => {
-    const css = read(path.join('kit', 'kit.css'));
+    const css = kitCss;
     const selectors = (name: string) => [...css.matchAll(/([^{}]+)\{/g)].flatMap((match) => match[1].split(',').map((one) => one.trim())).filter((one) => new RegExp(`\\.${name}(?![\\w-])`).test(one));
     assert.deepEqual(selectors('k-files'), ['.k-files'], 'only the changed-files card is .k-files');
     assert.ok(selectors('k-edited').includes('.k-edited li span'), 'the chat\'s folded changes are .k-edited');
@@ -83,9 +90,8 @@ suite('The kit: one look for every piece', () => {
 
   // (each of these was seen wrong on screen, 2026-11-30)
   test('pieces line up: a question\'s Dismiss has a strip of its own, a row\'s title ellipsises and its time sits by it, the Board\'s headers are one height, the list\'s bar is level with the page\'s', () => {
-    const kit = read(path.join('kit', 'kit.css'));
-    const app = read('app.css');
-    const theme = read('theme.css');
+    const kit = kitCss;
+    const app = appCss;
     // (Dismiss, a small button, was drawn over the question's second line)
     assert.match(rule(kit, '.k-btn-sm'), /min-height: 24px;/);
     assert.match(rule(kit, '.q-card'), /padding-bottom: calc\(var\(--k-s-3\) \+ 24px \+ var\(--k-s-1\)\);/);
@@ -131,7 +137,7 @@ suite('The kit: one look for every piece', () => {
   });
 
   test('the kit\'s own styles take every corner, text size and colour from its tokens', () => {
-    const css = read(path.join('kit', 'kit.css'));
+    const css = kitCss;
     const rules = css.slice(css.indexOf('}', css.indexOf(':root')) + 1);
     const { radius, text } = measure(rules);
     assert.deepEqual([radius, text], [{}, {}], 'a corner or a text size written by hand in kit.css: use a --k-r-* or --k-t-* token');
@@ -139,7 +145,7 @@ suite('The kit: one look for every piece', () => {
   });
 
   test('the screens add no piece of their own, and no new corner or text size', () => {
-    const now = measure(read('app.css'));
+    const now = measure(appCss);
     if (process.env.KIT_BASELINE === 'write') {
       fs.writeFileSync(baselinePath, `${JSON.stringify(now, null, 2)}\n`);
     }
