@@ -3,25 +3,23 @@ import * as nodePath from 'node:path';
 import { makeBranch } from '../host/projectSetup';
 import { withCheckCommand } from '../runtime/checks/projectCheck';
 import type { RelayActions } from '../runtime/orchestration/relayActions';
-import { dryRunSaid, validateRegistryRecipe } from '../runtime/release/recipe';
 import { recordsRoot } from '../runtime/records';
-import { loadWorkspaceRoadmap } from '../roadmap/Roadmap';
 import type { Runtime } from '../runtime/Runtime';
 import type { AgentEdit, AgentSave, EditScope, Team, TeamAgent } from '../shared/contracts/team';
 import type { Subscription } from '../shared/contracts/subscriptions';
 import { CHANGED_NOTICE, changeSaid, type RelayChange } from '../shared/relayChanged';
-import { chatTitle } from '../shared/title';
 import { createArea, type KnowledgeArea } from '../team/Knowledge';
 import { projectAreas } from '../team/AgentKnowledge';
 import { relayDir } from '../utils/RelayHome';
 import type { TopicSettings } from '../team/TopicEdit';
 import type { createPlan } from './PlanService';
-import { limitSaid } from './leadUsage';
-import { removalDetail } from './subscriptions';
 import { listenForCards, putCard, type PutCard } from './leadCards';
-import { names, refused, said, type LeadParts, type LeadShared } from './leadTypes';
+import { refused, said, type LeadParts, type LeadShared } from './leadTypes';
 import { agentActions } from './leadAgents';
 import { topicActions } from './leadTopics';
+import { chatActions } from './leadChats';
+import { setupActions } from './leadSetup';
+import { planActions } from './leadPlanActs';
 
 export type { LeadParts, LeadShared } from './leadTypes';
 export { cardWaits, doStep, listenForCards, putCard, type OwnerCard, type PutCard, type Step } from './leadCards';
@@ -63,264 +61,13 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
   const card = putCard(shared);
   listenForCards(shared);
 
-  /**
-   * The project's chats Lead manages: those in its folder, and the helpers of Lead's own chats and of the project's
-   * slice jobs (a helper works in a copy of its own, so its folder is not the project's), each with who started it.
-   */
-  const chatsOf = (lead?: string) => {
-    const root = rootOf();
-    const every = runtime.journal.listSessions();
-    const byId = new Map(every.map((session) => [session.id, session]));
-    const own = every.filter((session) => session.dispatchId === null && (!root || !session.cwd || nodePath.resolve(session.cwd) === nodePath.resolve(root) || session.cwd.startsWith(root + nodePath.sep)));
-    const mine = new Set(own.map((session) => session.id));
-    /** Who started a helper: the chat it helps (its parent, or its job's chat in charge), and the slice that job builds. */
-    const startedBy = (session: (typeof every)[number]) => {
-      const dispatch = session.dispatchId ? runtime.orchestration.getDispatch(session.dispatchId) : undefined;
-      const task = dispatch && runtime.orchestration.getTask(dispatch.taskId);
-      const run = task && runtime.orchestration.getRun(task.runId);
-      const parent = byId.get(session.parentSessionId ?? run?.coordinatorSessionId ?? '');
-      return { parent, specPath: run?.specPath ?? null };
-    };
-    const helpers = every
-      .filter((session) => !mine.has(session.id) && (session.dispatchId !== null || session.parentSessionId !== null))
-      .flatMap((session) => {
-        const { parent, specPath } = startedBy(session);
-        // (Lead's own chats are those with Lead, or the one it is in)
-        const ofLead = !!parent && mine.has(parent.id) && (parent.agentName === leadName(lead) || parent.id === lead);
-        return ofLead || specPath ? [{ ...session, startedBy: specPath ? `the job building ${nodePath.basename(specPath)}` : `${parent?.agentName ?? 'an agent'} in "${parent ? titleOf(parent) : ''}"` }] : [];
-      });
-    return [...own.map((session) => ({ ...session, startedBy: undefined as string | undefined })), ...helpers];
-  };
-  const leadName = (lead?: string) => (lead ? (runtime.journal.getSession(lead)?.agentName ?? 'Lead') : 'Lead');
-  const titleOf = (session: { id: string; agentName: string; runner: Record<string, unknown> | null }) => chatTitle(session) ?? `${session.agentName}'s chat`;
-
   return {
     card,
     ...agentActions(shared, card),
 
     ...topicActions(shared, card),
 
-    async releaseRecipe(who, input) {
-      const root = rootOf();
-      if (!root) {
-        return refused('no project folder is open');
-      }
-      const found = await runtime.request('release.recipe', { project: root });
-      const suggestion = found.ok ? found.value.suggestion : null;
-      let recipe:
-        | { kind: 'tag' }
-        | { kind: 'none' }
-        | { kind: 'command'; command: string }
-        | { kind: 'registry'; registry: string; image: string; dockerfile?: string }
-        | undefined;
-      if (input.how === 'found') {
-        recipe = suggestion?.recipe;
-        if (!recipe) {
-          return refused('Relay found no way of releasing in the project (no release script, no version tags): give tag, command, registry or none');
-        }
-      } else if (input.how === 'tag') {
-        recipe = { kind: 'tag' };
-      } else if (input.how === 'none') {
-        recipe = { kind: 'none' };
-      } else if (input.how === 'registry') {
-        const checked = validateRegistryRecipe(root, {
-          registry: input.registry?.trim() || process.env.RELAY_REGISTRY,
-          image: input.image,
-          dockerfile: input.dockerfile,
-        });
-        if ('problem' in checked) {
-          return refused(checked.problem);
-        }
-        recipe = checked.recipe;
-      } else {
-        if (!input.command?.trim()) {
-          return refused('give the command that releases it (command)');
-        }
-        recipe = { kind: 'command', command: input.command.trim() };
-      }
-      const saved = await runtime.request('release.saveRecipe', { project: root, recipe, from: input.how === 'found' && suggestion ? suggestion.why : `${who.agent} set it` });
-      if (!saved.ok) {
-        return refused('how it is released could not be saved');
-      }
-      const how =
-        recipe.kind === 'none'
-          ? 'it is not released'
-          : recipe.kind === 'tag'
-            ? 'by tagging the version and pushing'
-            : recipe.kind === 'registry'
-              ? `by tagging and publishing to \`${recipe.registry}/${recipe.image}\``
-              : `with \`${recipe.command}\``;
-      return said(`${tell(who.sessionId, { kind: 'release_recipe', how })} ${dryRunSaid(saved.value.proved)} Nothing was published.`);
-    },
-
-    async chats(who, input) {
-      const all = chatsOf(who.sessionId);
-      if (input.do === 'list') {
-        const rows = all.filter((session) => session.id !== who.sessionId);
-        return said(rows.length ? rows.map((session) => `- ${session.id}: "${titleOf(session)}" with ${session.agentName}, ${session.state}${session.runner?.done ? ', done' : ''}${session.startedBy ? `, a helper started by ${session.startedBy}` : ''}`).join('\n') : 'There are no other chats in this project.');
-      }
-      if (input.do === 'stop_run') {
-        if (!input.run) {
-          return refused('say which run to stop (run)');
-        }
-        const problem = await request('run.stop', { runId: input.run });
-        return problem ? refused(problem) : said(tell(who.sessionId, { kind: 'chat', title: input.run, did: 'stopped every agent of the job behind' }));
-      }
-      const wanted = input.chats ?? [];
-      if (!wanted.length) {
-        return refused('say which chats, by their ids as list gives them (chats)');
-      }
-      const picked = wanted.map((id) => all.find((session) => session.id === id || titleOf(session).toLowerCase() === id.trim().toLowerCase()));
-      const missing = wanted.filter((_id, index) => !picked[index]);
-      if (missing.length) {
-        return refused(`there is no chat ${names(missing)} in this project. Use list to see them`);
-      }
-      const chats = picked as NonNullable<(typeof picked)[number]>[];
-      if (chats.some((session) => session.id === who.sessionId) && input.do !== 'read') {
-        return refused('that is this chat, your own: it is not changed from inside it');
-      }
-      if (input.do === 'read') {
-        const items = runtime.journal.listItems(chats[0].id).filter((item) => (item.kind === 'user_message' || item.kind === 'assistant_message') && !item.hidden).slice(-12);
-        return said(items.length ? items.map((item) => `${item.kind === 'user_message' ? String(item.payload.from ?? 'The user') : chats[0].agentName}: ${String(item.payload.text ?? '').slice(0, 1500)}`).join('\n\n') : 'Nothing has been said in it yet.');
-      }
-      if (input.do === 'delete') {
-        const one = chats.length === 1;
-        const titles = names(chats.map((session) => `"${titleOf(session)}"`));
-        return card(who, { steps: chats.map((session) => ({ do: 'chat_delete', sessionId: session.id })), what: `delete the chat${one ? '' : 's'} ${titles}`, did: `The chat${one ? '' : 's'} ${titles} ${one ? 'is' : 'are'} deleted`, yes: 'Delete', no: 'Keep' }, `Delete the chat${one ? '' : 's'} ${titles}? Their messages and the records of their jobs go; your files are not touched.`);
-      }
-      if (input.do === 'undo') {
-        if (!input.path) {
-          return refused('say which file to put back (path)');
-        }
-        return card(who, { steps: chats.map((session) => ({ do: 'chat_undo', sessionId: session.id, path: input.path as string })), what: `undo the changes ${titleOf(chats[0])} made to ${input.path}`, did: `${input.path} is back as it was before that chat changed it`, yes: 'Undo them', no: 'Keep them' }, `Undo the changes the chat "${titleOf(chats[0])}" made to ${input.path}? This cannot be undone.`);
-      }
-      const did: string[] = [];
-      for (const session of chats) {
-        const title = titleOf(session);
-        let problem: string | null = null;
-        let line = '';
-        let to: string | undefined;
-        switch (input.do) {
-          case 'stop':
-            problem = await request('session.stop', { sessionId: session.id });
-            line = 'stopped';
-            break;
-          case 'steer':
-          case 'tell': {
-            if (!input.text?.trim()) {
-              return refused('say what to tell it (text)');
-            }
-            if (input.do === 'steer') {
-              await request('session.stop', { sessionId: session.id });
-            }
-            if (!runtime.sessions.isLive(session.id)) {
-              const resumed = await runtime.sessions.resume(session.id);
-              problem = resumed.ok ? null : (resumed.detail ?? 'it could not be started again');
-            }
-            const sent = problem ? undefined : runtime.sessions.send(session.id, { source: 'system', from: who.agent, text: input.text.trim() });
-            problem = problem ?? (sent && !sent.ok ? (sent.detail ?? 'the message could not be sent') : null);
-            line = input.do === 'steer' ? 'stopped and redirected' : 'wrote in';
-            break;
-          }
-          case 'fresh':
-            problem = await request('session.fresh', { sessionId: session.id });
-            line = 'started fresh';
-            break;
-          case 'move':
-            if (!input.runner) {
-              return refused('say which AI tool to move it to (runner), and the model if not its usual one');
-            }
-            problem = await request('session.move', { sessionId: session.id, runner: input.runner, ...(input.model ? { model: input.model } : {}) });
-            line = 'moved';
-            to = `${input.runner}${input.model ? ` · ${input.model}` : ''}`;
-            break;
-          case 'option':
-            if (!input.option || input.value === undefined) {
-              return refused('say which of its picker\'s options (option, as "model" or "effort") and to what (value)');
-            }
-            problem = await request('session.setOption', { sessionId: session.id, optionId: input.option, value: input.value });
-            line = `set ${input.option} to ${input.value} in`;
-            break;
-          case 'title':
-            problem = await request('session.setTitle', { sessionId: session.id, title: input.text ?? '' });
-            line = 'renamed';
-            to = `"${input.text ?? ''}"`;
-            break;
-          case 'done':
-          case 'reopen':
-            problem = await request('session.setDone', { sessionId: session.id, done: input.do === 'done' });
-            line = input.do === 'done' ? 'marked done' : 'opened again';
-            break;
-          case 'close':
-            problem = await request('session.close', { sessionId: session.id });
-            line = 'closed';
-            break;
-          case 'resume':
-            problem = await request('session.resume', { sessionId: session.id });
-            line = 'started again';
-            break;
-          case 'continue':
-            problem = await request('session.continue', { sessionId: session.id });
-            line = 'let the waiting messages run in';
-            break;
-          case 'keep':
-            problem = await request('session.keep', { sessionId: session.id, ...(input.path ? { path: input.path } : {}) });
-            line = `kept the changes${input.path ? ` to ${input.path}` : ''} of`;
-            break;
-        }
-        if (problem) {
-          return refused(`${did.length ? `${names(did)} went through, but ` : ''}"${title}": ${problem}`);
-        }
-        did.push(tell(who.sessionId, { kind: 'chat', title, did: line, ...(to ? { to } : {}) }));
-      }
-      return said(did.join(' '));
-    },
-
-    async dismissNeed(who, input) {
-      const session = chatsOf(who.sessionId).find((one) => one.id === input.chat || titleOf(one).toLowerCase() === input.chat.trim().toLowerCase());
-      if (!session) {
-        return refused(`there is no chat ${input.chat} in this project. Use chat_manage's list to see them`);
-      }
-      const done = runtime.dismissNeed({ sessionId: session.id, ...(input.question ? { questionId: input.question } : {}) }, 'lead');
-      return done.ok ? said(tell(who.sessionId, { kind: 'chat', title: titleOf(session), did: 'dismissed the problem card of' })) : refused(done.detail ?? 'it could not be dismissed');
-    },
-
-    async aiTools(who, input) {
-      if (!parts?.subs) {
-        return refused('the AI tools cannot be reached from a chat here');
-      }
-      const tools = parts.subs.list();
-      if (input.do === 'list') {
-        return said(tools.length
-          ? tools.map((tool) => `- ${tool.name} (${tool.kind}): ${tool.version.current ?? tool.version.kind}${tool.version.available ? `, ${tool.version.available} available` : ''}; ${tool.working} at work; ${tool.models.length ? `models ${names(tool.models.map((model) => model.id))}` : `models ${tool.modelsState}`}${tool.limits.length ? `; usage ${tool.limits.map((limit) => limitSaid(limit)).join(', ')}` : ''}`).join('\n')
-          : 'No AI tool is set up.');
-      }
-      if (input.do === 'refresh_usage' || input.do === 'carry_on') {
-        if (input.do === 'refresh_usage') {
-          const problem = await request('usage.refresh', input.name ? { runnerKind: tools.find((tool) => tool.name === input.name)?.kind ?? input.name } : {});
-          return problem ? refused(problem) : said('Usage is read again; list shows it.');
-        }
-        const answer = await runtime.request('usage.carryOn', input.name ? { runnerKind: tools.find((tool) => tool.name === input.name)?.kind ?? input.name } : {});
-        if (!answer.ok) {
-          return refused(answer.error.issues[0] || 'they could not be carried on');
-        }
-        return said(tell(who.sessionId, { kind: 'ai_tool', did: `carried on ${answer.value.carriedOn} chat${answer.value.carriedOn === 1 ? '' : 's'} a usage limit had stopped` }));
-      }
-      if (input.do === 'read_models') {
-        void parts.subs.readModels(input.name).catch(() => undefined);
-        return said('Their models are being read again; list shows them in a moment.');
-      }
-      const tool = tools.find((candidate) => candidate.name === input.name);
-      if (!tool) {
-        return refused(`there is no AI tool "${input.name ?? ''}". Set up: ${names(tools.map((candidate) => candidate.name)) || 'none'}`);
-      }
-      if (input.do === 'update') {
-        void parts.subs.update(tool.name, input.version).catch(() => undefined);
-        return said(`${tell(who.sessionId, { kind: 'ai_tool', did: `is trying ${tool.name} on ${input.version ?? tool.version.available ?? 'its listed version'}: it moves to it only if it starts` })} list says how it went in a minute.`);
-      }
-      // (what removing it means is the tiers whose pools name it, said as the Subscriptions tab says it)
-      return card(who, { steps: [{ do: 'tool_remove', name: tool.name }], what: `remove the AI tool ${tool.name}`, did: `${tool.name} is removed`, yes: 'Remove it', no: 'Keep it' }, `Remove the AI tool ${tool.name}? ${removalDetail(tool.tiers ?? [])}`);
-    },
+    ...setupActions(shared, card),
 
     async setup(who, input) {
       const root = rootOf();
@@ -394,150 +141,9 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
       return said(tell(who.sessionId, { kind: 'setup', did: input.do === 'not_now' ? `put Relay's note "${input.id}" away (not now)` : `pressed "${action}" on Relay's ${input.do === 'fix' ? 'set-up' : `note "${input.id}"`}` }));
     },
 
-    async gitTidy(who, input) {
-      const root = rootOf();
-      if (!root) {
-        return refused('no project folder is open');
-      }
-      if (input.do === 'drop_stash') {
-        if (!input.stash) {
-          return refused('say which put-aside changes to drop (stash), as git_status names them');
-        }
-        return card(who, { steps: [{ do: 'stash_drop', stash: input.stash }], what: `drop the changes Relay put aside as ${input.stash}`, did: `The changes put aside as ${input.stash} are dropped`, yes: 'Drop them', no: 'Keep them' }, `Drop the changes Relay put aside as ${input.stash}? They cannot be got back.`);
-      }
-      if (input.do === 'commit_first') {
-        if (!input.message?.trim()) {
-          return refused('give the commit message (message)');
-        }
-        return card(who, { steps: [{ do: 'commit', message: input.message.trim() }], what: `commit everything uncommitted in ${project()} as "${input.message.trim()}"`, did: `Everything uncommitted is committed as "${input.message.trim()}", and the merge that waited carries on`, yes: 'Commit them', no: 'Not now' }, `Commit everything uncommitted in ${project()} as "${input.message.trim()}", so the merge that waits can carry on?`);
-      }
-      if (!input.copy) {
-        return refused('say which copy to remove (copy), by its id or its branch');
-      }
-      const copy = (runtime.worktrees?.list() ?? []).find((one) => one.id === input.copy || one.branch === input.copy || one.path === input.copy);
-      if (!copy) {
-        return refused(`there is no copy "${input.copy}". Read git_status for the copies Relay made`);
-      }
-      const removed = await runtime.request('worktree.remove', { worktreeId: copy.id });
-      if (removed.ok) {
-        return said(tell(who.sessionId, { kind: 'setup', did: `removed the copy on ${copy.branch}, which held nothing that was not added` }));
-      }
-      return card(who, { steps: [{ do: 'copy_discard', worktreeId: copy.id }], what: `throw away the copy on ${copy.branch}, with work in it that was never added`, did: `The copy on ${copy.branch} is thrown away`, yes: 'Throw it away', no: 'Keep it' }, `The copy on ${copy.branch} still holds work that was never added to ${project()}. Throw it away? This cannot be undone.`);
-    },
-    async settleFailure(who, input) {
-      const what = input.action === 'switch' ? `switch ${project()} back to the branch it is built on, and try again` : `let Relay run the project's tests, and try again`;
-      const target = input.slice ?? input.milestone ?? '';
-      if (!target) {
-        return refused('say which slice or milestone');
-      }
-      const found = input.slice ? plan.get().milestones.flatMap((one) => one.slices).find((slice) => slice.specPath === input.slice || slice.specFile === input.slice) : undefined;
-      if (input.slice && !found) {
-        return refused(`${input.slice} is not a slice of this project's roadmap`);
-      }
-      return card(who, { steps: [{ do: 'settle', specPath: found?.specPath, milestoneId: input.milestone, action: input.action }], what, did: input.action === 'switch' ? `${project()} is back on its branch, and it is being tried again` : 'The tests may run, and it is being tried again', yes: input.action === 'switch' ? 'Switch back' : 'Allow them', no: 'Not now' }, `${what.charAt(0).toUpperCase()}${what.slice(1)}?`);
-    },
-    async removeProject(who, input) {
-      const root = rootOf();
-      if (!root || !parts?.host) {
-        return refused('this project cannot be removed from a chat here');
-      }
-      const name = nodePath.basename(root);
-      const work = { later: 'its unfinished work kept for later', merge: 'its unfinished work merged first', discard: 'its unfinished work thrown away' }[input.work];
-      const data = input.data === 'delete' ? "Relay's data for it permanently deleted (its chats, roadmap, records and backups cannot be got back)" : 'its chats, roadmap and records kept';
-      const what = `remove ${name} from Relay (${work}; ${data}; its folder is not touched)`;
-      return card(who, { steps: [{ do: 'project_remove', work: input.work, data: input.data, name }], what, did: `${name} is removed from Relay`, yes: input.data === 'delete' ? 'Remove and delete data' : 'Remove it', no: 'Keep it' }, `Remove ${name} from Relay? ${work.charAt(0).toUpperCase()}${work.slice(1)}; ${data}. Its folder is not touched.`);
-    },
+    ...chatActions(shared, card),
 
-    // ---- The roadmap: deleting is the owner's click on a card (never a window's dialog: with no window open it was
-    // cancelled at once, and Lead was told the owner refused; with one open and nobody at it, Lead's reply waited on it)
-    async removeSlice(who, input) {
-      const want = input.slice.replace(/\\/g, '/').replace(/^\.\//, '');
-      const milestone = plan.get().milestones.find((one) => one.slices.some((slice) => slice.specPath === want || slice.specFile === want));
-      const slice = milestone?.slices.find((one) => one.specPath === want) ?? milestone?.slices.find((one) => one.specFile === want);
-      if (!milestone || !slice) {
-        return refused(`${input.slice} is not a slice of this project's roadmap. Read roadmap_status for the slices there are.`);
-      }
-      const problem = plan.deleteSliceProblem(slice.specPath);
-      if (problem) {
-        return refused(problem);
-      }
-      const merged = runtime.sliceRecords.get(rootOf() ?? '', slice.specPath)?.state === 'done';
-      return card(who, { steps: [{ do: 'slice_delete', specPath: slice.specPath }], what: `delete the slice "${slice.title}" from ${project()}`, did: `The slice "${slice.title}" is deleted${merged ? ' (the work it merged stays in the project)' : ''}`, yes: 'Delete', no: 'Keep' }, `Delete the slice "${slice.title}"? Its plan file and its line in ${milestone.title} are removed.${merged ? ' The work it merged stays in your project.' : ''}`);
-    },
-    async removeMilestone(who, input) {
-      const milestones = plan.get().milestones;
-      const milestone = milestones.find((one) => one.id === input.id);
-      if (!milestone) {
-        return refused(`there is no milestone "${input.id}". Milestones: ${names(milestones.map((one) => one.id)) || 'none'}`);
-      }
-      const problem = plan.deleteMilestoneProblem(milestone.id);
-      if (problem) {
-        return refused(problem);
-      }
-      const count = `${milestone.slices.length} slice plan${milestone.slices.length === 1 ? '' : 's'}`;
-      return card(who, { steps: [{ do: 'milestone_delete', id: milestone.id }], what: `delete the milestone "${milestone.title}" from ${project()}`, did: `The milestone "${milestone.title}" is deleted (work already merged stays in the project)`, yes: 'Delete', no: 'Keep' }, `Delete the milestone "${milestone.title}"? Its entry in the roadmap and its ${count} are removed. Work already merged stays in your project.`);
-    },
-    async moveSlice(who, input) {
-      const root = rootOf();
-      const milestones = plan.get().milestones;
-      const from = milestones.find((one) => one.slices.some((slice) => slice.specPath === input.slice || slice.specFile === input.slice));
-      const slice = from?.slices.find((one) => one.specPath === input.slice || one.specFile === input.slice);
-      if (!root || !from || !slice) {
-        return refused(`${input.slice} is not a slice of this project's roadmap. Read roadmap_status for the slices there are.`);
-      }
-      const to = milestones.find((one) => one.id === input.to);
-      if (!to && !/^side[\s_-]?requests$/i.test(input.to)) {
-        return refused(`there is no milestone "${input.to}". Milestones: ${names(milestones.map((one) => one.id))}`);
-      }
-      if (to?.id === from.id) {
-        return refused(`it is in ${from.id} already: change its place with slice_save (after)`);
-      }
-      if (runtime.sliceRecords.get(root, slice.specPath)) {
-        return refused('it has been built, so moving it would lose its history: add a new slice in the other milestone that follows it instead');
-      }
-      const spec = plan.spec(slice.specPath) ?? '';
-      const body = spec.replace(/^﻿?---\r?\n[\s\S]*?\r?\n---[ \t]*\r?\n/, '').trim();
-      const lanes = loadWorkspaceRoadmap(root).milestones.flatMap((one) => one.slices).find((one) => one.specPath === slice.specPath)?.lanes ?? [];
-      const saved = await plan.saveSlice({ milestone: to?.id ?? input.to, title: slice.title, plan: body, lanes, ...(input.after ? { after: input.after } : {}) }, `${who.agent}, in the chat "${who.chat}"`);
-      if (saved.problem || !saved.specPath) {
-        return refused(saved.problem ?? 'it could not be added to the other milestone');
-      }
-      const gone = await plan.deleteSlice(slice.specPath, true);
-      if (gone) {
-        return refused(`it is in ${to?.id ?? input.to} now, but the old one could not be taken out of ${from.id}: ${gone}`);
-      }
-      return said(`${tell(who.sessionId, { kind: 'slice_moved', title: slice.title, to: to ? to.title : 'Side Requests' })} It is ${saved.specPath} now; slices of ${from.id} that needed it first no longer wait for it.`);
-    },
-
-    async runCommand(who, input) {
-      const command = input.command.trim();
-      const summary = input.summary.trim();
-      if (!command) {
-        return refused('give the command to run');
-      }
-      if (!summary) {
-        return refused('give a plain-English summary of what this command does');
-      }
-      const root = rootOf();
-      const cwd = input.cwd?.trim() ? nodePath.resolve(root ?? process.cwd(), input.cwd.trim()) : root;
-      if (!cwd || !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
-        return refused(`the folder ${input.cwd?.trim() || '(none)'} does not exist`);
-      }
-      const cleanSummary = summary.replace(/[.!\s]+$/, '');
-      const differentFolder = !!input.cwd?.trim() && (!root || nodePath.resolve(cwd) !== nodePath.resolve(root));
-      const inFolder = differentFolder ? `\nFolder: ${cwd}` : '';
-      return card(
-        who,
-        {
-          steps: [{ do: 'command', command, ...(input.cwd?.trim() ? { cwd } : {}) }],
-          what: `run \`${command}\``,
-          did: `Ran \`${command}\``,
-          yes: 'Run it',
-          no: "Don't run",
-        },
-        `${cleanSummary}?\n\n\`${command}\`${inFolder}`,
-      );
-    },
+    ...planActions(shared, card),
   };
 }
 
