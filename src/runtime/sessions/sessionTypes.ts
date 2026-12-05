@@ -1,4 +1,4 @@
-import type { UploadedFileRef } from '../../shared/contracts/items';
+import type { QuestionAnswer, UploadedFileRef } from '../../shared/contracts/items';
 import type { Item, Session, TurnSource, TurnTokens, Turn } from '../../shared/contracts/journal';
 import type { FileChange } from '../../shared/contracts/changes';
 import type { StreamDelta } from '../../shared/contracts/runtimeApi';
@@ -243,4 +243,10 @@ export interface SendInput {
 /** What the functions that left `SessionManager` reach on it; grows as more of its method groups move out. */
 export interface SessionHost {
   readonly deps: SessionManagerDeps;
+  /** The live connection to each running chat's runner. */
+  readonly live: Map<string, Live>;
+  /** Told when the owner answers a question Relay itself asked (`onRuntimeAnswer`). */
+  readonly answerListeners: Set<(sessionId: string, question: Item, answer: QuestionAnswer) => void>;
+  /** Told the owner's answers to an agent's own questions, together (`onOwnAnswers`). */
+  readonly ownListeners: Set<(sessionId: string, answers: OwnAnswer[]) => void>;
 }
