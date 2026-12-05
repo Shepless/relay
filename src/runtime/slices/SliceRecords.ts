@@ -38,14 +38,10 @@ export interface SliceRecordsDeps {
   store: OrchestrationStore;
   journal: JournalStore;
   log: RuntimeLog;
-  /** Merges an approved job's work (see Runtime.land): the engine's own next step, never a screen's. */
-  land(runId: string): Promise<unknown>;
   /** The job's own worktree still holds its work. */
   holdsWork(runId: string): boolean;
   /** The chat, or an agent it handed work to, is still working. */
   chatBusy(sessionId: string): boolean;
-  /** Approved work is merged by itself: always, in the product (nothing waits for the owner before a merge). Off only where a test drives the merge step by step. */
-  autoMerge(): boolean;
   /** An earlier build of a slice that is now merged from a newer one: its unmerged copy is removed. */
   supersede(project: string, specPath: string, keepRunId: string): void;
   /** The commit a job's own copy of the project is at, when it still has one. */
@@ -77,10 +73,6 @@ export interface SliceRecordsDeps {
  *        any of them → failed, with one reason  (retried: merged again, or built again)
  */
 export class SliceRecords {
-  /** Jobs whose merge was started here and has not yet ended. */
-  private readonly merging = new Set<string>();
-  /** Approvals whose merge was tried here (by the approved loop): each is tried once by itself, again only when asked or after a restart. A later approval of the same job is a new try. */
-  private readonly tried = new Set<string>();
   private soon: NodeJS.Timeout | undefined;
   private timer: NodeJS.Timeout | undefined;
   private stopListening: (() => void) | undefined;
@@ -426,39 +418,22 @@ export class SliceRecords {
   }
 
   /**
-   * Brings every slice that is not done in step with what the engine knows of its job, and moves an
-   * approved one on to merging. Safe to call at any time, any number of times.
+   * Brings every slice that is not done in step with what the engine knows of its job. Safe to call at any time, any number of times.
    */
   sync(): void {
     if (this.stopped) {
       return;
     }
-    const { core, store } = this.deps;
+    const { core } = this.deps;
     // A second build of a slice that is done, still at work when the first was merged, is cleared away once it has come to rest
     for (const done of core.all<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE state = 'done' AND run_id IS NOT NULL AND marked_json IS NULL AND updated_at > ?`, core.clock.now() - 7 * 24 * 60 * 60_000)) {
       this.deps.supersede(done.project, done.specPath, done.runId as string);
     }
     for (const record of core.all<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE state != 'done' AND run_id IS NOT NULL`)) {
-      const runId = record.runId as string;
       this.testRuns(record);
       const next = this.where(record);
       if (next.state !== record.state || next.reason !== record.reason) {
         this.set(record, next.state, next.reason);
-      }
-      // Approved, with its work waiting in its worktree: merged now, by the engine
-      const approval = this.loopOf(runId)?.id ?? runId;
-      // (a slice of the new core is merged by its own pipeline, as its next step)
-      if (next.state === 'merging' && !this.deps.ofCore?.(record) && !this.merging.has(runId) && !this.tried.has(approval) && store.landingOf(runId)?.state !== 'adding' && this.deps.autoMerge()) {
-        this.merging.add(runId);
-        this.tried.add(approval);
-        this.deps.log.info('slice.merging', { sliceId: record.id, runId });
-        void this.deps
-          .land(runId)
-          .catch(() => this.deps.log.warn('slice.merge_failed', { sliceId: record.id, runId }))
-          .finally(() => {
-            this.merging.delete(runId);
-            this.sync();
-          });
       }
     }
   }
@@ -475,8 +450,7 @@ export class SliceRecords {
     if ((result.state === 'added' || result.state === 'nothing') && this.deps.store.landedAt(runId) !== null) {
       this.deps.core.run('UPDATE slices SET merge_commit = ?, merged_into = ?, merged_at = ? WHERE id = ?', result.commit ?? null, result.into ?? null, this.deps.store.landedAt(runId), record.id);
     } else if (this.deps.store.landingOf(runId) === null) {
-      // Not merged, and nothing recorded against it (an agent was still at work in its worktree): tried again, later
-      this.tried.delete(this.loopOf(runId)?.id ?? runId);
+      // Not merged, and nothing recorded against it (an agent was still at work in its worktree)
       return;
     }
     this.sync();
@@ -573,23 +547,10 @@ export class SliceRecords {
     return !!record && this.markOf(record)?.as === 'cutoff';
   }
 
-  /**
-   * Retry of a failed slice. One whose work is approved and still in its worktree is merged again
-   * ('merge'); anything else has to be built again, which is the caller's to start ('build').
-   */
-  retry(project: string, specPath: string): 'merge' | 'build' | undefined {
+  /** Retry of a failed slice of the old build: it is built again, which is the caller's to start ('build'). */
+  retry(project: string, specPath: string): 'build' | undefined {
     const record = this.get(project, specPath);
-    if (!record || record.state !== 'failed') {
-      return undefined;
-    }
-    if (this.retryOf(record) !== 'merge' || !record.runId) {
-      return 'build';
-    }
-    this.note(record, 'retry', null, 'merging it was tried again');
-    this.deps.store.setLanding(record.runId, null);
-    this.tried.delete(this.loopOf(record.runId)?.id ?? record.runId);
-    this.sync();
-    return 'merge';
+    return record?.state === 'failed' ? 'build' : undefined;
   }
 
   /** What a slice's job spent in tokens (`Efficiency.tokens`): nothing while no reply of the job recorded any. */
@@ -684,7 +645,7 @@ export class SliceRecords {
         ...(tokens ? { tokens } : {}),
       };
     }
-    return { ...record, ...(tokens ? { tokens } : {}), ...(pullRequest ? { pullRequest: { number: pullRequest.number, url: pullRequest.url, state: pullRequest.state } } : {}), live, progress, workChat: chat, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? this.retryOf(record) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null, ...(loop?.config.noTests === true ? { notProven: true } : {}) };
+    return { ...record, ...(tokens ? { tokens } : {}), ...(pullRequest ? { pullRequest: { number: pullRequest.number, url: pullRequest.url, state: pullRequest.state } } : {}), live, progress, workChat: chat, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? ('build' as const) : null, sentBack, failure: record.state === 'failed' ? this.failureOf(record) : null, ...(loop?.config.noTests === true ? { notProven: true } : {}) };
   }
 
   /**
@@ -739,10 +700,9 @@ export class SliceRecords {
     const reason = record.reason ?? '';
     const landing = record.runId ? store.landingOf(record.runId) : undefined;
     const loop = record.runId ? this.loopOf(record.runId) : undefined;
-    const merge = this.retryOf(record) === 'merge';
     const lastCheck = record.runId ? store.listChecks(record.runId).at(-1) : undefined;
     // (after two rounds of the check: the owner chooses between a new plan and stopping, never between two readings of the code)
-    const unsettled = !merge && loop?.endedReason === 'unsettled';
+    const unsettled = loop?.endedReason === 'unsettled';
     const closed = record.runId ? this.deps.pullRequestOf?.(record.runId)?.state === 'closed' : false;
     const owner =
       unsettled
@@ -759,9 +719,9 @@ export class SliceRecords {
     return {
       owner,
       branch: null,
-      again: merge ? 'Trying again brings its work up to date, runs the tests on it, and merges it. Nothing is built again.' : unsettled ? 'Re-planning makes a new revision of its plan with Lead, then builds it again. You are not asked to judge the code.' : this.markOf(record)?.as === 'cutoff' ? 'Trying again carries its build on from the work it kept, in the same copy.' : 'Trying again builds it again, with what went wrong told to its builder.',
+      again: unsettled ? 'Re-planning makes a new revision of its plan with Lead, then builds it again. You are not asked to judge the code.' : this.markOf(record)?.as === 'cutoff' ? 'Trying again carries its build on from the work it kept, in the same copy.' : 'Trying again builds it again, with what went wrong told to its builder.',
       // (the tests on the combined work, or the last tests of a build that did not get through)
-      output: landing?.state === 'tests_failed' ? landing.text || null : !merge && lastCheck && lastCheck.state !== 'passed' ? (lastCheck.tail ?? null) : null,
+      output: landing?.state === 'tests_failed' ? landing.text || null : lastCheck && lastCheck.state !== 'passed' ? (lastCheck.tail ?? null) : null,
       tried: landing?.tried ?? [],
       ...(unsettled && loop ? { sides: store.listFindings({ loopId: loop.id }).filter((finding) => finding.severity === 'must' && (finding.state === 'open' || finding.state === 'disputed')).map((finding) => ({ reviewer: finding.reviewerAgent, wants: finding.text, builder: String(loop.config.builder ?? 'Coder'), says: finding.answer === 'disputed' ? (finding.answerWhy ?? '') : null })) } : {}),
     };
@@ -777,11 +737,6 @@ export class SliceRecords {
     const tries = loop ? `try ${loop.round} of ${loop.maxRounds}` : 'another try';
     // (sent back for a reason that is on record; otherwise the work changed under its review and is gone through again)
     return last?.state === 'fixing' ? `sent back by ${last.why === 'tests' ? 'its tests' : `its review (${last.by.map((reviewer) => reviewer.agent).join(', ')})`}: ${tries}` : `sent back: ${tries}`;
-  }
-
-  private retryOf(record: SliceRecord): 'merge' | 'build' {
-    // (marked not done by hand: what was merged does not work, so it is built again; so is one whose pull request was closed)
-    return this.markOf(record) || (record.runId && this.deps.pullRequestOf?.(record.runId)?.state === 'closed') ? 'build' : record.runId && this.loopOf(record.runId)?.state === 'approved' && this.deps.holdsWork(record.runId) ? 'merge' : 'build';
   }
 
   private loopOf(runId: string): Loop | undefined {

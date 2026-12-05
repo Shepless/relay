@@ -41,10 +41,10 @@ import { DISMISS } from '../shared/needs';
 import { fitMessage, subjectOf, typeOf } from './core/commitMessage';
 import type { WorkNode } from '../shared/contracts/dashboard';
 import { buildMeasures } from './board/measures';
-import { Checks, couldNotStart } from './checks/Checks';
+import { Checks } from './checks/Checks';
 import { NewCore } from './core/NewCore';
 import { PlanRows } from './plan/PlanRows';
-import { moveToRemote, pullForward, type UpToDate } from './core/update';
+import { moveToRemote, type UpToDate } from './core/update';
 import { Pipeline } from './core/pipeline';
 import { activityOfLog, approvedOf, flakyNote, heldOf, nowSaid, progressOf, proofOf as coreProofOf, reviewOf, shownAs, stateOf, stepsOf, timesOf, triesOf } from './core/sliceLog';
 import type { TestSlots } from './core/testSlots';
@@ -64,7 +64,7 @@ import type { ActivityEntry, SliceDelivered, SliceRecord, SliceState, SliceView 
 import { proofOf } from './board/delivered';
 import { revertIn } from './git/revert';
 import { Milestones, type RoadmapMilestone } from './slices/Milestones';
-import { BACKUP_TRIES, ProductRuns } from './product/ProductRuns';
+import { ProductRuns } from './product/ProductRuns';
 import { ProductRefresh } from './product/ProductRefresh';
 import { sliceLabel } from '../shared/refresh';
 import { UsageService } from './usage/UsageService';
@@ -929,12 +929,9 @@ export class Runtime {
       store: this.orchestration,
       journal: this.journal,
       log,
-      land: (runId) => this.mergeOrPutUp(runId),
       pullRequestOf: (runId) => this.pullRequests.of(runId),
       holdsWork: (runId) => this.holdsWork(runId),
       chatBusy: (sessionId) => this.chatBusy(sessionId),
-      // (never while a quiet start holds back what Relay does by itself: its store may be a copy of the owner's)
-      autoMerge: () => !this.quietStart && !this.held && (deps.autoMerge?.() ?? true),
       headOf: async (runId) => {
         const run = this.orchestration.getRun(runId);
         const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
@@ -994,7 +991,7 @@ export class Runtime {
       },
       // (a slice of the new core: its pipeline is told, and says what its pull request came to in its own event list)
       closed: (runId) => (this.sliceRecords.sync(), this.pipeline.look(runId)),
-      bringIn: (runId) => (this.pipeline.ownsRun(runId) ? this.pipeline.advance(this.sliceRecords.ofRun(runId)?.id as string) : this.landPullRequest(runId)),
+      bringIn: (runId) => (this.pipeline.ownsRun(runId) ? this.pipeline.advance(this.sliceRecords.ofRun(runId)?.id as string) : Promise.resolve()),
     });
     this.releases = new Releases({
       core: this.core,
@@ -1794,11 +1791,7 @@ export class Runtime {
         return sliceKnowledge(this.core, runs, this.sliceRecords.get(params.project, specPath)?.runId ?? null);
       },
       'slice.retry': (params) => {
-        // (the owner's Retry of a slice held by a late check: merged as it is)
         const held = this.sliceRecords.get(params.project, params.specPath)?.runId;
-        if (held && this.heldBy(held)) {
-          this.mergeAnyway.add(held);
-        }
         // (the new core: tried again from where it is held, by its pipeline; nothing is built again by whoever asked)
         const record = this.sliceRecords.get(params.project, params.specPath);
         if (record && this.pipeline.owns(record.id)) {
@@ -1904,7 +1897,7 @@ export class Runtime {
         const files = await this.worktrees?.diff(params.worktreeId);
         return files?.ok ? { files: files.value } : (files ?? undefined);
       },
-      'run.land': (params) => this.land(params.runId, { setAside: params.setAside }),
+      'run.land': (params) => this.land(params.runId),
       'git.view': (params) => this.git.view(params.cwd),
       'git.graph': (params) => this.git.graph(params.cwd, 150),
       'git.commit': async (params) => (await this.git.commit(params.cwd, params.hash)) ?? undefined,
@@ -2105,7 +2098,7 @@ export class Runtime {
    * Adds a finished job's work to the project it came from (see `run.land`). Several jobs may finish
    * close together; they are taken in turn, so each is tested together with what was added before it.
    */
-  async land(runId: string, options: { setAside?: boolean } = {}): Promise<LandResult> {
+  async land(runId: string): Promise<LandResult> {
     // (asked again while it is waiting or being added: the same go, not a second one in the line)
     const under = this.landingNow.get(runId);
     if (under) {
@@ -2123,7 +2116,7 @@ export class Runtime {
         return stopped;
       }
       await this.subjectFirst(runId).catch(() => undefined);
-      return this.inTurn({ id: runId, name: this.sliceName(runId) ?? null }, () => this.landTurn(runId, options));
+      return this.inTurn({ id: runId, name: this.sliceName(runId) ?? null }, () => this.landTurn(runId));
     })();
     this.landingNow.set(runId, next);
     void next.catch(() => undefined).finally(() => this.landingNow.delete(runId));
@@ -2203,22 +2196,14 @@ export class Runtime {
   }
 
   /** One job's go at being added, in its turn (under the merge lock). */
-  private async landTurn(runId: string, options: { setAside?: boolean }): Promise<LandResult> {
-    // A check asked for after the reviewers approved (an audit of Lead's own) that says changes are needed holds
-    // the merge: nothing is merged over a finding. The owner's Retry merges it as it is
-    const held = this.mergeAnyway.delete(runId) ? undefined : this.heldBy(runId);
-    if (held) {
-      const result = { state: 'blocked' as const, files: [], text: held };
-      this.orchestration.setLanding(runId, result);
-      return result;
-    }
+  private async landTurn(runId: string): Promise<LandResult> {
     this.orchestrator.landing.add(runId);
     this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
     // (where it lands, read before its copy goes with the merge: the running product there is refreshed after it)
     const landingRun = this.orchestration.getRun(runId);
     const into = (landingRun?.worktreeId ? this.worktrees?.get(landingRun.worktreeId)?.repoRoot : undefined) ?? this.sliceRecords.ofRun(runId)?.project;
     try {
-      const result = await this.landNow(runId, options);
+      const result = await this.landNow(runId);
       if (result.state === 'added' && into && result.files.length) {
         const record = this.sliceRecords.ofRun(runId);
         this.refresh.merged(into, { runId, label: sliceLabel(record?.specPath, this.pipeline.titleOf(runId) ?? landingRun?.objective.split('\n')[0].slice(0, 60) ?? 'the work'), files: result.files });
@@ -2245,22 +2230,6 @@ export class Runtime {
     } finally {
       this.orchestrator.landing.delete(runId);
     }
-  }
-
-  /** Slices the owner said to merge as they are, over a check that asked for changes. */
-  private readonly mergeAnyway = new Set<string>();
-
-  /**
-   * Why a slice's approved work is not merged yet: a check or review of it that was asked for after its
-   * reviewers approved, and that says changes are needed. Undefined when there is none (or it is no slice).
-   */
-  private heldBy(runId: string): string | undefined {
-    const loop = this.orchestration.listLoops(runId).filter((candidate) => candidate.kind === 'review_loop').at(-1);
-    if (!this.sliceRecords.ofRun(runId) || loop?.state !== 'approved' || !loop.endedAt) {
-      return undefined;
-    }
-    const late = this.orchestration.listTasks(runId).filter((task) => (task.role === 'check' || task.role === 'review') && task.createdAt >= (loop.endedAt as number) && (task.result as { verdict?: string } | undefined)?.verdict === 'changes_needed').at(-1);
-    return late ? `a check asked for after it was approved says changes are needed ("${late.title.slice(0, 80)}"). Retry to merge it as it is` : undefined;
   }
 
   /**
@@ -2799,140 +2768,25 @@ export class Runtime {
   /** How many times an agent is asked to fix failing tests on work about to be merged before the owner is. */
   private static readonly FIX_TRIES = 2;
 
-  private async landNow(runId: string, options: { setAside?: boolean }): Promise<LandResult> {
-    {
-      const run = this.orchestration.getRun(runId);
-      const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
-      if (!run || !this.worktrees || !worktree || worktree.state !== 'ready') {
-        return { state: 'nothing' as const, files: [], text: '' };
-      }
-      // (a slice of the new core is committed under its own title, not under the words its job was started with)
-      const title = this.pipeline.titleOf(runId) ?? run.objective.split('\n')[0].slice(0, 120);
-      // Its pull request was merged on the remote: the folder is brought up to date from there, and nothing is merged here
-      const put = this.pullRequests.of(runId);
-      if (put?.state === 'merged') {
-        return this.landFromRemote(run, worktree, title, put.mergeCommit);
-      }
-      // The new core's merge, for a job its pipeline owns (whatever the project's switch says now) or a project it is
-      // on for: nothing below is asked of that project
-      if (this.pipeline.ownsRun(runId) || this.newCore.on(worktree.repoRoot)) {
-        return this.landCore(run, worktree, title);
-      }
-      // (switched since the job began: its work belongs to the branch it was built from, not the one checked out now)
-      if (!(await this.worktrees.fromHere(worktree.id))) {
-        return { state: 'blocked' as const, files: [], text: 'Your project has a different branch checked out than when this job began, so its work is not added there. Switch back to the branch it was built from, then try again.' };
-      }
-      // (the slice's one commit says, file by file, who changed it and why: from the record of each turn, C.3)
-      const message = this.fileChanges.commitMessage(runId, title);
-      const committed = await this.worktrees.commit(worktree.id, message);
-      if (!committed.ok) {
-        return { state: 'blocked' as const, files: [], text: `Its work could not be committed in its own copy (${committed.detail}).` };
-      }
-      const synced = await this.worktrees.sync(worktree.id);
-      if (!synced.ok) {
-        return { state: 'blocked' as const, files: [], text: synced.detail };
-      }
-      if (synced.value.clash.length) {
-        // Work that clashes with work merged before it (a slice's, or a chat's job the owner asked to add): its
-        // builder settles the clash in the job's own worktree, and it carries on from here (the tests again, then
-        // merged; no second review). Work with no builder on record, or a clash that could not be settled, stops
-        // with the files named and nothing merged.
-        const builder = this.builderOf(runId);
-        const named = `${synced.value.clash.slice(0, 3).join(', ')}${synced.value.clash.length > 3 ? ` and ${synced.value.clash.length - 3} more` : ''}`;
-        if (builder) {
-          this.orchestration.setLanding(runId, { state: 'adding', files: synced.value.clash, text: `settling a clash in ${named}, then the tests again` });
-        }
-        const settled = !!builder && (await this.settleClash({ run, worktreeId: worktree.id, agent: builder, what: title, files: synced.value.clash, whileMerging: true }));
-        this.sliceRecords.clashed(runId, synced.value.clash, settled);
-        if (!settled) {
-          return { state: 'clash' as const, files: synced.value.clash, text: `It changes ${synced.value.clash.length === 1 ? 'a file' : 'files'} that other work added to the project has also changed.` };
-        }
-        this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
-      }
-      // The tests must have passed on exactly what is about to be added. They are run now unless they
-      // already did (the job's own last test run, on files that have not changed since). Whether the
-      // work was combined with newer work just now is not asked: a combination left by an earlier
-      // attempt, whose tests failed, must be tested again too.
-      let stamp = await this.changes.snapshot(worktree.path, { runId });
-      const earlier = this.orchestration.listChecks(runId);
-      if (!stamp) {
-        return { state: 'blocked' as const, files: [], text: 'Relay could not take stock of the files in its copy, so it could not tell whether they were tested.' };
-      }
-      if (!earlier.some((check) => check.state === 'passed' && check.treeStamp === stamp)) {
-        // (the command its last check ran, unless that one never started: the project's own is worked out again)
-        const last = earlier.at(-1);
-        const test = () => this.checks.run({ runId, cwd: worktree.path, askSessionId: run.coordinatorSessionId, project: worktree.repoRoot, command: last && last.state !== 'not_started' && !couldNotStart(last.exitCode ?? null, last.tail ?? '') ? last.command : undefined });
-        let checked = await test();
-        // (what was tested: a copy can gain a link the tests needed while they were worked out, and it is that that goes in)
-        stamp = checked.kind === 'ran' ? checked.check.treeStamp : stamp;
-        // The tests fail on the combined work: its builder (a slice's, or a chat job's) finds out why and fixes it in its own
-        // worktree, and they are run again. The owner is asked only when that did not work, with what was found
-        const fixer = this.builderOf(runId);
-        const tried: { agent: string; said: string }[] = [];
-        for (let n = 0; fixer && checked.kind === 'ran' && checked.check.state !== 'passed' && n < Runtime.FIX_TRIES; n++) {
-          this.orchestration.setLanding(runId, { state: 'adding', files: [], text: 'the tests fail on the combined work: its builder is finding out why, then the tests again' });
-          const said = await this.repair({ run, agent: fixer, what: title, command: checked.check.command, output: checked.tail, whileMerging: true });
-          if (said === null) {
-            break;
-          }
-          tried.push({ agent: fixer, said });
-          await this.worktrees.commit(worktree.id, this.fileChanges.commitMessage(runId, title));
-          stamp = (await this.changes.snapshot(worktree.path, { runId })) ?? stamp;
-          this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
-          checked = await test();
-          stamp = checked.kind === 'ran' ? checked.check.treeStamp : stamp;
-        }
-        if (checked.kind === 'no_stamp') {
-          return { state: 'blocked' as const, files: [], text: 'Relay could not take stock of the files in its copy, so it could not tell whether they were tested.' };
-        }
-        if (checked.kind === 'refused') {
-          return { state: 'refused' as const, files: [], text: 'The tests were not allowed to run on the combined work, so it was not added.' };
-        }
-        if (checked.kind === 'ran' && checked.check.state !== 'passed') {
-          return { state: 'tests_failed' as const, files: [], text: checked.tail.slice(-2000), tried };
-        }
-      }
-      // (exactly what was tested goes in: files changed since, by anything, stop it)
-      if ((await this.changes.snapshot(worktree.path, { runId })) !== stamp) {
-        return { state: 'blocked' as const, files: [], text: 'Files in its copy changed while it was being tested, so it was not added. Try again to test and add it as it is now.' };
-      }
-      // (going into the project itself, where the product runs from: the owner's data is backed up first (B.3a). What
-      // a backup that cannot be taken means is the one rule, `ProductRuns.backupBeforeMerge`, as on the new core: never
-      // for a product that is not running, a few goes for one that is, never for ever, and the owner is not asked.
-      // Nothing on this path tries a held merge again by itself, so the goes are made here, one after the other.
-      // tiktok, 2026-11-30: two slices that waited for the owner's review when Relay was updated failed on "try
-      // again once the backup works", and the slices that waited for them could never start)
-      if (this.worktrees.into(worktree) === worktree.repoRoot && this.product.backsUp(worktree.repoRoot)) {
-        let backed: Awaited<ReturnType<ProductRuns['backupBeforeMerge']>> = null;
-        for (let tries = 0; tries < BACKUP_TRIES; tries++) {
-          backed = await this.product.backupBeforeMerge(worktree.repoRoot, title, tries);
-          if (!backed || !('hold' in backed)) {
-            break;
-          }
-        }
-        if (backed && 'note' in backed) {
-          this.git.record({ repoRoot: worktree.repoRoot, place: 'checkout', kind: 'no_backup', outcome: 'note', text: `"${title}": ${backed.note}`, runId, worktreeId: worktree.id });
-        }
-      }
-      const merged = await this.worktrees.merge(worktree.id, this.fileChanges.commitMessage(runId, title), { setAside: options.setAside });
-      if (!merged.ok) {
-        // (said as git said it: the user's own changes in the way, a merge of theirs under way, no branch checked out)
-        // (said as git said it: the user's own files in the way, named; a merge of theirs under way; no branch checked out)
-        const inWay = /^in the way: (.+?)\. /.exec(merged.detail);
-        return {
-          // (the user's own changes, overlapping the job's: Relay proposes setting them aside and combining them after)
-          state: inWay ? ('in_the_way' as const) : ('blocked' as const),
-          files: inWay ? inWay[1].split(', ') : [],
-          text: /did not apply cleanly/.test(merged.detail) ? `Git would not add it to your project: ${merged.detail.replace(/^.*?did not apply cleanly, so nothing was merged: /, '')}` : inWay ? merged.detail.slice(inWay[0].length) : `${merged.detail.charAt(0).toUpperCase()}${merged.detail.slice(1)}`,
-        };
-      }
-      await this.worktrees.remove(worktree.id).catch(() => undefined);
-      // (anything Relay left behind that is now certainly safe to remove goes, and is recorded)
-      void this.git.tidy(worktree.repoRoot).catch(() => undefined);
-      // (its receipts are in Relay's folder, kept committed by itself with the rest of it)
-      this.core.log.info('run.landed', { runId, merged: merged.value.merged, files: merged.value.files.length });
-      return { state: merged.value.merged ? ('added' as const) : ('nothing' as const), files: merged.value.files.map((file) => file.path), text: '', carried: merged.value.carried, setAside: merged.value.setAside, commit: merged.value.commit, into: merged.value.into };
+  private async landNow(runId: string): Promise<LandResult> {
+    const run = this.orchestration.getRun(runId);
+    const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
+    if (!run || !this.worktrees || !worktree || worktree.state !== 'ready') {
+      return { state: 'nothing', files: [], text: '' };
     }
+    // (a slice of the pipeline is committed under its own title, not under the words its job was started with)
+    const title = this.pipeline.titleOf(runId) ?? run.objective.split('\n')[0].slice(0, 120);
+    // Its pull request was merged on the remote: the folder is brought up to date from there, and nothing is merged here
+    const put = this.pullRequests.of(runId);
+    if (put?.state === 'merged') {
+      return this.landFromRemote(run, worktree, title, put.mergeCommit);
+    }
+    // (its slice is the pipeline's: `owns`, which holds after a retry too, where `ownsRun` reads only the go since)
+    const record = this.sliceRecords.ofRun(runId);
+    if (record && this.pipeline.owns(record.id)) {
+      return this.landCore(run, worktree);
+    }
+    return { state: 'blocked', files: [], text: 'Only work built through the pipeline is merged, and this job is not one of its slices.' };
   }
 
   /**
@@ -3011,130 +2865,19 @@ export class Runtime {
     return { commits: commits.length, slices };
   }
 
-  private async landCore(run: Run, worktree: Worktree, title: string): Promise<LandResult> {
-    const worktrees = this.worktrees as Worktrees;
+  private async landCore(run: Run, worktree: Worktree): Promise<LandResult> {
     const runId = run.id;
-    const project = worktree.repoRoot;
+    const title = this.pipeline.titleOf(runId) ?? run.objective.split('\n')[0].slice(0, 120);
     const head = await this.sliceSubject(run, worktree, title);
     const message = () => ((body) => (body ? `${head}\n\n${body}` : head))(this.fileChanges.commitBody(runId));
-    const committed = await worktrees.commit(worktree.id, message());
+    const committed = await (this.worktrees as Worktrees).commit(worktree.id, message());
     if (!committed.ok) {
       return { state: 'blocked', files: [], text: `Its work could not be committed in its own copy (${committed.detail}).` };
     }
     // A slice of the pipeline never holds the merge lock while an agent works (docs/plans/relay-core.md, rules 3 and 6):
     // the merge here is Relay's code only. A merged result that fails its tests twice, or a clash that needs its
     // builder, gives the lock back at once, and the slice goes back to Building in its own copy (`Pipeline.giveWay`)
-    if (this.pipeline.ownsRun(runId)) {
-      return this.landPipeline(run, worktree, message);
-    }
-    const builder = this.builderOf(runId);
-    const tried: { agent: string; said: string }[] = [];
-    // Main moved on since its copy started: which slices were merged since, said in its list as the merge begins
-    const base = this.pipeline.baseOf(runId) || worktree.baseCommit;
-    const since = await this.mergedSince(project, base);
-    if (since?.commits) {
-      this.pipeline.mergeLogged(runId, 'merge', { step: 'behind', base, commits: since.commits, slices: since.slices });
-    }
-    /** The copy brought up to date on main; a clash is settled by the builder. False when it could not be. */
-    const upToDate = async (clash: string[]): Promise<boolean> => {
-      if (!builder) {
-        return false;
-      }
-      // (the clash is in its list as it is found, with the slices merged since that changed the same files)
-      const touched = await this.mergedSince(project, base, clash);
-      this.pipeline.mergeLogged(runId, 'merge', { step: 'clash', files: clash, ...(touched?.slices.length ? { with: touched.slices.map((slice) => slice.tag) } : {}) });
-      const named = `${clash.slice(0, 3).join(', ')}${clash.length > 3 ? ` and ${clash.length - 3} more` : ''}`;
-      this.orchestration.setLanding(runId, { state: 'adding', files: clash, text: `settling a clash in ${named}, then the tests again` });
-      const settled = await this.settleClash({ run, worktreeId: worktree.id, agent: builder, what: title, files: clash, whileMerging: true });
-      this.sliceRecords.clashed(runId, clash, settled);
-      // (settled: said in the slice's own list. Not settled: the merge ends on the clash, and the pipeline says that)
-      if (settled) {
-        this.pipeline.mergeLogged(runId, 'merge', { step: 'settled', files: clash });
-      }
-      this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
-      return settled;
-    };
-    const lastCheck = this.orchestration.listChecks(runId).at(-1);
-    const preTested = base && lastCheck?.state === 'passed' && lastCheck.treeStamp ? { base, tree: lastCheck.treeStamp } : undefined;
-    let last: { command: string; tail: string } | undefined;
-    let fixes = 0;
-    for (let round = 0; round < 2 + Runtime.FIX_TRIES * 2; round++) {
-      const result = await this.newCore.merge({
-        project,
-        branch: worktree.branch,
-        message: message(),
-        runId,
-        preTested: round === 0 ? preTested : undefined,
-        test: async (copy) => {
-          // (said in the slice's list as the run begins, so its line says it while the tests run)
-          const command = this.newCore.testCommand(project);
-          this.pipeline.mergeLogged(runId, 'merge', { step: 'testing', ...(command && command !== 'none' ? { command } : {}) });
-          const checked = await this.checks.run({ runId, cwd: copy, askSessionId: run.coordinatorSessionId, project, find: false });
-          // (what was run on the merged result is in the slice's own list: its Activity says it, under Merged. What failed
-          // is read from the whole output, as for its builder's runs: the failing tests by name first)
-          if (checked.kind === 'ran') {
-            const check = checked.check;
-            this.pipeline.mergeTested(runId, { command: check.command, exit: check.exitCode ?? null, stamp: check.treeStamp ?? '', passed: check.passCount, failed: check.failCount, ...(check.state === 'not_started' ? { cannotStart: true } : {}), ...(check.state === 'passed' ? {} : { tail: checked.report.slice(0, 6000), ...(checked.failures.length ? { failures: checked.failures.slice(0, 50) } : {}), ...(checked.output ? { output: checked.output } : {}) }) });
-          }
-          if (checked.kind === 'ran' && checked.check.state === 'not_started') {
-            // (the command cannot even start in a fresh copy: the recipe's fault, not the slice's. The baseline is run again, and says so)
-            void this.newCore.runBaseline(project).catch(() => undefined);
-            return { ok: false, recipe: `The project's tests could not be run on the merged result: \`${checked.check.command}\` could not start in a fresh copy. The slice's work is kept; it is merged once the project's tests run again.` };
-          }
-          if (checked.kind === 'ran' && checked.check.state !== 'passed') {
-            last = { command: checked.check.command, tail: checked.tail };
-            return { ok: false, output: checked.tail, command: checked.check.command };
-          }
-          if (checked.kind === 'refused') {
-            return { ok: false, recipe: 'The tests were not allowed to run on the merged result.' };
-          }
-          return { ok: true };
-        },
-        beforeMove: () => this.backupBeforeMove(runId, project, title),
-      });
-      if (result.state === 'merged' || result.state === 'nothing') {
-        // (its copy holds exactly what was merged: nothing else is thrown away with it)
-        const tip = await this.gitRunner.run(worktree.path, ['status', '--porcelain']);
-        if (result.state === 'merged' && tip.code === 0 && !tip.stdout.trim()) {
-          await worktrees.remove(worktree.id, { discard: true }).catch(() => undefined);
-          await this.newCore.forget(project, worktree.branch).catch(() => undefined);
-        } else {
-          await worktrees.remove(worktree.id).catch(() => undefined);
-        }
-        this.core.log.info('run.landed', { runId, merged: result.state === 'merged', core: true });
-        return result.state === 'merged' ? { state: 'added', files: result.files, text: '', commit: result.commit.slice(0, 7), into: (await this.newCore.mainOf(project)) ?? '' } : { state: 'nothing', files: [], text: '' };
-      }
-      if (result.state === 'blocked') {
-        return { state: 'blocked', files: [], text: result.text };
-      }
-      if (result.state === 'clash') {
-        if (!(await upToDate(result.files))) {
-          return { state: 'clash', files: result.files, text: `It changes ${result.files.length === 1 ? 'a file' : 'files'} that other work added to the project has also changed.` };
-        }
-        continue;
-      }
-      // The tests fail on the merged result: the folder is untouched, and the builder is given the output in its
-      // own copy, brought up to date on main first so it sees what the tests saw
-      if (!builder || fixes >= Runtime.FIX_TRIES || !last) {
-        return { state: 'tests_failed', files: [], text: result.output.slice(-2000), tried };
-      }
-      fixes++;
-      const synced = await worktrees.sync(worktree.id);
-      if (synced.ok && synced.value.clash.length && !(await upToDate(synced.value.clash))) {
-        return { state: 'clash', files: synced.value.clash, text: `It changes ${synced.value.clash.length === 1 ? 'a file' : 'files'} that other work added to the project has also changed.` };
-      }
-      this.orchestration.setLanding(runId, { state: 'adding', files: [], text: 'the tests fail on the merged result: its builder is finding out why, then the tests again' });
-      const said = await this.repair({ run, agent: builder, what: title, command: last.command, output: last.tail, whileMerging: true });
-      if (said === null) {
-        return { state: 'tests_failed', files: [], text: result.output.slice(-2000), tried };
-      }
-      tried.push({ agent: builder, said });
-      // (who looked and what it found is in the slice's own list already, between the tests that failed and the next
-      // run: its go at the failure, with its first sentence, `repair`)
-      await worktrees.commit(worktree.id, message());
-      this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
-    }
-    return { state: 'blocked', files: [], text: 'It could not be merged after several goes. It is tried again.' };
+    return this.landPipeline(run, worktree, message);
   }
 
   /**
@@ -3329,27 +3072,6 @@ export class Runtime {
   }
 
   /**
-   * The merge step of a slice that passed its tests and its check: merged by Relay, or, in a project that opens pull
-   * requests instead (decision 6), put up as one, once. A pull request that is open is watched (`PullRequests.check`),
-   * not merged here.
-   */
-  private mergeOrPutUp(runId: string): Promise<unknown> {
-    const record = this.sliceRecords.ofRun(runId);
-    const put = this.pullRequests.of(runId);
-    if (put?.state === 'merged') {
-      return this.landPullRequest(runId);
-    }
-    if (put || (record && this.pullRequestMode(record.project))) {
-      return put ? Promise.resolve(put) : this.pullRequests.open(runId);
-    }
-    return this.land(runId);
-  }
-
-  /**
-   * A slice's pull request was merged on the remote: the project's folder is brought up to date and the slice is
-   * recorded as merged, by the engine's own merge of the slice's branch.
-   */
-  /**
    * The merge step of a slice of the new core's pipeline (`Pipeline.merging`): merged by `land`; or, in a project
    * that opens pull requests instead, its work is committed in its copy and put up as one, once. What the pipeline is
    * told: `pr_open` while it is open, `pr_closed` when it was closed without being merged, the merge's own result
@@ -3382,16 +3104,11 @@ export class Runtime {
     return put.state === 'open' ? { state: 'pr_open', files: [], text: `Its ${named} is open.`, number: put.number, url: put.url } : { state: 'pr_closed', files: [], text: `its ${named} was closed without being merged`, number: put.number, url: put.url };
   }
 
-  private landPullRequest(runId: string): Promise<LandResult> {
-    // (in its turn, like any merge: `landNow` sees that its pull request is merged, and goes to `landFromRemote`)
-    return this.land(runId);
-  }
-
   /**
    * The last step of pull-request mode: the commit that holds the slice's work was made on the remote, so the project
    * folder is brought up to date FROM the remote and the slice's branch is not merged a second time (`core/update.ts`).
-   * On the new core the folder is put right and moved forward by the core's own folder move; otherwise a plain
-   * `git pull --ff-only`, only when nothing in the folder is uncommitted. The slice is merged at the remote's commit.
+   * The folder is put right and moved forward by the core's own folder move; without it, nothing is
+   * pulled and the answer is `blocked`. The slice is merged at the remote's commit.
    * When it cannot be done the folder is left as it is, and why is said on the slice and in a note of Relay's.
    */
   private async landFromRemote(run: Run, worktree: Worktree, title: string, mergeCommit: string | null): Promise<LandResult> {
@@ -3402,7 +3119,7 @@ export class Runtime {
       ? { state: 'blocked', text: 'Its pull request was merged, but this project no longer has a remote to bring the project folder up to date from.' }
       : main && this.copiesHome
         ? await moveToRemote({ git: this.gitRunner, project, main, home: this.copiesHome, remote, mergeCommit, branch: worktree.branch, note: (note) => this.git.record({ repoRoot: project, place: 'checkout', kind: note.kind, outcome: 'note', text: note.text, detail: note.detail, ref: note.ref, runId: run.id }) })
-        : await pullForward({ git: this.gitRunner, project, remote, mergeCommit });
+        : { state: 'blocked', text: 'Its pull request was merged, but the project folder could not be brought up to date from the remote.' };
     this.core.log.info('run.landed_from_remote', { runId: run.id, state: result.state, core: !!main });
     if (result.state === 'blocked') {
       // (said once for each reason, as a note with no buttons: the slice itself carries what can be done)

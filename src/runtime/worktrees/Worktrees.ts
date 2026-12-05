@@ -772,15 +772,6 @@ export class Worktrees {
   }
 
   /**
-   * Whether the project still has checked out the line of work the job began from: the commit it
-   * started at is in what is checked out now. False after the user switched to an unrelated branch.
-   */
-  async fromHere(id: string): Promise<boolean> {
-    const worktree = this.get(id);
-    return !!worktree && (await this.deps.git.run(this.into(worktree), ['merge-base', '--is-ancestor', worktree.baseCommit, 'HEAD'])).code === 0;
-  }
-
-  /**
    * Adds the job's branch to the project. Changes of the user's own to files the job also changed are
    * carried over when they combine cleanly with the job's (they are put back on top, as uncommitted
    * changes). Ones that overlap the job's stop it, named, unless `setAside` is given: then they are

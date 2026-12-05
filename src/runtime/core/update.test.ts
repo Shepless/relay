@@ -7,7 +7,7 @@ import * as path from 'node:path';
 import { NodeGitRunner } from '../git/Git';
 import { OUTSIDE_SUBJECT } from './folder';
 import { tidyFolder, type MergeNote } from './merge';
-import { moveToRemote, pullForward, type MoveToRemoteInput, type UpToDate } from './update';
+import { moveToRemote, type MoveToRemoteInput, type UpToDate } from './update';
 
 /**
  * Pull-request mode's last step on real repositories (docs/plans/relay-core.md, decision 6): a bare repository
@@ -171,21 +171,5 @@ suite('The new core: the folder brought up to date from the remote', function ()
     assert.equal(read('a.txt'), 'one\ntwo\nthree, by another tool\n');
     assert.equal(git(project, 'symbolic-ref', '--short', 'HEAD'), 'main');
     clean();
-  });
-
-  test('on the old core: a plain pull when nothing is uncommitted; with uncommitted changes nothing is touched, and why is said', async () => {
-    const branch = pushed('one', { 'new/c.txt': 'c\n' });
-    const there = mergedThere(branch);
-    write('b.txt', 'b, being edited\n');
-    const held = await pullForward({ git: runner, project, remote: 'origin', mergeCommit: there });
-    assert.deepEqual(held, { state: 'blocked', text: 'Its pull request was merged on the remote, but the project folder has changes that are not committed (b.txt), so Relay did not bring it up to date: it never writes over them.' });
-    assert.equal(read('b.txt'), 'b, being edited\n');
-    assert.equal(fs.existsSync(path.join(project, 'new/c.txt')), false);
-    git(project, 'checkout', '-q', '--', 'b.txt');
-    const result = moved(await pullForward({ git: runner, project, remote: 'origin', mergeCommit: there }));
-    assert.deepEqual([result.commit, result.files], [there, ['new/c.txt']]);
-    assert.equal(git(project, 'rev-parse', 'HEAD'), there);
-    // Asked again: nothing more to do
-    assert.deepEqual(moved(await pullForward({ git: runner, project, remote: 'origin', mergeCommit: there })).files, []);
   });
 });
