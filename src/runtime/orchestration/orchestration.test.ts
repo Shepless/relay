@@ -623,9 +623,9 @@ suite('Orchestration', function () {
     const refused = runtime.orchestrator.workerStart(lead.id, { taskId, agent: 'Critic' });
     assert.deepEqual([refused.ok, !refused.ok && refused.detail], [false, 'Lead may not give work to Critic. It may give work to: Coder.']);
     assert.deepEqual(dispatchesOf(runId), []);
-    // A build, check and review names its agents too, and takes its number of tries from the agent
-    const loop = runtime.reviewLoop.start(lead.id, { title: 't', spec: 's', builder: 'Coder', reviewers: [{ agent: 'Critic' }] });
-    assert.deepEqual([loop.ok, !loop.ok && loop.detail], [false, 'Lead may not give work to Critic. It may give work to: Coder.']);
+    // What Relay asks of an agent on a build names its agents too (proven on `mayGive` alone), and takes its number of tries from the agent
+    const given = runtime.orchestrator.mayGive(lead.id, 'Critic');
+    assert.deepEqual([given.ok, !given.ok && given.detail], [false, 'Lead may not give work to Critic. It may give work to: Coder.']);
     assert.equal(runtime.orchestrator.triesFor(lead.id), 5);
     // What Relay itself hands out on the job's behalf goes through
     const run = runtime.orchestration.getRun(runId)!;

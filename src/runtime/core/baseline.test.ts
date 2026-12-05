@@ -7,13 +7,14 @@ import type { CommandResult, CommandRunner } from '../commands/CommandRunner';
 import { NodeGitRunner } from '../git/Git';
 import { useRecordsRoot } from '../records';
 import type { Runtime } from '../Runtime';
-import type { Outcome } from '../store/StoreCore';
 import { TestWorld } from '../testing/harness';
 import { heldToBuild, readySaid } from '../../shared/core';
 import { ShellCommandRunner } from '../commands/CommandRunner';
 import type { ProcessRegistry } from '../processes/ProcessRegistry';
 import { NodeProcessSpawner } from '../processes/ProcessSpawner';
 import { composeDownCommand, composeNameOf } from './compose';
+import { NOT_ASKED, steps, verdictOf } from './pipelineFixture';
+import { approvedOf, heldOf, stateOf } from './sliceLog';
 import { portsFor, recipeFoundIn, recipeFromManifests, recipeInputs } from './recipe';
 
 async function waitFor(what: string, check: () => boolean, ms = 20000): Promise<void> {
@@ -25,8 +26,6 @@ async function waitFor(what: string, check: () => boolean, ms = 20000): Promise<
     await new Promise((resolve) => setTimeout(resolve, 15));
   }
 }
-
-const report = (extra: Record<string, unknown> = {}) => ({ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'done', ...extra } } });
 
 /** One command Relay ran, with what the folder it ran in held at that moment. */
 interface Ran {
@@ -55,10 +54,6 @@ suite('The new core: the baseline', function () {
   /** What each command of the project does, decided by the test: by default everything passes. */
   let answer: (ran: Ran) => Partial<CommandResult>;
   const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  const value = <T>(outcome: Outcome<T>): T => {
-    assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.detail);
-    return (outcome as { ok: true; value: T }).value;
-  };
   const write = (file: string, text: string, root = repo) => {
     fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     fs.writeFileSync(path.join(root, file), text);
@@ -110,6 +105,14 @@ suite('The new core: the baseline', function () {
     write('run.json', JSON.stringify({ start: 'npm start', stop: 'npm stop', url: 'http://localhost:5173', content: ['data/app.db'] }), records);
   };
 
+  /** A slice built on the pipeline, started as the owner starts one (its job's id); waited for until merged or held for the owner. */
+  const startSlice = async (specPath = '.relay/milestones/m1/01-a.md') => ((started) => (assert.equal(started.ok, true, JSON.stringify(started)), (started as { ok: true; value: { runId: string } }).value.runId))(await runtime.request('slice.start', { specPath, cwd: repo, agentName: 'Lead' }));
+  const sliceEvents = (specPath = '.relay/milestones/m1/01-a.md') => ((slice) => (slice ? runtime.pipeline.log.of(slice.id) : []))(runtime.sliceRecords.get(repo, specPath));
+  const sliceEnded = async (specPath = '.relay/milestones/m1/01-a.md') => {
+    await waitFor('the slice to be merged or held for the owner', () => stateOf(sliceEvents(specPath)) === 'merged' || heldOf(sliceEvents(specPath))?.kind === 'owner');
+    await waitFor('its record to settle', () => ['done', 'failed'].includes(runtime.sliceRecords.get(repo, specPath)?.state ?? ''));
+    return runtime.sliceRecords.get(repo, specPath);
+  };
   setup(() => {
     world = new TestWorld();
     world.ticking = true;
@@ -125,8 +128,8 @@ suite('The new core: the baseline', function () {
     execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
     git('config', 'user.email', 'owner@example.test');
     git('config', 'user.name', 'Owner');
-    world.agents.Coder.onDispatch = [{ write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt'] })];
-    world.agents.Critic.onDispatch = [report({ verdict: 'approved' })];
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built by $dispatch\n' }, unless: NOT_ASKED }, { say: 'The parser reads a file.', only: NOT_ASKED });
+    world.agents.Critic.onDispatch = steps(verdictOf('approve'));
   });
   teardown(async () => {
     await runtime?.newCore.settled().catch(() => undefined);
@@ -390,10 +393,9 @@ suite('The new core: the baseline', function () {
 
   test('a re-run that fails stops new builds and says so; it fails nothing that is already being built', async () => {
     nodeProject();
-    world.agents.Coder.onDispatch = [{ wait: 200 }, { write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt'] })];
+    world.agents.Coder.onDispatch = steps({ wait: 200, unless: NOT_ASKED }, { write: { path: 'a.txt', text: 'built by $dispatch\n' }, unless: NOT_ASKED }, { say: 'The parser reads a file.', only: NOT_ASKED });
     await startOn();
-    const lead = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: repo }));
-    const { loopId } = value(runtime.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string };
+    await startSlice();
     // While it is built, the lockfile changes and the project no longer installs in a fresh copy
     write('package-lock.json', JSON.stringify({ name: 'scratch', lockfileVersion: 3, broken: true }));
     commit('a lockfile that does not install');
@@ -402,8 +404,8 @@ suite('The new core: the baseline', function () {
     assert.equal((await runtime.newCore.baselineIfDue(repo))?.state, 'failed');
     broken = false;
     assert.match(runtime.newCore.holds(repo, '.relay/milestones/m1/02-b.md') ?? '', /^Nothing is built in this project until/);
-    await waitFor('the build to end', () => runtime.orchestration.getLoop(loopId)?.state !== 'running');
-    assert.equal(runtime.orchestration.getLoop(loopId)?.state, 'approved', 'the slice in flight was not failed by it');
+    await waitFor('the build to end', () => approvedOf(sliceEvents()) || heldOf(sliceEvents()) !== null || stateOf(sliceEvents()) === 'merged');
+    assert.equal(approvedOf(sliceEvents()) || stateOf(sliceEvents()) === 'merged', true, 'the slice in flight was not failed by it');
     assert.equal(runtime.newCore.view(repo)?.need?.kind, 'set-up');
     // Put right, it passes again and builds start
     assert.equal((await runtime.newCore.runBaseline(repo)).state, 'passed');
@@ -459,25 +461,30 @@ suite('The new core: the baseline', function () {
     nodeProject();
     await startOn();
     ran = [];
-    const lead = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: repo }));
-    const { loopId, runId } = value(runtime.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string; runId: string };
-    await waitFor('the build to end', () => runtime.orchestration.getLoop(loopId)?.state !== 'running');
-    assert.equal(runtime.orchestration.getLoop(loopId)?.state, 'approved');
+    // (what was run by the time the build's own tests ran; main moves then, so the merge comes after main moved)
+    let built: Ran[] = [];
+    answer = (one) => {
+      if (!built.length && one.command === 'npm test' && one.cwd !== repo && !/\/(baseline|merge)$/.test(one.cwd)) {
+        built = ran.slice();
+        // Merged after main moved: the merge copy is its own too, with other ports than the build's
+        write('other.txt', 'moved\n');
+        commit('main moved');
+      }
+      return {};
+    };
+    const runId = await startSlice();
+    const landed = await sliceEnded();
     const copy = runtime.worktrees?.get(runtime.orchestration.getRun(runId)?.worktreeId as string)?.path as string;
-    assert.deepEqual(ran.map((one) => [one.command, one.cwd]), [['npm ci', copy], ['npm test', copy]]);
-    assert.equal(ran[1].envFile, `API_KEY=secret\nPORT=${ran[1].env.PORT}\n`);
-    assert.equal(ran[1].data, 'the owner\'s data\n');
-    assert.equal(ran[1].linked, false);
-    // Merged after main moved: the merge copy is its own too, with other ports than the build's
-    write('other.txt', 'moved\n');
-    commit('main moved');
-    const landed = await runtime.land(runId);
-    assert.equal(landed.state, 'added', JSON.stringify(landed));
+    assert.deepEqual(built.map((one) => [one.command, one.cwd]), [['npm ci', copy], ['npm test', copy]]);
+    assert.equal(built[1].envFile, `API_KEY=secret\nPORT=${built[1].env.PORT}\n`);
+    assert.equal(built[1].data, 'the owner\'s data\n');
+    assert.equal(built[1].linked, false);
+    assert.equal(landed?.state, 'done', sliceEvents().map((event) => event.kind).join(' '));
     const merge = ran.filter((one) => /\/merge$/.test(one.cwd));
     assert.deepEqual(merge.map((one) => one.command), ['npm ci', 'npm test']);
-    assert.notEqual(merge[1].env.PORT, ran[1].env.PORT);
+    assert.notEqual(merge[1].env.PORT, built[1].env.PORT);
     // What a copy was given (its settings, its data) is never part of the slice's work
-    assert.deepEqual(landed.files, ['a.txt']);
+    assert.deepEqual(git('show', '--name-only', '--format=', landed?.mergeCommit ?? 'HEAD').split('\n').filter(Boolean), ['a.txt']);
     assert.equal(git('status', '--porcelain'), '');
   });
 
@@ -520,9 +527,8 @@ suite('The new core: the baseline', function () {
     assert.ok(downs.every((one) => /grep -x 'relay-(baseline|spare)-[0-9a-f]{10}'/.test(one.command) && /down -v/.test(one.command) && one.cwd !== repo), downs.map((one) => one.command).join('\n'));
     // A build's copy has another name; what is run in the project folder itself has none
     ran = [];
-    const lead = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: repo }));
-    const { loopId, runId } = value(runtime.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string; runId: string };
-    await waitFor('the build to end', () => runtime.orchestration.getLoop(loopId)?.state !== 'running');
+    const runId = await startSlice();
+    const landed = await sliceEnded();
     const copy = runtime.worktrees?.get(runtime.orchestration.getRun(runId)?.worktreeId as string)?.path as string;
     const built = ran.find((one) => one.cwd === copy && one.command === 'npm test');
     assert.equal(built?.env.COMPOSE_PROJECT_NAME, composeNameOf(copy));
@@ -532,42 +538,34 @@ suite('The new core: the baseline', function () {
     assert.deepEqual(await runtime.newCore.envFor(repo, repo), { RELAY_PROJECT: repo });
     assert.equal(ran.some((one) => /scratch-dev/.test(one.command) || one.env.COMPOSE_PROJECT_NAME === 'scratch-dev'), false);
     // Merged, its copy removed: its containers are taken down too
-    const landed = await runtime.land(runId);
-    assert.equal(landed.state, 'added', JSON.stringify(landed));
+    assert.equal(landed?.state, 'done', sliceEvents().map((event) => event.kind).join(' '));
     await waitFor('the copy\'s containers to be taken down', () => ran.some((one) => one.command === composeDownCommand(composeNameOf(copy), copy)));
     // (and the merge copy's, where the tests ran on the merged result: it is kept for the next merge, its containers are not)
     const mergeCopy = path.join(path.dirname(copy), 'merge');
     assert.ok(ran.some((one) => one.command === composeDownCommand(composeNameOf(mergeCopy), mergeCopy)), ran.filter((one) => /docker/.test(one.command)).map((one) => one.command.slice(0, 160)).join('\n'));
   });
 
-  test('a project the new core is off for, as one is until it is switched: a backup that cannot be taken never fails a merge either (the one rule): not running, merged and said; running, three goes and then merged and said', async () => {
+  test('a backup that cannot be taken never fails a merge (the one rule): not running, merged and said; running, three goes and then merged and said', async () => {
     nodeProject();
     write('run.json', JSON.stringify({ start: 'make dev', stop: 'make stop', url: 'http://localhost:5199', backup: 'make backup' }), records);
     answer = (one) => (one.command === 'make backup' ? { code: 1, tail: 'service "db" is not running' } : {});
-    world.commands = scripted;
-    runtime = await world.start();
-    assert.equal(runtime.newCore.on(repo), false);
-    const lead = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: repo }));
-    const build = async (title: string) => {
-      const { loopId, runId } = value(runtime.reviewLoop.start(lead.id, { title, spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string; runId: string };
-      await waitFor('the build to end', () => runtime.orchestration.getLoop(loopId)?.state !== 'running');
-      return runId;
-    };
+    await startOn();
     const backups = () => ran.filter((one) => one.command === 'make backup').length;
-    const said = () => runtime.git.list(repo).filter((action) => action.kind === 'no_backup').map((action) => action.text);
+    const said = (specPath: string) => sliceEvents(specPath).filter((event): event is typeof event & { kind: 'note'; data: { text: string } } => event.kind === 'note').map((event) => event.data.text);
     // The product is not running: there is no live data to protect
-    const one = await runtime.land(await build('Add the parser'));
-    assert.equal(one.state, 'added', JSON.stringify(one));
+    const first = '.relay/milestones/m1/01-a.md';
+    await startSlice(first);
+    assert.equal((await sliceEnded(first))?.state, 'done', sliceEvents(first).map((event) => event.kind).join(' '));
     assert.equal(backups(), 1);
-    assert.deepEqual(said(), ['"Add the parser": no backup of your data was taken: the product was not running']);
+    assert.deepEqual(said(first), ['no backup of your data was taken: the product was not running']);
     // It runs (something answers at its address) and the backup fails all the same: three goes, then merged, said loudly
-    // (a failure of the backup itself: one of a service that is down has no live data to protect, and merges at once)
     world.ports[5199] = { pid: '4242', command: 'node server.js' };
     answer = (one) => (one.command === 'make backup' ? { code: 1, tail: 'pg_dump: error: out of disk' } : {});
-    const two = await runtime.land(await build('Add the printer'));
-    assert.equal(two.state, 'added', JSON.stringify(two));
+    const second = '.relay/milestones/m1/02-b.md';
+    await startSlice(second);
+    assert.equal((await sliceEnded(second))?.state, 'done', sliceEvents(second).map((event) => event.kind).join(' '));
     assert.equal(backups(), 4);
-    assert.match(said().find((text) => /printer/.test(text)) ?? '', /^"Add the printer": NO BACKUP OF YOUR DATA WAS TAKEN BEFORE THIS MERGE\. Relay tried 3 times and each failed\./);
+    assert.match(said(second).join('\n'), /NO BACKUP OF YOUR DATA WAS TAKEN BEFORE THIS MERGE\. Relay tried 3 times and each failed\./);
     assert.equal(world.events('question.asked').length, 0);
   });
 

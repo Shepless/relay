@@ -6,7 +6,8 @@ import type { Session } from '../../shared/contracts/journal';
 import { callTool, describeTools } from '../../runtime/orchestration/tools';
 import type { Runtime } from '../../runtime/Runtime';
 import type { Outcome } from '../../runtime/store/StoreCore';
-import { ScriptedCommands, TestWorld } from '../../runtime/testing/harness';
+import { NOT_ASKED, steps, Tests, verdictOf, waitFor } from '../../runtime/core/pipelineFixture';
+import { TestWorld } from '../../runtime/testing/harness';
 
 /**
  * Several projects kept apart (docs/plans/relay-app.md, A.12): each project's engine has its own store and its own
@@ -59,13 +60,6 @@ suite('Projects kept apart', function () {
   });
 
   test('two projects building a slice at the same time: each lands only in its own repository, from its own copies', async () => {
-    const waitFor = async (what: string, check: () => boolean, ms = 30000) => {
-      const deadline = Date.now() + ms;
-      while (!check()) {
-        assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      }
-    };
     /** A project in git with one file, an agent that builds it, and one that approves. */
     const project = (world: TestWorld, name: string) => {
       const repo = path.join(world.dir, name);
@@ -80,11 +74,11 @@ suite('Projects kept apart', function () {
       git('add', '-A');
       git('commit', '-q', '-m', 'start');
       world.ticking = true;
-      world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }, { code: 0 }]);
+      world.commands = new Tests();
       world.permissions = 'auto';
       world.autoMerge = true;
-      world.agents.Coder.onDispatch = [{ write: { path: 'a.txt', text: `built in ${name}\n` } }, { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'done', files: ['a.txt'] } } }];
-      world.agents.Critic.onDispatch = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'done', verdict: 'approved' } } }];
+      world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: `built in ${name}\n` }, unless: NOT_ASKED }, { say: 'It adds numbers.', only: NOT_ASKED });
+      world.agents.Critic.onDispatch = steps(verdictOf('approve'));
       return { repo: real, git };
     };
     const a = project(one, 'alpha');
@@ -93,8 +87,12 @@ suite('Projects kept apart', function () {
     const second = await two.start();
     const spec = '.relay/milestones/v1/numbers.md';
     const build = async (runtime: Runtime, repo: string) => {
-      const lead = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: repo }));
-      return (value(runtime.reviewLoop.start(lead.id, { title: 'Add numbers', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }], specPath: spec })) as { runId: string }).runId;
+      await runtime.newCore.set(repo, true);
+      await runtime.newCore.settled();
+      assert.equal(runtime.newCore.baselineOf(repo)?.state, 'passed');
+      const started = await runtime.request('slice.start', { specPath: spec, cwd: repo, agentName: 'Lead' });
+      assert.equal(started.ok, true, JSON.stringify(started));
+      return (started as { ok: true; value: { runId: string } }).value.runId;
     };
     // Both at once
     const [runA, runB] = await Promise.all([build(first, a.repo), build(second, b.repo)]);

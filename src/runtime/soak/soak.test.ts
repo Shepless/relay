@@ -3,9 +3,9 @@ import * as assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { Session } from '../../shared/contracts/journal';
+import { verdictOf, waitFor } from '../core/pipelineFixture';
+import { heldOf, stateOf } from '../core/sliceLog';
 import type { Runtime } from '../Runtime';
-import type { Outcome } from '../store/StoreCore';
 import { ScriptedCommands, TestWorld } from '../testing/harness';
 
 /**
@@ -18,16 +18,6 @@ import { ScriptedCommands, TestWorld } from '../testing/harness';
  */
 const ROUNDS = Math.max(1, Number(process.env.RELAY_SOAK_ROUNDS ?? 2));
 const PER_ROUND = 3;
-
-async function waitFor(what: string, check: () => boolean, ms: number): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > deadline) {
-      assert.fail(`timed out waiting for ${what}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-}
 
 suite('Soak', function () {
   this.timeout(60_000 + ROUNDS * 30_000);
@@ -42,6 +32,7 @@ suite('Soak', function () {
     world = new TestWorld();
     world.ticking = true;
     world.permissions = 'auto';
+    world.autoMerge = true;
     world.continueAfterRestart = true;
     world.commands = new ScriptedCommands([{ code: 0, tail: '  3 passing\n' }]);
     fs.mkdirSync(path.join(world.dir, 'ws', '.relay'), { recursive: true });
@@ -56,62 +47,71 @@ suite('Soak', function () {
     git('commit', '-q', '-m', 'start');
     // Each build writes a file of its own (named after its task), taking a moment, so a close can land mid-build.
     // ("$task-built": the stand-in agent would read "$task.txt" as a saved value named "task.txt")
-    const report = (extra: Record<string, unknown> = {}) => ({ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'done', ...extra } } });
-    world.agents.Coder.onDispatch = [{ say: 'on it' }, { wait: 120 }, { write: { path: 'out/$task-built.txt', text: 'built\n' } }, report()];
-    world.agents.Coder.onMail = [{ write: { path: 'out/$task-built.txt', text: 'built after a restart\n' } }, report()];
-    world.agents.Critic.onDispatch = [{ wait: 40 }, report({ verdict: 'approved' })];
-    world.agents.Critic.onMail = [report({ verdict: 'approved' })];
+    const report = { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'done', doesNow: 'Its file is in the project.' } } };
+    world.agents.Coder.onDispatch = [{ say: 'on it' }, { wait: 120 }, { write: { path: 'out/$task-built.txt', text: 'built\n' } }, report];
+    world.agents.Coder.onMail = [{ write: { path: 'out/$task-built.txt', text: 'built after a restart\n' } }, report];
+    world.agents.Critic.onDispatch = [{ wait: 40 }, verdictOf('approve')];
+    world.agents.Critic.onMail = [verdictOf('approve')];
 
     runtime = await world.start();
-    const value = <T>(outcome: Outcome<T>): T => {
-      assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.detail);
-      return (outcome as { ok: true; value: T }).value;
-    };
-    const lead: Session = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: repo }));
-    const jobs: { loopId: string; runId: string; title: string }[] = [];
+    await runtime.newCore.set(repo, true);
+    await runtime.newCore.settled();
+    assert.equal(runtime.newCore.baselineOf(repo)?.state, 'passed');
+    const jobs: { specPath: string; runId: string; title: string }[] = [];
     // Where in a build the window closes, round by round: early, mid-build, during review, after
     const cuts = [30, 160, 260, 600, 90, 210];
     for (let round = 0; round < ROUNDS; round++) {
       for (let index = 0; index < PER_ROUND; index++) {
-        const title = `Job ${round + 1}.${index + 1}`;
-        jobs.push({ ...(value(runtime.reviewLoop.start(lead.id, { title, spec: 'Write your file.', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string; runId: string }), title });
+        const title = `job-${round + 1}-${index + 1}`;
+        const specPath = `.relay/milestones/m1/${title}.md`;
+        const started: { ok: boolean } = await runtime.request('slice.start', { specPath, cwd: repo, agentName: 'Lead' });
+        assert.equal(started.ok, true, JSON.stringify(started));
+        jobs.push({ runId: (started as { ok: true; value: { runId: string } }).value.runId, specPath, title });
       }
       await new Promise((resolve) => setTimeout(resolve, cuts[round % cuts.length]));
       await runtime.shutdown();
       runtime = await world.start();
     }
     const live = runtime;
-    await waitFor('every build to end', () => jobs.every((job) => live.orchestration.getLoop(job.loopId)?.state !== 'running'), 20_000 + ROUNDS * 10_000);
-    await live.reviewLoop.quiet();
+    const events = (job: { specPath: string }) => ((slice) => (slice ? live.pipeline.log.of(slice.id) : []))(live.sliceRecords.get(repo, job.specPath));
+    const ended = (job: { specPath: string }) => stateOf(events(job)) === 'merged' || heldOf(events(job))?.kind === 'owner';
+    await waitFor('every build to end', () => jobs.every(ended), 20_000 + ROUNDS * 10_000);
+    await live.newCore.settled();
     await live.orchestrator.quiet();
-    await live.sessions.settled(lead.id);
 
     if (process.env.RELAY_SOAK_DIAG) {
-      console.log('DIAG', JSON.stringify(jobs.filter((job) => live.orchestration.getLoop(job.loopId)?.state !== 'approved').map((job) => [job.title, live.orchestration.getLoop(job.loopId)?.state, live.orchestration.getLoop(job.loopId)?.endedReason, live.orchestration.listRunDispatches(job.runId).map((d) => [d.agentName, d.attempt, d.state, d.lastError, d.sessionId]), live.orchestration.listReviews(job.runId).map((r) => [r.round, r.verdict, r.treeStamp.slice(0, 8), r.dispatchId]), live.orchestration.listChecks(job.runId).map((c) => [c.state, c.treeStamp.slice(0, 8)]), (live.orchestration.getLoop(job.loopId)?.config as { reviewers?: unknown }).reviewers])));
+      console.log('DIAG', JSON.stringify(jobs.filter((job) => stateOf(events(job)) !== 'merged').map((job) => [job.title, stateOf(events(job)), heldOf(events(job)), events(job).map((event) => event.kind), live.orchestration.listRunDispatches(job.runId).map((d) => [d.agentName, d.attempt, d.state, d.lastError, d.sessionId])])));
     }
-    // Every build ended once, approved, with a report
-    assert.deepEqual(jobs.map((job) => [job.title, live.orchestration.getLoop(job.loopId)?.state]), jobs.map((job) => [job.title, 'approved']));
+    // Every build ended once, approved, with a report: merged once, its check approved, what it does now recorded
+    assert.deepEqual(jobs.map((job) => [job.title, stateOf(events(job))]), jobs.map((job) => [job.title, 'merged']));
     for (const job of jobs) {
-      assert.ok(fs.existsSync(live.orchestration.getLoop(job.loopId)?.receiptPath as string), `${job.title} has its report`);
+      const log = events(job);
+      assert.equal(log.filter((event) => event.kind === 'state' && event.data.to === 'merged').length, 1, `${job.title} ended once`);
+      assert.equal(log.some((event) => event.kind === 'approved'), true, `${job.title} was approved`);
+      assert.equal(live.sliceRecords.get(repo, job.specPath)?.doesNow, 'Its file is in the project.', `${job.title} has its report`);
       // No go at a task is left running or lost track of, and no attempt was recorded twice
-      const dispatches = live.orchestration.listRunDispatches(job.runId);
+      const runs = new Set([job.runId, live.sliceRecords.get(repo, job.specPath)?.runId as string]);
+      const dispatches = [...runs].flatMap((runId) => live.orchestration.listRunDispatches(runId));
       assert.deepEqual(dispatches.filter((dispatch) => ['starting', 'ready', 'start_unknown', 'stop_unknown'].includes(dispatch.state)).map((dispatch) => dispatch.state), [], `${job.title}: nothing left running`);
-      const reviewed = live.orchestration.listReviews(job.runId).map((review) => review.dispatchId);
+      const reviewed = log.filter((event) => event.kind === 'verdict').map((event) => `${event.data.round}/${event.data.key}`);
       assert.equal(new Set(reviewed).size, reviewed.length, `${job.title}: no verdict recorded twice`);
     }
-    // The agent in charge heard of each build once, and never of a stop or a failure that did not happen
-    const subjects = live.orchestration.inbox(lead.id).map((message) => message.subject);
+    // The agent in charge was never told of a stop or a failure that did not happen, and the owner was asked nothing
     for (const job of jobs) {
-      assert.equal(subjects.filter((subject) => subject === `Review loop approved: ${job.title}`).length, 1, `${job.title}: told once`);
+      const lead = live.orchestration.getRun(job.runId)?.coordinatorSessionId as string;
+      const subjects = live.orchestration.inbox(lead).map((message) => message.subject);
+      assert.deepEqual(subjects.filter((subject) => /stopped by the user|failed|cut off/i.test(subject)), [], `${job.title}: told of nothing that did not happen`);
+      assert.equal(events(job).some((event) => event.kind === 'held'), false, `${job.title}: never held`);
     }
-    assert.deepEqual(subjects.filter((subject) => /stopped by the user|failed|cut off/i.test(subject)), []);
+    assert.deepEqual(live.journal.listSessions().flatMap((session) => live.journal.listItems(session.id)).filter((item) => item.kind === 'question' && item.payload.state === 'open'), []);
     // No agent is left "working"
     assert.deepEqual(live.journal.listSessions().filter((session) => session.state === 'working' || session.state === 'starting').map((session) => session.agentName), []);
 
     // Every build's work is added to the project, one after another
     for (const job of jobs) {
-      const landed = value(await live.request('run.land', { runId: job.runId }) as Outcome<{ state: string; text: string }>);
-      assert.equal(landed.state, 'added', `${job.title}: ${landed.text}`);
+      const slice = live.sliceRecords.get(repo, job.specPath);
+      assert.equal(slice?.state, 'done', `${job.title}: ${slice?.state}`);
+      assert.ok(slice?.mergeCommit, `${job.title}: merged as a commit`);
     }
     const files = fs.readdirSync(path.join(repo, 'out'));
     assert.equal(files.length >= jobs.length, true, `every build's file is in the project (${files.length} of at least ${jobs.length})`);
