@@ -1,6 +1,6 @@
 import { IconButton } from '../Button';
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { fitTo, zoomAt, type Look, type Placed, type PlacedGroup } from './layout';
+import { fitTo, READABLE, zoomAt, type Look, type Placed, type PlacedGroup } from './layout';
 
 /**
  * A canvas of boxes and arrows, placed by `layoutGraph` or `layoutGroups`. Drag the background to move around, scroll or
@@ -15,7 +15,7 @@ export function Graph<N, G = never>({ placed, groups = [], picked, onPick, rende
   // (a drag that ends on a box must not also pick that box)
   const dragged = useRef(false);
   const boxSize = () => ({ width: box.current?.clientWidth ?? 0, height: box.current?.clientHeight ?? 0 });
-  const fit = () => setLook(fitTo(placed, boxSize()));
+  const fit = () => setLook(fitTo(placed, boxSize(), 16, READABLE));
 
   // Fits the picture when it first appears and when its shape changes (a box added, the direction turned)
   useEffect(fit, [placed.width, placed.height]);

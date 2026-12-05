@@ -96,11 +96,31 @@ export function zoomAt(look: Look, point: { x: number; y: number }, factor: numb
   return { k, x: point.x - (point.x - look.x) * ratio, y: point.y - (point.y - look.y) * ratio };
 }
 
-/** The look that shows the whole picture, centred, never enlarged past its real size. */
-export function fitTo(content: { width: number; height: number }, box: { width: number; height: number }, pad = 16): Look {
+/** The smallest scale a canvas opens at: box text stays about 12px on screen. */
+export const READABLE = 0.9;
+
+type Boxed = { x: number; y: number; width: number; height: number };
+
+/**
+ * The look that shows the whole picture, centred, never enlarged past its real size and never
+ * smaller than `floor`. When the picture is larger than the box at that floor, it opens on its
+ * first box (the root) instead: on each axis the root is either put at the start (when it sits
+ * near the start of the picture) or in the middle, and never outside the box.
+ */
+export function fitTo(content: { width: number; height: number; nodes?: Boxed[] }, box: { width: number; height: number }, pad = 16, floor: number = ZOOM.min): Look {
   if (!content.width || !content.height || !box.width || !box.height) {
     return { x: 0, y: 0, k: 1 };
   }
-  const k = Math.min(1, Math.max(ZOOM.min, Math.min((box.width - pad * 2) / content.width, (box.height - pad * 2) / content.height)));
-  return { k, x: (box.width - content.width * k) / 2, y: (box.height - content.height * k) / 2 };
+  const k = Math.min(1, Math.max(floor, Math.min((box.width - pad * 2) / content.width, (box.height - pad * 2) / content.height)));
+  const root = content.nodes?.[0];
+  const place = (boxSize: number, contentSize: number, start: number, size: number) => {
+    if (!root || contentSize * k <= boxSize) {
+      return (boxSize - contentSize * k) / 2;
+    }
+    const lead = start + size / 2 < contentSize / 2;
+    const at = lead ? pad - start * k : boxSize / 2 - (start + size / 2) * k;
+    // (the root stays whole inside the box)
+    return Math.min(boxSize - pad - (start + size) * k, Math.max(pad - start * k, at));
+  };
+  return { k, x: place(box.width, content.width, root?.x ?? 0, root?.width ?? 0), y: place(box.height, content.height, root?.y ?? 0, root?.height ?? 0) };
 }
