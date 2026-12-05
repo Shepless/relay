@@ -100,6 +100,11 @@ export interface PipelineHost {
   readonly stopped: boolean;
   readonly triedAt: Map<string, number>;
   readonly triedRoutes: Map<string, { runner: string; model?: string }[]>;
+  advance(sliceId: string): Promise<void>;
+  clearTriedFor(sliceId: string): void;
+  clearSliceLimits(events: readonly LogEvent[]): void;
+  ownsRun(runId: string): boolean;
+  titleOf(runId: string): string | undefined;
   add<K extends LogKind>(at: Pick<At, 'sliceId' | 'run'>, kind: K, data: LogData[K]): LogEvent<K>;
   at(point: string, sliceId: string): void;
   poke(sliceId: string, inMs?: number): void;

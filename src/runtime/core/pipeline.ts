@@ -7,13 +7,16 @@ import { reviewersFor, SECOND_OPINION } from '../review/verdict';
 import { cutOffByUsage } from '../sessions/limits';
 import type { SessionRoute } from '../sessions/SessionManager';
 import { ok, refuse, type Outcome } from '../store/StoreCore';
-import { afterChanges, approvedOf, checkQuestion, findingsOf, gaveWayOf, isWait, lastFindingsOf, goOf, heldOf, LIMITS, nextAsk, noVerdictIs, openSteps, outcomeOf, planOf, seatKey, SliceLog, stateOf, triesOf, type BuildReason, type CoreFinding, type CoreVerdict, type LogData, type LogEvent, type LogKind, type Seat } from './sliceLog';
+import { afterChanges, approvedOf, checkQuestion, findingsOf, isWait, lastFindingsOf, goOf, heldOf, nextAsk, noVerdictIs, openSteps, outcomeOf, planOf, seatKey, SliceLog, stateOf, triesOf, type BuildReason, type CoreFinding, type CoreVerdict, type LogData, type LogEvent, type LogKind, type Seat } from './sliceLog';
 import { packDiff, type Packed } from './packDiff';
 import { Crash, type At, type PipelineDeps, type PipelineInput } from './pipelineTypes';
-import { adopt, declinedSaid, first } from './steps/builderStart';
+import { adopt, declinedSaid } from './steps/builderStart';
 import { briefSummary, building, isInitialBuild, isWorktreeUnbuilt, sinceUsage, USAGE_BACK } from './steps/building';
 import { askOwner, exempt, holdForBaseline, holdForUsage, holdToRetry } from './steps/holds';
-import { recipeAtFault, testing } from './steps/testing';
+import { merging } from './steps/merging';
+import { backedUp, backupOf, answered, refreshed, mergeNow, planMayChange, putBack, retry, stop_ } from './pipelineOwner';
+import { baseOf, mergeLogged, mergeNoted, mergeStep, mergeTested, preTestedOf, testsLabel, waited } from './pipelineMergeLog';
+import { testing } from './steps/testing';
 
 export { capDiff, capStat, DIFF_INLINE_MAX, STAT_MAX_FILES } from './packDiff';
 export { Crash, type PipelineDeps, type PipelineInput } from './pipelineTypes';
@@ -86,7 +89,7 @@ export class Pipeline {
       sessions.onRuntimeAnswer((_sessionId, question, answer) => {
         const hold = question.payload.coreHold as { sliceId?: unknown } | undefined;
         if (hold && typeof hold.sliceId === 'string' && 'optionId' in answer) {
-          void this.answered(hold.sliceId, answer.optionId);
+          void answered(this, hold.sliceId, answer.optionId);
         }
       }),
     );
@@ -299,7 +302,7 @@ export class Pipeline {
   }
 
   /** Clears tracked fallback routes for a slice when a fresh go/usage window starts or the slice settles. */
-  private clearTriedFor(sliceId: string): void {
+  clearTriedFor(sliceId: string): void {
     const prefix = `${sliceId}:`;
     for (const key of [...this.triedRoutes.keys()]) {
       if (key.startsWith(prefix)) {
@@ -309,7 +312,7 @@ export class Pipeline {
   }
 
   /** Clears stale `runner.limited` flags on all helper sessions recorded for a slice once it settles. */
-  private clearSliceLimits(events: readonly LogEvent[]): void {
+  clearSliceLimits(events: readonly LogEvent[]): void {
     const seen = new Set<string>();
     for (const event of events) {
       const sid = event.kind === 'agent_ended' ? event.data.sessionId : event.kind === 'held' ? event.data.sessionId : undefined;
@@ -348,73 +351,6 @@ export class Pipeline {
   }
 
   /**
-   * The tests Relay ran on a job's merged result, in the merge copy (the merge's step c): written to the slice's list
-   * as they end, so its Activity and its proof show what was run there and not only what was run on its builder's copy.
-   */
-  mergeTested(runId: string, ran: Omit<LogData['test'], 'merged'>): void {
-    this.mergeLogged(runId, 'test', { ...ran, merged: true });
-  }
-
-  /** Something Relay did for a job while merging it, said in its slice's list. */
-  mergeNoted(runId: string, text: string): void {
-    this.mergeLogged(runId, 'note', { text });
-  }
-
-  /**
-   * What happened during a job's merge, outside the pipeline's own steps (`Runtime.landCore`): main had moved on, a
-   * clash was found or settled, the tests began on the merged result, an agent was given the clash or the failure and
-   * how its go ended. Written to its slice's list as it happens, so its "Now:" line and its timeline say it while it
-   * is under way. The one way the merge writes to a slice's list; nothing for a job that is not the pipeline's.
-   */
-  mergeLogged<K extends 'merge' | 'merge_step' | 'test' | 'note' | 'agent_started' | 'agent_ended'>(runId: string, kind: K, data: LogData[K]): void {
-    const record = this.deps.core.get<{ id: string }>('SELECT id FROM slices WHERE run_id = ?', runId);
-    if (record && this.ownsRun(runId)) {
-      this.log.add(record.id, kind, data, runId);
-    }
-  }
-
-  /** The commit a job's slice was built from, as its list has it (`begun.base`). */
-  baseOf(runId: string): string | undefined {
-    const record = this.deps.core.get<{ id: string }>('SELECT id FROM slices WHERE run_id = ?', runId);
-    return record ? this.log.of(record.id).filter((event): event is LogEvent<'begun'> => event.kind === 'begun' && event.data.runId === runId).at(-1)?.data.base : undefined;
-  }
-
-  /**
-   * The slice's latest clean non-merged, non-`none` passing test run in the current plan (`base` commit on `main`
-   * and exact `tree` stamp), so the merge can skip re-running the identical suite when `main` has not moved.
-   */
-  preTestedOf(runId: string): { base: string; tree: string } | undefined {
-    const record = this.deps.core.get<{ id: string }>('SELECT id FROM slices WHERE run_id = ?', runId);
-    if (!record) {
-      return undefined;
-    }
-    const events = this.log.of(record.id);
-    const lastTest = planOf(events).filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged).at(-1);
-    if (!lastTest || lastTest.data.exit !== 0 || lastTest.data.cannotStart || lastTest.data.none || !lastTest.data.stamp) {
-      return undefined;
-    }
-    const begun = events.filter((event): event is LogEvent<'begun'> => event.kind === 'begun' && event.data.runId === runId).at(-1);
-    const worktreeId = this.deps.store.getRun(runId)?.worktreeId;
-    const base = lastTest.data.base || begun?.data.base || (worktreeId ? this.deps.worktrees?.get(worktreeId)?.baseCommit : undefined);
-    return base ? { base, tree: lastTest.data.stamp } : undefined;
-  }
-
-  /** One of the merge's own steps ended for a job, with how long it took: recorded in its slice's list (`merge_step`). */
-  mergeStep(runId: string, name: LogData['merge_step']['name'], ms: number): void {
-    this.mergeLogged(runId, 'merge_step', { name, ms: Math.max(0, Math.round(ms)) });
-  }
-
-  /** A job's slice waits its turn (for the merge lock, or a test slot), or its wait ended (`ms`): written to its list, so its line and its times say it. */
-  waited(runId: string, on: 'merge' | 'tests', behind: string | null, ms?: number): void {
-    this.mergeLogged(runId, 'merge', { step: on === 'merge' ? 'waiting_lock' : 'waiting_slot', behind, ...(ms !== undefined ? { ms: Math.max(0, Math.round(ms)) } : {}) });
-  }
-
-  /** What another run waiting on a job's tests is told they are: "the tests of M2 11". */
-  testsLabel(runId: string): string {
-    return `the tests of ${this.deps.nameOf?.(runId) ?? this.titleOf(runId)?.slice(0, 60) ?? 'another slice'}`;
-  }
-
-  /**
    * Runs one of Relay's test runs for a job in a test slot (`TestSlots`: at most N at once on this computer, across
    * every project). Waiting for one is in its slice's list: when it begins, whom it waits for, and how long it took.
    */
@@ -440,100 +376,70 @@ export class Pipeline {
     }
   }
 
-  /** The owner stops a slice: it is held as stopped, its work kept. Returns its job, for the caller to stop its agents; undefined when there is nothing to stop. */
+  // ---- The merge log and the owner's actions (pipelineMergeLog.ts, pipelineOwner.ts) ----
+
+  mergeTested(runId: string, ran: Omit<LogData['test'], 'merged'>): void {
+    return mergeTested(this, runId, ran);
+  }
+
+  mergeNoted(runId: string, text: string): void {
+    return mergeNoted(this, runId, text);
+  }
+
+  mergeLogged<K extends 'merge' | 'merge_step' | 'test' | 'note' | 'agent_started' | 'agent_ended'>(runId: string, kind: K, data: LogData[K]): void {
+    return mergeLogged(this, runId, kind, data);
+  }
+
+  baseOf(runId: string): string | undefined {
+    return baseOf(this, runId);
+  }
+
+  preTestedOf(runId: string): { base: string; tree: string } | undefined {
+    return preTestedOf(this, runId);
+  }
+
+  mergeStep(runId: string, name: LogData['merge_step']['name'], ms: number): void {
+    return mergeStep(this, runId, name, ms);
+  }
+
+  waited(runId: string, on: 'merge' | 'tests', behind: string | null, ms?: number): void {
+    return waited(this, runId, on, behind, ms);
+  }
+
+  testsLabel(runId: string): string {
+    return testsLabel(this, runId);
+  }
+
   stop_(sliceId: string): { runId: string } | undefined {
-    const events = this.log.of(sliceId);
-    const state = stateOf(events);
-    const begun = events.filter((event): event is LogEvent<'begun'> => event.kind === 'begun').at(-1);
-    if (!begun || state === 'planned' || state === 'merged' || state === 'released' || heldOf(events)?.kind === 'stopped') {
-      return undefined;
-    }
-    this.clearTriedFor(sliceId);
-    this.clearSliceLimits(events);
-    this.log.add(sliceId, 'held', { kind: 'stopped', text: 'Stopped by you; its work is kept.', will: 'Build it again to carry on from that work.', tried: [] }, begun.data.runId);
-    this.deps.sync();
-    return { runId: begun.data.runId };
+    return stop_(this, sliceId);
   }
 
-  /**
-   * Merges a slice that passed its check, now, through its normal merge (the owner removes the project and asked for
-   * what is finished to be merged first). Null once it is merged; else why not, in a plain sentence. A slice that
-   * waits to try again, or for usage, is let go first; one held for the owner or stopped is not merged.
-   */
-  async mergeNow(sliceId: string): Promise<string | null> {
-    const events = this.log.of(sliceId);
-    const begun = events.filter((event): event is LogEvent<'begun'> => event.kind === 'begun').at(-1);
-    if (!begun || !approvedOf(events)) {
-      return 'it has not passed its check';
-    }
-    const state = stateOf(events);
-    if (state === 'merged' || state === 'released') {
-      return null;
-    }
-    const held = heldOf(events);
-    if (held && held.kind !== 'retrying' && held.kind !== 'usage') {
-      return held.text;
-    }
-    if (held) {
-      this.log.add(sliceId, 'released', { why: 'merged before the project is removed from Relay' }, begun.data.runId);
-    }
-    await this.advance(sliceId);
-    const after = this.log.of(sliceId);
-    return stateOf(after) === 'merged' || stateOf(after) === 'released' ? null : (heldOf(after)?.text ?? 'it could not be merged');
+  mergeNow(sliceId: string): Promise<string | null> {
+    return mergeNow(this, sliceId);
   }
 
-  /** The owner says to try a held slice again, from where it is. False when nothing holds it for them. */
   retry(sliceId: string, why = ''): boolean {
-    const events = this.log.of(sliceId);
-    const held = heldOf(events);
-    const begun = events.filter((event): event is LogEvent<'begun'> => event.kind === 'begun').at(-1);
-    if (!begun || held?.kind !== 'owner') {
-      return false;
-    }
-    const approved = approvedOf(events) ? events.filter((event): event is LogEvent<'approved'> => event.kind === 'approved').at(-1) : undefined;
-    this.clearTriedFor(sliceId);
-    this.log.add(sliceId, 'retried', { by: 'owner', why }, begun.data.runId);
-    // (its check stands: tried again, it goes on from the merge, not through its check a second time)
-    if (approved) {
-      this.log.add(sliceId, 'approved', approved.data, begun.data.runId);
-    }
-    // (held on a check that would not be satisfied: the go-ahead is "build it again from a new plan", so Lead is
-    // asked for one first, whichever button said it: the question's, or the slice's own on the Board)
-    if (held.again === 'replan' && !approved) {
-      const chat = this.deps.store.getRun(begun.data.runId)?.coordinatorSessionId;
-      const failing = goOf(events).filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged).at(-1);
-      const why = failing && failing.data.exit !== 0 && !failing.data.none ? 'its tests still fail and its builder could not find why, and you asked Lead to look at it' : 'its check was still not satisfied, and you asked for a new plan';
-      this.log.add(sliceId, 'replan', { step: 'asked', why, turns: chat ? this.deps.journal.listTurns(chat).length : 0 }, begun.data.runId);
-    }
-    this.closeQuestion(begun.data.runId, sliceId);
-    this.deps.sync();
-    this.poke(sliceId, 0);
-    return true;
+    return retry(this, sliceId, why);
   }
 
-  private async answered(sliceId: string, optionId: string): Promise<void> {
-    if (optionId === 'again') {
-      this.retry(sliceId);
-      return;
-    }
-    if (optionId === 'planned') {
-      await this.putBack(sliceId);
-      return;
-    }
-    const stopping = optionId === 'stop' ? this.stop_(sliceId) : undefined;
-    if (stopping) {
-      await this.deps.orchestrator.stopRun(stopping.runId);
-      this.deps.sync();
-    }
+  putBack(sliceId: string, by = 'You'): Promise<string | null> {
+    return putBack(this, sliceId, by);
   }
 
-  /** A question of the pipeline's that is still open for a slice is closed: it was answered some other way (Try again on its card). */
-  private closeQuestion(runId: string, sliceId: string, optionId = 'again'): void {
-    const { journal, store } = this.deps;
-    const chat = store.getRun(runId)?.coordinatorSessionId;
-    for (const item of chat ? journal.openQuestions(chat).filter((one) => (one.payload.coreHold as { sliceId?: string } | undefined)?.sliceId === sliceId) : []) {
-      journal.upsertItem({ sessionId: item.sessionId, itemId: item.itemId, kind: 'question', mode: 'merge', payload: { state: 'answered', answer: { optionId }, automatic: true } });
-    }
+  planMayChange(sliceId: string): boolean {
+    return planMayChange(this, sliceId);
+  }
+
+  backupOf(sliceId: string): { id: string; at: number } | undefined {
+    return backupOf(this, sliceId);
+  }
+
+  backedUp(runId: string, backup: { id: string; at: number }): void {
+    return backedUp(this, runId, backup);
+  }
+
+  refreshed(runId: string, what: { ok: boolean; text: string; ms: number }): void {
+    return refreshed(this, runId, what);
   }
 
   // ---- The machine ---------------------------------------------------------------------------------
@@ -557,7 +463,7 @@ export class Pipeline {
     }
     // (in the project already, and what follows was cut short: said now, whatever became of its job since)
     if (store.landedAt(run.id) !== null && approvedOf(events)) {
-      return this.merging(at);
+      return merging(this, at);
     }
     if (run.state !== 'active') {
       // (its job was stopped or closed from outside the pipeline: it is where it is, and says so)
@@ -609,82 +515,10 @@ export class Pipeline {
     if (state === 'testing') {
       return testing(this, at);
     }
-    return approvedOf(events) ? this.merging(at) : this.checking(at);
+    return approvedOf(events) ? merging(this, at) : this.checking(at);
   }
 
   // ---- Building ------------------------------------------------------------------------------------
-
-  /**
-   * Puts a slice back to Planned (the owner's "Put it back to Planned", or an agent's `slice_mark not_done` on a slice
-   * not yet merged): its job is stopped and its copy removed, and it waits, unbuilt, for a new build, which starts
-   * from its plan as it is then. Its list is kept, so its page still shows what happened. A plain reason when it
-   * cannot be, else null.
-   */
-  async putBack(sliceId: string, by = 'You'): Promise<string | null> {
-    const events = this.log.of(sliceId);
-    const state = stateOf(events);
-    const begun = events.filter((event): event is LogEvent<'begun'> => event.kind === 'begun').at(-1);
-    if (!begun || state === 'planned') {
-      return 'it is not being built: it is Planned already';
-    }
-    if (state === 'merged' || state === 'released') {
-      return 'it is merged, so it cannot go back to Planned. Revert it from its page, or add a slice for what should change';
-    }
-    if (approvedOf(events) && this.deps.store.landedAt(begun.data.runId) !== null) {
-      return 'it is being merged now';
-    }
-    const runId = begun.data.runId;
-    this.clearTriedFor(sliceId);
-    this.clearSliceLimits(events);
-    this.closeQuestion(runId, sliceId, 'planned');
-    this.log.add(sliceId, 'state', { to: 'planned', why: by }, runId);
-    this.deps.log.info('pipeline.put_back', { sliceId, runId, by });
-    await this.deps.orchestrator.stopRun(runId);
-    const copy = this.deps.store.getRun(runId)?.worktreeId;
-    if (copy) {
-      await this.deps.worktrees?.remove(copy, { discard: true }).catch(() => undefined);
-    }
-    this.deps.putBack?.(sliceId);
-    this.deps.sync();
-    return null;
-  }
-
-  /** Whether a slice's plan may be changed now (`slice_save` with a plan): Planned, held for the owner, stopped, or while Lead is asked to re-plan it. */
-  planMayChange(sliceId: string): boolean {
-    const events = this.log.of(sliceId);
-    const state = stateOf(events);
-    if (state === 'planned') {
-      return true;
-    }
-    if (state === 'merged' || state === 'released') {
-      return false;
-    }
-    const held = heldOf(events);
-    const replan = goOf(events).filter((event): event is LogEvent<'replan'> => event.kind === 'replan').at(-1);
-    return held?.kind === 'owner' || held?.kind === 'stopped' || replan?.data.step === 'asked';
-  }
-
-  /** The id of the backup of the owner's data taken just before a slice's merge (Revert offers it back), when one was. */
-  backupOf(sliceId: string): { id: string; at: number } | undefined {
-    return this.log.of(sliceId).filter((event): event is LogEvent<'backup'> => event.kind === 'backup').at(-1)?.data;
-  }
-
-  /** The backup of the owner's data taken before a job's merge: written to its slice's list as it is taken. */
-  backedUp(runId: string, backup: { id: string; at: number }): void {
-    const record = this.deps.core.get<{ id: string }>('SELECT id FROM slices WHERE run_id = ?', runId);
-    if (record && this.ownsRun(runId)) {
-      this.log.add(record.id, 'backup', backup, runId);
-    }
-  }
-
-  /** The running product was brought up to date after a job's merge (`ProductRefresh`): written to its slice's list as "product refreshed". */
-  refreshed(runId: string, refreshed: { ok: boolean; text: string; ms: number }): void {
-    const record = this.deps.core.get<{ id: string }>('SELECT id FROM slices WHERE run_id = ?', runId);
-    if (record && this.ownsRun(runId)) {
-      this.log.add(record.id, 'refreshed', refreshed, runId);
-    }
-  }
-
 
   /**
    * An agent is on a step: how its task stands now. Ended: written down, and the next thing follows. Still at it:
@@ -1234,162 +1068,6 @@ export class Pipeline {
 
   // ---- Merged --------------------------------------------------------------------------------------
 
-  private async merging(at: At): Promise<boolean> {
-    const { store, newCore } = this.deps;
-    const { events, begun, run, project } = at;
-    const plan = planOf(events);
-    if (store.landedAt(run.id) === null) {
-      // What it does now is asked for while its copy, and its builder's chat, are still there
-      if (!plan.some((event) => event.kind === 'does_now')) {
-        const said = await this.doesNow(at);
-        if (said !== 'done') {
-          return said === 'moved';
-        }
-      }
-      // (a wait for the lock or a test slot is no step of its own: what went before it is)
-      const lastMerge = plan.filter((event): event is LogEvent<'merge'> => event.kind === 'merge' && !isWait(event)).at(-1);
-      // (put up as a pull request and waiting on the project's own checks: looked at again, nothing new is said)
-      const putUp = lastMerge?.data.step === 'put_up';
-      const startedAt = lastMerge?.data.step === 'started' || putUp ? (lastMerge as LogEvent<'merge'>).at : this.add(at, 'merge', { step: 'started' }).at;
-      this.at('merge_started', at.sliceId);
-      this.triedAt.set(at.sliceId, Date.now());
-      const result = await this.deps.land(run.id);
-      if (this.stopped || this.deps.sessions.closing) {
-        return false;
-      }
-      this.at('merge_ended', at.sliceId);
-      // What Relay did in the project folder by itself for this merge is said in the slice's Activity, once each
-      const noted = new Set(this.log.of(at.sliceId).filter((event): event is LogEvent<'note'> => event.kind === 'note').map((event) => event.data.text));
-      for (const text of this.deps.folderNotes?.(run.id, startedAt) ?? []) {
-        if (!noted.has(text)) {
-          this.add(at, 'note', { text });
-        }
-      }
-      if (result.state === 'pr_open') {
-        // Pull-request mode: its work is put up, not merged. It waits on the project's own checks, and on nobody here
-        if (!putUp) {
-          this.add(at, 'merge', { step: 'put_up', number: result.number ?? null, url: result.url ?? null });
-          this.deps.log.info('pipeline.put_up', { sliceId: at.sliceId, runId: run.id });
-        }
-        return false;
-      }
-      if (result.state === 'pr_closed') {
-        // Closed there without being merged: the owner's choice, on the slice's own named actions (built again, or dropped). No question is asked
-        this.add(at, 'merge', { step: 'pr_closed', text: result.text });
-        this.add(at, 'held', { kind: 'owner', text: result.text, will: 'Build it again, or drop the slice.', tried: [] });
-        this.deps.log.info('pipeline.held', { sliceId: at.sliceId, kind: 'owner', why: 'pr_closed' });
-        return false;
-      }
-      if (result.gaveWay && (result.state === 'tests_failed' || result.state === 'clash')) {
-        return this.giveWay(at, result.gaveWay, result);
-      }
-      if (result.state !== 'added' && result.state !== 'nothing') {
-        this.add(at, 'merge', { step: result.state === 'clash' ? 'clash' : result.state === 'tests_failed' ? 'tests_failed' : 'blocked', files: result.files, text: result.text });
-        if (result.state === 'clash') {
-          return this.askOwner(at, `"${begun.data.title}" is built and checked, but it changes the same lines as other work that was merged first, and ${begun.data.builder} could not bring the two together. Try it again, or stop it?`, [`Asked ${begun.data.builder} to settle the overlap in its own copy.`]);
-        }
-        // (a slice made to fix the baseline is not held for it: its merge is tried again, or asked about)
-        const exempt = this.exempt(at);
-        if (!exempt && (!newCore.passing(project) || newCore.baselineOf(project)?.running)) {
-          return this.holdForBaseline(at, first(result.text) || 'The project cannot be installed and tested in a fresh copy right now.');
-        }
-        if (result.state === 'tests_failed') {
-          if (!exempt && await recipeAtFault(this, project)) {
-            return this.stopped ? false : this.holdForBaseline(at, 'The project\'s tests fail on the project as it is, before this slice.');
-          }
-          return this.askOwner(at, `"${begun.data.title}" is built and checked, but once it is combined with what was merged before it the project's tests fail, and ${begun.data.builder} could not fix that. Try it again, or stop it?`, (result.tried ?? []).map((tried) => `${tried.agent}: ${first(tried.said)}`));
-        }
-        if (result.state !== 'blocked') {
-          return this.askOwner(at, `"${begun.data.title}" is built and checked, but it could not be added to the project: ${first(result.text)} Try it again, or stop it?`, ['Tried to merge it.']);
-        }
-        const blocked = goOf(events).filter((event) => event.kind === 'merge' && event.data.step === 'blocked').length + 1;
-        if (blocked >= 5) {
-          return this.askOwner(at, `"${begun.data.title}" is built and checked, but Relay could not add it to the project after ${blocked} goes: ${first(result.text)} Try it again, or stop it?`, [`Tried to merge it ${blocked} times.`]);
-        }
-        return this.holdToRetry(at, first(result.text) || 'It could not be merged yet.');
-      }
-    }
-    // In the project: said once, with the commit Relay recorded for it
-    const now = this.deps.slice(at.sliceId);
-    const nothing = !now?.mergeCommit;
-    this.clearTriedFor(at.sliceId);
-    this.clearSliceLimits(this.log.of(at.sliceId));
-    this.add(at, 'merge', nothing ? { step: 'nothing' } : { step: 'merged', commit: now?.mergeCommit ?? undefined, into: now?.mergedInto ?? undefined });
-    this.add(at, 'state', { to: 'merged' });
-    this.deps.log.info('pipeline.merged', { sliceId: at.sliceId, runId: run.id });
-    return false;
-  }
-
-  /**
-   * It let go of the merge lock (`Runtime.landCore` gave it back at once): its merged result failed its tests twice,
-   * or a clash needs its builder. The next approved slice merges straight away; this one goes back to Building in its
-   * own copy (`backInCopy` brings main in there), and when it passes its tests again it joins the back of the merge
-   * queue. A failure main shows without it is the recipe's (`recipeAtFault`). After `LIMITS.gaveWay` goes in one go,
-   * the one question.
-   */
-  private async giveWay(at: At, why: 'tests' | 'clash', result: { state: string; files: string[]; text: string }): Promise<boolean> {
-    const { begun, project } = at;
-    if (why === 'tests' && (await recipeAtFault(this, project))) {
-      return this.stopped ? false : this.holdForBaseline(at, 'The project\'s tests fail on the project as it is, before this slice.');
-    }
-    const goes = gaveWayOf(this.log.of(at.sliceId));
-    if (goes >= LIMITS.gaveWay) {
-      this.add(at, 'merge', { step: why === 'clash' ? 'clash' : 'tests_failed', files: result.files, text: result.text });
-      return why === 'clash'
-        ? this.askOwner(at, `"${begun.data.title}" is built and checked, but it keeps clashing with other work merged before it: ${begun.data.builder} settled it ${goes} times in its own copy, and each time other work merged first changed the same lines again. Try it again, or stop it?`, [`Had ${begun.data.builder} settle a clash in its own copy, ${goes} times.`])
-        : this.askOwner(at, `"${begun.data.title}" is built and checked, but once it is combined with what was merged before it the project's tests fail, and ${begun.data.builder} could not fix that in ${goes} goes. Try it again, or stop it?`, ['Ran the tests on the merged result twice each time: they failed both times, so it is not a flaky test.', `Sent it back to ${begun.data.builder} ${goes} times, with main brought into its copy and the failing tests named.`]);
-    }
-    this.add(at, 'merge', { step: 'gave_way', why, files: result.files, ...(why === 'tests' && result.text ? { text: result.text } : {}) });
-    this.add(at, 'state', { to: 'building', why, from: 'merge' });
-    this.deps.log.info('pipeline.gave_way', { sliceId: at.sliceId, runId: at.run.id, why, goes: goes + 1 });
-    return true;
-  }
-
-  /**
-   * What the slice does now, in one sentence: its builder's, when it gave one through `doesNow`; else its builder is
-   * asked one short question; else the plan's own outcome. 'done' when it is recorded.
-   */
-  private async doesNow(at: At): Promise<'done' | 'moved' | 'waiting'> {
-    const { store, orchestrator, journal } = this.deps;
-    const { events, begun, run } = at;
-    const record = (text: string, from: 'builder' | 'asked' | 'plan') => {
-      this.add(at, 'does_now', { text, from });
-      this.deps.saidDoesNow(at.sliceId, text);
-      return 'done' as const;
-    };
-    const said = store
-      .listTasks(run.id)
-      .filter((task) => task.role === 'build' && typeof (task.result as { doesNow?: unknown } | null)?.doesNow === 'string')
-      .at(-1);
-    if (said) {
-      return record(String((said.result as { doesNow: string }).doesNow).trim(), 'builder');
-    }
-    const fromPlan = () => record(this.deps.planOf?.(at.project, begun.data.specPath)?.outcome?.trim() || begun.data.title, 'plan');
-    const go = goOf(events);
-    const asked = go.filter((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started' && event.data.role === 'does_now').at(-1);
-    if (asked) {
-      const open = openSteps(events).find((step) => step.data.taskId === asked.data.taskId);
-      if (open) {
-        return (await this.watch(at, open)) ? 'moved' : 'waiting';
-      }
-      const ended = go.filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.taskId === asked.data.taskId).at(-1);
-      const answer = ended?.data.ok ? first(String((store.getTask(asked.data.taskId)?.result as { summary?: unknown } | null)?.summary ?? '')) : '';
-      return answer && answer.length <= 300 ? record(answer, 'asked') : fromPlan();
-    }
-    const chat = go.filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'build' && event.data.ok && !!event.data.sessionId).at(-1)?.data.sessionId;
-    const session = chat ? journal.getSession(chat) : undefined;
-    if (!session || (session.cwd && !fs.existsSync(session.cwd))) {
-      return fromPlan();
-    }
-    const step = `does_now#${go.length}`;
-    const adopted = adopt(this, at, step);
-    const started = adopted ? undefined : orchestrator.startTask(run, { title: `${begun.data.title}: what it does now`, spec: 'Your work is checked and about to be merged. One question, and nothing else to do: in ONE plain sentence for the owner, what does the project do now that it did not before? Say what it does, not what you did ("Each note has a Delete button, and Undo brings it back for 8 seconds"). Reply with that sentence only, and change no file.', role: 'other', agent: begun.data.builder, sessionId: session.id, core: { ends: 'turn', step } });
-    if (!adopted && !started?.ok) {
-      return fromPlan();
-    }
-    this.add(at, 'agent_started', { role: 'does_now', step, taskId: adopted?.id ?? (started as { ok: true; value: { taskId: string } }).value.taskId, agent: begun.data.builder });
-    return 'waiting';
-  }
 
   // ---- What holds it -------------------------------------------------------------------------------
 
