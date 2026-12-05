@@ -1,4 +1,4 @@
-import type { QuestionAnswer, UploadedFileRef } from '../../shared/contracts/items';
+import type { QuestionAnswer, QuestionUpload, UploadedFileRef } from '../../shared/contracts/items';
 import type { Item, Session, TurnSource, TurnTokens, Turn } from '../../shared/contracts/journal';
 import type { FileChange } from '../../shared/contracts/changes';
 import type { StreamDelta } from '../../shared/contracts/runtimeApi';
@@ -6,7 +6,7 @@ import type { Changes } from '../changes/Changes';
 import type { GitRunner } from '../git/Git';
 import type { Tier } from '../review/risk';
 import type { ProcessRegistry } from '../processes/ProcessRegistry';
-import type { McpServerSpec, RunnerAdapter, SessionSink } from '../runners/RunnerAdapter';
+import type { McpServerSpec, PromptPart, RunnerAdapter, SessionSink, TurnEnd } from '../runners/RunnerAdapter';
 import type { JournalStore } from '../store/JournalStore';
 import type { Clock, Outcome, RuntimeLog } from '../store/StoreCore';
 import type { Access } from './access';
@@ -261,4 +261,19 @@ export interface SessionHost {
   start(session: Session, earlierRunnerSessionId: string | undefined, authenticate?: string): Promise<Outcome<Session>>;
   record(sessionId: string, input: SendInput): Outcome<Turn>;
   pump(sessionId: string, live: Live): void;
+  /** Closes under way, by chat. */
+  readonly closings: Map<string, Promise<Outcome<Session>>>;
+  /** Keeps a start under way for a waiting message, for `settled`. */
+  track(sessionId: string, started: Promise<unknown>): void;
+  send(sessionId: string, input: SendInput): Outcome<Turn>;
+  continueQueue(sessionId: string): Outcome<number>;
+  stop(sessionId: string): Promise<Outcome<Turn | undefined>>;
+  close(sessionId: string): Promise<Outcome<Session>>;
+  askUser(sessionId: string, question: { title: string; options: { id: string; label: string; description?: string }[]; questionKind?: 'choice' | 'text'; upload?: QuestionUpload; context?: Record<string, unknown> }): Outcome<Item>;
+  gitHead(folder: string): Promise<string>;
+  keepToCopy(sessionId: string, turnId: string, live: Live, project: string, before: string, headBefore: string, copy: string): Promise<void>;
+  promptFor(sessionId: string, turn: Turn, live: Live): { parts: PromptPart[]; sentChars: number; preambleChars: number };
+  finishTurn(sessionId: string, live: Live, turn: Turn, end: TurnEnd): TurnEnd;
+  afterUsageLimit(sessionId: string, live: Live, turn: Turn, end: TurnEnd): Promise<boolean>;
+  carryOnAfter(sessionId: string, live: Live, turn: Turn, end: TurnEnd): void;
 }

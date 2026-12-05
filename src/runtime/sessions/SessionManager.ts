@@ -6,7 +6,7 @@ import { idleToClose, type IdleChat } from './idle';
 import { decide, relayTool, type Access } from './access';
 import { headsUpItemId, headsUpSaid, HEADS_UP_NOTICE, installedAppOf, type Step } from './appHeadsUp';
 import { commandOf } from '../acp/requests/PermissionRequests';
-import { titleFrom, titleFromSummary } from '../../shared/title';
+import { titleFromSummary } from '../../shared/title';
 import type { QuestionAnswer, QuestionPayload, QuestionUpload, UploadedFileRef } from '../../shared/contracts/items';
 import type { Item, Session, Turn } from '../../shared/contracts/journal';
 import { ownQuestion } from '../../shared/questions';
@@ -17,18 +17,18 @@ import { git as defaultGit, type GitRunner } from '../git/Git';
 import { SignInNeededError, type RunnerAdapter, type RunnerOption, type SessionSink, type TurnEnd } from '../runners/RunnerAdapter';
 import { ok, refuse, type Outcome } from '../store/StoreCore';
 import type { Live, OpenInput, OwnAnswer, SendInput, SessionHost, SessionManagerDeps, TurnEnded } from './sessionTypes';
-import { recordTokens, tokensFromUsage } from './turnTokens';
-import { partsOf, promptFor } from './promptParts';
-import { answerAll, answeredInChat, answerQuestion, askUser, cancelOpenQuestions, dismiss, normalizeFileRef, openQuestions, settleNeedsUser, showQuestion, withdraw } from './sessionQuestions';
-import { clearLimited, freshDue, handOver, noteFromRecords, reroute, restart, startFresh } from './sessionFresh';
-import { accessOf, applySettings, followAgent, holdToReadOnly, needsAccessRestart, notOwnConversation, refreshAccess } from './sessionAccess';
+import { tokensFromUsage } from './turnTokens';
+import { promptFor } from './promptParts';
+import { answerAll, answerQuestion, askUser, cancelOpenQuestions, dismiss, openQuestions, settleNeedsUser, showQuestion, withdraw } from './sessionQuestions';
+import { clearLimited, noteFromRecords, reroute, restart, startFresh } from './sessionFresh';
+import { accessOf, applySettings, followAgent, holdToReadOnly, notOwnConversation } from './sessionAccess';
 import { moveChat, recordOptions, setOption } from './sessionOptions';
+import { continueQueue, delay, interrupt, record, send, sendWaiting, sendWhenLive, stop } from './sessionSend';
+import { pump } from './sessionQueue';
 
 export type { AgentSettings, NextRoute, OpenInput, OwnAnswer, SendInput, SessionHost, SessionManagerDeps, SessionRoute, TurnEnded } from './sessionTypes';
 export { antigravityTurnTokens, tokensFromUsage } from './turnTokens';
 export { HAND_OVER_ASK } from './sessionFresh';
-
-const delay = (ms: number) => new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), ms).unref());
 
 /**
  * The session layer (brief, section 8.3): opens sessions on runners, runs their turns one at a time,
@@ -191,7 +191,7 @@ export class SessionManager implements SessionHost {
   /** Starts under way for a waiting message, by chat: `settled` waits for them. */
   private readonly wakes = new Map<string, Promise<unknown>>();
 
-  private track(sessionId: string, started: Promise<unknown>): void {
+  track(sessionId: string, started: Promise<unknown>): void {
     const done = started.catch(() => undefined);
     this.wakes.set(sessionId, done);
     void done.finally(() => this.wakes.get(sessionId) === done && this.wakes.delete(sessionId));
@@ -403,7 +403,7 @@ export class SessionManager implements SessionHost {
         }
       }
       // A message that was waiting for this chat to start is sent now
-      this.sendWaiting(session.id, live);
+      sendWaiting(this, session.id, live);
       return idle;
     } catch (error) {
       if (starting && this.live.get(session.id)?.adapter === starting) {
@@ -442,238 +442,34 @@ export class SessionManager implements SessionHost {
     }
   }
 
-  /**
-   * Records a turn and its opening message, whatever started it. It runs at once when the session
-   * is free; otherwise it is queued, visibly, and runs when the turn before it ends.
-   */
+  /** See `sessionSend.send`. */
   send(sessionId: string, input: SendInput): Outcome<Turn> {
-    const live = this.live.get(sessionId);
-    if (!live || live.closing) {
-      return refuse('conflict', `session ${sessionId} is not running; resume it first`);
-    }
-    const recorded = this.record(sessionId, input);
-    if (!recorded.ok) {
-      return recorded;
-    }
-    if (input.source === 'user') {
-      live.held = false; // the user speaking again lets the queue move
-    }
-    this.pump(sessionId, live);
-    return ok(this.deps.journal.getTurn(recorded.value.id) as Turn);
+    return send(this, sessionId, input);
   }
 
-  /**
-   * The owner's message to a chat, whether or not its agent is running. A chat that is live takes it as `send`
-   * does. One whose agent was closed (it sat idle, the chat was marked done), is being closed, or is still being
-   * started has the turn and the message written at once, so the chat shows them; its agent is started behind
-   * that, and the turn is sent the moment it is live. Messages sent meanwhile wait behind it, in order. A chat that
-   * failed or was cut off is the owner's to resume: nothing is sent to it from here.
-   */
+  /** See `sessionSend.sendWhenLive`. */
   sendWhenLive(sessionId: string, input: SendInput): Outcome<Turn> {
-    const live = this.live.get(sessionId);
-    const session = this.deps.journal.getSession(sessionId);
-    if (!session) {
-      // (a chat that is not there is refused in the words a message to it always was)
-      return refuse('conflict', `session ${sessionId} is not running; resume it first`);
-    }
-    // (a chat whose AI tool is up but still being set up, its model say, is not live yet: a reply begun now would run
-    // in a chat that still reads `starting`. Its message waits the moment more, and goes with the rest)
-    if (live && !live.closing && session.state !== 'starting') {
-      return this.send(sessionId, input);
-    }
-    // (still being started: its AI tool is up, a message already waits for it, or the owner resumed it. A helper
-    // Relay has only begun to start for its task is not the owner's to write to yet, as before)
-    const starting = session.state === 'starting' && (!!live || this.waiting.has(sessionId) || this.resuming.has(sessionId));
-    // Typing a message into a failed or interrupted chat restarts it automatically — only for the owner's own message.
-    const ownerRestart = input.source === 'user' && (session.state === 'failed' || session.state === 'interrupted');
-    if (this.frozen || !(live?.closing || session.state === 'stopped' || starting || ownerRestart)) {
-      return refuse('conflict', `session ${sessionId} is not running; resume it first`);
-    }
-    if (ownerRestart && session.runner?.autoContinues) {
-      const rest = { ...session.runner };
-      delete rest.autoContinues;
-      this.deps.journal.setRunnerInfo(sessionId, { runner: rest });
-    }
-    const recorded = this.record(sessionId, input);
-    if (!recorded.ok) {
-      return recorded;
-    }
-    this.waiting.add(sessionId);
-    this.wake(sessionId);
-    return ok(this.deps.journal.getTurn(recorded.value.id) as Turn);
+    return sendWhenLive(this, sessionId, input);
   }
 
-  /** Has the agent of a chat with a message waiting started: now, or as soon as a close under way is done. */
-  private wake(sessionId: string): void {
-    const begin = (): void => {
-      if (!this.waiting.has(sessionId) || this.frozen) {
-        return;
-      }
-      // (a start already under way sends what waits when it is live: see `startRunner`)
-      if (this.deps.journal.getSession(sessionId)?.state === 'starting') {
-        return;
-      }
-      const live = this.live.get(sessionId);
-      if (live && !live.closing) {
-        this.sendWaiting(sessionId, live);
-        return;
-      }
-      this.track(sessionId, this.resume(sessionId));
-    };
-    const closing = this.closings.get(sessionId);
-    if (closing) {
-      this.track(sessionId, closing.then(begin, begin));
-    } else {
-      begin();
-    }
-  }
-
-  /** The chat is live: what waited for it is sent, in the order it was written. What was said of a failed start is put away. */
-  private sendWaiting(sessionId: string, live: Live): void {
-    if (!this.waiting.delete(sessionId)) {
-      return;
-    }
-    const { journal } = this.deps;
-    for (const turn of journal.queuedTurns(sessionId)) {
-      for (const item of journal.listTurnItems(turn.id)) {
-        if (item.kind === 'notice' && item.payload.unsent === true && !item.hidden) {
-          journal.upsertItem({ sessionId, itemId: item.itemId, kind: 'notice', payload: item.payload, hidden: true });
-        }
-      }
-    }
-    live.held = false;
-    this.pump(sessionId, live);
-  }
-
-  /** Writes a turn and its opening message into a chat, and what follows from a message for the chat itself (its name, who began it). Nothing is sent. */
+  /** See `sessionSend.record`. */
   record(sessionId: string, input: SendInput): Outcome<Turn> {
-    const { journal } = this.deps;
-    // A message to a chat that was marked done opens it again: the one place that happens
-    if (journal.getSession(sessionId)?.doneAt) {
-      journal.setDone(sessionId, null);
-    }
-    const created = journal.createTurn({ sessionId, source: input.source });
-    if (!created.ok) {
-      return created;
-    }
-    journal.upsertItem({
-      sessionId,
-      turnId: created.value.id,
-      kind: 'user_message',
-      payload: {
-        text: input.text,
-        ...(input.source === 'user' ? {} : { source: input.source }),
-        ...(input.from ? { from: input.from } : {}),
-        ...(input.images?.length ? { images: input.images } : {}),
-        ...(input.files?.length ? { files: input.files.map(normalizeFileRef) } : {}),
-        ...(input.answers?.length ? { answers: input.answers } : {}),
-      },
-    });
-    // (who began the chat: the owner, or Relay itself (a slice's build, knowledge upkeep). The Chats list is the owner's)
-    const begun = journal.getSession(sessionId);
-    if (begun && typeof begun.runner?.byOwner !== 'boolean') {
-      journal.setRunnerInfo(sessionId, { runner: { ...(begun.runner ?? {}), byOwner: input.source === 'user' } }, true);
-    }
-    // A helper's chat is named by the task it was given ("Four-week grid"), not left untitled (the owner, 2026-11-27)
-    if (begun?.parentSessionId && typeof begun.runner?.autoTitle !== 'string' && titleFrom(input.text)) {
-      const helper = journal.getSession(sessionId) ?? begun;
-      journal.setRunnerInfo(sessionId, { runner: { ...(helper.runner ?? {}), autoTitle: titleFrom(input.text) } }, true);
-    }
-    if (input.source === 'user') {
-      // What the user first asked names the chat, until they name it themselves
-      const session = journal.getSession(sessionId);
-      if (session && !session.parentSessionId && typeof session.runner?.autoTitle !== 'string' && titleFrom(input.text)) {
-        journal.setRunnerInfo(sessionId, { runner: { ...(session.runner ?? {}), autoTitle: titleFrom(input.text) } });
-      }
-      answeredInChat(this, sessionId, input.text, input.files);
-    }
-    return created;
+    return record(this, sessionId, input);
   }
 
-  /** Lets turns that a stop or a restart left queued run. Returns how many were waiting. */
+  /** See `sessionSend.continueQueue`. */
   continueQueue(sessionId: string): Outcome<number> {
-    const live = this.live.get(sessionId);
-    if (!live) {
-      return refuse('conflict', `session ${sessionId} is not running; resume it first`);
-    }
-    const waiting = this.deps.journal.queuedTurns(sessionId).length;
-    live.held = false;
-    this.pump(sessionId, live);
-    return ok(waiting);
+    return continueQueue(this, sessionId);
   }
 
-  /**
-   * Interrupts a working agent with a message (Steer). An AI tool that can be steered takes the message into the
-   * reply it is on, which carries on. Otherwise its reply is stopped where it is, and the message is
-   * the next thing it reads, ahead of nothing else. The agent keeps its chat and whatever task it
-   * was on: this redirects its work, it does not end it. An agent that is not working is simply sent
-   * the message.
-   */
-  async interrupt(sessionId: string, input: { text: string; images?: { mimeType: string; data: string }[]; files?: UploadedFileRef[]; /** It is on a task right now (not merely a chat that once was). */ onTask?: boolean }): Promise<Outcome<Turn>> {
-    const live = this.live.get(sessionId);
-    if (!live || live.closing) {
-      return refuse('conflict', `session ${sessionId} is not running; resume it first`);
-    }
-    const working = !!live.turnId && !!live.pumping;
-    const onTask = input.onTask ?? !!this.deps.journal.getSession(sessionId)?.dispatchId;
-    // An AI tool that can be steered reads the message in the turn it is on, which carries on: nothing is stopped
-    const turnId = live.turnId;
-    if (working && turnId && live.adapter.steer) {
-      const payload = { text: input.text, ...(input.images?.length ? { images: input.images } : {}), ...(input.files?.length ? { files: input.files.map(normalizeFileRef) } : {}) };
-      // (put in its place in the reply first, unseen, so what the agent says after it comes after it; shown once taken)
-      const placed = this.deps.journal.upsertItem({ sessionId, turnId, kind: 'user_message', payload, hidden: true });
-      const taken = await live.adapter.steer(partsOf(payload));
-      if (placed.ok) {
-        this.deps.journal.upsertItem({ sessionId, itemId: placed.value.itemId, turnId, kind: 'user_message', payload, hidden: !taken });
-      }
-      if (taken) {
-        answeredInChat(this, sessionId, input.text, input.files);
-        return ok(this.deps.journal.getTurn(turnId) as Turn);
-      }
-    }
-    // Otherwise its reply is stopped where it is, and the message is the next thing it reads
-    const interrupted = working && this.live.get(sessionId) === live && !!live.turnId;
-    if (interrupted) {
-      live.steering = true;
-      const stopped = await this.stop(sessionId);
-      if (!stopped.ok || !this.live.has(sessionId)) {
-        return refuse('conflict', 'the agent could not be interrupted; its AI tool had to be closed');
-      }
-    }
-    const text = interrupted && onTask ? `${input.text}\n\n(From Relay: the user interrupted your work with the message above. Take it into account and carry on with the task you were given; report as you were asked to when it is done.)` : input.text;
-    const sent = this.send(sessionId, { source: 'user', text, images: input.images, files: input.files });
-    if (sent.ok) {
-      this.continueQueue(sessionId);
-    }
-    return sent;
+  /** See `sessionSend.interrupt`. */
+  interrupt(sessionId: string, input: { text: string; images?: { mimeType: string; data: string }[]; files?: UploadedFileRef[]; /** It is on a task right now (not merely a chat that once was). */ onTask?: boolean }): Promise<Outcome<Turn>> {
+    return interrupt(this, sessionId, input);
   }
 
-  /**
-   * Stops the running turn. It is recorded as `stopped`, which is not a failure. Turns queued behind
-   * it stay queued until the user sends something or asks to continue. A runner that does not
-   * return in time is closed, and the session with it.
-   */
-  async stop(sessionId: string): Promise<Outcome<Turn | undefined>> {
-    const live = this.live.get(sessionId);
-    if (!live) {
-      return refuse('not_found', `session ${sessionId} is not running`);
-    }
-    live.held = true;
-    const turnId = live.turnId;
-    if (!turnId || !live.pumping) {
-      return ok(undefined);
-    }
-    live.stopRequested = true;
-    this.deps.log.info('turn.stop_requested', { sessionId, turnId });
-    await live.adapter.stopTurn();
-    const finished = await Promise.race([live.pumping.then(() => 'done' as const), delay(this.deps.stopGraceMs ?? 10000)]);
-    if (finished === 'timeout') {
-      // (the agent could not be interrupted cleanly: this is a stop, and whatever waits on its task is told so)
-      live.steering = false;
-      this.deps.log.warn('turn.stop_forced', { sessionId, turnId });
-      await this.close(sessionId);
-    }
-    return ok(this.deps.journal.getTurn(turnId));
+  /** See `sessionSend.stop`. */
+  stop(sessionId: string): Promise<Outcome<Turn | undefined>> {
+    return stop(this, sessionId);
   }
 
   showQuestion(sessionId: string, of: { sessionId: string; itemId: string }, context: Record<string, unknown> = {}): Outcome<Item> {
@@ -711,7 +507,7 @@ export class SessionManager implements SessionHost {
    * recorded for it is closed. The journal stays; the session can be resumed.
    */
   /** Closes under way: asked twice, a close is done once; a message waits for it before starting the chat again. */
-  private readonly closings = new Map<string, Promise<Outcome<Session>>>();
+  readonly closings = new Map<string, Promise<Outcome<Session>>>();
 
   /** Resolves when a close under way (if any) is done. */
   async closed(sessionId: string): Promise<void> {
@@ -878,157 +674,9 @@ export class SessionManager implements SessionHost {
 
   // The queue
 
+  /** See `sessionQueue.pump`. */
   pump(sessionId: string, live: Live): void {
-    if (live.pumping) {
-      return;
-    }
-    live.pumping = this.runQueue(sessionId, live).finally(() => {
-      live.pumping = undefined;
-    });
-  }
-
-  private async runQueue(sessionId: string, live: Live): Promise<void> {
-    const { journal, log } = this.deps;
-    // (a runner that has gone runs nothing more: what is queued stays queued for a resume)
-    while (!live.held && !live.closing && !live.gone && this.live.get(sessionId) === live) {
-      const [next] = journal.queuedTurns(sessionId);
-      if (!next) {
-        return;
-      }
-      // If access tightened on a live Claude Code (to read) or Antigravity (to read/ask) session, restart/resume the
-      // adapter cleanly before starting the turn so holdToReadOnly / isolateAntigravityReadOnly / sessionMeta apply.
-      const beforeStart = journal.getSession(sessionId);
-      if (beforeStart && !journal.isInternal(sessionId)) {
-        const nextAccess = accessOf(this, beforeStart);
-        if (needsAccessRestart(this, beforeStart, live, nextAccess)) {
-          live.closing = true;
-          await live.adapter.close().catch(() => undefined);
-          await this.deps.registry.closeSession(sessionId).catch(() => undefined);
-          if (this.frozen) {
-            return;
-          }
-          if (this.live.get(sessionId) === live) {
-            this.live.delete(sessionId);
-          }
-          journal.setSessionState(sessionId, 'stopped');
-          this.waiting.add(sessionId);
-          log.info('session.access_restarted', { sessionId, access: nextAccess });
-          const reopened = this.resume(sessionId);
-          this.track(sessionId, reopened);
-          await reopened;
-          return;
-        }
-      }
-      const started = journal.setTurnState(next.id, 'running');
-      if (!started.ok) {
-        return;
-      }
-      live.turnId = next.id;
-      live.stopRequested = false;
-      live.tokens = undefined;
-      journal.setSessionState(sessionId, 'working');
-      log.info('turn.started', { sessionId, turnId: next.id, source: next.source, ordinal: next.ordinal });
-      // (a chat of Relay's own, reading usage in a scratch folder, changes nothing: no snapshot, and so no record kept of its folder)
-      const folder = journal.isInternal(sessionId) ? undefined : journal.getSession(sessionId)?.cwd;
-      const before = folder ? await this.deps.changes?.snapshot(folder, { sessionId, turnId: next.id }) : undefined;
-      // An agent working in a job's own copy: the project folder is watched too, for files it writes there by mistake
-      const project = journal.getSession(sessionId)?.worktreeId ? this.deps.projectOf?.(journal.getSession(sessionId) as Session) : undefined;
-      const watchProject = Boolean(project && folder && project !== folder && this.deps.changes);
-      const projectHeadBefore = watchProject ? await this.gitHead(project as string) : '';
-      const projectBefore = watchProject ? await this.deps.changes?.snapshot(project as string, { sessionId, turnId: next.id }) : undefined;
-      if (before) {
-        journal.setTurnTree(next.id, 'before', before);
-      }
-      // A chat in the project folder of a project on the new core: what its steps change there is put back after the reply
-      const asked = journal.getSession(sessionId);
-      const watch = folder && before && asked && !asked.worktreeId ? await this.deps.projectFolder?.watch(asked, folder).catch(() => undefined) : undefined;
-
-      // What the agent may do is read again at every turn: a change in Settings reaches a chat already open
-      await refreshAccess(this, sessionId, live);
-      // (a stop that arrived while the snapshot was taken is honoured without bothering the runner)
-      const prompt = this.promptFor(sessionId, next, live);
-      journal.setTurnSent(next.id, prompt.sentChars, prompt.preambleChars);
-      const end: TurnEnd = live.stopRequested ? { state: 'stopped', stopReason: 'user' } : await live.adapter.sendTurn({ turnId: next.id, parts: prompt.parts });
-      if (this.frozen) {
-        return;
-      }
-      if (project && projectBefore && folder && this.deps.changes) {
-        await this.keepToCopy(sessionId, next.id, live, project, projectBefore, projectHeadBefore, folder);
-      }
-      if (folder && before && this.deps.changes) {
-        const after = await this.deps.changes.snapshot(folder, { sessionId, turnId: next.id });
-        if (after) {
-          journal.setTurnTree(next.id, 'after', after);
-          let files = await this.deps.changes.diff(folder, before, after);
-          if (watch && files.length) {
-            const steps = journal
-              .listTurnItems(next.id)
-              .filter((item) => item.kind === 'tool_call')
-              .map((item) => JSON.stringify(item.payload).replace(/\\\\/g, '/'));
-            const done = await watch({ before, files, steps });
-            if (done.back.length) {
-              journal.setTurnTree(next.id, 'after', (await this.deps.changes.snapshot(folder, { sessionId, turnId: next.id })) ?? after);
-              journal.upsertItem({ sessionId, itemId: `${next.id}:project-folder`, turnId: next.id, kind: 'notice', payload: { noticeKind: 'read_only_put_back', files: done.back, projectFolder: true } });
-              this.deps.guarded?.(sessionId);
-              log.warn('session.project_folder_put_back', { sessionId, turnId: next.id, files: done.back.length });
-            }
-            // (what is left is what no step named: said as a change in the folder, and committed as one made outside Relay at the next merge)
-            files = done.left;
-          }
-          // A read-only agent that changed files anyway, in a job's own copy of the project: nobody
-          // else works there during its reply, so the files are simply put back as they were.
-          const putBack = files.length > 0 && live.readOnly && !!journal.getSession(sessionId)?.worktreeId;
-          if (putBack) {
-            for (const file of files) {
-              await this.deps.changes.restoreFile(folder, before, file.path);
-            }
-            journal.setTurnTree(next.id, 'after', (await this.deps.changes.snapshot(folder, { sessionId, turnId: next.id })) ?? after);
-            journal.upsertItem({ sessionId, itemId: `${next.id}:read-only`, turnId: next.id, kind: 'notice', payload: { noticeKind: 'read_only_put_back', files: files.map((file) => file.path) } });
-            this.deps.guarded?.(sessionId);
-            log.warn('session.read_only_broken', { sessionId, turnId: next.id, files: files.length, putBack: true });
-          } else if (files.length) {
-            // In the user's own folder Relay cannot tell the agent's change from one the user made in
-            // that minute, so it is said plainly, with the files, and can be undone with one click
-            journal.upsertItem({ sessionId, itemId: `${next.id}:edits`, turnId: next.id, kind: 'edits', payload: { files, ...(live.readOnly ? { readOnlyBroken: true } : {}) } });
-            if (live.readOnly) {
-              journal.upsertItem({ sessionId, itemId: `${next.id}:read-only`, turnId: next.id, kind: 'notice', payload: { noticeKind: 'read_only_broken', files: files.map((file) => file.path) } });
-              this.deps.guarded?.(sessionId);
-              log.warn('session.read_only_broken', { sessionId, turnId: next.id, files: files.length });
-            } else if (live.access === 'ask' && !journal.getSession(sessionId)?.worktreeId && !journal.listTurnItems(next.id).some((item) => item.kind === 'question' && item.payload.questionKind === 'permission' && item.payload.state === 'answered' && !item.payload.automatic)) {
-              // An agent that asks first, on a tool that changed files without asking (measured: Claude Code
-              // and Antigravity do): Relay asks instead, once the reply is in. Keep, or put everything back.
-              // (Not in a job's own copy of the project: nothing there reaches the user's files until they add it.)
-              const names = files.map((file) => file.path);
-              this.askUser(sessionId, {
-                title: `${journal.getSession(sessionId)?.agentName ?? 'This agent'} changed ${names.length} file${names.length === 1 ? '' : 's'} without asking: ${names.slice(0, 6).join(', ')}${names.length > 6 ? `, and ${names.length - 6} more` : ''}. Keep the change${names.length === 1 ? '' : 's'}?`,
-                options: [
-                  { id: 'keep', label: 'Keep' },
-                  { id: 'undo', label: 'Undo' },
-                ],
-                context: { changeReview: { turnId: next.id, files: names } },
-              });
-            }
-          }
-        }
-      }
-      await recordTokens(this, sessionId, live, next.id, end);
-      const final = this.finishTurn(sessionId, live, next, end);
-      if (final.state === 'stopped') {
-        continue;
-      }
-      // (moved to another AI tool: a new session carries the chat on, and this one's queue ends)
-      if (await this.afterUsageLimit(sessionId, live, next, final)) {
-        return;
-      }
-      // (its AI tool failed inside the reply, or stopped it in silence on a step Relay refused: carried on once by itself)
-      this.carryOnAfter(sessionId, live, next, final);
-      // Its memory is nearly full, and it has finished what it was saying: Relay starts it fresh by itself, before
-      // anything more is sent to it (what waits is sent to the fresh one)
-      if (freshDue(this, sessionId, live, final)) {
-        await handOver(this, sessionId, live, 'relay');
-        return;
-      }
-    }
+    pump(this, sessionId, live);
   }
 
   // A fresh start
@@ -1058,7 +706,7 @@ export class SessionManager implements SessionHost {
    * the chat is marked (`limited`, for `stoppedByLimit`). Returns true when the chat moved to a new session (the queue
    * of the old one ends).
    */
-  private async afterUsageLimit(sessionId: string, live: Live, turn: Turn, end: TurnEnd): Promise<boolean> {
+  async afterUsageLimit(sessionId: string, live: Live, turn: Turn, end: TurnEnd): Promise<boolean> {
     const { journal, log } = this.deps;
     const items = journal.listTurnItems(turn.id);
     const reply = items.filter((item) => item.kind === 'assistant_message').map((item) => String(item.payload.text ?? '')).join('');
@@ -1164,7 +812,7 @@ export class SessionManager implements SessionHost {
    * owner's next message carries on. Never a reply the owner stopped or a chat of Relay's own; a helper on a task is
    * carried on by whoever runs the task, and a chat where the owner's message already waits by that message.
    */
-  private carryOnAfter(sessionId: string, live: Live, turn: Turn, end: TurnEnd): void {
+  carryOnAfter(sessionId: string, live: Live, turn: Turn, end: TurnEnd): void {
     const { journal, log } = this.deps;
     const session = journal.getSession(sessionId);
     if (!session || this.frozen || live.quiet || live.stopRequested || live.held || live.closing || live.gone || end.state !== 'ended' || journal.isInternal(sessionId) || this.live.get(sessionId) !== live) {
@@ -1217,7 +865,7 @@ export class SessionManager implements SessionHost {
     return res.code === 0 ? res.stdout : undefined;
   }
 
-  private async gitHead(folder: string): Promise<string> {
+  async gitHead(folder: string): Promise<string> {
     return (await this.gitOutput(folder, ['rev-parse', '-q', '--verify', 'HEAD']))?.trim() ?? '';
   }
 
@@ -1304,7 +952,7 @@ export class SessionManager implements SessionHost {
    * are actually dirty in the project working tree relative to current `HEAD` are touched: committed
    * changes from concurrent merges into `main` or anything else changed there are left alone.
    */
-  private async keepToCopy(
+  async keepToCopy(
     sessionId: string,
     turnId: string,
     live: Live,
@@ -1365,11 +1013,11 @@ export class SessionManager implements SessionHost {
     log.warn('session.wrote_outside_copy', { sessionId, turnId, files: moved.length });
   }
 
-  private promptFor(sessionId: string, turn: Turn, live: Live): ReturnType<typeof promptFor> {
+  promptFor(sessionId: string, turn: Turn, live: Live): ReturnType<typeof promptFor> {
     return promptFor(this, sessionId, turn, live);
   }
 
-  private finishTurn(sessionId: string, live: Live, turn: Turn, end: TurnEnd): TurnEnd {
+  finishTurn(sessionId: string, live: Live, turn: Turn, end: TurnEnd): TurnEnd {
     const { journal, log } = this.deps;
     if (this.frozen) {
       return end;
