@@ -1,14 +1,12 @@
-import type { MilestoneReport, MilestoneRow, SliceUsage } from '../../shared/contracts/efficiency';
+import type { MilestoneReport as EfficiencyReport, MilestoneRow as EfficiencyRow, SliceUsage as EfficiencyUsage } from '../../shared/contracts/efficiency';
+import { measuresOf } from '../../shared/efficiency';
 import { SIDE_REQUESTS, type SliceTokens, type TokenSum } from '../../shared/contracts/slices';
 import { SliceLog, stateOf, timesOf, type LogEvent } from '../core/sliceLog';
+import { MilestoneTags } from '../slices/MilestoneTags';
 import type { StoreCore } from '../store/StoreCore';
 import { deriveUsage, type Derived } from './derive';
 
-/** A milestone row, and whether every slice of the milestone is merged (a milestone still being built is listed too). */
-export type EfficiencyRow = MilestoneRow & { allMerged: boolean };
-/** A slice's usage; `tokensRecorded` is false when no reply of it recorded any (its zeros are then no figure). */
-export type EfficiencyUsage = SliceUsage & { tokensRecorded: boolean };
-export type EfficiencyReport = Omit<MilestoneReport, 'slices'> & { slices: (MilestoneReport['slices'][number] & { tokensRecorded: boolean })[] };
+export type { EfficiencyReport, EfficiencyRow, EfficiencyUsage };
 
 interface TurnRow {
   role: string;
@@ -55,9 +53,11 @@ const noSteps = { build: 0, test: 0, review: 0, merge: 0 };
  */
 export class Efficiency {
   private readonly log: SliceLog;
+  private readonly tags: MilestoneTags;
 
   constructor(private readonly core: StoreCore) {
     this.log = new SliceLog(core);
+    this.tags = new MilestoneTags(core);
   }
 
   /**
@@ -112,6 +112,10 @@ export class Efficiency {
     const measured = this.measure();
     const names = new Map(this.core.all<{ id: string; title: string }>('SELECT DISTINCT id, title FROM plan_milestones').map((row) => [row.id, row.title]));
     const planned = new Map(this.core.all<{ milestone: string; n: number }>(`SELECT milestone, COUNT(*) AS n FROM plan_specs WHERE milestone IS NOT NULL GROUP BY milestone`).map((row) => [row.milestone, row.n]));
+    const planIds = new Map<string, string[]>();
+    for (const row of this.core.all<{ project: string; id: string }>('SELECT project, id FROM plan_milestones ORDER BY project, position')) {
+      planIds.set(row.project, [...(planIds.get(row.project) ?? []), row.id]);
+    }
     const rows: EfficiencyRow[] = [];
     for (const [milestoneId, slices] of groupBy(measured.filter((m) => m.row.milestone && m.row.milestone !== SIDE_REQUESTS.id), (m) => m.row.milestone ?? '')) {
       const merged = slices.filter((m) => m.merged);
@@ -119,8 +123,9 @@ export class Efficiency {
         continue;
       }
       const logged = merged.filter((m) => m.derived);
+      const project = merged[0].row.project;
       rows.push({
-        projectId: merged[0].row.project,
+        projectId: project,
         milestoneId,
         name: names.get(milestoneId) ?? milestoneId,
         finishedAt: Math.max(...merged.map((m) => m.mergedAt ?? 0)),
@@ -128,7 +133,9 @@ export class Efficiency {
         firstTryMerged: logged.filter((m) => m.derived?.retries === 0).length,
         minutesTotal: logged.reduce((n, m) => n + (m.derived?.minutes ?? 0), 0),
         tokens: merged.reduce((sum, m) => addTokens(sum, split(sumOf(m.turns))), none),
+        tag: this.tags.of(project, [...new Set([...(planIds.get(project) ?? []), milestoneId])]).get(milestoneId) ?? milestoneId,
         allMerged: merged.length >= (planned.get(milestoneId) ?? 0),
+        measures: measuresOf(merged.map((m) => ({ tokens: m.turns.length ? sumOf(m.turns).total : null, retries: m.derived?.retries ?? null, minutes: m.derived?.minutes ?? null }))),
       });
     }
     return rows.sort((a, b) => a.finishedAt - b.finishedAt);
@@ -147,7 +154,7 @@ export class Efficiency {
       milestoneId,
       tokens: merged.reduce((sum, m) => addTokens(sum, split(sumOf(m.turns))), none),
       stepMinutes: merged.reduce((sum, m) => ({ build: sum.build + (m.derived?.stepMinutes.build ?? 0), test: sum.test + (m.derived?.stepMinutes.test ?? 0), review: sum.review + (m.derived?.stepMinutes.review ?? 0), merge: sum.merge + (m.derived?.stepMinutes.merge ?? 0) }), noSteps),
-      slices: slices.map((m) => ({ sliceId: m.row.id, title: m.row.title, tokensTotal: sumOf(m.turns).total, tokensRecorded: m.turns.length > 0, minutes: m.derived?.minutes ?? 0, retries: m.derived?.retries ?? 0 })),
+      slices: slices.map((m) => ({ sliceId: m.row.id, specPath: m.row.specPath, title: m.row.title, tokensTotal: sumOf(m.turns).total, tokensRecorded: m.turns.length > 0, minutes: m.derived?.minutes ?? 0, retries: m.derived?.retries ?? 0 })),
     };
   }
 

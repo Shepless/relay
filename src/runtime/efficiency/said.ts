@@ -1,4 +1,4 @@
-import { fromSaid, trendOf, type MeasureKey, type Measures } from '../../shared/efficiency';
+import { fromSaid, trendOf, type MeasureKey } from '../../shared/efficiency';
 import { FINDING_KINDS } from '../../shared/findingKinds';
 import type { Efficiency, EfficiencyRow } from './Efficiency';
 
@@ -7,21 +7,6 @@ const num = (n: number): string => n.toLocaleString('en-US');
 const mins = (n: number): string => `${Math.round(n * 10) / 10} min`;
 const tokensLine = (t: { input: number; cached: number; written: number; output: number }, recorded = true): string =>
   recorded ? `input ${num(t.input)}, cached ${num(t.cached)}, written to cache ${num(t.written)}, output ${num(t.output)}` : NONE;
-
-/**
- * A milestone row's measures: each null (never 0) when the row has nothing to divide. A row holds only totals and
- * `slicesMerged`, so every measure is over the merged slices: one merged without a log or a token record counts as
- * 0 in it, where `measuresOf` (shared/efficiency.ts) would leave it out. Exact per-slice measures need
- * `Efficiency.milestones()` to expose them; that is a follow-up slice.
- */
-function measuresOfRow(row: EfficiencyRow): Measures {
-  const total = row.tokens.input + row.tokens.cached + row.tokens.written + row.tokens.output;
-  return {
-    tokensPerSlice: total > 0 && row.slicesMerged ? total / row.slicesMerged : null,
-    firstTryRate: row.slicesMerged ? row.firstTryMerged / row.slicesMerged : null,
-    minutesPerSlice: row.minutesTotal > 0 && row.slicesMerged ? row.minutesTotal / row.slicesMerged : null,
-  };
-}
 
 /** Findings counted by kind, "not sorted" last. */
 function findingsSaid(findings: readonly { kind: string | null }[]): string[] {
@@ -34,7 +19,7 @@ const LABELS: Record<MeasureKey, string> = { tokensPerSlice: 'Tokens per slice',
 
 /** One milestone's lines: each measure with the nearest earlier value and better or worse. */
 function rowSaid(rows: readonly EfficiencyRow[], index: number): string {
-  const list = rows.map((row) => ({ milestone: row.milestoneId, measures: measuresOfRow(row) }));
+  const list = rows.map((row) => ({ milestone: row.milestoneId, measures: row.measures }));
   const lines = (Object.keys(LABELS) as MeasureKey[]).map((key) => {
     const value = list[index].measures[key];
     const trend = trendOf(list, index, key);

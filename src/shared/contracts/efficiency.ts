@@ -20,6 +20,12 @@ export const milestoneRowSchema = z.object({
   firstTryMerged: z.number(),
   minutesTotal: z.number(),
   tokens: tokensSchema,
+  /** The plan's short tag ("M12"), else the id. */
+  tag: z.string(),
+  /** Whether every slice the plan has for the milestone is merged (one still being built is listed too). */
+  allMerged: z.boolean(),
+  /** Each over the merged slices that have what it needs; null, never 0, when none does. */
+  measures: z.object({ tokensPerSlice: z.number().nullable(), firstTryRate: z.number().nullable(), minutesPerSlice: z.number().nullable() }),
 });
 export type MilestoneRow = z.infer<typeof milestoneRowSchema>;
 
@@ -29,7 +35,7 @@ export const milestoneReportSchema = z.object({
   milestoneId: z.string(),
   tokens: tokensSchema,
   stepMinutes: stepMinutesSchema,
-  slices: z.array(z.object({ sliceId: z.string(), title: z.string(), tokensTotal: z.number(), minutes: z.number(), retries: z.number() })),
+  slices: z.array(z.object({ sliceId: z.string(), specPath: z.string(), title: z.string(), tokensTotal: z.number(), tokensRecorded: z.boolean(), minutes: z.number(), retries: z.number() })),
 });
 export type MilestoneReport = z.infer<typeof milestoneReportSchema>;
 
@@ -37,6 +43,8 @@ export type MilestoneReport = z.infer<typeof milestoneReportSchema>;
 export const sliceUsageSchema = z.object({
   sliceId: z.string(),
   tokens: tokensSchema,
+  /** False when no reply of the slice recorded any tokens (its zeros are then no figure). */
+  tokensRecorded: z.boolean(),
   stepMinutes: stepMinutesSchema,
   minutes: z.number(),
   heldMinutes: z.number(),

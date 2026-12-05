@@ -78,6 +78,23 @@ suite('the efficiency query', function () {
     assert.equal(efficiency.slice(path('c'))?.tokensRecorded, false);
   });
 
+  test('measures-on-row: a row carries its tag and measuresOf over its merged slices; no records is null, never 0', () => {
+    seed();
+    const rows = runtime.sliceRecords.efficiency.milestones();
+    // a: 1310 tokens, 0 retries, 10 min... c has no tokens: it is left out of the tokens mean
+    assert.equal(rows[0].tag, 'M12');
+    assert.equal(rows[0].measures.tokensPerSlice, (1310 + 38) / 2);
+    assert.equal(rows[0].measures.firstTryRate, 2 / 3);
+    assert.equal(typeof rows[0].measures.minutesPerSlice, 'number');
+    assert.equal(rows[1].measures.tokensPerSlice, null, 'no-records-null');
+  });
+
+  test('report-spec-path: each slice of a report carries its specPath and tokensRecorded', () => {
+    seed();
+    const slices = runtime.sliceRecords.efficiency.report('M12')?.slices ?? [];
+    assert.deepEqual(slices.map((s) => [s.sliceId, s.specPath, s.tokensRecorded]).sort(), [['a', path('a'), true], ['b', path('b'), true], ['c', path('c'), false]]);
+  });
+
   test('tokens-per-slice-and-try: every job counts, and a try holds the turns of its window', () => {
     seed();
     const usage = runtime.sliceRecords.efficiency.slice(path('b'));

@@ -74,11 +74,10 @@ suite('the efficiency_report tool', function () {
     seed();
     const { efficiency } = runtime.sliceRecords;
     const rows = efficiency.milestones();
-    const tokens = (r: (typeof rows)[number]) => (r.tokens.input + r.tokens.cached + r.tokens.written + r.tokens.output) / r.slicesMerged;
-    const list = rows.map((r) => ({ milestone: r.milestoneId, measures: { tokensPerSlice: tokens(r), firstTryRate: r.firstTryMerged / r.slicesMerged, minutesPerSlice: r.minutesTotal / r.slicesMerged } }));
+    const list = rows.map((r) => ({ milestone: r.milestoneId, measures: r.measures }));
     const said = efficiencySaid(efficiency, {}, slices).said ?? '';
     const trend = trendOf(list, 1, 'tokensPerSlice');
-    assert.ok(said.includes(`Tokens per slice: ${Math.round(list[1].measures.tokensPerSlice).toLocaleString('en-US')} (${fromSaid('tokensPerSlice', trend)}, ${trend.verdict})`), said);
+    assert.ok(said.includes(`Tokens per slice: ${Math.round((list[1].measures.tokensPerSlice ?? 0)).toLocaleString('en-US')} (${fromSaid('tokensPerSlice', trend)}, ${trend.verdict})`), said);
     assert.doesNotMatch(said, /M\d+k|\dM\b/);
     // a milestone with slices but no token record says so
     core().run('INSERT INTO plan_milestones (project, position, id, title, line, section) VALUES (?, 3, ?, ?, 1, ?)', P, 'M13', 'Bare', '');

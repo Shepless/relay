@@ -39,9 +39,12 @@ suite('contract-shapes', () => {
   const tokens = { input: 1, cached: 2, written: 4, output: 3 };
   const stepMinutes = { build: 1, test: 1, review: 1, merge: 1 };
   test('parses the spec data', () => {
-    milestoneRowSchema.parse({ projectId: 'p', milestoneId: 'M12', name: 'n', finishedAt: 1, slicesMerged: 2, firstTryMerged: 1, minutesTotal: 9, tokens });
-    milestoneReportSchema.parse({ projectId: 'p', milestoneId: 'M12', tokens, stepMinutes, slices: [{ sliceId: 'M12/01', title: 't', tokensTotal: 6, minutes: 4, retries: 0 }] });
-    sliceUsageSchema.parse({ sliceId: 'M12/01', tokens, stepMinutes, minutes: 4, heldMinutes: 0, retries: 1, tries: [{ n: 1, tokens: 6, minutes: 4, outcome: 'sent_back' }], findings: [{ try: 1, kind: null, text: 't' }] });
+    const row = { projectId: 'p', milestoneId: 'M12', tag: 'M12', name: 'n', finishedAt: 1, slicesMerged: 2, firstTryMerged: 1, minutesTotal: 9, tokens, allMerged: true, measures: { tokensPerSlice: 3, firstTryRate: 0.5, minutesPerSlice: null } };
+    milestoneRowSchema.parse(row);
+    const { measures: _measures, ...noMeasures } = row;
+    assert.throws(() => milestoneRowSchema.parse(noMeasures));
+    milestoneReportSchema.parse({ projectId: 'p', milestoneId: 'M12', tokens, stepMinutes, slices: [{ sliceId: 'M12/01', title: 't', specPath: '.relay/milestones/M12/01.md', tokensRecorded: true, tokensTotal: 6, minutes: 4, retries: 0 }] });
+    sliceUsageSchema.parse({ sliceId: 'M12/01', tokensRecorded: true, tokens, stepMinutes, minutes: 4, heldMinutes: 0, retries: 1, tries: [{ n: 1, tokens: 6, minutes: 4, outcome: 'sent_back' }], findings: [{ try: 1, kind: null, text: 't' }] });
   });
   test('rejects an unknown kind', () => {
     assert.throws(() => sliceUsageSchema.parse({ sliceId: 's', tokens, stepMinutes, minutes: 0, heldMinutes: 0, retries: 0, tries: [], findings: [{ try: 1, kind: 'nope', text: 't' }] }));
