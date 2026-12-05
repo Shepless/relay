@@ -9,20 +9,11 @@ import type { Plan } from '../../shared/contracts/plan';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { Runtime } from '../Runtime';
 import type { Outcome, StoreCore } from '../store/StoreCore';
+import { NOT_ASKED, steps, verdictOf, waitFor } from '../core/pipelineFixture';
 import { TestWorld } from '../testing/harness';
 import { minutesOf, slowestOf } from './FullRuns';
 import { resolveFullCheck } from './projectCheck';
 
-async function waitFor(what: string, check: () => boolean, ms = 15000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > deadline) {
-      assert.fail(`timed out waiting for ${what}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 15));
-  }
-}
-const report = (extra: Record<string, unknown> = {}) => ({ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'done', ...extra } } });
 const MIN = 60_000;
 
 /** Stage 4, D.6 and D.8: the full test run against its budget, and a project with no tests. */
@@ -34,6 +25,15 @@ suite('The full test run and its budget; a project with no tests', function () {
   const value = <T>(outcome: Outcome<T>): T => {
     assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.detail);
     return (outcome as { ok: true; value: T }).value;
+  };
+  const SPEC = '.relay/milestones/v1/parser.md';
+  const slice = (specPath = SPEC) => runtime.sliceRecords.get(repo, specPath);
+  /** Starts the one slice on the pipeline, its tests' baseline taken first. */
+  const begin = async (specPath = SPEC) => {
+    await runtime.newCore.set(repo, true);
+    await runtime.newCore.settled();
+    const started = (await runtime.request('slice.start', { specPath, cwd: repo, agentName: 'Lead' })) as Outcome<unknown>;
+    assert.equal(started.ok, true, JSON.stringify(started));
   };
   /** The full run takes `minutes` of the world's clock; it waits for `hold` when given (a slice must never wait for it). */
   const runner = (minutes: number, hold?: Promise<void>): CommandRunner & { full: number } => {
@@ -55,6 +55,7 @@ suite('The full test run and its budget; a project with no tests', function () {
   setup(() => {
     world = new TestWorld();
     world.permissions = 'auto';
+    world.autoMerge = true;
     fs.mkdirSync(path.join(world.dir, 'ws', '.relay'), { recursive: true });
     repo = fs.realpathSync(path.join(world.dir, 'ws'));
     execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
@@ -64,8 +65,8 @@ suite('The full test run and its budget; a project with no tests', function () {
     fs.writeFileSync(path.join(repo, 'a.txt'), 'original\n');
     execFileSync('git', ['add', '-A'], { cwd: repo });
     execFileSync('git', ['commit', '-q', '-m', 'start'], { cwd: repo });
-    world.agents.Coder.onDispatch = [{ write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt'] })];
-    world.agents.Critic.onDispatch = [report({ verdict: 'approved' })];
+    world.agents.Coder.onDispatch = steps({ write: { path: 'a.txt', text: 'built by $dispatch\n' }, unless: NOT_ASKED }, { say: 'The parser is there.', only: NOT_ASKED });
+    world.agents.Critic.onDispatch = steps(verdictOf('approve'));
   });
   teardown(() => world.shutdown());
 
@@ -80,16 +81,14 @@ suite('The full test run and its budget; a project with no tests', function () {
   test('the full run is timed when the project is idle, at most once a day and again once a milestone is done, and recorded', async () => {
     const commands = (world.commands = runner(1.5));
     runtime = await world.start();
-    const lead: Session = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: repo }));
     // A slice being built: the full run waits
-    world.agents.Coder.onDispatch = [{ wait: 60_000 }];
-    const { runId } = value(runtime.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }], specPath: '.relay/milestones/v1/parser.md' })) as { runId: string };
-    await waitFor('the slice to be building', () => runtime.sliceRecords.get(repo, '.relay/milestones/v1/parser.md')?.state === 'building');
+    world.agents.Coder.onDispatch = steps({ wait: 60_000 });
+    await begin();
+    await waitFor('the slice to be building', () => slice()?.state === 'building');
     assert.equal(await runtime.fullRuns.consider(repo), undefined);
     assert.equal(commands.full, 0);
-    await runtime.orchestrator.stopRun(runId);
-    runtime.sliceRecords.sync();
-    await waitFor('nothing building', () => runtime.sliceRecords.get(repo, '.relay/milestones/v1/parser.md')?.state !== 'building');
+    value((await runtime.request('slice.stop', { project: repo, specPath: SPEC })) as Outcome<unknown>);
+    await waitFor('nothing building', () => slice()?.state !== 'building');
 
     // Idle: timed, and recorded with its counts and its slowest tests
     const run = await runtime.fullRuns.consider(repo);
@@ -115,9 +114,8 @@ suite('The full test run and its budget; a project with no tests', function () {
     runtime.fullRuns.fileRequest = async (_project, slice) => (filed.push(slice), { specPath: '.relay/milestones/side-requests/01-test-run.md' });
     const timing = runtime.fullRuns.run(repo);
     // While the full run goes on, a slice is built, tested and checked to the end: nothing waits for it
-    const lead: Session = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: repo }));
-    const { loopId } = value(runtime.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string };
-    await waitFor('the slice approved', () => runtime.orchestration.getLoop(loopId)?.state === 'approved');
+    await begin();
+    await waitFor('the slice approved', () => slice()?.state === 'done', 60000);
     assert.equal(filed.length, 0);
     release();
     await timing;
@@ -133,6 +131,10 @@ suite('The full test run and its budget; a project with no tests', function () {
   test('a project with no tests: the one-time offer to set them up is a need of its own (a suggestion); its slices are not proven by tests, and checked at least as normal', async () => {
     fs.writeFileSync(path.join(repo, '.relay', 'rules.md'), '# Rules\n\ncheck-command: none\n');
     runtime = await world.start();
+    // (its notProven view is the review loop's own, so this one is built through the loop)
+    const report = (extra: Record<string, unknown> = {}) => ({ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'done', ...extra } } });
+    world.agents.Coder.onDispatch = [{ write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt'] })];
+    world.agents.Critic.onDispatch = [report({ verdict: 'approved' })];
     const lead: Session = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: repo }));
     const spec = '.relay/milestones/v1/parser.md';
     const { loopId } = value(runtime.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }], specPath: spec })) as { loopId: string };

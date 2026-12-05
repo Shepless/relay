@@ -8,6 +8,7 @@ import type { Plan } from '../../shared/contracts/plan';
 import type { SliceRecord } from '../../shared/contracts/slices';
 import { needKindOf, needsOf } from '../../shared/needs';
 import { NodeGitRunner, type GitRunner } from '../git/Git';
+import { NOT_ASKED, steps, verdictOf, waitFor } from '../core/pipelineFixture';
 import { useRecordsRoot } from '../records';
 import type { Runtime } from '../Runtime';
 import { ProjectState } from '../store/ProjectState';
@@ -17,16 +18,8 @@ import { noteGroup, releaseNotes } from './notes';
 import { CLOSED_WHILE_RELEASING, Releases } from './Releases';
 import { dryRun, findRecipe, nextVersion, registryBuildCommand, registryBuildPushCommand, runsLine, validateRegistryRecipe } from './recipe';
 
-async function waitFor(what: string, check: () => boolean, ms = 20000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > deadline) {
-      assert.fail(`timed out waiting for ${what}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-}
-const report = (extra: Record<string, unknown> = {}) => ({ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'done', ...extra } } });
+/** Every build leaves a different file, and says what the slice does now when it is asked. */
+const builds = (doesNow: string) => steps({ write: { path: 'built-$task-file.txt', text: 'built\n' }, unless: NOT_ASKED }, { say: doesNow, only: NOT_ASKED });
 
 /**
  * Release and pull requests on real scratch repositories: a project with a bare repository beside it as its remote,
@@ -49,13 +42,16 @@ suite('Release is the last step, and pull-request mode', function () {
   };
   const A = '.relay/milestones/m1/01-add.md';
   const B = '.relay/milestones/m1/02-fix.md';
-  const open = async (): Promise<Session> => value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: repo }));
   const slice = (specPath: string) => runtime.sliceRecords.get(repo, specPath);
-  /** Builds one slice to the end of its pipeline: built, tested, checked. */
-  const build = (lead: Session, specPath: string, title: string) => value(runtime.reviewLoop.start(lead.id, { title, spec: 'Write it', builder: 'Coder', reviewers: [{ agent: 'Critic' }], specPath })) as { loopId: string; runId: string };
-  const merged = async (lead: Session, specPath: string, title: string) => {
-    const started = build(lead, specPath, title);
-    await waitFor(`${title} to be merged`, () => slice(specPath)?.state === 'done');
+  /** Starts one slice on the pipeline (its tests' baseline taken first): built, tested, checked. */
+  const build = async (specPath: string) => {
+    await runtime.newCore.set(repo, true);
+    await runtime.newCore.settled();
+    return value((await runtime.request('slice.start', { specPath, cwd: repo, agentName: 'Lead' })) as Outcome<{ runId: string }>);
+  };
+  const merged = async (specPath: string, title: string) => {
+    const started = await build(specPath);
+    await waitFor(`${title} to be merged`, () => slice(specPath)?.state === 'done', 60000);
     return started;
   };
   const release = () => runtime.releases.get(repo, 'first');
@@ -100,8 +96,8 @@ suite('Release is the last step, and pull-request mode', function () {
           : new Promise((resolve) => exec(input.command, { cwd: input.cwd, env: { ...process.env, ...(input.env ?? {}) } }, (error, stdout, stderr) => resolve({ code: error ? (typeof error.code === 'number' ? error.code : 1) : 0, timedOut: false, tail: `${stderr}${stdout}` }))),
     };
     // Every build leaves a different file, and says what the slice does now
-    world.agents.Coder.onDispatch = [{ write: { path: 'built-$dispatch.txt', text: 'built\n' } }, report({ doesNow: 'the sum of two numbers is shown' })];
-    world.agents.Critic.onDispatch = [report({ verdict: 'approved' })];
+    world.agents.Coder.onDispatch = builds('the sum of two numbers is shown');
+    world.agents.Critic.onDispatch = steps(verdictOf('approve'));
     pathBefore = process.env.PATH;
   });
   teardown(async () => {
@@ -234,13 +230,12 @@ suite('Release is the last step, and pull-request mode', function () {
     // The recipe is saved once, with a dry run of it
     const proved = value((await runtime.request('release.saveRecipe', { project: repo, recipe: { kind: 'command', command: './scripts/release.sh' }, from: 'it has a release script, scripts/release.sh' })) as Outcome<{ proved: { proven: string[]; problems: string[] } }>).proved;
     assert.deepEqual([proved.proven, proved.problems], [['./scripts/release.sh is there, and can be run.', 'Its remote can be reached.'], []]);
-    const lead = await open();
-    await merged(lead, A, 'Add the sum');
+    await merged(A, 'Add the sum');
     await runtime.releases.sync(repo);
     assert.equal(release(), undefined, 'one slice of two is in: nothing is ready');
     assert.deepEqual(needs(), []);
-    world.agents.Coder.onDispatch = [{ write: { path: 'built-$dispatch.txt', text: 'built\n' } }, report({ doesNow: 'totals round to two places' })];
-    await merged(lead, B, 'Fix the rounding bug');
+    world.agents.Coder.onDispatch = builds('totals round to two places');
+    await merged(B, 'Fix the rounding bug');
     await waitFor('its release to be prepared', () => release()?.state === 'ready');
     // Prepared: the notes from each slice's "what it does now", and what the recipe will run, in one plain line
     assert.deepEqual([release()?.title, release()?.notes, release()?.runs, release()?.version], ['M1 · First things', '# M1 · First things\n\n## New\n- The sum of two numbers is shown.\n\n## Fixed\n- Totals round to two places.', "Runs ./scripts/release.sh in the project's folder. It can push to its remote.", null]);
@@ -267,8 +262,7 @@ suite('Release is the last step, and pull-request mode', function () {
     runtime = await world.start();
     value((await runtime.request('release.saveRecipe', { project: repo, recipe: { kind: 'command', command: './scripts/release.sh' }, from: 'it has a release script, scripts/release.sh' })) as Outcome<{ proved: unknown }>);
     world.milestones = [{ key: 'first', title: 'First things', slices: [A], titles: { [A]: 'Add the sum' } }];
-    const lead = await open();
-    await merged(lead, A, 'Add the sum');
+    await merged(A, 'Add the sum');
     await waitFor('its release to be prepared', () => release()?.state === 'ready');
     assert.equal(needs().length, 1);
     // Lead adds a slice to it; nothing about the slices table moved
@@ -285,8 +279,7 @@ suite('Release is the last step, and pull-request mode', function () {
     runtime = await world.start();
     value((await runtime.request('release.saveRecipe', { project: repo, recipe: { kind: 'command', command: './scripts/release.sh' }, from: 'it has a release script, scripts/release.sh' })) as Outcome<{ proved: unknown }>);
     world.milestones = [{ key: 'first', title: 'First things', slices: [A], titles: { [A]: 'Add the sum' } }];
-    const lead = await open();
-    await merged(lead, A, 'Add the sum');
+    await merged(A, 'Add the sum');
     await waitFor('its release to be prepared', () => release()?.state === 'ready');
     await runtime.shutdown();
     const raw = new StoreCore({ path: world.storePath });
@@ -305,8 +298,7 @@ suite('Release is the last step, and pull-request mode', function () {
     world.milestones = [{ key: 'first', title: 'First things', slices: [A], titles: { [A]: 'Add the sum' } }];
     runtime = await world.start();
     await runtime.releases.saveRecipe(repo, { kind: 'command', command: './scripts/release.sh' }, 'it has a release script');
-    const lead = await open();
-    await merged(lead, A, 'Add the sum');
+    await merged(A, 'Add the sum');
     await waitFor('the release', () => release()?.state === 'released');
     assert.equal(there('tag', '--list').trim(), 'v1.0.0');
     assert.deepEqual(needs(), []);
@@ -319,8 +311,7 @@ suite('Release is the last step, and pull-request mode', function () {
     world.milestones = [{ key: 'first', title: 'First things', slices: [A], titles: { [A]: 'Add the sum' } }];
     runtime = await world.start();
     await runtime.releases.saveRecipe(repo, { kind: 'command', command: './scripts/release.sh' }, 'it has a release script');
-    const lead = await open();
-    await merged(lead, A, 'Add the sum');
+    await merged(A, 'Add the sum');
     await waitFor('its release to be prepared', () => release()?.state === 'ready');
     assert.equal(value((await runtime.request('release.go', { project: repo, milestone: 'first' })) as Outcome<{ problem: string | null }>).problem, null);
     const failed = release();
@@ -348,8 +339,7 @@ suite('Release is the last step, and pull-request mode', function () {
     runtime = await world.start();
     const proved = await runtime.releases.saveRecipe(repo, { kind: 'tag' }, 'its history has version tags, the latest v0.3.0');
     assert.deepEqual(proved, { proven: ['Its remote can be reached.', 'The tag v0.3.1 is free.'], unproven: [], problems: [] });
-    const lead = await open();
-    await merged(lead, A, 'Add the sum');
+    await merged(A, 'Add the sum');
     await waitFor('its release to be prepared', () => release()?.state === 'ready');
     // (something new: the middle number goes up)
     assert.deepEqual([release()?.version, release()?.runs], ['v0.4.0', 'Tags v0.4.0 and pushes main and the tag to its remote.']);
@@ -365,8 +355,7 @@ suite('Release is the last step, and pull-request mode', function () {
   test('a project that is not released is silent: nothing is prepared, and nothing needs the owner; and so is one whose owner has not said how', async () => {
     world.milestones = [{ key: 'first', title: 'First things', slices: [A], titles: { [A]: 'Add the sum' } }];
     runtime = await world.start();
-    const lead = await open();
-    await merged(lead, A, 'Add the sum');
+    await merged(A, 'Add the sum');
     await runtime.releases.sync(repo);
     assert.equal(release(), undefined, 'nobody has said how it is released: nothing is guessed');
     await runtime.releases.saveRecipe(repo, { kind: 'tag' }, 'you said so');
@@ -413,8 +402,13 @@ suite('Release is the last step, and pull-request mode', function () {
     world.milestones = [{ key: 'first', title: 'First things', slices: [A], titles: { [A]: 'Add the sum' } }];
     world.slicePlan = () => ({ title: 'Add the sum', outcome: 'Two numbers can be added.', lanes: [], reviewers: ['Critic'] });
     runtime = await world.start();
-    const lead = await open();
-    const { runId } = build(lead, A, 'Add the sum');
+    // (the loop's builder and reviewer report the way the loop reads them)
+    const report = (extra: Record<string, unknown>) => ({ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'done', ...extra } } });
+    world.agents.Coder.onDispatch = [{ write: { path: 'built-$dispatch.txt', text: 'built\n' } }, report({ doesNow: 'the sum of two numbers is shown' })];
+    world.agents.Critic.onDispatch = [report({ verdict: 'approved' })];
+    // (this one reads the review loop's own landing, so it is still built through the loop)
+    const lead: Session = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: repo }));
+    const { runId } = value(runtime.reviewLoop.start(lead.id, { title: 'Add the sum', spec: 'Write it', builder: 'Coder', reviewers: [{ agent: 'Critic' }], specPath: A })) as { runId: string };
     await waitFor('its pull request to be opened', () => runtime.pullRequests.of(runId)?.state === 'open');
     // Its branch is on the remote, and the request says what was asked, what it does now, its proof and its files
     const pr = runtime.pullRequests.of(runId);
@@ -502,8 +496,7 @@ suite('Release is the last step, and pull-request mode', function () {
     gh.signedIn(true);
     assert.equal(value((await runtime.request('pullRequests.cannot', { project: repo })) as Outcome<{ problem: string | null }>).problem, null);
     world.pullRequests = true;
-    const lead = await open();
-    const { runId } = build(lead, A, 'Add the sum');
+    const { runId } = await build(A);
     await waitFor('its pull request to be opened', () => runtime.pullRequests.of(runId)?.state === 'open');
     assert.match((await runtime.pullRequests.body(runId, repo)).body, /\n\n🤖 Generated with \[Claude Code\]\(https:\/\/claude\.com\/claude-code\)$/);
     gh.set('{"state":"CLOSED","mergedAt":null,"mergeCommit":null}');
