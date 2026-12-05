@@ -2,10 +2,8 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { cutOffByUsage } from './limits';
 import { carryOnAsk, carryOnSaid, toolErrorIn, toolNameOf, type CarryOn, type CarryOnOutcome } from './toolError';
-import { FRESH_KIND } from './history';
 import { idleToClose, type IdleChat } from './idle';
-import { dialectFor } from '../acp/dialects';
-import { decide, modeFor, relayTool, type Access } from './access';
+import { decide, relayTool, type Access } from './access';
 import { headsUpItemId, headsUpSaid, HEADS_UP_NOTICE, installedAppOf, type Step } from './appHeadsUp';
 import { commandOf } from '../acp/requests/PermissionRequests';
 import { titleFrom, titleFromSummary } from '../../shared/title';
@@ -18,11 +16,13 @@ import { NO_HOOKS } from '../core/folder';
 import { git as defaultGit, type GitRunner } from '../git/Git';
 import { SignInNeededError, type RunnerAdapter, type RunnerOption, type SessionSink, type TurnEnd } from '../runners/RunnerAdapter';
 import { ok, refuse, type Outcome } from '../store/StoreCore';
-import type { Live, NextRoute, OpenInput, OwnAnswer, SendInput, SessionHost, SessionManagerDeps, SessionRoute, TurnEnded } from './sessionTypes';
+import type { Live, OpenInput, OwnAnswer, SendInput, SessionHost, SessionManagerDeps, TurnEnded } from './sessionTypes';
 import { recordTokens, tokensFromUsage } from './turnTokens';
 import { partsOf, promptFor } from './promptParts';
 import { answerAll, answeredInChat, answerQuestion, askUser, cancelOpenQuestions, dismiss, normalizeFileRef, openQuestions, settleNeedsUser, showQuestion, withdraw } from './sessionQuestions';
-import { clearLimited, freshDue, handOver, noteFromRecords, prime, reroute, restart, startFresh } from './sessionFresh';
+import { clearLimited, freshDue, handOver, noteFromRecords, reroute, restart, startFresh } from './sessionFresh';
+import { accessOf, applySettings, followAgent, holdToReadOnly, needsAccessRestart, notOwnConversation, refreshAccess } from './sessionAccess';
+import { moveChat, recordOptions, setOption } from './sessionOptions';
 
 export type { AgentSettings, NextRoute, OpenInput, OwnAnswer, SendInput, SessionHost, SessionManagerDeps, SessionRoute, TurnEnded } from './sessionTypes';
 export { antigravityTurnTokens, tokensFromUsage } from './turnTokens';
@@ -270,10 +270,10 @@ export class SessionManager implements SessionHost {
       given = reroute(this, given);
     }
     // (its agent was moved to another AI tool since this chat was made: the chat moves with it, before anything reads its tool)
-    const followed = internal ? undefined : this.followAgent(given);
+    const followed = internal ? undefined : followAgent(this, given);
     given = followed ?? given;
     // (a chat that may only read is never started on an AI tool that cannot be held to it: it moves to one that can)
-    const held = internal ? { session: given, moved: false } : this.holdToReadOnly(given);
+    const held = internal ? { session: given, moved: false } : holdToReadOnly(this, given);
     if ('problem' in held) {
       journal.upsertItem({ sessionId: given.id, turnId: this.waiting.has(given.id) ? (journal.queuedTurns(given.id)[0]?.id ?? null) : null, kind: 'notice', payload: { noticeKind: 'runner_start_failed', text: held.problem } });
       log.warn('session.read_only_not_held', { sessionId: given.id, agent: given.agentName, runner: given.runnerKind });
@@ -293,7 +293,7 @@ export class SessionManager implements SessionHost {
     // (a chat of Relay's own too: never that Relay's conversation, though nothing is said in it)
     const foreign = !!earlier && this.deps.home?.owns(session) === false;
     if (foreign && !internal) {
-      this.notOwnConversation(session);
+      notOwnConversation(this, session);
     }
     // (moved to another AI tool: the earlier conversation was the other tool's, and is not continued)
     const earlierRunnerSessionId = held.moved || followed || foreign ? undefined : earlier;
@@ -369,7 +369,7 @@ export class SessionManager implements SessionHost {
       };
       this.live.set(session.id, live);
       if (!internal) {
-        await this.applySettings(session, live, opened.options);
+        await applySettings(this, session, live, opened.options);
       }
       // (a new chat's own settings, once, before its first message goes)
       const once = this.onceLive.get(session.id);
@@ -440,221 +440,6 @@ export class SessionManager implements SessionHost {
       const failed = journal.setSessionState(session.id, 'failed');
       return failed.ok ? refuse('conflict', `the runner for session ${session.id} could not be started`) : failed;
     }
-  }
-
-  /**
-   * What a chat's agent may do, the one reading of it: its agent file's level, except that a chat asked only to look
-   * reads only, and so does every chat in the project folder of a project on the new core; one given work that
-   * changes files (knowledge kept in Relay's records) keeps its level, and is watched.
-   */
-  private accessOf(session: Session): Access {
-    const wanted = this.deps.settingsFor?.(session) ?? {};
-    const runner = session.runner;
-    const access = wanted.access ?? (wanted.readOnly ? 'read' : undefined);
-    const sealed = !runner?.mayChange && this.deps.projectFolder?.looksOnly(session) === true;
-    return runner?.lookOnly || sealed ? 'read' : access && !(runner?.mayChange && access === 'read') ? access : this.deps.permissions?.() === 'ask' ? 'ask' : 'auto';
-  }
-
-  /**
-   * A chat whose agent now runs on another AI tool than the one the chat was made on (the owner moved the agent since:
-   * 2026-11-30, a Coder made on Claude Code was started on Antigravity after a restart, still labelled, spoken to and
-   * resumed as Claude Code, and lost its conversation). Its runner is started from the agent as it is now
-   * (`launchFor`), so the chat is moved to that tool first: its tool is set, what the old tool offered is dropped,
-   * the old tool's conversation id is not sent (the caller drops it), and a chat with a conversation starts from
-   * Relay's notes of it, as any move to another tool does. One line says so. Not a chat routed somewhere on purpose
-   * (its route decides where it runs). Undefined when nothing moved.
-   */
-  private followAgent(session: Session): Session | undefined {
-    const now = session.runner?.route ? undefined : this.deps.launchKindFor?.(session);
-    if (!now || now === session.runnerKind) {
-      return undefined;
-    }
-    const { journal, log } = this.deps;
-    const talked = journal.listItems(session.id).some((item) => item.kind === 'user_message' && !item.hidden);
-    if (talked) {
-      prime(this, session.id, { note: this.noteFromRecords(session.id), from: 'records', by: 'relay' });
-    }
-    // (what the old tool offered, and a model picked on it, are not this one's: it says its own when it starts)
-    const { options: _options, capabilities: _capabilities, context: _context, chosen: _chosen, ...runner } = { ...(journal.getSession(session.id)?.runner ?? {}) } as Record<string, unknown>;
-    journal.setRunnerInfo(session.id, { runner });
-    journal.setRunnerKind(session.id, now);
-    const tool = (kind: string) => (kind === 'claude' ? 'Claude Code' : kind.charAt(0).toUpperCase() + kind.slice(1));
-    const why = `${session.agentName} now runs on ${tool(now)}, not ${tool(session.runnerKind)}: ${talked ? 'it starts again here from Relay\'s notes of this chat.' : 'this chat starts there.'}`;
-    journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'route', text: why } });
-    log.info('session.agent_moved', { sessionId: session.id, agent: session.agentName, from: session.runnerKind, to: now });
-    return journal.getSession(session.id) as Session;
-  }
-
-  /**
-   * A chat of another Relay home's (its store was copied from there): its AI tool's conversation is that Relay's, so it
-   * is not picked up here. Like a move to another tool, it starts from Relay's notes of the chat, and one line says so.
-   */
-  private notOwnConversation(session: Session): void {
-    const { journal, log } = this.deps;
-    if (journal.listItems(session.id).some((item) => item.kind === 'user_message' && !item.hidden)) {
-      prime(this, session.id, { note: this.noteFromRecords(session.id), from: 'records', by: 'relay' });
-    }
-    journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'route', text: `This chat was started by another Relay (${String(session.runner?.home ?? 'another Relay folder')}): ${session.agentName} starts again here from Relay's notes of it, and that Relay's conversation is left as it is.` } });
-    log.warn('session.other_home', { sessionId: session.id, agent: session.agentName });
-  }
-
-  /**
-   * A chat that may only read (Lead, a chat in the project folder, a reviewer) is never run on an AI tool that cannot
-   * be held to read only (`keepsReadOnly`: Antigravity set to "always-proceed"): such a tool runs commands and edits
-   * without asking, and a write outside the project is seen by no check. It moves to the next option of its agent's
-   * list that can be held, and one line says so ("Lead runs on Claude Code here: Antigravity cannot be kept
-   * read-only"). With no such option, or only one out of usage, it is not started, and the line says what to do.
-   */
-  private holdToReadOnly(session: Session): { session: Session; moved: boolean } | { problem: string } {
-    const holds = (kind: string, candidate: Session) => this.deps.keepsReadOnly?.(kind, candidate) !== false;
-    if (this.accessOf(session) !== 'read' || holds(session.runnerKind, session)) {
-      return { session, moved: false };
-    }
-    const { journal } = this.deps;
-    const on = session.runner?.route as SessionRoute | undefined;
-    const tool = on?.runner ?? session.runnerKind.charAt(0).toUpperCase() + session.runnerKind.slice(1);
-    const tried: { runner: string; model?: string }[] = [];
-    let next: NextRoute | undefined;
-    for (let step = 0; step < 12; step++) {
-      next = this.deps.nextRouteFor?.(session, tried);
-      const candidate: Session | undefined = next
-        ? { ...session, runnerKind: next.runnerKind, runner: { ...(session.runner ?? {}), route: { runner: next.runner, runnerKind: next.runnerKind, ...(next.model ? { model: next.model } : {}), ...(next.effort ? { effort: next.effort } : {}), why: next.why, tag: next.tag } } }
-        : undefined;
-      if (!next || (candidate && holds(next.runnerKind, candidate))) {
-        break;
-      }
-      tried.push({ runner: next.runner, model: next.model });
-    }
-    const finalCandidate: Session | undefined = next
-      ? { ...session, runnerKind: next.runnerKind, runner: { ...(session.runner ?? {}), route: { runner: next.runner, runnerKind: next.runnerKind, ...(next.model ? { model: next.model } : {}), ...(next.effort ? { effort: next.effort } : {}), why: next.why, tag: next.tag } } }
-      : undefined;
-    if (!next || !finalCandidate || !holds(next.runnerKind, finalCandidate)) {
-      return { problem: `${session.agentName} only reads here, and ${tool} cannot be kept read-only: it runs commands and changes files without asking Relay. Add a Claude Code or Codex model to ${session.agentName}'s tier in the model tiers (Global Settings), and send your message again.` };
-    }
-    // (every option that can be held is out of usage: not started there to be cut off at once, and moved back here again)
-    if (next.room === false) {
-      return { problem: `${session.agentName} only reads here, and ${tool} cannot be kept read-only; ${next.runner}${next.model ? ` · ${next.model}` : ''}, its next option that can be, is at its usage limit. Send your message again once it has room, or add another Claude Code or Codex model to ${session.agentName}'s tier in the model tiers (Global Settings).` };
-    }
-    const why = `${session.agentName} runs on ${next.runner}${next.model ? ` · ${next.model}` : ''} here: ${tool} cannot be kept read-only.`;
-    const route: SessionRoute = { runner: next.runner, runnerKind: next.runnerKind, ...(next.model ? { model: next.model } : {}), ...(next.effort ? { effort: next.effort } : {}), why, tag: `${tool} cannot be kept read-only` };
-    // (a chat with a conversation already: the agent on the new tool starts from Relay's notes of it, as any move does)
-    const talked = journal.listItems(session.id).some((item) => item.kind === 'user_message' && !item.hidden);
-    if (talked) {
-      prime(this, session.id, { note: this.noteFromRecords(session.id), from: 'records', by: 'relay', route });
-    } else {
-      const { options: _options, capabilities: _capabilities, context: _context, chosen: _chosen, ...runner } = { ...(session.runner ?? {}) } as Record<string, unknown>;
-      journal.setRunnerInfo(session.id, { runner: { ...runner, route } });
-      journal.setRunnerKind(session.id, route.runnerKind);
-    }
-    journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'route', text: why } });
-    this.deps.log.info('session.read_only_moved', { sessionId: session.id, agent: session.agentName, from: session.runnerKind, to: route.runnerKind });
-    return { session: journal.getSession(session.id) as Session, moved: true };
-  }
-
-  /**
-   * Puts the session on what its agent file asks for, using the options the runner reports. A value
-   * the runner does not offer is said in the transcript, with what is offered, and the session runs
-   * on the runner's own choice. A read-only agent is started in the runner's planning mode when it
-   * has one; what really holds it to "look, do not change" is the check after each of its replies.
-   */
-  private async applySettings(session: Session, live: Live, reported: RunnerOption[]): Promise<void> {
-    const wanted = { ...(this.deps.settingsFor?.(session) ?? {}) };
-    const runner = this.deps.journal.getSession(session.id)?.runner;
-    const route = runner?.route as SessionRoute | undefined;
-    if (route) {
-      wanted.model = route.model;
-      wanted.effort = route.effort;
-    }
-    // What the owner picked in the chat wins over both, every time it starts: their choice is kept until they change it
-    const chosen = runner?.chosen as { model?: string; effort?: string } | undefined;
-    if (chosen?.model) {
-      wanted.model = chosen.model;
-    }
-    if (chosen?.effort) {
-      wanted.effort = chosen.effort;
-    }
-    live.access = this.accessOf(this.deps.journal.getSession(session.id) ?? session);
-    live.readOnly = live.access === 'read';
-    let options = reported;
-    const apply = async (category: RunnerOption['category'], value: string | undefined, name: string) => {
-      if (!value) {
-        return;
-      }
-      const option = options.find((candidate) => candidate.category === category);
-      const lower = value.toLowerCase();
-      const match = option?.values.find((candidate) => candidate.id === value) ?? option?.values.find((candidate) => candidate.id.toLowerCase() === lower || candidate.label.toLowerCase() === lower);
-      if (!option || !match) {
-        this.deps.journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'setting_unavailable', setting: name, wanted: value, offered: option?.values.map((candidate) => candidate.id) ?? [] } });
-        this.deps.log.info('session.setting_unavailable', { sessionId: session.id, setting: name });
-        return;
-      }
-      if (option.current !== match.id) {
-        try {
-          options = await live.adapter.setOption(option.id, match.id);
-        } catch {
-          this.deps.journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'setting_refused', setting: name, wanted: value } });
-        }
-      }
-    };
-    // The model first: what a runner offers for effort can depend on it
-    await apply('model', wanted.model, 'model');
-    await apply('effort', wanted.effort, 'effort');
-    // The tool's mode follows from what the agent may do: its table says which mode fits, and a tool
-    // that offers none of them is left as it is. What holds an agent to its level is Relay's own
-    // rule for permission requests and the check after each reply, not the mode.
-    const modes = options.find((candidate) => candidate.category === 'permission_mode')?.values ?? [];
-    await apply('permission_mode', modeFor(live.access, dialectFor(session.runnerKind), modes.map((candidate) => candidate.id)), 'mode');
-    this.recordOptions(session.id, options);
-    const info = this.deps.journal.getSession(session.id)?.runner ?? {};
-    this.deps.journal.setRunnerInfo(session.id, { runner: { ...info, readOnly: live.readOnly, access: live.access } });
-  }
-
-  /**
-   * Whether tightening a live chat's access requires restarting/resuming its adapter so spawn-time isolation takes effect:
-   * - Claude Code tightened into `read` needs `sessionMeta({ readOnly: true })` (`disallowedTools`) on `open`.
-   * - Antigravity tightened into `read` or `ask` needs `isolateAntigravityReadOnly` (and `holdToReadOnly` for `read`).
-   */
-  private needsAccessRestart(session: Session, live: Live, access: Access): boolean {
-    if (access === live.access) {
-      return false;
-    }
-    if (session.runnerKind === 'claude' && access === 'read') {
-      return true;
-    }
-    if (session.runnerKind === 'antigravity' && (access === 'read' || access === 'ask')) {
-      return true;
-    }
-    return false;
-  }
-
-  /**
-   * Reads what a live chat's agent may do again, and when it has changed since the chat started (the owner set
-   * Reviewer to read only while its chat was open), puts the AI tool in the mode that fits and records the new level.
-   */
-  private async refreshAccess(sessionId: string, live: Live): Promise<void> {
-    const { journal } = this.deps;
-    const session = journal.getSession(sessionId);
-    if (!session || journal.isInternal(sessionId)) {
-      return;
-    }
-    const access = this.accessOf(session);
-    if (access === live.access) {
-      return;
-    }
-    live.access = access;
-    live.readOnly = access === 'read';
-    const options = (Array.isArray(session.runner?.options) ? session.runner.options : []) as RunnerOption[];
-    const option = options.find((candidate) => candidate.category === 'permission_mode');
-    const mode = option ? modeFor(access, dialectFor(session.runnerKind), option.values.map((candidate) => candidate.id)) : undefined;
-    if (option && mode && option.current !== mode) {
-      try {
-        this.recordOptions(sessionId, await live.adapter.setOption(option.id, mode));
-      } catch {
-        journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'setting_refused', setting: 'mode', wanted: mode } });
-      }
-    }
-    journal.setRunnerInfo(sessionId, { runner: { ...(journal.getSession(sessionId)?.runner ?? {}), readOnly: live.readOnly, access } });
-    this.deps.log.info('session.access_changed', { sessionId, access });
   }
 
   /**
@@ -911,112 +696,14 @@ export class SessionManager implements SessionHost {
     return answerAll(this, sessionId, answers);
   }
 
-  /**
-   * The owner's pick in the chat's picker (its model, its effort, a switch). It applies to the running chat at once,
-   * and is kept on the chat (`chosen`): applied again whenever its agent starts, so a restart does not undo it. A chat
-   * that is not running keeps it for its next start. A chat a usage limit stopped is no longer held by it: the next
-   * message runs on what was picked. A pick its AI tool will not take is said in the chat, in one line naming what to
-   * pick instead, and the refusal says it was said there (`said_in_chat`), so the screen does not say it again.
-   */
-  async setOption(sessionId: string, optionId: string, value: string): Promise<Outcome<RunnerOption[]>> {
-    const { journal } = this.deps;
-    const session = journal.getSession(sessionId);
-    if (!session) {
-      return refuse('not_found', `session ${sessionId} does not exist`);
-    }
-    const options = (session.runner?.options ?? []) as RunnerOption[];
-    const option = options.find((candidate) => candidate.id === optionId);
-    const keep = (recorded: RunnerOption[]) => {
-      const now = journal.getSession(sessionId)?.runner ?? {};
-      const { limited: _limited, ...rest } = now;
-      const chosen = { ...((now.chosen as Record<string, string> | undefined) ?? {}) };
-      if (option?.category === 'model') {
-        chosen.model = value;
-      } else if (option?.category === 'effort') {
-        chosen.effort = value;
-      }
-      journal.setRunnerInfo(sessionId, { runner: { ...rest, options: recorded, ...(Object.keys(chosen).length ? { chosen } : {}) } });
-      this.limitTried.delete(sessionId);
-    };
-    const live = this.live.get(sessionId);
-    if (!live || live.closing) {
-      // (not running: kept, and applied when its agent starts)
-      if (!option || !option.values.some((candidate) => candidate.id === value)) {
-        return refuse('conflict', `${session.agentName}'s AI tool does not offer that here.`);
-      }
-      const recorded = options.map((candidate) => (candidate.id === optionId ? { ...candidate, current: value } : candidate));
-      keep(recorded);
-      return ok(recorded);
-    }
-    try {
-      const recorded = await live.adapter.setOption(optionId, value);
-      keep(recorded);
-      return ok(recorded);
-    } catch {
-      this.deps.log.warn('session.option_refused', { sessionId, optionId });
-      const said = (id: string | null | undefined) => option?.values.find((candidate) => candidate.id === id)?.label ?? id ?? '';
-      const instead = option?.values.find((candidate) => candidate.id !== value && candidate.id !== option.current && candidate.id !== 'default');
-      const text = `${session.agentName}'s AI tool would not switch to ${said(value)}${option?.current ? `; it stays on ${said(option.current)}` : ''}.${instead ? ` Pick another, such as ${instead.label}.` : ''}`;
-      journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'option_refused', text } });
-      return refuse('said_in_chat', text);
-    }
+  /** See `sessionOptions.setOption`. */
+  setOption(sessionId: string, optionId: string, value: string): Promise<Outcome<RunnerOption[]>> {
+    return setOption(this, sessionId, optionId, value);
   }
 
-  /**
-   * The owner moves a chat to another AI tool (or another model of one) in its picker. On the same tool it is a model
-   * pick (`setOption`). On another, the chat stays and its agent carries on there: a new session of that tool, started
-   * from a hand-over note Relay writes from its own records of the chat (`noteFromRecords`), said in one line. It stays
-   * there until the owner picks again. Refused mid-reply, in words.
-   */
-  async moveChat(sessionId: string, runner: string, model?: string): Promise<Outcome<Session>> {
-    const { journal } = this.deps;
-    const session = journal.getSession(sessionId);
-    if (!session) {
-      return refuse('not_found', `session ${sessionId} does not exist`);
-    }
-    const route = this.deps.routeTo?.(session, runner, model);
-    if (!route) {
-      return refuse('conflict', `${runner} is not set up. Set it up on the Subscriptions page first.`);
-    }
-    const on = (session.runner?.route as SessionRoute | undefined)?.runner;
-    if (route.runnerKind === session.runnerKind && (!on || on === runner)) {
-      // (the same AI tool: only its model changes, in the same conversation)
-      const models = ((session.runner?.options ?? []) as RunnerOption[]).find((option) => option.category === 'model');
-      const lower = model?.toLowerCase();
-      const value = models?.values.find((candidate) => candidate.id === model) ?? models?.values.find((candidate) => candidate.id.toLowerCase() === lower || candidate.label.toLowerCase() === lower);
-      if (!model) {
-        return ok(session);
-      }
-      if (!models || !value) {
-        return refuse('conflict', `${runner} does not offer ${model} here.`);
-      }
-      const set = await this.setOption(sessionId, models.id, value.id);
-      return set.ok ? ok(journal.getSession(sessionId) as Session) : set;
-    }
-    const label = `${runner}${model ? ` · ${model}` : ''}`;
-    const note = this.noteFromRecords(sessionId);
-    const said = { noticeKind: FRESH_KIND, agent: session.agentName, by: 'owner', fromRecords: true, text: `${session.agentName} carries on on ${label}, from Relay's notes of this chat.` };
-    const live = this.live.get(sessionId);
-    if (!live) {
-      // (not running: it starts there, from the note, with the next message)
-      prime(this, sessionId, { note, from: 'records', by: 'owner', route });
-      journal.upsertItem({ sessionId, kind: 'notice', payload: said });
-      return ok(journal.getSession(sessionId) as Session);
-    }
-    if (live.closing || this.frozen) {
-      return refuse('conflict', `${session.agentName}'s chat is closing. Pick again in a moment.`);
-    }
-    if (live.turnId || live.pumping || journal.queuedTurns(sessionId).length) {
-      return refuse('conflict', `${session.agentName} is in the middle of a reply. It can be moved once it has finished.`);
-    }
-    const work = restart(this, sessionId, live, { note, from: 'records', by: 'owner', route, said });
-    live.pumping = work.then(
-      () => undefined,
-      () => undefined,
-    ).finally(() => {
-      live.pumping = undefined;
-    });
-    return work;
+  /** See `sessionOptions.moveChat`. */
+  moveChat(sessionId: string, runner: string, model?: string): Promise<Outcome<Session>> {
+    return moveChat(this, sessionId, runner, model);
   }
 
   /**
@@ -1212,8 +899,8 @@ export class SessionManager implements SessionHost {
       // adapter cleanly before starting the turn so holdToReadOnly / isolateAntigravityReadOnly / sessionMeta apply.
       const beforeStart = journal.getSession(sessionId);
       if (beforeStart && !journal.isInternal(sessionId)) {
-        const nextAccess = this.accessOf(beforeStart);
-        if (this.needsAccessRestart(beforeStart, live, nextAccess)) {
+        const nextAccess = accessOf(this, beforeStart);
+        if (needsAccessRestart(this, beforeStart, live, nextAccess)) {
           live.closing = true;
           await live.adapter.close().catch(() => undefined);
           await this.deps.registry.closeSession(sessionId).catch(() => undefined);
@@ -1257,7 +944,7 @@ export class SessionManager implements SessionHost {
       const watch = folder && before && asked && !asked.worktreeId ? await this.deps.projectFolder?.watch(asked, folder).catch(() => undefined) : undefined;
 
       // What the agent may do is read again at every turn: a change in Settings reaches a chat already open
-      await this.refreshAccess(sessionId, live);
+      await refreshAccess(this, sessionId, live);
       // (a stop that arrived while the snapshot was taken is honoured without bothering the runner)
       const prompt = this.promptFor(sessionId, next, live);
       journal.setTurnSent(next.id, prompt.sentChars, prompt.preambleChars);
@@ -1426,7 +1113,7 @@ export class SessionManager implements SessionHost {
           continue;
         }
         try {
-          this.recordOptions(sessionId, await live.adapter.setOption(models.id, model.id));
+          recordOptions(this, sessionId, await live.adapter.setOption(models.id, model.id));
         } catch {
           continue;
         }
@@ -1834,10 +1521,10 @@ export class SessionManager implements SessionHost {
           const now = journal.getSession(sessionId);
           const internal = journal.isInternal(sessionId);
           if (asking && now && !internal) {
-            asking.access = this.accessOf(now);
+            asking.access = accessOf(this, now);
             asking.readOnly = asking.access === 'read';
           }
-          const access: Access = asking?.access ?? (now && !internal ? this.accessOf(now) : this.deps.permissions?.() === 'ask' ? 'ask' : 'auto');
+          const access: Access = asking?.access ?? (now && !internal ? accessOf(this, now) : this.deps.permissions?.() === 'ask' ? 'ask' : 'auto');
           const verdict = decide(access, asked);
           // (settled by Relay, whichever way: never the owner's answer, so the owner's next message is never taken for one)
           const settle = (option: { id: string } | undefined, more: Record<string, unknown>, reason: string) => {
@@ -1879,7 +1566,7 @@ export class SessionManager implements SessionHost {
           settleNeedsUser(this, sessionId);
         }
       },
-      options: (options) => this.recordOptions(sessionId, options),
+      options: (options) => recordOptions(this, sessionId, options),
       context: (used, size) => {
         const session = journal.getSession(sessionId);
         if (session) {
@@ -1894,12 +1581,5 @@ export class SessionManager implements SessionHost {
         }
       },
     };
-  }
-
-  private recordOptions(sessionId: string, options: RunnerOption[]): void {
-    const session = this.deps.journal.getSession(sessionId);
-    if (session) {
-      this.deps.journal.setRunnerInfo(sessionId, { runner: { ...(session.runner ?? {}), options } });
-    }
   }
 }
