@@ -1,8 +1,7 @@
-import * as fs from 'node:fs';
 import { isOpen } from '../activity';
 import { contentsKey, packKnowledge, type TaskKnowledge } from './knowledge';
 import type { Item, Session, Turn } from '../../shared/contracts/journal';
-import type { Dispatch, DispatchOutcome, Gate, Message, MessageType, Run, Task, TaskRole } from '../../shared/contracts/orchestration';
+import type { Dispatch, Gate, Message, MessageType, Run, Task } from '../../shared/contracts/orchestration';
 import type { VerdictFinding } from '../../shared/findingKinds';
 import { cutOffByUsage } from '../sessions/limits';
 import type { OwnAnswer, SessionRoute, TurnEnded } from '../sessions/SessionManager';
@@ -10,9 +9,10 @@ import { ok, refuse, type Outcome } from '../store/StoreCore';
 import { DISPATCH_TRANSITIONS, RUN_TRANSITIONS, TASK_TRANSITIONS, isTerminal } from '../store/transitions';
 import type { Tier } from '../review/risk';
 import type { WorktreeChoice } from '../worktrees/RunFolders';
-import { workerPreamble } from './workerPreamble';
-import { WAKES, type CoreStep, type OrchestratorDeps, type OrchestratorLimits, type Reply, type ReportedProof, type TaskEvent, type Verdict } from './orchestratorTypes';
+import { WAKES, type CoreStep, type OrchestratorDeps, type OrchestratorLimits, type Reply, type TaskEvent, type Verdict } from './orchestratorTypes';
 import { recover, restartUnconfirmed } from './orchestratorRecover';
+import { hasAgent, inItsCopy, lookOnlyTask, mayGive, notifyCoordinator, runCreate, runFinish, startTask, taskCreate, triesFor } from './orchestratorRuns';
+import { launch, reportDone, workerRead, workerStart, workerStop } from './orchestratorWorkers';
 
 export type { CoreStep, OrchestratorDeps, OrchestratorHost, OrchestratorLimits, ReportedProof, TaskEvent, Verdict } from './orchestratorTypes';
 
@@ -22,18 +22,18 @@ export type { CoreStep, OrchestratorDeps, OrchestratorHost, OrchestratorLimits, 
  * turn has ended starts a new turn there. No call here waits for another agent's work.
  */
 export class Orchestrator {
-  private readonly limits: OrchestratorLimits;
+  readonly limits: OrchestratorLimits;
   /**
    * Tasks a runtime procedure (the review loop) is waiting on. What happens to such a task is handed
    * to the procedure, which decides what the coordinator hears; the coordinator is not woken per step.
    */
   /** Workers told once that they ended a turn without reporting (see turnEnded): the second time, their step has failed. */
   private readonly nudged = new Set<string>();
-  private readonly observers = new Map<string, (event: TaskEvent) => void>();
+  readonly observers = new Map<string, (event: TaskEvent) => void>();
   /** For a reviewer about to start: the chat that built what it reviews, so it can be put on a different model family. */
   /** Jobs whose work is being added to the project now: no new work starts in their copy until it is done. */
   readonly landing = new Set<string>();
-  private readonly rivals = new Map<string, { differFromSession?: string; secondOpinion?: boolean; tier?: Tier; round?: number; route?: SessionRoute; lookOnly?: boolean; mayChange?: boolean; folders?: string[] }>();
+  readonly rivals = new Map<string, { differFromSession?: string; secondOpinion?: boolean; tier?: Tier; round?: number; route?: SessionRoute; lookOnly?: boolean; mayChange?: boolean; folders?: string[] }>();
   /** Background work started by a call that has already returned (starting a worker's runner, delivering mail). */
   private readonly background = new Set<Promise<unknown>>();
 
@@ -74,60 +74,24 @@ export class Orchestrator {
     return true;
   }
 
-  /** For a runtime procedure: one task given to one agent, on the run's behalf. Returns the event that ends it. */
-  startTask(run: Run, input: { title: string; spec: string; role: TaskRole; agent: string; sessionId?: string; worktree?: WorktreeChoice; differFromSession?: string; secondOpinion?: boolean; /** The size of the check a review is part of: its effort follows it (D.7). */ tier?: Tier; /** The review round (1 = initial check, 2+ = re-check of prior findings). */ round?: number; route?: SessionRoute; /** The agent may look and answer, not change files, whatever it is usually allowed. */ lookOnly?: boolean; /** The agent may change files, even one that usually only looks (knowledge upkeep writes the topic's files). */ mayChange?: boolean; /** Folders outside its working folder it may work in too (a knowledge topic kept in Relay's records). */ folders?: string[]; /** Part of merging the job's work itself (settling a clash), so not held back while that is under way. */ whileMerging?: boolean; /** A step of the new core's pipeline (`CoreStep`): how its end is known, and the name it is found again by. */ core?: CoreStep }): Outcome<{ taskId: string; dispatchId: string; ended: Promise<TaskEvent> }> {
-    const caller = run.coordinatorSessionId;
-    const created = this.taskCreate(caller, { runId: run.id, title: input.title, spec: input.spec, role: input.role });
-    if (!created.ok) {
-      return created;
-    }
-    const taskId = created.value.taskId as string;
-    // A task that must only look is never given to a chat that may change files: a new chat is opened for it
-    const reuse = input.sessionId && input.lookOnly && !this.deps.journal.getSession(input.sessionId)?.runner?.lookOnly ? undefined : input.sessionId;
-    const ended = this.observe(taskId);
-    if (input.differFromSession || input.tier || input.round || input.route || input.lookOnly || input.mayChange || input.folders?.length || input.core) {
-      const options = { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, tier: input.tier, round: input.round, route: input.route, lookOnly: input.lookOnly, mayChange: input.mayChange, folders: input.folders, core: input.core };
-      this.rivals.set(taskId, options);
-      // (kept with the task too: one restarted after the window closed is started the same way)
-      this.deps.store.setTaskOptions(taskId, JSON.parse(JSON.stringify(options)) as Record<string, unknown>);
-    }
-    const started = this.workerStart(caller, { taskId, agent: input.agent, sessionId: reuse, worktree: input.worktree, byRelay: true, whileMerging: input.whileMerging });
-    if (!started.ok) {
-      this.observers.delete(taskId);
-      this.rivals.delete(taskId);
-      this.deps.store.setTaskState(taskId, 'failed', { result: { reason: 'not_started' } });
-      return started;
-    }
-    return ok({ taskId, dispatchId: started.value.dispatchId as string, ended });
+  /** For a runtime procedure: one task given to one agent, on the run's behalf. Returns the event that ends it (orchestratorRuns). */
+  startTask(run: Run, input: Parameters<typeof startTask>[2]): ReturnType<typeof startTask> {
+    return startTask(this, run, input);
   }
 
-  /**
-   * A task that only looks and answers (research, a diagnosis, a design question): whoever does it may not change
-   * files, and works in its coordinator's own folder. In a chat that is not building a slice, every task is one: a
-   * change to the project is a slice (stage 2, docs/plans/relay-app.md B.1).
-   */
+  /** A task that only looks and answers: see orchestratorRuns. */
   lookOnlyTask(taskId: string): void {
-    const options = { ...((this.deps.store.taskOptions(taskId) as Record<string, unknown> | undefined) ?? {}), lookOnly: true };
-    this.rivals.set(taskId, options);
-    this.deps.store.setTaskOptions(taskId, options);
+    lookOnlyTask(this, taskId);
   }
 
   /** For a runtime procedure: its one message to the coordinator, when it ends. */
   notifyCoordinator(run: Run, coordinatorSessionId: string, mail: { subject: string; body: string; payload: Record<string, unknown> }): void {
-    const copy = this.inItsCopy(run);
-    this.send({ runId: run.id, from: 'relay', to: coordinatorSessionId, type: 'worker_done', ...mail, body: copy ? `${mail.body}\n${copy}` : mail.body });
+    notifyCoordinator(this, run, coordinatorSessionId, mail);
   }
 
-  /**
-   * For the coordinator, when a job's work is in its own copy of the project: where it is, and that it
-   * reaches the project only by being added (Relay does it, or the user from Home), never by copying.
-   * Copying it as well puts the same files in the project twice.
-   */
+  /** Where a job's work is, for its coordinator: see orchestratorRuns. */
   inItsCopy(run: Run): string {
-    const copy = run.worktreeId ? this.deps.worktrees?.get(run.worktreeId) : undefined;
-    return copy?.state === 'ready'
-      ? `The work is in the job's own copy of the project (${copy.path}). It reaches the project only when it is added, and Relay does that: a checked build of a slice is merged by itself, and anything written under .relay/ (a plan, knowledge) goes to the project's own .relay/ by itself, which Relay keeps committed. Do not tell the user to add either. Only other code, built outside the roadmap, waits for the user: once this job is at rest it is listed under Needs you on Relay's Home, to add or throw away. Do not copy files from the copy into the project yourself.`
-      : '';
+    return inItsCopy(this, run);
   }
 
   /** Moved to orchestratorRecover: see restartUnconfirmed there. */
@@ -139,323 +103,52 @@ export class Orchestrator {
     return recover(this, cutLoops);
   }
 
-  // Runs and tasks
+  // Runs and tasks (orchestratorRuns)
 
-  runCreate(caller: string, input: { objective: string; specPath?: string }): Reply {
-    const session = this.deps.journal.getSession(caller);
-    if (!session) {
-      return refuse('not_found', `session ${caller} does not exist`);
-    }
-    if (this.depthOf(session) >= this.limits.maxDepth) {
-      return refuse('conflict', `workers may not start runs of their own at this depth (limit ${this.limits.maxDepth}); do the work yourself or report back`);
-    }
-    // (one job per slice: a slice already being built in another job is not started a second time, whatever form its path is given in)
-    if (input.specPath) {
-      const key = sliceKey(input.specPath);
-      // (another job of it that is really at work: its chat working, or a build of it running. A job of a failed
-      // build that was left open is no bar to starting it again)
-      const atWork = (run: { id: string; coordinatorSessionId: string }) => ['working', 'starting'].includes(this.deps.journal.getSession(run.coordinatorSessionId)?.state ?? '') || this.deps.store.listLoops(run.id).some((loop) => loop.state === 'running');
-      const other = this.deps.store.listRuns().find((run) => run.state === 'active' && run.specPath && sliceKey(run.specPath) === key && run.coordinatorSessionId !== caller && atWork(run));
-      if (other) {
-        return refuse('conflict', `that slice is already being built in another job (${other.id}); it is not started a second time`);
-      }
-    }
-    const run = this.deps.store.createRun({ objective: input.objective, coordinatorSessionId: caller, specPath: input.specPath, worktreeId: session.worktreeId });
-    this.deps.log.info('run.created', { runId: run.id, coordinator: caller });
-    return ok({ runId: run.id, state: run.state, next: 'Create tasks with task_create, then start workers with worker_start.' });
+  runCreate(caller: string, input: Parameters<typeof runCreate>[2]): Reply {
+    return runCreate(this, caller, input);
   }
 
-  taskCreate(caller: string, input: { runId: string; title: string; spec: string; role?: TaskRole; dependsOn?: string[] }): Reply {
-    const run = this.activeRunOf(caller, input.runId);
-    if (!run.ok) {
-      return run;
-    }
-    const known = new Set(this.deps.store.listTasks(input.runId).map((task) => task.id));
-    const unknown = (input.dependsOn ?? []).filter((id) => !known.has(id));
-    if (unknown.length) {
-      return refuse('conflict', `unknown tasks in dependsOn: ${unknown.join(', ')}`);
-    }
-    const task = this.deps.store.createTask({ runId: input.runId, title: input.title, spec: input.spec, role: input.role ?? 'other', dependsOn: input.dependsOn });
-    this.readyTasks(input.runId);
-    const state = this.deps.store.getTask(task.id)?.state;
-    return ok({ taskId: task.id, state, next: state === 'ready' ? 'Start it with worker_start.' : 'It becomes ready when the tasks it depends on are completed.' });
+  taskCreate(caller: string, input: Parameters<typeof taskCreate>[2]): Reply {
+    return taskCreate(this, caller, input);
   }
 
-  /** Marks the run finished. Refused while a task is unfinished or a worker is still on one. */
-  runFinish(caller: string, input: { runId: string; outcome: 'completed' | 'failed'; summary?: string }): Reply {
-    const run = this.activeRunOf(caller, input.runId);
-    if (!run.ok) {
-      return run;
-    }
-    // A slice's job is Relay's to close, once the slice's work is merged: until then the owner may still ask for
-    // changes, which go back to the same job. Closing it here would leave that with nowhere to go
-    if (run.value.specPath && this.deps.store.landedAt(input.runId) === null) {
-      this.deps.log.info('run.finish_kept_open', { runId: input.runId });
-      return ok({ runId: input.runId, state: run.value.state, next: "This is a slice's job: Relay closes it by itself once the slice's work is merged, so the user can still ask for changes on it. There is nothing to close; tell the user where the slice stands." });
-    }
-    const tasks = this.deps.store.listTasks(input.runId);
-    const open = tasks.filter((task) => !isTerminal(TASK_TRANSITIONS, task.state) && task.state !== 'failed');
-    const active = this.activeDispatches(input.runId);
-    if (active.length || (input.outcome === 'completed' && open.length)) {
-      return refuse(
-        'conflict',
-        `the run is not finished: ${active.length} worker${active.length === 1 ? ' is' : 's are'} still working, ${open.length} task${open.length === 1 ? ' is' : 's are'} not completed. Wait for their reports, or stop them first.`,
-      );
-    }
-    if (input.outcome === 'completed' && tasks.some((task) => task.state === 'failed')) {
-      return refuse('conflict', 'a task of this run failed; a run with a failed task cannot be recorded as completed. Retry the task or finish the run as failed.');
-    }
-    this.deps.store.setRunState(input.runId, input.outcome);
-    this.deps.log.info('run.finished', { runId: input.runId, outcome: input.outcome });
-    return ok({ runId: input.runId, state: input.outcome });
+  runFinish(caller: string, input: Parameters<typeof runFinish>[2]): Reply {
+    return runFinish(this, caller, input);
   }
 
-  // Workers
-
-  /**
-   * Starts one attempt at a task and returns at once. The worker's runner is started in the
-   * background; its report, or the failure to start, arrives as mail.
-   */
-  /**
-   * Whether the agent in a chat may give work to another agent: its file's `handoffs` says who.
-   * An agent with no file may ask anyone.
-   */
-  /** Whether the team has an agent of this name. */
   hasAgent(agent: string): boolean {
-    return this.deps.agents().some((candidate) => candidate.name === agent);
+    return hasAgent(this, agent);
   }
 
   mayGive(caller: string, agent: string): Outcome<true> {
-    const from = this.deps.agents().find((candidate) => candidate.name === this.deps.journal.getSession(caller)?.agentName);
-    if (!from?.handoffs || from.handoffs.includes(agent)) {
-      return ok(true);
-    }
-    return refuse('conflict', `${from.name} may not give work to ${agent}. ${from.handoffs.length ? `It may give work to: ${from.handoffs.join(', ')}.` : 'It gives work to nobody: do the work yourself, or tell the user who should do it.'}`);
+    return mayGive(this, caller, agent);
   }
 
-  /** How many tries a build, check and review started from this chat gets: its agent's `max-rounds`, or 3. */
   triesFor(caller: string): number {
-    return this.deps.agents().find((candidate) => candidate.name === this.deps.journal.getSession(caller)?.agentName)?.maxRounds ?? 3;
+    return triesFor(this, caller);
   }
 
-  workerStart(caller: string, input: { taskId: string; agent: string; worktree?: WorktreeChoice; sessionId?: string; byRelay?: boolean; whileMerging?: boolean }): Reply {
-    const { store, journal } = this.deps;
-    const task = store.getTask(input.taskId);
-    const run = task && this.activeRunOf(caller, task.runId);
-    if (!task || !run) {
-      return refuse('not_found', `task ${input.taskId} does not exist`);
-    }
-    if (!run.ok) {
-      return run;
-    }
-    if (task.state !== 'ready') {
-      return refuse('conflict', `task ${task.id} is ${task.state}; only a ready task can be started`);
-    }
-    if (this.landing.has(task.runId) && !input.whileMerging) {
-      return refuse('conflict', 'this job\'s work is being added to the project right now; give the task again in a minute, when that is done');
-    }
-    if (!this.deps.agents().some((agent) => agent.name === input.agent)) {
-      return refuse('conflict', `there is no agent named ${input.agent}. Agents: ${this.deps.agents().map((agent) => agent.name).join(', ')}`);
-    }
-    // (work Relay itself hands out, such as a reviewer a rule requires, is not the caller's choice)
-    const allowed = input.byRelay ? ok(true as const) : this.mayGive(caller, input.agent);
-    if (!allowed.ok) {
-      return allowed;
-    }
-    const running = this.activeDispatches(task.runId).length;
-    if (running >= this.limits.maxParallel) {
-      return refuse('conflict', `${running} workers are already running in this run (limit ${this.limits.maxParallel}); wait for one to report`);
-    }
-    // A follow-up goes to the same session, which already has the earlier conversation
-    const asked = input.sessionId ? journal.getSession(input.sessionId) : undefined;
-    if (input.sessionId && (!asked || asked.parentSessionId !== caller || asked.agentName !== input.agent)) {
-      return refuse('conflict', `session ${input.sessionId} is not one of your ${input.agent} workers`);
-    }
-    // (a chat whose folder is gone, such as a job's copy removed when its work was added, is not reused: a new one is opened)
-    const reuse = asked && (!asked.cwd || fs.existsSync(asked.cwd)) ? asked : undefined;
-    const created = store.createDispatch({ taskId: task.id, agentName: input.agent, sessionId: reuse?.id });
-    if (!created.ok) {
-      return created;
-    }
-    store.setTaskState(task.id, 'dispatched');
-    this.deps.log.info('dispatch.created', { runId: task.runId, taskId: task.id, dispatchId: created.value.id, attempt: created.value.attempt, agent: input.agent });
-    // (a helper that only looks works in its coordinator's own folder: it changes nothing, so it needs no copy)
-    const looks = (store.taskOptions(task.id) as { lookOnly?: boolean } | undefined)?.lookOnly === true;
-    this.later(this.launch(run.value, task, created.value, input.worktree ?? (looks ? 'current' : 'run'), reuse));
-    return ok({
-      dispatchId: created.value.id,
-      taskId: task.id,
-      state: 'starting',
-      next: 'The worker runs on its own. End your turn when you have nothing else to do; its report will arrive as a message.',
-    });
+  // Workers (orchestratorWorkers)
+
+  workerStart(caller: string, input: Parameters<typeof workerStart>[2]): Reply {
+    return workerStart(this, caller, input);
   }
 
-  async launch(run: Run, task: Task, dispatch: Dispatch, worktree: WorktreeChoice, reuse: Session | undefined, firstTime = false): Promise<void> {
-    const { store, journal, sessions } = this.deps;
-    const coordinator = journal.getSession(run.coordinatorSessionId) as Session;
-    let session = reuse;
-    /** Why its folder was refused, when it was (one writer at a time in a job's copy). */
-    let refused: string | undefined;
-    let openDetail: string | undefined;
-    try {
-      if (session) {
-        // (a chat being reused keeps its own settings: what was meant for opening a new one is dropped)
-        this.rivals.delete(task.id);
-      }
-      if (session && !sessions.isLive(session.id)) {
-        const resumed = await sessions.resume(session.id);
-        if (!resumed.ok) {
-          openDetail = resumed.detail;
-        }
-        session = resumed.ok ? resumed.value : undefined;
-      } else if (!session) {
-        const folder = (await this.deps.folderFor?.({ run, task, coordinator, worktree })) ?? { cwd: coordinator.cwd ?? process.cwd(), worktreeId: coordinator.worktreeId };
-        const agent = this.deps.agents().find((candidate) => candidate.name === dispatch.agentName);
-        const opened = await sessions.open({
-          agentName: dispatch.agentName,
-          runnerKind: agent?.runnerKind ?? 'generic',
-          cwd: folder.cwd,
-          worktreeId: folder.worktreeId,
-          parentSessionId: coordinator.id,
-          dispatchId: dispatch.id,
-          ...(this.rivals.get(task.id) ?? (this.deps.store.taskOptions(task.id) as { differFromSession?: string; secondOpinion?: boolean; tier?: Tier; round?: number; route?: SessionRoute; lookOnly?: boolean; mayChange?: boolean; folders?: string[] } | undefined) ?? {}),
-          // (the pipeline's own name for the step is the task's, not the chat's)
-          ...{ core: undefined },
-        });
-        this.rivals.delete(task.id);
-        if (!opened.ok) {
-          openDetail = opened.detail;
-        }
-        session = opened.ok ? opened.value : undefined;
-      }
-    } catch (error) {
-      session = undefined;
-      refused = error instanceof Error && /^\S+ is already changing files in this job's copy/.test(error.message) ? error.message : undefined;
-    }
-    // (stopped while its runner was starting)
-    if (store.getDispatch(dispatch.id)?.state !== 'starting') {
-      if (session && !reuse) {
-        await sessions.close(session.id);
-      }
-      return;
-    }
-    if (!session) {
-      // (Relay is closing: the start was cut off, it did not fail. It is left "starting", and started again at the next start.)
-      if (sessions.closing) {
-        return;
-      }
-      const reason = refused ? 'copy_in_use' : 'runner_start_failed';
-      const detail = refused ?? openDetail;
-      store.setDispatchState(dispatch.id, 'failed', { lastError: reason });
-      store.setTaskState(task.id, 'failed', { result: { reason, ...(detail ? { summary: detail } : {}) } });
-      if (this.notify(task.id, { kind: 'ended', reason })) {
-        return;
-      }
-      this.send({ runId: run.id, from: 'relay', to: coordinator.id, type: 'escalation', subject: `${dispatch.agentName} could not be started`, body: refused ? `Task "${task.title}" was not started: ${refused}` : `The runner for ${dispatch.agentName} did not start, so task "${task.title}" was not worked on. Start it again with worker_start (another agent may work), or finish the run as failed.`, payload: { taskId: task.id, dispatchId: dispatch.id, reason } });
-      return;
-    }
-    store.setDispatchState(dispatch.id, 'ready', { sessionId: session.id });
-    // Shown in the coordinator's chat, under the turn that started it
-    journal.upsertItem({
-      sessionId: coordinator.id,
-      itemId: `worker:${dispatch.id}`,
-      kind: 'notice',
-      payload: { noticeKind: 'worker', dispatchId: dispatch.id, taskId: task.id, runId: run.id, workerSessionId: session.id, agent: dispatch.agentName, title: task.title },
-    });
-    const message = store.sendMessage({
-      runId: run.id,
-      from: coordinator.id,
-      to: session.id,
-      type: 'dispatch',
-      subject: task.title,
-      body: workerPreamble({ run, task, dispatch: store.getDispatch(dispatch.id) as Dispatch, coordinator: coordinator.agentName, followUp: !!reuse && !firstTime, ends: this.coreStep(task.id)?.ends }),
-      payload: { taskId: task.id, dispatchId: dispatch.id },
-    });
-    await this.deliver(message);
+  launch(run: Run, task: Task, dispatch: Dispatch, worktree: WorktreeChoice, reuse: Session | undefined, firstTime = false): Promise<void> {
+    return launch(this, run, task, dispatch, worktree, reuse, firstTime);
   }
 
-  /** The worker's one report for its dispatch. */
-  reportDone(caller: string, input: { taskId: string; dispatchId: string; outcome: DispatchOutcome; summary: string; files?: string[]; /** Each file's reason, one short line: kept with the record of what it changed (FileChanges). */ changes?: { file: string; why: string }[]; verdict?: Verdict } & ReportedProof): Reply {
-    const { store } = this.deps;
-    const dispatch = store.getDispatch(input.dispatchId);
-    if (!dispatch || dispatch.taskId !== input.taskId) {
-      return refuse('not_found', `dispatch ${input.dispatchId} of task ${input.taskId} does not exist`);
-    }
-    if (dispatch.sessionId !== caller) {
-      this.deps.log.warn('dispatch.report_refused', { dispatchId: dispatch.id, caller, reason: 'not_the_worker' });
-      return refuse('conflict', 'only the worker a dispatch was given to can report for it');
-    }
-    if (dispatch.outcome !== null || dispatch.state !== 'ready') {
-      return refuse('conflict', `this dispatch has already ended (${dispatch.state}); a dispatch is reported once`);
-    }
-    const task = store.getTask(dispatch.taskId) as Task;
-    const run = store.getRun(task.runId) as Run;
-    if (task.role === 'review' && input.outcome === 'succeeded' && !input.verdict) {
-      return refuse('conflict', 'this is a review task: report it with a verdict, "approved", "approved_with_fixes" or "changes_needed"');
-    }
-    store.setDispatchState(dispatch.id, input.outcome, { outcome: input.outcome });
-    // Only the active dispatch may finish its task, and a reported failure is never a completion
-    // (a file named with a reason counts as named among its files too)
-    const files = [...new Set([...(input.files ?? []), ...(input.changes ?? []).map((change) => change.file)])];
-    const result = { summary: input.summary, files, dispatchId: dispatch.id, ...(input.changes?.length ? { changes: input.changes } : {}), ...(input.verdict ? { verdict: input.verdict } : {}), ...(input.covers?.length ? { covers: input.covers } : {}), ...(input.findings?.length ? { findings: input.findings } : {}), ...(input.plain?.trim() ? { plain: input.plain.trim() } : {}), ...(input.answers?.length ? { answers: input.answers } : {}), ...(input.rulings?.length ? { rulings: input.rulings } : {}), ...(input.doesNow?.trim() ? { doesNow: input.doesNow.trim() } : {}) };
-    if (task.state === 'dispatched' || task.state === 'blocked') {
-      if (task.state === 'blocked') {
-        store.setTaskState(task.id, 'dispatched');
-      }
-      store.setTaskState(task.id, input.outcome === 'succeeded' ? 'completed' : 'failed', { result });
-    }
-    this.readyTasks(run.id);
-    this.deps.log.info('dispatch.reported', { runId: run.id, taskId: task.id, dispatchId: dispatch.id, outcome: input.outcome, files: (input.files ?? []).length });
-    // (a step of the new core's pipeline is Relay's own to follow: its record changing is the signal. The chat in charge
-    // is never woken for it, whether or not this run of Relay is the one that gave the step, so a builder that reports
-    // after a restart costs no reply of Lead's and leaves it nothing to act on)
-    if (this.notify(task.id, { kind: 'reported', outcome: input.outcome, summary: input.summary, files: input.files ?? [], verdict: input.verdict, dispatchId: dispatch.id, sessionId: caller }) || this.coreStep(task.id)) {
-      return ok({ dispatchId: dispatch.id, state: input.outcome, next: 'Reported. End your turn now.' });
-    }
-    const ready = this.deps.store.listTasks(run.id).filter((candidate) => candidate.state === 'ready');
-    this.send({
-      runId: run.id,
-      from: caller,
-      to: run.coordinatorSessionId,
-      type: 'worker_done',
-      subject: `${dispatch.agentName} ${input.outcome === 'succeeded' ? 'finished' : 'could not finish'}: ${task.title}`,
-      body: [input.summary, input.files?.length ? `Files changed:\n${input.files.map((file) => `- ${file}`).join('\n')}` : '', ready.length ? `Now ready to start: ${ready.map((candidate) => `${candidate.title} (${candidate.id})`).join(', ')}` : '', this.inItsCopy(run)].filter(Boolean).join('\n\n'),
-      payload: { taskId: task.id, dispatchId: dispatch.id, outcome: input.outcome, files: input.files ?? [] },
-    });
-    return ok({ dispatchId: dispatch.id, state: input.outcome, next: 'Reported. End your turn now.' });
+  reportDone(caller: string, input: Parameters<typeof reportDone>[2]): Reply {
+    return reportDone(this, caller, input);
   }
 
-  /** Stops a worker. Returns at once; what it started is stopped with it. */
   workerStop(caller: string, input: { dispatchId: string }): Reply {
-    const dispatch = this.deps.store.getDispatch(input.dispatchId);
-    const task = dispatch && this.deps.store.getTask(dispatch.taskId);
-    if (!dispatch || !task) {
-      return refuse('not_found', `dispatch ${input.dispatchId} does not exist`);
-    }
-    const run = this.activeRunOf(caller, task.runId);
-    if (!run.ok) {
-      return run;
-    }
-    if (isTerminal(DISPATCH_TRANSITIONS, dispatch.state)) {
-      return refuse('conflict', `dispatch ${dispatch.id} has already ended (${dispatch.state})`);
-    }
-    this.later(this.stopDispatch(dispatch.id, { closeSession: true, taskTo: 'ready' }));
-    return ok({ dispatchId: dispatch.id, state: 'stopping', next: 'The task is ready to be started again once the worker has stopped.' });
+    return workerStop(this, caller, input);
   }
 
-  /** What a worker said and did, after the fact, cut to the last `limit` entries. */
   workerRead(caller: string, input: { dispatchId: string; limit?: number }): Reply {
-    const dispatch = this.deps.store.getDispatch(input.dispatchId);
-    const session = dispatch?.sessionId ? this.deps.journal.getSession(dispatch.sessionId) : undefined;
-    if (!dispatch || !session || session.parentSessionId !== caller) {
-      return refuse('not_found', `dispatch ${input.dispatchId} is not one of your workers`);
-    }
-    const entries = this.deps.journal
-      .listItems(session.id)
-      .filter((item) => !item.hidden && (item.kind === 'assistant_message' || item.kind === 'summary' || item.kind === 'tool_call' || item.kind === 'notice'))
-      .slice(-(input.limit ?? 20))
-      .map((item) => (item.kind === 'tool_call' ? `[tool] ${String(item.payload.title ?? '')} (${String(item.payload.state ?? '')})` : item.kind === 'notice' ? `[${String(item.payload.noticeKind)}]` : String(item.payload.text ?? '')));
-    return ok({ dispatchId: dispatch.id, state: dispatch.state, sessionState: session.state, transcript: entries });
+    return workerRead(this, caller, input);
   }
 
   // Mail
@@ -698,7 +391,7 @@ export class Orchestrator {
     return store.setRunState(runId, 'stopped');
   }
 
-  private async stopDispatch(dispatchId: string, how: { closeSession: boolean; taskTo: 'ready' | 'failed' }): Promise<void> {
+  async stopDispatch(dispatchId: string, how: { closeSession: boolean; taskTo: 'ready' | 'failed' }): Promise<void> {
     const { store, sessions } = this.deps;
     const dispatch = store.getDispatch(dispatchId);
     if (!dispatch || isTerminal(DISPATCH_TRANSITIONS, dispatch.state)) {
@@ -949,7 +642,7 @@ export class Orchestrator {
   }
 
   /** Hands a message to its recipient's session as a turn, now or when the running turn ends. */
-  private async deliver(message: Message): Promise<void> {
+  async deliver(message: Message): Promise<void> {
     const { store, sessions, journal } = this.deps;
     if (!WAKES.has(message.type) || store.getMessage(message.id)?.deliveredAt) {
       return;
@@ -1093,7 +786,7 @@ export class Orchestrator {
   // Lookups
 
   /** Pending tasks whose dependencies are all completed become ready. */
-  private readyTasks(runId: string): void {
+  readyTasks(runId: string): void {
     const tasks = this.deps.store.listTasks(runId);
     const done = new Set(tasks.filter((task) => task.state === 'completed').map((task) => task.id));
     for (const task of tasks) {
@@ -1109,7 +802,7 @@ export class Orchestrator {
   }
 
   /** The run, when it is active and the caller coordinates it. */
-  private activeRunOf(caller: string, runId: string): Outcome<Run> {
+  activeRunOf(caller: string, runId: string): Outcome<Run> {
     const run = this.deps.store.getRun(runId);
     if (!run) {
       return refuse('not_found', `run ${runId} does not exist`);
@@ -1162,7 +855,7 @@ export class Orchestrator {
   }
 
   /** How many coordinators stand above a session: 0 for a chat the user started. */
-  private depthOf(session: Session): number {
+  depthOf(session: Session): number {
     let depth = 0;
     for (let current: Session | undefined = session; current?.parentSessionId; current = this.deps.journal.getSession(current.parentSessionId)) {
       depth++;
@@ -1173,11 +866,4 @@ export class Orchestrator {
   private nameOf(address: string): string {
     return this.deps.journal.getSession(address)?.agentName ?? (address === 'user' ? 'the user' : 'Relay');
   }
-}
-
-/** A slice's plan path in one form, however it was given (absolute, relative, records folder or project): from its milestones/ part on. */
-function sliceKey(specPath: string): string {
-  const path = specPath.replace(/\\/g, '/');
-  const at = path.lastIndexOf('milestones/');
-  return at >= 0 ? path.slice(at) : path;
 }

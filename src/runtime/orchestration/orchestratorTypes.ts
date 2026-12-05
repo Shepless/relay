@@ -3,8 +3,9 @@ import type { Session } from '../../shared/contracts/journal';
 import type { Dispatch, DispatchOutcome, Message, MessageType, Run, Task } from '../../shared/contracts/orchestration';
 import type { AgentInfo } from '../../shared/contracts/runtimeApi';
 import type { VerdictFinding } from '../../shared/findingKinds';
+import type { Tier } from '../review/risk';
 import type { ProcessRegistry } from '../processes/ProcessRegistry';
-import type { SessionManager } from '../sessions/SessionManager';
+import type { SessionManager, SessionRoute } from '../sessions/SessionManager';
 import type { SliceQuestions } from '../slices/SliceQuestions';
 import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore } from '../store/OrchestrationStore';
@@ -75,7 +76,7 @@ export interface CoreStep {
 /** Mail of these types starts a turn in a session whose turn has ended. `status` only waits to be read. */
 export const WAKES: ReadonlySet<MessageType> = new Set(['dispatch', 'worker_done', 'question', 'answer', 'escalation', 'decision_gate']);
 
-/** The members of `Orchestrator` the functions moved out of it reach (orchestratorRecover). */
+/** The members of `Orchestrator` the functions moved out of it reach (orchestratorRecover, orchestratorRuns, orchestratorWorkers). */
 export interface OrchestratorHost {
   readonly deps: OrchestratorDeps;
   later(work: Promise<unknown>): void;
@@ -84,4 +85,18 @@ export interface OrchestratorHost {
   send(input: { runId: string; from: string; to: string; type: MessageType; subject: string; body: string; payload?: Record<string, unknown> | null; threadId?: string | null }): Message;
   notify(taskId: string, event: TaskEvent): boolean;
   isWaiting(sessionId: string, dispatch: Dispatch): boolean;
+  readonly limits: OrchestratorLimits;
+  readonly observers: Map<string, (event: TaskEvent) => void>;
+  readonly landing: Set<string>;
+  readonly rivals: Map<string, { differFromSession?: string; secondOpinion?: boolean; tier?: Tier; round?: number; route?: SessionRoute; lookOnly?: boolean; mayChange?: boolean; folders?: string[] }>;
+  observe(taskId: string): Promise<TaskEvent>;
+  coreStep(taskId: string): CoreStep | undefined;
+  deliver(message: Message): Promise<void>;
+  stopDispatch(dispatchId: string, how: { closeSession: boolean; taskTo: 'ready' | 'failed' }): Promise<void>;
+  readyTasks(runId: string): void;
+  activeRunOf(caller: string, runId: string): Outcome<Run>;
+  depthOf(session: Session): number;
+  workerStart(caller: string, input: { taskId: string; agent: string; worktree?: WorktreeChoice; sessionId?: string; byRelay?: boolean; whileMerging?: boolean }): Reply;
+  mayGive(caller: string, agent: string): Outcome<true>;
+  inItsCopy(run: Run): string;
 }
