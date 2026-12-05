@@ -7,16 +7,71 @@ The other documents: [what Relay is](what-relay-is.md) and [how it works](how-re
 
 ## The gallery
 
-Every piece, in every state, on one page. It is what the owner signs off, and what a new screen is checked against.
+Every piece, in every state, on one page: what the owner signs off, and what a new screen is checked against.
 
 - Open it: [`docs/kit/gallery.html`](kit/gallery.html), a page with nothing to install.
 - Regenerate it after changing the kit: `npm run kit:gallery`.
-- Fill it with a real project's data, to judge it on real names: `node scripts/kit-gallery.mjs data.json out.html`.
-  A project's data is never kept in this repository.
+- Fill it with a real project's data (never kept in this repository): `node scripts/kit-gallery.mjs data.json out.html`.
 
 | Dark | Light |
 | --- | --- |
 | ![The kit in the dark theme](kit/gallery-dark.png) | ![The kit in the light theme](kit/gallery-light.png) |
+
+## Spatial Focus (Approach B)
+
+The current design system (approved mock-up and spec: Relay's design records, `ui-redesign-approach-b`).
+
+### Layout frame
+
+- **Desktop (900px and wider):** a 56px icon rail (its last button widens it to 204px with names), a 48px command
+  header, and one full-bleed canvas per page. There is no list column and no sidebar of names. Panels are
+  separated by hairlines (`--r-line`), not boxes: one level of surface, never a card in a card.
+- **Header = status at a glance:** project pill (switcher) · `/ Section` crumb · centred ⌘K trigger · on the right
+  `● Preview`, the amber `🔔` Needs you count, the `◌` being-built count, and on Lead the strip toggle.
+- **Lead is the conversation.** A 296px context strip (toggleable, remembered) shows only *Needs you* and
+  *Building now*, one line each; **Open more…** holds the rest. Nothing else is on the Lead page.
+- **Roadmap is an outline first,** the dependency graph on demand. Unfinished and Finished fold, each milestone
+  folds, finished ones start folded and only the active one starts open. Filter chips: All · Active · Planned ·
+  Failed · Done.
+- **Drawers** slide in from the right, `min(560px, 94%)`; the file viewer is a centred modal.
+
+### Tokens
+
+Nothing new is hard-coded: rail, header and dock use `--r-rail`, the canvas `--r-bg`, hairlines `--r-line`, status
+`--r-needs`, `--r-work`, `--r-done`, `--r-bad`, `--r-approve` (release), `--r-plan` (usage limit). Corners, text and
+space are the `--k-*` tokens in "Sizes and colours"; a page's gutter is 24 desktop, 14 phone.
+
+### The four themes
+
+Original (the default), Graphite, Midnight and Carbon, chosen in Settings › General. Each sets every `--r-*` token
+and the accent, so a screen follows a change at once. Muted text meets 4.5:1 in all four.
+
+### Hairline rows and progressive disclosure
+
+1. A row is a dot, a title and one line, separated from the next by a hairline.
+2. A page's bar shows status and at most two worded buttons, the primary last. Rare or destructive actions sit
+   behind **More details / More actions / ⋯**.
+3. Technical facts (branch, copy path, commands, versions) live in **More details** lists, closed by default.
+4. A slice's drawer reads: where it belongs and its status → title → outcome → step line → what is happening now
+   (or the failure) → tabs Overview / Steps / Changes / Git / Knowledge.
+5. Needs you holds exactly four kinds: question (amber), release (teal), usage limit (violet), failure (red).
+
+### The mobile rules (under 900px)
+
+- No rail. The header is the project pill plus the preview dot and search; a 64px **dock** holds Lead · Needs ·
+  Plan (Board ⇄ Roadmap) · More.
+- Every drawer is a **bottom sheet** (92% high, 16px top corners, a grabber); its actions sit in a footer, 40px
+  tall and equal width.
+- Touch targets are at least 44px (dock 48, answer rows 44).
+- **One scroller per page.** On Lead only the conversation scrolls, with the composer pinned under it and the
+  strip folded to one line that opens a sheet. No page stacks a chat above a list.
+- **No sideways scroll, ever.** Text-holding flex children have `min-width: 0` and ellipsis; tabs and chips wrap;
+  code and logs wrap (`overflow-wrap: anywhere`); graphs turn top-to-bottom.
+- The composer is three rows: attachments, text, then the attach button, a shrinking model pill, the memory ring
+  and send. The model, effort and memory choices open as one sheet.
+- Focus ring: 2px `--r-focus` on every interactive element. `Esc` closes the top layer; ⌘K/Ctrl+K opens the
+  command bar anywhere. Status never relies on colour alone, and `prefers-reduced-motion` stops spinners and
+  slide-ins.
 
 ## What it should feel like
 
@@ -27,29 +82,17 @@ Every piece, in every state, on one page. It is what the owner signs off, and wh
 3. **It says what happened and what to do.** No state is shown as a bare word with a Retry. A failure says what
    failed, what was tried, and offers buttons that name what they do.
 4. **The owner does not read code.** They judge what was built from its outcome, its checks and its evidence.
-5. **Nothing opens a VS Code tab.** Everything opens in its place inside Relay, with Back.
+5. **Nothing opens a separate window or tab.** Everything opens in its place inside Relay, with Back.
 
 ## The layout
 
-Relay always opens filling the window, with four columns. There is no setting for this, and no button on the rail to shrink it; the command bar (⌘K) still has "Collapse: put Relay beside your code".
-
-| Column | What it holds |
-| --- | --- |
-| The rail | Project sections at top (**Lead**, **App Preview**, **Roadmap**, **Board**, **Knowledge**, **Git**, **Project Settings** — or **Home** in `/all`), separated from global sections at bottom (**Agents**, **Subscriptions**, **Settings**). Relay's version is at its foot. There is no Chats (the owner, 2026-11-29). |
-| The list | What the section holds, as rows: Agents, Knowledge, Subscriptions. Lead, App Preview, the Roadmap and the Board have none: they take the width. |
-| The middle | The one thing that is open. It starts with the page bar. |
-| The right | Context for what is open: a slice's agents, tasks and timeline; a commit's files. |
+Relay opens filling the window in the Spatial Focus frame above. The command bar (⌘K) has "Collapse: put Relay beside your code" and, in a narrow window, no "full view".
 
 ### The bar at the top of each pane
 
-The list, the middle and the right pane each start with the same bar: the same height, surface and title size. It
-stays put while what is under it scrolls, so the three line up and the buttons are always in reach.
-
-| Pane | Left of the bar | Right of the bar |
-| --- | --- | --- |
-| The list | The section's name | Its one "new" button: New chat, New agent, New topic, Add |
-| The middle | Back (an arrow) when there is somewhere to go back to, then the name of what is open, on one line | What can be done with it |
-| The right | What the pane shows: "Agents and timeline", "A commit" | Nothing |
+Each page starts with the same bar (`PageTitle`, `ActionBar`, `BarActions`; a drawer uses `PaneBar`): the same height and
+title size, kept in place while the page scrolls. Left: Back when there is somewhere to go back to, then the name of
+what is open on one line. Right: what can be done with it.
 
 **A page's actions live in its bar, never in its body.** A button stays in the body only when it answers something
 shown right there: Approve and "Ask for changes" on a review, "Fix it with Lead" on a failure, the answers to a
@@ -75,44 +118,26 @@ for itself:
 | Milestone with a slice ready | Review plan, **Build slice 04** | The other ready slices, Delete |
 | Milestone to plan | Review plan, **Plan its slices** | Delete |
 | Subscription | Sign in, **Read usage again** | Edit how it is started, Remove |
-| Chat | | Rename, Delete |
-| Lead | Nothing: the page is the conversation and where the project is | |
-| A question, Git, Settings | Open its chat, or nothing | |
+| Lead, a question, Git, Settings | Nothing, or open its chat | |
 
 What is not in the bar: how the thing stands, where it belongs, a line on what it is for, and its tabs. These open
 the page under the bar (the About piece, then Tabs) and scroll away with it.
 
-A page puts its name in the bar with `PageTitle` and its buttons with `ActionBar` and `BarActions`. A list and the
-right pane use `PaneBar`.
-
 ### The Lead page
 
-One page for the project (the mock-up: `docs/design/mockups/first-use-fixes.html`, screens A). It replaced Home.
-
-- **A slim top line:** the project's mark and name, whether it runs as a pill that opens App Preview ("Not running",
-  "Running" with its address), and the one sentence on where it is.
-- **Left, most of the width: the conversation with Lead.** The project's one permanent chat, its message box at
-  its foot. Its head says who it is with and holds one quiet button, "Earlier chats". It has no name, and nothing
-  to rename or delete.
-- **Right, 360 px: where the project is.** Needs you (cards), Working now (stage · what is being done · how long),
-  Done in the last 7 days (the latest five, then "Show all N"), Milestones. A part with nothing in it is not shown:
-  the top line says once that nothing needs you and nothing is being built.
-- **Not on this page:** what is next to build (Build and "Plan it" are on the Roadmap, the Board and a slice's
-  page), and a New chat button.
+The conversation with Lead, and nothing else (see the frame above).
+- **The conversation:** the project's one permanent chat, its message box pinned at its foot. It has no name, and
+  nothing to rename or delete. It is the page's one scroller.
+- **The context strip** (296px, toggleable) shows only *Needs you* and *Building now*, one line each. **Open
+  more…** holds Done this week, Milestones and Earlier chats; a chat opened from it takes the page, with Back.
+- **A question in Needs you is a small card of one height** (the owner, 2026-11-30): "Question", who asks, where
+  ("M1 · 02", or "Chat") and how long ago, the title, two lines of the question. Several from one agent are one
+  card, "3 questions". No buttons on it: anywhere on it opens the whole question in a drawer.
+- **The question drawer** holds the whole question as written, its answers as full-width rows, and "Or write your own
+  answer" with its own Send. One question is sent the moment an answer is picked. Several are a deck ("2 of 3",
+  Back, Skip or Next, one Send at the end); what was picked is kept if the drawer is closed.
 - **Nothing is said twice.** A question from a slice's agent is a card in Needs you, never in the conversation. A
-  question Lead itself asks is in the conversation only; it adds one to the count on the rail's Lead.
-- **Earlier chats** opens in the side panel: the old chats, one line each (a name and when), with no state, and
-  "Delete chats older than a week" at its foot. A chat opened from it takes the middle, with Back.
-- **A question in Needs you is a small card of one height** (the owner, 2026-11-30, the mock-up
-  `docs/design/mockups/question-cards.html`, A): "Question", who asks, where ("M1 · 02", or "Chat" for a chat that
-  builds no slice) and how long ago, the slice's or chat's title, and two lines of the question. Several from one
-  agent at once are one card, "3 questions", with the first one's words. No answers, no box and no buttons on it:
-  anywhere on it opens the whole question in the side drawer. The same card is on Home across every project.
-- **The question drawer** holds the whole question (its paragraphs and lists as written, nothing cut), its answers
-  as full-width rows whose words wrap, and "Or write your own answer" with its own Send. One question is sent the
-  moment an answer is picked. Several are a deck, as the chat's: "2 of 3", Back, Skip or Next, "Your answers", one
-  Send at the end; what was picked is kept if the drawer is closed. Its bar has "Open the slice" or "Open the chat".
-  Answered, the card is gone. A question in a chat stays exactly as it is there.
+  question Lead itself asks is in the conversation only.
 
 ### A slice's page
 
@@ -154,19 +179,13 @@ Screens read it with `tagOf` from the plan; none works one out.
 
 ### The Roadmap
 
-The canvas is read at 100% (the mock-up: `docs/design/mockups/first-use-fixes.html`, screens C).
+An outline first, the graph on demand (see the frame above).
 
-- It opens at 100% on the milestone under way, with what is above it in view when that fits. It is never opened
-  fitted to the whole plan.
 - A finished milestone is one line: an arrow, its tag, its title, "Done · 6 slices". The arrow unfolds it and folds
-  it again; its name opens its panel. A milestone under way has no arrow.
-- A milestone with no slices planned yet is one line too: "Not planned yet". Never an empty box.
-- "Milestone", beside the zoom, goes to one ("M5 · title"); a finished one unfolds.
-- Fit shows the whole plan and leaves what is folded folded.
+  it again; its name opens its panel. A milestone with no slices planned yet is one line too: "Not planned yet".
 - What the owner unfolded is remembered for the project while the window is open.
 - **An arrow goes around the boxes, never over one** (the owner, 2026-11-30): out of a slice at its right edge,
-  through the gaps between columns and rows, in at the left edge of the slice that needs it. Arrows that share a gap
-  run a little apart. Where they go is one rule, `mapRoutes`.
+  through the gaps, in at the left edge of the slice that needs it. Where they go is one rule, `mapRoutes`.
 
 ### The Board
 
@@ -406,36 +425,17 @@ Everything is sized and coloured from one set of tokens at the top of `kit.css`.
 | Space | `--k-s-1` 4 to `--k-s-5` 24 |
 | Surfaces | Relay's colour tokens, tinted: `--k-head`, `--k-card`, `--k-line`, `--k-sel`. |
 
-**Colours come from Relay's tokens, `--r-*`, in `webview/app/theme.css`,** and from nothing else. No stylesheet
-names a `--vscode-*` colour.
+**Colours come from Relay's tokens, `--r-*`, in `webview/app/theme.css`,** and from nothing else; the four themes set them.
 
-- **In VS Code** the tokens are the editor's own colours, so Relay follows its theme, light or dark.
-- **In the Relay app** they come from one of four dark themes, chosen in Settings › General: Original (grey, with
-  indigo; the default), Graphite (warm greys, with rose), Midnight (deep blue, with teal) and Carbon (near black,
-  with lilac). Each theme sets every token and Relay's accent; its values are the approved mock-up's
-  (`docs/design/relay-app.html`). The window opens in the chosen theme and follows a change at once.
-- **In the app the window is layered, not flat** (owner's decision 8): the menu and the list share one darker
-  base; the open page is a slightly lighter panel floating on it, with rounded corners and a soft shadow; the
-  selected row and menu item lift a little; cards and buttons have a faint top highlight. A narrow window stays
-  flat. The rules are at the end of `theme.css`.
-- **The app has no right column** (decision 7): what it held is under the page.
-- **The app's frame** (the look pass, approved 2026-11-26 from a mock-up of the real screen): a sidebar of 220px
-  with the project at its top, each section as its icon and its name, Settings and the version at its foot; the
-  list beside it; the page floating with 8px round it and its content in a centred column.
-
-### Lists and pages (both VS Code and the app)
+### Lists and pages
 
 - **A group in a list is plain** (`Panel plain`): no box, a quiet heading with what it holds always said on its
   right ("1 to decide", "2 at work", "27 slices"), its rows straight on the base.
 - **A row is a dot, its title and one line.** The dot is how it stands (a spinner while it is worked on); the
   line is its milestone and what is happening. The word for how it stands is the same as everywhere (`standingOf`).
-- **A page about one thing starts with where it belongs and how it stands in one quiet line** (a small chip), then
-  its name large, then its outcome; then a thin line of steps (Plan — Build — Test — Review — Merging — Done); then
-  underlined tabs.
-- **One main button a page, in its bar.** Nothing below repeats it. There is no New chat button: the project has its one conversation, and a chat with one agent starts from that agent's page.
-- **A slice's Overview shows its plan as lists:** the whole plan file first, on its own row (it opens in Relay's
-  viewer), then its checks (a slice of the new core), then its tasks.
-- **Running the product is its own section, App Preview** (named Product until 2026-11-29, then Run), not a card on the Lead page.
+- **One main button a page, in its bar.** Nothing below repeats it. There is no New chat button: the project has one conversation.
+- **A slice's Overview shows its plan as lists:** the plan file first (it opens in Relay's viewer), then its checks, then its tasks.
+- **Running the product is its own section, App Preview**, not a card on the Lead page.
 
 ### How something stands
 

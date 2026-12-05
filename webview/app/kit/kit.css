@@ -211,8 +211,7 @@
   background: none;
 }
 .k-pb > * + .rl-item,
-.k-pb > * + .k-row,
-.k-pb > .rl-item + .rl-none {
+.k-pb > * + .k-row {
   border-top: 1px solid var(--k-line);
 }
 .k-pb > .rl-item:hover,
@@ -224,7 +223,6 @@
   background: var(--k-sel);
   box-shadow: inset 2px 0 0 var(--accent);
 }
-.k-pb > .rl-none,
 .k-pb > .k-empty {
   padding: var(--k-s-2) var(--k-s-3);
 }
@@ -266,7 +264,6 @@
   background: var(--k-raised);
   box-shadow: none;
 }
-.k-panel-plain > .k-pb > .rl-none,
 .k-panel-plain > .k-pb > .k-empty {
   padding: var(--k-s-1) var(--k-s-3) var(--k-s-2) 30px;
   color: var(--k-faint);
@@ -1151,8 +1148,7 @@ button.k-file:hover {
   margin: -12px -14px 0;
   padding-inline: 14px;
 }
-.rl-centre.rl-centre-fill > .k-pagebar,
-.rl-centre.rl-centre-chat > .k-pagebar {
+.rl-centre.rl-centre-fill > .k-pagebar {
   position: static;
   margin: 0;
   padding-inline: var(--k-s-4);
@@ -1609,26 +1605,7 @@ body:has(.rl-toast) .k-notices {
   user-select: none;
   -webkit-user-select: none;
 }
-.k-map-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--k-s-2) var(--k-s-3);
-  padding: var(--k-s-2) var(--k-s-3);
-  border-bottom: 1px solid var(--k-line);
-}
-.k-map-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--k-s-3);
-  font-size: var(--k-t-sm);
-  color: var(--k-muted);
-}
-.k-map-legend > span {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--k-s-1);
-}
+
 .k-map-dot {
   width: 8px;
   height: 8px;
@@ -1651,51 +1628,7 @@ body:has(.rl-toast) .k-notices {
 .k-map-dot-agreed {
   background: color-mix(in srgb, var(--k-work) 45%, var(--k-faint));
 }
-.k-map-zoom {
-  display: inline-flex;
-  border: 1px solid var(--k-line-strong);
-  border-radius: var(--k-r-sm);
-  overflow: hidden;
-}
-.k-map-zoom > button {
-  border: 0;
-  background: var(--k-raised);
-  color: var(--k-fg);
-  font: inherit;
-  font-size: var(--k-t-md);
-  padding: 0 var(--k-s-2);
-  min-width: 28px;
-  height: 26px;
-  cursor: pointer;
-}
-.k-map-zoom > * + * {
-  border-left: 1px solid var(--k-line-strong);
-}
-.k-map-zoom > button:hover {
-  background: var(--k-hover);
-}
-.k-map-pct {
-  display: inline-grid;
-  place-items: center;
-  min-width: 46px;
-  font-size: var(--k-t-sm);
-  color: var(--k-muted);
-  font-variant-numeric: tabular-nums;
-  background: var(--k-raised);
-}
-.k-map-canvas {
-  flex: 1;
-  min-height: 0;
-  position: relative;
-  background-image: radial-gradient(circle, var(--k-line-strong) 1px, transparent 1.2px);
-  background-size: 22px 22px;
-}
-.k-map-canvas .react-flow__pane {
-  cursor: grab;
-}
-.k-map-canvas .react-flow__pane.dragging {
-  cursor: grabbing;
-}
+
 .k-map-ms {
   box-sizing: border-box;
   border: 1px solid var(--k-line-strong);
@@ -1783,15 +1716,8 @@ body:has(.rl-toast) .k-notices {
   color: var(--k-muted);
 }
 /* "Milestone", beside the zoom: goes to one */
-.k-map-jump-label {
-  font-size: var(--k-t-sm);
-  color: var(--k-muted);
-}
-.k-map-jump {
-  flex: 0 1 340px;
-}
-.k-map-id,
-.k-map-num {
+
+.k-map-id {
   font-family: var(--k-mono);
   font-size: var(--k-t-xs);
   color: var(--k-faint);
@@ -1817,82 +1743,6 @@ body:has(.rl-toast) .k-notices {
   height: 100%;
   background: var(--k-done);
 }
-.k-map-node {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  box-sizing: border-box;
-  padding: var(--k-s-2) var(--k-s-3);
-  border: 1px solid var(--k-line-strong);
-  border-radius: var(--k-r-md);
-  background: var(--k-raised);
-  color: var(--k-fg);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.k-map-node:hover {
-  background: var(--k-hover);
-}
-.k-map-node.k-map-needs {
-  border-color: color-mix(in srgb, var(--k-needs) 55%, transparent);
-}
-.k-map-node.k-map-bad {
-  border-color: color-mix(in srgb, var(--k-bad) 60%, transparent);
-}
-.k-map-node.k-map-done {
-  color: var(--k-muted);
-}
-.k-map-node.k-map-current {
-  border-color: var(--k-accent-line);
-  box-shadow: 0 0 0 2px var(--k-sel);
-}
-.k-map-top {
-  display: flex;
-  align-items: center;
-  gap: var(--k-s-1);
-  font-size: var(--k-t-xs);
-  color: var(--k-muted);
-  white-space: nowrap;
-  overflow: hidden;
-}
-.k-map-title {
-  font-size: var(--k-t-sm);
-  line-height: 1.3;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.k-map-foot {
-  display: flex;
-  margin-top: auto;
-}
-.k-map-handle {
-  opacity: 0;
-  pointer-events: none;
-}
-.k-map-canvas .react-flow__edge-path {
-  stroke: var(--k-faint);
-  stroke-width: 1.2;
-}
-.k-map-canvas .k-map-edge-wait .react-flow__edge-path {
-  stroke: var(--accent);
-  stroke-opacity: 0.7;
-  stroke-dasharray: 4 4;
-  stroke-width: 1.5;
-}
-.k-map-canvas .k-map-edge-in .react-flow__edge-path {
-  stroke: var(--accent);
-  stroke-opacity: 0.45;
-  stroke-width: 1.8;
-  stroke-dasharray: none;
-}
-.k-map-canvas .k-map-edge-out .react-flow__edge-path {
-  stroke: var(--accent);
-  stroke-width: 2.6;
-  stroke-dasharray: none;
-}
 
 /* Board: every slice as a card in four columns, To do to Done, which share the page's whole width. A card is dragged
    to build, stop or try again; a column lights up when a drop there does something, and goes red when it would be
@@ -1913,9 +1763,7 @@ body:has(.rl-toast) .k-notices {
   font-size: var(--k-t-sm);
   color: var(--k-muted);
 }
-.k-board-pick {
-  flex: 0 1 260px;
-}
+
 .k-board-hint {
   font-size: var(--k-t-sm);
   color: var(--k-muted);
@@ -2013,12 +1861,7 @@ body:has(.rl-toast) .k-notices {
   outline: 2px solid var(--r-focus);
   outline-offset: 1px;
 }
-.k-bcard-needs {
-  border-color: color-mix(in srgb, var(--k-needs) 55%, transparent);
-}
-.k-bcard-bad {
-  border-color: color-mix(in srgb, var(--k-bad) 60%, transparent);
-}
+
 .k-bcard-current {
   border-color: var(--k-accent-line);
   box-shadow: 0 0 0 2px var(--k-sel);
@@ -2345,14 +2188,10 @@ body:has(.rl-toast) .k-notices {
   color: var(--k-ac);
   background: color-mix(in srgb, var(--k-ac) 16%, transparent);
 }
-.k-bcard.k-act,
-.k-map-node.k-act {
+.k-bcard.k-act {
   border-color: color-mix(in srgb, var(--k-ac) 60%, transparent);
 }
 .k-bcard-meta > .k-actpill:first-of-type {
-  margin-left: auto;
-}
-.k-map-top > .k-actpill {
   margin-left: auto;
 }
 
@@ -2379,16 +2218,7 @@ body:has(.rl-toast) .k-notices {
   font-size: var(--k-t-lg);
   font-weight: 700;
 }
-.k-proj-head > .k-hline {
-  flex: 1 1 320px;
-  min-width: 0;
-  max-width: none;
-  font-size: var(--k-t-row);
-  color: var(--k-muted);
-}
-.k-proj-head > .k-hline b {
-  color: var(--k-fg);
-}
+
 .k-proj-body {
   flex: 1;
   min-height: 0;
@@ -2700,10 +2530,7 @@ body:has(.rl-toast) .k-notices {
 .k-side .k-acards {
   grid-template-columns: minmax(0, 1fr);
 }
-.k-more {
-  display: flex;
-  margin-top: var(--k-s-1);
-}
+
 /* (mobile Lead keeps conversation as the sole vertical scroller with context strip collapsed into the 40px sheet trigger) */
 .k-proj-narrow {
   overflow: hidden;
@@ -2889,82 +2716,10 @@ button.k-acard-title:hover {
   white-space: nowrap;
 }
 
-.k-hhead {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--k-s-3);
-}
-.k-hhead-name {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-.k-hhead-name h1 {
-  margin: 0;
-  font-size: var(--k-t-xl);
-  font-weight: 650;
-  line-height: 1.2;
-  color: var(--k-fg);
-}
-.k-hhead-path {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--k-mono);
-  font-size: var(--k-t-xs);
-  color: var(--k-faint);
-}
-.k-hprod {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--k-s-2);
-  padding: var(--k-s-1) var(--k-s-3);
-  border: 1px solid var(--k-line);
-  border-radius: var(--k-r-pill);
-  background: none;
-  color: var(--k-muted);
-  font: inherit;
-  font-size: var(--k-t-sm);
-  cursor: pointer;
-  white-space: nowrap;
-}
-.k-hprod:hover {
-  background: var(--k-hover);
-  color: var(--k-fg);
-}
-.k-hprod-url {
-  font-family: var(--k-mono);
-  font-size: var(--k-t-xs);
-  color: var(--accent);
-}
-.k-hline {
-  margin: 0;
-  max-width: 80ch;
-  font-size: var(--k-t-md);
-  color: var(--k-fg);
-}
-.k-hline b {
-  font-weight: 600;
-}
-.k-hgrid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
-  gap: var(--k-s-5);
-  align-items: start;
-}
 @media (max-width: 1100px) {
-  .k-hgrid {
-    grid-template-columns: minmax(0, 1fr);
-  }
+  
 }
-.k-hcol {
-  display: flex;
-  flex-direction: column;
-  gap: var(--k-s-5);
-  min-width: 0;
-}
+
 .k-hpart {
   display: flex;
   flex-direction: column;
@@ -3108,11 +2863,7 @@ button.k-acard-title:hover {
   background: var(--accent);
   vertical-align: 1px;
 }
-.k-mlist {
-  display: flex;
-  flex-direction: column;
-  gap: var(--k-s-2);
-}
+
 .k-mrow {
   display: flex;
   flex-direction: column;
@@ -3130,46 +2881,7 @@ button.k-acard-title:hover {
   background: var(--k-hover);
   border-color: var(--k-line-strong);
 }
-.k-mrow-done {
-  padding-block: var(--k-s-1);
-  background: none;
-}
-.k-mrow-done b {
-  font-weight: 500;
-  color: var(--k-muted);
-}
-.k-mrow-now {
-  border-color: color-mix(in srgb, var(--k-work) 45%, transparent);
-}
-.k-mrow-top {
-  display: flex;
-  align-items: center;
-  gap: var(--k-s-2);
-  min-width: 0;
-}
-.k-mrow-top b {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 600;
-  color: var(--k-fg);
-}
-.k-mrow-id {
-  font-family: var(--k-mono);
-  font-size: var(--k-t-xs);
-  color: var(--k-faint);
-}
-.k-mrow-n {
-  font-size: var(--k-t-sm);
-  color: var(--k-muted);
-  font-variant-numeric: tabular-nums;
-}
-.k-mrow-line {
-  font-size: var(--k-t-sm);
-  color: var(--k-muted);
-}
+
 .k-mbar {
   display: flex;
   gap: 2px;
@@ -3262,47 +2974,7 @@ button.k-acard-title:hover {
   background: var(--k-hover);
   border-color: var(--k-line-strong);
 }
-.k-pcard-top {
-  display: flex;
-  align-items: center;
-  gap: var(--k-s-2);
-  min-width: 0;
-}
-.k-pcard-top b {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--k-t-md);
-  font-weight: 600;
-  color: var(--k-fg);
-}
-.k-pcard-line {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--k-s-2);
-  font-size: var(--k-t-sm);
-  color: var(--k-muted);
-}
-.k-pcard-bad {
-  font-size: var(--k-t-sm);
-  color: var(--k-bad);
-}
-.k-pcard-counts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--k-s-3);
-  font-size: var(--k-t-sm);
-  color: var(--k-muted);
-}
-.k-pcard-counts > span {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--k-s-1);
-}
-.k-pcard-needs {
-  color: var(--k-fg);
-}
+
 /* What needs the owner in a project: a dot for each kind, in that kind's colour, with how many */
 .k-ndots {
   display: inline-flex;
@@ -3688,10 +3360,7 @@ button.k-acard-title:hover {
   font-size: var(--k-t-xs);
   font-weight: 700;
 }
-.k-av-sm {
-  width: 16px;
-  height: 16px;
-}
+
 .k-chev {
   flex: none;
   width: 11px;
@@ -4593,10 +4262,7 @@ details.k-ev pre {
   width: 14px;
   height: 14px;
 }
-.k-ghost > .k-cbox-down {
-  width: 10px;
-  height: 10px;
-}
+
 .k-cp-ic {
   width: 30px;
   height: 30px;
@@ -4699,21 +4365,7 @@ details.k-ev pre {
   border-top: 1px solid var(--k-line);
 }
 /* (the Agents list: one list of rows, as the chat list's, each description on one line) */
-.rl-agents {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-height: 0;
-  overflow-y: auto;
-}
-.rl-agents .rl-item {
-  align-items: center;
-}
-.rl-agents .rl-sub-one {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+
 .k-ci {
   display: grid;
   grid-template-columns: 8px minmax(0, 1fr) auto;
@@ -4872,65 +4524,9 @@ details.k-ev pre {
 
 /* The files of one thing (a knowledge topic): a narrow list at the left, a row a file, that scrolls by itself; the one
    that is open at its right. Never tabs: with twenty files they wrapped over many rows. */
-.k-tfiles {
-  display: grid;
-  grid-template-columns: minmax(160px, 240px) minmax(0, 1fr);
-  gap: var(--k-s-4);
-  align-items: start;
-  min-width: 0;
-}
-.k-flist {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-  /* (it stays in sight while the file beside it is read, and scrolls by itself when it is longer than the window) */
-  position: sticky;
-  top: var(--k-s-2);
-  max-height: calc(100vh - 160px);
-  overflow-y: auto;
-}
-.k-flist > .k-label {
-  margin: 0 0 var(--k-s-1);
-  padding: 0 var(--k-s-2);
-}
-.k-fitem {
-  display: flex;
-  align-items: baseline;
-  gap: var(--k-s-2);
-  width: 100%;
-  padding: var(--k-s-1) var(--k-s-2);
-  border: 0;
-  border-radius: var(--k-r-sm);
-  background: none;
-  color: var(--k-muted);
-  font: inherit;
-  font-size: var(--k-t-md);
-  text-align: left;
-  cursor: pointer;
-}
-.k-fitem:hover {
-  background: var(--k-hover);
-  color: var(--k-fg);
-}
-.k-fitem[aria-current='true'] {
-  background: var(--k-sel);
-  color: var(--k-fg);
-}
+
 /* (a file's name is one line, cut with an ellipsis: its full path is its tooltip) */
-.k-fitem-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.k-fitem-n {
-  flex: none;
-  font-size: var(--k-t-xs);
-  color: var(--k-faint);
-  font-variant-numeric: tabular-nums;
-}
+
 .k-fpage {
   min-width: 0;
 }
@@ -4946,15 +4542,6 @@ details.k-ev pre {
   font-size: var(--k-t-xs);
   color: var(--k-faint);
   white-space: nowrap;
-}
-@media (max-width: 720px) {
-  .k-tfiles {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .k-flist {
-    position: static;
-    max-height: 220px;
-  }
 }
 
 /* A file an agent showed the owner: one line in its reply that opens it (never a pop-up over what they are doing) */
@@ -5239,9 +4826,7 @@ body:has(.rl-toast):has(.k-notices .k-notice) .k-fnote {
 }
 
 /* The chat's options, one panel above its chip: who and on what, the model, how hard it thinks */
-.who-pick {
-  position: relative;
-}
+
 .who-label {
   cursor: default;
 }
@@ -6198,17 +5783,7 @@ button.k-tl-who:hover {
 .add-what .add-why {
   color: var(--k-needs);
 }
-.add-edit {
-  grid-column: 2 / 4;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 8px;
-  padding: 12px;
-  border: 1px solid var(--k-line);
-  border-radius: var(--k-r-md);
-  background: var(--k-card);
-}
+
 .k-ccard-top {
   display: flex;
   flex-wrap: wrap;
@@ -6348,21 +5923,7 @@ button.k-tl-who:hover {
 .k-ccard-word.k-ccard-bad {
   color: var(--k-bad);
 }
-.add-edit .k-field:first-child {
-  grid-column: 1 / 3;
-}
-.add-edit .k-input {
-  font-family: var(--k-mono);
-  font-size: var(--k-t-sm);
-  width: 100%;
-  box-sizing: border-box;
-}
-.add-edit-do {
-  grid-column: 1 / 4;
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
+
 .add-seg {
   display: inline-flex;
   border: 1px solid var(--k-line-strong);
@@ -6386,20 +5947,7 @@ button.k-tl-who:hover {
   color: var(--k-fg);
   font-weight: 600;
 }
-.add-also {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--k-line);
-}
-.add-also .k-line {
-  gap: 8px;
-}
-.add-also .k-spin {
-  width: 10px;
-  height: 10px;
-}
+
 /* The note on the Project page: what Relay did */
 .add-did {
   flex: none;
@@ -6649,46 +6197,6 @@ div.k-steps {
   pointer-events: none;
 }
 /* Mobile PWA bottom 3-tab navigation bar (<600px in web mode): thumb-friendly 44px+ targets + iOS safe area */
-.k-mobile-tabs {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--k-s-1);
-  padding: var(--k-s-1) var(--k-s-2) max(var(--k-s-2), env(safe-area-inset-bottom));
-  border-top: 1px solid var(--k-line);
-  background: var(--k-head);
-  flex: none;
-}
-.k-mobile-tab {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: var(--k-s-1);
-  min-height: 44px;
-  padding: var(--k-s-1) var(--k-s-2);
-  border: 0;
-  border-radius: var(--k-r-sm);
-  background: transparent;
-  color: var(--k-muted);
-  font-size: var(--k-t-xs);
-  font-weight: 500;
-}
-.k-mobile-tab[aria-current='page'] {
-  color: var(--k-fg);
-  background: var(--k-sel);
-}
-.k-mobile-tab-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  padding: 0 var(--k-s-1);
-  border-radius: var(--k-r-pill);
-  background: var(--k-needs);
-  color: var(--k-on-accent);
-  font-size: var(--k-t-initial);
-  font-weight: 600;
-}
 
 /* Spatial Focus kit primitives: filter chips, disclosure triggers, key-value list, compact memory ring */
 .k-fchip {
@@ -6810,27 +6318,7 @@ div.k-steps {
   font-size: var(--k-t-xs);
   color: var(--k-faint);
 }
-.stepline .stp {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.stepline .stp.done {
-  color: var(--r-done);
-}
-.stepline .stp.now {
-  color: var(--r-work);
-  font-weight: 600;
-}
-.stepline .stp.bad {
-  color: var(--r-bad);
-  font-weight: 600;
-}
-.stepline .stp-sep {
-  width: var(--k-s-3);
-  height: 1px;
-  background: var(--k-line);
-}
+
 .tl-i {
   display: grid;
   grid-template-columns: 22px minmax(0, 1fr);
@@ -6932,24 +6420,7 @@ div.k-steps {
   border-left: 2px solid var(--ac, var(--accent));
   border-radius: var(--k-r-md);
 }
-.ncard .nc-top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--k-s-2);
-  font-size: var(--k-t-sm);
-}
-.ncard .nc-t {
-  font-size: var(--k-t-md);
-  font-weight: 500;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
-.ncard .nc-a {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--k-s-2);
-}
+
 .cmdk-f {
   flex: none;
   display: flex;
@@ -6967,4 +6438,17 @@ div.k-steps {
 }
 .sf-mobile .cmdk-f {
   display: none;
+}
+
+.k-tfiles {
+  display: grid;
+  grid-template-columns: minmax(160px, 240px) minmax(0, 1fr);
+  gap: var(--k-s-4);
+  align-items: start;
+  min-width: 0;
+}
+@media (max-width: 720px) {
+  .k-tfiles {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
