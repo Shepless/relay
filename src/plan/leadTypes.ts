@@ -65,3 +65,4 @@ export interface LeadShared {
 
 export const said = (text: string): Said => ({ problem: null, said: text });
 export const refused = (problem: string): Said => ({ problem });
+export const names = (list: string[]) => list.join(', ');

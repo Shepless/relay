@@ -9,39 +9,24 @@ import { loadWorkspaceRoadmap } from '../roadmap/Roadmap';
 import type { Runtime } from '../runtime/Runtime';
 import type { AgentEdit, AgentSave, EditScope, Team, TeamAgent } from '../shared/contracts/team';
 import type { Subscription } from '../shared/contracts/subscriptions';
-import { CHANGED_NOTICE, changeSaid, type AgentWhere, type RelayChange } from '../shared/relayChanged';
+import { CHANGED_NOTICE, changeSaid, type RelayChange } from '../shared/relayChanged';
 import { chatTitle } from '../shared/title';
-import { areaSlug, createArea, refreshContents, type KnowledgeArea } from '../team/Knowledge';
+import { createArea, type KnowledgeArea } from '../team/Knowledge';
 import { projectAreas } from '../team/AgentKnowledge';
-import { defaultTierOf } from '../team/ModelTiers';
 import { relayDir } from '../utils/RelayHome';
-import { rulesTemplate } from '../team/HouseRules';
-import { topicSettings, type TopicSettings } from '../team/TopicEdit';
+import type { TopicSettings } from '../team/TopicEdit';
 import type { createPlan } from './PlanService';
 import { limitSaid } from './leadUsage';
 import { removalDetail } from './subscriptions';
-import { listenForCards, putCard, type PutCard, type Step } from './leadCards';
-import { refused, said, type LeadParts, type LeadShared } from './leadTypes';
+import { listenForCards, putCard, type PutCard } from './leadCards';
+import { names, refused, said, type LeadParts, type LeadShared } from './leadTypes';
+import { agentActions } from './leadAgents';
+import { topicActions } from './leadTopics';
 
 export type { LeadParts, LeadShared } from './leadTypes';
 export { cardWaits, doStep, listenForCards, putCard, type OwnerCard, type PutCard, type Step } from './leadCards';
 
-/** What Lead may never remove: Relay runs the project with them (Lead leads, Coder builds every slice, Reviewer checks it). */
-export const KEPT_AGENTS = ['Lead', 'Coder', 'Reviewer'];
-
-const names = (list: string[]) => list.join(', ');
-// (where an agent runs is its tier's pool alone: no AI tool, model or fallbacks of its own, the owner, 2026-12-04)
-const AGENT_FIELDS: Record<string, string> = { instructions: 'instructions', description: 'description', icon: 'icon', effort: 'effort', access: 'access', tier: 'model tier', handoffs: 'hand-offs', knowledge: 'knowledge', max_rounds: 'tries', default: 'default', native_subagents: 'own helpers' };
-const AGENT_KEYS: Record<string, string> = { description: 'description', icon: 'icon', effort: 'effort', access: 'access', tier: 'tier', handoffs: 'handoffs', knowledge: 'knowledge', max_rounds: 'max-rounds', default: 'default', native_subagents: 'native-subagents' };
-const legacyWhereProblem = (where: string | undefined): string | null =>
-  where && where !== 'app' ? `agents are global across every project; per-project agent scope "${where}" is retired` : null;
-const TOPIC_FIELDS: Record<string, string> = { title: 'its name', description: 'what it covers', covers: 'the files it points at', everyone: 'who gets it', review_every: 'how often it is confirmed', min_effort: 'the least effort', reviewers: 'who must review' };
-
-/** A model tier's pool is checked entry by entry: each an AI tool this computer has set up, and a model. */
-export function fallbacksProblem(entries: string[], runners: string[] | undefined): string | null {
-  const wrong = entries.find((entry) => !/^([\w .-]+\/)?[\w.:[\]-]{1,80}$/.test(entry) || (entry.includes('/') && runners && !runners.includes(entry.slice(0, entry.indexOf('/')).trim())));
-  return !entries.length || wrong ? `${wrong ? `"${wrong}" is not` : 'that is not'} an AI tool and a model this computer has set up, as "Antigravity/gemini-4-argon"${runners ? ` (set up: ${runners.join(', ')})` : ''}` : null;
-}
+export { fallbacksProblem, KEPT_AGENTS } from './leadAgents';
 
 export type LeadActions = Pick<
   RelayActions,
@@ -68,9 +53,6 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
   // ---- The Agents page -----------------------------------------------------------------------------------
   const team = () => parts?.team?.get?.();
   const agentOf = (name: string): TeamAgent | undefined => team()?.agents.find((agent) => agent.name === name) ?? team()?.agents.find((agent) => agent.name.toLowerCase() === name.trim().toLowerCase());
-  const builtIn = (agent: TeamAgent) => agent.source === 'builtin' || agent.source === 'builtin_changed';
-  const noAgent = (name: string) => refused(`there is no agent called ${name}. The agents: ${names(team()?.agents.map((agent) => agent.name) ?? [])}`);
-  const agentLine = (agent: TeamAgent) => `- ${agent.name}${agent.isDefault ? ' (in charge)' : ''}: ${builtIn(agent) ? `built in${agent.source === 'builtin_changed' ? ', changed' : ''}` : 'every project'}. Tier ${agent.tier ?? 'standard'}, effort ${agent.effort ?? 'the tier\'s'}; access ${agent.access === 'read' ? 'read only' : agent.access === 'ask' ? 'asks' : agent.access === 'auto' ? 'auto' : 'Relay\'s own'}${agent.handoffs.length ? `; hands to ${names(agent.handoffs)}` : ''}${agent.knowledge.length ? `; knowledge ${names(agent.knowledge)}` : ''}.${agent.description ? ` ${agent.description}` : ''}${agent.checks.length ? ` Will not work as written: ${agent.checks.join(' ')}` : ''}`;
 
   // ---- The Knowledge page --------------------------------------------------------------------------------
   const topicOf = (name: string): KnowledgeArea | undefined => {
@@ -80,18 +62,6 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
   const shared: LeadShared = { runtime, plan, rootOf, parts, tell, project, request, team, agentOf, topicOf };
   const card = putCard(shared);
   listenForCards(shared);
-  const noTopic = (name: string) => refused(`there is no knowledge topic "${name}". Topics: ${names((parts?.topics?.list() ?? []).map((area) => area.name)) || 'none'}`);
-  /** A topic file's name from what Lead called it: a slug ending .md, never the topic's front page. */
-  const fileName = (file: string) => `${areaSlug(file.replace(/\.md$/i, ''))}.md`;
-  const moveFile = (from: string, toDir: string): string => {
-    let target = nodePath.join(toDir, nodePath.basename(from));
-    for (let n = 2; fs.existsSync(target); n++) {
-      target = nodePath.join(toDir, `${nodePath.basename(from, '.md')}-${n}.md`);
-    }
-    fs.renameSync(from, target);
-    return target;
-  };
-  const ownFiles = (area: KnowledgeArea) => area.files.filter((file) => file.path.startsWith(area.dir + nodePath.sep) && nodePath.basename(file.path) !== 'README.md');
 
   /**
    * The project's chats Lead manages: those in its folder, and the helpers of Lead's own chats and of the project's
@@ -126,332 +96,10 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
 
   return {
     card,
-    async agents(_who, input) {
-      const now = team();
-      if (!now) {
-        return refused('the Agents page cannot be read here');
-      }
-      if (!input.name) {
-        return said([`The agents (${now.agents.length}):`, ...now.agents.map(agentLine), ...(now.problems.length ? ['', `Problems: ${now.problems.join(' ')}`] : []), '', `AI tools set up: ${names(now.runners)}.`].join('\n'));
-      }
-      const agent = agentOf(input.name);
-      if (!agent) {
-        return noAgent(input.name);
-      }
-      const read = parts?.team?.read(agent.name, 'shared');
-      const edit = read && read.problem === null ? read.edit : undefined;
-      return said([agentLine(agent), '', 'Its instructions:', '', edit?.instructions || '(none)'].join('\n'));
-    },
-    async saveAgent(who, input) {
-      if (!parts?.team?.get || !parts.team.remove) {
-        return refused('agents cannot be changed from a chat here');
-      }
-      const scopeProblem = legacyWhereProblem(input.where);
-      if (scopeProblem) {
-        return refused(scopeProblem);
-      }
-      const name = input.name.trim();
-      const existing = agentOf(name);
-      if (input.new && existing) {
-        return refused(`there is already an agent called ${existing.name}. Leave "new" out to change it`);
-      }
-      if (!input.new && !existing) {
-        return refused(`there is no agent called ${name}. Give new: true to make one. The agents: ${names(team()?.agents.map((agent) => agent.name) ?? [])}`);
-      }
-      const where: AgentWhere = 'app';
-      const scope: EditScope = 'shared';
-      const real = existing?.name ?? name;
-      if (input.rename_to !== undefined) {
-        if (existing && (builtIn(existing) || KEPT_AGENTS.includes(existing.name))) {
-          return refused(`${existing.name} is built in: Relay knows it by that name, so it cannot be renamed. Make a new agent instead`);
-        }
-        if (agentOf(input.rename_to)) {
-          return refused(`there is already an agent called ${input.rename_to}`);
-        }
-      }
-      const read = parts.team.read(real, scope);
-      if (read.problem !== null) {
-        return refused(read.problem);
-      }
-      const values: Record<string, string> = { ...read.edit.own };
-      const fields: string[] = [];
-      for (const [key, file] of Object.entries(AGENT_KEYS)) {
-        const given = (input as unknown as Record<string, unknown>)[key];
-        if (given === undefined) {
-          continue;
-        }
-        if (key === 'tier') {
-          // (a global model tier, or "none": the step decides again)
-          const word = String(given).trim().toLowerCase();
-          if (!['fast', 'standard', 'deep', 'none'].includes(word)) {
-            return refused(`the model tier is fast, standard or deep, or none to clear it, not "${String(given)}"`);
-          }
-          values[file] = word === 'none' ? '' : word;
-          fields.push(AGENT_FIELDS[key]);
-          continue;
-        }
-        if ((key === 'handoffs' || key === 'knowledge') && team()) {
-          const known = key === 'handoffs' ? team()?.agents.map((agent) => agent.name) : team()?.topics.map((topic) => topic.name);
-          const wrong = (given as string[]).find((entry) => known && !known.includes(entry.trim()) && entry.trim() !== input.rename_to);
-          if (wrong) {
-            return refused(`"${wrong}" is not ${key === 'handoffs' ? 'an agent' : 'a knowledge topic'} of this project. ${key === 'handoffs' ? 'The agents' : 'The topics'}: ${names(known ?? [])}`);
-          }
-        }
-        values[file] = Array.isArray(given) ? given.map((entry) => String(entry).trim()).filter(Boolean).join(', ') : String(given);
-        fields.push(AGENT_FIELDS[key]);
-      }
-      if (input.instructions !== undefined) {
-        fields.unshift('instructions');
-      }
-      if (!fields.length && input.rename_to === undefined && !input.new) {
-        return refused('say what changes: instructions, tier, effort, access, handoffs, knowledge, description, icon, max_rounds, default or native_subagents');
-      }
-      if (input.new && !values.tier) {
-        // (a new agent's file says its tier, its default one when none is given: it needs no AI tool, and its file is never empty)
-        values.tier = defaultTierOf({ name: real, isDefault: !!input.default });
-      }
-      const instructions = input.instructions ?? read.edit.instructions;
-      if (input.rename_to !== undefined) {
-        const to = input.rename_to.trim();
-        const made = parts.team.save({ name: to, scope, values, instructions, isNew: true });
-        if (made.problem) {
-          return refused(made.problem);
-        }
-        const gone = parts.team.remove(real, scope);
-        if (gone.problem) {
-          return refused(`${to} is made, but ${real} could not be removed: ${gone.problem}`);
-        }
-        const handing = team()?.agents.filter((agent) => agent.handoffs.includes(real)).map((agent) => agent.name) ?? [];
-        return said(`${tell(who.sessionId, { kind: 'agent_saved', name: to, where, added: false, fields, renamedFrom: real })}${handing.length ? ` ${names(handing)} still hand${handing.length === 1 ? 's' : ''} work to ${real} by that name: change their handoffs with agent_save.` : ''}`);
-      }
-      const saved = parts.team.save({ name: real, scope, values, instructions, ...(input.new ? { isNew: true } : {}) });
-      if (saved.problem) {
-        return refused(saved.problem);
-      }
-      return said(tell(who.sessionId, { kind: 'agent_saved', name: real, where, added: !!input.new, fields }));
-    },
-    async removeAgents(who, input) {
-      if (!parts?.team?.get || !parts.team.remove) {
-        return refused('agents cannot be removed from a chat here');
-      }
-      const scopeProblem = legacyWhereProblem(input.where);
-      if (scopeProblem) {
-        return refused(scopeProblem);
-      }
-      const steps: Step[] = [];
-      const removedNames: string[] = [];
-      for (const asked of [...new Set(input.agents.map((name) => name.trim()).filter(Boolean))]) {
-        const agent = agentOf(asked);
-        if (!agent) {
-          return noAgent(asked);
-        }
-        if (KEPT_AGENTS.includes(agent.name) || agent.isDefault) {
-          return refused(`${agent.name} is never removed: Relay runs every project with Lead, Coder and Reviewer (Lead leads, Coder builds each slice, Reviewer checks it). Nothing was asked`);
-        }
-        if (builtIn(agent)) {
-          return refused(`${agent.name} is built in, so it is not removed: it can be put back to the file Relay ships with agent_reset. Nothing was asked`);
-        }
-        steps.push({ do: 'agent_remove', name: agent.name, scope: 'shared' });
-        removedNames.push(agent.name);
-      }
-      if (!steps.length) {
-        return refused('say which agents to remove');
-      }
-      const one = steps.length === 1;
-      const what = `remove the agent${one ? '' : 's'} ${names(removedNames)} from every project`;
-      const did = `The agent${one ? '' : 's'} ${names(removedNames)} ${one ? 'is' : 'are'} removed from every project`;
-      return card(who, { steps, what, did, yes: one ? 'Remove it' : 'Remove them', no: one ? 'Keep it' : 'Keep them' }, `${what.charAt(0).toUpperCase()}${what.slice(1)}?`);
-    },
-    async resetAgent(who, input) {
-      const agent = agentOf(input.name);
-      if (!agent) {
-        return noAgent(input.name);
-      }
-      if (!builtIn(agent)) {
-        return refused(`${agent.name} is not built in, so there is no file Relay ships to put it back to`);
-      }
-      const shared = parts?.team?.read(agent.name, 'shared');
-      const sharedChanged = !!shared && shared.problem === null && shared.edit.canReset;
-      if (!sharedChanged) {
-        return refused(`${agent.name} is already as Relay ships it`);
-      }
-      const what = `put ${agent.name} back to the file Relay ships (your changes to it are lost)`;
-      return card(who, { steps: [{ do: 'agent_reset', name: agent.name }], what, did: `${agent.name} is back to the file Relay ships`, yes: 'Reset it', no: 'Keep it as it is' }, `Put ${agent.name} back to the file Relay ships? Your changes to it are lost.`);
-    },
+    ...agentActions(shared, card),
 
-    async saveTopic(who, input) {
-      if (!parts?.topics) {
-        return refused('knowledge topics cannot be changed from a chat here');
-      }
-      let area = input.topic ? topicOf(input.topic) : undefined;
-      if (input.topic && !area) {
-        return noTopic(input.topic);
-      }
-      let added = false;
-      if (!area) {
-        if (!input.title || !input.description) {
-          return refused('a new topic needs its title and one line on what it covers (description)');
-        }
-        if ((parts.topics.list() ?? []).some((candidate) => candidate.name === areaSlug(input.title as string) || candidate.title.toLowerCase() === (input.title as string).trim().toLowerCase())) {
-          return refused(`there is already a topic called "${input.title}"`);
-        }
-        const made = parts.topics.create(input.title.trim(), input.description.trim());
-        if ('problem' in made) {
-          return refused(made.problem);
-        }
-        area = topicOf(made.name);
-        added = true;
-        if (!area) {
-          return refused('the topic could not be made');
-        }
-      }
-      const now = topicSettings(area);
-      const next: TopicSettings = {
-        title: input.title ?? now.title,
-        description: input.description ?? now.description,
-        covers: input.covers ?? now.covers,
-        everyone: input.everyone ?? now.everyone,
-        reviewEvery: input.review_every ?? now.reviewEvery,
-        minEffort: input.min_effort === undefined ? now.minEffort : input.min_effort === 'none' ? '' : input.min_effort,
-        reviewers: input.reviewers ?? now.reviewers,
-      };
-      const fields = Object.keys(TOPIC_FIELDS).filter((key) => (input as Record<string, unknown>)[key] !== undefined).map((key) => TOPIC_FIELDS[key]);
-      if (!added && !fields.length) {
-        return refused('say what changes: title, description, covers, everyone, review_every, min_effort or reviewers');
-      }
-      const saved = parts.topics.save(area.name, next);
-      if (saved.problem) {
-        return refused(saved.problem);
-      }
-      return said(`${tell(who.sessionId, { kind: 'topic_saved', title: next.title, added, fields })}${added ? ` Its name is ${area.name}; write its files with topic_write.` : ''}`);
-    },
-    async writeTopicFile(who, input) {
-      const area = parts?.topics ? topicOf(input.topic) : undefined;
-      if (!area) {
-        return parts?.topics ? noTopic(input.topic) : refused('knowledge topics cannot be changed from a chat here');
-      }
-      const name = fileName(input.file);
-      if (name.toLowerCase() === 'readme.md') {
-        return refused('the topic\'s front page is Relay\'s (its name, what it covers, its contents): change those with topic_save, and write the knowledge in files of its own');
-      }
-      // (a file it has already, by any case of its name, is written over; else a new one)
-      const file = ownFiles(area).find((one) => nodePath.basename(one.path).toLowerCase() === name.toLowerCase())?.path ?? nodePath.join(area.dir, name);
-      const added = !fs.existsSync(file);
-      const text = input.text.trim();
-      fs.mkdirSync(area.dir, { recursive: true });
-      fs.writeFileSync(file, /^#\s/.test(text) ? `${text}\n` : `# ${input.file.replace(/\.md$/i, '')}\n\n${text}\n`);
-      refreshContents(area.dir, area.scope, area.root);
-      parts?.topics?.changed?.();
-      return said(tell(who.sessionId, { kind: 'topic_file', topic: area.title, file: nodePath.basename(file), added }));
-    },
-    async mergeTopics(who, input) {
-      const from = parts?.topics ? topicOf(input.from) : undefined;
-      const into = parts?.topics ? topicOf(input.into) : undefined;
-      if (!parts?.topics) {
-        return refused('knowledge topics cannot be changed from a chat here');
-      }
-      if (!from || !into) {
-        return noTopic(!from ? input.from : input.into);
-      }
-      if (from.dir === into.dir) {
-        return refused('those are the same topic');
-      }
-      // (its notes are added to the notes of the topic it goes into, not kept as a second notes file)
-      const notes = (file: { path: string }) => nodePath.basename(file.path).toLowerCase() === 'notes.md';
-      const files = ownFiles(from).filter((file) => !notes(file));
-      for (const file of files) {
-        moveFile(file.path, into.dir);
-      }
-      for (const file of ownFiles(from).filter(notes)) {
-        const kept = fs.readFileSync(file.path, 'utf8').replace(/^#[^\n]*\n+(Learnings kept[^\n]*\n+)?/, '').trim();
-        const target = nodePath.join(into.dir, nodePath.basename(file.path));
-        if (kept && fs.existsSync(target)) {
-          fs.appendFileSync(target, `\n${kept}\n`);
-        } else if (kept) {
-          moveFile(file.path, into.dir);
-        }
-      }
-      // (its front page goes with its folder, to the bin: what it covered is added to the topic it went into)
-      const covers = [...new Set([...topicSettings(into).covers, ...topicSettings(from).covers])];
-      parts.topics.save(into.name, { ...topicSettings(into), covers });
-      refreshContents(into.dir, into.scope, into.root);
-      const gone = await parts.topics.remove(from.name);
-      if (gone.problem) {
-        return refused(`its files moved into "${into.title}", but "${from.title}" could not be removed: ${gone.problem}`);
-      }
-      const owners = team()?.agents.filter((agent) => agent.knowledge.includes(from.name)).map((agent) => agent.name) ?? [];
-      return said(`${tell(who.sessionId, { kind: 'topic_merged', from: from.title, into: into.title, files: files.length })}${owners.length ? ` ${names(owners)} had "${from.title}" as their own: give them "${into.name}" with agent_save (knowledge).` : ''}`);
-    },
-    async splitTopic(who, input) {
-      const from = parts?.topics ? topicOf(input.from) : undefined;
-      if (!parts?.topics) {
-        return refused('knowledge topics cannot be changed from a chat here');
-      }
-      if (!from) {
-        return noTopic(input.from);
-      }
-      const own = ownFiles(from);
-      const picked = input.files.map((wanted) => own.find((file) => file.rel === wanted || nodePath.basename(file.path) === wanted || nodePath.basename(file.path) === fileName(wanted)));
-      const missing = input.files.filter((_wanted, index) => !picked[index]);
-      if (missing.length) {
-        return refused(`"${from.title}" has no file ${names(missing)}. Its files: ${names(own.map((file) => nodePath.basename(file.path))) || 'none'}`);
-      }
-      if (picked.length === own.length) {
-        return refused('that is every file of the topic: rename it with topic_save instead');
-      }
-      const made = parts.topics.create(input.title.trim(), input.description.trim());
-      if ('problem' in made) {
-        return refused(made.problem);
-      }
-      const into = topicOf(made.name);
-      if (!into) {
-        return refused('the new topic could not be made');
-      }
-      for (const file of picked) {
-        moveFile((file as { path: string }).path, into.dir);
-      }
-      refreshContents(from.dir, from.scope, from.root);
-      refreshContents(into.dir, into.scope, into.root);
-      parts.topics.changed?.();
-      return said(`${tell(who.sessionId, { kind: 'topic_split', from: from.title, into: input.title.trim(), files: picked.length })} Its name is ${into.name}.`);
-    },
-    async removeTopics(who, input) {
-      if (!parts?.topics) {
-        return refused('knowledge topics cannot be removed from a chat here');
-      }
-      const found: KnowledgeArea[] = [];
-      for (const name of input.topics) {
-        const area = topicOf(name);
-        if (!area) {
-          return noTopic(name);
-        }
-        found.push(area);
-      }
-      const one = found.length === 1;
-      const titles = names(found.map((area) => `"${area.title}"`));
-      const what = `delete the knowledge topic${one ? '' : 's'} ${titles}`;
-      return card(who, { steps: found.map((area) => ({ do: 'topic_remove', name: area.name })), what, did: `The knowledge topic${one ? '' : 's'} ${titles} ${one ? 'is' : 'are'} deleted (${one ? 'its files are' : 'their files are'} in your computer's bin)`, yes: 'Delete', no: 'Keep' }, `Delete the knowledge topic${one ? '' : 's'} ${titles}? ${one ? 'Its files go' : 'Their files go'} to your computer's bin.`);
-    },
+    ...topicActions(shared, card),
 
-    async rules(who, input) {
-      const file = parts?.rulesFile?.(input.scope);
-      if (!file) {
-        return refused(input.scope === 'project' ? 'no project folder is open' : 'the house rules cannot be read here');
-      }
-      const now = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-      if (input.text === undefined) {
-        return said(now.trim() ? `The house rules ${input.scope === 'project' ? `for ${project()}` : 'for every project'}, as written:\n\n${now.trim()}` : `There are no house rules ${input.scope === 'project' ? 'for this project' : 'for every project'} yet.`);
-      }
-      if (!input.note?.trim()) {
-        return refused('say in one line what you changed (note): it is what the user reads in the chat');
-      }
-      const text = input.text.trim();
-      const title = rulesTemplate(input.scope === 'project' ? 'project' : 'shared', project()).split('\n')[0];
-      fs.mkdirSync(nodePath.dirname(file), { recursive: true });
-      fs.writeFileSync(file, /^#\s/.test(text) ? `${text}\n` : `${title}\n\n${text}\n`);
-      parts?.setupChanged?.();
-      return said(`${tell(who.sessionId, { kind: 'rules', scope: input.scope, note: input.note.trim() })} Every agent is given them from its next start.`);
-    },
     async releaseRecipe(who, input) {
       const root = rootOf();
       if (!root) {
