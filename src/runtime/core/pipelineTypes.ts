@@ -14,7 +14,7 @@ import type { OrchestrationStore } from '../store/OrchestrationStore';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
 import type { Worktrees } from '../worktrees/Worktrees';
 import type { NewCore } from './NewCore';
-import type { LogEvent } from './sliceLog';
+import type { LogData, LogEvent, LogKind } from './sliceLog';
 import type { TestSlots } from './testSlots';
 
 export interface PipelineInput {
@@ -96,4 +96,15 @@ export interface At {
 /** What the pipeline's step modules reach of a `Pipeline` (it grows as step groups leave the class). */
 export interface PipelineHost {
   readonly deps: PipelineDeps;
+  readonly triedRoutes: Map<string, { runner: string; model?: string }[]>;
+  add<K extends LogKind>(at: Pick<At, 'sliceId' | 'run'>, kind: K, data: LogData[K]): LogEvent<K>;
+  at(point: string, sliceId: string): void;
+  watch(at: At, open: LogEvent<'agent_started'>): Promise<boolean>;
+  askReplan(at: At, why: string): Promise<boolean>;
+  askOwner(at: At, text: string, tried: string[], go?: { again?: 'replan'; label?: string; declined?: true }): boolean;
+  exempt(at: At): boolean;
+  holdForBaseline(at: At, text: string): boolean;
+  holdForUsage(at: At, agent: string, sessionId: string | undefined): boolean;
+  holdToRetry(at: At, text: string): boolean;
+  pickFallback(scopeKey: string, session: Session, commit: boolean): SessionRoute | undefined;
 }

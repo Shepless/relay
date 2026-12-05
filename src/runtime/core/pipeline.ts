@@ -1,18 +1,18 @@
 import * as fs from 'node:fs';
 import type { Session } from '../../shared/contracts/journal';
-import type { Task } from '../../shared/contracts/orchestration';
-import { oversized, rulesOf, sizeBrief } from '../checks/fileSizes';
+import { oversized, rulesOf } from '../checks/fileSizes';
 import type { ReportedProof } from '../orchestration/Orchestrator';
 import { recordPath } from '../records';
 import { higherTier, riskOf, type Tier } from '../review/risk';
 import { reviewersFor, SECOND_OPINION } from '../review/verdict';
 import { cutOffByUsage } from '../sessions/limits';
 import type { SessionRoute } from '../sessions/SessionManager';
-import type { RunnerOption } from '../runners/RunnerAdapter';
 import { ok, refuse, type Outcome } from '../store/StoreCore';
-import { afterChanges, afterNoChange, afterTestsFailed, approvedOf, checkQuestion, findingsOf, flakyNote, gaveWayOf, isWait, lastFindingsOf, goOf, heldOf, LIMITS, nextAsk, noVerdictIs, openSteps, outcomeOf, planOf, restartsOf, seatKey, SliceLog, stateOf, triesOf, type BuildReason, type CoreFinding, type CoreVerdict, type LogData, type LogEvent, type LogKind, type Seat } from './sliceLog';
+import { afterChanges, afterTestsFailed, approvedOf, checkQuestion, findingsOf, flakyNote, gaveWayOf, isWait, lastFindingsOf, goOf, heldOf, LIMITS, nextAsk, noVerdictIs, openSteps, outcomeOf, planOf, seatKey, SliceLog, stateOf, triesOf, type BuildReason, type CoreFinding, type CoreVerdict, type LogData, type LogEvent, type LogKind, type Seat } from './sliceLog';
 import { packDiff, type Packed } from './packDiff';
 import { Crash, type At, type PipelineDeps, type PipelineInput } from './pipelineTypes';
+import { adopt, declinedSaid, first } from './steps/builderStart';
+import { briefSummary, building, holdBlockedBuilder, isInitialBuild, isWorktreeUnbuilt, sinceUsage, USAGE_BACK } from './steps/building';
 
 export { capDiff, capStat, DIFF_INLINE_MAX, STAT_MAX_FILES } from './packDiff';
 export { Crash, type PipelineDeps, type PipelineInput } from './pipelineTypes';
@@ -46,7 +46,7 @@ export class Pipeline {
   /** For an agent in the middle of a reply: what was newest in its chat when it was last looked at, and since when that has not changed (this run of Relay only). */
   private readonly quietSince = new Map<string, { mark: string; since: number }>();
   /** Routes already tried per step/round (`sliceId:build` or `sliceId:review:round:key`) so exhausted fallbacks do not ping-pong. */
-  private readonly triedRoutes = new Map<string, { runner: string; model?: string }[]>();
+  readonly triedRoutes = new Map<string, { runner: string; model?: string }[]>();
   /** Specific turn id created for each `replan:asked` event (`sliceId:seq`), so `replanning()` tracks that turn rather than any later turn. */
   private readonly replanTurns = new Map<string, string>();
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -181,13 +181,13 @@ export class Pipeline {
   }
 
   /** A named point of a step: a test may have Relay die here. */
-  private at(point: string, sliceId: string): void {
+  at(point: string, sliceId: string): void {
     if (this.crashAt?.(point, sliceId)) {
       throw new Crash(point);
     }
   }
 
-  private add<K extends LogKind>(at: Pick<At, 'sliceId' | 'run'>, kind: K, data: LogData[K]): LogEvent<K> {
+  add<K extends LogKind>(at: Pick<At, 'sliceId' | 'run'>, kind: K, data: LogData[K]): LogEvent<K> {
     return this.log.add(at.sliceId, kind, data, at.run.id);
   }
 
@@ -323,7 +323,7 @@ export class Pipeline {
    * Picks the next unused fallback route for a step/round without ping-ponging back to already-tried `(runner, model)` pairs.
    * When `commit` is true, records both the exhausted current route and the chosen route in `triedRoutes`.
    */
-  private pickFallback(scopeKey: string, session: Session, commit: boolean): SessionRoute | undefined {
+  pickFallback(scopeKey: string, session: Session, commit: boolean): SessionRoute | undefined {
     const tried = [...(this.triedRoutes.get(scopeKey) ?? [])];
     const has = (list: { runner: string; model?: string }[], entry: { runner: string; model?: string }) =>
       list.some((item) => item.runner === entry.runner && item.model === entry.model);
@@ -603,7 +603,7 @@ export class Pipeline {
       return this.replanning(at, replan);
     }
     if (state === 'building') {
-      return this.building(at);
+      return building(this, at);
     }
     if (state === 'testing') {
       return this.testing(at);
@@ -612,268 +612,6 @@ export class Pipeline {
   }
 
   // ---- Building ------------------------------------------------------------------------------------
-
-  private async building(at: At): Promise<boolean> {
-    const { events } = at;
-    const open = openSteps(events).find((step) => step.data.role === 'build');
-    if (open) {
-      return this.watch(at, open);
-    }
-    const entered = events.filter((event): event is LogEvent<'state'> => event.kind === 'state' && event.data.to === 'building').at(-1) as LogEvent<'state'>;
-    const since = events.filter((event) => event.seq > entered.seq);
-    const reason = (entered.data.why ?? 'build') as BuildReason;
-    const last = since.filter((event): event is LogEvent<'agent_ended'> | LogEvent<'diff'> => (event.kind === 'agent_ended' && event.data.role === 'build') || event.kind === 'diff').at(-1);
-    if (!last) {
-      // Back from the merge, which it gave way at: main is brought into its copy first, by Relay, so its builder sees
-      // what the merged result's tests saw (or the clash, left marked)
-      const back = entered.data.from === 'merge' ? await this.backInCopy(at, reason) : undefined;
-      return back ?? this.startBuilder(at, reason);
-    }
-    if (last.kind === 'agent_ended') {
-      const given = since.filter((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started' && event.data.taskId === last.data.taskId).at(-1);
-      const why = (given?.data.reason ?? reason) as BuildReason;
-      if (last.data.ok) {
-        return this.measure(at, why, given?.data.stamp, given?.data.syncHead);
-      }
-      return this.builderDidNotFinish(at, why, last);
-    }
-    // Its builder's turn ended and the copy is as it started: asked again once, then Lead re-plans once, then one question
-    if (last.data.files === 0 && last.data.reason !== 'tests') {
-      const tries = triesOf(events);
-      const next = afterNoChange(tries);
-      if (next === 'again') {
-        return this.startBuilder(at, 'nochange');
-      }
-      const why = `its builder was asked ${tries.noChange} times and changed nothing`;
-      if (next === 'replan') {
-        return this.askReplan(at, why);
-      }
-      return this.askOwner(at, `Relay asked ${at.begun.data.builder} to build "${at.begun.data.title}" ${tries.noChange} times${tries.replans ? ', and had Lead re-plan it in between' : ''}, and nothing in the project was changed. It may already do what its plan asks, or its plan may ask for something that cannot be built as written. Try it again, or stop it?`, [`Asked ${at.begun.data.builder} to build it, ${tries.noChange} times: nothing was changed.`, ...(tries.replans ? ['Had Lead re-plan it once.'] : [])]);
-    }
-    // Back from the merge to fix what failed on the merged result, it changed nothing: its own tests are run on its copy
-    // as it is now (main brought in), and a pass takes it back to the merge queue. Bounded by `LIMITS.gaveWay`
-    if (last.data.reason === 'tests' && last.data.files === 0 && entered.data.from === 'merge') {
-      this.add(at, 'state', { to: 'testing' });
-      return true;
-    }
-    // Asked to fix failing tests, it changed nothing. The tests are run ONCE more on the same files: a flaky test passes
-    // the second time, and the slice carries on with a note naming it (`testing`). Failing again, its builder is given
-    // the failing tests by name once more, plainly; changing nothing again after that, the owner is asked, with what fails
-    const failedRun = planOf(events).filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged).at(-1);
-    // (unless the project itself was proven again since that run, its baseline held and released: then the same files may pass)
-    const reproven = events.some((event) => event.kind === 'released' && event.seq > (failedRun?.seq ?? 0));
-    if (last.data.reason === 'tests' && last.data.files === 0 && !reproven) {
-      if (!failedRun?.data.rerun) {
-        this.add(at, 'state', { to: 'testing', why: 'rerun' });
-        return true;
-      }
-      const names = failedRun.data.failures ?? [];
-      const what = names.length ? (names.length === 1 ? `the test "${names[0]}"` : `${names.length} tests (${names.slice(0, 3).map((name) => `"${name}"`).join(', ')}${names.length > 3 ? ' and more' : ''})`) : 'the project\'s tests';
-      return this.askOwner(
-        at,
-        `"${at.begun.data.title}" is built, but ${what} still fail${names.length === 1 ? 's' : ''} on it, and ${at.begun.data.builder} could not find why: it changed nothing, the tests failed again on the same files, and given them by name it changed nothing again. Let Lead look at it, or stop this slice?`,
-        [`Gave ${at.begun.data.builder} what failed, with the whole output; it changed nothing.`, 'Ran the tests again on the same files: they failed the same way, so it is not a flaky test.', `Gave ${at.begun.data.builder} the failing tests by name once more; it changed nothing again.`],
-        { again: 'replan', label: 'Let Lead look at it' },
-      );
-    }
-    // (changed, and the move to Testing was cut short: made now)
-    this.add(at, 'state', { to: 'testing' });
-    return true;
-  }
-
-  /** The copy measured against where it started (the build itself), or against where this fix began. Changed: on to the tests. */
-  private async measure(at: At, reason: BuildReason, stamp: string | undefined, syncHead?: string): Promise<boolean> {
-    const { worktrees, changes } = this.deps;
-    let files: { path: string; added: number; removed: number }[] = [];
-    const whole = reason === 'build' || reason === 'nochange' || reason === 'replanned';
-    if (at.copy && worktrees) {
-      if (whole || !stamp) {
-        const diff = await worktrees.diff(at.copy.id);
-        files = diff.ok ? diff.value.map((file) => ({ path: file.path, added: file.added ?? 0, removed: file.removed ?? 0 })) : [];
-      } else {
-        const now = await changes.snapshot(at.copy.path, { runId: at.run.id });
-        files = now && now !== stamp ? (await changes.diff(at.copy.path, stamp, now)).map((file) => ({ path: file.path, added: file.added ?? 0, removed: file.removed ?? 0 })) : [];
-      }
-    }
-    // A clash its builder was to settle in its copy: whether it is settled is measured (`Worktrees.settled`: no marker
-    // left, main part of its branch), never taken from what it said. Not settled: the one question
-    if (reason === 'clash' && at.copy && worktrees) {
-      const named = await this.clashFiles(at);
-      if (!(await worktrees.settled(at.copy.id, syncHead))) {
-        // (left unsettled, the merge in its copy is undone: brought in again and asked once more, then the one question)
-        if (goOf(at.events).filter((event) => event.kind === 'agent_started' && event.data.reason === 'clash').length < 2) {
-          this.add(at, 'note', { text: `${at.begun.data.builder} left the clash unsettled: Relay brings main into its copy again and asks once more` });
-          this.add(at, 'state', { to: 'building', why: 'clash', from: 'merge' });
-          return true;
-        }
-        this.add(at, 'merge', { step: 'clash', files: named });
-        return this.askOwner(at, `"${at.begun.data.title}" is built and checked, but it changes the same lines as other work that was merged first, and ${at.begun.data.builder} could not bring the two together. Try it again, or stop it?`, [`Asked ${at.begun.data.builder} to settle the overlap in its own copy.`]);
-      }
-      const said = `it changes ${named.slice(0, 3).join(', ')}${named.length > 3 ? ` and ${named.length - 3} more` : ''}, which work merged before it changed too: ${at.begun.data.builder} settled the clash in its own copy`;
-      if (named.length && !at.events.some((event) => event.kind === 'note' && event.data.text === said)) {
-        this.add(at, 'note', { text: said });
-      }
-    }
-    this.at('measured', at.sliceId);
-    // (how its copy was made ready, said once: measured, so a slow copy is seen)
-    const ready = at.copy && !goOf(at.events).some((event) => event.kind === 'copy') ? this.deps.newCore.readiness(at.copy.path) : undefined;
-    if (ready) {
-      this.add(at, 'copy', { ms: ready.ms, steps: ready.steps, ...(ready.spare ? { spare: true } : {}) });
-    }
-    this.add(at, 'diff', { reason, files: files.length, added: files.reduce((sum, file) => sum + file.added, 0), removed: files.reduce((sum, file) => sum + file.removed, 0), paths: files.slice(0, 60).map((file) => file.path) });
-    // (a fix that changed nothing still goes on: the tests say whether it stands, and its reviewers look again. Not one
-    // for failing tests: `building` decides, the tests run once more on the same files to tell a flaky test)
-    if (files.length || (!whole && reason !== 'tests')) {
-      this.add(at, 'state', { to: 'testing' });
-    }
-    return true;
-  }
-
-  private async builderDidNotFinish(at: At, reason: BuildReason, ended: LogEvent<'agent_ended'>): Promise<boolean> {
-    const { newCore, journal } = this.deps;
-    const why = ended.data.why ?? 'failed';
-    if (why === 'stopped') {
-      this.add(at, 'held', { kind: 'stopped', text: 'Its builder was stopped; its work is kept.', will: 'Build it again to carry on from that work.', tried: [] });
-      return false;
-    }
-    if (why === 'declined' || why === 'reported_failed') {
-      return this.builderReportedFailed(at, reason, ended);
-    }
-    // Its copy could not be made ready: that is the project's recipe, not this slice (rule 4)
-    if (!at.copy && (!newCore.passing(at.project) || newCore.baselineOf(at.project)?.running)) {
-      // (the slice made to fix that baseline would wait for itself: the owner is asked)
-      if (this.exempt(at)) {
-        return this.askOwner(at, `"${at.begun.data.title}" is the slice that puts the project's set-up right, but its own copy of the project could not be made ready to build in. Try it again, or stop it?`, ['Tried to make its copy of the project ready.']);
-      }
-      return this.holdForBaseline(at, 'Its copy of the project could not be made ready to build in.');
-    }
-    const session = ended.data.sessionId ? journal.getSession(ended.data.sessionId) : undefined;
-    const triedKey = `${at.sliceId}:build`;
-    if (why === 'out_of_usage') {
-      // Usage is back since: the step is given again in the chat that has the work so far
-      if (at.events.some((event) => event.kind === 'released' && event.seq > ended.seq)) {
-        this.triedRoutes.delete(triedKey);
-        return this.startBuilder(at, reason);
-      }
-      // Nothing else for it to run on: it waits for usage, and is not failed (the limit is one thing in "Needs you")
-      if (!(session && this.pickFallback(triedKey, session, false))) {
-        return this.holdForUsage(at, at.begun.data.builder, ended.data.sessionId);
-      }
-    }
-    const restarts = restartsOf(sinceUsage(at.events), 'build');
-    if (restarts >= LIMITS.restarts) {
-      return this.askOwner(at, `Relay could not keep an agent running to build "${at.begun.data.title}": it started ${at.begun.data.builder} ${restarts} times and each time it ended before it finished. Try it again, or stop it?`, [`Started ${at.begun.data.builder} ${restarts} times; the last one ended because ${plain(why)}.`]);
-    }
-    // Out of allowance, or failed once already: on what the agent runs on next, when it has something
-    const route = session && (why === 'out_of_usage' || restarts > 1) ? this.pickFallback(triedKey, session, true) : undefined;
-    if (route && session) {
-      this.deps.sessions.clearLimited(session.id);
-    }
-    return this.startBuilder(at, reason, { route, fresh: !!route || why === 'out_of_usage' });
-  }
-
-  /** True only when no ready copy exists or `worktrees.diff` succeeds with zero changed files. Fails safe on diff errors. */
-  private async isWorktreeUnbuilt(at: At): Promise<boolean> {
-    if (!at.copy || !this.deps.worktrees) {
-      return true;
-    }
-    const diff = await this.deps.worktrees.diff(at.copy.id);
-    return diff.ok && diff.value.length === 0;
-  }
-
-  /**
-   * Handles a builder that explicitly called `report_done(outcome: 'failed')`: only an initial build step with zero
-   * measured worktree changes is treated as `declined`. Follow-up steps and partial builds preserve all worktree edits,
-   * automatically rerun un-rerun test failures on unchanged files once to filter out flakes, and otherwise hold
-   * non-destructively with the builder's full summary.
-   */
-  private async builderReportedFailed(at: At, reason: BuildReason, ended: LogEvent<'agent_ended'>): Promise<boolean> {
-    const entered = at.events.filter((event): event is LogEvent<'state'> => event.kind === 'state' && event.data.to === 'building').at(-1);
-    if (at.events.some((event) => event.kind === 'retried' && event.seq > ended.seq)) {
-      const back = entered?.data.from === 'merge' ? await this.backInCopy(at, reason) : undefined;
-      return back ?? this.startBuilder(at, reason);
-    }
-    if (isInitialBuild(reason) && (await this.isWorktreeUnbuilt(at))) {
-      return this.declined(at, ended);
-    }
-    const failedRun = planOf(at.events).filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged).at(-1);
-    const said = briefSummary(this.declinedSaid(ended.data.taskId));
-    const sameFiles = !!(at.copy && failedRun?.data.stamp && (await this.deps.changes.snapshot(at.copy.path, { runId: at.run.id })) === failedRun.data.stamp);
-    if (reason === 'tests' && entered?.data.from !== 'merge' && failedRun && failedRun.data.exit !== 0 && !failedRun.data.cannotStart && !failedRun.data.none && !failedRun.data.rerun && sameFiles) {
-      this.add(at, 'note', { text: `reported it could not fix the failing tests${said ? `: ${said}` : ''}; Relay runs the tests again on the same files`, by: at.begun.data.builder });
-      this.add(at, 'state', { to: 'testing', why: 'rerun' });
-      return true;
-    }
-    return this.holdBlockedBuilder(at, reason, {
-      said,
-      fromMerge: entered?.data.from === 'merge',
-      rerunFailed: !!failedRun?.data.rerun,
-    });
-  }
-
-  /**
-   * Its builder did not build it on an initial unbuilt step, on purpose, and said why (it reported `failed`).
-   * Relay does not start it again: the slice is held for the owner, with the builder's own first sentence as the
-   * question, and two named answers: put it back to Planned, or build it again.
-   */
-  private declined(at: At, ended: LogEvent<'agent_ended'>): boolean {
-    const said = first(this.declinedSaid(ended.data.taskId));
-    const { builder, title } = at.begun.data;
-    this.add(at, 'note', { text: `did not build it, on purpose${said ? `: ${said}` : ''}`, by: builder });
-    return this.askOwner(at, `${builder} did not build "${title}", on purpose${said ? `: ${said.replace(/[.!]$/, '')}` : ''}. Put it back to Planned, or build it again?`, [], { declined: true });
-  }
-
-  /** Holds an already-built or partially built slice non-destructively when its builder reported `failed`. */
-  private holdBlockedBuilder(at: At, reason: BuildReason, info: { said: string; fromMerge: boolean; rerunFailed: boolean; emitNote?: boolean }): boolean {
-    const { builder, title } = at.begun.data;
-    const { said, fromMerge, rerunFailed, emitNote = true } = info;
-    const detail = said ? `: ${said.replace(/[.!?]+$/, '')}${said.endsWith('…') ? '' : '.'}` : '.';
-    const noteSuffix = said ? `: ${said}` : '';
-    const plan =
-      reason === 'tests' && fromMerge
-        ? {
-            note: 'reported it could not fix what fails on the merged result',
-            text: `"${title}" is built and checked, but ${builder} could not fix what fails on the merged result${detail} Its work is kept. Try it again, or stop it?`,
-            tried: [`Ran the tests on the merged result and gave the failure to ${builder}.`],
-          }
-        : reason === 'tests'
-          ? {
-              note: 'reported it could not fix the failing tests',
-              text: `"${title}" is built, but the project's tests still fail on it and ${builder} could not fix them${detail} Let Lead look at it, or stop this slice?`,
-              tried: [
-                `Gave ${builder} what failed; it reported it could not fix the tests.`,
-                ...(rerunFailed ? ['Ran the tests again on the same files: they still failed, so it is not a flaky test.'] : []),
-              ],
-              go: { again: 'replan' as const, label: 'Let Lead look at it' },
-            }
-          : reason === 'review' || reason === 'small'
-            ? {
-                note: `reported it could not ${reason === 'small' ? 'make the small fixes' : 'make the changes the check asked for'}`,
-                text: `"${title}" is built, but ${builder} could not ${reason === 'small' ? 'make the small fixes the check asked for' : 'make the changes the check asked for'}${detail} Let Lead look at it, or stop this slice?`,
-                tried: [`Sent what the check found to ${builder}; it reported it could not finish those changes.`],
-                go: { again: 'replan' as const, label: 'Let Lead look at it' },
-              }
-            : reason === 'clash'
-              ? {
-                  note: 'reported it could not settle the clash',
-                  text: `"${title}" is built and checked, but ${builder} could not settle the overlap with work merged before it${detail} Its work is kept. Try it again, or stop it?`,
-                  tried: [`Asked ${builder} to settle the overlap in its own copy.`],
-                }
-              : {
-                  note: 'reported it could not finish after making changes',
-                  text: `"${title}" already has changes in its copy, and ${builder} reported it could not finish${detail} Its changes are kept. Try it again, or stop it?`,
-                  tried: [`Started ${builder} on it; it made changes in its copy before reporting it could not finish.`],
-                };
-    if (emitNote) {
-      this.add(at, 'note', { text: `${plan.note}${noteSuffix}`, by: builder });
-    }
-    return this.askOwner(at, plan.text, plan.tried, plan.go);
-  }
-
-  /** What a builder said when it reported that it did not build its slice: its report's summary. */
-  private declinedSaid(taskId: string): string {
-    return String((this.deps.store.getTask(taskId)?.result as { summary?: unknown } | null)?.summary ?? '').trim();
-  }
 
   /**
    * Puts a slice back to Planned (the owner's "Put it back to Planned", or an agent's `slice_mark not_done` on a slice
@@ -946,214 +684,13 @@ export class Pipeline {
     }
   }
 
-  /** Gives the build, or a fix, to the builder. A step begun before a crash is found again by its name, never given twice. */
-  private async startBuilder(at: At, reason: BuildReason, how: { route?: SessionRoute; fresh?: boolean } = {}): Promise<boolean> {
-    const { orchestrator, changes, journal } = this.deps;
-    const { events, begun, run } = at;
-    const n = events.filter((event) => event.kind === 'agent_started' && event.data.role === 'build').length + 1;
-    const step = `build#${n}`;
-    const adopted = this.adopt(at, step);
-    // A rebuild after a check's changes, a clash or a new plan starts in a fresh compact chat, told where the work stands;
-    // a quick fix of failing tests or small points goes on in the warm chat that has the work so far
-    const heavy = reason === 'review' || reason === 'clash' || reason === 'replanned';
-    const stamp = at.copy ? await changes.snapshot(at.copy.path, { runId: run.id }) : undefined;
-    const syncHead = reason === 'clash' && at.copy ? (await this.deps.git.run(at.copy.path, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).stdout.trim() || undefined : undefined;
-    if (adopted) {
-      this.add(at, 'agent_started', { role: 'build', step, taskId: adopted.id, agent: begun.data.builder, reason, stamp, brief: adopted.spec, ...(syncHead ? { syncHead } : {}) });
-      return true;
-    }
-    // The same chat, which has the work so far, unless it is out of allowance or its folder is gone
-    const before = events.filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'build' && !!event.data.sessionId && goOf(events).includes(event)).at(-1)?.data.sessionId;
-    const warm = before && !how.fresh && !heavy ? journal.getSession(before) : undefined;
-    const usable = warm && warm.agentName === begun.data.builder && (!warm.cwd || fs.existsSync(warm.cwd)) ? warm : undefined;
-    // The small fixes after an approval run on the Fast tier when the tiers are set: in the same chat when that is on
-    // the Fast route's AI tool (its model switched there), else in a fresh chat on it told where the work stands
-    const fast = reason === 'small' && !how.route ? this.deps.routeFor?.(begun.data.builder, { step: 'fix' }) : undefined;
-    const moved = fast ? await this.onFastRoute(usable, fast) : undefined;
-    // (a chat moved to the Fast tier for small fixes is not where a later build turn goes on)
-    const chat = moved === 'fresh' || (reason !== 'small' && fixChat(usable)) ? undefined : usable;
-    const route: SessionRoute | undefined = fast && moved === 'fresh' ? { ...fast, step: 'fix' } : how.route;
-    const said = this.buildBrief(at, reason, reason === 'clash' ? await this.clashFiles(at) : []);
-    const compact = heavy || (!chat && (moved === 'fresh' || fixChat(usable)));
-    const brief = compact ? [said, await this.freshContext(at, reason, syncHead)].filter(Boolean).join('\n\n') : said;
-    const sessionId = chat?.id;
-    const title = reason === 'build' ? begun.data.title : `${begun.data.title}: ${reason === 'tests' ? 'fix the failing tests' : reason === 'review' ? 'what the check asks for' : reason === 'small' ? 'the small fixes' : reason === 'nochange' ? 'nothing was changed' : reason === 'replanned' ? 'the new plan' : 'settle a clash'} (try ${n})`;
-    const started = orchestrator.startTask(run, { title, spec: brief, role: 'build', agent: begun.data.builder, sessionId, route, core: { ends: 'turn', step } });
-    if (!started.ok) {
-      return this.holdToRetry(at, `Relay could not start ${begun.data.builder} on it yet (${started.detail ?? 'no reason given'}).`);
-    }
-    this.at('builder_started', at.sliceId);
-    this.add(at, 'agent_started', { role: 'build', step, taskId: started.value.taskId, agent: begun.data.builder, reason, stamp, brief, ...(syncHead ? { syncHead } : {}) });
-    return false;
-  }
-
-  /**
-   * Whether the builder's warm chat can make the small fixes on a Fast route: `same` when it already runs there, or its
-   * AI tool is the route's and takes the route's model (switched in the chat, as the owner's model pick is); `fresh`
-   * when there is no warm chat, it is on another AI tool, or that tool would not switch.
-   */
-  private async onFastRoute(chat: Session | undefined, fast: SessionRoute): Promise<'same' | 'fresh'> {
-    if (!chat || chat.runnerKind !== fast.runnerKind) {
-      return 'fresh';
-    }
-    const runner = chat.runner ?? {};
-    const on = runner.route as SessionRoute | undefined;
-    if (on && on.runner !== fast.runner) {
-      return 'fresh';
-    }
-    const model = (runner.chosen as { model?: string } | undefined)?.model ?? on?.model;
-    if (!fast.model || model === fast.model) {
-      return 'same';
-    }
-    const models = ((runner.options ?? []) as RunnerOption[]).find((option) => option.category === 'model');
-    const lower = fast.model.toLowerCase();
-    const value = models?.values.find((candidate) => candidate.id === fast.model || candidate.id.toLowerCase() === lower || candidate.label.toLowerCase() === lower);
-    if (!models || !value) {
-      return 'fresh';
-    }
-    const set = await this.deps.sessions.setOption(chat.id, models.id, value.id);
-    if (!set.ok) {
-      return 'fresh';
-    }
-    // (kept on the chat, so a later build turn does not go on in it on the Fast model)
-    this.deps.journal.setRunnerInfo(chat.id, { runner: { ...(this.deps.journal.getSession(chat.id)?.runner ?? {}), fixOn: fast.model } });
-    return 'same';
-  }
-
-  /** A task of the job that is this step, started before a crash that came before it was written down. */
-  private adopt(at: At, step: string): Task | undefined {
-    const known = new Set(at.events.filter((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started').map((event) => event.data.taskId));
-    return this.deps.store.listTasks(at.run.id).find((task) => !known.has(task.id) && this.deps.orchestrator.coreStep(task.id)?.step === step);
-  }
-
-  /**
-   * Back in its own copy after giving way at the merge, before its builder is given the step: main is brought into the
-   * copy by Relay (`Worktrees.sync`). For failing tests, a clash on the way makes it a clash to settle; for a clash, it
-   * is left marked in the files for its builder, and when nothing clashes any more it goes straight to its tests.
-   * Undefined: its builder is given the step now. Safe to run again: a clash already left marked is left as it is.
-   */
-  private async backInCopy(at: At, reason: BuildReason): Promise<boolean | undefined> {
-    const { worktrees, git } = this.deps;
-    if (!at.copy || !worktrees) {
-      return this.holdToRetry(at, 'Its copy of the project is not there to bring main into.');
-    }
-    if ((await git.run(at.copy.path, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code === 0) {
-      return undefined;
-    }
-    const synced = await worktrees.sync(at.copy.id, { keep: reason === 'clash' });
-    if (!synced.ok) {
-      return this.holdToRetry(at, `Relay could not bring main into its copy (${synced.detail}).`);
-    }
-    if (synced.value.clash.length && reason !== 'clash') {
-      this.add(at, 'state', { to: 'building', why: 'clash', from: 'merge' });
-      return true;
-    }
-    if (!synced.value.clash.length && reason === 'clash') {
-      this.add(at, 'state', { to: 'testing' });
-      return true;
-    }
-    return undefined;
-  }
-
-  /** The files a clash in its copy is in (git's own list while a merge is under way there), else the ones the merge named. */
-  private async clashFiles(at: At): Promise<string[]> {
-    const marked = at.copy ? (await this.deps.git.run(at.copy.path, ['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').map((line) => line.trim()).filter(Boolean) : [];
-    return marked.length ? marked : (goOf(at.events).filter((event): event is LogEvent<'merge'> => event.kind === 'merge' && event.data.step === 'gave_way').at(-1)?.data.files ?? []);
-  }
-
-  /** What a builder starting a heavy retry in a fresh chat is told of the work so far: its plan, its lanes and the `git diff --stat`. */
-  private async freshContext(at: At, reason: BuildReason, syncHead?: string): Promise<string> {
-    const { begun, project } = at;
-    const packed = await packDiff(this, at, false, syncHead);
-    return [
-      'You start this in a fresh session, without the earlier chat: what you need is here and in this folder.',
-      reason === 'replanned' ? '' : `The slice's plan is at ${recordPath(project, begun.data.specPath)}.`,
-      reason === 'replanned' || !begun.data.lanes.length ? '' : `You may change files only under: ${begun.data.lanes.join(', ')}.`,
-      packed?.stat
-        ? syncHead
-          ? `Your own work, as committed before main was brought in (\`git diff --stat\` of your side against where it began). The other files main brings in are not yours to rework:\n\n\`\`\`\n${packed.stat}\n\`\`\``
-          : `The work in this folder so far (\`git diff --stat\` against where it began):\n\n\`\`\`\n${packed.stat}\n\`\`\``
-        : '',
-    ]
-      .filter(Boolean)
-      .join('\n\n');
-  }
-
-  private buildBrief(at: At, reason: BuildReason, clash: string[] = []): string {
-    const { begun, events, project } = at;
-    const test = this.deps.newCore.testCommand(project);
-    const sizes = sizeBrief(rulesOf(project, at.copy?.path ?? project));
-    const tests =
-      test && test !== 'none'
-        ? `Relay runs the project's full test suite itself (\`${test}\`) on exactly what you leave in this folder, as soon as your reply ends. Do not run the whole suite yourself; before ending your turn, run fast targeted checks for the area you modified (type-check, lint, and the specific test files you touched or added). ${sizes}`
-        : `This project has no tests Relay can run. Before ending your turn, run fast targeted checks (type-check, lint, and whatever tests or commands prove the area you modified). ${sizes}`;
-    const where = `The slice's plan, as it is now, is at ${recordPath(project, begun.data.specPath)}. Read it there.`;
-    const lanes = begun.data.lanes.length ? `You may change files only under: ${begun.data.lanes.join(', ')}.` : '';
-    const doesNow = 'If you call report_done, give doesNow: one plain sentence for the owner on what the project does now ("Each note has a Delete button, and Undo brings it back for 8 seconds"). Say what it does, not what you did.';
-    const lastTest = events.filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged).at(-1);
-    // (it did not build it before, on purpose, and the owner has read why and said to build it: it is not asked again)
-    const declined = events.filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'build' && event.data.why === 'declined').at(-1);
-    const overruled = declined && events.some((event) => event.kind === 'held' && event.data.declined && event.seq > declined.seq) && events.some((event) => event.kind === 'retried' && event.data.by === 'owner' && event.seq > declined.seq) && !events.some((event) => event.kind === 'agent_started' && event.data.role === 'build' && event.seq > declined.seq) ? `Last time you did not build this, on purpose, and said: "${first(this.declinedSaid(declined.data.taskId))}" The owner has read that and asked for it to be built. Do not ask them about it again: build it.` : '';
-    switch (reason) {
-      case 'build':
-        return [overruled, begun.data.spec, where, lanes, tests, doesNow].filter(Boolean).join('\n\n');
-      case 'nochange':
-        return ['You changed nothing: when your reply ended, this folder was exactly as it was when you started. The slice is built by changing files here. Build what its plan asks for now. If you think nothing needs to change, say exactly why in one short paragraph, and change nothing.', where, lanes, tests].filter(Boolean).join('\n\n');
-      case 'replanned': {
-        // (the new plan itself, as Lead saved it: its page is written from the store after every change)
-        const page = ((file) => {
-          try {
-            return fs.readFileSync(file, 'utf8');
-          } catch {
-            return '';
-          }
-        })(recordPath(project, begun.data.specPath));
-        return ['The plan of this slice was rewritten by Lead. Build what it now asks for, changing what is already in this folder; do not start again from nothing.', page ? `The new plan:\n\n${page.trim()}` : '', where, lanes, tests, doesNow].filter(Boolean).join('\n\n');
-      }
-      case 'tests': {
-        // Back from the merge: what failed is the merged result's, run twice (it is not a flaky test), and main is in its copy now
-        const entered = events.filter((event): event is LogEvent<'state'> => event.kind === 'state' && event.data.to === 'building').at(-1);
-        const mergedRun = entered?.data.from === 'merge' ? events.filter((event): event is LogEvent<'test'> => event.kind === 'test' && !!event.data.merged && event.data.exit !== 0 && event.seq < entered.seq).at(-1) : undefined;
-        if (mergedRun) {
-          const failing = mergedRun.data.failures ?? [];
-          return [
-            `Your work passed its tests in this folder, but combined with what was merged into main since, the project's tests fail on the merged result (\`${mergedRun.data.command}\`). They were run twice there and failed both times, so it is not a flaky test.${failing.length ? ` What fails: ${failing.slice(0, 5).join(', ')}${failing.length > 5 ? ' and more' : ''}.` : ''}`,
-            'Relay has brought main into this folder, so it now holds what the merged result held. Find why the tests fail on it and fix it here. Do not start the work again, and change no more than the fix needs.',
-            '```',
-            (mergedRun.data.tail ?? '').slice(-8000),
-            '```',
-            `${tests} When they pass, Relay merges it again.`,
-          ].join('\n\n');
-        }
-        // (what failed, found in the whole output: the failing tests by name first, then the start and end, and the file)
-        const names = lastTest?.data.failures ?? [];
-        const again = lastTest?.data.rerun
-          ? `You changed nothing, so Relay ran the tests again on the same files, and they failed the same way: it is not a flaky test. What fails${names.length ? `: ${names.slice(0, 5).join(', ')}${names.length > 5 ? ' and more' : ''}` : ' is below'}. Read what failed below, and the whole output in its file. Find the failing test, find why it fails, and change the code (or the test, when the test is what is wrong). If you cannot find it, say exactly what you looked at and what you found.`
-          : `The project's tests failed on what you left (\`${lastTest?.data.command ?? test ?? 'the tests'}\`, exit code ${lastTest?.data.exit ?? 'none'}). Fix it. Relay runs them again when your reply ends.`;
-        return [again, '```', (lastTest?.data.tail ?? '').slice(-8000), '```', tests].join('\n\n');
-      }
-      case 'review':
-      case 'small': {
-        const round = events.filter((event): event is LogEvent<'round'> => event.kind === 'round').at(-1)?.data.round ?? 1;
-        const points = findingsOf(events, round);
-        return [reason === 'small' ? 'The check approved your work with small fixes. Make them. There is no second check; Relay runs the tests again and merges it.' : 'The check asks for changes. Make them. Relay then runs the tests again, and the same reviewers look at their own points once more.', `The points:\n${points.map((point) => `${point.n}. [${point.severity === 'must' ? 'Must' : 'Small'}] ${point.file ? `${point.file}${point.line ? `:${point.line}` : ''}: ` : ''}${point.text} (from ${point.agent})`).join('\n')}`, 'If a point is wrong, leave it and say why in a sentence in your reply.', tests].join('\n\n');
-      }
-      case 'clash':
-        return [
-          `Other work was merged into main before this was, and both changed ${clash.length ? clash.join(', ') : 'the same files'}. Relay has begun bringing main into this folder: ${clash.length === 1 ? 'that file holds' : 'those files hold'} git's conflict markers (<<<<<<<, =======, >>>>>>>).`,
-          'Settle each clash so that what BOTH changes were for is kept, and remove every marker. Change nothing else, and do not start the work again.',
-          'When the files are right, stage them with `git add` and finish the merge with `git commit --no-edit`. Then end your reply. If you cannot settle it, say why in your reply.',
-          `${tests} When they pass, Relay merges it again.`,
-        ].join('\n\n');
-    }
-  }
 
   /**
    * An agent is on a step: how its task stands now. Ended: written down, and the next thing follows. Still at it:
    * nothing to do but wait, unless its agent is no longer there at all (its reply was cut off by a usage limit and
    * nothing picked it up, its AI tool went away): then the go is given up, and the step is given again.
    */
-  private async watch(at: At, open: LogEvent<'agent_started'>): Promise<boolean> {
+  async watch(at: At, open: LogEvent<'agent_started'>): Promise<boolean> {
     const { store, journal, sessions, orchestrator } = this.deps;
     const { role, step, taskId, agent, round, key } = open.data;
     const task = store.getTask(taskId);
@@ -1184,7 +721,7 @@ export class Pipeline {
           await sessions.settled(dispatch.sessionId);
         }
         const reason = (open.data.reason ?? 'build') as BuildReason;
-        const unbuilt = isInitialBuild(reason) && (await this.isWorktreeUnbuilt(at));
+        const unbuilt = isInitialBuild(reason) && (await isWorktreeUnbuilt(this, at));
         return end(false, unbuilt ? 'declined' : 'reported_failed');
       }
       const why = String((task.result as { reason?: unknown } | null)?.reason ?? dispatch.lastError ?? (task.state === 'ready' ? 'stopped' : 'failed'));
@@ -1279,7 +816,7 @@ export class Pipeline {
 
   // ---- Lead re-plans -------------------------------------------------------------------------------
 
-  private askReplan(at: At, why: string): Promise<boolean> {
+  askReplan(at: At, why: string): Promise<boolean> {
     const asked = this.add(at, 'replan', { step: 'asked', why, turns: this.deps.journal.listTurns(at.run.coordinatorSessionId).length });
     this.at('replan_asked', at.sliceId);
     return this.replanning(at, asked);
@@ -1343,7 +880,7 @@ export class Pipeline {
       const lastBuildEnd =
         currentPlan.filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'build').at(-1) ??
         priorPlan.filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'build').at(-1);
-      const builderSaid = lastBuildEnd?.data.why === 'reported_failed' ? briefSummary(this.declinedSaid(lastBuildEnd.data.taskId)) : '';
+      const builderSaid = lastBuildEnd?.data.why === 'reported_failed' ? briefSummary(declinedSaid(this, lastBuildEnd.data.taskId)) : '';
       const sent = sessions.send(lead, {
         source: 'system',
         from: 'Relay',
@@ -1536,8 +1073,8 @@ export class Pipeline {
     const plan = planOf(this.log.of(at.sliceId));
     const lastBuild = plan.filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'build').at(-1);
     if (lastBuild?.data.why === 'reported_failed' && !plan.some((event) => event.kind === 'agent_started' && event.data.role === 'build' && event.seq > lastBuild.seq)) {
-      return this.holdBlockedBuilder(at, 'tests', {
-        said: briefSummary(this.declinedSaid(lastBuild.data.taskId)),
+      return holdBlockedBuilder(this, at, 'tests', {
+        said: briefSummary(declinedSaid(this, lastBuild.data.taskId)),
         fromMerge: false,
         rerunFailed: true,
         emitNote: false,
@@ -1776,7 +1313,7 @@ export class Pipeline {
     const n = events.filter((event) => event.kind === 'agent_started' && event.data.role === 'review' && event.data.round === round && event.data.key === key && goOf(events).includes(event)).length + 1;
     const go = events.filter((event) => event.kind === 'begun' || event.kind === 'retried' || (event.kind === 'replan' && event.data.step === 'done')).length;
     const step = `review#${go}.${round}.${key}.${n}`;
-    const adopted = this.adopt(at, step);
+    const adopted = adopt(this, at, step);
     if (adopted) {
       this.add(at, 'agent_started', { role: 'review', step, taskId: adopted.id, agent: seat.agent, round, key, ask, brief: adopted.spec });
       return true;
@@ -2020,7 +1557,7 @@ export class Pipeline {
       return fromPlan();
     }
     const step = `does_now#${go.length}`;
-    const adopted = this.adopt(at, step);
+    const adopted = adopt(this, at, step);
     const started = adopted ? undefined : orchestrator.startTask(run, { title: `${begun.data.title}: what it does now`, spec: 'Your work is checked and about to be merged. One question, and nothing else to do: in ONE plain sentence for the owner, what does the project do now that it did not before? Say what it does, not what you did ("Each note has a Delete button, and Undo brings it back for 8 seconds"). Reply with that sentence only, and change no file.', role: 'other', agent: begun.data.builder, sessionId: session.id, core: { ends: 'turn', step } });
     if (!adopted && !started?.ok) {
       return fromPlan();
@@ -2032,12 +1569,12 @@ export class Pipeline {
   // ---- What holds it -------------------------------------------------------------------------------
 
   /** Whether the slice is the one let build to fix a failing baseline (`NewCore.exempt`). */
-  private exempt(at: At): boolean {
+  exempt(at: At): boolean {
     return this.deps.newCore.isExempt(at.project, at.begun.data.specPath);
   }
 
   /** The recipe's fault, not the slice's: it waits for the baseline, and carries on by itself when that passes. */
-  private holdForBaseline(at: At, text: string): boolean {
+  holdForBaseline(at: At, text: string): boolean {
     this.add(at, 'held', { kind: 'baseline', text: `Waiting for the baseline. ${text}`, will: 'That is the project\'s set-up, not this slice: Relay checks the project again, and this slice carries on by itself when it passes.', tried: [] });
     this.deps.log.info('pipeline.held', { sliceId: at.sliceId, kind: 'baseline' });
     return false;
@@ -2048,7 +1585,7 @@ export class Pipeline {
    * limit itself is the one thing in "Needs you" (`stoppedByLimit`), and it carries on by itself when usage is back
    * (`carryOn`). Waited out many times over in one go, Relay has nothing left to try, and asks.
    */
-  private holdForUsage(at: At, agent: string, sessionId: string | undefined): boolean {
+  holdForUsage(at: At, agent: string, sessionId: string | undefined): boolean {
     const waits = goOf(at.events).filter((event) => event.kind === 'held' && event.data.kind === 'usage').length;
     if (waits >= USAGE_WAITS) {
       return this.askOwner(at, `"${at.begun.data.title}" has waited for ${agent}'s usage ${waits} times, and each time ${agent} ran out again before it finished. Try it again, or stop it?`, [`Waited for ${agent}'s usage to start again, ${waits} times.`]);
@@ -2060,7 +1597,7 @@ export class Pipeline {
   }
 
   /** Something Relay tries again by itself in a minute. */
-  private holdToRetry(at: At, text: string): boolean {
+  holdToRetry(at: At, text: string): boolean {
     this.triedAt.set(at.sliceId, Date.now());
     this.add(at, 'held', { kind: 'retrying', text, will: 'Relay tries again by itself.', tried: [] });
     this.poke(at.sliceId, (this.deps.timing?.retryMs ?? 60_000) + 5);
@@ -2068,7 +1605,7 @@ export class Pipeline {
   }
 
   /** Relay has nothing left to try: the one plain question, in the slice's chat, where Needs you shows it. Asked once. */
-  private askOwner(at: At, text: string, tried: string[], go: { again?: 'replan'; label?: string; /** Its builder did not build it, on purpose: "Put it back to Planned" or "Build it again". */ declined?: true } = {}): boolean {
+  askOwner(at: At, text: string, tried: string[], go: { again?: 'replan'; label?: string; /** Its builder did not build it, on purpose: "Put it back to Planned" or "Build it again". */ declined?: true } = {}): boolean {
     const { sessions, journal } = this.deps;
     const chat = at.run.coordinatorSessionId;
     const open = journal.openQuestions(chat).find((item) => (item.payload.coreHold as { sliceId?: string } | undefined)?.sliceId === at.sliceId);
@@ -2100,8 +1637,6 @@ export class Pipeline {
   }
 }
 
-/** Why a slice held for usage carries on. */
-const USAGE_BACK = 'usage is back';
 /** Times a slice waits out a usage limit in one go before Relay asks. */
 const USAGE_WAITS = 10;
 /** Times the test command may fail to start in a slice's copy, while it starts on the project, before Relay asks. */
@@ -2112,17 +1647,6 @@ const withSizes = (data: LogData['test'], sizes: string[]): LogData['test'] =>
   sizes.length
     ? { ...data, exit: data.exit === 0 ? 1 : data.exit, failed: (data.failed ?? 0) + sizes.length, failures: [...(data.failures ?? []), ...sizes.map((line) => line.replace(/ has \d+ lines.*$/, ''))], tail: [data.tail, sizes.join('\n')].filter(Boolean).join('\n\n') }
     : data;
-
-/** The events since a slice last waited out a usage limit (all of them when it never did): what went before is not counted against its agents. */
-const sinceUsage = (events: LogEvent[]): LogEvent[] => {
-  let from = 0;
-  events.forEach((event, at) => {
-    if (event.kind === 'released' && event.data.why === USAGE_BACK) {
-      from = at;
-    }
-  });
-  return events.slice(from);
-};
 
 /** The acceptance checks of a slice's plan page (its "## Acceptance" list), or none when the page or the list is not there. */
 const acceptanceOf = (file: string): string[] => {
@@ -2140,24 +1664,6 @@ const acceptanceOf = (file: string): string[] => {
     .slice(0, 30);
 };
 
-/** A builder's chat Relay moved to the Fast tier for the small fixes after an approval (started there, or switched to its model). */
-const fixChat = (chat: Session | undefined): boolean => {
-  const runner = chat?.runner;
-  return !!runner && ((runner.routeNeed as { step?: string } | undefined)?.step === 'fix' || !!runner.fixOn);
-};
-
-const isInitialBuild = (reason: BuildReason): boolean => reason === 'build' || reason === 'nochange' || reason === 'replanned';
-
-const first = (text: string): string => {
-  const line = text.replace(/\s+/g, ' ').replace(/`/g, '').trim().split(/(?<=[.!?])\s/)[0] ?? '';
-  return line.length > 240 ? `${line.slice(0, 239).trimEnd()}…` : line;
-};
-/** Normalized multi-sentence summary up to `max` chars so builder failure explanations keep root-cause context. */
-const briefSummary = (text: string, max = 600): string => {
-  const line = text.replace(/\s+/g, ' ').replace(/`/g, '').trim();
-  return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
-};
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 /** How long an agent may be in the middle of a reply with nothing written in its chat (longer than any one command of an agent's may run, and than the tests Relay runs itself). */
 const SILENT_MS = 30 * 60_000;
-const plain = (why: string) => (why === 'out_of_usage' ? 'it ran out of usage' : why === 'silent' ? 'it had stopped doing anything in the middle of its reply' : why === 'interrupted' || why === 'lost' ? 'Relay restarted' : why === 'runner_start_failed' ? 'its AI tool did not start' : why === 'gone' ? 'its AI tool went away' : 'its reply failed');
