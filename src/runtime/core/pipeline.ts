@@ -1,103 +1,21 @@
 import * as fs from 'node:fs';
 import type { Session } from '../../shared/contracts/journal';
-import type { Run, Task } from '../../shared/contracts/orchestration';
-import type { AgentInfo } from '../../shared/contracts/runtimeApi';
-import type { SliceRecord } from '../../shared/contracts/slices';
-import type { Worktree } from '../../shared/contracts/worktrees';
-import type { Changes } from '../changes/Changes';
-import type { Checks } from '../checks/Checks';
+import type { Task } from '../../shared/contracts/orchestration';
 import { oversized, rulesOf, sizeBrief } from '../checks/fileSizes';
-import type { GitRunner } from '../git/Git';
-import type { Orchestrator, ReportedProof } from '../orchestration/Orchestrator';
+import type { ReportedProof } from '../orchestration/Orchestrator';
 import { recordPath } from '../records';
-import { higherTier, riskOf, type RiskRules, type Tier } from '../review/risk';
+import { higherTier, riskOf, type Tier } from '../review/risk';
 import { reviewersFor, SECOND_OPINION } from '../review/verdict';
 import { cutOffByUsage } from '../sessions/limits';
-import type { SessionManager, SessionRoute } from '../sessions/SessionManager';
+import type { SessionRoute } from '../sessions/SessionManager';
 import type { RunnerOption } from '../runners/RunnerAdapter';
-import type { JournalStore } from '../store/JournalStore';
-import type { OrchestrationStore } from '../store/OrchestrationStore';
-import { ok, refuse, type Outcome, type RuntimeLog, type StoreCore } from '../store/StoreCore';
-import type { Worktrees } from '../worktrees/Worktrees';
-import type { NewCore } from './NewCore';
+import { ok, refuse, type Outcome } from '../store/StoreCore';
 import { afterChanges, afterNoChange, afterTestsFailed, approvedOf, checkQuestion, findingsOf, flakyNote, gaveWayOf, isWait, lastFindingsOf, goOf, heldOf, LIMITS, nextAsk, noVerdictIs, openSteps, outcomeOf, planOf, restartsOf, seatKey, SliceLog, stateOf, triesOf, type BuildReason, type CoreFinding, type CoreVerdict, type LogData, type LogEvent, type LogKind, type Seat } from './sliceLog';
-import type { TestSlots } from './testSlots';
+import { packDiff, type Packed } from './packDiff';
+import { Crash, type At, type PipelineDeps, type PipelineInput } from './pipelineTypes';
 
-export interface PipelineInput {
-  runId: string;
-  title: string;
-  /** The whole build task. */
-  spec: string;
-  builder: string;
-  reviewers: { agent: string }[];
-  lanes?: string[];
-  specPath: string;
-}
-
-export interface PipelineDeps {
-  core: StoreCore;
-  store: OrchestrationStore;
-  journal: JournalStore;
-  orchestrator: Orchestrator;
-  sessions: SessionManager;
-  checks: Checks;
-  changes: Changes;
-  git: GitRunner;
-  worktrees: Worktrees | undefined;
-  newCore: NewCore;
-  log: RuntimeLog;
-  agents(): AgentInfo[];
-  /** The slice's record (what today's screens read), by its id and by its job. */
-  slice(sliceId: string): SliceRecord | undefined;
-  /** Makes sure the job's slice has its record, and returns it. */
-  attach(run: Run): SliceRecord | undefined;
-  /** Brings the records' `state` column in step with the event list (see `shownAs`). */
-  sync(): void;
-  /**
-   * The merge of stage 1 (`Runtime.land`, which is `landCore` for these projects). In a project that opens pull
-   * requests instead of merging (decision 6) its work is put up as one, once: `pr_open` while that is open,
-   * `pr_closed` when it was closed without being merged; merged on the remote, the folder is brought up to date from
-   * there and it is `added` like any merge.
-   */
-  land(runId: string): Promise<{ state: string; files: string[]; text: string; tried?: { agent: string; said: string }[]; number?: number | null; url?: string | null; /** It let go of the merge lock: its merged result failed twice, or a clash needs its builder. It goes back to its own copy (`giveWay`). */ gaveWay?: 'tests' | 'clash' }>;
-  /** The app-wide test slots (`TestSlots`): every run of the project's tests Relay makes takes one. Without it, runs are not held back. */
-  testSlots?: TestSlots;
-  /** A job's slice as a line names it ("M2 11"), for what another run waiting on its tests says. */
-  nameOf?(runId: string): string | undefined;
-  /** What Relay did in the project folder by itself for a job's merge, since a time: outside changes committed, the folder put right. One sentence each. */
-  folderNotes?(runId: string, since: number): string[];
-  /** Whether a chat is still stopped by a usage limit with nothing else to run on (the one rule, `stoppedByLimit`). */
-  usageOut?(sessionId: string): boolean;
-  /** What it does now, kept on its record for the done card. */
-  saidDoesNow(sliceId: string, text: string): void;
-  /** It was put back to Planned: its record no longer stands for a build (it reads as Planned until it is built again). */
-  putBack?(sliceId: string): void;
-  tiered(runId: string, tier: Tier): void;
-  /** What the slice's plan says of it. */
-  planOf?(cwd: string, specPath: string): { title?: string; outcome?: string } | undefined;
-  riskRules?(project: string): RiskRules;
-  requiredReviewersFor?(files: string[], folder: string): { agent: string; reason: string }[];
-  /** Where a new chat for an agent runs (the existing routing): asked with `step: 'fix'` for the small fixes after an approval, which only the Fast tier answers. */
-  routeFor?(agentName: string, need: { step?: 'build' | 'fix' }): SessionRoute | undefined;
-  /** What an agent runs on next when it is out of allowance (the existing routing). */
-  fallbackFor?(session: Session, tried?: { runner: string; model?: string }[]): (SessionRoute & { from?: { runner: string; model?: string } }) | undefined;
-  /** How often every unfinished slice is looked at again as a safety net, how long an agent may sit idle on its step, how long before something blocked is tried again. */
-  timing?: { tickMs?: number; staleMs?: number; retryMs?: number; /** How long an agent's question to Lead may go unanswered, with Lead's chat at rest, before Relay answers in its place. */ answerMs?: number; /** How long an agent may be in the middle of a reply with nothing written in its chat before Relay stops the reply and gives the step again. */ silentMs?: number };
-}
-
-/** A crash, as a test injects one: thrown at a named point of a step, as if Relay had died there. */
-export class Crash extends Error {}
-
-/** Everything `once` needs of a slice, read fresh each time. */
-interface At {
-  sliceId: string;
-  events: LogEvent[];
-  record: SliceRecord;
-  run: Run;
-  begun: LogEvent<'begun'>;
-  project: string;
-  copy: Worktree | undefined;
-}
+export { capDiff, capStat, DIFF_INLINE_MAX, STAT_MAX_FILES } from './packDiff';
+export { Crash, type PipelineDeps, type PipelineInput } from './pipelineTypes';
 
 /**
  * The life of a slice of a project on the new core (docs/plans/relay-core.md, rule 3): Planned → Building → Testing →
@@ -137,7 +55,7 @@ export class Pipeline {
   /** For tests: says whether Relay "dies" at a named point of a step. */
   crashAt: ((point: string, sliceId: string) => boolean) | undefined;
 
-  constructor(private readonly deps: PipelineDeps) {
+  constructor(readonly deps: PipelineDeps) {
     this.log = new SliceLog(deps.core);
   }
 
@@ -1146,7 +1064,7 @@ export class Pipeline {
   /** What a builder starting a heavy retry in a fresh chat is told of the work so far: its plan, its lanes and the `git diff --stat`. */
   private async freshContext(at: At, reason: BuildReason, syncHead?: string): Promise<string> {
     const { begun, project } = at;
-    const packed = await this.packDiff(at, false, syncHead);
+    const packed = await packDiff(this, at, false, syncHead);
     return [
       'You start this in a fresh session, without the earlier chat: what you need is here and in this folder.',
       reason === 'replanned' ? '' : `The slice's plan is at ${recordPath(project, begun.data.specPath)}.`,
@@ -1159,59 +1077,6 @@ export class Pipeline {
     ]
       .filter(Boolean)
       .join('\n\n');
-  }
-
-  /** Where the work in its copy began: the base its tests passed on, else where its copy started from main. */
-  private diffBase(at: At): string | undefined {
-    const tested = planOf(at.events).filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged && !!event.data.base).at(-1)?.data.base;
-    return tested || at.begun.data.base || at.copy?.baseCommit;
-  }
-
-  /**
-   * The work in its copy against where it began, packed for a brief: its `git diff --stat` (new files not yet added
-   * included), and its unified diff whole when it is at most `DIFF_INLINE_MAX`, else capped excerpts of each file.
-   * Undefined when there is no copy or git cannot say. While main is being brought in (`syncHead`, its MERGE_HEAD), only
-   * its own side is measured: HEAD against where it forked from what is coming in, so main's files are not listed as its work.
-   */
-  private async packDiff(at: At, withDiff = true, syncHead?: string): Promise<Packed | undefined> {
-    const { git } = this.deps;
-    if (!at.copy) {
-      return undefined;
-    }
-    const cwd = at.copy.path;
-    const forked = syncHead ? (await git.run(cwd, ['merge-base', 'HEAD', syncHead])).stdout.trim() : '';
-    const base = forked || this.diffBase(at);
-    if (!base) {
-      return undefined;
-    }
-    const range = syncHead ? [base, 'HEAD'] : [base];
-    const [stat, untracked] = await Promise.all([git.run(cwd, ['diff', '--stat=120', ...range, '--']), syncHead ? Promise.resolve(undefined) : git.run(cwd, ['ls-files', '--others', '--exclude-standard'])]);
-    if (stat.code !== 0) {
-      return undefined;
-    }
-    const added = untracked?.code === 0 ? untracked.stdout.split('\n').map((line) => line.trim()).filter(Boolean) : [];
-    const statText = [capStat(stat.stdout), ...added.slice(0, 60).map((file) => ` ${file} (new file)`), added.length > 60 ? ` and ${added.length - 60} more new files` : ''].filter(Boolean).join('\n');
-    if (!withDiff) {
-      return { stat: statText, diff: '', truncated: false };
-    }
-    const parts: string[] = [];
-    const tracked = await git.run(cwd, ['diff', '--no-color', '--no-ext-diff', ...range, '--']);
-    if (tracked.code === 0 && tracked.stdout.trim()) {
-      parts.push(...splitDiff(tracked.stdout));
-    }
-    let size = parts.reduce((sum, part) => sum + part.length, 0);
-    for (const file of added) {
-      if (size > DIFF_INLINE_MAX * 2) {
-        break;
-      }
-      // (exit code 1: the files differ, which is what is asked)
-      const fresh = await git.run(cwd, ['diff', '--no-color', '--no-ext-diff', '--no-index', '--', '/dev/null', file]);
-      if (fresh.stdout.trim()) {
-        parts.push(fresh.stdout.endsWith('\n') ? fresh.stdout : `${fresh.stdout}\n`);
-        size += fresh.stdout.length;
-      }
-    }
-    return { stat: statText, ...capDiff(parts) };
   }
 
   private buildBrief(at: At, reason: BuildReason, clash: string[] = []): string {
@@ -1789,7 +1654,7 @@ export class Pipeline {
           : nextAsk(ended.length);
       if (ask !== 'none') {
         // (the diff is the same for every seat of the round: packed once, for the first that needs it)
-        packed ??= ask !== 'verdict' && round === 1 ? this.packDiff(at).catch(() => undefined) : undefined;
+        packed ??= ask !== 'verdict' && round === 1 ? packDiff(this, at).catch(() => undefined) : undefined;
         moved = (await this.startReviewer({ ...at, events: now }, seat, round, ask, check.data.tier as Tier, ended.at(-1), packed)) || moved;
         continue;
       }
@@ -1963,7 +1828,7 @@ export class Pipeline {
       return ['Look again at your own points only, as the work stands now. Do not change any file.', `Your points:\n${mine.map((point) => `${point.n}. [${point.severity === 'must' ? 'Must' : 'Small'}] ${point.file ? `${point.file}: ` : ''}${point.text}`).join('\n')}`, ran, 'Give "approve" when none of them still has to change; else "changes_needed" with what is left as findings.'].join('\n\n');
     }
     // (pre-packed: the diff, the plan's checks and the test proof are in the brief, so the check reads them without tool calls)
-    const packed = await (packing ?? this.packDiff(at));
+    const packed = await (packing ?? packDiff(this, at));
     const checks = acceptanceOf(recordPath(project, begun.data.specPath));
     return [
       `Check the work for this slice. Do not change any file.${seat.shard ? ` Your part: ${seat.shard}.` : ''}`,
@@ -2257,67 +2122,6 @@ const sinceUsage = (events: LogEvent[]): LogEvent[] => {
     }
   });
   return events.slice(from);
-};
-
-/** A slice's work packed for a brief (`packDiff`). */
-type Packed = { stat: string; diff: string; truncated: boolean };
-
-/** The most file lines of a `git diff --stat` given in a brief; its summary line is always kept. */
-export const STAT_MAX_FILES = 60;
-
-/** A `git diff --stat` cut to `STAT_MAX_FILES` file lines, with how many are left out, and its summary line. */
-export const capStat = (text: string): string => {
-  const lines = text.trimEnd().split('\n').filter((line) => line.trim());
-  const summary = lines.length && /\d+ files? changed/.test(lines[lines.length - 1]) ? lines.pop() : undefined;
-  const left = lines.length - STAT_MAX_FILES;
-  return [...lines.slice(0, STAT_MAX_FILES), left > 0 ? ` ... and ${left} more file${left === 1 ? '' : 's'}` : '', summary ?? ''].filter(Boolean).join('\n');
-};
-
-/** The most of a unified diff given whole in a review brief; above it, each file is cut short. */
-export const DIFF_INLINE_MAX = 16 * 1024;
-/** The most of one file's diff given when the whole diff is too large. */
-const DIFF_FILE_MAX = 2 * 1024;
-
-/** A unified diff split at each file (`diff --git`), each part ending in a newline. */
-const splitDiff = (text: string): string[] =>
-  text
-    .split(/^(?=diff --git )/m)
-    .filter((part) => part.trim())
-    .map((part) => (part.endsWith('\n') ? part : `${part}\n`));
-
-/** The parts of a diff whole when they fit `DIFF_INLINE_MAX`; else each cut to `DIFF_FILE_MAX`, as many as fit, with a note of what is left out. */
-export const capDiff = (parts: string[]): { diff: string; truncated: boolean } => {
-  const whole = parts.join('');
-  if (whole.length <= DIFF_INLINE_MAX) {
-    return { diff: whole, truncated: false };
-  }
-  let out = '';
-  let left = 0;
-  for (const part of parts) {
-    const lines = part.split('\n');
-    let cut = part;
-    if (part.length > DIFF_FILE_MAX) {
-      cut = '';
-      let kept = 0;
-      for (const line of lines) {
-        if (cut.length + line.length + 1 > DIFF_FILE_MAX) {
-          break;
-        }
-        cut += `${line}\n`;
-        kept += 1;
-      }
-      cut += `... (${lines.length - 1 - kept} more lines of this file: read it in your folder)\n`;
-    }
-    if (out.length + cut.length > DIFF_INLINE_MAX) {
-      left += 1;
-      continue;
-    }
-    out += cut;
-  }
-  if (left) {
-    out += `... (${left} more file${left === 1 ? '' : 's'} left out: see the stat above and read ${left === 1 ? 'it' : 'them'} in your folder)\n`;
-  }
-  return { diff: out, truncated: true };
 };
 
 /** The acceptance checks of a slice's plan page (its "## Acceptance" list), or none when the page or the list is not there. */
