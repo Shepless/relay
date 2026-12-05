@@ -3,6 +3,7 @@ import * as assert from 'node:assert/strict';
 import type { Session } from '../shared/contracts/journal';
 import type { Runtime } from './Runtime';
 import { StoreCore, type Outcome } from './store/StoreCore';
+import { pipelineWorld, SPEC, waitFor as waitForSlow } from './core/pipelineFixture';
 import { TestWorld } from './testing/harness';
 
 async function waitFor(what: string, check: () => boolean, ms = 10000): Promise<void> {
@@ -242,7 +243,7 @@ suite('Carrying on after a restart', function () {
   });
 
   test('a build, check and review that was cut off is handed back to the agent in charge once, with its worker not left running', async () => {
-    const { lead, worker, runId, taskId, dispatchId, loopId } = await cutOff(true);
+    const { lead, worker, taskId, dispatchId, loopId } = await cutOff(true);
     world.continueAfterRestart = true;
     const runtime: Runtime = await world.start();
     await runtime.orchestrator.quiet();
@@ -255,129 +256,36 @@ suite('Carrying on after a restart', function () {
     // One message, about the whole of it, and the agent in charge was started to read it
     const mail = runtime.orchestration.inbox(lead.id);
     assert.deepEqual(mail.map((message) => [message.type, message.subject, message.deliveredAt !== null]), [['escalation', 'Cut off by a restart: Add the parser', true]]);
-    assert.ok(mail[0].body.includes(`review_loop_start, giving run ${runId}`));
+    assert.ok(mail[0].body.includes('Try again builds it again on the pipeline'));
+    assert.ok(!mail[0].body.includes('review_loop_start'));
     assert.deepEqual(runtime.journal.listTurns(lead.id).map((turn) => [turn.source, turn.state]), [['mail', 'ended']]);
   });
 
-  test('a build, check and review cut off mid-build picks up where it was: the same builder continues, then it is reviewed and approved', async () => {
+  test('a loop an older Relay left "running" is ended at start, and its slice says it was cut off when the window closed; nothing is carried on in its place', async () => {
     world.agents.Coder.onDispatch = [{ say: 'starting' }, { wait: 30000 }];
-    world.agents.Coder.onMail = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'built after the restart' } } }];
-    world.agents.Critic.onDispatch = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'fine', verdict: 'approved' } } }];
     const first = await world.start();
     const lead = value(await first.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir }));
-    const { loopId, runId } = value(first.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'write it', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string; runId: string };
-    await waitFor('the builder to be mid-reply', () => {
-      const [dispatch] = first.orchestration.listRunDispatches(runId);
-      return dispatch?.state === 'ready' && first.journal.listItems(dispatch.sessionId as string).length >= 2;
-    });
-    const [dispatch] = first.orchestration.listRunDispatches(runId);
-    const builder = dispatch.sessionId as string;
+    const spec = '.relay/milestones/v1/parser.md';
+    const { runId } = value(first.orchestrator.runCreate(lead.id, { objective: 'build the parser', specPath: spec })) as { runId: string };
+    const loopId = first.orchestration.createLoop({ runId, callerSessionId: lead.id, kind: 'review_loop', title: 'Add the parser', maxRounds: 3, config: {} }).id;
+    first.sliceRecords.sync();
+    await waitFor('its slice record', () => first.sliceRecords.forRun(runId)?.state === 'building');
     await first.shutdown();
-
-    // The rows as a host that died mid-build would have left them
     const raw = new StoreCore({ path: world.storePath });
-    raw.run(`UPDATE sessions SET state = 'working' WHERE id = ?`, builder);
     raw.run(`UPDATE sessions SET state = 'idle' WHERE id = ?`, lead.id);
-    raw.run(`UPDATE turns SET state = 'running', ended_at = NULL, stop_reason = NULL WHERE session_id = ?`, builder);
-    raw.run(`UPDATE dispatches SET state = 'ready', ended_at = NULL, last_error = NULL WHERE id = ?`, dispatch.id);
-    raw.run(`UPDATE tasks SET state = 'dispatched', result_json = NULL WHERE id = ?`, dispatch.taskId);
-    raw.run(`UPDATE loops SET state = 'running', ended_at = NULL, ended_reason = NULL, receipt_path = NULL WHERE id = ?`, loopId);
-    raw.run(`DELETE FROM messages`);
-    raw.run(`DELETE FROM gates`);
+    raw.run(`UPDATE runs SET state = 'active', ended_at = NULL WHERE id = ?`, runId);
+    raw.run(`UPDATE loops SET state = 'running', ended_at = NULL, ended_reason = NULL WHERE id = ?`, loopId);
     raw.close();
-
     world.continueAfterRestart = true;
     const runtime: Runtime = await world.start();
-    await waitFor('the loop to finish', () => runtime.orchestration.getLoop(loopId)?.state !== 'running');
-    await runtime.reviewLoop.quiet();
     await runtime.orchestrator.quiet();
-    await runtime.sessions.settled(lead.id);
-
-    assert.deepEqual([runtime.orchestration.getLoop(loopId)?.state, runtime.orchestration.getLoop(loopId)?.round], ['approved', 1]);
-    // The same builder, in the same chat, on the same attempt: no second builder was started
-    const attempts = runtime.orchestration.listRunDispatches(runId);
-    assert.deepEqual(attempts.map((attempt) => [attempt.agentName, attempt.attempt, attempt.state, attempt.id === dispatch.id]), [
-      ['Coder', 1, 'succeeded', true],
-      ['Critic', 1, 'succeeded', false],
-    ]);
-    assert.equal(attempts[0].sessionId, builder);
-    assert.deepEqual(runtime.journal.listTurns(builder).map((turn) => [turn.source, turn.state]), [
-      ['dispatch', 'interrupted'],
-      ['system', 'ended'],
-    ]);
-    assert.deepEqual(runtime.orchestration.listReviews(runId).map((review) => [review.reviewerAgent, review.verdict]), [['Critic', 'approved']]);
-    // The agent in charge hears once, at the end, as if nothing had happened; it is not asked to start anything again
-    assert.deepEqual(runtime.orchestration.inbox(lead.id).map((message) => [message.type, message.subject]), [['worker_done', 'Review loop approved: Add the parser']]);
-  });
-
-  test('closing the window in the ordinary way mid-build ends nothing: the build is picked up at the next start, by the same builder, and approved', async () => {
-    world.agents.Coder.onDispatch = [{ say: 'starting' }, { wait: 30000 }];
-    world.agents.Coder.onMail = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'built after the restart' } } }];
-    world.agents.Critic.onDispatch = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'fine', verdict: 'approved' } } }];
-    const first = await world.start();
-    const lead = value(await first.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir }));
-    const { loopId, runId } = value(first.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'write it', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string; runId: string };
-    await waitFor('the builder to be mid-reply', () => {
-      const [dispatch] = first.orchestration.listRunDispatches(runId);
-      return dispatch?.state === 'ready' && first.journal.listItems(dispatch.sessionId as string).length >= 2;
-    });
-    const [dispatch] = first.orchestration.listRunDispatches(runId);
-    // No rows are touched by hand here: this is what Relay itself leaves when the window closes
-    await first.shutdown();
-    const raw = new StoreCore({ path: world.storePath });
-    assert.deepEqual(
-      [raw.get<{ state: string }>('SELECT state FROM loops WHERE id = ?', loopId)?.state, raw.get<{ state: string }>('SELECT state FROM dispatches WHERE id = ?', dispatch.id)?.state, raw.get<{ state: string }>('SELECT state FROM turns WHERE session_id = ?', dispatch.sessionId)?.state, raw.get<{ n: number }>("SELECT COUNT(*) AS n FROM messages WHERE type <> 'dispatch'")?.n],
-      ['running', 'ready', 'running', 0],
-    );
-    raw.close();
-
-    world.continueAfterRestart = true;
-    const runtime: Runtime = await world.start();
-    await waitFor('the loop to finish', () => runtime.orchestration.getLoop(loopId)?.state !== 'running');
-    await runtime.reviewLoop.quiet();
-    await runtime.orchestrator.quiet();
-    await runtime.sessions.settled(lead.id);
-    assert.deepEqual([runtime.orchestration.getLoop(loopId)?.state, runtime.orchestration.getLoop(loopId)?.round], ['approved', 1]);
-    assert.deepEqual(runtime.orchestration.listRunDispatches(runId).map((attempt) => [attempt.agentName, attempt.state, attempt.id === dispatch.id]), [['Coder', 'succeeded', true], ['Critic', 'succeeded', false]]);
-    // The agent in charge hears once, of the approval: never of a stop or a failure it did not have
-    assert.deepEqual(runtime.orchestration.inbox(lead.id).map((message) => message.subject), ['Review loop approved: Add the parser']);
-  });
-
-  test('a restart after the reviewers approved does not set them to review the same thing again: what was left is finished', async () => {
-    world.agents.Coder.onDispatch = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'built' } } }];
-    world.agents.Critic.onDispatch = [{ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'fine', verdict: 'approved' } } }];
-    const first = await world.start();
-    const lead = value(await first.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir }));
-    const { loopId, runId } = value(first.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'write it', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string; runId: string };
-    await waitFor('the loop to be approved', () => first.orchestration.getLoop(loopId)?.state === 'approved');
-    await first.reviewLoop.quiet();
-    await first.orchestrator.quiet();
-    await first.sessions.settled(lead.id);
-    assert.equal((first.orchestration.getLoop(loopId)?.config.progress as { phase: string }).phase, 'accept');
-    const before = first.orchestration.listRunDispatches(runId).map((dispatch) => dispatch.id);
-    await first.shutdown();
-
-    for (const phase of ['accept', 'review']) {
-      // The rows as a host that died after the verdict but before the report would have left them: once
-      // with the progress as it is saved now, once as an older Relay saved it (still at "review")
-      const raw = new StoreCore({ path: world.storePath });
-      raw.run(`UPDATE loops SET state = 'running', ended_at = NULL, ended_reason = NULL, receipt_path = NULL, config_json = json_set(config_json, '$.progress.phase', ?) WHERE id = ?`, phase, loopId);
-      raw.run(`UPDATE runs SET state = 'active', ended_at = NULL WHERE id = ?`, runId);
-      raw.run(`DELETE FROM messages`);
-      raw.close();
-      world.continueAfterRestart = true;
-      const runtime: Runtime = await world.start();
-      await waitFor(`the loop to finish (${phase})`, () => runtime.orchestration.getLoop(loopId)?.state !== 'running');
-      await runtime.reviewLoop.quiet();
-      await runtime.orchestrator.quiet();
-      await runtime.sessions.settled(lead.id);
-      assert.equal(runtime.orchestration.getLoop(loopId)?.state, 'approved', phase);
-      // Nobody was started again, and the one verdict is still the only one
-      assert.deepEqual(runtime.orchestration.listRunDispatches(runId).map((dispatch) => dispatch.id), before, phase);
-      assert.deepEqual(runtime.orchestration.listReviews(runId).map((review) => [review.reviewerAgent, review.round, review.verdict]), [['Critic', 1, 'approved']], phase);
-      assert.deepEqual(runtime.orchestration.inbox(lead.id).map((message) => message.subject), ['Review loop approved: Add the parser'], phase);
-      await runtime.shutdown();
-    }
+    assert.deepEqual([runtime.orchestration.getLoop(loopId)?.state, runtime.orchestration.getLoop(loopId)?.endedReason], ['interrupted', 'host_restart']);
+    runtime.sliceRecords.sync();
+    const record = runtime.sliceRecords.forRun(runId);
+    assert.equal(record?.state, 'failed');
+    assert.match(record?.reason ?? '', /cut off when the window closed/);
+    // Nobody was started to resume it, and nobody is told to start a loop again
+    assert.ok(runtime.orchestration.inbox(lead.id).every((message) => !message.body.includes('review_loop_start')));
   });
 
   test('with carrying on turned off, a restart leaves the work cut off and waits for the user', async () => {
@@ -475,5 +383,37 @@ suite('Carrying on after a restart', function () {
     const third = world.open();
     await third.start();
     assert.equal(third.orchestration.inbox(lead.id).length, 1);
+  });
+});
+
+suite('A slice cut off on the old path is built by the pipeline', function () {
+  this.timeout(120000);
+  const w = pipelineWorld();
+
+  test('cut off with an older Relay\'s loop, tried again, it is built and merged by the pipeline', async () => {
+    await w.startOn();
+    const first = w.runtime;
+    const lead = (await first.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: w.repo }));
+    assert.equal(lead.ok, true);
+    const leadId = (lead as { ok: true; value: Session }).value.id;
+    const { runId } = (first.orchestrator.runCreate(leadId, { objective: 'build the parser', specPath: SPEC }) as { ok: true; value: { runId: string } }).value;
+    const loopId = first.orchestration.createLoop({ runId, callerSessionId: leadId, kind: 'review_loop', title: 'Add the parser', maxRounds: 3, config: {} }).id;
+    first.sliceRecords.sync();
+    await waitForSlow('its record', () => w.record()?.state === 'building');
+    await first.shutdown();
+    const raw = new StoreCore({ path: w.world.storePath });
+    raw.run(`UPDATE runs SET state = 'active', ended_at = NULL WHERE id = ?`, runId);
+    raw.run(`UPDATE loops SET state = 'running', ended_at = NULL, ended_reason = NULL WHERE id = ?`, loopId);
+    raw.close();
+    w.world.continueAfterRestart = true;
+    w.runtime = await w.world.start();
+    await w.runtime.newCore.settled();
+    w.runtime.sliceRecords.sync();
+    assert.equal(w.record()?.state, 'failed');
+    assert.equal((await w.runtime.request('slice.retry', { project: w.repo, specPath: SPEC })).ok, true);
+    await w.build();
+    await w.merged();
+    assert.equal(w.read('a.txt'), 'built\n');
+    assert.ok(w.kinds().includes('→merged'), w.kinds().join(' '));
   });
 });

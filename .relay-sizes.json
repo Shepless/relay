@@ -43,8 +43,6 @@
     "src/runtime/release/Releases.ts": 500,
     "src/runtime/release/recipe.ts": 402,
     "src/runtime/release/release.test.ts": 703,
-    "src/runtime/review/ReviewLoop.ts": 1139,
-    "src/runtime/review/reviewLoop.test.ts": 2097,
     "src/runtime/sessions/SessionManager.ts": 2198,
     "src/runtime/sessions/sessions.test.ts": 1501,
     "src/runtime/slices/Milestones.ts": 445,

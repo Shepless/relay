@@ -3,7 +3,6 @@ import * as assert from 'node:assert/strict';
 import { exec, execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { Session } from '../../shared/contracts/journal';
 import type { Plan } from '../../shared/contracts/plan';
 import type { SliceRecord } from '../../shared/contracts/slices';
 import { needKindOf, needsOf } from '../../shared/needs';
@@ -385,82 +384,6 @@ suite('Release is the last step, and pull-request mode', function () {
       signedIn: (yes) => (yes ? fs.rmSync(path.join(bin, 'signed-out'), { force: true }) : fs.writeFileSync(path.join(bin, 'signed-out'), '')),
     };
   };
-
-  test('pull-request mode: a slice that passed its tests and its check is pushed and put up with gh, and says "Pull request open"; merged there, it is merged here; nothing is asked of the owner', async () => {
-    const gh = fakeGh();
-    // (as in the app: the project's records are kept outside it, so Relay commits nothing of its own in the project
-    // and its main stays what its remote's is)
-    const records = path.join(fs.realpathSync(world.dir), 'records');
-    fs.mkdirSync(records, { recursive: true });
-    fs.copyFileSync(path.join(repo, '.relay', 'rules.md'), path.join(records, 'rules.md'));
-    git('rm', '-r', '-q', '--cached', '.relay');
-    fs.rmSync(path.join(repo, '.relay'), { recursive: true, force: true });
-    commit('The records are kept outside the project');
-    git('push', '-q', 'origin', 'main');
-    useRecordsRoot((project) => (project === repo ? records : path.join(project, '.relay')));
-    world.pullRequests = true;
-    world.milestones = [{ key: 'first', title: 'First things', slices: [A], titles: { [A]: 'Add the sum' } }];
-    world.slicePlan = () => ({ title: 'Add the sum', outcome: 'Two numbers can be added.', lanes: [], reviewers: ['Critic'] });
-    runtime = await world.start();
-    // (the loop's builder and reviewer report the way the loop reads them)
-    const report = (extra: Record<string, unknown>) => ({ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'done', ...extra } } });
-    world.agents.Coder.onDispatch = [{ write: { path: 'built-$dispatch.txt', text: 'built\n' } }, report({ doesNow: 'the sum of two numbers is shown' })];
-    world.agents.Critic.onDispatch = [report({ verdict: 'approved' })];
-    // (this one reads the review loop's own landing, so it is still built through the loop)
-    const lead: Session = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: repo }));
-    const { runId } = value(runtime.reviewLoop.start(lead.id, { title: 'Add the sum', spec: 'Write it', builder: 'Coder', reviewers: [{ agent: 'Critic' }], specPath: A })) as { runId: string };
-    await waitFor('its pull request to be opened', () => runtime.pullRequests.of(runId)?.state === 'open');
-    // Its branch is on the remote, and the request says what was asked, what it does now, its proof and its files
-    const pr = runtime.pullRequests.of(runId);
-    assert.deepEqual([pr?.number, pr?.url], [7, 'https://github.com/owner/project/pull/7']);
-    assert.ok(there('branch', '--list', '--format=%(refname:short)').trim().split('\n').includes(pr?.branch ?? 'x'), 'its branch was pushed');
-    const created = gh.calls().find((call) => call.startsWith('pr create')) ?? '';
-    assert.match(created, new RegExp(`^pr create --head ${pr?.branch} --title Add the sum --body ## What was asked`));
-    const { body } = await runtime.pullRequests.body(runId, repo);
-    assert.match(body, /^## What was asked\n\nTwo numbers can be added\.\n\n## What it does now\n\nthe sum of two numbers is shown\n\n## Proof\n\n.+\n\n## Files\n\n- `built-[\w$-]+\.txt`$/);
-    assert.doesNotMatch(body, /Generated with/, 'the project\'s history does not ask for that line');
-    // The slice waits, merged nowhere, and on nobody: it says "Pull request open"
-    const view = runtime.sliceRecords.view(slice(A) as SliceRecord);
-    assert.deepEqual([view.state, view.pullRequest, runtime.orchestration.landedAt(runId)], ['merging', { number: 7, url: 'https://github.com/owner/project/pull/7', state: 'open' }, null]);
-    assert.equal(fs.readdirSync(repo).some((name) => name.startsWith('built-')), false, 'nothing is in the project yet');
-    assert.deepEqual(value((await runtime.request('dashboard.get', {})) as Outcome<{ needsYou: unknown[] }>).needsYou, []);
-    // Looked at while it is open: nothing changes. Merged there: the slice is merged, and the folder has its work
-    await runtime.pullRequests.check();
-    assert.equal(slice(A)?.state, 'merging');
-    // (merged on the remote as a host does it: its branch squashed onto the remote's main, by somebody else's clone)
-    const host = path.join(fs.realpathSync(world.dir), 'host');
-    execFileSync('git', ['clone', '-q', remote, host]);
-    const atHost = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Host', '-c', 'user.email=host@localhost', ...args], { cwd: host, encoding: 'utf8' }).trim();
-    atHost('merge', '-q', '--squash', `origin/${pr?.branch}`);
-    atHost('commit', '-q', '-m', 'Add the sum (#7)');
-    atHost('push', '-q', 'origin', 'main');
-    const oid = atHost('rev-parse', 'HEAD');
-    gh.set(JSON.stringify({ state: 'MERGED', mergedAt: '2026-11-29T20:00:00Z', mergeCommit: { oid } }));
-    // The owner is in the middle of something in the folder: nothing of theirs is written over, and why is said, on the slice and in a note
-    write('a.txt', 'being edited\n');
-    await runtime.pullRequests.check();
-    await waitFor('the slice to say why it is not in', () => slice(A)?.state === 'failed');
-    const why = 'Its pull request was merged on the remote, but the project folder has changes that are not committed (a.txt), so Relay did not bring it up to date: it never writes over them.';
-    assert.equal(runtime.orchestration.landingOf(runId)?.text, why);
-    assert.deepEqual(runtime.projectChats.notes(repo).filter((note) => note.id.startsWith('pr-not-in:')).map((note) => [note.text, note.state, note.actions]), [[`"Add the sum": ${why}`, 'done', []]]);
-    assert.equal(fs.readFileSync(path.join(repo, 'a.txt'), 'utf8'), 'being edited\n');
-    // Put back, and tried again: the folder is moved forward to the remote's commit, and the slice is merged AT it;
-    // its branch is not merged here a second time, so the project's main is exactly its remote's
-    git('checkout', '-q', '--', 'a.txt');
-    value((await runtime.request('slice.retry', { project: repo, specPath: A })) as Outcome<unknown>);
-    await waitFor('the slice to be merged', () => {
-      // (said at once, with why, should it not go in this time either)
-      const held = slice(A)?.state === 'failed' ? runtime.orchestration.landingOf(runId)?.text : undefined;
-      assert.equal(held, undefined, `it was not merged: ${held} (${git('status', '--short').trim()}; ${git('log', '--oneline', '-5').trim()})`);
-      return slice(A)?.state === 'done';
-    });
-    assert.deepEqual([runtime.pullRequests.of(runId)?.state, runtime.pullRequests.of(runId)?.mergeCommit], ['merged', oid]);
-    assert.equal(fs.readdirSync(repo).some((name) => name.startsWith('built-')), true);
-    assert.equal(git('rev-parse', 'HEAD').trim(), oid);
-    assert.equal(git('rev-parse', 'HEAD').trim(), there('rev-parse', 'main').trim());
-    assert.equal(runtime.sliceRecords.view(slice(A) as SliceRecord).mergeCommit, oid.slice(0, 7));
-    assert.ok(gh.calls().some((call) => call === 'pr view 7 --json state,mergedAt,mergeCommit'));
-  });
 
   test('pull-request mode: closed without being merged, the slice says so, and offers to build it again or drop it; the "Generated with" line only where the project\'s history asks for it; it cannot be turned on without gh, signed in', async () => {
     // (a project whose own history ends with the line: its pull requests end with it too)

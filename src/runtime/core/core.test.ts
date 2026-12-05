@@ -9,18 +9,7 @@ import { useRecordsRoot } from '../records';
 import type { Runtime } from '../Runtime';
 import type { Outcome } from '../store/StoreCore';
 import { ScriptedCommands, TestWorld } from '../testing/harness';
-import { OUTSIDE_SUBJECT } from './folder';
 import { stepsNamed, watchFolder } from './seal';
-
-async function waitFor(what: string, check: () => boolean, ms = 20000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > deadline) {
-      assert.fail(`timed out waiting for ${what}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 15));
-  }
-}
 
 const script = (...steps: Record<string, unknown>[]) => JSON.stringify({ steps });
 const report = (extra: Record<string, unknown> = {}) => ({ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'done', ...extra } } });
@@ -42,13 +31,6 @@ suite('The new core: a project it is on for', function () {
   };
   const read = (file: string) => fs.readFileSync(path.join(repo, file), 'utf8');
   const open = async (agentName = 'Lead'): Promise<Session> => value(await runtime.sessions.open({ agentName, runnerKind: 'generic', cwd: repo }));
-  const build = async (lead: Session) => {
-    const started = value(runtime.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })) as { loopId: string; runId: string };
-    await waitFor('the build to end', () => runtime.orchestration.getLoop(started.loopId)?.state !== 'running');
-    assert.equal(runtime.orchestration.getLoop(started.loopId)?.state, 'approved');
-    return started.runId;
-  };
-  const subjects = () => git('log', '--format=%s', 'main').split('\n');
   /** The engine with the new core on for the project, and its baseline run. */
   const startOn = async (results: { code: number | null; tail?: string }[] = [{ code: 0 }]) => {
     commands = new ScriptedCommands(results);
@@ -120,124 +102,6 @@ suite('The new core: a project it is on for', function () {
     await runtime.newCore.settled();
     assert.equal(runtime.newCore.on(repo), true);
     assert.equal(runtime.newCore.baselineOf(repo)?.state, 'passed');
-  });
-
-  test('a slice is built in its copy and merged as one commit; what was changed in the folder outside Relay is committed first and said after', async () => {
-    await startOn();
-    const lead = await open();
-    const runId = await build(lead);
-    assert.equal(read('a.txt'), 'original\n', 'nothing reached the project folder while it was built');
-    fs.writeFileSync(path.join(repo, 'b.txt'), 'b, by another tool\n');
-    fs.writeFileSync(path.join(repo, 'new.txt'), 'never added\n');
-    const landed = await runtime.land(runId);
-    assert.equal(landed.state, 'added', JSON.stringify(landed));
-    assert.deepEqual(landed.files, ['a.txt']);
-    assert.equal(landed.into, 'main');
-    assert.deepEqual(subjects(), ['feat: add the parser', OUTSIDE_SUBJECT, 'start']);
-    assert.equal(git('log', '-1', '--format=%P').split(' ').length, 1, 'one plain commit for the slice');
-    assert.equal(git('rev-parse', '--short=7', 'HEAD'), landed.commit);
-    assert.match(read('a.txt'), /^built by /);
-    assert.equal(read('b.txt'), 'b, by another tool\n');
-    assert.equal(git('status', '--porcelain', '--untracked-files=all'), '');
-    // The tests ran on the merged result, in Relay's merge copy, not in the project folder
-    const merge = commands.calls.at(-1);
-    assert.equal(merge?.command, 'npm test');
-    assert.match(merge?.cwd ?? '', /worktrees.*\/merge$/);
-    assert.equal(commands.calls.some((call) => call.cwd === repo), false, 'nothing is ever run in the project folder');
-    // Said afterwards, for the Project page's quiet line and the Git page
-    const said = runtime.newCore.view(repo)?.outside ?? [];
-    assert.equal(said.length, 1);
-    assert.equal(said[0].text, `2 files were changed outside Relay; they were committed as ${git('rev-parse', '--short=7', 'HEAD^')}`);
-    assert.deepEqual(said[0].files, ['b.txt', 'new.txt']);
-    // Its copy and its branch are gone, and nothing of the merge is left in the project's git
-    assert.equal(runtime.worktrees?.list().filter((copy) => copy.state === 'ready').length, 0);
-    assert.equal(git('branch', '--list', 'relay/*', 'slice/*'), '');
-    await waitFor('the merge to be forgotten', () => git('for-each-ref', 'refs/relay/merged', 'refs/relay/moving') === '');
-    assert.notEqual(runtime.orchestration.landedAt(runId), null);
-  });
-
-  test('a clash with what is in the project goes to the slice\'s builder, in its copy; the owner is asked nothing', async () => {
-    await startOn();
-    const lead = await open();
-    const runId = await build(lead);
-    fs.writeFileSync(path.join(repo, 'a.txt'), 'changed outside Relay\n');
-    const landed = await runtime.land(runId);
-    assert.equal(landed.state, 'added', JSON.stringify(landed));
-    assert.deepEqual(subjects(), ['feat: add the parser', OUTSIDE_SUBJECT, 'start']);
-    assert.match(read('a.txt'), /^built by /, 'as its builder settled it');
-    assert.equal(git('status', '--porcelain'), '');
-    const tasks = runtime.orchestration.listTasks(runId).map((task) => task.title);
-    assert.equal(tasks.some((title) => title.startsWith('Settle a clash')), true, JSON.stringify(tasks));
-    assert.deepEqual(runtime.journal.listItems(lead.id).filter((item) => item.kind === 'question'), [], 'nothing was asked');
-  });
-
-  test('tests that fail on the merged result go back to the builder with the output; the folder moves only once they pass', async () => {
-    // (the baseline's run, the build's own run in its copy, then the merged result after main moves: fails, and passes after the fix)
-    await startOn([{ code: 0 }, { code: 0 }, { code: 1, tail: '1 failing\n' }, { code: 0 }]);
-    const lead = await open();
-    const runId = await build(lead);
-    fs.writeFileSync(path.join(repo, 'other.txt'), 'moved main\n');
-    git('add', 'other.txt');
-    git('commit', '-q', '-m', 'main moved');
-    const landed = await runtime.land(runId);
-    assert.equal(landed.state, 'added', JSON.stringify(landed));
-    assert.equal(commands.calls.length, 4);
-    assert.deepEqual(subjects(), ['feat: add the parser', 'main moved', 'start']);
-    assert.equal(runtime.orchestration.listTasks(runId).some((task) => task.title.startsWith('Fix a failure')), true);
-  });
-
-  test('tests that keep failing on the merged result: said with the output and what was tried, and the folder is untouched', async () => {
-    await startOn([{ code: 0 }, { code: 0 }, { code: 1, tail: '1 failing\n' }]);
-    const lead = await open();
-    const runId = await build(lead);
-    fs.writeFileSync(path.join(repo, 'other.txt'), 'moved main\n');
-    git('add', 'other.txt');
-    git('commit', '-q', '-m', 'main moved');
-    const landed = await runtime.land(runId);
-    assert.equal(landed.state, 'tests_failed', JSON.stringify(landed));
-    assert.equal(landed.text, '1 failing\n');
-    assert.equal(landed.tried?.length, 2);
-    assert.deepEqual(subjects(), ['main moved', 'start']);
-    assert.equal(read('a.txt'), 'original\n');
-    assert.equal(git('status', '--porcelain'), '');
-  });
-
-  test('tests that cannot even start on the merged result are the recipe\'s fault, not the slice\'s: its work is kept, nobody is asked to fix it, and the baseline is run again', async () => {
-    await startOn([{ code: 0 }, { code: 0 }, { code: 127, tail: 'sh: npm: command not found\n' }]);
-    const lead = await open();
-    const runId = await build(lead);
-    fs.writeFileSync(path.join(repo, 'other.txt'), 'moved main\n');
-    git('add', 'other.txt');
-    git('commit', '-q', '-m', 'main moved');
-    const landed = await runtime.land(runId);
-    assert.equal(landed.state, 'blocked', JSON.stringify(landed));
-    assert.equal(landed.text, "The project's tests could not be run on the merged result: `npm test` could not start in a fresh copy. The slice's work is kept; it is merged once the project's tests run again.");
-    assert.deepEqual(subjects(), ['main moved', 'start']);
-    assert.equal(runtime.orchestration.listTasks(runId).some((task) => task.title.startsWith('Fix a failure')), false, 'the builder is not sent to fix what is not its fault');
-    assert.equal(runtime.worktrees?.list().filter((copy) => copy.state === 'ready').length, 1, 'its copy, with its work, is kept');
-    await runtime.newCore.settled();
-    assert.equal(runtime.newCore.baselineOf(repo)?.state, 'failed');
-    assert.deepEqual(runtime.newCore.baselineOf(repo)?.missing, ['Its tests do not pass in a fresh copy: `npm test` could not start on this computer.']);
-    assert.match(runtime.newCore.holds(repo, 'x.md') ?? '', /^Nothing is built in this project until/);
-  });
-
-  test('the project\'s hooks do not run for anything Relay commits, in the copy or in the folder; its rule for commit messages is only ever asked about a message, on a file of the message alone, and stops nothing', async () => {
-    const ran = path.join(world.dir, 'hook-ran');
-    for (const hook of ['pre-commit', 'commit-msg', 'post-checkout', 'post-merge']) {
-      fs.writeFileSync(path.join(repo, '.git', 'hooks', hook), `#!/bin/sh\necho ${hook} "$1" >> "${ran}"\nexit 1\n`);
-      fs.chmodSync(path.join(repo, '.git', 'hooks', hook), 0o755);
-    }
-    await startOn();
-    assert.deepEqual(runtime.newCore.baselineOf(repo)?.hooks, ['commit-msg', 'post-checkout', 'post-merge', 'pre-commit'], 'the baseline says which hooks Relay skips');
-    const lead = await open();
-    const runId = await build(lead);
-    fs.writeFileSync(path.join(repo, 'b.txt'), 'b, outside\n');
-    const landed = await runtime.land(runId);
-    assert.equal(landed.state, 'added', JSON.stringify(landed));
-    // (a commit of git's own would have given the hook `.git/COMMIT_EDITMSG`, and run pre-commit before it)
-    const lines = fs.readFileSync(ran, 'utf8').trim().split('\n');
-    assert.ok(lines.every((line) => /^commit-msg \S*relay-msg-[^/]+\/COMMIT_EDITMSG$/.test(line)), `hooks ran: ${lines.join(' | ')}`);
-    assert.deepEqual(subjects().slice(0, 2), ['feat: add the parser', OUTSIDE_SUBJECT], 'refused by a rule that takes nothing, and committed all the same');
   });
 
   test('a chat in the project folder only looks there: a change it asks for is refused, and a file its steps changed anyway is put back', async () => {

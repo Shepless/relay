@@ -51,7 +51,6 @@ import type { TestSlots } from './core/testSlots';
 import { heldToBuild, outsideSaid, putRightSaid } from '../shared/core';
 import { resolveProjectCheck, withCheckCommand } from './checks/projectCheck';
 import { Receipts } from './receipts/Receipts';
-import { ReviewLoop, type ReviewLoopDeps } from './review/ReviewLoop';
 import type { Run } from '../shared/contracts/orchestration';
 import { SliceRuns } from './slices/SliceRuns';
 import { FullRuns } from './checks/FullRuns';
@@ -142,8 +141,13 @@ export interface RuntimeDeps {
   clientInfo?: { name: string; version: string };
   /** The knowledge packs that concern a session's agent (brief, section 12). */
   knowledgeFor?(session: Session): KnowledgePack[];
-  /** A slice's acceptance items and the ruling on a verifier's claims about them (see `ReviewLoopDeps.acceptance`). */
-  acceptance?: ReviewLoopDeps['acceptance'];
+  /** A slice's acceptance items and the ruling on a verifier's claims about them. */
+  acceptance?: {
+    /** The spec's acceptance items, with the fingerprint of the spec they belong to; undefined when the spec has none. */
+    items(input: { root: string; specPath: string }): { spec: string; items: { n: number; text: string; /** Its id, which stays the same while its words are edited. */ id?: string; /** The kind of proof it asks for, in words ("tests"), when it names one. */ proof?: string }[] } | undefined;
+    /** The tasks of the spec's plan, in order, when it lists any. */
+    tasks?(input: { root: string; specPath: string }): string[];
+  };
   /** Writes an accepted suggestion to the knowledge files. Returns what went wrong, or null. */
   applyProposal?(proposal: Proposal): Promise<string | null>;
   /** The projects open in the window (their main folders), whose `.relay/` Relay keeps committed. */
@@ -263,7 +267,6 @@ export class Runtime {
   readonly planRows: PlanRows;
   readonly newCore: NewCore;
   readonly receipts: Receipts;
-  readonly reviewLoop: ReviewLoop;
   /** The new core's slice pipeline (docs/plans/relay-core.md, rule 3). */
   readonly pipeline: Pipeline;
   readonly upkeep: Upkeep;
@@ -921,38 +924,6 @@ export class Runtime {
     };
     this.receipts = new Receipts({ store: this.orchestration, journal: this.journal, worktrees: this.worktrees, changes: this.changes, git: gitRunner, clock, log, stalePacks: deps.stalePacks });
     this.upkeep = new Upkeep({ journal: this.journal, sessions: this.sessions, changes: this.changes, worktrees: this.worktrees, log, agents: () => deps.agents?.() ?? [], host: deps.knowledgeUpkeep, guarded: (sessionId) => this.guarded(sessionId), sealed: (folder) => this.newCore.on(folder), retryMs: deps.timing?.upkeepRetryMs });
-    this.reviewLoop = new ReviewLoop({
-      settled: (sessionId) => this.sessions.settled(sessionId),
-      acceptance: deps.acceptance,
-      sliceTaken: ({ caller, specPath, runId }) => {
-        const project = this.journal.getSession(caller)?.cwd;
-        const record = project ? this.sliceRecords.get(project, specPath) : undefined;
-        const underWay = record && ['building', 'checking', 'reviewing', 'merging'].includes(record.state);
-        // (its own job carrying on, a fix round or a build started for it by Relay, is not a second build)
-        return underWay && record.runId && record.runId !== runId ? `this slice is already being built (run ${record.runId}), started from the Roadmap or another chat. Do not build it again: wait for that build, which reports in its own chat` : undefined;
-      },
-      onRuled: (run, ruling, stamp) => {
-        const project = this.journal.getSession(run.coordinatorSessionId)?.cwd;
-        const items = run.specPath && project ? (this.acceptanceItems?.({ root: this.sliceRecords.ofRun(run.id)?.project ?? project, specPath: run.specPath })?.items ?? []) : [];
-        this.sliceRecords.ruled(run.id, ruling, (n) => items.find((item) => item.n === n)?.id ?? `c${n}`, stamp);
-      },
-      onCovered: (run, covered, stamp) => {
-        const project = this.journal.getSession(run.coordinatorSessionId)?.cwd;
-        const items = run.specPath && project ? (this.acceptanceItems?.({ root: this.sliceRecords.ofRun(run.id)?.project ?? project, specPath: run.specPath })?.items ?? []) : [];
-        this.sliceRecords.covered(run.id, covered.map((row) => ({ checkId: items.find((item) => item.n === row.n)?.id ?? `c${row.n}`, text: `Covered by \`${row.test}\` (${row.reused ? 'reused' : 'new'}): passed in Relay's run.`, files: [row.file] })), stamp);
-      },
-      store: this.orchestration,
-      journal: this.journal,
-      orchestrator: this.orchestrator,
-      checks: this.checks,
-      changes: this.changes,
-      receipts: this.receipts,
-      worktrees: this.worktrees,
-      log,
-      requiredReviewersFor: deps.requiredReviewersFor,
-      riskRules: deps.riskRules,
-      onTier: (run, tier) => void this.sliceRecords.tiered(run.id, tier),
-    });
     this.sliceRecords = new SliceRecords({
       core: this.core,
       store: this.orchestration,
@@ -1115,12 +1086,11 @@ export class Runtime {
       log,
       keptCopy: (worktreeId) => this.worktrees?.get(worktreeId)?.state === 'ready',
       handOver: (worktreeId, runId) => this.worktrees?.handOver(worktreeId, runId),
-      // (a project on the new core: the slice's life is the six-state pipeline; any other is built, checked and reviewed as before)
-      pipeline: (caller, input) => (this.newCore.on(this.journal.getSession(caller)?.cwd) && input.runId && input.specPath ? this.pipeline.begin(caller, { runId: input.runId, title: input.title, spec: input.spec, builder: input.builder, reviewers: input.reviewers, lanes: input.lanes, specPath: input.specPath }) : this.reviewLoop.start(caller, input)),
+      // (the slice's life is the six-state pipeline)
+      pipeline: (caller, input) => this.pipeline.begin(caller, { runId: input.runId, title: input.title, spec: input.spec, builder: input.builder, reviewers: input.reviewers, lanes: input.lanes, specPath: input.specPath }),
       planOf: (cwd, specPath) => deps.slicePlan?.(cwd, specPath),
       // (no baseline, no builds: the new core's rule 4)
       held: (cwd, specPath) => this.newCore.holds(cwd, specPath),
-      quietLead: (cwd) => this.newCore.on(cwd),
     });
     /** The project a session belongs to: the checkout its worktree came from, else its own folder. */
     const projectOf = (session: Session): string => (session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined) ?? session.cwd ?? process.cwd();
@@ -4125,14 +4095,13 @@ export class Runtime {
   }
 
   /**
-   * What was under way when Relay last stopped is carried on, or ended where it cannot be (engine start). A build,
-   * check and review that was under way is picked up from its saved progress (it starts waiting on its tasks again
-   * before their chats are continued); one that cannot be is ended.
+   * What was under way when Relay last stopped is carried on, or ended where it cannot be (engine start). A loop an
+   * older Relay left running is ended.
    */
   private async carryOnAfterRestart(): Promise<void> {
     this.rewatchConsults();
-    const running = this.orchestration.lastRecovery.loops;
-    const cut = running.filter((loopId) => !(this.carryOn && this.reviewLoop.resume(loopId)));
+    // (a loop an older Relay left running is ended: slices are built by the pipeline alone)
+    const cut = this.orchestration.lastRecovery.loops;
     for (const loopId of cut) {
       this.orchestration.endLoop(loopId, 'interrupted', { reason: 'host_restart' });
     }
@@ -4171,9 +4140,8 @@ export class Runtime {
   /**
    * Carries on after a restart that cut work off (the owner's decision of 2026-11-19): each chat that
    * was working is continued with its memory and told to pick up where it left off; chats that were
-   * idle may be started again by mail. A build, check and review is picked up from its saved progress
-   * with the same builder and reviewers; only one that cannot be picked up is handed back to its
-   * coordinator to start again, and its workers are then not continued.
+   * idle may be started again by mail. A loop an older Relay left running is ended and its slice shows
+   * as failed, to be tried again on the pipeline; its workers are then not continued.
    */
   private async continueAfterRestart(cutLoops: string[]): Promise<void> {
     const { interrupted, closed } = this.journal.lastRecovery;
@@ -4409,7 +4377,6 @@ export class Runtime {
     // Work under way is not ended, it is left exactly as it stands: the loops and workflows stop
     // driving, the runners are ended without a word written, and the next start carries everything
     // on as it does after a crash. Nothing here may read as "the user stopped it" or "it failed".
-    this.reviewLoop.stopDriving();
     this.checks.cancelWaiting();
     this.commands.abortAll?.();
     await this.sessions.freezeAll();

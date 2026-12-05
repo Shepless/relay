@@ -3,7 +3,6 @@ import * as assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { Session } from '../../shared/contracts/journal';
 import { needsOf } from '../../shared/needs';
 import type { Plan } from '../../shared/contracts/plan';
 import type { CommandRunner } from '../commands/CommandRunner';
@@ -128,20 +127,8 @@ suite('The full test run and its budget; a project with no tests', function () {
     assert.equal(filed.length, 1);
   });
 
-  test('a project with no tests: the one-time offer to set them up is a need of its own (a suggestion); its slices are not proven by tests, and checked at least as normal', async () => {
+  test('a project with no tests: the one-time offer to set them up is a note from Relay, no need of the owner', async () => {
     fs.writeFileSync(path.join(repo, '.relay', 'rules.md'), '# Rules\n\ncheck-command: none\n');
-    runtime = await world.start();
-    // (its notProven view is the review loop's own, so this one is built through the loop)
-    const report = (extra: Record<string, unknown> = {}) => ({ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'done', ...extra } } });
-    world.agents.Coder.onDispatch = [{ write: { path: 'a.txt', text: 'built by $dispatch\n' } }, report({ files: ['a.txt'] })];
-    world.agents.Critic.onDispatch = [report({ verdict: 'approved' })];
-    const lead: Session = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: repo }));
-    const spec = '.relay/milestones/v1/parser.md';
-    const { loopId } = value(runtime.reviewLoop.start(lead.id, { title: 'Add the parser', spec: 'Write a.txt', builder: 'Coder', reviewers: [{ agent: 'Critic' }], specPath: spec })) as { loopId: string };
-    await waitFor('the loop', () => runtime.orchestration.getLoop(loopId)?.state !== 'running');
-    // (one file, one line, but with no tests to prove it: a normal check, never the quick one)
-    assert.equal(runtime.orchestration.getLoop(loopId)?.config.tier, 'normal');
-    await waitFor('its record', () => runtime.sliceRecords.view(runtime.sliceRecords.get(repo, spec) as never).notProven === true);
     // The offer to have tests set up is a note from Relay in the project's chat: it is no need of the owner's, offered or not
     const plan = { milestones: [], offerTests: true } as unknown as Plan;
     assert.deepEqual(needsOf(plan, undefined), []);

@@ -5,8 +5,21 @@ import type { Orchestrator } from '../orchestration/Orchestrator';
 import type { SessionManager } from '../sessions/SessionManager';
 import type { OrchestrationStore } from '../store/OrchestrationStore';
 import { recordPath } from '../records';
-import type { ReviewLoopInput } from '../review/ReviewLoop';
 import { ok, refuse, type Outcome, type RuntimeLog } from '../store/StoreCore';
+
+/** What starts a slice's build on the pipeline. */
+export interface SliceStartInput {
+  /** The run of the caller's the build works in. */
+  runId: string;
+  title: string;
+  /** The whole build task: what to change, where, the limits, and what proves it done. */
+  spec: string;
+  builder: string;
+  reviewers: { agent: string; shard?: string }[];
+  /** The paths the build may change; changes elsewhere are listed apart in the receipt. */
+  lanes?: string[];
+  specPath: string;
+}
 
 /**
  * Slice runs (brief, section 10.4; stage 4, D.1): starting a roadmap slice opens the chat of the agent in charge,
@@ -27,18 +40,12 @@ export class SliceRuns {
       keptCopy?(worktreeId: string): boolean;
       /** The copy is handed to the new build's job. */
       handOver?(worktreeId: string, runId: string): void;
-      /** Starts the pipeline on the run (ReviewLoop.start). */
-      pipeline(caller: string, input: ReviewLoopInput): Outcome<Record<string, unknown>>;
+      /** Starts the pipeline on the run (Pipeline.begin). */
+      pipeline(caller: string, input: SliceStartInput): Outcome<Record<string, unknown>>;
       /** What the slice's plan says of how it is built: the paths it may change, and the reviewers the Lead named in it. */
       planOf?(cwd: string, specPath: string): { title?: string; lanes: string[]; reviewers: string[] } | undefined;
       /** Why a slice of this project does not start, in plain words (the new core: no baseline, no builds); undefined when it may. */
       held?(cwd: string, specPath: string): string | undefined;
-      /**
-       * The project is on the new core: its pipeline gives every step itself, so the chat in charge of the build is
-       * written with its agent not started (`openClosed`). It starts only when something needs it: a re-plan, or a
-       * question its builder asks it.
-       */
-      quietLead?(cwd: string): boolean;
     },
   ) {}
 
@@ -76,11 +83,8 @@ export class SliceRuns {
     }
     // Looked up before this run exists, so it is never its own "earlier run"
     const previous = this.previousFailure(input.specPath);
-    const opened = this.deps.quietLead?.(input.cwd) ? ok(this.deps.sessions.openClosed({ agentName: agent.name, runnerKind: agent.runnerKind, cwd: input.cwd })) : await this.deps.sessions.open({ agentName: agent.name, runnerKind: agent.runnerKind, cwd: input.cwd });
-    if (!opened.ok) {
-      return opened;
-    }
-    const created = this.deps.orchestrator.runCreate(opened.value.id, { objective: `Build the slice ${input.specPath}`, specPath: input.specPath });
+    const opened = this.deps.sessions.openClosed({ agentName: agent.name, runnerKind: agent.runnerKind, cwd: input.cwd });
+    const created = this.deps.orchestrator.runCreate(opened.id, { objective: `Build the slice ${input.specPath}`, specPath: input.specPath });
     if (!created.ok) {
       return created;
     }
@@ -100,14 +104,14 @@ export class SliceRuns {
       `Build the roadmap slice whose plan is at ${recordPath(input.cwd, input.specPath)}. Read the plan first. You work in a copy of the project of the job's own, so nothing else is disturbed.`,
       ...(kept ? ['', `The last build of this slice (${previous?.run.id}) was stopped part-way, by the owner or by Relay restarting. Its work so far is kept, and this build works in the same copy: carry on from what is there, do not start again.`] : previous ? ['', ...previous.lines] : []),
     ].join('\n');
-    const started = this.deps.pipeline(opened.value.id, { runId, title: plan?.title || titleOf(input.specPath), spec: task, builder, reviewers: (plan?.reviewers ?? []).map((reviewer) => ({ agent: reviewer })), lanes: plan?.lanes.length ? plan.lanes : undefined, specPath: input.specPath, byRelay: true });
+    const started = this.deps.pipeline(opened.id, { runId, title: plan?.title || titleOf(input.specPath), spec: task, builder, reviewers: (plan?.reviewers ?? []).map((reviewer) => ({ agent: reviewer })), lanes: plan?.lanes.length ? plan.lanes : undefined, specPath: input.specPath });
     if (!started.ok) {
       // (nothing was built: the job is closed, so the slice says why instead of waiting on it)
       this.deps.store.setRunState(runId, 'failed');
       return started;
     }
     this.deps.log.info('slice.started', { runId, restart: !!previous });
-    return ok({ session: opened.value, runId });
+    return ok({ session: opened, runId });
   }
 }
 

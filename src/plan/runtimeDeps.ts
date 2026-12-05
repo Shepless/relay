@@ -11,7 +11,6 @@ import type { Runtime, RuntimeDeps } from '../runtime/Runtime';
 import type { RuntimeLog } from '../runtime/store/StoreCore';
 import { CHECK_KIND_WORD, loadWorkspaceRoadmap, readSliceSpec } from '../roadmap/Roadmap';
 import { directLaunch } from '../config/directLaunch';
-import { acceptanceItems, checkAcceptance, parseAcceptanceClaims } from '../roadmap/Verification';
 import { DEFAULTS, type ModelTier, type ModelTiersConfig, type readSettings } from '../shared/settings';
 import { areaOwners, areasOf, everyoneAreas, projectAreas, rulesForAgents } from '../team/AgentKnowledge';
 import { appendNote, createArea } from '../team/Knowledge';
@@ -273,16 +272,8 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
           const spec = readSliceSpec(root, specPath);
           return typeof spec === 'string' ? [] : spec.tasks.map((task) => task.text);
         },
-        rule: ({ root, folder, specPath, reply, checkPassed }) => {
-          const spec = readSliceSpec(root, specPath);
-          if (typeof spec === 'string') {
-            return undefined;
-          }
-          const results = checkAcceptance({ items: acceptanceItems(spec), claims: parseAcceptanceClaims(reply), checkPassed, pathExists: (relative) => fs.existsSync(path.join(folder, relative)) });
-          return { spec: spec.bodyHash, verifier: '', results };
-        },
       },
-      // How a slice's plan says it is built (`slicePlanOf`): asked by whatever builds it, the old loop and the new core's pipeline alike
+      // How a slice's plan says it is built (`slicePlanOf`): asked by the pipeline that builds it
       slicePlan: slicePlanOf,
       // (no workflow files are read: the slice pipeline is the only workflow, docs/plans/relay-core.md decision 7)
       knowledgeUpkeep: upkeepHost,

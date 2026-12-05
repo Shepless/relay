@@ -244,7 +244,7 @@ export class Orchestrator {
       const loop = store.getLoop(loopId);
       const run = loop && store.getRun(loop.runId);
       if (loop && run) {
-        this.send({ runId: run.id, from: 'relay', to: loop.callerSessionId, type: 'escalation', subject: `Cut off by a restart: ${loop.title}`, body: `Relay was restarted while this was being built, checked and reviewed (try ${loop.round} of ${loop.maxRounds}). The files changed so far are kept in the job's folder. Start it again with review_loop_start, giving run ${run.id}, and say in the task that work may already be partly done.`, payload: { loopId, reason: 'interrupted' } });
+        this.send({ runId: run.id, from: 'relay', to: loop.callerSessionId, type: 'escalation', subject: `Cut off by a restart: ${loop.title}`, body: `Relay was restarted while this was being built, checked and reviewed (try ${loop.round} of ${loop.maxRounds}). The files changed so far are kept in the job's folder, and the slice shows as failed: Try again builds it again on the pipeline; the earlier work stays in that folder.`, payload: { loopId, reason: 'interrupted' } });
       }
     }
     for (const run of store.listRuns().filter((candidate) => candidate.state === 'active')) {
