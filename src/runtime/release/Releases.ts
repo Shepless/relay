@@ -1,6 +1,7 @@
 import { SIDE_REQUESTS } from '../../shared/contracts/slices';
 import type { MilestoneRelease } from '../../shared/contracts/plan';
 import type { CommandRunner } from '../commands/CommandRunner';
+import { cleanOldImages } from './imageCleanup';
 import { milestoneAllMerged } from '../core/sliceLog';
 import type { GitRunner } from '../git/Git';
 import type { RoadmapMilestone } from '../slices/Milestones';
@@ -375,7 +376,7 @@ export class Releases {
         const buildStart = releaseStart;
         const buildRan = await this.deps.commands.run({
           cwd: project,
-          command: registryBuildCommand(saved, version),
+          command: registryBuildCommand(saved, version, project),
           timeoutMs: RELEASE_MS,
           tailChars: 6000,
           env: releaseEnv,
@@ -421,13 +422,12 @@ export class Releases {
         logPhase('git', true, gitMs);
 
         // 3. Push the already-built versioned & :latest tags to the local registry.
-        const pushStart = gitEnd;
         const pushRan = await this.deps.commands.run({ cwd: project, command: registryPushCommand(saved, version), timeoutMs: RELEASE_MS, tailChars: 6000, env: releaseEnv });
-        const pushEnd = now();
-        const pushMs = Math.max(0, pushEnd - pushStart);
+        const pushEnd = now(), pushMs = Math.max(0, pushEnd - gitEnd);
         logPhase('push', pushRan.code === 0, pushMs);
         const totalMs = Math.max(0, pushEnd - releaseStart);
         if (pushRan.code === 0) {
+          await cleanOldImages(this.deps.commands, project, saved, log);
           return released(version, null, { kind: 'registry', version, buildMs, gitMs, pushMs, totalMs });
         }
         const already = `The git tag ${version} is ${remote ? `pushed to ${where}` : 'made here'}, and the image was built locally, but pushing ${saved.registry}/${saved.image}:${version} to the registry failed.`;

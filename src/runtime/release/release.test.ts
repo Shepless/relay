@@ -472,6 +472,11 @@ suite('Release is the last step, and pull-request mode', function () {
       "docker build -f 'Dockerfile' --build-arg 'RELAY_VERSION=v2.3.0' --build-arg 'BUILDKIT_INLINE_CACHE=1' --cache-from '10.99.0.1:5000/shepless/relay:latest' -t '10.99.0.1:5000/shepless/relay:v2.3.0' -t '10.99.0.1:5000/shepless/relay:latest' .",
     );
 
+    assert.equal(
+      registryBuildCommand({ kind: 'registry', registry: '10.99.0.1:5000', image: 'shepless/relay' }, 'v2.3.0', '/p/relay'),
+      "docker build -f 'Dockerfile' --build-arg 'RELAY_VERSION=v2.3.0' --build-arg 'BUILDKIT_INLINE_CACHE=1' --label 'relay.project=/p/relay' --label 'relay.release=1' --cache-from '10.99.0.1:5000/shepless/relay:latest' -t '10.99.0.1:5000/shepless/relay:v2.3.0' -t '10.99.0.1:5000/shepless/relay:latest' .",
+    );
+
     const quoted = registryBuildCommand(
       { kind: 'registry', registry: 'reg.local:5000', image: 'team/app', dockerfile: "docker/O'Brien.Dockerfile" },
       'v1.0.0',
@@ -497,6 +502,8 @@ suite('Release is the last step, and pull-request mode', function () {
     const runScenario = async (opts: {
       buildCode?: number;
       pushCode?: number;
+      images?: string;
+      rmiCode?: number;
       failGitPush?: boolean;
       buildDelayMs: number;
       gitDelayMs: number;
@@ -542,7 +549,10 @@ suite('Release is the last step, and pull-request mode', function () {
               const code = opts.pushCode ?? 0;
               return { code, timedOut: false, tail: code === 0 ? 'pushed' : 'docker push failed' };
             }
-            return { code: 0, timedOut: false, tail: '' };
+            if (input.command.startsWith('docker images ')) {
+              return { code: 0, timedOut: false, tail: opts.images ?? '' };
+            }
+            return { code: input.command.startsWith('docker rmi ') ? opts.rmiCode ?? 0 : 0, timedOut: false, tail: '' };
           },
         },
         log,
@@ -564,8 +574,9 @@ suite('Release is the last step, and pull-request mode', function () {
     const ok = await runScenario({ buildDelayMs: 1200, gitDelayMs: 350, pushDelayMs: 450 });
     assert.equal(ok.problem, null);
     assert.equal(ok.record?.state, 'released');
-    assert.equal(ok.ranCommands.length, 2);
-    assert.match(ok.ranCommands[0], /--build-arg 'BUILDKIT_INLINE_CACHE=1' --cache-from '127\.0\.0\.1:1\/shepless\/demo:latest'/);
+    // build, push, then the clean-up's listing last
+    assert.deepEqual(ok.ranCommands.map((c) => c.split(' ').slice(0, 2).join(' ')), ['docker build', 'docker push', 'docker images']);
+    assert.match(ok.ranCommands[0], /--build-arg 'BUILDKIT_INLINE_CACHE=1' --label 'relay\.project=[^']+' --label 'relay.release=1' --cache-from '127\.0\.0\.1:1\/shepless\/demo:latest'/);
     assert.deepEqual(
       ok.entries.filter((e) => e.event === 'release.phase'),
       [
@@ -588,6 +599,7 @@ suite('Release is the last step, and pull-request mode', function () {
     // 2. Build failure: only build phase runs, git is untouched, release.failed logs buildMs & totalMs with null gitMs/pushMs
     const buildFail = await runScenario({ buildCode: 1, buildDelayMs: 800, gitDelayMs: 100, pushDelayMs: 100 });
     assert.equal(buildFail.problem, null);
+    assert.ok(!buildFail.ranCommands.some((c) => c.startsWith('docker images') || c.startsWith('docker rmi')), 'no clean-up after a failed step');
     assert.equal(buildFail.record?.state, 'failed');
     assert.equal(git('tag', '--list', 'v0.2.0').trim(), '', 'failed build leaves git untagged');
     assert.deepEqual(
@@ -608,6 +620,7 @@ suite('Release is the last step, and pull-request mode', function () {
     // 3. Git push failure: build + git logged, push never runs, release.failed logs buildMs, gitMs, null pushMs, totalMs
     const gitFail = await runScenario({ failGitPush: true, buildDelayMs: 400, gitDelayMs: 150, pushDelayMs: 100 });
     assert.equal(gitFail.problem, null);
+    assert.ok(!gitFail.ranCommands.some((c) => c.startsWith('docker images') || c.startsWith('docker rmi')), 'no clean-up after a failed step');
     assert.equal(gitFail.record?.state, 'failed');
     assert.deepEqual(
       gitFail.entries.filter((e) => e.event === 'release.phase'),
@@ -630,6 +643,7 @@ suite('Release is the last step, and pull-request mode', function () {
     // 4. Registry push failure: all 3 phases logged, push ok: false, release.failed logs all 4 timings
     const pushFail = await runScenario({ pushCode: 1, buildDelayMs: 500, gitDelayMs: 200, pushDelayMs: 125 });
     assert.equal(pushFail.problem, null);
+    assert.ok(!pushFail.ranCommands.some((c) => c.startsWith('docker images') || c.startsWith('docker rmi')), 'no clean-up after a failed step');
     assert.equal(pushFail.record?.state, 'failed');
     assert.deepEqual(
       pushFail.entries.filter((e) => e.event === 'release.phase'),
@@ -649,5 +663,13 @@ suite('Release is the last step, and pull-request mode', function () {
         },
       ],
     );
+
+    // 5. Clean-up: old tags are removed, a refused removal is logged, and the release still ends released
+    const repoName = '127.0.0.1:1/shepless/demo';
+    const tags = ['v0.1.0', 'v0.2.0', 'v0.3.0', 'v0.4.0', 'v0.5.0', 'latest'].map((t) => `${repoName}:${t}`).join('\n');
+    const cleaned = await runScenario({ images: tags, rmiCode: 1, buildDelayMs: 1, gitDelayMs: 1, pushDelayMs: 1 });
+    assert.equal(cleaned.record?.state, 'released');
+    assert.deepEqual(cleaned.ranCommands.filter((c) => c.startsWith('docker rmi ')), [`docker rmi '${repoName}:v0.2.0'`, `docker rmi '${repoName}:v0.1.0'`]);
+    assert.equal(cleaned.entries.filter((e) => e.level === 'warn' && e.event === 'release.cleanup').length, 2);
   });
 });
