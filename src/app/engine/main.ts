@@ -7,7 +7,7 @@ import { createPlan } from '../../plan/PlanService';
 import { planStore } from '../../plan/PlanStore';
 import { planRequests } from '../../plan/planRequests';
 import { RUNTIME_REQUEST_NAMES, type ChangeEvent, type RuntimeRequestName } from '../../shared/contracts/runtimeApi';
-import { hostRequests, THEMES, webviewToHostSchema, type HostRequestName, type Theme, type UpdateTopic } from '../../shared/contracts/webviewProtocol';
+import { hostRequests, webviewToHostSchema, type HostRequestName, type Theme, type UpdateTopic } from '../../shared/contracts/webviewProtocol';
 import { type NotificationEventPrefs } from '../../shared/notifications';
 import { validate } from '../../shared/validate';
 import { engineHostEnv, type MainMessage } from './hostEnv';
@@ -18,7 +18,6 @@ import { Questions } from './questions';
 import { shouldNotifyNotice, watchNeeds } from './needsWatch';
 import { screenViews } from '../../plan/views';
 import { watchGit } from './gitWatch';
-import type { ViewHub } from '../../runtime/views/ViewHub';
 import { healthHost, slowPress, slowRequest } from '../../plan/health';
 import { knowledgeHost } from '../../plan/knowledge';
 import { globalScreenHandlers, screenRequests } from '../../plan/screenRequests';
@@ -39,6 +38,8 @@ import { EngineTestSlots } from './testSlots';
 import { addingHost, addingRequests } from '../../plan/adding';
 import { resolveParentPort, type MessagePortLike } from './parentTransport';
 import { relayDir } from '../../utils/RelayHome';
+import { state } from './engineState';
+import { appPrefsFrom, broadcastAppPrefs, themeFrom, writeAppPrefs } from './appPrefs';
 
 /**
  * Relay's engine as its own process (docs/plans/relay-app.md, A.1 and A.2): started by the app's main process as
@@ -69,44 +70,10 @@ function pickProject(): ProjectEntry | undefined {
   return listProjects()[0];
 }
 
-// Windows can connect before the engine has started: their ports are taken at once, and answered once it has
-const ports: MessagePortLike[] = [];
-let ready: (runtime: Runtime) => void = () => undefined;
-const started = new Promise<Runtime>((resolve) => (ready = resolve));
-/** The screens' own requests (`host.*`) the engine answers so far: the plan and the product run (stage 1, step 3). */
-let screenHandlers: Partial<Record<HostRequestName, (params: any) => Promise<unknown>>> = {};
-let quit: () => Promise<void> = async () => undefined;
-let log: ReturnType<typeof logTo> | undefined;
-/** What the engine has asked the owner and not yet had answered (the app's dialogs). */
-/** The views the screens are kept current with (A.6), and what each window watches. */
-let views: ViewHub | undefined;
-/** Whether a window is shown, as the main process last said: a window's views are kept up to date only then (`ViewHub.setShown`). */
-let windowShown = true;
-/** How many agents are mid-step (a turn under way); none until the engine has started. */
-let busyNow = () => 0;
-/** The agents mid-step right now, by name (a live process with a reply running): what quitting for an update waits for. */
-let midStepNow = (): string[] => [];
-/**
- * Whether this project reads the AI tools' models and usage on the timers (A.12): one project does, as the main
- * process says, and the others are given its readings. None reads until told, so a start never asks twice.
- */
-let reader = false;
-let readNow: () => void = () => undefined;
-/** Whether the window is showing or any project is at work, as the main process says (see readings.ts). */
-let attend: (on: boolean) => void = () => undefined;
-/** A place that shows the AI tools' models was opened (`readings.modelsWanted`). */
-let wantModels: () => void = () => undefined;
-/** Closes these idle chats: the main process asks, for the app's one warm-chat limit. */
-let closeWarm: (ids: string[]) => void = () => undefined;
 /** This engine's side of the app's one limit on Relay's own test runs at once: the main process keeps the queue (`SlotQueue`). */
 const testSlots = new EngineTestSlots((message) => parent?.postMessage(message));
-let takeReading: (reading: SharedReading) => void = () => undefined;
-/** Invalidates agent caches and refreshes `team` when another engine updates a shared agent. */
-let externalTeamChanged: () => void = () => undefined;
-/** Relay watching itself: what is slow or broken on a screen is noted here (once the engine has started). */
-let noteHealth: (finding: Parameters<ReturnType<typeof healthHost>['note']>[0]) => void = () => undefined;
 const watching = new Map<MessagePortLike, Map<string, () => void>>();
-const questions = new Questions(() => ports, { info: (event, facts) => log?.info(event, facts) });
+const questions = new Questions(() => state.ports, { info: (event, facts) => state.log?.info(event, facts) });
 
 async function answer(port: MessagePortLike, data: unknown): Promise<void> {
   const checked = validate(webviewToHostSchema, data);
@@ -119,12 +86,12 @@ async function answer(port: MessagePortLike, data: unknown): Promise<void> {
     return;
   }
   if (message.type === 'slow') {
-    noteHealth(slowPress(message.route, message.ms));
+    state.noteHealth(slowPress(message.route, message.ms));
     return;
   }
   if (message.type === 'failed') {
-    log?.warn(message.fatal ? 'app.screen_broke' : 'app.screen_error', { route: message.route, kind: message.kind, where: message.where, fingerprint: message.fingerprint });
-    noteHealth({
+    state.log?.warn(message.fatal ? 'app.screen_broke' : 'app.screen_error', { route: message.route, kind: message.kind, where: message.where, fingerprint: message.fingerprint });
+    state.noteHealth({
       kind: 'screen_broke',
       severity: message.fatal ? 'problem' : 'warning',
       what: message.fatal ? `The ${message.route} screen broke (${message.kind} at ${message.where}).` : `An error on the ${message.route} screen (${message.kind} at ${message.where}).`,
@@ -134,43 +101,43 @@ async function answer(port: MessagePortLike, data: unknown): Promise<void> {
     return;
   }
   if (message.type === 'watch' || message.type === 'unwatch') {
-    await started;
+    await state.started;
     // (a window closed or reloaded while the engine was starting: nothing is watched for it)
-    if (!ports.includes(port)) {
+    if (!state.ports.includes(port)) {
       return;
     }
     const mine = watching.get(port) ?? new Map<string, () => void>();
     watching.set(port, mine);
     mine.get(message.view)?.();
     mine.delete(message.view);
-    if (message.type === 'watch' && views) {
-      mine.set(message.view, views.watch(message.view, (sent) => port.postMessage(sent), { window: true }));
+    if (message.type === 'watch' && state.views) {
+      mine.set(message.view, state.views.watch(message.view, (sent) => port.postMessage(sent), { window: true }));
     }
     return;
   }
   // (a place that shows the AI tools' models was opened, Subscriptions, the Agents page or a chat's picker: they are
   // read now when the last reading is old. Asked by name: the project page watches 'subs' and 'team' all the time)
   if (message.type === 'wantModels') {
-    await started;
-    wantModels();
+    await state.started;
+    state.wantModels();
     return;
   }
   if (message.type !== 'request') {
     return;
   }
-  const runtime = await started;
+  const runtime = await state.started;
   const began = Date.now();
   const response = await respond(runtime, message.name, message.params);
   port.postMessage({ type: 'response', id: message.id, response });
   const took = Date.now() - began;
   if (slowRequest(message.name, took)) {
-    noteHealth({ kind: 'slow_screen', severity: 'warning', what: `A screen waited ${(took / 1000).toFixed(1)} s for ${message.name}.`, count: 1, ids: [message.name] });
+    state.noteHealth({ kind: 'slow_screen', severity: 'warning', what: `A screen waited ${(took / 1000).toFixed(1)} s for ${message.name}.`, count: 1, ids: [message.name] });
   }
 }
 
 /** Checked against the contract, never thrown. */
 async function respond(runtime: Runtime, name: string, params: unknown): Promise<unknown> {
-  const handler = Object.hasOwn(screenHandlers, name) ? screenHandlers[name as HostRequestName] : undefined;
+  const handler = Object.hasOwn(state.screenHandlers, name) ? state.screenHandlers[name as HostRequestName] : undefined;
   if (handler) {
     const checked = validate(hostRequests[name as HostRequestName].params, params);
     if (!checked.ok) {
@@ -180,8 +147,8 @@ async function respond(runtime: Runtime, name: string, params: unknown): Promise
       const value = await handler(checked.value);
       return value === undefined ? { ok: false, error: { code: 'not_found', issues: [] } } : { ok: true, value };
     } catch (error) {
-      log?.warn('app.request_failed', { name, message: error instanceof Error ? error.message : String(error) });
-      noteHealth({ kind: 'failed_request', severity: 'problem', what: `Relay's own code failed answering ${name}.`, count: 1, ids: [name] });
+      state.log?.warn('app.request_failed', { name, message: error instanceof Error ? error.message : String(error) });
+      state.noteHealth({ kind: 'failed_request', severity: 'problem', what: `Relay's own code failed answering ${name}.`, count: 1, ids: [name] });
       return { ok: false, error: { code: 'failed', issues: [] } };
     }
   }
@@ -194,25 +161,23 @@ async function respond(runtime: Runtime, name: string, params: unknown): Promise
 
 /** Questions to the main process that wait for its answer (a file dialog), by id. */
 const mainWaiting = new Map<number, (value: unknown) => void>();
-let nextMain = 1;
 const pickFiles = (cwd: string | undefined) =>
   new Promise<string[]>((resolve) => {
     if (!parent) {
       return resolve([]);
     }
-    const id = nextMain++;
+    const id = state.nextMain++;
     mainWaiting.set(id, (value) => resolve(Array.isArray(value) ? value.filter((file): file is string => typeof file === 'string' && path.isAbsolute(file)) : []));
     parent.postMessage({ type: 'pickFiles', id, cwd });
   });
 
-let shuttingDown = false;
 const shutdownAndExit = () => {
-  if (shuttingDown) {
+  if (state.shuttingDown) {
     return;
   }
-  shuttingDown = true;
+  state.shuttingDown = true;
   // (asked to quit while still starting: the start is let finish, so what it carried on is frozen properly too)
-  void starting.then(() => quit()).finally(() => process.exit(0));
+  void starting.then(() => state.quit()).finally(() => process.exit(0));
 };
 
 // If the parent server process dies unexpectedly under Node IPC, exit cleanly and release the project lock
@@ -224,50 +189,50 @@ parent?.on('message', (event) => {
   const message = event.data as { type?: string };
   if (message?.type === 'port' && event.ports[0]) {
     const port = event.ports[0];
-    ports.push(port);
+    state.ports.push(port);
     port.on('message', (incoming) => void answer(port, incoming.data));
     // (a window closed or reloaded: what it watched stops, and it is sent nothing more)
     port.on('close', () => {
       watching.get(port)?.forEach((stop) => stop());
       watching.delete(port);
-      const idx = ports.indexOf(port);
+      const idx = state.ports.indexOf(port);
       if (idx >= 0) {
-        ports.splice(idx, 1);
+        state.ports.splice(idx, 1);
       }
     });
     port.start();
     questions.joined(port);
   } else if (message?.type === 'busy?') {
     // (the main process asks before quitting: who is mid-step, as src/app/main/quitWait.ts counts it)
-    const steps = midStepNow();
+    const steps = state.midStepNow();
     parent?.postMessage({ type: 'busy', id: (event.data as { id?: unknown }).id, count: steps.length, steps });
   } else if (message?.type === 'mainAnswer') {
     const answer = event.data as { id?: number; value?: unknown };
     mainWaiting.get(answer.id as number)?.(answer.value);
     mainWaiting.delete(answer.id as number);
   } else if (message?.type === 'reader') {
-    const was = reader;
-    reader = (event.data as { reader?: unknown }).reader === true;
-    if (reader && !was) {
-      readNow();
+    const was = state.reader;
+    state.reader = (event.data as { reader?: unknown }).reader === true;
+    if (state.reader && !was) {
+      state.readNow();
     }
   } else if (message?.type === 'closeWarm') {
     // (the app's one warm-chat limit: these of this engine's idle chats are closed)
     const ids = (event.data as { ids?: unknown }).ids;
-    closeWarm(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []);
+    state.closeWarm(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []);
   } else if (message?.type === 'testSlot') {
     // (the app's one limit on Relay's test runs: this run has its slot, or waits behind another)
     testSlots.told(event.data as { id?: unknown; granted?: unknown; behind?: unknown });
   } else if (message?.type === 'shown') {
     // (the window hidden, put in the Dock or brought back: its views wait while nobody can see them)
-    windowShown = (event.data as { shown?: unknown }).shown !== false;
-    views?.setShown(windowShown);
+    state.windowShown = (event.data as { shown?: unknown }).shown !== false;
+    state.views?.setShown(state.windowShown);
   } else if (message?.type === 'attended') {
-    attend((event.data as { attended?: unknown }).attended === true);
+    state.attend((event.data as { attended?: unknown }).attended === true);
   } else if (message?.type === 'reading') {
-    takeReading((event.data as { reading: SharedReading }).reading);
+    state.takeReading((event.data as { reading: SharedReading }).reading);
   } else if (message?.type === 'sharedTeamChanged') {
-    void started.then(() => externalTeamChanged()).catch(() => undefined);
+    void state.started.then(() => state.externalTeamChanged()).catch(() => undefined);
   } else if (message?.type === 'quit') {
     shutdownAndExit();
   }
@@ -275,52 +240,11 @@ parent?.on('message', (event) => {
 
 const reportPhase = (phase: string) => parent?.postMessage({ type: 'engine', state: 'starting', phase });
 
-function themeFrom(settings: SettingsFiles): Theme {
-  const theme = settings.value('theme');
-  return (THEMES as readonly unknown[]).includes(theme) ? (theme as Theme) : 'original';
-}
-
-function appPrefsFrom(settings: SettingsFiles) {
-  return {
-    theme: themeFrom(settings),
-    startAtLogin: settings.value('startAtLogin') !== false,
-    ...settings.notificationPrefs(),
-  };
-}
-
-function writeAppPrefs(
-  settings: SettingsFiles,
-  chosen: { startAtLogin?: boolean; notify?: boolean; notifyEvents?: Partial<NotificationEventPrefs> },
-): void {
-  if (typeof chosen.startAtLogin === 'boolean') {
-    settings.write('startAtLogin', chosen.startAtLogin);
-  }
-  if (typeof chosen.notify === 'boolean') {
-    settings.write('notify', chosen.notify);
-  }
-  if (chosen.notifyEvents && typeof chosen.notifyEvents === 'object' && !Array.isArray(chosen.notifyEvents)) {
-    settings.write('notifyEvents', chosen.notifyEvents);
-  }
-}
-
-function broadcastAppPrefs(settings: SettingsFiles, send: (message: unknown) => void): () => void {
-  let told = JSON.stringify(appPrefsFrom(settings));
-  send({ type: 'prefs', ...appPrefsFrom(settings) });
-  return settings.onChange(() => {
-    const current = appPrefsFrom(settings);
-    const encoded = JSON.stringify(current);
-    if (encoded !== told) {
-      told = encoded;
-      send({ type: 'prefs', ...current });
-    }
-  });
-}
-
 async function startGlobalOnlyEngine(): Promise<void> {
   const globalHome = path.join(relayDir(), 'global');
   fs.mkdirSync(globalHome, { recursive: true });
   const projectLog = logTo(path.join(globalHome, 'relay.log'));
-  log = projectLog;
+  state.log = projectLog;
   reportPhase('Opening global settings…');
   const settings = new SettingsFiles(path.join(globalHome, 'settings.json'), () => projectLog.info('app.settings_changed'));
   settings.watch();
@@ -345,11 +269,11 @@ async function startGlobalOnlyEngine(): Promise<void> {
     ...(parent ? { testSlots } : {}),
   });
   runtime.shareReading = (reading) => parent?.postMessage({ type: 'reading', reading });
-  takeReading = (reading) => runtime.takeReading(reading);
+  state.takeReading = (reading) => runtime.takeReading(reading);
   await runtime.start();
 
-  const toWindows = (message: unknown) => ports.forEach((port) => port.postMessage(message));
-  const tell = (topic: UpdateTopic) => (toWindows({ type: 'topic', topic }), views?.told(topic));
+  const toWindows = (message: unknown) => state.ports.forEach((port) => port.postMessage(message));
+  const tell = (topic: UpdateTopic) => (toWindows({ type: 'topic', topic }), state.views?.told(topic));
   const out = { toWindows, toMain: (message: MainMessage) => parent?.postMessage(message), pickFiles, log: projectLog };
   const env = engineHostEnv('', runtime, settings, out, questions, globalHome, installRoot, process.env.RELAY_APP_VERSION ?? '0.0.0');
   const subs = subscriptionsHost(env, runtime, () => tell('subs'));
@@ -359,26 +283,26 @@ async function startGlobalOnlyEngine(): Promise<void> {
       parent?.postMessage({ type: 'sharedTeamChanged' });
     }
   });
-  externalTeamChanged = () => {
+  state.externalTeamChanged = () => {
     invalidateAgentConfigs();
     tell('team');
   };
   const readings = watchReadings({
-    reader: () => reader,
+    reader: () => state.reader,
     working: () => 0,
     readUsage: () => void runtime.readUsage(),
     readModels: () => void subs.readModels(),
     modelsReadAt: () => runtime.offeredAt(),
   });
   env.onDispose(() => readings.stop());
-  readNow = () => readings.madeReader();
-  if (reader) {
+  state.readNow = () => readings.madeReader();
+  if (state.reader) {
     readings.madeReader();
   }
-  attend = (on) => readings.attend(on);
-  wantModels = () => readings.modelsWanted();
+  state.attend = (on) => readings.attend(on);
+  state.wantModels = () => readings.modelsWanted();
 
-  screenHandlers = {
+  state.screenHandlers = {
     'host.theme.get': async () => ({ theme: themeFrom(settings) }),
     'host.theme.set': async ({ theme }: { theme: Theme }) => {
       settings.write('theme', theme);
@@ -400,19 +324,19 @@ async function startGlobalOnlyEngine(): Promise<void> {
 
   broadcastAppPrefs(settings, (msg) => parent?.postMessage(msg));
 
-  views = screenViews({ runtime, handler: (name) => screenHandlers[name] }, projectLog);
-  views.setShown(windowShown);
-  runtime.onChange((event) => views?.changed(event));
+  state.views = screenViews({ runtime, handler: (name) => state.screenHandlers[name] }, projectLog);
+  state.views.setShown(state.windowShown);
+  runtime.onChange((event) => state.views?.changed(event));
 
-  quit = async () => {
+  state.quit = async () => {
     questions.cancelAll();
-    views?.dispose();
+    state.views?.dispose();
     env.dispose();
     settings.close();
     await runtime.shutdown();
     projectLog.close();
   };
-  ready(runtime);
+  state.ready(runtime);
   parent?.postMessage({ type: 'engine', state: 'ready', global: true });
 }
 
@@ -434,7 +358,7 @@ async function main(): Promise<void> {
   try {
   const home = projectHome(entry.id);
   const projectLog = logTo(path.join(home, 'relay.log'));
-  log = projectLog;
+  state.log = projectLog;
   reportPhase('Preparing project records…');
   const imported = importVsCodeSettings();
   if (imported) {
@@ -505,7 +429,7 @@ async function main(): Promise<void> {
   planStore(runtime, projectLog);
   // (what any project reads of the AI tools is shared with the others through the main process)
   runtime.shareReading = (reading) => parent?.postMessage({ type: 'reading', reading });
-  takeReading = (reading) => runtime.takeReading(reading);
+  state.takeReading = (reading) => runtime.takeReading(reading);
   // (the first time: what the extension remembered for this folder comes across too)
   if (store.copiedFrom) {
     const state = readExtensionState(store.copiedFrom);
@@ -547,7 +471,7 @@ async function main(): Promise<void> {
       const events = pending;
       pending = [];
       timer = undefined;
-      for (const port of ports) {
+      for (const port of state.ports) {
         port.postMessage({ type: 'changes', events });
       }
     }, 30);
@@ -556,14 +480,14 @@ async function main(): Promise<void> {
   // The words of a reply as they arrive go to every window at once, not gathered: a chat draws them as they come and
   // never waits for the store or a reading of the chat (docs/look-and-feel.md, "A reply is written as it comes")
   runtime.onStream((delta) => {
-    for (const port of ports) {
+    for (const port of state.ports) {
       port.postMessage({ type: 'stream', delta });
     }
   });
 
   // The screens' parts, as in the extension: the plan, knowledge, team, AI tools and health, on the app's environment
-  const toWindows = (message: unknown) => ports.forEach((port) => port.postMessage(message));
-  const tell = (topic: UpdateTopic) => (toWindows({ type: 'topic', topic }), views?.told(topic));
+  const toWindows = (message: unknown) => state.ports.forEach((port) => port.postMessage(message));
+  const tell = (topic: UpdateTopic) => (toWindows({ type: 'topic', topic }), state.views?.told(topic));
   const out = { toWindows, toMain: (message: MainMessage) => parent?.postMessage(message), pickFiles, log: projectLog };
   // (an agent about to start an installed app: the same words as its card in the chat, as a toast in the window)
   runtime.onHeadsUp(({ text }) => toWindows({ type: 'say', text }));
@@ -590,23 +514,23 @@ async function main(): Promise<void> {
       parent?.postMessage({ type: 'sharedTeamChanged' });
     }
   });
-  externalTeamChanged = () => {
+  state.externalTeamChanged = () => {
     invalidateAgentConfigs();
     tell('team');
   };
   const knowledge = knowledgeHost(env, runtime, () => tell('knowledge'));
   const health = healthHost(env, runtime, () => tell('health'));
-  noteHealth = (finding) => health.note(finding);
+  state.noteHealth = (finding) => health.note(finding);
   // Usage is read every five minutes and what each AI tool offers every fifteen, by the project that reads for all
   // (A.12), while the window shows or agents work (readings.ts); both are read at once when this project is made the one
-  const readings = watchReadings({ reader: () => reader, working: () => runtime.working(), readUsage: () => void runtime.readUsage(), readModels: () => void subs.readModels(), modelsReadAt: () => runtime.offeredAt() });
+  const readings = watchReadings({ reader: () => state.reader, working: () => runtime.working(), readUsage: () => void runtime.readUsage(), readModels: () => void subs.readModels(), modelsReadAt: () => runtime.offeredAt() });
   env.onDispose(() => readings.stop());
-  readNow = () => readings.madeReader();
-  if (reader) {
+  state.readNow = () => readings.madeReader();
+  if (state.reader) {
     readings.madeReader();
   }
-  attend = (on) => readings.attend(on);
-  wantModels = () => readings.modelsWanted();
+  state.attend = (on) => readings.attend(on);
+  state.wantModels = () => readings.modelsWanted();
   // Idle chats are closed to free their AI tools' memory, looked at every minute (runtime/sessions/idle.ts: which).
   // How many stay warm is one limit for the whole app: this engine closes what it closes by itself, then tells the
   // main process which idle chats it keeps open, and closes those it is told to (`warmToClose`, src/app/warmChats.ts)
@@ -618,7 +542,7 @@ async function main(): Promise<void> {
         .catch(() => undefined),
     60_000,
   );
-  closeWarm = (ids) => void runtime.closeWarm(ids).catch(() => undefined);
+  state.closeWarm = (ids) => void runtime.closeWarm(ids).catch(() => undefined);
   env.onDispose(() => clearInterval(trimming));
   // What usage readings left behind before they stopped leaving anything is cleared, once, a moment after the start
   const pruning = setTimeout(() => void runtime.pruneLeftovers().catch((error: unknown) => projectLog.warn('app.prune_failed', { message: error instanceof Error ? error.message : String(error) })), 20_000);
@@ -648,14 +572,14 @@ async function main(): Promise<void> {
       team,
       knowledge,
       subs,
-      host: async (name, params) => screenHandlers[name]?.(params),
+      host: async (name, params) => state.screenHandlers[name]?.(params),
       topicsChanged: () => tell('knowledge'),
       setupChanged: () => (screens.invalidateSetup(), tell('plan'), tell('setup')),
     }),
     write: async (key, value) => settings.write(key, value),
     runners: () => Object.keys(relayAgentsSetting()),
   });
-  screenHandlers = {
+  state.screenHandlers = {
     ...windowRequests(
       env,
       runtime,
@@ -690,15 +614,15 @@ async function main(): Promise<void> {
   broadcastAppPrefs(settings, (msg) => parent?.postMessage(msg));
 
   // The screens' views, made once here for every window and kept current (A.6)
-  views = screenViews({ runtime, handler: (name) => screenHandlers[name], productView: () => runtime.product.view(entry.root) }, projectLog);
-  views.setShown(windowShown);
+  state.views = screenViews({ runtime, handler: (name) => state.screenHandlers[name], productView: () => runtime.product.view(entry.root) }, projectLog);
+  state.views.setShown(state.windowShown);
   // (what git holds changes outside Relay too: its views are told when the project's HEAD or refs change, not polled)
-  const stopGit = watchGit(entry.root, () => views?.told('git'));
+  const stopGit = watchGit(entry.root, () => state.views?.told('git'));
   env.onDispose(stopGit);
-  runtime.onChange((event) => views?.changed(event));
+  runtime.onChange((event) => state.views?.changed(event));
   // What needs the owner: its count for the menu bar, and a notification for each new question, decision, plan to
   // agree or thing agents couldn't settle (A.10), unless they are turned off
-  const stopNeeds = watchNeeds(views, path.basename(entry.root), {
+  const stopNeeds = watchNeeds(state.views, path.basename(entry.root), {
     count: (count, kinds) => parent?.postMessage({ type: 'needs', count, kinds }),
     notify: (notice) => {
       settings.reload();
@@ -710,12 +634,12 @@ async function main(): Promise<void> {
     probeProduct: () => runtime.product.standing(entry.root),
   });
   // (how many agents are mid-step: quitting waits for them when asked to)
-  busyNow = () => runtime.journal.countWorking();
-  midStepNow = () => runtime.sessions.midStep().map((step) => step.agentName);
+  state.busyNow = () => runtime.journal.countWorking();
+  state.midStepNow = () => runtime.sessions.midStep().map((step) => step.agentName);
   // (and for the project switcher and Home across projects: how many are at work, told when it changes)
   let workingTold = -1;
   const tellWorking = () => {
-    const count = busyNow();
+    const count = state.busyNow();
     if (count !== workingTold) {
       workingTold = count;
       parent?.postMessage({ type: 'working', count });
@@ -730,14 +654,14 @@ async function main(): Promise<void> {
   });
   tellWorking();
 
-  quit = async () => {
+  state.quit = async () => {
     stopWorking();
     clearTimeout(workingSoon);
     clearTimeout(timer);
     timer = undefined;
     questions.cancelAll();
     stopNeeds();
-    views?.dispose();
+    state.views?.dispose();
     env.dispose();
     settings.close();
     await records?.stop();
@@ -745,7 +669,7 @@ async function main(): Promise<void> {
     lock.release();
     projectLog.close();
   };
-  ready(runtime);
+  state.ready(runtime);
   // (for checking the viewer without a person: RELAY_APP_SHOW_FILE=<file> shows it once the window is up)
   if (process.env.RELAY_APP_SHOW_FILE) {
     const shown = process.env.RELAY_APP_SHOW_FILE;
@@ -754,7 +678,7 @@ async function main(): Promise<void> {
   parent?.postMessage({ type: 'engine', state: 'ready', project: entry });
   } catch (error) {
     lock.release();
-    log?.close();
+    state.log?.close();
     throw error;
   }
 }
