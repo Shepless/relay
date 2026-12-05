@@ -5,39 +5,27 @@
  * shell and plain-Node unit tests can share one source of truth.
  */
 
-export const PROJECT_SETTINGS_TABS = ['general', 'approvals', 'tests', 'logs'] as const;
-export type ProjectSettingsTab = (typeof PROJECT_SETTINGS_TABS)[number];
+import type { DrawerRoute } from './routeDrawers';
+import { drawerFromSearch, withDrawerSearch, sameDrawerTarget } from './routeDrawers';
+import type { ProjectRoute } from './routeProject';
+import { decodeProject, isValidSegment, safeDecode } from './routeProject';
+import { titleForRoute } from './routeTitles';
+
+export {
+  SLICE_DRAWER_TABS,
+  drawerFromSearch,
+  isSliceDrawerTab,
+  searchParamsForDrawer,
+  withDrawerSearch,
+  withoutDrawerSearch,
+} from './routeDrawers';
+export type { DrawerRoute, FileDrawerTab, SliceDrawerTab } from './routeDrawers';
+export { PROJECT_SETTINGS_TABS, isProjectSettingsTab } from './routeProject';
+export type { KnowledgeRoute, PreviewRoute, ProjectRoute, ProjectSettingsTab } from './routeProject';
+export { titleForRoute };
 
 export const GLOBAL_SETTINGS_TABS = ['general', 'notifications', 'server', 'logs', 'health'] as const;
 export type GlobalSettingsTab = (typeof GLOBAL_SETTINGS_TABS)[number];
-
-export const SLICE_DRAWER_TABS = ['overview', 'steps', 'evidence', 'changes', 'git', 'knowledge'] as const;
-export type SliceDrawerTab = (typeof SLICE_DRAWER_TABS)[number];
-
-export type FileDrawerTab = 'file' | 'history';
-
-export type DrawerRoute =
-  | { kind: 'slice'; specPath: string; tab: SliceDrawerTab }
-  | { kind: 'milestone'; id: string }
-  | { kind: 'need'; key: string }
-  | { kind: 'commit'; hash: string }
-  | { kind: 'file'; path: string; line?: number; tab: FileDrawerTab }
-  | { kind: 'earlier' }
-  | { kind: 'remove'; projectId?: string }
-  | { kind: 'add' };
-
-export type PreviewRoute =
-  | { page: 'overview' }
-  | { page: 'how' }
-  | { page: 'backups' }
-  | { page: 'log' }
-  | { page: 'service'; name: string };
-
-export type KnowledgeRoute =
-  | { view: 'index' }
-  | { view: 'suggestions' }
-  | { view: 'topic'; name: string }
-  | { view: 'topicEdit'; name: string };
 
 export type AgentsRoute =
   | { view: 'index' }
@@ -49,19 +37,6 @@ export type AgentsRoute =
 export type SubscriptionsRoute =
   | { view: 'index' }
   | { view: 'sub'; name: string };
-
-export type ProjectRoute =
-  | { kind: 'project'; projectId: string; section: 'lead' }
-  | { kind: 'project'; projectId: string; section: 'needs' }
-  | { kind: 'project'; projectId: string; section: 'preview'; preview: PreviewRoute }
-  | { kind: 'project'; projectId: string; section: 'roadmap' }
-  | { kind: 'project'; projectId: string; section: 'board' }
-  | { kind: 'project'; projectId: string; section: 'knowledge'; knowledge: KnowledgeRoute }
-  | { kind: 'project'; projectId: string; section: 'git'; sha?: string }
-  | { kind: 'project'; projectId: string; section: 'chat'; sessionId: string }
-  | { kind: 'project'; projectId: string; section: 'job'; runId: string }
-  | { kind: 'project'; projectId: string; section: 'settings'; tab: ProjectSettingsTab }
-  | { kind: 'project'; projectId: string; section: 'terminal' };
 
 export type BaseRoute =
   | { kind: 'root' }
@@ -80,34 +55,12 @@ export interface LocationLike {
   search?: string;
 }
 
-const DRAWER_QUERY_KEYS = ['slice', 'tab', 'milestone', 'need', 'q', 'commit', 'file', 'line', 'earlier', 'remove', 'add'] as const;
-
-export function isProjectSettingsTab(value: string | undefined | null): value is ProjectSettingsTab {
-  return !!value && (PROJECT_SETTINGS_TABS as readonly string[]).includes(value);
-}
-
 export function isGlobalSettingsTab(value: string | undefined | null): value is GlobalSettingsTab {
   return !!value && (GLOBAL_SETTINGS_TABS as readonly string[]).includes(value);
 }
 
-export function isSliceDrawerTab(value: string | undefined | null): value is SliceDrawerTab {
-  return !!value && (SLICE_DRAWER_TABS as readonly string[]).includes(value);
-}
-
 export function isProjectRoute(route: RelayRoute): route is ProjectRoute & { drawer?: DrawerRoute } {
   return route.kind === 'project';
-}
-
-function safeDecode(segment: string): string | null {
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return null;
-  }
-}
-
-function isValidSegment(segment: string | null | undefined): segment is string {
-  return !!segment && segment !== '.' && segment !== '..';
 }
 
 function parseLocation(input: string | LocationLike): { pathname: string; search: string } {
@@ -140,129 +93,6 @@ function parseLocation(input: string | LocationLike): { pathname: string; search
   }
 }
 
-function toSearchParams(search: string | URLSearchParams | undefined): URLSearchParams {
-  if (search instanceof URLSearchParams) {
-    return new URLSearchParams(search);
-  }
-  if (!search) {
-    return new URLSearchParams();
-  }
-  return new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
-}
-
-function isTruthyParam(value: string | null): value is string {
-  return Boolean(value && value !== '0' && value !== 'false');
-}
-
-/** Extracts the active drawer/overlay state from query parameters (`slice`, `tab`, `milestone`, `need`/`q`, `commit`, `file`, `line`, `earlier`, `remove`, `add`). */
-export function drawerFromSearch(search: string | URLSearchParams): DrawerRoute | undefined {
-  const params = toSearchParams(search);
-  const slice = params.get('slice');
-  if (slice) {
-    const rawTab = params.get('tab');
-    const tab: SliceDrawerTab = isSliceDrawerTab(rawTab) ? rawTab : 'overview';
-    return { kind: 'slice', specPath: slice, tab };
-  }
-  const milestone = params.get('milestone');
-  if (milestone) {
-    return { kind: 'milestone', id: milestone };
-  }
-  const need = params.get('need') ?? params.get('q');
-  if (need) {
-    return { kind: 'need', key: need };
-  }
-  const commit = params.get('commit');
-  if (commit) {
-    return { kind: 'commit', hash: commit };
-  }
-  const file = params.get('file');
-  if (file) {
-    const rawLine = params.get('line');
-    const parsedLine = rawLine ? Number(rawLine) : NaN;
-    const line = Number.isInteger(parsedLine) && parsedLine > 0 ? parsedLine : undefined;
-    const rawTab = params.get('tab');
-    const tab: FileDrawerTab = rawTab === 'history' ? 'history' : 'file';
-    return {
-      kind: 'file',
-      path: file,
-      ...(line !== undefined ? { line } : {}),
-      tab,
-    };
-  }
-  if (isTruthyParam(params.get('earlier'))) {
-    return { kind: 'earlier' };
-  }
-  const remove = params.get('remove');
-  if (isTruthyParam(remove)) {
-    return remove === '1' || remove === 'true' ? { kind: 'remove' } : { kind: 'remove', projectId: remove };
-  }
-  if (isTruthyParam(params.get('add'))) {
-    return { kind: 'add' };
-  }
-  return undefined;
-}
-
-/** Returns a cloned `URLSearchParams` with drawer params updated (or cleared when `drawer` is nullish). */
-export function searchParamsForDrawer(
-  drawer: DrawerRoute | undefined | null,
-  existing?: string | URLSearchParams,
-): URLSearchParams {
-  const params = toSearchParams(existing);
-  for (const key of DRAWER_QUERY_KEYS) {
-    params.delete(key);
-  }
-  if (!drawer) {
-    return params;
-  }
-  switch (drawer.kind) {
-    case 'slice':
-      params.set('slice', drawer.specPath);
-      if (drawer.tab && drawer.tab !== 'overview') {
-        params.set('tab', drawer.tab);
-      }
-      break;
-    case 'milestone':
-      params.set('milestone', drawer.id);
-      break;
-    case 'need':
-      params.set('need', drawer.key);
-      break;
-    case 'commit':
-      params.set('commit', drawer.hash);
-      break;
-    case 'file':
-      params.set('file', drawer.path);
-      if (drawer.line !== undefined && Number.isInteger(drawer.line) && drawer.line > 0) {
-        params.set('line', String(drawer.line));
-      }
-      if (drawer.tab === 'history') {
-        params.set('tab', 'history');
-      }
-      break;
-    case 'earlier':
-      params.set('earlier', '1');
-      break;
-    case 'remove':
-      params.set('remove', drawer.projectId || '1');
-      break;
-    case 'add':
-      params.set('add', '1');
-      break;
-  }
-  return params;
-}
-
-/** Formats a query string (`?key=value` or `''`) with the given drawer params applied. */
-export function withDrawerSearch(existing: string | URLSearchParams | undefined, drawer: DrawerRoute | undefined | null): string {
-  const text = searchParamsForDrawer(drawer, existing).toString();
-  return text ? `?${text}` : '';
-}
-
-/** Formats a query string (`?key=value` or `''`) with all drawer params stripped. */
-export function withoutDrawerSearch(existing: string | URLSearchParams | undefined): string {
-  return withDrawerSearch(existing, null);
-}
-
 /** Returns a copy of `route` with `drawer` set (or cleared if nullish). */
 export function withDrawer(route: RelayRoute, drawer: DrawerRoute | undefined | null): RelayRoute {
   if (!drawer) {
@@ -278,49 +108,6 @@ export function withoutDrawer(route: RelayRoute): RelayRoute {
   }
   const { drawer: _dropped, ...rest } = route;
   return rest;
-}
-
-function decodePreview(rest: string[]): PreviewRoute {
-  if (rest.length === 0) {
-    return { page: 'overview' };
-  }
-  if (rest.length === 1) {
-    const one = safeDecode(rest[0]);
-    if (one === 'how' || one === 'backups' || one === 'log') {
-      return { page: one };
-    }
-    return { page: 'overview' };
-  }
-  if (rest.length === 2 && safeDecode(rest[0]) === 'services') {
-    const name = safeDecode(rest[1]);
-    if (isValidSegment(name)) {
-      return { page: 'service', name };
-    }
-  }
-  return { page: 'overview' };
-}
-
-function decodeKnowledge(rest: string[]): KnowledgeRoute {
-  if (rest.length === 0) {
-    return { view: 'index' };
-  }
-  if (rest.length === 1) {
-    const first = safeDecode(rest[0]);
-    if (first === 'suggestions') {
-      return { view: 'suggestions' };
-    }
-    if (isValidSegment(first)) {
-      return { view: 'topic', name: first };
-    }
-    return { view: 'index' };
-  }
-  if (rest.length === 2 && safeDecode(rest[1]) === 'edit') {
-    const topic = safeDecode(rest[0]);
-    if (isValidSegment(topic)) {
-      return { view: 'topicEdit', name: topic };
-    }
-  }
-  return { view: 'index' };
 }
 
 function decodeAgents(rest: string[]): AgentsRoute {
@@ -361,73 +148,6 @@ function decodeSubscriptions(rest: string[]): SubscriptionsRoute {
     }
   }
   return { view: 'index' };
-}
-
-function decodeProject(projectId: string, rest: string[]): ProjectRoute {
-  if (rest.length === 0) {
-    return { kind: 'project', projectId, section: 'lead' };
-  }
-  const section = safeDecode(rest[0]);
-  const sub = rest.slice(1);
-  switch (section) {
-    case 'needs':
-      return sub.length === 0
-        ? { kind: 'project', projectId, section: 'needs' }
-        : { kind: 'project', projectId, section: 'lead' };
-    case 'preview':
-      return { kind: 'project', projectId, section: 'preview', preview: decodePreview(sub) };
-    case 'roadmap':
-      return sub.length === 0
-        ? { kind: 'project', projectId, section: 'roadmap' }
-        : { kind: 'project', projectId, section: 'lead' };
-    case 'board':
-      return sub.length === 0
-        ? { kind: 'project', projectId, section: 'board' }
-        : { kind: 'project', projectId, section: 'lead' };
-    case 'knowledge':
-      return { kind: 'project', projectId, section: 'knowledge', knowledge: decodeKnowledge(sub) };
-    case 'git': {
-      if (sub.length === 0) {
-        return { kind: 'project', projectId, section: 'git' };
-      }
-      if (sub.length === 1) {
-        const sha = safeDecode(sub[0]);
-        if (isValidSegment(sha)) {
-          return { kind: 'project', projectId, section: 'git', sha };
-        }
-      }
-      return { kind: 'project', projectId, section: 'git' };
-    }
-    case 'chats': {
-      if (sub.length === 1) {
-        const sessionId = safeDecode(sub[0]);
-        if (isValidSegment(sessionId)) {
-          return { kind: 'project', projectId, section: 'chat', sessionId };
-        }
-      }
-      return { kind: 'project', projectId, section: 'lead' };
-    }
-    case 'jobs': {
-      if (sub.length === 1) {
-        const runId = safeDecode(sub[0]);
-        if (isValidSegment(runId)) {
-          return { kind: 'project', projectId, section: 'job', runId };
-        }
-      }
-      return { kind: 'project', projectId, section: 'lead' };
-    }
-    case 'settings': {
-      const rawTab = sub.length === 1 ? safeDecode(sub[0]) : undefined;
-      const tab: ProjectSettingsTab = isProjectSettingsTab(rawTab) ? rawTab : 'general';
-      return { kind: 'project', projectId, section: 'settings', tab };
-    }
-    case 'terminal':
-      return sub.length === 0
-        ? { kind: 'project', projectId, section: 'terminal' }
-        : { kind: 'project', projectId, section: 'lead' };
-    default:
-      return { kind: 'project', projectId, section: 'lead' };
-  }
 }
 
 /** Decodes a URL string or location object into a normalized `RelayRoute`. */
@@ -554,30 +274,6 @@ export function urlForRoute(route: RelayRoute): string {
   return `${pathname}${search}`;
 }
 
-function sameDrawerTarget(a: DrawerRoute, b: DrawerRoute): boolean {
-  if (a.kind !== b.kind) {
-    return false;
-  }
-  switch (a.kind) {
-    case 'slice':
-      return b.kind === 'slice' && a.specPath === b.specPath;
-    case 'milestone':
-      return b.kind === 'milestone' && a.id === b.id;
-    case 'need':
-      return b.kind === 'need' && a.key === b.key;
-    case 'commit':
-      return b.kind === 'commit' && a.hash === b.hash;
-    case 'file':
-      return b.kind === 'file' && a.path === b.path && a.line === b.line;
-    case 'earlier':
-      return b.kind === 'earlier';
-    case 'remove':
-      return b.kind === 'remove' && a.projectId === b.projectId;
-    case 'add':
-      return b.kind === 'add';
-  }
-}
-
 /**
  * Decides whether navigating from `from` to `to` should `push` a new history
  * entry or `replace` the current one:
@@ -614,128 +310,3 @@ export function navigateOptionsFor(
   return { replace: historyModeFor(from, to, opts) === 'replace' };
 }
 
-function baseLabelForTitle(route: BaseRoute, projectName?: string): string[] {
-  switch (route.kind) {
-    case 'root':
-      return [];
-    case 'all':
-      return ['All Projects'];
-    case 'agents': {
-      const sub = route.agents;
-      switch (sub.view) {
-        case 'index':
-          return ['Agents'];
-        case 'new':
-          return ['New Agent', 'Agents'];
-        case 'map':
-          return sub.name ? [sub.name, 'Team Map', 'Agents'] : ['Team Map', 'Agents'];
-        case 'agent':
-          return [sub.name, 'Agents'];
-        case 'edit':
-          return [`Edit ${sub.name}`, 'Agents'];
-      }
-    }
-    case 'subscriptions':
-      return route.subscriptions.view === 'sub'
-        ? [route.subscriptions.name, 'Subscriptions']
-        : ['Subscriptions'];
-    case 'globalSettings': {
-      const labels: Record<GlobalSettingsTab, string> = {
-        general: 'Settings',
-        notifications: 'Notifications · Settings',
-        server: 'Server · Settings',
-        logs: 'Logs · Settings',
-        health: 'Health · Settings',
-      };
-      return [labels[route.tab]];
-    }
-    case 'project': {
-      const pLabel = projectName || route.projectId;
-      switch (route.section) {
-        case 'lead':
-          return ['Lead', pLabel];
-        case 'needs':
-          return ['Needs You', pLabel];
-        case 'preview': {
-          const p = route.preview;
-          switch (p.page) {
-            case 'overview':
-              return ['App Preview', pLabel];
-            case 'how':
-              return ['How It Runs', 'App Preview', pLabel];
-            case 'backups':
-              return ['Backups', 'App Preview', pLabel];
-            case 'log':
-              return ['Run Log', 'App Preview', pLabel];
-            case 'service':
-              return [p.name, 'App Preview', pLabel];
-          }
-        }
-        case 'roadmap':
-          return ['Roadmap', pLabel];
-        case 'board':
-          return ['Board', pLabel];
-        case 'knowledge': {
-          const k = route.knowledge;
-          switch (k.view) {
-            case 'index':
-              return ['Knowledge', pLabel];
-            case 'suggestions':
-              return ['Suggestions', 'Knowledge', pLabel];
-            case 'topic':
-              return [k.name, 'Knowledge', pLabel];
-            case 'topicEdit':
-              return [`Edit ${k.name}`, 'Knowledge', pLabel];
-          }
-        }
-        case 'git':
-          return route.sha ? [route.sha.slice(0, 7), 'Git', pLabel] : ['Git', pLabel];
-        case 'chat':
-          return [route.sessionId === 'new' ? 'New Chat' : 'Chat', pLabel];
-        case 'job':
-          return ['Job', pLabel];
-        case 'settings': {
-          const labels: Record<ProjectSettingsTab, string> = {
-            general: 'Project Settings',
-            approvals: 'Approvals · Project Settings',
-            tests: 'Tests · Project Settings',
-            logs: 'Logs · Project Settings',
-          };
-          return [labels[route.tab], pLabel];
-        }
-        case 'terminal':
-          return ['Terminal', pLabel];
-      }
-    }
-  }
-}
-
-function drawerLabelForTitle(drawer: DrawerRoute): string {
-  switch (drawer.kind) {
-    case 'slice':
-      return drawer.specPath.split('/').pop() || 'Slice';
-    case 'milestone':
-      return `Milestone ${drawer.id}`;
-    case 'need':
-      return 'Needs You';
-    case 'commit':
-      return `Commit ${drawer.hash.slice(0, 7)}`;
-    case 'file':
-      return drawer.path.split(/[\\/]/).pop() || 'File';
-    case 'earlier':
-      return 'Earlier Chats';
-    case 'remove':
-      return 'Remove Project';
-    case 'add':
-      return 'Add Project';
-  }
-}
-
-/** Computes a human-readable `document.title` for the given `RelayRoute`. */
-export function titleForRoute(route: RelayRoute, opts?: { projectName?: string }): string {
-  const parts = baseLabelForTitle(route, opts?.projectName);
-  if (route.drawer) {
-    parts.unshift(drawerLabelForTitle(route.drawer));
-  }
-  return parts.length > 0 ? `${parts.join(' · ')} · Relay` : 'Relay';
-}
