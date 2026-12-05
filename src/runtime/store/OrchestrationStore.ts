@@ -23,58 +23,33 @@ import type {
   TaskState,
 } from '../../shared/contracts/orchestration';
 import { ok, refuse, type Outcome, type StoreCore } from './StoreCore';
+import { CHECK_TRANSITIONS, LOOP_TRANSITIONS, PROCESS_TRANSITIONS } from './transitions';
 import {
-  CHECK_TRANSITIONS,
-  DISPATCH_TRANSITIONS,
-  GATE_TRANSITIONS,
-  LOOP_TRANSITIONS,
-  PROCESS_TRANSITIONS,
-  RUN_TRANSITIONS,
-  TASK_TRANSITIONS,
-  isTerminal,
-} from './transitions';
+  CHECK_COLUMNS,
+  DISPATCH_COLUMNS,
+  FINDING_COLUMNS,
+  GATE_COLUMNS,
+  LOOP_COLUMNS,
+  MESSAGE_COLUMNS,
+  PROCESS_COLUMNS,
+  REVIEW_COLUMNS,
+  RUN_COLUMNS,
+  TASK_COLUMNS,
+  toGate,
+  toMessage,
+  toTask,
+  type GateRow,
+  type Json,
+  type MessageRow,
+  type TaskRow,
+} from './orchestrationRows';
+import * as runs from './orchestrationRuns';
+import * as mail from './orchestrationMail';
 
-const RUN_COLUMNS = `id, objective, coordinator_session_id AS coordinatorSessionId, spec_path AS specPath,
-  worktree_id AS worktreeId, state, created_at AS createdAt, updated_at AS updatedAt, ended_at AS endedAt`;
-const TASK_COLUMNS = `id, run_id AS runId, title, spec, role, depends_on_json AS dependsOnJson, state,
-  result_json AS resultJson, created_at AS createdAt, updated_at AS updatedAt`;
-const DISPATCH_COLUMNS = `id, task_id AS taskId, attempt, agent_name AS agentName, session_id AS sessionId,
-  worktree_id AS worktreeId, state, outcome, last_error AS lastError, created_at AS createdAt,
-  updated_at AS updatedAt, ended_at AS endedAt`;
-const MESSAGE_COLUMNS = `sequence, id, run_id AS runId, sender AS "from", recipient AS "to", type, subject, body,
-  payload_json AS payloadJson, thread_id AS threadId, read, created_at AS createdAt, delivered_at AS deliveredAt`;
-const GATE_COLUMNS = `id, task_id AS taskId, question, options_json AS optionsJson, state, resolution,
-  resolved_by AS resolvedBy, created_at AS createdAt, resolved_at AS resolvedAt`;
-const CHECK_COLUMNS = `id, run_id AS runId, command, tree_stamp AS treeStamp, state, exit_code AS exitCode,
-  pass_count AS passCount, fail_count AS failCount, started_at AS startedAt, ended_at AS endedAt, tail`;
-const REVIEW_COLUMNS = `id, run_id AS runId, dispatch_id AS dispatchId, reviewer_agent AS reviewerAgent, shard, round,
-  verdict, tree_stamp AS treeStamp, reason, said, created_at AS createdAt`;
-const FINDING_COLUMNS = `id, run_id AS runId, loop_id AS loopId, reviewer_agent AS reviewerAgent, shard, round, text, severity, file, line, state, answer,
-  answer_why AS answerWhy, ruling, tree_stamp AS treeStamp, created_at AS createdAt, settled_at AS settledAt`;
-const LOOP_COLUMNS = `id, run_id AS runId, caller_session_id AS callerSessionId, kind, title, state, round, max_rounds AS maxRounds,
-  config_json AS configJson, ended_reason AS endedReason, receipt_path AS receiptPath, created_at AS createdAt, ended_at AS endedAt`;
-const PROCESS_COLUMNS = `id, pid, started_at AS startedAt, command_hash AS commandHash, session_id AS sessionId, state,
-  recorded_at AS recordedAt, closed_at AS closedAt, home`;
+export type { OrchestrationStoreHost } from './orchestrationRows';
 
-type Json = Record<string, unknown>;
 /** How adding a job's work to the project went (see `Runtime.land`). */
 export type RunLanding = { state: 'waiting' | 'adding' | 'clash' | 'tests_failed' | 'refused' | 'blocked' | 'in_the_way'; files: string[]; text: string; /** What an agent tried before the owner was asked, when its tests failed on the combined work. */ tried?: { agent: string; said: string }[] };
-type TaskRow = Omit<Task, 'dependsOn' | 'result'> & { dependsOnJson: string; resultJson: string | null };
-type MessageRow = Omit<Message, 'payload' | 'read'> & { payloadJson: string | null; read: number };
-type GateRow = Omit<Gate, 'options'> & { optionsJson: string };
-
-function toTask(row: TaskRow): Task {
-  const { dependsOnJson, resultJson, ...rest } = row;
-  return { ...rest, dependsOn: JSON.parse(dependsOnJson) as string[], result: resultJson === null ? null : (JSON.parse(resultJson) as Json) };
-}
-function toMessage(row: MessageRow): Message {
-  const { payloadJson, read, ...rest } = row;
-  return { ...rest, payload: payloadJson === null ? null : (JSON.parse(payloadJson) as Json), read: read !== 0 };
-}
-function toGate(row: GateRow): Gate {
-  const { optionsJson, ...rest } = row;
-  return { ...rest, options: JSON.parse(optionsJson) as string[] };
-}
 
 export interface OrchestrationRecoveryCounts {
   dispatchesUnknown: number;
@@ -86,28 +61,12 @@ export class OrchestrationStore {
   /** The loops the last `recover` found running, which no longer have anything driving them. */
   lastRecovery: { loops: string[] } = { loops: [] };
 
-  constructor(private readonly core: StoreCore) {}
+  constructor(readonly core: StoreCore) {}
 
   // Runs
 
   createRun(input: { id?: string; objective: string; coordinatorSessionId: string; specPath?: string | null; worktreeId?: string | null }): Run {
-    return this.core.transaction(() => {
-      const id = input.id ?? this.core.ids.next();
-      const now = this.core.clock.now();
-      this.core.run(
-        `INSERT INTO runs (id, objective, coordinator_session_id, spec_path, worktree_id, state, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'active', ?, ?)`,
-        id,
-        input.objective,
-        input.coordinatorSessionId,
-        input.specPath ?? null,
-        input.worktreeId ?? null,
-        now,
-        now,
-      );
-      this.core.emit({ table: 'runs', op: 'insert', id, runId: id });
-      return this.getRun(id) as Run;
-    });
+    return runs.createRun(this, input);
   }
 
   getRun(id: string): Run | undefined {
@@ -120,24 +79,11 @@ export class OrchestrationStore {
 
   /** Records the worktree made for a run. */
   setRunWorktree(id: string, worktreeId: string): void {
-    this.core.transaction(() => {
-      if (this.core.run('UPDATE runs SET worktree_id = ?, updated_at = ? WHERE id = ?', worktreeId, this.core.clock.now(), id).changes) {
-        this.core.emit({ table: 'runs', op: 'update', id, runId: id });
-      }
-    });
+    runs.setRunWorktree(this, id, worktreeId);
   }
 
   setRunState(id: string, to: RunState): Outcome<Run> {
-    const now = this.core.clock.now();
-    return this.core.move({
-      table: 'runs',
-      id,
-      to,
-      map: RUN_TRANSITIONS,
-      read: (key) => this.getRun(key),
-      set: isTerminal(RUN_TRANSITIONS, to) ? { updated_at: now, ended_at: now } : { updated_at: now },
-      event: (run) => ({ id: run.id, runId: run.id }),
-    });
+    return runs.setRunState(this, id, to);
   }
 
   /** How adding the job's work to the project went, when it was tried and has not simply succeeded; null when it has not been tried, or it is in. */
@@ -158,36 +104,13 @@ export class OrchestrationStore {
 
   /** The job's work is in the project: recorded, and the job is completed. */
   markLanded(runId: string): void {
-    this.core.transaction(() => {
-      this.core.run('UPDATE runs SET landing_json = NULL, landed_at = ? WHERE id = ?', this.core.clock.now(), runId);
-      if (this.getRun(runId)?.state === 'active') {
-        this.setRunState(runId, 'completed');
-      }
-    });
-    this.core.emit({ table: 'runs', op: 'update', id: runId, runId });
+    runs.markLanded(this, runId);
   }
 
   // Tasks
 
   createTask(input: { id?: string; runId: string; title: string; spec: string; role: TaskRole; dependsOn?: string[] }): Task {
-    return this.core.transaction(() => {
-      const id = input.id ?? this.core.ids.next();
-      const now = this.core.clock.now();
-      this.core.run(
-        `INSERT INTO tasks (id, run_id, title, spec, role, depends_on_json, state, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
-        id,
-        input.runId,
-        input.title,
-        input.spec,
-        input.role,
-        JSON.stringify(input.dependsOn ?? []),
-        now,
-        now,
-      );
-      this.core.emit({ table: 'tasks', op: 'insert', id, runId: input.runId });
-      return this.getTask(id) as Task;
-    });
+    return runs.createTask(this, input);
   }
 
   getTask(id: string): Task | undefined {
@@ -210,18 +133,7 @@ export class OrchestrationStore {
   }
 
   setTaskState(id: string, to: TaskState, detail: { result?: Json } = {}): Outcome<Task> {
-    return this.core.move({
-      table: 'tasks',
-      id,
-      to,
-      map: TASK_TRANSITIONS,
-      read: (key) => this.getTask(key),
-      set: {
-        updated_at: this.core.clock.now(),
-        ...(detail.result === undefined ? {} : { result_json: JSON.stringify(detail.result) }),
-      },
-      event: (task) => ({ id: task.id, runId: task.runId }),
-    });
+    return runs.setTaskState(this, id, to, detail);
   }
 
   // Dispatches
@@ -231,34 +143,7 @@ export class OrchestrationStore {
    * a terminal state: a task has at most one active dispatch.
    */
   createDispatch(input: { id?: string; taskId: string; agentName: string; sessionId?: string | null; worktreeId?: string | null }): Outcome<Dispatch> {
-    return this.core.transaction(() => {
-      const task = this.getTask(input.taskId);
-      if (!task) {
-        return refuse('not_found', `tasks ${input.taskId} does not exist`);
-      }
-      const earlier = this.listDispatches(input.taskId);
-      const active = earlier.find((dispatch) => !isTerminal(DISPATCH_TRANSITIONS, dispatch.state));
-      if (active) {
-        this.core.log.warn('store.dispatch_refused', { taskId: input.taskId, activeDispatchId: active.id, state: active.state });
-        return refuse('conflict', `task ${input.taskId} already has an active dispatch (${active.id}, ${active.state})`);
-      }
-      const id = input.id ?? this.core.ids.next();
-      const now = this.core.clock.now();
-      this.core.run(
-        `INSERT INTO dispatches (id, task_id, attempt, agent_name, session_id, worktree_id, state, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'starting', ?, ?)`,
-        id,
-        input.taskId,
-        earlier.length + 1,
-        input.agentName,
-        input.sessionId ?? null,
-        input.worktreeId ?? null,
-        now,
-        now,
-      );
-      this.core.emit({ table: 'dispatches', op: 'insert', id, runId: task.runId });
-      return ok(this.getDispatch(id) as Dispatch);
-    });
+    return runs.createDispatch(this, input);
   }
 
   getDispatch(id: string): Dispatch | undefined {
@@ -270,34 +155,11 @@ export class OrchestrationStore {
   }
 
   listRunDispatches(runId: string): Dispatch[] {
-    return this.core.all<Dispatch>(
-      `SELECT ${DISPATCH_COLUMNS} FROM dispatches WHERE task_id IN (SELECT id FROM tasks WHERE run_id = ?) ORDER BY created_at, rowid`,
-      runId,
-    );
+    return runs.listRunDispatches(this, runId);
   }
 
   setDispatchState(id: string, to: DispatchState, detail: { outcome?: DispatchOutcome; lastError?: string; sessionId?: string } = {}): Outcome<Dispatch> {
-    const now = this.core.clock.now();
-    return this.core.move({
-      table: 'dispatches',
-      id,
-      to,
-      map: DISPATCH_TRANSITIONS,
-      read: (key) => this.getDispatch(key),
-      // What the worker reported must agree with the state it is recorded under
-      guard: () =>
-        detail.outcome !== undefined && (to === 'succeeded' || to === 'failed') && detail.outcome !== to
-          ? `a dispatch reported as ${detail.outcome} cannot be recorded as ${to}`
-          : undefined,
-      set: {
-        updated_at: now,
-        ...(isTerminal(DISPATCH_TRANSITIONS, to) ? { ended_at: now } : {}),
-        ...(detail.outcome === undefined ? {} : { outcome: detail.outcome }),
-        ...(detail.lastError === undefined ? {} : { last_error: detail.lastError }),
-        ...(detail.sessionId === undefined ? {} : { session_id: detail.sessionId }),
-      },
-      event: (dispatch) => ({ id: dispatch.id, runId: this.getTask(dispatch.taskId)?.runId }),
-    });
+    return runs.setDispatchState(this, id, to, detail);
   }
 
   // Messages
@@ -313,25 +175,7 @@ export class OrchestrationStore {
     payload?: Json | null;
     threadId?: string | null;
   }): Message {
-    return this.core.transaction(() => {
-      const id = input.id ?? this.core.ids.next();
-      this.core.run(
-        `INSERT INTO messages (id, run_id, sender, recipient, type, subject, body, payload_json, thread_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        id,
-        input.runId,
-        input.from,
-        input.to,
-        input.type,
-        input.subject,
-        input.body,
-        input.payload ? JSON.stringify(input.payload) : null,
-        input.threadId ?? null,
-        this.core.clock.now(),
-      );
-      this.core.emit({ table: 'messages', op: 'insert', id, runId: input.runId });
-      return this.getMessage(id) as Message;
-    });
+    return mail.sendMessage(this, input);
   }
 
   getMessage(id: string): Message | undefined {
@@ -341,61 +185,23 @@ export class OrchestrationStore {
 
   /** A recipient's mail in order of arrival. */
   inbox(to: string, filter: { unreadOnly?: boolean; afterSequence?: number } = {}): Message[] {
-    return this.core
-      .all<MessageRow>(
-        `SELECT ${MESSAGE_COLUMNS} FROM messages WHERE recipient = ? AND sequence > ? ${filter.unreadOnly ? 'AND read = 0' : ''} ORDER BY sequence`,
-        to,
-        filter.afterSequence ?? 0,
-      )
-      .map(toMessage);
+    return mail.inbox(this, to, filter);
   }
 
   /** Marks a message as handed to its recipient's session. Once: a second delivery is refused. */
   markMessageDelivered(id: string): Outcome<Message> {
-    return this.flagMessage(id, 'delivered_at IS NULL', 'delivered_at = ?', [this.core.clock.now()], 'was already delivered');
+    return mail.flagMessage(this, id, 'delivered_at IS NULL', 'delivered_at = ?', [this.core.clock.now()], 'was already delivered');
   }
 
   /** Marks a message as read. Once: a second read is refused. */
   markMessageRead(id: string): Outcome<Message> {
-    return this.flagMessage(id, 'read = 0', 'read = 1', [], 'was already read');
-  }
-
-  private flagMessage(id: string, where: string, set: string, params: number[], already: string): Outcome<Message> {
-    return this.core.transaction(() => {
-      const before = this.getMessage(id);
-      if (!before) {
-        return refuse('not_found', `messages ${id} does not exist`);
-      }
-      const changed = this.core.run(`UPDATE messages SET ${set} WHERE id = ? AND ${where}`, ...params, id);
-      if (changed.changes === 0) {
-        this.core.log.warn('store.transition_refused', { table: 'messages', id, reason: 'illegal_transition' });
-        return refuse('illegal_transition', `message ${id} ${already}`);
-      }
-      this.core.emit({ table: 'messages', op: 'update', id, runId: before.runId });
-      return ok(this.getMessage(id) as Message);
-    });
+    return mail.flagMessage(this, id, 'read = 0', 'read = 1', [], 'was already read');
   }
 
   // Gates
 
   createGate(input: { id?: string; taskId: string; question: string; options: string[] }): Outcome<Gate> {
-    return this.core.transaction(() => {
-      const task = this.getTask(input.taskId);
-      if (!task) {
-        return refuse('not_found', `tasks ${input.taskId} does not exist`);
-      }
-      const id = input.id ?? this.core.ids.next();
-      this.core.run(
-        `INSERT INTO gates (id, task_id, question, options_json, state, created_at) VALUES (?, ?, ?, ?, 'open', ?)`,
-        id,
-        input.taskId,
-        input.question,
-        JSON.stringify(input.options),
-        this.core.clock.now(),
-      );
-      this.core.emit({ table: 'gates', op: 'insert', id, runId: task.runId });
-      return ok(this.getGate(id) as Gate);
-    });
+    return mail.createGate(this, input);
   }
 
   getGate(id: string): Gate | undefined {
@@ -411,15 +217,7 @@ export class OrchestrationStore {
 
   /** A gate is answered once; the first answer stands. */
   resolveGate(id: string, answer: { resolution: string; resolvedBy: string }): Outcome<Gate> {
-    return this.core.move({
-      table: 'gates',
-      id,
-      to: 'resolved',
-      map: GATE_TRANSITIONS,
-      read: (key) => this.getGate(key),
-      set: { resolution: answer.resolution, resolved_by: answer.resolvedBy, resolved_at: this.core.clock.now() },
-      event: (gate) => ({ id: gate.id, runId: this.getTask(gate.taskId)?.runId }),
-    });
+    return mail.resolveGate(this, id, answer);
   }
 
   // Checks
