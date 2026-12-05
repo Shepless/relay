@@ -3,8 +3,9 @@ import type { GitActivity } from '../git/GitActivity';
 import type { Changes } from '../changes/Changes';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { Worktree } from '../../shared/contracts/worktrees';
+import type { FileChange } from '../../shared/contracts/changes';
 import type { Consents } from '../store/Consents';
-import type { RuntimeLog, StoreCore } from '../store/StoreCore';
+import type { Outcome, RuntimeLog, StoreCore } from '../store/StoreCore';
 
 export const COLUMNS = `id, repo_root AS repoRoot, path, branch, base_commit AS baseCommit, base_tree AS baseTree, run_id AS runId, state, step,
   created_at AS createdAt, removed_at AS removedAt, kind, target_id AS targetId`;
@@ -40,4 +41,7 @@ export interface WorktreesHost {
   step(id: string, step: string): void;
   move(id: string, to: Worktree['state']): void;
   ignored(repoRoot: string, file: string): Promise<boolean>;
+  headOf(folder: string): Promise<string>;
+  diff(id: string): Promise<Outcome<FileChange[]>>;
+  messageFor(folder: string, message: string): Promise<Outcome<string>>;
 }
