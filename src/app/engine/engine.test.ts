@@ -334,7 +334,6 @@ suite("Saving a setting keeps the rest of Relay's settings file", () => {
         startAtLogin: true,
         notify: true,
         notifyEvents: DEFAULT_NOTIFICATION_PREFS,
-        newCore: false,
       });
 
       // h1 sets sliceCompleted: true; h2 (without reloading first) sets updateAvailable: true
@@ -350,7 +349,6 @@ suite("Saving a setting keeps the rest of Relay's settings file", () => {
           sliceCompleted: true,
           updateAvailable: true,
         },
-        newCore: false,
       });
 
       // Default in-memory prefs adapter also round-trips partial notifyEvents cleanly
@@ -360,7 +358,6 @@ suite("Saving a setting keeps the rest of Relay's settings file", () => {
         startAtLogin: true,
         notify: true,
         notifyEvents: { ...DEFAULT_NOTIFICATION_PREFS, previewFailed: true },
-        newCore: false,
       });
     } finally {
       home.done();

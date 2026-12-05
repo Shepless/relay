@@ -49,25 +49,13 @@ const ago = (at: number, now: number): string => {
  * Undefined when no check is under way.
  */
 export function checkingSaid(core: CoreView | undefined | null, now: number): string | undefined {
-  const doing = (core?.on || core?.switching) && core.baseline?.running ? core.baseline.doing : undefined;
+  const doing = core?.on && core.baseline?.running ? core.baseline.doing : undefined;
   if (!doing) {
     return undefined;
   }
   const minutes = Math.floor(Math.max(0, now - doing.since) / 60_000);
   const step = doing.step === 'install' ? 'installing what it needs' : doing.step === 'test' ? 'running its tests' : doing.step === 'give' ? 'giving it what it needs' : 'making a fresh copy of it';
   return `Checking the project can be built: ${step}${minutes >= 1 ? `, ${minutes} min so far` : ''}`;
-}
-
-/**
- * How far along a project's move to the new core is, said as one sentence for the Project page and the row in Settings.
- * Undefined when it is not being moved.
- */
-export function movingSaid(core: CoreView | undefined | null, now: number): string | undefined {
-  if (!core?.switching || core.on) {
-    return undefined;
-  }
-  const checking = checkingSaid(core, now)?.replace(/^Checking the project can be built/, 'checking it can be built');
-  return `Relay is moving this project to its new core${checking ? `: ${checking}` : ''}`;
 }
 
 export interface ReadySaid {
@@ -87,12 +75,6 @@ export interface ReadySaid {
  * for it: nothing is said then.
  */
 export function readySaid(core: CoreView | undefined | null, now: number): ReadySaid | undefined {
-  // (being moved to the new core by Relay itself: the one sentence for that, wherever readiness is said)
-  const moving = movingSaid(core, now);
-  if (moving) {
-    const far = moving.split(': ').slice(1).join(': ');
-    return { state: 'checking', text: moving, head: 'Moving to the new core…', rest: far ? `${far.charAt(0).toUpperCase()}${far.slice(1)}` : '', working: true };
-  }
   if (!core?.on) {
     return undefined;
   }

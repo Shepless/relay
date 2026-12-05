@@ -264,19 +264,6 @@ suite('The screens’ parts, wherever Relay runs', () => {
     assert.deepStrictEqual(window.sent.main, [{ type: 'removeProject', deleteData: false, said: done.said }]);
   });
 
-  test('the new core cannot be turned off from Settings: it answers one plain sentence and the core stays on', async () => {
-    const { root, env } = inTheApp();
-    await runtime.shutdown();
-    runtime = new Runtime({ storePath: path.join(tmp, 'core.db'), worktreesHome: path.join(tmp, 'copies'), commands: { run: async () => ({ code: 0, timedOut: false, tail: '' }) } });
-    await runtime.newCore.set(root, true);
-    const h = windowRequests(env, runtime, windowOut().out, tmp);
-    const off = (await h['host.app.set']({ newCore: false })) as { problem: string | null };
-    assert.match(off.problem ?? '', /cannot be turned off/);
-    assert.strictEqual(((await h['host.app.get']()) as { newCore?: boolean }).newCore, true);
-    assert.deepStrictEqual(await h['host.app.set']({ notify: false }), { problem: null });
-    await runtime.newCore.settled();
-  });
-
   suite('the new core on the screens: what Relay says of a project that cannot be built, and of what it did in the folder', () => {
     const SPEC = '.relay/milestones/m1/01-a.md';
     const MISSING = 'Its tests do not pass in a fresh copy: `npm test` ended with exit code 1 on the project as it is, before any slice.';

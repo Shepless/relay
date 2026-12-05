@@ -227,10 +227,9 @@ export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, h
         startAtLogin: current.startAtLogin,
         notify: current.notify,
         notifyEvents: normalizeNotificationPrefs(current.notifyEvents),
-        newCore: runtime.newCore.on(env.root()),
       };
     },
-    'host.app.set': async (chosen: { startAtLogin?: boolean; notify?: boolean; notifyEvents?: Partial<NotificationEventPrefs>; newCore?: boolean }) => {
+    'host.app.set': async (chosen: { startAtLogin?: boolean; notify?: boolean; notifyEvents?: Partial<NotificationEventPrefs> }) => {
       for (const key of ['startAtLogin', 'notify'] as const) {
         if (typeof chosen[key] === 'boolean') {
           prefs.set(key, chosen[key]);
@@ -238,10 +237,6 @@ export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, h
       }
       if (chosen.notifyEvents && typeof chosen.notifyEvents === 'object' && !Array.isArray(chosen.notifyEvents)) {
         prefs.set('notifyEvents', chosen.notifyEvents);
-      }
-      // (the one pipeline has no off: the field stays in the contract until the screen that shows it goes)
-      if (chosen.newCore === false) {
-        return { problem: 'Relay’s new core cannot be turned off: it is the one way projects are built now.' };
       }
       return { problem: null };
     },
