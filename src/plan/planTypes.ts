@@ -2,8 +2,8 @@ import type { readSettings } from '../shared/settings';
 import { recordsInProject, recordsRoot } from '../runtime/records';
 
 /**
- * What the plan needs from where Relay runs (docs/plans/relay-app.md, A.3): the VS Code extension gives it VS Code's
- * folder, dialogs and workspace state (src/host/plan.ts); the app gives it the engine's (src/app/engine).
+ * What the plan needs from where Relay runs (docs/plans/relay-app.md, A.3): the app gives it the engine's folder,
+ * dialogs and state (src/app/engine).
  */
 export interface PlanEnv {
   /** The project's main folder. */

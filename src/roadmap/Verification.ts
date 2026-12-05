@@ -31,7 +31,7 @@ export interface AcceptanceClaim { n: number; claim: ClaimVerdict; evidence: str
 /** The engine's ruling on one item. `reason` is set unless the item is met; `evidence` holds only well-formed paths. */
 export interface AcceptanceResult { n: number; hash: string; status: AcceptanceStatus; reason?: AcceptanceReason; evidence: string[] }
 
-/** The same format as `fingerprint()` in `src/utils/Logger.ts` (kept here: Logger imports `vscode`). */
+/** The same format as `fingerprint()` in `src/utils/Logger.ts` (kept here so this file stays pure). */
 function textHash(text: string): string {
   return `${text.length}c#${createHash('sha1').update(text).digest('hex').slice(0, 8)}`;
 }

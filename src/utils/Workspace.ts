@@ -1,10 +1,8 @@
-import type * as vscodeTypes from 'vscode';
 import { DEFAULT_AGENTS } from '../shared/settings';
 
 /**
  * The two things Relay's shared code asks of wherever it runs (docs/plans/relay-app.md, A.2): which project
- * folders are open, and Relay's settings. In the VS Code extension these are VS Code's open folders and its
- * `relay.*` settings; the app says its own once at start (`useWorkspace`).
+ * folders are open, and Relay's settings. The app says its own once at start (`useWorkspace`).
  */
 export interface WorkspaceSource {
   folders(): string[];
@@ -21,29 +19,7 @@ export function useWorkspace(chosen: WorkspaceSource | undefined): void {
   source = chosen;
 }
 
-function fromVsCode(): WorkspaceSource | undefined {
-  let vscode: typeof vscodeTypes;
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    vscode = require('vscode') as typeof vscodeTypes;
-  } catch {
-    return undefined;
-  }
-  return {
-    folders: () => (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath),
-    setting: (key) => vscode.workspace.getConfiguration('relay').get(key),
-    onSettingsChange: (listener) => {
-      const sub = vscode.workspace.onDidChangeConfiguration((event) => event.affectsConfiguration('relay') && listener());
-      return () => sub.dispose();
-    },
-    onFoldersChange: (listener) => {
-      const sub = vscode.workspace.onDidChangeWorkspaceFolders(() => listener());
-      return () => sub.dispose();
-    },
-  };
-}
-
-const current = (): WorkspaceSource | undefined => (source ??= fromVsCode());
+const current = (): WorkspaceSource | undefined => source;
 
 /** The open project folders (the first is "the project"). */
 export const workspaceFolders = (): string[] => current()?.folders() ?? [];

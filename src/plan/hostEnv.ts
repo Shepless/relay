@@ -10,8 +10,8 @@ export interface PickItem {
 
 /**
  * What Relay's screens need from wherever Relay runs, beyond the plan's own needs (docs/plans/relay-app.md, A.3,
- * A.5): the VS Code extension answers with VS Code (src/host/hostEnv.ts); the app with its own windows and
- * dialogs (src/app/engine/hostEnv.ts). The knowledge, team, AI tools and health parts take this, never VS Code.
+ * A.5): the app answers with its own windows and dialogs (src/app/engine/hostEnv.ts). The knowledge, team,
+ * AI tools and health parts take this.
  */
 export interface HostEnv extends PlanEnv {
   /** Every project folder open (the first is "the project"). */
@@ -19,7 +19,7 @@ export interface HostEnv extends PlanEnv {
   /** Relay's own installed folder (its resources), and its version. */
   installRoot: string;
   version: string;
-  /** Where Relay is running, for a report: "VS Code 1.106" or "the Relay app". */
+  /** Where Relay is running, for a report: "the Relay app". */
   runningIn: string;
   /** A folder Relay may write its own small files in (health reports). */
   storageDir: string;

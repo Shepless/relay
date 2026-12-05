@@ -206,34 +206,6 @@ function timeout<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
   return Promise.race([p.catch(() => fallback), new Promise<T>(resolve => setTimeout(() => resolve(fallback), ms).unref?.())]);
 }
 
-/** Through VS Code's symbol, definition and reference providers; gives nothing (never fails) without them. */
-export const defaultVsCodeLspBridge: LspBridge = {
-  async findLinkedFiles(root, candidateFiles, anchorFiles, timeoutMs = LSP_TIMEOUT) {
-    let vscode: typeof import('vscode');
-    try { vscode = await import('vscode'); } catch { return []; }
-    const exec = <T>(cmd: string, ...args: unknown[]) => timeout(Promise.resolve(vscode.commands.executeCommand<T>(cmd, ...args)), timeoutMs, undefined);
-    const files = candidateFiles.map(f => nodePath.isAbsolute(f) ? f : nodePath.join(root, f)).filter(f => fs.existsSync(f)).slice(0, 5);
-    const spots: Array<{ uri: import('vscode').Uri; pos: import('vscode').Position }> = [];
-    for (const f of files) {
-      const uri = vscode.Uri.file(f);
-      const symbols = await exec<any[]>('vscode.executeDocumentSymbolProvider', uri) ?? [];
-      for (const s of symbols) {
-        const pos = s?.selectionRange?.start ?? s?.location?.range?.start;
-        if (pos && spots.length < 12) { spots.push({ uri, pos }); }
-      }
-    }
-    const found = new Set<string>();
-    await Promise.all(spots.flatMap(({ uri, pos }) => ['vscode.executeDefinitionProvider', 'vscode.executeReferenceProvider'].map(async cmd => {
-      for (const loc of await exec<any[]>(cmd, uri, pos) ?? []) {
-        const target = loc?.targetUri ?? loc?.uri;
-        if (!target?.fsPath) { continue; }
-        const rel = norm(nodePath.relative(root, target.fsPath));
-        if (anchorFiles.has(rel)) { found.add(rel); }
-      }
-    })));
-    return [...found];
-  },
-};
 
 // ---- The resolver -------------------------------------------------------------
 
@@ -310,8 +282,8 @@ export async function resolveKnowledge(input: ResolveKnowledgeInput): Promise<Kn
   }
 
   // Layer 2
-  const lsp = input.lsp ?? defaultVsCodeLspBridge;
-  if (root && lsp.findLinkedFiles && input.candidateFiles?.length) {
+  const lsp = input.lsp;
+  if (root && lsp?.findLinkedFiles && input.candidateFiles?.length) {
     const all = new Set([...anchors.values()].flatMap(s => [...s]));
     const linked = await timeout(lsp.findLinkedFiles(root, input.candidateFiles, all, LSP_TIMEOUT), LSP_TIMEOUT * 3, [] as string[]);
     for (const a of packs) {

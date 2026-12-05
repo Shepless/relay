@@ -130,9 +130,9 @@ export function projectRiskRules(): { reviewed: string[]; uiPaths: string[] } {
 }
 
 /**
- * Everything the engine is given about agents, AI tools, knowledge, the roadmap and workflows: the same in the
- * VS Code extension (src/host/runtimeHost.ts) and the app (src/app/engine). `runtime` is the engine these deps are
- * for, asked for once it exists (routing reads its usage and its chats).
+ * Everything the engine is given about agents, AI tools, knowledge, the roadmap and workflows, by the app
+ * (src/app/engine). `runtime` is the engine these deps are for, asked for once it exists (routing reads its usage
+ * and its chats).
  */
 export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime): RuntimeDeps {
   const { settings } = options;

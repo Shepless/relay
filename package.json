@@ -1,23 +1,14 @@
 {
   "name": "relay",
   "displayName": "Relay",
-  "description": "Your own agent team in VS Code: Claude, Antigravity and other agents that hand work to each other, on your own subscriptions.",
+  "description": "Your own agent team, on a server of your own: Claude, Antigravity and other agents that hand work to each other, on your own subscriptions.",
   "version": "2.2.0",
-  "publisher": "shepless",
-  "enabledApiProposals": [],
   "license": "MIT",
   "icon": "resources/icon.png",
   "repository": {
     "type": "git",
     "url": "https://github.com/Shepless/relay.git"
   },
-  "engines": {
-    "vscode": "^1.146.0"
-  },
-  "categories": [
-    "AI",
-    "Chat"
-  ],
   "keywords": [
     "agents",
     "agent team",
@@ -28,130 +19,7 @@
     "gemini",
     "chat"
   ],
-  "activationEvents": [
-    "onStartupFinished"
-  ],
-  "main": "./dist/extension.js",
   "contributes": {
-    "viewsContainers": {
-      "activitybar": [
-        {
-          "id": "relay-client",
-          "title": "Relay",
-          "icon": "resources/icon.svg"
-        }
-      ],
-      "secondarySidebar": [
-        {
-          "id": "relay-cockpit-bar",
-          "title": "Relay",
-          "icon": "resources/icon.svg"
-        }
-      ]
-    },
-    "views": {
-      "relay-client": [
-        {
-          "id": "relay.launcher",
-          "name": "Relay",
-          "type": "webview"
-        }
-      ],
-      "relay-cockpit-bar": [
-        {
-          "id": "relay.cockpit",
-          "name": "Cockpit",
-          "type": "webview",
-          "icon": "resources/icon.svg"
-        }
-      ]
-    },
-    "commands": [
-      {
-        "command": "relay.chat.new",
-        "title": "Relay: New Chat",
-        "icon": "$(comment-discussion)"
-      },
-      {
-        "command": "relay.chat.open",
-        "title": "Relay: Open Chat"
-      },
-      {
-        "command": "relay.slice.start",
-        "title": "Relay: Start a Roadmap Slice"
-      },
-      {
-        "command": "relay.setup.open",
-        "title": "Relay: Set Up This Project"
-      },
-      {
-        "command": "relay.cockpit.open",
-        "title": "Relay: Open the Cockpit",
-        "icon": "$(layout-sidebar-right)"
-      },
-      {
-        "command": "relay.cockpit.popOut",
-        "title": "Relay: Open the Cockpit in a Tab",
-        "icon": "$(link-external)"
-      },
-      {
-        "command": "relay.settings.open",
-        "title": "Relay: Settings",
-        "icon": "$(gear)"
-      },
-      {
-        "command": "relay.notes.add",
-        "title": "Add Note"
-      },
-      {
-        "command": "relay.notes.discard",
-        "title": "Discard Note",
-        "icon": "$(trash)"
-      },
-      {
-        "command": "relay.notes.send",
-        "title": "Relay: Send Diff Notes to Agent",
-        "icon": "$(send)"
-      }
-    ],
-    "menus": {
-      "commandPalette": [
-        {
-          "command": "relay.notes.add",
-          "when": "false"
-        },
-        {
-          "command": "relay.notes.discard",
-          "when": "false"
-        }
-      ],
-      "comments/commentThread/context": [
-        {
-          "command": "relay.notes.add",
-          "group": "inline",
-          "when": "commentController == relay.notes"
-        }
-      ],
-      "comments/commentThread/title": [
-        {
-          "command": "relay.notes.send",
-          "group": "navigation",
-          "when": "commentController == relay.notes"
-        },
-        {
-          "command": "relay.notes.discard",
-          "group": "navigation",
-          "when": "commentController == relay.notes && !commentThreadIsEmpty"
-        }
-      ]
-    },
-    "keybindings": [
-      {
-        "command": "relay.chat.new",
-        "key": "ctrl+shift+;",
-        "mac": "cmd+shift+;"
-      }
-    ],
     "configuration": {
       "title": "Relay",
       "properties": {
@@ -326,7 +194,6 @@
     }
   },
   "scripts": {
-    "vscode:prepublish": "npm run package",
     "compile": "node scripts/package.mjs --dev",
     "watch": "webpack --watch",
     "package": "node scripts/package.mjs",
@@ -358,16 +225,13 @@
     "@types/node": "^24.19.2",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
-    "@types/vscode": "^1.85.0",
     "@typescript-eslint/eslint-plugin": "^8.0.0",
     "@typescript-eslint/parser": "^8.0.0",
-    "@vscode/test-cli": "^0.0.10",
-    "@vscode/test-electron": "^2.4.1",
-    "@vscode/vsce": "^3.7.1",
     "@xyflow/react": "^13.0.2",
     "electron": "45.3.0",
     "electron-builder": "^26.0.12",
     "eslint": "^9.0.0",
+    "mocha": "^10.2.0",
     "pdfjs-dist": "5.4.624",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -387,7 +251,6 @@
     "files": [
       "dist/**/*",
       "!dist/**/*.map",
-      "!dist/extension.js",
       "resources/**/*",
       "package.json",
       "!node_modules/**/*"

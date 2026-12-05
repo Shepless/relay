@@ -68,7 +68,9 @@ suite('Layer boundaries (lint)', function () {
     assert.deepEqual(await layerErrors('src/app/main/x.ts', code), []);
   });
 
-  test('the host is not restricted', async () => {
-    assert.deepEqual(await layerErrors('src/host/x.ts', "import * as vscode from 'vscode';\nexport const v = vscode;\n"), []);
+  test('the host may not import vscode', async () => {
+    assert.deepEqual(await layerErrors('src/host/x.ts', "import * as vscode from 'vscode';\nexport const v = vscode;\n"), [
+      "The host layer may not import 'vscode'.",
+    ]);
   });
 });

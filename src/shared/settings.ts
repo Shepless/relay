@@ -1,7 +1,6 @@
 /**
- * Every Relay setting's default and how each is read, written once for both places Relay runs: the VS Code
- * extension (values from VS Code's settings, src/host/settings.ts) and the app (values from Relay's own files,
- * src/app/engine/settings.ts). A test keeps the defaults the same as the ones VS Code shows (package.json).
+ * Every Relay setting's default and how each is read, written once: the app reads the values from Relay's own
+ * files (src/app/engine/settings.ts). A test keeps the defaults the same as the ones package.json lists.
  */
 export const DEFAULTS = {
   'permissions': 'auto',

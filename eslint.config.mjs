@@ -69,6 +69,14 @@ export default defineConfig(
     },
   },
   {
+    // What is left of the host is plain server code: VS Code is gone, so it may not come back
+    files: ["src/host/**/*.ts"],
+    plugins: { relay },
+    rules: {
+      "relay/layer-boundaries": ["error", { layer: "host", allowedRoots: ["src", "resources"], bannedModules: ["vscode"] }],
+    },
+  },
+  {
     // The rewrite's layers (docs/history/rewrite-brief.md, section 6): dependencies point downward only
     files: ["src/shared/**/*.ts"],
     plugins: { relay },

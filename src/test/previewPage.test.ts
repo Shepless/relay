@@ -3,7 +3,6 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import * as vscode from 'vscode';
 import { PageServer } from '../host/pageServer';
 import { clean, findPage, inlineAssets, sealedPage, type PageFinder } from '../host/previewPage';
 
@@ -122,21 +121,5 @@ suite('A web page shown inside Relay', function () {
     assert.equal((await get(`${url.split('?')[0]}look.css`)).status, 404);
     assert.equal((await get(url, { host: 'evil.test' })).status, 404);
     assert.equal((await get(url, {}, 'POST')).status, 404);
-  });
-
-  test('runs live in a sealed frame inside a window that itself may run no script but its own', async () => {
-    const url = await server.urlFor(path.join(dir, 'mockup.html'));
-    const panel = vscode.window.createWebviewPanel('relay.test', 'page', vscode.ViewColumn.One, { enableScripts: true });
-    const got: Record<string, unknown>[] = [];
-    panel.webview.onDidReceiveMessage((message) => got.push(message as Record<string, unknown>));
-    // (the rules of Relay's own window: its own script by a nonce, and frames from Relay's page server)
-    panel.webview.html = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-n1'; frame-src http://127.0.0.1:*"></head><body>
-<iframe sandbox="allow-scripts allow-modals" src="${url}&r=0"></iframe>
-<script nonce="n1">const api = acquireVsCodeApi(); window.addEventListener('message', (event) => api.postMessage(event.data));</script></body></html>`;
-    for (let waited = 0; waited < 15000 && got.length < 2; waited += 200) {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
-    panel.dispose();
-    assert.deepStrictEqual(got, [{ ran: true }, { clicked: true }]);
   });
 });

@@ -80,9 +80,7 @@ function testsIn(dir) {
 /** The files to give mocha: each test file, or its parts, biggest first so the long ones start at once. */
 function units(parallel, testRoot) {
   // (the app's component tests render to markup in Node; they are compiled by webview/tsconfig.test.json)
-  // (out/test: the tests under src/test, but for host and previewPage, which need VS Code itself)
-  const VSCODE_ONLY = ["test/host.test.js", "test/previewPage.test.js"].map((file) => path.join(OUT, file));
-  const files = [...["runtime", "shared", "app", "plan", "test", "server"].flatMap((dir) => testsIn(path.join(OUT, dir))).filter((file) => !VSCODE_ONLY.includes(file)), ...testsIn(path.join(OUT, "webview-test", "webview"))];
+  const files = [...["runtime", "shared", "app", "plan", "test", "server"].flatMap((dir) => testsIn(path.join(OUT, dir))), ...testsIn(path.join(OUT, "webview-test", "webview"))];
   if (!files.length) {
     console.error("No compiled tests in out/: run npm run compile-tests first.");
     process.exit(1);

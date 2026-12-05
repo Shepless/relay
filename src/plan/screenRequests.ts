@@ -107,8 +107,8 @@ const SETUP_HIDDEN = 'relay.setup.hidden';
 
 /**
  * The screens' requests for knowledge, the team, the AI tools, Relay's health, git, project setup and the sent
- * messages, answered the same way wherever Relay runs: the VS Code extension (src/host/chatPanels.ts) and the app
- * (src/app/engine). What only a window can do (open a page, a tab, a file dialog) stays with each.
+ * messages, answered by the app (src/app/engine). What only a window can do (open a page, a tab, a file dialog)
+ * stays with the window.
  */
 export function screenRequests(parts: ScreenParts) {
   const { env, runtime, plan, knowledge, team, subs, health, tell } = parts;

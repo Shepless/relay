@@ -7,15 +7,15 @@ const transpileOnly = process.env.RELAY_WEBPACK_TRANSPILE_ONLY === "1";
 const rawCacheDir = process.env.RELAY_WEBPACK_CACHE_DIR?.trim();
 const cacheDir = rawCacheDir ? path.resolve(rawCacheDir) : undefined;
 
-/** @type {import('webpack').Configuration} */
-const extensionConfig = {
-  name: "extension",
+/**
+ * What every Node bundle below shares; each gives its own name, entry and output.
+ * @type {import('webpack').Configuration}
+ */
+const nodeConfig = {
   target: "node",
   mode: "none",
-  entry: "./src/extension.ts",
   output: {
     path: path.resolve(__dirname, "dist"),
-    filename: "extension.js",
     libraryTarget: "commonjs2",
   },
   externals: {
@@ -48,7 +48,7 @@ const extensionConfig = {
 const appConfig = {
   name: "app",
   target: "web",
-  mode: extensionConfig.mode,
+  mode: nodeConfig.mode,
   entry: "./webview/app/index.tsx",
   resolve: {
     extensions: [".tsx", ".ts", ".js"],
@@ -105,7 +105,7 @@ const appConfig = {
  * @type {import('webpack').Configuration}
  */
 const mcpConfig = {
-  ...extensionConfig,
+  ...nodeConfig,
   name: "mcp",
   entry: "./src/mcp/server.ts",
   optimization: {
@@ -122,10 +122,10 @@ const mcpConfig = {
  * @type {import('webpack').Configuration[]}
  */
 const appProcessConfigs = [
-  { ...extensionConfig, name: "app-main", target: "electron-main", entry: "./src/app/main/main.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-main.js", libraryTarget: "commonjs2" } },
-  { ...extensionConfig, name: "app-remote-preload", target: "electron-preload", entry: "./src/app/main/remotePreload.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-remote-preload.js", libraryTarget: "commonjs2" } },
-  { ...extensionConfig, name: "app-engine", target: "node", entry: "./src/app/engine/main.ts", externals: { vscode: "commonjs vscode" }, optimization: { minimize: false }, output: { path: path.resolve(__dirname, "dist"), filename: "app-engine.js", libraryTarget: "commonjs2" } },
-  { ...extensionConfig, name: "relay-server", target: "node", entry: "./src/server/main.ts", externals: {}, optimization: { minimize: false }, output: { path: path.resolve(__dirname, "dist"), filename: "relay-server.js", libraryTarget: "commonjs2" } },
+  { ...nodeConfig, name: "app-main", target: "electron-main", entry: "./src/app/main/main.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-main.js", libraryTarget: "commonjs2" } },
+  { ...nodeConfig, name: "app-remote-preload", target: "electron-preload", entry: "./src/app/main/remotePreload.ts", externals: {}, output: { path: path.resolve(__dirname, "dist"), filename: "app-remote-preload.js", libraryTarget: "commonjs2" } },
+  { ...nodeConfig, name: "app-engine", target: "node", entry: "./src/app/engine/main.ts", externals: { vscode: "commonjs vscode" }, optimization: { minimize: false }, output: { path: path.resolve(__dirname, "dist"), filename: "app-engine.js", libraryTarget: "commonjs2" } },
+  { ...nodeConfig, name: "relay-server", target: "node", entry: "./src/server/main.ts", externals: {}, optimization: { minimize: false }, output: { path: path.resolve(__dirname, "dist"), filename: "relay-server.js", libraryTarget: "commonjs2" } },
 ];
 
 /**
@@ -149,4 +149,4 @@ const withCache = (config) => {
   };
 };
 
-module.exports = [extensionConfig, appConfig, mcpConfig, ...appProcessConfigs].map(withCache);
+module.exports = [appConfig, mcpConfig, ...appProcessConfigs].map(withCache);

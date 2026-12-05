@@ -168,7 +168,7 @@ async function answer(port: MessagePortLike, data: unknown): Promise<void> {
   }
 }
 
-/** Answered as the extension answers (src/host/chatPanels.ts): checked against the contract, never thrown. */
+/** Checked against the contract, never thrown. */
 async function respond(runtime: Runtime, name: string, params: unknown): Promise<unknown> {
   const handler = Object.hasOwn(screenHandlers, name) ? screenHandlers[name as HostRequestName] : undefined;
   if (handler) {

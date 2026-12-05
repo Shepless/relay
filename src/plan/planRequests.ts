@@ -30,8 +30,8 @@ export interface PlanRequestDeps {
 }
 
 /**
- * The screens' plan and run requests (`host.plan.*`, `host.run.*`), answered the same way wherever Relay runs: the
- * VS Code extension (src/host/chatPanels.ts) and the app (src/app/engine). The contracts are in webviewProtocol.ts.
+ * The screens' plan and run requests (`host.plan.*`, `host.run.*`), answered by the app (src/app/engine). The
+ * contracts are in webviewProtocol.ts.
  */
 export function planRequests(plan: Plan, deps: PlanRequestDeps) {
   const { runtime } = deps;

@@ -2,8 +2,8 @@
 
 # Relay
 
-Relay is a team of AI agents that works inside VS Code, on the AI subscriptions you already have: Claude Code,
-Antigravity, Codex, or any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com/). You talk
+Relay is a team of AI agents that runs as its own app or on a server of your own, on the AI subscriptions you
+already have: Claude Code, Antigravity, Codex, or any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com/). You talk
 to one agent, it hands work to others, and you can see who is doing what, why, and how it went. No API keys, no
 cloud service of Relay's own, and no telemetry.
 
@@ -177,12 +177,12 @@ Search for **Relay** in VS Code's settings. The ones you are most likely to chan
 
 ## Install
 
-Relay is installed from a `.vsix` like any extension:
+Relay runs as an app on a Mac, or as a server (see `docker-compose.server.yml`):
 
 ```sh
 npm install
-npx vsce package
-code --install-extension relay-*.vsix
+npm run app:install     # build Relay.app and install it into /Applications
+npm run server:start    # or: run the server from a build (npm run package)
 ```
 
 ## Working on Relay
