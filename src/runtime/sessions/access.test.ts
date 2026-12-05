@@ -61,8 +61,9 @@ suite('What an agent may do', () => {
 
   test('Claude Code has its own editing tools switched off for a read-only agent, since it cannot be relied on to ask', () => {
     const off = (options: { nativeSubagents: boolean; readOnly?: boolean }) => (dialectFor('claude').sessionMeta?.(options) as { claudeCode: { options?: { disallowedTools: string[] } } }).claudeCode.options?.disallowedTools;
-    assert.deepEqual(off({ nativeSubagents: true, readOnly: true }), ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
-    assert.deepEqual(off({ nativeSubagents: false, readOnly: true }), ['Task', 'Agent', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+    // (the connector and scheduling tools also switched off for it are proved in claude.test.ts)
+    assert.deepEqual(off({ nativeSubagents: true, readOnly: true })?.slice(0, 4), ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+    assert.deepEqual(off({ nativeSubagents: false, readOnly: true })?.slice(0, 6), ['Task', 'Agent', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
     assert.deepEqual([off({ nativeSubagents: true }), off({ nativeSubagents: false })], [undefined, ['Task', 'Agent']]);
   });
 
