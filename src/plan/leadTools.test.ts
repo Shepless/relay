@@ -112,7 +112,6 @@ suite('The agent in charge\'s own tools, at work', function () {
   const stops: (() => void)[] = [];
   const written: { key: string; value: unknown }[] = [];
   const saved: AgentSave[] = [];
-  let core: boolean[] = [];
   const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const write = (file: string, text: string) => (fs.mkdirSync(path.dirname(file), { recursive: true }), fs.writeFileSync(file, text));
   const call = async (name: string, args: Record<string, unknown> = {}) => callTool(runtime.tools, lead.id, name, args);
@@ -152,7 +151,7 @@ suite('The agent in charge\'s own tools, at work', function () {
     await runtime.newCore.settled();
     plan = createPlan(env(repo), runtime, () => undefined);
     assert.equal(plan.movePlan()?.state, 'moved');
-    runtime.relayActions = agentTools(runtime, plan, () => repo, undefined, undefined, async () => null, { write: async (key, value) => void written.push({ key, value }), team, runners: () => ['Claude Code', 'Antigravity'], coreSet: (on) => void core.push(on) });
+    runtime.relayActions = agentTools(runtime, plan, () => repo, undefined, undefined, async () => null, { write: async (key, value) => void written.push({ key, value }), team, runners: () => ['Claude Code', 'Antigravity'] });
     lead = await open();
   };
 
@@ -167,7 +166,6 @@ suite('The agent in charge\'s own tools, at work', function () {
     world.slicePlan = slicePlanOf as typeof world.slicePlan;
     written.length = 0;
     saved.length = 0;
-    core = [];
     fs.mkdirSync(path.join(world.dir, 'ws'));
     repo = fs.realpathSync(path.join(world.dir, 'ws'));
     records = path.join(fs.realpathSync(world.dir), 'records');
@@ -286,7 +284,7 @@ suite('The agent in charge\'s own tools, at work', function () {
     assert.deepEqual(script, { text: 'Refused: nothing was saved: It names ./scripts/serve.sh, which is not in the project.', isError: true });
   });
 
-  test('build_recipe_save: saving runs the baseline with it at once and keeps it only if it passes; a failing one is put back with what failed; the owner\'s check-command still wins; refused while the new core is off', async () => {
+  test('build_recipe_save: saving runs the baseline with it at once and keeps it only if it passes; a failing one is put back with what failed; the owner\'s check-command still wins', async () => {
     await start();
     assert.equal(runtime.newCore.baselineOf(repo)?.state, 'passed');
     assert.equal(runtime.newCore.baselineOf(repo)?.recipe?.test, 'npm test');
@@ -318,11 +316,8 @@ suite('The agent in charge\'s own tools, at work', function () {
     assert.match(ruled.text, /The project's rules name `npm run verify` as its tests, and that is what Relay runs\./);
     assert.equal(runtime.newCore.baselineOf(repo)?.recipe?.test, 'npm run verify');
     assert.equal(runtime.testCommandOf(repo), 'npm run verify');
-    // Nothing to change; and the new core off
+    // Nothing to change
     assert.deepEqual(await call('build_recipe_save', {}), { text: 'Refused: say what changes: install, test, link, copy, ports or data', isError: true });
-    await runtime.newCore.set(repo, false);
-    const off = await call('build_recipe_save', { test: 'node check.js' });
-    assert.match(off.text, /^Refused: Relay's new core is not on for this project/);
   });
 
   test('slice_stop, slice_revert, project_setting_set and release_go: through the Board\'s Stop, the Revert button, Settings and the release card, each refusing what it cannot do', async () => {
@@ -379,9 +374,6 @@ suite('The agent in charge\'s own tools, at work', function () {
     assert.equal(lines().at(-1), 'Lead took "After it" out of the queue.');
     assert.equal((await plan.build(S)).problem, null);
     await waitFor('the slow slice to be building', () => record(S)?.state === 'building');
-    // While it is in flight, Relay's new core is not switched
-    assert.deepEqual(await call('project_setting_set', { setting: 'new_core', value: 'off' }), { text: 'Refused: "Slow thing" is being built on the new core. Turn it off once it is merged, or stopped and put back to Planned.', isError: true });
-    assert.equal(runtime.newCore.on(repo), true);
     const stopped = await call('slice_stop', { slice: S });
     assert.equal(stopped.isError, false, stopped.text);
     await waitFor('it to stop', () => record(S)?.state !== 'building');
@@ -406,13 +398,10 @@ suite('The agent in charge\'s own tools, at work', function () {
     assert.deepEqual(saved.map((one) => [one.name, one.scope, one.values]), [
       ['Coder', 'shared', { effort: 'low', access: 'read-only' }],
     ]);
-    // Stopped but still on the new core: put back to Planned first, then the new core can be turned off (SSOT with Settings)
     assert.equal(await plan.putBack(S), null);
-    // With nothing in flight, the new core is turned off, as Settings does
-    const off = await call('project_setting_set', { setting: 'new_core', value: 'off' });
-    assert.equal(off.isError, false, off.text);
-    assert.deepEqual([runtime.newCore.on(repo), core], [false, [false]]);
-    assert.deepEqual(lines().slice(-3), ['Lead set releasing by itself to on.', 'Lead set Coder\'s access to read-only.', 'Lead set Relay\'s new core to off.']);
+    assert.deepEqual(lines().slice(-2), ['Lead set releasing by itself to on.', 'Lead set Coder\'s access to read-only.']);
+    // (the new core has no setting: it is the one pipeline)
+    assert.match((await call('project_setting_set', { setting: 'new_core', value: 'off' })).text, /^Refused: the arguments are not valid \(setting: invalid_value/);
     // The global model tiers: each pool an ordered list of set-up AI tools and models, each effort one of its words
     written.length = 0;
     assert.match((await call('project_setting_set', { setting: 'modelTiers.fast', value: 'Codex/gpt-6-mini' })).text, /^Refused: "Codex\/gpt-6-mini" is not an AI tool and a model this computer has set up/);

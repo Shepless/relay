@@ -93,9 +93,6 @@ function createDefaultPrefs(): { get(): AppPrefs; set<K extends keyof AppPrefs>(
   };
 }
 
-/** Turning Relay's new core on or off for a project (docs/plans/relay-core.md): what will happen, said in one plain sentence before it does. */
-export const CORE_ON = { message: 'Turn on Relay’s new core for this project?', detail: 'Relay checks this project can be installed and tested in a fresh copy, then builds and merges every slice in copies of its own. You can turn it off again.', action: 'Turn it on' };
-export const CORE_OFF = { message: 'Turn off Relay’s new core for this project?', detail: 'Relay builds and merges this project as it did before, in the project folder’s own branches. Slices being built now finish the way they started. You can turn it on again.', action: 'Turn it off' };
 
 /** Where the global model tiers are written (Relay's own settings file), and which AI tools this computer has set up. */
 export interface TierStore {
@@ -131,7 +128,7 @@ export function tierRequests(setting: (key: SettingKey) => unknown, store: TierS
  * there is one window and everything opens inside it, so what opened a VS Code tab shows the thing in the window.
  * Files are shown in Relay's own viewer, in the window; to edit one is to open it in VS Code.
  */
-export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, home: string, theme: { get(): Theme; set(theme: Theme): void } = { get: () => 'original', set: () => undefined }, prefs: { get(): AppPrefs; set<K extends keyof AppPrefs>(key: K, value: AppPrefsSetValue<K>): void } = createDefaultPrefs(), /** Told when the new core was turned on or off for this project: its plan is moved into Relay's store when it goes on. */ coreSet: (on: boolean) => void = () => undefined, /** The plan, as the screens are given it: what removing the project says of its slices. */ planOf: () => Plan | undefined = () => undefined, /** Where the global model tiers are saved, and the AI tools set up; without it they are only read. */ tierStore?: TierStore) {
+export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, home: string, theme: { get(): Theme; set(theme: Theme): void } = { get: () => 'original', set: () => undefined }, prefs: { get(): AppPrefs; set<K extends keyof AppPrefs>(key: K, value: AppPrefsSetValue<K>): void } = createDefaultPrefs(), /** The plan, as the screens are given it: what removing the project says of its slices. */ planOf: () => Plan | undefined = () => undefined, /** Where the global model tiers are saved, and the AI tools set up; without it they are only read. */ tierStore?: TierStore) {
   const toWindows = out.toWindows;
   const attachments = path.join(relayDir(), 'attachments');
   const files = viewerFiles(runtime, { folders: () => env.folders(), attachments, search: (folder, tail) => searchFolder(folder, tail) });
@@ -242,19 +239,9 @@ export function windowRequests(env: HostEnv, runtime: Runtime, out: EngineOut, h
       if (chosen.notifyEvents && typeof chosen.notifyEvents === 'object' && !Array.isArray(chosen.notifyEvents)) {
         prefs.set('notifyEvents', chosen.notifyEvents);
       }
-      // (Relay's new core, for this project: the one switch, kept in its store by `NewCore.set`)
-      const root = env.root();
-      if (typeof chosen.newCore === 'boolean' && root && chosen.newCore !== runtime.newCore.on(root)) {
-        const problem = runtime.newCoreToggleProblem(root, chosen.newCore);
-        if (problem) {
-          return { problem };
-        }
-        // (what will happen is said in one plain sentence first, in the app's own dialog; cancelled, nothing changes)
-        const said = chosen.newCore ? CORE_ON : CORE_OFF;
-        if (await env.confirm({ message: said.message, detail: said.detail, action: said.action })) {
-          await runtime.newCore.set(root, chosen.newCore);
-          coreSet(chosen.newCore);
-        }
+      // (the one pipeline has no off: the field stays in the contract until the screen that shows it goes)
+      if (chosen.newCore === false) {
+        return { problem: 'Relay’s new core cannot be turned off: it is the one way projects are built now.' };
       }
       return { problem: null };
     },

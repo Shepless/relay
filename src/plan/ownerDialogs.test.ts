@@ -30,7 +30,6 @@ const OWNER_DIALOGS: Record<string, string> = {
   'src/app/engine/hostEnv.ts › confirm › ask': 'the app\'s dialogs themselves (Questions, one for every window)',
   'src/app/engine/hostEnv.ts › pick › ask': 'the app\'s dialogs themselves (Questions, one for every window)',
   'src/app/engine/windowRequests.ts › deleteChats › confirm': 'the chat list\'s Delete (Lead deletes a chat on a card: chat_manage)',
-  'src/app/engine/windowRequests.ts › host.app.set › confirm': 'Settings\' new core switch (Lead: project_setting_set, which says it in a line)',
   'src/plan/PlanService.ts › allowRun › confirm': 'the Run page\'s Start, Stop and Restart (an agent\'s run is a card first: runCard, then byAgent)',
   'src/plan/PlanService.ts › setCheck › ask': 'the set-up\'s "Set the test command" (Lead gives the command itself: project_setup)',
   'src/plan/PlanService.ts › runRestore › confirm': 'Your data\'s Restore (Lead: backup_restore, a card)',

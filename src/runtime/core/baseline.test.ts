@@ -205,7 +205,6 @@ suite('The new core: the baseline', function () {
     // Turned on again with that check passed and nothing changed since: it is not run a second time
     const runs = () => world.logged.filter((line) => line.event === 'baseline.started').length;
     const before = runs();
-    await runtime.newCore.set(repo, false);
     await runtime.newCore.set(repo, true);
     await runtime.newCore.settled();
     assert.equal(runs(), before);

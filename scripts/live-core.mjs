@@ -985,13 +985,9 @@ await scenario("upgrade", async (scene, result) => {
   scene.engine = new Engine(scene);
   await scene.engine.start();
   step(`engine started on the old project; ${quickModels(scene)}`);
-  expect((await scene.engine.ask("host.app.get")).newCore === false, "the new core is on for a project Relay already had: it must be off until the owner says");
   const after = git("status", "--porcelain");
   step(`after the start: ${after ? `git status says:\n${after}` : "the folder is clean, nothing of .relay/ is staged"}; .relay/ in the folder: ${existsSync(join(scene.project, ".relay")) ? "still there" : "gone"}`);
   expect(readFileSync(join(scene.records, "knowledge", "notes.md"), "utf8").includes("(changed again)") || existsSync(join(scene.project, ".relay", "knowledge", "notes.md")), "the newest text of a record was lost");
-  // The owner turns the new core on (Settings › General)
-  await scene.engine.ask("host.app.set", { newCore: true });
-  step("the new core was switched on");
   await baseline(scene.engine, scene);
   const from = git("rev-parse", "HEAD");
   const built = await build(scene.engine, scene, slices);
@@ -1594,14 +1590,7 @@ await scenario(
     // (when Relay itself says it switched, in its own log: this script only notices a few seconds later)
     const switchedSaid = Date.parse(log().find((line) => /core\.switched/.test(line))?.slice(0, 24) ?? "");
     const switchedAt = Number.isFinite(switchedSaid) ? switchedSaid : Date.now();
-    if (!app.newCore) {
-      const said = (await scene.engine.ask("host.plan.get")).core;
-      expect(byHand, `the project was not switched to the new core by itself after ${waitS} s${said ? `: ${JSON.stringify(said).slice(0, 600)}` : ""}. In flight: ${port.was.inFlight.map((one) => `${fileOf(one.spec)}: ${one.state} → ${recordOf(one.spec)}`).join("; ") || "nothing"}. Notes: ${notesOf().map((one) => one.text).join(" | ") || "none"}. Log: ${switchLog().slice(-6).join(" | ").slice(0, 1500)}`);
-      await scene.engine.ask("host.app.set", { newCore: true });
-      step("the new core was switched on by hand (as Settings › General does)");
-    } else {
-      step(`the new core was switched on by Relay itself, ${seconds(switchedAt - starting)} after the engine began to start`);
-    }
+    step(`the new core was switched on by Relay itself, ${seconds(switchedAt - starting)} after the engine began to start`);
     for (const line of switchLog().slice(lastLogged)) {
       step(`  log: ${line.slice(0, 600)}`);
     }

@@ -654,7 +654,6 @@ async function main(): Promise<void> {
     }),
     write: async (key, value) => settings.write(key, value),
     runners: () => Object.keys(relayAgentsSetting()),
-    coreSet: (on) => void (on && plan.movePlan()),
   });
   screenHandlers = {
     ...windowRequests(
@@ -670,7 +669,6 @@ async function main(): Promise<void> {
         },
         set: (key, value) => settings.write(key, value),
       },
-      (on) => void (on && plan.movePlan()),
       () => plan.get(),
       { write: (key, value) => settings.write(key, value), runners: () => Object.keys(relayAgentsSetting()) },
     ),

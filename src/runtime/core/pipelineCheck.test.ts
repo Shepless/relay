@@ -243,12 +243,9 @@ suite('The new core: the slice pipeline', function () {
     await build();
     await waitFor('slice held for usage', () => heldOf(events())?.kind === 'usage');
     assert.equal(events().some((event) => event.kind === 'verdict' && event.data.assumed), false, 'never auto-approves on out_of_usage');
-    // newCoreToggleProblem blocks turning new core off while a pipeline slice is in flight
-    assert.ok(w.runtime.newCoreToggleProblem(w.repo, false), 'blocks disabling new core while slice is in flight');
     // And putBack sets slices.state to planned
     const sid = record()?.id as string;
     assert.equal(await w.runtime.pipeline.putBack(sid), null);
-    assert.equal(w.runtime.newCoreToggleProblem(w.repo, false), undefined, 'allows disabling once put back to planned');
     assert.equal(w.runtime.sliceRecords.byId(sid)?.state as string, 'planned');
   });
 

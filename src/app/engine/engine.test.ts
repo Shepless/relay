@@ -375,7 +375,7 @@ suite("Saving a setting keeps the rest of Relay's settings file", () => {
       const stubEnv = { root: () => home.dir, folders: () => [home.dir], installRoot: home.dir, storageDir: home.dir, onDispose: () => undefined, settings: settings.read };
       const stubOut = { toWindows: () => undefined, toMain: () => undefined, pickFiles: async () => [], log: { info: () => undefined } };
       const store = { write: (key: Parameters<SettingsFiles['write']>[0], value: string) => settings.write(key, value), runners: () => ['Claude Code', 'Antigravity'] };
-      const h = windowRequests(stubEnv as never, { newCore: { on: () => false } } as never, stubOut as never, home.dir, undefined, undefined, undefined, undefined, store);
+      const h = windowRequests(stubEnv as never, { newCore: { on: () => false } } as never, stubOut as never, home.dir, undefined, undefined, undefined, store);
       const get = h['host.tiers.get'];
       const set = (change: unknown) => h['host.tiers.set'](change as ModelTiersChange);
 

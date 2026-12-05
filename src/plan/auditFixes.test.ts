@@ -275,16 +275,13 @@ suite('The audit of v2.0.0, fixed: a slice of the new core, end to end', functio
 
   // ---- 7. The new core is not turned off under a slice ------------------------------------------------------------
 
-  test('7. while a slice is between Building and Merged the engine names it as in flight (the switch-off is refused), and its merge is the new core\'s whatever the switch says', async () => {
+  test('7. while a slice is between Building and Merged its merge is the new core\'s, and put back it is Planned again', async () => {
     world.agents.Coder.onDispatch = steps({ ...decline, unless: NOT_ASKED });
     const { plan, spec } = await started();
-    assert.deepEqual(runtime.coreInFlight(repo), []);
     assert.equal((await plan.build(spec)).problem, null);
     await waitFor('the slice to be held for the owner', () => heldOf(events(spec))?.kind === 'owner', 60000);
-    assert.deepEqual(runtime.coreInFlight(repo), ['The parser'], 'held, it is still in flight');
     assert.equal(runtime.pipeline.ownsRun(record(spec)?.runId as string), true);
     await plan.putBack(spec);
-    assert.deepEqual(runtime.coreInFlight(repo), []);
     // A put-back slice deleted: its kept row and its history go cleanly with it
     const core = (runtime as unknown as { core: { get<T>(sql: string, ...args: unknown[]): T | undefined } }).core;
     assert.ok(core.get('SELECT id FROM slices WHERE project = ? AND spec_path = ?', repo, spec), 'its row is kept while put back');

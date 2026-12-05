@@ -334,58 +334,6 @@ export class Runtime {
   }
 
   /**
-   * The slices of a project that the new core's pipeline is moving now, between Building and Merged (held ones too),
-   * by their titles: while there is one, the new core is not turned off (its merge and its folder rule are the pipeline's).
-   */
-  coreInFlight(project: string): string[] {
-    const key = realPath(project);
-    const records = new Set(
-      this.core
-        .all<{ id: string; project: string }>('SELECT id, project FROM slices WHERE run_id IS NOT NULL')
-        .filter((row) => realPath(row.project) === key)
-        .map((row) => row.id),
-    );
-    return this.pipeline.log
-      .unfinished()
-      .filter((sliceId) => records.has(sliceId))
-      .map((sliceId) => this.pipeline.log.of(sliceId).filter((event) => event.kind === 'begun').at(-1))
-      .map((begun) => (begun?.kind === 'begun' ? begun.data.title : 'A slice'));
-  }
-
-  /**
-   * Why turning the new core on or off for a project cannot be done right now, or undefined when it can:
-   * the one SSOT rule for every caller (Settings toggle and agent tool), checking both in-flight pipeline slices
-   * and active old-core runs against the canonicalized project path.
-   */
-  newCoreToggleProblem(project: string, targetOn: boolean): string | undefined {
-    const key = realPath(project);
-    const sameProject = (candidate: string | null | undefined): boolean => !!candidate && realPath(candidate) === key;
-    if (!targetOn) {
-      const busy = this.coreInFlight(project);
-      if (busy.length) {
-        return `${busy.length === 1 ? `"${busy[0]}" is` : `${busy.length} slices are`} being built on the new core. Turn it off once ${busy.length === 1 ? 'it is' : 'they are'} merged, or stopped and put back to Planned.`;
-      }
-    }
-    const active = this.orchestration.listRuns().filter((run) => {
-      if (run.state !== 'active' || this.pipeline.ownsRun(run.id)) {
-        return false;
-      }
-      const root = (run.worktreeId ? this.worktrees?.get(run.worktreeId)?.repoRoot : undefined) ?? this.journal.getSession(run.coordinatorSessionId)?.cwd;
-      return sameProject(root);
-    });
-    if (active.length) {
-      return `${active.length === 1 ? 'A job is' : `${active.length} jobs are`} running on this project. Turn the new core ${targetOn ? 'on' : 'off'} once ${active.length === 1 ? 'it has' : 'they have'} finished or been stopped.`;
-    }
-    if (targetOn) {
-      const busy = this.coreInFlight(project);
-      if (busy.length) {
-        return `${busy.length === 1 ? `"${busy[0]}" is` : `${busy.length} slices are`} still in flight on the new core.`;
-      }
-    }
-    return undefined;
-  }
-
-  /**
    * The command a project's builds are tested with, or undefined when it has none Relay knows of. On the new core,
    * once its baseline has run, it is the recipe's (what Relay itself ran and saw pass: tiktok's is `make test`,
    * which nothing else finds); otherwise the one found as before (`resolveProjectCheck`). Asked wherever something
@@ -4580,13 +4528,4 @@ export function commitLineOf(reply: string): string | undefined {
     .map((line) => line.trim().replace(/^```\w*$/, '').replace(/^[`"']+|[`"']+$/g, '').trim())
     .filter(Boolean);
   return lines.at(-1);
-}
-
-/** Canonicalized path for comparing project folders across symlinks (e.g. /var vs /private/var on macOS). */
-function realPath(folder: string): string {
-  try {
-    return fs.realpathSync(folder);
-  } catch {
-    return nodePath.resolve(folder);
-  }
 }

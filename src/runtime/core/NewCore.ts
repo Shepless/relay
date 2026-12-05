@@ -141,8 +141,8 @@ export class NewCore {
     return this.projectOf(folder) !== undefined;
   }
 
-  /** Turns it on or off for a project. On: its main branch is decided and its baseline is run. Off: it is built and merged as before. */
-  async set(project: string, on: boolean): Promise<void> {
+  /** Turns it on for a project: its main branch is decided and its baseline is run. */
+  async set(project: string, on: true): Promise<void> {
     const key = real(project);
     const flag: Flag = { ...(this.flags.get(key) ?? {}), on };
     this.flags.set(key, flag);
@@ -152,7 +152,7 @@ export class NewCore {
     if (this.deps.quiet?.()) {
       return;
     }
-    if (on && this.deps.home) {
+    if (this.deps.home) {
       await this.mainOf(key);
       // (a project being added is checked once the owner has said "Add": `addingDone`)
       if (this.adding(key)) {
@@ -165,8 +165,6 @@ export class NewCore {
       } else {
         void this.runBaseline(key).catch(() => undefined);
       }
-    } else if (this.deps.home) {
-      await this.removeSpare(key);
     }
   }
 

@@ -264,35 +264,16 @@ suite('The screens’ parts, wherever Relay runs', () => {
     assert.deepStrictEqual(window.sent.main, [{ type: 'removeProject', deleteData: false, said: done.said }]);
   });
 
-  test('turning Relay\'s new core on or off says what will happen in one plain sentence first, in the app\'s own dialog; cancelled, nothing changes', async () => {
+  test('the new core cannot be turned off from Settings: it answers one plain sentence and the core stays on', async () => {
     const { root, env } = inTheApp();
     await runtime.shutdown();
     runtime = new Runtime({ storePath: path.join(tmp, 'core.db'), worktreesHome: path.join(tmp, 'copies'), commands: { run: async () => ({ code: 0, timedOut: false, tail: '' }) } });
-    const asked: { message: string; detail?: string; action: string }[] = [];
-    let answer = false;
-    // (told each time it was really turned on or off: turned on, the project's plan is moved into Relay's store)
-    const set: boolean[] = [];
-    const h = windowRequests({ ...env, confirm: async (question) => (asked.push(question), answer) }, runtime, windowOut().out, tmp, undefined, undefined, (turned) => void set.push(turned));
-    const on = async () => ((await h['host.app.get']()) as { newCore?: boolean }).newCore;
-    await h['host.app.set']({ newCore: true });
-    assert.deepStrictEqual(asked, [{ message: 'Turn on Relay’s new core for this project?', detail: 'Relay checks this project can be installed and tested in a fresh copy, then builds and merges every slice in copies of its own. You can turn it off again.', action: 'Turn it on' }]);
-    assert.strictEqual(await on(), false, 'not agreed: it stays off');
-    answer = true;
-    await h['host.app.set']({ newCore: true });
-    assert.strictEqual(await on(), true);
-    assert.strictEqual(runtime.newCore.on(root), true);
-    // (set to what it already is: nothing to agree to. Another setting changed: nothing is asked about the core)
-    await h['host.app.set']({ newCore: true });
-    await h['host.app.set']({ notify: false });
-    assert.strictEqual(asked.length, 2);
-    answer = false;
-    await h['host.app.set']({ newCore: false });
-    assert.deepStrictEqual(asked[2], { message: 'Turn off Relay’s new core for this project?', detail: 'Relay builds and merges this project as it did before, in the project folder’s own branches. Slices being built now finish the way they started. You can turn it on again.', action: 'Turn it off' });
-    assert.strictEqual(await on(), true, 'not agreed: it stays on');
-    answer = true;
-    await h['host.app.set']({ newCore: false });
-    assert.strictEqual(await on(), false);
-    assert.deepStrictEqual(set, [true, false], 'said only when it was agreed to');
+    await runtime.newCore.set(root, true);
+    const h = windowRequests(env, runtime, windowOut().out, tmp);
+    const off = (await h['host.app.set']({ newCore: false })) as { problem: string | null };
+    assert.match(off.problem ?? '', /cannot be turned off/);
+    assert.strictEqual(((await h['host.app.get']()) as { newCore?: boolean }).newCore, true);
+    assert.deepStrictEqual(await h['host.app.set']({ notify: false }), { problem: null });
     await runtime.newCore.settled();
   });
 

@@ -91,7 +91,7 @@ export const HOST_ACTIONS: Record<string, OwnerAction> = {
   'host.theme.get': { read: null },
   'host.theme.set': { tool: 'project_setting_set', note: 'setting: theme' },
   'host.app.get': { read: null },
-  'host.app.set': { tool: 'project_setting_set', note: 'startAtLogin, notify, new_core' },
+  'host.app.set': { tool: 'project_setting_set', note: 'startAtLogin, notify' },
   'host.tiers.get': { read: null },
   'host.tiers.set': { tool: 'project_setting_set', note: 'modelTiers.fast, modelTiers.standard, modelTiers.deep and their efforts' },
   'host.project.removal': { read: null },

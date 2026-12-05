@@ -79,7 +79,7 @@ suite('Lead can do everything the owner can do in Relay: one table, and nothing 
   test('every Relay setting can be set by Lead: project_setting_set takes every key of the settings\' schema, and the app\'s own', () => {
     const tool = TOOLS.find((one) => one.name === 'project_setting_set');
     const settings = (tool?.input.shape.setting as z.ZodEnum).options as string[];
-    for (const key of [...Object.keys(DEFAULTS), 'theme', 'startAtLogin', 'notify', 'new_core', 'access']) {
+    for (const key of [...Object.keys(DEFAULTS), 'theme', 'startAtLogin', 'notify', 'access']) {
       assert.ok(settings.includes(key), `${key} cannot be set by Lead`);
     }
     assert.ok(!settings.includes('agents'), 'the AI tools\' commands (where keys are kept) are never reached');

@@ -29,15 +29,13 @@ export interface LeadSettings extends Omit<LeadParts, 'team'> {
   };
   /** The AI tools that are set up, by name (what a fallback may name). */
   runners?(): string[];
-  /** Told when the new core was turned on or off here (its plan is moved into Relay's store when it goes on). */
-  coreSet?(on: boolean): void;
 }
 
 /** The owner's go a card Lead put up waits for (`backup_restore`, `release_go`), kept on the card. */
 type OwnerGo = { act: 'restore'; backup: string; at: string; project: string } | { act: 'release'; milestone: string; what: string };
 
 /** The names `project_setting_set` took before it took every setting by its own key. */
-const SETTING_ALIASES: Record<string, string> = { pull_requests: 'merge.pullRequests', release_by_itself: 'release.byItself', newCore: 'new_core', start_at_login: 'startAtLogin', notifications: 'notify' };
+const SETTING_ALIASES: Record<string, string> = { pull_requests: 'merge.pullRequests', release_by_itself: 'release.byItself', start_at_login: 'startAtLogin', notifications: 'notify' };
 const ON = /^(on|yes|true|1)$/i;
 const OFF = /^(off|no|false|0)$/i;
 /** The run recipe's fields as the line says them. */
@@ -592,9 +590,6 @@ export function agentTools(
       if (!root) {
         return refused('no project folder is open');
       }
-      if (!runtime.newCore.on(root)) {
-        return refused('Relay\'s new core is not on for this project, so it has no recipe for building and testing it. It can be turned on with project_setting_set (new_core)');
-      }
       const changes = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
       if (!Object.keys(changes).length) {
         return refused('say what changes: install, test, link, copy, ports or data');
@@ -661,23 +656,6 @@ export function agentTools(
       const setting = SETTING_ALIASES[input.setting] ?? input.setting;
       const said1 = (change: Extract<RelayChange, { kind: 'setting' }>) => said(tell(who.sessionId, change));
       const onOff = (): boolean | undefined => (ON.test(value.trim()) ? true : OFF.test(value.trim()) ? false : undefined);
-      if (setting === 'new_core') {
-        const on = onOff();
-        if (on === undefined) {
-          return refused(`${input.setting} is "on" or "off", not "${value}"`);
-        }
-        const label = 'Relay\'s new core';
-        if (runtime.newCore.on(root) === on) {
-          return said(`${label} is already ${on ? 'on' : 'off'} for this project. Nothing changed.`);
-        }
-        const problem = runtime.newCoreToggleProblem(root, on);
-        if (problem) {
-          return refused(problem);
-        }
-        await runtime.newCore.set(root, on);
-        settings.coreSet?.(on);
-        return said1({ kind: 'setting', label, value: on ? 'on' : 'off' });
-      }
       // (the app's own: Settings › General)
       if (setting === 'theme') {
         const theme = value.trim().toLowerCase();

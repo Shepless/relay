@@ -97,14 +97,12 @@ suite('The new core: a project it is on for', function () {
     runtime = await world.start();
     assert.equal(runtime.newCore.on(repo), true);
     assert.equal(runtime.newCore.view(repo)?.main, 'main');
-    await runtime.newCore.set(repo, false);
-    assert.equal(runtime.newCore.on(repo), false);
-    assert.equal(runtime.newCore.view(repo), undefined);
   });
 
   test('a project whose stored flag says off is on after the next start, and its baseline is run', async () => {
     runtime = await world.start();
-    await runtime.newCore.set(repo, false);
+    // (the flag as a version that could turn it off left it)
+    runtime.projectState.set(`newCore:${fs.realpathSync(repo)}`, { on: false, main: 'main' });
     await runtime.shutdown();
     world.commands = new ScriptedCommands([{ code: 0 }]);
     runtime = await world.start();
