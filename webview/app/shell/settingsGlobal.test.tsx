@@ -140,7 +140,7 @@ suite('Split Settings: interactive scoping & controlled tab callbacks', () => {
     setElectronAdapter();
     const electronBridge = createBridge({
       'host.theme.get': () => ({ theme: 'midnight' }),
-      'host.app.get': () => ({ startAtLogin: true, notify: false, newCore: true }),
+      'host.app.get': () => ({ startAtLogin: true, notify: false }),
     });
 
     const changes: GlobalSettingsTab[] = [];

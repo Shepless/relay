@@ -228,7 +228,7 @@ export function Suggestions({ proposals, onResolve }: { proposals: Proposal[]; o
 
 /**
  * Ready to build (docs/plans/relay-core.md, rule 4): whether the project can be installed and tested in a fresh copy,
- * as one row under "Relay's new core". Its words are THE sentence (`readySaid`), which Relay's note in the project's
+ * as one row in Project Settings. Its words are THE sentence (`readySaid`), which Relay's note in the project's
  * chat is made from too; what can be done about it is beside it. Nothing is shown while the new core is off.
  */
 export function ReadyRow({ core, now, onDo, field }: { core: CoreView | undefined; now: number; onDo(what: 'run' | 'fix'): void; /** As a hairline `field` row (Project Settings, Approach B) rather than a kit setting. */ field?: boolean }) {
@@ -602,7 +602,7 @@ function StagedUploadsRow({ projectId, now }: { projectId: string; now: number }
   );
 }
 
-type AppPrefs = { startAtLogin: boolean; notify: boolean; notifyEvents?: NotificationEventPrefs; newCore?: boolean };
+type AppPrefs = { startAtLogin: boolean; notify: boolean; notifyEvents?: NotificationEventPrefs };
 
 function useAppPrefs(bridge: Bridge, projectId?: string) {
   const feedback = useFeedback();
@@ -633,26 +633,9 @@ function useAppPrefs(bridge: Bridge, projectId?: string) {
       readSeqRef.current += 1;
     };
   }, [bridge, projectId]);
-  // (the new core is turned on or off only once the owner has agreed to what it does, in a dialog: the switch shows what was really set)
-  const choosePref = (key: 'startAtLogin' | 'notify' | 'newCore', on: boolean) => {
+  const choosePref = (key: 'startAtLogin' | 'notify', on: boolean) => {
     const scopeSeq = scopeSeqRef.current;
     feedback.clear();
-    if (key === 'newCore') {
-      void bridge.host('host.app.set', { [key]: on }).then((answer) => {
-        if (scopeSeq !== scopeSeqRef.current) {
-          return;
-        }
-        if (answer.ok && answer.value.problem) {
-          feedback.fail(answer.value.problem);
-        } else if (!answer.ok) {
-          feedback.fail(answer.error?.issues?.[0] ?? 'Could not save setting.');
-        } else {
-          feedback.clear();
-        }
-        readPrefs();
-      });
-      return;
-    }
     readSeqRef.current += 1;
     setAppPrefs((now) => (now ? { ...now, [key]: on } : now));
     void bridge.host('host.app.set', { [key]: on }).then((answer) => {
@@ -1370,21 +1353,10 @@ function NotificationsTab({
   );
 }
 
-function ProjectGeneralRows({ core, now, projectId, usesBrowserFileUpload, appPrefs, onToggleNewCore, onBaseline, onRemove }: { core?: CoreView; now: number; projectId?: string; usesBrowserFileUpload: boolean; appPrefs: AppPrefs | null | undefined; onToggleNewCore(on: boolean): void; onBaseline(what: 'run' | 'fix'): void; onRemove?(): void }) {
+function ProjectGeneralRows({ core, now, projectId, usesBrowserFileUpload, appPrefs, onBaseline, onRemove }: { core?: CoreView; now: number; projectId?: string; usesBrowserFileUpload: boolean; appPrefs: AppPrefs | null | undefined; onBaseline(what: 'run' | 'fix'): void; onRemove?(): void }) {
   return (
     <>
-      {appPrefs && typeof appPrefs.newCore === 'boolean' ? (
-        // (for this project only: docs/plans/relay-core.md. Off, the project is built and merged as before)
-        <FieldRow name="Relay’s new core" help="For this project only">
-          <div className="ps-ctl">
-            <Switch label="Relay’s new core" on={appPrefs.newCore} onChange={onToggleNewCore} />
-            <Disclosure label="What it does">
-              <p className="ps-more">On: every change is built in a copy, only Relay’s merge writes to the project folder, and nothing is built until the project installs and its tests run in a fresh copy.</p>
-            </Disclosure>
-          </div>
-        </FieldRow>
-      ) : null}
-      {appPrefs?.newCore || core?.switching ? <ReadyRow core={core} now={now} onDo={onBaseline} field /> : null}
+      {core?.on ? <ReadyRow core={core} now={now} onDo={onBaseline} field /> : null}
       {usesBrowserFileUpload && projectId ? <StagedUploadsRow key={projectId} projectId={projectId} now={now} /> : null}
       {appPrefs && onRemove ? (
         // (rare, and it cannot be undone from here: the button waits behind Show)
@@ -1651,7 +1623,7 @@ export function ProjectSettingsSection({
 }) {
   const now = useClock(given);
   const caps = hostCapabilities();
-  const { appPrefs, choosePref, feedback } = useAppPrefs(bridge, projectId);
+  const { appPrefs, feedback } = useAppPrefs(bridge, projectId);
   const activeProjectRef = useRef(projectId);
   activeProjectRef.current = projectId;
   const baseline = (what: 'run' | 'fix') => {
@@ -1681,11 +1653,10 @@ export function ProjectSettingsSection({
   };
 
   const hasSetupTodo = Boolean(setup?.root && setup.items.some((item) => item.state === 'todo'));
-  const showNewCore = Boolean(appPrefs && typeof appPrefs.newCore === 'boolean');
-  const showReady = Boolean(appPrefs?.newCore || core?.switching);
+  const showReady = Boolean(core?.on);
   const showUploads = Boolean(caps.usesBrowserFileUpload && projectId);
   const showRemove = Boolean(appPrefs && onRemove);
-  const hasGeneralRows = showNewCore || showReady || showUploads || showRemove;
+  const hasGeneralRows = showReady || showUploads || showRemove;
 
   return (
     // (Approach B: hairline field rows; `ps-page` lays out nothing itself, it scopes the rows' and the tab bar's look)
@@ -1711,7 +1682,6 @@ export function ProjectSettingsSection({
                 projectId={projectId}
                 usesBrowserFileUpload={caps.usesBrowserFileUpload}
                 appPrefs={appPrefs}
-                onToggleNewCore={(on) => void choosePref('newCore', on)}
                 onBaseline={baseline}
                 onRemove={onRemove}
               />
@@ -1903,7 +1873,6 @@ export function SettingsSection({ bridge, setup, health, core, now: given, proje
                   projectId={projectId}
                   usesBrowserFileUpload={caps.usesBrowserFileUpload}
                   appPrefs={appPrefs}
-                  onToggleNewCore={(on) => void choosePref('newCore', on)}
                   onBaseline={baseline}
                   onRemove={onRemove}
                 />

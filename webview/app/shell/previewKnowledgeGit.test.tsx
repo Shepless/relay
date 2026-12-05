@@ -633,7 +633,7 @@ suite('Approach B: App Preview, Knowledge, and Git pages', () => {
             return { ok: true, value: { links: [] } };
           }
           if (name === 'host.app.get') {
-            return { ok: true, value: { startAtLogin: true, notify: true, newCore: true } };
+            return { ok: true, value: { startAtLogin: true, notify: true } };
           }
           if (name === 'host.theme.get') {
             return { ok: true, value: { theme: 'original' } };
@@ -968,7 +968,7 @@ suite('Approach B: App Preview, Knowledge, and Git pages', () => {
           return { ok: true, value: { log: 'server listening on :5173' } };
         }
         if (name === 'host.app.get') {
-          return { ok: true, value: { startAtLogin: true, notify: true, newCore: true } };
+          return { ok: true, value: { startAtLogin: true, notify: true } };
         }
         if (name === 'host.theme.get') {
           return { ok: true, value: { theme: 'original' } };

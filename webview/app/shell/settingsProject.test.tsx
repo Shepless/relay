@@ -140,7 +140,7 @@ suite('Split Settings: interactive scoping & controlled tab callbacks', () => {
   test('ProjectSettingsSection scopes all project controls and supports controlled activeTab + onTabChange', async () => {
     setWebAdapter(true);
     const bridge = createBridge({
-      'host.app.get': () => ({ startAtLogin: true, notify: true, newCore: true }),
+      'host.app.get': () => ({ startAtLogin: true, notify: true }),
       'host.release.settings': () => ({ byItself: false, pullRequests: true, recipe: 'Tag the version and push', proved: '', saved: { kind: 'tag' }, suggestion: null }),
       'host.tests.get': () => ({ last: null, budgetMinutes: 3, command: 'npm test', over: false }),
     });
@@ -169,7 +169,6 @@ suite('Split Settings: interactive scoping & controlled tab callbacks', () => {
     };
 
     await renderControlled('general');
-    assert.ok(container.textContent.includes('Relay’s new core'));
     assert.ok(container.textContent.includes('Ready to build'));
     assert.ok(container.textContent.includes('Staged uploads'));
     assert.ok(container.textContent.includes('Remove this project from Relay'));
@@ -262,7 +261,7 @@ suite('Split Settings: interactive scoping & controlled tab callbacks', () => {
   test('ProjectSettingsSection supports `tab` alias and uncontrolled internal tab switching', async () => {
     setElectronAdapter();
     const bridge = createBridge({
-      'host.app.get': () => ({ startAtLogin: true, notify: true, newCore: false }),
+      'host.app.get': () => ({ startAtLogin: true, notify: true }),
       'host.tests.get': () => ({ last: null, budgetMinutes: 5, command: 'node --test', over: false }),
     });
     const changes: ProjectSettingsTab[] = [];
@@ -321,7 +320,7 @@ suite('Split Settings: interactive scoping & controlled tab callbacks', () => {
   test('ProjectSettingsSection resets and re-fetches per-project state when projectId changes on one shared bridge', async () => {
     setWebAdapter(true);
     let currentProject = 'proj-1';
-    const deferredAppGets: { project: string; resolve: (value: { startAtLogin: boolean; notify: boolean; newCore: boolean }) => void }[] = [];
+    const deferredAppGets: { project: string; resolve: (value: { startAtLogin: boolean; notify: boolean }) => void }[] = [];
     const fetchUrls: string[] = [];
     (globalThis as any).fetch = async (url: string) => {
       fetchUrls.push(url);
@@ -351,7 +350,6 @@ suite('Split Settings: interactive scoping & controlled tab callbacks', () => {
         new Promise((resolve) => {
           deferredAppGets.push({ project: currentProject, resolve });
         }),
-      'host.app.set': () => ({ problem: 'Cannot change core while a slice is building.' }),
       'host.release.settings': () =>
         currentProject === 'proj-1'
           ? { byItself: false, pullRequests: false, recipe: 'Tag the version and push', proved: '', saved: { kind: 'tag' }, suggestion: null }
@@ -387,30 +385,15 @@ suite('Split Settings: interactive scoping & controlled tab callbacks', () => {
     await renderFor('proj-1', 'general');
     assert.equal(deferredAppGets.length, 1);
     await act(async () => {
-      deferredAppGets[0].resolve({ startAtLogin: true, notify: true, newCore: true });
+      deferredAppGets[0].resolve({ startAtLogin: true, notify: true });
       await flushMicrotasks();
     });
-    const coreSwitch = container.findAll((node) => node.getAttribute('role') === 'switch' && node.getAttribute('aria-label') === 'Relay’s new core')[0];
-    assert.ok(coreSwitch);
-    assert.equal(coreSwitch.getAttribute('aria-checked'), 'true');
     assert.ok(container.textContent.includes('1 staged file'));
-
-    await act(async () => {
-      click(coreSwitch);
-      await flushMicrotasks();
-    });
-    assert.ok(container.textContent.includes('Cannot change core while a slice is building.'));
-    // Resolve the re-read triggered by choosePref('newCore')
-    await act(async () => {
-      deferredAppGets[1]?.resolve({ startAtLogin: true, notify: true, newCore: true });
-      await flushMicrotasks();
-    });
 
     // 2. Switch to proj-2 on the SAME mounted ProjectSettingsSection + bridge
     const countBeforeSwitch = deferredAppGets.length;
     await renderFor('proj-2', 'general');
     assert.equal(deferredAppGets.length, countBeforeSwitch + 1, 're-fetches host.app.get on projectId change');
-    assert.ok(!container.textContent.includes('Cannot change core while a slice is building.'), 'clears previous project feedback');
     assert.ok(!container.textContent.includes('1 staged file'), 'does not keep proj-1 staged uploads');
     assert.ok(container.textContent.includes('No uploaded files staged for this project.'), 'loads proj-2 staged uploads');
 
@@ -426,17 +409,20 @@ suite('Split Settings: interactive scoping & controlled tab callbacks', () => {
     assert.equal(reqForProj2.project, 'proj-2');
     assert.notEqual(staleIdx, currentIdx);
 
-    // Resolve proj-2 first (newCore: false), then stale proj-1 (newCore: true) -> proj-2's false must win!
+    // (the Remove row shows only once the prefs are read: proj-2's are not yet, and proj-1's earlier read is not carried over)
+    assert.ok(!container.textContent.includes('Remove this project from Relay'), 'a switched project starts with no prefs');
+    // Resolve proj-2 first, then stale proj-1: the page keeps showing proj-2's rows
     await act(async () => {
-      reqForProj2.resolve({ startAtLogin: true, notify: true, newCore: false });
+      reqForProj2.resolve({ startAtLogin: true, notify: true });
       await flushMicrotasks();
     });
+    assert.ok(container.textContent.includes('Remove this project from Relay'));
     await act(async () => {
-      reqForProj1.resolve({ startAtLogin: true, notify: true, newCore: true });
+      reqForProj1.resolve({ startAtLogin: true, notify: true });
       await flushMicrotasks();
     });
-    const proj2Switch = container.findAll((node) => node.getAttribute('role') === 'switch' && node.getAttribute('aria-label') === 'Relay’s new core')[0];
-    assert.equal(proj2Switch.getAttribute('aria-checked'), 'false', 'stale proj-1 response does not overwrite proj-2');
+    assert.ok(container.textContent.includes('Remove this project from Relay'), 'stale proj-1 response does not overwrite proj-2');
+    assert.ok(!container.textContent.includes('1 staged file'), 'proj-1 staged uploads do not show');
 
     // 3. ApprovalsTab resets & re-fetches across projectId switches
     await renderFor('proj-1', 'approvals');
@@ -493,40 +479,22 @@ suite('Project Settings (Approach B): hairline field rows, disclosures and a pho
   const fieldNamed = (name: string) => fields().find((node) => node.findAll((b) => b.tagName?.toLowerCase() === 'b' && b.textContent === name).length > 0);
   const buttonIn = (node: FakeNode, label: string) => node.findAll((b) => b.tagName?.toLowerCase() === 'button' && b.textContent === label)[0];
 
-  test('General: one hairline field row a setting; what the new core does and Remove wait behind disclosures, and Remove still removes', async () => {
+  test('General: one hairline field row a setting; Remove waits behind a disclosure, and Remove still removes', async () => {
     setElectronAdapter();
     let removed = 0;
-    const sets: Record<string, unknown>[] = [];
     const bridge = createBridge({
-      'host.app.get': () => ({ startAtLogin: true, notify: true, newCore: true }),
-      'host.app.set': (change: Record<string, unknown>) => (sets.push(change), {}),
+      'host.app.get': () => ({ startAtLogin: true, notify: true }),
     });
     await render(bridge, 'general', () => {
       removed += 1;
     });
     assert.equal(container.findAll((node) => (node.getAttribute('class') ?? '').split(' ').includes('ps-fields')).length, 1);
     assert.equal(container.findAll((node) => (node.getAttribute('class') ?? '').includes('k-settings')).length, 0, 'no boxed kit settings group');
-    const core = fieldNamed('Relay’s new core');
-    assert.ok(core, 'the new core is a field row');
-    assert.match(core.getAttribute('class') ?? '', /^field ps-field$/);
+    assert.equal(fieldNamed('Relay’s new core'), undefined, 'no new-core switch');
     const ready = fields().find((node) => node.textContent.includes('Ready to build'));
     assert.ok(ready, 'Ready to build is a field row');
+    assert.match(ready.getAttribute('class') ?? '', /^field ps-field$/);
     assert.ok(buttonIn(ready, 'Check again'), 'and holds its own Check again');
-
-    // (the long help is folded away until asked for)
-    assert.ok(!container.textContent.includes('only Relay’s merge writes to the project folder'));
-    await act(async () => {
-      click(buttonIn(core, 'What it does'));
-    });
-    assert.ok(container.textContent.includes('only Relay’s merge writes to the project folder'));
-
-    // (the switch still saves only newCore)
-    const coreSwitch = core.findAll((node) => node.getAttribute('role') === 'switch')[0];
-    await act(async () => {
-      click(coreSwitch);
-      await flushMicrotasks();
-    });
-    assert.deepEqual(sets, [{ newCore: false }]);
 
     // (Remove is rare: hidden behind Show, then the same drawer opens)
     const remove = fieldNamed('Remove this project from Relay');

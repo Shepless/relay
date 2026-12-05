@@ -598,7 +598,7 @@ function createShellBridge(opts: { projectId?: string; drafts?: Record<string, s
         return { ok: true, value: { recipe: { start: 'npm start', stop: 'pkill node', url: 'http://127.0.0.1:3000' }, problem: null, targets: [], backups: [], run: { target: 'main', state: 'stopped', url: null, reason: null, copied: false } } } as never;
       }
       if (name === 'host.app.get') {
-        return { ok: true, value: { startAtLogin: true, notify: true, newCore: true } } as never;
+        return { ok: true, value: { startAtLogin: true, notify: true } } as never;
       }
       if (name === 'host.theme.get') {
         return { ok: true, value: { theme: 'original' } } as never;

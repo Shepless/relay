@@ -459,7 +459,7 @@ export function makeShellTestBridge(extra: { plan?: Plan; dashboard?: Partial<Da
         return { ok: true, value: { runners: ['Claude Code'], agents: [{ name: 'Lead' }], catalog: {} } };
       }
       if (name === 'host.app.get') {
-        return { ok: true, value: { startAtLogin: true, notify: true, newCore: true } };
+        return { ok: true, value: { startAtLogin: true, notify: true } };
       }
       if (name === 'host.theme.get') {
         return { ok: true, value: { theme: 'original' } };
