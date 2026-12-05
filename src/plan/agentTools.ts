@@ -15,6 +15,7 @@ import { cardWaits, fallbacksProblem, leadActions, type LeadParts } from './lead
 import { DEFAULTS, parseTierPool, SETTING_LABELS, SETTING_LIMITS, TIER_POOL_KEYS, type SettingKey } from '../shared/settings';
 import { THEMES } from '../shared/contracts/webviewProtocol';
 import { efficiencySaid } from '../runtime/efficiency/said';
+import { noMilestone, traceActions, traceLines } from './traceActions';
 
 /**
  * What the agent in charge may change (`project_setting_set` and the rest of its own tools), written the way the
@@ -37,8 +38,7 @@ type OwnerGo = { act: 'restore'; backup: string; at: string; project: string } |
 
 /** The names `project_setting_set` took before it took every setting by its own key. */
 const SETTING_ALIASES: Record<string, string> = { pull_requests: 'merge.pullRequests', release_by_itself: 'release.byItself', start_at_login: 'startAtLogin', notifications: 'notify' };
-const ON = /^(on|yes|true|1)$/i;
-const OFF = /^(off|no|false|0)$/i;
+const ON = /^(on|yes|true|1)$/i, OFF = /^(off|no|false|0)$/i;
 /** The run recipe's fields as the line says them. */
 const RUN_FIELDS: Record<string, string> = { start: 'its start command', stop: 'its stop command', url: 'its address', content: 'where its data is', backup: 'its backup command', restore: 'its restore command', refresh: 'what is done to it after a merge' };
 const BUILD_FIELDS: Record<string, string> = { install: 'what it installs', test: 'its test command', link: 'the folders a copy is linked', copy: 'the files a copy is given', ports: 'its ports', data: 'its data files' };
@@ -194,6 +194,7 @@ export function agentTools(
       ...(record?.failure?.output ? ['', 'The end of the output of what failed:', '```', record.failure.output, '```'] : []),
       ...section('Its slices, in order', milestone.slices.map((slice) => `- ${slice.specPath}: ${slice.title}. ${sliceStands(slice)}`)),
       ...(milestone.slices.length ? [] : ['', 'It has no slices yet. Add them with slice_save.']),
+      ...traceLines(runtime, root, milestone.id),
     ].join('\n');
   };
 
@@ -225,7 +226,7 @@ export function agentTools(
   };
 
   return {
-    ...lead,
+    ...lead, ...traceActions(runtime, plan, rootOf),
     async item(_who, input) {
       const root = rootOf();
       if (!root) {
@@ -235,9 +236,8 @@ export function agentTools(
         const found = find(input.slice);
         return found ? said(await sliceText(root, found.milestone, found.slice)) : noSlice(input.slice);
       }
-      const milestones = plan.get().milestones;
-      const milestone = milestones.find((candidate) => candidate.id === input.milestone);
-      return milestone ? said(milestoneText(root, milestone)) : refused(input.milestone ? `there is no milestone "${input.milestone}". Milestones: ${milestones.map((candidate) => candidate.id).join(', ') || 'none'}` : 'say which slice or which milestone');
+      const milestone = plan.get().milestones.find((candidate) => candidate.id === input.milestone);
+      return milestone ? said(milestoneText(root, milestone)) : input.milestone ? noMilestone(plan, input.milestone) : refused('say which slice or which milestone');
     },
     async saveMilestone(who, input) {
       const saved = await plan.saveMilestone(input, by(who));

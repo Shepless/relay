@@ -321,7 +321,7 @@ suite('Orchestration', function () {
       'slice_remove',
       'slice_build',
       'try_again',
-      'slice_mark',
+      'slice_mark', 'investigation_save', 'decision_save',
       'product_run',
       'product_services',
       'product_backup',

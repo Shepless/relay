@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { INVESTIGATION_MODES } from '../../shared/contracts/trace';
 import { KINDS_FORMAT, SLICE_KINDS } from '../../shared/sliceKinds';
 import { MILESTONE, SLICE, id, relay, tool, type Tool } from './toolBase';
 
@@ -83,5 +84,35 @@ export const PLAN_TOOLS: readonly Tool[] = [
     description: 'not_done: put a slice that is being built (or held) back to Planned, when it should not be built as it is planned now (its builder found it needs the user first, say): its build is stopped, its copy removed, and it waits to be built from its plan. A slice is done only when Relay merges it, so done is refused where Relay builds slices itself. Your name and reason are kept in its history.',
     input: z.object({ slice: id(SLICE), as: z.enum(['done', 'not_done']), reason: z.string().min(10).max(400).describe('Why, in a plain sentence the user can check: what you looked at and what it showed.') }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.mark(who, args)),
+  }),
+  tool({
+    name: 'investigation_save',
+    audience: 'chat',
+    description: 'Write on a milestone what is being looked into for it, so it is kept beyond this chat. To begin one: milestone, question, mode and the task a helper works on (from task_create); it returns its id. To end it when the answer is in: milestone, id and answer (with a one-line short_answer and the report, when there is one). Both show on the milestone\'s page and in roadmap_item.',
+    input: z.object({
+      milestone: id(MILESTONE),
+      question: z.string().min(5).max(600).optional().describe('What is looked into, as a question. Needed to begin one.'),
+      mode: z.enum(INVESTIGATION_MODES).optional().describe('look: read and answer. spike: try it out in a throwaway copy. look when left out.'),
+      task: z.string().min(1).optional().describe('The task looking into it, as task_create returned it.'),
+      id: z.string().min(1).optional().describe('The question to end ("M13/i2"), as it was returned when begun.'),
+      answer: z.string().min(1).max(4000).optional().describe('What was found. Needed to end one.'),
+      short_answer: z.string().min(1).max(200).optional().describe('The answer in one line.'),
+      report: z.string().min(1).optional().describe('Where its report is, when there is one.'),
+    }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.saveInvestigation(who, args)),
+  }),
+  tool({
+    name: 'decision_save',
+    audience: 'chat',
+    description: 'Write a decision on a milestone, in one sentence with its reason, so it is kept beyond this chat: it is dated today unless a date is given, and returns its id. With an id, the decision is changed. It shows on the milestone\'s page and in roadmap_item.',
+    input: z.object({
+      milestone: id(MILESTONE),
+      id: z.string().min(1).optional().describe('The decision to change ("M13/d1"). Leave out to add one.'),
+      sentence: z.string().min(5).max(400).describe('What was decided, in one plain sentence.'),
+      reason: z.string().min(5).max(600).describe('Why.'),
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('When it was decided, YYYY-MM-DD. Today when left out.'),
+      from_investigation: z.string().min(1).optional().describe('The question it follows from ("M13/i2"), when there is one.'),
+    }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.saveDecision(who, args)),
   }),
 ];

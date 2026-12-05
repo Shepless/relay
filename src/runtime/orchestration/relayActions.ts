@@ -53,6 +53,10 @@ export interface RelayActions {
   build(who: Who, input: { slice?: string; milestone?: string; when_ready?: boolean }): Promise<Said>;
   tryAgain(who: Who, input: { slice?: string; milestone?: string }): Promise<Said>;
   mark(who: Who, input: { slice: string; as: 'done' | 'not_done'; reason: string }): Promise<Said>;
+  /** A question looked into for a milestone, begun (with the task that looks into it) or ended with its answer. */
+  saveInvestigation(who: Who, input: InvestigationInput): Promise<Said>;
+  /** A decision kept on a milestone, added (dated today unless a date is given) or changed by its id. */
+  saveDecision(who: Who, input: DecisionInput): Promise<Said>;
   product(who: Who, input: { do: 'status' | 'start' | 'stop' | 'restart' | 'log' | 'refresh'; target?: string; paths?: string[] }): Promise<Said>;
   /** The product's services: list them, read one's log, or restart one (Product › Services). */
   services(who: Who, input: { do: 'list' | 'log' | 'restart'; name?: string }): Promise<Said>;
@@ -111,6 +115,29 @@ export interface RelayActions {
   moveSlice(who: Who, input: { slice: string; to: string; after?: string }): Promise<Said>;
   /** A card: run a one-off operational shell command (never for code changes). Only the owner's click runs it. */
   runCommand(who: Who, input: { command: string; summary: string; cwd?: string }): Promise<Said>;
+}
+
+export interface InvestigationInput {
+  milestone: string;
+  question?: string;
+  mode?: 'look' | 'spike';
+  task?: string;
+  /** "<milestone>/i<n>": ends the question with its answer. */
+  id?: string;
+  answer?: string;
+  short_answer?: string;
+  report?: string;
+}
+
+export interface DecisionInput {
+  milestone: string;
+  /** "<milestone>/d<n>": the decision to change. */
+  id?: string;
+  sentence: string;
+  reason: string;
+  /** YYYY-MM-DD */
+  date?: string;
+  from_investigation?: string;
 }
 
 export interface AgentInput {

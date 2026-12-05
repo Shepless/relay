@@ -26,6 +26,8 @@ const RELAY_STEPS: Record<string, string> = {
   slice_build: 'Started building a slice',
   try_again: 'Tried a failed item again',
   slice_mark: 'Marked a slice by hand',
+  investigation_save: 'Wrote down a question looked into',
+  decision_save: 'Wrote down a decision',
   product_run: 'Worked the running product',
   tests_run: 'Started the tests',
   git_status: 'Read what git holds',
