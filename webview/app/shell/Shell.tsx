@@ -20,9 +20,9 @@ import type { RoadmapActions } from '../next/Roadmap';
 import { useRunning } from '../next/RunControl';
 import { ProductPage, type ProductActions } from './Product';
 import type { ProductService } from '../../../src/shared/contracts/product';
-import { SubPage, SubsList, subStatus } from '../next/SubsDrawer';
+import { SubPage, SubsList } from '../next/SubsDrawer';
 import { useTeam } from '../team/TeamTab';
-import { ClockProvider, useClock } from '../ui';
+import { ClockProvider } from '../ui';
 import { AgentList, AgentSide, CommitSide, EarlierChats, FileModal, GlobalSettingsSection, GitSection, MilestonePage, ProjectSettingsSection, Suggestions, TopicList, topicStanding } from './Sections';
 import { NeedPage, Num, SliceCard, SlicePage, useSlice, type SliceActions } from './Slices';
 import { About, Hint, PaneBar, SegControl, SlideOver, Spinner, openDetail, type DetailTarget } from '../kit';
@@ -43,9 +43,7 @@ import { PreviewSwitcher } from './PreviewSwitcher';
 import { hostCapabilities } from '../hostCapabilities';
 import {
   baseUrlForRoute,
-  isGlobalSettingsTab,
   isProjectRoute,
-  isSliceDrawerTab,
   navigateOptionsFor,
   routeFromLocation,
   titleForRoute,
@@ -54,7 +52,6 @@ import {
   withDrawerSearch,
   withoutDrawer,
   type DrawerRoute,
-  type PreviewRoute,
   type RelayRoute,
 } from './routes';
 
@@ -71,41 +68,9 @@ import { chatRows, deletedSaid, entriesOf, listedKeys, milestoneByRef, oldChats,
 import type { ReplyLink } from '../../../src/shared/touched';
 import type { LinkShown } from '../chat/Exchange';
 
-export type Section = 'slices' | 'needs' | 'product' | 'roadmap' | 'board' | 'knowledge' | 'git' | 'projectSettings' | 'agents' | 'usage' | 'terminal' | 'settings';
-/**
- * Top rail sections (scoped to the active project): Lead first (the conversation with the agent in charge and where
- * the project is), then App Preview, Roadmap, Board, Knowledge, Git, and Project Settings.
- */
-export const PROJECT_SECTIONS: [Section, string][] = [
-  ['slices', 'Lead'],
-  ['product', 'App Preview'],
-  ['roadmap', 'Roadmap'],
-  ['board', 'Board'],
-  ['knowledge', 'Knowledge'],
-  ['git', 'Git'],
-  ['projectSettings', 'Project Settings'],
-];
-/** Bottom rail sections (global across projects): Agents, Subscriptions, and Settings. */
-export const GLOBAL_SECTIONS: [Section, string][] = [
-  ['agents', 'Agents'],
-  ['usage', 'Subscriptions'],
-  ['settings', 'Settings'],
-];
-/** Every section on the rail in display order. */
-export const SECTIONS: [Section, string][] = [...PROJECT_SECTIONS, ...GLOBAL_SECTIONS];
-/** What the first section is called with every project shown together: Home across them. */
-export const HOME_ACROSS = 'Home';
-/** The sections with a list beside what is selected; the rest take the width. */
-export const LISTED: Section[] = ['agents', 'usage', 'knowledge'];
-/**
- * The sections that show the AI tools' models: opening one asks the engine to read them if its reading is old
- * (`useWantModels`). Not the Lead page, which watches Subscriptions and the team all the time for its counts.
- */
-export const SHOWS_MODELS: Section[] = ['agents', 'usage'];
-/** The sections drawn on the whole middle, what is opened on them sliding over their right. */
-export const CANVASED: Section[] = ['slices', 'roadmap', 'board'];
-/** The sections shown with every project together: Home across them, and the global sections. */
-export const EVERY_PROJECT: Section[] = ['slices', 'agents', 'usage', 'settings'];
+import { CANVASED, EVERY_PROJECT, GLOBAL_SECTIONS, HOME_ACROSS, LISTED, NARROW_PX, PROJECT_SECTIONS, SECTIONS, SHOWS_MODELS, SIDE_PX, routeForSection, routeFromOpen, sectionOfRoute, type Section } from './shellSections';
+import { ICONS, RailButton } from './shellIcons';
+export { CANVASED, EVERY_PROJECT, GLOBAL_SECTIONS, HOME_ACROSS, LISTED, NARROW_PX, PROJECT_SECTIONS, SECTIONS, SHOWS_MODELS, SIDE_PX, routeFromOpen, type Section };
 /** The drawer's name, by what it shows. */
 const DETAIL_LABEL: Record<Exclude<DrawerRoute, { kind: 'file' | 'earlier' | 'remove' | 'add' }>['kind'], string> = { slice: 'Slice', milestone: 'Milestone', need: 'Needs you', commit: 'Commit' };
 
@@ -114,11 +79,9 @@ const RAIL_WIDE_KEY = 'relay.railWide';
 
 function readBoolStorage(key: string, fallback: boolean): boolean {
   try {
-    const val = localStorage.getItem(key);
-    return val === null ? fallback : val === '1';
-  } catch {
-    return fallback;
-  }
+    const raw = localStorage.getItem(key);
+    return raw === null ? fallback : raw === '1';
+  } catch { return fallback; }
 }
 
 function writeBoolStorage(key: string, value: boolean): void {
@@ -131,20 +94,13 @@ function writeBoolStorage(key: string, value: boolean): void {
 
 function readLastScope(): string | undefined {
   try {
-    const val = sessionStorage.getItem(LAST_PROJECT_KEY);
-    return val || undefined;
-  } catch {
-    return undefined;
-  }
+    return sessionStorage.getItem(LAST_PROJECT_KEY) || undefined;
+  } catch { return undefined; }
 }
 
 function writeLastScope(scope: string | undefined): void {
   try {
-    if (scope) {
-      sessionStorage.setItem(LAST_PROJECT_KEY, scope);
-    } else {
-      sessionStorage.removeItem(LAST_PROJECT_KEY);
-    }
+    if (scope) { sessionStorage.setItem(LAST_PROJECT_KEY, scope); } else { sessionStorage.removeItem(LAST_PROJECT_KEY); }
   } catch {
     // sessionStorage unavailable
   }
@@ -153,172 +109,12 @@ function writeLastScope(scope: string | undefined): void {
 /** Whether a line the main process says once has not been said in this window yet (kept for the window's session). */
 function saidOnce(at: number): boolean {
   try {
-    if (sessionStorage.getItem('relay.said') === String(at)) {
-      return false;
-    }
+    if (sessionStorage.getItem('relay.said') === String(at)) { return false; }
     sessionStorage.setItem('relay.said', String(at));
   } catch {
     // (nowhere to remember it: said, perhaps again after a reload)
   }
   return true;
-}
-
-/** Below this (< 900px), Relay renders the Spatial Focus mobile layout (52px header, single scroll area, 64px 4-tab dock, bottom sheets). */
-export const NARROW_PX = 900;
-/** Below this, the context of what is in the middle (a slice's chat's link, an agent, a topic, a commit) goes under it and not beside it. */
-export const SIDE_PX = 1180;
-
-const ICONS: Record<Section | 'home' | 'collapse' | 'search' | 'dots' | 'chev' | 'plus', ReactNode> = {
-  home: (
-    <>
-      <path d="M4 11l8-7 8 7" />
-      <path d="M6 10v10h12V10" />
-      <path d="M10 20v-6h4v6" />
-    </>
-  ),
-  needs: (
-    <>
-      <path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z" />
-      <path d="M10 21h4" />
-    </>
-  ),
-  slices: (
-    <>
-      <path d="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9l-4 3.5V17H6a2 2 0 0 1-2-2z" />
-      <path d="M8 9h8" />
-      <path d="M8 12.5h5" />
-    </>
-  ),
-  product: (
-    <>
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <path d="M3 8.5h18" />
-      <path d="M10 11.5l5 2.75-5 2.75z" />
-    </>
-  ),
-  roadmap: (
-    <>
-      <path d="M5 4v16" />
-      <path d="M5 5h11l-2 3.5 2 3.5H5" />
-    </>
-  ),
-  board: (
-    <>
-      <rect x="3.5" y="4.5" width="4.5" height="15" rx="1.2" />
-      <rect x="9.75" y="4.5" width="4.5" height="10" rx="1.2" />
-      <rect x="16" y="4.5" width="4.5" height="13" rx="1.2" />
-    </>
-  ),
-  knowledge: (
-    <>
-      <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v16H6.5A2.5 2.5 0 0 0 4 21.5z" />
-      <path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v16h5.5A2.5 2.5 0 0 1 20 21.5z" />
-    </>
-  ),
-  git: (
-    <>
-      <circle cx="6" cy="5" r="2" />
-      <circle cx="6" cy="19" r="2" />
-      <circle cx="18" cy="8" r="2" />
-      <path d="M6 7v10" />
-      <path d="M18 10c0 4-6 3-11.5 7.5" />
-    </>
-  ),
-  projectSettings: (
-    <>
-      <path d="M4 7h10M18 7h2M4 17h4M12 17h8" />
-      <circle cx="16" cy="7" r="2" />
-      <circle cx="10" cy="17" r="2" />
-    </>
-  ),
-  agents: (
-    <>
-      <circle cx="9.5" cy="8.5" r="3" />
-      <path d="M3.5 19.5c.8-3 3.2-4.5 6-4.5s5.2 1.5 6 4.5" />
-      <circle cx="17" cy="9.5" r="2.2" />
-      <path d="M16.5 14.8c2 .4 3.5 1.7 4 3.7" />
-    </>
-  ),
-  usage: (
-    <>
-      <path d="M4 16a8 8 0 0 1 16 0" />
-      <path d="M12 16l4-5" />
-      <circle cx="12" cy="16" r="1.2" />
-    </>
-  ),
-  terminal: (
-    <>
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <path d="M7 9l3 3-3 3M12 15h5" />
-    </>
-  ),
-  settings: (
-    <>
-      <circle cx="12" cy="12" r="3" />
-      <path d="M12 3.5v2M12 18.5v2M4.9 6l1.7 1M17.4 17l1.7 1M3.5 12h2M18.5 12h2M4.9 18l1.7-1M17.4 7l1.7-1" />
-    </>
-  ),
-  collapse: (
-    <>
-      <path d="M3 4h18v16H3z" />
-      <path d="M9 4v16" />
-    </>
-  ),
-  search: (
-    <>
-      <circle cx="11" cy="11" r="7" />
-      <path d="M20.5 20.5L16 16" />
-    </>
-  ),
-  dots: (
-    <>
-      <circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none" />
-      <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
-      <circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none" />
-    </>
-  ),
-  chev: <path d="M9 6l6 6-6 6" />,
-  plus: <path d="M12 5v14M5 12h14" />,
-};
-
-function RailButton({
-  icon,
-  label,
-  current,
-  count: given,
-  counted,
-  onClick,
-  extra,
-  sectionId,
-}: {
-  icon: keyof typeof ICONS;
-  label: string;
-  current?: boolean;
-  count?: number;
-  /** Subscriptions: its count is how many are at or near a limit, which changes with time alone (a limit starts again). Counted here, against the shared clock, so this button is drawn again when it ticks and the window is not. */
-  counted?: HostResult<'host.subs.get'>;
-  onClick(): void;
-  extra?: string;
-  sectionId?: string;
-}) {
-  const now = useClock();
-  const count = counted ? counted.filter((sub) => subStatus(sub, now) === 'needs' || subStatus(sub, now) === 'prob').length : given;
-  return (
-    <button
-      type="button"
-      className={`rl-rb${extra ? ` ${extra}` : ''}`}
-      data-rail-section={sectionId}
-      aria-current={current ? 'page' : undefined}
-      onClick={onClick}
-      title={count ? `${label}: ${count} action${count === 1 ? '' : 's'} required` : label}
-    >
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        {ICONS[icon]}
-      </svg>
-      <span className="rl-rb-l">{label}</span>
-      {count ? <span className="rl-n">{count}</span> : null}
-    </button>
-  );
 }
 
 /** How wide Relay's own page is, kept current: it decides between the full layout and the narrow one. */
@@ -337,154 +133,6 @@ function useWidth(): number {
     return () => (cancelAnimationFrame(frame), window.removeEventListener('resize', changed));
   }, []);
   return width;
-}
-
-/** Resolves a legacy `open` boot string (e.g. `"product/how"`, `"slice/changes/a.md"`, `"chat/s1"`) into a `RelayRoute`. */
-export function routeFromOpen(open: string | undefined, projectId: string | undefined, every?: boolean): RelayRoute {
-  const clean = open?.trim();
-  if (!clean) {
-    if (every || !projectId) {
-      return { kind: 'all' };
-    }
-    return { kind: 'project', projectId, section: 'lead' };
-  }
-  const parts = clean.split('/');
-  const [head, page, ...rest] = parts;
-  if (head === 'all') {
-    return { kind: 'all' };
-  }
-  if (head === 'agents') {
-    return { kind: 'agents', agents: { view: 'index' } };
-  }
-  if (head === 'usage' || head === 'subscriptions') {
-    return { kind: 'subscriptions', subscriptions: { view: 'index' } };
-  }
-  if (head === 'settings' && (page === 'notifications' || page === 'server' || page === 'health')) {
-    return { kind: 'globalSettings', tab: page };
-  }
-  if (!projectId) {
-    return head === 'settings' ? { kind: 'globalSettings', tab: isGlobalSettingsTab(page) ? page : 'general' } : { kind: 'all' };
-  }
-  if (head === 'product' || head === 'preview') {
-    const preview: PreviewRoute =
-      page === 'how' || page === 'backups' || page === 'log'
-        ? { page }
-        : (page === 'service' || page === 'services') && rest[0]
-          ? { page: 'service', name: rest.join('/') }
-          : { page: 'overview' };
-    return { kind: 'project', projectId, section: 'preview', preview };
-  }
-  if ((head === 'roadmap' || head === 'board') && page) {
-    return {
-      kind: 'project',
-      projectId,
-      section: head,
-      drawer: { kind: 'slice', specPath: parts.slice(1).join('/'), tab: 'overview' },
-    };
-  }
-  if (head === 'chat' && page) {
-    return { kind: 'project', projectId, section: 'chat', sessionId: page };
-  }
-  if (head === 'milestone' && page) {
-    return { kind: 'project', projectId, section: 'roadmap', drawer: { kind: 'milestone', id: page } };
-  }
-  if (head === 'slice' && page && rest.length > 0) {
-    const tab = isSliceDrawerTab(page) ? page : 'overview';
-    return {
-      kind: 'project',
-      projectId,
-      section: 'lead',
-      drawer: { kind: 'slice', specPath: rest.join('/'), tab },
-    };
-  }
-  if (head === 'needs') {
-    return { kind: 'project', projectId, section: 'needs' };
-  }
-  if (head === 'roadmap') {
-    return { kind: 'project', projectId, section: 'roadmap' };
-  }
-  if (head === 'board') {
-    return { kind: 'project', projectId, section: 'board' };
-  }
-  if (head === 'knowledge') {
-    return { kind: 'project', projectId, section: 'knowledge', knowledge: { view: 'index' } };
-  }
-  if (head === 'git') {
-    return { kind: 'project', projectId, section: 'git' };
-  }
-  if (head === 'settings') {
-    return { kind: 'project', projectId, section: 'settings', tab: 'general' };
-  }
-  if (head === 'terminal') {
-    return { kind: 'project', projectId, section: 'terminal' };
-  }
-  return every ? { kind: 'all' } : { kind: 'project', projectId, section: 'lead' };
-}
-
-function sectionOfRoute(route: RelayRoute): Section {
-  switch (route.kind) {
-    case 'root':
-    case 'all':
-      return 'slices';
-    case 'agents':
-      return 'agents';
-    case 'subscriptions':
-      return 'usage';
-    case 'globalSettings':
-      return 'settings';
-    case 'project':
-      switch (route.section) {
-        case 'lead':
-        case 'chat':
-        case 'job':
-          return 'slices';
-        case 'needs':
-          return 'needs';
-        case 'preview':
-          return 'product';
-        case 'roadmap':
-          return 'roadmap';
-        case 'board':
-          return 'board';
-        case 'knowledge':
-          return 'knowledge';
-        case 'git':
-          return 'git';
-        case 'settings':
-          return 'projectSettings';
-        case 'terminal':
-          return 'terminal';
-      }
-  }
-}
-
-function routeForSection(section: Section, projectId: string | undefined, inAllMode: boolean): RelayRoute {
-  switch (section) {
-    case 'agents':
-      return { kind: 'agents', agents: { view: 'index' } };
-    case 'usage':
-      return { kind: 'subscriptions', subscriptions: { view: 'index' } };
-    case 'settings':
-      return { kind: 'globalSettings', tab: 'general' };
-    case 'slices':
-      return inAllMode || !projectId ? { kind: 'all' } : { kind: 'project', projectId, section: 'lead' };
-    case 'needs':
-      return projectId ? { kind: 'project', projectId, section: 'needs' } : { kind: 'all' };
-    case 'product':
-      return projectId ? { kind: 'project', projectId, section: 'preview', preview: { page: 'overview' } } : { kind: 'all' };
-    case 'roadmap':
-      return projectId ? { kind: 'project', projectId, section: 'roadmap' } : { kind: 'all' };
-    case 'board':
-      return projectId ? { kind: 'project', projectId, section: 'board' } : { kind: 'all' };
-    case 'knowledge':
-      return projectId ? { kind: 'project', projectId, section: 'knowledge', knowledge: { view: 'index' } } : { kind: 'all' };
-    case 'git':
-      return projectId ? { kind: 'project', projectId, section: 'git' } : { kind: 'all' };
-    case 'projectSettings':
-      return projectId ? { kind: 'project', projectId, section: 'settings', tab: 'general' } : { kind: 'globalSettings', tab: 'general' };
-    case 'terminal':
-      return projectId ? { kind: 'project', projectId, section: 'terminal' } : { kind: 'all' };
-  }
 }
 
 /** Relay: the rail and the list of a section, the one thing being looked at, and its context. It fills the window, or sits beside the code. */
