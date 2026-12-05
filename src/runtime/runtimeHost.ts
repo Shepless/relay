@@ -1,3 +1,12 @@
+import type { Run } from '../shared/contracts/orchestration';
+import type { Session } from '../shared/contracts/journal';
+import type { RuntimeRequestName, RuntimeResponse, StreamDelta } from '../shared/contracts/runtimeApi';
+import type { CommandRunner } from './commands/CommandRunner';
+import type { Health } from './health/Health';
+import type { ToolServer } from './mcp/ToolServer';
+import type { ProcessRegistry } from './processes/ProcessRegistry';
+import type { SliceQuestions } from './slices/SliceQuestions';
+import type { ProjectState } from './store/ProjectState';
 import type { LimitStop } from '../shared/contracts/dashboard';
 import type { ActivityEntry } from '../shared/contracts/slices';
 import type { Activity } from './activity';
@@ -20,7 +29,7 @@ import type { Changes } from './changes/Changes';
 import type { LookCopies } from './core/lookCopy';
 import type { Upkeep } from './knowledge/Upkeep';
 import type { Orchestrator } from './orchestration/Orchestrator';
-import type { LandResult, SharedReading } from './runtimeTypes';
+import type { LandResult, RuntimeDeps, SharedReading } from './runtimeTypes';
 import type { ProjectChats } from './sessions/ProjectChats';
 import type { SessionManager } from './sessions/SessionManager';
 import type { JournalStore } from './store/JournalStore';
@@ -28,7 +37,7 @@ import type { OrchestrationStore } from './store/OrchestrationStore';
 import type { Outcome, StoreCore } from './store/StoreCore';
 import type { UsageService } from './usage/UsageService';
 
-/** The members of `Runtime` its request groups (`requests/`) reach. */
+/** The members of `Runtime` its request groups (`requests/`) and its constructor's wiring (`wiring/`) reach. */
 export interface RuntimeHost {
   readonly journal: JournalStore;
   readonly orchestration: OrchestrationStore;
@@ -71,4 +80,31 @@ export interface RuntimeHost {
   coreActivity(project: string, specPath: string, plan?: { text: string; checks: number }): ActivityEntry[] | undefined;
   carryOnAfterLimit(runnerKind?: string): Promise<number>;
   dismissNeed(input: { sessionId: string; questionId?: string; gateId?: string }, by: 'owner' | 'lead'): Outcome<{ dismissed: true }>;
+  readonly processes: ProcessRegistry;
+  readonly health: Health;
+  readonly sliceQuestions: SliceQuestions;
+  readonly commands: CommandRunner;
+  readonly projectState: ProjectState;
+  readonly toolServer: ToolServer;
+  readonly signedIn: Map<string, { label: string | null; email: string | null; plan: string | null }>;
+  readonly streamListeners: Set<(delta: StreamDelta) => void>;
+  readonly headsUpListeners: Set<(input: { sessionId: string; app: string; text: string }) => void>;
+  readonly held: boolean;
+  milestoneMerges: number;
+  readonly startsNothing: boolean;
+  request<K extends RuntimeRequestName>(name: K, params: unknown): Promise<RuntimeResponse<K>>;
+  agentEnv(session: { id: string; cwd?: string | null }, own: Record<string, string> | undefined): Record<string, string>;
+  guarded(sessionId: string): void;
+  reachedResetAt(runnerKind: string): number | null;
+  rememberLimitReset(runnerKind: string, resetsAt: number): void;
+  ownsChat(session: Session): boolean;
+  inOthersCopy(folder: string): boolean;
+  copyOnlyOf(sessionId: string): string | undefined;
+  inOwnCopy(folder: string): boolean;
+  builderOf(runId: string): string | undefined;
+  inTurn<T>(entry: { id: string; name: string | null }, work: () => Promise<T>): Promise<T>;
+  askAside(deps: RuntimeDeps, folder: string, text: string): Promise<string | undefined>;
+  settleClash(input: { run: Run; worktreeId: string; agent: string; what: string; files: string[]; whileMerging?: boolean }): Promise<boolean>;
+  repair(input: { run: Run; agent: string; what: string; command: string; output: string; whileMerging?: boolean }): Promise<string | null>;
+  prepareCopy(repoRoot: string, copy: string, checkoutMs?: number): Promise<{ missing: string } | undefined>;
 }

@@ -19,10 +19,8 @@ import { chatHistory } from './sessions/history';
 import { ProjectState } from './store/ProjectState';
 import { OrchestrationStore } from './store/OrchestrationStore';
 import { StoreCore, ok, refuse, silentLog, type Outcome } from './store/StoreCore';
-import { AcpAdapter } from './acp/session/AcpAdapter';
-import { dialectFor } from './acp/dialects';
 import { ProcessRegistry, type ReconcileReport } from './processes/ProcessRegistry';
-import { homedSpawner, NodeProcessInspector, NodeProcessSpawner, STARTED_BY } from './processes/ProcessSpawner';
+import { homedSpawner, NodeProcessInspector, NodeProcessSpawner } from './processes/ProcessSpawner';
 import { SessionManager } from './sessions/SessionManager';
 import { riskOf, type RiskRules, type Tier } from './review/risk';
 import { Changes } from './changes/Changes';
@@ -46,7 +44,6 @@ import { SliceRuns } from './slices/SliceRuns';
 import { FullRuns } from './checks/FullRuns';
 import { SliceRecords } from './slices/SliceRecords';
 import { SliceQuestions } from './slices/SliceQuestions';
-import { antigravityHoldsReadOnly, antigravityToolPermission, canIsolateAntigravityReadOnly, ensureAntigravityReadOnlySettings, isolateAntigravityReadOnly, upgradeAntigravityReadOnlyHookIfPresent } from './acp/dialects/antigravitySettings';
 import { FileChanges } from './slices/FileChanges';
 import { planTaken } from './board/activity';
 import { sliceReceipt, sliceResultLine, type SliceReceiptFacts } from './slices/SliceReceipt';
@@ -82,12 +79,16 @@ import { limitedOf, stoppedByLimit } from './usage/stopped';
 import { Releases } from './release/Releases';
 import { PullRequests } from './release/PullRequests';
 import { remoteOf } from './release/recipe';
-import { rewordAsk, findCheckAsk, checkFoundIn, commitLineOf } from './replyParsing';
+import { findCheckAsk, checkFoundIn, commitLineOf } from './replyParsing';
 import { chatRequests } from './requests/chatRequests';
 import { sessionRequests } from './requests/sessionRequests';
 import { sliceRequests } from './requests/sliceRequests';
 import { projectRequests } from './requests/projectRequests';
 import { requestParts } from './requests/requestParts';
+import { sessionDeps, processBrowsers, processHome } from './wiring/sessions';
+import { newCoreDeps, usageDeps } from './wiring/usage';
+import { milestonesDeps, worktreeHooks } from './wiring/milestones';
+import { productRefreshDeps, leaveProduct, answerListeners } from './wiring/product';
 import { isOutcome, type RuntimeDeps, type RecoveryReport, type SharedReading, type LandResult, type Handlers } from './runtimeTypes';
 
 export { checkFoundIn, commitLineOf };
@@ -241,10 +242,10 @@ export class Runtime {
    * can never say other than the Board does. Undefined for a folder that is not the host's project.
    */
   roadmapText: ((project: string) => string | undefined) | undefined;
-  private readonly toolServer: ToolServer;
+  readonly toolServer: ToolServer;
   private readonly carryOn: boolean;
   private readonly riskRulesOf: (project: string) => RiskRules;
-  private readonly signedIn = new Map<string, { label: string | null; email: string | null; plan: string | null }>();
+  readonly signedIn = new Map<string, { label: string | null; email: string | null; plan: string | null }>();
   /** What each AI tool offers, as read in another project, and when (newer than this project's own reading wins). */
   private readonly offeredElsewhere = new Map<string, { options: unknown[]; at: number }>();
   /** Where a reading this project made is sent to be shared (the app's other projects); nowhere by default. */
@@ -277,7 +278,7 @@ export class Runtime {
   /** Nothing is started by Relay itself yet (`RuntimeDeps.quiet`): lifted by the owner's first message. */
   quietStart = false;
   /** A quiet start held back carrying work on and starting work by itself, until the owner writes (`liftQuiet`). */
-  private held = false;
+  held = false;
   /** Looks at every project's milestones for a release to prepare (set by `start`). */
   private releaseAll: () => void = () => undefined;
   private readonly gitRunner: GitRunner;
@@ -341,227 +342,19 @@ export class Runtime {
       termGraceMs: deps.timing?.termGraceMs ?? 3000,
       killGraceMs: deps.timing?.killGraceMs ?? 2000,
       pollMs: deps.timing?.pollMs ?? 50,
-    }, deps.profilesHome ? {
-      home: deps.profilesHome,
-      // (said in Relay's health, so a recurrence is seen)
-      leftRunning: (found) => this.health.note({ kind: 'agent_browser', severity: 'warning', what: 'A browser an agent started was still running after the agent ended. Relay ended it.', count: found.length, ids: [...new Set(found.flatMap((browser) => (browser.sessionId ? [browser.sessionId] : [])))] }, this.now()),
-      ...(deps.worktreesHome ? { copies: deps.worktreesHome, copyOf: (sessionId: string) => this.copyOnlyOf(sessionId), ownCopy: (folder: string) => this.inOwnCopy(folder) } : {}),
-    } : undefined, {
-      home: this.relayHome,
-      // (left running, never signalled: said in Relay's health, so the owner can see what was not ended and why)
-      strays: (found) => {
-        for (const why of ['other_home', 'unproven'] as const) {
-          const these = found.filter((stray) => stray.why === why);
-          if (these.length) {
-            this.health.note({ kind: 'stray_process', severity: 'warning', what: why === 'other_home' ? 'A process this project\'s store lists as running was started by another Relay (another RELAY_HOME). Relay left it alone.' : 'A process this project\'s store lists as running could not be shown to be this Relay\'s (it does not carry this Relay\'s home, or that cannot be read). Relay left it alone.', count: these.length, ids: these.map((stray) => String(stray.record.pid)) }, this.now());
-          }
-        }
-      },
-    });
+    }, processBrowsers(this, deps), processHome(this));
     this.changes = new Changes(deps.git ?? new NodeGitRunner(), log, deps.recordsHome);
     this.recordsHome = deps.recordsHome;
     this.profilesHome = deps.profilesHome;
     this.usageQuietMs = deps.timing?.usageQuietMs ?? 30_000;
     this.runnerKinds = () => [...new Set((deps.agents?.() ?? []).map((agent) => agent.runnerKind))];
-    this.sessions = new SessionManager({
-      changes: this.changes,
-      // (a listener that throws never stops the reply being written)
-      onDelta: (delta) => this.streamListeners.forEach((listener) => {
-        try {
-          listener(delta);
-        } catch {
-          // (the window's line closed as it was written to)
-        }
-      }),
-      // (a session in a job's copy: the project the copy was made from, watched for files written there by mistake)
-      projectOf: (session) => (session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined),
-      lookCopy: { ready: (session) => this.lookCopies.ready(session), refresh: (session) => this.lookCopies.refresh(session) },
-      // (the new core: a chat in the project folder only looks there, and what its steps change there is put back)
-      projectFolder: { looksOnly: (session) => this.newCore.looksOnly(session), watch: (session, folder) => this.newCore.watch(session, folder) },
-      journal: this.journal,
-      guarded: (sessionId) => this.guarded(sessionId),
-      registry: this.processes,
-      clock,
-      log,
-      stopGraceMs: deps.timing?.stopGraceMs,
-      settingsFor: deps.settingsFor,
-      routeFor: deps.routeFor,
-      nextRouteFor: deps.nextRouteFor,
-      routeTo: deps.routeTo,
-      launchKindFor: deps.launchKindFor,
-      // (the next chat for this agent should see the limit, so it starts on a fallback)
-      onUsageLimit: (session) => {
-        const resetsAt = this.reachedResetAt(session.runnerKind);
-        if (resetsAt) {
-          this.rememberLimitReset(session.runnerKind, resetsAt);
-        }
-        void this.request('usage.refresh', { runnerKind: session.runnerKind });
-      },
-      resetsAtFor: (runnerKind) => this.reachedResetAt(runnerKind),
-      onHeadsUp: (input) => this.headsUpListeners.forEach((listener) => listener(input)),
-      permissions: deps.permissions,
-      continueAfterRestart: deps.continueAfterRestart !== false,
-      // The session's own preamble, then a short index of the packs that concern it. Pack text is
-      // never sent here: an agent reads a pack with knowledge_get when its task touches it.
-      preambleFor: (session) => {
-        // (only the packs that concern this agent are listed; any pack can still be read by name)
-        const packs = (deps.knowledgeFor?.(session) ?? []).filter((pack) => pack.concerns !== false);
-        const index = packs.length
-          ? `<knowledge-index>\nThis project keeps knowledge packs. Read one in full with the knowledge_get tool when your task touches it.\n${packs.map((pack) => `- ${pack.name}: ${pack.summary}`).join('\n')}\n</knowledge-index>`
-          : '';
-        // (the project's own chat: what Relay has left the owner in it, so its agent can say what Relay suggested)
-        return [deps.preambleFor?.(session) ?? '', index, this.projectChats.told(session.id) ?? ''].filter(Boolean).join('\n\n') || undefined;
-      },
-      instructionsFor: (session) => deps.preambleFor?.(session),
-      asideFor: (session) => this.projectChats.untold(session.id),
-      // (a slice's question is one question, however many cards show it: answering one answers them all)
-      twinsOf: (sessionId, item) => this.sliceQuestions.twins(sessionId, item),
-      // (a chat of another Relay home's, in a store copied from it, never continues that Relay's conversation, nor starts in its copies)
-      home: { home: this.relayHome, owns: (session) => this.ownsChat(session), othersCopy: (folder) => this.inOthersCopy(folder) },
-      uploadsDir: projectUploadsDir,
-      // (Antigravity asks before it acts when isolated to Relay's own `relay-read-only` CLI dir, or when its own setting says so)
-      keepsReadOnly: (runnerKind, session) => {
-        if (runnerKind !== 'antigravity') {
-          return true;
-        }
-        const launch = session ? deps.launchFor?.(session) : undefined;
-        if (canIsolateAntigravityReadOnly(launch) && ensureAntigravityReadOnlySettings(deps.antigravitySettings)) {
-          return true;
-        }
-        if (antigravityHoldsReadOnly(antigravityToolPermission(deps.antigravitySettings))) {
-          return true;
-        }
-        this.health.note({ kind: 'agent_guard', severity: 'warning', what: 'Antigravity is set to always proceed, so Relay cannot keep its read-only chats from writing; Lead and reviewers run elsewhere.', count: 1, ids: [] }, this.now());
-        return false;
-      },
-      // (for an agent started fresh in a chat: the roadmap and where each slice stands, as its own tool would read it)
-      stateFor: (session) => roadmapOf((session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined) ?? session.cwd ?? undefined),
-      mcpServersFor: (session) => [
-        ...(deps.mcpServersFor?.(session) ?? []),
-        ...(deps.mcpServer && this.toolServer.listening
-          ? // (its pid is recorded when it says hello: it carries this home as everything Relay starts does, since an AI
-            // tool may start it with only a few of its own variables)
-            [{ name: 'relay', command: deps.mcpServer.command, args: [deps.mcpServer.script], env: { ...(deps.mcpServer.env ?? {}), RELAY_URL: this.toolServer.url, RELAY_TOKEN: this.toolServer.token, RELAY_CALLER: session.id, [STARTED_BY]: this.relayHome } }]
-          : []),
-      ],
-      adapterFor: (session, sink) => {
-        // (a start command being tried for a tool is used for Relay's own chat on it, and for nothing else)
-        const trial = this.journal.isInternal(session.id) ? this.trials.get(session.agentName) : undefined;
-        const usual = deps.launchFor?.(session);
-        // (started the same way as the tool's usual command: through the same kind of shell)
-        const launch = trial ? { ...trial, shell: usual?.shell ?? ('login' as const), nativeSubagents: true } : usual;
-        if (!launch) {
-          throw new Error(`No runner is configured for ${session.agentName}.`);
-        }
-        const wanted = deps.settingsFor?.(session);
-        const readOnly = (() => {
-          // (a chat asked only to look is read only in its runner's own terms as well)
-          if (this.journal.getSession(session.id)?.runner?.lookOnly) {
-            return true;
-          }
-          // (nor is one given work that changes files, whatever its agent usually may do)
-          if (this.journal.getSession(session.id)?.runner?.mayChange) {
-            return false;
-          }
-          // (nor does any chat change files in the project folder of a project on the new core)
-          if (this.newCore.looksOnly(session)) {
-            return true;
-          }
-          return wanted?.access === 'read' || (wanted?.access === undefined && wanted?.readOnly === true);
-        })();
-        const askOnly = !readOnly && (wanted?.access === 'ask' || (wanted?.access === undefined && deps.permissions?.() === 'ask'));
-        if (session.runnerKind === 'antigravity' && !this.journal.isInternal(session.id) && !readOnly) {
-          upgradeAntigravityReadOnlyHookIfPresent(deps.antigravitySettings);
-        }
-        const isolatedLaunch = session.runnerKind === 'antigravity' && !this.journal.isInternal(session.id) && (readOnly || askOnly) ? isolateAntigravityReadOnly(launch, deps.antigravitySettings, { readOnly }) : launch;
-        // Grant Antigravity sessions (both read-only Lead and writable workers) workspace visibility into staged uploads
-        const effectiveLaunch = (() => {
-          if (session.runnerKind !== 'antigravity' || this.journal.isInternal(session.id) || !projectUploadsDir || !isolatedLaunch.args.includes('acp')) {
-            return isolatedLaunch;
-          }
-          try {
-            fs.mkdirSync(projectUploadsDir, { recursive: true, mode: 0o700 });
-          } catch {
-            return isolatedLaunch;
-          }
-          return { ...isolatedLaunch, args: [...isolatedLaunch.args, '--add-dir', projectUploadsDir] };
-        })();
-        return new AcpAdapter({
-          sessionId: session.id,
-          launch: { ...effectiveLaunch, env: this.agentEnv(session, effectiveLaunch.env) },
-          nativeSubagents: effectiveLaunch.nativeSubagents,
-          readOnly,
-          dialect: dialectFor(session.runnerKind),
-          spawner,
-          registry: this.processes,
-          sink,
-          log,
-          clientInfo: deps.clientInfo ?? { name: 'relay', version: '0.0.0' },
-          resumeBusyWaitMs: deps.timing?.resumeBusyWaitMs,
-          onNotification: (method, params) => {
-            this.usage.notification(session.runnerKind, method, params);
-            // Who is signed in, when the tool says: kept in memory only, shown on its subscription, never logged
-            const status = method === '_auth/status_update' ? (params.authStatus as { label?: unknown; account?: { email?: unknown; plan?: unknown } } | undefined) : undefined;
-            if (status) {
-              const text = (value: unknown) => (typeof value === 'string' && value ? value : null);
-              const account = { label: text(status.label), email: text(status.account?.email), plan: text(status.account?.plan) };
-              this.signedIn.set(session.runnerKind, account);
-              this.shareReading({ kind: 'account', runnerKind: session.runnerKind, account });
-            }
-          },
-        });
-      },
-    });
+    this.sessions = new SessionManager(sessionDeps(this, deps, { log, clock, spawner, roadmapOf, projectUploadsDir }));
 
     this.consents = new Consents(this.core, () => deps.permissions?.() !== 'ask');
     this.commands = deps.commands ?? new ShellCommandRunner(spawner, this.processes, deps.commandShell ?? 'login', inspector);
     this.copiesHome = deps.worktreesHome;
-    this.newCore = new NewCore({
-      core: this.core,
-      state: this.projectState,
-      git: deps.git ?? new NodeGitRunner(),
-      changes: this.changes,
-      commands: this.commands,
-      log,
-      home: deps.worktreesHome,
-      activity: () => this.git,
-      ask: (folder, text) => this.askAside(deps, folder, text),
-      testSlots: deps.testSlots,
-      // (and in a store of another Relay home's: its project's baseline and spare copy are that Relay's)
-      quiet: () => this.startsNothing,
-    });
-    this.usage = new UsageService({
-      core: this.core,
-      commands: this.commands,
-      log,
-      commandFor: deps.runnerCommandFor,
-      readCodex: deps.readCodexUsage,
-      noted: (runnerKind, limits, full) => this.shareReading({ kind: 'usage', runnerKind, limits, full }),
-      // A chat of Relay's own on that runner: opened, asked the one command, closed. Never listed anywhere.
-      askRunner: async (runnerKind, command, cwd) => {
-        const agent = (deps.agents?.() ?? []).find((candidate) => candidate.runnerKind === runnerKind);
-        if (!agent || this.quietStart) {
-          return undefined;
-        }
-        const opened = await this.sessions.open({ agentName: agent.name, runnerKind, cwd, internal: true });
-        if (!opened.ok) {
-          return undefined;
-        }
-        try {
-          this.sessions.send(opened.value.id, { source: 'system', text: command });
-          await this.sessions.settled(opened.value.id);
-          return this.journal
-            .listItems(opened.value.id)
-            .filter((item) => item.kind === 'assistant_message')
-            .map((item) => String(item.payload.text ?? ''))
-            .join('\n');
-        } finally {
-          await this.sessions.close(opened.value.id);
-          // (read and done with: nothing of it is kept)
-          deleteInternalChats(this.core, [opened.value.id]);
-        }
-      },
-    });
+    this.newCore = new NewCore(newCoreDeps(this, deps, { log }));
+    this.usage = new UsageService(usageDeps(this, deps, { log }));
     // After a reply, the runner's limits are read again (at most once a minute), once replies have stopped coming:
     // routing must not use stale numbers, and a reading must not start an AI tool of its own after every reply of a
     // busy job. (Not after a reply in a chat of Relay's own: the reading itself is one.)
@@ -573,148 +366,17 @@ export class Runtime {
       : undefined;
     this.git = new GitActivity({ core: this.core, git: deps.git ?? new NodeGitRunner(), log, worktrees: () => this.worktrees, runState: (runId) => this.orchestration.getRun(runId)?.state, runInfo: (runId) => ((run) => (run ? { title: run.objective.split('\n')[0].slice(0, 100), agent: this.journal.getSession(run.coordinatorSessionId)?.agentName ?? null } : undefined))(this.orchestration.getRun(runId)) });
     if (this.worktrees) {
-      this.worktrees.core = { on: (repoRoot) => this.newCore.on(repoRoot), mainOf: (repoRoot) => this.newCore.mainOf(repoRoot), recipeOf: (repoRoot) => this.newCore.recipeOf(repoRoot), prepare: (repoRoot, copy, checkoutMs) => this.prepareCopy(repoRoot, copy, checkoutMs), takeSpare: (repoRoot, target, branch, start) => this.newCore.takeSpare(repoRoot, target, branch, start) };
-      this.worktrees.activity = this.git;
-      // A message of Relay's that the project's own rule refuses: an agent writes one that follows it, in a chat of
-      // Relay's own that only looks (it may read the rule), opened for that and closed. Never listed anywhere
-      this.worktrees.reword = async ({ folder, message, refusal }) => {
-        const said = await this.askAside(deps, folder, rewordAsk(message, refusal));
-        return said === undefined ? undefined : commitLineOf(said);
-      };
+      worktreeHooks(this, this.worktrees, deps);
     }
-    this.milestones = new Milestones({
-      core: this.core,
-      git: deps.git ?? new NodeGitRunner(),
-      log,
-      worktrees: () => this.worktrees,
-      slices: () => this.sliceRecords,
-      activity: () => this.git,
-      roadmap: (project) => deps.roadmapFor?.(project),
-      check: (input) => this.checks.run({ runId: input.runId, cwd: input.cwd, project: input.project, askSessionId: this.orchestration.getRun(input.runId)?.coordinatorSessionId ?? '' }),
-      // (never while a quiet start holds back what Relay does by itself: its store may be a copy of the owner's)
-      autoMerge: () => !this.quietStart && !this.held && (deps.autoMerge?.() ?? true),
-      // (the merge queue: in the same line as a job's or a slice's work going into the project)
-      inLine: (work) => this.inTurn({ id: `milestone:${++this.milestoneMerges}`, name: 'a milestone' }, work),
-      beforeMerge: async (project, title) => (this.product.backsUp(project) ? this.product.backup(project, `before the milestone "${title}" reaches the product`) : null),
-      retiring: async (project, key) => {
-        const running = this.product.view(project).run;
-        if (running?.target === key && running.state !== 'stopped') {
-          await this.product.stop(project);
-        }
-      },
-      settle: async ({ title, worktreeId, runId, files }) => {
-        // (settled by the builder of its last slice, as a job of its own in that slice's chat, working in the milestone's worktree)
-        const last = this.orchestration.getRun(runId);
-        const builder = this.builderOf(runId);
-        const created = last && builder ? this.orchestrator.runCreate(last.coordinatorSessionId, { objective: `Merge the milestone ${title}` }) : undefined;
-        const run = created?.ok ? this.orchestration.getRun(created.value.runId as string) : undefined;
-        if (!run || !builder) {
-          return false;
-        }
-        this.orchestration.setRunWorktree(run.id, worktreeId);
-        try {
-          return await this.settleClash({ run, worktreeId, agent: builder, what: `the milestone ${title}`, files });
-        } finally {
-          this.orchestration.setRunState(run.id, 'completed');
-        }
-      },
-      repair: async ({ title, worktreeId, runId, command, output }) => {
-        // (by the builder of its last slice, as a job of its own in that slice's chat, working in the milestone's worktree)
-        const last = this.orchestration.getRun(runId);
-        const builder = this.builderOf(runId);
-        const created = last && builder ? this.orchestrator.runCreate(last.coordinatorSessionId, { objective: `Fix the tests on the milestone ${title}` }) : undefined;
-        const run = created?.ok ? this.orchestration.getRun(created.value.runId as string) : undefined;
-        if (!run || !builder) {
-          return null;
-        }
-        this.orchestration.setRunWorktree(run.id, worktreeId);
-        try {
-          const said = await this.repair({ run, agent: builder, what: `the whole milestone ${title}`, command, output });
-          return said === null ? null : { agent: builder, said };
-        } finally {
-          this.orchestration.setRunState(run.id, 'completed');
-        }
-      },
-    });
+    this.milestones = new Milestones(milestonesDeps(this, deps, { log }));
     this.product = new ProductRuns({ core: this.core, commands: this.commands, log, worktrees: () => this.worktrees, milestones: () => this.milestones, slices: () => this.sliceRecords, backupsOf: deps.backupsOf, portOwner: deps.portOwner, answers: deps.addressAnswers, ask: deps.readFailedStarts === false ? undefined : (project, text) => this.askAside(deps, project, text), state: this.projectState });
-    this.refresh = new ProductRefresh({
-      product: this.product,
-      commands: this.commands,
-      log,
-      now: () => this.core.clock.now(),
-      state: this.projectState,
-      answers: deps.addressAnswers,
-      timing: deps.refreshTiming,
-      ask: deps.readFailedStarts === false ? undefined : (project, text) => this.askAside(deps, project, text),
-      // (said afterwards, as a note of Relay's in the project's chat: it asks nothing)
-      said: (project, id, text) => {
-        if (this.projectChats.post(project, { id, text, actions: [] })) {
-          this.projectChats.settle(project, id, { state: 'done' });
-        }
-      },
-      sliceEvent: (runId, refreshed) => this.pipeline.refreshed(runId, refreshed),
-      // (Lead is given the work in a chat of its own, the way it works out how the product runs: never the owner)
-      askLead: async (project, text, title) => {
-        const agents = (deps.agents?.() ?? []).filter((candidate) => candidate.runnerKind);
-        const agent = agents.find((candidate) => candidate.name === 'Lead') ?? agents[0];
-        if (!agent || this.startsNothing) {
-          return;
-        }
-        const opened = await this.sessions.open({ agentName: agent.name, runnerKind: agent.runnerKind, cwd: project });
-        if (!opened.ok) {
-          return;
-        }
-        this.journal.setRunnerInfo(opened.value.id, { runner: { ...(opened.value.runner ?? {}), title } });
-        this.sessions.send(opened.value.id, { source: 'system', from: 'Relay', text });
-      },
-    });
+    this.refresh = new ProductRefresh(productRefreshDeps(this, deps, { log }));
     // (a copy removed by any path, by hand, replaced by a newer build or tidied away, stops the product running from it first)
     if (this.worktrees) {
-      this.worktrees.leaving = async (folder) => {
-        await this.product.stopIfFrom(folder);
-        // (and the containers of the copy's own Compose project go with it)
-        await this.newCore.containersDown(folder);
-      };
+      leaveProduct(this, this.worktrees);
     }
     const folders = new RunFolders({ worktrees: this.worktrees, store: this.orchestration, journal: this.journal, sessions: this.sessions, consents: this.consents, log, milestones: () => this.milestones, prepared: (run, folder) => this.revertIfAsked(run, folder) });
-    // A consent card's answer: remembered when it is to stand, and acted on
-    this.sessions.onRuntimeAnswer((_sessionId, question, answer) => {
-      const consent = question.payload.consent as { key?: unknown; label?: unknown; worktreeId?: unknown } | undefined;
-      if (!consent || typeof consent.key !== 'string' || !('optionId' in answer)) {
-        return;
-      }
-      if (answer.optionId === 'always') {
-        this.consents.set(consent.key, String(consent.label ?? ''), 'allow');
-      }
-      if ((consent as { check?: unknown }).check) {
-        this.checks.answered(consent.key, answer.optionId === 'always' || answer.optionId === 'once');
-      }
-      if ((answer.optionId === 'always' || answer.optionId === 'once') && typeof consent.worktreeId === 'string') {
-        void this.worktrees?.runSetup(consent.worktreeId);
-      }
-    });
-    // "Keep the changes?" for an agent that asks first: keep moves the chat's baseline; undo puts the files back and tells the agent
-    this.sessions.onRuntimeAnswer((sessionId, question, answer) => {
-      const review = question.payload.changeReview as { files?: unknown } | undefined;
-      if (!review || !('optionId' in answer)) {
-        return;
-      }
-      const files = Array.isArray(review.files) ? (review.files as string[]) : [];
-      void (async () => {
-        if (answer.optionId === 'undo') {
-          for (const file of files) {
-            await this.request('session.undo', { sessionId, path: file });
-          }
-          if (this.sessions.isLive(sessionId)) {
-            this.sessions.send(sessionId, { source: 'system', from: 'Relay', text: `The user undid the changes you made to: ${files.join(', ')}. The files are as they were before. Ask before changing files.` });
-          }
-        } else {
-          for (const file of files) {
-            await this.request('session.keep', { sessionId, path: file });
-          }
-        }
-      })();
-    });
+    answerListeners(this);
     this.orchestrator = new Orchestrator({
       journal: this.journal,
       store: this.orchestration,
@@ -1184,14 +846,14 @@ export class Runtime {
     this.streamListeners.add(listener);
     return () => this.streamListeners.delete(listener);
   }
-  private readonly streamListeners = new Set<(delta: StreamDelta) => void>();
+  readonly streamListeners = new Set<(delta: StreamDelta) => void>();
 
   /** A chat's agent is about to start an installed app (`SessionManager.headsUp`): what the window says as a toast. */
   onHeadsUp(listener: (input: { sessionId: string; app: string; text: string }) => void): () => void {
     this.headsUpListeners.add(listener);
     return () => this.headsUpListeners.delete(listener);
   }
-  private readonly headsUpListeners = new Set<(input: { sessionId: string; app: string; text: string }) => void>();
+  readonly headsUpListeners = new Set<(input: { sessionId: string; app: string; text: string }) => void>();
 
   /**
    * Run once after construction: closes what an earlier host left running and can prove is ours
@@ -1247,7 +909,7 @@ export class Runtime {
   private readonly landingNow = new Map<string, Promise<LandResult>>();
   /** The merge queue, in order: the one being merged first, then those waiting their turn (a job's id, or a milestone's merge). */
   private readonly mergeQueue: { id: string; name: string | null }[] = [];
-  private milestoneMerges = 0;
+  milestoneMerges = 0;
 
   /**
    * Adds a finished job's work to the project it came from (see `run.land`). Several jobs may finish
@@ -1288,7 +950,7 @@ export class Runtime {
    * first served, and one that comes back (it gave way, and passed its tests again) joins at the back. A slice that
    * has to wait says so in its list, with whom it waits after, and how long it waited (`Pipeline.waited`).
    */
-  private inTurn<T>(entry: { id: string; name: string | null }, work: () => Promise<T>): Promise<T> {
+  inTurn<T>(entry: { id: string; name: string | null }, work: () => Promise<T>): Promise<T> {
     const ahead = this.mergeQueue[0];
     const queuedAt = Date.now();
     this.mergeQueue.push(entry);
@@ -1637,7 +1299,7 @@ export class Runtime {
   }
 
   /** The agent that built a job's work (the builder of its last build, check and review). */
-  private builderOf(runId: string): string | undefined {
+  builderOf(runId: string): string | undefined {
     const loop = this.orchestration
       .listLoops(runId)
       .filter((candidate) => candidate.kind === 'review_loop')
@@ -1666,7 +1328,7 @@ export class Runtime {
    * markers in the files, the agent is given the one task of settling them, and what it left is then
    * checked (see Worktrees.settled). True when it is settled; otherwise the worktree is as it was.
    */
-  private async settleClash(input: { run: Run; worktreeId: string; agent: string; what: string; files: string[]; whileMerging?: boolean }): Promise<boolean> {
+  async settleClash(input: { run: Run; worktreeId: string; agent: string; what: string; files: string[]; whileMerging?: boolean }): Promise<boolean> {
     if (!this.worktrees) {
       return false;
     }
@@ -1719,7 +1381,7 @@ export class Runtime {
    * a link replaced by a copy), so the agent is told to look at both. What it reported, the cause first; null when
    * it could not be asked or did not report.
    */
-  private async repair(input: { run: Run; agent: string; what: string; command: string; output: string; whileMerging?: boolean }): Promise<string | null> {
+  async repair(input: { run: Run; agent: string; what: string; command: string; output: string; whileMerging?: boolean }): Promise<string | null> {
     // (a slice of the new core: its reply ending is the signal, and what it said is its account. The tests, run again,
     // are what says whether it is fixed: an agent that fixes it and reports nothing has still fixed it)
     const core = this.coreStepFor(input.run, 'repair');
@@ -1950,7 +1612,7 @@ export class Runtime {
    * the baseline is failing already: the only slice that builds then is the one made to put it right, and it gets
    * its copy as it is.
    */
-  private async prepareCopy(repoRoot: string, copy: string, checkoutMs?: number): Promise<{ missing: string } | undefined> {
+  async prepareCopy(repoRoot: string, copy: string, checkoutMs?: number): Promise<{ missing: string } | undefined> {
     const failed = await this.newCore.prepare(repoRoot, copy, undefined, checkoutMs);
     if (!failed || !this.newCore.passing(repoRoot)) {
       return undefined;
@@ -2176,7 +1838,7 @@ export class Runtime {
    * Asks an agent something in a chat of Relay's own that only looks (it may read the project's files, and change
    * nothing), opened for that and closed: never listed anywhere. Its reply, or undefined when no agent could answer.
    */
-  private async askAside(deps: RuntimeDeps, folder: string, text: string): Promise<string | undefined> {
+  async askAside(deps: RuntimeDeps, folder: string, text: string): Promise<string | undefined> {
     const agents = (deps.agents?.() ?? []).filter((candidate) => candidate.runnerKind);
     const agent = agents.find((candidate) => candidate.name === 'Lead') ?? agents[0];
     if (!agent || this.startsNothing) {
@@ -2290,14 +1952,14 @@ export class Runtime {
     return { state: 'added', files: result.files, text: '', commit: result.commit.slice(0, 7), into };
   }
 
-  private reachedResetAt(runnerKind: string): number | null {
+  reachedResetAt(runnerKind: string): number | null {
     const now = this.core.clock.now();
     const reached = this.usage.list().filter((row) => row.runnerKind === runnerKind && limitStanding(row, now) === 'reached');
     const resets = reached.map((row) => row.resetsAt ?? 0);
     return reached.length && resets.every((at) => at > 0) ? Math.max(...resets) : null;
   }
 
-  private rememberLimitReset(runnerKind: string, resetsAt: number): void {
+  rememberLimitReset(runnerKind: string, resetsAt: number): void {
     this.limitsSeen.set(runnerKind, resetsAt);
     this.projectState.set(`limitResetsAt:${runnerKind}`, resetsAt);
   }
@@ -2415,7 +2077,7 @@ export class Runtime {
    * tests in that Relay's project folder, carry on the chats a usage limit stopped, and start Lead there for a project
    * being added (2026-12-01).
    */
-  private get startsNothing(): boolean {
+  get startsNothing(): boolean {
     return this.quietStart || this.othersStore;
   }
 
@@ -2631,7 +2293,7 @@ export class Runtime {
   }
 
   /** An agent changed files it may not, and Relay put them back or moved them: a Health warning, not a line in the chat. */
-  private guarded(sessionId: string): void {
+  guarded(sessionId: string): void {
     this.health.note({ kind: 'agent_guard', severity: 'warning', what: 'An agent changed files it may not change (read only, outside its copy, or not knowledge). Relay put them back or moved them into its copy.', count: 1, ids: [sessionId] }, this.now());
   }
 
@@ -2919,7 +2581,7 @@ export class Runtime {
    * The copy of the project a chat works in (`<relay home>/worktrees/<project>/<copy>`), when it works in one and no
    * other live chat works there: a browser left to launchd inside it is then this chat's (`ProcessRegistry.closeSession`).
    */
-  private copyOnlyOf(sessionId: string): string | undefined {
+  copyOnlyOf(sessionId: string): string | undefined {
     const cwd = this.journal.getSession(sessionId)?.cwd;
     if (!cwd || !this.copiesHome || !inside(cwd, this.copiesHome)) {
       return undefined;
@@ -2957,19 +2619,19 @@ export class Runtime {
   }
 
   /** Whether a chat is this Relay home's: marked so as its runner started, else as its store is (`ownStore`). */
-  private ownsChat(session: Session): boolean {
+  ownsChat(session: Session): boolean {
     const home = session.runner?.home;
     return typeof home === 'string' ? home === this.relayHome : this.ownStore();
   }
 
   /** Whether a folder is inside a copy this store records that was made outside this home's copies: another Relay's. */
-  private inOthersCopy(folder: string): boolean {
+  inOthersCopy(folder: string): boolean {
     const home = this.copiesHome;
     return !!home && this.core.all<{ path: string }>('SELECT path FROM worktrees').some((row) => !inside(row.path, home) && inside(folder, row.path));
   }
 
   /** Whether a folder is inside this project's copies: the folders its copies were made in, removed ones too. */
-  private inOwnCopy(folder: string): boolean {
+  inOwnCopy(folder: string): boolean {
     const homes = new Set(this.core.all<{ path: string }>('SELECT path FROM worktrees').map((row) => nodePath.dirname(row.path)));
     return [...homes].some((home) => !!this.copiesHome && inside(home, this.copiesHome) && inside(folder, home));
   }
