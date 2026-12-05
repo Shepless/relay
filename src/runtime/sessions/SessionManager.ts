@@ -2,29 +2,26 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { cutOffByUsage } from './limits';
 import { carryOnAsk, carryOnSaid, toolErrorIn, toolNameOf, type CarryOn, type CarryOnOutcome } from './toolError';
-import { idleToClose, type IdleChat } from './idle';
-import { decide, relayTool, type Access } from './access';
-import { headsUpItemId, headsUpSaid, HEADS_UP_NOTICE, installedAppOf, type Step } from './appHeadsUp';
-import { commandOf } from '../acp/requests/PermissionRequests';
-import { titleFromSummary } from '../../shared/title';
-import type { QuestionAnswer, QuestionPayload, QuestionUpload, UploadedFileRef } from '../../shared/contracts/items';
+import type { IdleChat } from './idle';
+import type { QuestionAnswer, QuestionUpload, UploadedFileRef } from '../../shared/contracts/items';
 import type { Item, Session, Turn } from '../../shared/contracts/journal';
 import { ownQuestion } from '../../shared/questions';
-import { splitSummary } from '../../shared/summary';
 import { relativeInside } from '../../shared/contracts/changes';
 import { NO_HOOKS } from '../core/folder';
 import { git as defaultGit, type GitRunner } from '../git/Git';
-import { SignInNeededError, type RunnerAdapter, type RunnerOption, type SessionSink, type TurnEnd } from '../runners/RunnerAdapter';
+import { SignInNeededError, type RunnerAdapter, type RunnerOption, type TurnEnd } from '../runners/RunnerAdapter';
 import { ok, refuse, type Outcome } from '../store/StoreCore';
 import type { Live, OpenInput, OwnAnswer, SendInput, SessionHost, SessionManagerDeps, TurnEnded } from './sessionTypes';
-import { tokensFromUsage } from './turnTokens';
 import { promptFor } from './promptParts';
-import { answerAll, answerQuestion, askUser, cancelOpenQuestions, dismiss, openQuestions, settleNeedsUser, showQuestion, withdraw } from './sessionQuestions';
+import { answerAll, answerQuestion, askUser, dismiss, openQuestions, showQuestion, withdraw } from './sessionQuestions';
 import { clearLimited, noteFromRecords, reroute, restart, startFresh } from './sessionFresh';
-import { accessOf, applySettings, followAgent, holdToReadOnly, notOwnConversation } from './sessionAccess';
+import { applySettings, followAgent, holdToReadOnly, notOwnConversation } from './sessionAccess';
 import { moveChat, recordOptions, setOption } from './sessionOptions';
-import { continueQueue, delay, interrupt, record, send, sendWaiting, sendWhenLive, stop } from './sessionSend';
+import { continueQueue, interrupt, record, send, sendWaiting, sendWhenLive, stop } from './sessionSend';
 import { pump } from './sessionQueue';
+import { close, closeAll, closeIdle, freezeAll, idleChats, retireIdle, trimIdle } from './sessionClose';
+import { finishTurn, runnerExited } from './turnFinish';
+import { sinkFor } from './sessionSink';
 
 export type { AgentSettings, NextRoute, OpenInput, OwnAnswer, SendInput, SessionHost, SessionManagerDeps, SessionRoute, TurnEnded } from './sessionTypes';
 export { antigravityTurnTokens, tokensFromUsage } from './turnTokens';
@@ -37,14 +34,14 @@ export { HAND_OVER_ASK } from './sessionFresh';
  */
 export class SessionManager implements SessionHost {
   readonly live = new Map<string, Live>();
-  private readonly turnListeners = new Set<(ended: TurnEnded) => void>();
+  readonly turnListeners = new Set<(ended: TurnEnded) => void>();
   private readonly openListeners = new Set<(session: Session) => void>();
   readonly answerListeners = new Set<(sessionId: string, question: Item, answer: QuestionAnswer) => void>();
   readonly ownListeners = new Set<(sessionId: string, answers: OwnAnswer[]) => void>();
   /** Options a usage limit cut off for the message each chat is on: passed over when it moves on, forgotten after a reply that ends. */
   readonly limitTried = new Map<string, { runner: string; model?: string }[]>();
   /** Sessions closed only to free memory: mail may start them again without the user. */
-  private readonly retired = new Set<string>();
+  readonly retired = new Set<string>();
 
   constructor(readonly deps: SessionManagerDeps) {}
 
@@ -251,7 +248,7 @@ export class SessionManager implements SessionHost {
   }
 
   /** Runners being started right now: closing waits for them, so none is left running with nobody to end it. */
-  private readonly startings = new Set<Promise<unknown>>();
+  readonly startings = new Set<Promise<unknown>>();
 
   start(session: Session, earlierRunnerSessionId: string | undefined, authenticate?: string): Promise<Outcome<Session>> {
     if (this.frozen) {
@@ -300,7 +297,7 @@ export class SessionManager implements SessionHost {
     const facts = { sessionId: session.id, agent: session.agentName, runner: session.runnerKind };
     let starting: RunnerAdapter | undefined;
     try {
-      const adapter = this.deps.adapterFor(session, this.sinkFor(session.id, () => starting));
+      const adapter = this.deps.adapterFor(session, sinkFor(this, session.id, () => starting));
       starting = adapter;
       const sessionCwd = session.cwd ?? process.cwd();
       const baseFolders = Array.isArray(session.runner?.folders) ? (session.runner.folders as string[]) : [];
@@ -388,7 +385,7 @@ export class SessionManager implements SessionHost {
       }
       void adapter.exited.then(() => {
         live.gone = true;
-        return this.runnerExited(session.id, live);
+        return runnerExited(this, session.id, live);
       });
       log.info('session.opened', { ...facts, resumed: opened.resumed });
       this.retired.delete(session.id);
@@ -502,10 +499,6 @@ export class SessionManager implements SessionHost {
     return moveChat(this, sessionId, runner, model);
   }
 
-  /**
-   * Closes a session: its running turn is stopped, its runner is asked to close, and every process
-   * recorded for it is closed. The journal stays; the session can be resumed.
-   */
   /** Closes under way: asked twice, a close is done once; a message waits for it before starting the chat again. */
   readonly closings = new Map<string, Promise<Outcome<Session>>>();
 
@@ -514,104 +507,29 @@ export class SessionManager implements SessionHost {
     await this.closings.get(sessionId);
   }
 
+  /** See `sessionClose.close`. */
   close(sessionId: string): Promise<Outcome<Session>> {
-    const under = this.closings.get(sessionId);
-    if (under) {
-      return under;
-    }
-    const closing = this.closeNow(sessionId).finally(() => this.closings.delete(sessionId));
-    this.closings.set(sessionId, closing);
-    return closing;
+    return close(this, sessionId);
   }
 
-  private async closeNow(sessionId: string): Promise<Outcome<Session>> {
-    const { journal, registry } = this.deps;
-    const live = this.live.get(sessionId);
-    if (!live) {
-      const session = journal.getSession(sessionId);
-      return session ? ok(session) : refuse('not_found', `session ${sessionId} does not exist`);
-    }
-    live.closing = true;
-    live.held = true;
-    if (live.turnId) {
-      live.stopRequested = true;
-      await live.adapter.stopTurn();
-    }
-    await live.adapter.close();
-    const closed = await registry.closeSession(sessionId);
-    // The runner's exit ends the running turn; wait for that to be written
-    await Promise.race([live.pumping ?? Promise.resolve(), delay(2000)]);
-    this.live.delete(sessionId);
-    cancelOpenQuestions(this, sessionId);
-    const current = journal.getSession(sessionId) as Session;
-    this.deps.log.info('session.closed', { sessionId, processesClosed: closed.closed, processesUnknown: closed.unknown });
-    if (current.state === 'stopped' || current.state === 'failed') {
-      return ok(current);
-    }
-    return journal.setSessionState(sessionId, 'stopped');
+  /** See `sessionClose.trimIdle`. */
+  trimIdle(policy: { keep?: number; maxIdleMs?: number; spare?(session: Session): boolean; finished?(session: Session): boolean; kept?(session: Session): boolean } = {}): Promise<string[]> {
+    return trimIdle(this, policy);
   }
 
-  /**
-   * Closes the idle chats `idleToClose` names (see idle.ts: the one rule for which stay warm), to free their runners'
-   * memory. Never one with a reply running, a message waiting or a question open, nor one of Relay's own, nor one
-   * `spare` says is in the middle of work. They are marked as closed for sitting idle, so mail starts them again.
-   */
-  async trimIdle(policy: { keep?: number; maxIdleMs?: number; spare?(session: Session): boolean; finished?(session: Session): boolean; kept?(session: Session): boolean } = {}): Promise<string[]> {
-    const closing = idleToClose(this.idleChats(policy), this.deps.clock.now(), policy.keep, policy.maxIdleMs);
-    await Promise.all(
-      closing.map(async (sessionId) => {
-        await this.close(sessionId);
-        this.retired.add(sessionId);
-      }),
-    );
-    if (closing.length) {
-      this.deps.log.info('sessions.trimmed', { closed: closing.length, live: this.live.size });
-    }
-    return closing;
-  }
-
-  /** The open chats doing nothing (no reply, no message waiting), as the trim weighs them; `spare` ones left out. */
+  /** See `sessionClose.idleChats`. */
   idleChats(policy: { spare?(session: Session): boolean; finished?(session: Session): boolean; kept?(session: Session): boolean } = {}): IdleChat[] {
-    const idle: IdleChat[] = [];
-    for (const [sessionId, live] of this.live) {
-      const session = this.deps.journal.getSession(sessionId);
-      if (!session || session.state !== 'idle' || live.turnId || live.pumping || live.closing || this.deps.journal.queuedTurns(sessionId).length > 0 || this.deps.journal.isInternal(sessionId) || policy.spare?.(session)) {
-        continue;
-      }
-      idle.push({ id: sessionId, lastActivity: live.lastActivity, finished: policy.finished?.(session) === true, kept: policy.kept?.(session) === true });
-    }
-    return idle;
+    return idleChats(this, policy);
   }
 
-  /** Closes these chats, when each is still open and doing nothing (the app's one warm-chat limit asked). Their journals stay. */
-  async closeIdle(ids: readonly string[]): Promise<string[]> {
-    const idle = new Set(this.idleChats().map((chat) => chat.id));
-    const closing = ids.filter((id) => idle.has(id));
-    await Promise.all(
-      closing.map(async (sessionId) => {
-        await this.close(sessionId);
-        this.retired.add(sessionId);
-      }),
-    );
-    if (closing.length) {
-      this.deps.log.info('sessions.trimmed', { closed: closing.length, live: this.live.size, app: true });
-    }
-    return closing;
+  /** See `sessionClose.closeIdle`. */
+  closeIdle(ids: readonly string[]): Promise<string[]> {
+    return closeIdle(this, ids);
   }
 
-  /** Closes sessions that have been idle for longer than `maxIdleMs`. Their journals stay. */
-  async retireIdle(maxIdleMs: number): Promise<string[]> {
-    const now = this.deps.clock.now();
-    const retired: string[] = [];
-    for (const [sessionId, live] of [...this.live]) {
-      const session = this.deps.journal.getSession(sessionId);
-      if (session?.state === 'idle' && !live.turnId && this.deps.journal.queuedTurns(sessionId).length === 0 && now - live.lastActivity >= maxIdleMs) {
-        await this.close(sessionId);
-        this.retired.add(sessionId);
-        retired.push(sessionId);
-      }
-    }
-    return retired;
+  /** See `sessionClose.retireIdle`. */
+  retireIdle(maxIdleMs: number): Promise<string[]> {
+    return retireIdle(this, maxIdleMs);
   }
 
   /** Closes every live session. Called when the host shuts down. */
@@ -622,34 +540,14 @@ export class SessionManager implements SessionHost {
     return this.frozen;
   }
 
-  /**
-   * The host is going away (the window closes or reloads). Every runner is ended, and nothing is
-   * written about it: a reply under way stays "running", a chat at work stays "working". That is
-   * what a host that simply died leaves behind, so the next start picks all of it up the one proven
-   * way. Ending the replies as "stopped" here would read as the user stopping the work.
-   */
-  async freezeAll(): Promise<void> {
-    this.frozen = true;
-    const all = [...this.live];
-    this.live.clear();
-    await Promise.all(
-      all.map(async ([sessionId, live]) => {
-        live.closing = true;
-        // (the runner is asked to end its reply so that it exits promptly; nothing it says from here on is written)
-        if (live.turnId) {
-          await Promise.race([live.adapter.stopTurn().catch(() => undefined), delay(2000)]);
-        }
-        await live.adapter.close().catch(() => undefined);
-        await this.deps.registry.closeSession(sessionId).catch(() => undefined);
-        await Promise.race([live.pumping ?? Promise.resolve(), delay(2000)]);
-      }),
-    );
-    // A runner that was still starting ends itself when it sees Relay is closing: waited for, so the store is still there for it
-    await Promise.race([Promise.allSettled([...this.startings]), delay(5000)]);
+  /** See `sessionClose.freezeAll`. */
+  freezeAll(): Promise<void> {
+    return freezeAll(this);
   }
 
-  async closeAll(): Promise<void> {
-    await Promise.all([...this.live.keys()].map((sessionId) => this.close(sessionId)));
+  /** See `sessionClose.closeAll`. */
+  closeAll(): Promise<void> {
+    return closeAll(this);
   }
 
   /** Resolves when the session has no turn running and nothing it will run next. */
@@ -1017,217 +915,8 @@ export class SessionManager implements SessionHost {
     return promptFor(this, sessionId, turn, live);
   }
 
+  /** See `turnFinish.finishTurn`. */
   finishTurn(sessionId: string, live: Live, turn: Turn, end: TurnEnd): TurnEnd {
-    const { journal, log } = this.deps;
-    if (this.frozen) {
-      return end;
-    }
-    // A stop the user asked for is a stop, whatever the runner did on its way out
-    const final: TurnEnd = live.stopRequested ? { state: 'stopped', stopReason: live.steering ? 'steered' : 'user' } : end;
-    if (final.state !== 'failed') {
-      live.preambleDue = false; // a prompt that carried it got through
-    }
-    cancelOpenQuestions(this, sessionId, turn.id);
-    this.liftSummary(sessionId, turn.id);
-    if (final.state === 'failed') {
-      journal.upsertItem({ sessionId, turnId: turn.id, kind: 'notice', payload: { noticeKind: 'turn_failed', reason: final.stopReason, text: final.error ?? '' } });
-    } else if (final.state === 'ended' && final.stopReason !== 'end_turn') {
-      journal.upsertItem({ sessionId, turnId: turn.id, kind: 'notice', payload: { noticeKind: 'turn_limited', reason: final.stopReason } });
-    }
-    journal.setTurnState(turn.id, final.state, { stopReason: final.stopReason });
-    live.turnId = undefined;
-    live.stopRequested = false;
-    live.steering = false;
-    live.lastActivity = this.deps.clock.now();
-    if (final.state === 'stopped') {
-      live.held = true;
-    }
-    log.info('turn.ended', { sessionId, turnId: turn.id, state: final.state, stopReason: final.stopReason });
-
-    const session = journal.getSession(sessionId) as Session;
-    if (final.stopReason === 'runner_exited') {
-      if (session.state === 'working' || session.state === 'needs_user') {
-        journal.setSessionState(sessionId, live.closing ? 'stopped' : 'failed');
-      }
-    } else {
-      // A card that outlives the turn (asked through a tool) keeps the session showing as needing the user
-      const waiting = openQuestions(this, sessionId).length > 0;
-      if (session.state === 'working') {
-        journal.setSessionState(sessionId, waiting ? 'needs_user' : 'idle');
-      } else if (session.state === 'needs_user' && !waiting) {
-        journal.setSessionState(sessionId, 'idle');
-      }
-    }
-    const ended = { session: journal.getSession(sessionId) as Session, turn: journal.getTurn(turn.id) as Turn };
-    for (const listener of [...this.turnListeners]) {
-      try {
-        listener(ended);
-      } catch {
-        log.warn('turn.listener_failed', { sessionId, turnId: turn.id });
-      }
-    }
-    return final;
-  }
-
-  /** Lifts the answer's closing Requested → Done block into a summary item of its own (brief, section 11.3). */
-  private liftSummary(sessionId: string, turnId: string): void {
-    const { journal } = this.deps;
-    const last = journal.listTurnItems(turnId).filter((item) => item.kind === 'assistant_message').at(-1);
-    const split = last && typeof last.payload.text === 'string' ? splitSummary(last.payload.text) : undefined;
-    if (!last || !split) {
-      return;
-    }
-    journal.upsertItem({ sessionId, itemId: last.itemId, kind: 'assistant_message', mode: 'merge', payload: { text: split.before }, hidden: split.before === '' });
-    journal.upsertItem({ sessionId, itemId: `${turnId}:summary`, turnId, kind: 'summary', payload: { text: split.summary } });
-    // The chat is named by its first summary: the agent's own line for what was asked (once; a name the owner gave wins)
-    const session = journal.getSession(sessionId);
-    const named = titleFromSummary(split.summary);
-    if (session && !session.parentSessionId && session.runner?.namedBySummary !== true && named) {
-      journal.setRunnerInfo(sessionId, { runner: { ...(session.runner ?? {}), autoTitle: named, namedBySummary: true } }, true);
-    }
-  }
-
-  /** The runner's process ended. Unless the session was being closed, that is a failure. */
-  private async runnerExited(sessionId: string, live: Live): Promise<void> {
-    if (this.live.get(sessionId) !== live) {
-      return;
-    }
-    // A running turn is ended by its own prompt returning; let that be written first
-    await live.pumping;
-    if (this.live.get(sessionId) !== live || live.closing) {
-      return;
-    }
-    this.live.delete(sessionId);
-    cancelOpenQuestions(this, sessionId);
-    const session = this.deps.journal.getSession(sessionId);
-    this.deps.log.warn('session.runner_exited', { sessionId });
-    if (session && session.state !== 'failed' && session.state !== 'stopped') {
-      this.deps.journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'runner_exited' } });
-      this.deps.journal.setSessionState(sessionId, 'failed');
-    }
-    // Helpers the runner started may have outlived it
-    await this.deps.registry.closeSession(sessionId);
-  }
-
-  // Questions
-
-  /**
-   * A heads-up before an agent starts an installed app (`installedAppOf`, worded by `headsUpSaid`): a card in its chat,
-   * put before the step, and the window's toast (`onHeadsUp`). Once per app per chat (the card's id is the app's);
-   * nothing waits for it and nothing is held back.
-   */
-  private headsUp(sessionId: string, turnId: string | null, step: Step): void {
-    const use = installedAppOf(step);
-    const itemId = use ? headsUpItemId(use.app) : undefined;
-    const { journal } = this.deps;
-    if (!use || !itemId || journal.getItem(sessionId, itemId)) {
-      return;
-    }
-    const text = headsUpSaid(journal.getSession(sessionId)?.agentName ?? 'An agent', use);
-    journal.upsertItem({ sessionId, turnId, itemId, kind: 'notice', payload: { noticeKind: HEADS_UP_NOTICE, app: use.app, text } });
-    this.deps.log.info('app.heads_up', { sessionId, app: use.app });
-    try {
-      this.deps.onHeadsUp?.({ sessionId, app: use.app, text });
-    } catch {
-      // (the window's line closed as it was told)
-    }
-  }
-
-  private sinkFor(sessionId: string, starting?: () => RunnerAdapter | undefined): SessionSink {
-    const { journal } = this.deps;
-    return {
-      item: ({ streamed, ...input }) => {
-        const live = this.live.get(sessionId);
-        const turnId = live?.turnId ?? null;
-        // (what an agent writes in a reply the owner is not shown, its hand-over note, is kept unseen)
-        const hidden = live?.quiet ? { hidden: true } : {};
-        // (a step about to start an installed app: the owner is told first, `headsUp`)
-        if (input.kind === 'tool_call') {
-          const step = input.payload as { title?: unknown; toolKind?: unknown; rawInput?: unknown };
-          this.headsUp(sessionId, turnId, { title: typeof step.title === 'string' ? step.title : undefined, toolKind: typeof step.toolKind === 'string' ? step.toolKind : undefined, command: commandOf(step.rawInput), input: step.rawInput });
-        }
-        if (streamed && input.itemId) {
-          journal.streamItem({ sessionId, turnId, itemId: input.itemId, kind: input.kind, payload: input.payload, ...hidden });
-        } else {
-          journal.upsertItem({ sessionId, turnId, ...input, ...hidden });
-        }
-      },
-      // (a reply the owner is not shown is not streamed to them either)
-      delta: (input) => (this.live.get(sessionId)?.quiet ? undefined : this.deps.onDelta?.({ sessionId, ...input })),
-      question: (payload: QuestionPayload) => {
-        const asking = this.live.get(sessionId);
-        if (payload.questionKind === 'permission') {
-          const said = payload as { toolKind?: string; command?: string };
-          this.headsUp(sessionId, asking?.turnId ?? null, { title: payload.title, toolKind: said.toolKind, command: said.command });
-        }
-        // (the adapter asking: the chat's own, or the one still being started, before the chat is live)
-        const adapter = asking?.adapter ?? starting?.();
-        if (adapter && payload.questionKind === 'permission') {
-          // One rule for every tool: what the agent may do decides, and the decision is recorded on the card
-          const asked = { toolKind: (payload as { toolKind?: string }).toolKind, title: payload.title, toolName: (payload as { toolName?: string }).toolName, command: (payload as { command?: string }).command };
-          // (read now, not when the chat started: the level may have changed since)
-          const now = journal.getSession(sessionId);
-          const internal = journal.isInternal(sessionId);
-          if (asking && now && !internal) {
-            asking.access = accessOf(this, now);
-            asking.readOnly = asking.access === 'read';
-          }
-          const access: Access = asking?.access ?? (now && !internal ? accessOf(this, now) : this.deps.permissions?.() === 'ask' ? 'ask' : 'auto');
-          const verdict = decide(access, asked);
-          // (settled by Relay, whichever way: never the owner's answer, so the owner's next message is never taken for one)
-          const settle = (option: { id: string } | undefined, more: Record<string, unknown>, reason: string) => {
-            journal.upsertItem({ sessionId, itemId: payload.questionId, turnId: asking?.turnId ?? null, kind: 'question', payload: { ...payload, state: 'answered', answer: option?.id ?? 'refused', automatic: true, ...more } });
-            adapter.answerQuestion(payload.questionId, option ? { optionId: option.id } : { cancel: true });
-            this.deps.log.info(more.refused ? 'question.refused' : 'question.allowed', { sessionId, questionId: payload.questionId, reason });
-          };
-          if (verdict === 'refuse') {
-            // (the tool's own way to say no, so its step is answered once, as refused: never a cancel it may not take)
-            return settle(payload.options.find((option) => option.kind === 'reject_once') ?? payload.options.find((option) => option.kind?.startsWith('reject')), { refused: 'read_only' }, 'read_only');
-          }
-          const always = payload.options.find((option) => option.kind === 'allow_always');
-          const anyAllow = payload.options.find((option) => option.kind?.startsWith('allow'));
-          // One of Relay's own tools is never the owner's to allow, whatever the agent may do: allowed for the rest
-          // of the chat where the tool offers that (so it is not asked call after call), and never made a card.
-          // Offered nothing that allows, it is withdrawn and the agent told so; still no card.
-          const own = relayTool(asked);
-          if (own) {
-            const allow = always ?? anyAllow ?? payload.options.find((option) => !option.kind?.startsWith('reject'));
-            return settle(allow, { relayTool: own, ...(allow ? {} : { refused: 'no_way_to_allow' }) }, 'relay_tool');
-          }
-          // (auto: for the rest of the chat where the tool offers that; read only: this once)
-          if (verdict === 'allow') {
-            const allow = ((access === 'auto' ? always : payload.options.find((option) => option.kind === 'allow_once')) ?? anyAllow) ?? payload.options.find((option) => !option.kind?.startsWith('reject'));
-            // A request is a card only for an agent that asks: anything else Relay settles itself, even offered nothing that allows
-            return settle(allow, allow ? {} : { refused: 'no_way_to_allow' }, access === 'read' ? 'read_only_safe' : 'automatic');
-          }
-        }
-        journal.upsertItem({ sessionId, itemId: payload.questionId, turnId: this.live.get(sessionId)?.turnId ?? null, kind: 'question', payload });
-        if (journal.getSession(sessionId)?.state === 'working') {
-          journal.setSessionState(sessionId, 'needs_user');
-        }
-        this.deps.log.info('question.asked', { sessionId, turnId: this.live.get(sessionId)?.turnId ?? null, questionId: payload.questionId, kind: payload.questionKind });
-      },
-      questionCancelled: (questionId) => {
-        const item = journal.getItem(sessionId, questionId);
-        if (item?.kind === 'question' && item.payload.state === 'open') {
-          journal.upsertItem({ sessionId, itemId: questionId, kind: 'question', mode: 'merge', payload: { state: 'cancelled' } });
-          settleNeedsUser(this, sessionId);
-        }
-      },
-      options: (options) => recordOptions(this, sessionId, options),
-      context: (used, size) => {
-        const session = journal.getSession(sessionId);
-        if (session) {
-          journal.setRunnerInfo(sessionId, { runner: { ...(session.runner ?? {}), context: { used, size } } }, false, 'context');
-        }
-      },
-      tokens: (usage) => {
-        const live = this.live.get(sessionId);
-        const tokens = tokensFromUsage(usage);
-        if (live?.turnId && tokens) {
-          live.tokens = tokens;
-        }
-      },
-    };
+    return finishTurn(this, sessionId, live, turn, end);
   }
 }

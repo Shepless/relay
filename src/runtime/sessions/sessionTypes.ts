@@ -10,6 +10,7 @@ import type { McpServerSpec, PromptPart, RunnerAdapter, SessionSink, TurnEnd } f
 import type { JournalStore } from '../store/JournalStore';
 import type { Clock, Outcome, RuntimeLog } from '../store/StoreCore';
 import type { Access } from './access';
+import type { IdleChat } from './idle';
 
 export interface SessionManagerDeps {
   journal: JournalStore;
@@ -250,7 +251,13 @@ export interface SessionHost {
   /** Told the owner's answers to an agent's own questions, together (`onOwnAnswers`). */
   readonly ownListeners: Set<(sessionId: string, answers: OwnAnswer[]) => void>;
   /** Relay is going away (`closing`): nothing more is started. */
-  readonly frozen: boolean;
+  frozen: boolean;
+  /** Told after every turn reaches its terminal state (`onTurnEnded`). */
+  readonly turnListeners: Set<(ended: TurnEnded) => void>;
+  /** Chats closed only to free memory: mail may start them again without the user. */
+  readonly retired: Set<string>;
+  /** Runners being started right now: closing waits for them. */
+  readonly startings: Set<Promise<unknown>>;
   /** Options a usage limit cut off for the message each chat is on. */
   readonly limitTried: Map<string, { runner: string; model?: string }[]>;
   /** Chats with a message that waits to be sent the moment they are live. */
@@ -269,6 +276,7 @@ export interface SessionHost {
   continueQueue(sessionId: string): Outcome<number>;
   stop(sessionId: string): Promise<Outcome<Turn | undefined>>;
   close(sessionId: string): Promise<Outcome<Session>>;
+  idleChats(policy?: { spare?(session: Session): boolean; finished?(session: Session): boolean; kept?(session: Session): boolean }): IdleChat[];
   askUser(sessionId: string, question: { title: string; options: { id: string; label: string; description?: string }[]; questionKind?: 'choice' | 'text'; upload?: QuestionUpload; context?: Record<string, unknown> }): Outcome<Item>;
   gitHead(folder: string): Promise<string>;
   keepToCopy(sessionId: string, turnId: string, live: Live, project: string, before: string, headBefore: string, copy: string): Promise<void>;
