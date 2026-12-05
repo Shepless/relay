@@ -81,7 +81,7 @@ suite('Lead on Antigravity, asking before every step', function () {
     assert.ok(deltas.filter((delta) => delta.kind === 'assistant_message').every((delta) => !/Combining|Zero-shot|Removal tool/.test(delta.text)));
   });
 
-  test('a read-only compound read is allowed with no question; a loop that writes is refused, by Relay, never put to the owner', async () => {
+  test('a read-only compound read is allowed with no question; an edit is refused, by Relay, never put to the owner', async () => {
     const lead = await open('Lead');
     send(lead, script({ permission: { id: 'call_11775650415136427737', title: LOOP, kind: 'execute', input: { CommandLine: LOOP, WaitMsBeforeAsync: 5000, toolSummary: 'Read all libraries milestone slice plans' }, options: AGY, endOnReject: true } }, { say: ' read them' }));
     await runtime.sessions.settled(lead.id);
@@ -89,9 +89,8 @@ suite('Lead on Antigravity, asking before every step', function () {
     assert.deepEqual([card?.payload.command, card?.payload.state, card?.payload.answer, card?.payload.automatic, card?.payload.refused], [LOOP, 'answered', 'allow', true, undefined]);
     assert.deepEqual(shown(lead, 'assistant_message'), ['permission: allow read them']);
     assert.deepEqual(world.events('question.allowed').map((event) => event.reason), ['read_only_safe']);
-    // A loop that deletes is refused, with Antigravity's own "Deny", and marked as Relay's: still nothing for the owner
-    const writes = 'for f in .relay/milestones/*.md; do rm "$f"; done';
-    send(lead, script({ permission: { id: 'call_2', title: writes, kind: 'execute', input: { CommandLine: writes }, options: AGY } }, { say: ' ok' }));
+    // An edit is refused, with Antigravity's own "Deny", and marked as Relay's: still nothing for the owner
+    send(lead, script({ permission: { id: 'call_2', title: 'Edit .relay/milestones/M1.md', kind: 'edit', options: AGY } }, { say: ' ok' }));
     await runtime.sessions.settled(lead.id);
     const refused = cards(lead).at(-1);
     assert.deepEqual([refused?.payload.answer, refused?.payload.automatic, refused?.payload.refused], ['deny', true, 'read_only']);
@@ -175,15 +174,15 @@ suite('Lead on Antigravity, asking before every step', function () {
 
   test('a reply Antigravity ends in silence on a step Relay refused is carried on once, told it was Relay\'s rule', async () => {
     const marker = path.join(world.dir, 'refused-once');
-    const writes = 'python3 scripts/verify.py';
+    const writes = 'Edit scripts/verify.py';
     const lead = await open('Lead');
-    send(lead, script({ permission: { id: 'call_v', title: writes, kind: 'execute', input: { CommandLine: writes }, options: AGY, endOnReject: true }, first: marker }, { say: 'Two gaps are left.', later: marker }));
+    send(lead, script({ permission: { id: 'call_v', title: writes, kind: 'edit', options: AGY, endOnReject: true }, first: marker }, { say: 'Two gaps are left.', later: marker }));
     await runtime.sessions.settled(lead.id);
     const turns = runtime.journal.listTurns(lead.id);
     assert.equal(turns.length, 2);
     assert.deepEqual(items(lead).filter((item) => item.payload.noticeKind === 'carry_on').map((item) => item.payload.text), ['Its AI tool stopped this reply when Relay refused a step Lead may not take · Lead carries on.']);
     const told = String(items(lead).find((item) => item.kind === 'user_message' && item.turnId === turns[1].id)?.payload.text);
-    assert.match(told, /Relay refused "python3 scripts\/verify\.py" because this chat may only look/);
+    assert.match(told, /Relay refused "Edit scripts\/verify\.py" because this chat may only look/);
     assert.match(told, /That is Relay's rule, not the user saying no, and it is not an error/);
     assert.deepEqual(shown(lead, 'assistant_message'), ['Two gaps are left.']);
     assert.equal(world.events('question.asked').length, 0);
