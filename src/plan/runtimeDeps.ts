@@ -292,7 +292,6 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
           options.log.warn('plan.signed_off_not_agreed', {});
         }
       },
-      agreeSpec: ({ root, specPath }) => agreeSpec(root, specPath),
       // (no workflow files are read: the slice pipeline is the only workflow, docs/plans/relay-core.md decision 7)
       knowledgeUpkeep: upkeepHost,
       // A note or topic an agent gave (added at once), or one the user accepted after it could not be: a note is added to its topic's notes; a new topic gets its folder and front page

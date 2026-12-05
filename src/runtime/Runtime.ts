@@ -1,7 +1,6 @@
 import { MAIN_TARGET, type ProductView } from '../shared/contracts/product';
 import { slimItem } from '../shared/slim';
 import { TOUCHED_NOTICE, type Touch } from '../shared/touched';
-import { Workflows, type WorkflowDef } from './workflows/Workflows';
 import { Activity } from './activity';
 import { Health, pidAlive } from './health/Health';
 import { inside, profileEnv, profileRootOf } from './browser/agentBrowser';
@@ -151,10 +150,6 @@ export interface RuntimeDeps {
   applyProposal?(proposal: Proposal): Promise<string | null>;
   /** The projects open in the window (their main folders), whose `.relay/` Relay keeps committed. */
   projects?(): string[];
-  /** Marks a spec inside a folder's .relay as agreed, as it stands. Returns what went wrong, if anything. */
-  agreeSpec?(input: { root: string; specPath: string }): string | undefined;
-  /** The workflows a chat in this folder can start: the user's shared ones and the project's own. */
-  workflowsFor?(cwd: string | null): WorkflowDef[];
   /** What the host knows and decides about keeping knowledge up to date. */
   knowledgeUpkeep?: UpkeepHost;
   /** The knowledge that fits a task a worker is given: found from the task's words and the files it names. */
@@ -273,7 +268,6 @@ export class Runtime {
   readonly reviewLoop: ReviewLoop;
   /** The new core's slice pipeline (docs/plans/relay-core.md, rule 3). */
   readonly pipeline: Pipeline;
-  readonly workflows: Workflows;
   readonly upkeep: Upkeep;
   /** Relay watching itself for the kinds of trouble it has had (see `Health`). */
   readonly health: Health;
@@ -1013,21 +1007,6 @@ export class Runtime {
       requiredReviewersFor: deps.requiredReviewersFor,
       riskRules: deps.riskRules,
       onTier: (run, tier) => void this.sliceRecords.tiered(run.id, tier),
-    });
-    this.workflows = new Workflows({
-      store: this.orchestration,
-      journal: this.journal,
-      orchestrator: this.orchestrator,
-      sessions: this.sessions,
-      reviewLoop: this.reviewLoop,
-      checks: this.checks,
-      log,
-      folderOf: (run) => {
-        const worktree = run.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
-        return worktree?.state === 'ready' ? worktree.path : (this.journal.getSession(run.coordinatorSessionId)?.cwd ?? process.cwd());
-      },
-      workflowsFor: (cwd) => deps.workflowsFor?.(cwd) ?? [],
-      agreeSpec: deps.agreeSpec,
     });
     this.sliceRecords = new SliceRecords({
       core: this.core,
@@ -4026,7 +4005,7 @@ export class Runtime {
       if (consent?.check === true) {
         return typeof consent.key !== 'string' || !this.checks.waitsOn(consent.key);
       }
-      return item.payload.workflow === true && !this.workflows.waitsOn(item.itemId);
+      return item.payload.workflow === true;
     });
     if (orphans.length) {
       this.sessions.withdraw(orphans.map((item) => ({ sessionId: item.sessionId, item })), 'Relay was closed while it waited for this answer');
@@ -4248,8 +4227,6 @@ export class Runtime {
     for (const loopId of cut) {
       this.orchestration.endLoop(loopId, 'interrupted', { reason: 'host_restart' });
     }
-    // A workflow that was under way is carried on from its stage: it waits again on what it had started, before those chats are continued
-    this.workflows.resume(this.carryOn);
     if (this.carryOn) {
       await this.continueAfterRestart(cut);
       this.orchestrator.restartUnconfirmed(cut);
@@ -4524,7 +4501,6 @@ export class Runtime {
     // driving, the runners are ended without a word written, and the next start carries everything
     // on as it does after a crash. Nothing here may read as "the user stopped it" or "it failed".
     this.reviewLoop.stopDriving();
-    this.workflows.cancelWaiting();
     this.checks.cancelWaiting();
     this.commands.abortAll?.();
     await this.sessions.freezeAll();

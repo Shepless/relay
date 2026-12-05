@@ -52,7 +52,6 @@
     "src/runtime/store/JournalStore.ts": 579,
     "src/runtime/store/OrchestrationStore.ts": 779,
     "src/runtime/store/migrations.ts": 898,
-    "src/runtime/workflows/Workflows.ts": 503,
     "src/runtime/worktrees/Worktrees.ts": 1250,
     "src/server/apiRoutes.ts": 635,
     "src/server/engineSupervisor.ts": 875,
