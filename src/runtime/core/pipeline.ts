@@ -1,16 +1,13 @@
 import type { Session } from '../../shared/contracts/journal';
 import type { SessionRoute } from '../sessions/SessionManager';
 import { ok, refuse, type Outcome } from '../store/StoreCore';
-import { approvedOf, goOf, heldOf, isWait, planOf, SliceLog, stateOf, type LogData, type LogEvent, type LogKind } from './sliceLog';
+import { goOf, SliceLog, type LogData, type LogEvent, type LogKind } from './sliceLog';
 import { Crash, type At, type PipelineDeps, type PipelineInput } from './pipelineTypes';
-import { building, USAGE_BACK } from './steps/building';
 import { askOwner, exempt, holdForBaseline, holdForUsage, holdToRetry } from './steps/holds';
-import { checking } from './steps/checking';
-import { merging } from './steps/merging';
-import { backedUp, backupOf, answered, refreshed, mergeNow, planMayChange, putBack, retry, stop_ } from './pipelineOwner';
+import { atWork, carryOn, inTestSlot, once, quiet, said, start, stop, waitingForUsage } from './pipelineDrive';
+import { backedUp, backupOf, refreshed, mergeNow, planMayChange, putBack, retry, stop_ } from './pipelineOwner';
 import { baseOf, mergeLogged, mergeNoted, mergeStep, mergeTested, preTestedOf, testsLabel, waited } from './pipelineMergeLog';
-import { askReplan, replanning } from './steps/replan';
-import { testing } from './steps/testing';
+import { askReplan } from './steps/replan';
 import { clearSliceLimits, clearTriedFor, pickFallback, watch } from './steps/watch';
 
 export { capDiff, capStat, DIFF_INLINE_MAX, STAT_MAX_FILES } from './packDiff';
@@ -34,9 +31,9 @@ export { Crash, type PipelineDeps, type PipelineInput } from './pipelineTypes';
  */
 export class Pipeline {
   readonly log: SliceLog;
-  private readonly advancing = new Map<string, Promise<void>>();
+  readonly advancing = new Map<string, Promise<void>>();
   private readonly again = new Set<string>();
-  private readonly pokes = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly pokes = new Map<string, ReturnType<typeof setTimeout>>();
   /** When an agent was first seen sitting idle on its step, and when something blocked was last tried (this run of Relay only). */
   readonly idleSince = new Map<string, number>();
   readonly triedAt = new Map<string, number>();
@@ -48,8 +45,8 @@ export class Pipeline {
   readonly triedRoutes = new Map<string, { runner: string; model?: string }[]>();
   /** Specific turn id created for each `replan:asked` event (`sliceId:seq`), so `replanning()` tracks that turn rather than any later turn. */
   readonly replanTurns = new Map<string, string>();
-  private timer: ReturnType<typeof setInterval> | undefined;
-  private stopListening: (() => void)[] = [];
+  timer: ReturnType<typeof setInterval> | undefined;
+  readonly stopListening: (() => void)[] = [];
   stopped = true;
   /** For tests: says whether Relay "dies" at a named point of a step. */
   crashAt: ((point: string, sliceId: string) => boolean) | undefined;
@@ -62,66 +59,25 @@ export class Pipeline {
 
   /** Engine start: every slice not merged is looked at, and from now on whenever something of its job changes. */
   start(): void {
-    this.stopped = false;
-    const { core, sessions, store, orchestrator } = this.deps;
-    this.stopListening.push(
-      core.onChange((event) => {
-        if (event.table === 'baselines') {
-          for (const sliceId of this.log.unfinished()) {
-            this.poke(sliceId);
-          }
-        } else if ((event.table === 'tasks' || event.table === 'dispatches' || event.table === 'runs') && event.runId) {
-          this.pokeRun(event.runId);
-        }
-      }),
-      sessions.onTurnEnded(({ session }) => {
-        const dispatch = session.dispatchId ? orchestrator.currentDispatch(session.id) : undefined;
-        const runId = dispatch ? store.getTask(dispatch.taskId)?.runId : undefined;
-        for (const run of runId ? [runId] : store.listRuns().filter((one) => one.coordinatorSessionId === session.id && one.state === 'active').map((one) => one.id)) {
-          this.pokeRun(run);
-        }
-      }),
-      sessions.onRuntimeAnswer((_sessionId, question, answer) => {
-        const hold = question.payload.coreHold as { sliceId?: unknown } | undefined;
-        if (hold && typeof hold.sliceId === 'string' && 'optionId' in answer) {
-          void answered(this, hold.sliceId, answer.optionId);
-        }
-      }),
-    );
-    this.timer = setInterval(() => this.all(), this.deps.timing?.tickMs ?? 60_000);
-    this.timer.unref?.();
-    this.all();
+    start(this);
   }
 
   stop(): void {
-    this.stopped = true;
-    clearInterval(this.timer);
-    for (const stop of this.stopListening.splice(0)) {
-      stop();
-    }
-    for (const timer of this.pokes.values()) {
-      clearTimeout(timer);
-    }
-    this.pokes.clear();
+    stop(this);
   }
 
   /** Resolves when no advance is under way and none is about to begin. For tests and shutdown. */
-  async quiet(): Promise<void> {
-    while (this.advancing.size || this.pokes.size) {
-      await Promise.allSettled([...this.advancing.values()]);
-      if (this.pokes.size) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-    }
+  quiet(): Promise<void> {
+    return quiet(this);
   }
 
-  private all(): void {
+  all(): void {
     for (const sliceId of this.log.unfinished()) {
       this.poke(sliceId);
     }
   }
 
-  private pokeRun(runId: string): void {
+  pokeRun(runId: string): void {
     const record = this.deps.core.get<{ id: string }>('SELECT id FROM slices WHERE run_id = ?', runId);
     if (record && this.log.has(record.id)) {
       this.poke(record.id);
@@ -156,7 +112,7 @@ export class Pipeline {
         this.again.delete(sliceId);
         for (let steps = 0; steps < 40 && !this.stopped; steps++) {
           const before = this.log.of(sliceId).length;
-          const moved = await this.once(sliceId);
+          const moved = await once(this, sliceId);
           if (this.log.of(sliceId).length !== before) {
             this.deps.sync();
           }
@@ -226,21 +182,9 @@ export class Pipeline {
     return !!record && this.log.has(record.id) && goOf(this.log.of(record.id)).some((event) => event.kind === 'begun' && event.data.runId === runId);
   }
 
-  /** For a job of the pipeline's: whether Relay is at work on it (true), or it rests held for the owner, stopped, put up as a pull request or merged (false). Undefined: not the pipeline's. */
+  /** For a job of the pipeline's: whether Relay is at work on it (see `pipelineDrive`). Undefined: not the pipeline's. */
   atWork(runId: string): boolean | undefined {
-    const record = this.deps.core.get<{ id: string }>('SELECT id FROM slices WHERE run_id = ?', runId);
-    if (!record || !this.log.has(record.id)) {
-      return undefined;
-    }
-    const events = this.log.of(record.id);
-    if (!goOf(events).some((event) => event.kind === 'begun' && event.data.runId === runId)) {
-      return undefined;
-    }
-    const held = heldOf(events);
-    const state = stateOf(events);
-    // (put up as a pull request: it waits on the project's own checks, perhaps for days, and takes no place among the builds under way)
-    const putUp = planOf(events).filter((event): event is LogEvent<'merge'> => event.kind === 'merge' && !isWait(event)).at(-1)?.data.step === 'put_up';
-    return state !== 'merged' && state !== 'released' && held?.kind !== 'owner' && held?.kind !== 'stopped' && !putUp;
+    return atWork(this, runId);
   }
 
   /** The agent that builds a job's slice. */
@@ -255,12 +199,9 @@ export class Pipeline {
     return record ? this.log.of(record.id).filter((event): event is LogEvent<'begun'> => event.kind === 'begun' && event.data.runId === runId).at(-1)?.data.title : undefined;
   }
 
-  /** Something said about a slice from outside the pipeline (its knowledge was kept up to date): a line of its Activity. Said once. */
+  /** Something said about a slice from outside the pipeline: a line of its Activity. Said once. */
   said(sliceId: string, text: string): void {
-    if (!this.log.has(sliceId) || this.log.of(sliceId).some((event) => event.kind === 'note' && event.data.text === text)) {
-      return;
-    }
-    this.log.add(sliceId, 'note', { text }, this.deps.slice(sliceId)?.runId);
+    said(this, sliceId, text);
   }
 
   /** Something about a job changed that no table says (its pull request was merged or closed on the remote): its slice is looked at now. */
@@ -270,30 +211,12 @@ export class Pipeline {
 
   /** Whether any unfinished pipeline slice is currently held for usage waiting on `sessionId`. */
   waitingForUsage(sessionId: string): boolean {
-    return this.log.unfinished().some((sliceId) => {
-      const held = heldOf(this.log.of(sliceId));
-      return held?.kind === 'usage' && held.sessionId === sessionId;
-    });
+    return waitingForUsage(this, sessionId);
   }
 
-  /**
-   * Usage is back for a chat a limit stopped (its limit started again, or the owner said "Carry on now"): a slice
-   * that waits for it carries on, by its step being given again in that chat. True when a slice was waiting on it:
-   * nothing else is then to be said to that chat.
-   */
+  /** Usage is back for a chat a limit stopped: a slice that waits for it carries on (see `pipelineDrive`). */
   carryOn(sessionId: string): boolean {
-    let carried = false;
-    for (const sliceId of this.log.unfinished()) {
-      const held = heldOf(this.log.of(sliceId));
-      if (held?.kind === 'usage' && held.sessionId === sessionId) {
-        this.clearTriedFor(sliceId);
-        this.log.add(sliceId, 'released', { why: USAGE_BACK }, this.deps.slice(sliceId)?.runId);
-        this.deps.sync();
-        this.poke(sliceId, 0);
-        carried = true;
-      }
-    }
-    return carried;
+    return carryOn(this, sessionId);
   }
 
   /** Clears tracked fallback routes for a slice when a fresh go/usage window starts or the slice settles. */
@@ -311,30 +234,9 @@ export class Pipeline {
     return pickFallback(this, scopeKey, session, commit);
   }
 
-  /**
-   * Runs one of Relay's test runs for a job in a test slot (`TestSlots`: at most N at once on this computer, across
-   * every project). Waiting for one is in its slice's list: when it begins, whom it waits for, and how long it took.
-   */
-  async inTestSlot<T>(runId: string, work: () => Promise<T>): Promise<T> {
-    const slots = this.deps.testSlots;
-    if (!slots) {
-      return work();
-    }
-    let since: number | undefined;
-    let behind: string | null = null;
-    const release = await slots.take(this.testsLabel(runId), (who) => {
-      since ??= Date.now();
-      behind = who;
-      this.waited(runId, 'tests', who);
-    });
-    if (since !== undefined) {
-      this.waited(runId, 'tests', behind, Date.now() - since);
-    }
-    try {
-      return await work();
-    } finally {
-      release();
-    }
+  /** Runs one of Relay's test runs for a job in a test slot (see `pipelineDrive`). */
+  inTestSlot<T>(runId: string, work: () => Promise<T>): Promise<T> {
+    return inTestSlot(this, runId, work);
   }
 
   // ---- The merge log and the owner's actions (pipelineMergeLog.ts, pipelineOwner.ts) ----
@@ -401,82 +303,6 @@ export class Pipeline {
 
   refreshed(runId: string, what: { ok: boolean; text: string; ms: number }): void {
     return refreshed(this, runId, what);
-  }
-
-  // ---- The machine ---------------------------------------------------------------------------------
-
-  /** One look at a slice: does the next thing. True when there may be more to do at once; false when it now waits. */
-  private async once(sliceId: string): Promise<boolean> {
-    const { store, newCore } = this.deps;
-    const events = this.log.of(sliceId);
-    const state = stateOf(events);
-    const begun = events.filter((event): event is LogEvent<'begun'> => event.kind === 'begun').at(-1);
-    const record = this.deps.slice(sliceId);
-    const run = begun ? store.getRun(begun.data.runId) : undefined;
-    if (!begun || !record || !run || state === 'planned' || state === 'merged' || state === 'released') {
-      return false;
-    }
-    const copy = run.worktreeId ? this.deps.worktrees?.get(run.worktreeId) : undefined;
-    const at: At = { sliceId, events, record, run, begun, project: record.project, copy: copy?.state === 'ready' ? copy : undefined };
-    const held = heldOf(events);
-    if (held?.kind === 'owner' || held?.kind === 'stopped') {
-      return false;
-    }
-    // (in the project already, and what follows was cut short: said now, whatever became of its job since)
-    if (store.landedAt(run.id) !== null && approvedOf(events)) {
-      return merging(this, at);
-    }
-    if (run.state !== 'active') {
-      // (its job was stopped or closed from outside the pipeline: it is where it is, and says so)
-      this.add(at, 'held', { kind: 'stopped', text: 'Its job was stopped; its work is kept.', will: 'Build it again to carry on from that work.', tried: [] });
-      return false;
-    }
-    if (held?.kind === 'baseline') {
-      // It carries on when a baseline run that ended after it was held has passed: the one before the hold says nothing new
-      const baseline = newCore.baselineOf(at.project);
-      const since = baseline && !baseline.running && (baseline.at ?? 0) > held.since;
-      // (nobody has run it since: it is run now. One that failed has said so already, and is run again by its own rules)
-      if (!since && !baseline?.running && newCore.passing(at.project)) {
-        void newCore.runBaseline(at.project).catch(() => undefined);
-      }
-      if (!since || !newCore.passing(at.project)) {
-        return false;
-      }
-      this.add(at, 'released', { why: 'the project installs and its tests run again' });
-      return true;
-    }
-    if (held?.kind === 'usage') {
-      // It carries on when usage is back (`carryOn`). The safety net: its chat is no longer one a limit has stopped
-      // (it is gone, or something was said in it since), looked at no sooner than something blocked is tried again
-      const chat = held.sessionId ? this.deps.journal.getSession(held.sessionId) : undefined;
-      if (chat && (this.deps.usageOut?.(chat.id) !== false || Date.now() - (this.triedAt.get(sliceId) ?? 0) < (this.deps.timing?.retryMs ?? 60_000))) {
-        return false;
-      }
-      this.add(at, 'released', { why: USAGE_BACK });
-      return true;
-    }
-    if (held?.kind === 'retrying') {
-      const waited = Date.now() - (this.triedAt.get(sliceId) ?? 0);
-      const wait = this.deps.timing?.retryMs ?? 60_000;
-      if (waited < wait) {
-        this.poke(sliceId, wait - waited + 5);
-        return false;
-      }
-      this.add(at, 'released', { why: 'trying again' });
-      return true;
-    }
-    // Lead is re-planning it: nothing else happens to it until that is done
-    const replan = goOf(events).filter((event): event is LogEvent<'replan'> => event.kind === 'replan').at(-1);
-    if (replan?.data.step === 'asked') {
-      return replanning(this, at, replan);
-    }
-    if (state === 'building') {
-      return building(this, at);
-    }
-    if (state === 'testing') {
-      return testing(this, at);
-    }
-    return approvedOf(events) ? merging(this, at) : checking(this, at);
   }
 
   // ---- Building ------------------------------------------------------------------------------------

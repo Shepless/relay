@@ -2,18 +2,16 @@ import { settings } from '../host/settings';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Runtime } from '../runtime/Runtime';
-import type { KnowledgeMap, TopicEdit, TopicLink } from '../shared/contracts/knowledge';
+import type { KnowledgeMap } from '../shared/contracts/knowledge';
 import { areaOwners, projectAreas, watchKnowledge } from '../team/AgentKnowledge';
-import { createArea, setEveryone } from '../team/Knowledge';
 import { checkArea, checkSources, verifiedDate, type HealthIssue } from '../team/KnowledgeHealth';
 import { getAgentConfigs } from '../config/AgentConfig';
 import { runnerKindOfCommand } from '../runtime/acp/dialects';
 import { planFor, type Flag } from '../team/KnowledgeUpkeep';
-import { addTopicFile, saveTopicSettings, topicFileRows, topicSettings } from '../team/TopicEdit';
-import { resolveTopicLinks } from '../team/TopicLinks';
 import { log } from '../utils/Logger';
 import { recordsRoot } from '../runtime/records';
 import { watchFolder, type HostEnv } from './hostEnv';
+import { knowledgeFiles, type Waiting } from './knowledgeFiles';
 import { deepWanted, upkeepStarted, runsOnText, taskOf, topicsIn, upkeepFinished, upkeepRunsOn, upkeepSettings } from '../host/knowledgeUpkeep';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -33,7 +31,6 @@ export function knowledgeHost(env: HostEnv, runtime: Runtime, changed: () => voi
   let checking: Promise<void> | undefined;
 
   // Upkeep that is waiting its turn, and what is under way. Saved, so closing the window loses nothing.
-  type Waiting = { topic: string; kind: 'quick' | 'deep'; why: string };
   let queue = env.state.get<Waiting[]>(QUEUE_KEY) ?? [];
   let deepRuns = env.state.get<{ day: string; count: number }>(DEEP_KEY) ?? { day: '', count: 0 };
   const active = new Map<string, { kind: 'quick' | 'deep'; since: number; sessionId?: string }>();
@@ -293,118 +290,16 @@ export function knowledgeHost(env: HostEnv, runtime: Runtime, changed: () => voi
         runsOn: runsOnText(),
       };
     },
-    /** A topic's settings and files, for its page. */
-    read(name: string): { problem: string | null; topic?: TopicEdit } {
-      const area = projectAreas().find((candidate) => candidate.name === name);
-      if (!area) {
-        return { problem: 'That topic is no longer there.' };
-      }
-      return {
-        problem: null,
-        topic: {
-          name: area.name,
-          scope: area.scope,
-          settings: topicSettings(area),
-          files: topicFileRows(area).map(({ rel, heading, label, tokens, path: file }) => ({ rel, heading, label, tokens, path: file })),
-          owners: areaOwners().get(area.name) ?? [],
-          agents: Object.values(getAgentConfigs()).flatMap((config) => (config.definition && !config.definition.variantOf ? [config.definition.name] : [])),
-          upkeep: upkeepOf(name),
-        },
-      };
-    },
-    save(name: string, settings: TopicEdit['settings']): { problem: string | null } {
-      const area = projectAreas().find((candidate) => candidate.name === name);
-      const problem = area ? saveTopicSettings(area, settings) : 'That topic is no longer there.';
-      changed();
-      return { problem: problem ?? null };
-    },
-    /** Where the links in one of a topic's files go (`resolveTopicLinks`, the one rule). */
-    links(name: string, rel: string, hrefs: string[]): TopicLink[] {
-      const area = projectAreas().find((candidate) => candidate.name === name);
-      return area ? resolveTopicLinks(area, rel, hrefs) : [];
-    },
-    async openFile(name: string, rel: string): Promise<void> {
-      const area = projectAreas().find((candidate) => candidate.name === name);
-      const file = area && topicFileRows(area).find((row) => row.rel === rel);
-      if (file) {
-        await env.openToRead(file.path, { keep: true });
-      }
-    },
-    async addFile(name: string): Promise<string | null> {
-      const area = projectAreas().find((candidate) => candidate.name === name);
-      if (!area) {
-        return 'That topic is no longer there.';
-      }
-      const about = await env.ask({ title: `New file in ${area.title}`, prompt: 'What is this file about? It becomes the file\'s name and heading.', placeHolder: 'For example: Known issues, or How refunds work' });
-      if (!about?.trim()) {
-        return null;
-      }
-      const made = addTopicFile(area, about);
-      if (typeof made === 'string') {
-        // (said on the topic's page, where it was asked for)
-        return made;
-      }
-      changed();
-      // (just made, to be written: its source)
-      await env.openToEdit(made.path);
-      return null;
-    },
-    async remove(name: string, /** Asked already, on a card of Lead's the owner clicked: not asked again. */ asked = false): Promise<boolean> {
-      const area = projectAreas().find((candidate) => candidate.name === name);
-      if (!area) {
-        return false;
-      }
-      const owners = areaOwners().get(name) ?? [];
-      const sure = asked || await env.confirm({ message: `Delete the knowledge topic "${area.title}"?`, action: 'Delete', detail: `Its ${area.files.length} file${area.files.length === 1 ? '' : 's'} go to your computer's bin, so you can get them back.${owners.length ? ` ${owners.join(', ')} ${owners.length === 1 ? 'has' : 'have'} it as ${owners.length === 1 ? 'its' : 'their'} own and will simply no longer be given it.` : ''}` });
-      if (!sure) {
-        return false;
-      }
-      await env.trash(area.dir);
-      queue = queue.filter((entry) => entry.topic !== name);
-      saveQueue();
-      changed();
-      return true;
-    },
-    /** A quick check or deep research of a topic, started by the user: now, whatever the limits on doing so automatically. */
-    async refresh(name: string, kind: 'quick' | 'deep'): Promise<{ problem: string | null }> {
-      if (active.has(name)) {
-        return { problem: 'It is already being worked on.' };
-      }
-      return { problem: (await start({ topic: name, kind, why: 'you asked for it' })) ?? null };
-    },
-    settings: () => env.openSettings('knowledge'),
-    /** A new topic in this project: asks for its name and what it is about, makes its folder, and opens it. */
-    async create(): Promise<string | null> {
-      const root = env.root();
-      if (!root) {
-        env.notify('Open a project folder first: a knowledge topic is kept in the project.');
-        return null;
-      }
-      const title = await env.ask({ title: 'New knowledge topic', prompt: 'What is it called?', placeHolder: 'For example: Payments, or How we deploy' });
-      if (!title?.trim()) {
-        return null;
-      }
-      const description = await env.ask({ title: 'New knowledge topic', prompt: 'One line on what it covers, so agents know when it applies', placeHolder: 'For example: how card payments are taken and refunded' });
-      if (description === undefined) {
-        return null;
-      }
-      const area = createArea(path.join(recordsRoot(root), 'knowledge'), title.trim(), description.trim(), 'project', root);
-      changed();
-      // (it is opened where it was asked for, inside Relay: see the Knowledge screen)
-      return area.name;
-    },
-    everyone(name: string, on: boolean): void {
-      const area = projectAreas().find((candidate) => candidate.name === name);
-      if (area) {
-        setEveryone(area.dir, on);
-        changed();
-      }
-    },
-    async open(name: string): Promise<void> {
-      const area = projectAreas().find((candidate) => candidate.name === name);
-      if (area) {
-        await env.openToRead(path.join(area.dir, 'README.md'));
-      }
-    },
+    ...knowledgeFiles({
+      env,
+      changed,
+      upkeepOf,
+      start,
+      active,
+      dropQueued(name: string) {
+        queue = queue.filter((entry) => entry.topic !== name);
+        saveQueue();
+      },
+    }),
   };
 }
