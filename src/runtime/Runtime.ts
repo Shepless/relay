@@ -1,5 +1,4 @@
 import { MAIN_TARGET, type ProductView } from '../shared/contracts/product';
-import { slimItem } from '../shared/slim';
 import { TOUCHED_NOTICE, type Touch } from '../shared/touched';
 import { Activity } from './activity';
 import { diskReader, Health, pidAlive } from './health/Health';
@@ -7,14 +6,14 @@ import { inside, profileEnv, profileRootOf } from './browser/agentBrowser';
 import type { TaskEvent } from './orchestration/Orchestrator';
 import { sliceKnowledge } from './slices/sliceKnowledge';
 import type { RelayActions } from './orchestration/relayActions';
-import { ownChanges, type Kept } from './changes/pending';
+import { type Kept } from './changes/pending';
 import { buildJobView } from './board/jobView';
 import { Upkeep, upkeepLine, type UpkeepTask } from './knowledge/Upkeep';
 import { chatTree, deleteChat, deleteInternalChats } from './store/deleteChat';
 import { DISPATCH_TRANSITIONS, isTerminal } from './store/transitions';
 import { pruneLeftovers } from './changes/leftovers';
 import { titleFrom, titleFromSummary } from '../shared/title';
-import { runtimeRequests, type ChangeEvent, type StreamDelta, type RuntimeParams, type RuntimeRequestName, type RuntimeResponse, type RuntimeResult } from '../shared/contracts/runtimeApi';
+import { runtimeRequests, type ChangeEvent, type StreamDelta, type RuntimeRequestName, type RuntimeResponse, type RuntimeResult } from '../shared/contracts/runtimeApi';
 import { relativeInside } from '../shared/contracts/changes';
 import { validate } from '../shared/validate';
 import { JournalStore } from './store/JournalStore';
@@ -90,6 +89,8 @@ import { Releases } from './release/Releases';
 import { PullRequests } from './release/PullRequests';
 import { remoteOf, type ReleaseRecipe } from './release/recipe';
 import { rewordAsk, findCheckAsk, checkFoundIn, commitLineOf } from './replyParsing';
+import { chatRequests } from './requests/chatRequests';
+import { requestParts } from './requests/requestParts';
 import { KEPT_CHAT, isOutcome, type RuntimeDeps, type RecoveryReport, type SharedReading, type LandResult, type Handlers } from './runtimeTypes';
 
 export { checkFoundIn, commitLineOf };
@@ -252,7 +253,7 @@ export class Runtime {
   /** Where a reading this project made is sent to be shared (the app's other projects); nowhere by default. */
   shareReading: (reading: SharedReading) => void = () => undefined;
   private readonly trials = new Map<string, { command: string; args: string[]; env?: Record<string, string> }>();
-  private readonly core: StoreCore;
+  readonly core: StoreCore;
   /** What a slice's plan says of how it is built (the host's reading of it). */
   private readonly slicePlanOf: RuntimeDeps['slicePlan'];
   /** Small things remembered for this project between runs (the app's replacement for VS Code's workspace state). */
@@ -1135,233 +1136,10 @@ export class Runtime {
     const orchestration = this.orchestration;
     const sessions = this.sessions;
     const changes = this.changes;
-    /** The session's pending files, or a refusal when the session is unknown. */
-    const pending = async (id: string) => {
-      const session = journal.getSession(id);
-      if (!session) {
-        return undefined;
-      }
-      if (!session.cwd || !session.baseTree) {
-        return { session, tracked: false, files: [] };
-      }
-      const now = await changes.snapshot(session.cwd, { sessionId: id });
-      const differing = now ? await changes.diff(session.cwd, session.baseTree, now) : [];
-      // Which of those files an agent in this chat (or helping in it, in this same folder) changed, and when
-      const touched: { path: string; at: number }[] = [];
-      for (const member of differing.length ? chatTree(this.core, id) : []) {
-        if (journal.getSession(member)?.cwd !== session.cwd) {
-          continue;
-        }
-        for (const item of journal.listItems(member)) {
-          if (item.kind === 'edits' && Array.isArray(item.payload.files)) {
-            touched.push(...(item.payload.files as { path: string }[]).map((file) => ({ path: file.path, at: item.createdAt })));
-          }
-        }
-        // (a reply still under way: what has changed since it began counts as its own, as of now)
-        const running = journal.listTurns(member).find((turn) => turn.state === 'running');
-        if (running?.treeBefore && now) {
-          touched.push(...(await changes.diff(session.cwd, running.treeBefore, now)).map((file) => ({ path: file.path, at: Number.MAX_SAFE_INTEGER })));
-        }
-      }
-      return { session, tracked: true, files: ownChanges(differing, touched, (session.runner?.kept as Kept | undefined) ?? {}), now };
-    };
-    // Keeping and undoing in one chat happen one after another: two close together would each start
-    // from the same baseline and the second would lose what the first kept
-    const queues = new Map<string, Promise<unknown>>();
-    const inTurn = <T,>(sessionId: string, work: () => Promise<T>): Promise<T> => {
-      const next = (queues.get(sessionId) ?? Promise.resolve()).then(work, work);
-      queues.set(
-        sessionId,
-        next.catch(() => undefined),
-      );
-      return next;
-    };
-    const startingSlices = new Set<string>();
-    // What the user picked for a plain chat with an AI tool, when the tool offers it
-    const picked = async (sessionId: string, wants: { model?: string; effort?: string }): Promise<void> => {
-      for (const [category, wanted] of [['model', wants.model], ['effort', wants.effort]] as const) {
-        const options = (journal.getSession(sessionId)?.runner?.options ?? []) as { id: string; category: string; current: string | null; values: { id: string; label: string }[] }[];
-        const option = options.find((candidate) => candidate.category === category);
-        const value = wanted && option?.values.find((candidate) => candidate.id === wanted || candidate.id.toLowerCase() === wanted.toLowerCase() || candidate.label.toLowerCase() === wanted.toLowerCase());
-        if (option && value && option.current !== value.id) {
-          await sessions.setOption(sessionId, option.id, value.id);
-        }
-      }
-    };
+    const parts = requestParts(this, projectUploadsDir);
+    const { pending, inTurn, startingSlices } = parts;
     this.handlers = {
-      'agents.list': () => deps.agents?.() ?? [],
-      // (each says whether it holds anything to see: the chat list leaves out one that does not)
-      'sessions.list': () => {
-        const own = new Set(this.projectChats.all());
-        const shown = journal.shownSessionIds();
-        return journal.listSessions().map((session) => ({ ...session, shows: shown.has(session.id), ...(own.has(session.id) ? { project: true } : {}) }));
-      },
-      'project.chat': (params) => this.projectChats.ensure(params.cwd, params.agentName),
-      'agent.chat': (params) => {
-        const agent = deps.agents?.().find((candidate) => candidate.name === params.agentName);
-        // (one opened this way and never written in: the same one, so pressing twice leaves no empty chats behind)
-        const unused = journal.listSessions().find((session) => session.agentName === params.agentName && session.cwd === params.cwd && session.runner?.direct === true && session.state === 'stopped' && !this.projectChats.is(session.id) && journal.listItems(session.id).every((item) => item.kind === 'notice'));
-        if (unused) {
-          return unused;
-        }
-        const made = sessions.openClosed({ agentName: params.agentName, runnerKind: agent?.runnerKind ?? 'generic', cwd: params.cwd });
-        journal.setRunnerInfo(made.id, { runner: { ...(journal.getSession(made.id)?.runner ?? {}), direct: true } }, true);
-        return journal.getSession(made.id);
-      },
-      'session.transcript': (params) => {
-        const session = journal.getSession(params.sessionId);
-        if (!session) {
-          return undefined;
-        }
-        // (an open chat asks only for what was written since its newest item; the totals tell it if it missed anything)
-        const items = params.afterUpdatedAt === undefined ? journal.listItems(session.id, params.afterOrdinal) : journal.listItemsSince(session.id, params.afterUpdatedAt);
-        // (what the chat shows whole: its pictures, read back from their files. Never a step's: a long chat is hundreds,
-        // and a step's output is read whole only when it is unfolded, by `session.item`)
-        return { session, turns: journal.listTurns(session.id), items: items.map((item) => journal.full(params.slim ? slimItem(item) : item, { steps: false })), draft: journal.getDraft(session.id), total: journal.itemTotals(session.id) };
-      },
-      'session.item': (params) => ((item) => item && journal.full(item))(journal.getItem(params.sessionId, params.itemId)),
-      'session.open': async (params) => {
-        const agent = deps.agents?.().find((candidate) => candidate.name === params.agentName);
-        const opened = await sessions.open({ agentName: params.agentName, runnerKind: agent?.runnerKind ?? 'generic', cwd: params.cwd });
-        if (!opened.ok) {
-          return opened;
-        }
-        await picked(opened.value.id, params);
-        return journal.getSession(opened.value.id) as Session;
-      },
-      // Server-mode file path validation across all 5 message/answer RPCs (prevents forged host file paths and loads canonical .meta.json)
-      ...(() => {
-        const attachmentsDir = nodePath.join(this.relayHome, 'attachments');
-        const serverMode = () => process.env.RELAY_SERVER_MODE === '1';
-        const isSafeRealPath = (candidate: string, rootDir: string): string | null => {
-          try {
-            const st = fs.lstatSync(candidate);
-            if (!st.isFile()) {
-              return null;
-            }
-            const realRoot = fs.realpathSync(rootDir);
-            const realFile = fs.realpathSync(candidate);
-            return realFile.startsWith(`${realRoot}${nodePath.sep}`) ? realFile : null;
-          } catch {
-            return null;
-          }
-        };
-        const validateFiles = (
-          files: { path: string; name: string; uploadId?: string; size?: number; sha256?: string }[] | undefined,
-        ): Outcome<{ path: string; name: string; uploadId?: string; size?: number; sha256?: string }[] | undefined> => {
-          if (!files?.length) {
-            return ok(undefined);
-          }
-          const out: { path: string; name: string; uploadId?: string; size?: number; sha256?: string }[] = [];
-          for (const file of files) {
-            const underUploads = projectUploadsDir ? isSafeRealPath(file.path, projectUploadsDir) : null;
-            if (underUploads) {
-              const metaPath = nodePath.join(nodePath.dirname(underUploads), '.meta.json');
-              try {
-                const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as { uploadId?: string; name?: string; size?: number; sha256?: string };
-                if (typeof meta.uploadId === 'string' && typeof meta.name === 'string' && typeof meta.size === 'number' && typeof meta.sha256 === 'string') {
-                  out.push({ uploadId: meta.uploadId, path: underUploads, name: meta.name, size: meta.size, sha256: meta.sha256 });
-                  continue;
-                }
-              } catch {
-                return refuse('conflict', `Uploaded file metadata is missing or invalid for ${file.name}.`);
-              }
-              return refuse('conflict', `Uploaded file metadata is invalid for ${file.name}.`);
-            }
-            if (serverMode()) {
-              const underAttachments = isSafeRealPath(file.path, attachmentsDir);
-              if (underAttachments) {
-                out.push({ path: underAttachments, name: file.name });
-                continue;
-              }
-              return refuse('conflict', `Attached file "${file.name}" must be uploaded through Relay.`);
-            }
-            out.push(file);
-          }
-          return ok(out);
-        };
-        const validateAnswer = <T extends Record<string, unknown>>(answer: T): Outcome<T> => {
-          const files = 'files' in answer ? (answer.files as Parameters<typeof validateFiles>[0]) : undefined;
-          if (!files?.length) {
-            return ok(answer);
-          }
-          const checked = validateFiles(files);
-          if (!checked.ok) {
-            return checked;
-          }
-          return ok({ ...answer, files: checked.value });
-        };
-        return {
-          // A new chat with its first message: the chat and the message are written and this answers; its agent is
-          // started behind it and the message goes when it is live (what the owner picked for it is set first)
-          'session.start': (params: RuntimeParams<'session.start'>) => {
-            const checked = validateFiles(params.files);
-            if (!checked.ok) {
-              return checked;
-            }
-            const agent = deps.agents?.().find((candidate) => candidate.name === params.agentName);
-            return sessions.openWith({ agentName: params.agentName, runnerKind: agent?.runnerKind ?? 'generic', cwd: params.cwd }, { source: 'user', text: params.text, images: params.images, files: checked.value }, (sessionId) => picked(sessionId, params));
-          },
-          // A chat whose agent was closed (marked done, or idle for a while) starts it again for a message: the
-          // message is in the chat at once, and is sent when its agent is live (`sendWhenLive`)
-          'session.send': (params: RuntimeParams<'session.send'>) => {
-            const checked = validateFiles(params.files);
-            if (!checked.ok) {
-              return checked;
-            }
-            return sessions.sendWhenLive(params.sessionId, { source: 'user', text: params.text, images: params.images, files: checked.value });
-          },
-          'session.interrupt': (params: RuntimeParams<'session.interrupt'>) => {
-            const checked = validateFiles(params.files);
-            if (!checked.ok) {
-              return checked;
-            }
-            const dispatch = this.orchestrator.currentDispatch(params.sessionId);
-            return sessions.interrupt(params.sessionId, { text: params.text, images: params.images, files: checked.value, onTask: !!dispatch && (dispatch.state === 'ready' || dispatch.state === 'starting') });
-          },
-          'session.stop': async (params: RuntimeParams<'session.stop'>) => {
-            const stopped = await sessions.stop(params.sessionId);
-            return stopped.ok ? { stopped: stopped.value !== undefined } : stopped;
-          },
-          'session.takeBack': (params: RuntimeParams<'session.takeBack'>) => {
-            const text = journal.dropQueued(params.sessionId, params.turnId);
-            return text === undefined ? refuse('conflict', 'It has been sent already.') : { text };
-          },
-          'session.continue': (params: RuntimeParams<'session.continue'>) => {
-            const waiting = sessions.continueQueue(params.sessionId);
-            return waiting.ok ? { waiting: waiting.value } : waiting;
-          },
-          'session.answer': (params: RuntimeParams<'session.answer'>) => {
-            const checked = validateAnswer(params.answer);
-            if (!checked.ok) {
-              return checked;
-            }
-            return sessions.answer(params.sessionId, params.questionId, checked.value);
-          },
-          'session.answers': (params: RuntimeParams<'session.answers'>) => {
-            const normalized: typeof params.answers = [];
-            for (const entry of params.answers) {
-              if ('skip' in entry.answer || 'cancel' in entry.answer) {
-                normalized.push(entry);
-                continue;
-              }
-              const checked = validateAnswer(entry.answer);
-              if (!checked.ok) {
-                return checked;
-              }
-              normalized.push({ questionId: entry.questionId, answer: checked.value });
-            }
-            return sessions.answerAll(params.sessionId, normalized);
-          },
-        };
-      })(),
-      'needs.dismiss': (params) => this.dismissNeed(params, 'owner'),
-      'session.fresh': (params) => sessions.startFresh(params.sessionId),
-      'session.setOption': async (params) => {
-        const set = await sessions.setOption(params.sessionId, params.optionId, params.value);
-        return set.ok ? journal.getSession(params.sessionId) : set;
-      },
-      'session.move': (params) => sessions.moveChat(params.sessionId, params.runner, params.model),
+      ...chatRequests(this, deps, parts),
       'runners.probe': async (params) => {
         // (a quiet start: no AI tool is started to be asked what it offers)
         if (this.quietStart) {
