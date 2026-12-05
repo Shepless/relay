@@ -1369,7 +1369,10 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
             bridge={bridge}
             projectRoot={projectRoot ?? undefined}
             decision={route.section === 'roadmap' && route.item?.kind === 'decision' ? route.item.n : undefined}
+            // (never while one of Shell's drawers is open: two drawers are never shown at once)
+            investigation={route.section === 'roadmap' && route.item?.kind === 'investigation' && !route.drawer ? route.item.n : undefined}
             onInvestigation={(id) => onChain({ kind: 'investigation', id })}
+            onDecision={(id) => onChain({ kind: 'decision', id })}
           />
         );
       case 'knowledge':

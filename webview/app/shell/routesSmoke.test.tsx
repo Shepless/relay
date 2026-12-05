@@ -254,7 +254,22 @@ suite('Route and navigation smoke: every page and overlay opens and goes Back cl
     assert.ok(from, 'the link to the question it came from');
     await step(() => click(from));
     assert.equal(here(), `/p/${PROJECT}/roadmap/v1/i1`);
+    assert.ok(dialogs().some((label) => /^Question · /.test(String(label))), 'the address\'s question opens its drawer (inv-drawer)');
+    const led = dom.container.ownerDocument.findAll((node) => node.tagName === 'BUTTON' && node.className === 'inv-link' && /One pipeline\./.test(node.textContent))[0];
+    assert.ok(led, 'the decision it led to is a link in its drawer (inv-chain)');
+    await step(() => click(led));
+    assert.equal(here(), `/p/${PROJECT}/roadmap/v1/d2`);
     assertNoErrors('a decision in the address');
+  });
+
+  test('a question\'s drawer never opens while one of the shell\'s drawers is: a slice or a file (inv-one-drawer)', async () => {
+    const question = () => dialogs().filter((label) => /^Question · /.test(String(label)));
+    for (const search of [`?slice=${encodeURIComponent(SLICE)}`, '?file=src%2Fa.ts']) {
+      await mount(`/p/${PROJECT}/roadmap/v1/i1${search}`);
+      assert.ok(dialogs().length > 0, `${search} shows its own drawer`);
+      assert.deepEqual(question(), [], `${search} is open: the question's drawer is not`);
+    }
+    assertNoErrors('a question under another drawer');
   });
 
   test('?need opens from a Needs card, ✕ closes it back to Needs, and Back/Forward reopen and close it (overlays-and-back)', async () => {

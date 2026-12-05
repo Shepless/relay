@@ -1,5 +1,6 @@
 import { useId, useMemo, useState, type CSSProperties } from 'react';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
+import type { Investigation } from '../../../src/shared/contracts/trace';
 import { Spinner } from '../kit';
 import { milestoneGraphLayout, type GraphOrientation } from '../shell/mapRoutes';
 import { standingOf, tagOf, type SliceEntry, type SliceStanding } from '../shell/model';
@@ -86,23 +87,37 @@ export function MilestoneGraph({
   selected,
   mobile,
   onSlice,
+  questions,
+  onQuestion,
 }: {
   milestone: PlanMilestone;
   entries: SliceEntry[];
   selected?: RoadmapMapProps['selected'];
   mobile: boolean;
   onSlice(specPath: string): void;
+  /** Running questions: each a dashed node with a diamond, joined to the slices that name it. */
+  questions?: Investigation[];
+  onQuestion?(id: string): void;
 }) {
   const [focusedSlice, setFocusedSlice] = useState<string | null>(null);
+  const asked = useMemo(() => new Map((questions ?? []).map((one) => [questionKey(one.id), one])), [questions]);
+  // (a question is a node of its own, before the slices whose plan names it)
+  const placed = useMemo(
+    () => [
+      ...[...asked.keys()].map((specPath) => ({ specPath, needs: [] as string[] })),
+      ...milestone.slices.map((slice) => (slice.fromInvestigation && asked.has(questionKey(slice.fromInvestigation)) ? { ...slice, needs: [...slice.needs, questionKey(slice.fromInvestigation)] } : slice)),
+    ],
+    [asked, milestone.slices],
+  );
   const orientation: GraphOrientation = useMemo(() => {
     if (mobile) {
       return 'vertical';
     }
-    const horiz = milestoneGraphLayout(milestone.slices, 'horizontal');
+    const horiz = milestoneGraphLayout(placed, 'horizontal');
     // Fall back to vertical when horizontal depth would scale node text below readable size in the 880px outline column
     return horiz.width > 820 ? 'vertical' : 'horizontal';
-  }, [milestone.slices, mobile]);
-  const layout = useMemo(() => milestoneGraphLayout(milestone.slices, orientation), [milestone.slices, orientation]);
+  }, [placed, mobile]);
+  const layout = useMemo(() => milestoneGraphLayout(placed, orientation), [placed, orientation]);
   const byPath = useMemo(() => new Map(entries.map((entry) => [entry.slice.specPath, entry])), [entries]);
   const rawId = useId();
   const markerId = `rm-arrow-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
@@ -141,6 +156,10 @@ export function MilestoneGraph({
           <path key={edge.id} d={edge.d} fill="none" stroke="var(--k-line-strong)" strokeWidth="1.3" markerEnd={`url(#${markerId})`} />
         ))}
         {layout.nodes.map((node) => {
+          const question = asked.get(node.specPath);
+          if (question) {
+            return <QuestionNode key={node.specPath} node={node} question={question} maxChars={maxChars} onQuestion={onQuestion} />;
+          }
           const entry = byPath.get(node.specPath);
           if (!entry) {
             return null;
@@ -227,8 +246,54 @@ export function MilestoneGraph({
           <span style={{ width: 8, height: 8, borderRadius: 'var(--k-r-pill)', border: '1.5px solid var(--k-faint)', boxSizing: 'border-box' }} aria-hidden="true" />
           To do
         </span>
+        {asked.size ? (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <span className="inv-dia inv-dia-run" aria-hidden="true" />
+            Question, running
+          </span>
+        ) : null}
         <span>Arrows point to what waits</span>
       </div>
     </div>
+  );
+}
+
+/** A question's place in the graph's layout: never a slice's plan path. */
+const questionKey = (id: string) => `question:${id}`;
+
+/** What a node of the graph is: a slice, or a running question. */
+export const shapeOf = (key: string): 'slice' | 'question' => (key.startsWith('question:') ? 'question' : 'slice');
+
+/** A running question: a dashed box with a diamond, its agent and its question. */
+function QuestionNode({ node, question, maxChars, onQuestion }: { node: { specPath: string; x: number; y: number; w: number; h: number }; question: Investigation; maxChars: number; onQuestion?(id: string): void }) {
+  const title = question.question.length > maxChars ? `${question.question.slice(0, maxChars - 1)}…` : question.question;
+  const open = () => onQuestion?.(question.id);
+  const cx = node.x + 10;
+  const cy = node.y + 11;
+  return (
+    <g
+      role="button"
+      tabIndex={0}
+      aria-label={`Question: ${question.question}, ${question.agent ?? 'an agent'} · running`}
+      data-graph-question={question.id}
+      data-shape={shapeOf(node.specPath)}
+      style={{ cursor: 'pointer', outline: 'none' }}
+      onClick={open}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          open();
+        }
+      }}
+    >
+      <rect x={node.x} y={node.y} width={node.w} height={node.h} rx="8" fill="var(--r-raised)" stroke="var(--k-line-strong)" strokeWidth="1" strokeDasharray="4 3" />
+      <path d={`M${cx} ${cy - 4}L${cx + 4} ${cy}L${cx} ${cy + 4}L${cx - 4} ${cy}z`} fill="none" stroke="var(--k-work)" strokeWidth="1.4" />
+      <text x={node.x + 18} y={node.y + 14} fill="var(--r-faint)" fontSize="10" fontFamily="var(--k-mono)">
+        {`${question.agent ?? 'Agent'} · running`}
+      </text>
+      <text x={node.x + 12} y={node.y + 29} fill="var(--r-fg)" fontSize="11.5">
+        {title}
+      </text>
+    </g>
   );
 }

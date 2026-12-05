@@ -1,5 +1,7 @@
 import { useContext, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
+import type { Trace } from '../../../src/shared/contracts/trace';
 import type { Bridge } from '../bridge';
 import type { PlanActions } from '../cockpit/Plan';
 import type { RoadmapActions } from '../next/Roadmap';
@@ -9,11 +11,13 @@ import { Board, type BoardActions } from '../shell/Board';
 import { MilestonePage } from '../shell/Milestone';
 import type { SliceEntry } from '../shell/model';
 import { useIsMobile } from '../shell/useIsMobile';
+import { useView } from '../views';
 import { Decisions } from './Decisions';
+import { InvestigationDrawer } from './InvestigationDrawer';
 import { MilestoneItems, type ItemsView, type MilestoneItemsProps } from './MilestoneItems';
 import { MilestoneList, defaultMilestone } from './MilestoneList';
 import type { RoadmapFilter } from './standing';
-import { useTrace } from './useTrace';
+import { traceView } from './useTrace';
 
 /** The page's two tabs; each is a route of its own (`/p/:id/roadmap`, `/p/:id/board`). */
 export type RoadmapTab = 'roadmap' | 'board';
@@ -74,7 +78,14 @@ export interface RoadmapPageProps {
   decision?: number;
   /** Opens a question's address (`/roadmap/<milestone>/i<n>`), from the decision it led to. */
   onInvestigation?(id: string): void;
+  /** The question the address names (`/roadmap/<milestone>/i<n>`), by its number: its drawer opens. */
+  investigation?: number;
+  /** Shows a decision on its milestone (`/roadmap/<milestone>/d<n>`), from a question's drawer. */
+  onDecision?(id: string): void;
 }
+
+/** Stands in for a bridge when there is none: no view is read. */
+const NO_BRIDGE = { peekView: () => undefined, watchView: () => () => undefined } as unknown as Bridge;
 
 /**
  * The Roadmap: Milestones (the milestone list on the left, the chosen milestone on the right, or the default one
@@ -101,7 +112,8 @@ function BoardTab({ milestones, entries, selectedSlice, board, mobile }: Roadmap
   );
 }
 
-function MilestonesTab({ projectId, milestoneId, milestones, entries, selectedSlice, actions, more, onMilestone, onSlice, mobile: mobileOverride, ...trace }: RoadmapPageProps) {
+function MilestonesTab({ projectId, milestoneId, milestones, entries, selectedSlice, actions, more, onMilestone, onSlice, mobile: mobileOverride, ...rest }: RoadmapPageProps) {
+  const { bridge, projectRoot, decision, investigation, onInvestigation, onDecision } = rest;
   const [filter, setFilter] = useState<RoadmapFilter>('all');
   const [view, setView] = useItemsView(projectId);
   const mobile = useIsMobile(mobileOverride);
@@ -110,6 +122,25 @@ function MilestonesTab({ projectId, milestoneId, milestones, entries, selectedSl
   const chosen = Boolean(named);
   // (on a phone with none chosen the list shows alone: the milestone, and its buttons in the page bar, are not drawn)
   const drawn = shown && (chosen || !mobile) ? shown : undefined;
+  const traced = Boolean(bridge && projectRoot && drawn);
+  const trace = useView<Trace>(bridge ?? NO_BRIDGE, traced && drawn ? traceView(projectRoot as string, drawn.id) : 'none');
+  const own = drawn ? entries.filter((entry) => entry.milestone.id === drawn.id) : [];
+  // (the address's question opens its drawer; Shell leaves it out while one of its own drawers is open)
+  const asked = named && investigation !== undefined ? trace?.investigations.find((one) => one.n === investigation) : undefined;
+  const items: MilestoneItemsProps | undefined = drawn
+    ? {
+        milestone: drawn,
+        entries,
+        view,
+        onView: setView,
+        selected: selectedSlice ? { kind: 'slice', specPath: selectedSlice } : undefined,
+        onSlice,
+        investigations: trace?.investigations,
+        decisions: trace?.decisions,
+        pickedInvestigation: asked?.id,
+        onInvestigation,
+      }
+    : undefined;
   return (
     <ListDetail
       label="Milestones"
@@ -117,11 +148,30 @@ function MilestonesTab({ projectId, milestoneId, milestones, entries, selectedSl
       chosen={chosen}
       backLabel="All milestones"
       onBack={() => onMilestone(null)}
+      drawer={
+        asked && named
+          ? {
+              key: asked.id,
+              label: `Question · ${named.tag ?? named.id}`,
+              onClose: () => onMilestone(named.id),
+              children: (slots) => (
+                <>
+                  {slots.title ? createPortal(<h2>{`Question · ${named.tag ?? named.id}`}</h2>, slots.title) : null}
+                  <InvestigationDrawer investigation={asked} decisions={trace?.decisions ?? []} entries={own} bridge={bridge} openChat={actions.openChat} onSlice={onSlice} onDecision={onDecision} />
+                </>
+              ),
+            }
+          : null
+      }
     >
-      {drawn ? (
+      {drawn && items ? (
         <div className="rp-milestone">
-          <MilestonePage milestone={drawn} entries={entries.filter((entry) => entry.milestone.id === drawn.id)} actions={actions} more={more}>
-            <ItemsAndDecisions {...trace} decision={named ? trace.decision : undefined} items={{ milestone: drawn, entries, view, onView: setView, selected: selectedSlice ? { kind: 'slice', specPath: selectedSlice } : undefined, onSlice }} />
+          <MilestonePage milestone={drawn} entries={own} actions={actions} more={more}>
+            {traced ? (
+              <ItemsAndDecisions trace={trace} items={items} decision={named ? decision : undefined} onInvestigation={onInvestigation} />
+            ) : (
+              <MilestoneItems {...items} />
+            )}
           </MilestonePage>
         </div>
       ) : null}
@@ -129,15 +179,8 @@ function MilestonesTab({ projectId, milestoneId, milestones, entries, selectedSl
   );
 }
 
-type TraceProps = Pick<RoadmapPageProps, 'bridge' | 'projectRoot' | 'decision' | 'onInvestigation'>;
-
-/** The milestone's items, and beside or under them its decisions, when there are any and a bridge to read them from. */
-function ItemsAndDecisions({ bridge, projectRoot, items, ...rest }: TraceProps & { items: MilestoneItemsProps }) {
-  return bridge && projectRoot ? <Traced bridge={bridge} projectRoot={projectRoot} items={items} {...rest} /> : <MilestoneItems {...items} />;
-}
-
-function Traced({ bridge, projectRoot, items, decision, onInvestigation }: TraceProps & { bridge: Bridge; projectRoot: string; items: MilestoneItemsProps }) {
-  const trace = useTrace(bridge, projectRoot, items.milestone.id);
+/** The milestone's items, and beside or under them its decisions when there are any. */
+function ItemsAndDecisions({ trace, items, decision, onInvestigation }: { trace?: Trace; items: MilestoneItemsProps; decision?: number; onInvestigation?(id: string): void }) {
   const decisions = trace?.decisions ?? [];
   // (with no decisions there is no column and no heading)
   return (
