@@ -9,19 +9,18 @@ import { ownQuestion } from '../../shared/questions';
 import { relativeInside } from '../../shared/contracts/changes';
 import { NO_HOOKS } from '../core/folder';
 import { git as defaultGit, type GitRunner } from '../git/Git';
-import { SignInNeededError, type RunnerAdapter, type RunnerOption, type TurnEnd } from '../runners/RunnerAdapter';
-import { ok, refuse, type Outcome } from '../store/StoreCore';
+import { type RunnerOption, type TurnEnd } from '../runners/RunnerAdapter';
+import { type Outcome } from '../store/StoreCore';
 import type { Live, OpenInput, OwnAnswer, SendInput, SessionHost, SessionManagerDeps, TurnEnded } from './sessionTypes';
 import { promptFor } from './promptParts';
 import { answerAll, answerQuestion, askUser, dismiss, openQuestions, showQuestion, withdraw } from './sessionQuestions';
-import { clearLimited, noteFromRecords, reroute, restart, startFresh } from './sessionFresh';
-import { applySettings, followAgent, holdToReadOnly, notOwnConversation } from './sessionAccess';
+import { clearLimited, noteFromRecords, restart, startFresh } from './sessionFresh';
 import { moveChat, recordOptions, setOption } from './sessionOptions';
-import { continueQueue, interrupt, record, send, sendWaiting, sendWhenLive, stop } from './sessionSend';
+import { continueQueue, interrupt, record, send, sendWhenLive, stop } from './sessionSend';
 import { pump } from './sessionQueue';
+import { open, openClosed, openWith, resume, signIn, start } from './sessionStart';
 import { close, closeAll, closeIdle, freezeAll, idleChats, retireIdle, trimIdle } from './sessionClose';
-import { finishTurn, runnerExited } from './turnFinish';
-import { sinkFor } from './sessionSink';
+import { finishTurn } from './turnFinish';
 
 export type { AgentSettings, NextRoute, OpenInput, OwnAnswer, SendInput, SessionHost, SessionManagerDeps, SessionRoute, TurnEnded } from './sessionTypes';
 export { antigravityTurnTokens, tokensFromUsage } from './turnTokens';
@@ -35,7 +34,7 @@ export { HAND_OVER_ASK } from './sessionFresh';
 export class SessionManager implements SessionHost {
   readonly live = new Map<string, Live>();
   readonly turnListeners = new Set<(ended: TurnEnded) => void>();
-  private readonly openListeners = new Set<(session: Session) => void>();
+  readonly openListeners = new Set<(session: Session) => void>();
   readonly answerListeners = new Set<(sessionId: string, question: Item, answer: QuestionAnswer) => void>();
   readonly ownListeners = new Set<(sessionId: string, answers: OwnAnswer[]) => void>();
   /** Options a usage limit cut off for the message each chat is on: passed over when it moves on, forgotten after a reply that ends. */
@@ -112,79 +111,25 @@ export class SessionManager implements SessionHost {
     return out;
   }
 
-  /** Creates a session and starts its runner. The session is `idle` when this resolves, or `failed`. */
+  /** See `sessionStart.open`. */
   async open(input: OpenInput): Promise<Outcome<Session>> {
-    return this.start(this.create(input), undefined);
+    return open(this, input);
   }
 
-  /**
-   * Writes a chat's row with its agent not started: closed from the start, as one that sat idle is. The owner's first
-   * message to it starts its agent (`sendWhenLive`). For the project's own chat, which is there before it is used.
-   */
+  /** See `sessionStart.openClosed`. */
   openClosed(input: OpenInput): Session {
-    const session = this.create(input);
-    this.deps.journal.setSessionState(session.id, 'stopped');
-    this.retired.add(session.id);
-    return this.deps.journal.getSession(session.id) as Session;
+    return openClosed(this, input);
   }
 
-  /** Writes a chat's row, with where it runs and what it may do: `starting`, its runner not started yet. */
-  private create(input: OpenInput): Session {
-    // Decided once, when the chat is made: a chat that is continued later stays where it started
-    // (a route given by whoever starts the chat, such as a knowledge check on a fast model, is used as it is)
-    const asked = { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, tier: input.tier, round: input.round, ...(input.step ? { step: input.step } : {}) };
-    const route = input.internal ? undefined : (input.route ?? this.deps.routeFor?.(input.agentName, asked));
-    const { differFromSession: _unused, secondOpinion: _second, tier: _tier, round: _round, step: _step, route: _route, lookOnly, mayChange, folders, ...row } = input;
-    const session = this.deps.journal.createSession({ ...row, runnerKind: route?.runnerKind ?? input.runnerKind });
-    if (route) {
-      // (a route Relay chose is chosen again at each fresh start, for the same need: `reroute`)
-      // (a route given for a builder's step, such as the small fixes on the Fast tier, keeps that step as its need)
-      const need = input.route ? (input.route.step ? { step: input.route.step } : undefined) : asked;
-      this.deps.journal.setRunnerInfo(session.id, { runner: { route, ...(need ? { routeNeed: need } : {}) } });
-      this.deps.journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'route', text: route.why } });
-      this.deps.log.info('session.routed', { sessionId: session.id, agent: input.agentName, runner: route.runnerKind });
-    }
-    if (lookOnly) {
-      // Asked only to look and answer: held to read only for as long as this chat lives
-      this.deps.journal.setRunnerInfo(session.id, { runner: { ...(this.deps.journal.getSession(session.id)?.runner ?? {}), lookOnly: true } });
-    } else if (mayChange) {
-      // Given work that changes files, such as knowledge upkeep by an agent that otherwise only looks: not read only in this chat
-      this.deps.journal.setRunnerInfo(session.id, { runner: { ...(this.deps.journal.getSession(session.id)?.runner ?? {}), mayChange: true } });
-    }
-    if (folders?.length) {
-      this.deps.journal.setRunnerInfo(session.id, { runner: { ...(this.deps.journal.getSession(session.id)?.runner ?? {}), folders } });
-    }
-    return this.deps.journal.getSession(session.id) as Session;
-  }
-
-  /**
-   * Starts a chat with the owner's first message already in it: the chat's row, the turn and the message are written
-   * and this returns; the agent is started behind it, and the message is sent the moment it is live (a new chat's
-   * message shows at once, not after the seconds its AI tool takes to start). `ready` runs once, when the agent is
-   * first live and before the message goes: what the owner picked for it (its model). A start that fails is said on
-   * the waiting turn (see `startRunner`), and the message is kept for when the chat is started again.
-   */
+  /** See `sessionStart.openWith`. */
   openWith(input: OpenInput, first: SendInput, ready?: (sessionId: string) => Promise<void>): Outcome<Session> {
-    if (this.frozen) {
-      return refuse('conflict', 'Relay is closing');
-    }
-    const session = this.create(input);
-    const recorded = this.record(session.id, first);
-    if (!recorded.ok) {
-      return recorded;
-    }
-    this.waiting.add(session.id);
-    if (ready) {
-      this.onceLive.set(session.id, () => ready(session.id));
-    }
-    this.track(session.id, this.start(session, undefined));
-    return ok(this.deps.journal.getSession(session.id) as Session);
+    return openWith(this, input, first, ready);
   }
 
   /** Chats with a message waiting for their agent to be started: it is sent the moment the agent is live. */
   readonly waiting = new Set<string>();
   /** What is done once, when a new chat's agent is first live, before its first message goes. */
-  private readonly onceLive = new Map<string, () => Promise<void>>();
+  readonly onceLive = new Map<string, () => Promise<void>>();
   /** Starts under way for a waiting message, by chat: `settled` waits for them. */
   private readonly wakes = new Map<string, Promise<unknown>>();
 
@@ -194,34 +139,9 @@ export class SessionManager implements SessionHost {
     void done.finally(() => this.wakes.get(sessionId) === done && this.wakes.delete(sessionId));
   }
 
-  /**
-   * Starts a stopped, failed or interrupted session's runner again, continuing the runner's own
-   * session when the runner can. Never called without the user (brief, section 8.3).
-   */
+  /** See `sessionStart.resume`. */
   async resume(sessionId: string, options?: { preserveAutoContinues?: boolean }): Promise<Outcome<Session>> {
-    // (asked again while it is still being started, as after a restart when it was both cut off mid-reply
-    // and in charge of running work: the second asker waits for the same start instead of tripping over it)
-    const opening = this.resuming.get(sessionId);
-    if (opening) {
-      return opening;
-    }
-    if (this.live.has(sessionId)) {
-      return refuse('conflict', `session ${sessionId} is already running`);
-    }
-    const moved = this.deps.journal.setSessionState(sessionId, 'starting');
-    if (!moved.ok) {
-      return moved;
-    }
-    // Manual resume clears any previous restart crash-loop history cleanly; automatic restart recovery preserves it
-    if (!options?.preserveAutoContinues && moved.value.runner && Array.isArray((moved.value.runner as Record<string, unknown>).autoContinues)) {
-      const cleaned = { ...(moved.value.runner as Record<string, unknown>) };
-      delete cleaned.autoContinues;
-      this.deps.journal.setRunnerInfo(sessionId, { runner: cleaned });
-    }
-    const started = this.start(moved.value, moved.value.runnerSessionId ?? undefined);
-    this.resuming.set(sessionId, started);
-    void started.finally(() => this.resuming.get(sessionId) === started && this.resuming.delete(sessionId));
-    return started;
+    return resume(this, sessionId, options);
   }
 
   /**
@@ -235,208 +155,17 @@ export class SessionManager implements SessionHost {
   /** Chats being started again right now, by id. */
   readonly resuming = new Map<string, Promise<Outcome<Session>>>();
 
-  /** Signs in to the session's runner with the method the user chose on the sign-in card, then starts the session. */
+  /** See `sessionStart.signIn`. */
   async signIn(sessionId: string, methodId: string): Promise<Outcome<Session>> {
-    if (this.live.has(sessionId)) {
-      return refuse('conflict', `session ${sessionId} is already running`);
-    }
-    const moved = this.deps.journal.setSessionState(sessionId, 'starting');
-    if (!moved.ok) {
-      return moved;
-    }
-    return this.start(moved.value, moved.value.runnerSessionId ?? undefined, methodId);
+    return signIn(this, sessionId, methodId);
   }
 
   /** Runners being started right now: closing waits for them, so none is left running with nobody to end it. */
   readonly startings = new Set<Promise<unknown>>();
 
+  /** See `sessionStart.start`. */
   start(session: Session, earlierRunnerSessionId: string | undefined, authenticate?: string): Promise<Outcome<Session>> {
-    if (this.frozen) {
-      return Promise.resolve(refuse('conflict', 'Relay is closing'));
-    }
-    const started = this.startRunner(session, earlierRunnerSessionId, authenticate);
-    this.startings.add(started);
-    void started.finally(() => this.startings.delete(started));
-    return started;
-  }
-
-  private async startRunner(given: Session, earlier: string | undefined, authenticate?: string, attempt = 1): Promise<Outcome<Session>> {
-    const { journal, log } = this.deps;
-    const internal = journal.isInternal(given.id);
-    if (!internal && !earlier) {
-      given = reroute(this, given);
-    }
-    // (its agent was moved to another AI tool since this chat was made: the chat moves with it, before anything reads its tool)
-    const followed = internal ? undefined : followAgent(this, given);
-    given = followed ?? given;
-    // (a chat that may only read is never started on an AI tool that cannot be held to it: it moves to one that can)
-    const held = internal ? { session: given, moved: false } : holdToReadOnly(this, given);
-    if ('problem' in held) {
-      journal.upsertItem({ sessionId: given.id, turnId: this.waiting.has(given.id) ? (journal.queuedTurns(given.id)[0]?.id ?? null) : null, kind: 'notice', payload: { noticeKind: 'runner_start_failed', text: held.problem } });
-      log.warn('session.read_only_not_held', { sessionId: given.id, agent: given.agentName, runner: given.runnerKind });
-      const failed = journal.setSessionState(given.id, 'failed');
-      return failed.ok ? refuse('conflict', held.problem) : failed;
-    }
-    const session = held.session;
-    // (another Relay home's chat, in a store copied from it: its conversation is that Relay's, and is never continued here;
-    // and one that works in a copy that Relay made is not started at all: the copy is that Relay's)
-    if (session.cwd && this.deps.home?.othersCopy?.(session.cwd)) {
-      const problem = `This chat works in a copy of the project that another Relay made (${session.cwd}): it is not started here.`;
-      journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'runner_start_failed', text: problem } });
-      log.warn('session.other_home_copy', { sessionId: session.id });
-      const failed = journal.setSessionState(session.id, 'failed');
-      return failed.ok ? refuse('conflict', problem) : failed;
-    }
-    // (a chat of Relay's own too: never that Relay's conversation, though nothing is said in it)
-    const foreign = !!earlier && this.deps.home?.owns(session) === false;
-    if (foreign && !internal) {
-      notOwnConversation(this, session);
-    }
-    // (moved to another AI tool: the earlier conversation was the other tool's, and is not continued)
-    const earlierRunnerSessionId = held.moved || followed || foreign ? undefined : earlier;
-    const facts = { sessionId: session.id, agent: session.agentName, runner: session.runnerKind };
-    let starting: RunnerAdapter | undefined;
-    try {
-      const adapter = this.deps.adapterFor(session, sinkFor(this, session.id, () => starting));
-      starting = adapter;
-      const sessionCwd = session.cwd ?? process.cwd();
-      const baseFolders = Array.isArray(session.runner?.folders) ? (session.runner.folders as string[]) : [];
-      const uploadsOutsideCwd =
-        !internal &&
-        Boolean(this.deps.uploadsDir) &&
-        (() => {
-          const rel = path.relative(sessionCwd, this.deps.uploadsDir!);
-          return rel.startsWith('..') || path.isAbsolute(rel);
-        })();
-      const uploadsDir = uploadsOutsideCwd ? this.deps.uploadsDir : undefined;
-      if (uploadsDir) {
-        try {
-          fs.mkdirSync(uploadsDir, { recursive: true, mode: 0o700 });
-        } catch {
-          // ignore if read-only test dir
-        }
-      }
-      const folders = uploadsDir && !baseFolders.includes(uploadsDir) ? [...baseFolders, uploadsDir] : baseFolders;
-      const opened = await adapter.open({
-        cwd: sessionCwd,
-        resume: earlierRunnerSessionId ? { runnerSessionId: earlierRunnerSessionId } : undefined,
-        mcpServers: internal ? [] : this.deps.mcpServersFor?.(session),
-        authenticate,
-        folders: folders.length ? folders : undefined,
-      });
-      if (this.frozen) {
-        // The host began to go away while this runner was starting: it is ended at once, and nothing
-        // is written, so the chat is found "starting" at the next start and picked up like any other
-        await adapter.close().catch(() => undefined);
-        await this.deps.registry.closeSession(session.id).catch(() => undefined);
-        return refuse('conflict', 'Relay is closing');
-      }
-      // (what the session already holds, such as where it was routed, is kept)
-      // (and the Relay home that started it, so a copy of this store elsewhere never continues its conversation)
-      journal.setRunnerInfo(session.id, { runnerSessionId: opened.runnerSessionId, runner: { ...(journal.getSession(session.id)?.runner ?? {}), capabilities: opened.capabilities, options: opened.options, ...(this.deps.home ? { home: this.deps.home.home } : {}) } });
-      if (earlierRunnerSessionId && !opened.resumed) {
-        // Said in the transcript: the agent no longer remembers what came before
-        journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'context_not_restored' } });
-      }
-      if (!internal && !session.baseTree && session.cwd && this.deps.changes) {
-        const base = await this.deps.changes.snapshot(session.cwd, facts);
-        if (base) {
-          journal.setBaseTree(session.id, base);
-          await this.deps.changes.pin(session.cwd, `sessions/${session.id}`, base);
-        }
-      }
-      if (this.frozen) {
-        await adapter.close().catch(() => undefined);
-        await this.deps.registry.closeSession(session.id).catch(() => undefined);
-        return refuse('conflict', 'Relay is closing');
-      }
-      const live: Live = {
-        adapter,
-        turnId: undefined,
-        stopRequested: false,
-        // (turns left queued by a restart wait for the user, unless Relay is set to carry on by itself)
-        held: !this.deps.continueAfterRestart && journal.queuedTurns(session.id).length > 0,
-        preambleDue: !opened.resumed && !internal,
-        pumping: undefined,
-        closing: false,
-        gone: false,
-        readOnly: false,
-        access: this.deps.permissions?.() === 'ask' ? 'ask' : 'auto',
-        lastActivity: this.deps.clock.now(),
-      };
-      this.live.set(session.id, live);
-      if (!internal) {
-        await applySettings(this, session, live, opened.options);
-      }
-      // (a new chat's own settings, once, before its first message goes)
-      const once = this.onceLive.get(session.id);
-      if (once) {
-        this.onceLive.delete(session.id);
-        await once().catch(() => undefined);
-      }
-      if (this.frozen) {
-        if (this.live.get(session.id) === live) {
-          this.live.delete(session.id);
-        }
-        live.closing = true;
-        await adapter.close().catch(() => undefined);
-        await this.deps.registry.closeSession(session.id).catch(() => undefined);
-        return refuse('conflict', 'Relay is closing');
-      }
-      void adapter.exited.then(() => {
-        live.gone = true;
-        return runnerExited(this, session.id, live);
-      });
-      log.info('session.opened', { ...facts, resumed: opened.resumed });
-      this.retired.delete(session.id);
-      const idle = journal.setSessionState(session.id, 'idle');
-      if (idle.ok) {
-        for (const listener of [...this.openListeners]) {
-          try {
-            listener(idle.value);
-          } catch {
-            log.warn('session.listener_failed', facts);
-          }
-        }
-      }
-      // A message that was waiting for this chat to start is sent now
-      sendWaiting(this, session.id, live);
-      return idle;
-    } catch (error) {
-      if (starting && this.live.get(session.id)?.adapter === starting) {
-        this.live.delete(session.id);
-      }
-      if (this.frozen) {
-        // Relay is closing (the store may already be shut): the runner is ended, and nothing more is written
-        await starting?.close().catch(() => undefined);
-        await this.deps.registry.closeSession(session.id).catch(() => undefined);
-        return refuse('conflict', 'Relay is closing');
-      }
-      await starting?.close().catch(() => undefined);
-      log.warn('session.open_failed', facts);
-      // A message waits for this start (the owner sent it to a closed or a new chat): what went wrong is said on
-      // that turn, with what was tried, and the message is kept for when the chat is started again
-      const unsent = this.waiting.has(session.id) ? journal.queuedTurns(session.id)[0] : undefined;
-      const plain = !(error instanceof SignInNeededError) && !(error instanceof Error && error.name === 'SessionBusyError');
-      if (unsent && plain && attempt === 1) {
-        // (tried once more before anything is said: a start that fails for a passing reason is not the owner's to deal with)
-        await this.deps.registry.closeSession(session.id);
-        log.info('session.open_retried', facts);
-        return this.startRunner(session, earlierRunnerSessionId, authenticate, 2);
-      }
-      journal.upsertItem({
-        sessionId: session.id,
-        turnId: unsent?.id ?? null,
-        kind: 'notice',
-        payload:
-          error instanceof SignInNeededError
-            ? { noticeKind: 'sign_in_needed', methods: error.methods, text: error.message, ...(unsent ? { unsent: true } : {}) }
-            : { noticeKind: plain ? 'runner_start_failed' : 'resume_busy', text: error instanceof Error ? error.message : String(error), ...(unsent ? { unsent: true, tried: attempt } : {}) },
-      });
-      await this.deps.registry.closeSession(session.id);
-      const failed = journal.setSessionState(session.id, 'failed');
-      return failed.ok ? refuse('conflict', `the runner for session ${session.id} could not be started`) : failed;
-    }
+    return start(this, session, earlierRunnerSessionId, authenticate);
   }
 
   /** See `sessionSend.send`. */

@@ -260,6 +260,10 @@ export interface SessionHost {
   readonly startings: Set<Promise<unknown>>;
   /** Options a usage limit cut off for the message each chat is on. */
   readonly limitTried: Map<string, { runner: string; model?: string }[]>;
+  /** Told when a chat's agent is up (`onOpened`). */
+  readonly openListeners: Set<(session: Session) => void>;
+  /** What is done once, when a new chat's agent is first live, before its first message goes. */
+  readonly onceLive: Map<string, () => Promise<void>>;
   /** Chats with a message that waits to be sent the moment they are live. */
   readonly waiting: Set<string>;
   /** Each chat's start under way. */
