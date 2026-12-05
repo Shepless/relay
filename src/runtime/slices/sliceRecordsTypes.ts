@@ -1,4 +1,4 @@
-import type { SliceRecord, SliceState, SliceTokens, SliceView } from '../../shared/contracts/slices';
+import type { SliceEvent, SliceRecord, SliceState, SliceTokens, SliceView } from '../../shared/contracts/slices';
 import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore } from '../store/OrchestrationStore';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
@@ -58,9 +58,17 @@ export interface SliceRecordsDeps {
   ofCore?(record: SliceRecord): { state: SliceState; reason: string | null; view: NonNullable<SliceView['core']>; output: string | null; waits?: string; /** Its check is passed: what is left is its merge. */ approved?: boolean } | undefined;
 }
 
-/** The members of `SliceRecords` that the functions moved out of it reach (`sliceRecordView.ts`). */
+/** The members of `SliceRecords` that the functions moved out of it reach (`sliceRecordView.ts`, `sliceRecordMarks.ts`, `sliceRecordEvidence.ts`). */
 export interface SliceRecordsHost {
   readonly deps: SliceRecordsDeps;
+  readonly stopped: boolean;
   tokens(runId: string): SliceTokens | undefined;
   markOf(record: SliceRecord): Marked | undefined;
+  get(project: string, specPath: string): SliceRecord | undefined;
+  raw(project: string, specPath: string): SliceRecord | undefined;
+  byId(sliceId: string): SliceRecord | undefined;
+  ofRun(runId: string): SliceRecord | undefined;
+  seenAt(sliceId: string): number | null;
+  sync(): void;
+  note(record: SliceRecord, kind: SliceEvent['kind'], state: SliceState | null, text: string, actor?: string): void;
 }
