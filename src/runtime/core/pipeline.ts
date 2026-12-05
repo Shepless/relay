@@ -4,19 +4,20 @@ import type { ReportedProof } from '../orchestration/Orchestrator';
 import { recordPath } from '../records';
 import { higherTier, riskOf, type Tier } from '../review/risk';
 import { reviewersFor, SECOND_OPINION } from '../review/verdict';
-import { cutOffByUsage } from '../sessions/limits';
 import type { SessionRoute } from '../sessions/SessionManager';
 import { ok, refuse, type Outcome } from '../store/StoreCore';
-import { afterChanges, approvedOf, checkQuestion, findingsOf, isWait, lastFindingsOf, goOf, heldOf, nextAsk, noVerdictIs, openSteps, outcomeOf, planOf, seatKey, SliceLog, stateOf, triesOf, type BuildReason, type CoreFinding, type CoreVerdict, type LogData, type LogEvent, type LogKind, type Seat } from './sliceLog';
+import { afterChanges, approvedOf, checkQuestion, findingsOf, isWait, goOf, heldOf, nextAsk, noVerdictIs, openSteps, outcomeOf, planOf, seatKey, SliceLog, stateOf, triesOf, type CoreFinding, type CoreVerdict, type LogData, type LogEvent, type LogKind, type Seat } from './sliceLog';
 import { packDiff, type Packed } from './packDiff';
 import { Crash, type At, type PipelineDeps, type PipelineInput } from './pipelineTypes';
-import { adopt, declinedSaid } from './steps/builderStart';
-import { briefSummary, building, isInitialBuild, isWorktreeUnbuilt, sinceUsage, USAGE_BACK } from './steps/building';
+import { adopt } from './steps/builderStart';
+import { building, sinceUsage, USAGE_BACK } from './steps/building';
 import { askOwner, exempt, holdForBaseline, holdForUsage, holdToRetry } from './steps/holds';
 import { merging } from './steps/merging';
 import { backedUp, backupOf, answered, refreshed, mergeNow, planMayChange, putBack, retry, stop_ } from './pipelineOwner';
 import { baseOf, mergeLogged, mergeNoted, mergeStep, mergeTested, preTestedOf, testsLabel, waited } from './pipelineMergeLog';
+import { askReplan, replanning } from './steps/replan';
 import { testing } from './steps/testing';
+import { clearSliceLimits, clearTriedFor, pickFallback, watch } from './steps/watch';
 
 export { capDiff, capStat, DIFF_INLINE_MAX, STAT_MAX_FILES } from './packDiff';
 export { Crash, type PipelineDeps, type PipelineInput } from './pipelineTypes';
@@ -43,16 +44,16 @@ export class Pipeline {
   private readonly again = new Set<string>();
   private readonly pokes = new Map<string, ReturnType<typeof setTimeout>>();
   /** When an agent was first seen sitting idle on its step, and when something blocked was last tried (this run of Relay only). */
-  private readonly idleSince = new Map<string, number>();
+  readonly idleSince = new Map<string, number>();
   readonly triedAt = new Map<string, number>();
   /** Since when an agent's question to Lead has been waiting with Lead's chat at rest (this run of Relay only). */
-  private readonly askedSince = new Map<string, number>();
+  readonly askedSince = new Map<string, number>();
   /** For an agent in the middle of a reply: what was newest in its chat when it was last looked at, and since when that has not changed (this run of Relay only). */
-  private readonly quietSince = new Map<string, { mark: string; since: number }>();
+  readonly quietSince = new Map<string, { mark: string; since: number }>();
   /** Routes already tried per step/round (`sliceId:build` or `sliceId:review:round:key`) so exhausted fallbacks do not ping-pong. */
   readonly triedRoutes = new Map<string, { runner: string; model?: string }[]>();
   /** Specific turn id created for each `replan:asked` event (`sliceId:seq`), so `replanning()` tracks that turn rather than any later turn. */
-  private readonly replanTurns = new Map<string, string>();
+  readonly replanTurns = new Map<string, string>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private stopListening: (() => void)[] = [];
   stopped = true;
@@ -303,51 +304,17 @@ export class Pipeline {
 
   /** Clears tracked fallback routes for a slice when a fresh go/usage window starts or the slice settles. */
   clearTriedFor(sliceId: string): void {
-    const prefix = `${sliceId}:`;
-    for (const key of [...this.triedRoutes.keys()]) {
-      if (key.startsWith(prefix)) {
-        this.triedRoutes.delete(key);
-      }
-    }
+    clearTriedFor(this, sliceId);
   }
 
   /** Clears stale `runner.limited` flags on all helper sessions recorded for a slice once it settles. */
   clearSliceLimits(events: readonly LogEvent[]): void {
-    const seen = new Set<string>();
-    for (const event of events) {
-      const sid = event.kind === 'agent_ended' ? event.data.sessionId : event.kind === 'held' ? event.data.sessionId : undefined;
-      if (sid && !seen.has(sid)) {
-        seen.add(sid);
-        this.deps.sessions.clearLimited(sid);
-      }
-    }
+    clearSliceLimits(this, events);
   }
 
-  /**
-   * Picks the next unused fallback route for a step/round without ping-ponging back to already-tried `(runner, model)` pairs.
-   * When `commit` is true, records both the exhausted current route and the chosen route in `triedRoutes`.
-   */
+  /** Picks the next unused fallback route for a step/round (see `steps/watch`). */
   pickFallback(scopeKey: string, session: Session, commit: boolean): SessionRoute | undefined {
-    const tried = [...(this.triedRoutes.get(scopeKey) ?? [])];
-    const has = (list: { runner: string; model?: string }[], entry: { runner: string; model?: string }) =>
-      list.some((item) => item.runner === entry.runner && item.model === entry.model);
-    const next = this.deps.fallbackFor?.(session, tried);
-    if (!next) {
-      return undefined;
-    }
-    const { from, ...route } = next;
-    const current = from ?? ((session.runner?.route as { runner?: string; model?: string } | undefined)?.runner ? { runner: (session.runner?.route as { runner: string; model?: string }).runner, model: (session.runner?.route as { runner: string; model?: string }).model } : undefined);
-    if (has(tried, { runner: route.runner, model: route.model })) {
-      return undefined;
-    }
-    if (commit) {
-      if (current && !has(tried, current)) {
-        tried.push(current);
-      }
-      tried.push({ runner: route.runner, model: route.model });
-      this.triedRoutes.set(scopeKey, tried);
-    }
-    return route;
+    return pickFallback(this, scopeKey, session, commit);
   }
 
   /**
@@ -507,7 +474,7 @@ export class Pipeline {
     // Lead is re-planning it: nothing else happens to it until that is done
     const replan = goOf(events).filter((event): event is LogEvent<'replan'> => event.kind === 'replan').at(-1);
     if (replan?.data.step === 'asked') {
-      return this.replanning(at, replan);
+      return replanning(this, at, replan);
     }
     if (state === 'building') {
       return building(this, at);
@@ -520,262 +487,13 @@ export class Pipeline {
 
   // ---- Building ------------------------------------------------------------------------------------
 
-  /**
-   * An agent is on a step: how its task stands now. Ended: written down, and the next thing follows. Still at it:
-   * nothing to do but wait, unless its agent is no longer there at all (its reply was cut off by a usage limit and
-   * nothing picked it up, its AI tool went away): then the go is given up, and the step is given again.
-   */
-  async watch(at: At, open: LogEvent<'agent_started'>): Promise<boolean> {
-    const { store, journal, sessions, orchestrator } = this.deps;
-    const { role, step, taskId, agent, round, key } = open.data;
-    const task = store.getTask(taskId);
-    const dispatch = task ? store.listDispatches(task.id).at(-1) : undefined;
-    const end = (ok: boolean, why?: string) => {
-      this.idleSince.delete(taskId);
-      this.quietSince.delete(taskId);
-      this.add(at, 'agent_ended', { role, step, taskId, agent, ok, ...(why ? { why } : {}), ...(dispatch?.sessionId ? { sessionId: dispatch.sessionId } : {}), ...(round !== undefined ? { round } : {}), ...(key !== undefined ? { key } : {}) });
-      return true;
-    };
-    if (!task || !dispatch) {
-      return end(false, 'lost');
-    }
-    if (task.state === 'completed') {
-      // (its reply has ended and been checked before anything is measured: a report comes before the reply's end)
-      if (dispatch.sessionId) {
-        await sessions.settled(dispatch.sessionId);
-      }
-      this.at('agent_ended', at.sliceId);
-      return end(true);
-    }
-    if (task.state === 'failed' || task.state === 'ready') {
-      // A builder that reported `failed` itself meant to stop: only an unbuilt initial step with no worktree
-      // changes is `declined`; otherwise (`tests`, `review`, `small`, `clash`, or existing changes) it is a reported
-      // failure whose work is kept. Neither is treated as a crash to restart blindly.
-      if (role === 'build' && task.state === 'failed' && dispatch.outcome === 'failed') {
-        if (dispatch.sessionId) {
-          await sessions.settled(dispatch.sessionId);
-        }
-        const reason = (open.data.reason ?? 'build') as BuildReason;
-        const unbuilt = isInitialBuild(reason) && (await isWorktreeUnbuilt(this, at));
-        return end(false, unbuilt ? 'declined' : 'reported_failed');
-      }
-      const why = String((task.result as { reason?: unknown } | null)?.reason ?? dispatch.lastError ?? (task.state === 'ready' ? 'stopped' : 'failed'));
-      return end(false, why === 'host_restart' ? 'interrupted' : why);
-    }
-    // Still its task. Is its agent still there?
-    if (dispatch.state === 'ready' && dispatch.sessionId) {
-      const turns = journal.listTurns(dispatch.sessionId);
-      const mine = turns.filter((turn) => (turn.startedAt ?? turn.createdAt) >= dispatch.createdAt);
-      const busy = turns.some((turn) => turn.state === 'queued' || turn.state === 'running');
-      // An agent in the middle of a reply that has written nothing in its chat for a long time is not left there: it
-      // waits on a command of its own that hangs, or its AI tool stopped answering (tiktok, 2026-11-30: a reviewer
-      // waited 45 minutes on a test run in containers that never ended, and its slice sat in Checking). Relay ends
-      // that go itself, and the step is given again like any other go that did not finish
-      const replying = turns.find((turn) => turn.state === 'running');
-      if (replying) {
-        const silentMs = this.deps.timing?.silentMs ?? SILENT_MS;
-        // (timed by this run of Relay from when it last saw the chat change: what is newest in the chat, and when it was first seen so)
-        const mark = `${replying.id}:${journal.lastWrittenAt(dispatch.sessionId) ?? ''}`;
-        const seen = this.quietSince.get(taskId);
-        const last = seen?.mark === mark ? seen.since : Date.now();
-        this.quietSince.set(taskId, { mark, since: last });
-        // (never one that waits on the owner in the middle of its reply: a permission it asked for, a question of its own. That wait is the owner's to end)
-        const asking = () => journal.getSession(dispatch.sessionId as string)?.state === 'needs_user' || journal.openQuestions(dispatch.sessionId as string).length > 0;
-        if (Date.now() - last > silentMs && asking()) {
-          // (and the silence is counted again from its answer, not from before it asked)
-          this.quietSince.set(taskId, { mark, since: Date.now() });
-        } else if (Date.now() - last > silentMs) {
-          this.quietSince.delete(taskId);
-          this.add(at, 'note', { text: `${agent} was in the middle of a reply and had done nothing for ${Math.max(1, Math.round(silentMs / 60_000))} minutes: Relay ended that go, and gives the step again` });
-          this.deps.log.info('pipeline.silent', { sliceId: at.sliceId, taskId, role, agent });
-          orchestrator.giveUp(dispatch.id, 'silent');
-          // (its AI tool is closed with whatever it was waiting on; the next go starts in a chat of its own)
-          await sessions.close(dispatch.sessionId).catch(() => undefined);
-          // (and the containers it started in its copy, which it may have been waiting on, are taken down: the next go does not wait on them too)
-          await this.deps.newCore.containersDown(journal.getSession(dispatch.sessionId)?.cwd ?? '').catch(() => undefined);
-          return true;
-        }
-        // (looked at again by the pipeline's own tick: a look asked for here, a minute off, would hold back every nearer one)
-      } else {
-        this.quietSince.delete(taskId);
-      }
-      // An agent that ended its reply to wait for an answer is not idle: it is still at its step. One that waits on the
-      // owner waits as long as that takes (its question is with them). One that asked Lead is answered by Lead's chat,
-      // which the question woke; when that chat's reply has ended and it gave no answer, Relay answers in its place,
-      // so nobody waits on nobody
-      const waiting = busy || !mine.length ? undefined : orchestrator.waitingOn(dispatch.sessionId, dispatch);
-      if (waiting?.on === 'lead') {
-        const lead = journal.listTurns(at.run.coordinatorSessionId);
-        const answering = lead.some((turn) => turn.state === 'queued' || turn.state === 'running');
-        const since = answering ? Date.now() : (this.askedSince.get(taskId) ?? Date.now());
-        this.askedSince.set(taskId, since);
-        const wait = this.deps.timing?.answerMs ?? 120_000;
-        if (answering || Date.now() - since < wait) {
-          this.poke(at.sliceId, Math.min(wait, 5000));
-          return false;
-        }
-        this.askedSince.delete(taskId);
-        orchestrator.answerForLead(waiting.question, 'Nobody could answer your question in time. Decide it yourself, the way that fits the slice\'s plan best, say in your reply what you chose and why, and carry on with your task.');
-        this.deps.log.info('pipeline.answered_for_lead', { sliceId: at.sliceId, taskId });
-        return false;
-      }
-      this.askedSince.delete(taskId);
-      const session = journal.getSession(dispatch.sessionId);
-      const live = sessions.isLive(dispatch.sessionId);
-      const goneBeforeTurn = !mine.length && (!live || session?.state === 'failed');
-      if (busy || waiting || (!mine.length && !goneBeforeTurn)) {
-        this.idleSince.delete(taskId);
-        return false;
-      }
-      const since = this.idleSince.get(taskId) ?? Date.now();
-      this.idleSince.set(taskId, since);
-      const stale = this.deps.timing?.staleMs ?? 5000;
-      if (Date.now() - since < stale) {
-        this.poke(at.sliceId, stale - (Date.now() - since) + 5);
-        return false;
-      }
-      const lastTurn = mine.at(-1);
-      const lastItems = lastTurn ? journal.listTurnItems(lastTurn.id) : [];
-      const said = lastItems.filter((item) => item.kind === 'assistant_message').map((item) => String(item.payload.text ?? '')).join('');
-      const failedError = lastItems.find((item) => item.kind === 'notice' && item.payload.noticeKind === 'turn_failed')?.payload.text;
-      const limitEnd =
-        lastTurn?.state === 'failed'
-          ? { state: 'failed' as const, stopReason: lastTurn.stopReason ?? 'runner_error', error: typeof failedError === 'string' ? failedError : '' }
-          : { state: 'ended' as const, stopReason: lastTurn?.stopReason ?? 'end_turn' };
-      const why = cutOffByUsage(limitEnd, said) ? 'out_of_usage' : live && session?.state !== 'failed' ? 'no_reply' : 'gone';
-      orchestrator.giveUp(dispatch.id, why);
-      return true;
-    }
-    return false;
+  /** An agent is on a step: how its task stands now (see `steps/watch`). */
+  watch(at: At, open: LogEvent<'agent_started'>): Promise<boolean> {
+    return watch(this, at, open);
   }
-
-  // ---- Lead re-plans -------------------------------------------------------------------------------
 
   askReplan(at: At, why: string): Promise<boolean> {
-    const asked = this.add(at, 'replan', { step: 'asked', why, turns: this.deps.journal.listTurns(at.run.coordinatorSessionId).length });
-    this.at('replan_asked', at.sliceId);
-    return this.replanning(at, asked);
-  }
-
-  /**
-   * Lead is asked, in the slice's own chat, to rewrite its plan: once the message has been sent and that chat's
-   * reply has ended, the slice is built again from the new plan, in the copy it has. A chat that cannot be reached
-   * means it could not be re-planned, and the owner is asked the one question instead.
-   */
-  private async replanning(at: At, asked: LogEvent<'replan'>): Promise<boolean> {
-    const { journal, sessions } = this.deps;
-    const lead = at.run.coordinatorSessionId;
-    const replanKey = `${at.sliceId}:${asked.seq}`;
-    const unavailable = () => {
-      this.replanTurns.delete(replanKey);
-      this.add(at, 'replan', { step: 'unavailable', why: asked.data.why });
-      return this.askOwner(at, `"${at.begun.data.title}" could not be finished as it is planned (${asked.data.why}), and Relay could not reach Lead to re-plan it. Try it again, or stop it?`, [capital(asked.data.why) + '.', 'Tried to have Lead re-plan it: its chat could not be reached.']);
-    };
-    const leadSession = journal.getSession(lead);
-    if (!leadSession) {
-      return unavailable();
-    }
-    const lastReleased = goOf(at.events).filter((event) => event.kind === 'released' && event.seq > asked.seq).at(-1);
-    const sinceAt = lastReleased ? lastReleased.at : asked.at;
-    const marker = `The slice "${at.begun.data.title}" (${at.begun.data.specPath}) cannot be finished as it is planned:`;
-    const turns = journal.listTurns(lead);
-    const trackedId = asked.data.turnId ?? this.replanTurns.get(replanKey);
-    let turn = trackedId ? turns.find((candidate) => candidate.id === trackedId) : undefined;
-    if (!turn) {
-      turn = turns
-        .slice(asked.data.turns ?? 0)
-        .filter((candidate) => candidate.source === 'system' && candidate.createdAt >= sinceAt)
-        .find((candidate) => journal.listTurnItems(candidate.id).some((item) => item.kind === 'user_message' && typeof item.payload.text === 'string' && item.payload.text.startsWith(marker)));
-      if (turn) {
-        this.replanTurns.set(replanKey, turn.id);
-      }
-    }
-    if (!turn) {
-      if (!sessions.isLive(lead)) {
-        const resumed = await sessions.resume(lead).catch(() => undefined);
-        if (!resumed?.ok) {
-          return this.stopped ? false : unavailable();
-        }
-      }
-      // (asked for by the owner after a hold: the points, failing tests, and builder report are those of the plan before `retried`)
-      const now = findingsOf(at.events, triesOf(at.events).round);
-      const points = now.length ? now : lastFindingsOf(at.events);
-      const prior = at.events.filter((event) => event.seq < asked.seq);
-      let priorFrom = 0;
-      prior.forEach((event, index) => {
-        if (event.kind === 'begun' || (event.kind === 'replan' && event.data.step === 'done')) {
-          priorFrom = index;
-        }
-      });
-      const priorPlan = prior.slice(priorFrom);
-      const currentPlan = planOf(at.events);
-      const failing =
-        currentPlan.filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged).at(-1) ??
-        priorPlan.filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged).at(-1);
-      const lastBuildEnd =
-        currentPlan.filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'build').at(-1) ??
-        priorPlan.filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'build').at(-1);
-      const builderSaid = lastBuildEnd?.data.why === 'reported_failed' ? briefSummary(declinedSaid(this, lastBuildEnd.data.taskId)) : '';
-      const sent = sessions.send(lead, {
-        source: 'system',
-        from: 'Relay',
-        text: [
-          `${marker} ${asked.data.why}.`,
-          points.length ? `What its reviewers still ask for:\n${points.map((point) => `- ${point.agent}: ${point.text}`).join('\n')}` : '',
-          builderSaid ? `What ${at.begun.data.builder} reported:\n${builderSaid}` : '',
-          // (its tests failing: what failed, found in the whole output, for Lead to look at)
-          failing && failing.data.exit !== 0 && !failing.data.none && failing.data.tail ? `What fails:\n\n${failing.data.tail.slice(-6000)}` : '',
-          'Re-plan the slice so it can be finished: read its plan, decide what it should ask for, and rewrite the plan with slice_save as a new revision (its checks and tasks as they should now be). Do not build anything, and do not edit the code.',
-          'Then say, in plain words, what you changed in the plan and why. When your reply ends, Relay builds the slice again from the new plan.',
-        ]
-          .filter(Boolean)
-          .join('\n\n'),
-      });
-      if (!sent.ok) {
-        return unavailable();
-      }
-      this.replanTurns.set(replanKey, sent.value.id);
-      // Unhold Lead's queue if a previous stop or restart left it held so the replan turn actually runs
-      sessions.continueQueue(lead);
-      return false;
-    }
-    if (turn.state === 'queued' || turn.state === 'running') {
-      if (turn.state === 'queued') {
-        if (!sessions.isLive(lead)) {
-          const resumed = await sessions.resume(lead).catch(() => undefined);
-          if (!resumed?.ok) {
-            return this.stopped ? false : unavailable();
-          }
-        }
-        sessions.continueQueue(lead);
-      }
-      return false;
-    }
-    const items = journal.listTurnItems(turn.id);
-    const said = items.filter((item) => item.kind === 'assistant_message').map((item) => String(item.payload.text ?? '')).join('');
-    const failedError = items.find((item) => item.kind === 'notice' && item.payload.noticeKind === 'turn_failed')?.payload.text;
-    const limitEnd =
-      turn.state === 'failed'
-        ? { state: 'failed' as const, stopReason: turn.stopReason ?? 'runner_error', error: typeof failedError === 'string' ? failedError : '' }
-        : { state: 'ended' as const, stopReason: turn.stopReason ?? 'end_turn' };
-    if (cutOffByUsage(limitEnd, said)) {
-      this.replanTurns.delete(replanKey);
-      const followUp = turns.find((candidate) => candidate.ordinal > turn.ordinal && (candidate.state === 'queued' || candidate.state === 'running'));
-      if (followUp) {
-        this.replanTurns.set(replanKey, followUp.id);
-        return false;
-      }
-      return this.holdForUsage(at, leadSession.agentName, lead);
-    }
-    if (turn.state !== 'ended') {
-      return unavailable();
-    }
-    this.replanTurns.delete(replanKey);
-    await sessions.settled(lead);
-    this.at('replanned', at.sliceId);
-    this.add(at, 'replan', { step: 'done', why: asked.data.why });
-    this.add(at, 'state', { to: 'building', why: 'replanned' });
-    return true;
+    return askReplan(this, at, why);
   }
 
   // ---- Checking ------------------------------------------------------------------------------------
@@ -1108,6 +826,3 @@ const acceptanceOf = (file: string): string[] => {
     .slice(0, 30);
 };
 
-const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
-/** How long an agent may be in the middle of a reply with nothing written in its chat (longer than any one command of an agent's may run, and than the tests Relay runs itself). */
-const SILENT_MS = 30 * 60_000;

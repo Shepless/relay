@@ -98,6 +98,10 @@ export interface PipelineHost {
   readonly deps: PipelineDeps;
   readonly log: SliceLog;
   readonly stopped: boolean;
+  readonly idleSince: Map<string, number>;
+  readonly askedSince: Map<string, number>;
+  readonly quietSince: Map<string, { mark: string; since: number }>;
+  readonly replanTurns: Map<string, string>;
   readonly triedAt: Map<string, number>;
   readonly triedRoutes: Map<string, { runner: string; model?: string }[]>;
   advance(sliceId: string): Promise<void>;
