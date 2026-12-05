@@ -8,7 +8,7 @@ import type { RoadmapActions } from '../next/Roadmap';
 import { InsideRelay, PageTitle } from '../inside';
 import { ListDetail, Tabs } from '../kit';
 import { Board, type BoardActions } from '../shell/Board';
-import { MilestonePage } from '../shell/Milestone';
+import { MilestonePage, reportUrl } from '../shell/Milestone';
 import type { SliceEntry } from '../shell/model';
 import { useIsMobile } from '../shell/useIsMobile';
 import { useView } from '../views';
@@ -17,6 +17,7 @@ import { InvestigationDrawer } from './InvestigationDrawer';
 import { MilestoneItems, type ItemsView, type MilestoneItemsProps } from './MilestoneItems';
 import { MilestoneList, defaultMilestone } from './MilestoneList';
 import type { RoadmapFilter } from './standing';
+import { useTotals } from './useTotals';
 import { traceView } from './useTrace';
 
 /** The page's two tabs; each is a route of its own (`/p/:id/roadmap`, `/p/:id/board`). */
@@ -124,6 +125,8 @@ function MilestonesTab({ projectId, milestoneId, milestones, entries, selectedSl
   const drawn = shown && (chosen || !mobile) ? shown : undefined;
   const traced = Boolean(bridge && projectRoot && drawn);
   const trace = useView<Trace>(bridge ?? NO_BRIDGE, traced && drawn ? traceView(projectRoot as string, drawn.id) : 'none');
+  // (its costs from the Efficiency report and the trace, both views of their own: the Roadmap adds nothing up)
+  const totals = useTotals(bridge, drawn?.id, trace);
   const own = drawn ? entries.filter((entry) => entry.milestone.id === drawn.id) : [];
   // (the address's question opens its drawer; Shell leaves it out while one of its own drawers is open)
   const asked = named && investigation !== undefined ? trace?.investigations.find((one) => one.n === investigation) : undefined;
@@ -166,7 +169,7 @@ function MilestonesTab({ projectId, milestoneId, milestones, entries, selectedSl
     >
       {drawn && items ? (
         <div className="rp-milestone">
-          <MilestonePage milestone={drawn} entries={own} actions={actions} more={more}>
+          <MilestonePage milestone={drawn} entries={own} actions={actions} more={more} totals={totals} report={reportUrl(projectId, drawn.id)}>
             {traced ? (
               <ItemsAndDecisions trace={trace} items={items} decision={named ? decision : undefined} onInvestigation={onInvestigation} />
             ) : (

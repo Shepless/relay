@@ -1,15 +1,19 @@
-import type { ReactNode } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
+import { useInRouterContext, useNavigate } from 'react-router';
 import { milestoneProgress, milestoneStanding } from '../../../src/shared/needs';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { Markdown } from '../Markdown';
 import { useClock } from '../ui';
-import { Button } from '../Button';
+import { Button, buttonClass } from '../Button';
+import { tokenCount } from '../efficiency/SliceUsage';
+import type { Totals } from '../roadmap/useTotals';
 import type { PlanActions } from '../cockpit/Plan';
 import type { RoadmapActions } from '../next/Roadmap';
 import { Dot, FailureCard } from './Slices';
 import { About, Bar, BarActions, Code, Disclosure, KeyValue } from '../kit';
 import { ActionBar } from '../inside';
 import { agoOf, tagOf, type SliceEntry } from './model';
+import { urlForRoute } from './routes';
 
 /**
  * A milestone's release on its page (docs/plans/relay-core.md, rule 7): ready, with what will run and its notes, and
@@ -96,18 +100,67 @@ export function ReleaseBox({ milestone, more, now }: { milestone: PlanMilestone;
   );
 }
 
+/** Where a milestone's report is: Efficiency › Reports for its project, with it chosen. */
+export const reportUrl = (projectId: string, milestoneId: string): string =>
+  urlForRoute({ kind: 'efficiency', tab: 'reports', scope: projectId, report: { projectId, milestoneId } });
+
+const REPORT_TITLE = "Opens this milestone's report on the Efficiency page";
+
+/** "Report ›": a link to the report, followed inside the app's router (outside one, as a plain link). */
+function ReportLink({ to }: { to: string }) {
+  return useInRouterContext() ? <RoutedReportLink to={to} /> : <a className={buttonClass('quiet', 'sm')} href={to} title={REPORT_TITLE}>Report ›</a>;
+}
+
+function RoutedReportLink({ to }: { to: string }) {
+  const navigate = useNavigate();
+  const follow = (event: MouseEvent) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+      return;
+    }
+    event.preventDefault();
+    navigate(to);
+  };
+  return (
+    <a className={buttonClass('quiet', 'sm')} href={to} title={REPORT_TITLE} onClick={follow}>
+      Report ›
+    </a>
+  );
+}
+
+/** "n of m merged · 9.4M tokens on slices · ◇ 1.3M on questions  Report ›": a part with no records is left out.
+ * With no cost figure there is no "Report ›" either: the link is part of the tokens, as the plan says, so it is left out on purpose. */
+export function TotalsLine({ done, of, totals, report }: { done: number; of: number; totals?: Totals; report?: string }) {
+  const parts = [`${done} of ${of} merged`];
+  if (totals && totals.slices !== null) {
+    parts.push(`${tokenCount(totals.slices)} tokens on slices`);
+  }
+  if (totals && totals.questions !== null) {
+    parts.push(`◇ ${tokenCount(totals.questions)} on questions`);
+  }
+  return (
+    <span>
+      {parts.join(' · ')}
+      {report && parts.length > 1 ? <> <ReportLink to={report} /></> : null}
+    </span>
+  );
+}
+
 /**
  * A milestone, as the right pane of the Roadmap page (the one place a milestone is shown): what it is for, how far it
  * is, what is asked of the owner (plan, release, or fix), the Roadmap's items for it (`children`), and a closed More
  * details disclosure. Its buttons go to the page bar.
  */
-export function MilestonePage({ milestone, entries, actions, more, now: given, children }: {
+export function MilestonePage({ milestone, entries, actions, more, now: given, totals, report, children }: {
   milestone: PlanMilestone;
   entries: SliceEntry[];
   actions: Pick<PlanActions, 'planMilestone' | 'openChat' | 'build'>;
   more: RoadmapActions;
   /** The time now; left out, the shared clock's (`useClock`). */
   now?: number;
+  /** What its slices and questions have cost; left out, only the merged count shows. */
+  totals?: Totals;
+  /** Its report's address (`reportUrl`), linked from the costs. */
+  report?: string;
   /** The Roadmap page's items for this milestone. */
   children?: ReactNode;
 }) {
@@ -152,9 +205,7 @@ export function MilestonePage({ milestone, entries, actions, more, now: given, c
       {entries.length ? (
         <div className="k-meter ms-meter">
           <Bar value={done} of={entries.length} says={`${done} of ${entries.length} merged`} />
-          <span>
-            {done} of {entries.length} merged
-          </span>
+          <TotalsLine done={done} of={entries.length} totals={totals} report={report} />
         </div>
       ) : null}
       {/* (its release, the last step: ready for the owner's go, released, or what went wrong) */}
