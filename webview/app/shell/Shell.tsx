@@ -35,6 +35,7 @@ import { AddingPage } from './Adding';
 import { addingShown } from '../../../src/shared/adding';
 import type { AddingAction } from '../../../src/shared/contracts/adding';
 import { feedOf, inboxActs, roadmapActs, sliceActs } from './acts';
+import { EfficiencyPage } from '../efficiency/EfficiencyPage';
 import { AllHome } from './AllHome';
 import { ProjectSwitch, switchKey } from './ProjectSwitch';
 import { bridgeTo, initialsOf, projectsApi, useProjects } from '../projects';
@@ -1535,7 +1536,8 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     (hasList && !narrow) ||
     (isProject && route.section === 'chat') ||
     (isProject && route.section === 'terminal') ||
-    (route.kind === 'agents' && route.agents.view === 'map');
+    (route.kind === 'agents' && route.agents.view === 'map') ||
+    route.kind === 'efficiency';
   const centreClass = `rl-centre${fills ? ' rl-centre-fill' : ''}${showAdding ? ' add-centre' : ''}`;
   const said = feedback.said ?? plan.said ?? setup.said;
   const toast = <Toast said={said} others={[feedback.said, plan.said, setup.said]} onClose={feedback.clear} />;
@@ -1610,6 +1612,13 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
           onClick={() => navigateToSection('terminal')}
         />
       ) : null}
+      <RailButton
+        sectionId="efficiency"
+        icon="efficiency"
+        label="Efficiency"
+        current={route.kind === 'efficiency'}
+        onClick={() => navigateToSection('efficiency')}
+      />
       <RailButton
         sectionId="settings"
         icon="settings"
@@ -1746,6 +1755,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
           />
           <Route path="/agents/*" element={renderAgentMiddle()} />
           <Route path="/subscriptions/*" element={renderSubMiddle()} />
+          <Route path="/efficiency/*" element={<EfficiencyPage route={route.kind === 'efficiency' ? route : { kind: 'efficiency', tab: 'trends', scope: 'all' }} projects={projects?.projects} bridge={bridge} onRoute={navigateToRoute} />} />
           <Route
             path="/settings/*"
             element={
@@ -1984,6 +1994,11 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
                       <span className="sf-sheet-chev" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.chev}</svg></span>
                     </button>
                   ) : null}
+                  <button type="button" className="sf-sheet-row" onClick={() => (setMobileSheet(null), navigateToSection('efficiency'))}>
+                    <span className="sf-sheet-ic" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.efficiency}</svg></span>
+                    <span className="sf-sheet-t"><b>Efficiency</b></span>
+                    <span className="sf-sheet-chev" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.chev}</svg></span>
+                  </button>
                   <button type="button" className="sf-sheet-row" onClick={() => (setMobileSheet(null), navigateToSection('settings'))}>
                     <span className="sf-sheet-ic" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.settings}</svg></span>
                     <span className="sf-sheet-t"><b>Settings</b></span>

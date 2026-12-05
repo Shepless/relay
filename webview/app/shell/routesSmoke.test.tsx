@@ -37,6 +37,8 @@ const PAGES = [
   '/agents/Lead',
   '/agents/map',
   '/subscriptions',
+  '/efficiency',
+  '/efficiency/reports/all',
   '/settings/general',
   '/settings/notifications',
   '/settings/server',
@@ -181,6 +183,28 @@ suite('Route and navigation smoke: every page and overlay opens and goes Back cl
       assertNoErrors(`?${overlay.name}`);
     });
   }
+
+  test('the rail has Efficiency, which opens its page (eff-rail)', async () => {
+    await mount('/all');
+    const rail = dom.container.findAll((node) => node.tagName === 'BUTTON' && /^Efficiency$/.test(node.getAttribute('aria-label') ?? node.textContent))[0];
+    assert.ok(rail, 'the rail shows Efficiency');
+    await step(() => click(rail));
+    assert.equal(here(), '/efficiency');
+    assertNoErrors('/efficiency');
+  });
+
+  test('under 900px Efficiency is a row of the More sheet, which opens its page (eff-rail)', async () => {
+    dom.win.innerWidth = 390;
+    await mount('/all');
+    const more = dom.container.findAll((node) => node.tagName === 'BUTTON' && node.getAttribute('aria-expanded') !== null && /More/.test(node.textContent))[0];
+    assert.ok(more, 'the dock has More');
+    await step(() => click(more));
+    const row = dom.container.ownerDocument.findAll((node) => node.tagName === 'BUTTON' && node.className === 'sf-sheet-row' && /^Efficiency$/.test(node.textContent))[0];
+    assert.ok(row, 'the More sheet has an Efficiency row');
+    await step(() => click(row));
+    assert.equal(here(), '/efficiency');
+    assertNoErrors('/efficiency on a phone');
+  });
 
   test('?need opens from a Needs card, ✕ closes it back to Needs, and Back/Forward reopen and close it (overlays-and-back)', async () => {
     const page = `/p/${PROJECT}/needs`;

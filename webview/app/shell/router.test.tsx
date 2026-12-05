@@ -824,7 +824,7 @@ suite('Shell React Router navigation, rail reorganization, drawers, and fallback
     const topLabels = railButtonsIn('project').map((b) => b.findAll((c) => c.className === 'rl-rb-l')[0]?.textContent);
     const bottomLabels = railButtonsIn('global').map((b) => b.findAll((c) => c.className === 'rl-rb-l')[0]?.textContent);
     assert.deepEqual(topLabels, ['Lead', 'App Preview', 'Roadmap', 'Board', 'Knowledge', 'Git', 'Project Settings']);
-    assert.deepEqual(bottomLabels, ['Agents', 'Subscriptions', 'Terminal', 'Settings']);
+    assert.deepEqual(bottomLabels, ['Agents', 'Subscriptions', 'Terminal', 'Efficiency', 'Settings']);
     assert.equal(railButtonByLabel('Lead').getAttribute('aria-current'), 'page');
     assert.equal(dom.doc.title, 'Lead · Demo · Relay');
 
