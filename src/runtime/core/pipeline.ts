@@ -6,6 +6,7 @@ import type { SliceRecord } from '../../shared/contracts/slices';
 import type { Worktree } from '../../shared/contracts/worktrees';
 import type { Changes } from '../changes/Changes';
 import type { Checks } from '../checks/Checks';
+import { oversized, rulesOf, sizeBrief } from '../checks/fileSizes';
 import type { GitRunner } from '../git/Git';
 import type { Orchestrator, ReportedProof } from '../orchestration/Orchestrator';
 import { recordPath } from '../records';
@@ -1216,10 +1217,11 @@ export class Pipeline {
   private buildBrief(at: At, reason: BuildReason, clash: string[] = []): string {
     const { begun, events, project } = at;
     const test = this.deps.newCore.testCommand(project);
+    const sizes = sizeBrief(rulesOf(project, at.copy?.path ?? project));
     const tests =
       test && test !== 'none'
-        ? `Relay runs the project's full test suite itself (\`${test}\`) on exactly what you leave in this folder, as soon as your reply ends. Do not run the whole suite yourself; before ending your turn, run fast targeted checks for the area you modified (type-check, lint, and the specific test files you touched or added).`
-        : 'This project has no tests Relay can run. Before ending your turn, run fast targeted checks (type-check, lint, and whatever tests or commands prove the area you modified).';
+        ? `Relay runs the project's full test suite itself (\`${test}\`) on exactly what you leave in this folder, as soon as your reply ends. Do not run the whole suite yourself; before ending your turn, run fast targeted checks for the area you modified (type-check, lint, and the specific test files you touched or added). ${sizes}`
+        : `This project has no tests Relay can run. Before ending your turn, run fast targeted checks (type-check, lint, and whatever tests or commands prove the area you modified). ${sizes}`;
     const where = `The slice's plan, as it is now, is at ${recordPath(project, begun.data.specPath)}. Read it there.`;
     const lanes = begun.data.lanes.length ? `You may change files only under: ${begun.data.lanes.join(', ')}.` : '';
     const doesNow = 'If you call report_done, give doesNow: one plain sentence for the owner on what the project does now ("Each note has a Delete button, and Undo brings it back for 8 seconds"). Say what it does, not what you did.';
@@ -1574,7 +1576,12 @@ export class Pipeline {
         this.add(at, 'note', { text: `packages changed: ${packages.how === 'installed' ? `installed in ${(packages.ms / 1000).toFixed(1)} s` : `${packages.how} in ${(packages.ms / 1000).toFixed(1)} s`}` });
       }
       const command = newCore.testCommand(project);
+      // (files left too big fail like a test, in the same run's event: `fileSizes`)
+      const sizes = await this.sizesOf(at);
       if (!command || command === 'none') {
+        if (sizes.length) {
+          return this.testsFailed(at, this.add(at, 'test', withSizes({ command: 'file size', exit: 0, stamp }, sizes)));
+        }
         this.add(at, 'test', { command: '', exit: 0, stamp, none: true });
       } else {
         const copyPath = at.copy.path;
@@ -1586,6 +1593,9 @@ export class Pipeline {
         }
         this.at('tests_ran', at.sliceId);
         if (ran.kind === 'none') {
+          if (sizes.length) {
+            return this.testsFailed(at, this.add(at, 'test', withSizes({ command: 'file size', exit: 0, stamp }, sizes)));
+          }
           this.add(at, 'test', { command, exit: 0, stamp, none: true });
         } else if (ran.kind !== 'ran') {
           return ran.kind === 'refused' ? this.askOwner(at, `Relay is not allowed to run this project's tests (\`${command}\`), so "${at.begun.data.title}" cannot be proven. Allow the tests in Settings, then try it again; or stop it.`, ['Tried to run the tests: not allowed.']) : this.holdToRetry(at, 'Relay could not take stock of the files in its copy to test them.');
@@ -1601,7 +1611,8 @@ export class Pipeline {
             testedBase = (mergeBase?.code === 0 ? mergeBase.stdout.trim() : '') || at.begun.data.base || at.copy.baseCommit;
           }
           // (what failed is found in the whole output, not its end: the failing tests by name, where each failed, and the file of all of it)
-          const test = this.add(at, 'test', { command: check.command, exit: check.exitCode ?? null, stamp: check.treeStamp || stamp, ...(testedBase ? { base: testedBase } : {}), ...(rerun ? { rerun: true } : {}), ...(check.state === 'not_started' ? { cannotStart: true } : {}), passed: check.passCount, failed: check.failCount, ...(check.state === 'passed' ? {} : { tail: ran.report, ...(ran.failures.length ? { failures: ran.failures.slice(0, 50) } : {}), ...(ran.output ? { output: ran.output } : {}) }) });
+          const data: LogData['test'] = { command: check.command, exit: check.exitCode ?? null, stamp: check.treeStamp || stamp, ...(testedBase ? { base: testedBase } : {}), ...(rerun ? { rerun: true } : {}), ...(check.state === 'not_started' ? { cannotStart: true } : {}), passed: check.passCount, failed: check.failCount, ...(check.state === 'passed' ? {} : { tail: ran.report, ...(ran.failures.length ? { failures: ran.failures.slice(0, 50) } : {}), ...(ran.output ? { output: ran.output } : {}) }) };
+          const test = this.add(at, 'test', check.state === 'not_started' ? data : withSizes(data, sizes));
           if (check.state === 'not_started') {
             // The command never ran the tests: the recipe's fault, not the slice's (rule 4). Never looked for again from here
             void newCore.runBaseline(project).catch(() => undefined);
@@ -1626,7 +1637,7 @@ export class Pipeline {
             }
             return this.holdForBaseline(at, `The project's tests could not be run in its copy: \`${check.command}\` could not start.`);
           }
-          if (check.state !== 'passed') {
+          if (check.state !== 'passed' || test.data.exit !== 0) {
             return rerun ? this.rerunFailed(at) : this.testsFailed(at, test);
           }
           if (rerun) {
@@ -1644,6 +1655,15 @@ export class Pipeline {
       this.add(at, 'approved', { why: 'fixes_made' });
     }
     return true;
+  }
+
+  /** What is wrong with the sizes of the files its copy changed (`fileSizes`); nothing when its diff cannot be had. */
+  private async sizesOf(at: At): Promise<string[]> {
+    const diff = at.copy && this.deps.worktrees ? await this.deps.worktrees.diff(at.copy.id) : undefined;
+    if (!at.copy || !diff?.ok) {
+      return [];
+    }
+    return oversized({ cwd: at.copy.path, files: diff.value, rules: rulesOf(at.project, at.copy.path) });
   }
 
   /** The tests run again on the same files failed again: not a flaky test. When the rerun followed a builder `reported_failed` report, hold immediately with its explanation; otherwise send back to the builder by name once more. */
@@ -2221,6 +2241,13 @@ const USAGE_BACK = 'usage is back';
 const USAGE_WAITS = 10;
 /** Times the test command may fail to start in a slice's copy, while it starts on the project, before Relay asks. */
 const BASELINE_TRIES = 3;
+
+/** A run of the tests with the files left too big folded in: it fails, and each file is named among what failed. */
+const withSizes = (data: LogData['test'], sizes: string[]): LogData['test'] =>
+  sizes.length
+    ? { ...data, exit: data.exit === 0 ? 1 : data.exit, failed: (data.failed ?? 0) + sizes.length, failures: [...(data.failures ?? []), ...sizes.map((line) => line.replace(/ has \d+ lines.*$/, ''))], tail: [data.tail, sizes.join('\n')].filter(Boolean).join('\n\n') }
+    : data;
+
 /** The events since a slice last waited out a usage limit (all of them when it never did): what went before is not counted against its agents. */
 const sinceUsage = (events: LogEvent[]): LogEvent[] => {
   let from = 0;
