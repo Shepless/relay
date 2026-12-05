@@ -1,7 +1,6 @@
 import { isOpen } from '../activity';
-import { contentsKey, packKnowledge, type TaskKnowledge } from './knowledge';
 import type { Item, Session, Turn } from '../../shared/contracts/journal';
-import type { Dispatch, Gate, Message, MessageType, Run, Task } from '../../shared/contracts/orchestration';
+import type { Dispatch, Gate, Message, Run, Task } from '../../shared/contracts/orchestration';
 import type { VerdictFinding } from '../../shared/findingKinds';
 import { cutOffByUsage } from '../sessions/limits';
 import type { OwnAnswer, SessionRoute, TurnEnded } from '../sessions/SessionManager';
@@ -9,10 +8,11 @@ import { ok, refuse, type Outcome } from '../store/StoreCore';
 import { DISPATCH_TRANSITIONS, RUN_TRANSITIONS, TASK_TRANSITIONS, isTerminal } from '../store/transitions';
 import type { Tier } from '../review/risk';
 import type { WorktreeChoice } from '../worktrees/RunFolders';
-import { WAKES, type CoreStep, type OrchestratorDeps, type OrchestratorLimits, type Reply, type TaskEvent, type Verdict } from './orchestratorTypes';
+import { type CoreStep, type OrchestratorDeps, type OrchestratorLimits, type Reply, type TaskEvent, type Verdict } from './orchestratorTypes';
 import { recover, restartUnconfirmed } from './orchestratorRecover';
 import { hasAgent, inItsCopy, lookOnlyTask, mayGive, notifyCoordinator, runCreate, runFinish, startTask, taskCreate, triesFor } from './orchestratorRuns';
 import { launch, reportDone, workerRead, workerStart, workerStop } from './orchestratorWorkers';
+import { ask, deliver, deliverPending, inbox, readyTasks, reply, runOfWorker, send, sendMail, status, tellChat, wake } from './orchestratorMail';
 
 export type { CoreStep, OrchestratorDeps, OrchestratorHost, OrchestratorLimits, ReportedProof, TaskEvent, Verdict } from './orchestratorTypes';
 
@@ -40,7 +40,7 @@ export class Orchestrator {
   constructor(readonly deps: OrchestratorDeps) {
     this.limits = { maxDepth: deps.limits?.maxDepth ?? 2, maxParallel: deps.limits?.maxParallel ?? 4 };
     deps.sessions.onTurnEnded((ended) => this.later(this.turnEnded(ended)));
-    deps.sessions.onOpened((session) => this.later(this.deliverPending(session.id)));
+    deps.sessions.onOpened((session) => this.later(deliverPending(this, session.id)));
     deps.sessions.onRuntimeAnswer((sessionId, question, answer) => this.userAnswered(sessionId, question, 'optionId' in answer ? answer.optionId : 'text' in answer ? answer.text : undefined));
     deps.sessions.onOwnAnswers((sessionId, answers) => this.ownAnswered(sessionId, answers));
   }
@@ -151,60 +151,30 @@ export class Orchestrator {
     return workerRead(this, caller, input);
   }
 
-  // Mail
+  // Mail (orchestratorMail)
 
-  /** A worker's question to its coordinator. Returns at once; the answer arrives as mail. */
   ask(caller: string, input: { question: string }): Reply {
-    const found = this.dispatchOf(caller);
-    if (!found) {
-      return refuse('conflict', 'you are not working on a dispatch; use ask_user to ask the user');
-    }
-    const message = this.send({ runId: found.run.id, from: caller, to: found.run.coordinatorSessionId, type: 'question', subject: `Question about: ${found.task.title}`, body: input.question, payload: { taskId: found.task.id, dispatchId: found.dispatch.id } });
-    return ok({ messageId: message.id, next: 'Asked. End your turn; the answer will arrive as a new message.' });
+    return ask(this, caller, input);
   }
 
-  /** A short progress note to the coordinator. It does not start a turn there. */
-  /** The job a worker's current task belongs to, when it is working on one. */
   runOfWorker(caller: string): string | undefined {
-    return this.dispatchOf(caller)?.run.id;
+    return runOfWorker(this, caller);
   }
 
   status(caller: string, input: { text: string }): Reply {
-    const found = this.dispatchOf(caller);
-    if (!found) {
-      return refuse('conflict', 'you are not working on a dispatch');
-    }
-    this.send({ runId: found.run.id, from: caller, to: found.run.coordinatorSessionId, type: 'status', subject: `Status: ${found.task.title}`, body: input.text, payload: { taskId: found.task.id, dispatchId: found.dispatch.id } });
-    return ok({ next: 'Noted. Carry on.' });
+    return status(this, caller, input);
   }
 
-  /** A message to a worker of yours (by dispatch id) or, from a worker, to the coordinator. */
   sendMail(caller: string, input: { to: string; subject: string; body: string }): Reply {
-    const target = this.resolveRecipient(caller, input.to);
-    if (!target) {
-      return refuse('not_found', `${input.to} is not someone you can write to: use a dispatch id of one of your workers, or "coordinator"`);
-    }
-    const message = this.send({ runId: target.runId, from: caller, to: target.sessionId, type: 'answer', subject: input.subject, body: input.body, payload: target.payload });
-    return ok({ messageId: message.id });
+    return sendMail(this, caller, input);
   }
 
-  /** An answer to a message, sent to whoever wrote it. */
   reply(caller: string, input: { messageId: string; body: string }): Reply {
-    const original = this.deps.store.getMessage(input.messageId);
-    if (!original || original.to !== caller) {
-      return refuse('not_found', `message ${input.messageId} was not sent to you`);
-    }
-    const message = this.send({ runId: original.runId, from: caller, to: original.from, type: 'answer', subject: `Re: ${original.subject}`, body: input.body, payload: original.payload, threadId: original.threadId ?? original.id });
-    return ok({ messageId: message.id });
+    return reply(this, caller, input);
   }
 
-  /** The caller's unread mail, marked read by this call. */
   inbox(caller: string): Reply {
-    const unread = this.deps.store.inbox(caller, { unreadOnly: true });
-    for (const message of unread) {
-      this.deps.store.markMessageRead(message.id);
-    }
-    return ok({ messages: unread.map((message) => ({ id: message.id, type: message.type, from: this.nameOf(message.from), subject: message.subject, body: message.body, ...(message.payload ?? {}) })) });
+    return inbox(this, caller);
   }
 
   // Gates
@@ -290,7 +260,7 @@ export class Orchestrator {
       }
     }
     // (an agent's own question does not come here: its answers are told together, see `ownAnswered`)
-    this.later(this.wake(sessionId, `The user answered "${String(question.payload.title ?? '')}":\n\n${answer}`, 'user'));
+    this.later(wake(this, sessionId, `The user answered "${String(question.payload.title ?? '')}":\n\n${answer}`, 'user'));
   }
 
   /**
@@ -310,14 +280,15 @@ export class Orchestrator {
     };
     const [only] = answers;
     if (answers.length === 1 && only.answer !== undefined) {
-      this.later(this.wake(sessionId, `The user answered "${title(only)}":\n\n${answerText(only)}`, 'user', undefined, allFiles.length ? allFiles : undefined));
+      this.later(wake(this, sessionId, `The user answered "${title(only)}":\n\n${answerText(only)}`, 'user', undefined, allFiles.length ? allFiles : undefined));
       return;
     }
     const given = answers.filter((entry) => entry.answer !== undefined).length;
     const parts = answers.map((entry, index) => `${index + 1}. "${title(entry)}"\n${entry.answer !== undefined ? `Answer: ${answerText(entry)}` : 'Skipped: the user gave no answer to this one. Do not take an answer for granted; ask it again only if you cannot go on without it.'}`);
     const lead = answers.length === 1 ? 'The user skipped your question, without answering it:' : given ? `The user answered your ${answers.length} questions together${given < answers.length ? ` (${given} answered, ${answers.length - given} skipped)` : ''}:` : `The user skipped all ${answers.length} of your questions, without answering them:`;
     this.later(
-      this.wake(
+      wake(
+        this,
         sessionId,
         `${lead}\n\n${parts.join('\n\n')}`,
         'user',
@@ -452,7 +423,7 @@ export class Orchestrator {
         // The user stopped the worker: recorded as a stop, with the clean-up a stop gets
         await this.stopDispatch(dispatch.id, { closeSession: false, taskTo: 'ready' });
         if (observed) {
-          return this.deliverPending(session.id);
+          return deliverPending(this, session.id);
         }
         this.send({ runId: run.id, from: 'relay', to: run.coordinatorSessionId, type: 'escalation', subject: `${dispatch.agentName} was stopped by the user: ${task.title}`, body: 'The user stopped this worker. The task is ready again; start it again only if the user wants that.', payload: { ...about, reason: 'stopped_by_user' } });
       } else if (turn.state === 'failed' || session.state === 'failed') {
@@ -468,13 +439,13 @@ export class Orchestrator {
         const failedText = items.find((item) => item.kind === 'notice' && item.payload.noticeKind === 'turn_failed')?.payload.text;
         const limitCut = turn.state === 'failed' && cutOffByUsage({ state: 'failed', stopReason: turn.stopReason ?? 'runner_error', error: typeof failedText === 'string' ? failedText : '' }, said);
         if (limitCut && this.coreStep(task.id)) {
-          return this.deliverPending(session.id);
+          return deliverPending(this, session.id);
         }
         const reason = limitCut ? 'out_of_usage' : (turn.stopReason ?? 'turn_failed');
         store.setDispatchState(dispatch.id, 'failed', { lastError: reason });
         store.setTaskState(task.id, 'failed', { result: { reason, dispatchId: dispatch.id } });
         if (this.notify(task.id, { kind: 'ended', reason }) || this.coreStep(task.id)) {
-          return this.deliverPending(session.id);
+          return deliverPending(this, session.id);
         }
         this.send({ runId: run.id, from: 'relay', to: run.coordinatorSessionId, type: 'escalation', subject: `${dispatch.agentName} failed: ${task.title}`, body: `The worker's turn failed (${reason}) before it reported. The task is recorded as failed.`, payload: { ...about, reason } });
       } else if (this.coreStep(task.id) && !this.isWaiting(session.id, dispatch)) {
@@ -493,7 +464,7 @@ export class Orchestrator {
           });
           if (sent.ok) {
             this.deps.log.info('dispatch.nudged', { dispatchId: dispatch.id, taskId: task.id });
-            return this.deliverPending(session.id);
+            return deliverPending(this, session.id);
           }
         }
         // A procedure's worker that ends without reporting has failed its step: the procedure is told, the dispatch closed
@@ -508,7 +479,7 @@ export class Orchestrator {
         }
       }
     }
-    await this.deliverPending(session.id);
+    await deliverPending(this, session.id);
   }
 
   /** The pipeline's step a task is, when it is one. */
@@ -632,168 +603,24 @@ export class Orchestrator {
     return !!mine && journal.openQuestions(run.coordinatorSessionId).some((item) => item.createdAt >= mine.createdAt);
   }
 
-  // Delivery
+  // Delivery (orchestratorMail)
 
-  send(input: { runId: string; from: string; to: string; type: MessageType; subject: string; body: string; payload?: Record<string, unknown> | null; threadId?: string | null }): Message {
-    const message = this.deps.store.sendMessage(input);
-    this.deps.log.info('mail.sent', { runId: input.runId, messageId: message.id, type: input.type, from: input.from, to: input.to });
-    this.later(this.deliver(message));
-    return message;
+  send(input: Parameters<typeof send>[1]): Message {
+    return send(this, input);
   }
 
-  /** Hands a message to its recipient's session as a turn, now or when the running turn ends. */
-  async deliver(message: Message): Promise<void> {
-    const { store, sessions, journal } = this.deps;
-    if (!WAKES.has(message.type) || store.getMessage(message.id)?.deliveredAt) {
-      return;
-    }
-    const failDispatch = (reason: string) => {
-      if (message.type !== 'dispatch' || sessions.closing) {
-        return;
-      }
-      const dispatchId = typeof message.payload?.dispatchId === 'string' ? message.payload.dispatchId : undefined;
-      const taskId = typeof message.payload?.taskId === 'string' ? message.payload.taskId : undefined;
-      const dispatch = dispatchId ? store.getDispatch(dispatchId) : undefined;
-      const task = taskId ? store.getTask(taskId) : undefined;
-      if (!dispatch || !task || dispatch.state !== 'ready') {
-        return;
-      }
-      store.setDispatchState(dispatch.id, 'failed', { lastError: reason });
-      if (task.state === 'dispatched' || task.state === 'blocked') {
-        store.setTaskState(task.id, 'failed', { result: { reason, dispatchId: dispatch.id } });
-      }
-      this.deps.log.warn('dispatch.not_delivered', { dispatchId: dispatch.id, taskId: task.id, sessionId: message.to, reason });
-      if (this.notify(task.id, { kind: 'ended', reason })) {
-        return;
-      }
-      const run = store.getRun(task.runId);
-      if (run) {
-        this.send({
-          runId: run.id,
-          from: 'relay',
-          to: run.coordinatorSessionId,
-          type: 'escalation',
-          subject: `${dispatch.agentName} could not be sent its task`,
-          body: `The runner for ${dispatch.agentName} exited before task "${task.title}" could be delivered. Start it again with worker_start, or finish the run as failed.`,
-          payload: { taskId: task.id, dispatchId: dispatch.id, reason },
-        });
-      }
-    };
-    const recipient = journal.getSession(message.to);
-    if (!recipient) {
-      failDispatch('runner_exited');
-      return;
-    }
-    if (!sessions.isLive(recipient.id)) {
-      // Closed only for sitting idle: mail starts it again. So does mail for a worker that was waiting on an
-      // answer when the window closed (it still has its task). Closed otherwise: the mail waits for a resume.
-      const waitingWorker = message.type === 'answer' && store.listRuns().some((run) => run.state === 'active' && this.activeDispatches(run.id).some((dispatch) => dispatch.state === 'ready' && dispatch.sessionId === recipient.id));
-      if (!(sessions.wasRetired(recipient.id) || waitingWorker) || !(await sessions.resume(recipient.id)).ok) {
-        failDispatch('runner_exited');
-        return;
-      }
-    }
-    if (store.getMessage(message.id)?.deliveredAt) {
-      return;
-    }
-    const ids = ['runId', 'taskId', 'dispatchId', 'gateId'].flatMap((key) => {
-      const value = key === 'runId' ? message.runId : message.payload?.[key];
-      return typeof value === 'string' ? [`${key.replace('Id', '')}: ${value}`] : [];
-    });
-    const knowledge = message.type === 'dispatch' ? await this.knowledgeFor(recipient, message) : '';
-    if (store.getMessage(message.id)?.deliveredAt) {
-      return;
-    }
-    const text = [`[${message.type}] ${message.subject}`, ...ids, `message: ${message.id}`, '', message.body, ...(knowledge ? ['', knowledge] : [])].join('\n');
-    const sent = sessions.send(recipient.id, { source: message.type === 'dispatch' ? 'dispatch' : 'mail', text, from: this.nameOf(message.from) });
-    if (sent.ok) {
-      store.markMessageDelivered(message.id);
-      this.deps.log.info('mail.delivered', { messageId: message.id, to: recipient.id, turnId: sent.value.id });
-    } else {
-      failDispatch(sessions.isLive(recipient.id) ? 'dispatch_not_delivered' : 'runner_exited');
-    }
+  deliver(message: Message): Promise<void> {
+    return deliver(this, message);
   }
 
-  /**
-   * The knowledge a worker is given with a task: what the resolver found, less what this chat already
-   * has, inside its budget. What was given, and why, is recorded: against the chat (so nothing is sent
-   * twice) and on the chat itself (so its card can say "Knowledge: ingest (path rule)").
-   */
-  private async knowledgeFor(recipient: Session, message: Message): Promise<string> {
-    const { store, journal, log } = this.deps;
-    if (!this.deps.knowledgeForTask) {
-      return '';
-    }
-    const task = typeof message.payload?.taskId === 'string' ? store.getTask(message.payload.taskId) : undefined;
-    let offered: TaskKnowledge[] = [];
-    try {
-      // (found from the task's own words and the files it names; never allowed to hold a task up for long)
-      offered = await Promise.race([
-        this.deps.knowledgeForTask({ session: recipient, taskText: `${message.subject}\n\n${message.body}`, role: task?.role ?? 'build', folder: recipient.cwd ?? process.cwd() }),
-        new Promise<TaskKnowledge[]>((resolve) => setTimeout(() => resolve([]), 6000)),
-      ]);
-    } catch {
-      log.warn('knowledge.resolve_failed', { sessionId: recipient.id });
-    }
-    if (!offered.length) {
-      return '';
-    }
-    const delivered = store.listKnowledgeDeliveries(recipient.id);
-    const packed = packKnowledge(offered, new Map(delivered.map((entry) => [entry.packName, entry.packHash])), store.knowledgeCharacters(recipient.id));
-    for (const entry of packed.given.filter((candidate) => candidate.sent !== 'line')) {
-      store.recordKnowledgeDelivery({ sessionId: recipient.id, packName: entry.sent === 'contents' ? contentsKey(entry.name) : entry.name, packHash: entry.hash, characters: entry.characters });
-    }
-    // (asked for again and not sent again: counted, so what was saved can be shown)
-    for (const name of packed.alreadyHad) {
-      const hash = offered.find((pack) => pack.name === name)?.hash as string;
-      store.recordKnowledgeDelivery({ sessionId: recipient.id, packName: delivered.some((entry) => entry.packName === name && entry.packHash === hash) ? name : contentsKey(name), packHash: hash });
-    }
-    if (packed.given.length) {
-      const before = (journal.getSession(recipient.id)?.runner?.knowledge ?? []) as { name: string }[];
-      const now = packed.given.map((entry) => ({ name: entry.name, reason: entry.reason, sent: entry.sent }));
-      journal.setRunnerInfo(recipient.id, { runner: { ...(journal.getSession(recipient.id)?.runner ?? {}), knowledge: [...before.filter((old) => !now.some((entry) => entry.name === old.name)), ...now] } });
-    }
-    log.info('knowledge.given', { sessionId: recipient.id, packs: packed.given.length, characters: packed.given.reduce((sum, entry) => sum + entry.characters, 0), alreadyHad: packed.alreadyHad.length });
-    return packed.text;
-  }
-
-  private async deliverPending(sessionId: string): Promise<void> {
-    for (const message of this.deps.store.inbox(sessionId).filter((candidate) => !candidate.deliveredAt)) {
-      await this.deliver(message);
-    }
-  }
-
-  /** Tells a chat something from Relay, starting its next turn (what came of a card it put to the owner). Returns at once. */
   tellChat(sessionId: string, text: string): void {
-    this.later(this.wake(sessionId, text, 'Relay'));
-  }
-
-  /** Starts a turn in a session with a message that is not mail between agents (the user's answer to a card). */
-  private async wake(
-    sessionId: string,
-    text: string,
-    from: string,
-    answers?: { question: string; answer: string | null }[],
-    files?: { path: string; name: string; uploadId?: string; size?: number; sha256?: string }[],
-  ): Promise<void> {
-    const { sessions } = this.deps;
-    if (!sessions.isLive(sessionId) && !(sessions.wasRetired(sessionId) && (await sessions.resume(sessionId)).ok)) {
-      return;
-    }
-    sessions.send(sessionId, { source: 'system', text, from, ...(answers ? { answers } : {}), ...(files?.length ? { files } : {}) });
+    tellChat(this, sessionId, text);
   }
 
   // Lookups
 
-  /** Pending tasks whose dependencies are all completed become ready. */
   readyTasks(runId: string): void {
-    const tasks = this.deps.store.listTasks(runId);
-    const done = new Set(tasks.filter((task) => task.state === 'completed').map((task) => task.id));
-    for (const task of tasks) {
-      if (task.state === 'pending' && task.dependsOn.every((id) => done.has(id))) {
-        this.deps.store.setTaskState(task.id, 'ready');
-      }
-    }
+    readyTasks(this, runId);
   }
 
   /** The goes at tasks in a job that have not finished (unknown ones after a restart included: see `isOpen`). */
@@ -833,14 +660,14 @@ export class Orchestrator {
     return undefined;
   }
 
-  private dispatchOf(sessionId: string): { dispatch: Dispatch; task: Task; run: Run } | undefined {
+  dispatchOf(sessionId: string): { dispatch: Dispatch; task: Task; run: Run } | undefined {
     const dispatch = this.currentDispatch(sessionId);
     const task = dispatch && this.deps.store.getTask(dispatch.taskId);
     const run = task && this.deps.store.getRun(task.runId);
     return dispatch && task && run ? { dispatch, task, run } : undefined;
   }
 
-  private resolveRecipient(caller: string, to: string): { sessionId: string; runId: string; payload: Record<string, unknown> } | undefined {
+  resolveRecipient(caller: string, to: string): { sessionId: string; runId: string; payload: Record<string, unknown> } | undefined {
     if (to === 'coordinator') {
       const mine = this.dispatchOf(caller);
       return mine && { sessionId: mine.run.coordinatorSessionId, runId: mine.run.id, payload: { taskId: mine.task.id, dispatchId: mine.dispatch.id } };
@@ -863,7 +690,7 @@ export class Orchestrator {
     return depth;
   }
 
-  private nameOf(address: string): string {
+  nameOf(address: string): string {
     return this.deps.journal.getSession(address)?.agentName ?? (address === 'user' ? 'the user' : 'Relay');
   }
 }

@@ -76,7 +76,7 @@ export interface CoreStep {
 /** Mail of these types starts a turn in a session whose turn has ended. `status` only waits to be read. */
 export const WAKES: ReadonlySet<MessageType> = new Set(['dispatch', 'worker_done', 'question', 'answer', 'escalation', 'decision_gate']);
 
-/** The members of `Orchestrator` the functions moved out of it reach (orchestratorRecover, orchestratorRuns, orchestratorWorkers). */
+/** The members of `Orchestrator` the functions moved out of it reach (orchestratorRecover, orchestratorRuns, orchestratorWorkers, orchestratorMail). */
 export interface OrchestratorHost {
   readonly deps: OrchestratorDeps;
   later(work: Promise<unknown>): void;
@@ -99,4 +99,7 @@ export interface OrchestratorHost {
   workerStart(caller: string, input: { taskId: string; agent: string; worktree?: WorktreeChoice; sessionId?: string; byRelay?: boolean; whileMerging?: boolean }): Reply;
   mayGive(caller: string, agent: string): Outcome<true>;
   inItsCopy(run: Run): string;
+  dispatchOf(sessionId: string): { dispatch: Dispatch; task: Task; run: Run } | undefined;
+  resolveRecipient(caller: string, to: string): { sessionId: string; runId: string; payload: Record<string, unknown> } | undefined;
+  nameOf(address: string): string;
 }
