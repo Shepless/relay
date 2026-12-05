@@ -44,4 +44,11 @@ export interface WorktreesHost {
   headOf(folder: string): Promise<string>;
   diff(id: string): Promise<Outcome<FileChange[]>>;
   messageFor(folder: string, message: string): Promise<Outcome<string>>;
+  hookless(repoRoot: string): string[];
+  readonly syncHeads: Map<string, string>;
+  leaving: ((folder: string) => Promise<void>) | undefined;
+  ours(worktree: Worktree): boolean;
+  unmerged(id: string): Promise<{ files: string[]; commits: number; made: number } | undefined>;
+  hasUnmergedWork(id: string): Promise<boolean>;
+  preview(id: string): Promise<{ jobFiles: number; yours: { path: string; state: 'combines' | 'overlaps' | 'same' }[] } | undefined>;
 }
