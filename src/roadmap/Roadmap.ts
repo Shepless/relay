@@ -2,13 +2,24 @@ import * as fs from 'node:fs';
 import { git, gitText } from '../runtime/git/Git';
 import * as nodePath from 'node:path';
 
-import { parseFrontMatter } from '../utils/FrontMatter';
-import { fingerprint } from '../utils/Logger';
-import { parseList } from '../team/AgentDefinitions';
 import type { RunReceipt } from './Receipts';
 import { projectRelative, recordPath, recordsRoot } from '../runtime/records';
-import { withoutHeader, type PlanData, type PlanList, type PlanSpec } from '../shared/planData';
+import { withoutHeader, type PlanData, type PlanList } from '../shared/planData';
 import { storedPlanOf, type PlanFiles } from './PlanFiles';
+import { parseFrontMatter, posix } from './frontMatter';
+import {
+  milestoneStanding, type DerivedMilestoneStatus, type MilestoneRoadmap, type MilestoneState, type MilestoneStatus, type ProjectMilestone, type ProjectRoadmap,
+  type RoadmapOptions, type SliceEntry, type SliceState, type SliceStatus, type WorkspaceRoadmap,
+} from './roadmapTypes';
+import { parseMilestoneRoadmap, parseProjectRoadmap, slugOf } from './roadmapParse';
+import { CHECK_KIND_WORD, parseSliceSpec, specBodyHash, specFromStore, type AcceptanceItem, type CheckKind, type PlanTask, type SliceSpec } from './SliceSpec';
+
+// What moved to files of their own is still read from here.
+export { milestoneStanding };
+export type { DerivedMilestoneStatus, MilestoneRoadmap, MilestoneState, MilestoneStatus, ProjectMilestone, ProjectRoadmap, RoadmapOptions, SliceEntry, SliceState, SliceStatus, WorkspaceRoadmap };
+export { parseMilestoneRoadmap, parseProjectRoadmap };
+export { CHECK_KIND_WORD, parseSliceSpec, specBodyHash };
+export type { AcceptanceItem, CheckKind, PlanTask, SliceSpec };
 
 /**
  * A project's roadmap in three levels, all Markdown in its `.relay/`:
@@ -25,340 +36,15 @@ import { storedPlanOf, type PlanFiles } from './PlanFiles';
  * knows Relay's own repo: every path comes from the caller's workspace root.
  */
 
-export type MilestoneStatus = 'shipped' | 'active' | 'scoped' | 'horizon';
-export type SliceStatus = 'draft' | 'agreed' | 'drifted' | 'building' | 'verified' | 'shipped';
-export type DerivedMilestoneStatus = MilestoneStatus | 'verified';
 
-/** What a roadmap may say for a milestone's status, and what it means. */
-const STATUS_WORDS: Record<string, MilestoneStatus> = {
-  shipped: 'shipped', done: 'shipped', complete: 'shipped', completed: 'shipped',
-  active: 'active', now: 'active', current: 'active', 'in progress': 'active', building: 'active',
-  scoped: 'scoped', next: 'scoped', planned: 'scoped', 'up next': 'scoped',
-  horizon: 'horizon', later: 'horizon', someday: 'horizon', future: 'horizon',
-};
 
-/**
- * Where a milestone stands, in the words the Plan tab and the agents both use. It comes from what
- * is true of its slices first; what the roadmap says of it only matters while it has no slices.
- */
-export function milestoneStanding(m: Pick<MilestoneState, 'slices' | 'totalSlices' | 'shippedOrVerifiedCount'> & { status?: MilestoneStatus }): { label: string; tone: 'done' | 'working' | 'waiting' | 'idle'; hint: string } {
-  if (m.totalSlices) {
-    if (m.shippedOrVerifiedCount >= m.totalSlices) { return { label: 'Done', tone: 'done', hint: 'Every slice is built and checked.' }; }
-    if (m.slices.some(s => s.status === 'building')) { return { label: 'Being built', tone: 'working', hint: 'Agents are building a slice of it now.' }; }
-    if (m.shippedOrVerifiedCount > 0) { return { label: 'In progress', tone: 'working', hint: 'Some slices are done. Build the next one.' }; }
-    return { label: 'Ready to build', tone: 'waiting', hint: 'Its slices are written. Build the first one.' };
-  }
-  if (m.status === 'shipped') { return { label: 'Done', tone: 'done', hint: 'The roadmap says this is finished.' }; }
-  if (m.status === 'horizon') { return { label: 'Later', tone: 'idle', hint: 'Kept for later. It has no slices yet; plan it when you want to start.' }; }
-  if (m.status === 'scoped') { return { label: 'Up next', tone: 'idle', hint: 'Next in line. It has no slices yet; plan it when you want to start.' }; }
-  return { label: 'Needs planning', tone: 'waiting', hint: 'It has not been broken into slices yet. Plan it to get slices that can be built.' };
-}
 
-export interface ProjectMilestone {
-  id: string;
-  title: string;
-  status?: MilestoneStatus;
-  /** The milestone's own roadmap, relative to the workspace root. */
-  subRoadmap?: string;
-  meta: Record<string, string>;
-  summary: string[];
-  line: number;
-}
 
-export interface ProjectRoadmap { file: string; title: string; updated?: string; milestones: ProjectMilestone[]; errors: string[] }
 
-export interface SliceEntry {
-  /** As written on the line, relative to the milestone's folder. */
-  specFile: string;
-  title: string;
-  checked: boolean;
-  depends: string[];
-  lanes: string[];
-  line: number;
-}
 
-export interface MilestoneRoadmap {
-  file: string;
-  title: string;
-  milestone?: string;
-  plannedSlices?: number;
-  slices: SliceEntry[];
-  /** Slices added beyond `planned-slices` (negative: fewer than planned). */
-  expandedDelta?: number;
-  errors: string[];
-}
-
-/** How a check is shown to be met: in the running product, by the tests, or by hand. Null: none is given, and the reviewers judge it from the code. */
-export type CheckKind = 'product' | 'tests' | 'hand';
-export const CHECK_KIND_WORD: Record<CheckKind, string> = { product: 'In the product', tests: 'Tests', hand: 'By hand' };
-
-/**
- * One check of a slice: a sentence under `## Acceptance`, with the kind of proof it needs and an id that
- * stays the same while its words are edited. Both are written at the end of its line,
- * `(proof: tests | id: jobs-survive)`; without an id it is `c<n>`, its place in the list.
- */
-export interface AcceptanceItem { checked: boolean; text: string; kind: CheckKind | null; id: string }
-
-/** One task of a slice's plan (`## Tasks`), ticked by its builder as the work is done. */
-export interface PlanTask { checked: boolean; text: string }
-
-export interface SliceSpec {
-  file: string;
-  title: string;
-  milestone?: string;
-  slice?: string;
-  issue?: string;
-  agreedHash?: string;
-  lanes: string[];
-  /** Reviewers the Lead named in the plan (`reviewers: [Security]`): added to whoever the check's size asks for. */
-  reviewers: string[];
-  acceptance: AcceptanceItem[];
-  /** What the slice is for, in a sentence: the first line under `## Outcome`. */
-  outcome?: string;
-  /** Its `## Tasks` list. */
-  tasks: PlanTask[];
-  /** The done slice it changes, by its plan's path (`follows:`, made by Request changes, stage 5). */
-  follows?: string;
-  /** The done slice it takes back out, by its plan's path (`reverts:`, made by Revert, stage 5). */
-  reverts?: string;
-  /** For a revert: the backup of the owner's data to put back once it is added (`restore-data:`, the owner's choice). */
-  restoreData?: string;
-  /** Fingerprint of the body (front matter left out, acceptance ticks ignored). */
-  bodyHash: string;
-  errors: string[];
-}
-
-const posix = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '');
-/** Undo Markdown escapes in a glob (`resources/\*\*` from a formatter is `resources/**`); run before any slash change, or Worktrees would read the backslashes as separators. */
-const unescapeGlob = (g: string) => g.replace(/\\([*?[\]])/g, '$1');
-const slugOf = (s: string) => s.toLowerCase().replace(/[^a-z0-9.]+/g, '-').replace(/^-|-$/g, '');
-
-// ---- Level 1 ---------------------------------------------------------------
-
-/** `.relay/roadmap.md`: its milestones in order. */
-export function parseProjectRoadmap(text: string, filePath: string): ProjectRoadmap {
-  const { meta, body, errors } = parseFrontMatter(text);
-  const offset = text.slice(0, text.length - body.length).split(/\r?\n/).length - 1;
-  const milestones: ProjectMilestone[] = [];
-  let title = meta.title ?? '';
-  let current: ProjectMilestone | undefined;
-  let inSummary = false;
-  body.split(/\r?\n/).forEach((raw, i) => {
-    const line = offset + i + 1;
-    const h1 = /^#\s+(.+?)\s*$/.exec(raw);
-    if (h1) { title ||= h1[1]; return; }
-    const h2 = /^##\s+(.+?)\s*$/.exec(raw);
-    if (h2) {
-      const m = /^(\S+?):\s+(.+)$/.exec(h2[1]);
-      const id = m ? m[1] : slugOf(h2[1]);
-      if (!id) { errors.push(`line ${line}: a milestone heading without a name`); current = undefined; return; }
-      if (milestones.some(x => x.id === id)) { errors.push(`line ${line}: milestone "${id}" appears twice`); }
-      current = { id, title: (m ? m[2] : h2[1]).trim(), meta: {}, summary: [], line };
-      milestones.push(current);
-      inSummary = false;
-      return;
-    }
-    if (/^#{3,}\s/.test(raw)) { return; }
-    const bullet = /^\s*[-*]\s+(.*)$/.exec(raw);
-    if (!bullet || !current) { return; }
-    // `- key: value` metadata comes first; the first other bullet starts the summary
-    // An agent may write "- **Status:** Active" or "- Purpose: ...": read as meant, wherever it sits
-    const plain = bullet[1].replace(/\*\*|__/g, '').trim();
-    const said = /^(status|sub-roadmap|purpose|goal|summary)\s*:\s*(.*)$/i.exec(plain);
-    if (said && /^(purpose|goal|summary)$/i.test(said[1])) { if (said[2].trim()) { current.summary.push(said[2].trim()); } return; }
-    const kv = said ? [said[0], said[1].toLowerCase(), said[2]] : inSummary ? undefined : /^([a-z][a-z0-9-]*):\s*(.*)$/.exec(bullet[1]);
-    if (!kv) { inSummary = true; current.summary.push(bullet[1].trim()); return; }
-    const key = kv[1];
-    const value = kv[2].trim();
-    current.meta[key] = value;
-    if (key === 'status') {
-      const status = STATUS_WORDS[value.toLowerCase().replace(/[.`]/g, '').trim()];
-      if (status) { current.status = status; } else { errors.push(`line ${line}: unknown status "${value}" (shipped, active, scoped or horizon)`); }
-    } else if (key === 'sub-roadmap') {
-      current.subRoadmap = posix(value.replace(/^`|`$/g, ''));
-    }
-  });
-  return { file: filePath, title, updated: meta.updated, milestones, errors };
-}
-
-// ---- Level 2 ---------------------------------------------------------------
-
-const SLICE_LINE = /^\s*[-*]\s+\[([ xX])\]\s+(.*)$/;
-
-/** A milestone's `roadmap.md`: its slices in build order. */
-export function parseMilestoneRoadmap(text: string, filePath: string): MilestoneRoadmap {
-  const { meta, body, errors } = parseFrontMatter(text);
-  const offset = text.slice(0, text.length - body.length).split(/\r?\n/).length - 1;
-  let title = meta.title ?? '';
-  const slices: SliceEntry[] = [];
-  body.split(/\r?\n/).forEach((raw, i) => {
-    const line = offset + i + 1;
-    const h1 = /^#\s+(.+?)\s*$/.exec(raw);
-    if (h1) { title ||= h1[1]; return; }
-    const m = SLICE_LINE.exec(raw);
-    if (!m) { return; }
-    let rest = m[2].trim();
-    const spec = /^`?([^\s`]+?\.md)`?(?=\s|$)/.exec(rest);
-    if (!spec) { errors.push(`line ${line}: a slice line must start with its spec file (\`name.md\`)`); return; }
-    rest = rest.slice(spec[0].length).trim().replace(/^(?:—|–|-{1,2})\s*/, '');
-    const depends: string[] = [];
-    const lanes: string[] = [];
-    // "(depends: a | lanes: b)" as documented. An agent may leave the brackets off, or write each in its own
-    // group ("(lanes: b) depends: a"): every such group at the end of the line is read, the last one first
-    for (;;) {
-      const tail = /\s*\(([^()]*)\)\s*$/.exec(rest) ?? /(?:^|\s+)(?:[—–|,;-]\s*)?((?:depends|lanes)\s*:[^()]*)$/.exec(rest);
-      if (!tail || !/\b(?:depends|lanes)\s*:/.test(tail[1])) { break; }
-      rest = rest.slice(0, tail.index).trim();
-      for (const part of tail[1].split('|')) {
-        const kv = /^\s*([a-z-]+)\s*:\s*(.*?)\s*$/.exec(part);
-        if (!kv) { if (part.trim()) { errors.push(`line ${line}: "${part.trim()}" is not "key: values"`); } continue; }
-        const values = kv[2].split(',').map(v => v.trim().replace(/^`|`$/g, '')).filter(v => v && v.toLowerCase() !== 'none');
-        if (kv[1] === 'depends') { depends.push(...values.map(posix)); } else if (kv[1] === 'lanes') { lanes.push(...values.map(unescapeGlob)); } else { errors.push(`line ${line}: unknown key "${kv[1]}" (depends or lanes)`); }
-      }
-    }
-    const specFile = posix(spec[1]);
-    if (slices.some(s => s.specFile === specFile)) { errors.push(`line ${line}: ${specFile} is listed twice`); }
-    slices.push({ specFile, title: rest || nodePath.posix.basename(specFile, '.md'), checked: m[1] !== ' ', depends, lanes, line });
-  });
-  let plannedSlices: number | undefined;
-  if (meta['planned-slices'] !== undefined) {
-    const n = Number(meta['planned-slices']);
-    if (Number.isInteger(n) && n >= 0) { plannedSlices = n; } else { errors.push(`planned-slices: "${meta['planned-slices']}" is not a whole number`); }
-  }
-  const expandedDelta = plannedSlices ? slices.length - plannedSlices : undefined;
-  return { file: filePath, title, milestone: meta.milestone, plannedSlices, slices, expandedDelta, errors };
-}
-
-// ---- Level 3 ---------------------------------------------------------------
-
-/** A slice spec: its front matter, acceptance list and body fingerprint. */
-export function parseSliceSpec(text: string, filePath: string): SliceSpec {
-  const { meta, body, errors } = parseFrontMatter(text);
-  const acceptance: AcceptanceItem[] = [];
-  const tasks: PlanTask[] = [];
-  let outcome: string | undefined;
-  let section: 'acceptance' | 'tasks' | 'outcome' | undefined;
-  let title = meta.title ?? '';
-  // What it says before its first section, when it has no "Outcome": a plan that opens with what it is for
-  let opening: string | undefined;
-  let sectioned = false;
-  for (const raw of body.split(/\r?\n/)) {
-    const h1 = /^#\s+(.+?)\s*$/.exec(raw);
-    if (h1) { title ||= h1[1]; continue; }
-    const h = /^(#{2,})\s+(.+?)\s*$/.exec(raw);
-    // (a plan written without Relay's own headings says what it is for under "Goal", "Purpose", "Summary" or "Why")
-    if (h) { sectioned = true; if (h[1].length === 2) { section = /^acceptance\b/i.test(h[2]) ? 'acceptance' : /^tasks?\b/i.test(h[2]) ? 'tasks' : /^(outcome|goal|purpose|summary|why|overview)\b/i.test(h[2]) && !outcome ? 'outcome' : undefined; } continue; }
-    if (!sectioned && !opening && raw.trim() && !/^[-*>|`]/.test(raw.trim())) { opening = raw.trim(); }
-    if (section === 'outcome') {
-      if (!outcome && raw.trim()) { outcome = raw.trim().replace(/^[-*]\s+/, ''); }
-      continue;
-    }
-    if (!section) { continue; }
-    const item = /^\s*[-*]\s+\[([ xX])\]\s+(.+?)\s*$/.exec(raw);
-    if (!item) { continue; }
-    if (section === 'tasks') { tasks.push({ checked: item[1] !== ' ', text: item[2] }); continue; }
-    const check = parseCheck(item[2], acceptance.length + 1);
-    if (acceptance.some((other) => other.id === check.id)) { errors.push(`acceptance item ${acceptance.length + 1}: the id "${check.id}" is used twice`); check.id = `c${acceptance.length + 1}`; }
-    acceptance.push({ checked: item[1] !== ' ', ...check });
-  }
-  return {
-    file: filePath, title, milestone: meta.milestone, slice: meta.slice, issue: meta.issue,
-    agreedHash: meta['agreed-hash'] || undefined,
-    lanes: parseList(meta.lanes),
-    reviewers: parseList(meta.reviewers),
-    ...(meta.follows ? { follows: posix(meta.follows) } : {}),
-    ...(meta.reverts ? { reverts: posix(meta.reverts) } : {}),
-    ...(meta['restore-data'] ? { restoreData: meta['restore-data'] } : {}),
-    acceptance,
-    ...(outcome ?? opening ? { outcome: outcome ?? opening } : {}),
-    tasks,
-    bodyHash: specBodyHash(body),
-    errors,
-  };
-}
-
-const KIND_WORDS: [RegExp, CheckKind][] = [[/^(in the )?product$|^e2e$|^end[- ]to[- ]end$/i, 'product'], [/^(the )?tests?$|^unit$|^integration$/i, 'tests'], [/^(by )?hand$|^manual(ly)?$/i, 'hand']];
-
-/** A check's line as its sentence, its kind of proof and its id: `The drawer opens (proof: in the product | id: drawer)`. */
-function parseCheck(line: string, n: number): { text: string; kind: CheckKind | null; id: string } {
-  let text = line;
-  let kind: CheckKind | null = null;
-  let id = '';
-  const tail = /\s*\(([^()]*)\)\s*$/.exec(line);
-  if (tail && /\b(?:proof|id)\s*:/i.test(tail[1])) {
-    text = line.slice(0, tail.index).trim();
-    for (const part of tail[1].split('|')) {
-      const kv = /^\s*(proof|id)\s*:\s*(.*?)\s*$/i.exec(part);
-      if (!kv) { continue; }
-      if (kv[1].toLowerCase() === 'id') { id = kv[2].toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40); } else { kind = KIND_WORDS.find(([words]) => words.test(kv[2]))?.[1] ?? null; }
-    }
-  }
-  return { text, kind, id: id || `c${n}` };
-}
-
-/**
- * The fingerprint `agreed-hash` is compared with: the body without front matter, trimmed,
- * line endings normalised and acceptance ticks ignored (ticking an item off is progress,
- * not a change to what was agreed).
- */
-export function specBodyHash(body: string): string {
-  return fingerprint(body.replace(/\r\n/g, '\n').replace(/^(\s*[-*]\s+)\[[xX]\]/gm, '$1[ ]').trim());
-}
 
 // ---- Derived status and rollup -------------------------------------------------
 
-export interface SliceState extends SliceEntry {
-  /** Spec path relative to the workspace root, `/` separated. */
-  specPath: string;
-  spec?: SliceSpec;
-  status: SliceStatus;
-  unblocked: boolean;
-  receipt?: RunReceipt;
-}
-
-export interface MilestoneState extends Partial<ProjectMilestone> {
-  id: string;
-  title: string;
-  roadmap?: MilestoneRoadmap;
-  /** The milestone roadmap's path relative to the workspace root. */
-  roadmapPath?: string;
-  slices: SliceState[];
-  totalSlices: number;
-  shippedOrVerifiedCount: number;
-  progressPct: number;
-  unblockedSlices: string[];
-  derivedStatus?: DerivedMilestoneStatus;
-}
-
-export interface WorkspaceRoadmap {
-  root: string;
-  project?: ProjectRoadmap;
-  milestones: MilestoneState[];
-  totalSlices: number;
-  shippedOrVerifiedCount: number;
-  progressPct: number;
-  errors: string[];
-}
-
-export interface RoadmapOptions {
-  /** Specs a running chat or task is bound to (spec path relative to the root, its file name, or slug). */
-  activeSpecs?: ReadonlySet<string>;
-  /** Run receipts, newest first (`listRunReceipts`). */
-  receipts?: readonly RunReceipt[];
-  /** Whether a commit is on main (`gitIsAncestorOfMain`). */
-  isAncestorOfMain?: (sha: string) => boolean;
-  /**
-   * The slices Relay's own record says are done, by spec path: merged, into their milestone's branch. Done
-   * means merged, so such a slice is done here too, and the slices that waited for it are free to start,
-   * though its work is not in the project's own branch until its milestone is merged.
-   */
-  merged?: ReadonlySet<string>;
-  /**
-   * The slices Relay's own record has, and says are not done (being built, failed, waiting for review or merge):
-   * the record is the truth, so a tick in the roadmap or a verified receipt does not make such a slice shipped.
-   */
-  unfinished?: ReadonlySet<string>;
-}
 
 const DONE: ReadonlySet<SliceStatus> = new Set(['verified', 'shipped']);
 const pct = (n: number, d: number) => (d ? Math.round((n / d) * 100) : 0);
@@ -559,30 +245,6 @@ export function roadmapFromFiles(wsRoot: string, opts: RoadmapOptions = {}): Wor
   const total = milestones.reduce((s, m) => s + m.totalSlices, 0);
   const done = milestones.reduce((s, m) => s + m.shippedOrVerifiedCount, 0);
   return { root: wsRoot, project, milestones, totalSlices: total, shippedOrVerifiedCount: done, progressPct: pct(done, total), errors };
-}
-
-/** A slice's plan as the store's rows hold it, in the shape its file was read into; or why there is none. */
-function specFromStore(data: PlanData, specPath: string, abs: string): { spec?: SliceSpec; problem?: string } {
-  const row: PlanSpec | undefined = data.specs.find((spec) => spec.path === specPath);
-  if (!row || row.problem !== null) {
-    return { problem: row?.problem ?? 'not found' };
-  }
-  return {
-    spec: {
-      file: abs, title: row.title, milestone: row.milestone ?? undefined, slice: row.slice ?? undefined, issue: row.issue ?? undefined,
-      agreedHash: row.agreedHash ?? undefined,
-      lanes: [...row.lanes],
-      reviewers: [...row.reviewers],
-      ...(row.follows ? { follows: row.follows } : {}),
-      ...(row.reverts ? { reverts: row.reverts } : {}),
-      ...(row.restoreData ? { restoreData: row.restoreData } : {}),
-      acceptance: row.checks.map((check) => ({ checked: check.checked, text: check.text, kind: check.kind, id: check.id })),
-      ...(row.outcome !== null ? { outcome: row.outcome } : {}),
-      tasks: row.tasks.map((task) => ({ checked: task.checked, text: task.text })),
-      bodyHash: row.bodyHash,
-      errors: [...row.errors],
-    },
-  };
 }
 
 /** A milestone's list as the store's rows hold it, in the shape its file was read into. Made afresh each time: rolling it up adds to its errors. */

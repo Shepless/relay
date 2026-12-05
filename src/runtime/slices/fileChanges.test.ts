@@ -124,7 +124,7 @@ suite('The record of the work: each file changed, by whom, for which task, and w
     const runId = record()?.runId as string;
     const commit = (runtime.sliceRecords.get(repo, spec)?.mergeCommit as string).slice(0, 7);
     const asked = value((await runtime.request('slice.activity', { project: repo, specPath: spec, plan: { text: '# Parser\n\n## Acceptance\n\n- [ ] It parses.', checks: 1 } })) as Outcome<ActivityEntry[]>);
-    const shown = (entries: ActivityEntry[]) => entries.map((entry) => [`${entry.step}${entry.try > 1 ? ` · try ${entry.try}` : ''}`, entry.kind, entry.actors.map((actor) => actor.name).join(' and '), entry.text]);
+    const shown = (entries: ActivityEntry[]) => entries.map((entry) => [`${entry.step}${entry.try > 1 ? ` · try ${entry.try}` : ''}`, entry.kind, entry.actors.map((actor) => actor.name).join(' and '), entry.text.replace(/^(copy ready in) [\d.]+ s(.*?)(:.*)?$/, '$1 0.0 s$2')]);
     assert.deepEqual(shown(asked.filter((entry) => entry.kind !== 'step')), [
       ['Plan', 'plan', 'Relay', 'built it from its plan as it stood: 1 check, checked by Critic'],
       ['Build', 'handover', 'Relay', 'handed the build to Coder'],
