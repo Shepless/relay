@@ -7,6 +7,27 @@ import * as zlib from 'node:zlib';
 import { canonicalProjectRoot, type ProjectEntry } from '../app/projectList';
 import { commitRecords, ensureRecordsRepo, recordsImported } from '../app/engine/records';
 import { parseGitHubCloneTarget } from './projectsFs';
+import { checkpointSqliteWal, extractProjectHandoverArchive } from './handoverArchive';
+import { detectHandoverEnvFiles, HANDOVER_ENV_FILES, isSafeHandoverAgentKey, MAX_ENV_FILE_BYTES } from './handoverUpload';
+
+export {
+  appendHandoverChunk,
+  detectHandoverEnvFiles,
+  HANDOVER_ENV_FILES,
+  handoverStagingDir,
+  isSafeHandoverAgentKey,
+  isValidHandoverUploadId,
+  MAX_HANDOVER_CHUNK_BYTES,
+  pruneStaleHandoverUploads,
+  stagedHandoverPath,
+} from './handoverUpload';
+export {
+  checkpointSqliteWal,
+  createProjectHandoverArchive,
+  extractProjectHandoverArchive,
+  isSafeHandoverArchiveEntry,
+  measurePathBytes,
+} from './handoverArchive';
 
 const execFileAsync = promisify(execFile);
 
@@ -32,297 +53,6 @@ export interface ProjectHandoverBundle {
 }
 
 const HANDOVER_RECORD_FILES = ['run.json', 'rules.md', 'worktrees.json', 'release.json', 'settings.json'] as const;
-export const HANDOVER_ENV_FILES = ['.env', '.env.local'] as const;
-const MAX_ENV_FILE_BYTES = 64 * 1024;
-export const MAX_HANDOVER_CHUNK_BYTES = 24 * 1024 * 1024;
-const MAX_HANDOVER_TOTAL_GZ_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB compressed cap for large blob folders
-const UPLOAD_ID_RE = /^[a-f0-9]{16,64}$/;
-const ARCHIVE_ALLOWED_TOP = new Set(['relay.db', 'records', 'blobs']);
-
-/** Validates an inline handover record key for an agent file (`agents/<Name>.agent.md`), rejecting traversal. */
-export function isSafeHandoverAgentKey(key: string): boolean {
-  if (!key || key.includes('\0') || key.includes('\\') || key.startsWith('/')) {
-    return false;
-  }
-  const m = /^agents\/([^/]+)\.agent\.md$/i.exec(key);
-  return !!m && m[1] !== '.' && m[1] !== '..' && !m[1].includes('..');
-}
-
-export function isValidHandoverUploadId(id: string): boolean {
-  return UPLOAD_ID_RE.test(id);
-}
-
-export function handoverStagingDir(homeDir: string): string {
-  return path.join(homeDir, 'tmp-handover');
-}
-
-export function stagedHandoverPath(homeDir: string, uploadId: string): string {
-  return path.join(handoverStagingDir(homeDir), `${uploadId}.part`);
-}
-
-/** Removes abandoned handover staging files older than `maxAgeMs` (default 1 hour). */
-export function pruneStaleHandoverUploads(homeDir: string, maxAgeMs = 60 * 60 * 1000): void {
-  const dir = handoverStagingDir(homeDir);
-  if (!fs.existsSync(dir)) {
-    return;
-  }
-  const cutoff = Date.now() - maxAgeMs;
-  try {
-    for (const name of fs.readdirSync(dir)) {
-      const full = path.join(dir, name);
-      try {
-        if (fs.statSync(full).mtimeMs < cutoff) {
-          fs.rmSync(full, { force: true });
-        }
-      } catch {
-        // ignore per-file race
-      }
-    }
-  } catch {
-    // ignore
-  }
-}
-
-/**
- * Stages one raw binary chunk for a project handover upload.
- * `index === 0` starts a fresh staging file; `index > 0` appends sequentially.
- */
-export function appendHandoverChunk(
-  homeDir: string,
-  uploadId: string,
-  index: number,
-  data: Buffer,
-): { ok: true; totalBytes: number } | { ok: false; error: string } {
-  if (!isValidHandoverUploadId(uploadId)) {
-    return { ok: false, error: 'Invalid uploadId.' };
-  }
-  if (!Number.isInteger(index) || index < 0 || index > 2048) {
-    return { ok: false, error: 'Invalid chunk index.' };
-  }
-  if (data.length === 0 || data.length > MAX_HANDOVER_CHUNK_BYTES) {
-    return { ok: false, error: 'Invalid chunk size.' };
-  }
-  pruneStaleHandoverUploads(homeDir);
-  const dir = handoverStagingDir(homeDir);
-  fs.mkdirSync(dir, { recursive: true });
-  const target = stagedHandoverPath(homeDir, uploadId);
-  if (index === 0) {
-    fs.writeFileSync(target, data, { mode: 0o600 });
-    return { ok: true, totalBytes: data.length };
-  }
-  if (!fs.existsSync(target)) {
-    return { ok: false, error: 'Upload session not found (chunk 0 missing).' };
-  }
-  const currentSize = fs.statSync(target).size;
-  if (currentSize + data.length > MAX_HANDOVER_TOTAL_GZ_BYTES) {
-    fs.rmSync(target, { force: true });
-    return { ok: false, error: 'Compressed handover exceeds 2 GiB limit.' };
-  }
-  fs.appendFileSync(target, data);
-  return { ok: true, totalBytes: currentSize + data.length };
-}
-
-/** Lists allowlisted top-level `.env` files present in `projectRoot` (capped at 64 KiB each). */
-export function detectHandoverEnvFiles(projectRoot: string): string[] {
-  const found: string[] = [];
-  for (const name of HANDOVER_ENV_FILES) {
-    const file = path.join(projectRoot, name);
-    try {
-      const st = fs.statSync(file);
-      if (st.isFile() && st.size > 0 && st.size <= MAX_ENV_FILE_BYTES) {
-        found.push(name);
-      }
-    } catch {
-      // absent or unreadable
-    }
-  }
-  return found;
-}
-
-/**
- * Best-effort SQLite WAL checkpoint before reading `relay.db` so recent writes in `relay.db-wal` are
- * flushed into the single `.db` file. Safe no-op when `sqlite3` is absent or no WAL file exists.
- */
-export async function checkpointSqliteWal(dbPath: string): Promise<void> {
-  if (!fs.existsSync(`${dbPath}-wal`)) {
-    return;
-  }
-  try {
-    await execFileAsync('sqlite3', [dbPath, 'PRAGMA wal_checkpoint(TRUNCATE);'], { timeout: 60_000 });
-  } catch {
-    // Caller should already have stopped the project engine cleanly; ignore if sqlite3 binary is absent
-  }
-}
-
-/** Recursively computes total file size in bytes for a file or directory (best-effort, skips symlinks). */
-export function measurePathBytes(targetPath: string): number {
-  try {
-    const st = fs.lstatSync(targetPath);
-    if (st.isSymbolicLink()) {
-      return 0;
-    }
-    if (st.isFile()) {
-      return st.size;
-    }
-    if (!st.isDirectory()) {
-      return 0;
-    }
-    let total = 0;
-    for (const entry of fs.readdirSync(targetPath, { withFileTypes: true })) {
-      if (entry.isSymbolicLink()) {
-        continue;
-      }
-      const full = path.join(targetPath, entry.name);
-      if (entry.isFile()) {
-        try {
-          total += fs.statSync(full).size;
-        } catch {
-          // ignore
-        }
-      } else if (entry.isDirectory()) {
-        total += measurePathBytes(full);
-      }
-    }
-    return total;
-  } catch {
-    return 0;
-  }
-}
-
-/**
- * Packs `relay.db` (WAL-checkpointed), the entire `records/` directory (roadmap, milestones, slices,
- * knowledge packs, project agents, designs, reports, skills, workflows, settings, rules, run.json),
- * and optionally `blobs/` into a single fast-gzipped `.tar.gz` archive.
- */
-export async function createProjectHandoverArchive(
-  pHome: string,
-  archivePath: string,
-  opts?: { includeBlobs?: boolean; signal?: AbortSignal },
-): Promise<boolean> {
-  const dbPath = path.join(pHome, 'relay.db');
-  if (fs.existsSync(dbPath)) {
-    await checkpointSqliteWal(dbPath);
-  }
-  const want = opts?.includeBlobs === false ? ['relay.db', 'records'] : ['relay.db', 'records', 'blobs'];
-  const entries = want.filter((name) => fs.existsSync(path.join(pHome, name)));
-  if (entries.length === 0) {
-    return false;
-  }
-  // COPYFILE_DISABLE=1 stops macOS bsdtar from emitting AppleDouble `._*` sidecar entries;
-  // GZIP=-1 uses fast compression (3-4x faster on already-compressed PNG/JPG blobs);
-  // -h dereferences valid symlinks (e.g. symlinked custom agents) so extraction never sees disallowed `l` entries.
-  await execFileAsync('tar', ['-chzf', archivePath, '-C', pHome, ...entries], {
-    timeout: 300_000,
-    maxBuffer: 8 * 1024 * 1024,
-    signal: opts?.signal,
-    env: { ...process.env, COPYFILE_DISABLE: '1', GZIP: '-1' },
-  });
-  return true;
-}
-
-/** Validates a tar entry path strictly against traversal and allowlisted roots (`relay.db`, `records`, `blobs`). */
-export function isSafeHandoverArchiveEntry(rawName: string): boolean {
-  const cleaned = rawName.replace(/^\.\//, '').replace(/\/+$/, '');
-  if (!cleaned || cleaned.startsWith('/') || cleaned.startsWith('\\') || cleaned.includes('\0')) {
-    return false;
-  }
-  const parts = cleaned.split('/');
-  if (parts.some((seg) => seg === '..' || seg === '.')) {
-    return false;
-  }
-  return ARCHIVE_ALLOWED_TOP.has(parts[0]);
-}
-
-/**
- * Validates and extracts a `project.tar.gz` handover archive into `pHome`, replacing `relay.db`,
- * `records/`, and `blobs/` cleanly without allowing symlinks, hardlinks, or path traversal.
- */
-export async function extractProjectHandoverArchive(
-  archivePath: string,
-  pHome: string,
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  let listing = '';
-  try {
-    const listed = await execFileAsync('tar', ['-tvzf', archivePath], {
-      timeout: 60_000,
-      maxBuffer: 32 * 1024 * 1024,
-    });
-    listing = listed.stdout;
-  } catch (err) {
-    return { ok: false, error: `Invalid handover archive: ${err instanceof Error ? err.message : String(err)}` };
-  }
-
-  let entryNames = '';
-  try {
-    const names = await execFileAsync('tar', ['-tzf', archivePath], {
-      timeout: 60_000,
-      maxBuffer: 32 * 1024 * 1024,
-    });
-    entryNames = names.stdout;
-  } catch (err) {
-    return { ok: false, error: `Invalid handover archive: ${err instanceof Error ? err.message : String(err)}` };
-  }
-
-  for (const line of listing.split(/\r?\n/).filter(Boolean)) {
-    const typeChar = line[0];
-    if (typeChar !== '-' && typeChar !== 'd') {
-      return { ok: false, error: `Handover archive contains disallowed entry type (${typeChar}).` };
-    }
-  }
-  const names = entryNames.split(/\r?\n/).filter(Boolean);
-  if (names.length === 0) {
-    return { ok: false, error: 'Handover archive is empty.' };
-  }
-  for (const name of names) {
-    if (!isSafeHandoverArchiveEntry(name)) {
-      return { ok: false, error: `Disallowed path in handover archive: ${name}` };
-    }
-  }
-
-  fs.mkdirSync(pHome, { recursive: true });
-  const stageDir = `${pHome}.extract-${process.pid}-${Date.now()}`;
-  fs.mkdirSync(stageDir, { recursive: true });
-  try {
-    await execFileAsync('tar', ['-xzf', archivePath, '-C', stageDir], {
-      timeout: 300_000,
-      maxBuffer: 8 * 1024 * 1024,
-    });
-    const extractedDb = path.join(stageDir, 'relay.db');
-    if (fs.existsSync(extractedDb)) {
-      const targetDb = path.join(pHome, 'relay.db');
-      fs.renameSync(extractedDb, targetDb);
-      fs.rmSync(`${targetDb}-wal`, { force: true });
-      fs.rmSync(`${targetDb}-shm`, { force: true });
-    }
-    for (const dirName of ['records', 'blobs'] as const) {
-      const extractedDir = path.join(stageDir, dirName);
-      if (fs.existsSync(extractedDir)) {
-        const targetDir = path.join(pHome, dirName);
-        const backupDir = `${targetDir}.old-${process.pid}-${Date.now()}`;
-        const hadOld = fs.existsSync(targetDir);
-        if (hadOld) {
-          fs.renameSync(targetDir, backupDir);
-        }
-        try {
-          fs.renameSync(extractedDir, targetDir);
-          if (hadOld) {
-            fs.rmSync(backupDir, { recursive: true, force: true });
-          }
-        } catch (err) {
-          if (hadOld && fs.existsSync(backupDir) && !fs.existsSync(targetDir)) {
-            fs.renameSync(backupDir, targetDir);
-          }
-          throw err;
-        }
-      }
-    }
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: `Failed to extract handover archive: ${err instanceof Error ? err.message : String(err)}` };
-  } finally {
-    fs.rmSync(stageDir, { recursive: true, force: true });
-  }
-}
 
 /**
  * Rewrites source-machine absolute paths stored across `relay.db` tables (roadmap `plan_*`, `baselines`,
