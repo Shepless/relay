@@ -18,12 +18,14 @@ import { createCfAccessVerifier, createNoAuthVerifier, isLoopbackHost, type Acce
 import { EngineSupervisor, GLOBAL_ENGINE_ID, type ManagedEngine } from './engineSupervisor';
 import { computeAssetTag, handleStaticAssetRoute, readStartingTheme, readVersion, writeJson } from './httpAssets';
 import { startMdnsAdvertiser } from './mdns';
-import { matchPreviewPath, proxyPreviewHttp, proxyPreviewUpgrade, readProjectPreviewUrl, type PreviewTarget } from './previewProxy';
-import { resolveProjectsRoot, readTailLines } from './projectsFs';
+import { matchPreviewPath, proxyPreviewHttp, readProjectPreviewUrl, type PreviewTarget } from './previewProxy';
+import { resolveProjectsRoot } from './projectsFs';
 import { checkCliAuthHealth, listColdBackups, pruneDockerBuildCache } from './serverOps';
+import type { PreviewRoute, ServerState, UpgradeContext } from './serverTypes';
+import { attachClientMain, handleUpgrade, type ClientSession } from './serverUpgrade';
 import { UploadManager } from './uploads';
 import { createWebPushManager } from './webPush';
-import { upgradeWebSocket, type WsConnection } from './ws';
+import type { WsConnection } from './ws';
 
 const SERVER_LOG_CAP = 500;
 
@@ -80,21 +82,6 @@ export interface RelayServer {
   close(): Promise<void>;
 }
 
-interface ClientSession {
-  id: string;
-  ws: WsConnection;
-  shown: string; // projectId or 'all'
-  mainProjectId: string | null;
-  mainPortId: string | null;
-  extraPorts: Map<string, string>; // projectId -> portId
-  logSub?: {
-    source: 'server' | 'project';
-    file?: string;
-    lastSize: number;
-    timer?: ReturnType<typeof setInterval>;
-  };
-}
-
 /**
  * Starts headless `relay-server`: composes Cloudflare Access auth, `EngineSupervisor`,
  * WebSocket multiplexing, HTTP API routes, static/PWA assets, and dev preview proxy on one port.
@@ -110,7 +97,16 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   const spawnEngines = options.spawnEngines !== false;
 
   const serverLogRing: string[] = [];
-  const clients = new Set<ClientSession>();
+  const homeDir = options.relayHome ?? relayDir();
+  const state: ServerState = {
+    actualPort: requestedPort,
+    currentTheme: readStartingTheme(homeDir),
+    updateInProgress: false,
+    lastUpdateDigest: null,
+    pendingUpdaterCheck: null,
+    nextClientSeq: 1,
+    clients: new Set<ClientSession>(),
+  };
   const rawLog =
     options.log ??
     ((level, message, facts) => console[level === 'warn' ? 'warn' : 'log'](`[relay-server] ${message}`, facts ? JSON.stringify(facts) : ''));
@@ -120,7 +116,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     if (serverLogRing.length > SERVER_LOG_CAP) {
       serverLogRing.splice(0, serverLogRing.length - SERVER_LOG_CAP);
     }
-    for (const client of clients) {
+    for (const client of state.clients) {
       if (!client.ws.closed && client.logSub?.source === 'server') {
         client.ws.sendJson({ ch: 'logs', kind: 'append', lines: [line] });
       }
@@ -147,7 +143,6 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   }
 
   const startedAt = Date.now();
-  const homeDir = options.relayHome ?? relayDir();
   const withRelayHome = <T>(fn: () => T): T => {
     if (!options.relayHome || process.env.RELAY_HOME === options.relayHome) {
       return fn();
@@ -195,11 +190,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     }
   };
 
-  let actualPort = requestedPort;
-  let currentTheme: Theme = readStartingTheme(homeDir);
   let closePromise: Promise<void> | null = null;
-  let updateInProgress = false;
-  let nextClientSeq = 1;
 
   const doFetch = options.fetchImpl ?? fetch;
   const updaterBase = options.updaterUrl?.trim().replace(/\/+$/, '') || '';
@@ -240,8 +231,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     }
   };
 
-  let lastUpdateDigest: string | null = readLastUpdateDigest();
-  let pendingUpdaterCheck: Promise<Record<string, unknown> | null> | null = null;
+  state.lastUpdateDigest = readLastUpdateDigest();
 
   const dispatchNotification = (payload: {
     title: string;
@@ -263,7 +253,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       url: payload.url,
       tag: payload.tag,
     });
-    for (const client of clients) {
+    for (const client of state.clients) {
       if (!client.ws.closed) {
         client.ws.sendJson({
           ch: 'shell',
@@ -283,10 +273,10 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     if (!updaterBase) {
       return null;
     }
-    if (pendingUpdaterCheck) {
-      return pendingUpdaterCheck;
+    if (state.pendingUpdaterCheck) {
+      return state.pendingUpdaterCheck;
     }
-    pendingUpdaterCheck = (async () => {
+    state.pendingUpdaterCheck = (async () => {
       let updater: Record<string, unknown> | null = null;
       try {
         const res = await doFetch(`${updaterBase}/status`, { signal: AbortSignal.timeout(4000) });
@@ -299,8 +289,8 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       if (updater && updater.updateAvailable === true) {
         const digest =
           typeof updater.latestDigest === 'string' && updater.latestDigest.trim() ? updater.latestDigest.trim() : null;
-        if (digest && digest !== lastUpdateDigest) {
-          lastUpdateDigest = digest;
+        if (digest && digest !== state.lastUpdateDigest) {
+          state.lastUpdateDigest = digest;
           writeLastUpdateDigest(digest);
           const latestTag =
             typeof updater.latestTag === 'string' && updater.latestTag.trim() ? updater.latestTag.trim() : null;
@@ -317,43 +307,17 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       }
       return updater;
     })().finally(() => {
-      pendingUpdaterCheck = null;
+      state.pendingUpdaterCheck = null;
     });
-    return pendingUpdaterCheck;
+    return state.pendingUpdaterCheck;
   };
 
   const broadcastProjects = () => {
-    for (const client of clients) {
+    for (const client of state.clients) {
       if (!client.ws.closed) {
         client.ws.sendJson({ ch: 'projects', value: supervisor.projectsSnapshot(client.shown) });
       }
     }
-  };
-
-  const attachClientMain = (client: ClientSession, projectIdTarget: string | null) => {
-    if (client.mainProjectId && client.mainPortId) {
-      supervisor.closeVirtualPort(supervisor.engines.get(client.mainProjectId), client.mainPortId);
-    }
-    client.mainProjectId = projectIdTarget;
-    client.mainPortId = null;
-    if (!projectIdTarget) {
-      return;
-    }
-    const engine = supervisor.engines.get(projectIdTarget);
-    if (!engine) {
-      return;
-    }
-    if (projectIdTarget !== GLOBAL_ENGINE_ID) {
-      const listed = withRelayHome(() => listProjects());
-      if (!supervisor.activePreviewProjectId || !listed.some((p) => p.id === supervisor.activePreviewProjectId)) {
-        supervisor.activePreviewProjectId = projectIdTarget;
-      }
-    }
-    client.mainPortId = supervisor.openVirtualPort(engine, (data) => {
-      if (!client.ws.closed) {
-        client.ws.sendJson({ ch: 'main', data });
-      }
-    });
   };
 
   const supervisor = new EngineSupervisor({
@@ -371,15 +335,15 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     hooks: {
       onProjectsChanged: broadcastProjects,
       onThemeChanged: (theme) => {
-        currentTheme = theme;
-        for (const client of clients) {
+        state.currentTheme = theme;
+        for (const client of state.clients) {
           if (!client.ws.closed) {
-            client.ws.sendJson({ ch: 'shell', type: 'theme', theme: currentTheme });
+            client.ws.sendJson({ ch: 'shell', type: 'theme', theme: state.currentTheme });
           }
         }
       },
       onOpenUrl: (engineKey, url) => {
-        for (const client of clients) {
+        for (const client of state.clients) {
           if (!client.ws.closed && client.mainProjectId === engineKey) {
             client.ws.sendJson({ ch: 'shell', type: 'openUrl', url });
           }
@@ -389,7 +353,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
         dispatchNotification(payload);
       },
       onEngineRestarted: (engineKey, restarted: ManagedEngine) => {
-        for (const client of clients) {
+        for (const client of state.clients) {
           let reattached = false;
           if (client.mainProjectId === engineKey) {
             client.mainPortId = supervisor.openVirtualPort(restarted, (data) => {
@@ -416,15 +380,15 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
         }
       },
       onProjectAdded: (entry) => {
-        for (const client of clients) {
+        for (const client of state.clients) {
           if (!client.mainPortId || client.mainProjectId === GLOBAL_ENGINE_ID) {
-            attachClientMain(client, entry.id);
+            attachClientMain(upgradeCtx, client, entry.id);
           }
         }
       },
       onProjectRemoved: (removedId, nextProjectId, nextUrl) => {
         const fallbackEngine = nextProjectId ?? (supervisor.engines.has(GLOBAL_ENGINE_ID) ? GLOBAL_ENGINE_ID : null);
-        for (const client of clients) {
+        for (const client of state.clients) {
           client.extraPorts.delete(removedId);
           const wasViewingRemoved = client.shown === removedId;
           if (client.mainProjectId === removedId) {
@@ -434,7 +398,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
               client.shown = nextProjectId ?? 'all';
             }
             if (fallbackEngine) {
-              attachClientMain(client, fallbackEngine);
+              attachClientMain(upgradeCtx, client, fallbackEngine);
             }
           }
           if (!client.ws.closed) {
@@ -448,14 +412,14 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
         }
       },
       onSharedTeamChanged: (sourceEngineKey) => {
-        for (const client of clients) {
+        for (const client of state.clients) {
           if (!client.ws.closed && client.mainProjectId !== sourceEngineKey && !client.mainPortId) {
             client.ws.sendJson({ ch: 'main', data: { type: 'topic', topic: 'team' } });
           }
         }
       },
-      hasActiveClients: () => clients.size > 0,
-      clientCount: () => clients.size,
+      hasActiveClients: () => state.clients.size > 0,
+      clientCount: () => state.clients.size,
     },
   });
 
@@ -488,21 +452,21 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     };
     const params = req.params && typeof req.params === 'object' ? req.params : {};
     if (req.name === 'host.theme.get') {
-      send({ ok: true, value: { theme: currentTheme } });
+      send({ ok: true, value: { theme: state.currentTheme } });
       return;
     }
     if (req.name === 'host.theme.set') {
       const chosen = params.theme;
       if (typeof chosen === 'string' && (THEMES as readonly string[]).includes(chosen)) {
-        currentTheme = chosen as Theme;
+        state.currentTheme = chosen as Theme;
         try {
-          writeHomeSetting('theme', currentTheme);
+          writeHomeSetting('theme', state.currentTheme);
         } catch {
           // ignore write error
         }
-        for (const client of clients) {
+        for (const client of state.clients) {
           if (!client.ws.closed) {
-            client.ws.sendJson({ ch: 'shell', type: 'theme', theme: currentTheme });
+            client.ws.sendJson({ ch: 'shell', type: 'theme', theme: state.currentTheme });
           }
         }
       }
@@ -593,11 +557,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
 
   const resolvePreviewRoute = (
     req: http.IncomingMessage,
-  ):
-    | { kind: 'proxy'; target: PreviewTarget | null; forwardPath: string; isolatedOrigin: boolean }
-    | { kind: 'redirect'; location: string; projectId: string }
-    | { kind: 'forbidden'; reason: string }
-    | null => {
+  ): PreviewRoute | null => {
     const reqHost = String(req.headers.host ?? '')
       .split(':')[0]
       .toLowerCase();
@@ -628,7 +588,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       updater,
       updateAvailable: Boolean(updater?.updateAvailable),
       latestTag: typeof updater?.latestTag === 'string' ? updater.latestTag : null,
-      updateInProgress: updateInProgress || Boolean(updater?.busy),
+      updateInProgress: state.updateInProgress || Boolean(updater?.busy),
     };
   };
 
@@ -697,9 +657,9 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     restartProjectEngine: (id: string) => supervisor.restartProjectEngine(id),
     previewStatus: () => supervisor.previewStatus(),
     selectActivePreview: (id: string) => supervisor.selectActivePreview(id),
-    isUpdateInProgress: () => updateInProgress,
+    isUpdateInProgress: () => state.updateInProgress,
     setUpdateInProgress: (busy: boolean) => {
-      updateInProgress = busy;
+      state.updateInProgress = busy;
     },
     addProjectFolder: (folder: string) => supervisor.addProjectFolder(folder),
     listProjectStoreBackups: (id: string) => supervisor.listProjectStoreBackups(id),
@@ -714,10 +674,24 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     homeDir,
     version,
     assetTag,
-    getTheme: () => currentTheme,
-    getActualPort: () => actualPort,
+    getTheme: () => state.currentTheme,
+    getActualPort: () => state.actualPort,
     updaterPort,
     listProjects: () => withRelayHome(() => listProjects()),
+  };
+
+  const upgradeCtx: UpgradeContext = {
+    state,
+    auth,
+    supervisor,
+    version,
+    assetTag,
+    homeDir,
+    serverLogRing,
+    withRelayHome,
+    resolvePreviewRoute,
+    handleNoEngineMain,
+    broadcastProjects,
   };
 
   const httpServer = http.createServer((req, res) => {
@@ -777,249 +751,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     });
   });
 
-  httpServer.on('upgrade', (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
-    socket.on('error', () => socket.destroy());
-    void (async () => {
-      const checked = await auth.verifyRequest(req);
-      if (!checked.ok) {
-        if (!socket.destroyed && socket.writable) {
-          socket.write(`HTTP/1.1 ${checked.status} Unauthorized\r\nConnection: close\r\n\r\n`);
-        }
-        socket.destroy();
-        return;
-      }
-
-      const preview = resolvePreviewRoute(req);
-      if (preview) {
-        if (preview.kind !== 'proxy') {
-          if (!socket.destroyed && socket.writable) {
-            socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-          }
-          socket.destroy();
-          return;
-        }
-        proxyPreviewUpgrade(req, socket, head, preview.target, preview.forwardPath);
-        return;
-      }
-
-      const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
-      if (url.pathname !== '/ws') {
-        if (!socket.destroyed && socket.writable) {
-          socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
-        }
-        socket.destroy();
-        return;
-      }
-
-      // CSWSH guard: if browser sends an Origin header, it must match our Host
-      const originHeader = req.headers.origin;
-      if (typeof originHeader === 'string' && originHeader.trim()) {
-        let originHost = '';
-        try {
-          originHost = new URL(originHeader).host.toLowerCase();
-        } catch {
-          originHost = '';
-        }
-        const expectedHost = String(req.headers.host ?? '').toLowerCase();
-        if (!originHost || originHost !== expectedHost) {
-          if (!socket.destroyed && socket.writable) {
-            socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-          }
-          socket.destroy();
-          return;
-        }
-      }
-
-      const ws = upgradeWebSocket(req, socket, head);
-      if (!ws) {
-        return;
-      }
-
-      const listed = withRelayHome(() => listProjects());
-      const queryProject = url.searchParams.get('project');
-      const initialShown = queryProject === 'all' ? 'all' : listed.find((p) => p.id === queryProject)?.id ?? listed[0]?.id ?? 'all';
-      const client: ClientSession = {
-        id: `c-${nextClientSeq++}`,
-        ws,
-        shown: initialShown,
-        mainProjectId: null,
-        mainPortId: null,
-        extraPorts: new Map(),
-      };
-      clients.add(client);
-      const initialMainTarget = initialShown !== 'all' ? initialShown : supervisor.findFallbackEngineId();
-      if (initialMainTarget) {
-        attachClientMain(client, initialMainTarget);
-      }
-      ws.sendJson({ ch: 'shell', type: 'hello', version, assetTag });
-      ws.sendJson({ ch: 'shell', type: 'theme', theme: currentTheme });
-      ws.sendJson({ ch: 'projects', value: supervisor.projectsSnapshot(client.shown) });
-      supervisor.setShown(true);
-      supervisor.broadcastAttended();
-
-      ws.onMessage((text) => {
-        let parsed: Record<string, unknown>;
-        try {
-          parsed = JSON.parse(text) as Record<string, unknown>;
-        } catch {
-          return;
-        }
-        const ch = parsed.ch;
-        if (ch === 'ping') {
-          ws.sendJson({ ch: 'pong', at: Date.now() });
-        } else if (ch === 'main') {
-          let eng = client.mainProjectId ? supervisor.engines.get(client.mainProjectId) : undefined;
-          if (!eng || !client.mainPortId) {
-            const fallback = supervisor.findFallbackEngineId();
-            if (fallback) {
-              attachClientMain(client, fallback);
-              eng = client.mainProjectId ? supervisor.engines.get(client.mainProjectId) : undefined;
-            }
-          }
-          if (!eng || !client.mainPortId) {
-            handleNoEngineMain(ws, parsed.data);
-            return;
-          }
-          supervisor.forwardWithDedupe(eng, client.mainPortId, parsed.data, (resp) => {
-            if (!ws.closed) {
-              ws.sendJson({ ch: 'main', data: resp });
-            }
-          });
-        } else if (ch === 'port:open' && typeof parsed.projectId === 'string') {
-          const eng = supervisor.engines.get(parsed.projectId);
-          if (eng && !client.extraPorts.has(parsed.projectId)) {
-            const pid = supervisor.openVirtualPort(eng, (data) => {
-              if (!ws.closed) {
-                ws.sendJson({ ch: 'port', projectId: parsed.projectId, data });
-              }
-            });
-            if (pid) {
-              client.extraPorts.set(parsed.projectId, pid);
-            }
-          }
-        } else if (ch === 'port:msg' && typeof parsed.projectId === 'string') {
-          const eng = supervisor.engines.get(parsed.projectId);
-          const pid = client.extraPorts.get(parsed.projectId) ?? null;
-          supervisor.forwardWithDedupe(eng, pid, parsed.data, (resp) => {
-            if (!ws.closed) {
-              ws.sendJson({ ch: 'port', projectId: parsed.projectId, data: resp });
-            }
-          });
-        } else if (ch === 'port:close' && typeof parsed.projectId === 'string') {
-          const pid = client.extraPorts.get(parsed.projectId) ?? null;
-          client.extraPorts.delete(parsed.projectId);
-          supervisor.closeVirtualPort(supervisor.engines.get(parsed.projectId), pid);
-        } else if (ch === 'projects:switch' && typeof parsed.to === 'string') {
-          const listedNow = withRelayHome(() => listProjects());
-          const to = parsed.to === 'all' ? 'all' : listedNow.find((p) => p.id === parsed.to)?.id ?? listedNow[0]?.id ?? 'all';
-          client.shown = to;
-          attachClientMain(client, to === 'all' ? supervisor.findFallbackEngineId() : to);
-          ws.sendJson({ ch: 'projects', value: supervisor.projectsSnapshot(client.shown) });
-        } else if (ch === 'projects:add' && typeof parsed.folder === 'string') {
-          const added = supervisor.addProjectFolder(parsed.folder);
-          if (added.ok) {
-            client.shown = added.entry.id;
-            attachClientMain(client, added.entry.id);
-            broadcastProjects();
-            ws.sendJson({ ch: 'shell', type: 'navigate', url: `/p/${encodeURIComponent(added.entry.id)}` });
-          } else {
-            ws.sendJson({ ch: 'shell', type: 'say', text: added.problem });
-          }
-        } else if (ch === 'logs:sub') {
-          if (client.logSub?.timer) {
-            clearInterval(client.logSub.timer);
-          }
-          const source = parsed.source === 'project' ? 'project' : 'server';
-          const reqLines = typeof parsed.lines === 'number' && Number.isFinite(parsed.lines) ? Math.max(10, Math.min(500, Math.floor(parsed.lines))) : 250;
-          if (source === 'server') {
-            client.logSub = { source: 'server', lastSize: 0 };
-            ws.sendJson({ ch: 'logs', kind: 'snapshot', lines: serverLogRing.slice(-reqLines) });
-          } else {
-            const listedNow = withRelayHome(() => listProjects());
-            const pid = typeof parsed.projectId === 'string' ? parsed.projectId.trim() : '';
-            const target = pid ? listedNow.find((p) => p.id === pid) : listedNow[0];
-            const logFile = target
-              ? path.join(withRelayHome(() => projectHome(target.id)), 'relay.log')
-              : path.join(homeDir, 'global', 'relay.log');
-            const initial = readTailLines(logFile, reqLines);
-            let lastSize = 0;
-            try {
-              lastSize = fs.existsSync(logFile) ? fs.statSync(logFile).size : 0;
-            } catch {
-              lastSize = 0;
-            }
-            const timer = setInterval(() => {
-              if (ws.closed || client.logSub?.file !== logFile) {
-                clearInterval(timer);
-                return;
-              }
-              try {
-                if (!fs.existsSync(logFile)) {
-                  return;
-                }
-                const st = fs.statSync(logFile);
-                if (st.size < lastSize) {
-                  lastSize = 0;
-                }
-                if (st.size > lastSize) {
-                  const fd = fs.openSync(logFile, 'r');
-                  try {
-                    const delta = Math.min(64 * 1024, st.size - lastSize);
-                    const buf = Buffer.allocUnsafe(delta);
-                    const n = fs.readSync(fd, buf, 0, delta, lastSize);
-                    lastSize += n;
-                    const appended = buf.subarray(0, n).toString('utf8').split(/\r?\n/).filter(Boolean);
-                    if (appended.length) {
-                      ws.sendJson({ ch: 'logs', kind: 'append', lines: appended });
-                    }
-                  } finally {
-                    fs.closeSync(fd);
-                  }
-                }
-              } catch {
-                // ignore transient read error
-              }
-            }, 1500);
-            timer.unref();
-            client.logSub = { source: 'project', file: logFile, lastSize, timer };
-            ws.sendJson({ ch: 'logs', kind: 'snapshot', lines: initial });
-          }
-        } else if (ch === 'logs:unsub') {
-          if (client.logSub?.timer) {
-            clearInterval(client.logSub.timer);
-          }
-          client.logSub = undefined;
-        } else if (ch === 'projects:addAgain' && typeof parsed.root === 'string') {
-          const added = supervisor.addProjectFolder(parsed.root);
-          if (added.ok) {
-            client.shown = added.entry.id;
-            attachClientMain(client, added.entry.id);
-            broadcastProjects();
-            ws.sendJson({ ch: 'shell', type: 'navigate', url: `/p/${encodeURIComponent(added.entry.id)}` });
-          }
-        }
-      });
-
-      ws.onClose(() => {
-        if (client.logSub?.timer) {
-          clearInterval(client.logSub.timer);
-        }
-        client.logSub = undefined;
-        clients.delete(client);
-        attachClientMain(client, null);
-        for (const [pid, vpid] of client.extraPorts) {
-          supervisor.closeVirtualPort(supervisor.engines.get(pid), vpid);
-        }
-        client.extraPorts.clear();
-        if (clients.size === 0) {
-          supervisor.setShown(false);
-        }
-        supervisor.broadcastAttended();
-      });
-    })().catch(() => {
-      socket.destroy();
-    });
-  });
+  httpServer.on('upgrade', (req: http.IncomingMessage, socket: Duplex, head: Buffer) => handleUpgrade(upgradeCtx, req, socket, head));
 
   await new Promise<void>((resolve, reject) => {
     httpServer.once('error', reject);
@@ -1030,9 +762,9 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   });
 
   const address = httpServer.address();
-  actualPort = typeof address === 'object' && address ? address.port : requestedPort;
-  const mdns = process.env.RELAY_MDNS === '1' ? startMdnsAdvertiser({ port: actualPort, version }) : null;
-  log('info', 'listening', { host, port: actualPort, projects: withRelayHome(() => listProjects()).length });
+  state.actualPort = typeof address === 'object' && address ? address.port : requestedPort;
+  const mdns = process.env.RELAY_MDNS === '1' ? startMdnsAdvertiser({ port: state.actualPort, version }) : null;
+  log('info', 'listening', { host, port: state.actualPort, projects: withRelayHome(() => listProjects()).length });
 
   const updaterPollMs =
     typeof options.updaterPollMs === 'number' && options.updaterPollMs > 0 ? options.updaterPollMs : 5 * 60_000;
@@ -1054,10 +786,10 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
       }
       uploads.dispose();
       mdns?.close();
-      for (const client of [...clients]) {
+      for (const client of [...state.clients]) {
         client.ws.close(1001, 'Server shutting down');
       }
-      clients.clear();
+      state.clients.clear();
       await supervisor.closeAll();
       await new Promise<void>((resolve) => {
         httpServer.close(() => resolve());
@@ -1071,7 +803,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
 
   return {
     server: httpServer,
-    port: actualPort,
+    port: state.actualPort,
     host,
     health: () => supervisor.health(),
     addProjectFolder: (folder: string) => supervisor.addProjectFolder(folder),
