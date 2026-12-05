@@ -30,9 +30,9 @@ The current design system (approved mock-up and spec: Relay's design records, `u
   `● Preview`, the amber `🔔` Needs you count, the `◌` being-built count, and on Lead the strip toggle.
 - **Lead is the conversation.** A 296px context strip (toggleable, remembered) shows only *Needs you* and
   *Building now*, one line each; **Open more…** holds the rest. Nothing else is on the Lead page.
-- **Roadmap is an outline first,** the dependency graph on demand. Unfinished and Finished fold, each milestone
-  folds, finished ones start folded and only the active one starts open. Filter chips: All · Active · Planned ·
-  Failed · Done.
+- **Roadmap is one page with two tabs,** Milestones and Board. Milestones lists every milestone beside the one
+  chosen; its slices are a list, or the dependency graph on demand. Filter chips: All · Active · Planned · Failed ·
+  Done.
 - **Drawers** slide in from the right, `min(560px, 94%)`; the file viewer is a centred modal.
 
 ### Tokens
@@ -179,17 +179,17 @@ Screens read it with `tagOf` from the plan; none works one out.
 
 ### The Roadmap
 
-An outline first, the graph on demand (see the frame above).
+One page, two tabs: Milestones and Board, each a route of its own (see the frame above).
 
-- A finished milestone is one line: an arrow, its tag, its title, "Done · 6 slices". The arrow unfolds it and folds
-  it again; its name opens its panel. A milestone with no slices planned yet is one line too: "Not planned yet".
-- What the owner unfolded is remembered for the project while the window is open.
-- **An arrow goes around the boxes, never over one** (the owner, 2026-11-30): out of a slice at its right edge,
-  through the gaps, in at the left edge of the slice that needs it. Where they go is one rule, `mapRoutes`.
+- Milestones: the list of milestones (Finished shows its newest three, then "Show n older") beside the chosen one,
+  opened on the first Active, else the first Planned, else the newest Finished. Its slices are grouped Now, Next and
+  Done, or, with Graph (kept for the project), the dependency graph of what is still to do.
+- **An arrow goes around the boxes, never over one** (the owner, 2026-11-30): out of a slice at one edge, through the
+  gaps, in at the slice that needs it. Where they go is one rule, `milestoneGraphLayout`.
 
 ### The Board
 
-- Four columns, To do, In progress, Failed and Done, that share the whole width of the page.
+- The Roadmap's second tab: four columns, To do, In progress, Failed and Done, that share the whole width of the page.
 - **A card has a fixed shape:** its milestone's tag, its number, its title and how it stands (a failed one, why, in
   two lines at most). What its agent is doing this minute is never on the card: it is on the slice's own page. A
   card has no "Now:" line: live lines made the cards jump about (the owner, 2026-11-30). The line is the card's hover,

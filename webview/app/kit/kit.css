@@ -179,7 +179,6 @@
   margin-left: 0;
   line-height: inherit;
 }
-.k-ph-meta .rm-bar,
 .k-ph-meta .k-bar {
   flex: 0 0 72px;
 }
@@ -195,7 +194,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.k-ph .rm-bar,
 .k-ph .k-bar {
   flex: 0 0 40px;
 }
@@ -1609,17 +1607,7 @@ body:has(.rl-toast) .k-notices {
   font-size: var(--k-t-md);
 }
 
-/* Map: the Roadmap as a canvas (the owner, 2026-11-27). Milestones are boxes with their slices inside, arrows to
-   what each unlocks; dragging moves it, a pinch or ⌘ and the wheel zoom. Nothing on it is ever selected as text. */
-.k-map {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  user-select: none;
-  -webkit-user-select: none;
-}
-
+/* A status dot: grey, or the colour of where a thing stands. */
 .k-map-dot {
   width: 8px;
   height: 8px;
@@ -1641,121 +1629,6 @@ body:has(.rl-toast) .k-notices {
 }
 .k-map-dot-agreed {
   background: color-mix(in srgb, var(--k-work) 45%, var(--k-faint));
-}
-
-.k-map-ms {
-  box-sizing: border-box;
-  border: 1px solid var(--k-line-strong);
-  border-radius: var(--k-r-md);
-  background: color-mix(in srgb, var(--r-pane) 80%, transparent);
-}
-.k-map-ms.k-map-current {
-  border-color: var(--k-accent-line);
-}
-.k-map-msh {
-  display: flex;
-  align-items: center;
-  gap: var(--k-s-2);
-  width: 100%;
-  height: 46px;
-  box-sizing: border-box;
-  padding: 0 var(--k-s-4);
-  border: 0;
-  border-bottom: 1px solid var(--k-line);
-  border-radius: var(--k-r-md) var(--k-r-md) 0 0;
-  background: none;
-  color: var(--k-fg);
-  font: inherit;
-  text-align: left;
-}
-/* (its heading is two controls: an arrow that folds a finished milestone to one line, and its name, which opens it) */
-.k-map-name {
-  display: flex;
-  align-items: center;
-  gap: var(--k-s-2);
-  flex: 0 1 auto;
-  min-width: 0;
-  align-self: stretch;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--k-fg);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.k-map-name:hover b {
-  text-decoration: underline;
-}
-.k-map-msh b {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--k-t-md);
-  color: var(--k-fg);
-}
-.k-map-msh > .k-map-prog {
-  flex: none;
-}
-.k-map-fold,
-.k-map-nofold {
-  flex: none;
-  width: 18px;
-  height: 18px;
-  margin-left: -6px;
-}
-.k-map-fold {
-  display: inline-grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--k-r-sm);
-  background: none;
-  cursor: pointer;
-}
-.k-map-fold:hover {
-  background: var(--k-hover);
-}
-.k-map-fold[aria-expanded='true'] > .k-chev {
-  transform: rotate(90deg);
-}
-/* A milestone on one line: a finished one folded, or one with no slices planned yet */
-.k-map-ms-line > .k-map-msh {
-  border-bottom: 0;
-  border-radius: var(--k-r-md);
-}
-.k-map-ms-line b {
-  font-weight: 500;
-  color: var(--k-muted);
-}
-/* "Milestone", beside the zoom: goes to one */
-
-.k-map-id {
-  font-family: var(--k-mono);
-  font-size: var(--k-t-xs);
-  color: var(--k-faint);
-}
-.k-map-prog {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--k-s-2);
-  font-size: var(--k-t-sm);
-  color: var(--k-muted);
-  font-variant-numeric: tabular-nums;
-}
-.k-map-track {
-  width: 90px;
-  height: 5px;
-  border-radius: var(--k-r-pill);
-  background: var(--k-quiet-soft);
-  overflow: hidden;
-}
-.k-map-track > i {
-  display: block;
-  height: 100%;
-  background: var(--k-done);
 }
 
 /* Board: every slice as a card in four columns, To do to Done, which share the page's whole width. A card is dragged

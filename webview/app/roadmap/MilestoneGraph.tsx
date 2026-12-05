@@ -4,7 +4,9 @@ import type { Investigation } from '../../../src/shared/contracts/trace';
 import { Spinner } from '../kit';
 import { milestoneGraphLayout, type GraphOrientation } from '../shell/mapRoutes';
 import { standingOf, tagOf, type SliceEntry, type SliceStanding } from '../shell/model';
-import type { RoadmapMapProps } from '../shell/Roadmap';
+
+/** What the Roadmap marks as open in its drawer. */
+export type RoadmapSelection = { kind: 'slice'; specPath: string } | { kind: 'milestone'; id: string };
 
 export function toneColor(tone: SliceStanding['tone']): string {
   switch (tone) {
@@ -92,7 +94,7 @@ export function MilestoneGraph({
 }: {
   milestone: PlanMilestone;
   entries: SliceEntry[];
-  selected?: RoadmapMapProps['selected'];
+  selected?: RoadmapSelection;
   mobile: boolean;
   onSlice(specPath: string): void;
   /** Running questions: each a dashed node with a diamond, joined to the slices that name it. */

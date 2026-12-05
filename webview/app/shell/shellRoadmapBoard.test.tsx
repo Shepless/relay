@@ -3,12 +3,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Board } from './Board';
-import type { Plan, PlanMilestone } from '../../../src/shared/contracts/plan';
+import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { milestoneStanding, needKinds, needsOf } from '../../../src/shared/needs';
 import { feedOf, limitRow, startsAgain } from './acts';
-import { RoadmapList } from '../next/Roadmap';
-import { MilestoneBox, mapLayout, openedOn, readingAt } from './Roadmap';
-import { crosses, mapRoutes, pathOf } from './mapRoutes';
+import { pathOf } from './mapRoutes';
 import { ActionCards, homeActions } from './Home';
 import { MilestonePage } from './Sections';
 import { commandsOf } from './Shell';
@@ -21,21 +19,6 @@ import { noop, MIN, NOW, record, slice, slices, milestone, plan, entries, entry,
 suite('The full layout: the Roadmap as a list, and a milestone\'s page', () => {
   const noopPlan = { build: noop, tick: noop, open: noop, openChat: noop, planMilestone: noop, planRoadmap: noop };
   const more = { retry: noop, retryMilestone: noop, commitFirst: noop, deleteMilestone: noop, reviewMilestone: noop };
-
-  test('the list marks what is open beside it: a slice, or a milestone', () => {
-    const list = (selected: string | undefined) => renderToStaticMarkup(<RoadmapList plan={plan()} actions={noopPlan} more={more} onSlice={noop} onMilestone={noop} selected={selected} />);
-    assert.match(list('.relay/milestones/v1/03-grid.md'), /<div class="rm-slice rm-failed rm-current">.*?Scrapbook grid/);
-    assert.equal((list('.relay/milestones/v1/03-grid.md').match(/rm-current/g) ?? []).length, 1);
-    assert.match(list('v1'), /<section class="k-panel k-panel-current" aria-label="Foundation" data-open="true">.*<button type="button" class="k-ph-title k-ph-link k-ph-name" aria-current="true" title="Open Foundation">Foundation<\/button><div class="k-ph-meta"><span class="rm-bar"/);
-    assert.doesNotMatch(list(undefined), /rm-current/);
-    // As the left list, a milestone is closed until asked for: its name, branch and progress, with its slices one click away
-    const closed = renderToStaticMarkup(<RoadmapList plan={plan()} actions={noopPlan} more={more} onSlice={noop} onMilestone={noop} opened={new Set()} onToggle={noop} />);
-    assert.match(closed, /<button type="button" class="k-ph-toggle" aria-expanded="false" aria-label="Open Foundation"[^>]*><span class="codicon codicon-chevron-right k-chev"/);
-    assert.match(closed, /aria-label="1 of 8 slices done"/);
-    assert.doesNotMatch(closed, /rm-slice |Each slice is merged into/);
-    const opened = renderToStaticMarkup(<RoadmapList plan={plan()} actions={noopPlan} more={more} onSlice={noop} onMilestone={noop} opened={new Set(['v1'])} onToggle={noop} />);
-    assert.match(opened, /aria-expanded="true".*codicon-chevron-down.*rm-slice rm-done.*Each slice is merged into <code>main<\/code> by itself/);
-  });
 
   test('a milestone\'s page: what it is, how far, the one step asked of the owner, and the Roadmap\'s items for it', () => {
     const page = (m: PlanMilestone, rows = entries) => renderToStaticMarkup(<MilestonePage milestone={m} entries={rows} actions={noopPlan} more={more} now={NOW}><div className="the-items" /></MilestonePage>);
@@ -189,137 +172,9 @@ suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
     }
   });
 
-  test('the canvas: a milestone a band, its slices left to right by what they wait for; a folded one and one not planned yet are one line each', () => {
-    const one = (file: string, needs: string[] = []) => ({ ...slices[3], specPath: file, specFile: file, needs });
-    const m1 = milestone({ id: 'A', slices: [one('a'), one('b', ['a']), one('c', ['a', 'b']), one('d')] });
-    const m2 = milestone({ id: 'B', slices: [one('e')] });
-    const { bands, at } = mapLayout([m1, m2]);
-    assert.deepEqual(['a', 'b', 'c', 'd'].map((id) => (at.get(id) as { x: number }).x), [20, 286, 552, 20]);
-    assert.ok((at.get('a') as { y: number }).y < (at.get('d') as { y: number }).y, 'two that need nothing: one under the other');
-    assert.deepEqual(bands.map((band) => [band.id, band.kind]), [['A', 'open'], ['B', 'open']]);
-    assert.ok(bands[1].y >= bands[0].y + bands[0].h, 'the next milestone is under the last');
-    // Folded: one line, as wide as every other line, none of its slices placed; what is under it moves up
-    const m3 = milestone({ id: 'C', slices: [] });
-    const m4 = milestone({ id: 'D', slices: [] });
-    const folded = mapLayout([m1, m2, m3, m4], new Set(['A']));
-    assert.deepEqual(folded.bands.map((band) => [band.id, band.kind, band.w, band.h]), [['A', 'folded', 782, 46], ['B', 'open', 782, bands[1].h], ['C', 'line', 782, 46], ['D', 'line', 782, 46]]);
-    assert.deepEqual([...folded.at.keys()], ['e']);
-    assert.ok(folded.bands[1].y < bands[1].y, 'the milestone under a folded one is nearer the top');
-    // (lines sit close together; an open milestone has more room around it)
-    const gaps = folded.bands.slice(1).map((band, index) => band.y - (folded.bands[index].y + folded.bands[index].h));
-    assert.deepEqual(gaps, [28, 28, 12]);
-    // A milestone with no slices is a line whether or not it is said to be folded; an open one is never narrower than a line
-    assert.deepEqual(mapLayout([m3], new Set()).bands.map((band) => band.kind), ['line']);
-    assert.ok(bands.every((band) => band.w >= 782));
-    // Folding changes no slice's place inside its own milestone
-    assert.deepEqual(folded.at.get('e'), at.get('e'));
-  });
-
-  test('the arrows go around the boxes, never over one (the owner, 2026-11-30): out at the right edge, through the gaps between columns and rows, in at the left edge; arrows that share a gap are apart', () => {
-    const one = (file: string, needs: string[] = []) => ({ ...slices[3], specPath: file, specFile: file, title: file, needs });
-    // A real-shaped milestone: twelve slices in five columns, with arrows to the next column and long ones that skip columns
-    const real = milestone({
-      id: 'A',
-      slices: [
-        one('01'), one('02', ['01', '04']), one('03', ['02']), one('04'), one('05', ['02']), one('06', ['03', '05', '01', '08']),
-        one('07', ['06', '12', '11', '01', '10']), one('08'), one('09', ['08']), one('10', ['01']), one('11'), one('12', ['03', '05', '04']),
-      ],
-    });
-    // (and under it: a milestone that needs a slice of the first, and one with a loop in what needs what)
-    const other = milestone({ id: 'B', slices: [one('b1', ['07', '01']), one('b2', ['b1'])] });
-    const loop = milestone({ id: 'C', slices: [one('c1', ['c3']), one('c2', ['c1']), one('c3', ['c2']), one('c4', ['c4x']), one('c5', ['c2', 'c1'])] });
-    const check = (milestones: PlanMilestone[], folded: string[] = []) => {
-      const places = mapLayout(milestones, new Set(folded));
-      const routes = mapRoutes(milestones, places);
-      const bandOf = (id: string) => places.bands.find((band) => milestones.find((m) => m.id === band.id)?.slices.some((slice) => slice.specPath === id)) as (typeof places.bands)[number];
-      const boxes = [...places.at.entries()].map(([id, at]) => ({ id, x: bandOf(id).x + at.x, y: bandOf(id).y + at.y, w: 210, h: 90 }));
-      const box = (id: string) => boxes.find((candidate) => candidate.id === id) as (typeof boxes)[number];
-      const runs = routes.flatMap((route) => route.points.slice(1).map((point, index) => ({ route, a: route.points[index], b: point })));
-      for (const route of routes) {
-        const [from, to, first, last] = [box(route.from), box(route.to), route.points[0], route.points.at(-1) as { x: number; y: number }];
-        // Out at the right edge, in at the left, each within its box's height; out to the right and in from the left
-        assert.deepEqual([first.x, last.x], [from.x + from.w, to.x], route.id);
-        assert.ok(first.y > from.y + 10 && first.y < from.y + from.h - 10 && last.y > to.y + 10 && last.y < to.y + to.h - 10, `${route.id}: its ends are on its boxes' sides`);
-        assert.ok(route.points[1].x > first.x && (route.points.at(-2) as { x: number }).x < last.x && last.x - (route.points.at(-2) as { x: number }).x >= 16, `${route.id}: room for its head`);
-      }
-      for (const { route, a, b } of runs) {
-        assert.ok(a.x === b.x || a.y === b.y, `${route.id}: every run is straight across or straight down`);
-        assert.ok(a.x !== b.x || a.y !== b.y, `${route.id}: no run of no length`);
-        // THE rule: no run is over, or within 2px of, any box but the arrow's own two; and it only touches those at its ends
-        for (const other of boxes) {
-          const own = other.id === route.from || other.id === route.to;
-          assert.equal(crosses(a, b, other, own ? -0.5 : 2), false, `${route.id} passes over ${other.id}: ${JSON.stringify([a, b])} over ${JSON.stringify(other)}`);
-        }
-      }
-      // Two arrows never lie on top of one another along a gap: each has a place of its own in it
-      for (const [index, one] of runs.entries()) {
-        for (const two of runs.slice(index + 1)) {
-          if (one.route === two.route) {
-            continue;
-          }
-          const along = one.a.x === one.b.x && two.a.x === two.b.x && one.a.x === two.a.x ? 'y' : one.a.y === one.b.y && two.a.y === two.b.y && one.a.y === two.a.y ? 'x' : null;
-          if (along) {
-            const overlap = Math.min(Math.max(one.a[along], one.b[along]), Math.max(two.a[along], two.b[along])) - Math.max(Math.min(one.a[along], one.b[along]), Math.min(two.a[along], two.b[along]));
-            assert.ok(overlap <= 0, `${one.route.id} and ${two.route.id} lie on one another`);
-          }
-        }
-      }
-      return { places, routes, box, bandOf };
-    };
-    const { routes, places, box } = check([real]);
-    assert.equal(routes.length, 18, 'an arrow for each slice a slice needs');
-    // (inside its milestone an arrow stays under the heading, and inside the milestone's box)
-    const band = places.bands[0];
-    assert.ok(routes.every((route) => route.points.every((point) => point.y > band.y + 46 + 2 && point.y < band.y + band.h - 2 && point.x > band.x && point.x < band.x + band.w)));
-    // To the next column, in one row: straight across, or down the one gap between the two columns and across
-    const next = routes.find((route) => route.id === '02->03') as (typeof routes)[number];
-    assert.ok(next.points.length <= 4 && next.points.every((point) => point.x >= box('02').x + 210 && point.x <= box('03').x));
-    // A long one (01 → 07, four columns on) is not a line across: it turns through the gaps, and passes no box (above)
-    const long = routes.find((route) => route.id === '01->07') as (typeof routes)[number];
-    assert.ok(long.points.length >= 4, JSON.stringify(long.points));
-    // Other shapes of plan: another milestone's slice needed (the arrow leaves one milestone and enters the other, over
-    // no slice), a loop in what needs what, a slice needed that is not on the plan, and a folded milestone (no arrows)
-    assert.equal(check([real, other, loop]).routes.length, 18 + 3 + 5);
-    assert.deepEqual(check([real, other, loop], ['A']).routes.map((route) => route.id).filter((id) => /0\d|1\d/.test(id)), [], 'none into or out of a milestone on one line');
-    assert.equal(check([milestone({ id: 'A', slices: [one('a'), one('b', ['a']), one('c', ['a', 'b']), one('d')] })]).routes.length, 3);
-    // The line the canvas draws is those corners, rounded inside each corner
+  test('the line the canvas draws is an arrow\'s corners, rounded inside each corner', () => {
     assert.equal(pathOf([{ x: 0, y: 0 }, { x: 20, y: 0 }, { x: 20, y: 40 }, { x: 60, y: 40 }]), 'M 0 0 L 14 0 Q 20 0 20 6 L 20 34 Q 20 40 26 40 L 60 40');
     assert.equal(pathOf([{ x: 0, y: 5 }, { x: 60, y: 5 }]), 'M 0 5 L 60 5');
-  });
-
-  test('a milestone\'s heading on the canvas is two controls: an arrow that folds a finished one to a line, and its name; a line says Done and how many, or Not planned yet', () => {
-    const one = (file: string) => ({ ...slices[3], specPath: file, specFile: file, needs: [], checked: true, record: record('done') as never });
-    const done = milestone({ id: 'a-pose-character-pipeline-rest-angle-rigging-migration', tag: 'M5', title: 'A-Pose', slices: [one('a'), one('b')] });
-    const box = (kind: 'open' | 'folded' | 'line', folds: boolean, m = done) => renderToStaticMarkup(<MilestoneBox data={{ milestone: m, current: false, kind, folds }} width={782} height={46} />);
-    assert.equal(
-      box('folded', true),
-      '<div class="k-map-ms k-map-ms-line" style="width:782px;height:46px"><div class="k-map-msh"><button type="button" class="k-map-fold" aria-expanded="false" aria-label="Show its slices" title="Show its slices"><svg class="k-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6"></path></svg></button><button type="button" class="k-map-name" title="Open A-Pose"><span class="k-map-id">M5</span><b>A-Pose</b></button><span class="k-map-prog"><span class="k-map-dot k-map-dot-done" aria-hidden="true"></span>Done · 2 slices</span></div></div>',
-    );
-    // Unfolded: the arrow folds it again, and its bar is back
-    assert.match(box('open', true), /^<div class="k-map-ms" [^>]*><div class="k-map-msh"><button type="button" class="k-map-fold" aria-expanded="true" aria-label="Fold it to one line".*<span class="k-map-track"><i style="width:100%"><\/i><\/span>2 \/ 2<\/span>/);
-    // One under way has no arrow; one not planned yet is a line that says so
-    assert.match(box('open', false), /<div class="k-map-msh"><span class="k-map-nofold"><\/span><button type="button" class="k-map-name"/);
-    assert.match(box('line', false, milestone({ id: 'voices', tag: 'M12', title: 'Voices', slices: [] })), /k-map-ms-line.*<span class="k-map-nofold"><\/span>.*<span class="k-map-id">M12<\/span><b>Voices<\/b><\/button><span class="k-map-prog">Not planned yet<\/span>/);
-    assert.doesNotMatch(box('folded', true), /a-pose-character-pipeline/, 'its long id is nowhere on it');
-  });
-
-  test('the Roadmap opens at 100% on the milestone under way: what is above it stays in view when both fit, else it starts under the window\'s top', () => {
-    const one = (file: string, done: boolean) => ({ ...slices[3], specPath: file, specFile: file, needs: [], checked: done, record: done ? (record('done') as never) : null });
-    const done1 = milestone({ id: 'A', slices: [one('a', true)] });
-    const done2 = milestone({ id: 'B', slices: [one('b', true)] });
-    const now = milestone({ id: 'C', slices: [one('c', true), one('d', false)] });
-    const later = milestone({ id: 'D', slices: [] });
-    const all = [done1, done2, now, later];
-    const shown = entriesOf({ ...plan(), milestones: all } as Plan);
-    assert.equal(openedOn(all, shown)?.id, 'C');
-    // (every slice in: the next to plan; nothing left at all: the last)
-    assert.equal(openedOn([done1, later], shown)?.id, 'D');
-    assert.equal(openedOn([done1, done2], shown)?.id, 'B');
-    const { bands } = mapLayout(all, new Set(['A', 'B']));
-    const c = bands[2];
-    assert.deepEqual(readingAt(bands, 'C', 900), { x: 28, y: 20, zoom: 1 }, 'the folded lines above it are in view');
-    assert.deepEqual(readingAt(bands, 'C', c.h + 60), { x: 28, y: 20 - c.y, zoom: 1 }, 'a short window: it starts just under the top');
-    assert.deepEqual(readingAt(bands, 'nowhere', 900), { x: 28, y: 20, zoom: 1 });
   });
 
   test('Needs you: one card each, the stuck first, then a usage limit that stopped work, then questions; each with buttons that name what they do', () => {
@@ -383,8 +238,6 @@ suite('Release is the last step, and pull requests (docs/plans/relay-core.md, ru
     assert.deepEqual(said(finished({ state: 'failed' })), [{ word: 'Release failed', tone: 'bad' }, 'Release failed']);
     // (a milestone with a slice still to come is never any of these, whatever an old release of it says)
     assert.equal(milestoneStanding(milestone({ release: release({ state: 'released', version: 'v1.3.0' }) })).word, 'Being built');
-    // The Roadmap's folded line says it too
-    assert.match(renderToStaticMarkup(<MilestoneBox data={{ milestone: finished({ state: 'released', version: 'v1.4.0' }), current: false, kind: 'folded', folds: true }} />), /Released v1\.4\.0 · 8 slices/);
   });
 
   test('the milestone\'s page: Ready to release with what will run, its notes and Release; "Not yet" keeps it there, quietly; Released says its version and when', () => {

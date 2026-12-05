@@ -7,7 +7,6 @@ import type { PlanSlice } from '../../../src/shared/contracts/plan';
 import type { ActivityEntry, SliceEvent, SliceNow, SliceStep } from '../../../src/shared/contracts/slices';
 import { needsOf } from '../../../src/shared/needs';
 import { feedOf } from './acts';
-import { sliceAction } from '../next/Roadmap';
 import { ActionCards, DoneRows, WorkingRows, homeActions } from './Home';
 import { FileHistory, FileModal, MilestonePage, SettingsSection, TestsTab } from './Sections';
 import { BarActions, Changes, SlideOver } from '../kit';
@@ -116,7 +115,6 @@ suite('Merge first, review after: no step of a slice is the owner\'s', () => {
 
   test('a slice that passed its tests and its check is being merged: it never waits for the owner, on any list, and nothing on its page asks them anything', () => {
     assert.deepEqual([made.phase, made.group, standingOf(made), markOf(made)], ['merging', 'active', { word: 'Merging', tone: 'work' }, 'work']);
-    assert.equal(sliceAction(waiting, milestone(), { build: noop, retry: noop }, noop), null);
     assert.deepEqual(needsOf(plan(milestone({ slices: [waiting] })), undefined), []);
     assert.equal(boardColumnOf(made), 'progress');
     for (const tab of ['overview', 'evidence'] as const) {

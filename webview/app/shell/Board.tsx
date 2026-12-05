@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState } from 'react';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { nowLine } from '../../../src/shared/core';
 import { ActionBar, InsideRelay, PageTitle } from '../inside';
-import { Button, CheckBadge, ConfirmDialog, FilterChip, KindMark, SegControl } from '../kit';
+import { Button, CheckBadge, ConfirmDialog, FilterChip, KindMark } from '../kit';
 import { useClock } from '../ui';
 import { useIsMobile } from './useIsMobile';
 import { ACTION_WORD, BOARD_COLUMNS, actionOf, boardColumnOf, boardMove, standingOf, startAllOf, tagOf, type BoardColumn, type SliceEntry } from './model';
@@ -33,7 +33,6 @@ export function Board({
   selected,
   act,
   mobile: mobileOverride,
-  onSwitchPlan,
 }: {
   milestones: PlanMilestone[];
   entries: SliceEntry[];
@@ -41,8 +40,6 @@ export function Board({
   act: BoardActions;
   /** Optional mobile override (<900px) for tests. */
   mobile?: boolean;
-  /** Optional Plan view switcher callback when rendered standalone on mobile. */
-  onSwitchPlan?(view: 'board' | 'roadmap'): void;
 }) {
   const isMobile = useIsMobile(mobileOverride);
   const inside = useContext(InsideRelay);
@@ -153,22 +150,10 @@ export function Board({
         </>
       ) : (
         <header className="k-pagebar">
-          {isMobile ? (
-            <SegControl<'board' | 'roadmap'>
-              label="Plan view"
-              value="board"
-              options={[
-                { value: 'board', label: 'Board' },
-                { value: 'roadmap', label: 'Roadmap' },
-              ]}
-              onChange={(next) => onSwitchPlan?.(next)}
-            />
-          ) : (
-            <div className="k-pagebar-title">
-              <h1>Board</h1>
-              <span className="k-hint">{summaryText}</span>
-            </div>
-          )}
+          <div className="k-pagebar-title">
+            <h1>Board</h1>
+            {!isMobile ? <span className="k-hint">{summaryText}</span> : null}
+          </div>
         </header>
       )}
       <div

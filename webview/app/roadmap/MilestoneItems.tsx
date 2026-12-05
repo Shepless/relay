@@ -4,7 +4,7 @@ import type { Decision, Investigation } from '../../../src/shared/contracts/trac
 import { KIND_WORD, SLICE_KINDS, type SliceKind } from '../../../src/shared/sliceKinds';
 import { Disclosure, FilterChip, KindMark, SegControl } from '../kit';
 import { standingOf, type SliceEntry } from '../shell/model';
-import type { RoadmapMapProps } from '../shell/Roadmap';
+import type { RoadmapSelection } from './MilestoneGraph';
 import { useIsMobile } from '../shell/useIsMobile';
 import { investigationKind, questionLedTo } from './InvestigationDrawer';
 import { MilestoneGraph, StatusDot } from './MilestoneGraph';
@@ -39,7 +39,7 @@ export interface MilestoneItemsProps {
   entries: SliceEntry[];
   view: ItemsView;
   onView(view: ItemsView): void;
-  selected?: RoadmapMapProps['selected'];
+  selected?: RoadmapSelection;
   onSlice(specPath: string): void;
   /** The milestone's questions (the `trace:` view): a running one sits in Now, an answered one in Done. */
   investigations?: Investigation[];
@@ -213,7 +213,7 @@ interface ItemsGraphProps {
   groups: ItemGroups;
   /** Running questions: dashed diamond nodes, joined to the slices that name them. */
   running: Investigation[];
-  selected?: RoadmapMapProps['selected'];
+  selected?: RoadmapSelection;
   mobile: boolean;
   onSlice(specPath: string): void;
   onInvestigation?(id: string): void;
