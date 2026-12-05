@@ -82,5 +82,10 @@ export interface ProductRunsHost {
   copyContent(project: string, folder: string, content: string[]): boolean;
   inTurn<T>(project: string, work: () => Promise<T>): Promise<T>;
   row(project: string): Row | undefined;
+  /** Runs work on the project's data (a backup, a restore), said to be under way meanwhile (`busyNow`). */
+  guarded<T>(project: string, work: () => Promise<T>): Promise<T>;
+  standing(project: string): Promise<{ up: boolean; outside: boolean }>;
+  seen(project: string): Promise<ProductView>;
+  stop(project: string): Promise<ProductView>;
   save(project: string, run: Omit<Row, 'project' | 'startedAt' | 'goodMs' | 'seenUpAt' | 'start' | 'goneAt'>, more?: { start?: ProductStart | null; goneAt?: number }): void;
 }
