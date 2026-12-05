@@ -130,13 +130,26 @@ suite('the efficiency query', function () {
     seed();
     const { efficiency } = runtime.sliceRecords;
     const hub = new ViewHub({ 'efficiency:': { build: (of) => efficiency.answer(of), tables: ['slices'], everyMs: 0 } });
+    // Waits for the messages themselves, not a fixed time: the hub rests 3x the last build before rebuilding.
     const seen = async (name: string, change?: () => void) => {
       const got: ViewMessage[] = [];
       const stop = hub.watch(name, (message) => void got.push(message));
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      change?.();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      stop();
+      const until = async (count: number) => {
+        for (const end = Date.now() + 2000; got.length < count; await new Promise((resolve) => setTimeout(resolve, 2))) {
+          if (Date.now() > end) {
+            assert.fail(`${name}: ${got.length} of ${count} messages after 2 s`);
+          }
+        }
+      };
+      try {
+        await until(1);
+        if (change) {
+          change();
+          await until(2);
+        }
+      } finally {
+        stop();
+      }
       return got;
     };
     const report = await seen('efficiency:report:M12');
