@@ -4,9 +4,7 @@ import { Activity } from './activity';
 import { diskReader, Health, pidAlive } from './health/Health';
 import { inside, profileEnv, profileRootOf } from './browser/agentBrowser';
 import type { TaskEvent } from './orchestration/Orchestrator';
-import { sliceKnowledge } from './slices/sliceKnowledge';
 import type { RelayActions } from './orchestration/relayActions';
-import { buildJobView } from './board/jobView';
 import { Upkeep, upkeepLine } from './knowledge/Upkeep';
 import { deleteInternalChats } from './store/deleteChat';
 import { DISPATCH_TRANSITIONS, isTerminal } from './store/transitions';
@@ -39,7 +37,7 @@ import { lookCopiesOf, type LookCopies } from './core/lookCopy';
 import { PlanRows } from './plan/PlanRows';
 import { moveToRemote, type UpToDate } from './core/update';
 import { Pipeline } from './core/pipeline';
-import { activityOfLog, approvedOf, flakyNote, heldOf, nowSaid, progressOf, proofOf as coreProofOf, reviewOf, shownAs, stateOf, stepsOf, timesOf, triesOf } from './core/sliceLog';
+import { activityOfLog, approvedOf, flakyNote, heldOf, nowSaid, progressOf, proofOf as coreProofOf, reviewOf, shownAs, stateOf, timesOf, triesOf } from './core/sliceLog';
 import { heldToBuild, outsideSaid, putRightSaid } from '../shared/core';
 import { resolveProjectCheck, withCheckCommand } from './checks/projectCheck';
 import { Receipts } from './receipts/Receipts';
@@ -50,7 +48,7 @@ import { SliceRecords } from './slices/SliceRecords';
 import { SliceQuestions } from './slices/SliceQuestions';
 import { antigravityHoldsReadOnly, antigravityToolPermission, canIsolateAntigravityReadOnly, ensureAntigravityReadOnlySettings, isolateAntigravityReadOnly, upgradeAntigravityReadOnlyHookIfPresent } from './acp/dialects/antigravitySettings';
 import { FileChanges } from './slices/FileChanges';
-import { activityOf, fileHistory, planTaken } from './board/activity';
+import { planTaken } from './board/activity';
 import { sliceReceipt, sliceResultLine, type SliceReceiptFacts } from './slices/SliceReceipt';
 import type { ActivityEntry, SliceDelivered, SliceRecord, SliceState, SliceView } from '../shared/contracts/slices';
 import { proofOf } from './board/delivered';
@@ -83,10 +81,12 @@ import { limitStanding } from '../shared/limits';
 import { limitedOf, stoppedByLimit } from './usage/stopped';
 import { Releases } from './release/Releases';
 import { PullRequests } from './release/PullRequests';
-import { remoteOf, type ReleaseRecipe } from './release/recipe';
+import { remoteOf } from './release/recipe';
 import { rewordAsk, findCheckAsk, checkFoundIn, commitLineOf } from './replyParsing';
 import { chatRequests } from './requests/chatRequests';
 import { sessionRequests } from './requests/sessionRequests';
+import { sliceRequests } from './requests/sliceRequests';
+import { projectRequests } from './requests/projectRequests';
 import { requestParts } from './requests/requestParts';
 import { isOutcome, type RuntimeDeps, type RecoveryReport, type SharedReading, type LandResult, type Handlers } from './runtimeTypes';
 
@@ -266,7 +266,7 @@ export class Runtime {
   private readonly usageSoon = new Map<string, NodeJS.Timeout>();
   private readonly usageQuietMs: number;
   /** The kinds of AI tool the team's agents run on. */
-  private readonly runnerKinds: () => string[];
+  readonly runnerKinds: () => string[];
   private readonly recordsHome: string | undefined;
   private readonly storeQuietMs: number;
   private stopping = false;
@@ -1129,232 +1129,12 @@ export class Runtime {
       log,
     );
 
-    const journal = this.journal;
-    const orchestration = this.orchestration;
     const parts = requestParts(this, projectUploadsDir);
-    const { startingSlices } = parts;
     this.handlers = {
       ...chatRequests(this, deps, parts),
       ...sessionRequests(this, deps, parts),
-      'slice.start': async (params) => {
-        // One build of a slice at a time, whichever door it is started from (the Plan tab, the command, an agent)
-        const spec = params.specPath.replace(/\\/g, '/');
-        if (startingSlices.has(spec) || this.activeSpecs().some((entry) => entry.specPath.replace(/\\/g, '/') === spec)) {
-          return refuse('conflict', 'this slice is already being built');
-        }
-        startingSlices.add(spec);
-        try {
-          const started = await this.slices.start(params);
-          return started.ok ? { sessionId: started.value.session.id, runId: started.value.runId } : started;
-        } finally {
-          startingSlices.delete(spec);
-        }
-      },
-      'tests.standing': (params) => this.fullRuns.standing(params.project),
-      'slices.list': (params) => this.sliceRecords.list(params.project).map((record) => this.sliceRecords.view(record)),
-      'slice.history': (params) => this.sliceRecords.history(params.project, params.specPath),
-      'slice.evidence': (params) => ({ evidence: this.sliceRecords.evidence(params.project, params.specPath), revisions: this.sliceRecords.revisions(params.project, params.specPath) }),
-      'slice.checks': (params) => this.sliceRecords.checks(params.project, params.specPath),
-      'slice.tasksDone': (params) => this.sliceRecords.tasksDone(params.project, params.specPath),
-      'slice.knowledge': (params) => {
-        const specPath = params.specPath.replace(/\\/g, '/');
-        // (every build of the slice in this project, oldest first: a build's project is its chat's folder, as its record has it)
-        const runs = this.orchestration
-          .listRuns()
-          .filter((run) => run.specPath?.replace(/\\/g, '/') === specPath && this.journal.getSession(run.coordinatorSessionId)?.cwd === params.project)
-          .sort((a, b) => a.createdAt - b.createdAt);
-        return sliceKnowledge(this.core, runs, this.sliceRecords.get(params.project, specPath)?.runId ?? null);
-      },
-      'slice.retry': (params) => {
-        const held = this.sliceRecords.get(params.project, params.specPath)?.runId;
-        // (the new core: tried again from where it is held, by its pipeline; nothing is built again by whoever asked)
-        const record = this.sliceRecords.get(params.project, params.specPath);
-        if (record && this.pipeline.owns(record.id)) {
-          // (its pull request was closed without being merged: built again from its plan, on a new job, which puts up a new one)
-          if (record.state === 'failed' && held && this.pullRequests.of(held)?.state === 'closed') {
-            this.orchestration.setRunState(held, 'failed');
-            return { did: 'build' as const };
-          }
-          return { did: this.pipeline.retry(record.id) ? ('merge' as const) : null };
-        }
-        const did = this.sliceRecords.retry(params.project, params.specPath) ?? null;
-        // (built again: its last job, failed and left open by its agent in charge, is closed as failed first, as
-        // that agent would have, so the new build is not taken for the old one still under way)
-        const last = did === 'build' && held ? this.orchestration.getRun(held) : undefined;
-        if (last?.state === 'active' && !this.activity.busy(last.id) && this.orchestration.setRunState(last.id, 'failed').ok) {
-          this.core.log.info('run.closed_for_retry', { runId: last.id });
-        }
-        return { did };
-      },
-      'milestones.list': (params) =>
-        this.milestones.list(params.project).map((record) => ({
-          key: record.key,
-          title: record.title,
-          branch: record.branch,
-          baseBranch: record.baseBranch,
-          state: record.state,
-          reason: record.reason,
-          failure: this.milestones.failureOf(record),
-          mergeCommit: record.mergeCommit,
-          mergedAt: record.mergedAt,
-          path: (record.worktreeId && this.worktrees?.get(record.worktreeId)?.path) || null,
-        })),
-      'failure.settle': async (params) => {
-        if (params.action === 'switch') {
-          return { problem: params.key ? await this.milestones.switchBack(params.project, params.key) : 'Only a milestone waits on a branch.' };
-        }
-        // (allowed for the project, as if the owner had answered "always" on the card; then tried again by itself)
-        if (!this.checks.allow(params.project)) {
-          return { problem: 'This project has no tests set for Relay to run.' };
-        }
-        // (a slice is tried again by whoever asked, as its Retry is: built again, or merged again)
-        if (params.key) {
-          await this.milestones.retry(params.project, params.key);
-        }
-        return { problem: null };
-      },
-      'milestone.retry': async (params) => ({ retried: await this.milestones.retry(params.project, params.key) }),
-      // (the owner stops a build: its agents are stopped, and it is recorded as stopped with its work kept, not failed)
-      'slice.stop': async (params) => {
-        const record = this.sliceRecords.get(params.project, params.specPath);
-        const core = record && this.pipeline.owns(record.id) ? this.pipeline.stop_(record.id) : undefined;
-        const stopping = core ?? this.sliceRecords.stopBuild(params.project, params.specPath);
-        if ('problem' in stopping) {
-          return { problem: stopping.problem };
-        }
-        const stopped = await this.orchestrator.stopRun(stopping.runId);
-        this.sliceRecords.sync();
-        // (what its agents left running in its copy's own containers is stopped with them)
-        for (const worktree of this.worktrees?.list().filter((one) => one.runId === stopping.runId && one.state !== 'removed') ?? []) {
-          await this.newCore.containersDown(worktree.path).catch(() => undefined);
-        }
-        return { problem: stopped.ok ? null : (stopped.detail ?? 'Its build could not be stopped.') };
-      },
-      // (its builder did not build it, on purpose: the owner's "Put it back to Planned", or an agent's slice_mark not_done)
-      'slice.putBack': async (params) => {
-        const record = this.sliceRecords.get(params.project, params.specPath);
-        if (!record || !this.pipeline.owns(record.id)) {
-          return { problem: record ? 'It was built before Relay\'s new pipeline, so it cannot be put back to Planned. Build it again, or delete it.' : 'It is not being built: it is Planned already.' };
-        }
-        const problem = await this.pipeline.putBack(record.id, params.by);
-        return { problem: problem && `${problem.charAt(0).toUpperCase()}${problem.slice(1)}.` };
-      },
-      'project.commitFirst': async (params) => {
-        const problem = await this.milestones.commitFirst(params.project, params.message);
-        if (!problem) {
-          // (a slice held because the owner's changes were in the way goes in now, as a milestone did: stage 2, where
-          // slices go straight into the project)
-          for (const record of this.sliceRecords.list(params.project).filter((candidate) => candidate.state === 'failed' && candidate.runId && this.orchestration.landingOf(candidate.runId)?.state === 'in_the_way')) {
-            this.sliceRecords.retry(params.project, record.specPath);
-          }
-        }
-        return { problem };
-      },
-      // (looked at as it is asked: one started outside Relay is running too, `ProductRuns.standing`)
-      'product.get': (params) => this.product.seen(params.project),
-      'product.start': (params) => this.product.start(params.project, params.target),
-      'product.stop': (params) => this.product.stop(params.project),
-      'product.log': (params) => ({ log: this.product.logOf(params.project) }),
-      'product.services': (params) => this.product.services(params.project),
-      'product.serviceLog': async (params) => ({ log: await this.product.serviceLog(params.project, params.name) }),
-      'product.saveRecipe': (params) => this.product.saveRecipe(params.project, params.recipe),
-      'product.startNew': (params) => this.product.startNew(params.project),
-      'product.restartService': async (params) => ({ problem: await this.product.restartService(params.project, params.name) }),
-      'product.refresh': (params) => this.refresh.now(params.project, params.paths),
-      'product.backup': async (params) => ({ problem: (await this.product.backup(params.project, 'Backed up when you asked')) ?? (this.product.backsUp(params.project) ? null : 'Relay does not know where this project keeps its data yet.') }),
-      'product.restore': async (params) => ({ problem: await this.product.restore(params.project, params.id) }),
-      'knowledge.list': (params) => {
-        const session = params.sessionId ? journal.getSession(params.sessionId) : journal.listSessions().at(-1);
-        return session ? (deps.knowledgeFor?.(session) ?? []).map((pack) => ({ name: pack.name, summary: pack.summary, hash: pack.hash, characters: pack.text.length })) : [];
-      },
-      'worktrees.list': () => this.worktrees?.list() ?? [],
-      'worktree.changes': async (params) => {
-        const files = await this.worktrees?.diff(params.worktreeId);
-        return files?.ok ? { files: files.value } : (files ?? undefined);
-      },
-      'run.land': (params) => this.land(params.runId),
-      'git.view': (params) => this.git.view(params.cwd),
-      'git.graph': (params) => this.git.graph(params.cwd, 150),
-      'git.commit': async (params) => (await this.git.commit(params.cwd, params.hash)) ?? undefined,
-      'git.preview': async (params) => {
-        const root = await this.git.repoOf(params.cwd);
-        return root ? this.git.previews(root) : [];
-      },
-      // (a slice's changes: as merged once it is in, else in its copy as they are now)
-      'slice.changes': async (params) => {
-        const record = this.sliceRecords.get(params.project, params.specPath);
-        if (!record) {
-          return null;
-        }
-        const merged = async () => (record.mergeCommit ? this.git.merged(params.project, record.mergeCommit) : null);
-        const run = record.runId ? this.orchestration.getRun(record.runId) : undefined;
-        const found = record.state === 'done' ? await merged() : ((run?.worktreeId ? await this.worktrees?.changes(run.worktreeId) : undefined) ?? (await merged()));
-        // (each file headed by who changed it and why, from the record of the work, where it has one: C.3)
-        const said = record.runId ? this.fileChanges.reasons(record.runId) : new Map();
-        return found && said.size ? { ...found, files: found.files.map((file) => ((one) => (one ? { ...file, who: one.who, why: one.why } : file))(said.get(file.path))) } : found;
-      },
-      'slice.activity': (params) => this.coreActivity(params.project, params.specPath, params.plan) ?? activityOf({ store: this.orchestration, journal: this.journal, sliceRecords: this.sliceRecords, fileChanges: this.fileChanges }, params.project, params.specPath, params.plan),
-      // (its timeline: the same Activity, grouped by its steps, `stepsOf`; a slice of the new core's with its times and goes)
-      'slice.steps': (params) => {
-        const record = this.sliceRecords.get(params.project, params.specPath);
-        const core = this.coreActivity(params.project, params.specPath, params.plan);
-        return core && record ? stepsOf(core, { events: this.pipeline.log.of(record.id), now: this.now(), checks: params.plan?.checks }) : stepsOf(activityOf({ store: this.orchestration, journal: this.journal, sliceRecords: this.sliceRecords, fileChanges: this.fileChanges }, params.project, params.specPath, params.plan));
-      },
-      'file.history': (params) => fileHistory({ fileChanges: this.fileChanges, store: this.orchestration, specOf: (sliceId) => this.sliceRecords.specOf(sliceId) }, params.project, params.path),
-      'git.job': async (params) => {
-        const run = this.orchestration.getRun(params.runId);
-        const described = run?.worktreeId ? await this.worktrees?.describe(run.worktreeId) : undefined;
-        if (!described) {
-          return null;
-        }
-        const last = this.orchestration.listChecks(params.runId).filter((check) => check.state === 'passed' || check.state === 'failed').at(-1);
-        return { ...described, tested: last ? { command: last.command, at: last.endedAt ?? last.startedAt, passed: last.state === 'passed', stamp: last.treeStamp } : null, actions: this.git.forRun(params.runId) };
-      },
-      'git.drop': async (params) => {
-        const root = await this.git.repoOf(params.cwd);
-        return { problem: root ? await this.git.drop(root, params.stash) : 'This folder is not in git.' };
-      },
-      'git.patch': async (params) => {
-        const root = await this.git.repoOf(params.cwd);
-        return { patch: (root && (await this.git.stashPatch(root, params.stash))) || null };
-      },
-      'worktree.remove': async (params) => (await this.worktrees?.remove(params.worktreeId, { discard: params.discard })) ?? undefined,
-      'usage.get': () => ({ limits: this.usage.list() }),
-      'release.recipe': async (params) => ({ saved: this.releases.recipe(params.project) ?? null, suggestion: (await this.releases.suggest(params.project)) ?? null }),
-      'release.saveRecipe': async (params) => ({ proved: await this.releases.saveRecipe(params.project, params.recipe as ReleaseRecipe, params.from) }),
-      'release.go': async (params) => ({ problem: await this.releases.release(params.project, params.milestone) }),
-      'release.notYet': (params) => ({ done: this.releases.notYet(params.project, params.milestone) }),
-      'pullRequests.cannot': async (params) => ({ problem: await this.pullRequests.cannot(params.project) }),
-      'pullRequests.check': async () => (await this.pullRequests.check(), {}),
-      'usage.carryOn': async (params) => ({ carriedOn: await this.carryOnAfterLimit(params.runnerKind) }),
-      'usage.refresh': async (params) => {
-        const kinds = this.quietStart ? [] : params.runnerKind ? [params.runnerKind] : this.runnerKinds();
-        await Promise.all(kinds.map((kind) => this.usage.refresh(kind, { force: true })));
-        return { limits: this.usage.list() };
-      },
-      'answers.list': () => this.consents.list(),
-      'answers.remove': (params) => {
-        this.consents.remove(params.key);
-        return {};
-      },
-      'runs.list': () => orchestration.listRuns(),
-      'job.view': (params) => buildJobView(journal, orchestration, params.runId),
-      'run.get': (params) => {
-        const run = orchestration.getRun(params.runId);
-        return (
-          run && {
-            run,
-            tasks: orchestration.listTasks(run.id),
-            dispatches: orchestration.listRunDispatches(run.id),
-            gates: orchestration.listRunGates(run.id),
-            checks: orchestration.listChecks(run.id),
-            reviews: orchestration.listReviews(run.id),
-            loops: orchestration.listLoops(run.id),
-            worktree: (run.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined) ?? null,
-          }
-        );
-      },
-      'inbox.list': (params) => orchestration.inbox(params.to, { unreadOnly: params.unreadOnly, afterSequence: params.afterSequence }),
+      ...sliceRequests(this, deps, parts),
+      ...projectRequests(this, deps, parts),
     };
   }
 
@@ -1733,7 +1513,7 @@ export class Runtime {
   }
 
   /** The Activity of a slice of the new core: read from its event list alone. Undefined for any other slice. */
-  private coreActivity(project: string, specPath: string, plan?: { text: string; checks: number }): ActivityEntry[] | undefined {
+  coreActivity(project: string, specPath: string, plan?: { text: string; checks: number }): ActivityEntry[] | undefined {
     const record = this.sliceRecords.get(project, specPath);
     if (!record || !this.pipeline.owns(record.id)) {
       return undefined;
