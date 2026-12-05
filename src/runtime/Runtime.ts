@@ -9,29 +9,26 @@ import { sliceKnowledge } from './slices/sliceKnowledge';
 import type { RelayActions } from './orchestration/relayActions';
 import { ownChanges, type Kept } from './changes/pending';
 import { buildJobView } from './board/jobView';
-import type { Proposal } from '../shared/contracts/runtimeApi';
-import { Upkeep, upkeepLine, type UpkeepHost, type UpkeepTask } from './knowledge/Upkeep';
-import type { TaskKnowledge } from './orchestration/knowledge';
+import { Upkeep, upkeepLine, type UpkeepTask } from './knowledge/Upkeep';
 import { chatTree, deleteChat, deleteInternalChats } from './store/deleteChat';
 import { DISPATCH_TRANSITIONS, isTerminal } from './store/transitions';
 import { pruneLeftovers } from './changes/leftovers';
 import { titleFrom, titleFromSummary } from '../shared/title';
-import { runtimeRequests, type AgentInfo, type ChangeEvent, type StreamDelta, type RuntimeParams, type RuntimeRequestName, type RuntimeResponse, type RuntimeResult } from '../shared/contracts/runtimeApi';
+import { runtimeRequests, type ChangeEvent, type StreamDelta, type RuntimeParams, type RuntimeRequestName, type RuntimeResponse, type RuntimeResult } from '../shared/contracts/runtimeApi';
 import { relativeInside } from '../shared/contracts/changes';
 import { validate } from '../shared/validate';
-import { JournalStore, type RecoveryCounts } from './store/JournalStore';
+import { JournalStore } from './store/JournalStore';
 import { MilestoneTags } from './slices/MilestoneTags';
 import { ProjectChats } from './sessions/ProjectChats';
 import { chatHistory } from './sessions/history';
 import { ProjectState } from './store/ProjectState';
-import { OrchestrationStore, type OrchestrationRecoveryCounts } from './store/OrchestrationStore';
-import { StoreCore, ok, refuse, silentLog, type Clock, type IdSource, type Outcome, type RuntimeLog } from './store/StoreCore';
+import { OrchestrationStore } from './store/OrchestrationStore';
+import { StoreCore, ok, refuse, silentLog, type Outcome } from './store/StoreCore';
 import { AcpAdapter } from './acp/session/AcpAdapter';
 import { dialectFor } from './acp/dialects';
 import { ProcessRegistry, type ReconcileReport } from './processes/ProcessRegistry';
-import { homedSpawner, NodeProcessInspector, NodeProcessSpawner, STARTED_BY, type ProcessInspector, type ProcessSpawner } from './processes/ProcessSpawner';
-import type { McpServerSpec, RunnerLaunch } from './runners/RunnerAdapter';
-import { SessionManager, type AgentSettings, type NextRoute, type SessionRoute } from './sessions/SessionManager';
+import { homedSpawner, NodeProcessInspector, NodeProcessSpawner, STARTED_BY } from './processes/ProcessSpawner';
+import { SessionManager } from './sessions/SessionManager';
 import { riskOf, type RiskRules, type Tier } from './review/risk';
 import { Changes } from './changes/Changes';
 import { ShellCommandRunner, type CommandRunner } from './commands/CommandRunner';
@@ -48,7 +45,6 @@ import { PlanRows } from './plan/PlanRows';
 import { moveToRemote, type UpToDate } from './core/update';
 import { Pipeline } from './core/pipeline';
 import { activityOfLog, approvedOf, flakyNote, heldOf, nowSaid, progressOf, proofOf as coreProofOf, reviewOf, shownAs, stateOf, stepsOf, timesOf, triesOf } from './core/sliceLog';
-import type { TestSlots } from './core/testSlots';
 import { heldToBuild, outsideSaid, putRightSaid } from '../shared/core';
 import { resolveProjectCheck, withCheckCommand } from './checks/projectCheck';
 import { Receipts } from './receipts/Receipts';
@@ -64,12 +60,11 @@ import { sliceReceipt, sliceResultLine, type SliceReceiptFacts } from './slices/
 import type { ActivityEntry, SliceDelivered, SliceRecord, SliceState, SliceView } from '../shared/contracts/slices';
 import { proofOf } from './board/delivered';
 import { revertIn } from './git/revert';
-import { Milestones, type RoadmapMilestone } from './slices/Milestones';
+import { Milestones } from './slices/Milestones';
 import { ProductRuns } from './product/ProductRuns';
 import { ProductRefresh } from './product/ProductRefresh';
 import { sliceLabel } from '../shared/refresh';
 import { UsageService } from './usage/UsageService';
-import type { UsageLimit } from '../shared/contracts/usage';
 import { RunFolders } from './worktrees/RunFolders';
 import { createHash } from 'node:crypto';
 import * as os from 'node:os';
@@ -81,8 +76,8 @@ import { movePayloads, reclaimSpace, sweepBlobs } from './store/payloadMove';
 import { Worktrees } from './worktrees/Worktrees';
 import type { Worktree } from '../shared/contracts/worktrees';
 import { ToolServer } from './mcp/ToolServer';
-import { Orchestrator, type OrchestratorLimits } from './orchestration/Orchestrator';
-import { callTool, describeTools, type KnowledgePack, type ToolContext } from './orchestration/tools';
+import { Orchestrator } from './orchestration/Orchestrator';
+import { callTool, describeTools, type ToolContext } from './orchestration/tools';
 import { workerPreamble } from './orchestration/workerPreamble';
 import { NodeGitRunner, type GitRunner } from './git/Git';
 import { GitActivity } from './git/GitActivity';
@@ -92,165 +87,18 @@ import type { LimitStop } from '../shared/contracts/dashboard';
 import { limitStanding } from '../shared/limits';
 import { limitedOf, stoppedByLimit } from './usage/stopped';
 import { Releases } from './release/Releases';
-import { PullRequests, type Exec } from './release/PullRequests';
+import { PullRequests } from './release/PullRequests';
 import { remoteOf, type ReleaseRecipe } from './release/recipe';
+import { rewordAsk, findCheckAsk, checkFoundIn, commitLineOf } from './replyParsing';
+import { KEPT_CHAT, isOutcome, type RuntimeDeps, type RecoveryReport, type SharedReading, type LandResult, type Handlers } from './runtimeTypes';
 
-/** What the runtime is given instead of reaching for it, so tests can replace each one. */
-export interface RuntimeDeps {
-  /** The workspace's database file (or ':memory:'). */
-  storePath: string;
-  clock?: Clock;
-  ids?: IdSource;
-  log?: RuntimeLog;
-  git?: GitRunner;
-  spawner?: ProcessSpawner;
-  inspector?: ProcessInspector;
-  /** How to start the runner of a session's agent. Undefined when the agent has no runner configured. */
-  launchFor?(session: Session): (RunnerLaunch & { nativeSubagents?: boolean }) | undefined;
-  /** The AI tool `launchFor` starts for a session, by the same reading of its agent (see `SessionManagerDeps.launchKindFor`). */
-  launchKindFor?(session: Session): string | undefined;
-  /** The agents a chat can be started with. */
-  agents?(): AgentInfo[];
-  preambleFor?(session: Session): string | undefined;
-  /**
-   * When the host starts again after closing mid-work (a window reload or close), carry on by itself:
-   * continue the chats that were working, with their memory, and let mail start the others. Default true.
-   */
-  continueAfterRestart?: boolean;
-  /**
-   * Start no AI tool by itself (RELAY_NO_PROBE=1): no reading of what a tool offers, no usage reading, no question
-   * asked aside, no knowledge upkeep and no timed full test run, and no work carried on or started (`liftQuiet`),
-   * until the owner sends a message. For a throwaway copy of the app started for a screenshot check, where a started
-   * AI tool makes macOS ask for permissions.
-   */
-  quiet?: boolean;
-  /** Approved work of a slice is merged by itself (always, in the product; a test turns it off to drive the merge step by step). */
-  autoMerge?(): boolean;
-  /** A project's roadmap as its files say it now: each milestone and the specs of its slices. Without it, slices merge into the user's checkout as jobs do. */
-  roadmapFor?(project: string): RoadmapMilestone[] | undefined;
-  /** 'auto' (default): agents and Relay get on with the work without asking; 'ask': permission and consent cards. Read each time it is used. */
-  permissions?(): 'auto' | 'ask';
-  /** What a session's agent file asks for: model, effort, mode, and whether it may only look. */
-  settingsFor?(session: Session): AgentSettings | undefined;
-  /** Where a chat whose reply was cut off by a usage limit carries on: the agent's fallback list, in its order (`tried`: passed over). */
-  nextRouteFor?(session: Session, tried?: { runner: string; model?: string }[]): NextRoute | undefined;
-  /** Where a chat runs when the owner picks another AI tool for it in its picker. */
-  routeTo?(session: Session, runner: string, model: string | undefined): SessionRoute | undefined;
-  /** Where a new chat for an agent should run, when not simply on its own AI tool and model (fallbacks, a rival model family). */
-  routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier; /** The review round (1 = initial check, 2+ = re-check of prior findings). */ round?: number; /** A builder's turn: `fix` is the small fixes after an approval (the Fast tier, when the tiers are set). */ step?: 'build' | 'fix' }): SessionRoute | undefined;
-  mcpServersFor?(session: Session): McpServerSpec[];
-  clientInfo?: { name: string; version: string };
-  /** The knowledge packs that concern a session's agent (brief, section 12). */
-  knowledgeFor?(session: Session): KnowledgePack[];
-  /** A slice's acceptance items and the ruling on a verifier's claims about them. */
-  acceptance?: {
-    /** The spec's acceptance items, with the fingerprint of the spec they belong to; undefined when the spec has none. */
-    items(input: { root: string; specPath: string }): { spec: string; items: { n: number; text: string; /** Its id, which stays the same while its words are edited. */ id?: string; /** The kind of proof it asks for, in words ("tests"), when it names one. */ proof?: string }[] } | undefined;
-    /** The tasks of the spec's plan, in order, when it lists any. */
-    tasks?(input: { root: string; specPath: string }): string[];
-  };
-  /** Writes an accepted suggestion to the knowledge files. Returns what went wrong, or null. */
-  applyProposal?(proposal: Proposal): Promise<string | null>;
-  /** The projects open in the window (their main folders), whose `.relay/` Relay keeps committed. */
-  projects?(): string[];
-  /** What the host knows and decides about keeping knowledge up to date. */
-  knowledgeUpkeep?: UpkeepHost;
-  /** The knowledge that fits a task a worker is given: found from the task's words and the files it names. */
-  knowledgeForTask?(input: { session: Session; taskText: string; role: string; folder: string }): Promise<TaskKnowledge[]>;
-  /** How to start the agent-facing MCP server process: the script, and the program and environment that run it. */
-  mcpServer?: { script: string; command: string; env?: Record<string, string> };
-  /** The command that starts a runner kind's CLI, for reading its usage (`agy` for Antigravity). */
-  runnerCommandFor?(runnerKind: string): string | undefined;
-  /** The owner chose "Release by itself" for a project: a milestone is released when its last slice is merged, and said afterwards (off when not given). */
-  releaseByItself?(project: string): boolean;
-  /** The owner chose "Open pull requests instead of merging" for a project (off when not given). */
-  pullRequestMode?(project: string): boolean;
-  /** Runs `gh` for pull-request mode. Replaced in tests that have no `gh`. */
-  exec?: Exec;
-  /** An AI tool by the name the owner knows it under ("Claude Code"), for saying which one is out of usage. */
-  toolNameFor?(runnerKind: string): string | undefined;
-  /** Reads Codex's own record of its limits. Replaced in tests. */
-  readCodexUsage?(): Promise<UsageLimit[] | undefined>;
-  /** The roadmap's status as text, where no host gives it from its plan (`Runtime.roadmapText`): an engine run by itself, in a test. */
-  roadmapStatus?(folder: string): string;
-  /** Reviewers a change must have because of the paths it touches (explicit rules only), each with its rule. */
-  requiredReviewersFor?(files: string[], folder: string): { agent: string; reason: string }[];
-  /** A project's budget for its full test run, in minutes (`tests.fullRunBudget`). */
-  fullRunBudget?(project: string): number;
-  /** How a slice's plan says it is built: its title, the paths it may change, and the reviewers the Lead named in it. */
-  /** Antigravity's own settings file, read (never written) for its `toolPermission`. Left out: the owner's, under the home folder. */
-  antigravitySettings?: string;
-  slicePlan?(cwd: string, specPath: string): { title?: string; /** What it is for, in its plan's one sentence. */ outcome?: string; /** The done slice it changes (Request changes). */ follows?: string; lanes: string[]; reviewers: string[]; /** The done slice it takes back out (Revert, stage 5). */ reverts?: string; /** The backup of the owner's data to put back once it is in. */ restoreData?: string } | undefined;
-  /** What a project says about its paths, for the size of a check (`riskOf`): its path rules and its UI areas. */
-  riskRules?(project: string): RiskRules;
-  /** Knowledge packs whose review is overdue. */
-  stalePacks?(folder: string): string[];
-  /** Where run worktrees are made. Without it, runs work in the coordinator's folder. */
-  /** A chat left untouched this long, with nothing asked of the user, counts as done. 0 or left out: never. Read each time it is used. */
-  chatsDoneAfterMs?(): number;
-  worktreesHome?: string;
-  /** Where a project's backups of its data are kept (`~/.relay/projects/<id>/backups`). None kept without it. */
-  backupsOf?: (project: string) => string;
-  /** What program already listens on a port of this computer: a product is not started over it. */
-  portOwner?: (port: number) => Promise<{ pid: string; command: string } | undefined>;
-  /** Whether the product's address answers (a start is running only once it does): a real request when left out. */
-  addressAnswers?: (url: string) => Promise<boolean>;
-  /** How long a refresh after a merge waits for more merges, and how often it asks the address: shortened in tests. */
-  refreshTiming?: { settleMs?: number; answerMs?: number };
-  /** A failed start of the product is read by Lead before the owner is asked (on unless false: tests). */
-  readFailedStarts?: boolean;
-  /** Where Relay keeps its own record of folders that are not in git, so their changes can be shown and undone too. */
-  recordsHome?: string;
-  /**
-   * Where each agent's own profile root is made (`<relay home>/agent-profiles`, `agentBrowser.ts`): given to it in its
-   * environment, so the browsers it starts are found by it, and ended with it.
-   */
-  profilesHome?: string;
-  /**
-   * The Relay home this Relay is (`RELAY_HOME`, else ~/.relay; left out: read so). Every process it starts carries it
-   * (`RELAY_STARTED_BY`), every process and chat it records is marked with it, and at start it acts only on what is its own:
-   * a store copied from another home holds that home's processes, chats and copies, which this Relay never ends,
-   * continues or removes (2026-12-01).
-   */
-  relayHome?: string;
-  /** Runs a project's own commands (worktree setup, the project check). */
-  commands?: CommandRunner;
-  /** The app-wide test slots (`TestSlots`): every run of a project's tests Relay makes itself (a build copy's, a merged result's, a baseline's) takes one. Without it they are not held back. */
-  testSlots?: TestSlots;
-  /** 'none' runs project commands with plain `sh` instead of the user's login shell (tests). */
-  commandShell?: 'login' | 'none';
-  limits?: Partial<OrchestratorLimits>;
-  /** Waiting times, shortened in tests. */
-  timing?: { stopGraceMs?: number; termGraceMs?: number; killGraceMs?: number; pollMs?: number; resumeBusyWaitMs?: number; /** How long no reply may have ended before usage is read after one (30 s). */ usageQuietMs?: number; /** How long nothing may have been written, with no chat at work, before the room moved payloads left is given back (30 s). */ storeQuietMs?: number; /** How long after a knowledge check failed it is tried once more (ten minutes). */ upkeepRetryMs?: number; /** The new core's pipeline: its safety-net look, how long an agent may sit idle on a step, how long before something blocked is tried again. */ pipeline?: { tickMs?: number; staleMs?: number; retryMs?: number; answerMs?: number } };
-}
-
-export type RecoveryReport = RecoveryCounts & OrchestrationRecoveryCounts;
-
-/**
- * Something read from an AI tool that is the same in every project (A.12: one Claude Code account is one account
- * everywhere): its usage limits, what it offers, who is signed in. In the app one project reads them and the others
- * are given the reading, so the tools are not asked once per project.
- */
-export type SharedReading =
-  | { kind: 'usage'; runnerKind: string; limits: UsageLimit[]; full: boolean }
-  | { kind: 'offered'; name: string; options: unknown[]; at: number }
-  | { kind: 'account'; runnerKind: string; account: { label: string | null; email: string | null; plan: string | null } };
-
-type Answer<T> = T | undefined | Outcome<T> | Outcome<unknown>;
-type Handlers = { [K in RuntimeRequestName]: (params: RuntimeParams<K>) => Answer<RuntimeResult<K>> | Promise<Answer<RuntimeResult<K>>> };
-
-/** Said when something asks to rename, finish or delete the project's own chat. */
-const KEPT_CHAT = 'This is the project\'s own chat with the agent in charge. It is kept: it cannot be renamed, marked done or deleted.';
-
-const isOutcome = (value: unknown): value is Outcome<unknown> => typeof value === 'object' && value !== null && typeof (value as { ok?: unknown }).ok === 'boolean';
+export { checkFoundIn, commitLineOf };
+export type { RuntimeDeps, RecoveryReport, SharedReading, LandResult };
 
 /**
  * The headless core (brief, section 6). It owns the store, and answers its clients (the VS Code
  * host and the MCP server) through `request` and `onChange`. No `vscode` here.
  */
-/** How adding a job's work went. `carried`: the user's own changes that were put back on top of it; `setAside`: ones kept in git's stash to be brought back. */
-export type LandResult = { state: 'added' | 'nothing' | 'clash' | 'tests_failed' | 'refused' | 'blocked' | 'in_the_way'; files: string[]; text: string; /** A slice of the pipeline let go of the merge lock: its merged result failed twice, or a clash needs its builder. It goes back to its own copy, and nothing is recorded against its merge (`Pipeline.giveWay`). */ gaveWay?: 'tests' | 'clash'; carried?: string[]; setAside?: { stash: string; label: string; files: string[] }; /** The merge it made, and the branch it went into. */ commit?: string; into?: string; /** What an agent tried when its tests failed on the combined work, before the owner was asked. */ tried?: { agent: string; said: string }[] };
-
 export class Runtime {
   readonly journal: JournalStore;
   readonly orchestration: OrchestrationStore;
@@ -4137,53 +3985,4 @@ export class Runtime {
     this.toolServer.stop();
     this.core.close();
   }
-}
-
-/** What an agent is asked when the project's own rule refuses a commit message of Relay's. */
-function rewordAsk(message: string, refusal: string): string {
-  return [
-    "Relay is about to commit in this project, and the project's own rule for commit messages (its commit-msg hook) refuses the message it would use. Write a message that follows the rule and says the same thing.",
-    'You may read the files that define the rule (the hook, and any script it runs). Change nothing.',
-    `The message:\n${message}`,
-    `What the rule said:\n${refusal}`,
-    'Reply with the commit message only, as one line, and nothing else: no quotes, no explanation.',
-  ].join('\n\n');
-}
-
-/** What an agent is asked when the command Relay had for a project's tests could not start on this computer. */
-function findCheckAsk(command: string, output: string, linked: string[]): string {
-  return [
-    `Relay runs this project's tests before it adds a job's work to it. The command it had, \`${command}\`, could not even start on this computer:`,
-    `\`\`\`\n${output.trim().slice(-1500)}\n\`\`\``,
-    "Find the command this project's developers run to test their changes on this computer: read its Makefile, package scripts, README, AGENTS.md or contributing notes, and its CI settings. Prefer one that tests what changed over one that tests everything, and one that only needs what this computer has (look at what is installed in the project folder, and use the project's own way of running tools it does not install, such as a container). Change nothing.",
-    `Relay runs it from the top of a separate copy of the project (a git worktree made from its last commit), where files git ignores are missing. The environment variable RELAY_PROJECT is set to this folder, so the command can use a tool the project keeps here, git-ignored, through it (for example \`make test PYTHON=$RELAY_PROJECT/.venv/bin/python\`). Prefer that. Relay can also link an ignored folder into the copy (it links ${linked.length ? linked.map((entry) => `\`${entry}\``).join(', ') : 'nothing'} now), but a link can break tests that ask git about the paths inside it: name one only when the command cannot work without the folder inside the copy.`,
-    'Reply with exactly two lines and nothing else:',
-    'check-command: <the command>',
-    'link: <ignored folders it must have inside the copy, comma separated, or none>',
-    "If nothing runs this project's tests on this computer, reply with: check-command: none",
-  ].join('\n\n');
-}
-
-/** The command (and the folders to link for it) in an agent's reply to `findCheckAsk`; undefined when it found none. */
-export function checkFoundIn(reply: string): { command: string; link: string[] } | undefined {
-  const value = (key: string) => [...reply.matchAll(new RegExp(`^\\W*${key}\\s*:\\s*(.+)$`, 'gim'))].at(-1)?.[1].trim().replace(/^[`"']+|[`"']+$/g, '').trim();
-  const command = value('check-command');
-  // (none, or the reply's copy of the question's own placeholder)
-  if (!command || /^none\.?$/i.test(command) || /^<.*>$/.test(command)) {
-    return undefined;
-  }
-  const link = (value('link') ?? '')
-    .split(',')
-    .map((entry) => entry.trim().replace(/^[`"']+|[`"']+$/g, '').replace(/\/+$/, ''))
-    .filter((entry) => entry && !/^none\.?$/i.test(entry) && !/^<.*>$/.test(entry));
-  return { command, link };
-}
-
-/** The one line of a commit message in an agent's reply: its last line that is not empty, without quotes or code marks. */
-export function commitLineOf(reply: string): string | undefined {
-  const lines = reply
-    .split('\n')
-    .map((line) => line.trim().replace(/^```\w*$/, '').replace(/^[`"']+|[`"']+$/g, '').trim())
-    .filter(Boolean);
-  return lines.at(-1);
 }
