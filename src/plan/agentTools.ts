@@ -14,6 +14,7 @@ import type { createPlan } from './PlanService';
 import { cardWaits, fallbacksProblem, leadActions, type LeadParts } from './leadActions';
 import { DEFAULTS, parseTierPool, SETTING_LABELS, SETTING_LIMITS, TIER_POOL_KEYS, type SettingKey } from '../shared/settings';
 import { THEMES } from '../shared/contracts/webviewProtocol';
+import { efficiencySaid } from '../runtime/efficiency/said';
 
 /**
  * What the agent in charge may change (`project_setting_set` and the rest of its own tools), written the way the
@@ -522,9 +523,8 @@ export function agentTools(
       const line = (finding: (typeof report.now)[number]) => `- ${day(finding.at)} [${finding.severity}] ${finding.what} (${finding.count} time${finding.count === 1 ? '' : 's'})`;
       return said(report.now.length + report.earlier.length ? [...section('Wrong now', report.now.map(line)), ...section('Seen earlier in this window', report.earlier.slice(0, 20).map(line))].join('\n').trim() : 'Relay has noticed nothing wrong with itself.');
     },
-
+    efficiency: async (_who, input) => efficiencySaid(runtime.sliceRecords.efficiency, input, plan.get().milestones.flatMap((milestone) => milestone.slices.map((slice) => slice.specPath))),
     // ---- The agent in charge's own: Relay acts, then says it in one line ------------------------------------
-
     async saveRunRecipe(who, input) {
       const root = rootOf();
       if (!root) {

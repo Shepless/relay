@@ -59,6 +59,7 @@ export interface RelayActions {
   git(who: Who, input: { slice?: string }): Promise<Said>;
   knowledge(who: Who, input: { refresh?: string; deep?: boolean; check?: boolean }): Promise<Said>;
   health(who: Who, input?: { dismiss?: boolean }): Promise<Said>;
+  efficiency(who: Who, input: { milestone?: string; slice?: string }): Promise<Said>;
   /** Opens a file in Relay in front of the owner: a mock-up, a page, a picture, a document. */
   show(who: Who, input: { path: string }): Promise<Said>;
   // The agent in charge's own (`leads`): each acts, then says what it did in one line in the chat (`changeSaid`)

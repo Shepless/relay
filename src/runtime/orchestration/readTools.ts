@@ -31,4 +31,11 @@ export const READ_TOOLS: readonly Tool[] = [
     input: z.object({ dismiss: z.boolean().optional().describe('Put what was noticed away until something is noticed again.') }),
     run: (context, caller, args) => relay(context, caller, (actions, who) => actions.health(who, args)),
   }),
+  tool({
+    name: 'efficiency_report',
+    audience: 'any',
+    description: 'What the project\'s slices cost, with the numbers the Efficiency page shows. With no argument: every milestone\'s tokens per slice, share merged first try and minutes per slice, each against the milestone before. With milestone: its report (slices, step minutes, token split). With slice: its usage, tries and findings. It only reads.',
+    input: z.object({ milestone: z.string().min(1).optional().describe(MILESTONE), slice: z.string().min(1).optional().describe(SLICE) }),
+    run: (context, caller, args) => relay(context, caller, (actions, who) => actions.efficiency(who, args)),
+  }),
 ];

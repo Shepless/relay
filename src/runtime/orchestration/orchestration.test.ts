@@ -328,7 +328,7 @@ suite('Orchestration', function () {
       'tests_run',
       'git_status',
       'knowledge_status',
-      'relay_health',
+      'relay_health', 'efficiency_report',
       'show_file',
       'write_report',
       'save_design',
@@ -340,7 +340,7 @@ suite('Orchestration', function () {
       'propose_knowledge',
       'knowledge_get',
     ]);
-    assert.deepEqual(names(coder), ['send', 'reply', 'inbox', 'gate_create', 'roadmap_status', 'roadmap_item', 'git_status', 'knowledge_status', 'relay_health', 'write_report', 'save_design', 'verdict', 'report_done', 'consult', 'ask', 'status', 'task_done', 'ask_user', 'chat_history', 'propose_note', 'propose_knowledge', 'knowledge_get']);
+    assert.deepEqual(names(coder), ['send', 'reply', 'inbox', 'gate_create', 'roadmap_status', 'roadmap_item', 'git_status', 'knowledge_status', 'relay_health', 'efficiency_report', 'write_report', 'save_design', 'verdict', 'report_done', 'consult', 'ask', 'status', 'task_done', 'ask_user', 'chat_history', 'propose_note', 'propose_knowledge', 'knowledge_get']);
     assert.deepEqual(await callTool(runtime.tools, coder.id, 'run_create', { objective: 'x' }), { text: 'Refused: you have no tool named run_create.', isError: true });
     assert.equal(runtime.orchestrator.runCreate(coder.id, { objective: 'x' }).ok, false);
     assert.deepEqual(await callTool(runtime.tools, lead.id, 'task_create', { runId, title: '' }), {
