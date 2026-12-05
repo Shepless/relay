@@ -95,3 +95,36 @@ export function captureShellEnvAsync(shell: string, timeoutMs = 5000): Promise<R
 export function fallbackShellEnv(basePath = process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin'): Record<string, string> {
   return { PATH: `/opt/homebrew/bin:/usr/local/bin:${basePath}` };
 }
+
+/** The two Electron facts `readShellEnv` needs, passed in so this file stays free of Electron. */
+export interface ShellEnvHost {
+  isPackaged: boolean;
+  relayHome(): string;
+}
+
+export let shellEnv: Record<string, string> = {};
+export async function readShellEnv(host: ShellEnvHost): Promise<void> {
+  if (!host.isPackaged) {
+    return;
+  }
+  const userShell = process.env.SHELL || '/bin/zsh';
+  const cachePath = path.join(host.relayHome(), 'shell-env.json');
+  const refresh = () =>
+    captureShellEnvAsync(userShell, 5000).then((fresh) => {
+      if (fresh) {
+        shellEnv = fresh;
+        writeCachedShellEnv(cachePath, userShell, fresh);
+      }
+      return fresh;
+    });
+  const cached = readCachedShellEnv(cachePath, userShell);
+  if (cached) {
+    shellEnv = cached;
+    void refresh();
+    return;
+  }
+  const captured = await refresh();
+  if (!captured) {
+    shellEnv = fallbackShellEnv();
+  }
+}

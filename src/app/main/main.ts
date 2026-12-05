@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, Notification, shell, Tray } from 'electron';
 import { keepOffKeychain } from './keychain';
 import { UPDATE_SCHEDULE, Updater } from './updater';
-import { captureShellEnvAsync, fallbackShellEnv, readCachedShellEnv, writeCachedShellEnv } from './shellEnv';
+import { readShellEnv as readShellEnvFor, shellEnv } from './shellEnv';
 import {
   buildRemoteSshUri,
   DEFAULT_REMOTE_SERVER_URL,
@@ -28,33 +28,7 @@ const root = path.resolve(__dirname, '..');
 const version = (JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as { version: string }).version;
 
 const relayHome = () => process.env.RELAY_HOME ?? path.join(app.getPath('home'), '.relay');
-
-let shellEnv: Record<string, string> = {};
-async function readShellEnv(): Promise<void> {
-  if (!app.isPackaged) {
-    return;
-  }
-  const userShell = process.env.SHELL || '/bin/zsh';
-  const cachePath = path.join(relayHome(), 'shell-env.json');
-  const refresh = () =>
-    captureShellEnvAsync(userShell, 5000).then((fresh) => {
-      if (fresh) {
-        shellEnv = fresh;
-        writeCachedShellEnv(cachePath, userShell, fresh);
-      }
-      return fresh;
-    });
-  const cached = readCachedShellEnv(cachePath, userShell);
-  if (cached) {
-    shellEnv = cached;
-    void refresh();
-    return;
-  }
-  const captured = await refresh();
-  if (!captured) {
-    shellEnv = fallbackShellEnv();
-  }
-}
+const readShellEnv = () => readShellEnvFor({ isPackaged: app.isPackaged, relayHome });
 
 let tray: Tray | undefined;
 let updater: Updater | undefined;
