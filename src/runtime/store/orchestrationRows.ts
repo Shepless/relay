@@ -1,4 +1,5 @@
-import type { Dispatch, Gate, Message, Run, RunState, Task } from '../../shared/contracts/orchestration';
+import type { Proposal } from '../../shared/contracts/runtimeApi';
+import type { Check, CheckState, Dispatch, DispatchOutcome, DispatchState, Gate, Loop, Message, ProcessRecord, Run, RunState, Task } from '../../shared/contracts/orchestration';
 import type { Outcome, StoreCore } from './StoreCore';
 
 export const RUN_COLUMNS = `id, objective, coordinator_session_id AS coordinatorSessionId, spec_path AS specPath,
@@ -41,14 +42,21 @@ export function toGate(row: GateRow): Gate {
   return { ...rest, options: JSON.parse(optionsJson) as string[] };
 }
 
-/** What the run and mail writes (`orchestrationRuns.ts`, `orchestrationMail.ts`) reach of their `OrchestrationStore`. */
+/** What the moved writes (`orchestrationRuns.ts`, `orchestrationMail.ts`, `orchestrationChecks.ts`, `orchestrationProcesses.ts`) reach of their `OrchestrationStore`. */
 export interface OrchestrationStoreHost {
   readonly core: StoreCore;
+  lastRecovery: { loops: string[] };
   getRun(id: string): Run | undefined;
   setRunState(id: string, to: RunState): Outcome<Run>;
   getTask(id: string): Task | undefined;
   getDispatch(id: string): Dispatch | undefined;
   listDispatches(taskId: string): Dispatch[];
+  setDispatchState(id: string, to: DispatchState, detail?: { outcome?: DispatchOutcome; lastError?: string; sessionId?: string }): Outcome<Dispatch>;
   getMessage(id: string): Message | undefined;
   getGate(id: string): Gate | undefined;
+  getCheck(id: string): Check | undefined;
+  finishCheck(id: string, to: Exclude<CheckState, 'running'>): Outcome<Check>;
+  getLoop(id: string): Loop | undefined;
+  getProcess(id: string): ProcessRecord | undefined;
+  listProposals(): Proposal[];
 }

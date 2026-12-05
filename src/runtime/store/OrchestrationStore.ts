@@ -15,19 +15,16 @@ import type {
   ProcessState,
   Review,
   ReviewFinding,
-  ReviewVerdict,
   Run,
   RunState,
   Task,
   TaskRole,
   TaskState,
 } from '../../shared/contracts/orchestration';
-import { ok, refuse, type Outcome, type StoreCore } from './StoreCore';
-import { CHECK_TRANSITIONS, LOOP_TRANSITIONS, PROCESS_TRANSITIONS } from './transitions';
+import type { Outcome, StoreCore } from './StoreCore';
 import {
   CHECK_COLUMNS,
   DISPATCH_COLUMNS,
-  FINDING_COLUMNS,
   GATE_COLUMNS,
   LOOP_COLUMNS,
   MESSAGE_COLUMNS,
@@ -45,16 +42,16 @@ import {
 } from './orchestrationRows';
 import * as runs from './orchestrationRuns';
 import * as mail from './orchestrationMail';
+import * as checks from './orchestrationChecks';
+import * as processes from './orchestrationProcesses';
+import type { OrchestrationRecoveryCounts } from './orchestrationProcesses';
 
 export type { OrchestrationStoreHost } from './orchestrationRows';
 
 /** How adding a job's work to the project went (see `Runtime.land`). */
 export type RunLanding = { state: 'waiting' | 'adding' | 'clash' | 'tests_failed' | 'refused' | 'blocked' | 'in_the_way'; files: string[]; text: string; /** What an agent tried before the owner was asked, when its tests failed on the combined work. */ tried?: { agent: string; said: string }[] };
 
-export interface OrchestrationRecoveryCounts {
-  dispatchesUnknown: number;
-  checksInterrupted: number;
-}
+export type { OrchestrationRecoveryCounts } from './orchestrationProcesses';
 
 /** Runs, tasks, dispatches, mail, gates and the evidence a receipt is built from (brief, section 7.2). */
 export class OrchestrationStore {
@@ -223,19 +220,7 @@ export class OrchestrationStore {
   // Checks
 
   startCheck(input: { id?: string; runId: string; command: string; treeStamp: string }): Check {
-    return this.core.transaction(() => {
-      const id = input.id ?? this.core.ids.next();
-      this.core.run(
-        `INSERT INTO checks (id, run_id, command, tree_stamp, state, started_at) VALUES (?, ?, ?, ?, 'running', ?)`,
-        id,
-        input.runId,
-        input.command,
-        input.treeStamp,
-        this.core.clock.now(),
-      );
-      this.core.emit({ table: 'checks', op: 'insert', id, runId: input.runId });
-      return this.getCheck(id) as Check;
-    });
+    return checks.startCheck(this, input);
   }
 
   getCheck(id: string): Check | undefined {
@@ -247,65 +232,18 @@ export class OrchestrationStore {
   }
 
   finishCheck(id: string, to: Exclude<CheckState, 'running'>, detail: { exitCode?: number; passCount?: number; failCount?: number; /** The end of its output, kept when it did not pass. */ tail?: string } = {}): Outcome<Check> {
-    return this.core.move({
-      table: 'checks',
-      id,
-      to,
-      map: CHECK_TRANSITIONS,
-      read: (key) => this.getCheck(key),
-      set: {
-        ended_at: this.core.clock.now(),
-        exit_code: detail.exitCode ?? null,
-        pass_count: detail.passCount ?? null,
-        fail_count: detail.failCount ?? null,
-        tail: detail.tail ? detail.tail.slice(-4000) : null,
-      },
-      event: (check) => ({ id: check.id, runId: check.runId }),
-    });
+    return checks.finishCheck(this, id, to, detail);
   }
 
   // Reviews (a verdict is a fact about one tree stamp; it is recorded once and never changed)
 
-  recordReview(input: {
-    id?: string;
-    runId: string;
-    dispatchId?: string | null;
-    reviewerAgent: string;
-    shard?: string;
-    round: number;
-    verdict: ReviewVerdict;
-    treeStamp: string;
-    reason?: string | null;
-    /** What the reviewer reported with its verdict. */
-    said?: string | null;
-  }): Review {
-    return this.core.transaction(() => {
-      const id = input.id ?? this.core.ids.next();
-      this.core.run(
-        `INSERT INTO reviews (id, run_id, dispatch_id, reviewer_agent, shard, round, verdict, tree_stamp, reason, said, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        id,
-        input.runId,
-        input.dispatchId ?? null,
-        input.reviewerAgent,
-        input.shard ?? '',
-        input.round,
-        input.verdict,
-        input.treeStamp,
-        input.reason ?? null,
-        input.said ? input.said.slice(0, 8000) : null,
-        this.core.clock.now(),
-      );
-      this.core.emit({ table: 'reviews', op: 'insert', id, runId: input.runId });
-      return this.core.get<Review>(`SELECT ${REVIEW_COLUMNS} FROM reviews WHERE id = ?`, id) as Review;
-    });
+  recordReview(input: Parameters<typeof checks.recordReview>[1]): Review {
+    return checks.recordReview(this, input);
   }
 
   /** What one build-and-review's checks found, oldest first (or a whole job's, by its run). */
   listFindings(by: { loopId: string } | { runId: string }): ReviewFinding[] {
-    return 'loopId' in by
-      ? this.core.all<ReviewFinding>(`SELECT ${FINDING_COLUMNS} FROM review_findings WHERE loop_id = ? ORDER BY id`, by.loopId)
-      : this.core.all<ReviewFinding>(`SELECT ${FINDING_COLUMNS} FROM review_findings WHERE run_id = ? ORDER BY id`, by.runId);
+    return checks.listFindings(this, by);
   }
 
   listReviews(runId: string): Review[] {
@@ -315,31 +253,11 @@ export class OrchestrationStore {
   // Loops
 
   createLoop(input: { runId: string; callerSessionId: string; kind: Loop['kind']; title: string; maxRounds: number; config: Json }): Loop {
-    return this.core.transaction(() => {
-      const id = this.core.ids.next();
-      this.core.run(
-        `INSERT INTO loops (id, run_id, caller_session_id, kind, title, state, round, max_rounds, config_json, created_at) VALUES (?, ?, ?, ?, ?, 'running', 1, ?, ?, ?)`,
-        id,
-        input.runId,
-        input.callerSessionId,
-        input.kind,
-        input.title,
-        input.maxRounds,
-        JSON.stringify(input.config),
-        this.core.clock.now(),
-      );
-      this.core.emit({ table: 'loops', op: 'insert', id, runId: input.runId });
-      return this.getLoop(id) as Loop;
-    });
+    return checks.createLoop(this, input);
   }
 
   getLoop(id: string): Loop | undefined {
-    const row = this.core.get<Omit<Loop, 'config'> & { configJson: string }>(`SELECT ${LOOP_COLUMNS} FROM loops WHERE id = ?`, id);
-    if (!row) {
-      return undefined;
-    }
-    const { configJson, ...rest } = row;
-    return { ...rest, config: JSON.parse(configJson) as Json };
+    return checks.getLoop(this, id);
   }
 
   listLoops(runId?: string): Loop[] {
@@ -350,43 +268,14 @@ export class OrchestrationStore {
 
   /** A loop ends once. */
   endLoop(id: string, to: Exclude<LoopState, 'running'>, detail: { reason?: string; receiptPath?: string } = {}): Outcome<Loop> {
-    return this.core.move({
-      table: 'loops',
-      id,
-      to,
-      map: LOOP_TRANSITIONS,
-      read: (key) => this.getLoop(key),
-      set: { ended_at: this.core.clock.now(), ended_reason: detail.reason ?? null, receipt_path: detail.receiptPath ?? null },
-      event: (loop) => ({ id: loop.id, runId: loop.runId }),
-    });
+    return checks.endLoop(this, id, to, detail);
   }
 
   // Processes
 
-  /**
-   * Records a child process before it is used, with the Relay home that started it (`home`). The same pid and start
-   * time cannot be recorded twice.
-   */
+  /** Records a child process before it is used (see `orchestrationProcesses.recordProcess`). */
   recordProcess(input: { id?: string; pid: number; startedAt: number; commandHash: string; sessionId?: string | null; home?: string | null }): Outcome<ProcessRecord> {
-    return this.core.transaction(() => {
-      const twin = this.core.get<{ id: string }>('SELECT id FROM processes WHERE pid = ? AND started_at = ?', input.pid, input.startedAt);
-      if (twin) {
-        return refuse('conflict', `process ${input.pid} started at ${input.startedAt} is already recorded (${twin.id})`);
-      }
-      const id = input.id ?? this.core.ids.next();
-      this.core.run(
-        `INSERT INTO processes (id, pid, started_at, command_hash, session_id, state, recorded_at, home) VALUES (?, ?, ?, ?, ?, 'running', ?, ?)`,
-        id,
-        input.pid,
-        input.startedAt,
-        input.commandHash,
-        input.sessionId ?? null,
-        this.core.clock.now(),
-        input.home ?? null,
-      );
-      this.core.emit({ table: 'processes', op: 'insert', id, sessionId: input.sessionId ?? undefined });
-      return ok(this.getProcess(id) as ProcessRecord);
-    });
+    return processes.recordProcess(this, input);
   }
 
   getProcess(id: string): ProcessRecord | undefined {
@@ -394,23 +283,11 @@ export class OrchestrationStore {
   }
 
   listProcesses(filter: { sessionId?: string; state?: ProcessState } = {}): ProcessRecord[] {
-    return this.core.all<ProcessRecord>(
-      `SELECT ${PROCESS_COLUMNS} FROM processes WHERE (?1 IS NULL OR session_id = ?1) AND (?2 IS NULL OR state = ?2) ORDER BY recorded_at, rowid`,
-      filter.sessionId ?? null,
-      filter.state ?? null,
-    );
+    return processes.listProcesses(this, filter);
   }
 
   setProcessState(id: string, to: ProcessState): Outcome<ProcessRecord> {
-    return this.core.move({
-      table: 'processes',
-      id,
-      to,
-      map: PROCESS_TRANSITIONS,
-      read: (key) => this.getProcess(key),
-      set: to === 'exited' ? { closed_at: this.core.clock.now() } : {},
-      event: (process) => ({ id: process.id, sessionId: process.sessionId ?? undefined }),
-    });
+    return processes.setProcessState(this, id, to);
   }
 
   /** Removes exited process rows recorded or closed before `beforeMs`. */
@@ -421,60 +298,24 @@ export class OrchestrationStore {
   // Suggestions for the project's knowledge
 
   createProposal(input: { kind: 'note' | 'topic'; agent: string; sessionId: string | null; topic?: string; title?: string; text: string; why?: string }): Proposal {
-    const id = this.core.ids.next();
-    this.core.run(
-      `INSERT INTO proposals (id, kind, agent, session_id, payload_json, state, created_at) VALUES (?, ?, ?, ?, ?, 'waiting', ?)`,
-      id,
-      input.kind,
-      input.agent,
-      input.sessionId,
-      JSON.stringify({ topic: input.topic ?? null, title: input.title ?? null, text: input.text, why: input.why ?? null }),
-      this.core.clock.now(),
-    );
-    this.core.emit({ table: 'proposals', op: 'insert', id });
-    return this.listProposals().find((proposal) => proposal.id === id) as Proposal;
+    return processes.createProposal(this, input);
   }
 
   /** The suggestions still waiting for the user, oldest first. */
   listProposals(): Proposal[] {
-    return this.core
-      .all<{ id: string; kind: 'note' | 'topic'; agent: string; sessionId: string | null; payloadJson: string; createdAt: number }>(`SELECT id, kind, agent, session_id AS sessionId, payload_json AS payloadJson, created_at AS createdAt FROM proposals WHERE state = 'waiting' ORDER BY created_at, rowid`)
-      .map(({ payloadJson, ...row }) => ({ ...row, ...(JSON.parse(payloadJson) as { topic: string | null; title: string | null; text: string; why: string | null }) }));
+    return processes.listProposals(this);
   }
 
   /** Settles a waiting suggestion once; false when it was not waiting. */
   resolveProposal(id: string, state: 'accepted' | 'rejected'): boolean {
-    const changed = this.core.run(`UPDATE proposals SET state = ?, resolved_at = ? WHERE id = ? AND state = 'waiting'`, state, this.core.clock.now(), id);
-    if (changed.changes > 0) {
-      this.core.emit({ table: 'proposals', op: 'update', id });
-    }
-    return changed.changes > 0;
+    return processes.resolveProposal(this, id, state);
   }
 
   // Knowledge deliveries
 
-  /**
-   * Records that a session was given a pack at a given hash. Returns `false` when that session
-   * already has that pack at that hash, in which case the pack must not be sent again.
-   */
+  /** Records that a session was given a pack at a hash; `false` when it already had it (see `orchestrationProcesses`). */
   recordKnowledgeDelivery(input: { sessionId: string; packName: string; packHash: string; characters?: number }): boolean {
-    return this.core.transaction(() => {
-      const changed = this.core.run(
-        `INSERT OR IGNORE INTO knowledge_deliveries (session_id, pack_name, pack_hash, delivered_at, characters) VALUES (?, ?, ?, ?, ?)`,
-        input.sessionId,
-        input.packName,
-        input.packHash,
-        this.core.clock.now(),
-        input.characters ?? 0,
-      );
-      if (changed.changes === 0) {
-        // Asked for again and not sent again: counted, so what was saved can be shown
-        this.core.run('UPDATE knowledge_deliveries SET skipped = skipped + 1 WHERE session_id = ? AND pack_name = ? AND pack_hash = ?', input.sessionId, input.packName, input.packHash);
-        return false;
-      }
-      this.core.emit({ table: 'knowledge_deliveries', op: 'insert', id: `${input.sessionId}:${input.packName}`, sessionId: input.sessionId });
-      return true;
-    });
+    return processes.recordKnowledgeDelivery(this, input);
   }
 
   /** How much use each pack has had across every chat: times given, times not re-sent, characters, and when last. */
@@ -488,35 +329,13 @@ export class OrchestrationStore {
   }
 
   listKnowledgeDeliveries(sessionId: string): KnowledgeDelivery[] {
-    return this.core.all<KnowledgeDelivery>(
-      `SELECT session_id AS sessionId, pack_name AS packName, pack_hash AS packHash, delivered_at AS deliveredAt
-       FROM knowledge_deliveries WHERE session_id = ? ORDER BY delivered_at, rowid`,
-      sessionId,
-    );
+    return processes.listKnowledgeDeliveries(this, sessionId);
   }
 
   // Recovery
 
-  /**
-   * Run once when the store opens after a restart. A dispatch caught while starting or stopping is
-   * not known to have done either, so it becomes `start_unknown` or `stop_unknown`; a check that was
-   * running becomes `interrupted`. Nothing is marked succeeded, stopped or passed.
-   */
+  /** Run once when the store opens after a restart (see `orchestrationProcesses.recover`). */
   recover(): OrchestrationRecoveryCounts {
-    return this.core.transaction(() => {
-      const dispatches = this.core.all<{ id: string; state: DispatchState }>(`SELECT id, state FROM dispatches WHERE state IN ('starting', 'stopping')`);
-      for (const dispatch of dispatches) {
-        this.setDispatchState(dispatch.id, dispatch.state === 'starting' ? 'start_unknown' : 'stop_unknown');
-      }
-      // (an adding cut off by the close is not under way any more: it is tried again)
-      this.core.run(`UPDATE runs SET landing_json = NULL WHERE landing_json LIKE '%"state":"adding"%' OR landing_json LIKE '%"state":"waiting"%'`);
-      const checks = this.core.all<{ id: string }>(`SELECT id FROM checks WHERE state = 'running'`);
-      for (const check of checks) {
-        this.finishCheck(check.id, 'interrupted');
-      }
-      // Loops that were running: whoever starts the runtime picks them up or ends them (see Runtime.start)
-      this.lastRecovery = { loops: this.core.all<{ id: string }>(`SELECT id FROM loops WHERE state = 'running'`).map((loop) => loop.id) };
-      return { dispatchesUnknown: dispatches.length, checksInterrupted: checks.length };
-    });
+    return processes.recover(this);
   }
 }
