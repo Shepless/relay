@@ -11,7 +11,7 @@ import { Runtime } from '../runtime/Runtime';
 import { PAGE_HEADER, type PlanData } from '../shared/planData';
 import { readSettings } from '../shared/settings';
 import { createPlan, type PlanEnv } from './PlanService';
-import { KEPT, KEPT_PAGES, differences, pagesOf, planStore } from './PlanStore';
+import { KEPT, differences, pagesOf, planStore } from './PlanStore';
 
 /**
  * The plan in Relay's store (docs/plans/relay-core.md, rule 2, stage 4). Two scratch projects are given the same plan
@@ -145,7 +145,7 @@ suite('The plan in Relay\'s store', () => {
     const found = new Map<string, string>();
     const walk = (rel: string) => {
       for (const entry of fs.readdirSync(path.join(records, rel), { withFileTypes: true })) {
-        if (entry.isDirectory() && rel === '' && (entry.name === KEPT || entry.name === KEPT_PAGES)) {
+        if (entry.isDirectory() && rel === '' && (entry.name === KEPT)) {
           continue;
         }
         if (entry.isDirectory()) {
@@ -371,33 +371,12 @@ suite('The plan in Relay\'s store', () => {
     assert.equal(slicePlanFormat(files), SLICE_PLAN_FORMAT);
   });
 
-  test('switching back uses the files kept at the move; what was planned since is kept beside them, and the project is not moved again by itself', async () => {
-    const plan = createPlan(env(moved), runtime, () => undefined);
+  test('a project once switched back to files moves into the store at its next start', () => {
     const store = planStore(runtime);
-    const asItWas = pagesOnDisk(moved);
-    const before = JSON.stringify(roadmapFromFiles(moved));
-    assert.equal(plan.movePlanBack(), "This project's plan is not in Relay's store.");
-    // (a file beside the plan that is no page of it: a mock-up's notes)
-    const notes = path.join(recordsOf(moved), 'milestones', 'm1', 'designs', 'notes.md');
-    write(notes, 'as it was at the move\n');
-    store.move(moved);
-    await plan.saveSlice({ milestone: 'm1', title: 'Planned since', plan: PLAN('The new thing') }, 'Lead');
-    fs.writeFileSync(notes, 'changed since the move\n');
-    assert.equal(plan.planInStore(), true);
-    assert.equal(plan.movePlanBack(), null);
-    assert.equal(plan.planInStore(), false);
-    // Its files are the files it had, to the letter, and its plan is read from them again; what is beside the plan is left as it is now
-    assert.equal(fs.readFileSync(notes, 'utf8'), 'changed since the move\n');
-    fs.rmSync(notes);
-    assert.deepEqual(pagesOnDisk(moved), asItWas);
-    assert.equal(JSON.stringify(loadWorkspaceRoadmap(moved)), before);
-    assert.equal(runtime.planRows.read(moved, { staged: true, fresh: true }), undefined);
-    // What was planned while it was in the store is kept beside them
-    assert.ok(fs.readFileSync(path.join(recordsOf(moved), KEPT_PAGES, 'milestones', 'm1', '05-planned-since.md'), 'utf8').includes('The new thing works.'));
-    // It stays with its files: not moved again by itself; moved again only when asked outright
-    assert.equal(store.moveByItself(moved), undefined);
-    assert.equal(store.moved(moved), false);
-    assert.equal(store.move(moved).state, 'moved');
+    // (an old switch-back left this word behind: it is no longer read)
+    runtime.projectState.set(`plan.staysInFiles:${runtime.planRows.keyOf(moved)}`, true);
+    assert.equal(store.moveByItself(moved)?.state, 'moved');
+    assert.equal(store.moved(moved), true);
   });
 
   test('a project is moved by itself only while the new core is on for it; a project with no plan yet has its plan started in the store', async () => {

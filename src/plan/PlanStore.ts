@@ -25,7 +25,6 @@ import { parseFrontMatter } from '../utils/FrontMatter';
  * - **Pages** are written from the rows after every change (`writePages`), under the records where they always were,
  *   each starting with a line that says changes made there are not read. A page somebody changed by hand is written
  *   over, and a note says so.
- * - **Switching back** (`back`) puts the kept files in place and takes the project's rows out of the store.
  */
 
 /**
@@ -36,8 +35,6 @@ export const MOVE_PLANS = true;
 
 /** Where the plan files as they were before a move are kept, beside the records. */
 export const KEPT = 'plan-files-before-move';
-/** Where the pages as they stood are put when a project is switched back to its files. */
-export const KEPT_PAGES = 'plan-pages-before-switching-back';
 
 export type MoveResult =
   /** Its plan is in the store now. */
@@ -446,9 +443,6 @@ export function planStore(runtime: Runtime, log: PlanStoreLog = { info: () => un
   };
   useStoredPlans(of);
 
-  /** Said on a project the owner (or a test) switched back to its files: it is not moved again by itself. */
-  const STAYS = 'plan.staysInFiles:';
-
   return {
     of,
     writePages,
@@ -458,12 +452,11 @@ export function planStore(runtime: Runtime, log: PlanStoreLog = { info: () => un
       useStoredPlans(undefined);
     },
     /**
-     * Moves the project's plan by itself, when that is switched on (`MOVE_PLANS`) and the project was not switched
-     * back to its files: asked at start and when the new core is turned on. Never throws: what went wrong is logged,
-     * and the project keeps its files.
+     * Moves the project's plan by itself, when that is switched on (`MOVE_PLANS`): asked at start and when the
+     * new core is turned on. Never throws: what went wrong is logged, and the project keeps its files.
      */
     moveByItself(root: string): MoveResult | undefined {
-      if (!MOVE_PLANS || rows.moved(root) || runtime.projectState.get<boolean>(STAYS + rows.keyOf(root))) {
+      if (!MOVE_PLANS || rows.moved(root)) {
         return undefined;
       }
       try {
@@ -514,8 +507,6 @@ export function planStore(runtime: Runtime, log: PlanStoreLog = { info: () => un
       if (rows.moved(root)) {
         return { state: 'already' };
       }
-      // (asked for outright: a project that was switched back may be moved again)
-      runtime.projectState.set(STAYS + rows.keyOf(root), false);
       const read = roadmapFromFiles(root);
       rows.forget(root);
       rows.write(root, fromFiles(root, read), specPathOf(root), { staged: true });
@@ -538,35 +529,6 @@ export function planStore(runtime: Runtime, log: PlanStoreLog = { info: () => un
       const counted = counts(read);
       log.info('plan.moved', { project: root, ...counted, kept, pages });
       return { state: 'moved', ...counted, pages };
-    },
-
-    /**
-     * Switches a project back to its plan files: the files kept at the move are put in place, and its rows are taken
-     * out of the store. The pages as they stood (with what was planned since) are kept beside them first, so nothing
-     * is lost. A problem when there is nothing to switch back to.
-     */
-    back(root: string): string | null {
-      if (!rows.moved(root)) {
-        return 'This project\'s plan is not in Relay\'s store.';
-      }
-      const records = recordsRoot(root);
-      const kept = path.join(records, KEPT);
-      if (!fs.existsSync(kept)) {
-        return 'The plan files kept when this project was moved are not there any more, so it cannot be switched back.';
-      }
-      const data = rows.read(root) as PlanData;
-      keepFiles(root, KEPT_PAGES, pagesOf(data).keys());
-      // (the pages Relay wrote go: what is left is the files as they were)
-      for (const rel of pagesOf(data).keys()) {
-        fs.rmSync(recordPath(root, rel), { force: true });
-      }
-      // (only what is not there: a file beside the plan that was changed since the move, a mock-up's notes say, is not put back to how it was)
-      fs.cpSync(kept, records, { recursive: true, force: false, errorOnExist: false });
-      runtime.projectState.set(STAYS + rows.keyOf(root), true);
-      rows.forget(root);
-      stored.delete(root);
-      log.info('plan.switched_back', { project: root });
-      return null;
     },
   };
 }

@@ -1820,7 +1820,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
     /**
      * The plan in Relay's store (docs/plans/relay-core.md, rule 2). `movePlan`: brought over by itself when the new
      * core is on for the project (asked at start, and when the new core is turned on), once; a project on the old
-     * core keeps its files. `movePlanBack`: switched back to the files kept at the move. `checkPlanPages`: the pages
+     * core keeps its files. `checkPlanPages`: the pages
      * written again from the store where somebody changed one by hand.
      */
     movePlan(): MoveResult | undefined {
@@ -1830,12 +1830,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
         changed();
       }
       return moved;
-    },
-    movePlanBack(): string | null {
-      const root = rootOf();
-      const problem = root ? store.back(root) : 'Open a project folder first.';
-      changed();
-      return problem;
     },
     checkPlanPages(): void {
       const root = rootOf();

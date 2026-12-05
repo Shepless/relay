@@ -232,7 +232,7 @@ that shows or uses a plan calls it and gets the same shape.
   `plan_exports` (the fingerprint of each page as Relay last wrote it). A milestone's short tag stays in
   `milestone_tags`. Each row keeps the facts readers use and its own words as written, so a page can be written
   again without losing a word; both are written together, in one transaction.
-- **The one module** is `src/plan/PlanStore.ts`: the move, a change, the pages, switching back.
+- **The one module** is `src/plan/PlanStore.ts`: the move, a change, the pages.
 - **Bringing a project over, once** (`move`). Its files are read with the files' reader (`roadmapFromFiles`); the
   rows are written; they are read back from the store and read with the store's reader (`roadmapFromStore`); the two
   readings are compared field by field (with and without the job reports), and every page put together from the
@@ -256,9 +256,6 @@ that shows or uses a plan calls it and gets the same shape.
   read. -->`. Agents are told the plan is changed only through the tools (`slicePlanFormat`, and the planning
   prompts of a moved project). A page changed as a file all the same is written over at the next change, or within
   half a minute, and a note says so (once a day).
-- **Switching back** (`back`, `plan.movePlanBack`; no button): the files kept at the move are put in place, the
-  pages as they stood (with what was planned since) are kept in `plan-pages-before-switching-back/`, the rows are
-  taken out, and the project is not moved again by itself.
 - **A proof on real data:** `node scripts/prove-plan-move.mjs <records dir>` copies a project's records to a
   temporary folder, runs the move there against a temporary store, and prints "identical: N milestones, M slices,
   K checks" or every difference. It only reads the records it is given.
