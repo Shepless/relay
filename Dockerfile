@@ -11,6 +11,7 @@ COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
     npm ci --no-audit --no-fund
 COPY tsconfig.json webpack.config.js ./
+COPY scripts/app-styles.cjs ./scripts/app-styles.cjs
 COPY src ./src
 COPY webview ./webview
 COPY resources ./resources
