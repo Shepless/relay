@@ -9,7 +9,7 @@ import type { ProjectRow } from '../projects';
 import { createSpatialDom, noop } from '../shell/shellTestKit';
 import { EfficiencyPage } from './EfficiencyPage';
 import { useEfficiencyRows, type EfficiencyRows } from './useEfficiency';
-import type { EfficiencyRoute } from '../shell/routes';
+import type { EfficiencyRoute, RelayRoute } from '../shell/routes';
 
 type Dom = ReturnType<typeof createSpatialDom>;
 
@@ -134,7 +134,7 @@ suite('Efficiency page', () => {
   });
 
   test('the filter lists All projects and each project, and choosing one or a tab goes to the route (eff-filter)', async () => {
-    const went: EfficiencyRoute[] = [];
+    const went: RelayRoute[] = [];
     answers = { g1: [], g2: [] };
     await render(<EfficiencyPage route={route} projects={[project('g1'), project('g2', { up: false })]} bridge={mainBridge()} onRoute={(next) => void went.push(next)} />);
     assert.match(text(), /Not read: Project g2/);
@@ -147,5 +147,14 @@ suite('Efficiency page', () => {
     const pick = dom.container.ownerDocument.findAll((n) => n.getAttribute('role') === 'option' && /Project g1/.test(n.textContent))[0];
     await act(async () => pick.dispatchEvent({ type: 'mousedown', bubbles: true, cancelable: true, button: 0 }));
     assert.deepEqual(went.at(-1), { kind: 'efficiency', tab: 'trends', scope: 'g1' });
+  });
+
+  test('on the reports tab a milestone panel goes to the report address (rep-route)', async () => {
+    const went: unknown[] = [];
+    const main = mainBridge([row('only', 'M1', 100), row('only', 'M2', 200)]);
+    await render(<EfficiencyPage route={{ ...route, tab: 'reports' }} projects={undefined} bridge={main} onRoute={(next) => void went.push(next)} />);
+    const panel = dom.container.findAll((n) => n.tagName === 'BUTTON' && /^M1/.test(`${n.getAttribute('aria-label') ?? ''}${n.textContent}`))[0];
+    await act(async () => panel.dispatchEvent({ type: 'click', bubbles: true, cancelable: true, button: 0 }));
+    assert.deepEqual(went.at(-1), { ...route, tab: 'reports', report: { projectId: 'only', milestoneId: 'M1' } });
   });
 });
