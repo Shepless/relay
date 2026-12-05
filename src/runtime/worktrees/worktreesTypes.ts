@@ -20,7 +20,10 @@ export interface WorktreeDeps {
   home: string;
 }
 
-/** The members of the build-copy manager the `.relay` folder functions reach. */
+/** The new core's hooks into making and keeping copies (set by the runtime; see `Worktrees.core`). */
+export type WorktreesCore = { on(repoRoot: string): boolean; mainOf(repoRoot: string): Promise<string | undefined>; recipeOf(repoRoot: string): { link: string[]; copy: string[] } | undefined; prepare(repoRoot: string, copy: string, checkoutMs?: number): Promise<{ missing: string } | undefined>; /** The project's spare copy, when one is ready, becomes the copy at `target` on `branch` (see `NewCore.takeSpare`). */ takeSpare?(repoRoot: string, target: string, branch: string, start: string): Promise<boolean> };
+
+/** The members of the build-copy manager the functions moved out of it reach. */
 export interface WorktreesHost {
   readonly deps: WorktreeDeps;
   activity: GitActivity | undefined;
@@ -30,4 +33,11 @@ export interface WorktreesHost {
   note(worktree: Worktree, place: 'checkout' | 'copy', kind: string, text: string, more?: { outcome?: 'done' | 'failed' | 'note'; detail?: string | null; ref?: string | null }): void;
   into(worktree: Worktree): string;
   get(id: string): Worktree | undefined;
+  core: WorktreesCore | undefined;
+  list(): Worktree[];
+  repoRootOf(folder: string): Promise<string | undefined>;
+  keepRelay(repoRoot: string): Promise<boolean>;
+  step(id: string, step: string): void;
+  move(id: string, to: Worktree['state']): void;
+  ignored(repoRoot: string, file: string): Promise<boolean>;
 }
