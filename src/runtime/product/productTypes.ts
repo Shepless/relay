@@ -1,4 +1,4 @@
-import type { ProductRun, ProductService, ProductStart, ProductView, RunRecipe } from '../../shared/contracts/product';
+import type { ProductBackup, ProductRefresh, ProductRun, ProductService, ProductStart, ProductView, RunRecipe, RunTarget } from '../../shared/contracts/product';
 import type { composeConfig } from './startSteps';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { Milestones } from '../slices/Milestones';
@@ -69,6 +69,20 @@ export interface ProductRunsHost {
   readonly live: Map<string, ProductService[]>;
   /** Lead's readings of failed starts under way. */
   readonly reading: Set<Promise<unknown>>;
+  /** One start or stop at a time per project. */
+  readonly busy: Map<string, Promise<unknown>>;
+  /** The projects whose product is being started or stopped right now, by this Relay. */
+  readonly working: Set<string>;
+  /** The projects whose product was last seen up though Relay did not start it (`standing`). */
+  readonly outside: Map<string, number>;
+  /** The projects whose data is being backed up or restored right now: nothing is refreshed meanwhile. */
+  readonly guarding: Map<string, number>;
+  /** The last refresh after a merge, without `deps.state`. */
+  readonly refreshes: Map<string, ProductRefresh>;
+  lastRefresh(project: string): ProductRefresh | undefined;
+  keepRefresh(project: string, refresh: ProductRefresh): void;
+  targets(project: string): RunTarget[];
+  backups(project: string): ProductBackup[];
   recipe(project: string): { recipe: RunRecipe | null; problem: string | null };
   checkRecipe(project: string, given: RunRecipe): Promise<{ problem: string | null; field?: 'start' | 'stop' | 'url' | 'backup' | 'restore' | 'refresh'; recipe?: RunRecipe }>;
   putBackRecipe(project: string): boolean;

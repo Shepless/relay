@@ -1,14 +1,12 @@
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import { type ProductBackup, type ProductRefresh, type ProductService, MAIN_TARGET, type ProductRun, type ProductStart, type ProductView, type RunRecipe, type RunTarget } from '../../shared/contracts/product';
-import { composeCommand, composeConfig } from './startSteps';
+import { type ProductBackup, type ProductRefresh, type ProductService, type ProductStart, type ProductView, type RunRecipe, type RunTarget } from '../../shared/contracts/product';
+import { composeConfig } from './startSteps';
 
-import { COMPOSE, REFRESH_CUT_SHORT, RUN_MS, type ProductRunsDeps, type Row } from './productTypes';
+import { type ProductRunsDeps, type Row } from './productTypes';
 import { checkRecipe as checkRecipeOf, guessed as guessedOf, markGuessed as markGuessedOf, putBackRecipe as putBackRecipeOf, recipe as recipeOf, saveRecipe as saveRecipeOf, startNew as startNewOf } from './productRecipe';
-import { markFailureBefore as markFailureBeforeOf, portHolder, readServices, start as startOf } from './productStart';
-import { composeServices, lastLine } from './productCompose';
+import { markFailureBefore as markFailureBeforeOf, start as startOf } from './productStart';
 import { backupBeforeMerge as backupBeforeMergeOf, backup as backupOf, backups as backupsOf, backsUp as backsUpOf, copyContent as copyContentOf, isRunning as isRunningOf, restore as restoreOf } from './productBackups';
-
+import { folderOf as folderOfFn, restartService as restartServiceOf, serviceLog as serviceLogOf, services as servicesOf, stop as stopOf, stopIf as stopIfOf, stopIfFrom as stopIfFromOf, stopNow as stopNowOf } from './productStop';
+import * as state from './productState';
 export { BACKUP_TRIES, GUESS_FAILED, NO_HAND_WORK, REFRESH_CUT_SHORT, type ProductRunsDeps } from './productTypes';
 export { httpAnswers, recipeProblem, runRecipeProblem } from './productRecipeRules';
 export { composeOf, composeServices, insideForReal, namedFiles, serviceDown } from './productCompose';
@@ -24,11 +22,11 @@ export { composeOf, composeServices, insideForReal, namedFiles, serviceDown } fr
  */
 export class ProductRuns {
   /** One start or stop at a time per project. */
-  private readonly busy = new Map<string, Promise<unknown>>();
+  readonly busy = new Map<string, Promise<unknown>>();
   /** The projects whose product is being started or stopped right now, by this Relay. */
-  private readonly working = new Set<string>();
+  readonly working = new Set<string>();
   /** The projects whose product was last seen up though Relay did not start it (`standing`). */
-  private readonly outside = new Map<string, number>();
+  readonly outside = new Map<string, number>();
   /** The services of a start under way, as last read (every 2 s): what `services` answers while it starts. */
   readonly live = new Map<string, ProductService[]>();
   /** Each project's Docker Compose config (its services and what each waits on), read once for its start command. */
@@ -38,9 +36,9 @@ export class ProductRuns {
   /** Lead's readings of failed starts under way: for tests and shutdown. */
   readonly reading = new Set<Promise<unknown>>();
   /** The projects whose data is being backed up or restored right now: nothing is refreshed meanwhile. */
-  private readonly guarding = new Map<string, number>();
+  readonly guarding = new Map<string, number>();
   /** The last refresh after a merge, without `deps.state`. */
-  private readonly refreshes = new Map<string, ProductRefresh>();
+  readonly refreshes = new Map<string, ProductRefresh>();
 
   constructor(readonly deps: ProductRunsDeps) {}
 
@@ -64,78 +62,28 @@ export class ProductRuns {
     return startNewOf(this, project);
   }
 
-  /**
-   * At the engine's start, nothing half-done is kept as if it were going on: a refresh after a merge left under way
-   * is cut short (for each of `projects`), and a failure being read ("Reading what it printed…") is no longer waited on (its reader is gone).
-   */
   recover(projects: string[]): void {
-    const { core } = this.deps;
-    const now = core.clock.now();
-    for (const project of projects) {
-      const refresh = this.lastRefresh(project);
-      if (refresh?.state === 'refreshing') {
-        this.keepRefresh(project, { ...refresh, state: 'failed', at: now, line: REFRESH_CUT_SHORT, failure: { what: REFRESH_CUT_SHORT, lines: '', found: null, looking: false } });
-      } else if (refresh?.failure?.looking) {
-        this.keepRefresh(project, { ...refresh, failure: { ...refresh.failure, looking: false } });
-      }
-    }
-    for (const row of core.all<{ project: string; startJson: string }>('SELECT project, start_json AS startJson FROM product_runs WHERE start_json IS NOT NULL')) {
-      let start: ProductStart | undefined;
-      try {
-        start = JSON.parse(row.startJson) as ProductStart;
-      } catch {
-        continue;
-      }
-      if (start?.failure?.looking) {
-        core.run('UPDATE product_runs SET start_json = ? WHERE project = ?', JSON.stringify({ ...start, failure: { ...start.failure, looking: false } }), row.project);
-        core.emit({ table: 'product_runs', op: 'update', id: row.project });
-      }
-    }
+    state.recover(this, projects);
   }
 
-  /** The last refresh of the running product after a merge, as it was kept (`ProductRefresh`). */
   lastRefresh(project: string): ProductRefresh | undefined {
-    return this.deps.state ? this.deps.state.get<ProductRefresh>(`refreshed:${project}`) : this.refreshes.get(project);
+    return state.lastRefresh(this, project);
   }
 
-  /** Keeps how the refresh after a merge stands, for the Run page; told to the screens. */
   keepRefresh(project: string, refresh: ProductRefresh): void {
-    if (this.deps.state) {
-      this.deps.state.set(`refreshed:${project}`, refresh);
-    } else {
-      this.refreshes.set(project, refresh);
-    }
-    this.deps.core.emit({ table: 'product_runs', op: 'update', id: project });
+    state.keepRefresh(this, project, refresh);
   }
 
-  /** Whether Relay is busy with the product now: starting or stopping it, or backing up or restoring its data. */
   busyNow(project: string): boolean {
-    return this.working.has(project) || (this.guarding.get(project) ?? 0) > 0;
+    return state.busyNow(this, project);
   }
 
-  /** Runs work on the project's data (a backup, a restore), said to be under way meanwhile (`busyNow`). */
-  async guarded<T>(project: string, work: () => Promise<T>): Promise<T> {
-    this.guarding.set(project, (this.guarding.get(project) ?? 0) + 1);
-    try {
-      return await work();
-    } finally {
-      const left = (this.guarding.get(project) ?? 1) - 1;
-      if (left > 0) {
-        this.guarding.set(project, left);
-      } else {
-        this.guarding.delete(project);
-      }
-    }
+  guarded<T>(project: string, work: () => Promise<T>): Promise<T> {
+    return state.guarded(this, project, work);
   }
 
-  /** Restarts some of the product's Docker Compose services, from the folder it runs from. What it printed, and its exit code. */
-  async restartServices(project: string, names: string[]): Promise<{ code: number | null; tail: string; timedOut: boolean }> {
-    const { recipe } = this.recipe(project);
-    const compose = recipe ? composeCommand(recipe.start) : undefined;
-    if (!compose || names.some((name) => !/^[\w.-]+$/.test(name))) {
-      return { code: 1, tail: 'The product is not run with Docker Compose, so its services cannot be restarted one by one.', timedOut: false };
-    }
-    return this.deps.commands.run({ cwd: this.row(project)?.folder ?? project, command: `${compose} restart ${names.join(' ')}`, timeoutMs: RUN_MS, tailChars: 20_000 });
+  restartServices(project: string, names: string[]): Promise<{ code: number | null; tail: string; timedOut: boolean }> {
+    return state.restartServices(this, project, names);
   }
 
   markGuessed(project: string, on: boolean): void {
@@ -146,123 +94,32 @@ export class ProductRuns {
     return guessedOf(this, project);
   }
 
-  /**
-   * What can be run: the project itself, with the owner's real data (stage 2, B.3a: a milestone has no branch to run
-   * from). A slice is looked at once it is merged: nothing waits for the owner in a copy of its own (decision 1).
-   */
-  targets(_project: string): RunTarget[] {
-    return [{ key: MAIN_TARGET, title: 'main (what is merged)', kind: 'main' as const }];
+  targets(project: string): RunTarget[] {
+    return state.targets(this, project);
   }
 
-  /** Relay's own record of its last start or stop of the product: what it did, not whether the product is up. */
-  private own(project: string): ProductRun | null {
-    let row = this.row(project);
-    // Left as starting or stopping by a Relay that was closed in the middle of it: nothing is doing that now, so it is not said to be
-    if (row && (row.state === 'starting' || row.state === 'stopping') && !this.working.has(project)) {
-      row = { ...row, state: row.state === 'starting' ? 'failed' : 'stopped', reason: row.state === 'starting' ? 'Relay was closed while it was starting' : null };
-    }
-    return row ? { target: row.target, state: row.state, url: row.url, reason: row.reason, copied: row.copied, startedAt: row.startedAt, ...(row.start ? { start: row.start } : {}), ...(row.goneAt ? { goneAt: row.goneAt } : {}) } : null;
+  quiet(): Promise<void> {
+    return state.quiet(this);
   }
 
-  /** Resolves when no failed start is being read by Lead. For tests and shutdown. */
-  async quiet(): Promise<void> {
-    while (this.reading.size) {
-      await Promise.all([...this.reading]);
-    }
-  }
-
-  /**
-   * The product as every screen and tool is shown it: Relay's own run of it; or, when Relay is not running it and it
-   * was last seen up all the same (`standing`), running, started outside Relay. Read without looking again: `seen`
-   * looks first.
-   */
   view(project: string): ProductView {
-    const { recipe, problem } = this.recipe(project);
-    const own = this.own(project);
-    const busy = own?.state === 'running' || own?.state === 'starting' || own?.state === 'stopping';
-    const run: ProductRun | null = recipe && !busy && this.outside.has(project) ? { target: MAIN_TARGET, state: 'running', url: recipe.url ?? null, reason: null, copied: false, startedAt: 0, outside: true } : own;
-    // (the last refresh after a merge, while the run it was made on lasts: a start since makes it old news, and an outside run with startedAt: 0 never inherits refreshes from before it was observed running)
-    const refresh = this.lastRefresh(project);
-    const since = run?.outside ? (this.outside.get(project) ?? Infinity) : (run?.startedAt ?? Infinity);
-    const current = refresh && run?.state === 'running' && (refresh.at === null || (refresh.at >= since && (!run.outside || refresh.beganAt >= since))) ? refresh : undefined;
-    return { recipe, problem, targets: this.targets(project), run, backups: this.backups(project), ...(current ? { refresh: current } : {}) };
+    return state.view(this, project);
   }
 
-  /** The product as it is shown, looked at now (`standing`): what the Run page, the Project page's pill and the agents' tool read. */
-  async seen(project: string): Promise<ProductView> {
-    await this.standing(project);
-    return this.view(project);
+  seen(project: string): Promise<ProductView> {
+    return state.seen(this, project);
   }
 
-  /**
-   * Whether the product is up, and whether it was started outside Relay: THE one rule, for the Run page (which then
-   * says "Running · started outside Relay" and offers Open, Restart and Stop, never Start) and for the backup taken
-   * before a merge (`isRunning`).
-   *
-   * - Relay's own run of it is running or starting: up, and Relay's.
-   * - Else it is up when something listens at its address, or (Docker Compose) one of its services runs.
-   * - It is said to be started outside Relay when it is up and Relay is not stopping it; after a start of Relay's own
-   *   that failed, only when its address answers (a failed start can leave some services up: that is not the product
-   *   running).
-   */
-  async standing(project: string): Promise<{ up: boolean; outside: boolean }> {
-    const { recipe } = this.recipe(project);
-    const row = this.row(project);
-    const state = this.own(project)?.state;
-    let found = { up: false, outside: false };
-    // (the same look for Relay's own run and one started outside it: something answers at its address, or one of its services runs)
-    const look = async (): Promise<{ answers: boolean; serving: boolean }> => {
-      const answers = !!recipe && !!(await portHolder(this, recipe.url));
-      const serving = !!recipe && !answers && COMPOSE.test(recipe.start) && (await this.composeServices(project))?.some((service) => service.state === 'running' || service.state === 'starting') === true;
-      return { answers, serving };
-    };
-    if (state === 'starting' || (state === 'running' && this.working.has(project))) {
-      // (a start of this engine's own, under way: trusted; one left over from a quit is already failed, `own`)
-      found = { up: true, outside: false };
-    } else if (state === 'running' && row) {
-      // Relay's own run, looked at again: its record survives a quit, and the product may have been stopped by hand,
-      // crashed, or the computer restarted since. Nothing of it up: it is stopped, with when it was last seen up
-      const seen = recipe ? await look() : { answers: false, serving: false };
-      if (seen.answers || seen.serving) {
-        found = { up: true, outside: false };
-        this.deps.core.run('UPDATE product_runs SET seen_up_at = ? WHERE project = ?', this.deps.core.clock.now(), project);
-      } else if (!this.working.has(project) && this.row(project)?.state === 'running') {
-        this.save(project, { target: row.target, folder: row.folder, state: 'stopped', url: row.url, reason: null, log: row.log, copied: row.copied }, { goneAt: row.seenUpAt ?? row.startedAt });
-        this.deps.log.info('product.gone', {});
-      }
-    } else if (recipe) {
-      const { answers, serving } = await look();
-      found = { up: answers || serving, outside: state !== 'stopping' && (answers || (serving && state !== 'failed')) };
-    }
-    // (kept, so what is shown without looking again says the same; told when it changes, so the screens read it again)
-    if (found.outside !== this.outside.has(project)) {
-      if (found.outside) {
-        this.outside.set(project, this.deps.core.clock.now());
-      } else {
-        this.outside.delete(project);
-      }
-      this.deps.core.emit({ table: 'product_runs', op: 'update', id: project });
-      this.deps.log.info('product.outside', { up: found.outside });
-    }
-    return found;
+  standing(project: string): Promise<{ up: boolean; outside: boolean }> {
+    return state.standing(this, project);
   }
 
-  /** Every project with a run record or a run recipe, looked at again (`standing`): at the engine's start. */
-  async lookAgainAll(projects: readonly string[] = []): Promise<void> {
-    const seen = new Set<string>(this.deps.core.all<{ project: string }>('SELECT project FROM product_runs').map((row) => row.project));
-    for (const project of projects) {
-      if (this.recipe(project).recipe) {
-        seen.add(project);
-      }
-    }
-    for (const project of seen) {
-      await this.standing(project).catch(() => undefined);
-    }
+  lookAgainAll(projects: readonly string[] = []): Promise<void> {
+    return state.lookAgainAll(this, projects);
   }
 
-  /** The output of the last start or stop, to read when it failed. */
   logOf(project: string): string {
-    return this.row(project)?.log ?? '';
+    return state.logOf(this, project);
   }
 
   /**
@@ -307,130 +164,36 @@ export class ProductRuns {
     return restoreOf(this, project, id);
   }
 
-  /** Stops the product wherever it runs from this folder (a copy about to be removed), with its own stop command. */
-  async stopIfFrom(folder: string): Promise<void> {
-    const rows = this.deps.core.all<{ project: string; folder: string; state: string }>('SELECT project, folder, state FROM product_runs');
-    for (const row of rows.filter((one) => path.resolve(one.folder) === path.resolve(folder) && (one.state === 'running' || one.state === 'starting'))) {
-      await this.stop(row.project);
-    }
+  stopIfFrom(folder: string): Promise<void> {
+    return stopIfFromOf(this, folder);
   }
 
-  /**
-   * The product's services, each with its state and port. With Docker Compose (its start command says so), read from
-   * `docker compose ps`; otherwise the product itself is the one service, "app", standing as its run does.
-   */
-  async services(project: string): Promise<ProductService[]> {
-    const { recipe } = this.recipe(project);
-    const run = this.view(project).run;
-    // (while a start of Relay's own is under way: what it read last, every 2 s; after one failed, read again with
-    // the services it never started said as waiting)
-    const live = this.live.get(project);
-    if (live && run?.state === 'starting') {
-      return live;
-    }
-    const listed = recipe && COMPOSE.test(recipe.start) ? await readServices(this, project, this.row(project)?.folder ?? project, recipe, run?.state === 'starting' || run?.state === 'failed') : undefined;
-    if (listed) {
-      return listed;
-    }
-    if (!recipe) {
-      return [];
-    }
-    const port = run?.url ? Number(/:(\d+)/.exec(run.url.replace(/^\w+:\/\//, ''))?.[1] ?? '') || null : null;
-    const state = run?.state === 'running' ? 'running' : run?.state === 'starting' ? 'starting' : run?.state === 'failed' ? 'exited' : 'stopped';
-    return [{ name: 'app', state, port, exitCode: null }];
+  services(project: string): Promise<ProductService[]> {
+    return servicesOf(this, project);
   }
 
-  /** Docker Compose's own list of the product's services; undefined when it cannot be read (Docker is not running). */
-  private async composeServices(project: string): Promise<ProductService[] | undefined> {
-    const { recipe } = this.recipe(project);
-    const compose = (recipe && composeCommand(recipe.start)) ?? 'docker compose';
-    const listed = await this.deps.commands.run({ cwd: this.row(project)?.folder ?? project, command: `${compose} ps --all --format json`, timeoutMs: 20_000, tailChars: 200_000 });
-    return listed.code === 0 ? composeServices(listed.tail) : undefined;
+  serviceLog(project: string, name: string): Promise<string> {
+    return serviceLogOf(this, project, name);
   }
 
-  /** A service's log, newest last: Docker Compose's last 300 lines of it, or what the product's start printed. */
-  async serviceLog(project: string, name: string): Promise<string> {
-    const { recipe } = this.recipe(project);
-    if (recipe && COMPOSE.test(recipe.start) && name !== 'app' && /^[\w.-]+$/.test(name)) {
-      const read = await this.deps.commands.run({ cwd: this.row(project)?.folder ?? project, command: `${composeCommand(recipe.start) ?? 'docker compose'} logs --no-color --no-log-prefix --tail 300 ${name}`, timeoutMs: 20_000, tailChars: 200_000 });
-      return read.tail;
-    }
-    return this.logOf(project);
+  restartService(project: string, name: string): Promise<string | null> {
+    return restartServiceOf(this, project, name);
   }
 
-  /** Restarts one service (Docker Compose's own restart), or the whole product for "app". A problem in a line, or null. */
-  async restartService(project: string, name: string): Promise<string | null> {
-    const { recipe } = this.recipe(project);
-    if (!recipe) {
-      return 'Relay does not know how to run this project yet.';
-    }
-    if (COMPOSE.test(recipe.start) && name !== 'app' && /^[\w.-]+$/.test(name)) {
-      const done = await this.deps.commands.run({ cwd: this.row(project)?.folder ?? project, command: `${composeCommand(recipe.start) ?? 'docker compose'} restart ${name}`, timeoutMs: RUN_MS });
-      return done.code === 0 ? null : lastLine(done.tail) || `it ended with exit code ${done.code ?? 'none'}`;
-    }
-    const run = await this.start(project, this.row(project)?.target ?? MAIN_TARGET);
-    return run.run?.state === 'failed' ? (run.run.reason ?? 'it did not start') : null;
-  }
-
-  /**
-   * Stops what is running for the project: Relay's own run of it, or one started outside Relay, with the same stop
-   * command from the project's folder. Whether that stopped one Relay did not start is looked at again before the
-   * answer: still up, the answer says so (`run.outside`).
-   */
   stop(project: string): Promise<ProductView> {
-    // (a start that waits for its address stops waiting: Stop is not held behind it)
-    this.cancelled.add(project);
-    return this.inTurn(project, async () => {
-      this.cancelled.delete(project);
-      const { recipe } = this.recipe(project);
-      if (recipe) {
-        const state = this.row(project)?.state;
-        const own = state === 'running' || state === 'starting' || state === 'failed';
-        if (!own && (await this.standing(project)).outside) {
-          this.save(project, { target: MAIN_TARGET, folder: project, state: 'stopping', url: recipe.url ?? null, reason: null, log: null, copied: false });
-          const result = await this.deps.commands.run({ cwd: project, command: recipe.stop, timeoutMs: RUN_MS });
-          this.save(project, { target: MAIN_TARGET, folder: project, state: 'stopped', url: recipe.url ?? null, reason: null, log: result.tail, copied: false });
-          this.deps.log.info('product.stopped', { code: result.code, outside: true });
-        } else {
-          await this.stopNow(project, recipe);
-        }
-      }
-      return this.seen(project);
-    });
+    return stopOf(this, project);
   }
 
-  /** Stops what is running when it is this target: a slice that was approved or sent back is no longer what is shown. */
   stopIf(project: string, target: string): Promise<ProductView> {
-    const row = this.row(project);
-    return row?.target === target && (row.state === 'running' || row.state === 'starting') ? this.stop(project) : Promise.resolve(this.view(project));
+    return stopIfOf(this, project, target);
   }
 
-  /** The ready copy a job's work is in, when it has one. */
-  private copyOf(runId: string | null): string | undefined {
-    return runId ? this.deps.worktrees()?.list().find((worktree) => worktree.runId === runId && worktree.state === 'ready')?.path : undefined;
+  stopNow(project: string, recipe: RunRecipe): Promise<void> {
+    return stopNowOf(this, project, recipe);
   }
 
-  async stopNow(project: string, recipe: RunRecipe): Promise<void> {
-    const row = this.row(project);
-    if (!row || (row.state !== 'running' && row.state !== 'starting' && row.state !== 'failed')) {
-      return;
-    }
-    // (said while its stop command runs: stopping can take a while, and a Start that waits on it would look like nothing happened)
-    if (row.state !== 'failed') {
-      this.save(project, { target: row.target, folder: row.folder, state: 'stopping', url: row.url, reason: null, log: row.log, copied: row.copied });
-    }
-    // (a failed start may have left part of it up: stopped all the same; its folder may be gone with its milestone)
-    const result = fs.existsSync(row.folder) ? await this.deps.commands.run({ cwd: row.folder, command: recipe.stop, timeoutMs: RUN_MS }) : { code: 0, tail: '', timedOut: false };
-    this.save(project, { target: row.target, folder: row.folder, state: 'stopped', url: row.url, reason: null, log: result.tail || row.log, copied: row.copied });
-    this.deps.log.info('product.stopped', { code: result.code });
-  }
-
-  /** The folder a target runs from: the project itself, a milestone's own worktree, or the copy a slice was built in. */
   folderOf(project: string, target: string): string | undefined {
-    if (target === MAIN_TARGET) {
-      return project;
-    }
-    return undefined;
+    return folderOfFn(this, project, target);
   }
 
   /** Copies the owner's content into the trial run's folder. True when there was content to copy and it was. */
@@ -439,64 +202,14 @@ export class ProductRuns {
   }
 
   row(project: string): Row | undefined {
-    const row = this.deps.core.get<Omit<Row, 'copied' | 'start' | 'goneAt'> & { copied: number; startJson: string | null; goneAt: number | null }>('SELECT project, target, folder, state, url, reason, log, copied, started_at AS startedAt, good_ms AS goodMs, start_json AS startJson, seen_up_at AS seenUpAt, gone_at AS goneAt FROM product_runs WHERE project = ?', project);
-    if (!row) {
-      return undefined;
-    }
-    const { startJson, goneAt, ...rest } = row;
-    let start: ProductStart | undefined;
-    try {
-      start = startJson ? (JSON.parse(startJson) as ProductStart) : undefined;
-    } catch {
-      start = undefined;
-    }
-    return { ...rest, copied: !!row.copied, ...(start ? { start } : {}), ...(goneAt ? { goneAt } : {}) };
+    return state.row(this, project);
   }
 
-  /**
-   * Keeps the project's run. When it began running is kept from the moment it did (`started_at`, no longer overwritten
-   * by every change); its start, step by step, is kept until another start (`more.start`, null to clear it); `goneAt`
-   * only on the save that found it stopped outside Relay.
-   */
   save(project: string, run: Omit<Row, 'project' | 'startedAt' | 'goodMs' | 'seenUpAt' | 'start' | 'goneAt'>, more: { start?: ProductStart | null; goneAt?: number } = {}): void {
-    const { core } = this.deps;
-    const before = this.row(project);
-    const now = core.clock.now();
-    const startedAt = run.state === 'running' ? (before?.state === 'running' && before.startedAt ? before.startedAt : now) : (before?.startedAt ?? now);
-    const start = more.start === undefined ? (before?.start ?? null) : more.start;
-    core.run(
-      'INSERT INTO product_runs (project, target, folder, state, url, reason, log, copied, started_at, began_at, start_json, seen_up_at, gone_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(project) DO UPDATE SET target = excluded.target, folder = excluded.folder, state = excluded.state, url = excluded.url, reason = excluded.reason, log = excluded.log, copied = excluded.copied, started_at = excluded.started_at, began_at = excluded.began_at, start_json = excluded.start_json, seen_up_at = excluded.seen_up_at, gone_at = excluded.gone_at',
-      project,
-      run.target,
-      run.folder,
-      run.state,
-      run.url,
-      run.reason,
-      run.log,
-      run.copied ? 1 : 0,
-      startedAt,
-      start?.beganAt ?? null,
-      start ? JSON.stringify(start) : null,
-      run.state === 'running' ? now : (before?.seenUpAt ?? null),
-      more.goneAt ?? null,
-    );
-    core.emit({ table: 'product_runs', op: 'update', id: project });
+    state.save(this, project, run, more);
   }
 
   inTurn<T>(project: string, work: () => Promise<T>): Promise<T> {
-    const run = async () => {
-      this.working.add(project);
-      try {
-        return await work();
-      } finally {
-        this.working.delete(project);
-      }
-    };
-    const next = (this.busy.get(project) ?? Promise.resolve()).then(run, run);
-    this.busy.set(
-      project,
-      next.catch(() => undefined),
-    );
-    return next;
+    return state.inTurn(this, project, work);
   }
 }
