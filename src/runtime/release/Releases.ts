@@ -7,7 +7,7 @@ import type { RoadmapMilestone } from '../slices/Milestones';
 import type { ProjectState } from '../store/ProjectState';
 import type { LogFacts, RuntimeLog, StoreCore } from '../store/StoreCore';
 import { releaseNotes, noteGroup, type NoteSlice } from './notes';
-import { dryRun, findRecipe, nextVersion, placeOf, registryBuildCommand, registryPushCommand, remoteOf, runsLine, tagStands, versionTags, type DryRun, type ReleaseRecipe, type SavedRecipe } from './recipe';
+import { dryRun, findRecipe, nextVersion, placeOf, registryBuildCommand, registryPushCommand, remoteOf, runsLine, tagStands, versionStands, versionTags, type DryRun, type ReleaseRecipe, type SavedRecipe } from './recipe';
 
 /** Why a release cut off by Relay closing is failed. */
 export const CLOSED_WHILE_RELEASING = 'Relay was closed while it was releasing.';
@@ -195,6 +195,9 @@ export class Releases {
         }
         const holds = milestone.slices;
         const fresh = holds.filter((specPath) => !record?.slices.includes(specPath));
+        if (record?.state === 'ready' && !fresh.length) {
+          await this.standing(project, record, recipe);
+        }
         if (record && (record.state !== 'released' || !fresh.length) && (record.state !== 'ready' || !fresh.length)) {
           continue;
         }
@@ -219,6 +222,16 @@ export class Releases {
         }
       }
     });
+  }
+
+  /** The record with a version that still stands (`versionStands`); else one worked out again, saved with its runs line. */
+  private async standing(project: string, record: ReleaseRecord, saved: ReleaseRecipe): Promise<ReleaseRecord> {
+    const { git } = this.deps;
+    if ((saved.kind !== 'tag' && saved.kind !== 'registry') || (await versionStands(git, project, record.version, record.state === 'failed' && !!record.already))) {
+      return record;
+    }
+    const version = await nextVersion(git, project, /^## New$/m.test(record.notes));
+    return this.set(record, { version, runs: await runsLine(git, project, saved, version) });
   }
 
   /** Forgets a milestone's release when the milestone itself is removed. */
@@ -296,7 +309,7 @@ export class Releases {
       const remote = await remoteOf(git, project);
       const place = remote ? await placeOf(git, project, remote) : undefined;
       const where = place === 'its remote' ? 'the remote' : place;
-      let record = this.set(before, { state: 'releasing', notYet: false });
+      let record = this.set(await this.standing(project, before, saved), { state: 'releasing', notYet: false });
       const failed = async (output: string, already: string | null, extra: LogFacts = {}): Promise<string | null> => {
         const looked = await this.diagnose(project, record, output, already);
         record = this.set(record, { state: 'failed', output: output.slice(-6000), already, ...looked });
@@ -319,7 +332,7 @@ export class Releases {
         return null;
       };
       if (saved.kind === 'tag') {
-        const version = record.version ?? (await nextVersion(git, project, false));
+        const version = record.version as string;
         const stands = await tagStands(git, project, version, remote);
         if (stands.here && (stands.there || !remote)) {
           return released(version, `The tag ${version} was already ${remote ? `here and on ${where}` : 'made here'}: nothing was left to do.`);
@@ -344,7 +357,7 @@ export class Releases {
         return released(version, already);
       }
       if (saved.kind === 'registry') {
-        const version = record.version ?? (await nextVersion(git, project, false));
+        const version = record.version as string;
         const releaseEnv = { RELAY_RELEASE_NOTES: record.notes, RELAY_RELEASE_TITLE: record.title, RELAY_RELEASE_VERSION: version };
         const now = () => this.deps.core.clock.now();
         const logPhase = (phase: 'build' | 'git' | 'push', ok: boolean, durationMs: number) => {
@@ -387,11 +400,7 @@ export class Releases {
             const gitEnd = now();
             const gitMs = Math.max(0, gitEnd - gitStart);
             logPhase('git', false, gitMs);
-            return failed(
-              `git tag ${version}\n${tagged.stderr}`,
-              `Built ${saved.registry}/${saved.image}:${version} locally, but creating git tag ${version} failed.`,
-              { kind: 'registry', version, failedPhase: 'git', buildMs, gitMs, pushMs: null, totalMs: Math.max(0, gitEnd - releaseStart) },
-            );
+            return failed(`git tag ${version}\n${tagged.stderr}`, `Built ${saved.registry}/${saved.image}:${version} locally, but creating git tag ${version} failed.`, { kind: 'registry', version, failedPhase: 'git', buildMs, gitMs, pushMs: null, totalMs: Math.max(0, gitEnd - releaseStart) });
           }
         }
         if (remote && !stands.there) {
@@ -403,11 +412,7 @@ export class Releases {
               const gitEnd = now();
               const gitMs = Math.max(0, gitEnd - gitStart);
               logPhase('git', false, gitMs);
-              return failed(
-                `git push ${remote} ${ref}\n${pushed.stderr}`,
-                `Built ${saved.registry}/${saved.image}:${version} locally and created tag ${version}. The push to ${where} did not happen.`,
-                { kind: 'registry', version, failedPhase: 'git', buildMs, gitMs, pushMs: null, totalMs: Math.max(0, gitEnd - releaseStart) },
-              );
+              return failed(`git push ${remote} ${ref}\n${pushed.stderr}`, `Built ${saved.registry}/${saved.image}:${version} locally and created tag ${version}. The push to ${where} did not happen.`, { kind: 'registry', version, failedPhase: 'git', buildMs, gitMs, pushMs: null, totalMs: Math.max(0, gitEnd - releaseStart) });
             }
           }
         }
@@ -417,13 +422,7 @@ export class Releases {
 
         // 3. Push the already-built versioned & :latest tags to the local registry.
         const pushStart = gitEnd;
-        const pushRan = await this.deps.commands.run({
-          cwd: project,
-          command: registryPushCommand(saved, version),
-          timeoutMs: RELEASE_MS,
-          tailChars: 6000,
-          env: releaseEnv,
-        });
+        const pushRan = await this.deps.commands.run({ cwd: project, command: registryPushCommand(saved, version), timeoutMs: RELEASE_MS, tailChars: 6000, env: releaseEnv });
         const pushEnd = now();
         const pushMs = Math.max(0, pushEnd - pushStart);
         logPhase('push', pushRan.code === 0, pushMs);

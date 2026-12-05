@@ -41,15 +41,12 @@ const readText = (file: string): string | undefined => {
 };
 const firstLine = (text: string) => text.trim().split('\n')[0] ?? '';
 
+type Manifest = { name?: unknown; version?: unknown; scripts?: Record<string, unknown>; relay?: Record<string, unknown> };
+
 /** The project's package.json, when it has one that can be read. */
-function manifest(project: string): { name?: unknown; version?: unknown; scripts?: Record<string, unknown>; relay?: Record<string, unknown> } | undefined {
+function manifest(project: string): Manifest | undefined {
   try {
-    return JSON.parse(readText(path.join(project, 'package.json')) ?? '') as {
-      name?: unknown;
-      version?: unknown;
-      scripts?: Record<string, unknown>;
-      relay?: Record<string, unknown>;
-    };
+    return JSON.parse(readText(path.join(project, 'package.json')) ?? '') as Manifest;
   } catch {
     return undefined;
   }
@@ -68,10 +65,7 @@ export function normalizeRegistryHost(raw: string): string {
 }
 
 /** Validates and normalizes inputs for a `kind: 'registry'` release recipe. */
-export function validateRegistryRecipe(
-  project: string,
-  input: { registry?: string; image?: string; dockerfile?: string },
-): { recipe: Extract<ReleaseRecipe, { kind: 'registry' }> } | { problem: string } {
+export function validateRegistryRecipe(project: string, input: { registry?: string; image?: string; dockerfile?: string }): { recipe: Extract<ReleaseRecipe, { kind: 'registry' }> } | { problem: string } {
   const registry = normalizeRegistryHost(input.registry ?? '');
   if (!registry) {
     return { problem: 'give the registry host (registry), e.g. 10.99.0.1:5000' };
@@ -206,19 +200,13 @@ export async function findRecipe(git: GitRunner, project: string): Promise<{ rec
   if (override) {
     const reg = override.registry || envRegistry;
     if (reg && !/\s|\//.test(reg)) {
-      return {
-        recipe: { kind: 'registry', registry: reg, image: override.image, dockerfile: override.dockerfile || 'Dockerfile' },
-        why: `${override.from} configures registry image ${override.image}`,
-      };
+      return { recipe: { kind: 'registry', registry: reg, image: override.image, dockerfile: override.dockerfile || 'Dockerfile' }, why: `${override.from} configures registry image ${override.image}` };
     }
   }
   if (envRegistry && !/\s|\//.test(envRegistry) && fs.existsSync(path.join(project, 'Dockerfile'))) {
     const ns = process.env.RELAY_REGISTRY_NAMESPACE?.trim() || 'shepless';
     const image = `${ns}/${slugOfProject(project)}`;
-    return {
-      recipe: { kind: 'registry', registry: envRegistry, image, dockerfile: 'Dockerfile' },
-      why: `it has a Dockerfile and local registry ${envRegistry} is configured`,
-    };
+    return { recipe: { kind: 'registry', registry: envRegistry, image, dockerfile: 'Dockerfile' }, why: `it has a Dockerfile and local registry ${envRegistry} is configured` };
   }
   if (typeof manifest(project)?.scripts?.release === 'string') {
     return { recipe: { kind: 'command', command: 'npm run release' }, why: 'its package.json has a script called release' };
@@ -255,6 +243,18 @@ export async function nextVersion(git: GitRunner, project: string, hasNew: boole
   }
   const [major, minor, patch] = latest.slice(1).map(Number);
   return hasNew ? `v${major}.${minor + 1}.0` : `v${major}.${minor}.${patch + 1}`;
+}
+
+/** Whether a stored version still stands: its tag is free and above every tag, or it is a half-done release's own (made here, `madeHere`, or on this commit). */
+export async function versionStands(git: GitRunner, project: string, version: string | null, madeHere = false): Promise<boolean> {
+  const tags = await versionTags(git, project);
+  if (version && tags.includes(version)) {
+    const [tag, head] = await Promise.all([`${version}^{commit}`, 'HEAD'].map((ref) => git.run(project, ['rev-parse', ref])));
+    return madeHere || (tag.code === 0 && tag.stdout === head.stdout);
+  }
+  const [a, b] = [version ?? 'v0.0.0', tags[0] ?? 'v0.0.0'].map((one) => one.slice(1).split('.').map(Number));
+  const at = a.findIndex((n, i) => n !== b[i]);
+  return at >= 0 && a[at] > b[at];
 }
 
 /** Whether a tag is here, and on the remote: what a release that half-happened leaves behind. */

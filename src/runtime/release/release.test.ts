@@ -351,6 +351,40 @@ suite('Release is the last step, and pull-request mode', function () {
     assert.match(there('tag', '-l', '--format=%(contents)', 'v0.4.0'), /made before/, 'the tag that was there is the one pushed');
   });
 
+  test('a ready release whose version another release took is given the next one up, on screen and when released; one tagged on the release commit by an earlier try keeps its own', async () => {
+    world.milestones = [{ key: 'first', title: 'First things', slices: [A], titles: { [A]: 'Add the sum' } }];
+    git('tag', 'v0.3.0');
+    runtime = await world.start();
+    await runtime.releases.saveRecipe(repo, { kind: 'tag' }, 'its history has version tags, the latest v0.3.0');
+    await merged(A, 'Add the sum');
+    await waitFor('its release to be prepared', () => release()?.state === 'ready');
+    assert.equal(release()?.version, 'v0.4.0');
+    // Another release took a higher number (here, on the same commit) after this one was prepared
+    git('tag', '-a', 'v0.9.0', '-m', 'another milestone');
+    await runtime.releases.sync(repo);
+    assert.deepEqual([release()?.version, release()?.runs], ['v0.10.0', 'Tags v0.10.0 and pushes main and the tag to its remote.'], 'the button shows the next number up, still a new feature');
+    // And one taken between the screen and the go
+    git('tag', '-a', 'v0.10.0', '-m', 'taken too');
+    git('commit', '-q', '--allow-empty', '-m', 'later work');
+    assert.equal(await runtime.releases.release(repo, 'first'), null);
+    assert.deepEqual([release()?.state, release()?.version], ['released', 'v0.11.0']);
+    assert.match(git('tag', '--list', 'v0.11.0'), /v0\.11\.0/);
+  });
+
+  test('a failed tag release whose tag was made and pushed keeps its number when new commits came before the retry', async () => {
+    world.milestones = [{ key: 'first', title: 'First things', slices: [A], titles: { [A]: 'Add the sum' } }];
+    git('tag', 'v0.3.0');
+    runtime = await world.start();
+    await runtime.releases.saveRecipe(repo, { kind: 'tag' }, 'tags');
+    await merged(A, 'Add the sum');
+    await waitFor('its release to be prepared', () => release()?.state === 'ready');
+    git('tag', '-a', 'v0.4.0', '-m', 'made before');
+    runtime.releases['set'](release() as NonNullable<ReturnType<typeof release>>, { state: 'failed', already: 'The tag v0.4.0 was already made here; only the push to the remote was left.' });
+    git('commit', '-q', '--allow-empty', '-m', 'fix after the failure');
+    assert.equal(await runtime.releases.release(repo, 'first'), null);
+    assert.deepEqual([release()?.state, release()?.version], ['released', 'v0.4.0']);
+  });
+
   test('a project that is not released is silent: nothing is prepared, and nothing needs the owner; and so is one whose owner has not said how', async () => {
     world.milestones = [{ key: 'first', title: 'First things', slices: [A], titles: { [A]: 'Add the sum' } }];
     runtime = await world.start();
