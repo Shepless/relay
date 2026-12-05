@@ -1,0 +1,26 @@
+/* The Roadmap's milestone list: chips, a panel per unfinished milestone, a dim line per finished one. Tokens only. */
+.ml-list{display:flex;flex-direction:column;gap:var(--k-s-3);min-width:0}
+.ml-chips{display:flex;flex-wrap:wrap;gap:var(--k-s-1)}
+.ml-group{display:flex;flex-direction:column;gap:var(--k-s-1);min-width:0}
+.ml-heading{margin:0 0 var(--k-s-1);color:var(--k-muted);font-size:var(--k-t-xs);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.ml-item{display:flex;flex-direction:column;gap:var(--k-s-1);flex:1;min-width:0}
+.ml-top,.ml-progress,.ml-done{display:flex;align-items:center;gap:var(--k-s-2);min-width:0}
+.ml-code{flex:none;color:var(--k-faint);font-family:var(--k-mono);font-size:var(--k-t-xs)}
+.ml-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ml-bar{display:block;flex:1;min-width:0}
+.ml-count{flex:none;color:var(--k-muted);font-size:var(--k-t-sm);font-variant-numeric:tabular-nums}
+.ml-line{color:var(--k-muted);font-size:var(--k-t-sm);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ml-needs{color:var(--k-needs)}
+/* (a direct child: ListDetailRow renders its children as they come; a wrapper around .ml-done would bring the row's own padding back) */
+.k-ld-row:has(> .ml-done){min-height:36px;padding-top:0;padding-bottom:0}
+.ml-done{flex:1;color:var(--k-muted);font-size:var(--k-t-sm)}
+.ml-dot{flex:none;width:6px;height:6px;border-radius:var(--k-r-pill);background:var(--k-done);opacity:.7}
+.ml-ver{flex:none;color:var(--k-faint);font-size:var(--k-t-xs);font-variant-numeric:tabular-nums}
+.ml-ready{color:var(--k-done)}
+.ml-older{align-self:flex-start;min-height:36px;padding:0 var(--k-s-3);border:0;border-radius:var(--k-r-sm);background:none;color:var(--k-muted);font:inherit;font-size:var(--k-t-sm);text-decoration:underline;cursor:pointer}
+.ml-older:hover{background:var(--k-hover)}
+.ml-older:focus-visible{outline:2px solid var(--r-focus);outline-offset:1px}
+.ml-none{margin:0;color:var(--k-muted);font-size:var(--k-t-sm)}
+@media (max-width:899px){
+  .k-ld-row:has(> .ml-done),.ml-older{min-height:44px}
+}

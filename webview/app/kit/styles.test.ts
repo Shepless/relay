@@ -8,9 +8,9 @@ const root = path.resolve(__dirname, '..', '..', '..', '..', '..');
 const { styleFiles } = require(path.join(root, 'scripts', 'app-styles.cjs')) as { styleFiles(root: string): { theme: string; screens: string[]; kit: string[] } };
 
 suite('styleFiles: the stylesheets that make up app.css', () => {
-  test('for the project as it is: theme.css, [app.css, efficiency/efficiency.css, efficiency/reports.css, efficiency/sliceUsage.css, efficiency/trends.css], [kit/kit.css, kit/listDetail.css]', () => {
+  test('for the project as it is: theme.css, [app.css, efficiency/efficiency.css, efficiency/reports.css, efficiency/sliceUsage.css, efficiency/trends.css, roadmap/milestoneList.css], [kit/kit.css, kit/listDetail.css]', () => {
     const app = path.join(root, 'webview', 'app');
-    assert.deepEqual(styleFiles(root), { theme: path.join(app, 'theme.css'), screens: [path.join(app, 'app.css'), path.join(app, 'efficiency', 'efficiency.css'), path.join(app, 'efficiency', 'reports.css'), path.join(app, 'efficiency', 'sliceUsage.css'), path.join(app, 'efficiency', 'trends.css')], kit: [path.join(app, 'kit', 'kit.css'), path.join(app, 'kit', 'listDetail.css')] });
+    assert.deepEqual(styleFiles(root), { theme: path.join(app, 'theme.css'), screens: [path.join(app, 'app.css'), path.join(app, 'efficiency', 'efficiency.css'), path.join(app, 'efficiency', 'reports.css'), path.join(app, 'efficiency', 'sliceUsage.css'), path.join(app, 'efficiency', 'trends.css'), path.join(app, 'roadmap', 'milestoneList.css')], kit: [path.join(app, 'kit', 'kit.css'), path.join(app, 'kit', 'listDetail.css')] });
   });
 
   test('a .css added under kit/ follows kit.css and any other follows app.css, each group in name order', () => {
