@@ -2,11 +2,10 @@ import { useContext, useEffect, useRef, useState } from 'react';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
 import { nowLine } from '../../../src/shared/core';
 import { ActionBar, InsideRelay, PageTitle } from '../inside';
-import { Button, CheckBadge, ConfirmDialog, FilterChip, SegControl } from '../kit';
+import { Button, CheckBadge, ConfirmDialog, FilterChip, KindMark, SegControl } from '../kit';
 import { useClock } from '../ui';
+import { useIsMobile } from './useIsMobile';
 import { ACTION_WORD, BOARD_COLUMNS, actionOf, boardColumnOf, boardMove, standingOf, startAllOf, tagOf, type BoardColumn, type SliceEntry } from './model';
-
-const MOBILE_BREAKPOINT = 900;
 
 /** How a move went: Relay is moving it (the card waits where it was dropped), queued it to start later, or refused. */
 export type BoardOutcome = 'moved' | 'queued' | 'refused';
@@ -19,28 +18,6 @@ export interface BoardActions {
   /** A move that is not something Relay can do: said, and the card goes back. */
   refuse(why: string): void;
   open(specPath: string): void;
-}
-
-function useIsMobile(override?: boolean): boolean {
-  const [narrow, setNarrow] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < MOBILE_BREAKPOINT : false));
-  useEffect(() => {
-    if (override !== undefined || typeof window === 'undefined') {
-      return;
-    }
-    let frame = 0;
-    const onResize = () => {
-      frame ||= requestAnimationFrame(() => {
-        frame = 0;
-        setNarrow(window.innerWidth < MOBILE_BREAKPOINT);
-      });
-    };
-    window.addEventListener('resize', onResize);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener('resize', onResize);
-    };
-  }, [override]);
-  return override ?? narrow;
 }
 
 /**
@@ -429,6 +406,7 @@ function Card({
         <span className="k-bcard-num">{entry.n}</span>
         {entry.slice.checkSize ? <CheckBadge size={entry.slice.checkSize} /> : null}
         {action ? <span className={`k-actpill k-act-${action}`}>{ACTION_WORD[action]}</span> : null}
+        <KindMark kind={entry.slice.kind} />
       </span>
       <span className="k-bcard-title">{entry.slice.title}</span>
       {action ? null : (

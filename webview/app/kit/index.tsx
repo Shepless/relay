@@ -11,6 +11,7 @@ export { ConfirmDialog, AskDialog, PickDialog, Notices, NOTICE_MS } from './Dial
 export { Changes, notesText, noteKey } from './Changes';
 export { SlideOver } from './SlideOver';
 export { ListDetail, ListDetailRow, type ListDetailProps } from './ListDetail';
+export { KindMark, KIND_MARKS, type MarkKind } from './Kind';
 export { ChatCard, NowLine, openDetail, type CardRow, type DetailRoutes, type DetailTarget } from './Detail';
 export { StepGroups, StepGroup, GoHead } from './Timeline';
 export { RelayNote, coded } from './Note';
