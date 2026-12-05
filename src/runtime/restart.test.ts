@@ -18,6 +18,8 @@ async function waitFor(what: string, check: () => boolean, ms = 10000): Promise<
 suite('Carrying on after a restart', function () {
   this.timeout(40000);
   let world: TestWorld;
+  let runtime: Runtime;
+  let repo: string;
   const value = <T>(outcome: Outcome<T>): T => {
     assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.detail);
     return (outcome as { ok: true; value: T }).value;
@@ -59,6 +61,7 @@ suite('Carrying on after a restart', function () {
   setup(() => {
     world = new TestWorld();
     world.ticking = true;
+    repo = world.dir;
   });
   teardown(() => world.shutdown());
 
@@ -384,5 +387,93 @@ suite('Carrying on after a restart', function () {
     assert.deepEqual([runtime.journal.getSession(worker.id)?.state, runtime.sessions.isLive(worker.id), runtime.sessions.isLive(lead.id)], ['interrupted', false, false]);
     assert.deepEqual([runtime.orchestration.getDispatch(dispatchId)?.state, runtime.orchestration.getTask(taskId)?.state], ['abandoned', 'failed']);
     assert.deepEqual(runtime.orchestration.inbox(lead.id).map((message) => [message.payload?.reason, message.deliveredAt]), [['interrupted', null]]);
+  });
+
+  test('after a restart, a worker that had asked something and was waiting for the answer is not cut off: it keeps its task', async () => {
+    runtime = world.open();
+    const lead = runtime.journal.createSession({ agentName: 'Lead', runnerKind: 'generic', cwd: repo });
+    const builder = runtime.journal.createSession({ agentName: 'Coder', runnerKind: 'generic', cwd: repo, parentSessionId: lead.id });
+    runtime.journal.setSessionState(lead.id, 'idle');
+    runtime.journal.setSessionState(builder.id, 'idle');
+    const run = runtime.orchestration.createRun({ objective: 'o', coordinatorSessionId: lead.id });
+    const task = runtime.orchestration.createTask({ runId: run.id, title: 'build', spec: 's', role: 'build' });
+    runtime.orchestration.setTaskState(task.id, 'ready');
+    runtime.orchestration.setTaskState(task.id, 'dispatched');
+    const dispatch = value(runtime.orchestration.createDispatch({ taskId: task.id, agentName: 'Coder', sessionId: builder.id }));
+    runtime.orchestration.setDispatchState(dispatch.id, 'ready');
+    // It worked, asked Lead which way to go, and ended its turn: nothing of it was running when the window closed
+    const turn = value(runtime.journal.createTurn({ sessionId: builder.id, source: 'dispatch' }));
+    runtime.journal.setTurnState(turn.id, 'running');
+    runtime.journal.setTurnState(turn.id, 'ended', { stopReason: 'end_turn' });
+    runtime.orchestration.sendMessage({ runId: run.id, from: builder.id, to: lead.id, type: 'question', subject: 'Question about: build', body: 'Which way?', payload: { taskId: task.id, dispatchId: dispatch.id } });
+    runtime.close();
+
+    const next = world.open();
+    await next.start();
+    assert.deepEqual([next.orchestration.getDispatch(dispatch.id)?.state, next.orchestration.getTask(task.id)?.state], ['ready', 'dispatched']);
+    assert.deepEqual(next.orchestration.inbox(lead.id).map((mail) => mail.type), ['question'], 'nobody is told it was interrupted');
+    next.close();
+  });
+
+  test('after a restart, a chat that was waiting on the owner (its reply had finished) is not told it was cut off', async () => {
+    world.continueAfterRestart = true;
+    runtime = world.open();
+    const chat = runtime.journal.createSession({ agentName: 'Lead', runnerKind: 'generic', cwd: repo });
+    runtime.journal.setSessionState(chat.id, 'idle');
+    // It asked the owner something through a tool, and its reply ended: the question outlives the turn
+    const turn = value(runtime.journal.createTurn({ sessionId: chat.id, source: 'user' }));
+    runtime.journal.setTurnState(turn.id, 'running');
+    runtime.journal.setTurnState(turn.id, 'ended', { stopReason: 'end_turn' });
+    runtime.journal.setSessionState(chat.id, 'needs_user');
+    runtime.close();
+
+    const next = world.open();
+    await next.start();
+    const items = next.journal.listItems(chat.id);
+    assert.equal(items.some((item) => item.kind === 'notice' && item.payload.noticeKind === 'continued_after_restart'), false, 'not carried on as if cut off');
+    assert.equal(next.journal.listTurns(chat.id).length, 1, 'no "[restart] You were cut off" message was sent');
+    next.close();
+    world.continueAfterRestart = false;
+  });
+
+  test('after a restart, work that was under way is abandoned and said so; nothing is left looking as if it runs', async () => {
+    runtime = world.open();
+    // The rows a host leaves when it dies mid-loop: a builder on a task, a loop running (no runner is started here)
+    const lead = runtime.journal.createSession({ agentName: 'Lead', runnerKind: 'generic', cwd: repo });
+    const builder = runtime.journal.createSession({ agentName: 'Coder', runnerKind: 'generic', cwd: repo, parentSessionId: lead.id });
+    runtime.journal.setSessionState(lead.id, 'idle');
+    runtime.journal.setSessionState(builder.id, 'idle');
+    runtime.journal.setSessionState(builder.id, 'working');
+    const run = runtime.orchestration.createRun({ objective: 'o', coordinatorSessionId: lead.id });
+    const task = runtime.orchestration.createTask({ runId: run.id, title: 'build', spec: 's', role: 'build' });
+    runtime.orchestration.setTaskState(task.id, 'ready');
+    runtime.orchestration.setTaskState(task.id, 'dispatched');
+    const dispatch = value(runtime.orchestration.createDispatch({ taskId: task.id, agentName: 'Coder', sessionId: builder.id }));
+    runtime.orchestration.setDispatchState(dispatch.id, 'ready');
+    const done = runtime.orchestration.createTask({ runId: run.id, title: 'earlier', spec: 's', role: 'build' });
+    runtime.orchestration.setTaskState(done.id, 'ready');
+    runtime.orchestration.setTaskState(done.id, 'dispatched');
+    runtime.orchestration.setTaskState(done.id, 'completed');
+    const loop = runtime.orchestration.createLoop({ runId: run.id, callerSessionId: lead.id, kind: 'review_loop', title: 't', maxRounds: 3, config: {} });
+    runtime.close();
+
+    const next = world.open();
+    await next.start();
+    assert.deepEqual([next.orchestration.getLoop(loop.id)?.state, next.orchestration.getLoop(loop.id)?.endedReason], ['interrupted', 'host_restart']);
+    assert.deepEqual([next.orchestration.getDispatch(dispatch.id)?.state, next.orchestration.getDispatch(dispatch.id)?.lastError], ['abandoned', 'host_restart']);
+    assert.deepEqual(next.orchestration.listTasks(run.id).map((entry) => [entry.title, entry.state, entry.result?.reason]), [
+      ['build', 'failed', 'interrupted'],
+      ['earlier', 'completed', undefined],
+    ]);
+    assert.equal(next.journal.getSession(builder.id)?.state, 'interrupted');
+    // The coordinator is written to; it reads the mail when the user resumes it
+    const [mail] = next.orchestration.inbox(lead.id);
+    assert.deepEqual([mail.type, mail.payload?.reason, mail.deliveredAt], ['escalation', 'interrupted', null]);
+    assert.equal(next.orchestration.getRun(run.id)?.state, 'active');
+    // A second start finds nothing more to do
+    next.close();
+    const third = world.open();
+    await third.start();
+    assert.equal(third.orchestration.inbox(lead.id).length, 1);
   });
 });

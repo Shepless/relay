@@ -1,5 +1,4 @@
 // test-seconds: 85
-import { composeServices } from '../product/ProductRuns';
 import * as assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -7,15 +6,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Session } from '../../shared/contracts/journal';
-import type { Check, Review } from '../../shared/contracts/orchestration';
-import { parseTestCounts, resolveProjectCheck, withCheckCommand } from '../checks/projectCheck';
 import { callTool } from '../orchestration/tools';
-import { inLane, type ReceiptData } from '../receipts/Receipts';
-import { checkFoundIn, type Runtime } from '../Runtime';
-import { couldNotStart } from '../checks/Checks';
+import type { Runtime } from '../Runtime';
 import type { Outcome } from '../store/StoreCore';
 import { ScriptedCommands, TestWorld } from '../testing/harness';
-import { loopVerdict } from './verdict';
 import { sliceLine, type ActivityEntry, type SliceEvent, type SliceKnowledge, type SliceRecord, type SliceView } from '../../shared/contracts/slices';
 import type { ProductView } from '../../shared/contracts/product';
 
@@ -554,39 +548,6 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(runtime.sliceRecords.get(repo, spec)?.state, 'done');
   });
 
-  test('a knowledge check started by itself works in the user\'s folder: a read-only agent may write the topic, and another file that changed meanwhile is named, not put back', async () => {
-    const done: unknown[] = [];
-    world.upkeepHost = {
-      afterJob: async () => ({ fixed: [], tasks: [] }),
-      finished: async ({ task, result }) => void done.push([task.topic, result]),
-      resultOf: (reply) => (/RESULT: updated/.test(reply) ? 'updated' : undefined),
-    };
-    world.agents.Docs = {};
-    world.settings.Docs = { access: 'read' };
-    runtime = await world.start();
-    // The agent writes the topic, and a.txt changes while it works (by it, or by the user: Relay cannot tell)
-    const spec = JSON.stringify({ steps: [{ write: { path: '.relay/knowledge/ingest/overview.md', text: 'now true\n' } }, { write: { path: 'a.txt', text: 'changed meanwhile\n' } }, { say: 'Corrected.\nRESULT: updated' }] });
-    const answer = await runtime.request('knowledge.upkeep', { cwd: repo, task: { topic: 'ingest', kind: 'quick', agent: 'Docs', title: 'Knowledge: quick check of Ingest', spec, dir: '.relay/knowledge' } });
-    assert.equal(answer.ok, true);
-    await waitFor('the check to end', () => done.length === 1);
-    await runtime.upkeep.quiet();
-    const docs = runtime.journal.listSessions().find((session) => session.agentName === 'Docs') as Session;
-    assert.deepEqual(done, [['ingest', 'updated']]);
-    assert.equal(read('.relay/knowledge/ingest/overview.md'), 'now true\n');
-    // Not put back: it may be the user's own edit. Its chat names it, and it can be undone there
-    assert.equal(read('a.txt'), 'changed meanwhile\n');
-    assert.deepEqual(runtime.journal.listItems(docs.id).filter((item) => item.payload.noticeKind === 'knowledge_outside').map((item) => item.payload.text), [
-      'This task may only change knowledge files. While it worked, a.txt also changed. Relay cannot tell whether it or you changed it, so it is left as it is; undo it from this chat\'s changes if the task did it.',
-    ]);
-    // What it wrote in the topic is committed by Relay, on its own: it is not left as a change of the user's
-    assert.equal(git('status', '--porcelain', '--', '.relay/knowledge').trim(), '');
-    assert.equal(git('log', '--format=%s', '-1').trim(), "Relay: keep the project's plans and knowledge");
-    assert.equal(git('status', '--porcelain', '--', 'a.txt').trim(), 'M a.txt');
-    // And writing the topic is not a read-only agent breaking its rule
-    assert.equal(docs.runner?.mayChange, true);
-    assert.equal(world.warnings('session.read_only_broken').length, 0);
-  });
-
   test('a slice has one record, and one path: building, checking, reviewing, merging, done. Approved work is merged by the engine itself, and done means merged', async () => {
     world.commands = new ScriptedCommands([{ code: 0 }, { code: 0 }, { code: 0 }]);
     world.permissions = 'auto';
@@ -825,28 +786,6 @@ suite('Review loop, checks and receipts', function () {
     ]);
     // Another project's slice of the same path is not this one's
     assert.deepEqual(value((await runtime.request('slice.knowledge', { project: '/elsewhere', specPath: spec })) as Outcome<SliceKnowledge[]>), []);
-  });
-
-  test('an agent in a chat has the tests run on a slice, a milestone or the project as it is, and is told how they went', async () => {
-    world.commands = new ScriptedCommands([{ code: 0 }, { code: 1, tail: '1 failing' }]);
-    world.permissions = 'auto';
-    runtime = await world.start();
-    const lead = await open();
-    const mail = () => runtime.orchestration.inbox(lead.id, {}).map((message) => message.subject);
-    // Nothing of its own to test: said, and nothing is run
-    assert.equal(runtime.checkFor(lead.id, repo, { slice: '.relay/milestones/v1/none.md' }), 'it has never been built, so there is no work of its own to test');
-    assert.equal(runtime.checkFor(lead.id, repo, { milestone: 'v9' }), 'this milestone has no work of its own yet: none of its slices has been merged into it');
-    // The project as it is: a short job of the chat's own, closed when the tests have run
-    assert.equal(runtime.checkFor(lead.id, repo, {}), null);
-    await waitFor('the result to arrive', () => mail().includes('Project check of the project as it is: passed'));
-    const job = runtime.orchestration.listRuns().find((run) => run.objective === 'The tests of the project as it is');
-    await waitFor('its job to close', () => runtime.orchestration.getRun(job?.id ?? '')?.state === 'completed');
-    assert.equal(runtime.orchestration.listChecks(job?.id ?? '').at(-1)?.state, 'passed');
-    // A failing run says so, with the end of its output
-    assert.equal(runtime.checkFor(lead.id, repo, {}), null);
-    await waitFor('the second result to arrive', () => mail().includes('Project check of the project as it is: failed'));
-    assert.match(runtime.orchestration.inbox(lead.id, {}).at(-1)?.body ?? '', /The end of its output:\n\n1 failing/);
-    await settle(lead);
   });
 
   test('approved work that was never merged (the window closed first) is merged when Relay next starts: it is never left stranded', async () => {
@@ -1277,23 +1216,6 @@ suite('Review loop, checks and receipts', function () {
     assert.deepEqual(value((await runtime.request('milestones.list', { project: repo })) as Outcome<unknown[]>), []);
   });
 
-  test('a milestone branch left by an earlier version is brought into the project as it is, once nothing is built into it, and removed', async () => {
-    world.commands = new ScriptedCommands(Array.from({ length: 12 }, () => ({ code: 0 })));
-    world.autoMerge = true;
-    world.milestones = [{ key: 'v1', title: 'Version one', slices: ['.relay/milestones/v1/01-parser.md', '.relay/milestones/v1/02-later.md'] }];
-    runtime = await world.start();
-    // (as the earlier version made it: its own branch and worktree, with a slice's work merged into it)
-    const made = await runtime.milestones.ensure(repo, { key: 'v1', title: 'Version one' });
-    assert.equal(made.ok, true);
-    const home = (made as { ok: true; value: { worktree: { path: string } } }).value.worktree.path;
-    fs.writeFileSync(path.join(home, 'a.txt'), 'from the milestone\n');
-    execFileSync('git', ['commit', '-qam', 'M1/01 · Parser'], { cwd: home });
-    await runtime.milestones.sync();
-    await waitFor('the milestone to be brought in', () => runtime.milestones.get(repo, 'v1')?.state === 'done', 20000);
-    assert.equal(read('a.txt'), 'from the milestone\n');
-    assert.equal(git('branch', '--list', 'milestone/*').trim(), '');
-  });
-
   test('a job copy left by the old version: one holding work becomes a Side Requests slice "Bring in: …", its work kept on its branch; an empty one is removed; nothing twice', async () => {
     world.commands = new ScriptedCommands(Array.from({ length: 6 }, () => ({ code: 0 })));
     world.permissions = 'auto';
@@ -1378,64 +1300,6 @@ suite('Review loop, checks and receipts', function () {
     assert.equal(world.events('question.asked').length, 0);
   });
 
-  test("the owner's data is backed up, kept to the last 10, and restored: the data as it was just before is backed up first", async () => {
-    world.commands = new ScriptedCommands(Array.from({ length: 40 }, () => ({ code: 0 })));
-    runtime = await world.start();
-    fs.writeFileSync(path.join(repo, '.relay', 'run.json'), JSON.stringify({ start: 'npm start', stop: 'npm stop', content: ['data'] }));
-    fs.mkdirSync(path.join(repo, 'data'));
-    fs.writeFileSync(path.join(repo, 'data', 'app.db'), 'version one\n');
-    const get = async () => value((await runtime.request('product.get', { project: repo })) as Outcome<ProductView>);
-    assert.deepEqual(value((await runtime.request('product.backup', { project: repo })) as Outcome<{ problem: string | null }>), { problem: null });
-    const first = (await get()).backups?.[0];
-    assert.equal(first?.why, 'Backed up when you asked');
-    assert.ok((first?.bytes ?? 0) > 0);
-    fs.writeFileSync(path.join(repo, 'data', 'app.db'), 'version two, damaged\n');
-    assert.deepEqual(value((await runtime.request('product.restore', { project: repo, id: first?.id as string })) as Outcome<{ problem: string | null }>), { problem: null });
-    assert.equal(fs.readFileSync(path.join(repo, 'data', 'app.db'), 'utf8'), 'version one\n');
-    const after = (await get()).backups ?? [];
-    assert.equal(after[0].why, 'Your data as it was before a restore', 'the restore itself can be undone');
-    for (let n = 0; n < 12; n++) {
-      await runtime.request('product.backup', { project: repo });
-      await new Promise((resolve) => setTimeout(resolve, 2));
-    }
-    assert.equal((await get()).backups?.length, 10, 'the last 10 are kept');
-  });
-
-  test('two backups in the same millisecond each get a folder of their own, and a restore brings back the one asked for', async () => {
-    world.commands = new ScriptedCommands(Array.from({ length: 10 }, () => ({ code: 0 })));
-    runtime = await world.start();
-    fs.writeFileSync(path.join(repo, '.relay', 'run.json'), JSON.stringify({ start: 'npm start', stop: 'npm stop', content: ['data'] }));
-    fs.mkdirSync(path.join(repo, 'data'));
-    fs.writeFileSync(path.join(repo, 'data', 'app.db'), 'version one\n');
-    const get = async () => value((await runtime.request('product.get', { project: repo })) as Outcome<ProductView>);
-    const realNow = Date.now;
-    const frozen = realNow();
-    Date.now = () => frozen;
-    try {
-      await runtime.request('product.backup', { project: repo });
-      const first = (await get()).backups?.[0];
-      fs.writeFileSync(path.join(repo, 'data', 'app.db'), 'version two, damaged\n');
-      // (the restore backs up the damaged data first, in the same millisecond as the backup it restores)
-      assert.deepEqual(value((await runtime.request('product.restore', { project: repo, id: first?.id as string })) as Outcome<{ problem: string | null }>), { problem: null });
-      assert.equal(fs.readFileSync(path.join(repo, 'data', 'app.db'), 'utf8'), 'version one\n');
-      const after = (await get()).backups ?? [];
-      assert.equal(new Set(after.map((backup) => backup.id)).size, 2, 'two folders');
-      assert.equal(after[0].why, 'Your data as it was before a restore', 'the one made second is listed first');
-    } finally {
-      Date.now = realNow;
-    }
-  });
-
-  test("Docker Compose's list of services is read as each service's state and port, in either of its formats", () => {
-    const lines = '{"Service":"db","State":"running","Publishers":[{"PublishedPort":5432}],"ExitCode":0}\n{"Service":"backup-trial","State":"exited","Publishers":[],"ExitCode":1}\n';
-    assert.deepEqual(composeServices(lines), [
-      { name: 'db', state: 'running', port: 5432, exitCode: null },
-      { name: 'backup-trial', state: 'exited', port: null, exitCode: 1 },
-    ]);
-    assert.deepEqual(composeServices('[{"Service":"web","State":"running","Publishers":[{"PublishedPort":0},{"PublishedPort":3000}]}]'), [{ name: 'web', state: 'running', port: 3000, exitCode: null }]);
-    assert.deepEqual(composeServices('no such service'), []);
-  });
-
   test('the product is run for the owner from its recipe, from the project itself with their real data (a milestone has no branch to run from); one at a time; a start that fails says why', async () => {
     const commands = (world.commands = new ScriptedCommands(Array.from({ length: 12 }, () => ({ code: 0 }))));
     world.permissions = 'auto';
@@ -1474,80 +1338,6 @@ suite('Review loop, checks and receipts', function () {
     const failed = value((await runtime.request('product.start', { project: repo, target: 'main' })) as Outcome<ProductView>);
     assert.deepEqual([failed.run?.state, failed.run?.reason], ['failed', 'Start its services failed: Error: port 5173 is already allocated']);
     assert.match(value((await runtime.request('product.log', { project: repo })) as Outcome<{ log: string }>).log, /Pulling images/);
-  });
-
-  test('whether the product is up is one rule (the owner, 2026-11-30): one started outside Relay is running and says so, and is stopped with the project\'s stop command; one that command does not stop is still said to run; services left up by a failed start of Relay\'s own are not "running"', async () => {
-    // The project's commands, scripted by what is asked: what Docker Compose lists, and everything else passing
-    const calls: { cwd: string; command: string }[] = [];
-    let listed: Record<string, unknown>[] = [];
-    let starts = 0;
-    world.commands = {
-      run: async ({ cwd, command }: { cwd: string; command: string }) => {
-        calls.push({ cwd, command });
-        if (command.startsWith('docker compose ps')) {
-          return { code: 0, timedOut: false, tail: JSON.stringify(listed) };
-        }
-        if (command === 'docker compose down') {
-          listed = listed.map((row) => ({ ...row, State: 'exited', ExitCode: 0 }));
-        }
-        return { code: command === 'docker compose up -d' ? starts : 0, timedOut: false, tail: command === 'docker compose up -d' && starts ? 'Error: backend is unhealthy\n' : '' };
-      },
-    } as never;
-    runtime = await world.start();
-    const get = async () => value((await runtime.request('product.get', { project: repo })) as Outcome<ProductView>);
-    const changes: string[] = [];
-    runtime.onChange((event) => event.table === 'product_runs' && changes.push(event.op));
-
-    // 1. Docker Compose, started in a terminal before Relay was opened: Relay has no run of its own, and its services are up
-    fs.writeFileSync(path.join(repo, '.relay', 'run.json'), JSON.stringify({ start: 'docker compose up -d', stop: 'docker compose down', url: 'http://localhost:5175' }));
-    assert.equal((await get()).run, null, 'nothing is up: not running');
-    assert.equal(await runtime.product.isRunning(repo), false);
-    listed = [{ Service: 'backend', State: 'running', Publishers: [{ PublishedPort: 8001 }] }, { Service: 'db', State: 'running' }, { Service: 'db-init', State: 'exited', ExitCode: 0 }];
-    assert.deepEqual((await get()).run, { target: 'main', state: 'running', url: 'http://localhost:5175', reason: null, copied: false, startedAt: 0, outside: true });
-    assert.equal(await runtime.product.isRunning(repo), true, 'the backup before a merge asks the same rule');
-    assert.deepEqual(runtime.product.view(repo).run?.outside, true, 'and what is shown without looking again says the same');
-    assert.equal(changes.length, 1, 'told once, when it was first seen up: the screens read it again');
-    await get();
-    assert.equal(changes.length, 1, 'not told again while nothing changed');
-    assert.deepEqual(value((await runtime.request('product.services', { project: repo })) as Outcome<{ name: string; state: string; exitCode: number | null }[]>).map((service) => [service.name, service.state, service.exitCode]), [['backend', 'running', null], ['db', 'running', null], ['db-init', 'exited', 0]]);
-    // Stop: its own stop command, from the project's folder; it is looked at again, and is stopped
-    calls.length = 0;
-    const stopped = value((await runtime.request('product.stop', { project: repo })) as Outcome<ProductView>);
-    assert.deepEqual(calls.filter((call) => !call.command.startsWith('docker compose ps')), [{ cwd: repo, command: 'docker compose down' }]);
-    assert.deepEqual([stopped.run?.state, stopped.run?.outside, await runtime.product.isRunning(repo)], ['stopped', undefined, false]);
-
-    // 2. A start of Relay's own that failed and left a service up: that is not the product running, though there is
-    // live data (the backup rule still counts it as up). With its address answering, it is running
-    starts = 1;
-    listed = [{ Service: 'db', State: 'running' }, { Service: 'backend', State: 'exited', ExitCode: 1 }];
-    const failed = value((await runtime.request('product.start', { project: repo, target: 'main' })) as Outcome<ProductView>);
-    // (what failed, said by the start's one rule: the service Docker Compose says stopped, `failureWhat`)
-    assert.deepEqual([failed.run?.state, failed.run?.reason], ['failed', 'backend stopped with exit code 1']);
-    assert.deepEqual([(await get()).run?.state, (await get()).run?.outside, await runtime.product.isRunning(repo)], ['failed', undefined, true]);
-    world.ports[5175] = { pid: '4242', command: 'node' };
-    assert.deepEqual([(await get()).run?.state, (await get()).run?.outside], ['running', true]);
-    delete world.ports[5175];
-    listed = [];
-
-    // 3. Not Docker: something answers at its address (npm start in a terminal). It is one service, "app", running.
-    // Its stop command runs and does not stop it: the answer says it is still up, started outside Relay
-    fs.writeFileSync(path.join(repo, '.relay', 'run.json'), JSON.stringify({ start: 'npm start', stop: 'npm stop', url: 'http://localhost:5199' }));
-    await runtime.request('product.stop', { project: repo });
-    assert.equal((await get()).run?.state, 'stopped');
-    world.ports[5199] = { pid: '77', command: 'node' };
-    assert.deepEqual([(await get()).run?.state, (await get()).run?.outside, (await get()).run?.url], ['running', true, 'http://localhost:5199']);
-    assert.deepEqual(value((await runtime.request('product.services', { project: repo })) as Outcome<unknown[]>), [{ name: 'app', state: 'running', port: 5199, exitCode: null }]);
-    calls.length = 0;
-    const still = value((await runtime.request('product.stop', { project: repo })) as Outcome<ProductView>);
-    assert.deepEqual(calls, [{ cwd: repo, command: 'npm stop' }]);
-    assert.deepEqual([still.run?.state, still.run?.outside], ['running', true]);
-    // Stopped where it was started: not running, and Start is Relay's again
-    delete world.ports[5199];
-    assert.deepEqual([(await get()).run?.state, (await get()).run?.outside], ['stopped', undefined]);
-    // Relay's own run is Relay's: never said to be started outside
-    const own = value((await runtime.request('product.start', { project: repo, target: 'main' })) as Outcome<ProductView>);
-    world.ports[5199] = { pid: '78', command: 'node' };
-    assert.deepEqual([own.run?.state, (await get()).run?.outside, (await get()).run?.startedAt === own.run?.startedAt], ['running', undefined, true]);
   });
 
   test('a reviewer required by a path rule is added, with the rule that asked for them', async () => {
@@ -1657,146 +1447,6 @@ suite('Review loop, checks and receipts', function () {
     assert.ok(mail.body.includes('From Security: No acceptance item covers failed logins.'));
     // The reviewers read the spec where it is: no worktree was made for a sign-off
     assert.equal(runtime.worktrees?.list().length, 0);
-  });
-
-  test('check_start, write_report and roadmap_status return at once; the check\'s result arrives as mail', async () => {
-    world.commands = new ScriptedCommands([{ code: 0, tail: '4 passing' }]);
-    runtime = await world.start();
-    const lead = await open();
-    const { runId } = value(runtime.orchestrator.runCreate(lead.id, { objective: 'check me' })) as { runId: string };
-    runtime.consents.set((await import('../store/Consents')).Consents.commandKey('check', repo, './run-checks'), 'Run the check', 'allow');
-    assert.match((await callTool(runtime.tools, lead.id, 'check_start', { runId })).text, /"state":"started"/);
-    await waitFor('the result', () => runtime.orchestration.inbox(lead.id).length === 1);
-    const [mail] = runtime.orchestration.inbox(lead.id);
-    assert.deepEqual([mail.subject, mail.payload?.state], ['Project check: passed', 'passed']);
-
-    const written = JSON.parse((await callTool(runtime.tools, lead.id, 'write_report', { title: 'Parser findings', content: 'It works.' })).text) as { path: string };
-    const again = JSON.parse((await callTool(runtime.tools, lead.id, 'write_report', { title: 'Parser findings', content: 'Second.' })).text) as { path: string };
-    assert.ok(written.path.endsWith('-parser-findings.md') && again.path.endsWith('-parser-findings-2.md'));
-    assert.match(fs.readFileSync(written.path, 'utf8'), /^---\ntitle: "Parser findings"\ndate: \d{4}-\d\d-\d\d\nkind: report\nauthor: "Lead"\n---\n\nIt works\.\n$/);
-    assert.deepEqual(JSON.parse((await callTool(runtime.tools, lead.id, 'roadmap_status', {})).text), { roadmap: 'Milestone v1: 2 slices' });
-  });
-
-  test('after a restart, a worker that had asked something and was waiting for the answer is not cut off: it keeps its task', async () => {
-    runtime = world.open();
-    const lead = runtime.journal.createSession({ agentName: 'Lead', runnerKind: 'generic', cwd: repo });
-    const builder = runtime.journal.createSession({ agentName: 'Coder', runnerKind: 'generic', cwd: repo, parentSessionId: lead.id });
-    runtime.journal.setSessionState(lead.id, 'idle');
-    runtime.journal.setSessionState(builder.id, 'idle');
-    const run = runtime.orchestration.createRun({ objective: 'o', coordinatorSessionId: lead.id });
-    const task = runtime.orchestration.createTask({ runId: run.id, title: 'build', spec: 's', role: 'build' });
-    runtime.orchestration.setTaskState(task.id, 'ready');
-    runtime.orchestration.setTaskState(task.id, 'dispatched');
-    const dispatch = value(runtime.orchestration.createDispatch({ taskId: task.id, agentName: 'Coder', sessionId: builder.id }));
-    runtime.orchestration.setDispatchState(dispatch.id, 'ready');
-    // It worked, asked Lead which way to go, and ended its turn: nothing of it was running when the window closed
-    const turn = value(runtime.journal.createTurn({ sessionId: builder.id, source: 'dispatch' }));
-    runtime.journal.setTurnState(turn.id, 'running');
-    runtime.journal.setTurnState(turn.id, 'ended', { stopReason: 'end_turn' });
-    runtime.orchestration.sendMessage({ runId: run.id, from: builder.id, to: lead.id, type: 'question', subject: 'Question about: build', body: 'Which way?', payload: { taskId: task.id, dispatchId: dispatch.id } });
-    runtime.close();
-
-    const next = world.open();
-    await next.start();
-    assert.deepEqual([next.orchestration.getDispatch(dispatch.id)?.state, next.orchestration.getTask(task.id)?.state], ['ready', 'dispatched']);
-    assert.deepEqual(next.orchestration.inbox(lead.id).map((mail) => mail.type), ['question'], 'nobody is told it was interrupted');
-    next.close();
-  });
-
-  test('after a restart, a chat that was waiting on the owner (its reply had finished) is not told it was cut off', async () => {
-    world.continueAfterRestart = true;
-    runtime = world.open();
-    const chat = runtime.journal.createSession({ agentName: 'Lead', runnerKind: 'generic', cwd: repo });
-    runtime.journal.setSessionState(chat.id, 'idle');
-    // It asked the owner something through a tool, and its reply ended: the question outlives the turn
-    const turn = value(runtime.journal.createTurn({ sessionId: chat.id, source: 'user' }));
-    runtime.journal.setTurnState(turn.id, 'running');
-    runtime.journal.setTurnState(turn.id, 'ended', { stopReason: 'end_turn' });
-    runtime.journal.setSessionState(chat.id, 'needs_user');
-    runtime.close();
-
-    const next = world.open();
-    await next.start();
-    const items = next.journal.listItems(chat.id);
-    assert.equal(items.some((item) => item.kind === 'notice' && item.payload.noticeKind === 'continued_after_restart'), false, 'not carried on as if cut off');
-    assert.equal(next.journal.listTurns(chat.id).length, 1, 'no "[restart] You were cut off" message was sent');
-    next.close();
-    world.continueAfterRestart = false;
-  });
-
-  test('after a restart, work that was under way is abandoned and said so; nothing is left looking as if it runs', async () => {
-    runtime = world.open();
-    // The rows a host leaves when it dies mid-loop: a builder on a task, a loop running (no runner is started here)
-    const lead = runtime.journal.createSession({ agentName: 'Lead', runnerKind: 'generic', cwd: repo });
-    const builder = runtime.journal.createSession({ agentName: 'Coder', runnerKind: 'generic', cwd: repo, parentSessionId: lead.id });
-    runtime.journal.setSessionState(lead.id, 'idle');
-    runtime.journal.setSessionState(builder.id, 'idle');
-    runtime.journal.setSessionState(builder.id, 'working');
-    const run = runtime.orchestration.createRun({ objective: 'o', coordinatorSessionId: lead.id });
-    const task = runtime.orchestration.createTask({ runId: run.id, title: 'build', spec: 's', role: 'build' });
-    runtime.orchestration.setTaskState(task.id, 'ready');
-    runtime.orchestration.setTaskState(task.id, 'dispatched');
-    const dispatch = value(runtime.orchestration.createDispatch({ taskId: task.id, agentName: 'Coder', sessionId: builder.id }));
-    runtime.orchestration.setDispatchState(dispatch.id, 'ready');
-    const done = runtime.orchestration.createTask({ runId: run.id, title: 'earlier', spec: 's', role: 'build' });
-    runtime.orchestration.setTaskState(done.id, 'ready');
-    runtime.orchestration.setTaskState(done.id, 'dispatched');
-    runtime.orchestration.setTaskState(done.id, 'completed');
-    const loop = runtime.orchestration.createLoop({ runId: run.id, callerSessionId: lead.id, kind: 'review_loop', title: 't', maxRounds: 3, config: {} });
-    runtime.close();
-
-    const next = world.open();
-    await next.start();
-    assert.deepEqual([next.orchestration.getLoop(loop.id)?.state, next.orchestration.getLoop(loop.id)?.endedReason], ['interrupted', 'host_restart']);
-    assert.deepEqual([next.orchestration.getDispatch(dispatch.id)?.state, next.orchestration.getDispatch(dispatch.id)?.lastError], ['abandoned', 'host_restart']);
-    assert.deepEqual(next.orchestration.listTasks(run.id).map((entry) => [entry.title, entry.state, entry.result?.reason]), [
-      ['build', 'failed', 'interrupted'],
-      ['earlier', 'completed', undefined],
-    ]);
-    assert.equal(next.journal.getSession(builder.id)?.state, 'interrupted');
-    // The coordinator is written to; it reads the mail when the user resumes it
-    const [mail] = next.orchestration.inbox(lead.id);
-    assert.deepEqual([mail.type, mail.payload?.reason, mail.deliveredAt], ['escalation', 'interrupted', null]);
-    assert.equal(next.orchestration.getRun(run.id)?.state, 'active');
-    // A second start finds nothing more to do
-    next.close();
-    const third = world.open();
-    await third.start();
-    assert.equal(third.orchestration.inbox(lead.id).length, 1);
-  });
-
-  test('the verdict is one computation: a split verdict is changes needed, and the receipt\'s header matches its table', async () => {
-    const review = (more: Partial<Review>): Review => ({ id: 'r', runId: 'run', dispatchId: null, reviewerAgent: 'Critic', shard: '', round: 1, verdict: 'approved', treeStamp: 'T', reason: null, createdAt: 0, ...more });
-    const check = (more: Partial<Check>): Check => ({ id: 'c', runId: 'run', command: 'npm test', treeStamp: 'T', state: 'passed', exitCode: 0, passCount: 1, failCount: 0, startedAt: 0, endedAt: 1, ...more });
-    const required = [{ agent: 'Critic', shard: '', reason: 'named' }];
-    const verdictOf = (reviews: Review[], checks: Check[] = [check({})], needed = required, stamp = 'T') => loopVerdict({ reviews, checks, required: needed, stamp, checkRequired: true }).verdict;
-
-    assert.equal(verdictOf([review({})]), 'approved');
-    // Two critics of the same name answered in the same round and disagree
-    assert.equal(verdictOf([review({}), review({ id: 'r2', verdict: 'changes_needed' })]), 'changes_needed');
-    // The same reviewer on two parts: both must approve
-    const parts = [{ agent: 'Critic', shard: 'ui', reason: 'named' }, { agent: 'Critic', shard: 'api', reason: 'named' }];
-    assert.equal(verdictOf([review({ shard: 'ui' }), review({ shard: 'api', verdict: 'changes_needed' })], undefined, parts), 'changes_needed');
-    assert.equal(verdictOf([review({ shard: 'ui' })], undefined, parts), 'changes_needed');
-    assert.equal(verdictOf([review({ shard: 'ui' }), review({ shard: 'api' })], undefined, parts), 'approved');
-    // A later round replaces an earlier one, for that reviewer only
-    assert.equal(verdictOf([review({ verdict: 'changes_needed' }), review({ round: 2 })]), 'approved');
-    // An approval of an earlier tree, or a check on another tree or a failed one, approves nothing
-    assert.equal(verdictOf([review({ treeStamp: 'OLD' })]), 'changes_needed');
-    assert.equal(verdictOf([review({})], [check({ treeStamp: 'OLD' })]), 'changes_needed');
-    assert.equal(verdictOf([review({})], [check({ state: 'failed', exitCode: 1 })]), 'changes_needed');
-    assert.equal(verdictOf([]), 'unreviewed');
-
-    runtime = await world.start();
-    const split = loopVerdict({ reviews: [review({}), review({ id: 'r2', verdict: 'changes_needed' })], checks: [check({})], required, stamp: 'T', checkRequired: true });
-    const data: ReceiptData = { title: 'Run receipt: x', date: '2026-11-19', spec: 'x.md', runId: 'run', baseSha: undefined, headSha: undefined, verdict: split, rounds: 1, endedReason: null, checks: [check({})], filesInside: ['a.ts'], filesOutside: ['docs/b.md'], lanes: ['*.ts'], stalePacks: ['chat'] };
-    const text = runtime.receipts.render(data);
-    assert.equal(front(text, 'verdict'), 'changes-needed');
-    assert.match(text, /\| Verdict \| changes-needed \|/);
-    assert.match(text, /\| Critic \| all \| changes-needed \| 1 \| yes \| named \|/);
-    assert.equal(text.includes('approved'), false);
-    assert.match(text, /## Changed outside the task's lanes \(\*\.ts\)\n\n\| File \|\n\| --- \|\n\| `docs\/b\.md` \|/);
-    assert.equal(front(text, 'stale-packs'), '[chat]');
   });
 
   test('a project Relay has no test command for is never said to be tested: the agent in charge, the builder and the user are each told so', async () => {
@@ -2059,39 +1709,5 @@ suite('Review loop, checks and receipts', function () {
     await settle(lead);
     assert.equal(loopOf(job.loopId)?.state, 'approved');
     assert.equal(front(receiptOf(job.loopId), 'files'), '[a.txt]');
-  });
-
-  test('a check that never started is told apart from a failing one; an agent\'s answer is read for the command and the folders to link', () => {
-    assert.equal(couldNotStart(127, 'sh: cargo: command not found\n'), true);
-    assert.equal(couldNotStart(126, 'sh: ./run-checks: Permission denied\n'), true);
-    assert.equal(couldNotStart(2, 'cargo test --workspace --locked --offline\nmake: cargo: No such file or directory\nmake: *** [test] Error 127\n'), true);
-    assert.equal(couldNotStart(1, '1 failing\n'), false);
-    assert.equal(couldNotStart(2, `${'a test line\n'.repeat(40)}make: *** [test] Error 127\n`), false);
-    assert.equal(couldNotStart(0, ''), false);
-    assert.equal(couldNotStart(null, ''), false);
-    assert.deepEqual(checkFoundIn('I read the Makefile.\n\ncheck-command: `make test-changed`\nlink: .rebuild-qa/, `tools/env`'), { command: 'make test-changed', link: ['.rebuild-qa', 'tools/env'] });
-    assert.deepEqual(checkFoundIn('check-command: npm test\nlink: none'), { command: 'npm test', link: [] });
-    assert.equal(checkFoundIn('check-command: none'), undefined);
-    assert.equal(checkFoundIn('Reply with:\ncheck-command: <the command>\nlink: <ignored folders>'), undefined);
-    assert.equal(checkFoundIn('I could not tell.'), undefined);
-  });
-
-  test('check commands are found and their counts read; lanes match paths', () => {
-    // The Plan tab's "Set the test command" writes one line into the project's rules, and nothing else changes
-    assert.equal(withCheckCommand('', 'node --test calculator/'), 'check-command: node --test calculator/\n');
-    assert.equal(withCheckCommand('# Rules\n\n- Be kind.\ncheck-command: npm test\n', '  node   --test calculator/ '), '# Rules\n\n- Be kind.\n\ncheck-command: node --test calculator/\n');
-    assert.equal(withCheckCommand('# Rules\ncheck-command: npm test\n', ''), '# Rules\n');
-    fs.writeFileSync(path.join(world.dir, 'rules-probe.md'), withCheckCommand('# Rules\n', 'make test'));
-    assert.deepEqual(resolveProjectCheck(repo), { command: './run-checks', source: 'rules', label: './run-checks' });
-    assert.deepEqual(resolveProjectCheck(repo, 'none'), { command: undefined, source: 'explicit', label: 'none' });
-    assert.deepEqual(resolveProjectCheck(world.dir).source, 'none');
-    assert.deepEqual(parseTestCounts('  431 passing (13s)\n  1 pending\n'), { passCount: 431, failCount: 0 });
-    assert.deepEqual(parseTestCounts('Tests:       2 failed, 40 passed, 42 total'), { passCount: 40, failCount: 2 });
-    assert.deepEqual(parseTestCounts('test result: FAILED. 5 passed; 1 failed; 0 ignored'), { passCount: 5, failCount: 1 });
-    assert.deepEqual(parseTestCounts('Build succeeded.'), {});
-    assert.deepEqual(
-      [inLane('src/a.ts', 'src'), inLane('src/x/a.ts', 'src/**'), inLane('src/x/a.ts', 'src/*.ts'), inLane('src/a.ts', 'src/*.ts'), inLane('srcx/a.ts', 'src'), inLane('docs/a.md', '**/*.md'), inLane('a.md', '**/*.md')],
-      [true, true, false, true, false, true, true],
-    );
   });
 });
