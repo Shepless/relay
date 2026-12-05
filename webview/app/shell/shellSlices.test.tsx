@@ -273,7 +273,7 @@ suite('The full layout: the Slices list and the slice page', () => {
     // What only the owner can settle has its own button, and no "Fix it with Lead"
     assert.match(failing({ owner: 'allow' }), />Allow the tests and try again<\/button>/);
     assert.doesNotMatch(failing({ owner: 'allow' }), /Fix it with Lead/);
-    assert.match(failing({ owner: 'commit' }), /k-chip-needs">Commit first<\/span>.*>Keep my changes aside and merge it<\/button>/);
+    assert.match(failing({ owner: 'commit' }), /k-chip-bad">Failed<\/span>(?![\s\S]*Keep my changes aside).*>Try again<\/button>/);
     const rebuild = failing({ owner: 'rebuild' });
     assert.match(rebuild, />Build it again<\/button>/);
     assert.doesNotMatch(rebuild, />Try again<\/button>|Fix it with Lead/);

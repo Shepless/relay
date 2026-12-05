@@ -29,7 +29,7 @@ export const entries = entriesOf(plan());
 export const entry = (n: string) => entries.find((candidate) => candidate.n === n) as (typeof entries)[number];
 export const event = (seq: number, kind: SliceEvent['kind'], state: SliceEvent['state'], text: string, minutesAgo: number): SliceEvent => ({ seq, sliceId: 's', runId: 'r', at: NOW - minutesAgo * MIN, kind, state, text });
 export const history = [event(1, 'state', 'building', '', 40), event(2, 'state', 'checking', '', 20), event(2.5, 'state', 'reviewing', '', 15), event(3, 'state', 'merging', '', 10), event(4, 'clash', null, 'a clash in index.ts was settled by its builder', 8), event(5, 'state', 'failed', 'the tests fail once it is combined with what was merged before it', 6), event(6, 'retry', null, 'merging it was tried again', 4), event(7, 'state', 'merging', '', 4), event(8, 'state', 'done', 'merged into milestone/v1 as 3f2a91c', 2)];
-export const sliceAct = { retry: noop, openChat: noop, openFile: noop, openAgent: noop, remove: noop, fix: noop, settle: noop, setAside: noop, refine: noop };
+export const sliceAct = { retry: noop, openChat: noop, openFile: noop, openAgent: noop, remove: noop, fix: noop, settle: noop, refine: noop };
 export const bridge = { host: async () => ({ ok: false }), request: async () => ({ ok: false }), onChanges: () => noop, on: () => noop } as never;
 
 export function createSpatialDom(width: number, height: number) {

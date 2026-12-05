@@ -66,8 +66,6 @@ export interface SliceActions {
   replan?(specPath: string): void;
   /** "Review plan": a chat with the agent in charge about this slice's plan, to talk it through or change it. */
   refine?(specPath: string): void;
-  /** The owner's own uncommitted changes are in the way: kept aside, its work merged, and theirs put back on top. */
-  setAside?(specPath: string): void;
   /** Builds it now if it can be, else queues it to start by itself as soon as it can (Build when ready). */
   buildWhenReady?(specPath: string): void;
   /** Takes it out of the queue. */
@@ -92,7 +90,7 @@ export interface SliceActions {
  * one thing only the owner can do when it is theirs to settle, otherwise "Fix it with Lead" and "Try again" with
  * what trying again runs.
  */
-export function FailureCard({ reason, failure, children, onAgain, onFix, onSettle, onCommit, onReplan, onStop, onDrop, onPutBack, more }: { /** Takes the slice out of the roadmap, after asking once: offered where its pull request was closed. */ onDrop?(): void; /** Its builder did not build it, on purpose: back to Planned. */ onPutBack?(): void; reason: string; failure: Failure | null | undefined; /** What else there is to say, under the reason. */ children?: ReactNode; onAgain(): void; onFix?(): void; onSettle?(action: 'switch' | 'allow'): void; /** "Commit first", or keeping the owner's changes aside. */ onCommit?: { label: string; title: string; run(): void }; /** Its check and its builder could not settle it: Lead re-plans it, or it is stopped (D.2). */ onReplan?(): void; onStop?(): void; /** Other buttons, after its own. */ more?: ReactNode }) {
+export function FailureCard({ reason, failure, children, onAgain, onFix, onSettle, onCommit, onReplan, onStop, onDrop, onPutBack, more }: { /** Takes the slice out of the roadmap, after asking once: offered where its pull request was closed. */ onDrop?(): void; /** Its builder did not build it, on purpose: back to Planned. */ onPutBack?(): void; reason: string; failure: Failure | null | undefined; /** What else there is to say, under the reason. */ children?: ReactNode; onAgain(): void; onFix?(): void; onSettle?(action: 'switch' | 'allow'): void; /** "Commit first": the milestone page's "Commit and carry on". */ onCommit?: { label: string; title: string; run(): void }; /** Its check and its builder could not settle it: Lead re-plans it, or it is stopped (D.2). */ onReplan?(): void; onStop?(): void; /** Other buttons, after its own. */ more?: ReactNode }) {
   const owner = failure?.owner ?? null;
   const yours = owner === 'commit' && onCommit;
   // (after two rounds of checking: the owner's choice between a new plan and stopping, never a reading of the code)
@@ -472,7 +470,6 @@ function Waiting({ bridge, entry, act, reverted, alertsOnly, skipAlerts }: { bri
           onAgain={() => act.retry(slice.specPath)}
           onFix={act.fix ? () => act.fix?.(slice.specPath) : undefined}
           onSettle={act.settle ? (action) => act.settle?.(slice.specPath, action) : undefined}
-          onCommit={act.setAside ? { label: 'Keep my changes aside and merge it', title: 'Your uncommitted changes are kept aside safely, its work is merged, and its chat puts yours back on top', run: () => act.setAside?.(slice.specPath) } : undefined}
           onReplan={() => act.replan?.(slice.specPath)}
           onStop={() => act.stop?.(slice.specPath)}
           onDrop={() => act.remove(slice.specPath)}

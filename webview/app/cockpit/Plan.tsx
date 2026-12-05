@@ -14,14 +14,8 @@ export interface PlanActions {
   planRoadmap(): void;
   /** Starts every ready slice of a milestone, up to the limit on builds at once. */
   buildReady?(id: string): void;
-  /** Adds a built and checked slice's work to the project, or tries again. */
-  land?(specPath: string): void;
-  /** Hands work that could not be added back to its chat to be fixed. */
-  fixLanding?(specPath: string): void;
   /** Asks for the command that runs the project's tests. */
   setCheck?(): void;
-  /** Puts away the line about a slice that was built and checked. */
-  dismiss?(specPath: string): void;
 }
 
 /** The plan, kept up to date, with everything that can be done to it. */
@@ -53,10 +47,7 @@ export function usePlan(bridge: Bridge): { plan: Plan | undefined; said: Said; a
       void bridge.host('host.plan.buildReady', { id }).then((answer) => {
         said(answer, 'They could not be started.');
       }),
-    land: (specPath) => void bridge.host('host.plan.land', { specPath }).then((answer) => said(answer, 'It could not be added.')),
-    fixLanding: (specPath) => void bridge.host('host.plan.fixLanding', { specPath }).then((answer) => said(answer, 'The chat could not be told.')),
     setCheck: () => void bridge.host('host.plan.setCheck', {}).then((answer) => said(answer, 'It could not be saved.')),
-    dismiss: (specPath) => void bridge.host('host.plan.dismiss', { specPath }),
   };
   return { plan, said: feedback.said, actions };
 }

@@ -46,7 +46,7 @@ export function roadmapActs(bridge: Bridge, feedback: Feedback): RoadmapActions 
 }
 
 /** A slice's own actions that go to the engine (opening things is the screen's own). */
-export type SliceEngineActs = Pick<SliceActions, 'remove' | 'fix' | 'settle' | 'replan' | 'refine' | 'notes' | 'buildWhenReady' | 'unqueue' | 'stop' | 'putBack' | 'setAside' | 'seen' | 'changeDone' | 'revert'>;
+export type SliceEngineActs = Pick<SliceActions, 'remove' | 'fix' | 'settle' | 'replan' | 'refine' | 'notes' | 'buildWhenReady' | 'unqueue' | 'stop' | 'putBack' | 'seen' | 'changeDone' | 'revert'>;
 export function sliceActs(bridge: Bridge, feedback: Feedback): SliceEngineActs {
   return {
     remove: (specPath) => void bridge.host('host.plan.deleteSlice', { specPath }).then((answer) => feedback.tell(answer)),
@@ -65,7 +65,6 @@ export function sliceActs(bridge: Bridge, feedback: Feedback): SliceEngineActs {
         return !!value && !value.problem && !value.cancelled;
       }),
     putBack: (specPath) => void bridge.host('host.plan.putBack', { specPath }).then((answer) => feedback.tell(answer, 'Put back to Planned. It waits to be built.')),
-    setAside: (specPath) => void bridge.host('host.plan.fixLanding', { specPath }).then((answer) => feedback.tell(answer, 'Your changes are kept aside while it is merged.')),
     // (said nothing of: it only clears a dot)
     seen: (specPath) => void bridge.host('host.plan.seen', { specPath }),
     revert: (specPath, restore) => void bridge.host('host.plan.revert', { specPath, restore }).then((answer) => feedback.tell(answer, restore ? 'Reverting it in a new slice. Your data goes back once it is in.' : 'Reverting it in a new slice.')),
