@@ -607,7 +607,7 @@ suite('Project Settings (Approach B): hairline field rows, disclosures and a pho
     assert.ok(page.textContent.includes('[info] a log line'));
   });
 
-  test('the stylesheet: a 220px name column on a desktop, one column and 44px touch targets on a phone, a tab bar that wraps', () => {
+  test('the stylesheet: a 220px name column on a desktop, one column and 44px touch targets on a phone, a tab bar that does not wrap', () => {
     const css = fs.readFileSync(path.join(path.resolve(__dirname, '..', '..', '..', '..', '..'), 'webview', 'app', 'app.css'), 'utf8');
     const block = (selector: string, from = 0) => {
       const at = css.indexOf(`${selector} {`, from);
@@ -615,7 +615,8 @@ suite('Project Settings (Approach B): hairline field rows, disclosures and a pho
       return css.slice(at, css.indexOf('}', at));
     };
     assert.match(block('.field.ps-field'), /grid-template-columns: 220px minmax\(0, 1fr\);[\s\S]*border-bottom: 1px solid var\(--k-line\)/);
-    assert.match(block('.ps-page .k-tabs'), /flex-wrap: wrap;/);
+    assert.match(block('.ps-page .k-tabs'), /min-width: 0;/);
+    assert.doesNotMatch(block('.ps-page .k-tabs'), /flex-wrap: wrap/);
     const phone = css.indexOf('@media (max-width: 899px) {', css.indexOf('Project Settings (Approach B)'));
     assert.ok(phone > 0);
     assert.match(block('  .field.ps-field', phone), /grid-template-columns: minmax\(0, 1fr\);/);

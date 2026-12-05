@@ -522,14 +522,21 @@ button.k-row {
 /* (underlined, the approved design: the views of one thing, on one rule, the one shown marked in the accent) */
 .k-tabs {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
   gap: var(--k-s-1);
-  border-bottom: 1px solid var(--k-line);
+  /* the rule is inside the scroll box, so scrolling cannot clip the active tab's underline */
+  box-shadow: inset 0 -1px 0 var(--k-line);
+}
+.k-tabs::-webkit-scrollbar {
+  display: none;
 }
 .k-tab {
+  flex: none;
+  white-space: nowrap;
   border: 0;
   border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
   border-radius: 0;
   background: none;
   color: var(--k-muted);
@@ -6450,5 +6457,24 @@ div.k-steps {
 @media (max-width: 720px) {
   .k-tfiles {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* A phone (720px, as app.css uses; 899px would also reach tablets): buttons and pressed chips are 40px high, and switches keep their look with a larger hit area */
+@media (max-width: 720px) {
+  .k-btn,
+  .k-btn-sm,
+  button.k-chip {
+    min-height: 40px;
+  }
+  .k-fchip {
+    height: auto;
+    min-height: 40px;
+  }
+  /* Larger than, and separate from, the Notifications-only hit area in app.css (.gs-notify .k-switch::before), which wins there */
+  .k-switch::before {
+    content: '';
+    position: absolute;
+    inset: -12px -6px;
   }
 }
