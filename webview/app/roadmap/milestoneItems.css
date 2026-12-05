@@ -1,0 +1,25 @@
+/* A milestone's items: Now, Next and Done, kind chips, List / Graph. Tokens only. */
+.mi{display:flex;flex-direction:column;gap:var(--k-s-2);min-width:0}
+.mi-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--k-s-2);min-width:0}
+.mi-title{margin:0;font-size:var(--k-t-sm);font-weight:600}
+.mi-n{color:var(--k-faint);font-weight:400;font-variant-numeric:tabular-nums}
+.mi-chips{display:flex;flex-wrap:wrap;gap:var(--k-s-1)}
+.mi-rows{display:flex;flex-direction:column;gap:2px;min-width:0}
+.mi-group{margin:var(--k-s-2) 0 var(--k-s-1);color:var(--k-muted);font-size:var(--k-t-xs);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.mi-row{display:flex;align-items:center;gap:var(--k-s-2);width:100%;min-width:0;min-height:40px;padding:var(--k-s-1) var(--k-s-2);border:0;border-radius:var(--k-r-sm);background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;box-sizing:border-box}
+.mi-row:hover{background:var(--k-hover)}
+.mi-row[aria-current='true']{background:var(--r-sel)}
+.mi-row:focus-visible,.mi-more:focus-visible{outline:2px solid var(--r-focus);outline-offset:1px}
+.mi-dot{display:inline-flex;align-items:center;justify-content:center;flex:none;width:var(--k-s-4)}
+.mi-num{flex:none;color:var(--k-faint);font-family:var(--k-mono);font-size:var(--k-t-xs)}
+.mi-text{display:flex;flex-direction:column;flex:1;min-width:0}
+.mi-name,.mi-line{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mi-line{color:var(--k-muted);font-size:var(--k-t-sm)}
+.mi-row .k-kd{flex:none}
+.mi-more{align-self:flex-start;min-height:36px;padding:0 var(--k-s-2);border:0;border-radius:var(--k-r-sm);background:none;color:var(--k-muted);font:inherit;font-size:var(--k-t-sm);text-decoration:underline;cursor:pointer}
+.mi-more:hover{background:var(--k-hover)}
+.mi-graph{min-width:0;max-width:100%}
+.mi-left,.mi-none{margin:0;color:var(--k-muted);font-size:var(--k-t-sm)}
+@media (max-width:899px){
+  .mi-row,.mi-more{min-height:44px}
+}
