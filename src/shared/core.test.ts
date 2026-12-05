@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import type { Baseline, CoreView } from './contracts/core';
-import { checkingSaid, filesSaid, heldToBuild, keptSaid, movingSaid, notReadyNote, outsideSaid, putRightSaid, readySaid, tookSaid, waitsForSwitch, waitsToBuild } from './core';
+import { checkingSaid, filesSaid, heldToBuild, keptSaid, movingSaid, notReadyNote, outsideSaid, putRightSaid, readySaid, tookSaid, waitsToBuild } from './core';
 
 suite('The new core, as it is said to the owner (one sentence for each fact)', () => {
   const NOW = Date.UTC(2026, 10, 29, 22, 0);
@@ -59,7 +59,6 @@ suite('The new core, as it is said to the owner (one sentence for each fact)', (
     assert.equal(movingSaid(testing, NOW), 'Relay is moving this project to its new core: checking it can be built: running its tests, 1 min so far');
     assert.equal(movingSaid(moving(null), NOW), 'Relay is moving this project to its new core', 'before its check has begun (it waits for a slice in flight)');
     assert.deepEqual(readySaid(testing, NOW), { state: 'checking', text: 'Relay is moving this project to its new core: checking it can be built: running its tests, 1 min so far', head: 'Moving to the new core…', rest: 'Checking it can be built: running its tests, 1 min so far', working: true });
-    assert.equal(waitsForSwitch(testing, NOW), 'waiting: Relay is moving this project to its new core: checking it can be built: running its tests, 1 min so far');
     // Not being moved: nothing of it is said, on or off
     assert.equal(movingSaid(core(baseline({})), NOW), undefined);
     assert.equal(movingSaid(undefined, NOW), undefined);

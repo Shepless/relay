@@ -13,14 +13,13 @@ import { ensureSideRequests, saveMilestoneFiles, saveSliceFiles } from '../roadm
 import { planFiles } from '../roadmap/PlanFiles';
 import { planStore, type MoveResult, type PlanStoreLog } from './PlanStore';
 import { projectRiskRules } from './runtimeDeps';
-import { switchExisting, type SwitchDeps, type SwitchOutcome } from './switchOver';
 import { contextOnly } from './views';
 import type { MilestoneInput, SliceInput } from '../runtime/orchestration/relayActions';
 import { hadLastWord } from '../roadmap/Finished';
 import { OFFER_KEY } from '../runtime/checks/FullRuns';
 import { resolveProjectCheck, withCheckCommand } from '../runtime/checks/projectCheck';
 import { SIDE_REQUESTS, sliceLine } from '../shared/contracts/slices';
-import { SWITCHING_HOLDS, waitsForSwitch, waitsToBuild } from '../shared/core';
+import { waitsToBuild } from '../shared/core';
 import { tasksDone } from '../shared/tasks';
 import { MAIN_TARGET, type ProductService, type ProductView, type RunRecipe } from '../shared/contracts/product';
 import type { readSettings } from '../shared/settings';
@@ -511,17 +510,15 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
   interface PlanShared {
     records: Map<string, ReturnType<typeof runtime.sliceRecords.view>>;
     core: ReturnType<typeof runtime.newCore.view>;
-    switching: boolean;
     testCommand: string | undefined;
     product(): ReturnType<typeof runtime.product.view>;
     riskRules(): ReturnType<typeof projectRiskRules>;
   }
   /** One milestone as the tab shows it. */
   const milestoneView = (root: string, milestone: Loaded['roadmap']['milestones'][number], active: Loaded['active'], limit: number, shared: PlanShared): Plan['milestones'][number] => {
-          const { records, core, switching, testCommand, product, riskRules } = shared;
-          // (why a slice asked for has not started, when it is only that the project cannot be built yet: the one sentence, `waitsToBuild`;
-          // or that Relay is moving the project to its new core this minute: `waitsForSwitch`)
-          const held = (specPath: string): string | undefined => (switching ? waitsForSwitch(core) : core?.need && runtime.newCore.holds(root, specPath) ? waitsToBuild(core) : undefined);
+          const { records, core, testCommand, product, riskRules } = shared;
+          // (why a slice asked for has not started, when it is only that the project cannot be built yet: the one sentence, `waitsToBuild`)
+          const held = (specPath: string): string | undefined => (core?.need && runtime.newCore.holds(root, specPath) ? waitsToBuild(core) : undefined);
           const beingPlanned = planningNow(milestone.id);
           const standing = beingPlanned ? { label: 'Being planned', tone: 'working' as const, hint: 'An agent is writing its slices and their specs now. They appear here as they are written.' } : milestoneStanding(milestone);
           const steps = sliceSteps(milestone.slices);
@@ -665,14 +662,12 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       const { active, roadmap } = load(root, sliceRecordList);
       const records = new Map(sliceRecordList.map((record) => [record.specPath, runtime.sliceRecords.view(record)]));
       const core = runtime.newCore.view(root);
-      const switching = runtime.newCore.switching(root);
       const testCommand = runtime.testCommandOf(root);
       let productRead: ReturnType<typeof runtime.product.view> | undefined;
       let rulesRead: ReturnType<typeof projectRiskRules> | undefined;
       const shared: PlanShared = {
         records,
         core,
-        switching,
         testCommand,
         product: () => (productRead ??= runtime.product.view(root)),
         riskRules: () => (rulesRead ??= projectRiskRules()),
@@ -759,11 +754,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       // (built and checked, with its work still on its way into the project: a second build would clash with it)
       if (finished.some((entry) => entry.specPath === slice.specPath && !landedOf(entry) && holdsWork(entry.runId))) {
         return { problem: 'This slice is built and checked, and its work is still to be added to the project. Add it (or put it aside) before building it again.' };
-      }
-      // A project Relay is moving to its new core this minute starts nothing new on the old path: it would hold the
-      // switch up until it was merged. It waits, and starts on the new core once the project is switched (or as before, if it is not)
-      if (runtime.newCore.switching(root)) {
-        return { problem: SWITCHING_HOLDS, waits: true };
       }
       // The new core: no baseline, no builds. Said here once, in plain words, with what is missing (the plan's `core.need`)
       const held = runtime.newCore.holds(root, slice.specPath);
@@ -1852,18 +1842,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       if (root && store.moved(root)) {
         store.writePages(root);
       }
-    },
-    /**
-     * A project Relay already has, switched to the new core by itself when it is proven safe to (`switchExisting`):
-     * asked once at engine start, and it does nothing while `SWITCH_EXISTING` is false.
-     */
-    switchOver(options: Pick<SwitchDeps, 'enabled' | 'everyMs' | 'closing'> = {}): Promise<SwitchOutcome> {
-      const root = rootOf();
-      if (!root) {
-        return Promise.resolve('off');
-      }
-      // (whatever it decides, the slices that waited for it in the queue are started: on the new core, or as before)
-      return switchExisting({ runtime, root, move: () => store.move(root), back: () => void store.back(root), lead, log: log ?? { info: () => undefined, warn: () => undefined }, changed, ...options }).finally(() => drainLater());
     },
     /** Whether this project's plan is in Relay's store. */
     /**

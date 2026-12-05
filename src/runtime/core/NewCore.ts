@@ -50,21 +50,6 @@ interface Flag {
   main?: string;
 }
 
-/**
- * Whether a project Relay already has is switched to the new core by itself at engine start, once, when it is proven
- * safe to (`switchExisting` in src/plan/switchOver.ts: its baseline passes with the flag still off, and its plan
- * moves into the store reading exactly as its files do). False: nothing is switched, and nothing is said. True since
- * 2026-11-30: the switch was run on copies of tiktok and wan-editor as they really are, with their work in flight
- * (docs/plans/relay-core.md, "Proved on the joined branch, switched over by itself").
- */
-export const SWITCH_EXISTING = true;
-/** Whether it is done in this engine: the constant, or `RELAY_SWITCH_EXISTING=1` in its environment (the real-run script's way to prove the switch on a copy). */
-export const switchExistingOn = (): boolean => SWITCH_EXISTING || process.env.RELAY_SWITCH_EXISTING === '1';
-/** Projects never switched by themselves, whatever any setting says: matched on the folder's own name (the owner, 2026-11-29). */
-export const NEVER_SWITCH = ['argus'];
-/** Whether a project is one of those: its folder's name holds one of the names, in any case. */
-export const neverSwitched = (project: string): boolean => NEVER_SWITCH.some((name) => path.basename(path.resolve(project)).toLowerCase().includes(name.toLowerCase()));
-
 const FLAG = 'newCore:';
 /** Slices allowed to build while the baseline fails: the ones made to fix it. */
 const EXEMPT = 'newCore.exempt:';
@@ -112,8 +97,6 @@ export class NewCore {
   private readonly flags = new Map<string, Flag>();
   /** One baseline run per project at a time: whoever asks while one runs gets that one. */
   private readonly running = new Map<string, Promise<Baseline>>();
-  /** The projects Relay is moving to the new core by itself, now (`switchExisting`): from the moment it looks to what it decides. */
-  private readonly moving = new Set<string>();
   /** A copy's own ports, by its folder, worked out once. */
   private readonly ports = new Map<string, Promise<Record<string, string>>>();
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -175,8 +158,8 @@ export class NewCore {
       if (this.adding(key)) {
         return;
       }
-      // (a project switched over by itself was proved buildable a moment ago, with the flag still off: that check
-      // stands, and only its spare copy is still to be made. Run again here it held every build for as long again)
+      // (a baseline that passed recently stands, and only its spare copy is still to be made: run again here it would
+      // hold every build for as long again)
       if (this.passing(key) && !this.due(key)) {
         this.spare(key);
       } else {
@@ -188,16 +171,16 @@ export class NewCore {
   }
 
   /**
-   * Said once for a project that has no answer yet: on for one added to Relay from now on (`fresh`: its store was
-   * made at this start), off for one Relay already had. An answer given, either way, is never changed here.
+   * Adopts the project at every engine start: the new core is turned on for it when it is not on yet, and its
+   * baseline is started. One already on is left as it is.
    */
-  async decideDefault(project: string, fresh: boolean, adding = false): Promise<void> {
-    if (!this.flags.has(real(project))) {
+  async decideDefault(project: string, adding = false): Promise<void> {
+    if (!this.on(project)) {
       // (one the owner is adding through the window: its baseline waits for their "Add")
-      if (fresh && adding) {
+      if (adding) {
         this.deps.state.set(ADDING + real(project), true);
       }
-      await this.set(project, fresh);
+      await this.set(project, true);
     }
   }
 
@@ -392,24 +375,6 @@ export class NewCore {
   testCommand(project: string): string | undefined {
     const baseline = this.on(project) ? this.baselineOf(project) : undefined;
     return baseline?.recipe && baseline.state !== 'none' ? (baseline.recipe.test ?? 'none') : undefined;
-  }
-
-  /**
-   * Whether Relay is moving this project to the new core by itself, now. While it is, no new build is started in it
-   * (`plan.buildOne`): one started on the old path would have to finish there before the switch, so a project with
-   * slices waiting in its queue would never be switched; the ones waiting start on the new core once it is.
-   */
-  switching(project: string): boolean {
-    return this.moving.has(real(project));
-  }
-
-  /** Said by `switchExisting` only: when it begins to look at a project, and when it has decided. */
-  setSwitching(project: string, on: boolean): void {
-    if (on) {
-      this.moving.add(real(project));
-    } else {
-      this.moving.delete(real(project));
-    }
   }
 
   /**
@@ -1138,8 +1103,7 @@ export class NewCore {
   view(project: string): CoreView | undefined {
     const key = real(project);
     if (!this.on(key)) {
-      // (being moved to it by Relay itself: said, with how far along its first check is. `on` stays false: nothing of the new core is in force yet)
-      return this.moving.has(key) ? { on: false, switching: true, main: null, baseline: this.baselineOf(key) ?? null, need: null, outside: [] } : undefined;
+      return undefined;
     }
     const baseline = this.baselineOf(key) ?? null;
     const working = this.running.has(key);

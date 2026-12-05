@@ -532,11 +532,10 @@ async function main(): Promise<void> {
   }
   reportPhase('Starting runtime & services…');
   await runtime.start();
-  // The new core (docs/plans/relay-core.md): on for a project added to Relay from now on, off for one Relay already
-  // had, until the owner says otherwise in Settings › General. Said once; never changed here after
+  // The new core (docs/plans/relay-core.md): every project is adopted at each start, and its baseline started
   // (a folder the owner has just picked through the window: its baseline waits for their "Add", src/plan/adding.ts)
   const adding = store.fresh && process.env.RELAY_APP_ADDING === '1';
-  await runtime.newCore.decideDefault(entry.root, store.fresh, adding);
+  await runtime.newCore.decideDefault(entry.root, adding);
   projectLog.info('app.engine_started', { project: entry.root, newCore: runtime.newCore.on(entry.root) });
 
   // Store changes go to every window, gathered for 30 ms (as the extension's host does)
@@ -577,16 +576,6 @@ async function main(): Promise<void> {
   if (moved) {
     projectLog.info('app.plan_move', { state: moved.state });
   }
-  // A project Relay already had is switched to the new core by itself, once, when its baseline passes and its plan
-  // moves into the store identically (`switchExisting`; nothing is done while `SWITCH_EXISTING` is false)
-  void plan
-    .switchOver({ closing: () => runtime.sessions.closing })
-    .then((outcome) => {
-      if (outcome !== 'off' && outcome !== 'decided') {
-        projectLog.info('app.core_switch', { outcome });
-      }
-    })
-    .catch((error: unknown) => projectLog.warn('app.core_switch_failed', { message: error instanceof Error ? error.message : String(error) }));
   // Work an older version left in a plain chat's job copy becomes a slice in Side Requests (B.5): once each, at start
   void plan.bringInJobCopies().catch((error: unknown) => projectLog.warn('app.job_copies_failed', { message: error instanceof Error ? error.message : String(error) }));
   // Adding this project (docs/design/mockups/add-project.html): Relay looks at a folder just picked, and the owner

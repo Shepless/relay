@@ -83,15 +83,11 @@ suite('The new core: a project it is on for', function () {
     useRecordsRoot((project) => path.join(project, '.relay'));
   });
 
-  test('the flag: off unless said; on for a project new to Relay; an answer once given is kept, across a restart', async () => {
+  test('the flag: on once adopted, and across a restart; a folder inside the project is the project', async () => {
     runtime = await world.start();
-    assert.equal(runtime.newCore.on(repo), false);
-    await runtime.newCore.decideDefault(repo, false);
-    assert.equal(runtime.newCore.on(repo), false, 'a project Relay already had stays as it was');
-    await runtime.newCore.decideDefault(repo, true);
-    assert.equal(runtime.newCore.on(repo), false, 'and is not asked twice');
+    assert.equal(runtime.newCore.on(repo), false, 'a folder that is not adopted is not on');
     world.commands = new ScriptedCommands([{ code: 0 }]);
-    await runtime.newCore.set(repo, true);
+    await runtime.newCore.decideDefault(repo);
     await runtime.newCore.settled();
     assert.equal(runtime.newCore.on(repo), true);
     assert.equal(runtime.newCore.on(path.join(repo, 'sub', 'folder')), true, 'a folder inside the project is the project');
@@ -106,10 +102,23 @@ suite('The new core: a project it is on for', function () {
     assert.equal(runtime.newCore.view(repo), undefined);
   });
 
+  test('a project whose stored flag says off is on after the next start, and its baseline is run', async () => {
+    runtime = await world.start();
+    await runtime.newCore.set(repo, false);
+    await runtime.shutdown();
+    world.commands = new ScriptedCommands([{ code: 0 }]);
+    runtime = await world.start();
+    assert.equal(runtime.newCore.on(repo), false);
+    await runtime.newCore.decideDefault(repo);
+    await runtime.newCore.settled();
+    assert.equal(runtime.newCore.on(repo), true);
+    assert.equal(runtime.newCore.baselineOf(repo)?.state, 'passed');
+  });
+
   test('a new project is on from the start', async () => {
     world.commands = new ScriptedCommands([{ code: 0 }]);
     runtime = await world.start();
-    await runtime.newCore.decideDefault(repo, true);
+    await runtime.newCore.decideDefault(repo);
     await runtime.newCore.settled();
     assert.equal(runtime.newCore.on(repo), true);
     assert.equal(runtime.newCore.baselineOf(repo)?.state, 'passed');

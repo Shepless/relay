@@ -255,10 +255,6 @@ export function screenRequests(parts: ScreenParts) {
       out.set(`${BASELINE_NOTE}${createHash('sha1').update((core?.need?.missing ?? []).join('\n')).digest('hex').slice(0, 8)}`, { text: notReady, actions: [{ id: 'baselineFix', label: 'Ask Lead to fix it' }, { id: 'baselineRun', label: 'Check again' }], item: 'baseline' as SetupItem['id'] });
     }
     for (const item of items.filter((candidate) => candidate.state === 'todo')) {
-      // (how it is tested is not asked while Relay is moving the project to its new core: the check under way answers it)
-      if (item.id === 'check' && runtime.newCore.switching(project)) {
-        continue;
-      }
       if (item.id === 'check' && !suggestCheck(project)) {
         // (no command, and none that looks like one: the project has no tests Relay can run. Offered once, with the
         // way to have them set up; "Not now" is never asked again)

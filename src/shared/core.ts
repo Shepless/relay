@@ -59,9 +59,7 @@ export function checkingSaid(core: CoreView | undefined | null, now: number): st
 }
 
 /**
- * A project Relay already had, being moved to the new core by itself (`switchExisting`), said as how far along it
- * is: "Relay is moving this project to its new core: checking it can be built: running its tests, 1 min so far".
- * THE sentence for it: the Project page's line, the row in Settings, and a slice that waits for it all say this.
+ * How far along a project's move to the new core is, said as one sentence for the Project page and the row in Settings.
  * Undefined when it is not being moved.
  */
 export function movingSaid(core: CoreView | undefined | null, now: number): string | undefined {
@@ -146,17 +144,6 @@ export function heldToBuild(core: CoreView | undefined | null, now = Date.now())
     return `waiting: ${checking.charAt(0).toLowerCase()}${checking.slice(1)}`;
   }
   return core?.baseline?.state === 'failed' ? 'waiting until the project can be built: see Relay’s note' : 'waiting until Relay has checked the project can be built';
-}
-
-/**
- * A slice asked for while Relay moves a project it already had to the new core by itself (`switchExisting`): what
- * its Build is answered, and the end of its line while it waits ("Plan · waiting: …", `waitsForSwitch`). It starts by
- * itself after.
- */
-export const SWITCHING_HOLDS = 'Relay is moving this project to its new core, which takes as long as installing and testing it once in a fresh copy. This slice starts by itself when that is done.';
-/** The end of a waiting slice's line, from the one sentence (`movingSaid`): "waiting: Relay is moving this project to its new core: checking it can be built: running its tests, 2 min so far". */
-export function waitsForSwitch(core: CoreView | undefined | null, now = Date.now()): string {
-  return `waiting: ${movingSaid(core, now) ?? 'Relay is moving this project to its new core'}`;
 }
 
 /** A list of files in a line: the first five, a file in the same folder as the one before it by its name alone, then "and 3 more". */

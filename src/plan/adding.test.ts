@@ -155,7 +155,7 @@ suite('Adding an existing project (instant 1-card confirm -> serial Lead onboard
       askAsideCalls += 1;
       return undefined;
     };
-    await runtime.newCore.decideDefault(repo, true, true);
+    await runtime.newCore.decideDefault(repo, true);
     const planEnv = env(repo, backing);
     const plan = createPlan(planEnv, runtime, () => undefined);
     plan.movePlan();
