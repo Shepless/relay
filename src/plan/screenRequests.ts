@@ -1,97 +1,22 @@
-import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { settings } from '../host/settings';
-import { fixCopies, inspectProject, makeBranch, planDocument, suggestCheck } from '../host/projectSetup';
+import { fixCopies, makeBranch, planDocument, suggestCheck } from '../host/projectSetup';
 import { withCheckCommand } from '../runtime/checks/projectCheck';
 import { recordsRoot } from '../runtime/records';
 import { dryRunSaid, validateRegistryRecipe } from '../runtime/release/recipe';
-import type { Runtime } from '../runtime/Runtime';
 import { relativeInside } from '../shared/contracts/changes';
-import { setupItemSchema, type SetupItem } from '../shared/contracts/projectSetup';
-import type { Plan } from '../shared/contracts/plan';
 import type { TopicEdit } from '../shared/contracts/knowledge';
-import { keptSaid, notReadyNote, outsideSaid, putRightSaid, readySaid } from '../shared/core';
-import type { NoteAction } from '../shared/notes';
-import { milestoneProgress } from '../shared/needs';
-import { SIDE_REQUESTS } from '../shared/contracts/slices';
-import type { AgentSave, EditScope } from '../shared/contracts/team';
-import type { HostRequestName, UpdateTopic } from '../shared/contracts/webviewProtocol';
-import { ADDED_NOTE, type addingHost } from './adding';
-import type { healthHost } from './health';
-import type { HostEnv } from './hostEnv';
-import type { knowledgeHost } from './knowledge';
-import { BASELINE_FIX, type createPlan } from './PlanService';
-import type { subscriptionsHost } from './subscriptions';
-import type { teamHost } from './team';
+import type { HostRequestName } from '../shared/contracts/webviewProtocol';
+import { ADDED_NOTE } from './adding';
+import { globalScreenHandlers, syncOwns } from './globalScreens';
+import { BASELINE_FIX } from './PlanService';
+import { BASELINE_NOTE, RELEASE_NOTE, TESTS_NOTE, itemOfNote, sayFolder, setupOf, standsNow, suggested, type ScreenParts, type SetupHost } from './screenSetup';
+
+export { globalScreenHandlers, syncOwns } from './globalScreens';
+export type { ScreenParts } from './screenSetup';
 
 type Handler = (params: any) => Promise<unknown>;
 
-export interface ScreenParts {
-  env: HostEnv;
-  runtime: Runtime;
-  plan: ReturnType<typeof createPlan>;
-  knowledge: ReturnType<typeof knowledgeHost>;
-  team: ReturnType<typeof teamHost>;
-  subs: ReturnType<typeof subscriptionsHost>;
-  health: ReturnType<typeof healthHost>;
-  /** Tells the screens that what they show under this topic changed. */
-  tell(topic: UpdateTopic): void;
-  /** Adding this project: the note "What Relay did" and its one button are its (src/plan/adding.ts). */
-  adding?: Pick<ReturnType<typeof addingHost>, 'next'>;
-}
-
-/** The note that offers, once, to have a project's tests set up (D.8). */
-const TESTS_NOTE = 'tests';
-/** The note that asks how the project is released (docs/plans/relay-core.md, rule 7), once it has a milestone whose every slice is merged. */
-const RELEASE_NOTE = 'release';
-/** The note that says the project cannot be built yet (docs/plans/relay-core.md, rule 4): one for each thing found missing. */
-const BASELINE_NOTE = 'baseline:';
-/** The project-set-up things a note of `syncNotes` can be about: the first part of its id. */
-const SETUP_IDS: readonly string[] = setupItemSchema.shape.id.options;
-
-/** Global AI-subscription and agent-team handlers shared by both per-project engines and global-only server mode. */
-export function globalScreenHandlers({
-  env,
-  subs,
-  team,
-}: {
-  env: Pick<HostEnv, 'openToEdit'>;
-  subs: ReturnType<typeof subscriptionsHost>;
-  team: ReturnType<typeof teamHost>;
-}) {
-  return {
-    'host.subs.get': async () => subs.get(),
-    'host.subs.add': async () => ({ problem: await subs.add() }),
-    'host.subs.update': async ({ name, version }: { name: string; version?: string }) => (void subs.update(name, version), {}),
-    'host.subs.readModels': async ({ name }: { name?: string }) => (void subs.readModels(name), {}),
-    'host.subs.remove': async ({ name }: { name: string }) => (await subs.remove(name), {}),
-    'host.subs.edit': async () => (await subs.edit(), {}),
-    'host.subs.signIn': async ({ name }: { name: string }) => (subs.signIn(name), {}),
-    'host.team.get': async () => team.get(),
-    'host.team.read': async ({ name, scope }: { name: string; scope?: EditScope }) => team.read(name, scope),
-    'host.team.save': async (save: AgentSave) => team.save(save),
-    'host.team.remove': async ({ name, scope }: { name: string; scope?: EditScope }) => team.remove(name, scope),
-    'host.team.reset': async ({ name }: { name: string }) => team.reset(name),
-    'host.team.openFile': async ({ name, scope }: { name: string; scope?: EditScope }) => {
-      const file = team.fileOf(name, scope);
-      if (file) {
-        // ("Edit the file": the one way into an agent's source)
-        await env.openToEdit(file);
-      }
-      return {};
-    },
-  };
-}
-
-/**
- * Whether a note is one `syncNotes` owns, and so may settle: a set-up note, the tests, release and baseline notes.
- * Every other note (the "What Relay did" note of adding a project, a line said once) is settled by whoever posted it.
- */
-export const syncOwns = (id: string): boolean => id === TESTS_NOTE || id === RELEASE_NOTE || id.startsWith(BASELINE_NOTE) || SETUP_IDS.includes(id.split(':')[0]);
-
-/** What Relay did in the project folder by itself is said for this long after it happened, and not when it is found later than that. */
-const SAID_FOR_MS = 2 * 24 * 60 * 60_000;
 /** Buttons that ask the owner something first: cancelled, nothing was chosen. */
 const ASKS_FIRST = new Set(['setCheck']);
 /** What Relay did for a button, where how the project now stands does not say it. */
@@ -115,20 +40,8 @@ export function screenRequests(parts: ScreenParts) {
   const root = () => env.root();
 
   // Project setup: what is left to set up, read at most every 20 seconds
-  let setupOpen = false;
-  let setupOpenedAt: number | null = null;
-  let setupCache: { root: string; at: number; items: SetupItem[]; left: string; proved: string | undefined } | undefined;
-  const setupOf = async (project: string): Promise<{ items: SetupItem[]; left: string }> => {
-    // (the test command the new core proved: read afresh the moment it changes, as when a project is switched over)
-    const proved = runtime.newCore.on(project) ? runtime.testCommandOf(project) : undefined;
-    if (setupCache && setupCache.root === project && setupCache.proved === proved && Date.now() - setupCache.at < 20_000) {
-      return setupCache;
-    }
-    // Agents are purely global; legacy per-project agent folders are ignored.
-    const items = await inspectProject(project, { agentErrors: [], buildAtOnce: settings.buildAtOnce(), proved });
-    setupCache = { root: project, at: Date.now(), items, left: items.filter((item) => item.state === 'todo').map((item) => item.id).join(','), proved };
-    return setupCache;
-  };
+  const host: SetupHost = { ...parts, setup: { open: false, openedAt: null, cache: undefined } };
+  const { setup } = host;
 
   /** Does one thing from the project's set-up (always the owner's click); a problem says why it did not happen. */
   const fix = async (id: string): Promise<string | null> => {
@@ -161,9 +74,9 @@ export function screenRequests(parts: ScreenParts) {
       const name = await env.ask({ title: 'Make a branch', prompt: 'Relay adds finished work to this branch. Your uncommitted changes come along.', value: 'chore/relay-setup' });
       problem = !name?.trim() ? null : /^[\w./-]+$/.test(name.trim()) ? await makeBranch(project, name.trim()) : 'A branch name may have letters, numbers, / . - and _ only.';
     } else if (id === 'done') {
-      setupOpen = false;
+      setup.open = false;
     }
-    setupCache = undefined;
+    setup.cache = undefined;
     tell('setup');
     return problem;
   };
@@ -171,7 +84,6 @@ export function screenRequests(parts: ScreenParts) {
   // Relay's notes (the owner, 2026-11-29): what is left to set up is a quiet note in the project's own chat, with its
   // buttons and "Not now", never a card or a count. Which notes there are is decided here, from the one reading of
   // the project's set-up; the engine keeps them (`ProjectChats`), each written once.
-  /** What Relay would suggest now, by the id each note is kept under. */
   /**
    * How the project is released, as the owner settles it (from the note, or from Settings › Approvals): what Relay
    * found, a tag that is pushed, a command they type, or not at all. Saved with a dry run, and said. A typed command
@@ -222,87 +134,6 @@ export function screenRequests(parts: ScreenParts) {
           : 'Relay releases it by tagging the version and pushing.';
     return { problem: null, said: recipe.kind === 'none' ? 'Relay will not offer to release this project. It can be changed in Settings, under Approvals.' : `${how} ${dryRunSaid(saved.value.proved)} Nothing was published.`.replace(/\s+/g, ' ') };
   };
-  const suggested = async (project: string, currentPlan: Plan): Promise<Map<string, { text: string; actions: NoteAction[]; item: SetupItem['id'] }>> => {
-    const { items } = await setupOf(project);
-    const out = new Map<string, { text: string; actions: NoteAction[]; item: SetupItem['id'] }>();
-    // How the project is released: asked once it has a milestone whose every slice is merged, and nobody has said
-    const recipe = await runtime.request('release.recipe', { project });
-    if (recipe.ok && !recipe.value.saved && currentPlan.milestones.some((milestone) => milestone.id !== SIDE_REQUESTS.id && milestone.slices.length > 0 && milestoneProgress(milestone).done === milestone.slices.length)) {
-      const found = recipe.value.suggestion;
-      const name = path.basename(project);
-      const foundLabel = found
-        ? found.recipe.kind === 'command'
-          ? `Use \`${found.recipe.command}\``
-          : found.recipe.kind === 'registry'
-            ? `Publish to \`${found.recipe.registry}/${found.recipe.image}\``
-            : 'Tag the version and push'
-        : 'Tag the version and push';
-      out.set(RELEASE_NOTE, {
-        text: found ? `How is ${name} released? Relay looked: ${found.why}.` : `How is ${name} released? Relay found no release script and no version tags in it.`,
-        actions: [
-          ...(found ? [{ id: 'releaseFound', label: foundLabel }] : [{ id: 'releaseTag', label: 'Tag the version and push' }]),
-          { id: 'releaseOther', label: 'Something else…' },
-          { id: 'releaseNone', label: 'This project is not released' },
-        ],
-        item: 'release' as SetupItem['id'],
-      });
-    }
-    // The project cannot be built yet (the new core's baseline failed): said once for each thing found missing, with
-    // the two things that can be done about it. Not a card in "Needs you": nothing is asked, and Relay can have it fixed
-    const core = currentPlan.core;
-    const notReady = notReadyNote(core);
-    if (notReady) {
-      out.set(`${BASELINE_NOTE}${createHash('sha1').update((core?.need?.missing ?? []).join('\n')).digest('hex').slice(0, 8)}`, { text: notReady, actions: [{ id: 'baselineFix', label: 'Ask Lead to fix it' }, { id: 'baselineRun', label: 'Check again' }], item: 'baseline' as SetupItem['id'] });
-    }
-    for (const item of items.filter((candidate) => candidate.state === 'todo')) {
-      if (item.id === 'check' && !suggestCheck(project)) {
-        // (no command, and none that looks like one: the project has no tests Relay can run. Offered once, with the
-        // way to have them set up; "Not now" is never asked again)
-        if (currentPlan.offerTests) {
-          out.set(TESTS_NOTE, { text: 'Relay found no command that runs this project\'s tests. Until there are some, its slices are "not proven by tests" and each gets a reviewer. Relay can add a Side Request that sets them up.', actions: [{ id: 'setUpTests', label: 'Set up tests' }, { id: 'setCheck', label: 'Set the test command' }], item: 'check' });
-        }
-        continue;
-      }
-      // (agent files that cannot be read: a new set of them is a new suggestion)
-      out.set(item.id === 'agents' ? `agents:${createHash('sha1').update(item.detail).digest('hex').slice(0, 8)}` : item.id, { text: item.detail, actions: item.actions, item: item.id });
-    }
-    return out;
-  };
-  /** How the thing a note was about stands now, in a sentence: said when the owner chose a button, and when it went away by itself. */
-  const standsNow = async (project: string, item: SetupItem['id'], currentCore?: Plan['core']): Promise<string | undefined> => {
-    if ((item as string) === 'baseline') {
-      const ready = readySaid(currentCore ?? runtime.newCore.view(project), Date.now());
-      return ready?.state === 'ready' ? `${ready.text}.` : undefined;
-    }
-    const now = (await setupOf(project)).items.find((candidate) => candidate.id === item);
-    return now && now.state !== 'todo' ? now.detail : undefined;
-  };
-  const itemOfNote = (id: string): SetupItem['id'] => (id === TESTS_NOTE ? 'check' : (id.split(':')[0] as SetupItem['id']));
-  /**
-   * What Relay did in the project folder by itself, said afterwards as notes with no buttons (rule 1: it acts, then
-   * tells): what was changed there outside Relay and committed, once for each such commit, and when the folder had
-   * to be put right (another branch checked out, a merge left half way). Oldest first, as they happened.
-   */
-  const sayFolder = (project: string, currentCore: Plan['core']): void => {
-    const since = Date.now() - SAID_FOR_MS;
-    const said: { id: string; at: number; text: string }[] = (currentCore?.outside ?? []).map((change) => ({ id: `outside:${change.commit ?? change.at}`, at: change.at, text: outsideSaid(change) }));
-    let folder = project;
-    try {
-      folder = fs.realpathSync(project);
-    } catch {
-      // (the folder is gone: nothing was done in it)
-    }
-    if (runtime.newCore.on(project)) {
-      said.push(...runtime.git.list(folder, 200).filter((action) => action.kind === 'folder_put_right').slice(0, 5).map((action) => ({ id: `putright:${action.id}`, at: action.at, text: putRightSaid(action) })));
-    }
-    // (and, for any project, when its old .relay folder went and held something the records did not)
-    said.push(...runtime.git.list(folder, 200).filter((action) => action.kind === 'relay_folder_kept').slice(0, 5).map((action) => ({ id: `kept:${action.id}`, at: action.at, text: keptSaid(action) })));
-    for (const note of said.filter((candidate) => candidate.at >= since).sort((a, b) => a.at - b.at)) {
-      if (runtime.projectChats.post(project, { id: note.id, text: note.text, actions: [] }, env.leadAgent())) {
-        runtime.projectChats.settle(project, note.id, { state: 'done' });
-      }
-    }
-  };
   let syncing: Promise<void> = Promise.resolve();
   /**
    * Brings Relay's notes in the project's chat up to date: each new suggestion is left once; a waiting note whose
@@ -317,14 +148,14 @@ export function screenRequests(parts: ScreenParts) {
       // (a plan kept in Relay's store: a page of it somebody changed by hand is written again from the store, and said)
       plan.checkPlanPages();
       const currentPlan = plan.get();
-      const wanted = await suggested(project, currentPlan);
-      sayFolder(project, currentPlan.core);
+      const wanted = await suggested(host, project, currentPlan);
+      sayFolder(host, project, currentPlan.core);
       for (const [id, note] of wanted) {
         runtime.projectChats.post(project, { id, text: note.text, actions: note.actions }, env.leadAgent());
       }
       // (only its own: a note another part of Relay posted is that part's to settle)
       for (const note of runtime.projectChats.notes(project).filter((candidate) => candidate.state === 'open' && syncOwns(candidate.id) && !wanted.has(candidate.id))) {
-        runtime.projectChats.settle(project, note.id, { state: 'gone', did: await standsNow(project, itemOfNote(note.id), currentPlan.core) });
+        runtime.projectChats.settle(project, note.id, { state: 'gone', did: await standsNow(host, project, itemOfNote(note.id), currentPlan.core) });
       }
     });
     syncing = next.catch(() => undefined);
@@ -384,7 +215,7 @@ export function screenRequests(parts: ScreenParts) {
         return { problem };
       }
       const problem = await fix(action);
-      const stands = await standsNow(project, itemOfNote(id));
+      const stands = await standsNow(host, project, itemOfNote(id));
       // (a button that asks first, the test command say, and was cancelled: nothing was chosen, and the note waits)
       if (problem || (!stands && ASKS_FIRST.has(action))) {
         return { problem };
@@ -499,10 +330,10 @@ export function screenRequests(parts: ScreenParts) {
     'host.setup.get': async () => {
       const project = root() ?? null;
       if (!project) {
-        return { root: project, items: [], open: setupOpen, openedAt: setupOpenedAt, hidden: false };
+        return { root: project, items: [], open: setup.open, openedAt: setup.openedAt, hidden: false };
       }
-      const { items, left } = await setupOf(project);
-      return { root: project, items, open: setupOpen, openedAt: setupOpenedAt, hidden: !!left && env.state.get<string>(SETUP_HIDDEN) === left };
+      const { items, left } = await setupOf(host, project);
+      return { root: project, items, open: setup.open, openedAt: setup.openedAt, hidden: !!left && env.state.get<string>(SETUP_HIDDEN) === left };
     },
     'host.setup.fix': async ({ id }: { id: string }) => {
       const problem = await fix(id);
@@ -513,8 +344,8 @@ export function screenRequests(parts: ScreenParts) {
     'host.setup.hide': async () => {
       const project = root();
       // (the same reading the card was shown from, so "Not now" matches it)
-      const left = project ? (await setupOf(project)).left : '';
-      setupOpen = false;
+      const left = project ? (await setupOf(host, project)).left : '';
+      setup.open = false;
       env.state.set(SETUP_HIDDEN, left);
       tell('setup');
       return {};
@@ -539,13 +370,13 @@ export function screenRequests(parts: ScreenParts) {
     },
     /** Clears cached project setup so the next read re-inspects the project. */
     invalidateSetup(): void {
-      setupCache = undefined;
+      setup.cache = undefined;
     },
     /** Opens the project setup card (asked for from a command or a link). */
     openSetup(): void {
-      setupOpen = true;
-      setupOpenedAt = Date.now();
-      setupCache = undefined;
+      setup.open = true;
+      setup.openedAt = Date.now();
+      setup.cache = undefined;
       tell('setup');
     },
   };
