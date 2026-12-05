@@ -30,7 +30,7 @@ suite('A look-only chat starts in its own copy of the project', function () {
   /** A manager on a stub runner that records where it was opened, what it was sent and the order of it all. */
   const managerWith = (lookCopy: SessionManagerDeps['lookCopy'], options: { resumed?: boolean; preamble?: string } = {}) => {
     const events: string[] = [];
-    const opened: { cwd: string; resume: boolean }[] = [];
+    const opened: { cwd: string; resume: boolean; env?: Record<string, string> }[] = [];
     const sent: PromptPart[][] = [];
     const manager = new SessionManager({
       journal: runtime.journal,
@@ -42,7 +42,7 @@ suite('A look-only chat starts in its own copy of the project', function () {
       adapterFor: (): RunnerAdapter => ({
         open: async (input) => {
           events.push('open');
-          opened.push({ cwd: input.cwd, resume: !!input.resume });
+          opened.push({ cwd: input.cwd, resume: !!input.resume, env: input.env });
           return { runnerSessionId: 'stub', resumed: options.resumed === true, capabilities: { resume: true, load: false, close: true, images: false }, options: [] };
         },
         sendTurn: async (turn) => {
@@ -79,6 +79,7 @@ suite('A look-only chat starts in its own copy of the project', function () {
     });
     const session = value(await manager.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir }));
     assert.equal(opened[0].cwd, copy);
+    assert.deepEqual(opened[0].env, { TMPDIR: `${copy}.scratch`, TMP: `${copy}.scratch`, TEMP: `${copy}.scratch` });
     assert.equal(runtime.journal.getSession(session.id)?.cwd, world.dir);
     value(manager.send(session.id, { source: 'user', text: 'one' }));
     await settled(manager, session.id);
@@ -134,6 +135,7 @@ suite('A look-only chat starts in its own copy of the project', function () {
     const none = managerWith({ ready: async () => undefined, refresh: async () => (asked.push('refresh'), true) });
     const chat = value(await none.manager.open({ agentName: 'Lead', runnerKind: 'generic', cwd: world.dir }));
     assert.equal(none.opened[0].cwd, world.dir);
+    assert.equal(none.opened[0].env, undefined);
     assert.ok(chat.id);
     const own = managerWith({ ready: async () => (asked.push('ready'), path.join(world.dir, 'copy')), refresh: async () => true });
     value(await own.manager.open({ agentName: 'Usage', runnerKind: 'generic', cwd: world.dir, internal: true }));
@@ -157,6 +159,7 @@ suite('A look-only chat starts in its own copy of the project', function () {
     const text = sent.at(-1)?.map((part) => (part.type === 'text' ? part.text : '')).join('\n') ?? '';
     assert.match(text, /your own copy of the project/);
     assert.match(text, /pears/);
+    assert.match(text, /\$TMPDIR.*records with your save tool/);
     await manager.closeAll();
   });
 });

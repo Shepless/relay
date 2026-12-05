@@ -77,7 +77,7 @@ export class AcpAdapter implements RunnerAdapter {
     const { deps } = this;
     // (the folder its session works in, as its process starts in it: never the home folder or a guarded one, `workingFolder`)
     const request = { ...asked, cwd: workingFolder(asked.cwd) };
-    const child = deps.spawner.spawn({ command: deps.launch.command, args: deps.launch.args, env: deps.launch.env, cwd: request.cwd, shell: deps.launch.shell ?? 'login' });
+    const child = deps.spawner.spawn({ command: deps.launch.command, args: deps.launch.args, env: asked.env ? { ...deps.launch.env, ...asked.env } : deps.launch.env, cwd: request.cwd, shell: deps.launch.shell ?? 'login' });
     // Recorded before anything is sent to it
     deps.registry.track(child, deps.sessionId);
     void child.exited.then(() => {

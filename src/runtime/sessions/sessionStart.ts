@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { SignInNeededError, type RunnerAdapter } from '../runners/RunnerAdapter';
+import { scratchEnv } from '../core/lookCopy';
 import { ok, refuse, type Outcome } from '../store/StoreCore';
 import type { Session } from '../../shared/contracts/journal';
 import type { Live, OpenInput, SendInput, SessionHost } from './sessionTypes';
@@ -200,6 +201,7 @@ async function startRunner(manager: SessionHost, given: Session, earlier: string
       mcpServers: internal ? [] : manager.deps.mcpServersFor?.(session),
       authenticate,
       folders: folders.length ? folders : undefined,
+      env: lookFolder ? scratchEnv(lookFolder) : undefined,
     });
     if (manager.frozen) {
       // The host began to go away while this runner was starting: it is ended at once, and nothing

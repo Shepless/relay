@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { NodeGitRunner } from '../git/Git';
-import { lookCopies, lookCopyPath, makeLookCopy, refreshLookCopy, removeLookCopy } from './lookCopy';
+import { lookCopies, lookCopyPath, lookScratchPath, makeLookCopy, refreshLookCopy, removeLookCopy } from './lookCopy';
 
 suite('A look-only chat\'s own copy of the project (real git)', function () {
   this.timeout(30000);
@@ -95,5 +95,39 @@ suite('A look-only chat\'s own copy of the project (real git)', function () {
     assert.equal(fs.existsSync(lookCopyPath(home, project, 'c2')), false);
     const copy = (await lookCopies({ home, git, wanted: () => true, mainOf: async () => 'main' }).ready(chat)) as string;
     assert.equal(fs.readFileSync(path.join(copy, 'a.txt'), 'utf8'), 'one\n');
+  });
+
+  test('a scratch folder is made beside the copy and goes with it', async () => {
+    const home = path.join(dir, 'home');
+    const copies = lookCopies({ home, git, wanted: () => true, mainOf: async () => 'main' });
+    const chat = { id: 'c3', cwd: project };
+    const copy = (await copies.ready(chat)) as string;
+    const scratch = lookScratchPath(copy);
+    assert.equal(scratch, `${copy}.scratch`);
+    assert.equal(fs.statSync(scratch).isDirectory(), true);
+    fs.writeFileSync(path.join(scratch, 'shot.png'), 'x');
+    await copies.ready(chat);
+    assert.equal(fs.existsSync(path.join(scratch, 'shot.png')), true);
+    await copies.remove(chat);
+    assert.equal(fs.existsSync(copy), false);
+    assert.equal(fs.existsSync(scratch), false);
+  });
+
+  test('at the first ready of a start, scratch folders with no copy or no chat go; an open chat\'s stays', async () => {
+    const home = path.join(dir, 'home');
+    const alive = new Set(['open', 'mine']);
+    const make = () => lookCopies({ home, git, wanted: () => true, mainOf: async () => 'main', exists: (id) => alive.has(id) });
+    const first = make();
+    const open = (await first.ready({ id: 'open', cwd: project })) as string;
+    const gone = (await first.ready({ id: 'gone', cwd: project })) as string;
+    const look = path.dirname(open);
+    fs.mkdirSync(path.join(look, 'nocopy.scratch'));
+    // (a new start: a fresh set of copies sweeps once)
+    const second = make();
+    const mine = (await second.ready({ id: 'mine', cwd: project })) as string;
+    assert.equal(fs.existsSync(lookScratchPath(open)), true);
+    assert.equal(fs.existsSync(lookScratchPath(mine)), true);
+    assert.equal(fs.existsSync(path.join(look, 'nocopy.scratch')), false);
+    assert.equal(fs.existsSync(lookScratchPath(gone)), false);
   });
 });

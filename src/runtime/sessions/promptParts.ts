@@ -77,7 +77,7 @@ export function promptFor(host: SessionHost, sessionId: string, turn: Turn, live
     parts.unshift({ type: 'text', text: brief });
   }
   if (preamble) {
-    const copy = live.lookFolder ? `\n\nYou work in your own copy of the project (${live.lookFolder}), whose project files are set to what is merged before each reply.` : '';
+    const copy = live.lookFolder ? `\n\nYou work in your own copy of the project (${live.lookFolder}), whose project files are set to what is merged before each reply. Put files you make in $TMPDIR; it is removed with your copy when this chat is closed. A file your report cites that must be kept goes in the project's records with your save tool.` : '';
     parts.unshift({ type: 'text', text: preamble + copy });
   } else if (changed) {
     parts.unshift({ type: 'text', text: `<instructions-changed>\nYour instructions changed: these replace the ones you were given when this conversation started.\n\n${changed}\n</instructions-changed>` });

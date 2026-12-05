@@ -71,6 +71,31 @@ export async function refreshLookCopy(
     : `the copy of the project could not be set to what is merged: ${gitSaid(done)}`;
 }
 
+/** Where a copy's scratch files live: beside it, removed with it. */
+export function lookScratchPath(copy: string): string {
+  return `${copy}.scratch`;
+}
+
+/** The environment that points a look-only agent's temporary files at its scratch folder. */
+export function scratchEnv(copy: string): Record<string, string> {
+  const scratch = lookScratchPath(copy);
+  return { TMPDIR: scratch, TMP: scratch, TEMP: scratch };
+}
+
+/** Removes the scratch folders under a `look/` folder that have no copy beside them, or whose chat is gone (never `keep`). */
+export async function sweepLookScratch(look: string, keep: string, exists?: (id: string) => boolean): Promise<void> {
+  const names = await fs.promises.readdir(look).catch(() => [] as string[]);
+  for (const name of names) {
+    if (!name.endsWith('.scratch')) {
+      continue;
+    }
+    const id = name.slice(0, -'.scratch'.length);
+    if (id !== keep && (!fs.existsSync(path.join(look, id)) || (exists && !exists(id)))) {
+      await removeTree(path.join(look, name));
+    }
+  }
+}
+
 export async function removeLookCopy(copy: string): Promise<void> {
   await removeTree(copy);
 }
@@ -92,7 +117,10 @@ export function lookCopies(deps: {
   git: GitRunner;
   wanted(session: { id: string; cwd?: string | null }): boolean;
   mainOf(project: string): Promise<string | undefined>;
+  /** Whether a chat still exists; without it a scratch folder goes only when its copy is gone. */
+  exists?(id: string): boolean;
 }): LookCopies {
+  const swept = new Set<string>();
   const where = (session: {
     id: string;
     cwd?: string | null;
@@ -140,9 +168,16 @@ export function lookCopies(deps: {
       if (copy && !(await copyable(session.cwd as string))) {
         return undefined;
       }
+      if (copy && !swept.has(path.dirname(copy))) {
+        swept.add(path.dirname(copy));
+        await sweepLookScratch(path.dirname(copy), session.id, deps.exists).catch(() => undefined);
+      }
       if (copy && !fs.existsSync(path.join(copy, ".git"))) {
         await removeTree(copy);
         await make(session.cwd as string, copy);
+      }
+      if (copy) {
+        await fs.promises.mkdir(lookScratchPath(copy), { recursive: true });
       }
       return copy;
     },
@@ -161,7 +196,9 @@ export function lookCopies(deps: {
     },
     async remove(session) {
       if (session.cwd) {
-        await removeLookCopy(lookCopyPath(deps.home, session.cwd, session.id));
+        const copy = lookCopyPath(deps.home, session.cwd, session.id);
+        await removeLookCopy(copy);
+        await removeTree(lookScratchPath(copy));
       }
     },
   };
@@ -210,5 +247,6 @@ export function lookCopiesOf(deps: {
     git: deps.git,
     wanted,
     mainOf: (project) => deps.parts().newCore.mainOf(project),
+    exists: (id) => !!deps.parts().journal.getSession(id),
   });
 }

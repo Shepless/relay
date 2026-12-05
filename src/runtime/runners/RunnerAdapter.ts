@@ -32,6 +32,8 @@ export interface OpenRequest {
   authenticate?: string;
   /** Folders outside `cwd` the agent may also work in (absolute), when the runner can be told of them. */
   folders?: string[];
+  /** Environment laid over the one its command is started with (a look-only chat's scratch folder as TMPDIR). */
+  env?: Record<string, string>;
 }
 
 /** The runner will not open a session until the user has signed in to it. */
