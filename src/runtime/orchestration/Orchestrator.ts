@@ -3,83 +3,18 @@ import { isOpen } from '../activity';
 import { contentsKey, packKnowledge, type TaskKnowledge } from './knowledge';
 import type { Item, Session, Turn } from '../../shared/contracts/journal';
 import type { Dispatch, DispatchOutcome, Gate, Message, MessageType, Run, Task, TaskRole } from '../../shared/contracts/orchestration';
-import type { AgentInfo } from '../../shared/contracts/runtimeApi';
 import type { VerdictFinding } from '../../shared/findingKinds';
-import type { ProcessRegistry } from '../processes/ProcessRegistry';
 import { cutOffByUsage } from '../sessions/limits';
-import type { OwnAnswer, SessionManager, SessionRoute, TurnEnded } from '../sessions/SessionManager';
-import type { SliceQuestions } from '../slices/SliceQuestions';
-import type { JournalStore } from '../store/JournalStore';
-import type { OrchestrationStore } from '../store/OrchestrationStore';
-import { ok, refuse, type Outcome, type RuntimeLog } from '../store/StoreCore';
+import type { OwnAnswer, SessionRoute, TurnEnded } from '../sessions/SessionManager';
+import { ok, refuse, type Outcome } from '../store/StoreCore';
 import { DISPATCH_TRANSITIONS, RUN_TRANSITIONS, TASK_TRANSITIONS, isTerminal } from '../store/transitions';
 import type { Tier } from '../review/risk';
 import type { WorktreeChoice } from '../worktrees/RunFolders';
 import { workerPreamble } from './workerPreamble';
+import { WAKES, type CoreStep, type OrchestratorDeps, type OrchestratorLimits, type Reply, type ReportedProof, type TaskEvent, type Verdict } from './orchestratorTypes';
+import { recover, restartUnconfirmed } from './orchestratorRecover';
 
-export interface OrchestratorLimits {
-  /** How deep workers may start workers: 1 lets a coordinator's workers start none. */
-  maxDepth: number;
-  /** Workers running at once in one run. */
-  maxParallel: number;
-}
-
-export interface OrchestratorDeps {
-  journal: JournalStore;
-  store: OrchestrationStore;
-  sessions: SessionManager;
-  processes: ProcessRegistry;
-  log: RuntimeLog;
-  agents(): AgentInfo[];
-  /** The folder a worker runs in: the coordinator's own, or a new worktree for the run (phase 5). */
-  folderFor?(input: { run: Run; task: Task; coordinator: Session; worktree: WorktreeChoice }): Promise<{ cwd: string; worktreeId: string | null }>;
-  /** Jobs' own copies of the project, to say where a job's work is. */
-  worktrees?: { get(id: string): { path: string; state: string } | undefined };
-  limits?: Partial<OrchestratorLimits>;
-  /** The knowledge that fits a task, found by the host's resolver from the task's words and the files it names. */
-  knowledgeForTask?(input: { session: Session; taskText: string; role: string; folder: string }): Promise<TaskKnowledge[]>;
-  /** Which slice a question is about, and the question a slice's job has open (`SliceQuestions`). */
-  questions?: Pick<SliceQuestions, 'repeats'>;
-  /** A slice's title, by its plan's path, for telling which slice a question names. */
-  titleOf?(specPath: string): string | undefined;
-}
-
-type Reply = Outcome<Record<string, unknown>>;
-
-/** How a task a runtime procedure is waiting on came to rest. */
-export type TaskEvent =
-  | { kind: 'reported'; outcome: DispatchOutcome; summary: string; files: string[]; verdict?: Verdict; dispatchId: string; sessionId: string }
-  | { kind: 'ended'; reason: string };
-
-/** A reviewer's verdict: approved, approved with small fixes the builder makes without another check, or changes needed. */
-export type Verdict = 'approved' | 'approved_with_fixes' | 'changes_needed';
-
-/** What a report adds for a check (D.3, D.5): the tests that prove the checks, the points raised, the builder's answers and the reviewer's rulings. Kept on the task's result. */
-export interface ReportedProof {
-  covers?: { item: number; test: string; reused: boolean }[];
-  findings?: VerdictFinding[];
-  answers?: { finding: number; answer: 'fixed' | 'disputed'; why?: string }[];
-  rulings?: { finding: number; state: 'fixed' | 'dropped' | 'open'; why?: string }[];
-  /** For a slice's build: what it does now, in one sentence for the owner (stage 5, the done card's "Does now"). */
-  doesNow?: string;
-  /** For a check that does not approve: what is still wrong, in one plain sentence for the owner (the `verdict` tool's `plain`). */
-  plain?: string;
-}
-
-/**
- * A step of the new core's pipeline given to an agent (docs/plans/relay-core.md, rule 3: agents only produce content).
- * `ends` says how Relay knows it is over: 'turn', the agent's reply ending is the signal and nothing has to be reported
- * (a builder); 'verdict', it ends with one call of the `verdict` tool, and a reply that ends without one is simply a
- * reply with no verdict (a reviewer). `step` is the pipeline's own name for the step, kept with the task so that a
- * step begun before a crash is found again and never given twice.
- */
-export interface CoreStep {
-  ends: 'turn' | 'verdict';
-  step: string;
-}
-
-/** Mail of these types starts a turn in a session whose turn has ended. `status` only waits to be read. */
-const WAKES: ReadonlySet<MessageType> = new Set(['dispatch', 'worker_done', 'question', 'answer', 'escalation', 'decision_gate']);
+export type { CoreStep, OrchestratorDeps, OrchestratorHost, OrchestratorLimits, ReportedProof, TaskEvent, Verdict } from './orchestratorTypes';
 
 /**
  * Non-blocking orchestration (brief, section 9). A coordinator creates a run and tasks, starts
@@ -102,7 +37,7 @@ export class Orchestrator {
   /** Background work started by a call that has already returned (starting a worker's runner, delivering mail). */
   private readonly background = new Set<Promise<unknown>>();
 
-  constructor(private readonly deps: OrchestratorDeps) {
+  constructor(readonly deps: OrchestratorDeps) {
     this.limits = { maxDepth: deps.limits?.maxDepth ?? 2, maxParallel: deps.limits?.maxParallel ?? 4 };
     deps.sessions.onTurnEnded((ended) => this.later(this.turnEnded(ended)));
     deps.sessions.onOpened((session) => this.later(this.deliverPending(session.id)));
@@ -117,7 +52,7 @@ export class Orchestrator {
     }
   }
 
-  private later(work: Promise<unknown>): void {
+  later(work: Promise<unknown>): void {
     const tracked = work
       .catch(() => this.deps.log.warn('orchestration.background_failed', {}))
       .finally(() => this.background.delete(tracked));
@@ -129,7 +64,7 @@ export class Orchestrator {
     return new Promise((resolve) => this.observers.set(taskId, resolve));
   }
 
-  private notify(taskId: string, event: TaskEvent): boolean {
+  notify(taskId: string, event: TaskEvent): boolean {
     const observer = this.observers.get(taskId);
     if (!observer) {
       return false;
@@ -195,96 +130,13 @@ export class Orchestrator {
       : '';
   }
 
-  /**
-   * Run once at start-up, after the store's own recovery: a dispatch that was under way has no
-   * runner any more. It is `abandoned`, its task failed with the reason, and its coordinator is
-   * written to; the mail is delivered when the coordinator's session is resumed.
-   */
-  /**
-   * After a restart, carrying on: a go at a task that was being started when the window closed (its
-   * agent never got the task) is started afresh, with the same agent, and its chat if it had one.
-   * The task stays the same, so whatever waits on it (a build, check and review) hears its report.
-   */
+  /** Moved to orchestratorRecover: see restartUnconfirmed there. */
   restartUnconfirmed(cutLoops: string[] = []): number {
-    const { store, journal, sessions } = this.deps;
-    let restarted = 0;
-    // (a build that could not be picked up is handed back to its coordinator: its workers are not started again)
-    const cutRuns = new Set(cutLoops.map((loopId) => store.getLoop(loopId)?.runId));
-    // A go cut off before its agent got the task: still starting, or marked ready a moment before the task was sent
-    const neverGot = (dispatch: Dispatch) => dispatch.state === 'start_unknown' || (dispatch.state === 'ready' && !!dispatch.sessionId && !journal.listTurns(dispatch.sessionId).some((turn) => turn.source === 'dispatch' && turn.createdAt >= dispatch.createdAt));
-    for (const run of store.listRuns().filter((candidate) => candidate.state === 'active' && !cutRuns.has(candidate.id))) {
-      for (const dispatch of this.activeDispatches(run.id).filter(neverGot)) {
-        if (dispatch.sessionId && sessions.isLive(dispatch.sessionId)) {
-          continue;
-        }
-        const task = store.getTask(dispatch.taskId) as Task;
-        store.setDispatchState(dispatch.id, 'abandoned', { lastError: 'host_restart' });
-        const again = store.createDispatch({ taskId: task.id, agentName: dispatch.agentName, sessionId: dispatch.sessionId });
-        if (!again.ok) {
-          continue;
-        }
-        const session = dispatch.sessionId ? journal.getSession(dispatch.sessionId) : undefined;
-        // (in the job's own copy when it has one, or for a build; else where it was going to work)
-        this.later(this.launch(run, task, again.value, run.worktreeId || task.role === 'build' ? 'run' : 'current', session, true));
-        restarted++;
-      }
-    }
-    if (restarted) {
-      this.deps.log.info('orchestration.restarted_unconfirmed', { restarted });
-    }
-    return restarted;
+    return restartUnconfirmed(this, cutLoops);
   }
 
   recover(cutLoops: string[] = []): number {
-    const { store } = this.deps;
-    let abandoned = 0;
-    const cutLoopRuns = new Set(cutLoops.map((loopId) => store.getLoop(loopId)?.runId));
-    // A build, check and review that was under way has nothing driving it any more: its coordinator is told, once
-    for (const loopId of cutLoops) {
-      const loop = store.getLoop(loopId);
-      const run = loop && store.getRun(loop.runId);
-      if (loop && run) {
-        this.send({ runId: run.id, from: 'relay', to: loop.callerSessionId, type: 'escalation', subject: `Cut off by a restart: ${loop.title}`, body: `Relay was restarted while this was being built, checked and reviewed (try ${loop.round} of ${loop.maxRounds}). The files changed so far are kept in the job's folder, and the slice shows as failed: Try again builds it again on the pipeline; the earlier work stays in that folder.`, payload: { loopId, reason: 'interrupted' } });
-      }
-    }
-    for (const run of store.listRuns().filter((candidate) => candidate.state === 'active')) {
-      // A worker that was being stopped when the window closed, or whose runner's exit could not be seen: after a
-      // restart its runner is surely gone. It is stopped, so it no longer holds the job open or a worker's place
-      for (const dispatch of this.activeDispatches(run.id).filter((candidate) => candidate.state === 'stop_unknown')) {
-        store.setDispatchState(dispatch.id, 'stopped');
-        const task = store.getTask(dispatch.taskId);
-        if (task && (task.state === 'dispatched' || task.state === 'blocked')) {
-          store.setTaskState(task.id, 'failed', { result: { reason: 'stopped', dispatchId: dispatch.id } });
-        }
-      }
-      for (const dispatch of this.activeDispatches(run.id).filter((candidate) => candidate.state === 'ready' || candidate.state === 'start_unknown')) {
-        if (dispatch.sessionId && this.deps.sessions.isLive(dispatch.sessionId)) {
-          continue;
-        }
-        // Not cut off at all: its agent had asked something and ended its turn to wait for the answer. Nothing of
-        // it was running when the window closed, so it goes on waiting; the answer starts its chat again
-        if (dispatch.state === 'ready' && dispatch.sessionId && !cutLoopRuns.has(run.id) && this.deps.journal.listTurns(dispatch.sessionId).at(-1)?.state === 'ended' && this.isWaiting(dispatch.sessionId, dispatch)) {
-          continue;
-        }
-        const task = store.getTask(dispatch.taskId) as Task;
-        store.setDispatchState(dispatch.id, 'abandoned', { lastError: 'host_restart' });
-        // (a procedure that was picked up again and is waiting on this task hears that it will not finish)
-        const watched = this.notify(task.id, { kind: 'ended', reason: 'interrupted' });
-        if (task.state === 'dispatched' || task.state === 'blocked') {
-          store.setTaskState(task.id, 'failed', { result: { reason: 'interrupted', dispatchId: dispatch.id } });
-        }
-        abandoned++;
-        // (a worker of a build, check and review: its coordinator hears about the whole of it, once)
-        if (watched || cutLoopRuns.has(run.id)) {
-          continue;
-        }
-        this.send({ runId: run.id, from: 'relay', to: run.coordinatorSessionId, type: 'escalation', subject: `${dispatch.agentName} was interrupted: ${task.title}`, body: 'The window closed while this worker was on the task. What it had done is in its folder; it did not report. The task is recorded as failed; start it again if it is still wanted.', payload: { taskId: task.id, dispatchId: dispatch.id, reason: 'interrupted' } });
-      }
-    }
-    if (abandoned) {
-      this.deps.log.info('orchestration.recovered', { abandoned });
-    }
-    return abandoned;
+    return recover(this, cutLoops);
   }
 
   // Runs and tasks
@@ -438,7 +290,7 @@ export class Orchestrator {
     });
   }
 
-  private async launch(run: Run, task: Task, dispatch: Dispatch, worktree: WorktreeChoice, reuse: Session | undefined, firstTime = false): Promise<void> {
+  async launch(run: Run, task: Task, dispatch: Dispatch, worktree: WorktreeChoice, reuse: Session | undefined, firstTime = false): Promise<void> {
     const { store, journal, sessions } = this.deps;
     const coordinator = journal.getSession(run.coordinatorSessionId) as Session;
     let session = reuse;
@@ -1065,7 +917,7 @@ export class Orchestrator {
   }
 
   /** True while the worker has asked something that has not been answered: ending the turn is then right. */
-  private isWaiting(sessionId: string, dispatch: Dispatch): boolean {
+  isWaiting(sessionId: string, dispatch: Dispatch): boolean {
     const { store, journal } = this.deps;
     const task = store.getTask(dispatch.taskId) as Task;
     if (store.listRunGates(task.runId).some((gate) => gate.taskId === task.id && gate.state === 'open')) {
@@ -1089,7 +941,7 @@ export class Orchestrator {
 
   // Delivery
 
-  private send(input: { runId: string; from: string; to: string; type: MessageType; subject: string; body: string; payload?: Record<string, unknown> | null; threadId?: string | null }): Message {
+  send(input: { runId: string; from: string; to: string; type: MessageType; subject: string; body: string; payload?: Record<string, unknown> | null; threadId?: string | null }): Message {
     const message = this.deps.store.sendMessage(input);
     this.deps.log.info('mail.sent', { runId: input.runId, messageId: message.id, type: input.type, from: input.from, to: input.to });
     this.later(this.deliver(message));
@@ -1252,7 +1104,7 @@ export class Orchestrator {
   }
 
   /** The goes at tasks in a job that have not finished (unknown ones after a restart included: see `isOpen`). */
-  private activeDispatches(runId: string): Dispatch[] {
+  activeDispatches(runId: string): Dispatch[] {
     return this.deps.store.listRunDispatches(runId).filter(isOpen);
   }
 
