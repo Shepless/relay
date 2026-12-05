@@ -600,8 +600,8 @@ suite('Roadmap outline + per-milestone graph (Approach B)', () => {
       const selected =
         route.drawer?.kind === 'slice'
           ? { kind: 'slice' as const, specPath: route.drawer.specPath }
-          : route.drawer?.kind === 'milestone'
-            ? { kind: 'milestone' as const, id: route.drawer.id }
+          : route.kind === 'project' && route.section === 'roadmap' && route.milestone
+            ? { kind: 'milestone' as const, id: route.milestone }
             : undefined;
       return (
         <RoadmapMap
@@ -610,7 +610,7 @@ suite('Roadmap outline + per-milestone graph (Approach B)', () => {
           selected={selected}
           covered={0}
           onSlice={(specPath) => navigate(urlForRoute(withDrawer(route, { kind: 'slice', specPath, tab: 'overview' })))}
-          onMilestone={(id) => navigate(urlForRoute(withDrawer(route, { kind: 'milestone', id })))}
+          onMilestone={(id) => navigate(urlForRoute({ kind: 'project', projectId: 'p1', section: 'roadmap', milestone: id }))}
         />
       );
     }
@@ -637,7 +637,7 @@ suite('Roadmap outline + per-milestone graph (Approach B)', () => {
       await act(async () => {
         click(msOpenBtn);
       });
-      assert.equal(currentUrl, '/p/p1/roadmap?milestone=M2');
+      assert.equal(currentUrl, '/p/p1/roadmap/M2');
     } finally {
       await act(async () => {
         root.unmount();

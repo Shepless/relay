@@ -6,9 +6,9 @@ import { useClock } from '../ui';
 import { Button } from '../Button';
 import type { PlanActions } from '../cockpit/Plan';
 import type { RoadmapActions } from '../next/Roadmap';
-import { Dot, FailureCard, SliceItem } from './Slices';
-import { About, Bar, BarActions, Code, Disclosure, KeyValue, Label } from '../kit';
-import { ActionBar, PageTitle } from '../inside';
+import { Dot, FailureCard } from './Slices';
+import { About, Bar, BarActions, Code, Disclosure, KeyValue } from '../kit';
+import { ActionBar } from '../inside';
 import { agoOf, tagOf, type SliceEntry } from './model';
 
 /**
@@ -97,20 +97,18 @@ export function ReleaseBox({ milestone, more, now }: { milestone: PlanMilestone;
 }
 
 /**
- * A milestone's own page: what it is for, how far it is, what is asked of the owner (plan, release, or fix),
- * its slices (or the `children` given in their place), and closed Dependency graph / More details disclosures.
+ * A milestone, as the right pane of the Roadmap page (the one place a milestone is shown): what it is for, how far it
+ * is, what is asked of the owner (plan, release, or fix), the Roadmap's items for it (`children`), and a closed More
+ * details disclosure. Its buttons go to the page bar.
  */
-export function MilestonePage({ milestone, entries, actions, more, onSlice, now: given, pane, children }: {
+export function MilestonePage({ milestone, entries, actions, more, now: given, children }: {
   milestone: PlanMilestone;
   entries: SliceEntry[];
   actions: Pick<PlanActions, 'planMilestone' | 'openChat' | 'build'>;
   more: RoadmapActions;
-  onSlice(specPath: string): void;
   /** The time now; left out, the shared clock's (`useClock`). */
   now?: number;
-  /** Shown as the right pane of the Roadmap page: no page title of its own (its buttons still go to the page bar). */
-  pane?: boolean;
-  /** In place of its Slices list and Dependency graph: the Roadmap page's items. */
+  /** The Roadmap page's items for this milestone. */
   children?: ReactNode;
 }) {
   const now = useClock(given);
@@ -122,7 +120,6 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now:
   const ready = entries.filter((entry) => milestone.ready.includes(entry.slice.specPath) && entry.phase === 'plan');
   const releaseReady = milestone.release?.state === 'ready' && !milestone.release.notYet;
   const chipClass = releaseReady ? 'k-chip-release' : stands.tone === 'quiet' ? '' : `k-chip-${stands.tone}`;
-  const hasDeps = !children && entries.some((entry) => entry.slice.needs.length > 0);
   const details: [string, ReactNode][] = [
     ['Release', milestone.release?.state === 'released' ? `Released${milestone.release.version ? ` ${milestone.release.version}` : ''}` : 'When its last slice merges'],
     ['Merges into', into],
@@ -132,7 +129,6 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now:
   ];
   return (
     <>
-      {pane ? null : <PageTitle>{`Milestone · ${tagOf(milestone)}`}</PageTitle>}
       {/* (its buttons are all in the bar: build what is ready, or plan its slices; Delete under More unless it is all there is) */}
       <ActionBar>
         <BarActions
@@ -206,36 +202,7 @@ export function MilestonePage({ milestone, entries, actions, more, onSlice, now:
           </span>
         </div>
       ) : null}
-      {children ?? (entries.length ? (
-        <>
-          <Label>Slices</Label>
-          <div className="ms-slices">
-            {entries.map((entry) => (
-              <SliceItem key={entry.slice.specPath} entry={entry} onPick={onSlice} now={now} />
-            ))}
-          </div>
-        </>
-      ) : null)}
-      {hasDeps ? (
-        <div>
-          <Disclosure label="Dependency graph">
-            <div className="ms-deps">
-              {entries.map((entry) => {
-                const deps = entry.slice.needs.map((spec) => entries.find((candidate) => candidate.slice.specPath === spec)).filter((candidate): candidate is SliceEntry => Boolean(candidate));
-                return (
-                  <div key={entry.slice.specPath} className="tl-i">
-                    <span className="tl-m">{entry.n}</span>
-                    <span className="tl-h">
-                      <b>{entry.slice.title}</b>
-                      <span className="rl-muted">{deps.length ? `← ${deps.map((dep) => dep.n).join(', ')}` : '· ready'}</span>
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          </Disclosure>
-        </div>
-      ) : null}
+      {children}
       <div>
         <Disclosure label="More details">
           <KeyValue rows={details} />

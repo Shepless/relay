@@ -73,7 +73,7 @@ suite('Spatial Focus kit primitives, responsive desktop/mobile frame, and Esc la
     }
   });
 
-  test('Slice and Milestone drawers (slice-and-milestone-drawers): SlicePage header hierarchy, More details toggle, MilestonePage Dependency graph & Release box, and mobile footer portal', async () => {
+  test('Slice and Milestone drawers (slice-and-milestone-drawers): SlicePage header hierarchy, More details toggle, MilestonePage Release box and More details (no Dependency graph), and mobile footer portal', async () => {
     const dom = createSpatialDom(1440, 900);
     registerHostAdapter({ kind: 'web', platformLabel: 'this server', capabilities: buildCapabilities('web'), isStandaloneApp: true });
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -131,7 +131,7 @@ suite('Spatial Focus kit primitives, responsive desktop/mobile frame, and Esc la
       const depsDisc = dom.container.findAll((n) => n.className === 'k-disc' && n.textContent.includes('Dependency graph'))[0];
       assert.equal(depsDisc, undefined, 'no Dependency graph on SlicePage');
 
-      // MilestonePage: ReleaseBox teal card + closed Dependency graph & More details disclosures open on click
+      // MilestonePage (the Roadmap's pane): ReleaseBox teal card + a closed More details disclosure that opens on click; no Dependency graph
       const relMilestone = milestone({
         slices: slices.map((one, idx) => ({ ...one, ...(idx === 1 ? { needs: [slices[0].specPath] } : {}), record: record('done') as never })),
         record: { branch: 'milestone/v1', baseBranch: 'main', state: 'done', reason: null, mergeCommit: 'abc1234', mergedAt: NOW - 5 * MIN },
@@ -144,7 +144,6 @@ suite('Spatial Focus kit primitives, responsive desktop/mobile frame, and Esc la
             entries={entriesOf(plan(relMilestone))}
             actions={{ planMilestone: noop, openChat: noop, build: noop } as never}
             more={{ retry: noop, retryMilestone: noop, commitFirst: noop, release: noop, notYetRelease: noop } as never}
-            onSlice={noop}
             now={NOW}
           />,
         );
@@ -154,14 +153,13 @@ suite('Spatial Focus kit primitives, responsive desktop/mobile frame, and Esc la
       assert.ok(dom.container.querySelector('.k-chip-release'), 'Milestone standing uses .k-chip-release');
       const mDepsDisc = dom.container.findAll((n) => n.className === 'k-disc' && n.textContent.includes('Dependency graph'))[0];
       const mMoreDisc = dom.container.findAll((n) => n.className === 'k-disc' && n.textContent.includes('More details'))[0];
-      assert.ok(mDepsDisc && mMoreDisc, 'MilestonePage renders Dependency graph and More details disclosures');
+      assert.equal(mDepsDisc, undefined, 'no Dependency graph on MilestonePage: the Roadmap shows its items');
+      assert.ok(mMoreDisc, 'MilestonePage renders a More details disclosure');
       assert.equal(mMoreDisc.getAttribute('aria-expanded'), 'false', 'Milestone More details starts closed');
       await act(async () => {
-        click(mDepsDisc);
         click(mMoreDisc);
         await flush();
       });
-      assert.equal(mDepsDisc.getAttribute('aria-expanded'), 'true', 'Dependency graph opens on click');
       assert.equal(mMoreDisc.getAttribute('aria-expanded'), 'true', 'Milestone More details opens on click');
       assert.ok(dom.container.textContent.includes('milestone/v1'), 'Milestone branch revealed inside More details');
 

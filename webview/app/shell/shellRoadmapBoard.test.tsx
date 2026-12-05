@@ -11,7 +11,10 @@ import { MilestoneBox, mapLayout, openedOn, readingAt } from './Roadmap';
 import { crosses, mapRoutes, pathOf } from './mapRoutes';
 import { ActionCards, homeActions } from './Home';
 import { MilestonePage } from './Sections';
-import { SliceCard, type SliceActions, SlicePage } from './Slices';
+import { commandsOf } from './Shell';
+import { routeFromOpen } from './shellSections';
+import type { RelayRoute } from './routes';
+import { SliceCard, SliceItem, type SliceActions, SlicePage } from './Slices';
 import { startAllOf, milestoneLine, actionOf, boardColumnOf, boardMove, tagOf, entriesOf, standingOf } from './model';
 import { noop, MIN, NOW, record, slice, slices, milestone, plan, entries, entry, sliceAct, bridge } from './shellTestKit';
 
@@ -34,20 +37,22 @@ suite('The full layout: the Roadmap as a list, and a milestone\'s page', () => {
     assert.match(opened, /aria-expanded="true".*codicon-chevron-down.*rm-slice rm-done.*Each slice is merged into <code>main<\/code> by itself/);
   });
 
-  test('a milestone\'s page: what it is, how far, the one step asked of the owner, and its slices', () => {
-    const page = (m: PlanMilestone, rows = entries) => renderToStaticMarkup(<MilestonePage milestone={m} entries={rows} actions={noopPlan} more={more} onSlice={noop} now={NOW} />);
+  test('a milestone\'s page: what it is, how far, the one step asked of the owner, and the Roadmap\'s items for it', () => {
+    const page = (m: PlanMilestone, rows = entries) => renderToStaticMarkup(<MilestonePage milestone={m} entries={rows} actions={noopPlan} more={more} now={NOW}><div className="the-items" /></MilestonePage>);
     const open = page(milestone({ summary: ['The scrapbook and the queue.'] }));
-    assert.match(open, /<h1 class="k-page-title">Milestone · v1<\/h1>.*>Delete<\/button>.*<span class="k-hint">v1<\/span><span class="k-chip k-chip-accent k-chip-work">Being built<\/span>.*<h1 class="k-heading">Foundation<\/h1><p class="k-lede">The scrapbook and the queue\.<\/p>/);
+    // (a pane of the Roadmap: no page title of its own)
+    assert.doesNotMatch(open, /k-page-title/);
+    assert.match(open, />Delete<\/button>.*<span class="k-hint">v1<\/span><span class="k-chip k-chip-accent k-chip-work">Being built<\/span>.*<h1 class="k-heading">Foundation<\/h1><p class="k-lede">The scrapbook and the queue\.<\/p>/);
     assert.match(open, /<div class="k-meter ms-meter"><span class="k-bar" role="img" aria-label="1 of 8 merged" title="1 of 8 merged"><i style="width:13%"><\/i><\/span><span>1 of 8 merged<\/span><\/div>/);
-    // (Approach B: its slices are hairline rows on the page, never cards in a card)
-    assert.match(open, /<div class="k-label"><span>Slices<\/span><\/div><div class="ms-slices"><button type="button" class="rl-item rl-item-slice/);
-    assert.match(open, /class="k-disc" aria-expanded="false">.*More details/);
-    assert.equal((open.match(/class="rl-item rl-item-slice/g) ?? []).length, 8, 'each of its slices, to open');
+    // (its slices are the Roadmap's items, given in: no Slices list or Dependency graph of its own)
+    assert.match(open, /<div class="the-items"><\/div><div><button type="button" class="k-disc" aria-expanded="false">.*More details/);
+    assert.doesNotMatch(open, /ms-slices|Dependency graph/);
     // What can be built now is offered in the top bar
     assert.match(open, /<footer class="editor-actions">.*<button type="button" class="k-btn k-btn-primary"[^>]*>Build slice 04<\/button><\/footer>/);
     assert.doesNotMatch(page(milestone({ ready: [] })), /Build slice/);
     // How each stands is said the same way there: done, failed, at work, planned, or with no plan yet
-    assert.deepEqual([...open.matchAll(/class="rl-item rl-item-slice rl-is-(\w+)" title="(.*?): /g)].map((m) => `${m[1]}:${m[2]}`), ['done:Done', 'work:Merging', 'bad:Failed', 'quiet:Planned', 'quiet:Planned', 'quiet:Planned', 'work:Building', 'quiet:Planned']);
+    const rows = renderToStaticMarkup(<>{entries.map((one) => <SliceItem key={one.slice.specPath} entry={one} onPick={noop} now={NOW} />)}</>);
+    assert.deepEqual([...rows.matchAll(/class="rl-item rl-item-slice rl-is-(\w+)" title="(.*?): /g)].map((m) => `${m[1]}:${m[2]}`), ['done:Done', 'work:Merging', 'bad:Failed', 'quiet:Planned', 'quiet:Planned', 'quiet:Planned', 'work:Building', 'quiet:Planned']);
     assert.deepEqual([standingOf({ ...entry('04'), slice: { ...slices[3], hasSpec: false } }), standingOf({ ...entry('05'), slice: { ...slices[4], status: 'drifted' } }), standingOf({ ...entry('07'), phase: 'test' }), standingOf({ ...entry('07'), phase: 'review' })], [{ word: 'No plan yet', tone: 'quiet' }, { word: 'Planned', tone: 'quiet' }, { word: 'Testing', tone: 'work' }, { word: 'Check', tone: 'work' }]);
     const waiting = page(milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'failed', reason: 'commit first: your uncommitted changes to notes.txt are in the way', mergeCommit: null, mergedAt: null, failure: { owner: 'commit', branch: null, again: 'Merges it again.', output: null, tried: [] } } }));
     assert.match(waiting, /<span class="k-chip k-chip-accent k-chip-bad">Not merged<\/span>.*Waiting on you.*<h3>Commit first: your uncommitted changes to notes\.txt are in the way\.<\/h3>.*>Commit and carry on<\/button>/);
@@ -60,6 +65,21 @@ suite('The full layout: the Roadmap as a list, and a milestone\'s page', () => {
     assert.match(unplanned, />Delete<\/button>.*Review plan<\/button><button type="button" class="k-btn k-btn-primary">Plan its slices<\/button><\/footer>.*<h3>Not broken into slices yet<\/h3>/);
     assert.doesNotMatch(unplanned, /Slices done|Its slices/);
     assert.match(page(milestone({ slices: [], planning: 's1', record: null }), []), />Open its chat<\/button><\/footer>.*Being broken into slices now/);
+  });
+
+  test('⌘K lists each unfinished milestone and opens it on the Roadmap; a finished one is not offered', () => {
+    const allDone = slices.map((one) => ({ ...one, record: record('done') as never }));
+    const done = milestone({ id: 'v0', tag: 'v0', title: 'Done already', slices: allDone, record: { branch: 'milestone/v0', baseBranch: 'main', state: 'done', reason: null, mergeCommit: 'abc1234', mergedAt: 1 } });
+    const went: RelayRoute[] = [];
+    const commands = commandsOf({ entries: [...entries, ...entriesOf(plan(done))], milestones: [milestone(), done], chats: [], projectId: 'p1', go: (route) => went.push(route), full: noop, narrow: false, inApp: true });
+    const opens = commands.filter((command) => command.label.startsWith('Milestone '));
+    assert.deepEqual(opens.map((command) => command.label), ['Milestone v1: Foundation']);
+    opens[0].run();
+    assert.deepEqual(went, [{ kind: 'project', projectId: 'p1', section: 'roadmap', milestone: 'v1' }]);
+  });
+
+  test('an old open string for a milestone is the Roadmap at it, not a drawer', () => {
+    assert.deepEqual(routeFromOpen('milestone/M1', 'p1'), { kind: 'project', projectId: 'p1', section: 'roadmap', milestone: 'M1' });
   });
 });
 
@@ -368,7 +388,7 @@ suite('Release is the last step, and pull requests (docs/plans/relay-core.md, ru
   });
 
   test('the milestone\'s page: Ready to release with what will run, its notes and Release; "Not yet" keeps it there, quietly; Released says its version and when', () => {
-    const page = (m: PlanMilestone) => renderToStaticMarkup(<MilestonePage milestone={m} entries={entriesOf(plan(m))} actions={{ planMilestone: noop, openChat: noop, build: noop } as never} more={more} onSlice={noop} now={NOW} />);
+    const page = (m: PlanMilestone) => renderToStaticMarkup(<MilestonePage milestone={m} entries={entriesOf(plan(m))} actions={{ planMilestone: noop, openChat: noop, build: noop } as never} more={more} now={NOW} />);
     assert.match(page(finished()), /<span class="k-chip k-chip-accent k-chip-release">Ready to release<\/span>.*<section class="k-box k-box-release" aria-label="Its release"><h3>Ready to release<\/h3><p class="rl-muted">Runs npm run release in the project&#x27;s folder\. It can push to GitHub\.<\/p><details class="k-fold"><summary><b>Release notes<\/b><\/summary>.*<\/details><div class="k-line"><button type="button" class="k-btn k-btn-primary">Release<\/button><button type="button" class="k-btn">Not yet<\/button><\/div><\/section>/);
     const quiet = page(finished({ notYet: true }));
     assert.match(quiet, /<section class="k-box" aria-label="Its release"><h3>Ready to release<\/h3>.*<button type="button" class="k-btn k-btn-primary">Release<\/button><\/div><\/section>/);
@@ -385,7 +405,7 @@ suite('Release is the last step, and pull requests (docs/plans/relay-core.md, ru
     assert.deepEqual(calls.splice(0), ['fix v1', 'not yet v1']);
     // Safe to try again (or not known): trying again is offered, by name
     assert.deepEqual(cards(finished({ state: 'failed', found: 'The network dropped.', safe: true }))[0].buttons.map((button) => button.label), ['Try the release again', 'Ask Lead to fix the release', 'Not yet']);
-    const html = renderToStaticMarkup(<ActionCards actions={[card]} />) + renderToStaticMarkup(<MilestonePage milestone={failed} entries={entriesOf(plan(failed))} actions={{ planMilestone: noop, openChat: noop, build: noop } as never} more={more} onSlice={noop} now={NOW} />);
+    const html = renderToStaticMarkup(<ActionCards actions={[card]} />) + renderToStaticMarkup(<MilestonePage milestone={failed} entries={entriesOf(plan(failed))} actions={{ planMilestone: noop, openChat: noop, build: noop } as never} more={more} now={NOW} />);
     assert.match(html, /<span class="k-actpill k-act-release">Release failed<\/span>/);
     assert.match(html, /<section class="k-box k-box-bad" aria-label="Its release"><h3>The release failed<\/h3><p>The remote refused the push: this computer is not signed in\.<\/p><p class="rl-muted">The tag v1\.4\.0 was made here, but is not on GitHub\.<\/p><details class="k-fold"><summary><b>The output<\/b>.*<pre class="rl-out">remote: Permission denied<\/pre><\/details><div class="k-line"><button type="button" class="k-btn k-btn-primary">Ask Lead to fix the release<\/button><\/div><\/section>/);
     assert.doesNotMatch(html, />Retry<|>Try again</);

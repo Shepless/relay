@@ -73,7 +73,7 @@ suite('The full layout: getting around', () => {
     assert.deepEqual(routeFromOpen(undefined, undefined, true), { kind: 'all' });
     assert.deepEqual(routeFromOpen('product/how', 'p1'), { kind: 'project', projectId: 'p1', section: 'preview', preview: { page: 'how' } });
     assert.deepEqual(routeFromOpen('chat/s1', 'p1'), { kind: 'project', projectId: 'p1', section: 'chat', sessionId: 's1' });
-    assert.deepEqual(routeFromOpen('milestone/M1', 'p1'), { kind: 'project', projectId: 'p1', section: 'roadmap', drawer: { kind: 'milestone', id: 'M1' } });
+    assert.deepEqual(routeFromOpen('milestone/M1', 'p1'), { kind: 'project', projectId: 'p1', section: 'roadmap', milestone: 'M1' });
     assert.deepEqual(routeFromOpen('slice/changes/.relay/M1/01.md', 'p1'), {
       kind: 'project',
       projectId: 'p1',

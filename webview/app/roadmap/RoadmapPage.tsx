@@ -110,7 +110,7 @@ function MilestonesTab({ projectId, milestoneId, milestones, entries, selectedSl
     >
       {drawn ? (
         <div className="rp-milestone">
-          <MilestonePage pane milestone={drawn} entries={entries.filter((entry) => entry.milestone.id === drawn.id)} actions={actions} more={more} onSlice={onSlice}>
+          <MilestonePage milestone={drawn} entries={entries.filter((entry) => entry.milestone.id === drawn.id)} actions={actions} more={more}>
             <MilestoneItems milestone={drawn} entries={entries} view={view} onView={setView} selected={selectedSlice ? { kind: 'slice', specPath: selectedSlice } : undefined} onSlice={onSlice} />
           </MilestonePage>
         </div>

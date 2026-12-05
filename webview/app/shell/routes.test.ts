@@ -100,10 +100,12 @@ suite('Shell URL codec (routes.ts)', () => {
       expectRoundTrip(route, expected);
     }
 
-    expectRoundTrip(
-      { kind: 'project', projectId: 'p1', section: 'roadmap', drawer: { kind: 'milestone', id: 'M5' } },
-      '/p/p1/roadmap?milestone=M5',
-    );
+    // (an old `?milestone=` link, on any project page, reads as the Roadmap at that milestone)
+    assert.deepEqual(routeFromLocation('/p/p1/roadmap?milestone=M5'), { kind: 'project', projectId: 'p1', section: 'roadmap', milestone: 'M5' });
+    assert.deepEqual(routeFromLocation('/p/p1/git?milestone=M5&slice=a.md'), {
+      kind: 'project', projectId: 'p1', section: 'roadmap', milestone: 'M5', drawer: { kind: 'slice', specPath: 'a.md', tab: 'overview' },
+    });
+    assert.equal(urlForRoute(routeFromLocation('/p/p1?milestone=M5')), '/p/p1/roadmap/M5');
     expectRoundTrip(
       { kind: 'project', projectId: 'p1', section: 'lead', drawer: { kind: 'need', key: 'ask:123' } },
       '/p/p1?need=ask%3A123',
@@ -171,14 +173,14 @@ suite('Shell URL codec (routes.ts)', () => {
 
   test('drawer query helpers set, switch, and clear drawer params while preserving unrelated params', () => {
     const sliceDrawer: DrawerRoute = { kind: 'slice', specPath: 'M5/02.md', tab: 'steps' };
-    const milestoneDrawer: DrawerRoute = { kind: 'milestone', id: 'M5' };
+    const needDrawer: DrawerRoute = { kind: 'need', key: 'ask:1' };
 
     const s1 = withDrawerSearch('?foo=bar', sliceDrawer);
     assert.deepEqual(drawerFromSearch(s1), sliceDrawer);
     assert.equal(new URLSearchParams(s1).get('foo'), 'bar');
 
-    const s2 = withDrawerSearch(s1, milestoneDrawer);
-    assert.deepEqual(drawerFromSearch(s2), milestoneDrawer);
+    const s2 = withDrawerSearch(s1, needDrawer);
+    assert.deepEqual(drawerFromSearch(s2), needDrawer);
     assert.equal(new URLSearchParams(s2).get('slice'), null);
     assert.equal(new URLSearchParams(s2).get('tab'), null);
     assert.equal(new URLSearchParams(s2).get('foo'), 'bar');
@@ -193,8 +195,10 @@ suite('Shell URL codec (routes.ts)', () => {
     assert.equal(params.get('tab'), 'history');
 
     const base: RelayRoute = { kind: 'project', projectId: 'p1', section: 'lead' };
-    const opened = withDrawer(base, milestoneDrawer);
-    assert.deepEqual(opened.drawer, milestoneDrawer);
+    const opened = withDrawer(base, needDrawer);
+    assert.deepEqual(opened.drawer, needDrawer);
+    // (`milestone` is no drawer any more, but the old key is still cleared)
+    assert.equal(withoutDrawerSearch('?milestone=M5&foo=bar'), '?foo=bar');
     assert.deepEqual(withoutDrawer(opened), base);
   });
 
@@ -305,11 +309,11 @@ suite('Shell URL codec (routes.ts)', () => {
           kind: 'project',
           projectId: 'p1',
           section: 'roadmap',
-          drawer: { kind: 'milestone', id: 'M5' },
+          milestone: 'M5',
         },
         { projectName: 'App' },
       ),
-      'Milestone M5 · Roadmap · App · Relay',
+      'M5 · Roadmap · App · Relay',
     );
   });
 

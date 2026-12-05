@@ -93,7 +93,7 @@ export function routeFromOpen(open: string | undefined, projectId: string | unde
     return { kind: 'project', projectId, section: 'chat', sessionId: page };
   }
   if (head === 'milestone' && page) {
-    return { kind: 'project', projectId, section: 'roadmap', drawer: { kind: 'milestone', id: page } };
+    return { kind: 'project', projectId, section: 'roadmap', milestone: page };
   }
   if (head === 'slice' && page && rest.length > 0) {
     const tab = isSliceDrawerTab(page) ? page : 'overview';

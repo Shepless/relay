@@ -7,7 +7,6 @@ export type FileDrawerTab = 'file' | 'history';
 
 export type DrawerRoute =
   | { kind: 'slice'; specPath: string; tab: SliceDrawerTab }
-  | { kind: 'milestone'; id: string }
   | { kind: 'need'; key: string }
   | { kind: 'commit'; hash: string }
   | { kind: 'file'; path: string; line?: number; tab: FileDrawerTab }
@@ -15,6 +14,7 @@ export type DrawerRoute =
   | { kind: 'remove'; projectId?: string }
   | { kind: 'add' };
 
+/** (`milestone` is no drawer: an old `?milestone=` link opens the Roadmap at it, and the key is still cleared.) */
 export const DRAWER_QUERY_KEYS = ['slice', 'tab', 'milestone', 'need', 'q', 'commit', 'file', 'line', 'earlier', 'remove', 'add'] as const;
 
 export function isSliceDrawerTab(value: string | undefined | null): value is SliceDrawerTab {
@@ -35,7 +35,7 @@ export function isTruthyParam(value: string | null): value is string {
   return Boolean(value && value !== '0' && value !== 'false');
 }
 
-/** Extracts the active drawer/overlay state from query parameters (`slice`, `tab`, `milestone`, `need`/`q`, `commit`, `file`, `line`, `earlier`, `remove`, `add`). */
+/** Extracts the active drawer/overlay state from query parameters (`slice`, `tab`, `need`/`q`, `commit`, `file`, `line`, `earlier`, `remove`, `add`). */
 export function drawerFromSearch(search: string | URLSearchParams): DrawerRoute | undefined {
   const params = toSearchParams(search);
   const slice = params.get('slice');
@@ -43,10 +43,6 @@ export function drawerFromSearch(search: string | URLSearchParams): DrawerRoute 
     const rawTab = params.get('tab');
     const tab: SliceDrawerTab = isSliceDrawerTab(rawTab) ? rawTab : 'overview';
     return { kind: 'slice', specPath: slice, tab };
-  }
-  const milestone = params.get('milestone');
-  if (milestone) {
-    return { kind: 'milestone', id: milestone };
   }
   const need = params.get('need') ?? params.get('q');
   if (need) {
@@ -102,9 +98,6 @@ export function searchParamsForDrawer(
         params.set('tab', drawer.tab);
       }
       break;
-    case 'milestone':
-      params.set('milestone', drawer.id);
-      break;
     case 'need':
       params.set('need', drawer.key);
       break;
@@ -151,8 +144,6 @@ export function sameDrawerTarget(a: DrawerRoute, b: DrawerRoute): boolean {
   switch (a.kind) {
     case 'slice':
       return b.kind === 'slice' && a.specPath === b.specPath;
-    case 'milestone':
-      return b.kind === 'milestone' && a.id === b.id;
     case 'need':
       return b.kind === 'need' && a.key === b.key;
     case 'commit':

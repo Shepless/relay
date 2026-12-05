@@ -106,8 +106,6 @@ export function drawerLabelForTitle(drawer: DrawerRoute): string {
   switch (drawer.kind) {
     case 'slice':
       return drawer.specPath.split('/').pop() || 'Slice';
-    case 'milestone':
-      return `Milestone ${drawer.id}`;
     case 'need':
       return 'Needs You';
     case 'commit':

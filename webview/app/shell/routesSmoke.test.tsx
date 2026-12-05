@@ -49,7 +49,6 @@ const PAGES = [
 /** Every query-param overlay, opened over the page it belongs on, and the dialog it shows (by its label). */
 const OVERLAYS: { name: string; page: string; search: string; dialog: RegExp }[] = [
   { name: 'slice', page: `/p/${PROJECT}/roadmap`, search: `?slice=${encodeURIComponent(SLICE)}`, dialog: /^Slice/ },
-  { name: 'milestone', page: `/p/${PROJECT}/roadmap`, search: '?milestone=v1', dialog: /^Milestone/ },
   { name: 'commit', page: `/p/${PROJECT}/git`, search: '?commit=3f2a91c', dialog: /^Commit/ },
   { name: 'file', page: `/p/${PROJECT}/board`, search: '?file=src%2Fa.ts', dialog: /a\.ts|File/ },
   { name: 'earlier', page: `/p/${PROJECT}/board`, search: '?earlier=1', dialog: /^Earlier chats$/ },

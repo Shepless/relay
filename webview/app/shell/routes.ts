@@ -198,7 +198,9 @@ export function routeFromLocation(input: string | LocationLike): RelayRoute {
     } else if (head === 'p' && rawSegments.length >= 2) {
       const projectId = safeDecode(rawSegments[1]);
       if (isValidSegment(projectId)) {
-        base = decodeProject(projectId, rawSegments.slice(2));
+        // (an old `?milestone=<id>` link, from when a milestone opened in a drawer, is the Roadmap at that milestone)
+        const milestone = new URLSearchParams(search).get('milestone');
+        base = milestone && isValidSegment(milestone) ? { kind: 'project', projectId, section: 'roadmap', milestone } : decodeProject(projectId, rawSegments.slice(2));
       } else {
         return { kind: 'root' };
       }

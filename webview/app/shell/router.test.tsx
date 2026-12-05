@@ -483,7 +483,7 @@ function makePlan(): Plan {
   };
 }
 
-function createShellBridge(opts: { projectId?: string; drafts?: Record<string, string>; dashboard?: unknown; fileHistory?: unknown[]; onHost?: (name: HostRequestName, params: unknown) => void } = {}) {
+function createShellBridge(opts: { projectId?: string; drafts?: Record<string, string>; dashboard?: unknown; fileHistory?: unknown[]; /** Lead's chat holds a reply that touched milestone M5 (a link under it). */ reply?: boolean; onHost?: (name: HostRequestName, params: unknown) => void } = {}) {
   const serverDrafts = new Map<string, string>(Object.entries(opts.drafts ?? {}));
   const samplePlan = makePlan();
   if (opts.dashboard) {
@@ -541,8 +541,14 @@ function createShellBridge(opts: { projectId?: string; drafts?: Record<string, s
           ok: true,
           value: {
             session: { id: sid, agentName: 'Lead', runnerKind: 'claude', runnerSessionId: 'r-1', worktreeId: null, parentSessionId: null, dispatchId: null, state: 'idle', cwd: '/work/demo', runner: null, baseTree: null, createdAt: NOW, updatedAt: NOW, doneAt: null },
-            turns: [],
-            items: [],
+            turns: opts.reply ? [{ id: 't1', sessionId: sid, ordinal: 1, source: 'user', state: 'ended', stopReason: null, createdAt: NOW, startedAt: NOW, endedAt: NOW, treeBefore: null, treeAfter: null }] : [],
+            items: opts.reply
+              ? [
+                  { kind: 'user_message', payload: { text: 'plan M5' } },
+                  { kind: 'assistant_message', payload: { text: 'M5 is planned.' } },
+                  { kind: 'notice', payload: { noticeKind: 'touched', touched: [{ kind: 'milestone', id: 'M5' }] } },
+                ].map((one, at) => ({ sessionId: sid, itemId: `i${at + 1}`, turnId: 't1', ordinal: at + 1, revision: 1, hidden: false, createdAt: NOW, updatedAt: NOW, ...one }))
+              : [],
             draft: serverDrafts.get(sid) ?? '',
             nextBefore: null,
           },
@@ -1028,6 +1034,43 @@ suite('Shell React Router navigation, rail reorganization, drawers, and fallback
     assert.equal(probe.current.path, '/p/proj-1/board');
     assert.equal(probe.current.type, 'REPLACE');
 
+    // An old `?milestone=` link, on any project page, becomes the Roadmap at that milestone via replace (no drawer)
+    await act(async () => {
+      probe.current.go('/p/proj-1/git?milestone=M5');
+      await flushMicrotasks();
+    });
+    assert.equal(probe.current.path, '/p/proj-1/roadmap/M5');
+    assert.equal(probe.current.type, 'REPLACE');
+    assert.equal(container.findAll((n) => n.getAttribute('role') === 'dialog' && n.getAttribute('aria-label') === 'Milestone')[0], undefined, 'no milestone drawer');
+
+    // A milestone no longer in the plan shows the default one, via replace
+    await act(async () => {
+      probe.current.go('/p/proj-1/roadmap/M99');
+      await flushMicrotasks();
+    });
+    assert.equal(probe.current.path, '/p/proj-1/roadmap');
+    assert.equal(probe.current.type, 'REPLACE');
+
+    // The Lead strip's milestone opens it on the Roadmap
+    await act(async () => {
+      probe.current.go('/p/proj-1');
+      await flushMicrotasks();
+    });
+    const moreOnLead = container.findAll((n) => n.className === 'k-disc' && n.textContent.includes('Open more'))[0];
+    assert.ok(moreOnLead, 'the Lead strip has Open more…');
+    await act(async () => {
+      click(moreOnLead);
+      await flushMicrotasks();
+    });
+    const stripMilestone = container.findAll((n) => n.className === 'k-st-ms')[0];
+    assert.ok(stripMilestone, 'the Lead strip lists M5');
+    await act(async () => {
+      click(stripMilestone);
+      await flushMicrotasks();
+    });
+    assert.equal(probe.current.path, '/p/proj-1/roadmap/M5');
+    assert.equal(probe.current.type, 'PUSH');
+
     // Missing agent falls back via replace to /agents
     await act(async () => {
       probe.current.go('/agents/GhostAgent');
@@ -1129,6 +1172,32 @@ suite('Shell React Router navigation, rail reorganization, drawers, and fallback
     assert.equal(probe.current.path, '/p/proj-1');
     assert.equal(probe.current.type, 'REPLACE');
     assert.ok(switchCalls.some(([to, , opts]) => to === 'proj-1' && opts?.history === false));
+  });
+
+  test('a reply link to a milestone opens it on the Roadmap, not in a drawer', async () => {
+    const { bridge, projectsPayload } = createShellBridge({ reply: true });
+    installProjects(projectsPayload);
+    const probe: { current: any } = { current: null };
+    const Probe = createProbe(probe);
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={['/p/proj-1']}>
+          <Probe />
+          <RelayRoot bridge={bridge} projectId="proj-1" />
+        </MemoryRouter>,
+      );
+      await flushMicrotasks();
+      await flushMicrotasks();
+    });
+    const link = container.findAll((n) => n.tagName === 'A' && n.className.includes('c-chip') && n.textContent.includes('Web Navigation'))[0];
+    assert.ok(link, 'the reply has a link to the milestone');
+    await act(async () => {
+      click(link);
+      await flushMicrotasks();
+    });
+    assert.equal(probe.current.path, '/p/proj-1/roadmap/M5');
+    assert.equal(probe.current.type, 'PUSH');
+    assert.equal(container.findAll((n) => n.getAttribute('role') === 'dialog').length, 0, 'no drawer');
   });
 
   test('Needs you question cards open ?need= drawer with single SlideOver and close on Browser Back; FileModal tab syncs ?file=&tab=history via replace', async () => {

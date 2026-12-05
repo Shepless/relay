@@ -23,7 +23,7 @@ import type { ProductService } from '../../../src/shared/contracts/product';
 import { SubPage, SubsList } from '../next/SubsDrawer';
 import { useTeam } from '../team/TeamTab';
 import { ClockProvider } from '../ui';
-import { AgentList, AgentSide, CommitSide, EarlierChats, FileModal, GlobalSettingsSection, GitSection, MilestonePage, ProjectSettingsSection, Suggestions, TopicList, topicStanding } from './Sections';
+import { AgentList, AgentSide, CommitSide, EarlierChats, FileModal, GlobalSettingsSection, GitSection, ProjectSettingsSection, Suggestions, TopicList, topicStanding } from './Sections';
 import { NeedPage, Num, SliceCard, SlicePage, useSlice, type SliceActions } from './Slices';
 import { About, Hint, PaneBar, SlideOver, Spinner, openDetail, type DetailTarget } from '../kit';
 import type { BoardOutcome } from './Board';
@@ -64,7 +64,7 @@ const RoadmapPage = lazy(() => import(/* webpackChunkName: "roadmap" */ '../road
 const AddProjectModal = lazy(() => import(/* webpackChunkName: "add-project-modal" */ './AddProjectModal').then((m) => ({ default: m.AddProjectModal })));
 const HostTerminalPage = lazy(() => import(/* webpackChunkName: "host-terminal" */ './HostTerminal').then((m) => ({ default: m.HostTerminalPage })));
 import { agentsAsking, chatsAtWork, needsCount, needsOf } from '../../../src/shared/needs';
-import { chatRows, deletedSaid, entriesOf, listedKeys, milestoneByRef, oldChats, replyLinkSaid, tagOf, worksOn, type SliceEntry } from './model';
+import { chatRows, deletedSaid, entriesOf, listedKeys, milestoneByRef, milestoneDone, oldChats, replyLinkSaid, tagOf, worksOn, type SliceEntry } from './model';
 import type { ReplyLink } from '../../../src/shared/touched';
 import type { LinkShown } from '../chat/Exchange';
 
@@ -72,7 +72,7 @@ import { CANVASED, EVERY_PROJECT, GLOBAL_SECTIONS, HOME_ACROSS, LISTED, NARROW_P
 import { ICONS, RailButton } from './shellIcons';
 export { CANVASED, EVERY_PROJECT, GLOBAL_SECTIONS, HOME_ACROSS, LISTED, NARROW_PX, PROJECT_SECTIONS, SECTIONS, SHOWS_MODELS, SIDE_PX, routeFromOpen, type Section };
 /** The drawer's name, by what it shows. */
-const DETAIL_LABEL: Record<Exclude<DrawerRoute, { kind: 'file' | 'earlier' | 'remove' | 'add' }>['kind'], string> = { slice: 'Slice', milestone: 'Milestone', need: 'Needs you', commit: 'Commit' };
+const DETAIL_LABEL: Record<Exclude<DrawerRoute, { kind: 'file' | 'earlier' | 'remove' | 'add' }>['kind'], string> = { slice: 'Slice', need: 'Needs you', commit: 'Commit' };
 
 const LAST_PROJECT_KEY = 'relay.lastProjectId';
 const RAIL_WIDE_KEY = 'relay.railWide';
@@ -346,6 +346,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     [navigateToRoute],
   );
 
+  const openMilestone = useCallback((id: string) => navigateToRoute({ kind: 'project', projectId: navRef.current.activeProjectId ?? 'default', section: 'roadmap', milestone: id }), [navigateToRoute]);
   const closeDrawer = useCallback(() => {
     navigateToRoute(withoutDrawer(navRef.current.route));
   }, [navigateToRoute]);
@@ -543,7 +544,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
           if (next.kind === 'slice') {
             openDrawer({ kind: 'slice', specPath: next.specPath, tab: next.tab ?? 'overview' });
           } else if (next.kind === 'milestone') {
-            openDrawer({ kind: 'milestone', id: next.id });
+            openMilestone(next.id);
           } else if (next.kind === 'job') {
             if (pid) {
               navigateToRoute({ kind: 'project', projectId: pid, section: 'job', runId: next.runId });
@@ -556,7 +557,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         },
         viewer: (file) => openFileDrawer(file.path, { cwd: file.cwd, line: file.line, sessionId: file.sessionId }),
       }),
-    [openDrawer, openFileDrawer, navigateToRoute],
+    [openDrawer, openFileDrawer, openMilestone, navigateToRoute],
   );
 
   useEffect(() => {
@@ -685,10 +686,10 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         dashboard,
         act,
         roadmap,
-        (id) => openDrawer({ kind: 'milestone', id }),
+        openMilestone,
         { entries: planned, needs },
       ),
-    [plan.plan, dashboard, act, roadmap, openDrawer, planned, needs],
+    [plan.plan, dashboard, act, roadmap, openMilestone, planned, needs],
   );
   const drawn = listedKeys(entries, others).sort().join('\n');
   useEffect(() => {
@@ -763,7 +764,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
 
     // Canonicalize non-canonical pathnames (e.g. `/settings` -> `/settings/general`, `/p/p1/bogus` -> `/p/p1`)
     const canonicalBase = baseUrlForRoute(route);
-    if (location.pathname !== canonicalBase) {
+    if (location.pathname !== canonicalBase || searchParams.has('milestone')) {
       const preservedSearch = route.drawer ? withDrawerSearch(searchParams, route.drawer) : withDrawerSearch(searchParams, null);
       navigate(`${canonicalBase}${preservedSearch}`, { replace: true });
       return;
@@ -788,10 +789,6 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         replaceWith(withoutDrawer(route));
         return;
       }
-      if (drawer.kind === 'milestone' && plan.plan && !plan.plan.milestones.some((m) => m.id === drawer.id)) {
-        replaceWith(withoutDrawer(route));
-        return;
-      }
       if (drawer.kind === 'need' && route.kind !== 'all' && plan.plan && dashboard) {
         const needKey = drawer.key;
         const exists =
@@ -806,6 +803,10 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
 
     // Invalid/deleted sub-route fallbacks
     if (route.kind === 'project') {
+      if (route.section === 'roadmap' && route.milestone && plan.plan && !plan.plan.milestones.some((m) => m.id === route.milestone)) {
+        replaceWith({ kind: 'project', projectId: route.projectId, section: 'roadmap', drawer: route.drawer });
+        return;
+      }
       if (route.section === 'chat') {
         if (ownChat.current && route.sessionId === ownChat.current) {
           replaceWith({ kind: 'project', projectId: route.projectId, section: 'lead', drawer: route.drawer });
@@ -915,7 +916,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
           const matched = entries.find((entry) => replyLinkSaid(link, milestonesNow ?? [], [entry]))?.slice.specPath ?? link.specPath;
           openDrawer({ kind: 'slice', specPath: matched, tab: 'overview' });
         } else if (link.to === 'milestone' || link.to === 'release') {
-          openDrawer({ kind: 'milestone', id: milestoneId });
+          openMilestone(milestoneId);
         } else if (link.to === 'topic') {
           if (activeProjectId) {
             navigateToRoute({ kind: 'project', projectId: activeProjectId, section: 'knowledge', knowledge: { view: 'topic', name: link.name } });
@@ -930,7 +931,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       };
       return { ...said, open };
     },
-    [entries, milestonesNow, activeProjectId, openDrawer, navigateToRoute, navigateToSection],
+    [entries, milestonesNow, activeProjectId, openDrawer, openMilestone, navigateToRoute, navigateToSection],
   );
 
   const inside = useMemo(
@@ -1085,7 +1086,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     }
     if (owner?.startsWith('milestone:')) {
       const milestone = milestones.find((candidate) => candidate.id === owner.slice('milestone:'.length));
-      return milestone ? { label: `Open its milestone: ${milestone.title}`, open: () => openDrawer({ kind: 'milestone', id: milestone.id }) } : undefined;
+      return milestone ? { label: `Open its milestone: ${milestone.title}`, open: () => openMilestone(milestone.id) } : undefined;
     }
     return undefined;
   };
@@ -1118,7 +1119,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     }
   }, [isProject, route.kind === 'project' ? route.section : route.kind, adding?.stage]);
 
-  // Canvased routes: AllHome, Lead, Roadmap, Board; SlideOver drawer opens over any route when ?slice=, ?milestone=, ?need=, ?commit= (or legacy /git/:sha) is set
+  // Canvased routes: AllHome, Lead, Roadmap, Board; SlideOver drawer opens over any route when ?slice=, ?need=, ?commit= (or legacy /git/:sha) is set
   const canvased = route.kind === 'all' || (isProject && CANVASED.includes(activeSection) && !isOver);
   const panelOf =
     route.drawer &&
@@ -1195,7 +1196,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         onEarlier={openEarlier}
         onSlice={(specPath) => openDrawer({ kind: 'slice', specPath, tab: 'overview' })}
         onChat={showChat}
-        onMilestone={(id) => navigateToRoute({ kind: 'project', projectId: pid, section: 'roadmap', drawer: { kind: 'milestone', id } })}
+        onMilestone={openMilestone}
         onRoadmap={() => navigateToRoute({ kind: 'project', projectId: pid, section: 'roadmap' })}
         onBoard={() => navigateToRoute({ kind: 'project', projectId: pid, section: 'board' })}
         onRun={() => navigateToRoute({ kind: 'project', projectId: pid, section: 'preview', preview: { page: 'overview' } })}
@@ -1411,7 +1412,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     }
   };
 
-  // Drawer body for URL-driven ?slice=..., ?milestone=..., ?need=..., ?commit=... (and legacy /git/:sha) SlideOver drawers
+  // Drawer body for URL-driven ?slice=..., ?need=..., ?commit=... (and legacy /git/:sha) SlideOver drawers
   const drawerBody = ((): ReactNode => {
     const drawer = effectivePanel;
     if (!drawer) {
@@ -1440,20 +1441,6 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         />
       ) : (
         <p className="rl-muted rl-mid">This slice is no longer in the plan.</p>
-      );
-    }
-    if (drawer.kind === 'milestone') {
-      const milestone = plan.plan?.milestones.find((candidate) => candidate.id === drawer.id);
-      return milestone ? (
-        <MilestonePage
-          milestone={milestone}
-          entries={entries.filter((entry) => entry.milestone.id === milestone.id)}
-          actions={planActions}
-          more={roadmap}
-          onSlice={(specPath) => openDrawer({ kind: 'slice', specPath, tab: 'overview' })}
-        />
-      ) : (
-        <p className="rl-muted rl-mid">This milestone is no longer in the plan.</p>
       );
     }
     const needRow = others.find((candidate) => candidate.key === drawer.key);
@@ -1498,6 +1485,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     () =>
       commandsOf({
         entries: inAllMode ? [] : entries,
+        milestones: inAllMode ? [] : (plan.plan?.milestones ?? []),
         chats: inAllMode ? [] : chats,
         projectId: activeProjectId,
         go: navigateToRoute,
@@ -1506,7 +1494,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         inApp: isInApp,
         sections: inAllMode ? EVERY_PROJECT : undefined,
       }),
-    [inAllMode, entries, chats, activeProjectId, navigateToRoute, narrow, isInApp],
+    [inAllMode, entries, plan.plan, chats, activeProjectId, navigateToRoute, narrow, isInApp],
   );
 
   // Top project rail buttons (Lead, App Preview, Roadmap, Board, Knowledge, Git, Project Settings — or Home in /all)
@@ -1755,7 +1743,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       ) : null}
       {effectivePanel ? (
         <SlideOver
-          key={effectivePanel.kind === 'slice' ? effectivePanel.specPath : effectivePanel.kind === 'milestone' ? effectivePanel.id : effectivePanel.kind === 'commit' ? effectivePanel.hash : effectivePanel.key}
+          key={effectivePanel.kind === 'slice' ? effectivePanel.specPath : effectivePanel.kind === 'commit' ? effectivePanel.hash : effectivePanel.key}
           label={DETAIL_LABEL[effectivePanel.kind]}
           auto={effectivePanel.kind === 'commit'}
           footActions={narrow}
@@ -2400,12 +2388,13 @@ export function moveOutcome(answer: { ok: boolean; value?: unknown }, queued = f
 /** What the command bar offers: the slices and earlier chats to open, then where to go. */
 export function commandsOf(input: {
   entries: SliceEntry[];
+  milestones?: readonly SliceEntry['milestone'][];
   chats: { id: string; title: string }[];
   projectId?: string;
   go(route: RelayRoute): void;
   full(): void;
   narrow: boolean;
-  /** Running in the standalone Relay app: hide VS Code collapse/full-view command. */
+  /** Running in the standalone Relay app: hide VS Code collapse/full-view command. (`milestones`: each unfinished one is offered.) */
   inApp?: boolean;
   /** Only these sections (every project together: not one project's). */
   sections?: Section[];
@@ -2429,6 +2418,7 @@ export function commandsOf(input: {
             drawer: { kind: 'slice', specPath: entry.slice.specPath, tab: 'overview' },
           }),
       })),
+    ...(input.milestones ?? []).filter((one) => !milestoneDone(one, input.entries)).map((one) => ({ label: `Milestone ${tagOf(one)}: ${one.title}`, hint: 'Open', icon: 'milestone', run: () => input.go({ kind: 'project', projectId: pid, section: 'roadmap', milestone: one.id }) })),
     ...input.chats.slice(0, 20).map((chat) => ({
       label: `Chat: ${chat.title}`,
       hint: 'Open',

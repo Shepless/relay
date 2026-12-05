@@ -193,7 +193,7 @@ suite('Merge first, review after: no step of a slice is the owner\'s', () => {
     // One a store from before still calls "awaiting" asks nothing: it is brought in when Relay starts
     const awaiting = milestone({ record: { branch: 'milestone/v1', baseBranch: 'main', state: 'awaiting', reason: null, mergeCommit: null, mergedAt: null } });
     assert.deepEqual(needsOf(plan(awaiting), undefined).filter((need) => need.about === 'milestone'), []);
-    const html = renderToStaticMarkup(<MilestonePage milestone={awaiting} entries={entries} actions={{ planMilestone: noop, openChat: noop, build: noop } as never} more={{ retry: noop, retryMilestone: noop, commitFirst: noop }} onSlice={noop} now={NOW} />);
+    const html = renderToStaticMarkup(<MilestonePage milestone={awaiting} entries={entries} actions={{ planMilestone: noop, openChat: noop, build: noop } as never} more={{ retry: noop, retryMilestone: noop, commitFirst: noop }} now={NOW} />);
     assert.doesNotMatch(html, /Waiting on you|Approve|Ask for changes|Run this milestone/);
   });
 });
