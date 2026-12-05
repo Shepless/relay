@@ -150,10 +150,6 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
     assert.equal(milestoneLine(milestone({ slices: [], planning: 'chat-9' }), [], NOW), 'Lead is planning it');
     assert.equal(projectLine([milestone({ slices: [], canPlan: true })], []).text, 'is next, and not planned yet.');
     assert.equal(projectLine([], []).text, 'No roadmap yet.');
-    // While Relay moves the project to its new core, the line says so (the one sentence, `movingSaid`), in place of "nothing is being built"
-    const moving = 'Relay is moving this project to its new core: checking it can be built: running its tests, 1 min so far';
-    assert.equal(projectLine([done], entriesOf(plan(done)), { needs: 0, chats: 0, moving }).text, `Every planned slice is in: 1 of 1 across 1 milestone. ${moving}.`);
-    assert.equal(projectLine([milestone()], entries, { needs: 0, chats: 0, moving }).text, `is under way: 1 of 8 slices in, 2 being built and 1 failed. ${moving}.`);
     // On Home, with nothing needing the owner and nothing at work, the line says so once (Home then shows no empty parts)
     assert.equal(projectLine([done], entriesOf(plan(done)), { needs: 0, chats: 0 }).text, 'Every planned slice is in: 1 of 1 across 1 milestone. Nothing needs you, and nothing is being built.');
     assert.equal(projectLine([done], entriesOf(plan(done)), { needs: 1, chats: 0 }).text, 'Every planned slice is in: 1 of 1 across 1 milestone. Nothing is being built.');
@@ -194,9 +190,8 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
     assert.doesNotMatch(html, /k-proj-head|~\/Development\/wan-editor|Product/);
     // Left: the conversation, headed by who it is with and "Earlier chats"; right: the slim context strip
     assert.match(html, /^<div class="k-proj"><div class="k-proj-body"><section class="k-conv" aria-label="The conversation with Lead"><div class="k-conv-head"><span class="k-av" aria-hidden="true">L<\/span><b>Lead<\/b><span class="k-conv-sub">· the project’s one conversation<\/span><span class="k-grow"><\/span><button type="button" class="k-btn k-btn-quiet k-btn-sm">Earlier chats<\/button><\/div><div class="rl-chat">the chat<\/div><\/section><aside class="k-side" aria-label="Where the project is">/);
-    // While Relay moves the project to its new core, the status banner appears quietly in the conversation column
-    const moving = renderToStaticMarkup(page({ core: { on: false, switching: true, main: null, baseline: { state: 'none', running: true, doing: { step: 'test', since: NOW - 70_000 }, recipe: null, at: null, tookMs: null, commit: null, tail: null, missing: [], hooks: [] }, need: null, outside: [] } }));
-    assert.match(moving, /<div class="k-conv-note" role="status">.*Relay is moving this project to its new core: checking it can be built: running its tests, 1 min so far\.<\/div>/);
+    // Home never says a project is moving to a new core: no status note above the conversation
+    assert.doesNotMatch(html, /k-conv-note|new core/);
     // Right strip: ONLY Needs you and Building now (one line each, 2px progress line under active builds) plus Open more…
     assert.deepEqual([...html.matchAll(/<section class="k-st-sec" aria-label="([^"]+)">/g)].map((match) => match[1]), ['Needs you', 'Building now']);
     assert.match(html, /<h2 class="k-st-head">Needs you<span class="k-st-n k-st-needs">1<\/span><\/h2>/);

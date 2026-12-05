@@ -2,14 +2,12 @@ import { useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useClock } from '../ui';
 import type { Work } from '../../../src/shared/contracts/dashboard';
-import type { CoreView } from '../../../src/shared/contracts/core';
 import type { PlanMilestone } from '../../../src/shared/contracts/plan';
-import { movingSaid, readySaid } from '../../../src/shared/core';
 import { milestoneProgress, milestoneStanding } from '../../../src/shared/needs';
 import { Button, Disclosure, SlideOver, Spinner } from '../kit';
 import { questionOf, sentKeyOf, type HomeAction, type ProjectTag } from './Home';
 import { QuestionDrawer } from './Questions';
-import { doneThisWeek, inGroup, milestoneDone, milestoneLine, projectLine, runSaid, standingOf, tagOf, type SliceEntry } from './model';
+import { doneThisWeek, inGroup, milestoneDone, milestoneLine, runSaid, standingOf, tagOf, type SliceEntry } from './model';
 import { workingLine } from './Slices';
 
 export { runSaid };
@@ -50,8 +48,6 @@ export interface ProjectPageProps {
   chats: Work[];
   /** The product: running and where, or not. */
   product?: { state: string; url: string | null; /** Up, though Relay did not start it. */ outside?: boolean; /** Relay's own run, found stopped outside Relay: when it was last seen up. */ goneAt?: number };
-  /** The new core as the plan tells it: while Relay moves the project to it, the line at the top says so (`movingSaid`). */
-  core?: CoreView;
   /** The agent in charge, whose conversation this is. */
   lead: string;
   /** The conversation itself: the project's own chat, with its message box at its foot. */
@@ -115,9 +111,6 @@ export function ProjectPage(props: ProjectPageProps) {
   const working = inGroup(entries, 'active');
   const buildingCount = working.length + chats.length;
   const done = doneThisWeek(entries, now);
-  const ready = readySaid(props.core, now);
-  const moving = movingSaid(props.core, now) ?? (ready?.state === 'checking' ? ready.text : undefined);
-  const line = projectLine(milestones, entries, { needs: shownActions.length, chats: chats.length, moving });
 
   const openAction = (action: HomeAction, closeSheet: boolean) => {
     const question = questionOf(action);
@@ -389,18 +382,6 @@ export function ProjectPage(props: ProjectPageProps) {
               <span className="k-grow" />
               <StripChevron className="k-ctx-chev" />
             </button>
-          ) : null}
-          {moving ? (
-            <div className="k-conv-note" role="status">
-              {line.milestone ? (
-                <>
-                  <b>
-                    {tagOf(line.milestone)} {line.milestone.title}
-                  </b>{' '}
-                </>
-              ) : null}
-              {line.text}
-            </div>
           ) : null}
           {props.conversation}
         </section>

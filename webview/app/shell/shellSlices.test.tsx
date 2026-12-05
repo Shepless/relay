@@ -528,14 +528,14 @@ suite('The plan: outcome, checks and tasks', () => {
     const approved = at(planned({ checks, acceptance: { total: 2 }, record: { ...(slices[6].record as object), core: core('checking', { stage: 'approved', by: ['Critic'], findings: [] }) } as never }), 'overview');
     assert.match(approved, /<span>Checks<\/span><b class="rl-ok-text">2 of 2 checked<\/b>/);
     assert.match(approved, /<div class="rl-pitem" title="Approved by Critic, in code review"><span class="rl-dot rl-dot-done"[^>]*><\/span><span>The drawer opens from any screen<\/span><span class="k-chip k-chip-done">Checked in code review<\/span><\/div>/);
-    // Not built yet, in a project on the new core: no Evidence tab either; its checks say what they ask, not how they stand
+    // Not built yet (no record): no Evidence tab either; its checks say what they ask, not how they stand
     const draft = planned({ record: null, status: 'draft', checks: checks.map((item) => ({ ...item, status: null })) });
-    const unbuilt = renderToStaticMarkup(<SlicePage bridge={bridge} entry={{ ...entry('07'), slice: draft, group: 'later', phase: phaseOf(draft) }} tab="overview" onTab={noop} act={sliceAct} history={[]} now={NOW} coreProject />);
+    const unbuilt = renderToStaticMarkup(<SlicePage bridge={bridge} entry={{ ...entry('07'), slice: draft, group: 'later', phase: phaseOf(draft) }} tab="overview" onTab={noop} act={sliceAct} history={[]} now={NOW} />);
     assert.deepEqual(tabsOf(unbuilt), ['Overview:true', 'Steps:false', 'Changes:false', 'Git:false', 'Knowledge:false', 'Usage:false']);
     assert.match(unbuilt, /<span>Checks<\/span><b class="">not built yet<\/b>/);
     assert.doesNotMatch(unbuilt.split('class="k-tabs"')[1], /class="k-chip k-chip-/);
-    // The rule, in one place: a record of the old path keeps its Evidence tab, and its Overview no checks
-    assert.deepEqual([hasEvidenceTab(planned({})), hasEvidenceTab(building), hasEvidenceTab(draft), hasEvidenceTab(draft, true), hasEvidenceTab(planned({}), true)], [true, false, true, false, true]);
+    // The rule, in one place: a record of the old path keeps its Evidence tab, and its Overview no checks; no record, no tab
+    assert.deepEqual([hasEvidenceTab(planned({})), hasEvidenceTab(building), hasEvidenceTab(draft)], [true, false, false]);
     assert.doesNotMatch(at(planned({}), 'overview'), /<span>Checks<\/span>/);
   });
 

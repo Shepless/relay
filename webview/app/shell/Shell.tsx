@@ -1181,7 +1181,6 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         entries={entries}
         chats={chatsAtWork(dashboard)}
         product={running.view?.run ? { state: running.now.state, url: running.view.run.url, outside: running.now.state === 'running' && running.view.run.outside, goneAt: running.now.state === 'stopped' ? running.view.run.goneAt : undefined } : { state: running.now.state, url: null }}
-        core={plan.plan.core}
         lead={projectChat?.agent ?? 'Lead'}
         conversation={
           projectChat?.sessionId ? (
@@ -1451,7 +1450,6 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
           bridge={bridge}
           entry={drawerEntry}
           tab={drawer.tab}
-          coreProject={plan.plan?.core?.on}
           onTab={(tab) => navigateToRoute(withDrawer(route, { kind: 'slice', specPath: drawer.specPath, tab }))}
           act={sliceAct}
           history={drawerHistory}

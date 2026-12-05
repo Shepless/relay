@@ -30,15 +30,15 @@ import { TracedChain, type ChainTo } from '../roadmap/Chain';
 export const SLICE_TABS: [SliceDrawerTab, string][] = [['overview', 'Overview'], ['steps', 'Steps'], ['evidence', 'Evidence'], ['changes', 'Changes'], ['git', 'Git'], ['knowledge', 'Knowledge'], ['usage', 'Usage']];
 
 /**
- * Whether a slice has an Evidence tab: only one built on the old path (its record has no `core`), and one not built yet
- * in a project that is not on the new core. A slice of the new core is proved by its reviewers' verdict and Relay's own
+ * Whether a slice has an Evidence tab: only one built on the old path (its record has no `core`); one with no record
+ * never has. A slice of the new core is proved by its reviewers' verdict and Relay's own
  * runs of the tests (both on its Steps), so it has no Evidence tab: its checks, each with how it stands
  * (`checkStandingOf`), are on its Overview (decided for the owner 2026-11-30, docs/plans/relay-core.md).
  */
-export const hasEvidenceTab = (slice: SliceEntry['slice'], coreProject?: boolean): boolean => (slice.record ? !slice.record.core : !coreProject);
+export const hasEvidenceTab = (slice: SliceEntry['slice']): boolean => !!slice.record && !slice.record.core;
 
 /** The tabs a slice's page shows, in order. */
-export const sliceTabsOf = (slice: SliceEntry['slice'], coreProject?: boolean): [SliceDrawerTab, string][] => SLICE_TABS.filter(([id]) => id !== 'evidence' || hasEvidenceTab(slice, coreProject));
+export const sliceTabsOf = (slice: SliceEntry['slice']): [SliceDrawerTab, string][] => SLICE_TABS.filter(([id]) => id !== 'evidence' || hasEvidenceTab(slice));
 export { tokenCount, tokensSaid };
 
 /** What a spend is made of: "12.0M in (10.0M from cache) · 400k out". */
@@ -1581,7 +1581,7 @@ export function SliceCard({ entry, act, now: given, onOpen }: { entry: SliceEntr
 }
 
 /** The slice page: where it is, its title and its one line, and its tabs. */
-export function SlicePage({ bridge, entry, tab: asked, onTab, act, history, now: given, entries = [], onSlice, coreProject, projectRoot, onChain }: { /** Its project's folder and where a link of its chain goes; both given, the chain shows under its steps. */ projectRoot?: string; onChain?(to: ChainTo): void; bridge: Bridge; entry: SliceEntry; tab: SliceDrawerTab; onTab(tab: SliceDrawerTab): void; act: SliceActions; history: SliceEvent[]; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; /** Every slice, for the ones it is linked to (stage 5). */ entries?: SliceEntry[]; onSlice?(specPath: string): void; /** Its project is on the new core (`plan.core.on`): a slice of it not built yet has no Evidence tab either. */ coreProject?: boolean }) {
+export function SlicePage({ bridge, entry, tab: asked, onTab, act, history, now: given, entries = [], onSlice, projectRoot, onChain }: { /** Its project's folder and where a link of its chain goes; both given, the chain shows under its steps. */ projectRoot?: string; onChain?(to: ChainTo): void; bridge: Bridge; entry: SliceEntry; tab: SliceDrawerTab; onTab(tab: SliceDrawerTab): void; act: SliceActions; history: SliceEvent[]; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; /** Every slice, for the ones it is linked to (stage 5). */ entries?: SliceEntry[]; onSlice?(specPath: string): void }) {
   const now = useClock(given);
   const { slice, milestone, phase } = entry;
   const links = linksOf(entry, entries);
@@ -1591,7 +1591,7 @@ export function SlicePage({ bridge, entry, tab: asked, onTab, act, history, now:
   const stands = standingOf(entry);
   const said = slice.record?.core?.now ?? null;
   // (its tabs; one asked for that it does not have (Evidence, for a slice of the new core) opens its Overview)
-  const tabs = sliceTabsOf(slice, coreProject);
+  const tabs = sliceTabsOf(slice);
   const tab = tabs.some(([id]) => id === asked) ? asked : 'overview';
   // (a step of the strip clicked: the step of the timeline it opens, and how many times it was asked)
   const [focus, setFocus] = useState<{ step: SliceStep['step']; n: number } | undefined>(undefined);
@@ -1664,7 +1664,7 @@ export function SlicePage({ bridge, entry, tab: asked, onTab, act, history, now:
           </button>
         ))}
       </div>
-      {tab === 'overview' ? <Overview bridge={bridge} entry={entry} act={act} now={now} reverted={links.some((link) => link.kind === 'revertedBy')} checks={!hasEvidenceTab(slice, coreProject)} /> : null}
+      {tab === 'overview' ? <Overview bridge={bridge} entry={entry} act={act} now={now} reverted={links.some((link) => link.kind === 'revertedBy')} checks={!hasEvidenceTab(slice)} /> : null}
       {tab === 'evidence' ? <EvidenceTab entry={entry} act={act} now={now} /> : null}
       {tab === 'changes' ? <ChangesTab bridge={bridge} entry={entry} act={act} /> : null}
       {/* (Steps: what happened to it, grouped by its steps, the one it is in open) */}
