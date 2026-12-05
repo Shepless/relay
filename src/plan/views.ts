@@ -108,6 +108,12 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
     'steps:': { build: hostOf('host.slice.steps', 'specPath'), tables: ['slices', 'runs', 'tasks', 'dispatches', 'checks', 'reviews', 'loops', 'file_changes', 'review_findings'], topics: ['plan'], everyMs: 1000, refreshMs: 4000 },
     'fileHistory:': { build: hostOf('host.file.history', 'path'), tables: ['file_changes', 'slices'], topics: ['plan'], everyMs: 1000 },
     'given:': { build: hostOf('host.plan.knowledge', 'specPath'), tables: ['knowledge_deliveries', 'slices'], topics: ['plan', 'knowledge'] },
+    // (what slices cost, by what follows the colon: `milestones`, `report:<milestone id>`, `slice:<spec path>`; made again when a slice changes, a merge among them)
+    'efficiency:': {
+      build: (of?: string) => runtime.sliceRecords.efficiency.answer(of),
+      tables: ['slices'],
+      everyMs: 1000,
+    },
     'job:': {
       build: async (runId?: string) => {
         if (!runId) {

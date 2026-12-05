@@ -1,5 +1,6 @@
 import type { Check, Loop, Run } from '../../shared/contracts/orchestration';
-import type { Failure, SentBack, SliceCheck, SliceEvent, SliceEvidence, SliceRecord, SliceRevision, SliceState, SliceTokens, SliceView, TokenSum } from '../../shared/contracts/slices';
+import type { Failure, SentBack, SliceCheck, SliceEvent, SliceEvidence, SliceRecord, SliceRevision, SliceState, SliceTokens, SliceView } from '../../shared/contracts/slices';
+import { Efficiency } from '../efficiency/Efficiency';
 import { liveStep } from '../board/activity';
 import { sliceProgress } from '../board/progress';
 import { workChat } from '../board/workChat';
@@ -85,7 +86,12 @@ export class SliceRecords {
   private stopListening: (() => void) | undefined;
   private stopped = true;
 
-  constructor(private readonly deps: SliceRecordsDeps) {}
+  /** Every usage number (tokens, tries, minutes) is read through this one module. */
+  readonly efficiency: Efficiency;
+
+  constructor(private readonly deps: SliceRecordsDeps) {
+    this.efficiency = new Efficiency(deps.core);
+  }
 
   /** Keeps the records in step from now on: whenever the engine records something about a job, and every half minute. */
   start(): void {
@@ -606,37 +612,9 @@ export class SliceRecords {
     return 'merge';
   }
 
-  /**
-   * What a slice's job spent in tokens: every recorded reply of the chats its tasks ran in, each counted once, for the
-   * task that chat was on when the reply began (a chat kept for a later task, its builder's for "what it does now",
-   * counts there). One query; `byRole` is its build and its check. Nothing while no reply of the job recorded any.
-   */
+  /** What a slice's job spent in tokens (`Efficiency.tokens`): nothing while no reply of the job recorded any. */
   tokens(runId: string): SliceTokens | undefined {
-    const rows = this.deps.core.all<{ role: string; input: number; cacheRead: number; output: number }>(
-      `SELECT tasks.role AS role, SUM(COALESCE(turns.input_tokens, 0)) AS input, SUM(COALESCE(turns.cache_read_tokens, 0)) AS cacheRead, SUM(COALESCE(turns.output_tokens, 0)) AS output
-       FROM turns
-       JOIN dispatches ON dispatches.id = COALESCE(
-         (SELECT d.id FROM dispatches d WHERE d.session_id = turns.session_id AND d.created_at <= turns.created_at ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1),
-         (SELECT d.id FROM dispatches d WHERE d.session_id = turns.session_id ORDER BY d.created_at, d.rowid LIMIT 1))
-       JOIN tasks ON tasks.id = dispatches.task_id
-       WHERE tasks.run_id = ? AND turns.session_id IN (SELECT d.session_id FROM dispatches d JOIN tasks t ON t.id = d.task_id WHERE t.run_id = ? AND d.session_id IS NOT NULL)
-         AND (turns.input_tokens IS NOT NULL OR turns.output_tokens IS NOT NULL)
-       GROUP BY tasks.role`,
-      runId,
-      runId,
-    );
-    if (!rows.length) {
-      return undefined;
-    }
-    const sum = (of: typeof rows): TokenSum => {
-      const input = of.reduce((n, row) => n + row.input, 0);
-      const cacheRead = of.reduce((n, row) => n + row.cacheRead, 0);
-      const output = of.reduce((n, row) => n + row.output, 0);
-      return { input, cacheRead, output, total: input + cacheRead + output };
-    };
-    const build = rows.filter((row) => row.role === 'build');
-    const review = rows.filter((row) => row.role === 'review');
-    return { ...sum(rows), byRole: { ...(build.length ? { build: sum(build) } : {}), ...(review.length ? { review: sum(review) } : {}) } };
+    return this.efficiency.tokens(runId);
   }
 
   /** A record as a screen shows it. */

@@ -1,0 +1,235 @@
+import type { MilestoneReport, MilestoneRow, SliceUsage } from '../../shared/contracts/efficiency';
+import { SIDE_REQUESTS, type SliceTokens, type TokenSum } from '../../shared/contracts/slices';
+import { SliceLog, stateOf, timesOf, type LogEvent } from '../core/sliceLog';
+import type { StoreCore } from '../store/StoreCore';
+import { deriveUsage, type Derived } from './derive';
+
+/** A milestone row, and whether every slice of the milestone is merged (a milestone still being built is listed too). */
+export type EfficiencyRow = MilestoneRow & { allMerged: boolean };
+/** A slice's usage; `tokensRecorded` is false when no reply of it recorded any (its zeros are then no figure). */
+export type EfficiencyUsage = SliceUsage & { tokensRecorded: boolean };
+export type EfficiencyReport = Omit<MilestoneReport, 'slices'> & { slices: (MilestoneReport['slices'][number] & { tokensRecorded: boolean })[] };
+
+interface TurnRow {
+  role: string;
+  at: number;
+  input: number;
+  cacheRead: number;
+  output: number;
+}
+interface SliceRow {
+  id: string;
+  project: string;
+  specPath: string;
+  state: string;
+  runId: string | null;
+  mergedAt: number | null;
+  milestone: string | null;
+  title: string | null;
+}
+interface Measured {
+  row: Omit<SliceRow, 'title'> & { title: string };
+  merged: boolean;
+  /** Absent for a slice built by the old loop (no event list). */
+  derived: Derived | null;
+  turns: TurnRow[];
+  mergedAt: number | null;
+}
+
+const sumOf = (turns: readonly TurnRow[]): TokenSum => {
+  const input = turns.reduce((n, turn) => n + turn.input, 0);
+  const cacheRead = turns.reduce((n, turn) => n + turn.cacheRead, 0);
+  const output = turns.reduce((n, turn) => n + turn.output, 0);
+  return { input, cacheRead, output, total: input + cacheRead + output };
+};
+const split = (sum: TokenSum) => ({ input: sum.input, cached: sum.cacheRead, output: sum.output });
+const addTokens = (a: ReturnType<typeof split>, b: ReturnType<typeof split>) => ({ input: a.input + b.input, cached: a.cached + b.cached, output: a.output + b.output });
+const none = { input: 0, cached: 0, output: 0 };
+const noSteps = { build: 0, test: 0, review: 0, merge: 0 };
+
+/**
+ * What a project's slices cost, answered from what Relay already records (`slice_log`, `turns`): nothing is stored, a
+ * report is computed on read. The only SQL of the efficiency feature; every rule is `derive.ts`'s.
+ */
+export class Efficiency {
+  private readonly log: SliceLog;
+
+  constructor(private readonly core: StoreCore) {
+    this.log = new SliceLog(core);
+  }
+
+  /**
+   * What a job spent in tokens: every recorded reply of the chats its tasks ran in, each counted once, for the task that
+   * chat was on when the reply began (a chat kept for a later task, its builder's for "what it does now", counts
+   * there). Nothing while no reply of the job recorded any.
+   */
+  tokens(runId: string): SliceTokens | undefined {
+    const rows = this.core.all<{ role: string; input: number; cacheRead: number; output: number }>(
+      `SELECT tasks.role AS role, SUM(COALESCE(turns.input_tokens, 0)) AS input, SUM(COALESCE(turns.cache_read_tokens, 0)) AS cacheRead, SUM(COALESCE(turns.output_tokens, 0)) AS output
+       FROM turns
+       JOIN dispatches ON dispatches.id = COALESCE(
+         (SELECT d.id FROM dispatches d WHERE d.session_id = turns.session_id AND d.created_at <= turns.created_at ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1),
+         (SELECT d.id FROM dispatches d WHERE d.session_id = turns.session_id ORDER BY d.created_at, d.rowid LIMIT 1))
+       JOIN tasks ON tasks.id = dispatches.task_id
+       WHERE tasks.run_id = ? AND turns.session_id IN (SELECT d.session_id FROM dispatches d JOIN tasks t ON t.id = d.task_id WHERE t.run_id = ? AND d.session_id IS NOT NULL)
+         AND (turns.input_tokens IS NOT NULL OR turns.output_tokens IS NOT NULL)
+       GROUP BY tasks.role`,
+      runId,
+      runId,
+    );
+    if (!rows.length) {
+      return undefined;
+    }
+    const sum = (of: typeof rows): TokenSum => {
+      const input = of.reduce((n, row) => n + row.input, 0);
+      const cacheRead = of.reduce((n, row) => n + row.cacheRead, 0);
+      const output = of.reduce((n, row) => n + row.output, 0);
+      return { input, cacheRead, output, total: input + cacheRead + output };
+    };
+    const build = rows.filter((row) => row.role === 'build');
+    const review = rows.filter((row) => row.role === 'review');
+    return { ...sum(rows), byRole: { ...(build.length ? { build: sum(build) } : {}), ...(review.length ? { review: sum(review) } : {}) } };
+  }
+
+  /**
+   * What a view of this feature answers, by what follows `efficiency:` in its name: `milestones`, `report:<milestone id>`
+   * or `slice:<spec path>` (the first colon splits it, so an id may hold more).
+   */
+  answer(of: string | undefined): EfficiencyRow[] | EfficiencyReport | EfficiencyUsage | null | undefined {
+    if (of === 'milestones') {
+      return this.milestones();
+    }
+    const colon = of?.indexOf(':') ?? -1;
+    const id = of?.slice(colon + 1) ?? '';
+    const what = colon > 0 ? of?.slice(0, colon) : undefined;
+    return what === 'report' ? this.report(id) : what === 'slice' ? this.slice(id) : undefined;
+  }
+
+  /** The milestones that have a merged slice, in the order they finished, Side Requests left out. */
+  milestones(): EfficiencyRow[] {
+    const measured = this.measure();
+    const names = new Map(this.core.all<{ id: string; title: string }>('SELECT DISTINCT id, title FROM plan_milestones').map((row) => [row.id, row.title]));
+    const planned = new Map(this.core.all<{ milestone: string; n: number }>(`SELECT milestone, COUNT(*) AS n FROM plan_specs WHERE milestone IS NOT NULL GROUP BY milestone`).map((row) => [row.milestone, row.n]));
+    const rows: EfficiencyRow[] = [];
+    for (const [milestoneId, slices] of groupBy(measured.filter((m) => m.row.milestone && m.row.milestone !== SIDE_REQUESTS.id), (m) => m.row.milestone ?? '')) {
+      const merged = slices.filter((m) => m.merged);
+      if (!merged.length) {
+        continue;
+      }
+      const logged = merged.filter((m) => m.derived);
+      rows.push({
+        projectId: merged[0].row.project,
+        milestoneId,
+        name: names.get(milestoneId) ?? milestoneId,
+        finishedAt: Math.max(...merged.map((m) => m.mergedAt ?? 0)),
+        slicesMerged: merged.length,
+        firstTryMerged: logged.filter((m) => m.derived?.retries === 0).length,
+        minutesTotal: logged.reduce((n, m) => n + (m.derived?.minutes ?? 0), 0),
+        tokens: merged.reduce((sum, m) => addTokens(sum, split(sumOf(m.turns))), none),
+        allMerged: merged.length >= (planned.get(milestoneId) ?? 0),
+      });
+    }
+    return rows.sort((a, b) => a.finishedAt - b.finishedAt);
+  }
+
+  /** One milestone's report; null when no slice of it has a record. */
+  report(milestoneId: string): EfficiencyReport | null {
+    const slices = this.measure().filter((m) => m.row.milestone === milestoneId);
+    if (!slices.length) {
+      return null;
+    }
+    // (its totals, like the list's headline, are of the slices merged; `slices` lists every one)
+    const merged = slices.filter((m) => m.merged);
+    return {
+      projectId: slices[0].row.project,
+      milestoneId,
+      tokens: merged.reduce((sum, m) => addTokens(sum, split(sumOf(m.turns))), none),
+      stepMinutes: merged.reduce((sum, m) => ({ build: sum.build + (m.derived?.stepMinutes.build ?? 0), test: sum.test + (m.derived?.stepMinutes.test ?? 0), review: sum.review + (m.derived?.stepMinutes.review ?? 0), merge: sum.merge + (m.derived?.stepMinutes.merge ?? 0) }), noSteps),
+      slices: slices.map((m) => ({ sliceId: m.row.id, title: m.row.title, tokensTotal: sumOf(m.turns).total, tokensRecorded: m.turns.length > 0, minutes: m.derived?.minutes ?? 0, retries: m.derived?.retries ?? 0 })),
+    };
+  }
+
+  /** One slice's usage by its plan's path; null when there is no such slice. */
+  slice(specPath: string): EfficiencyUsage | null {
+    const found = this.measure(specPath.replace(/\\/g, '/'))[0];
+    if (!found) {
+      return null;
+    }
+    const derived = found.derived ?? deriveUsage([], this.core.clock.now());
+    const last = derived.tries.length - 1;
+    return {
+      sliceId: found.row.id,
+      tokens: split(sumOf(found.turns)),
+      tokensRecorded: found.turns.length > 0,
+      stepMinutes: derived.stepMinutes,
+      minutes: derived.minutes,
+      heldMinutes: derived.heldMinutes,
+      retries: derived.retries,
+      tries: derived.tries.map((t, i) => ({
+        n: t.n,
+        // (a try's tokens are its turns inside its window; the last try runs on, to whatever is said after the merge)
+        tokens: sumOf(found.turns.filter((turn) => turn.at >= t.startedAt && (i === last || turn.at < t.endedAt))).total,
+        minutes: (t.endedAt - t.startedAt) / 60_000,
+        outcome: t.outcome,
+      })),
+      findings: derived.findings,
+    };
+  }
+
+  /** The slices of a project's plan that have a record (all, or the one at `specPath`), measured. */
+  private measure(specPath?: string): Measured[] {
+    const rows = this.core.all<SliceRow>(
+      `SELECT s.id AS id, s.project AS project, s.spec_path AS specPath, s.state AS state, s.run_id AS runId, s.merged_at AS mergedAt, ps.milestone AS milestone, ps.title AS title
+       FROM slices s LEFT JOIN plan_specs ps ON ps.project = s.project AND ps.path = s.spec_path
+       ${specPath ? 'WHERE s.spec_path = ?' : ''}
+       ORDER BY s.updated_at DESC`,
+      ...(specPath ? [specPath] : []),
+    );
+    const now = this.core.clock.now();
+    return (specPath ? rows.slice(0, 1) : rows).map((row) => {
+      const events = this.log.of(row.id);
+      const logged = events.length > 0;
+      const state = logged ? stateOf(events) : null;
+      const merged = logged ? state === 'merged' || state === 'released' : row.state === 'done';
+      const runs = logged ? runsOf(events, row.runId) : row.runId ? [row.runId] : [];
+      return { row: { ...row, title: row.title || row.specPath.split('/').pop() || row.specPath }, merged, derived: logged ? deriveUsage(events, now) : null, turns: this.turnsOf(runs), mergedAt: logged ? timesOf(events, now).mergedAt : row.mergedAt };
+    });
+  }
+
+  /** Every recorded reply of the chats the jobs' tasks ran in, each once, with the role of the task its chat was on. */
+  private turnsOf(runIds: readonly string[]): TurnRow[] {
+    if (!runIds.length) {
+      return [];
+    }
+    const marks = runIds.map(() => '?').join(', ');
+    return this.core.all<TurnRow>(
+      `SELECT tasks.role AS role, turns.created_at AS at, COALESCE(turns.input_tokens, 0) AS input, COALESCE(turns.cache_read_tokens, 0) AS cacheRead, COALESCE(turns.output_tokens, 0) AS output
+       FROM turns
+       JOIN dispatches ON dispatches.id = COALESCE(
+         (SELECT d.id FROM dispatches d WHERE d.session_id = turns.session_id AND d.created_at <= turns.created_at ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1),
+         (SELECT d.id FROM dispatches d WHERE d.session_id = turns.session_id ORDER BY d.created_at, d.rowid LIMIT 1))
+       JOIN tasks ON tasks.id = dispatches.task_id
+       WHERE tasks.run_id IN (${marks}) AND turns.session_id IN (SELECT d.session_id FROM dispatches d JOIN tasks t ON t.id = d.task_id WHERE t.run_id IN (${marks}) AND d.session_id IS NOT NULL)
+         AND (turns.input_tokens IS NOT NULL OR turns.output_tokens IS NOT NULL)`,
+      ...runIds,
+      ...runIds,
+    );
+  }
+}
+
+/** Every job a slice was built on: each distinct run of its `begun` events, and its current one. */
+function runsOf(events: readonly LogEvent[], current: string | null): string[] {
+  const runs = new Set(events.flatMap((event) => (event.kind === 'begun' ? [event.data.runId] : [])));
+  if (current) {
+    runs.add(current);
+  }
+  return [...runs];
+}
+
+function groupBy<T>(items: readonly T[], key: (item: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    groups.set(key(item), [...(groups.get(key(item)) ?? []), item]);
+  }
+  return groups;
+}
