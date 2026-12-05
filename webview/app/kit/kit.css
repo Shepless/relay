@@ -1139,9 +1139,16 @@ button.k-file:hover {
 }
 /* (the list's bar spans its pane and stays at its top; the context pane's too) */
 .rl-list > .k-pagebar {
+  flex-wrap: wrap;
+  height: auto;
+  min-height: 46px;
+  padding-block: var(--k-s-1);
   top: -16px;
   margin: -16px -12px 0;
   padding-inline: 12px;
+}
+.rl-list > .k-pagebar h2 {
+  flex-basis: 8ch;
 }
 .rl-narrow .rl-list > .k-pagebar {
   top: -12px;
@@ -2023,6 +2030,12 @@ body:has(.rl-toast) .k-notices {
     height: auto;
     padding-block: var(--k-s-1);
   }
+  .k-pagebar:has(.k-pagebar-title > .k-chip) {
+    flex-wrap: wrap;
+  }
+  .k-pagebar:has(.k-pagebar-title > .k-chip) .k-pagebar-title {
+    min-width: 50%;
+  }
   .k-pagebar .k-btn-icon,
   .k-slide-bar .k-btn-icon {
     min-width: 44px;
@@ -2105,6 +2118,12 @@ body:has(.rl-toast) .k-notices {
   min-height: 48px;
   height: auto;
   padding-block: var(--k-s-1);
+}
+.sf-mobile .k-pagebar:has(.k-pagebar-title > .k-chip) {
+  flex-wrap: wrap;
+}
+.sf-mobile .k-pagebar:has(.k-pagebar-title > .k-chip) .k-pagebar-title {
+  min-width: 50%;
 }
 .sf-mobile .k-pagebar .k-btn-icon,
 .sf-mobile .k-slide-bar .k-btn-icon {
@@ -4644,6 +4663,16 @@ details.k-ev pre {
   font-weight: 600;
   white-space: nowrap;
 }
+.sf-mobile .k-fbar > b {
+  flex-shrink: 0;
+  max-width: 60%;
+}
+@media (max-width: 899px) {
+  .k-fbar > b {
+    flex-shrink: 0;
+    max-width: 60%;
+  }
+}
 .k-fpath {
   min-width: 0;
   overflow: hidden;
@@ -5614,14 +5643,14 @@ button.k-tl-who:hover {
 }
 .c-links {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
-  overflow: hidden;
 }
 .c-chip {
   flex: 0 1 auto;
   min-width: 0;
+  max-width: 100%;
   display: inline-flex;
   align-items: baseline;
   gap: 7px;
