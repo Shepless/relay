@@ -146,19 +146,6 @@ export class OrchestrationStore {
     return row?.landingJson ? (JSON.parse(row.landingJson) as RunLanding) : null;
   }
 
-  /**
-   * Opens again a job that was closed as completed before its work was added (a slice's job its agent closed while
-   * the slice waited for the owner's review), so the changes the owner asks for can go back to it. Only that: a job
-   * whose work is in, or that failed or was stopped, stays as it is. False when nothing changed.
-   */
-  reopenRun(runId: string): boolean {
-    const changed = this.core.run(`UPDATE runs SET state = 'active', ended_at = NULL, updated_at = ? WHERE id = ? AND state = 'completed' AND landed_at IS NULL`, this.core.clock.now(), runId);
-    if (changed.changes > 0) {
-      this.core.emit({ table: 'runs', op: 'update', id: runId, runId });
-    }
-    return changed.changes > 0;
-  }
-
   /** When the job's work was added to the project; null when it has not been. */
   landedAt(runId: string): number | null {
     return this.core.get<{ landedAt: number | null }>('SELECT landed_at AS landedAt FROM runs WHERE id = ?', runId)?.landedAt ?? null;
@@ -516,38 +503,11 @@ export class OrchestrationStore {
     });
   }
 
-  /** A point a reviewer raised in a check (D.5). */
-  recordFinding(input: { runId: string; loopId: string; reviewerAgent: string; shard: string; round: number; text: string; severity: 'must' | 'small'; file?: string | null; line?: number | null; treeStamp?: string | null }): ReviewFinding {
-    return this.core.transaction(() => {
-      this.core.run(
-        'INSERT INTO review_findings (run_id, loop_id, reviewer_agent, shard, round, text, severity, file, line, tree_stamp, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        input.runId, input.loopId, input.reviewerAgent, input.shard, input.round, input.text.slice(0, 4000), input.severity, input.file ?? null, input.line ?? null, input.treeStamp ?? null, this.core.clock.now(),
-      );
-      const row = this.core.get<ReviewFinding>(`SELECT ${FINDING_COLUMNS} FROM review_findings WHERE id = (SELECT max(id) FROM review_findings)`) as ReviewFinding;
-      this.core.emit({ table: 'review_findings', op: 'insert', id: String(row.id), runId: input.runId });
-      return row;
-    });
-  }
-
   /** What one build-and-review's checks found, oldest first (or a whole job's, by its run). */
   listFindings(by: { loopId: string } | { runId: string }): ReviewFinding[] {
     return 'loopId' in by
       ? this.core.all<ReviewFinding>(`SELECT ${FINDING_COLUMNS} FROM review_findings WHERE loop_id = ? ORDER BY id`, by.loopId)
       : this.core.all<ReviewFinding>(`SELECT ${FINDING_COLUMNS} FROM review_findings WHERE run_id = ? ORDER BY id`, by.runId);
-  }
-
-  /** The Coder's answer to a finding, or how it was settled. A finding that is fixed or dropped is settled for good. */
-  setFinding(id: number, change: { state?: ReviewFinding['state']; answer?: 'fixed' | 'disputed'; answerWhy?: string | null; ruling?: string | null }): void {
-    const row = this.core.get<ReviewFinding>(`SELECT ${FINDING_COLUMNS} FROM review_findings WHERE id = ?`, id);
-    if (!row || row.state === 'fixed' || row.state === 'dropped') {
-      return;
-    }
-    const state = change.state ?? row.state;
-    this.core.run(
-      'UPDATE review_findings SET state = ?, answer = ?, answer_why = ?, ruling = ?, settled_at = ? WHERE id = ?',
-      state, change.answer ?? row.answer, change.answerWhy !== undefined ? change.answerWhy : row.answerWhy, change.ruling !== undefined ? change.ruling : row.ruling, state === 'fixed' || state === 'dropped' ? this.core.clock.now() : null, id,
-    );
-    this.core.emit({ table: 'review_findings', op: 'update', id: String(id), runId: row.runId });
   }
 
   listReviews(runId: string): Review[] {
@@ -588,21 +548,6 @@ export class OrchestrationStore {
     return this.core
       .all<Omit<Loop, 'config'> & { configJson: string }>(`SELECT ${LOOP_COLUMNS} FROM loops WHERE (?1 IS NULL OR run_id = ?1) ORDER BY created_at, rowid`, runId ?? null)
       .map(({ configJson, ...rest }) => ({ ...rest, config: JSON.parse(configJson) as Json }));
-  }
-
-  setLoopRound(id: string, round: number): void {
-    this.core.transaction(() => {
-      this.core.run('UPDATE loops SET round = ? WHERE id = ?', round, id);
-      this.core.emit({ table: 'loops', op: 'update', id, runId: this.getLoop(id)?.runId });
-    });
-  }
-
-  /** Updates one field of a loop's recorded configuration (the reviewers it ended up needing, whether a check applies). */
-  setLoopConfigFlag(id: string, key: string, value: unknown): void {
-    const loop = this.getLoop(id);
-    if (loop) {
-      this.core.run('UPDATE loops SET config_json = ? WHERE id = ?', JSON.stringify({ ...loop.config, [key]: value }), id);
-    }
   }
 
   /** A loop ends once. */
