@@ -1018,21 +1018,10 @@ suite('Token spend: one quiet phrase on a slice\'s page', () => {
     assert.equal(tokenSplit({ input: 900, cacheRead: 0, output: 40, total: 940 }), '900 in · 40 out');
   });
 
-  test('the header and the open Usage tab say the same total from one view', () => {
+  test('the Usage tab says the total from the Usage view, and the header leaves it to the chain\'s cost link', () => {
     const html = page(usage, 'usage');
-    assert.equal(html.match(/17\.0M tokens/g)?.length, 2, 'once in the header, once in the tab');
-    const said = tokensSaid({ total: usageTotal(usage) });
-    const header = html.match(/<button type="button" class="k-btn k-btn-quiet k-btn-sm">([^<]*tokens)<\/button>/)?.[1];
-    const tab = html.match(/<div class="su-total">([^<]*tokens)<\/div>/)?.[1];
-    assert.equal(header, tab, 'the header and the Usage total read the same');
-    assert.equal(tab, said);
-  });
-
-  test('a slice with recorded spend says it once, by where it belongs, from the Usage view, and the phrase opens that tab', () => {
-    const html = page(usage);
-    assert.match(html, /· <button type="button" class="k-btn k-btn-quiet k-btn-sm">17\.0M tokens<\/button>/);
-    assert.equal(html.match(/tokens</g)?.length, 1, 'said once on the page');
-    assert.doesNotMatch(html, /style="/, 'no style written by hand');
-    assert.doesNotMatch(page(undefined), /tokens/, 'a slice with none says nothing of tokens');
+    assert.equal(html.match(/17\.0M tokens/g)?.length, 1, 'once, in the tab');
+    assert.equal(html.match(/<div class="su-total">([^<]*tokens)<\/div>/)?.[1], tokensSaid({ total: usageTotal(usage) }));
+    assert.doesNotMatch(page(usage), /tokens</, 'not in the header: the chain\'s Led to says it');
   });
 });

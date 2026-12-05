@@ -5,7 +5,7 @@ import type { Bridge, HostResult } from '../bridge';
 import { useView } from '../views';
 import { Button } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
-import { About, BarActions, Changes, ChatCard, CheckBadge, Choices, Code, ConfirmDialog, Delta, Disclosure, Empty, Facts, FileRow, GoHead, Hint, KeyValue, Label, NowLine, PaneBar, Row, Spinner, StepGroup, StepGroups, Switch } from '../kit';
+import { About, BarActions, Changes, ChatCard, CheckBadge, Choices, Code, ConfirmDialog, Delta, Disclosure, Empty, Facts, FileRow, GoHead, Hint, KeyValue, KindMark, Label, NowLine, PaneBar, Row, Spinner, StepGroup, StepGroups, Switch } from '../kit';
 import type { SliceChanges } from '../../../src/shared/contracts/git';
 import { JobGit } from '../next/GitPanel';
 import { Markdown } from '../Markdown';
@@ -17,8 +17,9 @@ import { LINK_WORD, PHASE_MEANS, PHASES, stepName, stepOf, tagOf, detailOf, agoO
 import { dayOf } from './Sections';
 import type { SliceDrawerTab } from './routeDrawers';
 import { SliceUsage, tokenCount, tokensSaid } from '../efficiency/SliceUsage';
-import { useSliceUsage, usageTotal } from '../efficiency/useSliceUsage';
+import { useSliceUsage } from '../efficiency/useSliceUsage';
 import { lastedSaid, tookSaid } from '../../../src/shared/core';
+import { TracedChain, type ChainTo } from '../roadmap/Chain';
 
 /**
  * A slice's page has these views: what happened to it, step by step (Steps: it took the Activity tab's place, which
@@ -1580,7 +1581,7 @@ export function SliceCard({ entry, act, now: given, onOpen }: { entry: SliceEntr
 }
 
 /** The slice page: where it is, its title and its one line, and its tabs. */
-export function SlicePage({ bridge, entry, tab: asked, onTab, act, history, now: given, entries = [], onSlice, coreProject }: { bridge: Bridge; entry: SliceEntry; tab: SliceDrawerTab; onTab(tab: SliceDrawerTab): void; act: SliceActions; history: SliceEvent[]; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; /** Every slice, for the ones it is linked to (stage 5). */ entries?: SliceEntry[]; onSlice?(specPath: string): void; /** Its project is on the new core (`plan.core.on`): a slice of it not built yet has no Evidence tab either. */ coreProject?: boolean }) {
+export function SlicePage({ bridge, entry, tab: asked, onTab, act, history, now: given, entries = [], onSlice, coreProject, projectRoot, onChain }: { /** Its project's folder and where a link of its chain goes; both given, the chain shows under its steps. */ projectRoot?: string; onChain?(to: ChainTo): void; bridge: Bridge; entry: SliceEntry; tab: SliceDrawerTab; onTab(tab: SliceDrawerTab): void; act: SliceActions; history: SliceEvent[]; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; /** Every slice, for the ones it is linked to (stage 5). */ entries?: SliceEntry[]; onSlice?(specPath: string): void; /** Its project is on the new core (`plan.core.on`): a slice of it not built yet has no Evidence tab either. */ coreProject?: boolean }) {
   const now = useClock(given);
   const { slice, milestone, phase } = entry;
   const links = linksOf(entry, entries);
@@ -1627,11 +1628,9 @@ export function SlicePage({ bridge, entry, tab: asked, onTab, act, history, now:
             {milestone.title} · slice {entry.n}
             {slice.checkSize ? <> <CheckBadge size={slice.checkSize} /></> : null}
             {slice.record?.notProven ? ' · not proven by tests' : ''}
-            {/* (what it spent, one quiet phrase from the Usage tab's own view: it opens that tab) */}
-            {usage?.tokensRecorded ? <> · <Button variant="quiet" size="sm" onClick={() => onTab('usage')}>{tokensSaid({ total: usageTotal(usage) })}</Button></> : null}
           </>
         }
-        chip={<span className={`k-chip${stands.tone === 'quiet' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>}
+        chip={<><span className={`k-chip${stands.tone === 'quiet' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span><KindMark kind={slice.kind} /></>}
         heading={heading}
         // (the slice it follows or reverts, and those that follow or revert it: a quiet link each, on both pages)
         after={links.map((link) => (
@@ -1656,6 +1655,7 @@ export function SlicePage({ bridge, entry, tab: asked, onTab, act, history, now:
           ) : null}
         </>
       )}
+      {projectRoot && onChain ? <TracedChain bridge={bridge} projectRoot={projectRoot} entry={entry} usage={usage} onChain={onChain} onUsage={() => onTab('usage')} /> : null}
       <Waiting bridge={bridge} entry={entry} act={act} alertsOnly />
       <div className="k-tabs" role="tablist">
         {tabs.map(([id, label]) => (

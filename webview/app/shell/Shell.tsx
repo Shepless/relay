@@ -25,6 +25,7 @@ import { useTeam } from '../team/TeamTab';
 import { ClockProvider } from '../ui';
 import { AgentList, AgentSide, CommitSide, EarlierChats, FileModal, GlobalSettingsSection, GitSection, ProjectSettingsSection, Suggestions, TopicList, topicStanding } from './Sections';
 import { NeedPage, Num, SliceCard, SlicePage, useSlice, type SliceActions } from './Slices';
+import { chainRoute, type ChainTo } from '../roadmap/Chain';
 import { About, Hint, PaneBar, SlideOver, Spinner, openDetail, type DetailTarget } from '../kit';
 import type { BoardOutcome } from './Board';
 import { ActionCards, homeActions, ProjectMark, questionOf, sentKeyOf } from './Home';
@@ -1284,6 +1285,17 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
     );
   };
 
+  // (a link of a slice's chain, or a question's on the Roadmap: a decision or a question goes to its address on the
+  // Roadmap, which closes the drawer onto its milestone; a commit opens the commit drawer)
+  const onChain = (to: ChainTo) => {
+    const route = to.kind === 'commit' || !activeProjectId ? undefined : chainRoute(to.id, activeProjectId);
+    if (to.kind === 'commit') {
+      openDrawer({ kind: 'commit', hash: to.hash });
+    } else if (route) {
+      navigateToRoute(route);
+    }
+  };
+
   const renderProjectRoute = () => {
     if (!isProject) {
       return null;
@@ -1357,13 +1369,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
             bridge={bridge}
             projectRoot={projectRoot ?? undefined}
             decision={route.section === 'roadmap' && route.item?.kind === 'decision' ? route.item.n : undefined}
-            onInvestigation={(id) => {
-              // ("<milestone>/i<n>", the id the trace gives a question)
-              const at = /^(.+)\/i(\d+)$/.exec(id);
-              if (at) {
-                navigateToRoute({ kind: 'project', projectId: pid, section: 'roadmap', milestone: at[1], item: { kind: 'investigation', n: Number(at[2]) } });
-              }
-            }}
+            onInvestigation={(id) => onChain({ kind: 'investigation', id })}
           />
         );
       case 'knowledge':
@@ -1448,6 +1454,8 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
           history={drawerHistory}
           entries={entries}
           onSlice={(specPath) => openDrawer({ kind: 'slice', specPath, tab: 'overview' })}
+          projectRoot={projectRoot ?? undefined}
+          onChain={onChain}
         />
       ) : (
         <p className="rl-muted rl-mid">This slice is no longer in the plan.</p>
