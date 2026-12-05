@@ -64,7 +64,7 @@ export function retry(host: PipelineHost, sliceId: string, why = ''): boolean {
     const chat = host.deps.store.getRun(begun.data.runId)?.coordinatorSessionId;
     const failing = goOf(events).filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged).at(-1);
     const why = failing && failing.data.exit !== 0 && !failing.data.none ? 'its tests still fail and its builder could not find why, and you asked Lead to look at it' : 'its check was still not satisfied, and you asked for a new plan';
-    host.log.add(sliceId, 'replan', { step: 'asked', why, turns: chat ? host.deps.journal.listTurns(chat).length : 0 }, begun.data.runId);
+    host.log.add(sliceId, 'replan', { step: 'asked', why, by: 'owner', turns: chat ? host.deps.journal.listTurns(chat).length : 0 }, begun.data.runId);
   }
   closeQuestion(host, begun.data.runId, sliceId);
   host.deps.sync();

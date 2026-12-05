@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { composeDownCommand, composeNameOf } from './compose';
 import { NOT_ASKED, pipelineWorld, SPEC, steps, verdictOf, waitFor } from './pipelineFixture';
-import { heldOf, type LogEvent } from './sliceLog';
+import { activityOfLog, heldOf, nowSaid, type LogEvent } from './sliceLog';
 
 /**
  * The slice pipeline's builder cases, driven like pipeline.test.ts: a builder that changes nothing, tests that fail or
@@ -356,7 +356,7 @@ suite('The new core: the slice pipeline', function () {
     await build(OTHER);
     await held('owner', OTHER);
     const otherRuns = events(OTHER).filter((event): event is LogEvent<'test'> => event.kind === 'test' && !event.data.merged);
-    assert.equal(otherRuns.length, 1, 'no same-files rerun when builder modified files');
+    assert.equal(otherRuns.some((event) => event.data.rerun), false, 'no same-files rerun when builder modified files');
     const copy = w.runtime.worktrees?.get(w.runtime.orchestration.getRun(record(OTHER)?.runId as string)?.worktreeId as string);
     assert.equal(fs.readFileSync(path.join(copy?.path as string, 'a.txt'), 'utf8'), 'partial fix\n', 'modified worktree file is preserved');
   });
@@ -370,37 +370,60 @@ suite('The new core: the slice pipeline', function () {
       { say: 'The parser handles trailing newlines.', only: NOT_ASKED },
     );
     w.tests.results = [{ code: 0 }, { code: 1, tail: '1 failing: test_parser\n' }, { code: 1, tail: '1 failing: test_parser\n' }, { code: 0 }];
-    await startOn();
-    await build();
-    await held('owner');
-    // Only 2 builder turns happened (initial build + 1 tests attempt); rerun failure held immediately without build#3
-    assert.equal(events().filter((event) => event.kind === 'agent_started' && event.data.role === 'build').length, 2);
-    assert.equal(events().filter((event) => event.kind === 'note' && /reported it could not fix the failing tests/.test(event.data.text)).length, 1, 'no duplicate note');
-    const heldEvent = heldOf(events());
-    assert.equal(heldEvent?.declined, undefined);
-    assert.equal(heldEvent?.again, 'replan');
-    assert.doesNotMatch(heldEvent?.text ?? '', /did not build/i);
-    assert.match(heldEvent?.text ?? '', /Parser test still fails after investigation\. Root cause in sentence two:/);
-    assert.ok((heldEvent?.text ?? '').length > 350, `expected multi-sentence summary preserved past 240 chars, got: ${heldEvent?.text}`);
-    assert.ok((heldEvent?.text ?? '').length < 780, `expected summary capped around 600 chars, got length ${(heldEvent?.text ?? '').length}`);
-    assert.match(heldEvent?.text ?? '', /…/);
-    const [question] = questions();
-    assert.deepEqual((question.payload.options as { label: string }[]).map((option) => option.label), ['Let Lead look at it', 'Stop this slice']);
-    assert.match(String(question.payload.title), /Parser test still fails after investigation\. Root cause in sentence two:/);
-    const copy = w.runtime.worktrees?.get(w.runtime.orchestration.getRun(record()?.runId as string)?.worktreeId as string);
-    assert.equal(fs.readFileSync(path.join(copy?.path as string, 'a.txt'), 'utf8'), 'built\n', 'worktree work is preserved');
-
-    // Clicking "Let Lead look at it" forwards both the failing test output and the builder's reported summary to Lead
-    const leadId = w.runtime.orchestration.getRun(record()?.runId as string)?.coordinatorSessionId as string;
+    // Lead is asked to re-plan it by itself (once), with what failed and what the builder reported
     const send = w.runtime.sessions.send.bind(w.runtime.sessions);
     w.runtime.sessions.send = ((sessionId, message) =>
       send(sessionId, /Re-plan the slice so it can be finished/.test(message.text) ? { ...message, text: `${message.text}\n\n${JSON.stringify({ steps: [{ say: 'Updated plan after checking the failure.' }] })}` } : message)) as typeof w.runtime.sessions.send;
-    await w.runtime.request('session.answer', { sessionId: question.sessionId, questionId: question.itemId, answer: { optionId: 'again' } });
+    await startOn();
+    await build();
     await merged();
+    // Only 2 builder turns before it (initial build + 1 tests attempt); rerun failure went to Lead at once, without build#3
+    const started = events().filter((event) => event.kind === 'agent_started' && event.data.role === 'build');
+    assert.deepEqual(started.slice(0, 3).map((event) => (event.data as { reason?: string }).reason), ['build', 'tests', 'replanned']);
+    assert.equal(events().filter((event) => event.kind === 'note' && /reported it could not fix the failing tests/.test(event.data.text)).length, 1, 'no duplicate note');
+    assert.deepEqual(events().filter((event): event is LogEvent<'replan'> => event.kind === 'replan').map((event) => [event.data.step, event.data.by]), [['asked', 'relay'], ['done', 'relay']]);
+    assert.deepEqual(questions(), [], 'the owner was not asked');
+    const leadId = w.runtime.orchestration.getRun(record()?.runId as string)?.coordinatorSessionId as string;
     const leadPrompt = String(w.runtime.journal.listItems(leadId).filter((item) => item.kind === 'user_message').at(-1)?.payload.text ?? '');
     assert.match(leadPrompt, /What Coder reported:\nParser test still fails after investigation\. Root cause in sentence two:/);
     assert.match(leadPrompt, /What fails:\n\n[\s\S]*1 failing: test_parser/);
     assert.equal(read('a.txt'), 'built from replan\n');
+  });
+
+  test('after Lead re-planned it by itself and it still fails: the owner is asked with the builder\'s whole summary, and the owner\'s click ends in the same re-plan', async () => {
+    const longDetail = 'Root cause in sentence two: ' + 'token buffer overflows when trailing newline is missing '.repeat(12) + 'final detail.';
+    w.world.agents.Coder.onDispatch = steps(
+      { write: { path: 'a.txt', text: 'built\n' }, unless: `${NOT_ASKED}|tests failed on what you left|rewritten by Lead` },
+      { relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'failed', summary: `Parser test still fails after investigation. ${longDetail}` } }, only: 'tests failed on what you left' },
+      { write: { path: 'a.txt', text: 'built from replan\n' }, only: 'rewritten by Lead', unless: NOT_ASKED },
+      { say: 'The parser handles trailing newlines.', only: NOT_ASKED },
+    );
+    const fail = { code: 1, tail: '1 failing: test_parser\n' };
+    w.tests.results = [{ code: 0 }, fail, fail, fail, fail, fail, fail, { code: 0 }];
+    // (Lead takes a moment over the re-plan, so what the slice says meanwhile can be read)
+    w.world.agents.Lead.onMail = steps({ wait: 700 }, { say: 'Updated plan.' });
+    let said = '';
+    await startOn();
+    await build();
+    await waitFor('Lead to be re-planning it', () => !!(said = nowSaid(events())?.text ?? '').startsWith('Lead is re-planning it') || heldOf(events())?.kind === 'owner');
+    await held('owner');
+    // While Lead re-plans on its own (from the tests' step), the status line says so, and why
+    assert.equal(said, 'Lead is re-planning it: its tests still fail and its builder could not fix them');
+    assert.deepEqual(events().filter((event): event is LogEvent<'replan'> => event.kind === 'replan').map((event) => [event.data.step, event.data.by]), [['asked', 'relay'], ['done', 'relay']]);
+    // (the list says Relay did it by itself, and why)
+    assert.ok(JSON.stringify(activityOfLog(events())).includes('re-planned it by itself: its tests still fail and its builder could not fix them'));
+    const heldEvent = heldOf(events());
+    assert.equal(heldEvent?.again, 'replan');
+    assert.match(heldEvent?.text ?? '', /Parser test still fails after investigation\. Root cause in sentence two:/);
+    assert.ok((heldEvent?.text ?? '').length > 350 && (heldEvent?.text ?? '').length < 780, `summary kept past 240 chars and capped near 600, got ${(heldEvent?.text ?? '').length}`);
+    assert.match(heldEvent?.text ?? '', /…/);
+    const [question] = questions();
+    assert.deepEqual((question.payload.options as { label: string }[]).map((option) => option.label), ['Let Lead look at it', 'Stop this slice']);
+    // The owner's click ends in the same `replanning`: asked by the owner, done by the owner's word
+    await w.runtime.request('session.answer', { sessionId: question.sessionId, questionId: question.itemId, answer: { optionId: 'again' } });
+    const replans = () => events().filter((event): event is LogEvent<'replan'> => event.kind === 'replan');
+    await waitFor('the owner\'s re-plan to be done', () => replans().length === 4);
+    assert.deepEqual(replans().map((event) => [event.data.step, event.data.by]), [['asked', 'relay'], ['done', 'relay'], ['asked', 'owner'], ['done', 'owner']]);
   });
 
   test('builder reports failed during review or small fixes: preserves worktree changes and holds non-destructively', async () => {

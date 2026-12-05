@@ -132,7 +132,7 @@ async function sizesOf(host: PipelineHost, at: At): Promise<string[]> {
 }
 
 /** The tests run again on the same files failed again: not a flaky test. When the rerun followed a builder `reported_failed` report, hold immediately with its explanation; otherwise send back to the builder by name once more. */
-export function rerunFailed(host: PipelineHost, at: At): boolean {
+export function rerunFailed(host: PipelineHost, at: At): boolean | Promise<boolean> {
   const plan = planOf(host.log.of(at.sliceId));
   const lastBuild = plan.filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended' && event.data.role === 'build').at(-1);
   if (lastBuild?.data.why === 'reported_failed' && !plan.some((event) => event.kind === 'agent_started' && event.data.role === 'build' && event.seq > lastBuild.seq)) {

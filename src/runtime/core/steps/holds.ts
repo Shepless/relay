@@ -22,7 +22,7 @@ export function holdForBaseline(host: PipelineHost, at: At, text: string): boole
  * limit itself is the one thing in "Needs you" (`stoppedByLimit`), and it carries on by itself when usage is back
  * (`carryOn`). Waited out many times over in one go, Relay has nothing left to try, and asks.
  */
-export function holdForUsage(host: PipelineHost, at: At, agent: string, sessionId: string | undefined): boolean {
+export function holdForUsage(host: PipelineHost, at: At, agent: string, sessionId: string | undefined): boolean | Promise<boolean> {
   const waits = goOf(at.events).filter((event) => event.kind === 'held' && event.data.kind === 'usage').length;
   if (waits >= USAGE_WAITS) {
     return host.askOwner(at, `"${at.begun.data.title}" has waited for ${agent}'s usage ${waits} times, and each time ${agent} ran out again before it finished. Try it again, or stop it?`, [`Waited for ${agent}'s usage to start again, ${waits} times.`]);
@@ -42,7 +42,11 @@ export function holdToRetry(host: PipelineHost, at: At, text: string): boolean {
 }
 
 /** Relay has nothing left to try: the one plain question, in the slice's chat, where Needs you shows it. Asked once. */
-export function askOwner(host: PipelineHost, at: At, text: string, tried: string[], go: { again?: 'replan'; label?: string; /** Its builder did not build it, on purpose: "Put it back to Planned" or "Build it again". */ declined?: true } = {}): boolean {
+export function askOwner(host: PipelineHost, at: At, text: string, tried: string[], go: { again?: 'replan'; label?: string; /** Why Lead may re-plan it by itself instead of asking (once per slice). */ why?: string; /** Its builder did not build it, on purpose: "Put it back to Planned" or "Build it again". */ declined?: true } = {}): boolean | Promise<boolean> {
+  // (the owner would only choose between "back to to-do" and "let Lead re-plan": Lead re-plans it once, by the same `replanning` the owner's click ends in. "Once" counts any earlier re-plan of the slice, the owner's click or the check's own included: a slice that was re-planned already goes to the owner)
+  if (go.again && go.why && !host.log.of(at.sliceId).some((event) => event.kind === 'replan' && event.data.step === 'asked')) {
+    return host.askReplan(at, go.why);
+  }
   const { sessions, journal } = host.deps;
   const chat = at.run.coordinatorSessionId;
   const open = journal.openQuestions(chat).find((item) => (item.payload.coreHold as { sliceId?: string } | undefined)?.sliceId === at.sliceId);

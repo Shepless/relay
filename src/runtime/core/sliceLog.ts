@@ -113,7 +113,7 @@ export interface LogData {
   /** It is tried again from where it is: by the owner's word, or by Relay. Its tries start from nothing. */
   retried: { by: 'owner' | 'relay'; why: string };
   /** Lead was asked to re-plan it, and that is done (or could not be asked). */
-  replan: { step: 'asked' | 'done' | 'unavailable'; why: string; turns?: number; turnId?: string };
+  replan: { step: 'asked' | 'done' | 'unavailable'; why: string; /** Who asked: Relay by itself, or the owner's click. */ by?: 'relay' | 'owner'; turns?: number; turnId?: string };
   /** What it does now, in one sentence: its builder's, or the plan's. */
   does_now: { text: string; from: 'builder' | 'asked' | 'plan' };
   /** Something said about it from outside the pipeline. */
@@ -232,7 +232,6 @@ export interface Tries {
 }
 export function triesOf(events: readonly LogEvent[]): Tries {
   const plan = planOf(events);
-  // (a closed review round that sends the slice back for changes or small fixes opens a fresh test budget)
   let testFrom = 0;
   plan.forEach((event, at) => {
     if (event.kind === 'round' && (event.data.outcome === 'changes' || event.data.outcome === 'fixes')) {
@@ -376,7 +375,6 @@ export function checkQuestion(events: readonly LogEvent[], title: string): { tex
   const rounds = of(go, 'round').length;
   const replans = of(go, 'replan').filter((event) => event.data.step === 'done').length;
   const last = of(go, 'round').at(-1)?.seq ?? Infinity;
-  // (the verdicts of the round that just closed: the ones given since the round before it closed)
   const before = of(go, 'round').at(-2)?.seq ?? -1;
   const asking = of(go, 'verdict').filter((event) => event.seq > before && event.seq < last && event.data.verdict === 'changes_needed');
   const who = [...new Set(asking.map((event) => event.data.agent))];
@@ -555,10 +553,14 @@ export function progressOf(events: readonly LogEvent[]): string {
   const tries = triesOf(events);
   const open = openSteps(events);
   const builder = open.find((step) => step.data.role === 'build');
+  const replan = last(goOf(events), 'replan');
+  if (replan?.data.step === 'asked' && !builder) {
+    return `Lead is re-planning it: ${replan.data.why}`;
+  }
   if (state === 'building') {
     const why = builder?.data.reason;
     const fromMerge = last(events, 'state')?.data.from === 'merge';
-    return fromMerge && why === 'tests' ? 'fixing what fails on the merged result' : fromMerge && why === 'clash' ? 'settling a clash with what was merged before it' : why === 'tests' ? `fixing the failing tests · try ${tries.testsFailed + 1} of ${LIMITS.tests}` : why === 'review' ? 'fixing what the check asked for' : why === 'small' ? 'making the small fixes of its check' : why === 'nochange' ? 'asked again: nothing was changed' : why === 'replanned' ? 'building from the new plan' : why === 'clash' ? 'settling a clash' : last(goOf(events), 'replan')?.data.step === 'asked' ? 'Lead is re-planning it' : '';
+    return fromMerge && why === 'tests' ? 'fixing what fails on the merged result' : fromMerge && why === 'clash' ? 'settling a clash with what was merged before it' : why === 'tests' ? `fixing the failing tests · try ${tries.testsFailed + 1} of ${LIMITS.tests}` : why === 'review' ? 'fixing what the check asked for' : why === 'small' ? 'making the small fixes of its check' : why === 'nochange' ? 'asked again: nothing was changed' : why === 'replanned' ? 'building from the new plan' : why === 'clash' ? 'settling a clash' : '';
   }
   if (state === 'testing') {
     if (last(planOf(events), 'state')?.data.why === 'rerun') {
@@ -612,7 +614,7 @@ const STEP_WORD: Record<StepKey, string> = { plan: 'Plan', build: 'Build', test:
 /** The step a slice is in: Build, Test, Check, or Merging once its check is passed (and once merged). */
 export function stepOf(events: readonly LogEvent[]): StepKey {
   const state = stateOf(events);
-  return state === 'planned' ? 'plan' : state === 'building' ? 'build' : state === 'testing' ? 'test' : state === 'checking' && !approvedOf(events) ? 'check' : 'merge';
+  return state === 'planned' ? 'plan' : state === 'building' || last(goOf(events), 'replan')?.data.step === 'asked' ? 'build' : state === 'testing' ? 'test' : state === 'checking' && !approvedOf(events) ? 'check' : 'merge';
 }
 
 /** The events of its merge as it stands: from when its check was last passed, in the plan it is on. Empty before. */
@@ -775,7 +777,6 @@ export function nowSaid(events: readonly LogEvent[]): SliceNow | null {
   if (held) {
     return said(lowerFirst(firstSentence(held.text)), held.since, { bad: held.kind === 'owner' });
   }
-  // (waiting its turn, for the merge lock or a test slot, in its own tests as at the merge: said from when the wait began)
   const waiting = waitingOf(events);
   if (waiting) {
     const began = [...events].reverse().find((event) => isWait(event) && event.data.step === waiting.data.step && event.data.ms !== undefined && event.seq < waiting.seq);
@@ -791,8 +792,8 @@ export function nowSaid(events: readonly LogEvent[]): SliceNow | null {
     if (builder) {
       return said(`${builder.data.agent} is ${WORKING[builder.data.reason ?? 'build']}`, builder.at);
     }
-    const replan = of(go, 'replan').at(-1);
-    return replan?.data.step === 'asked' ? said('Lead is re-planning it', replan.at) : said('starting its builder', since);
+    const replan = last(go, 'replan');
+    return replan?.data.step === 'asked' ? said(`Lead is re-planning it: ${replan.data.why}`, replan.at) : said('starting its builder', since);
   }
   if (step === 'test') {
     return said(entered?.data.why === 'rerun' ? 'running the tests again on the same files' : 'running the tests', since);
@@ -898,7 +899,6 @@ export function activityOfLog(events: readonly LogEvent[], sessionOf: (taskId: s
   let begun: LogEvent<'begun'> | undefined;
   const startedAt = new Map<string, number>();
   const checkStep = () => `Check${(CHECK_WORD as Record<string, string>)[tier] ? `: ${(CHECK_WORD as Record<string, string>)[tier]}` : ''}${round > 1 ? ` · round ${round}` : ''}`;
-  // (its check is passed: what happens from there on is its merge)
   let approved = false;
   const stepNow = () => (approved || state === 'merged' ? 'Merged' : state === 'testing' ? 'Test' : state === 'checking' ? checkStep() : 'Build');
   const stageNow = (): StepKey => (approved || state === 'merged' || state === 'released' ? 'merge' : state === 'testing' ? 'test' : state === 'checking' ? 'check' : 'build');
@@ -1096,7 +1096,7 @@ ${text.slice(-1500)}
         if (event.data.step === 'asked') {
           add(at, stepNow(), 'note', [RELAY], [words('asked '), name('Lead'), words(` to re-plan it: ${event.data.why}`)]);
         } else {
-          add(at, stepNow(), 'note', [event.data.step === 'done' ? { name: 'Lead', sessionId: null } : RELAY], [words(event.data.step === 'done' ? 're-planned it' : 'could not ask Lead to re-plan it')]);
+          add(at, stepNow(), 'note', [event.data.step === 'done' ? { name: 'Lead', sessionId: null } : RELAY], [words(event.data.step === 'done' ? (event.data.by === 'relay' ? `re-planned it by itself: ${event.data.why}` : 're-planned it') : 'could not ask Lead to re-plan it')]);
         }
         break;
       case 'note':

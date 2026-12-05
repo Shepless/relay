@@ -8,7 +8,7 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 
 export function askReplan(host: PipelineHost, at: At, why: string): Promise<boolean> {
-  const asked = host.add(at, 'replan', { step: 'asked', why, turns: host.deps.journal.listTurns(at.run.coordinatorSessionId).length });
+  const asked = host.add(at, 'replan', { step: 'asked', why, by: 'relay', turns: host.deps.journal.listTurns(at.run.coordinatorSessionId).length });
   host.at('replan_asked', at.sliceId);
   return replanning(host, at, asked);
 }
@@ -129,7 +129,7 @@ export async function replanning(host: PipelineHost, at: At, asked: LogEvent<'re
   host.replanTurns.delete(replanKey);
   await sessions.settled(lead);
   host.at('replanned', at.sliceId);
-  host.add(at, 'replan', { step: 'done', why: asked.data.why });
+  host.add(at, 'replan', { step: 'done', why: asked.data.why, ...(asked.data.by ? { by: asked.data.by } : {}) });
   host.add(at, 'state', { to: 'building', why: 'replanned' });
   return true;
 }

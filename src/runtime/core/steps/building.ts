@@ -66,7 +66,7 @@ export async function building(host: PipelineHost, at: At): Promise<boolean> {
       at,
       `"${at.begun.data.title}" is built, but ${what} still fail${names.length === 1 ? 's' : ''} on it, and ${at.begun.data.builder} could not find why: it changed nothing, the tests failed again on the same files, and given them by name it changed nothing again. Let Lead look at it, or stop this slice?`,
       [`Gave ${at.begun.data.builder} what failed, with the whole output; it changed nothing.`, 'Ran the tests again on the same files: they failed the same way, so it is not a flaky test.', `Gave ${at.begun.data.builder} the failing tests by name once more; it changed nothing again.`],
-      { again: 'replan', label: 'Let Lead look at it' },
+      { again: 'replan', label: 'Let Lead look at it', why: 'its tests still fail and its builder could not find why' },
     );
   }
   // (changed, and the move to Testing was cut short: made now)
@@ -209,7 +209,7 @@ export async function builderReportedFailed(host: PipelineHost, at: At, reason: 
  * Relay does not start it again: the slice is held for the owner, with the builder's own first sentence as the
  * question, and two named answers: put it back to Planned, or build it again.
  */
-export function declined(host: PipelineHost, at: At, ended: LogEvent<'agent_ended'>): boolean {
+export function declined(host: PipelineHost, at: At, ended: LogEvent<'agent_ended'>): boolean | Promise<boolean> {
   const said = first(declinedSaid(host, ended.data.taskId));
   const { builder, title } = at.begun.data;
   host.add(at, 'note', { text: `did not build it, on purpose${said ? `: ${said}` : ''}`, by: builder });
@@ -217,7 +217,7 @@ export function declined(host: PipelineHost, at: At, ended: LogEvent<'agent_ende
 }
 
 /** Holds an already-built or partially built slice non-destructively when its builder reported `failed`. */
-export function holdBlockedBuilder(host: PipelineHost, at: At, reason: BuildReason, info: { said: string; fromMerge: boolean; rerunFailed: boolean; emitNote?: boolean }): boolean {
+export function holdBlockedBuilder(host: PipelineHost, at: At, reason: BuildReason, info: { said: string; fromMerge: boolean; rerunFailed: boolean; emitNote?: boolean }): boolean | Promise<boolean> {
   const { builder, title } = at.begun.data;
   const { said, fromMerge, rerunFailed, emitNote = true } = info;
   const detail = said ? `: ${said.replace(/[.!?]+$/, '')}${said.endsWith('…') ? '' : '.'}` : '.';
@@ -237,14 +237,14 @@ export function holdBlockedBuilder(host: PipelineHost, at: At, reason: BuildReas
               `Gave ${builder} what failed; it reported it could not fix the tests.`,
               ...(rerunFailed ? ['Ran the tests again on the same files: they still failed, so it is not a flaky test.'] : []),
             ],
-            go: { again: 'replan' as const, label: 'Let Lead look at it' },
+            go: { again: 'replan' as const, label: 'Let Lead look at it', why: 'its tests still fail and its builder could not fix them' },
           }
         : reason === 'review' || reason === 'small'
           ? {
               note: `reported it could not ${reason === 'small' ? 'make the small fixes' : 'make the changes the check asked for'}`,
               text: `"${title}" is built, but ${builder} could not ${reason === 'small' ? 'make the small fixes the check asked for' : 'make the changes the check asked for'}${detail} Let Lead look at it, or stop this slice?`,
               tried: [`Sent what the check found to ${builder}; it reported it could not finish those changes.`],
-              go: { again: 'replan' as const, label: 'Let Lead look at it' },
+              go: { again: 'replan' as const, label: 'Let Lead look at it', why: 'its builder could not make the changes its check asked for' },
             }
           : reason === 'clash'
             ? {

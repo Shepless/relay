@@ -505,7 +505,7 @@ export class Pipeline {
     return holdForBaseline(this, at, text);
   }
 
-  holdForUsage(at: At, agent: string, sessionId: string | undefined): boolean {
+  holdForUsage(at: At, agent: string, sessionId: string | undefined): boolean | Promise<boolean> {
     return holdForUsage(this, at, agent, sessionId);
   }
 
@@ -513,7 +513,7 @@ export class Pipeline {
     return holdToRetry(this, at, text);
   }
 
-  askOwner(at: At, text: string, tried: string[], go: Parameters<typeof askOwner>[4] = {}): boolean {
+  askOwner(at: At, text: string, tried: string[], go: Parameters<typeof askOwner>[4] = {}): boolean | Promise<boolean> {
     return askOwner(this, at, text, tried, go);
   }
 }

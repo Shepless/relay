@@ -115,10 +115,10 @@ export interface PipelineHost {
   inTestSlot<T>(runId: string, work: () => Promise<T>): Promise<T>;
   watch(at: At, open: LogEvent<'agent_started'>): Promise<boolean>;
   askReplan(at: At, why: string): Promise<boolean>;
-  askOwner(at: At, text: string, tried: string[], go?: { again?: 'replan'; label?: string; declined?: true }): boolean;
+  askOwner(at: At, text: string, tried: string[], go?: { again?: 'replan'; label?: string; why?: string; declined?: true }): boolean | Promise<boolean>;
   exempt(at: At): boolean;
   holdForBaseline(at: At, text: string): boolean;
-  holdForUsage(at: At, agent: string, sessionId: string | undefined): boolean;
+  holdForUsage(at: At, agent: string, sessionId: string | undefined): boolean | Promise<boolean>;
   holdToRetry(at: At, text: string): boolean;
   pickFallback(scopeKey: string, session: Session, commit: boolean): SessionRoute | undefined;
 }

@@ -131,32 +131,38 @@ suite('A failing test the builder cannot find: run once more on the same files (
     const outputs = new Outputs();
     // (the baseline passes; the build's tests fail with the failure early and a build's output after it, every time)
     outputs.outputs = [{ code: 0, text: '206 passed' }, { code: 2, text: TIKTOK }];
-    const { events, runs } = await build(outputs);
+    const { events } = await build(outputs);
     await waitFor('the slice to be held for the owner', () => heldOf(events())?.kind === 'owner', 60000);
     // The failing test is named in what the builder was given, and in the test's own event
     const test = events().find((event): event is LogEvent<'test'> => event.kind === 'test' && event.data.exit !== 0);
     assert.deepEqual(test?.data.failures, ['tests/unit/test_error_contract_wiring.py::test_paused_collection_is_503']);
     assert.deepEqual([test?.data.passed, test?.data.failed], [205, 1]);
     assert.ok(test?.data.output && fs.readFileSync(test.data.output, 'utf8') === TIKTOK, 'the whole output is kept in a file');
-    const fixes = events().filter((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started' && event.data.role === 'build' && event.data.reason === 'tests');
+    // (then Lead re-plans it by itself, once, and it is built again from the new plan: what happens up to that is counted exactly)
+    const replanAt = events().find((event) => event.kind === 'replan')?.seq ?? Infinity;
+    const upTo = events().filter((event) => event.seq < replanAt);
+    const fixes = upTo.filter((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started' && event.data.role === 'build' && event.data.reason === 'tests');
     assert.equal(fixes.length, 2);
     assert.match(fixes[0].data.brief ?? '', /test_error_contract_wiring\.py::test_paused_collection_is_503/);
     assert.match(fixes[0].data.brief ?? '', /assert 500 == 503/);
     assert.match(fixes[1].data.brief ?? '', /^You changed nothing, so Relay ran the tests again on the same files, and they failed the same way: it is not a flaky test\. What fails: tests\/unit\/test_error_contract_wiring\.py::test_paused_collection_is_503\./);
     // Run once more on the same files, and only once: the build's run, then the one rerun (not a try of the builder's)
-    assert.equal(runs(), 2);
-    const tests = events().filter((event): event is LogEvent<'test'> => event.kind === 'test');
+    assert.equal(upTo.filter((event) => event.kind === 'test').length, 2);
+    const tests = upTo.filter((event): event is LogEvent<'test'> => event.kind === 'test');
     assert.deepEqual(tests.map((one) => [one.data.exit, one.data.rerun ?? false]), [[2, false], [2, true]]);
     assert.equal(tests[0].data.stamp, tests[1].data.stamp, 'on the same files');
     assert.ok(!events().some((event) => event.kind === 'note' && /flaky/.test(event.data.text)));
-    // The owner is asked, in plain words, with the test's name and the two named answers
+    // Lead is asked to re-plan it by itself, once: the owner is not asked for that, and not again after it
+    const replans = events().filter((event): event is LogEvent<'replan'> => event.kind === 'replan');
+    assert.deepEqual(replans.map((event) => [event.data.step, event.data.by]), [['asked', 'relay'], ['done', 'relay']]);
+    assert.equal(replans[0].data.why, 'its tests still fail and its builder could not find why');
+    // The owner is asked after that, in plain words, with the test's name and the two named answers
     const held = heldOf(events());
     assert.match(held?.text ?? '', /the test "tests\/unit\/test_error_contract_wiring\.py::test_paused_collection_is_503" still fails on it, and Coder could not find why/);
     assert.equal(held?.again, 'replan');
     const asked = runtime.journal.listSessions().flatMap((session) => runtime.journal.openQuestions(session.id));
     assert.equal(asked.length, 1);
     assert.deepEqual((asked[0].payload.options as { label: string }[]).map((option) => option.label), ['Let Lead look at it', 'Stop this slice']);
-    assert.equal(stateOf(events()), 'building');
   });
 
   test('a flaky failure: the builder changes nothing, the tests run once more on the same files and pass; the slice carries on, and a note in its list names the flaky test', async () => {
