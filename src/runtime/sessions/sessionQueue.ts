@@ -29,7 +29,21 @@ export async function runQueue(manager: SessionHost, sessionId: string, live: Li
     const beforeStart = journal.getSession(sessionId);
     if (beforeStart && !journal.isInternal(sessionId)) {
       const nextAccess = accessOf(manager, beforeStart);
-      if (needsAccessRestart(manager, beforeStart, live, nextAccess)) {
+      // (a copy of the project made again has no tool in it: that tool is started again, as for access)
+      let copyMade = false;
+      try {
+        copyMade = (await manager.deps.lookCopy?.refresh(beforeStart)) === false;
+      } catch (error) {
+        // (the copy could not be set: the reply is not sent against a stale copy, and the owner is told why)
+        const problem = error instanceof Error ? error.message : String(error);
+        journal.upsertItem({ sessionId, turnId: next.id, kind: 'notice', payload: { noticeKind: 'runner_start_failed', text: problem } });
+        log.warn('session.look_copy_failed', { sessionId, problem });
+        journal.setTurnState(next.id, 'running');
+        journal.setTurnState(next.id, 'failed');
+        journal.setSessionState(sessionId, 'idle');
+        continue;
+      }
+      if (copyMade || needsAccessRestart(manager, beforeStart, live, nextAccess)) {
         live.closing = true;
         await live.adapter.close().catch(() => undefined);
         await manager.deps.registry.closeSession(sessionId).catch(() => undefined);

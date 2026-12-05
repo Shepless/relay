@@ -77,7 +77,8 @@ export function promptFor(host: SessionHost, sessionId: string, turn: Turn, live
     parts.unshift({ type: 'text', text: brief });
   }
   if (preamble) {
-    parts.unshift({ type: 'text', text: preamble });
+    const copy = live.lookFolder ? `\n\nYou work in your own copy of the project (${live.lookFolder}), whose project files are set to what is merged before each reply.` : '';
+    parts.unshift({ type: 'text', text: preamble + copy });
   } else if (changed) {
     parts.unshift({ type: 'text', text: `<instructions-changed>\nYour instructions changed: these replace the ones you were given when this conversation started.\n\n${changed}\n</instructions-changed>` });
   }

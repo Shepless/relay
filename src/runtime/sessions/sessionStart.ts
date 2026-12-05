@@ -4,7 +4,7 @@ import { SignInNeededError, type RunnerAdapter } from '../runners/RunnerAdapter'
 import { ok, refuse, type Outcome } from '../store/StoreCore';
 import type { Session } from '../../shared/contracts/journal';
 import type { Live, OpenInput, SendInput, SessionHost } from './sessionTypes';
-import { reroute } from './sessionFresh';
+import { noteFromRecords, prime, reroute } from './sessionFresh';
 import { applySettings, followAgent, holdToReadOnly, notOwnConversation } from './sessionAccess';
 import { sendWaiting } from './sessionSend';
 import { sinkFor } from './sessionSink';
@@ -174,7 +174,9 @@ async function startRunner(manager: SessionHost, given: Session, earlier: string
   try {
     const adapter = manager.deps.adapterFor(session, sinkFor(manager, session.id, () => starting));
     starting = adapter;
-    const sessionCwd = session.cwd ?? process.cwd();
+    // (a chat that only looks works in a copy of the project of its own: its recorded folder stays the project)
+    const lookFolder = internal ? undefined : await manager.deps.lookCopy?.ready(session);
+    const sessionCwd = lookFolder ?? session.cwd ?? process.cwd();
     const baseFolders = Array.isArray(session.runner?.folders) ? (session.runner.folders as string[]) : [];
     const uploadsOutsideCwd =
       !internal &&
@@ -210,6 +212,10 @@ async function startRunner(manager: SessionHost, given: Session, earlier: string
     // (and the Relay home that started it, so a copy of this store elsewhere never continues its conversation)
     journal.setRunnerInfo(session.id, { runnerSessionId: opened.runnerSessionId, runner: { ...(journal.getSession(session.id)?.runner ?? {}), capabilities: opened.capabilities, options: opened.options, ...(manager.deps.home ? { home: manager.deps.home.home } : {}) } });
     if (earlierRunnerSessionId && !opened.resumed) {
+      // (its tool could not carry on the conversation in the new folder: it starts from Relay's notes of the chat)
+      if (lookFolder && journal.listItems(session.id).some((item) => item.kind === 'user_message' && !item.hidden)) {
+        prime(manager, session.id, { note: noteFromRecords(manager, session.id), from: 'records', by: 'relay' });
+      }
       // Said in the transcript: the agent no longer remembers what came before
       journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'context_not_restored' } });
     }
@@ -238,6 +244,7 @@ async function startRunner(manager: SessionHost, given: Session, earlier: string
       readOnly: false,
       access: manager.deps.permissions?.() === 'ask' ? 'ask' : 'auto',
       lastActivity: manager.deps.clock.now(),
+      lookFolder,
     };
     manager.live.set(session.id, live);
     if (!internal) {

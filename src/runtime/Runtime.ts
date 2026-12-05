@@ -43,6 +43,7 @@ import type { WorkNode } from '../shared/contracts/dashboard';
 import { buildMeasures } from './board/measures';
 import { Checks } from './checks/Checks';
 import { NewCore } from './core/NewCore';
+import { lookCopiesOf, type LookCopies } from './core/lookCopy';
 import { PlanRows } from './plan/PlanRows';
 import { moveToRemote, type UpToDate } from './core/update';
 import { Pipeline } from './core/pipeline';
@@ -434,6 +435,7 @@ export class Runtime {
   /** Looks at every project's milestones for a release to prepare (set by `start`). */
   private releaseAll: () => void = () => undefined;
   private readonly gitRunner: GitRunner;
+  private readonly lookCopies: LookCopies;
   /** A spec's acceptance items, when the host can read them. */
   private readonly acceptanceItems: NonNullable<RuntimeDeps['acceptance']>['items'] | undefined;
   private readonly handlers: Handlers;
@@ -450,6 +452,7 @@ export class Runtime {
     this.carryOn = deps.continueAfterRestart !== false;
     this.quietStart = deps.quiet === true;
     this.relayHome = nodePath.resolve(deps.relayHome ?? process.env.RELAY_HOME ?? nodePath.join(os.homedir(), '.relay'));
+    this.lookCopies = lookCopiesOf({ home: this.relayHome, git: this.gitRunner, parts: () => ({ journal: this.journal, newCore: this.newCore }) });
     this.leadAsks = (folder, text) => this.askAside(deps, folder, text);
     this.toolNameFor = (kind) => deps.toolNameFor?.(kind);
     this.riskRulesOf = (project) => deps.riskRules?.(project) ?? {};
@@ -526,6 +529,7 @@ export class Runtime {
       }),
       // (a session in a job's copy: the project the copy was made from, watched for files written there by mistake)
       projectOf: (session) => (session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined),
+      lookCopy: { ready: (session) => this.lookCopies.ready(session), refresh: (session) => this.lookCopies.refresh(session) },
       // (the new core: a chat in the project folder only looks there, and what its steps change there is put back)
       projectFolder: { looksOnly: (session) => this.newCore.looksOnly(session), watch: (session, folder) => this.newCore.watch(session, folder) },
       journal: this.journal,
@@ -1554,6 +1558,7 @@ export class Runtime {
           if (sessions.isLive(session.id)) {
             await sessions.close(session.id);
           }
+          await this.lookCopies.remove(session).catch(() => undefined);
           // (the snapshot kept for "what did this chat change" goes with it)
           if (session.cwd && session.baseTree) {
             await this.changes.unpin(session.cwd, `sessions/${session.id}`).catch(() => undefined);
@@ -3296,10 +3301,7 @@ export class Runtime {
         }
       }
     }
-    return this.sessions.trimIdle({
-      ...policy,
-      ...this.trimRules(inCharge, onTask),
-    });
+    return this.retired(await this.sessions.trimIdle({ ...policy, ...this.trimRules(inCharge, onTask) }));
   }
 
   /** What the trim spares, keeps out of the count and takes as finished: one place, for the trim and for `warmChats`. */
@@ -3328,9 +3330,20 @@ export class Runtime {
       .map((chat) => ({ id: chat.id, lastActivity: chat.lastActivity }));
   }
 
+  /** Closes chats idle for longer than `maxIdleMs`; a helper's copy goes with its chat. */
+  async retireIdle(maxIdleMs: number): Promise<string[]> {
+    return this.retired(await this.sessions.retireIdle(maxIdleMs));
+  }
+
   /** Closes chats the app's one warm-chat limit asked this engine to close, each only if it is still idle. */
-  closeWarm(ids: readonly string[]): Promise<string[]> {
-    return this.sessions.closeIdle(ids);
+  async closeWarm(ids: readonly string[]): Promise<string[]> {
+    return this.retired(await this.sessions.closeIdle(ids));
+  }
+
+  /** A helper's copy of the project goes when its chat is retired for sitting idle; it is made again at its next start. */
+  async retired(ids: string[]): Promise<string[]> {
+    await Promise.all(ids.map((id) => ((session) => (session?.parentSessionId ? this.lookCopies.remove(session).catch(() => undefined) : undefined))(this.journal.getSession(id))));
+    return ids;
   }
 
   /**

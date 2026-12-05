@@ -48,6 +48,15 @@ export interface SessionManagerDeps {
     looksOnly(session: Session): boolean;
     watch(session: Session, folder: string): Promise<((input: { before: string; files: FileChange[]; steps: string[] }) => Promise<{ back: string[]; left: FileChange[] }>) | undefined>;
   };
+  /**
+   * A chat that only looks works in a copy of the project of its own (`core/lookCopy.ts`): `ready` gives the folder its
+   * AI tool is opened in (nothing for a chat with no copy), `refresh` sets it to what is merged before each reply, and
+   * says false when the copy was made again, so the tool is started again. The chat's own folder stays the project.
+   */
+  lookCopy?: {
+    ready(session: Session): Promise<string | undefined>;
+    refresh(session: Session): Promise<boolean>;
+  };
   mcpServersFor?(session: Session): McpServerSpec[];
   /**
    * What the session's agent file asks for: the model, effort and mode to run on, and whether the
@@ -192,6 +201,8 @@ export interface Live {
   freshTried?: boolean;
   /** Files it wrote in the project folder in its last reply, moved into its own copy: it is told at the start of its next prompt. */
   wroteOutside?: { project: string; files: string[] };
+  /** The folder of its own copy of the project, when it works in one: it is told so with the preamble. */
+  lookFolder?: string;
   pumping: Promise<void> | undefined;
   closing: boolean;
   /** The runner's process has ended. */

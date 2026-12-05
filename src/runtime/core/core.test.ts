@@ -1,4 +1,4 @@
-// test-seconds: 11
+// test-seconds: 3
 import * as assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -9,6 +9,7 @@ import { useRecordsRoot } from '../records';
 import type { Runtime } from '../Runtime';
 import type { Outcome } from '../store/StoreCore';
 import { ScriptedCommands, TestWorld } from '../testing/harness';
+import { lookCopyPath } from './lookCopy';
 import { stepsNamed, watchFolder } from './seal';
 
 const script = (...steps: Record<string, unknown>[]) => JSON.stringify({ steps });
@@ -40,8 +41,10 @@ suite('The new core: a project it is on for', function () {
     await runtime.newCore.settled();
   };
 
+  const savedHome = process.env.RELAY_HOME;
   setup(() => {
     world = new TestWorld();
+    process.env.RELAY_HOME = path.join(fs.realpathSync(world.dir), 'home');
     world.ticking = true;
     world.permissions = 'auto';
     fs.mkdirSync(path.join(world.dir, 'ws'));
@@ -60,6 +63,11 @@ suite('The new core: a project it is on for', function () {
     world.agents.Critic.onDispatch = [report({ verdict: 'approved' })];
   });
   teardown(async () => {
+    if (savedHome === undefined) {
+      delete process.env.RELAY_HOME;
+    } else {
+      process.env.RELAY_HOME = savedHome;
+    }
     await runtime?.newCore.settled().catch(() => undefined);
     await world.shutdown();
     useRecordsRoot((project) => path.join(project, '.relay'));
@@ -104,7 +112,7 @@ suite('The new core: a project it is on for', function () {
     assert.equal(runtime.newCore.baselineOf(repo)?.state, 'passed');
   });
 
-  test('a chat in the project folder only looks there: a change it asks for is refused, and a file its steps changed anyway is put back', async () => {
+  test('a chat that only looks works in its own copy: a change it asks for is refused, and nothing reaches the project folder, so nothing is put back', async () => {
     await startOn();
     const coder = await open('Coder');
     value(
@@ -118,11 +126,42 @@ suite('The new core: a project it is on for', function () {
     assert.equal(items.some((item) => item.kind === 'assistant_message' && String(item.payload.text).includes('permission: reject')), true, 'the change it asked for was refused');
     assert.equal(read('a.txt'), 'original\n');
     assert.equal(fs.existsSync(path.join(repo, 'made.txt')), false);
-    assert.deepEqual(items.filter((item) => item.payload.noticeKind === 'read_only_put_back').map((item) => item.payload.files), [['a.txt', 'made.txt']]);
-    // What no step named cannot be told from another tool's work: left, said, and committed as an outside change at the next merge
-    assert.equal(read('unnamed.txt'), 'no step named this\n');
-    assert.deepEqual(items.filter((item) => item.kind === 'edits').map((item) => (item.payload.files as { path: string }[]).map((file) => file.path)), [['unnamed.txt']]);
-    assert.equal(world.warnings('session.project_folder_put_back').length, 1);
+    assert.equal(fs.existsSync(path.join(repo, 'unnamed.txt')), false);
+    assert.deepEqual(items.filter((item) => item.payload.noticeKind === 'read_only_put_back'), []);
+    assert.deepEqual(items.filter((item) => item.kind === 'edits'), []);
+    assert.equal(world.warnings('session.project_folder_put_back').length, 0);
+    // what its steps wrote is in its own copy; a helper of the chat has a copy of its own too, and deleting the chat takes both
+    const home = process.env.RELAY_HOME as string;
+    const copy = lookCopyPath(home, repo, coder.id);
+    assert.equal(fs.readFileSync(path.join(copy, 'made.txt'), 'utf8'), 'made by a chat\n');
+    const helper = value(await runtime.sessions.open({ agentName: 'Coder', runnerKind: 'generic', cwd: repo, parentSessionId: coder.id }));
+    value(runtime.sessions.send(helper.id, { source: 'user', text: script({ write: { path: 'helper.txt', text: 'h\n' } }) }));
+    await runtime.sessions.settled(helper.id);
+    const helperCopy = lookCopyPath(home, repo, helper.id);
+    assert.equal(fs.existsSync(path.join(helperCopy, 'helper.txt')), true);
+    assert.equal(fs.existsSync(path.join(repo, 'helper.txt')), false);
+    // (a helper idle for long is retired through the engine: its copy goes, and is made again at its next reply)
+    assert.equal((await runtime.retireIdle(0)).includes(helper.id), true);
+    assert.equal(fs.existsSync(helperCopy), false);
+    value(await runtime.sessions.resume(helper.id));
+    value(runtime.sessions.send(helper.id, { source: 'user', text: script({ write: { path: 'again.txt', text: 'a\n' } }) }));
+    await runtime.sessions.settled(helper.id);
+    assert.equal(fs.existsSync(path.join(helperCopy, 'again.txt')), true);
+    assert.equal((await runtime.request('session.delete', { sessionId: coder.id })).ok, true);
+    assert.equal(fs.existsSync(copy), false);
+    assert.equal(fs.existsSync(helperCopy), false);
+  });
+
+  test('a chat that may change the project, and a chat in a slice\'s copy, have no copy of the project', async () => {
+    await startOn();
+    const home = process.env.RELAY_HOME as string;
+    const mine = value(await runtime.sessions.open({ agentName: 'Coder', runnerKind: 'generic', cwd: repo, mayChange: true }));
+    const inSlice = value(await runtime.sessions.open({ agentName: 'Coder', runnerKind: 'generic', cwd: repo, worktreeId: 'slice-copy' }));
+    for (const chat of [mine, inSlice]) {
+      value(runtime.sessions.send(chat.id, { source: 'user', text: script({ write: { path: `${chat.id}.txt`, text: 'x\n' } }) }));
+      await runtime.sessions.settled(chat.id);
+      assert.equal(fs.existsSync(lookCopyPath(home, repo, chat.id)), false);
+    }
   });
 
   test('with the new core off, the same chat changes the folder as before', async () => {
