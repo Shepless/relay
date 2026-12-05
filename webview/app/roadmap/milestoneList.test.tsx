@@ -25,7 +25,6 @@ const slice = (ms: string, file: string, extra: Partial<PlanSlice> = {}): PlanSl
   blockedOn: [],
   acceptance: { total: 3 },
   report: null,
-  landing: null,
   noTests: false,
   runId: null,
   sessionId: null,

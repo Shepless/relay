@@ -81,7 +81,7 @@ suite('The redesign: the chat', () => {
 
 suite('The roadmap: one slice, one status line', () => {
   const record = (state: 'building' | 'checking' | 'reviewing' | 'merging' | 'done' | 'failed', extra: Record<string, unknown> = {}) => ({ id: 'x', project: '/w', specPath: 'x', state, reason: null, runId: 'r', mergeCommit: null, mergedInto: null, mergedAt: null, createdAt: 1, updatedAt: 1, detail: '', tries: null, retry: null, ...extra });
-  const slice = (n: string, title: string, line: string, extra: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: `.relay/milestones/v1/${n}.md`, specFile: `${n}.md`, title, hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 6 }, report: null, noTests: false, landing: null, runId: null, sessionId: null, line, record: null, ...extra });
+  const slice = (n: string, title: string, line: string, extra: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: `.relay/milestones/v1/${n}.md`, specFile: `${n}.md`, title, hasSpec: true, step: 1, needs: [], unlocks: [], status: 'agreed', checked: false, blockedOn: [], acceptance: { total: 6 }, report: null, noTests: false, runId: null, sessionId: null, line, record: null, ...extra });
   const slices = [
     slice('01', 'Core backend', 'Done · merged into milestone/v1 as 3f2a91c', { record: record('done', { mergeCommit: '3f2a91c', mergedInto: 'milestone/v1', mergedAt: new Date(2026, 10, 20, 16, 4).getTime() }) as never }),
     slice('02', 'Job queue', 'Merging · settling a clash in index.ts, then the tests again', { record: record('merging') as never }),
@@ -92,7 +92,7 @@ suite('The roadmap: one slice, one status line', () => {
     slice('06', 'Voices', 'Plan · waits for Prompts', { blockedOn: ['Prompts'] }),
   ];
   const milestone = (extra: Partial<PlanMilestone> = {}): PlanMilestone => ({ id: 'v1', title: 'Foundation', status: 'In progress', tone: 'working', hint: '', summary: [], roadmapPath: 'r.md', total: 6, done: 1, canPlan: false, next: null, ready: ['.relay/milestones/v1/04.md'], serial: false, planning: null, slices, record: { branch: 'milestone/v1', baseBranch: 'main', state: 'open', reason: null, mergeCommit: null, mergedAt: null }, ...extra });
-  const plan = (m: PlanMilestone): Plan => ({ title: 'WAN Editor roadmap', hasRoadmap: true, hasProject: true, planning: null, parallel: true, limit: 3, check: 'npm test', news: [], recent: [], problems: [], total: 6, done: 1, milestones: [m] });
+  const plan = (m: PlanMilestone): Plan => ({ title: 'WAN Editor roadmap', hasRoadmap: true, hasProject: true, planning: null, parallel: true, limit: 3, check: 'npm test', problems: [], total: 6, done: 1, milestones: [m] });
 
   test('a slice\'s phase and mark are read from where it stands', () => {
     const listed = entriesOf(plan(milestone()));

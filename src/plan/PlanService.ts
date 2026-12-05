@@ -8,7 +8,7 @@ import type { Runtime } from '../runtime/Runtime';
 import { riskOf } from '../runtime/review/risk';
 import type { Plan } from '../shared/contracts/plan';
 import { listRunReceipts } from '../roadmap/Receipts';
-import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, receiptVerified, slicePlanFormat, sliceSteps, tickSliceChecklistItem, withoutMilestone, withoutSliceLine } from '../roadmap/Roadmap';
+import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, slicePlanFormat, sliceSteps, tickSliceChecklistItem, withoutMilestone, withoutSliceLine } from '../roadmap/Roadmap';
 import { sliceLinks } from '../roadmap/SliceSpec';
 import { ensureSideRequests, saveMilestoneFiles, saveSliceFiles } from '../roadmap/RoadmapEdit';
 import { planFiles } from '../roadmap/PlanFiles';
@@ -115,27 +115,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
     return sessionId ?? null;
   };
 
-  /**
-   * A slice that was built and checked. Relay learns of it from the job report, never from an agent
-   * saying so: tests passed, reviewers approved, every acceptance item met. Then two things follow by
-   * themselves. The Dashboard says so, with what can be built next. And once the agent in charge has
-   * had its last word, its chat is marked done. The tick in the milestone's list stays the user's.
-   */
-  interface Finished {
-    runId: string;
-    specPath: string;
-    title: string;
-    at: number;
-    sessionId: string;
-    /** The chat was marked done (or was already). */
-    chatDone: boolean;
-    /** Put away by the user, or too old to be news when first seen. */
-    dismissed: boolean;
-    /** Its work is in the project (kept from before the job recorded it itself: see landedOf). */
-    landed?: boolean;
-    /** It was handed back to its chat to be fixed, at this time: when that chat has had its say, adding is tried again. */
-    fixing?: number;
-  }
   // Whether the project is in git: there each build has its own copy, so several can run at once
   let inGit = false;
   const lookForGit = async (): Promise<void> => {
@@ -150,20 +129,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
   };
   gitLater = lookForGit;
   void lookForGit();
-  /** A job's own copy of the project still holds its work (it has not been added, or thrown away). */
-  const holdsWork = (runId: string) => runtime.holdsWork(runId);
-  /** How adding a job's work went, as the job itself records it (being added, or why it was not). */
-  const landingOf = (entry: Finished) => runtime.orchestration.landingOf(entry.runId) ?? undefined;
-  /** Its work is in the project (or there was nothing to add). (Older records said so themselves.) */
-  const landedOf = (entry: Finished) => !!entry.landed || runtime.orchestration.landedAt(entry.runId) !== null;
-  /** Adds one finished job's work to the project. How it went is recorded with the job (see Runtime.land). */
-  const landNow = async (entry: Finished): Promise<void> => {
-    const answer = await runtime.request('run.land', { runId: entry.runId });
-    if (!answer.ok) {
-      runtime.orchestration.setLanding(entry.runId, { state: 'blocked', files: [], text: answer.error.issues[0] ?? 'It could not be added.' });
-    }
-    changed();
-  };
   /**
    * The run recipe's commands the user has allowed Relay to run (asked again when they change): stored in
    * `runtime.consents` (`standing_answers`) so they appear in Settings › Standing answers and `project_setup`,
@@ -220,95 +185,16 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
     }
     return allowed;
   };
-  const NEWS = 'relay.plan.finished';
-  const FRESH_MS = 10 * 60_000;
-  const NEWS_MS = 24 * 60 * 60_000;
-  let finished = env.state.get<Finished[]>(NEWS) ?? [];
-  // (every job ever looked at, so one trimmed from the list is not taken for new and announced again)
-  const SEEN = 'relay.plan.seenRuns';
-  const seen = new Set<string>(env.state.get<string[]>(SEEN) ?? finished.map((entry) => entry.runId));
-  const saveFinished = () => {
-    finished.forEach((entry) => seen.add(entry.runId));
-    env.state.set(NEWS, (finished = finished.slice(-50)));
-    env.state.set(SEEN, [...seen].slice(-2000));
-  };
+  // (the deleted old loop's list of finished jobs, left in the state of a project from before: emptied)
+  if (env.state.get<unknown[]>('relay.plan.finished')?.length) {
+    env.state.set('relay.plan.finished', []);
+  }
   const UNTICKED = 'relay.plan.unticked';
   let unticked: Record<string, string | undefined> = env.state.get<Record<string, string | undefined>>(UNTICKED) ?? {};
   const settle = (): void => {
     const root = rootOf();
     if (!root) {
       return;
-    }
-    // The newest job of each slice; one that is still going is not looked at
-    const latest = new Map<string, { id: string; coordinatorSessionId: string }>();
-    for (const run of runtime.orchestration.listRuns()) {
-      if (run.specPath) {
-        latest.set(run.specPath.replace(/\\/g, '/'), run);
-      }
-    }
-    // (the old loop's news of finished jobs: never kept on a project on the new core, where its records say what is done)
-    const oldLoop = !runtime.newCore.on(root);
-    const unseen = [...latest].filter(([, run]) => oldLoop && !seen.has(run.id) && !finished.some((entry) => entry.runId === run.id) && !runtime.activity.building(run.id));
-    let changedNews = false;
-    if (!oldLoop && finished.length) {
-      finished = [];
-      changedNews = true;
-    }
-    if (unseen.length) {
-      const { roadmap } = load(root);
-      for (const [specPath, run] of unseen) {
-        const slice = findSlice(roadmap, specPath)?.slice;
-        // Only the job report counts: a tick by hand makes a slice done, it does not make a job's work checked
-        if (!slice || slice.receipt?.run !== run.id || !receiptVerified(slice.receipt, slice.spec)) {
-          continue;
-        }
-        const ended = Math.max(0, ...runtime.orchestration.listLoops(run.id).map((loop) => loop.endedAt ?? 0));
-        // (a slice finished long before Relay first looked is recorded, not announced, and its chat is left alone)
-        const old = runtime.now() - ended > FRESH_MS;
-        finished.push({ runId: run.id, specPath, title: slice.title, at: ended || runtime.now(), sessionId: run.coordinatorSessionId, chatDone: old, dismissed: old, landed: old && !holdsWork(run.id) });
-        changedNews = true;
-      }
-    }
-    // More work in a job already seen (a follow-up built in the same chat): it is new again, to be announced and added
-    for (const entry of finished) {
-      const loops = runtime.orchestration.listLoops(entry.runId);
-      const ended = Math.max(0, ...loops.map((loop) => loop.endedAt ?? 0));
-      // (only when the follow-up was itself approved: work sent back, or stopped, is not announced or added)
-      const lastEnded = [...loops].filter((loop) => loop.endedAt).sort((a, b) => (a.endedAt ?? 0) - (b.endedAt ?? 0)).at(-1);
-      if (ended > entry.at && lastEnded?.state === 'approved' && !runtime.activity.building(entry.runId) && holdsWork(entry.runId) && landingOf(entry)?.state !== 'adding') {
-        Object.assign(entry, { at: ended, landed: false, chatDone: false, dismissed: false, fixing: undefined });
-        runtime.orchestration.setLanding(entry.runId, null);
-        changedNews = true;
-      }
-    }
-    for (const entry of finished.filter((candidate) => !candidate.chatDone)) {
-      const session = runtime.journal.getSession(entry.sessionId);
-      if (!session || session.parentSessionId || session.doneAt) {
-        entry.chatDone = true;
-        changedNews = true;
-        continue;
-      }
-      // Its last word: a reply that began after the job's result reached it, and has ended
-      const last = runtime.journal.listTurns(session.id).at(-1);
-      const spoke = hadLastWord(last, entry.at);
-      const asking = runtime.journal.openQuestions(session.id).length > 0;
-      // (a chat in charge of other work still under way is not done, whatever this one slice did)
-      // (nor while an agent it handed work to is still at it: a knowledge check after the build, say)
-      const stillRunning = runtime.activity.inCharge(session.id);
-      if (spoke && !asking && !stillRunning && !runtime.chatBusy(session.id)) {
-        entry.chatDone = true;
-        changedNews = true;
-        void runtime.request('session.setDone', { sessionId: session.id, done: true }).then((answer) => {
-          if (!answer.ok) {
-            // (refused because something in it started working again: looked at again later)
-            entry.chatDone = false;
-          }
-        });
-      }
-    }
-    if (changedNews) {
-      saveFinished();
-      changed();
     }
     // A slice that is merged (its record says done: the one rule) is ticked in its milestone's list, so the plan's
     // pages say what the screens say; on the new core too, where nothing writes a job report (the setting can leave
@@ -327,14 +213,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       }
       if (ticked) {
         changed();
-      }
-    }
-    // Work that was handed back to be fixed: once its chat has finished with it, adding is tried again, once
-    for (const entry of finished.filter((candidate) => candidate.fixing && landingOf(candidate) && landingOf(candidate)?.state !== 'adding')) {
-      const session = runtime.journal.getSession(entry.sessionId);
-      if (session && !runtime.chatBusy(session.id) && hadLastWord(runtime.journal.listTurns(session.id).at(-1), entry.fixing as number)) {
-        entry.fixing = undefined;
-        void landNow(entry);
       }
     }
     // A failure the owner handed to the agent in charge: once that chat has finished with it, it is tried again, once
@@ -537,19 +415,9 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
                 ...sliceLinks(slice.spec),
                 report: report?.file ? { path: path.relative(root, report.file).replace(/\\/g, '/'), date: report.date, verdict: report.verdict, tries: report.rounds } : null,
                 noTests: !!report && report.checkPassed === undefined,
-                landing: ((): { state: 'waiting' | 'adding' | 'clash' | 'tests_failed' | 'refused' | 'blocked' | 'in_the_way'; files: string[]; text: string } | null => {
-                  const entry = finished.filter((candidate) => candidate.specPath === slice.specPath).at(-1);
-                  if (!entry || landedOf(entry) || !holdsWork(entry.runId)) {
-                    return null;
-                  }
-                  return landingOf(entry) ?? { state: 'waiting', files: [], text: '' };
-                })(),
                 runId: running?.runId ?? null,
                 queued: queue.includes(slice.specPath),
-                copyRunId: running?.runId ?? ((): string | null => {
-                  const entry = finished.filter((candidate) => candidate.specPath === slice.specPath).at(-1);
-                  return entry && !landedOf(entry) && holdsWork(entry.runId) ? entry.runId : null;
-                })(),
+                copyRunId: running?.runId ?? null,
                 sessionId: running?.sessionId ?? null,
                 chatId: running?.sessionId ?? ((runId) => {
                   const chat = runId ? runtime.orchestration.getRun(runId)?.coordinatorSessionId : undefined;
@@ -569,7 +437,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
     get(): Plan {
       const root = rootOf();
       if (!root) {
-        return { title: 'Plan', hasRoadmap: false, hasProject: false, planning: null, milestones: [], total: 0, done: 0, parallel: false, limit: 1, check: null, news: [], recent: [], problems: [] };
+        return { title: 'Plan', hasRoadmap: false, hasProject: false, planning: null, milestones: [], total: 0, done: 0, parallel: false, limit: 1, check: null, problems: [] };
       }
       const sliceRecordList = runtime.sliceRecords.list(root);
       const { active, roadmap } = load(root, sliceRecordList);
@@ -589,29 +457,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       // (each milestone's short tag: given once by the engine and kept, read here for every screen)
       const tags = runtime.milestoneTags.of(root, roadmap.milestones.map((milestone) => milestone.id));
       const milestones = roadmap.milestones.map((milestone) => ({ ...milestoneView(root, milestone, active, limit, shared), tag: tags.get(milestone.id) }));
-      // What was just finished: the newest job of each slice, one line per milestone (its latest), and only for a day
-      const lines = new Map<string, Plan['news'][number]>();
-      for (const entry of [...finished].sort((a, b) => a.at - b.at)) {
-        const found = findSlice(roadmap, entry.specPath);
-        if (entry.dismissed || !found || runtime.now() - entry.at > NEWS_MS) {
-          continue;
-        }
-        const view = milestones.find((milestone) => milestone.id === found.milestone.id);
-        const next = view?.slices.find((slice) => slice.specPath === view.next);
-        const report = found.slice.receipt?.file;
-        lines.set(found.milestone.id, { specPath: entry.specPath, title: found.slice.title, at: entry.at, sessionId: entry.sessionId, reportPath: report ? path.relative(root, report).replace(/\\/g, '/') : null, next: next ? { specPath: next.specPath, title: next.title } : null });
-      }
-      const news = [...lines.values()].sort((a, b) => b.at - a.at).slice(0, 3);
-      // (every slice built and checked, newest first: not only one per milestone, nor only today's)
-      const recent = [...finished]
-        .sort((a, b) => b.at - a.at)
-        .map((entry) => ({ entry, found: findSlice(roadmap, entry.specPath) }))
-        .filter(({ found }) => !!found)
-        .slice(0, 5)
-        .map(({ entry, found }) => {
-          const report = found?.slice.receipt?.run === entry.runId ? found.slice.receipt?.file : undefined;
-          return { specPath: entry.specPath, title: found?.slice.title ?? entry.title, at: entry.at, sessionId: entry.sessionId, reportPath: report ? path.relative(root, report).replace(/\\/g, '/') : null };
-        });
       return {
         title: roadmap.project?.title ?? 'Plan',
         hasRoadmap: !!roadmap.project || roadmap.milestones.length > 0,
@@ -625,8 +470,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
         // (on the new core "no tests" is what the baseline found, not a guess from the files: it installs, and has none)
         offerTests: (runtime.newCore.on(root) ? runtime.newCore.baselineOf(root)?.state === 'no_tests' : !testCommand) && !runtime.projectState.get(`${OFFER_KEY}:${root}`),
         core,
-        news,
-        recent,
         // (a slice listed before its spec is written is shown on its row, not as a fault)
         problems: roadmap.errors.filter((problem) => !/: spec \S+ not found$/.test(problem)),
         milestones,
@@ -663,10 +506,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       }
       if (slice.status === 'building') {
         return { problem: 'Nothing to do: this slice is already being built again. Its agent in charge started it; it is under Active.' };
-      }
-      // (built and checked, with its work still on its way into the project: a second build would clash with it)
-      if (finished.some((entry) => entry.specPath === slice.specPath && !landedOf(entry) && holdsWork(entry.runId))) {
-        return { problem: 'This slice is built and checked, and its work is still to be added to the project. Add it (or put it aside) before building it again.' };
       }
       // The new core: no baseline, no builds. Said here once, in plain words, with what is missing (the plan's `core.need`)
       const held = runtime.newCore.holds(root, slice.specPath);
@@ -718,14 +557,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       changed();
       return null;
     },
-    /** Puts away the Dashboard's line about a finished slice. */
-    dismiss(specPath: string): void {
-      for (const entry of finished) {
-        entry.dismissed ||= entry.specPath === specPath;
-      }
-      saveFinished();
-      changed();
-    },
     /** Starts every slice of a milestone that is ready, up to the limit on builds at once. */
     async buildReady(id: string): Promise<{ problem: string | null; said: string | null }> {
       const milestone = this.get().milestones.find((candidate) => candidate.id === id);
@@ -749,18 +580,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       const left = milestone.ready.length - started;
       const said = [started ? `Started ${started} ${started === 1 ? 'build' : 'builds'}.` : '', left > 0 && !problem ? `${left} more ${left === 1 ? 'is' : 'are'} ready and will fit once one finishes.` : ''].filter(Boolean).join(' ');
       return { problem, said: said || null };
-    },
-    /** Adds a slice's built and checked work to the project, or tries again after it was stopped. */
-    async land(specPath: string): Promise<string | null> {
-      const entry = finished.filter((candidate) => candidate.specPath === specPath).at(-1);
-      if (!entry || !holdsWork(entry.runId)) {
-        return 'There is nothing of this slice waiting to be added.';
-      }
-      if (landingOf(entry)?.state === 'adding') {
-        return null; // (already being added)
-      }
-      await landNow(entry);
-      return null;
     },
     /** Home's "Run the product": the recipe, what can be run, and what is running. */
     async runGet(): Promise<ProductView> {
@@ -1041,11 +860,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       runtime.sliceRecords.forget(root, specPath);
       if (queue.includes(specPath)) {
         setQueue(queue.filter((queued) => queued !== specPath));
-      }
-      // (and the old loop's news of its jobs: matched by its path, it would be taken for a slice written later under the same name)
-      if (finished.some((entry) => entry.specPath === specPath)) {
-        finished = finished.filter((entry) => entry.specPath !== specPath);
-        saveFinished();
       }
       await runtime.worktrees?.keepRelay(root).catch(() => false);
       changed();
@@ -1531,64 +1345,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       const committed = await runtime.request('project.commitFirst', { project: root, message });
       changed();
       return committed.ok ? committed.value.problem : (committed.error.issues[0] ?? 'It could not be committed.');
-    },
-    /** Hands work that could not be added back to the chat that built it, with what stopped it. */
-    async fixLanding(specPath: string): Promise<string | null> {
-      const entry = finished.filter((candidate) => candidate.specPath === specPath).at(-1);
-      const run = entry && runtime.orchestration.getRun(entry.runId);
-      const copy = run?.worktreeId ? runtime.worktrees?.get(run.worktreeId) : undefined;
-      // (nothing recorded yet, with work in its copy: it is waiting to be added, as the Plan shows it)
-      const recorded = entry ? landingOf(entry) : undefined;
-      const landing: { state: NonNullable<typeof recorded>['state'] | 'waiting'; files: string[]; text: string } | undefined = recorded ?? (entry && !landedOf(entry) && holdsWork(entry.runId) ? { state: 'waiting', files: [], text: '' } : undefined);
-      if (!entry || !landing || !run || !copy) {
-        return 'There is nothing to fix for this slice.';
-      }
-      if (landing.state !== 'clash' && landing.state !== 'tests_failed' && landing.state !== 'in_the_way' && landing.state !== 'waiting') {
-        // (nothing for an agent to fix: whatever stopped it is tried again)
-        await landNow(entry);
-        return null;
-      }
-      const session = runtime.journal.getSession(run.coordinatorSessionId);
-      if (session && session.state !== 'idle' && session.state !== 'working') {
-        await runtime.request('session.resume', { sessionId: session.id });
-      }
-      // (in the way, or waiting to be added while the user's edits overlap it: the same one step)
-      if (landing.state === 'in_the_way' || landing.state === 'waiting') {
-        // The user's own changes overlap the job's: they are kept in git's stash, the work goes in, and the
-        // chat that built it puts theirs back on top, combined. Nothing of the user's is committed or lost.
-        const added = await runtime.request('run.land', { runId: entry.runId, setAside: true });
-        changed();
-        if (!added.ok) {
-          return added.error.issues[0] ?? 'It could not be added.';
-        }
-        const aside = added.value.setAside;
-        if (added.value.state !== 'added' || !aside) {
-          return null; // (its card says how it went: added with nothing in the way any more, or why not)
-        }
-        const brought = await runtime.request('session.send', {
-          sessionId: run.coordinatorSessionId,
-          text: `The work for "${entry.title}" has been added to the project. To make room for it, Relay kept the user's own uncommitted changes to ${aside.files.join(', ')} aside in git's stash, named "${aside.label}" (commit ${aside.stash}), because they overlap what the job changed. Bring them back now, on top of the project as it is, as uncommitted changes: run \`git stash apply ${aside.stash}\` in the project folder and settle each overlap, keeping what both the user's change and the job's were for (for a file that is new on both sides, \`git show ${aside.stash}^3:<file>\` shows the user's version). Do not commit, and change no other files. When every file is settled, drop that stash entry (\`git stash list\` shows it by that name), then say in a line or two what you combined.`,
-        });
-        if (!brought.ok) {
-          return `It was added. Your changes are kept in git's stash as "${aside.label}"; the chat could not be asked to bring them back (${brought.error.issues[0] ?? 'it did not answer'}).`;
-        }
-        openChat(run.coordinatorSessionId);
-        return null;
-      }
-      const text =
-        landing.state === 'clash'
-          ? `The work for "${entry.title}" was built and checked, but it could not be added to the project: it changes ${landing.files.join(', ')}, which other work added to the project since has also changed. Have the builder bring the project's current state into the job's own copy (in ${copy.path}: git merge the project's current commit), settle the clash keeping what both changes were for, and report. Relay then tests it again and adds it. Do not start a new job.`
-          : `The work for "${entry.title}" was built and checked, but once combined with what was added to the project since, the tests fail. Have the builder fix it in the job's own copy (${copy.path}, which already holds the combined work) and report. Relay then tests it again and adds it. Do not start a new job. The end of the test output:\n\n${landing.text}`;
-      // (when that chat has dealt with it, Relay tries adding again by itself: timed from before the message, whose reply starts at once)
-      const askedAt = runtime.now();
-      const sent = await runtime.request('session.send', { sessionId: run.coordinatorSessionId, text });
-      if (!sent.ok) {
-        return sent.error.issues[0] ?? 'The chat could not be told.';
-      }
-      entry.fixing = askedAt;
-      saveFinished();
-      openChat(run.coordinatorSessionId);
-      return null;
     },
     /** "Review plan" on a slice: a chat with the agent in charge about its plan. The owner talks it through, or says what to change and the agent edits the file. */
     refine(specPath: string): Promise<string | null> {

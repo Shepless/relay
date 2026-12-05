@@ -181,13 +181,8 @@ export const hostRequests = {
   'host.plan.reviewMilestone': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** "Review plan" on a slice: opens a chat with the agent in charge about its plan, to talk it through or change it. Nothing is built. */
   'host.plan.refine': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
-  /** Ticks a slice off as done in its milestone's list, or back on. */
   /** Starts every slice of a milestone that is ready, up to the limit on builds at once. Says how many started and what was left. */
   'host.plan.buildReady': { params: z.object({ id: z.string().min(1) }), result: z.object({ problem: z.string().nullable(), said: z.string().nullable() }) },
-  /** Adds a built and checked slice's work to the project (or tries again after it was stopped). */
-  'host.plan.land': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
-  /** Hands a slice whose work could not be added (a clash, or tests failing once combined) back to its chat to be fixed. */
-  'host.plan.fixLanding': { params: z.object({ specPath: z.string().min(1) }), result: z.object({ problem: z.string().nullable() }) },
   /** Library › Git: what Relay did with git in this project, and what it left behind. */
   'host.git.get': { params: z.object({}), result: gitActivitySchema },
   /** What one commit of the project changed. */
@@ -369,8 +364,7 @@ export const hostRequests = {
   'host.plan.commitFirst': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
   /** Asks the user for the command that runs the project's tests, and saves it in the project's .relay/rules.md. */
   'host.plan.setCheck': { params: z.object({}), result: z.object({ problem: z.string().nullable() }) },
-  /** Puts away the Dashboard's line about a slice that was built and checked. */
-  'host.plan.dismiss': { params: z.object({ specPath: z.string().min(1) }), result: z.object({}) },
+  /** Ticks a slice off as done in its milestone's list, or back on. */
   'host.plan.tick': { params: z.object({ specPath: z.string().min(1), checked: z.boolean() }), result: z.object({ problem: z.string().nullable() }) },
   /** Has a milestone broken into slices by the agent in charge. */
   'host.plan.milestone': { params: z.object({ id: z.string().min(1), title: z.string() }), result: z.object({ problem: z.string().nullable() }) },

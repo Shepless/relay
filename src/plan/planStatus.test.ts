@@ -191,12 +191,12 @@ suite('The roadmap as agents are told it: the same as the Board and roadmap_item
   });
 
   test('a plan kept as files reads the same way: a ticked slice with no record is done, and one that only needs it can start', () => {
-    const slice = (file: string, extra: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: `.relay/milestones/v1/${file}`, specFile: file, title: file, hasSpec: true, step: 1, needs: [], unlocks: [], status: 'draft', checked: false, blockedOn: [], acceptance: { total: 1 }, report: null, landing: null, noTests: false, runId: null, sessionId: null, ...extra });
+    const slice = (file: string, extra: Partial<PlanSlice> = {}): PlanSlice => ({ specPath: `.relay/milestones/v1/${file}`, specFile: file, title: file, hasSpec: true, step: 1, needs: [], unlocks: [], status: 'draft', checked: false, blockedOn: [], acceptance: { total: 1 }, report: null, noTests: false, runId: null, sessionId: null, ...extra });
     const first = slice('01-a.md', { checked: true, line: 'Done' });
     const second = slice('02-b.md', { needs: [first.specPath], line: 'Plan · ready to build' });
     const third = slice('03-c.md', { needs: [second.specPath], blockedOn: ['02-b.md'], line: 'Plan · waits for 02-b.md' });
     const unwritten = slice('04-d.md', { hasSpec: false, line: 'Plan · its spec is not written yet' });
-    const plan: Plan = { title: 'Calc', hasRoadmap: true, hasProject: true, planning: null, parallel: true, limit: 3, check: null, news: [], recent: [], problems: [], total: 4, done: 1, milestones: [{ id: 'v1', title: 'One', status: 'In progress', tone: 'working', hint: '', summary: [], roadmapPath: 'r.md', total: 4, done: 1, canPlan: false, ready: [], serial: false, next: null, planning: null, slices: [first, second, third, unwritten], record: null }, { id: 'v2', title: 'Two', status: 'Up next', tone: 'idle', hint: '', summary: [], roadmapPath: null, total: 0, done: 0, canPlan: true, ready: [], serial: false, next: null, planning: null, slices: [], record: null }] };
+    const plan: Plan = { title: 'Calc', hasRoadmap: true, hasProject: true, planning: null, parallel: true, limit: 3, check: null, problems: [], total: 4, done: 1, milestones: [{ id: 'v1', title: 'One', status: 'In progress', tone: 'working', hint: '', summary: [], roadmapPath: 'r.md', total: 4, done: 1, canPlan: false, ready: [], serial: false, next: null, planning: null, slices: [first, second, third, unwritten], record: null }, { id: 'v2', title: 'Two', status: 'Up next', tone: 'idle', hint: '', summary: [], roadmapPath: null, total: 0, done: 0, canPlan: true, ready: [], serial: false, next: null, planning: null, slices: [], record: null }] };
     assert.equal(
       planStatusText(plan, false),
       [

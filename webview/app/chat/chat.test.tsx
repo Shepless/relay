@@ -1515,7 +1515,6 @@ suite('Approach B Spatial Focus: Lead page, context strip, 390px Composer, and c
     blockedOn: [],
     acceptance: { total: 2 },
     report: null,
-    landing: null,
     noTests: false,
     runId: null,
     queued: false,
@@ -1541,8 +1540,6 @@ suite('Approach B Spatial Focus: Lead page, context strip, 390px Composer, and c
     parallel: true,
     limit: 3,
     check: 'npm test',
-    news: [],
-    recent: [],
     problems: [],
     milestones: [
       {

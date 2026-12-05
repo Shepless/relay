@@ -22,7 +22,6 @@ const slice = (file: string, title: string, extra: Partial<PlanSlice> = {}): Pla
   blockedOn: [],
   acceptance: { total: 3 },
   report: null,
-  landing: null,
   noTests: false,
   runId: null,
   sessionId: null,

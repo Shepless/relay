@@ -31,8 +31,6 @@ export const planSliceSchema = z.object({
   acceptance: z.object({ total: z.number() }),
   /** Its last job report, when it has one. */
   report: z.object({ path: z.string(), date: z.string(), verdict: z.string(), tries: z.number() }).nullable(),
-  /** Where its finished work stands on its way into the project (a project in git): waiting to be added, being added, or stopped and why. Null when there is nothing to add. */
-  landing: z.object({ state: z.enum(['waiting', 'adding', 'clash', 'tests_failed', 'refused', 'blocked', 'in_the_way']), files: z.array(z.string()), text: z.string() }).nullable(),
   /** Its last job ran no tests (the project has none): reviewers and the acceptance items are what it was judged by. */
   noTests: z.boolean(),
   /** The job and the chat building it now. */
@@ -76,7 +74,7 @@ export const planSliceSchema = z.object({
   fromInvestigation: z.string().nullable().optional(),
   /** What it is, from its plan's `kind:`; null for a slice planned before kinds. */
   kind: z.enum(SLICE_KINDS).nullable().optional(),
-  /** The job whose own copy of the project holds its work (building it now, or built and not yet added): its git is shown from this. */
+  /** The job whose own copy of the project holds its work (the one building it now): its git is shown from this. */
   copyRunId: z.string().nullable().optional(),
 });
 export type PlanSlice = z.infer<typeof planSliceSchema>;
@@ -162,10 +160,6 @@ export const planSchema = z.object({
   offerTests: z.boolean().optional(),
   /** The new core, when it is on for this project: its baseline, why nothing builds when nothing can, and what was changed outside Relay. */
   core: coreViewSchema.optional(),
-  /** Slices that were built and checked a short while ago, newest first, each with what can be built next. */
-  news: z.array(z.object({ specPath: z.string(), title: z.string(), at: z.number(), sessionId: z.string(), reportPath: z.string().nullable(), next: z.object({ specPath: z.string(), title: z.string() }).nullable() })),
-  /** The last few slices built and checked, newest first, whenever that was and whatever milestone: the Dashboard's Recently completed. */
-  recent: z.array(z.object({ specPath: z.string(), title: z.string(), at: z.number(), sessionId: z.string(), reportPath: z.string().nullable() })),
   /** Things in the roadmap files that could not be read as written. */
   problems: z.array(z.string()),
 });

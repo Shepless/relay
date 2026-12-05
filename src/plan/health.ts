@@ -19,7 +19,7 @@ export const SLOW_MS = 1500;
  * on an agent being started is not slow however long it takes.
  */
 export function slowRequest(name: string, took: number): boolean {
-  return took > SLOW_MS && !/^host\.(attach|setup\.fix|note\.act|run\.|plan\.(setCheck|build|buildReady|land|fixLanding|review|retry|retryMilestone|commitFirst|deleteSlice|deleteMilestone|refine|milestone|roadmap|reviewMilestone|requestChanges|approve)|knowledge\.(create|addFile|remove|refresh)|subs\.|team\.|git\.removeCopy|health\.copy|openFile|preview|deleteChats?)/.test(name);
+  return took > SLOW_MS && !/^host\.(attach|setup\.fix|note\.act|run\.|plan\.(setCheck|build|buildReady|review|retry|retryMilestone|commitFirst|deleteSlice|deleteMilestone|refine|milestone|roadmap|reviewMilestone|requestChanges|approve)|knowledge\.(create|addFile|remove|refresh)|subs\.|team\.|git\.removeCopy|health\.copy|openFile|preview|deleteChats?)/.test(name);
 }
 
 /** What is noted about a slow press: where, and how long; never what the button said. */

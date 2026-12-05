@@ -586,7 +586,7 @@ suite('Approach B: App Preview, Knowledge, and Git pages', () => {
   test('Knowledge shows desktop 280px|1fr split and mobile (<900px) list to reader drill-down with Back navigation', async () => {
     const makeBridge = (): Bridge => {
       const views: Record<string, unknown> = {
-        plan: { title: 'Roadmap', hasRoadmap: false, hasProject: true, planning: null, parallel: false, limit: 1, check: 'npm test', news: [], recent: [], problems: [], total: 0, done: 0, milestones: [] },
+        plan: { title: 'Roadmap', hasRoadmap: false, hasProject: true, planning: null, parallel: false, limit: 1, check: 'npm test', problems: [], total: 0, done: 0, milestones: [] },
         dashboard: { needsYou: [], yourTurn: [], now: [], recent: [], usage: [] },
         proposals: [],
         sessions: [],
@@ -893,8 +893,6 @@ suite('Approach B: App Preview, Knowledge, and Git pages', () => {
         parallel: false,
         limit: 1,
         check: 'npm test',
-        news: [],
-        recent: [],
         problems: [],
         total: 1,
         done: 1,
@@ -928,7 +926,6 @@ suite('Approach B: App Preview, Knowledge, and Git pages', () => {
                 blockedOn: [],
                 acceptance: { total: 1 },
                 report: null,
-                landing: null,
                 noTests: false,
                 runId: null,
                 sessionId: null,
