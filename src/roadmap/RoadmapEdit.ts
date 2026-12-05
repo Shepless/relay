@@ -209,12 +209,12 @@ export function withFront(text: string, keys: Record<string, string>): string {
  * it was agreed, stays: a plan changed after it was agreed then reads as changed, and is agreed again.
  * Refused when the plan does not say what it is for, what done means and the work in order.
  */
-export function withPlan(existing: string | undefined, title: string, plan: string, meta?: Record<string, string>, kind?: SliceKind): Edited {
+export function withPlan(existing: string | undefined, title: string, plan: string, meta?: Record<string, string>, kind?: SliceKind, keys: Record<string, string> = {}): Edited {
   // (a new plan may carry front matter Relay writes: what it follows or reverts, stage 5)
   const given = Object.entries(meta ?? {}).filter(([, value]) => value);
   const front = existing ? (FRONT.exec(existing)?.[0] ?? '') : given.length ? `---\n${given.map(([key, value]) => `${key}: ${value}`).join('\n')}\n---\n` : '';
   const body = plan.replace(/\r\n/g, '\n').replace(FRONT, '').trim();
-  const text = withFront(`${front}${/^#\s+\S/m.test(body) ? '' : `# ${title}\n\n`}${body}\n`, kind ? { kind } : {});
+  const text = withFront(`${front}${/^#\s+\S/m.test(body) ? '' : `# ${title}\n\n`}${body}\n`, { ...(kind ? { kind } : {}), ...keys });
   const spec = parseSliceSpec(text, 'plan.md');
   const missing = [...(spec.outcome ? [] : ['"## Outcome" with one sentence on what the user will be able to do or see']), ...(spec.acceptance.length ? [] : ['"## Acceptance" with at least one "- [ ] ..." check']), ...(spec.tasks.length ? [] : ['"## Tasks" with the work as "- [ ] ..." lines'])];
   if (missing.length) {
@@ -300,6 +300,9 @@ export interface SliceSave extends SliceEdit {
   kind?: SliceKind;
   /** Front matter for a new slice's plan, written by Relay (`follows`, `reverts`, `restore-data`): never an agent's. */
   meta?: Record<string, string>;
+  /** The decision and the investigation it came from ("M13/d2", "M13/i1"), kept in its front matter; settable while it is built. */
+  from_decision?: string;
+  from_investigation?: string;
 }
 
 /**
@@ -340,6 +343,7 @@ export function saveSliceFiles(root: string, roadmap: WorkspaceRoadmap, input: S
     return { problem: state === 'done' ? 'this slice is done, so its plan stays as what was built. Add a new slice for more work.' : 'this slice is being worked on, so its plan cannot be changed under its builder. Its title, its place and what it needs can be.' };
   }
   const title = input.title ?? existing?.title ?? specFile;
+  const links: Record<string, string> = { ...(input.from_decision ? { 'from-decision': input.from_decision } : {}), ...(input.from_investigation ? { 'from-investigation': input.from_investigation } : {}) };
   const line = withSliceLine(listText, specFile, { title: input.title, depends: input.depends, lanes: input.lanes, after: input.after });
   if ('problem' in line) {
     return line;
@@ -352,25 +356,26 @@ export function saveSliceFiles(root: string, roadmap: WorkspaceRoadmap, input: S
     } catch {
       return { problem: 'its plan could not be read' };
     }
-    const plan = withPlan(before, title, input.plan, before ? undefined : input.meta, input.kind);
+    const plan = withPlan(before, title, input.plan, before ? undefined : input.meta, input.kind, links);
     if ('problem' in plan) {
       return { problem: `${plan.problem}.\n\n${slicePlanFormat(root)}` };
     }
     planText = plan.text;
   }
+  // (its kind, or what it came from, without a new plan: written into the plan as it is)
   let kindText: string | undefined;
-  if (input.kind && planText === undefined && existing) {
+  if ((input.kind || Object.keys(links).length) && planText === undefined && existing) {
     let before: string;
     try {
       before = files.read(specAbs);
     } catch {
       return { problem: 'its plan could not be read' };
     }
-    const gaps = kindGaps(input.kind, parseSliceSpec(before, 'plan.md'));
+    const gaps = input.kind ? kindGaps(input.kind, parseSliceSpec(before, 'plan.md')) : [];
     if (gaps.length) {
       return { problem: `a ${input.kind} needs ${gaps.join(', and ')}: change its plan with its kind` };
     }
-    kindText = withFront(before, { kind: input.kind });
+    kindText = withFront(before, { ...(input.kind ? { kind: input.kind } : {}), ...links });
   }
   try {
     files.write(recordPath(root, listPath), line.text);

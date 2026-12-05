@@ -52,10 +52,16 @@ export const PLAN_TOOLS: readonly Tool[] = [
       depends: z.array(z.string().min(1)).optional().describe('The slices of this milestone that must be done first, by file name ("02-guard-digits.md"). An empty list: none.'),
       lanes: z.array(z.string().min(1)).optional().describe('The files it changes, as paths or globs from the project\'s top folder. Slices are built side by side only when these do not meet.'),
       after: z.string().min(1).optional().describe('Move it to just after this slice (its file name), or "first".'),
+      from_decision: z.string().min(1).optional().describe('The decision it came from, by its id as roadmap_item lists it ("M13/d2"). It can be set while the slice is being built.'),
+      from_investigation: z.string().min(1).optional().describe('The investigation it came from, by its id as roadmap_item lists it ("M13/i1"). It can be set while the slice is being built.'),
     }),
     run: (context, caller, args) => (!args.slice && !args.kind
       ? { ok: false, reason: 'conflict', detail: `a new slice states its kind: ${SLICE_KINDS.join(', ')}. ${KINDS_FORMAT}` }
-      : relay(context, caller, (actions, who) => actions.saveSlice(who, args))),
+      : relay(context, caller, async (actions, who) => {
+        // (an id that is not this project's is refused before anything is written)
+        const checked = args.from_decision || args.from_investigation ? await actions.traceProblem(who, args) : { problem: null };
+        return checked.problem ? checked : actions.saveSlice(who, args);
+      })),
   }),
   tool({
     name: 'slice_remove',

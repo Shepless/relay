@@ -4,7 +4,7 @@ import type { Trace } from '../shared/contracts/trace';
 import type { createPlan } from './PlanService';
 
 type Plan = Pick<ReturnType<typeof createPlan>, 'get'>;
-type TraceActions = Pick<RelayActions, 'saveInvestigation' | 'saveDecision'>;
+type TraceActions = Pick<RelayActions, 'saveInvestigation' | 'saveDecision' | 'traceProblem'>;
 
 const said = (text: string): Said => ({ problem: null, said: text });
 const refused = (problem: string): Said => ({ problem });
@@ -79,6 +79,21 @@ export function traceActions(runtime: Runtime, plan: Plan, rootOf: () => string 
       }
       const id = trace.decide({ project: root, milestone: input.milestone, n, decidedOn: input.date, sentence: input.sentence, reason: input.reason, investigationId: input.from_investigation });
       return said(`${n === undefined ? 'Recorded' : 'Changed'} the decision ${id}. It shows on ${input.milestone}'s page.`);
+    },
+    async traceProblem(_who, input) {
+      const root = rootOf();
+      if (!root) {
+        return refused('no project folder is open');
+      }
+      for (const [given, kind, word] of [[input.from_decision, 'd', 'decision'], [input.from_investigation, 'i', 'question']] as const) {
+        if (given && !(new RegExp(`/${kind}\\d+$`).test(given) && trace.has(root, given))) {
+          // (the ones there are: of the milestone the id names, when it is one; else of the slice's own)
+          const milestone = plan.get().milestones.some((one) => given.startsWith(`${one.id}/`)) ? given.slice(0, given.lastIndexOf('/')) : input.milestone;
+          const { decisions, investigations } = trace.of(root, milestone);
+          return refused(`there is no ${word} "${given}" in this project. ${milestone}'s ${word}s: ${ids(kind === 'd' ? decisions : investigations)}`);
+        }
+      }
+      return { problem: null };
     },
   };
 }

@@ -40,6 +40,9 @@ export interface SliceSpec {
   reverts?: string;
   /** For a revert: the backup of the owner's data to put back once it is added (`restore-data:`, the owner's choice). */
   restoreData?: string;
+  /** The decision and the investigation it came from, by their ids ("M13/d2", "M13/i1"): `from-decision:`, `from-investigation:`. */
+  fromDecision?: string;
+  fromInvestigation?: string;
   /** Fingerprint of the body (front matter left out, acceptance ticks ignored). */
   bodyHash: string;
   errors: string[];
@@ -87,6 +90,7 @@ export function parseSliceSpec(text: string, filePath: string): SliceSpec {
     ...(meta.follows ? { follows: posix(meta.follows) } : {}),
     ...(meta.reverts ? { reverts: posix(meta.reverts) } : {}),
     ...(meta['restore-data'] ? { restoreData: meta['restore-data'] } : {}),
+    ...fromLinks(meta),
     acceptance,
     ...(outcome ?? opening ? { outcome: outcome ?? opening } : {}),
     tasks,
@@ -129,7 +133,8 @@ export function specFromStore(data: PlanData, specPath: string, abs: string): { 
   if (!row || row.problem !== null) {
     return { problem: row?.problem ?? 'not found' };
   }
-  const kind = parseFrontMatter(row.front).meta.kind;
+  const { meta } = parseFrontMatter(row.front);
+  const kind = meta.kind;
   return {
     spec: {
       file: abs, title: row.title, milestone: row.milestone ?? undefined, slice: row.slice ?? undefined, issue: row.issue ?? undefined,
@@ -140,6 +145,7 @@ export function specFromStore(data: PlanData, specPath: string, abs: string): { 
       ...(row.follows ? { follows: row.follows } : {}),
       ...(row.reverts ? { reverts: row.reverts } : {}),
       ...(row.restoreData ? { restoreData: row.restoreData } : {}),
+      ...fromLinks(meta),
       acceptance: row.checks.map((check) => ({ checked: check.checked, text: check.text, kind: check.kind, id: check.id })),
       ...(row.outcome !== null ? { outcome: row.outcome } : {}),
       tasks: row.tasks.map((task) => ({ checked: task.checked, text: task.text })),
@@ -149,7 +155,13 @@ export function specFromStore(data: PlanData, specPath: string, abs: string): { 
   };
 }
 
-/** What the plan view says of a slice's links and kind: what it follows, what it reverts, what it is. */
-export function sliceLinks(spec: SliceSpec | undefined): { follows: string | null; reverts: string | null; kind: SliceKind | null } {
-  return { follows: spec?.follows ?? null, reverts: spec?.reverts ?? null, kind: spec?.kind ?? null };
+/** The decision and the investigation a plan's front matter says it came from, either, both or neither. */
+function fromLinks(meta: Record<string, string>): Pick<SliceSpec, 'fromDecision' | 'fromInvestigation'> {
+  return { ...(meta['from-decision'] ? { fromDecision: meta['from-decision'] } : {}), ...(meta['from-investigation'] ? { fromInvestigation: meta['from-investigation'] } : {}) };
+}
+
+/** What the plan view says of a slice's links and kind: what it follows, what it reverts, what it came from, what it is. */
+export function sliceLinks(spec: SliceSpec | undefined): { follows: string | null; reverts: string | null; fromDecision?: string; fromInvestigation?: string; kind: SliceKind | null } {
+  // (what it came from only when it says: a slice from nothing has neither key)
+  return { follows: spec?.follows ?? null, reverts: spec?.reverts ?? null, ...fromLinks({ 'from-decision': spec?.fromDecision ?? '', 'from-investigation': spec?.fromInvestigation ?? '' }), kind: spec?.kind ?? null };
 }

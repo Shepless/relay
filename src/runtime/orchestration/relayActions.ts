@@ -40,6 +40,9 @@ export interface SliceInput {
   kind?: SliceKind;
   /** Front matter Relay writes on a new slice's plan (`follows`, `reverts`, `restore-data`): never an agent's. */
   meta?: Record<string, string>;
+  /** The decision and the investigation it came from, by their ids ("M13/d2", "M13/i1"): checked with `traceProblem` first. */
+  from_decision?: string;
+  from_investigation?: string;
 }
 
 export interface RelayActions {
@@ -57,6 +60,8 @@ export interface RelayActions {
   saveInvestigation(who: Who, input: InvestigationInput): Promise<Said>;
   /** A decision kept on a milestone, added (dated today unless a date is given) or changed by its id. */
   saveDecision(who: Who, input: DecisionInput): Promise<Said>;
+  /** Refuses a decision or investigation id that is not this project's, with the ones its milestone has; a problem of null when both are. */
+  traceProblem(who: Who, input: { milestone: string; from_decision?: string; from_investigation?: string }): Promise<Said>;
   product(who: Who, input: { do: 'status' | 'start' | 'stop' | 'restart' | 'log' | 'refresh'; target?: string; paths?: string[] }): Promise<Said>;
   /** The product's services: list them, read one's log, or restart one (Product › Services). */
   services(who: Who, input: { do: 'list' | 'log' | 'restart'; name?: string }): Promise<Said>;
