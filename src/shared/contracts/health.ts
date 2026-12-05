@@ -9,6 +9,8 @@ export const HEALTH_KINDS = [
   'missing_copy',
   'leftover_copy',
   'lost_process',
+  /** The disk Relay lives on is 80% full or more (`DiskUse`). */
+  'disk_filling',
   'repeated_warning',
   'screen_broke',
   'slow_screen',

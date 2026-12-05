@@ -103,6 +103,13 @@ suite('Relay watching itself', function () {
     assert.equal(health.check(3000).filter((finding) => finding.kind === 'lost_process').length, 0);
   });
 
+  test('a filling disk is a warning at 80% used and a problem at 90%, and nothing below', () => {
+    const at = (used: number) => new Health(() => ({ journal: runtime.journal, store: runtime.orchestration, worktrees: runtime.worktrees, activity: runtime.activity, isLive: () => false, disk: () => ({ total: 100, free: 100 - used, places: [{ name: 'backups', bytes: 5 }] }), startedAt: 0 })).check(1000);
+    assert.deepEqual(at(79), []);
+    assert.deepEqual(at(85).map((finding) => [finding.kind, finding.severity]), [['disk_filling', 'warning']]);
+    assert.deepEqual(at(95).map((finding) => [finding.kind, finding.severity]), [['disk_filling', 'problem']]);
+  });
+
   test('the runtime counts its own warnings for the check', async () => {
     assert.ok(runtime.health);
     assert.deepEqual(runtime.health.check(1000), []);

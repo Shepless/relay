@@ -2,7 +2,7 @@ import { MAIN_TARGET, type ProductView } from '../shared/contracts/product';
 import { slimItem } from '../shared/slim';
 import { TOUCHED_NOTICE, type Touch } from '../shared/touched';
 import { Activity } from './activity';
-import { Health, pidAlive } from './health/Health';
+import { diskReader, Health, pidAlive } from './health/Health';
 import { inside, profileEnv, profileRootOf } from './browser/agentBrowser';
 import type { TaskEvent } from './orchestration/Orchestrator';
 import { sliceKnowledge } from './slices/sliceKnowledge';
@@ -458,7 +458,7 @@ export class Runtime {
     this.riskRulesOf = (project) => deps.riskRules?.(project) ?? {};
     const startedAt = (deps.clock ?? { now: () => Date.now() }).now();
     const inspector = deps.inspector ?? new NodeProcessInspector();
-    this.health = new Health(() => ({ journal: this.journal, store: this.orchestration, worktrees: this.worktrees, activity: this.activity, isLive: (id) => this.sessions.isLive(id), pidAlive, groupAlive: (pid) => inspector.groupAlive(pid), startedAt }));
+    this.health = new Health(() => ({ journal: this.journal, store: this.orchestration, worktrees: this.worktrees, activity: this.activity, isLive: (id) => this.sessions.isLive(id), pidAlive, groupAlive: (pid) => inspector.groupAlive(pid), disk: diskReader(this.relayHome, deps.storePath, deps.worktreesHome), startedAt }));
     // (every warning Relay logs is counted, so one that keeps coming back is noticed)
     const watched = this.health.watch(deps.log ?? silentLog);
     this.core = new StoreCore({ path: deps.storePath, clock: deps.clock, ids: deps.ids, log: watched });

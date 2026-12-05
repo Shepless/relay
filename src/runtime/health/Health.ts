@@ -5,6 +5,9 @@ import type { JournalStore } from '../store/JournalStore';
 import type { OrchestrationStore } from '../store/OrchestrationStore';
 import type { RuntimeLog } from '../store/StoreCore';
 import type { Worktrees } from '../worktrees/Worktrees';
+import { diskFinding, type DiskReading } from './diskUse';
+
+export { diskReader } from './diskUse';
 
 const MINUTE = 60_000;
 /** Right after a start, work cut off by the last close is still being picked up: nothing is judged stuck before this. */
@@ -28,6 +31,8 @@ export interface HealthDeps {
   pidAlive?(pid: number): boolean;
   /** Whether anything a process started (its group) is still alive, when that can be told. */
   groupAlive?(pid: number): boolean;
+  /** The last look at the disk (never waited for), when Relay reads it. */
+  disk?(now: number): DiskReading | undefined;
   /** When this Relay started. */
   startedAt: number;
 }
@@ -172,6 +177,12 @@ export class Health {
       for (const id of gone) {
         this.lost.add(id);
       }
+    }
+
+    // The disk Relay lives on is filling up
+    const disk = diskFinding(this.deps.disk?.(now));
+    if (disk) {
+      add('disk_filling', disk.severity, disk.what, ['disk']);
     }
 
     // Warnings that keep coming back
