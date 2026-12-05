@@ -16,11 +16,13 @@ export type KnowledgeRoute =
   | { view: 'topic'; name: string }
   | { view: 'topicEdit'; name: string };
 
+export type RoadmapItem = { kind: 'investigation' | 'decision'; n: number };
+
 export type ProjectRoute =
   | { kind: 'project'; projectId: string; section: 'lead' }
   | { kind: 'project'; projectId: string; section: 'needs' }
   | { kind: 'project'; projectId: string; section: 'preview'; preview: PreviewRoute }
-  | { kind: 'project'; projectId: string; section: 'roadmap' }
+  | { kind: 'project'; projectId: string; section: 'roadmap'; milestone?: string; item?: RoadmapItem }
   | { kind: 'project'; projectId: string; section: 'board' }
   | { kind: 'project'; projectId: string; section: 'knowledge'; knowledge: KnowledgeRoute }
   | { kind: 'project'; projectId: string; section: 'git'; sha?: string }
@@ -88,6 +90,19 @@ export function decodeKnowledge(rest: string[]): KnowledgeRoute {
   return { view: 'index' };
 }
 
+function decodeRoadmap(projectId: string, sub: string[]): ProjectRoute {
+  const base = { kind: 'project', projectId, section: 'roadmap' } as const;
+  const milestone = sub.length > 0 ? safeDecode(sub[0]) : null;
+  if (!isValidSegment(milestone)) {
+    return base;
+  }
+  const m = /^([id])(\d+)$/.exec(sub[1] === undefined ? '' : (safeDecode(sub[1]) ?? ''));
+  if (!m) {
+    return { ...base, milestone };
+  }
+  return { ...base, milestone, item: { kind: m[1] === 'i' ? 'investigation' : 'decision', n: Number(m[2]) } };
+}
+
 export function decodeProject(projectId: string, rest: string[]): ProjectRoute {
   if (rest.length === 0) {
     return { kind: 'project', projectId, section: 'lead' };
@@ -102,9 +117,7 @@ export function decodeProject(projectId: string, rest: string[]): ProjectRoute {
     case 'preview':
       return { kind: 'project', projectId, section: 'preview', preview: decodePreview(sub) };
     case 'roadmap':
-      return sub.length === 0
-        ? { kind: 'project', projectId, section: 'roadmap' }
-        : { kind: 'project', projectId, section: 'lead' };
+      return decodeRoadmap(projectId, sub);
     case 'board':
       return sub.length === 0
         ? { kind: 'project', projectId, section: 'board' }

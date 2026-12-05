@@ -274,7 +274,12 @@ export function baseUrlForRoute(route: BaseRoute): string {
           }
         }
         case 'roadmap':
-          return `${prefix}/roadmap`;
+          if (!route.milestone) {
+            return `${prefix}/roadmap`;
+          }
+          return `${prefix}/roadmap/${encodeURIComponent(route.milestone)}${
+            route.item ? `/${route.item.kind === 'investigation' ? 'i' : 'd'}${route.item.n}` : ''
+          }`;
         case 'board':
           return `${prefix}/board`;
         case 'knowledge': {

@@ -398,3 +398,29 @@ suite('Efficiency route', () => {
     assert.equal(titleForRoute(routeFromLocation('/efficiency/reports/all')), 'Reports · Efficiency · Relay');
   });
 });
+
+suite('roadmap addresses', () => {
+  test('milestone, investigation and decision round trip; plain roadmap and board unchanged', () => {
+    for (const a of ['/p/p1/roadmap', '/p/p1/board', '/p/p1/roadmap/M11', '/p/p1/roadmap/M11/i3', '/p/p1/roadmap/M11/d12']) {
+      assert.equal(urlForRoute(routeFromLocation(a)), a);
+    }
+    assert.deepEqual(routeFromLocation('/p/p1/roadmap/M11/d2'), {
+      kind: 'project', projectId: 'p1', section: 'roadmap', milestone: 'M11', item: { kind: 'decision', n: 2 },
+    });
+    assert.deepEqual(routeFromLocation('/p/p1/roadmap/M11/x9/more'), { kind: 'project', projectId: 'p1', section: 'roadmap', milestone: 'M11' });
+  });
+
+  test('an escaped milestone id survives', () => {
+    const a = '/p/p1/roadmap/M%2011%2F2/i1';
+    const r = routeFromLocation(a);
+    assert.equal(r.kind === 'project' && r.section === 'roadmap' && r.milestone, 'M 11/2');
+    assert.equal(urlForRoute(r), a);
+  });
+
+  test('?slice= rides along and the title names the milestone', () => {
+    const r = routeFromLocation('/p/p1/roadmap/M11/i3?slice=.relay%2FM1%2F01.md&tab=steps');
+    assert.ok(r.drawer);
+    assert.match(urlForRoute(r), /^\/p\/p1\/roadmap\/M11\/i3\?slice=/);
+    assert.match(titleForRoute(routeFromLocation('/p/p1/roadmap/M11')), /^M11 · Roadmap/);
+  });
+});

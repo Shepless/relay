@@ -64,7 +64,7 @@ export function baseLabelForTitle(route: BaseRoute, projectName?: string): strin
           }
         }
         case 'roadmap':
-          return ['Roadmap', pLabel];
+          return route.milestone ? [route.milestone, 'Roadmap', pLabel] : ['Roadmap', pLabel];
         case 'board':
           return ['Board', pLabel];
         case 'knowledge': {
