@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import { GalleryListDetail } from './GalleryListDetail';
 import type { ChangedFile } from '../../../src/shared/contracts/git';
 import { DidNote, FoundList, FoundRow, Segmented, StepRow, StepRows, StepSub, MemoryMeter, RelayNote, Changes, noteKey, About, CheckBadge, Setting, Settings, Switch, AskDialog, ConfirmDialog, Notices, PickDialog, Bar, Box, Button, Chip, PageBar, Choices, Code, Delta, FileRow, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
 
@@ -616,6 +617,8 @@ export function Gallery({ data }: { data: GalleryData }) {
           </Stack>
         </Case>
       </Piece>
+
+      <GalleryListDetail />
     </div>
   );
 }

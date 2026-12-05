@@ -1,0 +1,97 @@
+/* The shared list-and-detail piece (ListDetail.tsx): a list, the chosen content, and the slide drawer. */
+.k-ld {
+  display: grid;
+  grid-template-columns: 340px minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+.k-ld-list,
+.k-ld-main {
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+}
+.k-ld-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-1);
+  padding: var(--k-s-2);
+  border-right: 1px solid var(--k-line);
+}
+.k-ld-back {
+  display: none;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 var(--k-s-3);
+  border: 0;
+  background: none;
+  color: var(--k-muted);
+  font: inherit;
+  font-size: var(--k-t-md);
+  cursor: pointer;
+}
+.k-ld-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  width: 100%;
+  min-width: 0;
+  padding: var(--k-s-2) var(--k-s-3);
+  border: 1px solid transparent;
+  border-radius: var(--k-r-md);
+  background: none;
+  color: var(--k-fg);
+  font: inherit;
+  font-size: var(--k-t-md);
+  text-align: left;
+  cursor: pointer;
+}
+.k-ld-row:hover {
+  background: var(--k-hover);
+}
+.k-ld-row[aria-current='true'] {
+  background: var(--r-sel);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.k-ld-row[aria-current='true']::before {
+  content: '';
+  position: absolute;
+  top: var(--k-s-1);
+  bottom: var(--k-s-1);
+  left: 0;
+  width: 3px;
+  border-radius: var(--k-r-pill);
+  background: var(--accent);
+}
+.k-ld-row:focus-visible,
+.k-ld-back:focus-visible {
+  outline: 2px solid var(--r-focus);
+  outline-offset: -2px;
+}
+@media (max-width: 1180px) {
+  .k-ld {
+    grid-template-columns: 300px minmax(0, 1fr);
+  }
+}
+@media (max-width: 899px) {
+  .k-ld {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .k-ld-list {
+    border-right: 0;
+  }
+  .k-ld[data-chosen='false'] .k-ld-main {
+    display: none;
+  }
+  .k-ld[data-chosen='true'] .k-ld-list {
+    display: none;
+  }
+  .k-ld-back {
+    display: flex;
+  }
+  .k-ld-row {
+    min-height: 44px;
+  }
+}

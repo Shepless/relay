@@ -8,9 +8,9 @@ const root = path.resolve(__dirname, '..', '..', '..', '..', '..');
 const { styleFiles } = require(path.join(root, 'scripts', 'app-styles.cjs')) as { styleFiles(root: string): { theme: string; screens: string[]; kit: string[] } };
 
 suite('styleFiles: the stylesheets that make up app.css', () => {
-  test('for the project as it is: theme.css, [app.css], [kit/kit.css]', () => {
+  test('for the project as it is: theme.css, [app.css], [kit/kit.css, kit/listDetail.css]', () => {
     const app = path.join(root, 'webview', 'app');
-    assert.deepEqual(styleFiles(root), { theme: path.join(app, 'theme.css'), screens: [path.join(app, 'app.css')], kit: [path.join(app, 'kit', 'kit.css')] });
+    assert.deepEqual(styleFiles(root), { theme: path.join(app, 'theme.css'), screens: [path.join(app, 'app.css')], kit: [path.join(app, 'kit', 'kit.css'), path.join(app, 'kit', 'listDetail.css')] });
   });
 
   test('a .css added under kit/ follows kit.css and any other follows app.css, each group in name order', () => {
