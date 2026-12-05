@@ -192,11 +192,24 @@ suite('Server HTTP static and SPA routes', () => {
     }
   });
 
-  test('service worker navigate cache covers new global and nested SPA routes', () => {
+  test('service worker navigate cache uses the one page-route list', () => {
     const sw = renderServiceWorker('2.2.0');
-    assert.match(sw, /\/agents/);
-    assert.match(sw, /\/subscriptions/);
-    assert.match(sw, /\/settings/);
-    assert.match(sw, /\/all\//);
+    assert.match(sw, /isSpaRoute\(url\.pathname\)/);
+    assert.match(sw, /efficiency/);
+    const fn = new Function(`${sw.slice(sw.indexOf('function isSpaRoute'), sw.indexOf('function isCacheableAsset'))}; return isSpaRoute;`)() as (p: string) => boolean;
+    for (const p of ['/', '/all/x', '/p/a', '/agents/x', '/subscriptions', '/settings/server', '/efficiency', '/efficiency/reports/all']) {
+      assert.equal(fn(p), true, p);
+    }
+    assert.equal(fn('/api/x'), false);
+  });
+
+  test('serves /efficiency routes as the app', () => {
+    for (const p of ['/efficiency', '/efficiency/reports/all', '/efficiency/reports/all/p1/M12/01.md']) {
+      assert.equal(isSpaRoute(p), true, p);
+      const captured: CapturedResponse = { status: 0, headers: {}, body: '' };
+      const { req, url } = makeReq(p);
+      assert.equal(handleStaticAssetRoute(req, makeRes(captured), url, makeCtx()), true, p);
+    }
+    assert.equal(isSpaRoute('/efficiencyx'), false);
   });
 });

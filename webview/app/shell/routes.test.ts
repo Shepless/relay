@@ -356,3 +356,45 @@ suite('Shell URL codec (routes.ts)', () => {
     assert.match(html, /02\.md · Board · Relay · Relay/);
   });
 });
+
+suite('Efficiency route', () => {
+  const addresses = [
+    '/efficiency',
+    '/efficiency/trends/p1',
+    '/efficiency/reports/all',
+    '/efficiency/reports/p1/p1/M12',
+    '/efficiency/reports/all/p1/M12/12-efficiency.md',
+  ];
+
+  test('each address decodes and encodes back to itself', () => {
+    for (const a of addresses) {
+      const r = routeFromLocation(a);
+      assert.equal(r.kind, 'efficiency', a);
+      assert.equal(urlForRoute(r), a);
+    }
+    assert.deepEqual(routeFromLocation('/efficiency/reports/all/p1/M12/f.md'), {
+      kind: 'efficiency', tab: 'reports', scope: 'all', report: { projectId: 'p1', milestoneId: 'M12', slice: 'f.md' },
+    });
+  });
+
+  test('unknown tab falls back to trends; a drawer query rides along', () => {
+    assert.deepEqual(routeFromLocation('/efficiency/bogus/p1'), { kind: 'efficiency', tab: 'trends', scope: 'p1' });
+    const r = routeFromLocation('/efficiency/reports/all?slice=.relay%2FM1%2F01.md&tab=steps');
+    assert.equal(r.kind, 'efficiency');
+    assert.ok(r.drawer);
+    assert.match(urlForRoute(r), /^\/efficiency\/reports\/all\?slice=/);
+  });
+
+  test('history: changes push, the same address replaces', () => {
+    const from = routeFromLocation('/efficiency/reports/all/p1/M12');
+    for (const to of ['/efficiency/trends/all', '/efficiency/reports/p1/p1/M12', '/efficiency/reports/all/p1/M13', '/efficiency/reports/all/p1/M12/a.md']) {
+      assert.equal(historyModeFor(from, routeFromLocation(to)), 'push', to);
+    }
+    assert.equal(historyModeFor(from, routeFromLocation('/efficiency/reports/all/p1/M12')), 'replace');
+  });
+
+  test('titles name the page and its Reports tab', () => {
+    assert.equal(titleForRoute(routeFromLocation('/efficiency')), 'Efficiency · Relay');
+    assert.equal(titleForRoute(routeFromLocation('/efficiency/reports/all')), 'Reports · Efficiency · Relay');
+  });
+});

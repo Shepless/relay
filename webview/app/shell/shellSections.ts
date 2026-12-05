@@ -1,6 +1,6 @@
 import { isGlobalSettingsTab, isSliceDrawerTab, type PreviewRoute, type RelayRoute } from './routes';
 
-export type Section = 'slices' | 'needs' | 'product' | 'roadmap' | 'board' | 'knowledge' | 'git' | 'projectSettings' | 'agents' | 'usage' | 'terminal' | 'settings';
+export type Section = 'slices' | 'needs' | 'product' | 'roadmap' | 'board' | 'knowledge' | 'git' | 'projectSettings' | 'agents' | 'usage' | 'efficiency' | 'terminal' | 'settings';
 /**
  * Top rail sections (scoped to the active project): Lead first (the conversation with the agent in charge and where
  * the project is), then App Preview, Roadmap, Board, Knowledge, Git, and Project Settings.
@@ -18,6 +18,7 @@ export const PROJECT_SECTIONS: [Section, string][] = [
 export const GLOBAL_SECTIONS: [Section, string][] = [
   ['agents', 'Agents'],
   ['usage', 'Subscriptions'],
+  ['efficiency', 'Efficiency'],
   ['settings', 'Settings'],
 ];
 /** Every section on the rail in display order. */
@@ -62,6 +63,9 @@ export function routeFromOpen(open: string | undefined, projectId: string | unde
   }
   if (head === 'usage' || head === 'subscriptions') {
     return { kind: 'subscriptions', subscriptions: { view: 'index' } };
+  }
+  if (head === 'efficiency') {
+    return { kind: 'efficiency', tab: 'trends', scope: 'all' };
   }
   if (head === 'settings' && (page === 'notifications' || page === 'server' || page === 'health')) {
     return { kind: 'globalSettings', tab: page };
@@ -134,6 +138,8 @@ export function sectionOfRoute(route: RelayRoute): Section {
       return 'agents';
     case 'subscriptions':
       return 'usage';
+    case 'efficiency':
+      return 'efficiency';
     case 'globalSettings':
       return 'settings';
     case 'project':
@@ -168,6 +174,8 @@ export function routeForSection(section: Section, projectId: string | undefined,
       return { kind: 'agents', agents: { view: 'index' } };
     case 'usage':
       return { kind: 'subscriptions', subscriptions: { view: 'index' } };
+    case 'efficiency':
+      return { kind: 'efficiency', tab: 'trends', scope: 'all' };
     case 'settings':
       return { kind: 'globalSettings', tab: 'general' };
     case 'slices':

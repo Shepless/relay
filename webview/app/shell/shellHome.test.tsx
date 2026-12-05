@@ -54,11 +54,11 @@ suite('The full layout: getting around', () => {
     );
     assert.deepEqual(
       GLOBAL_SECTIONS.map(([, label]) => label),
-      ['Agents', 'Subscriptions', 'Settings'],
+      ['Agents', 'Subscriptions', 'Efficiency', 'Settings'],
     );
     assert.deepEqual(
       SECTIONS.map(([, label]) => label),
-      ['Lead', 'App Preview', 'Roadmap', 'Board', 'Knowledge', 'Git', 'Project Settings', 'Agents', 'Subscriptions', 'Settings'],
+      ['Lead', 'App Preview', 'Roadmap', 'Board', 'Knowledge', 'Git', 'Project Settings', 'Agents', 'Subscriptions', 'Efficiency', 'Settings'],
     );
     // (the old names are nowhere on the rail; with every project together its first section is Home across them)
     assert.ok(!SECTIONS.some(([id, label]) => (id as string) === 'chats' || label === 'Chats' || label === 'Product' || label === 'Project' || label === 'Run' || label === 'Home'));
@@ -102,7 +102,7 @@ suite('The full layout: getting around', () => {
     });
     assert.deepEqual(
       commands.map((command) => command.label),
-      ['Slice v1 · 02: Job queue', 'Slice v1 · 03: Scrapbook grid', 'Slice v1 · 04: Prompts', 'Slice v1 · 07: Timeline', 'Chat: Plan the Foundation milestone', 'Lead', 'App Preview', 'Roadmap', 'Board', 'Knowledge', 'Git', 'Project Settings', 'Agents', 'Subscriptions', 'Settings', 'Collapse: put Relay beside your code'],
+      ['Slice v1 · 02: Job queue', 'Slice v1 · 03: Scrapbook grid', 'Slice v1 · 04: Prompts', 'Slice v1 · 07: Timeline', 'Chat: Plan the Foundation milestone', 'Lead', 'App Preview', 'Roadmap', 'Board', 'Knowledge', 'Git', 'Project Settings', 'Agents', 'Subscriptions', 'Efficiency', 'Settings', 'Collapse: put Relay beside your code'],
     );
     assert.deepEqual(matchCommands(commands, 'grid').map((command) => command.label), ['Slice v1 · 03: Scrapbook grid']);
     matchCommands(commands, 'slice 03')[0].run();

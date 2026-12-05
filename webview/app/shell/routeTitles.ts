@@ -29,6 +29,8 @@ export function baseLabelForTitle(route: BaseRoute, projectName?: string): strin
       return route.subscriptions.view === 'sub'
         ? [route.subscriptions.name, 'Subscriptions']
         : ['Subscriptions'];
+    case 'efficiency':
+      return route.tab === 'reports' ? ['Reports · Efficiency'] : ['Efficiency'];
     case 'globalSettings': {
       const labels: Record<GlobalSettingsTab, string> = {
         general: 'Settings',

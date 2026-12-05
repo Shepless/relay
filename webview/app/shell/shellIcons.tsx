@@ -75,6 +75,12 @@ export const ICONS: Record<Section | 'home' | 'collapse' | 'search' | 'dots' | '
       <path d="M16.5 14.8c2 .4 3.5 1.7 4 3.7" />
     </>
   ),
+  efficiency: (
+    <>
+      <path d="M3 17l6-6 4 4 8-8" />
+      <path d="M15 7h6v6" />
+    </>
+  ),
   usage: (
     <>
       <path d="M4 16a8 8 0 0 1 16 0" />

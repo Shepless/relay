@@ -1848,6 +1848,8 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
         ? 'Agents · every project'
         : route.kind === 'subscriptions'
           ? 'Subscriptions · every project'
+          : route.kind === 'efficiency'
+            ? 'Efficiency · every project'
           : route.kind === 'globalSettings'
             ? 'Settings · every project'
             : route.section === 'needs'

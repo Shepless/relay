@@ -184,6 +184,7 @@ export function renderServiceWorker(version: string): string {
   const cacheName = `relay-shell-${version.replace(/[^a-zA-Z0-9._-]/g, '-')}`;
   return `
 const CACHE = '${cacheName}';
+${isSpaRoute.toString()}
 function isCacheableAsset(url, res) {
   if (!res || !res.ok || res.redirected) return false;
   const ct = (res.headers.get('content-type') || '').toLowerCase();
@@ -220,7 +221,7 @@ self.addEventListener('fetch', (event) => {
     );
     return;
   }
-  if (req.mode === 'navigate' && (url.pathname === '/' || url.pathname === '/all' || url.pathname.startsWith('/all/') || url.pathname.startsWith('/p/') || url.pathname === '/agents' || url.pathname.startsWith('/agents/') || url.pathname === '/subscriptions' || url.pathname.startsWith('/subscriptions/') || url.pathname === '/settings' || url.pathname.startsWith('/settings/'))) {
+  if (req.mode === 'navigate' && isSpaRoute(url.pathname)) {
     event.respondWith(
       fetch(req).then((res) => {
         const ct = (res.headers.get('content-type') || '').toLowerCase();
@@ -423,18 +424,7 @@ export interface StaticAssetsContext {
 
 /** Whether a request pathname belongs to the client-side React Router SPA shell. */
 export function isSpaRoute(pathname: string): boolean {
-  return (
-    pathname === '/' ||
-    pathname === '/all' ||
-    pathname.startsWith('/all/') ||
-    pathname.startsWith('/p/') ||
-    pathname === '/agents' ||
-    pathname.startsWith('/agents/') ||
-    pathname === '/subscriptions' ||
-    pathname.startsWith('/subscriptions/') ||
-    pathname === '/settings' ||
-    pathname.startsWith('/settings/')
-  );
+  return pathname === '/' || pathname.startsWith('/p/') || /^\/(all|agents|subscriptions|settings|efficiency)(\/|$)/.test(pathname);
 }
 
 /** Handles PWA/static/file/page/SPA routes; returns `true` when the request was handled. */

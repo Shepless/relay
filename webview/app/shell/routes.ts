@@ -38,12 +38,24 @@ export type SubscriptionsRoute =
   | { view: 'index' }
   | { view: 'sub'; name: string };
 
+export const EFFICIENCY_TABS = ['trends', 'reports'] as const;
+export type EfficiencyTab = (typeof EFFICIENCY_TABS)[number];
+
+export interface EfficiencyRoute {
+  kind: 'efficiency';
+  tab: EfficiencyTab;
+  /** 'all' or a project id. */
+  scope: string;
+  report?: { projectId: string; milestoneId: string; /** its plan's file name */ slice?: string };
+}
+
 export type BaseRoute =
   | { kind: 'root' }
   | { kind: 'all' }
   | { kind: 'agents'; agents: AgentsRoute }
   | { kind: 'subscriptions'; subscriptions: SubscriptionsRoute }
   | { kind: 'globalSettings'; tab: GlobalSettingsTab }
+  | EfficiencyRoute
   | ProjectRoute;
 
 export type RelayRoute = BaseRoute & { drawer?: DrawerRoute };
@@ -150,6 +162,18 @@ function decodeSubscriptions(rest: string[]): SubscriptionsRoute {
   return { view: 'index' };
 }
 
+function decodeEfficiency(rest: string[]): EfficiencyRoute {
+  const parts = rest.map(safeDecode);
+  const tab: EfficiencyTab = parts[0] === 'reports' ? 'reports' : 'trends';
+  const scope = parts[1] && isValidSegment(parts[1]) ? parts[1] : 'all';
+  const route: EfficiencyRoute = { kind: 'efficiency', tab, scope };
+  const [, , projectId, milestoneId, slice] = parts;
+  if (tab === 'reports' && parts.length <= 5 && projectId && milestoneId && isValidSegment(projectId) && isValidSegment(milestoneId)) {
+    route.report = { projectId, milestoneId, ...(slice && isValidSegment(slice) ? { slice } : {}) };
+  }
+  return route;
+}
+
 /** Decodes a URL string or location object into a normalized `RelayRoute`. */
 export function routeFromLocation(input: string | LocationLike): RelayRoute {
   const { pathname, search } = parseLocation(input);
@@ -165,6 +189,8 @@ export function routeFromLocation(input: string | LocationLike): RelayRoute {
       base = { kind: 'agents', agents: decodeAgents(rawSegments.slice(1)) };
     } else if (head === 'subscriptions') {
       base = { kind: 'subscriptions', subscriptions: decodeSubscriptions(rawSegments.slice(1)) };
+    } else if (head === 'efficiency') {
+      base = decodeEfficiency(rawSegments.slice(1));
     } else if (head === 'settings') {
       const rawTab = rawSegments.length === 2 ? safeDecode(rawSegments[1]) : undefined;
       const tab: GlobalSettingsTab = isGlobalSettingsTab(rawTab) ? rawTab : 'general';
@@ -211,6 +237,18 @@ export function baseUrlForRoute(route: BaseRoute): string {
       return route.subscriptions.view === 'sub'
         ? `/subscriptions/${encodeURIComponent(route.subscriptions.name)}`
         : '/subscriptions';
+    case 'efficiency': {
+      const { tab, scope, report } = route;
+      if (tab === 'trends' && scope === 'all') {
+        return '/efficiency';
+      }
+      const base = `/efficiency/${tab}/${encodeURIComponent(scope)}`;
+      if (tab !== 'reports' || !report) {
+        return base;
+      }
+      const tail = [report.projectId, report.milestoneId, ...(report.slice ? [report.slice] : [])];
+      return `${base}/${tail.map(encodeURIComponent).join('/')}`;
+    }
     case 'globalSettings':
       return `/settings/${encodeURIComponent(route.tab)}`;
     case 'project': {
