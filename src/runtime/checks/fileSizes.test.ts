@@ -97,9 +97,9 @@ suite('File sizes: the pure rules', () => {
 });
 
 suite('File sizes: Relay\'s own list', () => {
-  test('skips the webview, design and kit docs and the codicons, and lists every other tracked file over its limit at or above its size', () => {
+  test('skips the webview, the docs, the codicons and the single-file scripts, and lists every other tracked file over its limit at or above its size', () => {
     const rules = rulesOf(ROOT, ROOT);
-    for (const glob of ['webview/**', 'docs/design/**', 'docs/kit/**', 'resources/codicons/**']) {
+    for (const glob of ['webview/**', 'docs/**', 'resources/codicons/**', 'scripts/install-server.sh', 'scripts/server/app-updater.mjs', 'scripts/server/host-terminal-proxy.py', 'scripts/live-core.mjs']) {
       assert.ok(rules.skip.includes(glob), glob);
     }
     const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).split('\0').filter(Boolean);
