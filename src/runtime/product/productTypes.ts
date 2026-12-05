@@ -1,4 +1,5 @@
-import type { ProductRun, ProductStart, ProductView, RunRecipe } from '../../shared/contracts/product';
+import type { ProductRun, ProductService, ProductStart, ProductView, RunRecipe } from '../../shared/contracts/product';
+import type { composeConfig } from './startSteps';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { Milestones } from '../slices/Milestones';
 import type { SliceRecords } from '../slices/SliceRecords';
@@ -61,12 +62,25 @@ export const BACKUP_TRIES = 3;
 export interface ProductRunsHost {
   readonly deps: ProductRunsDeps;
   /** Each project's Docker Compose config, read for its start command: forgotten when the recipe changes. */
-  readonly configs: { delete(project: string): boolean };
+  readonly configs: Map<string, { start: string; config: ReturnType<typeof composeConfig> }>;
+  /** Stop was asked while a start waits for its address: it stops waiting. */
+  readonly cancelled: Set<string>;
+  /** The services of a start under way, as last read: what `services` answers while it starts. */
+  readonly live: Map<string, ProductService[]>;
+  /** Lead's readings of failed starts under way. */
+  readonly reading: Set<Promise<unknown>>;
   recipe(project: string): { recipe: RunRecipe | null; problem: string | null };
   checkRecipe(project: string, given: RunRecipe): Promise<{ problem: string | null; field?: 'start' | 'stop' | 'url' | 'backup' | 'restore' | 'refresh'; recipe?: RunRecipe }>;
   putBackRecipe(project: string): boolean;
   start(project: string, target: string): Promise<ProductView>;
   view(project: string): ProductView;
+  logOf(project: string): string;
+  guessed(project: string): boolean;
+  markGuessed(project: string, on: boolean): void;
+  stopNow(project: string, recipe: RunRecipe): Promise<void>;
+  folderOf(project: string, target: string): string | undefined;
+  copyContent(project: string, folder: string, content: string[]): boolean;
+  inTurn<T>(project: string, work: () => Promise<T>): Promise<T>;
   row(project: string): Row | undefined;
   save(project: string, run: Omit<Row, 'project' | 'startedAt' | 'goodMs' | 'seenUpAt' | 'start' | 'goneAt'>, more?: { start?: ProductStart | null; goneAt?: number }): void;
 }
