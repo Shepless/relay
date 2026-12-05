@@ -9,6 +9,7 @@ import type { GitActivity } from '../git/GitActivity';
 import type { ProjectState } from '../store/ProjectState';
 import type { RuntimeLog, StoreCore } from '../store/StoreCore';
 import type { InstallCache } from './installCache';
+import type { MergeNote } from './merge';
 import type { TestSlots } from './testSlots';
 
 export interface NewCoreDeps {
@@ -88,9 +89,19 @@ export function ruled(project: string, recipe: Recipe): Recipe {
   return rules.source === 'rules' ? { ...recipe, test: rules.command ?? null } : recipe;
 }
 
-/** The members of `NewCore` its spare-copy (`coreSpare.ts`) and baseline (`coreBaseline.ts`) functions reach. */
+/**
+ * The members of `NewCore` its spare-copy (`coreSpare.ts`), baseline (`coreBaseline.ts`), merge (`coreMerge.ts`),
+ * install (`coreInstall.ts`) and holds (`coreHolds.ts`) functions reach.
+ */
 export interface NewCoreHost {
   readonly deps: NewCoreDeps;
+  readonly flags: Map<string, Flag>;
+  readonly testedTrees: Map<string, Set<string>>;
+  note(project: string, note: MergeNote, runId?: string | null): void;
+  baselineOf(project: string): Baseline | undefined;
+  runBaseline(project: string): Promise<Baseline>;
+  baselineIfDue(project: string): Promise<Baseline | undefined>;
+  isCopy(folder: string | null | undefined): folder is string;
   readonly stopped: boolean;
   readonly cache: InstallCache;
   readonly ports: Map<string, Promise<Record<string, string>>>;
