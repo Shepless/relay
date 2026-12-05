@@ -10,3 +10,6 @@ export interface VerdictFinding {
   line?: number;
   kind?: FindingKind;
 }
+
+/** How each kind is said to the owner. */
+export const FINDING_KIND_WORD: Record<FindingKind, string> = { bug: 'Bug', missing_test: 'Missing test', missed_file: 'Missed file', unmet_check: 'Did not meet the check', style: 'Style' };

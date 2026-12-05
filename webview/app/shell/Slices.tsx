@@ -15,6 +15,9 @@ import { useQuery } from '../query';
 import { Icon, useClock } from '../ui';
 import { LINK_WORD, PHASE_MEANS, PHASES, stepName, stepOf, tagOf, detailOf, agoOf, checksOf, inGroup, lineOf, linksOf, reachedAt, standingOf, type Phase, type SliceEntry, type Step } from './model';
 import { dayOf } from './Sections';
+import type { SliceDrawerTab } from './routeDrawers';
+import { SliceUsage, tokenCount, tokensSaid } from '../efficiency/SliceUsage';
+import { useSliceUsage, usageTotal } from '../efficiency/useSliceUsage';
 import { lastedSaid, tookSaid } from '../../../src/shared/core';
 
 /**
@@ -22,9 +25,8 @@ import { lastedSaid, tookSaid } from '../../../src/shared/core';
  * showed the same events), what waits on the owner with its plan, what shows its checks are met, what it changed,
  * where its work is in git, and the knowledge its agents were given.
  */
-export type SliceTab = 'steps' | 'overview' | 'evidence' | 'changes' | 'git' | 'knowledge';
 // (Overview first, then Steps: the owner, 2026-11-30. A caller may still open it on Steps, as a slice's card in a chat does)
-export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['steps', 'Steps'], ['evidence', 'Evidence'], ['changes', 'Changes'], ['git', 'Git'], ['knowledge', 'Knowledge']];
+export const SLICE_TABS: [SliceDrawerTab, string][] = [['overview', 'Overview'], ['steps', 'Steps'], ['evidence', 'Evidence'], ['changes', 'Changes'], ['git', 'Git'], ['knowledge', 'Knowledge'], ['usage', 'Usage']];
 
 /**
  * Whether a slice has an Evidence tab: only one built on the old path (its record has no `core`), and one not built yet
@@ -35,21 +37,8 @@ export const SLICE_TABS: [SliceTab, string][] = [['overview', 'Overview'], ['ste
 export const hasEvidenceTab = (slice: SliceEntry['slice'], coreProject?: boolean): boolean => (slice.record ? !slice.record.core : !coreProject);
 
 /** The tabs a slice's page shows, in order. */
-export const sliceTabsOf = (slice: SliceEntry['slice'], coreProject?: boolean): [SliceTab, string][] => SLICE_TABS.filter(([id]) => id !== 'evidence' || hasEvidenceTab(slice, coreProject));
-/** A count of tokens, short: `950`, `477k`, `17.0M`, `1.2B`. */
-export function tokenCount(n: number): string {
-  const whole = Math.max(0, Math.round(n));
-  if (whole < 1000) {
-    return String(whole);
-  }
-  if (Math.round(whole / 1000) < 1000) {
-    return `${Math.round(whole / 1000)}k`;
-  }
-  return whole < 999_950_000 ? `${(whole / 1e6).toFixed(1)}M` : `${(whole / 1e9).toFixed(1)}B`;
-}
-
-/** A slice's total spend, as one quiet phrase ("17.0M tokens"). */
-export const tokensSaid = (sum: Pick<TokenSum, 'total'>): string => `${tokenCount(sum.total)} tokens`;
+export const sliceTabsOf = (slice: SliceEntry['slice'], coreProject?: boolean): [SliceDrawerTab, string][] => SLICE_TABS.filter(([id]) => id !== 'evidence' || hasEvidenceTab(slice, coreProject));
+export { tokenCount, tokensSaid };
 
 /** What a spend is made of: "12.0M in (10.0M from cache) · 400k out". */
 export const tokenSplit = (sum: TokenSum): string => `${tokenCount(sum.input)} in${sum.cacheRead ? ` (${tokenCount(sum.cacheRead)} from cache)` : ''} · ${tokenCount(sum.output)} out`;
@@ -613,15 +602,6 @@ export function RevertDialog({ title, restoreAt, onAnswer }: { title: string; /*
   );
 }
 
-/** A slice's token spend as rows of More details: the whole, then its build and its check where they were recorded. None, no rows. */
-export function tokenRows(tokens: NonNullable<SliceEntry['slice']['record']>['tokens']): [string, ReactNode][] {
-  if (!tokens) {
-    return [];
-  }
-  const row = (label: string, sum: TokenSum): [string, ReactNode] => [label, `${tokensSaid(sum)} · ${tokenSplit(sum)}`];
-  return [row('Tokens', tokens), ...(tokens.byRole?.build ? [row('Build tokens', tokens.byRole.build)] : []), ...(tokens.byRole?.review ? [row('Check tokens', tokens.byRole.review)] : [])];
-}
-
 /** Overview: what waits on the owner (or how it stands), what sent it back while it is worked on, its plan as written, and technical details behind More details. */
 function Overview({ bridge, entry, act, now, reverted, checks }: { bridge: Bridge; entry: SliceEntry; act: SliceActions; now: number; reverted?: boolean; /** Its checks are shown here (a slice with no Evidence tab, `hasEvidenceTab`). */ checks?: boolean }) {
   const { slice, milestone, phase } = entry;
@@ -633,8 +613,6 @@ function Overview({ bridge, entry, act, now, reverted, checks }: { bridge: Bridg
     ...(slice.record?.mergedAt ? [['Merged', `${agoOf(slice.record.mergedAt, now)}${slice.record.mergeCommit ? ` · ${slice.record.mergeCommit}` : ''}`] as [string, ReactNode]] : []),
     ...(slice.record?.pullRequest?.url ? [['Pull request', <Code>{slice.record.pullRequest.url.replace(/^https?:\/\//, '')}</Code>] as [string, ReactNode]] : []),
     ['Plan file', <Code>{slice.specPath}</Code>],
-    // (what its job spent in tokens, and of that its build and its check: once a reply of it recorded any)
-    ...tokenRows(slice.record?.tokens),
   ];
   return (
     <>
@@ -1602,10 +1580,11 @@ export function SliceCard({ entry, act, now: given, onOpen }: { entry: SliceEntr
 }
 
 /** The slice page: where it is, its title and its one line, and its tabs. */
-export function SlicePage({ bridge, entry, tab: asked, onTab, act, history, now: given, entries = [], onSlice, coreProject }: { bridge: Bridge; entry: SliceEntry; tab: SliceTab; onTab(tab: SliceTab): void; act: SliceActions; history: SliceEvent[]; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; /** Every slice, for the ones it is linked to (stage 5). */ entries?: SliceEntry[]; onSlice?(specPath: string): void; /** Its project is on the new core (`plan.core.on`): a slice of it not built yet has no Evidence tab either. */ coreProject?: boolean }) {
+export function SlicePage({ bridge, entry, tab: asked, onTab, act, history, now: given, entries = [], onSlice, coreProject }: { bridge: Bridge; entry: SliceEntry; tab: SliceDrawerTab; onTab(tab: SliceDrawerTab): void; act: SliceActions; history: SliceEvent[]; /** The time now; left out, the shared clock's (`useClock`). */ now?: number; /** Every slice, for the ones it is linked to (stage 5). */ entries?: SliceEntry[]; onSlice?(specPath: string): void; /** Its project is on the new core (`plan.core.on`): a slice of it not built yet has no Evidence tab either. */ coreProject?: boolean }) {
   const now = useClock(given);
   const { slice, milestone, phase } = entry;
   const links = linksOf(entry, entries);
+  const usage = useSliceUsage(bridge, slice.specPath);
   const work = slice.record?.workChat ?? null;
   const runId = slice.copyRunId ?? slice.record?.runId ?? null;
   const stands = standingOf(entry);
@@ -1648,8 +1627,8 @@ export function SlicePage({ bridge, entry, tab: asked, onTab, act, history, now:
             {milestone.title} · slice {entry.n}
             {slice.checkSize ? <> <CheckBadge size={slice.checkSize} /></> : null}
             {slice.record?.notProven ? ' · not proven by tests' : ''}
-            {/* (what it spent, one quiet phrase: what that is made of is a hover away, and under More details) */}
-            {slice.record?.tokens ? <> · <span title={tokenSplit(slice.record.tokens)}>{tokensSaid(slice.record.tokens)}</span></> : null}
+            {/* (what it spent, one quiet phrase from the Usage tab's own view: it opens that tab) */}
+            {usage?.tokensRecorded ? <> · <Button variant="quiet" size="sm" onClick={() => onTab('usage')}>{tokensSaid({ total: usageTotal(usage) })}</Button></> : null}
           </>
         }
         chip={<span className={`k-chip${stands.tone === 'quiet' ? '' : ` k-chip-${stands.tone}`}`}>{stands.word}</span>}
@@ -1690,6 +1669,7 @@ export function SlicePage({ bridge, entry, tab: asked, onTab, act, history, now:
       {tab === 'changes' ? <ChangesTab bridge={bridge} entry={entry} act={act} /> : null}
       {/* (Steps: what happened to it, grouped by its steps, the one it is in open) */}
       {tab === 'steps' ? <StepsTab bridge={bridge} entry={entry} act={act} now={now} focus={focus} /> : null}
+      {tab === 'usage' ? <SliceUsage usage={usage} merged={phase === 'done'} /> : null}
       {tab === 'knowledge' ? <KnowledgeTab bridge={bridge} entry={entry} act={act} now={now} /> : null}
       {/* (Git: where it merges, then where its work is in git, flat hairline rows) */}
       {tab === 'git' ? (

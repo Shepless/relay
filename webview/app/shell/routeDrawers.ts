@@ -1,6 +1,6 @@
 /** Drawer (overlay) state carried in the query string. Moved out of routes.ts. */
 
-export const SLICE_DRAWER_TABS = ['overview', 'steps', 'evidence', 'changes', 'git', 'knowledge'] as const;
+export const SLICE_DRAWER_TABS = ['overview', 'steps', 'evidence', 'changes', 'git', 'knowledge', 'usage'] as const;
 export type SliceDrawerTab = (typeof SLICE_DRAWER_TABS)[number];
 
 export type FileDrawerTab = 'file' | 'history';

@@ -126,9 +126,7 @@ suite('Spatial Focus kit primitives, responsive desktop/mobile frame, and Esc la
       assert.ok(dom.container.textContent.includes('github.com/owner/project/pull/7'), 'PR URL visible inside More details');
       assert.ok(dom.container.textContent.includes('3f2a91c'), 'merge commit visible inside More details');
       assert.ok(dom.container.textContent.includes('.relay/milestones/v1/01-core.md'), 'plan path visible inside More details');
-      assert.ok(dom.container.textContent.includes('950k tokens · 900k in (600k from cache) · 50k out'), 'the job\'s token total inside More details');
-      assert.ok(dom.container.textContent.includes('Build tokens740k tokens · 700k in (500k from cache) · 40k out'), 'the build\'s tokens inside More details');
-      assert.ok(dom.container.textContent.includes('Check tokens210k tokens · 200k in (100k from cache) · 10k out'), 'the check\'s tokens inside More details');
+      assert.ok(!dom.container.textContent.includes('Build tokens'), 'tokens are on the Usage tab now, not in More details');
 
       const depsDisc = dom.container.findAll((n) => n.className === 'k-disc' && n.textContent.includes('Dependency graph'))[0];
       assert.equal(depsDisc, undefined, 'no Dependency graph on SlicePage');

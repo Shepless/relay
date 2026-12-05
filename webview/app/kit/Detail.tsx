@@ -7,7 +7,7 @@ import { nowLine } from '../../../src/shared/core';
  * (`SlideOver`), the one place its detail lives (the owner, 2026-11-30: never a modal or a popup for it).
  */
 export type DetailTarget =
-  | { kind: 'slice'; specPath: string; tab?: 'steps' | 'overview' | 'evidence' | 'changes' | 'git' | 'knowledge' }
+  | { kind: 'slice'; specPath: string; tab?: 'steps' | 'overview' | 'evidence' | 'changes' | 'git' | 'knowledge' | 'usage' }
   | { kind: 'milestone'; id: string }
   | { kind: 'job'; runId: string }
   | { kind: 'topic'; name: string }

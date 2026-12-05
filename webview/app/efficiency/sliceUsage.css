@@ -1,0 +1,34 @@
+/* A slice's usage (the Usage tab): bars cut by share, no horizontal scroll on a phone. */
+.su{display:flex;flex-direction:column;gap:var(--k-s-4);min-width:0}
+.su h3{margin:0;font-size:var(--k-t-md)}
+.su-total{font-size:var(--k-t-lg);font-weight:600}
+.su-bar{display:flex;height:10px;border-radius:var(--k-r-sm);overflow:hidden;background:var(--k-line)}
+.su-part{display:block;height:100%}
+.su-legend{display:flex;flex-wrap:wrap;gap:var(--k-s-1) var(--k-s-3);margin:var(--k-s-2) 0 0;padding:0;list-style:none;color:var(--k-muted);font-size:var(--k-t-md)}
+.su-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:var(--k-s-1)}
+.su-input{background:var(--k-fg)}.su-cached{background:var(--k-muted)}.su-written{background:var(--k-work)}.su-output{background:var(--k-done)}
+.su-build{background:var(--k-fg)}.su-test{background:var(--k-muted)}.su-review{background:var(--k-work)}.su-merge{background:var(--k-done)}
+.su-tries{width:100%;border-collapse:collapse}.su-tries th,.su-tries td{padding:var(--k-s-1) var(--k-s-2);text-align:left;border-bottom:1px solid var(--k-line)}
+.su-kind{border-bottom:1px solid var(--k-line)}.su-kind summary{min-height:44px;display:flex;align-items:center;cursor:pointer}
+.su-kind ul{margin:0 0 var(--k-s-2);padding-left:var(--k-s-4)}
+.su-faint,.su-none{color:var(--k-muted);font-size:var(--k-t-md)}
+.su-w5{width:5%}
+.su-w10{width:10%}
+.su-w15{width:15%}
+.su-w20{width:20%}
+.su-w25{width:25%}
+.su-w30{width:30%}
+.su-w35{width:35%}
+.su-w40{width:40%}
+.su-w45{width:45%}
+.su-w50{width:50%}
+.su-w55{width:55%}
+.su-w60{width:60%}
+.su-w65{width:65%}
+.su-w70{width:70%}
+.su-w75{width:75%}
+.su-w80{width:80%}
+.su-w85{width:85%}
+.su-w90{width:90%}
+.su-w95{width:95%}
+.su-w100{width:100%}

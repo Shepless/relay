@@ -13,8 +13,9 @@ import { FileHistory, FileModal, MilestonePage, SettingsSection, TestsTab } from
 import { BarActions, Changes, SlideOver } from '../kit';
 import { Markdown } from '../Markdown';
 import { milestoneRow } from './Shell';
-import { Activity, Inline, Timeline, NeedPage, SLICE_TABS, SliceCard, WordsBox, RevertDialog, SliceItem, notesKey, type SliceActions, SliceList, SlicePage, checkStanding, tokenCount, tokenRows, tokenSplit, tokensSaid, checkStandingOf, hasEvidenceTab, knowledgeByAgent } from './Slices';
+import { Activity, Inline, Timeline, NeedPage, SLICE_TABS, SliceCard, WordsBox, RevertDialog, SliceItem, notesKey, type SliceActions, SliceList, SlicePage, checkStanding, tokenCount, tokenSplit, tokensSaid, checkStandingOf, hasEvidenceTab, knowledgeByAgent } from './Slices';
 import { actionOf, boardColumnOf, markOf, agoOf, checksOf, entriesOf, firstSlice, groupOf, inGroup, numberOf, onTheWay, PHASES, phaseOf, reachedAt, standingOf, withQuestions, type SliceEntry, linksOf } from './model';
+import { usageTotal } from '../efficiency/useSliceUsage';
 import { noop, MIN, NOW, record, slice, slices, milestone, plan, entries, entry, event, history, sliceAct, bridge } from './shellTestKit';
 
 suite('The full layout: where a slice is', () => {
@@ -50,7 +51,7 @@ suite('The full layout: a slice\'s steps and knowledge', () => {
   test('the slice page\'s tabs, the knowledge its agents were given, and when it reached each step', () => {
     // The slice page's tabs: Steps is where Activity was, and first (docs/design/mockups/slice-timeline.html)
     // (Overview first, then Steps: the owner, 2026-11-30)
-    assert.deepEqual(SLICE_TABS.map(([, label]) => label), ['Overview', 'Steps', 'Evidence', 'Changes', 'Git', 'Knowledge']);
+    assert.deepEqual(SLICE_TABS.map(([, label]) => label), ['Overview', 'Steps', 'Evidence', 'Changes', 'Git', 'Knowledge', 'Usage']);
     const given = (sessionId: string, agent: string, topic: string, runId = 'r2') => ({ sessionId, agent, role: 'build' as const, task: null, runId, current: runId === 'r2', topic, full: true, hash: 'h', at: 1, characters: 400, notResent: 0 });
     assert.deepEqual(knowledgeByAgent([given('s1', 'Coder', 'old', 'r1'), given('s2', 'Coder', 'queue'), given('s3', 'Reviewer', 'queue'), given('s2', 'Coder', 'media')]).map((group) => [group.agent, group.current, group.rows.map((row) => row.topic)]), [
       ['Coder', false, ['old']],
@@ -246,7 +247,7 @@ suite('The full layout: the Slices list and the slice page', () => {
     const html = page('02', 'overview', history);
     assert.match(html, /^<h1 class="k-page-title">Slice · v1 · 02<\/h1><footer class="editor-actions"><button type="button" class="k-btn"[^>]*>.*?Review plan<\/button><button type="button" class="k-btn" title="Opens Coder\&#x27;s chat">Open its work<\/button><\/footer><div class="k-about"><div class="k-line"><span class="k-hint">Foundation · slice 02<\/span><span class="k-chip k-chip-work">Merging<\/span><\/div><h1 class="k-heading">Job queue<\/h1>/);
     assert.match(html, /<p class="k-lede">Merging · settling a clash in index\.ts, then the tests again<\/p>/);
-    assert.deepEqual([...html.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Overview:true', 'Steps:false', 'Evidence:false', 'Changes:false', 'Git:false', 'Knowledge:false']);
+    assert.deepEqual([...html.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Overview:true', 'Steps:false', 'Evidence:false', 'Changes:false', 'Git:false', 'Knowledge:false', 'Usage:false']);
     // How far it is is the row of steps under its title, on every tab: no bar, no list of phases. Nothing waits on the owner while it is merged
     assert.match(html, /<p class="k-lede">.*?<\/p><\/div><ol class="rl-steps" aria-label="Where it is">.*?<li class="rl-step rl-step-now" aria-current="step"[^>]*><button type="button" class="k-strip-btn"><span class="k-spin rl-dot" aria-hidden="true"><\/span>Merging<\/button><\/li>.*?<\/ol><div class="k-tabs"/);
     assert.doesNotMatch(html, /Work complete|The slice<|When it is approved/);
@@ -517,7 +518,7 @@ suite('The plan: outcome, checks and tasks', () => {
     const tabsOf = (html: string) => [...html.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`);
     // (asked for its Evidence, as an older link may: it opens on its Overview, which has its checks)
     const html = at(building, 'evidence');
-    assert.deepEqual(tabsOf(html), ['Overview:true', 'Steps:false', 'Changes:false', 'Git:false', 'Knowledge:false']);
+    assert.deepEqual(tabsOf(html), ['Overview:true', 'Steps:false', 'Changes:false', 'Git:false', 'Knowledge:false', 'Usage:false']);
     const body = html.split('class="k-tabs"')[1];
     // The whole plan first, then the checks, then the tasks
     assert.match(body, /The whole plan<span class="rl-sub">.*?<span>Checks<\/span><b class="">0 of 2 checked<\/b>.*?<span>Tasks<\/span><span>1 of 2 done<\/span>.*Add the queue service/);
@@ -532,7 +533,7 @@ suite('The plan: outcome, checks and tasks', () => {
     // Not built yet, in a project on the new core: no Evidence tab either; its checks say what they ask, not how they stand
     const draft = planned({ record: null, status: 'draft', checks: checks.map((item) => ({ ...item, status: null })) });
     const unbuilt = renderToStaticMarkup(<SlicePage bridge={bridge} entry={{ ...entry('07'), slice: draft, group: 'later', phase: phaseOf(draft) }} tab="overview" onTab={noop} act={sliceAct} history={[]} now={NOW} coreProject />);
-    assert.deepEqual(tabsOf(unbuilt), ['Overview:true', 'Steps:false', 'Changes:false', 'Git:false', 'Knowledge:false']);
+    assert.deepEqual(tabsOf(unbuilt), ['Overview:true', 'Steps:false', 'Changes:false', 'Git:false', 'Knowledge:false', 'Usage:false']);
     assert.match(unbuilt, /<span>Checks<\/span><b class="">not built yet<\/b>/);
     assert.doesNotMatch(unbuilt.split('class="k-tabs"')[1], /class="k-chip k-chip-/);
     // The rule, in one place: a record of the old path keeps its Evidence tab, and its Overview no checks
@@ -910,7 +911,7 @@ suite('A slice\'s "Now:" line and its steps (docs/design/mockups/slice-timeline.
     const page = (key: 'a' | 'd') => renderToStaticMarkup(<SlicePage bridge={bridge} entry={at(key)} tab="steps" onTab={noop} act={sliceAct as SliceActions} history={[]} now={NOW} />);
     const a = page('a');
     assert.match(a, /<ol class="rl-steps" aria-label="Where it is">(<li class="rl-step rl-step-past"[^>]*><button type="button" class="k-strip-btn">.*?<\/button><\/li>){4}<li class="rl-step rl-step-now" aria-current="step"[^>]*><button type="button" class="k-strip-btn"><span class="k-spin rl-dot" aria-hidden="true"><\/span>Merging<\/button><\/li><\/ol><div class="k-now-pad"><div class="k-now" title="[^"]+"><b>Now:<\/b>/);
-    assert.deepEqual([...a.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Overview:false', 'Steps:true', 'Changes:false', 'Git:false', 'Knowledge:false']);
+    assert.deepEqual([...a.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Overview:false', 'Steps:true', 'Changes:false', 'Git:false', 'Knowledge:false', 'Usage:false']);
     // (each mark sits on the line of its word, inside a step's button too: a dot's and a spinner's own top margin, which
     // set them lower than the words in the drawer, is taken off for any dot in a step, not only one directly in it)
     const app = fs.readFileSync(path.join(process.cwd(), 'webview', 'app', 'app.css'), 'utf8');
@@ -1001,11 +1002,13 @@ suite('Line notes on a slice’s change', () => {
   });
 });
 
-suite('Token spend: one quiet phrase on a slice\'s page, what it is made of under More details', () => {
+suite('Token spend: one quiet phrase on a slice\'s page', () => {
   const spent = { input: 16_500_000, cacheRead: 15_000_000, output: 477_000, total: 16_977_000, byRole: { build: { input: 12_000_000, cacheRead: 10_000_000, output: 400_000, total: 12_400_000 }, review: { input: 4_500_000, cacheRead: 5_000_000, output: 77_000, total: 4_577_000 } } };
-  const page = (tokens?: unknown) => {
-    const made = entriesOf(plan(milestone({ slices: [slice('11-spend.md', 'Spend', 'Build', { record: record('building', tokens ? { tokens } : {}) as never })] })))[0];
-    return renderToStaticMarkup(<SlicePage bridge={bridge} entry={made} tab="overview" onTab={noop} act={sliceAct} history={[]} now={NOW} />);
+  const usage = { sliceId: 's', tokens: { input: 1_500_000, cached: 15_000_000, written: 0, output: 477_000 }, tokensRecorded: true, stepMinutes: { build: 1, test: 1, review: 1, merge: 1 }, minutes: 4, heldMinutes: 0, retries: 0, tries: [], findings: [] };
+  const page = (seen?: unknown, tab: 'overview' | 'usage' = 'overview') => {
+    const made = entriesOf(plan(milestone({ slices: [slice('11-spend.md', 'Spend', 'Build', { record: record('building', {}) as never })] })))[0];
+    const seeing = { ...(bridge as object), peekView: (view: string) => (view.startsWith('efficiency:slice:') ? seen : undefined) } as unknown as typeof bridge;
+    return renderToStaticMarkup(<SlicePage bridge={seeing} entry={made} tab={tab} onTab={noop} act={sliceAct} history={[]} now={NOW} />);
   };
 
   test('counts are short: 950, 477k, 17.0M, 1.2B', () => {
@@ -1015,21 +1018,21 @@ suite('Token spend: one quiet phrase on a slice\'s page, what it is made of unde
     assert.equal(tokenSplit({ input: 900, cacheRead: 0, output: 40, total: 940 }), '900 in · 40 out');
   });
 
-  test('a slice with recorded spend says it once, by where it belongs, with what it is made of a hover away', () => {
-    const html = page(spent);
-    assert.match(html, /· <span title="16\.5M in \(15\.0M from cache\) · 477k out">17\.0M tokens<\/span>/);
-    assert.equal(html.match(/tokens</g)?.length, 1, 'said once on the page');
-    assert.doesNotMatch(html, /style="/, 'no style written by hand');
+  test('the header and the open Usage tab say the same total from one view', () => {
+    const html = page(usage, 'usage');
+    assert.equal(html.match(/17\.0M tokens/g)?.length, 2, 'once in the header, once in the tab');
+    const said = tokensSaid({ total: usageTotal(usage) });
+    const header = html.match(/<button type="button" class="k-btn k-btn-quiet k-btn-sm">([^<]*tokens)<\/button>/)?.[1];
+    const tab = html.match(/<div class="su-total">([^<]*tokens)<\/div>/)?.[1];
+    assert.equal(header, tab, 'the header and the Usage total read the same');
+    assert.equal(tab, said);
   });
 
-  test('More details holds the whole and its build and its check; a slice with none says nothing of tokens', () => {
-    assert.deepEqual(tokenRows(spent as never), [
-      ['Tokens', '17.0M tokens · 16.5M in (15.0M from cache) · 477k out'],
-      ['Build tokens', '12.4M tokens · 12.0M in (10.0M from cache) · 400k out'],
-      ['Check tokens', '4.6M tokens · 4.5M in (5.0M from cache) · 77k out'],
-    ]);
-    assert.deepEqual(tokenRows({ input: 10, cacheRead: 0, output: 5, total: 15 }), [['Tokens', '15 tokens · 10 in · 5 out']]);
-    assert.deepEqual(tokenRows(undefined), []);
-    assert.doesNotMatch(page(), /tokens/);
+  test('a slice with recorded spend says it once, by where it belongs, from the Usage view, and the phrase opens that tab', () => {
+    const html = page(usage);
+    assert.match(html, /· <button type="button" class="k-btn k-btn-quiet k-btn-sm">17\.0M tokens<\/button>/);
+    assert.equal(html.match(/tokens</g)?.length, 1, 'said once on the page');
+    assert.doesNotMatch(html, /style="/, 'no style written by hand');
+    assert.doesNotMatch(page(undefined), /tokens/, 'a slice with none says nothing of tokens');
   });
 });
