@@ -2,28 +2,22 @@ import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Duplex } from 'node:stream';
-import { listProjects, projectHome, projectId, type ProjectEntry } from '../app/projectList';
+import { listProjects, projectHome, type ProjectEntry } from '../app/projectList';
 import { relayDir } from '../utils/RelayHome';
 import { handleApiRoute } from './apiRoutes';
 import { createCfAccessVerifier, createNoAuthVerifier, isLoopbackHost, type AccessVerifier } from './cfAccess';
-import { EngineSupervisor, GLOBAL_ENGINE_ID, type ManagedEngine } from './engineSupervisor';
+import { EngineSupervisor } from './engineSupervisor';
 import { computeAssetTag, handleStaticAssetRoute, readStartingTheme, readVersion, writeJson } from './httpAssets';
 import { startMdnsAdvertiser } from './mdns';
-import { matchPreviewPath, proxyPreviewHttp, readProjectPreviewUrl, type PreviewTarget } from './previewProxy';
+import { proxyPreviewHttp } from './previewProxy';
 import { resolveProjectsRoot } from './projectsFs';
 import { handleNoEngineMain as handleNoEngineMainFor, readHomeSettings as readHomeSettingsAt, withRelayHome as withRelayHomeAt } from './serverNoEngine';
 import { dispatchNotification as dispatchNotificationFor } from './serverNotify';
-import { checkCliAuthHealth, listColdBackups, pruneDockerBuildCache } from './serverOps';
-import type { NotificationPayload, NotifyContext, PreviewRoute, ServerState, UpdaterContext, UpgradeContext } from './serverTypes';
-import {
-  checkUpdaterStatus as checkUpdaterStatusFor,
-  readLastUpdateDigest,
-  triggerUpdaterApply as triggerUpdaterApplyFor,
-  triggerUpdaterBackup as triggerUpdaterBackupFor,
-  triggerUpdaterRestart as triggerUpdaterRestartFor,
-  updaterSetup,
-} from './serverUpdater';
-import { attachClientMain, handleUpgrade, type ClientSession } from './serverUpgrade';
+import { checkCliAuthHealth, listColdBackups } from './serverOps';
+import { apiContext, resolvePreviewRoute as resolvePreviewRouteFor, staticContext, supervisorHooks } from './serverSupervisor';
+import type { NotificationPayload, NotifyContext, PreviewRoute, ServerState, ServerWiring, UpdaterContext, UpgradeContext } from './serverTypes';
+import { checkUpdaterStatus as checkUpdaterStatusFor, readLastUpdateDigest, updaterSetup } from './serverUpdater';
+import { handleUpgrade, type ClientSession } from './serverUpgrade';
 import { UploadManager } from './uploads';
 import { createWebPushManager } from './webPush';
 import type { WsConnection } from './ws';
@@ -176,7 +170,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     }
   };
 
-  const supervisor = new EngineSupervisor({
+  const supervisor: EngineSupervisor = new EngineSupervisor({
     installRoot,
     engineEntry,
     homeDir,
@@ -188,152 +182,18 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     withRelayHome,
     readHomeSettings,
     log,
-    hooks: {
-      onProjectsChanged: broadcastProjects,
-      onThemeChanged: (theme) => {
-        state.currentTheme = theme;
-        for (const client of state.clients) {
-          if (!client.ws.closed) {
-            client.ws.sendJson({ ch: 'shell', type: 'theme', theme: state.currentTheme });
-          }
-        }
-      },
-      onOpenUrl: (engineKey, url) => {
-        for (const client of state.clients) {
-          if (!client.ws.closed && client.mainProjectId === engineKey) {
-            client.ws.sendJson({ ch: 'shell', type: 'openUrl', url });
-          }
-        }
-      },
-      onNotify: (payload) => {
-        dispatchNotification(payload);
-      },
-      onEngineRestarted: (engineKey, restarted: ManagedEngine) => {
-        for (const client of state.clients) {
-          let reattached = false;
-          if (client.mainProjectId === engineKey) {
-            client.mainPortId = supervisor.openVirtualPort(restarted, (data) => {
-              if (!client.ws.closed) {
-                client.ws.sendJson({ ch: 'main', data });
-              }
-            });
-            reattached = true;
-          }
-          if (restarted.entry && client.extraPorts.has(restarted.entry.id)) {
-            const pid = supervisor.openVirtualPort(restarted, (data) => {
-              if (!client.ws.closed) {
-                client.ws.sendJson({ ch: 'port', projectId: restarted.entry!.id, data });
-              }
-            });
-            if (pid) {
-              client.extraPorts.set(restarted.entry.id, pid);
-              reattached = true;
-            }
-          }
-          if (reattached && !client.ws.closed) {
-            client.ws.sendJson({ ch: 'shell', type: 'resubscribe', ...(restarted.entry ? { projectId: restarted.entry.id } : {}) });
-          }
-        }
-      },
-      onProjectAdded: (entry) => {
-        for (const client of state.clients) {
-          if (!client.mainPortId || client.mainProjectId === GLOBAL_ENGINE_ID) {
-            attachClientMain(upgradeCtx, client, entry.id);
-          }
-        }
-      },
-      onProjectRemoved: (removedId, nextProjectId, nextUrl) => {
-        const fallbackEngine = nextProjectId ?? (supervisor.engines.has(GLOBAL_ENGINE_ID) ? GLOBAL_ENGINE_ID : null);
-        for (const client of state.clients) {
-          client.extraPorts.delete(removedId);
-          const wasViewingRemoved = client.shown === removedId;
-          if (client.mainProjectId === removedId) {
-            client.mainPortId = null;
-            client.mainProjectId = null;
-            if (wasViewingRemoved) {
-              client.shown = nextProjectId ?? 'all';
-            }
-            if (fallbackEngine) {
-              attachClientMain(upgradeCtx, client, fallbackEngine);
-            }
-          }
-          if (!client.ws.closed) {
-            if (wasViewingRemoved) {
-              // Navigate clients that were on `/p/<removedId>` cleanly to `/p/<next>` or `/all` (matching Electron reloadWindows)
-              client.ws.sendJson({ ch: 'shell', type: 'navigate', url: nextUrl });
-            } else if (fallbackEngine === GLOBAL_ENGINE_ID && client.mainProjectId === GLOBAL_ENGINE_ID) {
-              client.ws.sendJson({ ch: 'shell', type: 'resubscribe' });
-            }
-          }
-        }
-      },
-      onSharedTeamChanged: (sourceEngineKey) => {
-        for (const client of state.clients) {
-          if (!client.ws.closed && client.mainProjectId !== sourceEngineKey && !client.mainPortId) {
-            client.ws.sendJson({ ch: 'main', data: { type: 'topic', topic: 'team' } });
-          }
-        }
-      },
-      hasActiveClients: () => state.clients.size > 0,
-      clientCount: () => state.clients.size,
-    },
+    hooks: supervisorHooks({
+      state,
+      dispatchNotification,
+      broadcastProjects,
+      supervisor: () => supervisor,
+      upgradeCtx: () => upgradeCtx,
+    }),
   });
 
   supervisor.startInitial();
 
   const handleNoEngineMain = (ws: WsConnection, data: unknown) => handleNoEngineMainFor({ state, homeDir }, ws, data);
-
-  const resolvePreviewTarget = (explicitProjectId?: string): PreviewTarget | null => {
-    const listed = withRelayHome(() => listProjects());
-    const id = explicitProjectId ?? supervisor.activePreviewProjectId ?? listed[0]?.id;
-    const entry = listed.find((one) => one.id === id) ?? listed[0];
-    if (!entry) {
-      return null;
-    }
-    const url = readProjectPreviewUrl(entry.id, homeDir);
-    return url ? { projectId: entry.id, projectName: entry.name, url } : null;
-  };
-
-  const resolvePreviewRoute = (
-    req: http.IncomingMessage,
-  ): PreviewRoute | null => {
-    const reqHost = String(req.headers.host ?? '')
-      .split(':')[0]
-      .toLowerCase();
-    if (previewHost && reqHost === previewHost) {
-      return { kind: 'proxy', target: resolvePreviewTarget(), forwardPath: req.url ?? '/', isolatedOrigin: true };
-    }
-    const matched = matchPreviewPath(req.url ?? '/');
-    if (matched) {
-      if (previewHost) {
-        return { kind: 'redirect', location: `https://${previewHost}${matched.strippedPath}`, projectId: matched.projectId };
-      }
-      if (!isLoopbackHost(host)) {
-        return {
-          kind: 'forbidden',
-          reason: 'Path-based /preview/ is disabled without RELAY_PREVIEW_HOST to preserve origin isolation.',
-        };
-      }
-      return { kind: 'proxy', target: resolvePreviewTarget(matched.projectId), forwardPath: matched.strippedPath, isolatedOrigin: false };
-    }
-    return null;
-  };
-
-  const serverStatus = async () => {
-    const updater = await checkUpdaterStatus();
-    return {
-      ...supervisor.health(),
-      hostname: os.hostname(),
-      updater,
-      updateAvailable: Boolean(updater?.updateAvailable),
-      latestTag: typeof updater?.latestTag === 'string' ? updater.latestTag : null,
-      updateInProgress: state.updateInProgress || Boolean(updater?.busy),
-    };
-  };
-
-  const triggerUpdaterApply = () => triggerUpdaterApplyFor(updaterCtx);
-  const triggerUpdaterRestart = () => triggerUpdaterRestartFor(updaterCtx);
-  const triggerUpdaterBackup = () => triggerUpdaterBackupFor(updaterCtx);
 
   const serverOps = async (forceCli = false) => ({
     ok: true,
@@ -352,46 +212,29 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   });
   uploads.startSweeper();
 
-  const apiCtx = {
-    homeDir,
-    projectsRoot,
-    listProjects: () => withRelayHome(() => listProjects()),
-    projectHome: (id: string) => withRelayHome(() => projectHome(id)),
-    projectIdFor: (dir: string) => projectId(dir),
-    health: () => supervisor.health(),
-    serverStatus,
-    serverOps,
-    triggerUpdaterApply,
-    triggerUpdaterRestart,
-    triggerUpdaterBackup,
-    pruneDockerBuildCache,
-    stopProjectEngine: (id: string) => supervisor.stopProjectEngine(id),
-    uploads,
-    restartProjectEngine: (id: string) => supervisor.restartProjectEngine(id),
-    previewStatus: () => supervisor.previewStatus(),
-    selectActivePreview: (id: string) => supervisor.selectActivePreview(id),
-    isUpdateInProgress: () => state.updateInProgress,
-    setUpdateInProgress: (busy: boolean) => {
-      state.updateInProgress = busy;
-    },
-    addProjectFolder: (folder: string) => supervisor.addProjectFolder(folder),
-    listProjectStoreBackups: (id: string) => supervisor.listProjectStoreBackups(id),
-    restoreProjectStoreBackup: (id: string, backupId: string) => supervisor.restoreProjectStoreBackup(id, backupId),
-    getServerLogs: (limit: number) => serverLogRing.slice(-limit),
-    webPush,
-    log,
-  };
-
-  const staticCtx = {
+  const wiring: ServerWiring = {
+    state,
+    supervisor,
+    host,
+    previewHost,
     installRoot,
     homeDir,
     version,
     assetTag,
-    getTheme: () => state.currentTheme,
-    getActualPort: () => state.actualPort,
     updaterPort,
-    listProjects: () => withRelayHome(() => listProjects()),
+    updaterCtx,
+    serverLogRing,
+    withRelayHome,
+    projectsRoot,
+    serverOps,
+    uploads,
+    webPush,
+    log,
   };
+  const resolvePreviewRoute = (req: http.IncomingMessage): PreviewRoute | null => resolvePreviewRouteFor(wiring, req);
+  const apiCtx = apiContext(wiring);
+
+  const staticCtx = staticContext(wiring);
 
   const upgradeCtx: UpgradeContext = {
     state,

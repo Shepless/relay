@@ -5,6 +5,7 @@ import type { AccessVerifier } from './cfAccess';
 import type { EngineSupervisor } from './engineSupervisor';
 import type { PreviewTarget } from './previewProxy';
 import type { ClientSession } from './serverUpgrade';
+import type { UploadManager } from './uploads';
 import type { WebPushManager } from './webPush';
 import type { WsConnection } from './ws';
 
@@ -61,4 +62,34 @@ export interface NotificationPayload {
   tag: string;
   url: string;
   event?: NotificationEvent;
+}
+
+/** What the engine supervisor's hooks reach; the supervisor and the upgrade context are made after the hooks, so they are read when a hook runs. */
+export interface SupervisorHooksContext {
+  state: ServerState;
+  dispatchNotification: (payload: NotificationPayload) => boolean;
+  broadcastProjects: () => void;
+  supervisor: () => EngineSupervisor;
+  upgradeCtx: () => UpgradeContext;
+}
+
+/** What preview routing, the server status and the API and static-asset contexts reach. */
+export interface ServerWiring {
+  state: ServerState;
+  supervisor: EngineSupervisor;
+  host: string;
+  previewHost: string;
+  installRoot: string;
+  homeDir: string;
+  version: string;
+  assetTag: string;
+  updaterPort: number;
+  updaterCtx: UpdaterContext;
+  serverLogRing: string[];
+  withRelayHome: <T>(fn: () => T) => T;
+  projectsRoot: () => string;
+  serverOps: (forceCli?: boolean) => Promise<Record<string, unknown>>;
+  uploads: UploadManager;
+  webPush: WebPushManager;
+  log: (level: 'info' | 'warn', message: string, facts?: Record<string, unknown>) => void;
 }
