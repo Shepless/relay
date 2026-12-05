@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { Baseline, Recipe } from '../../shared/contracts/core';
+import type { Baseline, BaselineStep, BaselineStepRow, Recipe } from '../../shared/contracts/core';
 import type { Changes } from '../changes/Changes';
 import { resolveProjectCheck } from '../checks/projectCheck';
 import type { CommandRunner } from '../commands/CommandRunner';
@@ -88,7 +88,7 @@ export function ruled(project: string, recipe: Recipe): Recipe {
   return rules.source === 'rules' ? { ...recipe, test: rules.command ?? null } : recipe;
 }
 
-/** The members of `NewCore` its spare-copy functions (`coreSpare.ts`) reach. */
+/** The members of `NewCore` its spare-copy (`coreSpare.ts`) and baseline (`coreBaseline.ts`) functions reach. */
 export interface NewCoreHost {
   readonly deps: NewCoreDeps;
   readonly stopped: boolean;
@@ -98,6 +98,12 @@ export interface NewCoreHost {
   readonly sparing: Map<string, Promise<void>>;
   readonly spareUsed: Map<string, number>;
   readonly taken: Set<string>;
+  readonly running: Map<string, Promise<Baseline>>;
+  readonly doing: Map<string, BaselineStep>;
+  readonly stepRows: Map<string, BaselineStepRow[]>;
+  readonly outputOf: Map<string, (text: string) => void>;
+  readonly lineSaid: Map<string, number>;
+  adding(project: string): boolean;
   on(folder: string | null | undefined): boolean;
   passing(project: string): boolean;
   recipeOf(project: string): Recipe | undefined;
@@ -105,4 +111,6 @@ export interface NewCoreHost {
   removeCopy(project: string, copy: string): Promise<void>;
   prepare(project: string, copy: string, trying?: Recipe, checkoutMs?: number, onStep?: (step: 'install') => void): Promise<(Tried & { ok: false }) | undefined>;
   spare(project: string): void;
+  envFor(copy: string, project: string, trying?: Recipe): Promise<Record<string, string>>;
+  containersDown(copy: string, project?: string): Promise<void>;
 }
