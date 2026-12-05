@@ -18,6 +18,8 @@ import { buildTeam, readAgentForEdit, removeAgent, saveAgent } from '../team/Tea
 import { modelTiersSuite } from '../team/ModelTiers.test';
 import { linksOf } from '../shared/touched';
 import { agentTools, type LeadSettings } from './agentTools';
+import { leadActions } from './leadActions';
+import { limitSaid } from './leadUsage';
 import { createPlan, planScopeLines, sliceScopeWarnings, type PlanEnv } from './PlanService';
 import { LEAD_TOOLS_NOTE, slicePlanOf } from './runtimeDeps';
 
@@ -623,3 +625,25 @@ suite('Global model tiers: settings and agent files', () => {
 });
 
 // (where a chat runs on the tiers, and agent files' tiers: src/plan/tierRouting.test.ts)
+
+suite('Lead\'s ai_tools list: each usage limit as the Subscriptions page shows it', () => {
+  const now = new Date(2026, 11, 5, 17, 0).getTime();
+  const row = (label: string, usedPercent: number, resetsAt: number | null) => ({ runnerKind: 'claude', label, usedPercent, resetsAt, status: null, updatedAt: now });
+  const tool = { name: 'Claude Code', kind: 'claude', working: 0, models: [], modelsState: 'unknown', version: { kind: 'own', current: '2.1.0', available: null } };
+  const list = async (limits: ReturnType<typeof row>[]) =>
+    (await leadActions({ sessions: { onRuntimeAnswer: () => undefined } } as never, {} as never, () => undefined, { subs: { list: () => [{ ...tool, limits }] as never, update: async () => undefined, readModels: async () => undefined, remove: async () => undefined } }, () => '', () => undefined).aiTools({ sessionId: 's' } as never, { do: 'list' })) as { said: string };
+
+  test('a limit with a known reset says when it starts again, its date and time and how long from now', () => {
+    assert.equal(limitSaid(row('Weekly limit', 32.4, new Date(2026, 11, 11, 16, 59).getTime()), now), 'Weekly limit 32%, starts again Fri 11 Dec 16:59 (in 5 days 23 h)');
+    assert.equal(limitSaid(row('Five-hour limit', 80, now + (3 * 60 + 20) * 60000), now), 'Five-hour limit 80%, starts again Sat 5 Dec 20:20 (in 3 h 20 min)');
+    assert.equal(limitSaid(row('Five-hour limit', 80, now + 12 * 60000), now), 'Five-hour limit 80%, starts again Sat 5 Dec 17:12 (in 12 min)');
+    assert.equal(limitSaid(row('Five-hour limit', 100, now - 60000), now), 'Five-hour limit 100%, starts again Sat 5 Dec 16:59 (now)');
+  });
+
+  test('ai_tools list words each limit so; one with no known reset is worded as before', async () => {
+    const later = Date.now() + 2 * 86400000 + 3 * 3600000;
+    const { said } = await list([row('Weekly limit', 32, later), row('Five-hour limit', 7, null)]);
+    assert.equal(said, `- Claude Code (claude): 2.1.0; 0 at work; models unknown; usage ${limitSaid(row('Weekly limit', 32, later))}, Five-hour limit 7%`);
+    assert.match(said, /Weekly limit 32%, starts again \w{3} \d{1,2} \w{3} \d{2}:\d{2} \(in 2 days 3 h\)/);
+  });
+});

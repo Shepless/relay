@@ -20,6 +20,7 @@ import { relayDir } from '../utils/RelayHome';
 import { rulesTemplate } from '../team/HouseRules';
 import { topicSettings, type TopicSettings } from '../team/TopicEdit';
 import type { createPlan } from './PlanService';
+import { limitSaid } from './leadUsage';
 import { removalDetail } from './subscriptions';
 
 /**
@@ -828,11 +829,9 @@ export function leadActions(runtime: Runtime, plan: ReturnType<typeof createPlan
       }
       const tools = parts.subs.list();
       if (input.do === 'list') {
-        return said(
-          tools.length
-            ? tools.map((tool) => `- ${tool.name} (${tool.kind}): ${tool.version.current ?? tool.version.kind}${tool.version.available ? `, ${tool.version.available} available` : ''}; ${tool.working} at work; ${tool.models.length ? `models ${names(tool.models.map((model) => model.id))}` : `models ${tool.modelsState}`}${tool.limits.length ? `; usage ${tool.limits.map((limit) => `${limit.label} ${Math.round(limit.usedPercent)}%`).join(', ')}` : ''}`).join('\n')
-            : 'No AI tool is set up.',
-        );
+        return said(tools.length
+          ? tools.map((tool) => `- ${tool.name} (${tool.kind}): ${tool.version.current ?? tool.version.kind}${tool.version.available ? `, ${tool.version.available} available` : ''}; ${tool.working} at work; ${tool.models.length ? `models ${names(tool.models.map((model) => model.id))}` : `models ${tool.modelsState}`}${tool.limits.length ? `; usage ${tool.limits.map((limit) => limitSaid(limit)).join(', ')}` : ''}`).join('\n')
+          : 'No AI tool is set up.');
       }
       if (input.do === 'refresh_usage' || input.do === 'carry_on') {
         if (input.do === 'refresh_usage') {
