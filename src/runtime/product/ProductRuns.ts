@@ -1,15 +1,15 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { type ProductBackup, type ProductRefresh, type ProductService, MAIN_TARGET, runRecipeSchema, type ProductRun, type ProductStart, type ProductStep, type ProductView, type RefreshRule, type RunRecipe, type RunTarget, type StartFailure } from '../../shared/contracts/product';
-import { failureWhat, hostOf, leftoversNote, recipeBackNote, stepNames } from '../../shared/runStart';
-import { composeCommand, composeConfig, lastLines, markedCommand, plainLine, psRows, rowsOf, SERVICES_BEGIN, servicesOf, splitTop, STEP_MARK, stepsOf, withoutMarks } from './startSteps';
+import { type ProductBackup, type ProductRefresh, type ProductService, MAIN_TARGET, type ProductRun, type ProductStart, type ProductStep, type ProductView, type RunRecipe, type RunTarget, type StartFailure } from '../../shared/contracts/product';
+import { failureWhat, hostOf, leftoversNote, stepNames } from '../../shared/runStart';
+import { composeCommand, composeConfig, lastLines, markedCommand, plainLine, psRows, rowsOf, SERVICES_BEGIN, servicesOf, STEP_MARK, stepsOf, withoutMarks } from './startSteps';
 import { relativeInside } from '../../shared/contracts/changes';
-import { recordsRoot } from '../records';
 import { checkDiskSpace, MIN_BACKUP_FREE_BYTES } from '../core/diskGuard';
 
 import { ANSWER_S, BACKUP_TRIES, BACKUPS_KEPT, COMPOSE, NO_HAND_WORK, GUESS_FAILED, REFRESH_CUT_SHORT, RUN_MS, type ProductRunsDeps, type Row } from './productTypes';
-import { httpAnswers, recipeProblem } from './productRecipeRules';
-import { backupSeq, composeOf, composeServices, insideForReal, lastLine, lastLinesOfText, namedFiles, serviceDown, sizeOf, writeRecipe } from './productCompose';
+import { httpAnswers } from './productRecipeRules';
+import { checkRecipe as checkRecipeOf, guessed as guessedOf, markGuessed as markGuessedOf, putBackRecipe as putBackRecipeOf, recipe as recipeOf, saveRecipe as saveRecipeOf, startNew as startNewOf } from './productRecipe';
+import { backupSeq, composeServices, insideForReal, lastLine, lastLinesOfText, serviceDown, sizeOf } from './productCompose';
 
 export { BACKUP_TRIES, GUESS_FAILED, NO_HAND_WORK, REFRESH_CUT_SHORT, type ProductRunsDeps } from './productTypes';
 export { httpAnswers, recipeProblem, runRecipeProblem } from './productRecipeRules';
@@ -34,7 +34,7 @@ export class ProductRuns {
   /** The services of a start under way, as last read (every 2 s): what `services` answers while it starts. */
   private readonly live = new Map<string, ProductService[]>();
   /** Each project's Docker Compose config (its services and what each waits on), read once for its start command. */
-  private readonly configs = new Map<string, { start: string; config: ReturnType<typeof composeConfig> }>();
+  readonly configs = new Map<string, { start: string; config: ReturnType<typeof composeConfig> }>();
   /** Stop was asked while a start waits for its address: it stops waiting. */
   private readonly cancelled = new Set<string>();
   /** Lead's readings of failed starts under way: for tests and shutdown. */
@@ -44,184 +44,26 @@ export class ProductRuns {
   /** The last refresh after a merge, without `deps.state`. */
   private readonly refreshes = new Map<string, ProductRefresh>();
 
-  constructor(private readonly deps: ProductRunsDeps) {}
+  constructor(readonly deps: ProductRunsDeps) {}
 
-  /** The project's run recipe, or why there is none to use. */
   recipe(project: string): { recipe: RunRecipe | null; problem: string | null } {
-    const file = path.join(recordsRoot(project), 'run.json');
-    if (!fs.existsSync(file)) {
-      return { recipe: null, problem: null };
-    }
-    try {
-      const parsed = runRecipeSchema.safeParse(JSON.parse(fs.readFileSync(file, 'utf8')));
-      return parsed.success ? { recipe: parsed.data, problem: null } : { recipe: null, problem: '.relay/run.json does not say how to start and stop the product (it needs "start" and "stop").' };
-    } catch {
-      return { recipe: null, problem: '.relay/run.json cannot be read.' };
-    }
+    return recipeOf(this, project);
   }
 
-  /**
-   * Validates a run recipe without writing it: THE single source of truth used by `saveRecipe` and project-adding
-   * discovery (`src/plan/adding.ts`). Each command is checked without running it (`docker compose config -q` for
-   * Compose commands; file existence for other commands).
-   */
-  async checkRecipe(project: string, given: RunRecipe): Promise<{ problem: string | null; field?: 'start' | 'stop' | 'url' | 'backup' | 'restore' | 'refresh'; recipe?: RunRecipe }> {
-    const parsed = runRecipeSchema.safeParse(given);
-    if (!parsed.success) {
-      const field = parsed.error.issues[0]?.path[0];
-      return { problem: field === 'start' || field === 'stop' ? `It needs a ${field} command.` : 'That is not a recipe Relay can use.', ...(field === 'start' || field === 'stop' ? { field } : {}) };
-    }
-    const recipe = parsed.data;
-    const typed = recipeProblem(recipe);
-    if (typed) {
-      return typed;
-    }
-    const asked = new Set<string>();
-    for (const field of ['start', 'stop', 'backup', 'restore'] as const) {
-      const command = recipe[field];
-      if (!command) {
-        continue;
-      }
-      const problem = await this.commandProblem(project, command, asked);
-      if (problem) {
-        return { problem, field };
-      }
-    }
-    const refresh = recipe.refresh ? await this.refreshProblem(project, recipe, recipe.refresh, asked) : null;
-    if (refresh) {
-      return { problem: refresh, field: 'refresh' };
-    }
-    return { problem: null, recipe };
+  checkRecipe(project: string, given: RunRecipe): Promise<{ problem: string | null; field?: 'start' | 'stop' | 'url' | 'backup' | 'restore' | 'refresh'; recipe?: RunRecipe }> {
+    return checkRecipeOf(this, project, given);
   }
 
-  /**
-   * Saves how the project's product runs, after checking it: THE one way a recipe is changed, by the owner on Run ›
-   * How it runs, and by Lead (`run_recipe_save`). Each command is checked without running it (`checkRecipe`).
-   * The recipe it replaces is kept (`run.previous.json`), so it can be put back (`putBackRecipe`). Refused: why, in
-   * one line, and which field it is about.
-   */
-  async saveRecipe(project: string, given: RunRecipe): Promise<{ problem: string | null; field?: 'start' | 'stop' | 'url' | 'backup' | 'restore' | 'refresh' }> {
-    const checked = await this.checkRecipe(project, given);
-    if (checked.problem || !checked.recipe) {
-      return { problem: checked.problem ?? 'That is not a recipe Relay can use.', ...(checked.field ? { field: checked.field } : {}) };
-    }
-    const recipe = checked.recipe;
-    const before = this.recipe(project).recipe;
-    // (the names of the old start's steps belong to its parts: kept only while the start command is the same)
-    const saved: RunRecipe = before && before.start !== recipe.start && recipe.steps === before.steps ? { ...recipe, steps: undefined } : recipe;
-    if (before) {
-      writeRecipe(path.join(recordsRoot(project), 'run.previous.json'), before);
-    }
-    writeRecipe(path.join(recordsRoot(project), 'run.json'), saved);
-    this.configs.delete(project);
-    this.deps.log.info('product.recipe_saved', { compose: COMPOSE.test(saved.start) });
-    this.deps.core.emit({ table: 'product_runs', op: 'update', id: project });
-    return { problem: null };
+  saveRecipe(project: string, given: RunRecipe): Promise<{ problem: string | null; field?: 'start' | 'stop' | 'url' | 'backup' | 'restore' | 'refresh' }> {
+    return saveRecipeOf(this, project, given);
   }
 
-  /** Puts back the recipe a save replaced. False when there is none to put back. */
   putBackRecipe(project: string): boolean {
-    const dir = recordsRoot(project);
-    const previous = path.join(dir, 'run.previous.json');
-    if (!fs.existsSync(previous)) {
-      return false;
-    }
-    fs.copyFileSync(previous, path.join(dir, 'run.json'));
-    fs.rmSync(previous, { force: true });
-    this.configs.delete(project);
-    this.deps.log.info('product.recipe_put_back', {});
-    this.deps.core.emit({ table: 'product_runs', op: 'update', id: project });
-    return true;
+    return putBackRecipeOf(this, project);
   }
 
-  /**
-   * "Restart it with the new command", after a save: started again from the project; when that start fails, the recipe
-   * it replaced is put back, and the failure box says so (`start.note`).
-   */
-  async startNew(project: string): Promise<ProductView> {
-    const view = await this.start(project, MAIN_TARGET);
-    if (view.run?.state === 'failed' && this.putBackRecipe(project)) {
-      const row = this.row(project);
-      if (row?.start) {
-        this.save(project, { target: row.target, folder: row.folder, state: row.state, url: row.url, reason: row.reason, log: row.log, copied: row.copied }, { start: { ...row.start, note: recipeBackNote } });
-      }
-      return this.view(project);
-    }
-    return view;
-  }
-
-  /**
-   * Why a command of a recipe cannot be used, checked without running it; null when it can. Each part of it (`a && b`):
-   * the files it names must be in the project (a Docker Compose call's `-f`, `--file` and `--env-file`; any other
-   * command's script or path, `namedFiles`); then a Docker Compose call must be accepted by `docker compose config -q`,
-   * under its own `-f` and `-p` (read only: it starts, stops and changes nothing), each asked once.
-   */
-  private async commandProblem(project: string, command: string, asked = new Set<string>()): Promise<string | null> {
-    for (const part of splitTop(command)) {
-      const compose = composeOf(part);
-      const missing = (compose ? compose.files : namedFiles(part)).find((file) => !fs.existsSync(path.resolve(project, file)));
-      if (missing) {
-        return `It names ${missing}, which is not in the project.`;
-      }
-      const check = compose ? `${composeCommand(part)} config -q` : undefined;
-      if (check && !asked.has(check)) {
-        asked.add(check);
-        const checked = await this.deps.commands.run({ cwd: project, command: check, timeoutMs: 30_000, tailChars: 4000 });
-        if (checked.code !== 0) {
-          return `Docker Compose cannot read it: ${lastLine(checked.tail) || `exit code ${checked.code ?? 'none'}`}.`;
-        }
-      }
-    }
-    return null;
-  }
-
-  /**
-   * Why the rules of what is done after a merge (`refresh`) cannot be used; null when they can. Each rule says when, by
-   * at least one path, and does one thing: a command (checked as any command of a recipe is, `commandProblem`: the
-   * files it names are in the project), or a restart of services, each named by the product's Docker Compose config
-   * (read only, `config --format json`), or of the whole product.
-   */
-  private async refreshProblem(project: string, recipe: RunRecipe, rules: RefreshRule[], asked: Set<string>): Promise<string | null> {
-    let services: string[] | undefined;
-    for (const [index, rule] of rules.entries()) {
-      const which = rules.length > 1 ? `Rule ${index + 1} of "After a merge"` : 'The rule of "After a merge"';
-      const when = Array.isArray(rule.when) ? rule.when : [rule.when];
-      if (!when.some((glob) => glob.trim())) {
-        return `${which} does not say which changed files it is for.`;
-      }
-      if (!!rule.run === !!rule.restart) {
-        return `${which} must do one thing: run a command, or restart services, or restart all.`;
-      }
-      if (rule.run) {
-        if (/[\r\n]/.test(rule.run)) {
-          return `${which} runs one line: join commands with &&.`;
-        }
-        const problem = await this.commandProblem(project, rule.run, asked);
-        if (problem) {
-          return `${which}: ${problem.charAt(0).toLowerCase()}${problem.slice(1)}`;
-        }
-        continue;
-      }
-      if (rule.restart === 'all') {
-        continue;
-      }
-      const compose = composeCommand(recipe.start);
-      if (!compose) {
-        return `${which} restarts services, but the product is not run with Docker Compose: restart all instead.`;
-      }
-      if (!services) {
-        const read = await this.deps.commands.run({ cwd: project, command: `${compose} config --format json`, timeoutMs: 30_000, tailChars: 500_000 });
-        services = read.code === 0 ? (composeConfig(read.tail) ?? []).map((service) => service.name) : [];
-        if (read.code !== 0) {
-          return `Docker Compose cannot read the product's services: ${lastLine(read.tail) || `exit code ${read.code ?? 'none'}`}.`;
-        }
-      }
-      const unknown = (rule.restart ?? []).find((name) => !(services as string[]).includes(name));
-      if (unknown) {
-        return `${which} restarts ${unknown}, which is not a service of the product (it has ${(services.length ? services : ['none']).join(', ')}).`;
-      }
-    }
-    return null;
+  startNew(project: string): Promise<ProductView> {
+    return startNewOf(this, project);
   }
 
   /**
@@ -298,32 +140,12 @@ export class ProductRuns {
     return this.deps.commands.run({ cwd: this.row(project)?.folder ?? project, command: `${compose} restart ${names.join(' ')}`, timeoutMs: RUN_MS, tailChars: 20_000 });
   }
 
-  /**
-   * Marks the recipe as one Relay guessed (adding a project, add-project.html), or no longer: its first Run proves it,
-   * and one that fails says so on the Run page and has Lead correct it. Kept beside it in `run.json` as `guessed`.
-   */
   markGuessed(project: string, on: boolean): void {
-    const file = path.join(recordsRoot(project), 'run.json');
-    try {
-      const kept = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
-      if (on) {
-        kept.guessed = true;
-      } else {
-        delete kept.guessed;
-      }
-      fs.writeFileSync(file, `${JSON.stringify(kept, null, 2)}\n`);
-    } catch {
-      // (no recipe: nothing to mark)
-    }
+    return markGuessedOf(this, project, on);
   }
 
-  /** Whether the recipe is one Relay guessed and no Run has proved yet. */
   guessed(project: string): boolean {
-    try {
-      return (JSON.parse(fs.readFileSync(path.join(recordsRoot(project), 'run.json'), 'utf8')) as { guessed?: unknown }).guessed === true;
-    } catch {
-      return false;
-    }
+    return guessedOf(this, project);
   }
 
   /**
@@ -1111,7 +933,7 @@ export class ProductRuns {
     return copied;
   }
 
-  private row(project: string): Row | undefined {
+  row(project: string): Row | undefined {
     const row = this.deps.core.get<Omit<Row, 'copied' | 'start' | 'goneAt'> & { copied: number; startJson: string | null; goneAt: number | null }>('SELECT project, target, folder, state, url, reason, log, copied, started_at AS startedAt, good_ms AS goodMs, start_json AS startJson, seen_up_at AS seenUpAt, gone_at AS goneAt FROM product_runs WHERE project = ?', project);
     if (!row) {
       return undefined;
@@ -1131,7 +953,7 @@ export class ProductRuns {
    * by every change); its start, step by step, is kept until another start (`more.start`, null to clear it); `goneAt`
    * only on the save that found it stopped outside Relay.
    */
-  private save(project: string, run: Omit<Row, 'project' | 'startedAt' | 'goodMs' | 'seenUpAt' | 'start' | 'goneAt'>, more: { start?: ProductStart | null; goneAt?: number } = {}): void {
+  save(project: string, run: Omit<Row, 'project' | 'startedAt' | 'goodMs' | 'seenUpAt' | 'start' | 'goneAt'>, more: { start?: ProductStart | null; goneAt?: number } = {}): void {
     const { core } = this.deps;
     const before = this.row(project);
     const now = core.clock.now();

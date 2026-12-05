@@ -1,4 +1,4 @@
-import type { ProductRun } from '../../shared/contracts/product';
+import type { ProductRun, ProductStart, ProductView, RunRecipe } from '../../shared/contracts/product';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { Milestones } from '../slices/Milestones';
 import type { SliceRecords } from '../slices/SliceRecords';
@@ -60,4 +60,13 @@ export const BACKUP_TRIES = 3;
 /** What the methods that leave `ProductRuns` reach: later slices add the members they need. */
 export interface ProductRunsHost {
   readonly deps: ProductRunsDeps;
+  /** Each project's Docker Compose config, read for its start command: forgotten when the recipe changes. */
+  readonly configs: { delete(project: string): boolean };
+  recipe(project: string): { recipe: RunRecipe | null; problem: string | null };
+  checkRecipe(project: string, given: RunRecipe): Promise<{ problem: string | null; field?: 'start' | 'stop' | 'url' | 'backup' | 'restore' | 'refresh'; recipe?: RunRecipe }>;
+  putBackRecipe(project: string): boolean;
+  start(project: string, target: string): Promise<ProductView>;
+  view(project: string): ProductView;
+  row(project: string): Row | undefined;
+  save(project: string, run: Omit<Row, 'project' | 'startedAt' | 'goodMs' | 'seenUpAt' | 'start' | 'goneAt'>, more?: { start?: ProductStart | null; goneAt?: number }): void;
 }
