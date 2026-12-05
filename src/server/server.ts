@@ -1,18 +1,9 @@
-import { randomBytes } from 'node:crypto';
-import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Duplex } from 'node:stream';
-import { parse as parseJsonc } from 'jsonc-parser';
-import { withSetting } from '../app/engine/jsonc';
-import { readNotificationPrefs } from '../app/engine/settings';
 import { listProjects, projectHome, projectId, type ProjectEntry } from '../app/projectList';
-import { modelTiersOf, modelTierWrites, THEMES, type Theme } from '../shared/contracts/webviewProtocol';
-import { DEFAULT_AGENTS, type SettingKey } from '../shared/settings';
-import { normalizeNotificationPrefs, shouldNotify, type NotificationEvent } from '../shared/notifications';
 import { relayDir } from '../utils/RelayHome';
-import { fallbacksProblem } from '../plan/leadActions';
 import { handleApiRoute } from './apiRoutes';
 import { createCfAccessVerifier, createNoAuthVerifier, isLoopbackHost, type AccessVerifier } from './cfAccess';
 import { EngineSupervisor, GLOBAL_ENGINE_ID, type ManagedEngine } from './engineSupervisor';
@@ -20,8 +11,18 @@ import { computeAssetTag, handleStaticAssetRoute, readStartingTheme, readVersion
 import { startMdnsAdvertiser } from './mdns';
 import { matchPreviewPath, proxyPreviewHttp, readProjectPreviewUrl, type PreviewTarget } from './previewProxy';
 import { resolveProjectsRoot } from './projectsFs';
+import { handleNoEngineMain as handleNoEngineMainFor, readHomeSettings as readHomeSettingsAt, withRelayHome as withRelayHomeAt } from './serverNoEngine';
+import { dispatchNotification as dispatchNotificationFor } from './serverNotify';
 import { checkCliAuthHealth, listColdBackups, pruneDockerBuildCache } from './serverOps';
-import type { PreviewRoute, ServerState, UpgradeContext } from './serverTypes';
+import type { NotificationPayload, NotifyContext, PreviewRoute, ServerState, UpdaterContext, UpgradeContext } from './serverTypes';
+import {
+  checkUpdaterStatus as checkUpdaterStatusFor,
+  readLastUpdateDigest,
+  triggerUpdaterApply as triggerUpdaterApplyFor,
+  triggerUpdaterBackup as triggerUpdaterBackupFor,
+  triggerUpdaterRestart as triggerUpdaterRestartFor,
+  updaterSetup,
+} from './serverUpdater';
 import { attachClientMain, handleUpgrade, type ClientSession } from './serverUpgrade';
 import { UploadManager } from './uploads';
 import { createWebPushManager } from './webPush';
@@ -143,174 +144,29 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
   }
 
   const startedAt = Date.now();
-  const withRelayHome = <T>(fn: () => T): T => {
-    if (!options.relayHome || process.env.RELAY_HOME === options.relayHome) {
-      return fn();
-    }
-    const prev = process.env.RELAY_HOME;
-    process.env.RELAY_HOME = options.relayHome;
-    try {
-      return fn();
-    } finally {
-      if (prev === undefined) {
-        delete process.env.RELAY_HOME;
-      } else {
-        process.env.RELAY_HOME = prev;
-      }
-    }
-  };
+  const withRelayHome = <T>(fn: () => T): T => withRelayHomeAt(options.relayHome, fn);
   const projectsRoot = () => resolveProjectsRoot(options.projectsRoot);
 
-  const readHomeSettings = (): Record<string, unknown> => {
-    try {
-      const parsed = parseJsonc(fs.readFileSync(path.join(homeDir, 'settings.json'), 'utf8')) as unknown;
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
-    } catch {
-      return {};
-    }
-  };
-
-  /** JSONC-preserving atomic update to `<homeDir>/settings.json` (same format as `SettingsFiles`). */
-  const writeHomeSetting = (key: string, value: unknown): void => {
-    const file = path.join(homeDir, 'settings.json');
-    fs.mkdirSync(homeDir, { recursive: true });
-    const existing = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-    const updated = withSetting(existing, key, value);
-    const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-    try {
-      fs.writeFileSync(tmp, updated);
-      fs.renameSync(tmp, file);
-    } catch (err) {
-      try {
-        fs.rmSync(tmp, { force: true });
-      } catch {
-        // ignore cleanup failure
-      }
-      throw err;
-    }
-  };
+  const readHomeSettings = (): Record<string, unknown> => readHomeSettingsAt(homeDir);
 
   let closePromise: Promise<void> | null = null;
 
   const doFetch = options.fetchImpl ?? fetch;
-  const updaterBase = options.updaterUrl?.trim().replace(/\/+$/, '') || '';
-  const updaterToken = options.updaterToken?.trim() || '';
-  let updaterPort = 0;
-  if (updaterBase) {
-    try {
-      const parsedUpdater = new URL(updaterBase);
-      updaterPort = Number(parsedUpdater.port) || (parsedUpdater.protocol === 'https:' ? 443 : 80);
-    } catch {
-      updaterPort = 0;
-    }
-  }
+  const { updaterBase, updaterToken, updaterPort } = updaterSetup(options.updaterUrl, options.updaterToken);
   const vapidSubject =
     options.vapidSubject?.trim() ||
     (options.cfAllowedEmails?.[0] ? `mailto:${options.cfAllowedEmails[0]}` : undefined) ||
     (options.cfTeamDomain ? `https://${options.cfTeamDomain.replace(/^https?:\/\//i, '').replace(/\/+$/, '')}` : undefined) ||
     'https://relay.example.com';
   const webPush = createWebPushManager(homeDir, { subject: vapidSubject, fetchImpl: doFetch });
+  const notifyCtx: NotifyContext = { state, homeDir, webPush };
 
-  const updateDigestFile = path.join(homeDir, 'last-update-digest');
-  const readLastUpdateDigest = (): string | null => {
-    try {
-      const value = fs.readFileSync(updateDigestFile, 'utf8').trim();
-      return value || null;
-    } catch {
-      return null;
-    }
-  };
-  const writeLastUpdateDigest = (digest: string): void => {
-    try {
-      fs.mkdirSync(homeDir, { recursive: true });
-      const tmp = `${updateDigestFile}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-      fs.writeFileSync(tmp, `${digest}\n`);
-      fs.renameSync(tmp, updateDigestFile);
-    } catch {
-      // ignore persistence failure
-    }
-  };
+  state.lastUpdateDigest = readLastUpdateDigest(homeDir);
 
-  state.lastUpdateDigest = readLastUpdateDigest();
+  const dispatchNotification = (payload: NotificationPayload): boolean => dispatchNotificationFor(notifyCtx, payload);
+  const updaterCtx: UpdaterContext = { ...notifyCtx, updaterBase, updaterToken, doFetch };
 
-  const dispatchNotification = (payload: {
-    title: string;
-    body: string;
-    tag: string;
-    url: string;
-    event?: NotificationEvent;
-  }): boolean => {
-    if (!payload.event) {
-      return false;
-    }
-    const { notify, notifyEvents } = readNotificationPrefs(readHomeSettings());
-    if (!shouldNotify(notify, notifyEvents, payload.event)) {
-      return false;
-    }
-    void webPush.sendAll({
-      title: payload.title,
-      body: payload.body,
-      url: payload.url,
-      tag: payload.tag,
-    });
-    for (const client of state.clients) {
-      if (!client.ws.closed) {
-        client.ws.sendJson({
-          ch: 'shell',
-          type: 'notify',
-          title: payload.title,
-          body: payload.body,
-          tag: payload.tag,
-          url: payload.url,
-          event: payload.event,
-        });
-      }
-    }
-    return true;
-  };
-
-  const checkUpdaterStatus = async (): Promise<Record<string, unknown> | null> => {
-    if (!updaterBase) {
-      return null;
-    }
-    if (state.pendingUpdaterCheck) {
-      return state.pendingUpdaterCheck;
-    }
-    state.pendingUpdaterCheck = (async () => {
-      let updater: Record<string, unknown> | null = null;
-      try {
-        const res = await doFetch(`${updaterBase}/status`, { signal: AbortSignal.timeout(4000) });
-        if (res.ok) {
-          updater = (await res.json()) as Record<string, unknown>;
-        }
-      } catch {
-        updater = { ok: false, updateAvailable: false, error: 'Updater sidecar unreachable' };
-      }
-      if (updater && updater.updateAvailable === true) {
-        const digest =
-          typeof updater.latestDigest === 'string' && updater.latestDigest.trim() ? updater.latestDigest.trim() : null;
-        if (digest && digest !== state.lastUpdateDigest) {
-          state.lastUpdateDigest = digest;
-          writeLastUpdateDigest(digest);
-          const latestTag =
-            typeof updater.latestTag === 'string' && updater.latestTag.trim() ? updater.latestTag.trim() : null;
-          dispatchNotification({
-            title: 'Relay · Update available',
-            body: latestTag
-              ? `A newer version of Relay (${latestTag}) is ready to install.`
-              : 'A newer version of Relay is ready to install.',
-            tag: `relay:update:${digest}`,
-            url: '/settings/server',
-            event: 'updateAvailable',
-          });
-        }
-      }
-      return updater;
-    })().finally(() => {
-      state.pendingUpdaterCheck = null;
-    });
-    return state.pendingUpdaterCheck;
-  };
+  const checkUpdaterStatus = () => checkUpdaterStatusFor(updaterCtx);
 
   const broadcastProjects = () => {
     for (const client of state.clients) {
@@ -425,124 +281,7 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
 
   supervisor.startInitial();
 
-  /** Minimal server-side fallback for `ch: 'main'` only when `spawnEngines: false` or before the global engine boots. */
-  const handleNoEngineMain = (ws: WsConnection, data: unknown) => {
-    if (!data || typeof data !== 'object') {
-      return;
-    }
-    const msgType = (data as { type?: unknown }).type;
-    if (msgType === 'watch') {
-      const view = (data as { view?: unknown }).view;
-      if (view === 'subs' && !ws.closed) {
-        ws.sendJson({ ch: 'main', data: { type: 'view', view: 'subs', version: 1, value: [] } });
-      }
-      return;
-    }
-    if (msgType !== 'request') {
-      return;
-    }
-    const req = data as { id?: unknown; name?: unknown; params?: Record<string, unknown> };
-    if (typeof req.id !== 'number' || typeof req.name !== 'string') {
-      return;
-    }
-    const send = (response: unknown) => {
-      if (!ws.closed) {
-        ws.sendJson({ ch: 'main', data: { type: 'response', id: req.id, response } });
-      }
-    };
-    const params = req.params && typeof req.params === 'object' ? req.params : {};
-    if (req.name === 'host.theme.get') {
-      send({ ok: true, value: { theme: state.currentTheme } });
-      return;
-    }
-    if (req.name === 'host.theme.set') {
-      const chosen = params.theme;
-      if (typeof chosen === 'string' && (THEMES as readonly string[]).includes(chosen)) {
-        state.currentTheme = chosen as Theme;
-        try {
-          writeHomeSetting('theme', state.currentTheme);
-        } catch {
-          // ignore write error
-        }
-        for (const client of state.clients) {
-          if (!client.ws.closed) {
-            client.ws.sendJson({ ch: 'shell', type: 'theme', theme: state.currentTheme });
-          }
-        }
-      }
-      send({ ok: true, value: {} });
-      return;
-    }
-    if (req.name === 'host.app.get') {
-      const raw = readHomeSettings();
-      const { notify, notifyEvents } = readNotificationPrefs(raw);
-      send({ ok: true, value: { startAtLogin: raw.startAtLogin !== false, notify, notifyEvents } });
-      return;
-    }
-    if (req.name === 'host.app.set') {
-      for (const key of ['startAtLogin', 'notify'] as const) {
-        if (typeof params[key] === 'boolean') {
-          try {
-            writeHomeSetting(key, params[key]);
-          } catch {
-            // ignore write error
-          }
-        }
-      }
-      if (params.notifyEvents && typeof params.notifyEvents === 'object' && !Array.isArray(params.notifyEvents)) {
-        try {
-          const current = readNotificationPrefs(readHomeSettings()).notifyEvents;
-          writeHomeSetting('notifyEvents', normalizeNotificationPrefs(params.notifyEvents, current));
-        } catch {
-          // ignore write error
-        }
-      }
-      send({ ok: true, value: { problem: null } });
-      return;
-    }
-    // Global Settings › Model tiers, before an engine answers them: Relay's own settings file, read and checked by the same rules
-    if (req.name === 'host.tiers.get') {
-      const raw = readHomeSettings();
-      send({ ok: true, value: modelTiersOf((key: SettingKey) => raw[key]) });
-      return;
-    }
-    if (req.name === 'host.tiers.set') {
-      const agents = readHomeSettings().agents;
-      const runners = Object.keys(agents && typeof agents === 'object' && !Array.isArray(agents) ? agents : DEFAULT_AGENTS);
-      const checked = modelTierWrites(params, (entries) => fallbacksProblem(entries, runners));
-      if ('problem' in checked) {
-        send({ ok: true, value: { problem: checked.problem } });
-        return;
-      }
-      try {
-        for (const [key, value] of checked.writes) {
-          writeHomeSetting(key, value);
-        }
-      } catch (error) {
-        send({ ok: true, value: { problem: `The model tiers could not be saved: ${error instanceof Error ? error.message : String(error)}` } });
-        return;
-      }
-      send({ ok: true, value: { problem: null } });
-      return;
-    }
-    if (req.name === 'host.window.get') {
-      send({ ok: true, value: { show: null, showFile: null } });
-      return;
-    }
-    if (req.name === 'host.window.full') {
-      send({ ok: true, value: { problem: null } });
-      return;
-    }
-    if (req.name === 'host.subs.get') {
-      send({ ok: true, value: [] });
-      return;
-    }
-    if (req.name === 'host.subs.add') {
-      send({ ok: true, value: { problem: 'Global AI tools engine is still starting — try again in a second.' } });
-      return;
-    }
-    send({ ok: false, error: { code: 'not_found', issues: ['Add a project on Home first.'] } });
-  };
+  const handleNoEngineMain = (ws: WsConnection, data: unknown) => handleNoEngineMainFor({ state, homeDir }, ws, data);
 
   const resolvePreviewTarget = (explicitProjectId?: string): PreviewTarget | null => {
     const listed = withRelayHome(() => listProjects());
@@ -592,35 +331,9 @@ export async function startRelayServer(options: RelayServerOptions): Promise<Rel
     };
   };
 
-  const callUpdaterPost = async (
-    endpoint: '/apply' | '/restart' | '/backup',
-    okFallback: string,
-    failFallback: string,
-  ): Promise<{ ok: boolean; status: number; message: string; rolledBack?: boolean }> => {
-    if (!updaterBase) {
-      return { ok: false, status: 400, message: 'Relay updater sidecar is not configured (RELAY_UPDATER_URL unset).' };
-    }
-    try {
-      const headers: Record<string, string> = {};
-      if (updaterToken) {
-        headers['X-Updater-Token'] = updaterToken;
-      }
-      const res = await doFetch(`${updaterBase}${endpoint}`, { method: 'POST', headers, signal: AbortSignal.timeout(180_000) });
-      const body = (await res.json().catch(() => ({}))) as { ok?: boolean; message?: string; rolledBack?: boolean };
-      return {
-        ok: Boolean(body.ok ?? res.ok),
-        status: res.status,
-        message: body.message || (res.ok ? okFallback : failFallback),
-        ...(typeof body.rolledBack === 'boolean' ? { rolledBack: body.rolledBack } : {}),
-      };
-    } catch (err) {
-      return { ok: false, status: 502, message: err instanceof Error ? err.message : String(err) };
-    }
-  };
-
-  const triggerUpdaterApply = () => callUpdaterPost('/apply', 'Update applied.', 'Update failed.');
-  const triggerUpdaterRestart = () => callUpdaterPost('/restart', 'Restart started.', 'Restart failed.');
-  const triggerUpdaterBackup = () => callUpdaterPost('/backup', 'Cold backup completed.', 'Cold backup failed.');
+  const triggerUpdaterApply = () => triggerUpdaterApplyFor(updaterCtx);
+  const triggerUpdaterRestart = () => triggerUpdaterRestartFor(updaterCtx);
+  const triggerUpdaterBackup = () => triggerUpdaterBackupFor(updaterCtx);
 
   const serverOps = async (forceCli = false) => ({
     ok: true,
