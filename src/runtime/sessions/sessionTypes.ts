@@ -8,7 +8,7 @@ import type { Tier } from '../review/risk';
 import type { ProcessRegistry } from '../processes/ProcessRegistry';
 import type { McpServerSpec, RunnerAdapter, SessionSink } from '../runners/RunnerAdapter';
 import type { JournalStore } from '../store/JournalStore';
-import type { Clock, RuntimeLog } from '../store/StoreCore';
+import type { Clock, Outcome, RuntimeLog } from '../store/StoreCore';
 import type { Access } from './access';
 
 export interface SessionManagerDeps {
@@ -249,4 +249,16 @@ export interface SessionHost {
   readonly answerListeners: Set<(sessionId: string, question: Item, answer: QuestionAnswer) => void>;
   /** Told the owner's answers to an agent's own questions, together (`onOwnAnswers`). */
   readonly ownListeners: Set<(sessionId: string, answers: OwnAnswer[]) => void>;
+  /** Relay is going away (`closing`): nothing more is started. */
+  readonly frozen: boolean;
+  /** Options a usage limit cut off for the message each chat is on. */
+  readonly limitTried: Map<string, { runner: string; model?: string }[]>;
+  /** Chats with a message that waits to be sent the moment they are live. */
+  readonly waiting: Set<string>;
+  /** Each chat's start under way. */
+  readonly resuming: Map<string, Promise<Outcome<Session>>>;
+  resume(sessionId: string, options?: { preserveAutoContinues?: boolean }): Promise<Outcome<Session>>;
+  start(session: Session, earlierRunnerSessionId: string | undefined, authenticate?: string): Promise<Outcome<Session>>;
+  record(sessionId: string, input: SendInput): Outcome<Turn>;
+  pump(sessionId: string, live: Live): void;
 }

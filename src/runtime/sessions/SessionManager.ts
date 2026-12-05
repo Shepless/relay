@@ -11,42 +11,22 @@ import { commandOf } from '../acp/requests/PermissionRequests';
 import { titleFrom, titleFromSummary } from '../../shared/title';
 import type { QuestionAnswer, QuestionPayload, QuestionUpload, UploadedFileRef } from '../../shared/contracts/items';
 import type { Item, Session, Turn } from '../../shared/contracts/journal';
-import { FRESH_PERCENT } from '../../shared/limits';
 import { ownQuestion } from '../../shared/questions';
 import { splitSummary } from '../../shared/summary';
 import { relativeInside } from '../../shared/contracts/changes';
 import { NO_HOOKS } from '../core/folder';
 import { git as defaultGit, type GitRunner } from '../git/Git';
-import type { Tier } from '../review/risk';
 import { SignInNeededError, type RunnerAdapter, type RunnerOption, type SessionSink, type TurnEnd } from '../runners/RunnerAdapter';
 import { ok, refuse, type Outcome } from '../store/StoreCore';
 import type { Live, NextRoute, OpenInput, OwnAnswer, SendInput, SessionHost, SessionManagerDeps, SessionRoute, TurnEnded } from './sessionTypes';
 import { recordTokens, tokensFromUsage } from './turnTokens';
 import { partsOf, promptFor } from './promptParts';
 import { answerAll, answeredInChat, answerQuestion, askUser, cancelOpenQuestions, dismiss, normalizeFileRef, openQuestions, settleNeedsUser, showQuestion, withdraw } from './sessionQuestions';
+import { clearLimited, freshDue, handOver, noteFromRecords, prime, reroute, restart, startFresh } from './sessionFresh';
 
 export type { AgentSettings, NextRoute, OpenInput, OwnAnswer, SendInput, SessionHost, SessionManagerDeps, SessionRoute, TurnEnded } from './sessionTypes';
 export { antigravityTurnTokens, tokensFromUsage } from './turnTokens';
-
-/** How much of a chat a hand-over note Relay writes from its records holds at most, and of any one message in it. */
-const NOTE_CHARS = 12000;
-const NOTE_ONE_CHARS = 1500;
-
-/**
- * What an agent is asked before it is started fresh: the note its next session starts from. It begins as mail does
- * ("[hand_over] "), so it is told apart from a message at a glance.
- */
-export const HAND_OVER_ASK = [
-  '[hand_over] Relay is about to start you fresh in this chat: a new session of you takes over, holding none of what you now have in mind. Write the hand-over note it will start from. The user is not shown this request or your note. Do not use any tool and do not change anything: only write the note.',
-  '',
-  'Cover, briefly and exactly:',
-  '1. Decided: what the user and you have settled, with the names, ids and paths that matter.',
-  '2. In progress: what is under way right now (slices being built, jobs and helpers you wait on, by id), and what you were about to do next.',
-  '3. Asked and not done: anything the user asked for that is not finished, or not started.',
-  '4. The user\'s stated preferences: how they want things done, as they said it in this conversation.',
-  '',
-  'Write only the note.',
-].join('\n');
+export { HAND_OVER_ASK } from './sessionFresh';
 
 const delay = (ms: number) => new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), ms).unref());
 
@@ -62,7 +42,7 @@ export class SessionManager implements SessionHost {
   readonly answerListeners = new Set<(sessionId: string, question: Item, answer: QuestionAnswer) => void>();
   readonly ownListeners = new Set<(sessionId: string, answers: OwnAnswer[]) => void>();
   /** Options a usage limit cut off for the message each chat is on: passed over when it moves on, forgotten after a reply that ends. */
-  private readonly limitTried = new Map<string, { runner: string; model?: string }[]>();
+  readonly limitTried = new Map<string, { runner: string; model?: string }[]>();
   /** Sessions closed only to free memory: mail may start them again without the user. */
   private readonly retired = new Set<string>();
 
@@ -205,7 +185,7 @@ export class SessionManager implements SessionHost {
   }
 
   /** Chats with a message waiting for their agent to be started: it is sent the moment the agent is live. */
-  private readonly waiting = new Set<string>();
+  readonly waiting = new Set<string>();
   /** What is done once, when a new chat's agent is first live, before its first message goes. */
   private readonly onceLive = new Map<string, () => Promise<void>>();
   /** Starts under way for a waiting message, by chat: `settled` waits for them. */
@@ -256,7 +236,7 @@ export class SessionManager implements SessionHost {
   }
 
   /** Chats being started again right now, by id. */
-  private readonly resuming = new Map<string, Promise<Outcome<Session>>>();
+  readonly resuming = new Map<string, Promise<Outcome<Session>>>();
 
   /** Signs in to the session's runner with the method the user chose on the sign-in card, then starts the session. */
   async signIn(sessionId: string, methodId: string): Promise<Outcome<Session>> {
@@ -273,7 +253,7 @@ export class SessionManager implements SessionHost {
   /** Runners being started right now: closing waits for them, so none is left running with nobody to end it. */
   private readonly startings = new Set<Promise<unknown>>();
 
-  private start(session: Session, earlierRunnerSessionId: string | undefined, authenticate?: string): Promise<Outcome<Session>> {
+  start(session: Session, earlierRunnerSessionId: string | undefined, authenticate?: string): Promise<Outcome<Session>> {
     if (this.frozen) {
       return Promise.resolve(refuse('conflict', 'Relay is closing'));
     }
@@ -287,7 +267,7 @@ export class SessionManager implements SessionHost {
     const { journal, log } = this.deps;
     const internal = journal.isInternal(given.id);
     if (!internal && !earlier) {
-      given = this.reroute(given);
+      given = reroute(this, given);
     }
     // (its agent was moved to another AI tool since this chat was made: the chat moves with it, before anything reads its tool)
     const followed = internal ? undefined : this.followAgent(given);
@@ -492,7 +472,7 @@ export class SessionManager implements SessionHost {
     const { journal, log } = this.deps;
     const talked = journal.listItems(session.id).some((item) => item.kind === 'user_message' && !item.hidden);
     if (talked) {
-      this.prime(session.id, { note: this.noteFromRecords(session.id), from: 'records', by: 'relay' });
+      prime(this, session.id, { note: this.noteFromRecords(session.id), from: 'records', by: 'relay' });
     }
     // (what the old tool offered, and a model picked on it, are not this one's: it says its own when it starts)
     const { options: _options, capabilities: _capabilities, context: _context, chosen: _chosen, ...runner } = { ...(journal.getSession(session.id)?.runner ?? {}) } as Record<string, unknown>;
@@ -512,7 +492,7 @@ export class SessionManager implements SessionHost {
   private notOwnConversation(session: Session): void {
     const { journal, log } = this.deps;
     if (journal.listItems(session.id).some((item) => item.kind === 'user_message' && !item.hidden)) {
-      this.prime(session.id, { note: this.noteFromRecords(session.id), from: 'records', by: 'relay' });
+      prime(this, session.id, { note: this.noteFromRecords(session.id), from: 'records', by: 'relay' });
     }
     journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'route', text: `This chat was started by another Relay (${String(session.runner?.home ?? 'another Relay folder')}): ${session.agentName} starts again here from Relay's notes of it, and that Relay's conversation is left as it is.` } });
     log.warn('session.other_home', { sessionId: session.id, agent: session.agentName });
@@ -560,7 +540,7 @@ export class SessionManager implements SessionHost {
     // (a chat with a conversation already: the agent on the new tool starts from Relay's notes of it, as any move does)
     const talked = journal.listItems(session.id).some((item) => item.kind === 'user_message' && !item.hidden);
     if (talked) {
-      this.prime(session.id, { note: this.noteFromRecords(session.id), from: 'records', by: 'relay', route });
+      prime(this, session.id, { note: this.noteFromRecords(session.id), from: 'records', by: 'relay', route });
     } else {
       const { options: _options, capabilities: _capabilities, context: _context, chosen: _chosen, ...runner } = { ...(session.runner ?? {}) } as Record<string, unknown>;
       journal.setRunnerInfo(session.id, { runner: { ...runner, route } });
@@ -781,7 +761,7 @@ export class SessionManager implements SessionHost {
   }
 
   /** Writes a turn and its opening message into a chat, and what follows from a message for the chat itself (its name, who began it). Nothing is sent. */
-  private record(sessionId: string, input: SendInput): Outcome<Turn> {
+  record(sessionId: string, input: SendInput): Outcome<Turn> {
     const { journal } = this.deps;
     // A message to a chat that was marked done opens it again: the one place that happens
     if (journal.getSession(sessionId)?.doneAt) {
@@ -1019,7 +999,7 @@ export class SessionManager implements SessionHost {
     const live = this.live.get(sessionId);
     if (!live) {
       // (not running: it starts there, from the note, with the next message)
-      this.prime(sessionId, { note, from: 'records', by: 'owner', route });
+      prime(this, sessionId, { note, from: 'records', by: 'owner', route });
       journal.upsertItem({ sessionId, kind: 'notice', payload: said });
       return ok(journal.getSession(sessionId) as Session);
     }
@@ -1029,7 +1009,7 @@ export class SessionManager implements SessionHost {
     if (live.turnId || live.pumping || journal.queuedTurns(sessionId).length) {
       return refuse('conflict', `${session.agentName} is in the middle of a reply. It can be moved once it has finished.`);
     }
-    const work = this.restart(sessionId, live, { note, from: 'records', by: 'owner', route, said });
+    const work = restart(this, sessionId, live, { note, from: 'records', by: 'owner', route, said });
     live.pumping = work.then(
       () => undefined,
       () => undefined,
@@ -1152,7 +1132,7 @@ export class SessionManager implements SessionHost {
   }
 
   /** Closes every live session. Called when the host shuts down. */
-  private frozen = false;
+  frozen = false;
 
   /** Relay is going away: nothing that fails from here on is a real failure, and none is written down. */
   get closing(): boolean {
@@ -1211,7 +1191,7 @@ export class SessionManager implements SessionHost {
 
   // The queue
 
-  private pump(sessionId: string, live: Live): void {
+  pump(sessionId: string, live: Live): void {
     if (live.pumping) {
       return;
     }
@@ -1357,8 +1337,8 @@ export class SessionManager implements SessionHost {
       this.carryOnAfter(sessionId, live, next, final);
       // Its memory is nearly full, and it has finished what it was saying: Relay starts it fresh by itself, before
       // anything more is sent to it (what waits is sent to the fresh one)
-      if (this.freshDue(sessionId, live, final)) {
-        await this.handOver(sessionId, live, 'relay');
+      if (freshDue(this, sessionId, live, final)) {
+        await handOver(this, sessionId, live, 'relay');
         return;
       }
     }
@@ -1366,292 +1346,19 @@ export class SessionManager implements SessionHost {
 
   // A fresh start
 
-  /**
-   * Whether Relay starts a chat's agent fresh by itself: its AI tool says its memory is at `FRESH_PERCENT` or more,
-   * its reply has just ended by itself (never mid-reply, never one that was stopped or failed), and no question of
-   * its own is open (a fresh agent would not be waiting for the answer). Never a helper on a task or a chat of
-   * Relay's own, and once it could not be done it is not tried again by itself for this session of the agent.
-   */
-  private freshDue(sessionId: string, live: Live, end: TurnEnd): boolean {
-    const { journal } = this.deps;
-    const session = journal.getSession(sessionId);
-    const context = session?.runner?.context as { used?: unknown; size?: unknown } | undefined;
-    if (!session || !context || typeof context.used !== 'number' || typeof context.size !== 'number' || context.size <= 0) {
-      return false;
-    }
-    // (`held`: the owner stopped it, and what waits is theirs to send on)
-    if (end.state !== 'ended' || live.stopRequested || live.held || live.closing || live.gone || live.freshTried || this.frozen || this.live.get(sessionId) !== live) {
-      return false;
-    }
-    if (journal.isInternal(sessionId) || session.dispatchId || session.state === 'failed') {
-      return false;
-    }
-    return (context.used / context.size) * 100 >= FRESH_PERCENT && !openQuestions(this, sessionId).some(ownQuestion);
-  }
-
-  /**
-   * "Start fresh" (the owner, 2026-11-29): the chat's agent starts again with a summary of the conversation and the
-   * project as it stands. This is a hand-off, not the AI tool's own compacting: the agent is asked, in a reply the
-   * owner is not shown, for a hand-over note; its session with the AI tool is closed; and a new one is started for the
-   * SAME chat, which is told the note and the project's state ahead of the first thing it reads. The chat and
-   * everything in it stay. Refused mid-reply and while a question of the agent's is open. When the agent cannot write
-   * the note (its model is out of usage, its reply failed), Relay writes it from its records and starts fresh anyway
-   * (`handOver`): a fresh start is never left half done.
-   */
-  async startFresh(sessionId: string): Promise<Outcome<Session>> {
-    const { journal } = this.deps;
-    const session = journal.getSession(sessionId);
-    if (!session) {
-      return refuse('not_found', `session ${sessionId} does not exist`);
-    }
-    // (a chat that was closed for sitting idle is started first: its agent still holds the conversation to hand over)
-    if (!this.live.has(sessionId) && session.state === 'stopped') {
-      const resumed = await this.resume(sessionId);
-      if (!resumed.ok) {
-        return resumed;
-      }
-    }
-    const live = this.live.get(sessionId);
-    if (!live || live.closing || this.frozen) {
-      return refuse('conflict', `${session.agentName}'s chat is not running. Resume it first.`);
-    }
-    if (live.turnId || live.pumping || journal.queuedTurns(sessionId).length) {
-      return refuse('conflict', `${session.agentName} is in the middle of a reply. It can be started fresh once it has finished.`);
-    }
-    if (openQuestions(this, sessionId).some(ownQuestion)) {
-      return refuse('conflict', `${session.agentName} has asked you something. Answer it first: a fresh ${session.agentName} would not be waiting for your answer.`);
-    }
-    const work = this.handOver(sessionId, live, 'owner');
-    // (the chat is busy with it: a message sent meanwhile waits, and goes to the fresh agent)
-    live.pumping = work.then(
-      () => undefined,
-      () => undefined,
-    ).finally(() => {
-      live.pumping = undefined;
-    });
-    return work;
-  }
-
-  /**
-   * The hand-off itself. `live` must be idle and held by the caller (it is the chat's running work until this ends).
-   * The agent, with its memory, writes the note; then a new session of it starts from that note (`restart`). It is
-   * never left half done: a request for a note stays in the conversation it was asked in, so when the note cannot be
-   * had (the reply failed, was stopped, gave nothing, or a usage limit cut it off) that conversation is not carried on.
-   * Relay writes the note from its own records instead and starts from that (`freshFromRecords`). A chat whose last
-   * reply a usage limit cut off is not asked at all: its model has nothing left.
-   */
-  private async handOver(sessionId: string, live: Live, by: 'owner' | 'relay'): Promise<Outcome<Session>> {
-    const { journal, log } = this.deps;
-    const agent = (journal.getSession(sessionId) as Session).agentName;
-    if (this.stoppedByLimitNow(sessionId)) {
-      return this.freshFromRecords(sessionId, live, by, true);
-    }
-    // (a) The hand-over note, asked for in a reply the owner is not shown: the request and what it writes are kept unseen
-    const turn = journal.createTurn({ sessionId, source: 'system' });
-    if (!turn.ok || !journal.setTurnState(turn.value.id, 'running').ok) {
-      return this.freshFromRecords(sessionId, live, by, false);
-    }
-    journal.upsertItem({ sessionId, turnId: turn.value.id, kind: 'user_message', hidden: true, payload: { text: HAND_OVER_ASK, source: 'system', from: 'Relay', handover: true } });
-    live.turnId = turn.value.id;
-    live.quiet = true;
-    live.stopRequested = false;
-    journal.setSessionState(sessionId, 'working');
-    log.info('session.fresh_asked', { sessionId, by });
-    const end = await live.adapter.sendTurn({ turnId: turn.value.id, parts: [{ type: 'text', text: HAND_OVER_ASK }] });
-    live.quiet = false;
-    if (this.frozen) {
-      return refuse('conflict', 'Relay is closing');
-    }
-    const stopped = live.stopRequested;
-    const note = journal.listTurnItems(turn.value.id).filter((item) => item.kind === 'assistant_message').map((item) => String(item.payload.text ?? '')).join('').trim();
-    journal.setTurnState(turn.value.id, stopped ? 'stopped' : end.state, { stopReason: stopped ? 'user' : end.stopReason });
-    live.turnId = undefined;
-    live.stopRequested = false;
-    live.lastActivity = this.deps.clock.now();
-    if (journal.getSession(sessionId)?.state === 'working') {
-      // (a card that guards something may still be open: the chat goes back to waiting on it)
-      journal.setSessionState(sessionId, end.stopReason === 'runner_exited' ? 'failed' : openQuestions(this, sessionId).length ? 'needs_user' : 'idle');
-    }
-    if (stopped) {
-      live.held = true;
-      log.info('session.fresh_stopped', { sessionId, by });
-      return refuse('conflict', `${agent}'s fresh start was stopped.`);
-    }
-    const limit = cutOffByUsage(end, note);
-    if (end.state !== 'ended' || !note || limit) {
-      log.warn('session.fresh_note_missing', { sessionId, by, limit });
-      return this.freshFromRecords(sessionId, live, by, limit);
-    }
-    // (b) to (d): its session with the AI tool is closed, and a new one is started for the same chat from the note
-    const started = await this.restart(sessionId, live, { note, from: 'agent', by, said: { noticeKind: FRESH_KIND, agent, by } });
-    if (started.ok) {
-      log.info('session.fresh_started', { sessionId, by, noteChars: note.length });
-    }
-    return started;
-  }
-
-  /**
-   * A fresh start from Relay's own records, when the agent could not write its note: on the same option, or, when a
-   * usage limit is why, on the next option of its fallback list that has room. Said in one line.
-   */
-  private freshFromRecords(sessionId: string, live: Live, by: 'owner' | 'relay', limit: boolean): Promise<Outcome<Session>> {
-    const session = this.deps.journal.getSession(sessionId) as Session;
-    const next = limit ? this.deps.nextRouteFor?.(session, this.limitTried.get(sessionId) ?? []) : undefined;
-    const route = next && next.room !== false ? next : undefined;
-    const on = route ? ` on ${route.runner}${route.model ? ` · ${route.model}` : ''}` : '';
-    const text = `${session.agentName} started fresh${on} from Relay's notes of this chat.`;
-    return this.restart(sessionId, live, { note: this.noteFromRecords(sessionId), from: 'records', by, route, said: { noticeKind: FRESH_KIND, agent: session.agentName, by, fromRecords: true, text } });
+  /** See `sessionFresh.startFresh`. */
+  startFresh(sessionId: string): Promise<Outcome<Session>> {
+    return startFresh(this, sessionId);
   }
 
   /** Clears any persisted `runner.limited` marker on a session (e.g. when the pipeline switches off or settles it). */
   clearLimited(sessionId: string): void {
-    const session = this.deps.journal.getSession(sessionId);
-    if (!session?.runner?.limited) {
-      return;
-    }
-    const { limited: _limited, ...runner } = session.runner;
-    this.deps.journal.setRunnerInfo(sessionId, { runner });
+    clearLimited(this, sessionId);
   }
 
-  /** Whether a chat's last reply was cut off by a usage limit with nothing else to run on (`stoppedByLimit`'s mark on it). */
-  private stoppedByLimitNow(sessionId: string): boolean {
-    const limited = this.deps.journal.getSession(sessionId)?.runner?.limited as { turnId?: unknown } | undefined;
-    return !!limited && this.deps.journal.listTurns(sessionId).at(-1)?.id === limited.turnId;
-  }
-
-  /**
-   * What a new session of a chat's agent is to start from, written on the chat: the hand-over note (the agent's own,
-   * or Relay's from its records), and, when it moves, where it now runs (`route`: another model, or another AI tool).
-   * A move is Relay's or the owner's latest word on where it runs: an earlier pick in the chat gives way to it.
-   */
-  /**
-   * A fresh start of a chat Relay routed when it was made: routed again, for the same need, so a chat sent to a
-   * fallback while its agent's first choice was near its limit goes back once it has room. Not a route the chat was
-   * given, one the owner or Relay moved it to since (`routeBy`), or one with a model the owner picked in it.
-   */
-  private reroute(session: Session): Session {
-    const { journal } = this.deps;
-    const runner = session.runner ?? {};
-    const need = runner.routeNeed as { differFromSession?: string; secondOpinion?: boolean; tier?: Tier; round?: number; step?: 'build' | 'fix' } | undefined;
-    // (not its very first start: it was routed a moment ago, when it was made)
-    if (!need || !runner.capabilities || runner.routeBy || (runner.chosen as { model?: string } | undefined)?.model || !this.deps.routeFor) {
-      return session;
-    }
-    const was = runner.route as SessionRoute | undefined;
-    const route = this.deps.routeFor(session.agentName, need);
-    if (!route || (was && route.runnerKind === was.runnerKind && route.model === was.model && route.effort === was.effort)) {
-      return session;
-    }
-    const { options: _options, capabilities: _capabilities, context: _context, ...rest } = runner as Record<string, unknown>;
-    journal.setRunnerInfo(session.id, { runner: route.runnerKind === session.runnerKind ? { ...runner, route } : { ...rest, route } });
-    journal.setRunnerKind(session.id, route.runnerKind);
-    journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'route', text: route.why } });
-    this.deps.log.info('session.rerouted', { sessionId: session.id, agent: session.agentName, from: session.runnerKind, to: route.runnerKind });
-    return journal.getSession(session.id) as Session;
-  }
-
-  private prime(sessionId: string, input: { note: string; from: 'agent' | 'records'; by: 'owner' | 'relay'; route?: SessionRoute }): void {
-    const { journal } = this.deps;
-    const before = journal.getSession(sessionId) as Session;
-    const { limited: _limited, ...runner } = { ...(before.runner ?? {}) } as Record<string, unknown>;
-    const context = runner.context as { size?: unknown } | undefined;
-    runner.handover = { note: input.note, at: this.deps.clock.now(), by: input.by, from: input.from };
-    if (typeof context?.size === 'number') {
-      runner.context = { used: 0, size: context.size };
-    }
-    if (input.route) {
-      const { sameTool: _same, room: _room, from: _was, ...route } = input.route as NextRoute;
-      runner.route = route;
-      runner.routeBy = input.by;
-      delete runner.chosen;
-      if (route.runnerKind !== before.runnerKind) {
-        // (another AI tool: what the old one offered is not what this one offers; it says its own when it starts)
-        delete runner.options;
-        delete runner.capabilities;
-        delete runner.context;
-        journal.setRunnerKind(sessionId, route.runnerKind);
-      }
-    }
-    journal.setRunnerInfo(sessionId, { runner });
-  }
-
-  /**
-   * Starts a chat's agent again in the same chat, on a new session of its AI tool (or of another, `route`), from a
-   * hand-over note (`prime`): the old session is closed; the chat, and everything in it, stays. `said` is the line
-   * the chat shows once the new session is up; `resend` is a message the new session is sent first. `live` must be
-   * idle and held by the caller.
-   */
-  private async restart(sessionId: string, live: Live, input: { note: string; from: 'agent' | 'records'; by: 'owner' | 'relay'; route?: SessionRoute; said?: Record<string, unknown>; resend?: SendInput }): Promise<Outcome<Session>> {
-    const { journal, log } = this.deps;
-    // (still in the list of live chats while it closes: a message sent now waits)
-    live.closing = true;
-    await live.adapter.close().catch(() => undefined);
-    await this.deps.registry.closeSession(sessionId).catch(() => undefined);
-    if (this.frozen) {
-      return refuse('conflict', 'Relay is closing');
-    }
-    this.live.delete(sessionId);
-    journal.setSessionState(sessionId, 'stopped');
-    this.prime(sessionId, input);
-    if (input.resend) {
-      // (sent the moment the new session is live; a start that fails is said on it, as for any message that waits)
-      this.record(sessionId, input.resend);
-      this.waiting.add(sessionId);
-    }
-    const moved = journal.setSessionState(sessionId, 'starting');
-    if (!moved.ok) {
-      return moved;
-    }
-    const starting = this.start(moved.value, undefined);
-    this.resuming.set(sessionId, starting);
-    void starting.finally(() => this.resuming.get(sessionId) === starting && this.resuming.delete(sessionId));
-    const started = await starting;
-    if (!started.ok) {
-      // (the start says why in the chat, as any start that fails does)
-      log.warn('session.restart_not_started', { sessionId, by: input.by, from: input.from });
-      return started;
-    }
-    if (input.said) {
-      journal.upsertItem({ sessionId, kind: 'notice', payload: input.said });
-    }
-    const next = this.live.get(sessionId);
-    if (next) {
-      next.held = false;
-      this.pump(sessionId, next);
-    }
-    return ok(journal.getSession(sessionId) as Session);
-  }
-
-  /**
-   * The hand-over note Relay writes from its own records of a chat, for when its agent cannot write one (its model
-   * is out of usage, it moves to another AI tool, its note did not come): what the owner asked last, then the
-   * conversation, newest kept when it is long (the rest the agent reads with chat_history). Only what the chat shows:
-   * what Relay keeps unseen (an earlier request for a note, say) is never in it. The project's state is added beside
-   * it when the agent starts (`briefFor`).
-   */
+  /** See `sessionFresh.noteFromRecords`. */
   noteFromRecords(sessionId: string): string {
-    const { journal } = this.deps;
-    const agent = journal.getSession(sessionId)?.agentName ?? 'The agent';
-    const said = journal.listItems(sessionId).filter((item) => !item.hidden && (item.kind === 'user_message' || item.kind === 'assistant_message' || item.kind === 'summary'));
-    const who = (item: Item) => (item.kind === 'assistant_message' ? agent : item.kind === 'summary' ? `${agent} (summary of that reply)` : typeof item.payload.from === 'string' ? item.payload.from : 'The user');
-    const lines = said.flatMap((item) => {
-      const text = String(item.payload.text ?? '').trim();
-      return text ? [`${who(item)}: ${text.length > NOTE_ONE_CHARS ? `${text.slice(0, NOTE_ONE_CHARS)} …` : text}`] : [];
-    });
-    const kept: string[] = [];
-    let size = 0;
-    for (let index = lines.length - 1; index >= 0 && (size + lines[index].length <= NOTE_CHARS || !kept.length); index -= 1) {
-      kept.unshift(lines[index]);
-      size += lines[index].length;
-    }
-    const asked = said.filter((item) => item.kind === 'user_message' && typeof item.payload.from !== 'string').at(-1);
-    return [
-      'Relay wrote this note from its records of the chat (the agent before you could not write one).',
-      ...(asked ? ['', 'What the user asked last:', String(asked.payload.text ?? '').trim()] : []),
-      '',
-      kept.length < lines.length ? `The conversation so far, its last ${kept.length} of ${lines.length} messages (read earlier ones with chat_history):` : 'The conversation so far:',
-      ...kept,
-    ].join('\n');
+    return noteFromRecords(this, sessionId);
   }
 
   /**
@@ -1744,7 +1451,7 @@ export class SessionManager implements SessionHost {
       say(`${was} ran out · ${agent} carries on on ${label}.`, true);
       log.info('turn.moved_after_limit', { sessionId, turnId: turn.id, runner: next.runnerKind });
       const payload = asked ? journal.full(asked).payload : {};
-      await this.restart(sessionId, live, {
+      await restart(this, sessionId, live, {
         note: this.noteFromRecords(sessionId),
         from: 'records',
         by: 'relay',
