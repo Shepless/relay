@@ -64,8 +64,6 @@ export interface ReviewLoopDeps {
   onRuled?(run: Run, ruling: AcceptanceRuling, /** The code it was ruled on. */ stamp?: string): void;
   /** Told the covering test of each check proved by tests that passed in Relay's run (D.3): evidence of its own on the slice. */
   onCovered?(run: Run, covered: { n: number; test: string; reused: boolean; file: string }[], stamp: string): void;
-  /** Told when a spec's sign-off was approved, with the spec as it was read: the host records that it is agreed. */
-  onSpecApproved?(input: { root: string; specPath: string; specText: string }): void;
   /** Told when a build has been approved: the knowledge its changes made out of date is brought up to date in the same job. */
   onApproved?(run: Run): void;
   /**
@@ -252,69 +250,6 @@ export class ReviewLoop {
       tests: check ? `Relay will run \`${check}\` after each build.` : 'Relay knows no test command for this project, so it will NOT run tests. Do not tell the user it will. If you know the command, say so to the user; it can be set in the project\'s Settings, or passed as `check` next time.',
       next: check ? 'The loop runs on its own: build, project check, the check sized to the change, and fixes. End your turn; you will get one message when it ends.' : 'The loop runs on its own: build, the check sized to the change, and fixes. End your turn; you will get one message when it ends.',
     });
-  }
-
-  /**
-   * Spec sign-off: the named reviewers read a spec and approve it or ask for changes, in parallel.
-   * Returns at once; the caller gets one message with the result. Each verdict is recorded against
-   * the spec's content as it was read.
-   */
-  startSignoff(caller: string, input: { specPath: string; specText: string; specStamp: string; reviewers: string[] }): Outcome<Record<string, unknown>> {
-    const { store, orchestrator } = this.deps;
-    if (!input.reviewers.length) {
-      return refuse('conflict', 'a sign-off needs at least one reviewer');
-    }
-    for (const agent of input.reviewers) {
-      const allowed = orchestrator.mayGive(caller, agent);
-      if (!allowed.ok) {
-        return allowed;
-      }
-    }
-    const created = orchestrator.runCreate(caller, { objective: `Sign off ${input.specPath}`, specPath: input.specPath });
-    if (!created.ok) {
-      return created;
-    }
-    const run = store.getRun(created.value.runId as string) as Run;
-    const reviewers: RequiredReviewer[] = input.reviewers.map((agent) => ({ agent, shard: 'spec', reason: 'named by the coordinator' }));
-    const loop = store.createLoop({ runId: run.id, callerSessionId: caller, kind: 'spec_signoff', title: `Sign off ${input.specPath}`, maxRounds: 1, config: { reviewers, specPath: input.specPath, checkRequired: false } });
-    const driving = (async () => {
-      const started = reviewers.map((reviewer) => ({
-        reviewer,
-        started: orchestrator.startTask(run, {
-          title: `Sign off: ${input.specPath}`,
-          spec: [`Read the spec at ${input.specPath} and decide whether it is ready to build from: clear scope, testable acceptance items, nothing missing that a builder would have to guess. Do not change any file.`, 'Report with report_done and a verdict: "approved", or "changes_needed" with what must change in your summary.'].join('\n\n'),
-          role: 'review',
-          agent: reviewer.agent,
-          worktree: 'current',
-        }),
-      }));
-      const findings: string[] = [];
-      for (const { reviewer, started: task } of started) {
-        const event: TaskEvent = task.ok ? await task.value.ended : { kind: 'ended', reason: 'not_started' };
-        const verdict = event.kind === 'reported' && event.outcome === 'succeeded' && event.verdict ? (event.verdict === 'changes_needed' ? 'changes_needed' : 'approved') : 'failed';
-        store.recordReview({ runId: run.id, dispatchId: event.kind === 'reported' ? event.dispatchId : null, reviewerAgent: reviewer.agent, shard: 'spec', round: 1, verdict, treeStamp: input.specStamp, reason: reviewer.reason, said: event.kind === 'reported' ? event.summary : null });
-        if (verdict !== 'approved') {
-          findings.push(`From ${reviewer.agent}: ${event.kind === 'reported' ? event.summary : `no verdict (${event.reason})`}`);
-        }
-      }
-      const result = loopVerdict({ reviews: store.listReviews(run.id), checks: [], required: reviewers, stamp: input.specStamp, checkRequired: false });
-      const state = result.verdict === 'approved' ? 'approved' : 'changes_needed';
-      store.endLoop(loop.id, state);
-      if (state === 'approved') {
-        // Signed off: the spec is recorded as agreed, as it was read (a spec edited meanwhile is not)
-        this.deps.onSpecApproved?.({ root: this.projectOf(run), specPath: input.specPath, specText: input.specText });
-      }
-      store.setRunState(run.id, 'completed');
-      orchestrator.notifyCoordinator(run, caller, {
-        subject: `Spec sign-off ${state === 'approved' ? 'approved' : 'asks for changes'}: ${input.specPath}`,
-        body: [`Verdict: ${result.verdict}`, `Reviewers:\n${result.rows.map((row) => `- ${row.reviewer}: ${row.verdict}`).join('\n')}`, ...findings, `Judged against the spec as it was (${input.specStamp}).`].join('\n\n'),
-        payload: { loopId: loop.id, verdict: result.verdict, state, specStamp: input.specStamp },
-      });
-    })()
-      .catch(() => void store.endLoop(loop.id, 'failed', { reason: 'internal_error' }))
-      .finally(() => this.running.delete(driving));
-    this.running.add(driving);
-    return ok({ loopId: loop.id, runId: run.id, state: 'running', next: 'The reviewers work on their own. End your turn; you will get one message with the result.' });
   }
 
   /**

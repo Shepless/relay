@@ -4,7 +4,6 @@ import type { Touch } from '../../shared/touched';
 import { FINDING_KINDS } from '../../shared/findingKinds';
 import { validate } from '../../shared/validate';
 import type { Outcome } from '../store/StoreCore';
-import type { ReviewLoopInput } from '../review/ReviewLoop';
 import type { Orchestrator } from './Orchestrator';
 import type { RelayActions, Said } from './relayActions';
 import { DEFAULTS } from '../../shared/settings';
@@ -56,15 +55,12 @@ export interface ToolContext {
   touched?(caller: string, touches: Touch[]): void;
   /** The procedures the runtime runs itself: each returns at once and reports by mail. */
   procedures: {
-    reviewLoop(caller: string, input: ReviewLoopInput): Outcome<Record<string, unknown>>;
-    specSignoff(caller: string, input: { specPath: string; reviewers: string[] }): Outcome<Record<string, unknown>>;
     consult(caller: string, input: { agent: string; question: string }): Outcome<Record<string, unknown>>;
     check(caller: string, input: { runId: string }): Outcome<Record<string, unknown>>;
     roadmapStatus(caller: string): Outcome<Record<string, unknown>>;
     writeReport(caller: string, input: { title: string; content: string }): Outcome<Record<string, unknown>>;
     saveDesign(caller: string, input: { feature: string; files: { name: string; text: string }[] }): Outcome<Record<string, unknown>>;
     taskDone(caller: string, input: { task: number }): Outcome<Record<string, unknown>>;
-    evidence(caller: string, input: { check: number; result: 'passed' | 'failed'; what: string; files?: string[] }): Outcome<Record<string, unknown>>;
   };
 }
 
@@ -193,31 +189,6 @@ export const TOOLS: readonly Tool[] = [
     description: 'Answer a decision gate one of your workers raised.',
     input: z.object({ gateId: id('The gate.'), resolution: z.string().min(1).describe('One of the gate\'s options.') }),
     run: (context, caller, args) => context.orchestrator.gateResolve(caller, args),
-  }),
-  tool({
-    name: 'review_loop_start',
-    audience: 'coordinator',
-    description:
-      'Have a change built, checked and reviewed. Relay gives the build to the builder, runs the project\'s tests itself when it knows the command for them (your result says whether it does; pass `check` when it does not), gives the result to the reviewers in parallel, and sends findings back to the builder, round after round. Returns at once; you get one message when it ends, with the verdict and the receipt.',
-    input: z.object({
-      runId: z.string().optional().describe('A run of yours to work in. A new one is made when left out.'),
-      title: z.string().min(1),
-      spec: z.string().min(1).describe('The whole build task: what to change, where, the limits, and what proves it done.'),
-      builder: z.string().min(1).describe('The agent that builds.'),
-      reviewers: z.array(z.object({ agent: z.string().min(1), shard: z.string().optional().describe('The part of the change this reviewer looks at, when the review is split.') })).describe('Reviewers to add. Relay sizes the check from the change (a small change gets one quick evidence check, by the first one named); with nobody named, the team\'s Reviewer checks it.'),
-      maxRounds: z.number().int().min(1).max(10).optional(),
-      lanes: z.array(z.string().min(1)).optional().describe('The paths the build may change, as globs.'),
-      specPath: z.string().optional(),
-      check: z.string().min(1).optional().describe('The command that runs this project\'s tests, from the project folder (for example "node --test calculator/"). Only needed when Relay cannot work it out from the project\'s own files. The user is asked before it is first run.'),
-    }),
-    run: (context, caller, args) => context.procedures.reviewLoop(caller, args),
-  }),
-  tool({
-    name: 'spec_signoff_start',
-    audience: 'coordinator',
-    description: 'Have reviewers sign off a spec before it is built. Returns at once; you get one message with the result.',
-    input: z.object({ specPath: z.string().min(1).describe('The spec, relative to the project.'), reviewers: z.array(z.string().min(1)).min(1) }),
-    run: (context, caller, args) => context.procedures.specSignoff(caller, args),
   }),
   tool({
     name: 'check_start',
@@ -744,18 +715,6 @@ export const TOOLS: readonly Tool[] = [
     run: (context, caller, args) => context.procedures.taskDone(caller, args),
   }),
   tool({
-    name: 'evidence_record',
-    audience: 'worker',
-    description: 'Record what shows that one check of your slice is met, or that it is not: a test you ran, what you saw in the running product, a file that shows it. One call per thing shown. The user reads these under the slice\'s Evidence; they do not replace your report.',
-    input: z.object({
-      check: z.number().int().min(1).describe('The check\'s number in the plan\'s Acceptance list.'),
-      result: z.enum(['passed', 'failed']),
-      what: z.string().min(10).max(400).describe('What you did and what it showed, in one or two plain sentences.'),
-      files: z.array(z.string()).max(5).optional().describe('Up to five files that show it (a test file, a screenshot), as paths from the project\'s top folder.'),
-    }),
-    run: (context, caller, args) => context.procedures.evidence(caller, args),
-  }),
-  tool({
     name: 'ask_user',
     audience: 'any',
     description: 'Ask the user a question, shown as a card in the chat. Returns at once: end your turn, and their answer arrives as a new message. Never wait in a loop. Several questions asked before you end your turn are answered together: you get one message with every answer (one the user skipped is said as skipped). A question about a slice that the agent building it has already asked is not asked twice: you are told so (alreadyAsked), its card is shown in your chat, and the answer goes to that agent.',
@@ -882,7 +841,7 @@ export const TOUCHES: Readonly<Record<string, (args: Record<string, unknown>) =>
  * tests; nothing reads what a builder records for one, so it is not asked to spend turns on it (decided for the owner
  * 2026-11-30, docs/plans/relay-core.md).
  */
-export const OLD_CORE_TOOLS = new Set(['review_loop_start', 'spec_signoff_start', 'gate_create', 'gate_resolve', 'evidence_record']);
+export const OLD_CORE_TOOLS = new Set(['gate_create', 'gate_resolve']);
 
 /** The tools a session may see: a worker gets the worker tools, and the coordinator tools only while the depth limit allows. */
 export function toolsFor(context: ToolContext, caller: string): Tool[] {
@@ -901,7 +860,7 @@ export function describeTools(context: ToolContext, caller: string): { name: str
 
 /** Runs one tool for a caller. The result is short text for the agent; a refusal says why and what to do. */
 /** The tools that start work or change the job: closed to an agent that was only asked to look and answer. */
-const LOOK_ONLY_REFUSED = new Set(['run_create', 'task_create', 'worker_start', 'worker_stop', 'run_finish', 'review_loop_start', 'spec_signoff_start', 'check_start', 'consult', 'gate_create', 'gate_resolve', 'propose_note', 'propose_knowledge', 'show_file', 'milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'product_run', 'product_services', 'product_backup', 'relay_health', 'tests_run', 'run_recipe_save', 'build_recipe_save', 'slice_stop', 'slice_revert', 'project_setting_set', 'backup_restore', 'release_go', 'slice_move', 'agent_save', 'agent_remove', 'agent_reset', 'topic_save', 'topic_write', 'topic_merge', 'topic_split', 'topic_remove', 'house_rules', 'release_recipe_save', 'chat_manage', 'needs_dismiss', 'ai_tools', 'project_setup', 'git_tidy', 'failure_settle', 'project_remove', 'command_run']);
+const LOOK_ONLY_REFUSED = new Set(['run_create', 'task_create', 'worker_start', 'worker_stop', 'run_finish', 'check_start', 'consult', 'gate_create', 'gate_resolve', 'propose_note', 'propose_knowledge', 'show_file', 'milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'product_run', 'product_services', 'product_backup', 'relay_health', 'tests_run', 'run_recipe_save', 'build_recipe_save', 'slice_stop', 'slice_revert', 'project_setting_set', 'backup_restore', 'release_go', 'slice_move', 'agent_save', 'agent_remove', 'agent_reset', 'topic_save', 'topic_write', 'topic_merge', 'topic_split', 'topic_remove', 'house_rules', 'release_recipe_save', 'chat_manage', 'needs_dismiss', 'ai_tools', 'project_setup', 'git_tidy', 'failure_settle', 'project_remove', 'command_run']);
 
 /** Relay's own actions that change the roadmap, the product or the project (some only with certain arguments, see relayReads). */
 const RELAY_CHANGES = new Set(['milestone_save', 'milestone_remove', 'slice_save', 'slice_remove', 'slice_build', 'try_again', 'slice_mark', 'product_run', 'product_services', 'product_backup', 'relay_health', 'tests_run', 'knowledge_status']);
@@ -933,7 +892,7 @@ export async function callTool(context: ToolContext, caller: string, name: strin
   // with the slice tools; helpers only look and answer
   const building = !session || !context.buildsSlice || context.buildsSlice(session);
   const given = checked.value as { role?: unknown; specPath?: unknown };
-  if (!building && (name === 'review_loop_start' || (name === 'task_create' && given.role === 'build') || (name === 'run_create' && given.specPath))) {
+  if (!building && ((name === 'task_create' && given.role === 'build') || (name === 'run_create' && given.specPath))) {
     return { text: `Refused: here, a change to the project is a slice. Write it with slice_save (in the milestone it belongs to, or in Side Requests when none fits) and start it with slice_build: Relay builds, tests and reviews it. Helpers you start with task_create and worker_start only look and answer.`, isError: true };
   }
   // An agent set to read only looks through Relay's own actions; it changes nothing with them. The Lead in a chat with

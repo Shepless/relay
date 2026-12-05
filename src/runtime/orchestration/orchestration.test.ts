@@ -312,8 +312,6 @@ suite('Orchestration', function () {
       'inbox',
       'gate_create',
       'gate_resolve',
-      'review_loop_start',
-      'spec_signoff_start',
       'check_start',
       'roadmap_status',
       'roadmap_item',
@@ -342,7 +340,7 @@ suite('Orchestration', function () {
       'propose_knowledge',
       'knowledge_get',
     ]);
-    assert.deepEqual(names(coder), ['send', 'reply', 'inbox', 'gate_create', 'roadmap_status', 'roadmap_item', 'git_status', 'knowledge_status', 'relay_health', 'write_report', 'save_design', 'verdict', 'report_done', 'consult', 'ask', 'status', 'task_done', 'evidence_record', 'ask_user', 'chat_history', 'propose_note', 'propose_knowledge', 'knowledge_get']);
+    assert.deepEqual(names(coder), ['send', 'reply', 'inbox', 'gate_create', 'roadmap_status', 'roadmap_item', 'git_status', 'knowledge_status', 'relay_health', 'write_report', 'save_design', 'verdict', 'report_done', 'consult', 'ask', 'status', 'task_done', 'ask_user', 'chat_history', 'propose_note', 'propose_knowledge', 'knowledge_get']);
     assert.deepEqual(await callTool(runtime.tools, coder.id, 'run_create', { objective: 'x' }), { text: 'Refused: you have no tool named run_create.', isError: true });
     assert.equal(runtime.orchestrator.runCreate(coder.id, { objective: 'x' }).ok, false);
     assert.deepEqual(await callTool(runtime.tools, lead.id, 'task_create', { runId, title: '' }), {
@@ -418,7 +416,6 @@ suite('Orchestration', function () {
     const lead = await open('Lead');
     const { runId } = value(runtime.orchestrator.runCreate(lead.id, { objective: 'look into it' })) as { runId: string };
     const told = /^Refused: here, a change to the project is a slice\. Write it with slice_save .* start it with slice_build/;
-    assert.match((await callTool(runtime.tools, lead.id, 'review_loop_start', { title: 'Fix it', spec: 'fix it', builder: 'Coder', reviewers: [{ agent: 'Critic' }] })).text, told);
     assert.match((await callTool(runtime.tools, lead.id, 'task_create', { runId, title: 'fix', spec: 'fix it', role: 'build' })).text, told);
     assert.match((await callTool(runtime.tools, lead.id, 'run_create', { objective: 'build it', specPath: '.relay/milestones/m/01-a.md' })).text, told);
     // A helper for research is given the task, to look and answer only, in the chat's own folder (no copy)

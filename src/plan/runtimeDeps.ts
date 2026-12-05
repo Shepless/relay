@@ -10,7 +10,6 @@ import type { Tier } from '../runtime/review/risk';
 import type { Runtime, RuntimeDeps } from '../runtime/Runtime';
 import type { RuntimeLog } from '../runtime/store/StoreCore';
 import { CHECK_KIND_WORD, loadWorkspaceRoadmap, readSliceSpec } from '../roadmap/Roadmap';
-import { agreeSpec } from '../roadmap/SpecAgree';
 import { directLaunch } from '../config/directLaunch';
 import { acceptanceItems, checkAcceptance, parseAcceptanceClaims } from '../roadmap/Verification';
 import { DEFAULTS, type ModelTier, type ModelTiersConfig, type readSettings } from '../shared/settings';
@@ -285,13 +284,6 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
       },
       // How a slice's plan says it is built (`slicePlanOf`): asked by whatever builds it, the old loop and the new core's pipeline alike
       slicePlan: slicePlanOf,
-      // Reviewers approved a spec: it is marked as agreed, unless it was edited after they read it
-      specApproved: ({ root, specPath, specText }) => {
-        const problem = agreeSpec(root, specPath, specText);
-        if (problem) {
-          options.log.warn('plan.signed_off_not_agreed', {});
-        }
-      },
       // (no workflow files are read: the slice pipeline is the only workflow, docs/plans/relay-core.md decision 7)
       knowledgeUpkeep: upkeepHost,
       // A note or topic an agent gave (added at once), or one the user accepted after it could not be: a note is added to its topic's notes; a new topic gets its folder and front page

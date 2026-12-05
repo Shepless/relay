@@ -316,21 +316,6 @@ export class SliceRecords {
   }
 
   /**
-   * An agent shows something for one check of its slice (a file, a run, what it saw): kept as evidence on
-   * the code as it is. It does not by itself make the check met: that is ruled from the review. Returns the
-   * evidence's id, or undefined when the job is not a slice's.
-   */
-  shown(runId: string, input: { checkId: string; result: 'passed' | 'failed'; text: string; files: string[]; by: string }): number | undefined {
-    const record = this.ofRun(runId);
-    if (!record || this.stopped) {
-      return undefined;
-    }
-    const id = this.keep(record, { ...input, kind: 'shown', stamp: record.stamp ?? null, source: null });
-    this.deps.core.emit({ table: 'slices', op: 'update', id: record.id, runId });
-    return id;
-  }
-
-  /**
    * The covering test of each check proved by tests, passed in Relay's own run on this code (D.3): evidence for its check,
    * recorded by Relay, once for each piece of code.
    */
@@ -343,11 +328,6 @@ export class SliceRecords {
       this.keep(record, { checkId: row.checkId, kind: 'tests', result: 'passed', text: row.text, files: row.files, stamp, by: 'Relay', source: `covered:${runId}:${stamp}:${row.checkId}` });
     }
     this.deps.core.emit({ table: 'slices', op: 'update', id: record.id, runId });
-  }
-
-  /** The code a piece of evidence was recorded on, once it has been worked out. */
-  stampEvidence(id: number, stamp: string): void {
-    this.deps.core.run('UPDATE slice_evidence SET stamp = ? WHERE id = ?', stamp, id);
   }
 
   private keep(record: SliceRecord, input: { checkId: string | null; kind: SliceEvidence['kind']; result: SliceEvidence['result']; text: string; files: string[]; stamp: string | null; by: string; source: string | null }): number {

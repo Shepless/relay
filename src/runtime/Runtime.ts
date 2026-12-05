@@ -144,8 +144,6 @@ export interface RuntimeDeps {
   knowledgeFor?(session: Session): KnowledgePack[];
   /** A slice's acceptance items and the ruling on a verifier's claims about them (see `ReviewLoopDeps.acceptance`). */
   acceptance?: ReviewLoopDeps['acceptance'];
-  /** Told when a spec's sign-off was approved: the host records the spec as agreed. */
-  specApproved?(input: { root: string; specPath: string; specText: string }): void;
   /** Writes an accepted suggestion to the knowledge files. Returns what went wrong, or null. */
   applyProposal?(proposal: Proposal): Promise<string | null>;
   /** The projects open in the window (their main folders), whose `.relay/` Relay keeps committed. */
@@ -943,7 +941,6 @@ export class Runtime {
         const items = run.specPath && project ? (this.acceptanceItems?.({ root: this.sliceRecords.ofRun(run.id)?.project ?? project, specPath: run.specPath })?.items ?? []) : [];
         this.sliceRecords.covered(run.id, covered.map((row) => ({ checkId: items.find((item) => item.n === row.n)?.id ?? `c${row.n}`, text: `Covered by \`${row.test}\` (${row.reused ? 'reused' : 'new'}): passed in Relay's run.`, files: [row.file] })), stamp);
       },
-      onSpecApproved: (input) => deps.specApproved?.(input),
       store: this.orchestration,
       journal: this.journal,
       orchestrator: this.orchestrator,
@@ -1161,31 +1158,6 @@ export class Runtime {
       history: (caller, input) => (this.journal.getSession(caller) ? ok(chatHistory(this.journal.listItems(caller), input) as unknown as Record<string, unknown>) : refuse('not_found', 'this chat is no longer here')),
       recordDelivery: (sessionId, pack) => this.orchestration.recordKnowledgeDelivery({ sessionId, packName: pack.name, packHash: pack.hash, characters: pack.text.length }),
       procedures: {
-        reviewLoop: (caller, input) => this.reviewLoop.start(caller, input),
-        // An agent shows something for one check of its slice: kept as evidence, on the code as it is at that moment
-        evidence: (caller, input) => {
-          const runId = this.orchestrator.runOfWorker(caller);
-          const record = runId ? this.sliceRecords.ofRun(runId) : undefined;
-          if (!runId || !record) {
-            return refuse('conflict', 'your task is not part of a roadmap slice, so it has no checks to record evidence for');
-          }
-          const items = this.acceptanceItems?.({ root: record.project, specPath: record.specPath })?.items ?? [];
-          const item = items.find((candidate) => candidate.n === input.check);
-          if (!item) {
-            return refuse('not_found', items.length ? `the plan lists ${items.length} check${items.length === 1 ? '' : 's'}; there is no check ${input.check}` : 'the plan lists no checks');
-          }
-          const id = this.sliceRecords.shown(runId, { checkId: item.id ?? `c${item.n}`, result: input.result, text: input.what, files: (input.files ?? []).slice(0, 5), by: this.journal.getSession(caller)?.agentName ?? '' });
-          // (which code it is on is worked out after the reply is on its way: taking stock of the files takes a moment)
-          const run = this.orchestration.getRun(runId);
-          const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
-          if (id && worktree?.state === 'ready') {
-            void this.changes
-              .snapshot(worktree.path, { runId })
-              .then((stamp) => stamp && this.sliceRecords.stampEvidence(id, stamp))
-              .catch(() => undefined);
-          }
-          return ok({ next: 'Recorded. A check is ruled met from the review, on the code as it is then; carry on.' });
-        },
         // A builder ticks a task of its slice's plan as it finishes it
         taskDone: (caller, input) => {
           const runId = this.orchestrator.runOfWorker(caller);
@@ -1236,17 +1208,6 @@ export class Runtime {
           this.answerConsult(run.id, input.agent, started.value.ended);
           log.info('consult.started', { runId: run.id, taskId: started.value.taskId });
           return ok({ taskId: started.value.taskId, next: `${input.agent} is looking into it. The answer arrives as a message; carry on with what does not depend on it, or end your turn.` });
-        },
-        specSignoff: (caller, input) => {
-          const session = this.journal.getSession(caller);
-          const root = session ? projectOf(session) : undefined;
-          const file = root ? recordPath(root, input.specPath) : undefined;
-          // A spec is read from inside the project only
-          if (!root || !file || !file.startsWith(root + nodePath.sep) || !fs.existsSync(file)) {
-            return refuse('not_found', `there is no spec at ${input.specPath} in this project`);
-          }
-          const text = fs.readFileSync(file, 'utf8');
-          return this.reviewLoop.startSignoff(caller, { ...input, specText: text, specStamp: `${text.length}c#${createHash('sha1').update(text).digest('hex').slice(0, 8)}` });
         },
         check: (caller, input) => {
           const run = this.orchestration.getRun(input.runId);
@@ -2329,7 +2290,7 @@ export class Runtime {
       return undefined;
     }
     const late = this.orchestration.listTasks(runId).filter((task) => (task.role === 'check' || task.role === 'review') && task.createdAt >= (loop.endedAt as number) && (task.result as { verdict?: string } | undefined)?.verdict === 'changes_needed').at(-1);
-    return late ? `a check asked for after it was approved says changes are needed ("${late.title.slice(0, 80)}"). Have them made on the same run (review_loop_start with runId ${runId}), or Retry to merge it as it is` : undefined;
+    return late ? `a check asked for after it was approved says changes are needed ("${late.title.slice(0, 80)}"). Retry to merge it as it is` : undefined;
   }
 
   /**

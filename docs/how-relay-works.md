@@ -111,9 +111,8 @@ The screens say "slice" and "merged". The code has older words underneath. A rea
 Agents reach the engine through tools. Each chat's AI tool starts the small program `dist/mcp/server.js`, which
 passes tool calls to `mcp/ToolServer.ts` in the engine, on the local machine only, behind a secret made fresh at
 each start. The tools are listed in `orchestration/tools.ts`. The ones that matter for slices are
-`review_loop_start` (build, test and review a change), `report_done` (a worker's report, with a verdict when it
-is a review), `task_done` (tick a task of the plan), `evidence_record` (show something for one check; the old path
-only: a builder on the new core is not offered it, `OLD_CORE_TOOLS`) and
+`slice_build` (start a slice's build), `report_done` (a worker's report, with a verdict when it
+is a review), `task_done` (tick a task of the plan) and
 `ask_user` (a question for the owner; several asked before the turn ends are answered together) and `chat_history`
 (an agent reads back earlier messages of its own chat: by words, or the latest before it was started fresh).
 
@@ -360,8 +359,8 @@ Details that matter:
   show it and who ruled. Every reviewer's answer is read. A check takes the firmest answer: not met if anyone
   says so, else met if anyone says so, else not known. A check is met only when the files named as evidence
   exist and the tests passed.
-- **Evidence** (`slice_evidence`) is of three kinds: a run of the tests by Relay, what a reviewer ruled on one
-  check, and what an agent showed for one check with `evidence_record`. Each piece carries the tree stamp it
+- **Evidence** (`slice_evidence`) is of two kinds now: a run of the tests by Relay, and what a reviewer ruled on one
+  check (older records may hold a third, what an agent showed by hand). Each piece carries the tree stamp it
   was recorded on. Evidence from older code is kept and marked as not current. What an agent shows does not by
   itself make a check met. This is the old path's: on the new core a check stands by its reviewers' verdict
   (`reviewOf`), Relay's runs of the tests are on the slice's Steps, nothing is recorded by hand, and a slice has no

@@ -73,7 +73,6 @@ export class TestWorld {
   /** What each agent's file asks for (model, effort, mode, read-only). */
   /** A slice's acceptance items and the ruling on them, when a test has a spec. */
   acceptance?: ConstructorParameters<typeof Runtime>[0]['acceptance'];
-  specApproved?: (input: { root: string; specPath: string; specText: string }) => void;
   /** Writes an accepted suggestion, when a test has somewhere to write it. */
   applyProposal?: (proposal: { kind: string; topic: string | null; title: string | null; text: string; agent: string }) => Promise<string | null>;
   /** The host's side of knowledge upkeep, when a test has knowledge to keep up. */
@@ -186,7 +185,6 @@ export class TestWorld {
       knowledgeFor: () => this.packs,
       knowledgeUpkeep: this.upkeepHost,
       acceptance: this.acceptance,
-      specApproved: (input) => this.specApproved?.(input),
       applyProposal: this.applyProposal,
       knowledgeForTask: this.taskKnowledge ? async (input) => this.taskKnowledge?.(input) ?? [] : undefined,
       mcpServer: { script: path.join(__dirname, '..', '..', 'mcp', 'server.js'), command: process.execPath },
