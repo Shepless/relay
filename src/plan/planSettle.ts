@@ -22,12 +22,14 @@ export function planSettle(host: PlanHost) {
     // pages say what the screens say; on the new core too, where nothing writes a job report (the setting can leave
     // the ticks to the user). One the owner unticked is not ticked again until a newer build of it is merged
     if (env.settings.tickWhenDone()) {
-      const { roadmap } = host.load(root);
+      // (only the slices whose record says done are looked at, read in one query: never every slice's record)
+      const done = new Map(runtime.core.all<{ specPath: string; runId: string }>("SELECT spec_path AS specPath, run_id AS runId FROM slices WHERE project = ? AND state = 'done' AND run_id IS NOT NULL", root).map((row) => [row.specPath, row.runId]));
+      // (the roadmap is read for its ticks and pages alone: no records are needed for those)
       let ticked = false;
-      for (const milestone of roadmap.milestones) {
+      for (const milestone of done.size ? host.load(root, []).roadmap.milestones : []) {
         for (const slice of milestone.slices) {
-          const record = runtime.sliceRecords.get(root, slice.specPath);
-          if (!milestone.roadmapPath || slice.checked || record?.state !== 'done' || (slice.specPath in unticked && unticked[slice.specPath] !== undefined && unticked[slice.specPath] === (record.runId ?? ''))) {
+          const runId = done.get(slice.specPath.replace(/\\/g, '/'));
+          if (!milestone.roadmapPath || slice.checked || runId === undefined || (slice.specPath in unticked && unticked[slice.specPath] !== undefined && unticked[slice.specPath] === runId)) {
             continue;
           }
           ticked = tickSliceChecklistItem(recordPath(root, milestone.roadmapPath), slice.specFile, true, planFiles(root)).changed || ticked;
@@ -50,8 +52,9 @@ export function planSettle(host: PlanHost) {
   const handed = new Map<string, { sessionId: string; at: number; again(): Promise<unknown> }>();
   let settling: NodeJS.Timeout | undefined;
   const settleSoon = () => (settling ??= setTimeout(() => ((settling = undefined), settle()), 1500));
-  // (not for how full an agent's memory is: nothing settled here reads it, and it comes many times a turn)
-  env.onDispose(runtime.onChange((event) => (event.table === 'runs' || event.table === 'loops' || event.table === 'turns' || event.table === 'sessions') && !contextOnly(event) && settleSoon()));
+  // A slice's record changing may make it done; a chat's turns and sessions matter only while a failure is handed to
+  // one (not for how full an agent's memory is: nothing settled here reads it, and it comes many times a turn)
+  env.onDispose(runtime.onChange((event) => (event.table === 'slices' || (handed.size > 0 && (event.table === 'turns' || event.table === 'sessions') && !contextOnly(event))) && settleSoon()));
   // (stopped with the plan: nothing it scheduled runs after the store has closed)
   env.onDispose(() => clearTimeout(settling));
   settleSoon();

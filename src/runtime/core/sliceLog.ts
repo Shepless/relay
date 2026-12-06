@@ -1,7 +1,7 @@
 import type { StoreCore } from '../store/StoreCore';
 import { stateOf } from './sliceLogFacts';
 import { summaryOf } from './sliceSummary';
-import type { LogData, LogEvent, LogKind } from './sliceLogTypes';
+import { CORE_STATES, type LogData, type LogEvent, type LogKind } from './sliceLogTypes';
 
 /**
  * A slice's event list (docs/plans/relay-core.md, rule 2): everything that happens to a slice of a project on the new
@@ -74,12 +74,14 @@ export class SliceLog {
     return this.core.get('SELECT core_state AS coreState, core_json AS coreJson, log_seq AS logSeq FROM slices WHERE id = ?', sliceId);
   }
 
-  /** The slices that have a list and are between Building and Merged: the ones the pipeline still has to move (one put back to Planned waits for a new build). */
+  /**
+   * The slices between Building and Merged: the ones the pipeline still has to move (one put back to Planned waits for a
+   * new build). Read from the state kept on each row (`summarise`, indexed), so a finished slice's list is never read.
+   */
   unfinished(): string[] {
-    return this.core
-      .all<{ sliceId: string }>('SELECT DISTINCT slice_id AS sliceId FROM slice_log')
-      .map((row) => row.sliceId)
-      .filter((sliceId) => !['planned', 'merged', 'released'].includes(stateOf(this.of(sliceId))));
+    // (a positive list, so the index on `core_state` is sought: a NOT IN would read every finished row)
+    const going = CORE_STATES.filter((state) => state !== 'planned' && state !== 'merged' && state !== 'released');
+    return this.core.all<{ id: string }>(`SELECT id FROM slices WHERE core_state IN (${going.map(() => '?').join(', ')}) ORDER BY rowid`, ...going).map((row) => row.id);
   }
 
   /** Whether a slice has a list at all: it is then the pipeline's, whatever its project's switch says now. */

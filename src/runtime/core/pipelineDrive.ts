@@ -39,7 +39,8 @@ export function start(host: PipelineDriveHost): void {
     sessions.onTurnEnded(({ session }) => {
       const dispatch = session.dispatchId ? orchestrator.currentDispatch(session.id) : undefined;
       const runId = dispatch ? store.getTask(dispatch.taskId)?.runId : undefined;
-      for (const run of runId ? [runId] : store.listRuns().filter((one) => one.coordinatorSessionId === session.id && one.state === 'active').map((one) => one.id)) {
+      // (a chat's own active jobs, by the index on the chat that coordinates them: not every job ever)
+      for (const run of runId ? [runId] : core.all<{ id: string }>("SELECT id FROM runs WHERE coordinator_session_id = ? AND state = 'active' ORDER BY created_at, rowid", session.id).map((one) => one.id)) {
         host.pokeRun(run);
       }
     }),

@@ -1,14 +1,17 @@
 // test-seconds: 30
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Session } from '../../shared/contracts/journal';
 import type { ProductView } from '../../shared/contracts/product';
 import type { ActivityEntry, SliceKnowledge } from '../../shared/contracts/slices';
 import { useRecordsRoot } from '../records';
+import { MIGRATIONS } from '../store/migrations';
+import { StoreCore } from '../store/StoreCore';
 import type { Outcome } from '../store/StoreCore';
 import { NOT_ASKED, pipelineWorld, SPEC, steps, waitFor } from './pipelineFixture';
-import { heldOf, type LogEvent } from './sliceLog';
+import { heldOf, SliceLog, type LogEvent } from './sliceLog';
 
 /**
  * Facts about Relay that hold whatever builds a slice, rebuilt on the one pipeline from the tests that once proved them
@@ -423,5 +426,26 @@ suite('The new core: what survives the old build loop', function () {
     assert.equal(w.runtime.orchestration.getRun(second)?.worktreeId, kept, 'the new build works in the copy that holds the stopped work');
     assert.equal(w.runtime.worktrees?.get(kept)?.runId, second);
     await stop();
+  });
+});
+
+suite('The slices the pipeline still has to move', () => {
+  test('with 200 finished slices and 2 in progress, the 2 are found from the state on their rows, not from any list', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-unfinished-'));
+    const core = new StoreCore({ path: path.join(tmp, 'relay.db'), clock: { now: () => 0 }, migrations: MIGRATIONS });
+    try {
+      const row = (id: string, coreState: string) => core.run("INSERT INTO slices (id, project, spec_path, state, core_state, created_at, updated_at) VALUES (?, '/p', ?, 'running', ?, 0, 0)", id, `${id}.md`, coreState);
+      for (let i = 0; i < 200; i++) {
+        row(`done-${i}`, i % 2 ? 'merged' : 'released');
+        // (a list that says otherwise: read, it would make each of them unfinished)
+        core.run("INSERT INTO slice_log (slice_id, seq, at, kind, data_json) VALUES (?, 1, 0, 'state', '{\"to\":\"building\"}')", `done-${i}`);
+      }
+      row('one', 'building');
+      row('two', 'checking');
+      assert.deepEqual(new SliceLog(core).unfinished(), ['one', 'two']);
+    } finally {
+      core.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

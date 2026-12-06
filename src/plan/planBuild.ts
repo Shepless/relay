@@ -178,9 +178,11 @@ export function buildActs(host: PlanHost) {
       }
       // A slice cut off by a restart is carried on once by Relay itself, in the copy that holds its work, before the
       // owner is asked anything; cut off again, it stays failed for them (its reason says it was already tried)
-      for (const record of host.runtime.sliceRecords.list(root)) {
-        if (record.state === 'failed' && host.runtime.sliceRecords.wasCutOff(root, record.specPath) && !/even after carrying it on once/.test(record.reason ?? '')) {
-          await host.calls.retry(record.specPath);
+      // (only the failed ones are read, in one query: a cut-off build is marked failed on its row)
+      for (const { specPath } of host.runtime.core.all<{ specPath: string }>("SELECT spec_path AS specPath FROM slices WHERE project = ? AND state = 'failed' AND run_id IS NOT NULL ORDER BY created_at, rowid", root)) {
+        const record = host.runtime.sliceRecords.get(root, specPath);
+        if (record?.state === 'failed' && host.runtime.sliceRecords.wasCutOff(root, specPath) && !/even after carrying it on once/.test(record.reason ?? '')) {
+          await host.calls.retry(specPath);
         }
       }
       if (!host.queue.length) {
