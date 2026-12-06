@@ -204,6 +204,6 @@ export function toolServerHandlers(rt: RuntimeHost): ToolServerHandlers {
   return {
     list: (caller) => describeTools(rt.tools, caller),
     call: (caller, name, args) => callTool(rt.tools, caller, name, args),
-    hello: (caller, pid) => void (rt.journal.getSession(caller) && rt.processes.record(pid, caller)),
+    hello: (caller, pid) => void (rt.journal.getSession(caller) && rt.processes.announce(pid, caller)),
   };
 }

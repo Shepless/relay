@@ -1,5 +1,6 @@
 import type { ChildHandle } from './ProcessSpawner';
 import * as assert from 'node:assert/strict';
+import { Health } from '../health/Health';
 import { TestWorld } from '../testing/harness';
 import { ProcessRegistry } from './ProcessRegistry';
 import { homedSpawner, NodeProcessInspector, NodeProcessSpawner, type ProcessInspector } from './ProcessSpawner';
@@ -63,6 +64,44 @@ suite('Process ownership', function () {
     while (runtime.orchestration.getProcess(record.id)?.state !== 'exited' && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
+    assert.equal(runtime.orchestration.getProcess(record.id)?.state, 'exited');
+  });
+
+  const until = async (done: () => boolean) => {
+    const deadline = Date.now() + 3000;
+    while (!done() && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+
+  test('a tool-server that announces itself and quits early is closed in the record while its chat is still open, and Health stays quiet', async () => {
+    const fake = new FakeProcesses();
+    const { runtime, registry, session } = fakeRegistry(fake);
+    fake.table.set(600, { startedAt: 8000, command: 'relay tools', obeys: true });
+    const record = registry.announce(600, session.id) as NonNullable<ReturnType<ProcessRegistry['announce']>>;
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(runtime.orchestration.getProcess(record.id)?.state, 'running');
+    // The first of Antigravity's two copies quits within seconds; the chat goes on
+    fake.table.delete(600);
+    await until(() => runtime.orchestration.getProcess(record.id)?.state === 'exited');
+    assert.equal(runtime.orchestration.getProcess(record.id)?.state, 'exited');
+    assert.equal(runtime.journal.getSession(session.id)?.id, session.id);
+    const health = new Health(() => ({ journal: runtime.journal, store: runtime.orchestration, worktrees: runtime.worktrees, activity: runtime.activity, isLive: () => true, pidAlive: (pid) => fake.groupAlive(pid), groupAlive: (pid) => fake.groupAlive(pid), startedAt: 0 }));
+    assert.deepEqual(health.check(1000).filter((finding) => finding.kind === 'lost_process'), []);
+  });
+
+  test('closing the chat while an announced tool-server is still alive closes it as before, and its watch stops', async () => {
+    const fake = new FakeProcesses();
+    const { runtime, registry, session } = fakeRegistry(fake);
+    fake.table.set(700, { startedAt: 9000, command: 'relay tools', obeys: true });
+    const record = registry.announce(700, session.id) as NonNullable<ReturnType<ProcessRegistry['announce']>>;
+    assert.deepEqual(await registry.closeSession(session.id), { closed: 1, unknown: 0 });
+    assert.deepEqual(fake.signals, [[700, 'SIGTERM']]);
+    assert.equal(runtime.orchestration.getProcess(record.id)?.state, 'exited');
+    // (the watch sees the record closed and ends: nothing more is said about it)
+    const logged = world.warnings('process.exit_unknown').length;
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(world.warnings('process.exit_unknown').length, logged);
     assert.equal(runtime.orchestration.getProcess(record.id)?.state, 'exited');
   });
 

@@ -107,6 +107,39 @@ export class ProcessRegistry {
     return recorded.value;
   }
 
+  /**
+   * Records a process that announced itself (a tool-server's hello) and closes its record as soon as it is seen to go,
+   * not only when its chat closes: Antigravity starts the tool-server twice and the first quits within seconds.
+   */
+  announce(pid: number, sessionId: string | null): ProcessRecord | undefined {
+    const record = this.record(pid, sessionId);
+    if (record) {
+      void this.watchUntilGone(record, {});
+    }
+    return record;
+  }
+
+  /**
+   * Polls (at a capped, growing interval, never keeping the host alive) until the process and its group have gone, then
+   * marks the record exited. Stops when the registry stops, the record is closed elsewhere (`closeSession`), or after
+   * `forMs` when given.
+   */
+  private async watchUntilGone(record: ProcessRecord, how: { code?: number | null; signal?: string | null }, forMs?: number): Promise<void> {
+    const deadline = forMs === undefined ? Infinity : Date.now() + forMs;
+    let wait = Math.max(this.timing.pollMs, 50);
+    while (!this.gone(record)) {
+      if (this.stopped || Date.now() > deadline || this.store.getProcess(record.id)?.state === 'exited') {
+        return;
+      }
+      // (never what keeps the window's extension host, or a test run, from ending)
+      await new Promise((resolve) => setTimeout(resolve, wait).unref?.());
+      wait = Math.min(wait * 2, 5000);
+    }
+    if (!this.stopped && this.store.getProcess(record.id)?.state !== 'exited') {
+      this.markExited(record.id, how);
+    }
+  }
+
   /** Stops background exit watchers when the runtime closes its store. */
   stop(): void {
     this.stopped = true;
@@ -116,27 +149,10 @@ export class ProcessRegistry {
   track(child: ChildHandle, sessionId: string | null): ProcessRecord | undefined {
     const record = this.record(child.pid, sessionId);
     if (record) {
-      void child.exited.then(async ({ code, signal }) => {
-        if (this.stopped) {
-          return;
-        }
-        // Its group may hold helpers it started; the leader's exit does not prove theirs. Watched until
-        // they have gone too (an npm or a test runner's helpers finish a moment later): left unwatched,
-        // the record said "running" until the window was next opened, reported every few minutes as lost.
-        const deadline = Date.now() + (this.timing.groupWatchMs ?? 30 * 60_000);
-        let wait = Math.max(this.timing.pollMs, 50);
-        while (!this.gone(record)) {
-          if (this.stopped || Date.now() > deadline || this.store.getProcess(record.id)?.state === 'exited') {
-            return;
-          }
-          // (never what keeps the window's extension host, or a test run, from ending)
-          await new Promise((resolve) => setTimeout(resolve, wait).unref?.());
-          wait = Math.min(wait * 2, 5000);
-        }
-        if (!this.stopped && this.store.getProcess(record.id)?.state !== 'exited') {
-          this.markExited(record.id, { code, signal });
-        }
-      });
+      // Its group may hold helpers it started; the leader's exit does not prove theirs. Watched until they have gone
+      // too (an npm or a test runner's helpers finish a moment later): left unwatched, the record said "running" until
+      // the window was next opened, reported every few minutes as lost.
+      void child.exited.then((how) => this.watchUntilGone(record, how, this.timing.groupWatchMs ?? 30 * 60_000));
     }
     return record;
   }
