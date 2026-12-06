@@ -174,9 +174,9 @@ export class Pipeline {
     return ok({ runId: run.id, state: 'running', tests: test && test !== 'none' ? `Relay will run \`${test}\` after each build.` : 'This project has no tests for Relay to run.', next: 'Relay builds, tests, checks and merges it by itself.' });
   }
 
-  /** Whether a slice is the pipeline's (it has an event list). */
+  /** Whether a slice is the pipeline's: it has an event list, which its row's summary says without reading it. */
   owns(sliceId: string): boolean {
-    return this.log.has(sliceId);
+    return (this.log.stored(sliceId)?.logSeq ?? 0) > 0;
   }
 
   /** Whether a job is the one a slice of the pipeline's is on now. */

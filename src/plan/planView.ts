@@ -8,6 +8,7 @@ import { lanesOverlap, milestoneStanding, sliceSteps } from '../roadmap/Roadmap'
 import { sliceLinks } from '../roadmap/SliceSpec';
 import { projectRiskRules } from './runtimeDeps';
 import { OFFER_KEY } from '../runtime/checks/FullRuns';
+import { delivered } from '../runtime/coreFacts';
 import { sliceLine } from '../shared/contracts/slices';
 import { waitsToBuild } from '../shared/core';
 import { tasksDone } from '../shared/tasks';
@@ -28,7 +29,9 @@ export const whyNotMet = (reason: string | null): string =>
 
 export type Loaded = ReturnType<PlanHost['load']>;
 export interface PlanShared {
-  records: Map<string, ReturnType<Runtime['sliceRecords']['view']>>;
+  records: Map<string, ReturnType<Runtime['sliceRecords']['viewed']>[number]>;
+  /** Every slice's checks, ticked tasks, evidence, revisions and chat, read for the whole project at once, by its plan. */
+  aux: ReturnType<Runtime['sliceRecords']['ofProject']>;
   core: ReturnType<Runtime['newCore']['view']>;
   testCommand: string | undefined;
   product(): ReturnType<Runtime['product']['view']>;
@@ -37,7 +40,7 @@ export interface PlanShared {
 /** One milestone as the tab shows it. */
 export const milestoneView = (host: PlanHost, root: string, milestone: Loaded['roadmap']['milestones'][number], active: Loaded['active'], limit: number, shared: PlanShared): Plan['milestones'][number] => {
   const { runtime } = host;
-  const { records, core, testCommand, product, riskRules } = shared;
+  const { records, aux, core, testCommand, product, riskRules } = shared;
   // (why a slice asked for has not started, when it is only that the project cannot be built yet: the one sentence, `waitsToBuild`)
   const held = (specPath: string): string | undefined => (core?.need && runtime.newCore.holds(root, specPath) ? waitsToBuild(core) : undefined);
   const beingPlanned = host.planningNow(milestone.id);
@@ -45,7 +48,7 @@ export const milestoneView = (host: PlanHost, root: string, milestone: Loaded['r
   const steps = sliceSteps(milestone.slices);
   // (finished is merged: the one rule a dependency is read by too, `isIn` below and `shipped` in deriveSliceStatus.
   // A slice the engine has a record of is finished when its record says done; one with none, when it was ticked)
-  const isFinished = (slice: (typeof milestone.slices)[number]) => (records.has(slice.specPath) ? records.get(slice.specPath)?.state === 'done' : slice.checked);
+  const isFinished = (slice: (typeof milestone.slices)[number]) => (records.has(slice.specPath) ? records.get(slice.specPath)?.view.state === 'done' : slice.checked);
   const building = milestone.slices.some((slice) => slice.status === 'building');
   const inOrder = [...milestone.slices].sort((a, b) => (steps.get(a.specPath)?.step ?? 1) - (steps.get(b.specPath)?.step ?? 1));
   // (one with a record has been started: failed, it is tried again with Retry, not built afresh in a slot of its own)
@@ -87,13 +90,14 @@ export const milestoneView = (host: PlanHost, root: string, milestone: Loaded['r
       const titleOf = (dependency: string) => milestone.slices.find((other) => other.specFile === dependency || other.specPath === dependency || path.posix.basename(other.specFile) === path.posix.basename(dependency));
       // (a slice it needs is in when it is merged: its record says done, or, never started, it was ticked off. The one
       // reading every screen and both of the agents' tools make of a slice, `slicePhase`: never "approved", never a receipt)
-      const isIn = (other: (typeof milestone.slices)[number] | undefined) => !!other && (records.has(other.specPath) ? records.get(other.specPath)?.state === 'done' : other.checked);
+      const isIn = (other: (typeof milestone.slices)[number] | undefined) => !!other && (records.has(other.specPath) ? records.get(other.specPath)?.view.state === 'done' : other.checked);
       const running = active.find((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath);
       const report = slice.receipt;
-      const record = records.get(slice.specPath) ?? null;
+      const read = records.get(slice.specPath);
+      const record = read?.view ?? null;
       // Where each of its checks stands, as last ruled on the plan as it is now; and the tasks its builder has ticked
-      const ruled = new Map((record ? runtime.sliceRecords.checks(root, slice.specPath) : []).filter((check) => check.spec === slice.spec?.bodyHash).map((check) => [check.checkId, check]));
-      const ticked = new Set(record ? runtime.sliceRecords.tasksDone(root, slice.specPath) : []);
+      const ruled = new Map((record ? (aux.checks.get(slice.specPath) ?? []) : []).filter((check) => check.spec === slice.spec?.bodyHash).map((check) => [check.checkId, check]));
+      const ticked = new Set(record ? (aux.tasksDone.get(slice.specPath) ?? []) : []);
       const waitsFor = slice.depends.filter((dependency) => !isIn(titleOf(dependency))).map((dependency) => titleOf(dependency)?.title ?? dependency);
       // Its one status line: from its record once it has been started; before that, what it is waiting on
       const line = record
@@ -135,12 +139,13 @@ export const milestoneView = (host: PlanHost, root: string, milestone: Loaded['r
           const older = !!ruling?.stamp && !!record?.stamp && ruling.stamp !== record.stamp && record.state !== 'done' && record.state !== 'merging';
           return { id: item.id, text: item.text, kind: item.kind, status: older ? ('unknown' as const) : (ruling?.status ?? null), why: older ? 'Its evidence is from older code: it is ruled on again at the next review.' : ruling?.status && ruling.status !== 'met' ? whyNotMet(ruling.reason) : null, evidence: older ? [] : (ruling?.evidence ?? []) };
         }),
-        evidence: record ? runtime.sliceRecords.evidence(root, slice.specPath).map((entry) => (entry.kind === 'review' && entry.result !== 'passed' ? { ...entry, text: whyNotMet(entry.text || null) } : entry)) : [],
-        revisions: record ? runtime.sliceRecords.revisions(root, slice.specPath) : [],
+        evidence: record ? (aux.evidence.get(slice.specPath) ?? []).map((entry) => (entry.kind === 'review' && entry.result !== 'passed' ? { ...entry, text: whyNotMet(entry.text || null) } : entry)) : [],
+        revisions: record ? (aux.revisions.get(slice.specPath) ?? []) : [],
         // (each done by the one rule: ticked in the plan, by its builder as it went, or the slice finished, `isFinished`)
         tasks: tasksDone(slice.spec?.tasks ?? [], { ticked, merged: isFinished(slice) }),
         // (done: its card, from the engine's one reading; the product is read once for the milestone)
-        delivered: record?.state === 'done' ? runtime.delivered(root, slice.specPath, { met: (slice.spec?.acceptance ?? []).filter((item) => ruled.get(item.id)?.status === 'met').length, total: slice.spec?.acceptance.length ?? 0 }, product()) : null,
+        // (its record, its summary and whether it was seen, already read for every slice)
+        delivered: read && record?.state === 'done' ? delivered(runtime, root, slice.specPath, { met: (slice.spec?.acceptance ?? []).filter((item) => ruled.get(item.id)?.status === 'met').length, total: slice.spec?.acceptance.length ?? 0 }, product(), { record: read.record, core: read.core, seen: aux.seen.has(read.record.id) }) : null,
         ...sliceLinks(slice.spec),
         report: report?.file ? { path: path.relative(root, report.file).replace(/\\/g, '/'), date: report.date, verdict: report.verdict, tries: report.rounds } : null,
         noTests: !!report && report.checkPassed === undefined,
@@ -148,10 +153,7 @@ export const milestoneView = (host: PlanHost, root: string, milestone: Loaded['r
         queued: host.queue.includes(slice.specPath),
         copyRunId: running?.runId ?? null,
         sessionId: running?.sessionId ?? null,
-        chatId: running?.sessionId ?? ((runId) => {
-          const chat = runId ? runtime.orchestration.getRun(runId)?.coordinatorSessionId : undefined;
-          return chat && runtime.journal.getSession(chat) ? chat : null;
-        })(record?.runId),
+        chatId: running?.sessionId ?? (record ? (aux.chats.get(slice.specPath) ?? null) : null),
       };
     }),
   };
@@ -170,15 +172,17 @@ export function viewActs(host: PlanHost) {
       if (!root) {
         return { title: 'Plan', hasRoadmap: false, hasProject: false, planning: null, milestones: [], total: 0, done: 0, parallel: false, limit: 1, check: null, problems: [] };
       }
-      const sliceRecordList = runtime.sliceRecords.list(root);
-      const { active, roadmap } = load(root, sliceRecordList);
-      const records = new Map(sliceRecordList.map((record) => [record.specPath, runtime.sliceRecords.view(record)]));
+      // (each slice's row and its summary are read once, for its record and its view)
+      const viewed = runtime.sliceRecords.viewed(root);
+      const { active, roadmap } = load(root, viewed.map((one) => one.record));
+      const records = new Map(viewed.map((one) => [one.record.specPath, one]));
       const core = runtime.newCore.view(root);
       const testCommand = runtime.testCommandOf(root);
       let productRead: ReturnType<Runtime['product']['view']> | undefined;
       let rulesRead: ReturnType<typeof projectRiskRules> | undefined;
       const shared: PlanShared = {
         records,
+        aux: runtime.sliceRecords.ofProject(root),
         core,
         testCommand,
         product: () => (productRead ??= runtime.product.view(root)),

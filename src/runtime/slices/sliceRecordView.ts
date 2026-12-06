@@ -6,10 +6,46 @@ import { workChat } from '../board/workChat';
 import type { RunLanding } from '../store/OrchestrationStore';
 import { markedLine, plain, STARTING_MS, type SliceRecordsHost } from './sliceRecordsTypes';
 
-/** A record as a screen shows it. */
-export function view(host: SliceRecordsHost, record: SliceRecord): SliceView {
+/** A record as a screen shows it; `known`: the new core's reading of it, when the caller has already made it. */
+export function view(host: SliceRecordsHost, record: SliceRecord, known?: { core: ReturnType<NonNullable<SliceRecordsHost['deps']['ofCore']>> }): SliceView {
   const tokens = record.runId ? host.tokens(record.runId) : undefined;
   const { store } = host.deps;
+  // (what its agent at work is doing this minute: the one rule, liveStep)
+  const live = record.runId && (record.state === 'building' || record.state === 'checking' || record.state === 'reviewing') ? liveStep({ store, journal: host.deps.journal }, record.runId) : null;
+  // (the chat to show for it: the one rule, workChat)
+  const chat = record.runId ? workChat({ store, journal: host.deps.journal }, record.runId) : null;
+  const pullRequest = record.runId && record.state !== 'done' ? host.deps.pullRequestOf?.(record.runId) : undefined;
+  // The new core: its line, its tries and what holds it are its summary's (one rule each, in core/sliceSummary.ts);
+  // asked first, so none of the old build's facts below are read for a slice of the pipeline's
+  const core = known ? known.core : host.deps.ofCore?.(record);
+  if (core) {
+    // (where it is, read from the same event list, at the same moment, as its line, its proof and how its checks stand
+    // (`core.review`): its chip, its steps and its checks never disagree, even before its record is written again)
+    const state = core.state;
+    const working = state === 'building' || state === 'checking' || state === 'reviewing' || state === 'merging';
+    const now = working ? live : null;
+    // (held for the baseline: the sentence a slice waiting to start has; stopped by the owner: its word says it all, as for any stopped slice)
+    const line = core.view.held?.kind === 'baseline' && core.waits ? core.waits : core.view.held?.kind === 'stopped' ? '' : (core.view.held?.text ?? core.view.line);
+    // (its pull request was closed without being merged: the owner's choice between building it again and dropping it)
+    const closed = pullRequest?.state === 'closed';
+    return {
+      ...record,
+      state,
+      ...(pullRequest ? { pullRequest: { number: pullRequest.number, url: pullRequest.url, state: pullRequest.state } } : {}),
+      live: now,
+      progress: working ? { stage: state, doing: core.view.held ? (core.view.held.kind === 'baseline' && core.waits ? core.waits : `${core.view.held.text} ${core.view.held.will}`.trim()) : now ?? (core.view.line || null), since: core.view.times.startedAt ?? record.updatedAt } : null,
+      workChat: chat,
+      detail: state === 'done' ? (record.mergeCommit ? `merged into ${record.mergedInto ?? 'your branch'} as ${record.mergeCommit}` : 'merged') : state === 'failed' ? '' : line,
+      tries: core.view.tries.builds ? { n: core.view.tries.builds, of: Math.max(core.view.tries.builds, 3) } : null,
+      // (held after its check was passed, its merge is what is tried again; held before, its build: the step it stopped at)
+      retry: state === 'failed' ? (!closed && core.approved ? 'merge' : 'build') : null,
+      sentBack: [],
+      failure: state === 'failed' ? { owner: closed ? 'closed' : core.view.held?.again === 'replan' ? 'replan' : core.view.held?.declined ? 'declined' : null, branch: null, again: closed ? 'Building it again starts from its plan as it stands now, and puts up a new pull request.' : core.view.held?.again === 'replan' ? 'Lead writes a new plan for it first, then it is built and checked again. You are not asked to judge the code.' : core.view.held?.declined ? 'Building it again gives it back to its builder, told that you have read what it said. Putting it back to Planned removes its copy; it waits to be built from its plan.' : 'Trying again carries on from where it is: nothing that is already done is done twice.', output: core.output, tried: (core.view.held?.tried ?? []).map((said) => ({ agent: 'Relay', said })) } : null,
+      core: core.view,
+      ...(tokens ? { tokens } : {}),
+    };
+  }
+  // The old build: where it is, read from its loop, its checks and its marks
   const loop = record.runId ? loopOf(host, record.runId) : undefined;
   const phase = (loop?.config.progress as { phase?: string } | undefined)?.phase;
   const check = record.runId ? store.listChecks(record.runId).at(-1) : undefined;
@@ -44,8 +80,6 @@ export function view(host: SliceRecordsHost, record: SliceRecord): SliceView {
             : '';
   // A slice that was merged and is being worked on again: said, so it is not read as the first build still going
   const followUp = !!record.mergeCommit && record.state !== 'done' && record.state !== 'failed';
-  // (what its agent at work is doing this minute: the one rule, liveStep)
-  const live = record.runId && (record.state === 'building' || record.state === 'checking' || record.state === 'reviewing') ? liveStep({ store, journal: host.deps.journal }, record.runId) : null;
   // (how it is going while it is at work: the one rule, sliceProgress)
   const saved = loop?.config.progress as { phase?: string; fixingSmall?: boolean } | undefined;
   const progress = record.runId
@@ -61,38 +95,6 @@ export function view(host: SliceRecordsHost, record: SliceRecord): SliceView {
         adding: store.landingOf(record.runId)?.state === 'adding' ? (store.landingOf(record.runId)?.text ?? null) : null,
       })
     : null;
-  // (the chat to show for it: the one rule, workChat)
-  const chat = record.runId ? workChat({ store, journal: host.deps.journal }, record.runId) : null;
-  const pullRequest = record.runId && record.state !== 'done' ? host.deps.pullRequestOf?.(record.runId) : undefined;
-  // The new core: its line, its tries and what holds it are its event list's (one rule each, in core/sliceLog.ts)
-  const core = host.deps.ofCore?.(record);
-  if (core) {
-    // (where it is, read from the same event list, at the same moment, as its line, its proof and how its checks stand
-    // (`core.review`): its chip, its steps and its checks never disagree, even before its record is written again)
-    const state = core.state;
-    const working = state === 'building' || state === 'checking' || state === 'reviewing' || state === 'merging';
-    const now = working ? live : null;
-    // (held for the baseline: the sentence a slice waiting to start has; stopped by the owner: its word says it all, as for any stopped slice)
-    const line = core.view.held?.kind === 'baseline' && core.waits ? core.waits : core.view.held?.kind === 'stopped' ? '' : (core.view.held?.text ?? core.view.line);
-    // (its pull request was closed without being merged: the owner's choice between building it again and dropping it)
-    const closed = pullRequest?.state === 'closed';
-    return {
-      ...record,
-      state,
-      ...(pullRequest ? { pullRequest: { number: pullRequest.number, url: pullRequest.url, state: pullRequest.state } } : {}),
-      live: now,
-      progress: working ? { stage: state, doing: core.view.held ? (core.view.held.kind === 'baseline' && core.waits ? core.waits : `${core.view.held.text} ${core.view.held.will}`.trim()) : now ?? (core.view.line || null), since: core.view.times.startedAt ?? record.updatedAt } : null,
-      workChat: chat,
-      detail: state === 'done' ? (record.mergeCommit ? `merged into ${record.mergedInto ?? 'your branch'} as ${record.mergeCommit}` : 'merged') : state === 'failed' ? '' : line,
-      tries: core.view.tries.builds ? { n: core.view.tries.builds, of: Math.max(core.view.tries.builds, 3) } : null,
-      // (held after its check was passed, its merge is what is tried again; held before, its build: the step it stopped at)
-      retry: state === 'failed' ? (!closed && core.approved ? 'merge' : 'build') : null,
-      sentBack: [],
-      failure: state === 'failed' ? { owner: closed ? 'closed' : core.view.held?.again === 'replan' ? 'replan' : core.view.held?.declined ? 'declined' : null, branch: null, again: closed ? 'Building it again starts from its plan as it stands now, and puts up a new pull request.' : core.view.held?.again === 'replan' ? 'Lead writes a new plan for it first, then it is built and checked again. You are not asked to judge the code.' : core.view.held?.declined ? 'Building it again gives it back to its builder, told that you have read what it said. Putting it back to Planned removes its copy; it waits to be built from its plan.' : 'Trying again carries on from where it is: nothing that is already done is done twice.', output: core.output, tried: (core.view.held?.tried ?? []).map((said) => ({ agent: 'Relay', said })) } : null,
-      core: core.view,
-      ...(tokens ? { tokens } : {}),
-    };
-  }
   return { ...record, ...(tokens ? { tokens } : {}), ...(pullRequest ? { pullRequest: { number: pullRequest.number, url: pullRequest.url, state: pullRequest.state } } : {}), live, progress, workChat: chat, detail: followUp ? `${detail && detail !== 'starting' ? `${detail} · ` : ''}a follow-up after it was merged as ${record.mergeCommit}` : detail, tries: loop ? { n: loop.round, of: loop.maxRounds } : null, retry: record.state === 'failed' ? ('build' as const) : null, sentBack: sentBackTimes, failure: record.state === 'failed' ? failureOf(host, record) : null, ...(loop?.config.noTests === true ? { notProven: true } : {}) };
 }
 

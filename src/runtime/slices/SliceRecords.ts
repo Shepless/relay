@@ -8,6 +8,11 @@ import { COLUMNS, norm, type Marked, type SliceRecordsDeps, type SliceRecordsHos
 import { view } from './sliceRecordView';
 
 export type { SliceRecordsDeps, SliceRecordsHost } from './sliceRecordsTypes';
+
+/** A row with the summary kept on it (`SliceLog.stored`), read together so the new core's reading needs no second look. */
+const WITH_CORE = `${COLUMNS}, core_state AS coreState, core_json AS coreJson, log_seq AS logSeq`;
+type Row = SliceRecord & { coreState: string | null; coreJson: string | null; logSeq: number };
+type Core = ReturnType<NonNullable<SliceRecordsDeps['ofCore']>>;
 export { failureOf, loopOf, sentBack, sentBackText, view, where, whyNotApproved, whyNotMerged } from './sliceRecordView';
 
 /**
@@ -63,13 +68,22 @@ export class SliceRecords implements SliceRecordsHost {
     this.soon = this.timer = this.stopListening = undefined;
   }
 
-  /** Projects live `slice_log` state onto a slice record so every reader sees the same state before `sync()` runs. */
-  private project(record: SliceRecord | undefined): SliceRecord | undefined {
-    if (!record?.runId) {
-      return record;
+  /**
+   * A stored row as every reader sees it: with where the new core says it is (`ofCore`), read from the summary that came
+   * with the row (`WITH_CORE`), so it is never read twice; that reading is given too, for its view.
+   */
+  private read(row: Row | undefined): { record: SliceRecord; core: Core } | undefined {
+    if (!row) {
+      return undefined;
     }
-    const core = this.deps.ofCore?.(record);
-    return core && (core.state !== record.state || core.reason !== record.reason) ? { ...record, state: core.state, reason: core.reason } : record;
+    const { coreState: _state, coreJson: _json, logSeq: _seq, ...record } = row;
+    const core = record.runId ? this.deps.ofCore?.(row) : undefined;
+    return { record: core && (core.state !== record.state || core.reason !== record.reason) ? { ...record, state: core.state, reason: core.reason } : record, core };
+  }
+
+  /** One stored row, read with its summary, as every reader sees it. */
+  private one(where: string, ...params: string[]): SliceRecord | undefined {
+    return this.read(this.deps.core.get<Row>(`SELECT ${WITH_CORE} FROM slices WHERE ${where}`, ...params))?.record;
   }
 
   /**
@@ -78,7 +92,7 @@ export class SliceRecords implements SliceRecordsHost {
    * it up again, and `forget`, which deletes it (`raw`).
    */
   get(project: string, specPath: string): SliceRecord | undefined {
-    return this.project(this.deps.core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE project = ? AND spec_path = ? AND run_id IS NOT NULL`, project, norm(specPath)));
+    return this.one('project = ? AND spec_path = ? AND run_id IS NOT NULL', project, norm(specPath));
   }
 
   /** A slice's stored row, put back to Planned or not: for `attach` and `forget` only. */
@@ -97,7 +111,16 @@ export class SliceRecords implements SliceRecordsHost {
 
   /** The project's slices that stand for a build: one put back to Planned (`putBack`) has none, and reads as Planned. */
   list(project: string): SliceRecord[] {
-    return this.deps.core.all<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE project = ? AND run_id IS NOT NULL ORDER BY created_at, rowid`, project).map((record) => this.project(record) as SliceRecord);
+    return this.rows(project).map((row) => row.record);
+  }
+
+  /** The project's slices that stand for a build, each with how a screen shows it: each row and its summary read once (the Roadmap). */
+  viewed(project: string): { record: SliceRecord; core: Core; view: SliceView }[] {
+    return this.rows(project).map(({ record, core }) => ({ record, core, view: view(this, record, { core }) }));
+  }
+
+  private rows(project: string): { record: SliceRecord; core: Core }[] {
+    return this.deps.core.all<Row>(`SELECT ${WITH_CORE} FROM slices WHERE project = ? AND run_id IS NOT NULL ORDER BY created_at, rowid`, project).map((row) => this.read(row) as { record: SliceRecord; core: Core });
   }
 
   putBack(sliceId: string): void {
@@ -105,7 +128,7 @@ export class SliceRecords implements SliceRecordsHost {
   }
 
   ofRun(runId: string): SliceRecord | undefined {
-    return this.project(this.deps.core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE run_id = ?`, runId));
+    return this.one('run_id = ?', runId);
   }
 
   history(project: string, specPath: string): SliceEvent[] {
@@ -127,8 +150,7 @@ export class SliceRecords implements SliceRecordsHost {
 
   /** The tasks of a slice's plan its builder has ticked as done, by their number in the plan's list. */
   tasksDone(project: string, specPath: string): number[] {
-    const record = this.get(project, specPath);
-    return record ? this.deps.core.all<{ n: number }>('SELECT n FROM slice_tasks WHERE slice_id = ? ORDER BY n', record.id).map((row) => row.n) : [];
+    return evidence.tasksDone(this, project, specPath);
   }
 
   taskDone(runId: string, n: number, by: string): boolean {
@@ -151,6 +173,18 @@ export class SliceRecords implements SliceRecordsHost {
     return evidence.revisions(this, project, specPath);
   }
 
+  /**
+   * The checks, ticked tasks, evidence, revisions and chat of every slice of a project that stands for a build, by its
+   * plan: one query each for them all (the Roadmap reads them at every look). The readers of one slice above are these,
+   * for it. Its chat: the chat of the agent in charge of its job, while that chat is kept. `seen`: the ids of those the
+   * owner has opened since they were done (`seenAt`).
+   */
+  ofProject(project: string): { checks: Map<string, SliceCheck[]>; tasksDone: Map<string, number[]>; evidence: Map<string, SliceEvidence[]>; revisions: Map<string, SliceRevision[]>; chats: Map<string, string>; seen: Set<string> } {
+    const seen = this.deps.core.all<{ id: string }>('SELECT d.slice_id AS id FROM delivered_seen d JOIN slices s ON s.id = d.slice_id WHERE s.project = ?', project);
+    const chats = this.deps.core.all<{ specPath: string; chat: string }>('SELECT s.spec_path AS specPath, r.coordinator_session_id AS chat FROM slices s JOIN runs r ON r.id = s.run_id JOIN sessions c ON c.id = r.coordinator_session_id WHERE s.project = ? AND s.run_id IS NOT NULL', project);
+    return { checks: evidence.checksOf(this, project), tasksDone: evidence.tasksDoneOf(this, project), evidence: evidence.evidenceOf(this, project), revisions: evidence.revisionsOf(this, project), chats: new Map(chats.map((row) => [row.specPath, row.chat])), seen: new Set(seen.map((row) => row.id)) };
+  }
+
   covered(runId: string, rows: { checkId: string; text: string; files: string[] }[], stamp: string): void {
     evidence.covered(this, runId, rows, stamp);
   }
@@ -162,7 +196,7 @@ export class SliceRecords implements SliceRecordsHost {
 
   /** A slice's record, by its id. */
   byId(sliceId: string): SliceRecord | undefined {
-    return this.project(this.deps.core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE id = ?`, sliceId));
+    return this.one('id = ?', sliceId);
   }
 
   clashed(runId: string, files: string[], settled: boolean): void {
@@ -203,7 +237,7 @@ export class SliceRecords implements SliceRecordsHost {
 
   /** The record of the slice a job is building, if it builds one. */
   forRun(runId: string): SliceRecord | undefined {
-    return this.project(this.deps.core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE run_id = ?`, runId));
+    return this.one('run_id = ?', runId);
   }
 
   /** Whether the slice's job was cut off by a restart (and not picked up again). */

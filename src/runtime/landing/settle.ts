@@ -1,7 +1,7 @@
 import type { Run } from '../../shared/contracts/orchestration';
 import type { SliceRecord, SliceState, SliceView } from '../../shared/contracts/slices';
 import { heldToBuild } from '../../shared/core';
-import { summaryOf, timesAt } from '../core/sliceSummary';
+import { summaryOf, timesAt, type SliceSummary } from '../core/sliceSummary';
 import type { RuntimeHost } from '../runtimeHost';
 
 /** The agent that built a job's work (the builder of its last build, check and review). */
@@ -13,13 +13,23 @@ export function builderOf(rt: RuntimeHost, runId: string): string | undefined {
   return typeof loop?.config.builder === 'string' ? loop.config.builder : rt.pipeline.builderOf(runId);
 }
 
-/** A slice of the new core as its record and its view show it: every part read from its event list (core/sliceLog.ts). */
-export function coreOf(rt: RuntimeHost, record: SliceRecord): { state: SliceState; reason: string | null; view: NonNullable<SliceView['core']>; output: string | null; approved: boolean } | undefined {
-  // (asked for every slice at every look: only one with a list is the pipeline's)
-  if (!rt.pipeline?.owns(record.id)) {
+/** What is kept on a slice's row of where it stands (`SliceLog.stored`). */
+export type StoredCore = NonNullable<ReturnType<RuntimeHost['pipeline']['log']['stored']>>;
+
+/**
+ * A slice of the new core as its record and its view show it: read from the summary kept on its row (`SliceLog.add`
+ * writes it with each event), with only the parts that depend on the clock worked out now. Its event list is replayed
+ * only for a row with a history and no summary written (one still Planned, which `summaryOf` does not show either).
+ */
+export function coreOf(rt: RuntimeHost, record: SliceRecord & Partial<StoredCore>): { state: SliceState; reason: string | null; view: NonNullable<SliceView['core']>; output: string | null; approved: boolean } | undefined {
+  // (asked for every slice at every look: only one with a history is the pipeline's, and its row says so. A record
+  // read with its summary (`SliceRecords.list`) carries it, and its row is not read again)
+  const stored = record.logSeq !== undefined ? (record as StoredCore) : rt.pipeline?.log.stored(record.id);
+  // (one put back to Planned has a history and no summary, as `summaryOf` has it: nothing to replay)
+  if (!stored || stored.logSeq === 0 || stored.coreState === 'planned') {
     return undefined;
   }
-  const summary = summaryOf(rt.pipeline.log.of(record.id));
+  const summary = stored.coreJson ? (JSON.parse(stored.coreJson) as SliceSummary) : summaryOf(rt.pipeline.log.of(record.id));
   if (!summary) {
     return undefined;
   }

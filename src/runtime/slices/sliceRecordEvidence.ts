@@ -1,5 +1,5 @@
 import type { SliceCheck, SliceEvent, SliceEvidence, SliceRecord, SliceRevision } from '../../shared/contracts/slices';
-import type { SliceRecordsHost } from './sliceRecordsTypes';
+import { norm, type SliceRecordsHost } from './sliceRecordsTypes';
 import { loopOf } from './sliceRecordView';
 
 /** What happened to a slice and when, oldest first. */
@@ -10,11 +10,39 @@ export function history(host: SliceRecordsHost, project: string, specPath: strin
     : [];
 }
 
+/**
+ * The rows of one table about a project's slices that stand for a build, by each slice's plan: one query for them all
+ * (the Roadmap reads every slice's at each look), or for the one slice named. `columns` are of the table, as `t`.
+ */
+function bySlice<T>(host: SliceRecordsHost, table: string, columns: string, order: string, project: string, specPath?: string): Map<string, (T & { sliceStamp: string | null })[]> {
+  const one = specPath === undefined ? '' : ' AND s.spec_path = ?';
+  const rows = host.deps.core.all<T & { specPath: string; sliceStamp: string | null }>(`SELECT s.spec_path AS specPath, s.stamp AS sliceStamp, ${columns} FROM ${table} t JOIN slices s ON s.id = t.slice_id WHERE s.project = ? AND s.run_id IS NOT NULL${one} ORDER BY s.spec_path, ${order}`, project, ...(specPath === undefined ? [] : [norm(specPath)]));
+  const of = new Map<string, (T & { sliceStamp: string | null })[]>();
+  for (const { specPath: plan, ...row } of rows) {
+    of.set(plan, [...(of.get(plan) ?? []), row as unknown as T & { sliceStamp: string | null }]);
+  }
+  return of;
+}
+
+/** Where each check of a project's slices stands, as last ruled, in the order of its plan: by the slice's plan. */
+export function checksOf(host: SliceRecordsHost, project: string, specPath?: string): Map<string, SliceCheck[]> {
+  const rows = bySlice<Omit<SliceCheck, 'evidence'> & { evidence: string }>(host, 'slice_checks', 't.check_id AS checkId, t.n, t.status, t.reason, t.evidence, t.spec, t.ruled_by AS ruledBy, t.ruled_at AS ruledAt, t.stamp', 't.n', project, specPath);
+  return new Map([...rows].map(([plan, list]) => [plan, list.map(({ sliceStamp: _, ...row }) => ({ ...row, evidence: JSON.parse(row.evidence) as string[] }))]));
+}
+
 /** Where each check of a slice stands, as last ruled, in the order of its plan. */
 export function checks(host: SliceRecordsHost, project: string, specPath: string): SliceCheck[] {
-  const record = host.get(project, specPath);
-  const rows = record ? host.deps.core.all<Omit<SliceCheck, 'evidence'> & { evidence: string }>('SELECT check_id AS checkId, n, status, reason, evidence, spec, ruled_by AS ruledBy, ruled_at AS ruledAt, stamp FROM slice_checks WHERE slice_id = ? ORDER BY n', record.id) : [];
-  return rows.map((row) => ({ ...row, evidence: JSON.parse(row.evidence) as string[] }));
+  return checksOf(host, project, specPath).get(norm(specPath)) ?? [];
+}
+
+/** The tasks of each of a project's slices' plans its builder has ticked as done, by their number: by the slice's plan. */
+export function tasksDoneOf(host: SliceRecordsHost, project: string, specPath?: string): Map<string, number[]> {
+  return new Map([...bySlice<{ n: number }>(host, 'slice_tasks', 't.n', 't.n', project, specPath)].map(([plan, list]) => [plan, list.map((row) => row.n)]));
+}
+
+/** The tasks of a slice's plan its builder has ticked as done, by their number in the plan's list. */
+export function tasksDone(host: SliceRecordsHost, project: string, specPath: string): number[] {
+  return tasksDoneOf(host, project, specPath).get(norm(specPath)) ?? [];
 }
 
 /** The owner opened a done slice: its dot on Home clears, for good. False when it is not done. */
@@ -82,26 +110,27 @@ export function ruled(host: SliceRecordsHost, runId: string, ruling: { spec: str
   core.emit({ table: 'slices', op: 'update', id: record.id, runId });
 }
 
+/** What shows each check of a project's slices is met, oldest first: by the slice's plan. */
+export function evidenceOf(host: SliceRecordsHost, project: string, specPath?: string): Map<string, SliceEvidence[]> {
+  const rows = bySlice<Omit<SliceEvidence, 'files' | 'current'> & { files: string; phase: string }>(host, 'slice_evidence', 't.id, t.check_id AS checkId, t.kind, t.result, t.text, t.files, t.stamp, t.phase, t.recorded_by AS by, t.at', 't.id', project, specPath);
+  // (a test run made while it was being merged is on the code as merged: it counts as now)
+  return new Map([...rows].map(([plan, list]) => [plan, list.map(({ phase, sliceStamp, ...row }) => ({ ...row, files: JSON.parse(row.files) as string[], current: phase === 'merging' || (!!row.stamp && row.stamp === sliceStamp) }))]));
+}
+
 /** The evidence recorded for a slice, oldest first: each says whether it is on the code the slice is at now. */
 export function evidence(host: SliceRecordsHost, project: string, specPath: string): SliceEvidence[] {
-  const record = host.get(project, specPath);
-  const rows = record
-    ? host.deps.core.all<Omit<SliceEvidence, 'files' | 'current'> & { files: string; phase: string }>('SELECT id, check_id AS checkId, kind, result, text, files, stamp, phase, recorded_by AS by, at FROM slice_evidence WHERE slice_id = ? ORDER BY id', record.id)
-    : [];
-  // (a test run made while it was being merged is on the code as merged: it counts as now)
-  return rows.map(({ phase, ...row }) => ({ ...row, files: JSON.parse(row.files) as string[], current: phase === 'merging' || (!!row.stamp && row.stamp === record?.stamp) }));
+  return evidenceOf(host, project, specPath).get(norm(specPath)) ?? [];
+}
+
+/** Each of a project's slices' revisions, oldest first: by the slice's plan. */
+export function revisionsOf(host: SliceRecordsHost, project: string, specPath?: string): Map<string, SliceRevision[]> {
+  const rows = bySlice<{ n: number; commit: string | null; at: number; met: number; total: number; outcome: 'approved' | 'changes' | null; outcomeAt: number | null; outcomeText: string | null }>(host, 'slice_revisions', 't.n, t.commit_id AS "commit", t.at, t.met, t.total, t.outcome, t.outcome_at AS outcomeAt, t.outcome_text AS outcomeText', 't.n', project, specPath);
+  return new Map([...rows].map(([plan, list]) => [plan, list.map(({ sliceStamp: _, ...row }, index) => ({ ...row, current: index === list.length - 1 }))]));
 }
 
 /** A slice's revisions, oldest first: the code put up at one commit each time its build was approved. */
 export function revisions(host: SliceRecordsHost, project: string, specPath: string): SliceRevision[] {
-  const record = host.get(project, specPath);
-  const rows = record
-    ? host.deps.core.all<{ n: number; commit: string | null; at: number; met: number; total: number; outcome: 'approved' | 'changes' | null; outcomeAt: number | null; outcomeText: string | null }>(
-        'SELECT n, commit_id AS "commit", at, met, total, outcome, outcome_at AS outcomeAt, outcome_text AS outcomeText FROM slice_revisions WHERE slice_id = ? ORDER BY n',
-        record.id,
-      )
-    : [];
-  return rows.map((row, index) => ({ ...row, current: index === rows.length - 1 }));
+  return revisionsOf(host, project, specPath).get(norm(specPath)) ?? [];
 }
 
 /** The revision the latest approved build-and-review of a slice put up, if it has put one up. */
