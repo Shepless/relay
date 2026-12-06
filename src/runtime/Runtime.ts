@@ -1,5 +1,4 @@
 import { MAIN_TARGET, type ProductView } from '../shared/contracts/product';
-import { TOUCHED_NOTICE, type Touch } from '../shared/touched';
 import { Activity } from './activity';
 import { diskReader, Health, pidAlive } from './health/Health';
 import { inside, profileEnv, profileRootOf } from './browser/agentBrowser';
@@ -15,7 +14,6 @@ import { validate } from '../shared/validate';
 import { JournalStore } from './store/JournalStore';
 import { MilestoneTags } from './slices/MilestoneTags';
 import { ProjectChats } from './sessions/ProjectChats';
-import { chatHistory } from './sessions/history';
 import { ProjectState } from './store/ProjectState';
 import { OrchestrationStore } from './store/OrchestrationStore';
 import { StoreCore, ok, refuse, silentLog, type Outcome } from './store/StoreCore';
@@ -36,8 +34,8 @@ import { PlanRows } from './plan/PlanRows';
 import { moveToRemote, type UpToDate } from './core/update';
 import { Pipeline } from './core/pipeline';
 import { activityOfLog, approvedOf, flakyNote, heldOf, nowSaid, progressOf, proofOf as coreProofOf, reviewOf, shownAs, stateOf, timesOf, triesOf } from './core/sliceLog';
-import { heldToBuild, outsideSaid, putRightSaid } from '../shared/core';
-import { resolveProjectCheck, withCheckCommand } from './checks/projectCheck';
+import { heldToBuild } from '../shared/core';
+import { resolveProjectCheck } from './checks/projectCheck';
 import { Receipts } from './receipts/Receipts';
 import type { Run } from '../shared/contracts/orchestration';
 import { SliceRuns } from './slices/SliceRuns';
@@ -67,7 +65,7 @@ import { Worktrees } from './worktrees/Worktrees';
 import type { Worktree } from '../shared/contracts/worktrees';
 import { ToolServer } from './mcp/ToolServer';
 import { Orchestrator } from './orchestration/Orchestrator';
-import { callTool, describeTools, type ToolContext } from './orchestration/tools';
+import type { ToolContext } from './orchestration/tools';
 import { workerPreamble } from './orchestration/workerPreamble';
 import { NodeGitRunner, type GitRunner } from './git/Git';
 import { GitActivity } from './git/GitActivity';
@@ -79,7 +77,7 @@ import { limitedOf, stoppedByLimit } from './usage/stopped';
 import { Releases } from './release/Releases';
 import { PullRequests } from './release/PullRequests';
 import { remoteOf } from './release/recipe';
-import { findCheckAsk, checkFoundIn, commitLineOf } from './replyParsing';
+import { checkFoundIn, commitLineOf } from './replyParsing';
 import { chatRequests } from './requests/chatRequests';
 import { sessionRequests } from './requests/sessionRequests';
 import { sliceRequests } from './requests/sliceRequests';
@@ -89,6 +87,9 @@ import { sessionDeps, processBrowsers, processHome } from './wiring/sessions';
 import { newCoreDeps, usageDeps } from './wiring/usage';
 import { milestonesDeps, worktreeHooks } from './wiring/milestones';
 import { productRefreshDeps, leaveProduct, answerListeners } from './wiring/product';
+import { orchestratorDeps, findCheck, sliceRecordsDeps, pullRequestsDeps, releasesDeps } from './wiring/slices';
+import { pipelineDeps, fullRunsDeps, sliceRunsDeps } from './wiring/pipeline';
+import { toolContext, toolServerHandlers } from './wiring/tools';
 import { isOutcome, type RuntimeDeps, type RecoveryReport, type SharedReading, type LandResult, type Handlers } from './runtimeTypes';
 
 export { checkFoundIn, commitLineOf };
@@ -253,7 +254,7 @@ export class Runtime {
   readonly trials = new Map<string, { command: string; args: string[]; env?: Record<string, string> }>();
   readonly core: StoreCore;
   /** What a slice's plan says of how it is built (the host's reading of it). */
-  private readonly slicePlanOf: RuntimeDeps['slicePlan'];
+  readonly slicePlanOf: RuntimeDeps['slicePlan'];
   /** Small things remembered for this project between runs (the app's replacement for VS Code's workspace state). */
   readonly projectState: ProjectState;
   /** Each milestone's short tag, given once and kept. */
@@ -281,7 +282,7 @@ export class Runtime {
   held = false;
   /** Looks at every project's milestones for a release to prepare (set by `start`). */
   private releaseAll: () => void = () => undefined;
-  private readonly gitRunner: GitRunner;
+  readonly gitRunner: GitRunner;
   readonly lookCopies: LookCopies;
   /** A spec's acceptance items, when the host can read them. */
   private readonly acceptanceItems: NonNullable<RuntimeDeps['acceptance']>['items'] | undefined;
@@ -377,419 +378,26 @@ export class Runtime {
     }
     const folders = new RunFolders({ worktrees: this.worktrees, store: this.orchestration, journal: this.journal, sessions: this.sessions, consents: this.consents, log, milestones: () => this.milestones, prepared: (run, folder) => this.revertIfAsked(run, folder) });
     answerListeners(this);
-    this.orchestrator = new Orchestrator({
-      journal: this.journal,
-      store: this.orchestration,
-      sessions: this.sessions,
-      processes: this.processes,
-      log,
-      agents: () => deps.agents?.() ?? [],
-      folderFor: (input) => folders.folderFor(input),
-      worktrees: this.worktrees,
-      limits: deps.limits,
-      knowledgeForTask: deps.knowledgeForTask,
-      questions: this.sliceQuestions,
-      titleOf: (specPath) => {
-        // (the slice's own project: where its record is kept)
-        const project = this.core.get<{ project: string }>('SELECT project FROM slices WHERE spec_path = ? ORDER BY updated_at DESC LIMIT 1', specPath)?.project;
-        return project ? deps.slicePlan?.(project, specPath)?.title : undefined;
-      },
-    });
+    this.orchestrator = new Orchestrator(orchestratorDeps(this, deps, { log, folders }));
     const gitRunner = deps.git ?? new NodeGitRunner();
     this.checks = new Checks({ store: this.orchestration, changes: this.changes, commands: this.commands, consents: this.consents, sessions: this.sessions, log });
-    // A project's test command that could not even start here: an agent reads the project and says what its developers
-    // run, and what a copy needs linked to run it. Relay keeps both in the project's `.relay/` (committed by itself)
     // (on the new core the test command is the recipe's, and a command run in a copy is given the copy's own ports)
     this.checks.recipe = { test: (project) => this.newCore.testCommand(project), env: (cwd, project) => this.newCore.envFor(cwd, project) };
     // (each run's whole output, beside the project's store; where nothing says, in the system's temporary folder)
     this.checks.outputDir = (project) => (deps.backupsOf ? nodePath.join(nodePath.dirname(deps.backupsOf(project)), 'test-output') : nodePath.join(os.tmpdir(), 'relay-test-output', createHash('sha1').update(project).digest('hex').slice(0, 12)));
-    this.checks.findCheck = async ({ project, command, output }) => {
-      const said = await this.askAside(deps, project, findCheckAsk(command, output, this.worktrees?.settingsOf(project).link ?? []));
-      const found = said === undefined ? undefined : checkFoundIn(said);
-      if (!found) {
-        return undefined;
-      }
-      const rulesFile = nodePath.join(recordsRoot(project), 'rules.md');
-      const settingsFile = nodePath.join(recordsRoot(project), 'worktrees.json');
-      const before = (file: string) => {
-        try {
-          return fs.readFileSync(file, 'utf8');
-        } catch {
-          return undefined;
-        }
-      };
-      const rules = before(rulesFile);
-      const settings = before(settingsFile);
-      await fs.promises.mkdir(nodePath.dirname(rulesFile), { recursive: true });
-      await fs.promises.writeFile(rulesFile, withCheckCommand(rules ?? '', found.command));
-      const linked = (await this.worktrees?.addLinks(project, found.link)) ?? [];
-      this.core.log.info('check.command_found', { project, was: command, now: found.command, linked: linked.join(', ') });
-      void this.worktrees?.keepRelay(project).catch(() => false);
-      const undo = async () => {
-        for (const [file, text] of [[rulesFile, rules], [settingsFile, settings]] as const) {
-          await (text === undefined ? fs.promises.rm(file, { force: true }) : fs.promises.writeFile(file, text));
-        }
-        this.core.log.info('check.command_undone', { project, was: found.command });
-        void this.worktrees?.keepRelay(project).catch(() => false);
-      };
-      return { command: found.command, undo };
-    };
+    this.checks.findCheck = findCheck(this, deps);
     this.receipts = new Receipts({ store: this.orchestration, journal: this.journal, worktrees: this.worktrees, changes: this.changes, git: gitRunner, clock, log, stalePacks: deps.stalePacks });
     this.upkeep = new Upkeep({ journal: this.journal, sessions: this.sessions, changes: this.changes, worktrees: this.worktrees, log, agents: () => deps.agents?.() ?? [], host: deps.knowledgeUpkeep, guarded: (sessionId) => this.guarded(sessionId), sealed: (folder) => this.newCore.on(folder), retryMs: deps.timing?.upkeepRetryMs });
-    this.sliceRecords = new SliceRecords({
-      core: this.core,
-      store: this.orchestration,
-      journal: this.journal,
-      log,
-      pullRequestOf: (runId) => this.pullRequests.of(runId),
-      holdsWork: (runId) => this.holdsWork(runId),
-      chatBusy: (sessionId) => this.chatBusy(sessionId),
-      headOf: async (runId) => {
-        const run = this.orchestration.getRun(runId);
-        const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
-        const head = worktree?.state === 'ready' ? await this.gitRunner.run(worktree.path, ['rev-parse', '--short', 'HEAD']) : undefined;
-        return head?.code === 0 ? head.stdout.trim() : undefined;
-      },
-      ended: (record) => void this.sliceEnded(record).catch(() => log.warn('slice.result_failed', { sliceId: record.id })),
-      ofCore: (record) => this.coreOf(record),
-      // (a slice stopped, put back to Planned or merged: what its job asked the owner is withdrawn everywhere)
-      questionsEnd: (record, why) => this.withdrawSliceQuestions(record.specPath, why),
-      supersede: (project, specPath, keepRunId) => {
-        // An earlier build of the slice, never merged: the merged one replaces it
-        const runs = this.orchestration.listRuns();
-        for (const run of runs.filter((candidate) => candidate.id !== keepRunId && candidate.specPath?.replace(/\\/g, '/') === specPath && candidate.worktreeId && this.orchestration.landedAt(candidate.id) === null && this.journal.getSession(candidate.coordinatorSessionId)?.cwd === project)) {
-          // (once: it is asked from every record's change and every sync, and a removal under way is not begun again)
-          const copy = run.worktreeId as string;
-          if (this.holdsWork(run.id) && !this.activity.busy(run.id) && !this.superseding.has(copy)) {
-            this.superseding.add(copy);
-            void this.worktrees
-              ?.remove(copy, { discard: true, superseded: true })
-              .catch(() => undefined)
-              .finally(() => this.superseding.delete(copy));
-          }
-        }
-        // (and what an earlier job's chat said of its failure is cleared: the slice is merged now)
-        this.retireSliceResults(project, specPath, keepRunId, 'merged', runs);
-      },
-    });
+    this.sliceRecords = new SliceRecords(sliceRecordsDeps(this, { log }));
     this.pullRequestMode = (project) => deps.pullRequestMode?.(project) === true;
-    this.pullRequests = new PullRequests({
-      core: this.core,
-      git: gitRunner,
-      log,
-      exec: deps.exec,
-      copyOf: (runId) => {
-        const run = this.orchestration.getRun(runId);
-        const record = this.sliceRecords.ofRun(runId);
-        const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
-        return record && worktree?.state === 'ready' ? { path: worktree.path, branch: worktree.branch, project: record.project, specPath: record.specPath } : undefined;
-      },
-      describe: (runId) => {
-        const record = this.sliceRecords.ofRun(runId);
-        const plan = record ? this.slicePlanOf?.(record.project, record.specPath) : undefined;
-        const ruled = record ? this.sliceRecords.checks(record.project, record.specPath) : [];
-        const said = (this.orchestration.listTasks(runId).filter((task) => task.role === 'build' && typeof (task.result as { doesNow?: unknown } | null)?.doesNow === 'string').at(-1)?.result as { doesNow?: string } | undefined)?.doesNow;
-        return {
-          title: plan?.title ?? (record ? nodePath.posix.basename(record.specPath).replace(/\.md$/i, '') : 'A slice'),
-          asked: plan?.outcome ?? null,
-          doesNow: record?.doesNow ?? said ?? null,
-          proof: (record && this.pipeline.owns(record.id) ? coreProofOf(this.pipeline.log.of(record.id)) : proofOf(this.orchestration, runId, { met: ruled.filter((check) => check.status === 'met').length, total: ruled.length })) || null,
-          files: [...this.fileChanges.reasons(runId)].map(([path, reason]) => ({ path, why: reason.why })),
-        };
-      },
-      failed: (runId, text) => {
-        this.orchestration.setLanding(runId, { state: 'blocked', files: [], text });
-        this.sliceRecords.sync();
-      },
-      // (a slice of the new core: its pipeline is told, and says what its pull request came to in its own event list)
-      closed: (runId) => (this.sliceRecords.sync(), this.pipeline.look(runId)),
-      bringIn: (runId) => (this.pipeline.ownsRun(runId) ? this.pipeline.advance(this.sliceRecords.ofRun(runId)?.id as string) : Promise.resolve()),
-    });
-    this.releases = new Releases({
-      core: this.core,
-      state: this.projectState,
-      git: gitRunner,
-      commands: this.commands,
-      log,
-      roadmap: (project) => deps.roadmapFor?.(project),
-      tagOf: (project, ids) => this.milestoneTags.of(project, ids),
-      slice: (project, specPath) => {
-        const milestone = deps.roadmapFor?.(project)?.find((candidate) => candidate.slices.includes(specPath));
-        const record = this.sliceRecords.get(project, specPath);
-        // (merged: its record says done; one finished before slices had records, when its roadmap has it ticked)
-        if (record ? record.state !== 'done' : !milestone?.ticked?.includes(specPath)) {
-          return undefined;
-        }
-        const plan = this.slicePlanOf?.(project, specPath);
-        return { title: milestone?.titles?.[specPath] ?? plan?.title ?? nodePath.posix.basename(specPath).replace(/\.md$/i, ''), doesNow: record?.doesNow ?? null, reverts: !!plan?.reverts, follows: !!plan?.follows };
-      },
-      byItself: (project) => deps.releaseByItself?.(project) === true,
-      ask: (project, text) => this.askAside(deps, project, text),
-      // (said afterwards, as a note of Relay's in the project's chat: it asks nothing)
-      said: (project, id, text) => {
-        if (this.projectChats.post(project, { id, text, actions: [] })) {
-          this.projectChats.settle(project, id, { state: 'done' });
-        }
-      },
-    });
-    this.pipeline = new Pipeline({
-      core: this.core,
-      store: this.orchestration,
-      journal: this.journal,
-      orchestrator: this.orchestrator,
-      sessions: this.sessions,
-      checks: this.checks,
-      changes: this.changes,
-      git: gitRunner,
-      worktrees: this.worktrees,
-      newCore: this.newCore,
-      log,
-      agents: () => deps.agents?.() ?? [],
-      slice: (sliceId) => this.sliceRecords.byId(sliceId),
-      attach: (run) => this.sliceRecords.attach(run),
-      sync: () => this.sliceRecords.sync(),
-      land: (runId) => this.landOrPutUp(runId),
-      folderNotes: (runId, since) =>
-        this.git
-          .forRun(runId)
-          .filter((action) => action.at >= since && (action.kind === 'outside_changes' || action.kind === 'outside_left' || action.kind === 'folder_put_right'))
-          .sort((a, b) => a.at - b.at)
-          // (the sentences Relay's notes in the project's chat say them with: `outsideSaid`, `putRightSaid`)
-          .map((action) => (action.kind === 'outside_changes' ? outsideSaid({ files: (action.detail ?? '').split('\n').filter(Boolean), commit: action.ref }) : action.kind === 'folder_put_right' ? putRightSaid(action) : `${action.text}.`)),
-      usageOut: (sessionId) => this.limitStops().some((stop) => stop.sessions.includes(sessionId)),
-      saidDoesNow: (sliceId, text) => this.sliceRecords.saidDoesNow(sliceId, text),
-      putBack: (sliceId) => this.sliceRecords.putBack(sliceId),
-      tiered: (runId, tier) => void this.sliceRecords.tiered(runId, tier),
-      planOf: (cwd, specPath) => deps.slicePlan?.(cwd, specPath),
-      riskRules: deps.riskRules,
-      requiredReviewersFor: deps.requiredReviewersFor,
-      routeFor: deps.routeFor && ((agentName, need) => deps.routeFor?.(agentName, need)),
-      fallbackFor: (session, tried) => {
-        const next = deps.nextRouteFor?.(session, tried);
-        if (!next || next.room === false) {
-          return undefined;
-        }
-        const { sameTool: _same, room: _room, ...route } = next;
-        return route;
-      },
-      timing: deps.timing?.pipeline,
-      testSlots: deps.testSlots,
-      nameOf: (runId) => this.sliceName(runId),
-    });
+    this.pullRequests = new PullRequests(pullRequestsDeps(this, deps, { log, gitRunner }));
+    this.releases = new Releases(releasesDeps(this, deps, { log, gitRunner }));
+    this.pipeline = new Pipeline(pipelineDeps(this, deps, { log, gitRunner }));
     this.activity.core = (runId) => this.pipeline.atWork(runId);
-    this.fullRuns = new FullRuns({
-      core: this.core,
-      commands: this.commands,
-      consents: this.consents,
-      state: this.projectState,
-      log,
-      budgetMinutes: (project) => deps.fullRunBudget?.(project) ?? 3,
-      busy: (project) => this.sliceRecords.list(project).some((record) => ['building', 'checking', 'reviewing', 'merging'].includes(record.state)),
-      sliceState: (project, specPath) => this.sliceRecords.get(project, specPath)?.state,
-    });
-    this.slices = new SliceRuns({
-      store: this.orchestration,
-      sessions: this.sessions,
-      orchestrator: this.orchestrator,
-      agents: () => deps.agents?.() ?? [],
-      log,
-      keptCopy: (worktreeId) => this.worktrees?.get(worktreeId)?.state === 'ready',
-      handOver: (worktreeId, runId) => this.worktrees?.handOver(worktreeId, runId),
-      // (the slice's life is the six-state pipeline)
-      pipeline: (caller, input) => this.pipeline.begin(caller, { runId: input.runId, title: input.title, spec: input.spec, builder: input.builder, reviewers: input.reviewers, lanes: input.lanes, specPath: input.specPath }),
-      planOf: (cwd, specPath) => deps.slicePlan?.(cwd, specPath),
-      // (no baseline, no builds: the new core's rule 4)
-      held: (cwd, specPath) => this.newCore.holds(cwd, specPath),
-    });
-    /** The project a session belongs to: the checkout its worktree came from, else its own folder. */
-    const projectOf = (session: Session): string => (session.worktreeId ? this.worktrees?.get(session.worktreeId)?.repoRoot : undefined) ?? session.cwd ?? process.cwd();
-    const maxDepth = deps.limits?.maxDepth ?? 2;
-    this.tools = {
-      orchestrator: this.orchestrator,
-      session: (id) => this.journal.getSession(id),
-      relay: () => this.relayActions,
-      readOnly: (session) => {
-        if (session.runner?.lookOnly) {
-          return true;
-        }
-        const wanted = deps.settingsFor?.(session);
-        return !session.runner?.mayChange && (this.newCore.looksOnly(session) || wanted?.access === 'read' || (wanted?.access === undefined && wanted?.readOnly === true));
-      },
-      // (the agent in charge, the team's default agent, in a chat of its own: the one given what changes how the
-      // project runs and is built, its settings, and the owner's go; never a helper, nor an agent only asked to look)
-      leads: (session) => session.dispatchId === null && !session.runner?.lookOnly && (deps.agents?.() ?? []).some((agent) => agent.name === session.agentName && agent.isDefault === true),
-      knowledge: (session) => deps.knowledgeFor?.(session) ?? [],
-      propose: (caller, input) => {
-        const session = this.journal.getSession(caller);
-        const proposal = this.orchestration.createProposal({ ...input, agent: session?.agentName ?? 'An agent', sessionId: session?.id ?? null });
-        log.info('knowledge.proposed', { sessionId: caller, kind: input.kind });
-        // Added to the project's knowledge at once, not asked about: the owner removes what they do not want from the
-        // Knowledge screen. Only one that could not be written is kept as a suggestion to deal with there.
-        if (deps.applyProposal) {
-          void deps
-            .applyProposal(proposal)
-            .then((problem) => (problem ? log.warn('knowledge.proposal_not_added', { proposalId: proposal.id }) : void this.orchestration.resolveProposal(proposal.id, 'accepted')))
-            .catch(() => log.warn('knowledge.proposal_not_added', { proposalId: proposal.id }));
-        }
-        return ok({ proposalId: proposal.id, next: 'Noted in the project\'s knowledge. Carry on with your task.' });
-      },
-      // (an agent's own chat, read back: what was said in it before it was started fresh)
-      history: (caller, input) => (this.journal.getSession(caller) ? ok(chatHistory(this.journal.listItems(caller), input) as unknown as Record<string, unknown>) : refuse('not_found', 'this chat is no longer here')),
-      recordDelivery: (sessionId, pack) => this.orchestration.recordKnowledgeDelivery({ sessionId, packName: pack.name, packHash: pack.hash, characters: pack.text.length }),
-      procedures: {
-        // A builder ticks a task of its slice's plan as it finishes it
-        taskDone: (caller, input) => {
-          const runId = this.orchestrator.runOfWorker(caller);
-          const record = runId ? this.sliceRecords.ofRun(runId) : undefined;
-          if (!runId || !record) {
-            return refuse('conflict', 'your task is not part of a roadmap slice, so it has no plan to tick');
-          }
-          const tasks = deps.acceptance?.tasks?.({ root: record.project, specPath: record.specPath }) ?? [];
-          if (input.task > tasks.length) {
-            return refuse('not_found', tasks.length ? `the plan lists ${tasks.length} task${tasks.length === 1 ? '' : 's'}; there is no task ${input.task}` : 'the plan lists no tasks');
-          }
-          this.sliceRecords.taskDone(runId, input.task, this.journal.getSession(caller)?.agentName ?? '');
-          return ok({ next: 'Ticked. Carry on.' });
-        },
-        // A quick question to another agent: it looks and answers, held to read only; the answer comes back as mail
-        consult: (caller, input) => {
-          const session = this.journal.getSession(caller);
-          if (!session) {
-            return refuse('not_found', `session ${caller} does not exist`);
-          }
-          // (an agent that was itself only asked a question answers it: it does not pass the question on, so questions cannot go round in circles)
-          if (session.runner?.lookOnly) {
-            return refuse('conflict', 'you were asked a question and can only answer it; say in your answer what you could not find out');
-          }
-          const allowed = this.orchestrator.mayGive(caller, input.agent);
-          if (!allowed.ok) {
-            return allowed;
-          }
-          // A short job of its own, so nothing it leaves behind (an unanswered question) gets in the way of the asker's real job
-          const created = this.orchestrator.runCreate(caller, { objective: `A question for ${input.agent}` });
-          if (!created.ok) {
-            return created;
-          }
-          const run = this.orchestration.getRun(created.value.runId as string) as NonNullable<ReturnType<OrchestrationStore['getRun']>>;
-          const started = this.orchestrator.startTask(run, {
-            title: `Question from ${session.agentName}`,
-            spec: [`${session.agentName} asks you a question. Look at whatever you need to answer it well. Do not change any file and do not start any work: only answer.`, input.question, 'Put your answer in the summary of your report (report_done).'].join('\n\n'),
-            role: 'other',
-            agent: input.agent,
-            lookOnly: true,
-            // (where the asker is working, with its files as they are now: not a fresh copy of the last commit)
-            worktree: 'current',
-          });
-          if (!started.ok) {
-            this.orchestration.setRunState(run.id, 'stopped');
-            return started;
-          }
-          this.answerConsult(run.id, input.agent, started.value.ended);
-          log.info('consult.started', { runId: run.id, taskId: started.value.taskId });
-          return ok({ taskId: started.value.taskId, next: `${input.agent} is looking into it. The answer arrives as a message; carry on with what does not depend on it, or end your turn.` });
-        },
-        check: (caller, input) => {
-          const run = this.orchestration.getRun(input.runId);
-          if (!run || run.coordinatorSessionId !== caller) {
-            return refuse('conflict', `run ${input.runId} is not a run of yours`);
-          }
-          const worktree = run.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
-          const cwd = worktree?.state === 'ready' ? worktree.path : (this.journal.getSession(caller)?.cwd ?? process.cwd());
-          this.checkAndTell(run, cwd, caller, worktree?.repoRoot);
-          return ok({ runId: run.id, state: 'started', next: 'The check runs on its own. End your turn; the result arrives as a message.' });
-        },
-        roadmapStatus: (caller) => {
-          const session = this.journal.getSession(caller);
-          return session ? ok({ roadmap: roadmapOf(projectOf(session)) ?? 'This project has no roadmap.' }) : refuse('not_found', 'unknown session');
-        },
-        writeReport: (caller, input) => {
-          const session = this.journal.getSession(caller);
-          if (!session) {
-            return refuse('not_found', 'unknown session');
-          }
-          const dir = nodePath.join(recordsRoot(projectOf(session)), 'reports');
-          const name = `${new Date(clock.now()).toISOString().slice(0, 10)}-${input.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'report'}`;
-          fs.mkdirSync(dir, { recursive: true });
-          for (let n = 1; n < 100; n++) {
-            const file = nodePath.join(dir, `${name}${n === 1 ? '' : `-${n}`}.md`);
-            try {
-              // Created, never replaced: an earlier report of the same name stays as it is
-              fs.writeFileSync(file, `---\ntitle: ${JSON.stringify(input.title)}\ndate: ${new Date(clock.now()).toISOString().slice(0, 10)}\nkind: report\nauthor: ${JSON.stringify(session.agentName)}\n---\n\n${input.content}\n`, { flag: 'wx' });
-              return ok({ path: file });
-            } catch (error) {
-              if ((error as { code?: string }).code !== 'EEXIST') {
-                return refuse('conflict', 'the report could not be written');
-              }
-            }
-          }
-          return refuse('conflict', 'the report could not be written');
-        },
-        // A design to look at before a build (stage 2, owner's choice 2026-11-28): kept in Relay's records for the
-        // project, never in the project, so asking for one changes nothing there
-        saveDesign: (caller, input) => {
-          const session = this.journal.getSession(caller);
-          if (!session) {
-            return refuse('not_found', 'unknown session');
-          }
-          const folder = input.feature.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'design';
-          const dir = nodePath.join(recordsRoot(projectOf(session)), 'design', folder);
-          try {
-            fs.mkdirSync(dir, { recursive: true });
-            const paths = input.files.map((file) => {
-              const where = nodePath.join(dir, nodePath.basename(file.name));
-              fs.writeFileSync(where, file.text);
-              return where;
-            });
-            return ok({ paths, next: 'Give these paths in your report, so they can be shown to the user.' });
-          } catch {
-            return refuse('conflict', 'the design could not be saved');
-          }
-        },
-      },
-      // What a call that went through touched, kept with the caller's reply under way: one notice for each turn,
-      // added to as the calls go through (the links under the reply, `linksOf` in src/shared/touched.ts)
-      touched: (caller, touches) => {
-        const turn = this.journal.runningTurn(caller);
-        if (!turn) {
-          return;
-        }
-        const itemId = `${TOUCHED_NOTICE}:${turn.id}`;
-        const before = this.journal.getItem(caller, itemId);
-        const kept = Array.isArray(before?.payload.touched) ? (before.payload.touched as Touch[]) : [];
-        this.journal.streamItem({ sessionId: caller, itemId, turnId: turn.id, kind: 'notice', payload: { noticeKind: TOUCHED_NOTICE, touched: [...kept, ...touches] } });
-      },
-      newCore: (session) => this.newCore.on(projectOf(session)),
-      buildsSlice: (session) => {
-        // (on the new core nothing is built by hand: the pipeline gives every build and every check itself)
-        if (this.newCore.on(projectOf(session))) {
-          return false;
-        }
-        // (it, or a chat it works for, is in charge of a slice's job that is under way: not one that ended, nor one
-        // a spec's sign-off made, which never builds)
-        const jobs = this.orchestration.listRuns().filter((run) => run.specPath && run.state === 'active');
-        for (let current: Session | undefined = session; current; current = current.parentSessionId ? this.journal.getSession(current.parentSessionId) : undefined) {
-          if (jobs.some((run) => run.coordinatorSessionId === current?.id)) {
-            return true;
-          }
-        }
-        return false;
-      },
-      mayCoordinate: (session) => {
-        let depth = 0;
-        for (let current: Session | undefined = session; current?.parentSessionId; current = this.journal.getSession(current.parentSessionId)) {
-          depth++;
-        }
-        return depth < maxDepth;
-      },
-    };
-    this.toolServer = new ToolServer(
-      {
-        list: (caller) => describeTools(this.tools, caller),
-        call: (caller, name, args) => callTool(this.tools, caller, name, args),
-        hello: (caller, pid) => void (this.journal.getSession(caller) && this.processes.record(pid, caller)),
-      },
-      log,
-    );
+    this.fullRuns = new FullRuns(fullRunsDeps(this, deps, { log }));
+    this.slices = new SliceRuns(sliceRunsDeps(this, deps, { log }));
+    this.tools = toolContext(this, deps, { log, clock, roadmapOf });
+    this.toolServer = new ToolServer(toolServerHandlers(this), log);
 
     const parts = requestParts(this, projectUploadsDir);
     this.handlers = {
@@ -874,7 +482,7 @@ export class Runtime {
    * short job is closed. The job is the asker's own, so the answer reaches it even when this was
    * set up again after a restart.
    */
-  private answerConsult(runId: string, agent: string, ended: Promise<TaskEvent>): void {
+  answerConsult(runId: string, agent: string, ended: Promise<TaskEvent>): void {
     void ended.then((event) => {
       const current = this.orchestration.getRun(runId);
       if (!current || current.state !== 'active') {
@@ -1002,7 +610,7 @@ export class Runtime {
   }
 
   /** A job's slice as every list names it ("M2 11"; "Side 08"): its milestone's tag and its number. Undefined for a job that is no slice's. */
-  private sliceName(runId: string): string | undefined {
+  sliceName(runId: string): string | undefined {
     const record = this.sliceRecords.ofRun(runId);
     const parts = /(?:^|\/)milestones\/([^/]+)\/(\d{1,3})[^/]*$/.exec(record?.specPath ?? '');
     if (!record || !parts) {
@@ -1055,7 +663,7 @@ export class Runtime {
    * and committed by Relay as its own file.
    */
   /** Runs the project check on a job's files as they are, and tells the chat that asked how it went, as a message. */
-  private checkAndTell(run: Run, cwd: string, caller: string, project: string | undefined, about = '', then?: () => void): void {
+  checkAndTell(run: Run, cwd: string, caller: string, project: string | undefined, about = '', then?: () => void): void {
     void this.checks
       .run({ runId: run.id, cwd, askSessionId: caller, project })
       .then((outcome) => {
@@ -1197,7 +805,7 @@ export class Runtime {
     return [...(taken ? [taken] : []), ...activityOfLog(events, kept)];
   }
 
-  private async sliceEnded(record: SliceRecord): Promise<void> {
+  async sliceEnded(record: SliceRecord): Promise<void> {
     if (record.state !== 'done' && record.state !== 'failed') {
       return;
     }
@@ -1279,7 +887,7 @@ export class Runtime {
    * it no longer stands (docs/how-relay-works.md, "No stale state"): the slice was built again and merged, marked done,
    * or failed again in a later job, whose own line says so. It stays, quiet, saying what became of it. Each job once.
    */
-  private retireSliceResults(project: string, specPath: string, keepRunId: string, how: 'merged' | 'marked' | 'again', runs = this.orchestration.listRuns()): void {
+  retireSliceResults(project: string, specPath: string, keepRunId: string, how: 'merged' | 'marked' | 'again', runs = this.orchestration.listRuns()): void {
     const commit = how === 'merged' ? this.sliceRecords.ofRun(keepRunId)?.mergeCommit : undefined;
     const later = how === 'merged' ? `built again later and merged${commit ? ` as ${commit}` : ''}` : how === 'marked' ? 'later marked done' : 'built again later';
     for (const run of runs.filter((candidate) => candidate.id !== keepRunId && !this.resultsRetired.has(candidate.id) && candidate.specPath?.replace(/\\/g, '/') === specPath && this.journal.getSession(candidate.coordinatorSessionId)?.cwd === project)) {
@@ -1308,7 +916,7 @@ export class Runtime {
   }
 
   /** A slice of the new core as its record and its view show it: every part read from its event list (core/sliceLog.ts). */
-  private coreOf(record: SliceRecord): { state: SliceState; reason: string | null; view: NonNullable<SliceView['core']>; output: string | null; approved: boolean } | undefined {
+  coreOf(record: SliceRecord): { state: SliceState; reason: string | null; view: NonNullable<SliceView['core']>; output: string | null; approved: boolean } | undefined {
     // (asked for every slice at every look: only one with a list is the pipeline's)
     if (!this.pipeline?.owns(record.id)) {
       return undefined;
@@ -1580,7 +1188,7 @@ export class Runtime {
   }
 
   /** The copies of earlier builds being removed now, superseded by a merged build of the same slice: each removed once. */
-  private readonly superseding = new Set<string>();
+  readonly superseding = new Set<string>();
 
   /** How many times an agent is asked to fix failing tests on work about to be merged before the owner is. */
   private static readonly FIX_TRIES = 2;
@@ -1894,7 +1502,7 @@ export class Runtime {
    * told: `pr_open` while it is open, `pr_closed` when it was closed without being merged, the merge's own result
    * once it was merged on the remote (`landFromRemote`), and `blocked` with why when it could not be put up.
    */
-  private async landOrPutUp(runId: string): Promise<LandResult | { state: 'pr_open' | 'pr_closed'; files: string[]; text: string; number: number | null; url: string | null }> {
+  async landOrPutUp(runId: string): Promise<LandResult | { state: 'pr_open' | 'pr_closed'; files: string[]; text: string; number: number | null; url: string | null }> {
     const record = this.sliceRecords.ofRun(runId);
     let put = this.pullRequests.of(runId);
     if (!put && record && this.pullRequestMode(record.project)) {

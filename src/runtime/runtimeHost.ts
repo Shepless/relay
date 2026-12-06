@@ -36,6 +36,12 @@ import type { JournalStore } from './store/JournalStore';
 import type { OrchestrationStore } from './store/OrchestrationStore';
 import type { Outcome, StoreCore } from './store/StoreCore';
 import type { UsageService } from './usage/UsageService';
+import type { GitRunner } from './git/Git';
+import type { MilestoneTags } from './slices/MilestoneTags';
+import type { TaskEvent } from './orchestration/Orchestrator';
+import type { RelayActions } from './orchestration/relayActions';
+import type { ToolContext } from './orchestration/tools';
+import type { SliceRecord, SliceState, SliceView } from '../shared/contracts/slices';
 
 /** The members of `Runtime` its request groups (`requests/`) and its constructor's wiring (`wiring/`) reach. */
 export interface RuntimeHost {
@@ -107,4 +113,20 @@ export interface RuntimeHost {
   settleClash(input: { run: Run; worktreeId: string; agent: string; what: string; files: string[]; whileMerging?: boolean }): Promise<boolean>;
   repair(input: { run: Run; agent: string; what: string; command: string; output: string; whileMerging?: boolean }): Promise<string | null>;
   prepareCopy(repoRoot: string, copy: string, checkoutMs?: number): Promise<{ missing: string } | undefined>;
+  readonly tools: ToolContext;
+  readonly relayActions: RelayActions | undefined;
+  readonly gitRunner: GitRunner;
+  readonly slicePlanOf: RuntimeDeps['slicePlan'];
+  readonly milestoneTags: MilestoneTags;
+  readonly superseding: Set<string>;
+  holdsWork(runId: string): boolean;
+  chatBusy(sessionId: string): boolean;
+  sliceEnded(record: SliceRecord): Promise<void>;
+  coreOf(record: SliceRecord): { state: SliceState; reason: string | null; view: NonNullable<SliceView['core']>; output: string | null; approved: boolean } | undefined;
+  withdrawSliceQuestions(specPath: string, why: string): number;
+  retireSliceResults(project: string, specPath: string, keepRunId: string, how: 'merged' | 'marked' | 'again', runs?: Run[]): void;
+  landOrPutUp(runId: string): Promise<LandResult | { state: 'pr_open' | 'pr_closed'; files: string[]; text: string; number: number | null; url: string | null }>;
+  sliceName(runId: string): string | undefined;
+  answerConsult(runId: string, agent: string, ended: Promise<TaskEvent>): void;
+  checkAndTell(run: Run, cwd: string, caller: string, project: string | undefined, about?: string, then?: () => void): void;
 }
