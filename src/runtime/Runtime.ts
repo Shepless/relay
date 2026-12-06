@@ -1,14 +1,11 @@
-import { MAIN_TARGET, type ProductView } from '../shared/contracts/product';
+import type { ProductView } from '../shared/contracts/product';
 import { Activity } from './activity';
 import { diskReader, Health, pidAlive } from './health/Health';
-import { profileEnv, profileRootOf } from './browser/agentBrowser';
 import type { TaskEvent } from './orchestration/Orchestrator';
 import type { RelayActions } from './orchestration/relayActions';
 import { Upkeep } from './knowledge/Upkeep';
 import { deleteInternalChats } from './store/deleteChat';
-import { DISPATCH_TRANSITIONS, isTerminal } from './store/transitions';
 import { pruneLeftovers } from './changes/leftovers';
-import { titleFrom } from '../shared/title';
 import { runtimeRequests, type ChangeEvent, type StreamDelta, type RuntimeRequestName, type RuntimeResponse, type RuntimeResult } from '../shared/contracts/runtimeApi';
 import { validate } from '../shared/validate';
 import { JournalStore } from './store/JournalStore';
@@ -16,16 +13,14 @@ import { MilestoneTags } from './slices/MilestoneTags';
 import { ProjectChats } from './sessions/ProjectChats';
 import { ProjectState } from './store/ProjectState';
 import { OrchestrationStore } from './store/OrchestrationStore';
-import { StoreCore, ok, refuse, silentLog, type Outcome } from './store/StoreCore';
+import { StoreCore, silentLog, type Outcome } from './store/StoreCore';
 import { ProcessRegistry, type ReconcileReport } from './processes/ProcessRegistry';
 import { homedSpawner, NodeProcessInspector, NodeProcessSpawner } from './processes/ProcessSpawner';
 import { SessionManager } from './sessions/SessionManager';
-import { riskOf, type RiskRules, type Tier } from './review/risk';
+import type { RiskRules, Tier } from './review/risk';
 import { Changes } from './changes/Changes';
 import { ShellCommandRunner, type CommandRunner } from './commands/CommandRunner';
 import { Consents } from './store/Consents';
-import { settledChat } from './board/dashboard';
-import { DISMISS } from '../shared/needs';
 import { Checks } from './checks/Checks';
 import { NewCore } from './core/NewCore';
 import { lookCopiesOf, type LookCopies } from './core/lookCopy';
@@ -33,7 +28,6 @@ import { PlanRows } from './plan/PlanRows';
 import { Pipeline } from './core/pipeline';
 import { approvedOf, heldOf, nowSaid, progressOf, proofOf as coreProofOf, reviewOf, shownAs, stateOf, timesOf, triesOf } from './core/sliceLog';
 import { heldToBuild } from '../shared/core';
-import { resolveProjectCheck } from './checks/projectCheck';
 import { Receipts } from './receipts/Receipts';
 import type { Run } from '../shared/contracts/orchestration';
 import { SliceRuns } from './slices/SliceRuns';
@@ -42,7 +36,6 @@ import { SliceRecords } from './slices/SliceRecords';
 import { SliceQuestions } from './slices/SliceQuestions';
 import { FileChanges } from './slices/FileChanges';
 import type { ActivityEntry, SliceDelivered, SliceRecord, SliceState, SliceView } from '../shared/contracts/slices';
-import { proofOf } from './board/delivered';
 import { Milestones } from './slices/Milestones';
 import { ProductRuns } from './product/ProductRuns';
 import { ProductRefresh } from './product/ProductRefresh';
@@ -51,10 +44,8 @@ import { UsageService } from './usage/UsageService';
 import { RunFolders } from './worktrees/RunFolders';
 import { createHash } from 'node:crypto';
 import * as os from 'node:os';
-import * as fs from 'node:fs';
 import * as nodePath from 'node:path';
 import { Blobs } from './store/Blobs';
-import { movePayloads, reclaimSpace, sweepBlobs } from './store/payloadMove';
 import { Worktrees } from './worktrees/Worktrees';
 import { ToolServer } from './mcp/ToolServer';
 import { Orchestrator } from './orchestration/Orchestrator';
@@ -80,12 +71,15 @@ import { productRefreshDeps, leaveProduct, answerListeners } from './wiring/prod
 import { orchestratorDeps, findCheck, sliceRecordsDeps, pullRequestsDeps, releasesDeps } from './wiring/slices';
 import { pipelineDeps, fullRunsDeps, sliceRunsDeps } from './wiring/pipeline';
 import { toolContext, toolServerHandlers } from './wiring/tools';
-import { checkAndTell, checkFor, coreActivity, retireSliceResults, revertIfAsked, settleIfJobEnded, sliceEnded, sliceEndedWhy } from './sliceEnd';
+import { checkAndTell, checkFor, coreActivity, retireSliceResults, revertIfAsked, sliceEnded } from './sliceEnd';
 import { carryOnAfterLimit, carryOnWhenLimitsReset, limitStops, reachedResetAt, readUsage, readUsageWhenQuiet, rememberLimitReset } from './limitCarryOn';
 import { accounts, offered, offeredAt, takeReading } from './readings';
 import { start, copyOnlyOf, ownsChat, inOthersCopy, inOwnCopy } from './start';
 import { liftQuiet } from './restart';
 import { shutdown, freeze, close } from './stopping';
+import { relayTouched, keepRelayFolder, closeFinishedJobs, bringInJobCopies, trimIdle, warmChats, retired, removeLeftoverCopies, tidyPayloads, chatBusy } from './housekeeping';
+import { answerConsult, rewatchConsults, endSliceQuestions, settleChat, dismissNeed, withdrawStaleQuestions, withdrawOrphanCards } from './openQuestions';
+import { agentEnv, delivered, testCommandOf, plannedCheck } from './coreFacts';
 import { isOutcome, type RuntimeDeps, type RecoveryReport, type SharedReading, type LandResult, type Handlers } from './runtimeTypes';
 
 export { checkFoundIn, commitLineOf };
@@ -129,74 +123,22 @@ export class Runtime {
   }
 
   /** Where agents' profile roots are made, when there is such a place (`RuntimeDeps.profilesHome`). */
-  private profilesHome: string | undefined;
+  profilesHome: string | undefined;
 
-  /**
-   * THE environment every agent is started with, whatever its AI tool: its own command's, then its own profile root
-   * (`profileEnv`, a folder made for it, by which the browsers it starts are ended with it), then, in a copy of a
-   * project, the copy's own `docker compose` names.
-   */
   agentEnv(session: { id: string; cwd?: string | null }, own: Record<string, string> | undefined): Record<string, string> {
-    if (this.profilesHome) {
-      try {
-        fs.mkdirSync(profileRootOf(this.profilesHome, session.id), { recursive: true });
-      } catch {
-        // (the variable alone still finds what it starts)
-      }
-    }
-    return {
-      ...(own ?? {}),
-      ...(this.profilesHome ? profileEnv(this.profilesHome, session.id) : {}),
-      ...(this.newCore.isCopy(session.cwd) ? this.newCore.agentEnv(session.cwd) : {}),
-    };
+    return agentEnv(this, session, own);
   }
 
-  /**
-   * A done slice as the owner is shown it (Part E, the done card and Home's Done row): what it does now (its builder's
-   * sentence), its proof (`proofOf`, the one rule), where it is ("Live in your running product" while the product runs
-   * from the project, else "In your project"), whether the owner has opened it since, and the backup of their data
-   * made just before it was added (B.3a), which Revert offers to put back. Null when it is not done.
-   */
   delivered(project: string, specPath: string, checks: { met: number; total: number }, product: Pick<ProductView, 'run' | 'backups'>): SliceDelivered | null {
-    const record = this.sliceRecords.get(project, specPath);
-    if (!record || record.state !== 'done') {
-      return null;
-    }
-    const run = record.runId ? this.orchestration.getRun(record.runId) : undefined;
-    // The backup Relay took as it added this slice's work. A slice of the pipeline's has its id on its event list,
-    // written as it was taken (`Pipeline.backedUp`); one built before has only its job's words to be found by
-    const owned = this.pipeline.owns(record.id);
-    const kept = owned ? this.pipeline.backupOf(record.id) : undefined;
-    const title = owned ? undefined : run?.objective.split('\n')[0].slice(0, 120);
-    const backup = kept ? (product.backups ?? []).find((one) => one.id === kept.id) : title ? (product.backups ?? []).find((one) => one.why === `before "${title}" reaches the product` && one.at <= (record.mergedAt ?? record.updatedAt)) : undefined;
-    return {
-      doesNow: record.doesNow ?? null,
-      // (a slice of the pipeline's: the proof its event list gives, the one rule for it; never the old tables, where it has nothing)
-      proof: owned ? coreProofOf(this.pipeline.log.of(record.id)) : run ? proofOf(this.orchestration, run.id, checks) : '',
-      where: product.run?.state === 'running' && product.run.target === MAIN_TARGET ? 'Live in your running product' : 'In your project',
-      seen: this.sliceRecords.seenAt(record.id) !== null,
-      restore: backup ? { id: backup.id, at: backup.at } : null,
-    };
+    return delivered(this, project, specPath, checks, product);
   }
 
-  /**
-   * The command a project's builds are tested with, or undefined when it has none Relay knows of. On the new core,
-   * once its baseline has run, it is the recipe's (what Relay itself ran and saw pass: tiktok's is `make test`,
-   * which nothing else finds); otherwise the one found as before (`resolveProjectCheck`). Asked wherever something
-   * is said or decided from whether the project has tests, so the two never disagree.
-   */
   testCommandOf(project: string): string | undefined {
-    const proved = this.newCore.testCommand(project);
-    return proved !== undefined ? (proved === 'none' ? undefined : proved) : (resolveProjectCheck(project).command ?? undefined);
+    return testCommandOf(this, project);
   }
 
-  /**
-   * How big a check a slice will get, before it is built: `riskOf` (the one rule) from its plan's lanes, read as the
-   * review loop reads them before a build. Its build decides it again from the change; the slice's record keeps that.
-   */
   plannedCheck(project: string, lanes: string[], reviewers: string[]): Tier {
-    const rules = { ...this.riskRulesOf(project), noTests: !this.testCommandOf(project), namedReviewers: reviewers.length };
-    return riskOf({ files: lanes.map((path) => ({ path })), planned: true }, rules).tier;
+    return plannedCheck(this, project, lanes, reviewers);
   }
   /** A milestone's release, the last step of the pipeline (rule 7): prepared when its last slice is merged. */
   readonly releases: Releases;
@@ -241,7 +183,7 @@ export class Runtime {
   roadmapText: ((project: string) => string | undefined) | undefined;
   readonly toolServer: ToolServer;
   readonly carryOn: boolean;
-  private readonly riskRulesOf: (project: string) => RiskRules;
+  readonly riskRulesOf: (project: string) => RiskRules;
   readonly signedIn = new Map<string, { label: string | null; email: string | null; plan: string | null }>();
   /** What each AI tool offers, as read in another project, and when (newer than this project's own reading wins). */
   readonly offeredElsewhere = new Map<string, { options: unknown[]; at: number }>();
@@ -266,7 +208,7 @@ export class Runtime {
   /** The kinds of AI tool the team's agents run on. */
   readonly runnerKinds: () => string[];
   private readonly recordsHome: string | undefined;
-  private readonly storeQuietMs: number;
+  readonly storeQuietMs: number;
   stopping = false;
   /** When each usage limit that stopped work was last seen to start again, by AI tool (`carryOnWhenLimitsReset`). */
   readonly limitsSeen = new Map<string, number>();
@@ -473,38 +415,12 @@ export class Runtime {
   }
 
 
-  /**
-   * When a consulted agent answers (or cannot), the one who asked is told, and the question's own
-   * short job is closed. The job is the asker's own, so the answer reaches it even when this was
-   * set up again after a restart.
-   */
   answerConsult(runId: string, agent: string, ended: Promise<TaskEvent>): void {
-    void ended.then((event) => {
-      const current = this.orchestration.getRun(runId);
-      if (!current || current.state !== 'active') {
-        return;
-      }
-      this.orchestrator.notifyCoordinator(current, current.coordinatorSessionId, { subject: `${agent} answered your question`, body: event.kind === 'reported' ? event.summary : `${agent} did not answer (${event.reason.replace(/_/g, ' ')}).`, payload: { consult: true } });
-      this.orchestration.setRunState(runId, event.kind === 'reported' ? 'completed' : 'stopped');
-    });
+    answerConsult(this, runId, agent, ended);
   }
 
-  /** After a restart: questions that were still being answered are watched again, so their answers still arrive and their jobs close. */
   rewatchConsults(): void {
-    for (const run of this.orchestration.listRuns().filter((candidate) => candidate.state === 'active' && candidate.objective.startsWith('A question for '))) {
-      const task = this.orchestration.listTasks(run.id).find((candidate) => candidate.title.startsWith('Question from '));
-      const dispatch = task ? this.orchestration.listDispatches(task.id).at(-1) : undefined;
-      if (!task || !dispatch) {
-        this.orchestration.setRunState(run.id, 'stopped');
-        continue;
-      }
-      if (task.state === 'completed') {
-        // (answered while nothing watched: the answer already went to the asker as mail)
-        this.orchestration.setRunState(run.id, 'completed');
-        continue;
-      }
-      this.answerConsult(run.id, dispatch.agentName, task.state === 'failed' ? Promise.resolve({ kind: 'ended', reason: String(task.result?.reason ?? 'failed') }) : this.orchestrator.observe(task.id));
-    }
+    rewatchConsults(this);
   }
 
   /** Jobs are added to a project one at a time: each is combined with what the one before it added. The merge lock. */
@@ -832,46 +748,12 @@ export class Runtime {
   readonly openProjects: () => string[];
   relaySoon: NodeJS.Timeout | undefined;
 
-  /** Something changed in a project's `.relay/`: it is kept committed a moment after things settle. */
   relayTouched(): void {
-    clearTimeout(this.relaySoon);
-    this.relaySoon = setTimeout(() => ((this.relaySoon = undefined), void this.keepRelayFolder().catch(() => undefined)), 3000);
-    this.relaySoon.unref?.();
+    relayTouched(this);
   }
 
-  /**
-   * Relay's folder is kept in one place (see `Worktrees.keepRelay` and `relayFrom`): what was changed in it in a
-   * job's copy goes to the project's own once nothing is at work in that job, and each project's is then committed
-   * by itself. Not while work is being merged into a project, and not while a chat is at work in its folder (what
-   * it writes is half written): it is done a moment after, when things move again.
-   */
   async keepRelayFolder(): Promise<void> {
-    // (never in a store of another Relay home's: its projects and copies are that Relay's to commit in)
-    if (!this.worktrees || this.sessions.closing || this.othersStore) {
-      return;
-    }
-    const projects = new Set([...this.core.all<{ project: string }>('SELECT DISTINCT project FROM slices').map((row) => row.project), ...this.openProjects()]);
-    for (const worktree of this.worktrees.list()) {
-      // (and never in another Relay's copy, whatever store records it)
-      if (worktree.state !== 'ready' || !this.worktrees.ours(worktree)) {
-        continue;
-      }
-      projects.add(worktree.repoRoot);
-      const run = worktree.runId ? this.orchestration.getRun(worktree.runId) : undefined;
-      if (run && (this.activity.busy(run.id) || this.chatBusy(run.coordinatorSessionId))) {
-        continue;
-      }
-      await this.worktrees.relayFrom(worktree.id).catch(() => undefined);
-    }
-    for (const project of projects) {
-      if (this.orchestrator.landing.size || this.milestones.list(project).some((milestone) => milestone.state === 'merging')) {
-        continue;
-      }
-      if (this.journal.listSessions().some((session) => session.cwd === project && (session.state === 'working' || session.state === 'starting'))) {
-        continue;
-      }
-      await this.worktrees.keepRelay(project).catch(() => false);
-    }
+    return keepRelayFolder(this);
   }
 
   /** A job's own copy of the project still holds its work (it has not been added, or thrown away). */
@@ -880,94 +762,12 @@ export class Runtime {
     return !!run?.worktreeId && this.worktrees?.get(run.worktreeId)?.state === 'ready';
   }
 
-  /**
-   * Jobs that are over, closed: in a chat marked done (one chat, or every one when none is named), with
-   * nothing at work in them and no work in their own copy still to add. A job whose work was added is
-   * closed when that happens (see land).
-   */
   closeFinishedJobs(sessionId?: string): number {
-    let closed = 0;
-    for (const run of this.orchestration.listRuns().filter((candidate) => candidate.state === 'active' && (!sessionId || candidate.coordinatorSessionId === sessionId))) {
-      const chat = this.journal.getSession(run.coordinatorSessionId);
-      if (chat?.doneAt && !this.activity.busy(run.id) && !this.holdsWork(run.id) && this.orchestration.setRunState(run.id, 'completed').ok) {
-        closed++;
-      }
-    }
-    if (closed) {
-      this.core.log.info('runs.closed_finished', { closed });
-    }
-    return closed;
+    return closeFinishedJobs(this, sessionId);
   }
 
-  /**
-   * Work an older version left in the copy of a plain chat's job, from before everything that changes the project
-   * was a slice (docs/plans/relay-app.md, B.5). Each such copy that holds work not in the project becomes a slice in
-   * Side Requests, "Bring in: …", a plan for the owner to agree and build like any other: its work is committed on
-   * its branch, and the branch is kept (removing the copy would delete it, so the copy stays until the slice has
-   * brought it in; Library › Git then tidies it). A copy holding nothing is removed. Either way its job is closed,
-   * and a copy brought in is remembered, so nothing is done twice: safe to run at every start. `addSlice` saves the
-   * slice as an agent's `slice_save` does (the host's; the engine does not write plans), and says why it could not.
-   */
   async bringInJobCopies(addSlice: (repoRoot: string, slice: { title: string; plan: string }) => Promise<{ specPath: string } | { problem: string }>): Promise<number> {
-    if (!this.worktrees) {
-      return 0;
-    }
-    let made = 0;
-    // (only this home's copies: another Relay's, in a store copied from it, are never touched)
-    for (const copy of this.worktrees.list().filter((candidate) => this.worktrees?.ours(candidate))) {
-      const run = copy.runId ? this.orchestration.getRun(copy.runId) : undefined;
-      if (copy.state !== 'ready' || copy.kind === 'milestone' || !run || run.specPath || this.orchestration.landedAt(run.id) !== null || this.projectState.get(`broughtIn:${copy.id}`)) {
-        continue;
-      }
-      // (a job still at work, carried on after the restart, is left for a later start)
-      if (this.activity.busy(run.id) || this.chatBusy(run.coordinatorSessionId)) {
-        continue;
-      }
-      const close = () => run.state === 'active' && this.orchestration.setRunState(run.id, 'completed');
-      const left = await this.worktrees.unmerged(copy.id);
-      if (!left) {
-        continue;
-      }
-      if (!left.commits && !left.files.length) {
-        if ((await this.worktrees.remove(copy.id, { byItself: true }).catch(() => undefined))?.ok) {
-          close();
-          this.core.log.info('run.job_copy_removed', { runId: run.id, worktreeId: copy.id });
-        }
-        continue;
-      }
-      const asked = titleFrom(run.objective, 200);
-      // (what it holds uncommitted goes on its branch, so the branch is the whole of its work)
-      if (left.files.length && !(await this.worktrees.commit(copy.id, asked)).ok) {
-        this.core.log.warn('run.job_copy_not_brought_in', { runId: run.id, worktreeId: copy.id, problem: 'its work could not be committed on its branch' });
-        continue;
-      }
-      const saved = await addSlice(copy.repoRoot, {
-        title: `Bring in: ${titleFrom(run.objective, 70)}`,
-        plan: [
-          '## Outcome',
-          '',
-          `The work of the earlier chat job "${asked}", kept on the branch \`${copy.branch}\`, is in the project.`,
-          '',
-          '## Acceptance',
-          '',
-          "- [ ] The project's tests pass with this change (proof: tests)",
-          '',
-          '## Tasks',
-          '',
-          `- [ ] Merge the branch \`${copy.branch}\` into this slice's copy and settle any clash; change nothing else.`,
-        ].join('\n'),
-      }).catch((error: unknown) => ({ problem: error instanceof Error ? error.message : String(error) }));
-      if ('problem' in saved) {
-        // (tried again at the next start)
-        this.core.log.warn('run.job_copy_not_brought_in', { runId: run.id, worktreeId: copy.id, problem: saved.problem });
-        continue;
-      }
-      this.projectState.set(`broughtIn:${copy.id}`, { specPath: saved.specPath, branch: copy.branch });
-      close();
-      made++;
-      this.core.log.info('run.job_copy_brought_in', { runId: run.id, worktreeId: copy.id, branch: copy.branch, specPath: saved.specPath });
-    }
-    return made;
+    return bringInJobCopies(this, addSlice);
   }
 
   /** The copies of earlier builds being removed now, superseded by a merged build of the same slice: each removed once. */
@@ -1084,49 +884,12 @@ export class Runtime {
     return readUsage(this);
   }
 
-  /**
-   * Closes idle chats to free their AI tools' memory: which, by the one rule in `sessions/idle.ts`. Never a chat in
-   * the middle of work: one in charge of a job that is still open (its helpers report to it), or a helper still on
-   * its task. A helper whose job is over is closed. Called every minute by the app's engine.
-   */
   async trimIdle(policy: { keep?: number; maxIdleMs?: number } = {}): Promise<string[]> {
-    const active = this.orchestration.listRuns().filter((run) => run.state === 'active');
-    const inCharge = new Set(active.map((run) => run.coordinatorSessionId));
-    const onTask = new Set<string>();
-    for (const run of active) {
-      for (const dispatch of this.orchestration.listRunDispatches(run.id)) {
-        if (dispatch.sessionId && !isTerminal(DISPATCH_TRANSITIONS, dispatch.state)) {
-          onTask.add(dispatch.sessionId);
-        }
-      }
-    }
-    return this.retired(await this.sessions.trimIdle({ ...policy, ...this.trimRules(inCharge, onTask) }));
+    return trimIdle(this, policy);
   }
 
-  /** What the trim spares, keeps out of the count and takes as finished: one place, for the trim and for `warmChats`. */
-  private trimRules(inCharge: ReadonlySet<string>, onTask: ReadonlySet<string>) {
-    return {
-      spare: (session: Session) => inCharge.has(session.id) || onTask.has(session.id),
-      // (the project's own chat is not one of the five: it is closed only for sitting idle, and a message starts it again)
-      kept: (session: Session) => this.projectChats.is(session.id),
-      // (a helper whose step has ended is finished: a reviewer that gave its verdict is not kept warm while the job
-      // goes on. Asked again, as a round 2 asks its reviewers, it is started again from its chat)
-      finished: (session: Session) => !!session.parentSessionId && !onTask.has(session.id),
-    };
-  }
-
-  /**
-   * The chats this engine keeps warm after its own trim, for the app's one limit (`warmToClose` in src/app/warmChats.ts):
-   * idle, open, not spared, not the project's own chat.
-   */
   warmChats(): { id: string; lastActivity: number }[] {
-    const active = this.orchestration.listRuns().filter((run) => run.state === 'active');
-    const inCharge = new Set(active.map((run) => run.coordinatorSessionId));
-    const onTask = new Set(active.flatMap((run) => this.orchestration.listRunDispatches(run.id).filter((dispatch) => dispatch.sessionId && !isTerminal(DISPATCH_TRANSITIONS, dispatch.state)).map((dispatch) => dispatch.sessionId as string)));
-    return this.sessions
-      .idleChats(this.trimRules(inCharge, onTask))
-      .filter((chat) => !chat.kept && !chat.finished)
-      .map((chat) => ({ id: chat.id, lastActivity: chat.lastActivity }));
+    return warmChats(this);
   }
 
   /** Closes chats idle for longer than `maxIdleMs`; a helper's copy goes with its chat. */
@@ -1139,85 +902,16 @@ export class Runtime {
     return this.retired(await this.sessions.closeIdle(ids));
   }
 
-  /** A helper's copy of the project goes when its chat is retired for sitting idle; it is made again at its next start. */
   async retired(ids: string[]): Promise<string[]> {
-    await Promise.all(ids.map((id) => ((session) => (session?.parentSessionId ? this.lookCopies.remove(session).catch(() => undefined) : undefined))(this.journal.getSession(id))));
-    return ids;
+    return retired(this, ids);
   }
 
-  /**
-   * Removes the copies of the project that finished jobs left behind (the Health page's `leftover_copy`; about 380 MB of
-   * copies from versions before 2.0 on the owner's machine): a copy that is ready, whose job ended over an hour ago, and
-   * that no slice's record and no milestone stands for. A copy a record stands for (a slice stopped with its work kept,
-   * one held with its work to merge) is never touched. Once, a while after start. Returns the copies removed.
-   */
   async removeLeftoverCopies(): Promise<string[]> {
-    if (!this.worktrees) {
-      return [];
-    }
-    const now = this.now();
-    const owned = new Set([...this.core.all<{ runId: string | null }>('SELECT run_id AS runId FROM slices').map((row) => row.runId), ...this.core.all<{ worktreeId: string | null }>('SELECT worktree_id AS worktreeId FROM milestones').map((row) => row.worktreeId)].filter((id): id is string => !!id));
-    const removed: string[] = [];
-    for (const copy of this.worktrees.list().filter((candidate) => candidate.state === 'ready' && this.worktrees?.ours(candidate))) {
-      const run = copy.runId ? this.orchestration.getRun(copy.runId) : undefined;
-      if (!run || run.state === 'active' || now - run.updatedAt < 60 * 60_000 || owned.has(run.id) || owned.has(copy.id) || this.activity.busy(run.id)) {
-        continue;
-      }
-      const gone = await this.worktrees.remove(copy.id, { discard: true, byItself: true }).catch(() => undefined);
-      if (gone?.ok) {
-        removed.push(copy.id);
-      }
-    }
-    if (removed.length) {
-      this.core.log.info('worktrees.leftovers_removed', { count: removed.length });
-    }
-    return removed;
+    return removeLeftoverCopies(this);
   }
 
-  /**
-   * Big payloads out of the chat rows (docs/plans/performance.md, "Owner's morning", item 6), once the engine has
-   * started: the rows written before are moved, a batch at a time with the engine free between (`movePayloads`); the
-   * files no row names any more are removed (`sweepBlobs`); and the room is given back once, at a quiet moment
-   * (`reclaimSpace`: nothing written for `storeQuietMs` and no chat at work). Each start; a move cut short carries on.
-   */
   async tidyPayloads(): Promise<{ moved: number; swept: number; reclaimed: 'incremental' | 'vacuumed' | 'none' | 'stopped' }> {
-    this.orchestration.pruneExitedProcesses(this.core.clock.now() - 7 * 24 * 60 * 60_000);
-    const blobs = this.journal.blobs;
-    if (!blobs) {
-      return { moved: 0, swept: 0, reclaimed: 'none' };
-    }
-    const stopped = () => this.stopping;
-    const move = await movePayloads({ core: this.core, blobs, stopped });
-    if (!move.done) {
-      return { moved: move.moved, swept: 0, reclaimed: 'stopped' };
-    }
-    // (files are dated by the disk: real time, not the engine's clock)
-    const swept = await sweepBlobs({ core: this.core, blobs, stopped, now: Date.now() });
-    if (move.moved || swept) {
-      this.core.log.info('store.payloads_moved', { rows: move.moved, files: move.files, swept });
-    }
-    // (a quiet moment: nothing written for a while, and no chat at work; looked for until there is one)
-    let written = Date.now();
-    const unwatch = this.core.onChange(() => (written = Date.now()));
-    try {
-      for (;;) {
-        await new Promise((resolve) => setTimeout(resolve, Math.max(10, Math.min(this.storeQuietMs, 5_000))).unref?.());
-        if (this.stopping) {
-          return { moved: move.moved, swept, reclaimed: 'stopped' };
-        }
-        if (Date.now() - written >= this.storeQuietMs && this.journal.countWorking() === 0) {
-          break;
-        }
-      }
-    } finally {
-      unwatch();
-    }
-    const started = Date.now();
-    const reclaimed = reclaimSpace(this.core);
-    if (reclaimed !== 'none') {
-      this.core.log.info('store.space_reclaimed', { how: reclaimed, ms: Date.now() - started });
-    }
-    return { moved: move.moved, swept, reclaimed };
+    return tidyPayloads(this);
   }
 
   /** Clears what usage readings left behind before they stopped leaving anything (see `pruneLeftovers`). Once, at start. */
@@ -1225,18 +919,8 @@ export class Runtime {
     return pruneLeftovers({ core: this.core, recordsHome: this.recordsHome, isLive: (id) => this.sessions.isLive(id), stopped: () => this.stopping, log: this.core.log });
   }
 
-  /** Whether a chat, or any agent it handed work to, is still working. */
   chatBusy(sessionId: string): boolean {
-    const row = this.core.get<{ busy: number }>(
-      `WITH RECURSIVE tree(id, depth) AS (
-         SELECT id, 0 FROM sessions WHERE id = ? AND internal = 0
-         UNION ALL
-         SELECT s.id, t.depth + 1 FROM sessions s JOIN tree t ON s.parent_session_id = t.id WHERE t.depth < 12 AND s.internal = 0
-       )
-       SELECT 1 AS busy FROM sessions WHERE id IN (SELECT id FROM tree) AND state IN ('working', 'starting') LIMIT 1`,
-      sessionId,
-    );
-    return !!row;
+    return chatBusy(this, sessionId);
   }
 
   /** Who each kind of AI tool says is signed in, when it has said. */
@@ -1273,101 +957,24 @@ export class Runtime {
     return this.endSliceQuestions(specPath, why);
   }
 
-  /**
-   * THE one end path for a slice's cards (docs/how-relay-works.md, "No stale state"): every card open on the slice's
-   * chats is closed, whatever its kind or origin (Relay's own `coreHold` question too), with any card repeating one.
-   */
   endSliceQuestions(specPath: string, why: string): number {
-    const own = this.sliceQuestions.allOpenOf(specPath);
-    const again = own.flatMap((asked) => this.sliceQuestions.twins(asked.sessionId, asked.item)).filter((twin) => !twin.item.payload.linkedTo);
-    const withdrawn = this.sessions.withdraw([...own, ...again], why);
-    // (and its helpers that stopped with a problem or were cut off: their job ended, so they are left as they are)
-    for (const sessionId of this.sliceQuestions.sessionsOf(specPath)) {
-      const session = this.journal.getSession(sessionId);
-      if (session && (session.parentSessionId || session.dispatchId)) {
-        this.settleChat(sessionId, DISMISS.helperEnded);
-      }
-    }
-    return withdrawn;
+    return endSliceQuestions(this, specPath, why);
   }
 
-  /**
-   * A chat that stopped with a problem or was cut off is left as it is: no longer asked about in "Needs you"
-   * (`settledChat`), with one quiet line in it saying why. Anything that moves it on after this (a resume, a new
-   * failure) makes it count again. False when it is not such a chat, or already left so.
-   */
   settleChat(sessionId: string, line: string): boolean {
-    const session = this.journal.getSession(sessionId);
-    if (!session || (session.state !== 'failed' && session.state !== 'interrupted') || settledChat(session)) {
-      return false;
-    }
-    this.journal.setRunnerInfo(sessionId, { runner: { ...(session.runner ?? {}), settledAt: Math.max(this.core.clock.now(), session.updatedAt) } }, true);
-    this.journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'settled', text: line } });
-    this.core.log.info('session.settled', { sessionId });
-    return true;
+    return settleChat(this, sessionId, line);
   }
 
-  /**
-   * A card in "Needs you" dismissed (`DISMISS`). A question or a decision is the owner's alone: cancelled, and its
-   * agent told "The owner dismissed this question.". A chat that stopped with a problem or was cut off is left as it is
-   * (`settleChat`), by the owner or by Lead (`needs_dismiss`).
-   */
   dismissNeed(input: { sessionId: string; questionId?: string; gateId?: string }, by: 'owner' | 'lead'): Outcome<{ dismissed: true }> {
-    if ((input.questionId || input.gateId) && by !== 'owner') {
-      return refuse('conflict', DISMISS.ownersOnly);
-    }
-    if (input.gateId) {
-      const resolved = this.orchestrator.gateResolve('user', { gateId: input.gateId, resolution: DISMISS.answer });
-      return resolved.ok ? ok({ dismissed: true }) : resolved;
-    }
-    if (input.questionId) {
-      const dismissed = this.sessions.dismiss(input.sessionId, input.questionId);
-      return dismissed.ok ? ok({ dismissed: true }) : dismissed;
-    }
-    return this.settleChat(input.sessionId, DISMISS.dismissed) ? ok({ dismissed: true }) : refuse('illegal_transition', 'that chat has no problem to dismiss: it is not stopped with a problem or cut off, or it was already left as it is');
+    return dismissNeed(this, input, by);
   }
 
-  /**
-   * At the engine's start: the questions still open of slices that are stopped, merged or back to Planned (left by a
-   * version from before they were withdrawn with their slice) are withdrawn now, as a stop does.
-   */
   withdrawStaleQuestions(): void {
-    const seen = new Set<string>();
-    for (const item of this.journal.allOpenQuestions()) {
-      const specPath = this.sliceQuestions.sliceOfSession(item.sessionId);
-      if (!specPath || seen.has(specPath)) {
-        continue;
-      }
-      seen.add(specPath);
-      // (a slice deleted with its card open: nothing is left to answer it for, unless a job of it is still at work)
-      const why = sliceEndedWhy(this, specPath);
-      if (why) {
-        this.endSliceQuestions(specPath, why);
-      }
-    }
-    // (and helpers that stopped with a problem or were cut off, whose job ended while Relay was closed or before this rule)
-    for (const session of this.journal.listSessions()) {
-      if ((session.parentSessionId || session.dispatchId) && (session.state === 'failed' || session.state === 'interrupted')) {
-        settleIfJobEnded(this, session.id);
-      }
-    }
+    withdrawStaleQuestions(this);
   }
 
-  /**
-   * At the engine's start: a check's consent card or a workflow's card that nothing waits on any more (its waiter
-   * lived in memory, and Relay was closed) would do nothing when answered. It is withdrawn, with why.
-   */
   withdrawOrphanCards(): void {
-    const orphans = this.journal.allOpenQuestions().filter((item) => {
-      const consent = item.payload.consent as { key?: unknown; check?: unknown } | undefined;
-      if (consent?.check === true) {
-        return typeof consent.key !== 'string' || !this.checks.waitsOn(consent.key);
-      }
-      return item.payload.workflow === true;
-    });
-    if (orphans.length) {
-      this.sessions.withdraw(orphans.map((item) => ({ sessionId: item.sessionId, item })), 'Relay was closed while it waited for this answer');
-    }
+    withdrawOrphanCards(this);
   }
 
   async start(): Promise<ReconcileReport> {

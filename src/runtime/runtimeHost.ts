@@ -43,8 +43,9 @@ import type { RelayActions } from './orchestration/relayActions';
 import type { ToolContext } from './orchestration/tools';
 import type { SliceRecord, SliceState, SliceView } from '../shared/contracts/slices';
 import type { PlanRows } from './plan/PlanRows';
+import type { RiskRules } from './review/risk';
 
-/** The members of `Runtime` its request groups (`requests/`), its constructor's wiring (`wiring/`), its start, restart and stopping reach. */
+/** The members of `Runtime` its request groups (`requests/`), its constructor's wiring (`wiring/`), its start, restart and stopping, its housekeeping, open questions and core facts reach. */
 export interface RuntimeHost {
   readonly journal: JournalStore;
   readonly orchestration: OrchestrationStore;
@@ -158,4 +159,10 @@ export interface RuntimeHost {
   carryOnWhenLimitsReset(): Promise<void>;
   freeze(): Promise<void>;
   close(): void;
+  readonly profilesHome: string | undefined;
+  readonly riskRulesOf: (project: string) => RiskRules;
+  readonly storeQuietMs: number;
+  retired(ids: string[]): Promise<string[]>;
+  endSliceQuestions(specPath: string, why: string): number;
+  testCommandOf(project: string): string | undefined;
 }
