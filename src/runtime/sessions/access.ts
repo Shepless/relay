@@ -1,5 +1,6 @@
 import type { AcpDialect } from '../acp/dialects';
 import { TOOLS } from '../orchestration/tools';
+import { commandOrChange, relayToolName } from '../../shared/relayToolName';
 
 /**
  * What an agent may do, as Relay sees it. This is Relay's own setting and the only one a user
@@ -22,16 +23,9 @@ export interface Asked {
   command?: string;
 }
 
-/** The name every AI tool is given for Relay's own tool server (`Runtime`, `mcpServersFor`). */
-export const RELAY_SERVER = 'relay';
+export { RELAY_SERVER } from '../../shared/relayToolName';
 
 const RELAY_TOOLS: ReadonlySet<string> = new Set(TOOLS.map((tool) => tool.name));
-// How AI tools name a tool of that server, measured: "relay: roadmap_status" and "mcp__relay__roadmap_status"
-// (Claude Code, whether the tool was loaded at the start or found later with ToolSearch),
-// "Run mcp_relay_roadmap_status" (Antigravity), "relay.roadmap_status" and "relay/roadmap_status" (others).
-const NAMED = new RegExp(`^(?:(?:run|call|use|tool)[: ]\\s*)?(?:mcp[_.:/ -]+)?${RELAY_SERVER}[_.:/ -]+([a-z][a-z0-9_]*)(?=$|[\\s(])`, 'i');
-// ("roadmap_status (relay MCP Server)", as Gemini's tools say it)
-const NAMED_AFTER = new RegExp(`^([a-z][a-z0-9_]*) \\(${RELAY_SERVER} mcp server\\)`, 'i');
 
 /**
  * The tool of Relay's own server that is being asked about, when it is one. A call of one of them is never the
@@ -39,11 +33,11 @@ const NAMED_AFTER = new RegExp(`^([a-z][a-z0-9_]*) \\(${RELAY_SERVER} mcp server
  * Never something the AI tool says is a command or a change to a file, whatever its title.
  */
 export function relayTool(asked: Asked): string | undefined {
-  if (asked.toolKind && /^(edit|delete|move|execute)$/i.test(asked.toolKind)) {
+  if (commandOrChange(asked.toolKind)) {
     return undefined;
   }
   for (const said of [asked.toolName, asked.title]) {
-    const name = said ? (NAMED.exec(said.trim()) ?? NAMED_AFTER.exec(said.trim()))?.[1] : undefined;
+    const name = relayToolName(said);
     if (name && RELAY_TOOLS.has(name)) {
       return name;
     }

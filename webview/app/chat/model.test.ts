@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { Item, Turn } from '../../../src/shared/contracts/journal';
 import { ExchangeView } from './Exchange';
 import type { ItemActions } from './Items';
-import { buildTranscript, exchangesOf } from './model';
+import { buildTranscript, exchangesOf, stepOf } from './model';
 
 suite('exchangesOf question-answering attribution', () => {
   let ordinal = 0;
@@ -166,5 +166,27 @@ suite('exchangesOf question-answering attribution', () => {
       assert.deepEqual(exchanges[3].opening?.kind === 'you' && [exchanges[3].opening.text, exchanges[3].opening.answering], ['Now show git status', undefined]);
       assert.doesNotMatch(render(exchanges[3]), /Answering/);
     }
+  });
+
+  test('a file shown and a slice started through Relay reach the reply however the AI tool names the step, and a command is never one', () => {
+    const shown = (show: Record<string, unknown>, build: Record<string, unknown>) => {
+      ordinal = 0;
+      const items = [
+        item('user_message', 't1', { text: 'Show me the diagram' }),
+        item('tool_call', 't1', { ...show, state: 'completed', rawInput: { path: 'docs/diagram.svg' } }),
+        item('tool_call', 't1', { ...build, state: 'completed', rawInput: { slice: 'milestones/m1/1-a.md' } }),
+        item('assistant_message', 't1', { text: 'Here it is.' }),
+      ];
+      const [exchange] = exchangesOf(buildTranscript([turn('t1', 1)], items), '/work/project', stepTitle);
+      return [exchange.shown, exchange.built];
+    };
+    const found = [['docs/diagram.svg'], ['milestones/m1/1-a.md']];
+    for (const title of ['relay: show_file', 'mcp__relay__show_file', 'Run mcp_relay_show_file']) {
+      assert.deepEqual(shown({ title }, { title: title.replace('show_file', 'slice_build') }), found, title);
+    }
+    assert.deepEqual(shown({ title: 'Relay: show diagram', runnerTool: 'mcp__relay__show_file' }, { title: 'Start it', runnerTool: 'mcp__relay__slice_build' }), found, 'by tool name');
+    assert.deepEqual(shown({ title: 'relay: show_file', toolKind: 'execute' }, { title: 'relay: slice_build', toolKind: 'execute' }), [[], []], 'a command');
+    const command = item('tool_call', 't1', { title: 'relay status', toolKind: 'execute', state: 'completed' });
+    assert.deepEqual([stepOf(command, '/work/project', stepTitle)?.kind, stepTitle(command)], ['run', 'relay status']);
   });
 });

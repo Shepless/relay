@@ -1,4 +1,5 @@
 import type { Item } from './contracts/journal';
+import { relayToolOf } from './relayToolName';
 
 /** What Relay's own tools do, in plain words: a chat shows what happened, not a tool's name. */
 const RELAY_STEPS: Record<string, string> = {
@@ -50,7 +51,7 @@ const RELAY_STEPS: Record<string, string> = {
 /** A step's title as the chat shows it: Relay's own tools by what they do, anything else as the tool named it. */
 export function stepTitle(item: Pick<Item, 'payload'>): string {
   const raw = (typeof item.payload.title === 'string' && item.payload.title ? item.payload.title : String(item.payload.runnerTool ?? item.payload.toolKind ?? 'Tool')).split('\n')[0];
-  const relay = /(?:^|_)relay(?:__|[.:/])(\w+)/.exec(raw)?.[1];
+  const relay = relayToolOf(item.payload);
   if (relay && RELAY_STEPS[relay]) {
     const input = item.payload.rawInput as { agent?: unknown; title?: unknown } | undefined;
     return relay === 'worker_start' && typeof input?.agent === 'string' ? `Handed the task to ${input.agent}` : relay === 'task_create' && typeof input?.title === 'string' ? `Wrote up a task: ${input.title}` : RELAY_STEPS[relay];

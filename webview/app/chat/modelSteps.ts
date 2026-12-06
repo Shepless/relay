@@ -1,4 +1,5 @@
 import type { Item } from '../../../src/shared/contracts/journal';
+import { relayToolOf } from '../../../src/shared/relayToolName';
 
 export type StepKind = 'run' | 'read' | 'edit' | 'know' | 'relay' | 'think';
 export interface Step {
@@ -11,9 +12,6 @@ export interface Step {
   live: boolean;
 }
 
-/** What Relay's own tools did, when the agent gave no line of its own; read from the tool's input. */
-// (Relay's tools as the AI tools name them: "mcp__relay__inbox", "Run mcp_relay_knowledge_get"; never a path in .relay/)
-const RELAY_TOOL = /\bmcp_{1,2}relay_{1,2}(\w+)/;
 /** Steps that are only an agent finding or ticking its own tools: not shown. */
 const SILENT_TOOLS = /^(ToolSearch|TodoWrite|update_steps|Run update_steps)$/;
 
@@ -29,7 +27,7 @@ export function stepOf(item: Item, cwd: string | null, title: (item: Item) => st
   if (SILENT_TOOLS.test(name) || SILENT_TOOLS.test(String(item.payload.runnerTool ?? ''))) {
     return undefined;
   }
-  const relay = RELAY_TOOL.exec(name)?.[1];
+  const relay = relayToolOf(item.payload);
   const toolKind = String(item.payload.toolKind ?? '');
   const kind: StepKind = relay ? (relay.startsWith('knowledge') ? 'know' : 'relay') : toolKind === 'read' || toolKind === 'search' || toolKind === 'fetch' ? 'read' : toolKind === 'edit' || toolKind === 'delete' || toolKind === 'move' ? 'edit' : 'run';
   const located = Array.isArray(item.payload.locations) ? (item.payload.locations as { path?: unknown }[]).find((location) => typeof location.path === 'string')?.path : undefined;
@@ -60,23 +58,21 @@ export function took(ms: number): string {
   return seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`;
 }
 
-/** The file an agent showed the owner with Relay's "show a file", from that step; or undefined. */
 /** The slice a call of Relay's slice_build started, by its plan's path: only one that went through (not refused). */
 export function builtSlice(item: Item): string | undefined {
   if (item.kind !== 'tool_call' || item.payload.state !== 'completed') {
     return undefined;
   }
-  const name = String(item.payload.title ?? item.payload.runnerTool ?? '');
   const raw = (item.payload.rawInput ?? {}) as Record<string, unknown>;
-  return RELAY_TOOL.exec(name)?.[1] === 'slice_build' && typeof raw.slice === 'string' && raw.slice.trim() ? raw.slice.trim() : undefined;
+  return relayToolOf(item.payload) === 'slice_build' && typeof raw.slice === 'string' && raw.slice.trim() ? raw.slice.trim() : undefined;
 }
 
+/** The file an agent showed the owner with Relay's "show a file", from that step; or undefined. */
 export function shownFile(item: Item): string | undefined {
   if (item.kind !== 'tool_call') {
     return undefined;
   }
-  const name = String(item.payload.title ?? item.payload.runnerTool ?? '');
-  if (RELAY_TOOL.exec(name)?.[1] !== 'show_file') {
+  if (relayToolOf(item.payload) !== 'show_file') {
     return undefined;
   }
   const raw = (item.payload.rawInput ?? {}) as Record<string, unknown>;
