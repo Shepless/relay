@@ -1,82 +1,40 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { MemoryRouter, Route, Routes, useInRouterContext, useLocation, useNavigate, useSearchParams } from 'react-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { MemoryRouter, useInRouterContext } from 'react-router';
 import type { Bridge, HostResult } from '../bridge';
 import type { RuntimeResult } from '../../../src/shared/contracts/runtimeApi';
+import type { AddingAction } from '../../../src/shared/contracts/adding';
+import type { GitCommit } from '../../../src/shared/contracts/git';
+import { addingShown } from '../../../src/shared/adding';
+import { agentsAsking, chatsAtWork, needsOf } from '../../../src/shared/needs';
 import { useView, useWantModels } from '../views';
-import { Button, IconButton } from '../Button';
-import { ChatView } from '../chat/ChatView';
 import { useHealth } from '../cockpit/Health';
 import { usePlan } from '../cockpit/Plan';
 import { useSetup } from '../cockpit/Setup';
-import { subActions } from '../cockpit/Subscriptions';
-import { useFeedback } from '../feedback';
-import { InsideRelay, PageTitle } from '../inside';
 import { CommandBar } from '../next/CommandBar';
-import { ownersOf } from '../next/GitGraph';
-import { gitActions, needsDeciding, useGit } from '../next/GitPanel';
-import type { GitCommit } from '../../../src/shared/contracts/git';
-import type { InboxActions } from '../next/Needs';
-import type { RoadmapActions } from '../next/Roadmap';
-import { useRunning } from '../next/RunControl';
-import { ProductPage, type ProductActions } from './Product';
-import type { ProductService } from '../../../src/shared/contracts/product';
-import { SubPage, SubsList } from '../next/SubsDrawer';
+import { useGit } from '../next/GitPanel';
+import { SubsList } from '../next/SubsDrawer';
+import { AgentList, TopicList } from './Sections';
 import { useTeam } from '../team/TeamTab';
 import { ClockProvider } from '../ui';
-import { AgentList, AgentSide, CommitSide, EarlierChats, FileModal, GlobalSettingsSection, GitSection, ProjectSettingsSection, Suggestions, TopicList, topicStanding } from './Sections';
-import { NeedPage, Num, SliceCard, SlicePage, useSlice, type SliceActions } from './Slices';
-import { chainRoute, type ChainTo } from '../roadmap/Chain';
-import { About, Hint, PaneBar, SlideOver, Spinner, openDetail, type DetailTarget } from '../kit';
-import { ActionCards, homeActions, ProjectMark, questionOf, sentKeyOf } from './Home';
-import { ProjectPage } from './Project';
-import { QuestionDrawer } from './Questions';
-import { HelpersPillFor } from '../chat/HelpersPill';
-import { AddingPage } from './Adding';
-import { addingShown } from '../../../src/shared/adding';
-import type { AddingAction } from '../../../src/shared/contracts/adding';
-import { feedOf, inboxActs, roadmapActs, sliceActs } from './acts';
-import { EfficiencyPage } from '../efficiency/EfficiencyPage';
-import { AllHome } from './AllHome';
-import { ProjectSwitch, switchKey } from './ProjectSwitch';
-import { bridgeTo, initialsOf, projectsApi, useProjects } from '../projects';
-import { RemoveDrawer } from './Remove';
-import { PreviewSwitcher } from './PreviewSwitcher';
+import { Spinner } from '../kit';
 import { hostCapabilities } from '../hostCapabilities';
-import {
-  baseUrlForRoute,
-  isProjectRoute,
-  navigateOptionsFor,
-  routeFromLocation,
-  titleForRoute,
-  urlForRoute,
-  withDrawer,
-  withDrawerSearch,
-  withoutDrawer,
-  type DrawerRoute,
-  type RelayRoute,
-} from './routes';
-
-const RunView = lazy(() => import(/* webpackChunkName: "run-view" */ '../board/RunView').then((m) => ({ default: m.RunView })));
-const TopicEditor = lazy(() => import(/* webpackChunkName: "topic-editor" */ '../cockpit/TopicEditor').then((m) => ({ default: m.TopicEditor })));
-const AgentEditor = lazy(() => import(/* webpackChunkName: "agent-editor" */ '../team/AgentEditor').then((m) => ({ default: m.AgentEditor })));
-const TeamMap = lazy(() => import(/* webpackChunkName: "team-map" */ '../team/TeamMap').then((m) => ({ default: m.TeamMap })));
-const RoadmapPage = lazy(() => import(/* webpackChunkName: "roadmap" */ '../roadmap/RoadmapPage').then((m) => ({ default: m.RoadmapPage })));
-const AddProjectModal = lazy(() => import(/* webpackChunkName: "add-project-modal" */ './AddProjectModal').then((m) => ({ default: m.AddProjectModal })));
-const HostTerminalPage = lazy(() => import(/* webpackChunkName: "host-terminal" */ './HostTerminal').then((m) => ({ default: m.HostTerminalPage })));
-import { agentsAsking, chatsAtWork, needsCount, needsOf } from '../../../src/shared/needs';
-import { chatRows, deletedSaid, entriesOf, listedKeys, milestoneByRef, oldChats, replyLinkSaid, worksOn } from './model';
-import type { ReplyLink } from '../../../src/shared/touched';
-import type { LinkShown } from '../chat/Exchange';
-
-import { CANVASED, EVERY_PROJECT, GLOBAL_SECTIONS, HOME_ACROSS, LISTED, NARROW_PX, PROJECT_SECTIONS, SECTIONS, SHOWS_MODELS, SIDE_PX, routeForSection, routeFromOpen, sectionOfRoute, type Section } from './shellSections';
+import { initialsOf, projectsApi } from '../projects';
+import { Num } from './Slices';
+import { ProjectSwitch } from './ProjectSwitch';
+import { PreviewSwitcher } from './PreviewSwitcher';
+import { chatRows, entriesOf } from './model';
+import { isProjectRoute, titleForRoute, urlForRoute } from './routes';
+import { CANVASED, EVERY_PROJECT, GLOBAL_SECTIONS, HOME_ACROSS, LISTED, NARROW_PX, PROJECT_SECTIONS, SECTIONS, SHOWS_MODELS, SIDE_PX, routeFromOpen, type Section } from './shellSections';
 import { ICONS, RailButton } from './shellIcons';
-export { CANVASED, EVERY_PROJECT, GLOBAL_SECTIONS, HOME_ACROSS, LISTED, NARROW_PX, PROJECT_SECTIONS, SECTIONS, SHOWS_MODELS, SIDE_PX, routeFromOpen, type Section };
-/** The drawer's name, by what it shows. */
-const DETAIL_LABEL: Record<Exclude<DrawerRoute, { kind: 'file' | 'earlier' | 'remove' | 'add' }>['kind'], string> = { slice: 'Slice', need: 'Needs you', commit: 'Commit' };
-
-import { RAIL_WIDE_KEY, readBoolStorage, readLastScope, saidOnce, useWidth, writeBoolStorage, writeLastScope } from './shellStorage';
+import { useWidth } from './shellStorage';
 import { inApp, updateApi, useUpdate } from './useUpdate';
-import { NoRoadmap, ProjectStoreBackupRestore, ShellEscGuard, Toast, commandsOf, moveOutcome, toastMs } from './shellParts';
+import { ShellEscGuard, Toast, commandsOf, moveOutcome, toastMs } from './shellParts';
+import { crumbOf, pageDepth, useRouteCanon, useShellKeys, useShellRoute } from './useShellRoute';
+import { commitOwnerOf, useDeviceEffects, useShellActs, useShellInside } from './useShellActs';
+import { centreOf, mobileShellOf } from './shellSectionsView';
+import { mobileSheetsOf, overlaysOf, sideColumnOf, type ShellView } from './shellDrawers';
+import type { ReactNode } from 'react';
+export { CANVASED, EVERY_PROJECT, GLOBAL_SECTIONS, HOME_ACROSS, LISTED, NARROW_PX, PROJECT_SECTIONS, SECTIONS, SHOWS_MODELS, SIDE_PX, routeFromOpen, type Section };
 export { commandsOf, moveOutcome, toastMs };
 
 /** Relay: the rail and the list of a section, the one thing being looked at, and its context. It fills the window, or sits beside the code. */
@@ -113,182 +71,9 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const every = everyProject === true;
   const isInApp = inApp();
   const update = useUpdate();
-  const location = useLocation();
-  const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
-  const route = useMemo(
-    () => routeFromLocation({ pathname: location.pathname, search: location.search || searchParams.toString() }),
-    [location.pathname, location.search, searchParams],
-  );
-
-  // Preserve the last active scope ('all' or <projectId>) so refreshing/browsing global routes restores it
-  const [lastScope, setLastScope] = useState<string | undefined>(() => {
-    if (route.kind === 'project') {
-      return route.projectId;
-    }
-    if (route.kind === 'all') {
-      return 'all';
-    }
-    const stored = readLastScope();
-    if (stored) {
-      return stored;
-    }
-    return every || !projectId ? 'all' : projectId;
-  });
-  useEffect(() => {
-    if (route.kind === 'project') {
-      setLastScope(route.projectId);
-      writeLastScope(route.projectId);
-    } else if (route.kind === 'all') {
-      setLastScope('all');
-      writeLastScope('all');
-    }
-  }, [route.kind, route.kind === 'project' ? route.projectId : undefined]);
-
-  const projects = useProjects();
-  useEffect(() => {
-    if (!projects || !lastScope || lastScope === 'all') {
-      return;
-    }
-    if (!projects.projects.some((row) => row.id === lastScope)) {
-      const next = projects.projects[0]?.id ?? 'all';
-      setLastScope(next);
-      writeLastScope(next);
-    }
-  }, [projects, lastScope]);
-
-  const validLastScope =
-    lastScope && lastScope !== 'all' && projects && !projects.projects.some((row) => row.id === lastScope)
-      ? (projects.projects[0]?.id ?? 'all')
-      : lastScope;
-  const activeProjectId =
-    route.kind === 'project'
-      ? route.projectId
-      : validLastScope && validLastScope !== 'all'
-        ? validLastScope
-        : undefined;
-  const inAllMode = route.kind === 'all' || !activeProjectId;
-  const activeSection = sectionOfRoute(route);
+  const r = useShellRoute(every, projectId);
+  const { route, location, projects, activeProjectId, inAllMode, activeSection, railWide, stripOpen, setMobileSheet, setRemoving, setEarlier, navigateToRoute, navigateToSection, openDrawer, switchTo } = r;
   const isProject = isProjectRoute(route);
-
-  const [railWide, setRailWide] = useState(() => readBoolStorage(RAIL_WIDE_KEY, false));
-  const [stripOpen, setStripOpen] = useState(() => readBoolStorage('relay.leadStrip', true));
-  const [mobileSheet, setMobileSheet] = useState<'more' | 'switch' | null>(null);
-  const [keyboardOpen, setKeyboardOpen] = useState(false);
-  // Removing a project (B): the drawer, for this project or one picked from the project menu's "…"
-  const [removing, setRemoving] = useState<string | null>(null);
-  // "Earlier chats", at the head of the Lead conversation: the old chats, in the panel over the page's right
-  const [earlier, setEarlier] = useState(false);
-  useEffect(() => {
-    setStripOpen(readBoolStorage(activeProjectId ? `relay.leadStrip:${activeProjectId}` : 'relay.leadStrip', true));
-  }, [activeProjectId]);
-  const toggleRailWide = () => {
-    setRailWide((was) => {
-      const next = !was;
-      writeBoolStorage(RAIL_WIDE_KEY, next);
-      return next;
-    });
-  };
-  const toggleStrip = () => {
-    setStripOpen((was) => {
-      const next = !was;
-      writeBoolStorage(activeProjectId ? `relay.leadStrip:${activeProjectId}` : 'relay.leadStrip', next);
-      return next;
-    });
-  };
-  // Context metadata (cwd, sessionId, timestamp) for ?file=... drawer openings in this session
-  const [fileContext, setFileContext] = useState<Record<string, { cwd?: string; sessionId?: string; at?: number }>>({});
-  const feedback = useFeedback();
-  const lastRemoved = projects?.said;
-  useEffect(() => {
-    if (lastRemoved && saidOnce(lastRemoved.at)) {
-      feedback.done(lastRemoved.text);
-    }
-  }, [lastRemoved?.at]);
-
-  // Ref-stabilized navigation inputs so callbacks (`navigateToRoute`, `openDrawer`, `showChat`, `inside`)
-  // do not churn across route or query-param changes.
-  const navRef = useRef({
-    navigate,
-    route,
-    pathname: location.pathname,
-    search: location.search,
-    searchParams,
-    activeProjectId,
-    inAllMode,
-    shown: projects?.shown,
-  });
-  navRef.current = {
-    navigate,
-    route,
-    pathname: location.pathname,
-    search: location.search,
-    searchParams,
-    activeProjectId,
-    inAllMode,
-    shown: projects?.shown,
-  };
-
-  const navigateToRoute = useCallback((next: RelayRoute, opts?: { fallback?: boolean }) => {
-    const cur = navRef.current;
-    setEarlier(false);
-    setRemoving(null);
-    setMobileSheet(null);
-    const nextSearch = withDrawerSearch(cur.searchParams, next.drawer);
-    const target = `${baseUrlForRoute(next)}${nextSearch}`;
-    const current = `${cur.pathname}${cur.search}`;
-    if (current === target) {
-      return;
-    }
-    cur.navigate(target, navigateOptionsFor(cur.route, next, opts));
-  }, []);
-
-  const navigateToSection = useCallback(
-    (section: Section) => {
-      const cur = navRef.current;
-      const next = routeForSection(section, cur.activeProjectId, cur.inAllMode && section === 'slices');
-      if (next.kind === 'project' && cur.shown && next.projectId !== cur.shown) {
-        projectsApi()?.switchTo?.(next.projectId, undefined, { history: false });
-      } else if (next.kind === 'all' && cur.shown && cur.shown !== 'all') {
-        projectsApi()?.switchTo?.('all', undefined, { history: false });
-      }
-      navigateToRoute(next);
-    },
-    [navigateToRoute],
-  );
-
-  const openDrawer = useCallback(
-    (drawer: DrawerRoute, extra?: { cwd?: string; sessionId?: string }) => {
-      if (drawer.kind === 'file') {
-        setFileContext((prev) => {
-          const existing = prev[drawer.path];
-          if (!extra && existing) {
-            return prev;
-          }
-          return {
-            ...prev,
-            [drawer.path]: { cwd: extra?.cwd, sessionId: extra?.sessionId, at: Date.now() },
-          };
-        });
-      }
-      navigateToRoute(withDrawer(navRef.current.route, drawer));
-    },
-    [navigateToRoute],
-  );
-
-  const openMilestone = useCallback((id: string) => navigateToRoute({ kind: 'project', projectId: navRef.current.activeProjectId ?? 'default', section: 'roadmap', milestone: id }), [navigateToRoute]);
-  const closeDrawer = useCallback(() => {
-    navigateToRoute(withoutDrawer(navRef.current.route));
-  }, [navigateToRoute]);
-
-  const switchTo = useCallback(
-    (to: string, at?: string, opts?: { replace?: boolean }) => {
-      const targetRoute: RelayRoute = to === 'all' ? { kind: 'all' } : routeFromOpen(at, to, false);
-      navigateToRoute(targetRoute, opts?.replace ? { fallback: true } : undefined);
-      projectsApi()?.switchTo?.(to, at, { history: false });
-    },
-    [navigateToRoute],
-  );
 
   const [commanding, setCommanding] = useState(false);
   const [reading, setReading] = useState(false);
@@ -317,48 +102,16 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const caps = hostCapabilities();
   useEffect(() => projectsApi()?.onAddRequested?.(() => setAddModalOpen(true)), []);
   useEffect(() => {
-    if (removing && projects && !projects.projects.some((row) => row.id === removing)) {
+    if (r.removing && projects && !projects.projects.some((row) => row.id === r.removing)) {
       setRemoving(null);
     }
-  }, [removing, projects]);
-
-  // Update Home Screen / Dock PWA app badge with live total Needs-you count across projects
-  const totalNeedsAcross = projects?.projects.reduce((sum, p) => sum + (p.needs ?? 0), 0) ?? 0;
-  useEffect(() => {
-    if (!caps.isWeb || typeof navigator === 'undefined') {
-      return;
-    }
-    const nav = navigator as Navigator & { setAppBadge?(count?: number): Promise<void>; clearAppBadge?(): Promise<void> };
-    if (totalNeedsAcross > 0) {
-      void nav.setAppBadge?.(totalNeedsAcross).catch(() => undefined);
-    } else {
-      void nav.clearAppBadge?.().catch(() => undefined);
-    }
-  }, [caps.isWeb, totalNeedsAcross]);
-
-  // iOS Safari visualViewport keyboard awareness: hide mobile bottom tabs while typing so composer stays unobstructed
-  useEffect(() => {
-    if (!caps.hasMobileNav || typeof window === 'undefined' || !window.visualViewport) {
-      return;
-    }
-    const vv = window.visualViewport;
-    const onResize = () => {
-      const kb = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
-      setKeyboardOpen(kb > 120);
-      document.documentElement.style.setProperty('--k-kb-h', `${Math.round(kb)}px`);
-    };
-    vv.addEventListener('resize', onResize);
-    return () => {
-      vv.removeEventListener('resize', onResize);
-      document.documentElement.style.removeProperty('--k-kb-h');
-    };
-  }, [caps.hasMobileNav]);
+  }, [r.removing, projects]);
+  useDeviceEffects(caps, projects?.projects.reduce((sum, p) => sum + (p.needs ?? 0), 0) ?? 0, r.setKeyboardOpen);
 
   const openServerLogs = useCallback(() => {
     navigateToRoute({ kind: 'globalSettings', tab: 'logs' });
   }, [navigateToRoute]);
-
-  const addingAct = useCallback((action: AddingAction, input?: { start?: string; stop?: string; url?: string; command?: string }) => bridge.host('host.adding.act', { action, ...input }).then((answer) => (feedback.tell(answer), answer)), [bridge]);
+  const addingAct = useCallback((action: AddingAction, input?: { start?: string; stop?: string; url?: string; command?: string }) => bridge.host('host.adding.act', { action, ...input }).then((answer) => (r.feedback.tell(answer), answer)), [bridge]);
   const setup = useSetup(bridge, (isProject && route.section === 'settings') || !isInApp);
   const currentProjectRow = projects?.projects.find((row) => row.id === activeProjectId);
   const projectRoot = setup.setup?.root ?? currentProjectRow?.root;
@@ -401,646 +154,20 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   const topics = knowledge?.topics ?? [];
   const needs = useMemo(() => needsOf(plan.plan, dashboard), [plan.plan, dashboard]);
   const chats = useMemo(() => chatRows(sessions ?? [], planned, dashboard, needs), [sessions, planned, dashboard, needs]);
+  useShellKeys(projects, switchTo, setCommanding, caps.usesBrowserFileUpload);
 
-  // ⌘0 shows every project, ⌘1 to ⌘9 one of them
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => {
-      const to = event.metaKey && projects ? switchKey(event.key, projects) : undefined;
-      if (to) {
-        event.preventDefault();
-        if (to !== projects?.shown) {
-          switchTo(to);
-        }
-      }
-    };
-    window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
-  }, [projects, switchTo]);
-  // Esc layer guard is mounted via <ShellEscGuard /> before {overlays} so capture-phase Esc runs ahead of FileModal/SlideOver.
-  // ⌘K or Ctrl+K anywhere in Relay opens the command bar
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-        event.preventDefault();
-        setCommanding(true);
-      }
-    };
-    window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
-  }, []);
-  // Prevent a mis-aimed file drop in the browser from navigating away from Relay
-  useEffect(() => {
-    if (!caps.usesBrowserFileUpload) {
-      return;
-    }
-    const stop = (event: DragEvent) => {
-      if (event.dataTransfer?.types?.includes('Files')) {
-        event.preventDefault();
-      }
-    };
-    window.addEventListener('dragover', stop);
-    window.addEventListener('drop', stop);
-    return () => {
-      window.removeEventListener('dragover', stop);
-      window.removeEventListener('drop', stop);
-    };
-  }, [caps.usesBrowserFileUpload]);
-
-  const showChat = useCallback(
-    (sessionId: string) => {
-      const pid = navRef.current.activeProjectId ?? 'default';
-      if (sessionId === ownChat.current) {
-        navigateToRoute({ kind: 'project', projectId: pid, section: 'lead' });
-      } else {
-        navigateToRoute({ kind: 'project', projectId: pid, section: 'chat', sessionId });
-      }
-    },
-    [navigateToRoute],
-  );
-
-
-  const openFileDrawer = useCallback(
-    (path: string, from?: { cwd?: string; line?: number; sessionId?: string; tab?: 'file' | 'history' }) => {
-      openDrawer({ kind: 'file', path, line: from?.line, tab: from?.tab ?? 'file' }, { cwd: from?.cwd, sessionId: from?.sessionId });
-    },
-    [openDrawer],
-  );
-
-  const showDetail = useCallback(
-    (target: DetailTarget) =>
-      openDetail(target, {
-        drawer: (next) => {
-          const pid = navRef.current.activeProjectId;
-          if (next.kind === 'slice') {
-            openDrawer({ kind: 'slice', specPath: next.specPath, tab: next.tab ?? 'overview' });
-          } else if (next.kind === 'milestone') {
-            openMilestone(next.id);
-          } else if (next.kind === 'job') {
-            if (pid) {
-              navigateToRoute({ kind: 'project', projectId: pid, section: 'job', runId: next.runId });
-            }
-          } else if (next.kind === 'topic') {
-            if (pid) {
-              navigateToRoute({ kind: 'project', projectId: pid, section: 'knowledge', knowledge: { view: 'topic', name: next.name } });
-            }
-          }
-        },
-        viewer: (file) => openFileDrawer(file.path, { cwd: file.cwd, line: file.line, sessionId: file.sessionId }),
-      }),
-    [openDrawer, openFileDrawer, openMilestone, navigateToRoute],
-  );
-
-  useEffect(() => {
-    const showFile = (path: string, sessionId?: string, direct?: boolean) => {
-      if (direct) {
-        openFileDrawer(path, { sessionId });
-        return;
-      }
-      if (sessionId && onChat.current === sessionId) {
-        return;
-      }
-      if (sessionId) {
-        setShownIn((was) => ({ ...was, [sessionId]: path }));
-      }
-      setNotice({ path, sessionId });
-    };
-    void bridge.host('host.window.get', {}).then((answer) => {
-      if (answer.ok && answer.value.show) {
-        showChat(answer.value.show);
-      }
-      if (answer.ok && answer.value.showFile) {
-        showFile(answer.value.showFile.path, answer.value.showFile.sessionId);
-      }
-    });
-    const offChat = bridge.onShow(showChat);
-    const offFile = bridge.onShowFile(showFile);
-    const offSlice = bridge.onShowSlice((specPath) => {
-      const pid = navRef.current.activeProjectId;
-      if (pid) {
-        navigateToRoute({ kind: 'project', projectId: pid, section: 'lead', drawer: { kind: 'slice', specPath, tab: 'overview' } });
-      }
-    });
-    const offSay = bridge.onSay((text) => feedback.done(text));
-    const offSection = bridge.onShowSection?.((section) => {
-      const pid = navRef.current.activeProjectId;
-      if (section === 'git' && pid) {
-        navigateToRoute({ kind: 'project', projectId: pid, section: 'git' });
-      } else if (section === 'settings') {
-        navigateToRoute(
-          pid
-            ? { kind: 'project', projectId: pid, section: 'settings', tab: 'general' }
-            : { kind: 'globalSettings', tab: 'general' },
-        );
-      }
-    });
-    return () => (offChat(), offFile(), offSlice(), offSay(), offSection?.());
-  }, [bridge, navigateToRoute, openFileDrawer, showChat]);
-
-  // "Set up this project" was asked for: its steps are under Project Settings
-  useEffect(() => {
-    if (setup.setup?.open) {
-      navigateToRoute(
-        activeProjectId
-          ? { kind: 'project', projectId: activeProjectId, section: 'settings', tab: 'general' }
-          : { kind: 'globalSettings', tab: 'general' },
-      );
-    }
-  }, [setup.setup?.openedAt]);
-
-  const act: InboxActions = useMemo(
-    () => ({
-      ...inboxActs(bridge, feedback, showChat),
-      openUsage: () => navigateToRoute({ kind: 'subscriptions', subscriptions: { view: 'index' } }),
-    }),
-    [bridge, showChat, navigateToRoute],
-  );
-  const roadmap: RoadmapActions = useMemo(() => roadmapActs(bridge, feedback), [bridge]);
-  const planActions = {
-    ...plan.actions,
-    openChat: showChat,
-    open: (path: string) => openFileDrawer(path),
-  };
-
-  // The product's running state, once for the whole app
-  const running = useRunning(bridge, feedback.tell, {
-    log: () => {
-      if (activeProjectId) {
-        navigateToRoute({ kind: 'project', projectId: activeProjectId, section: 'preview', preview: { page: 'log' } });
-      }
-    },
-  });
-  const productServices = useView<ProductService[]>(bridge, isProject && route.section === 'preview' ? 'productServices' : 'none');
-  const toldOf = (answer: Parameters<typeof feedback.tell>[0], done?: string) => void feedback.tell(answer, done);
-  const productAct: ProductActions = {
-    restart: () => bridge.host('host.run.restart', {}).then((answer) => toldOf(answer, 'Restarted.')),
-    backupNow: () => bridge.host('host.run.backup', {}).then((answer) => toldOf(answer, 'Backed up.')),
-    restore: (id) =>
-      bridge.host('host.run.restore', { id }).then((answer) => {
-        const cancelled = answer.ok && (answer.value as { cancelled?: boolean }).cancelled === true;
-        if (!cancelled) {
-          toldOf(answer, 'Data restored.');
-        }
-      }),
-    restartService: (name) => bridge.host('host.run.restartService', { name }).then((answer) => toldOf(answer, `${name} restarted.`)),
-    fix: () => bridge.host('host.run.fix', {}).then((answer) => toldOf(answer, 'Lead is on it, in the project’s chat.')),
-    saveRecipe: (recipe) => bridge.host('host.run.saveRecipe', { recipe }).then((answer) => (answer.ok ? answer.value : { problem: answer.error.issues[0] ?? 'It could not be saved.' })),
-    restartNew: () => bridge.host('host.run.restartNew', {}).then((answer) => toldOf(answer)),
-  };
-  const sliceAct: SliceActions = {
-    ...sliceActs(bridge, feedback),
-    retry: roadmap.retry,
-    openChat: showChat,
-    openFile: (path, at) => openFileDrawer(path, { tab: at }),
-    openAgent: (name) => navigateToRoute({ kind: 'agents', agents: { view: 'agent', name } }),
-    openTopic: (name) => {
-      if (activeProjectId) {
-        navigateToRoute({ kind: 'project', projectId: activeProjectId, section: 'knowledge', knowledge: { view: 'topic', name } });
-      }
-    },
-  };
-  const gitAct = gitActions(bridge, feedback.tell, () => {
-    if (activeProjectId) {
-      navigateToRoute({ kind: 'project', projectId: activeProjectId, section: 'git' });
-    }
-  });
-  const readUsage = (kind?: string) => {
-    setReading(true);
-    void bridge.request('usage.refresh', kind ? { runnerKind: kind } : {}).finally(() => setReading(false));
-  };
-
-  // What needs the owner
-  const { entries, others } = useMemo(
-    () =>
-      feedOf(
-        plan.plan,
-        dashboard,
-        act,
-        roadmap,
-        openMilestone,
-        { entries: planned, needs },
-      ),
-    [plan.plan, dashboard, act, roadmap, openMilestone, planned, needs],
-  );
-  const drawn = listedKeys(entries, others).sort().join('\n');
-  useEffect(() => {
-    if (plan.plan && drawn !== needs.map((need) => need.key).sort().join('\n')) {
-      console.error(`Relay: Lead's "Needs you" does not match the list of what needs you.\nDrawn:\n${drawn}\nThe list:\n${needs.map((need) => need.key).sort().join('\n')}`);
-    }
-  }, [drawn]);
-
-  const old = useMemo(() => oldChats(chats, Date.now()), [chats]);
-  const counts: Partial<Record<Section, number>> = {
-    slices: inAllMode ? (projects?.projects ?? []).reduce((sum, row) => sum + (row.needs ?? 0), 0) : needsCount(needs, dashboard),
-    knowledge: proposals.length,
-    git: needsDeciding(git).length,
-    settings: health.report?.now.length ?? 0,
-  };
-
-  const entryOf = useCallback((specPath: string) => entries.find((entry) => entry.slice.specPath === specPath), [entries]);
-  const projectActions = useMemo(
-    () =>
-      homeActions(entries, others, {
-        ...sliceAct,
-        drop: sliceAct.remove,
-        open: (specPath) => openDrawer({ kind: 'slice', specPath, tab: 'overview' }),
-      }),
-    [entries, others, sliceAct, openDrawer],
-  );
-  const [sentNeeds, setSentNeeds] = useState<string[]>([]);
-  const currentSentKeys = useMemo(() => projectActions.map(sentKeyOf), [projectActions]);
-  const keptSentNeeds = useMemo(
-    () => sentNeeds.filter((key) => currentSentKeys.includes(key)),
-    [sentNeeds, currentSentKeys],
-  );
-  useEffect(() => {
-    if (keptSentNeeds.length !== sentNeeds.length) {
-      setSentNeeds(keptSentNeeds);
-    }
-  }, [keptSentNeeds, sentNeeds.length]);
-
-  const needDrawerKey = route.drawer?.kind === 'need' && route.kind !== 'all' ? route.drawer.key : undefined;
-  const matchedNeedAction = needDrawerKey
-    ? projectActions.find((candidate) => candidate.key === needDrawerKey && !keptSentNeeds.includes(sentKeyOf(candidate)))
-    : undefined;
-  const matchedNeedQuestion = matchedNeedAction ? questionOf(matchedNeedAction) : undefined;
-
-  // Canonicalize & fall back gracefully (with `replace`) on root, invalid paths, or deleted entities
-  useEffect(() => {
-    const replaceWith = (target: RelayRoute) => {
-      const nextUrl = urlForRoute(target);
-      if (`${location.pathname}${location.search}` !== nextUrl) {
-        navigate(nextUrl, { replace: true });
-      }
-    };
-
-    // Resolve legacy `?open=...` search param from boot/webClient
-    const openParam = searchParams.get('open');
-    if (openParam) {
-      replaceWith(routeFromOpen(openParam, activeProjectId, every));
-      return;
-    }
-
-    // Root `/` redirects to the active project or `/all`
-    if (route.kind === 'root') {
-      if (opensAt) {
-        replaceWith(routeFromOpen(opensAt, activeProjectId, every));
-      } else if (activeProjectId && !every) {
-        replaceWith({ kind: 'project', projectId: activeProjectId, section: 'lead', drawer: route.drawer });
-      } else {
-        replaceWith({ kind: 'all', drawer: route.drawer });
-      }
-      return;
-    }
-
-    // Canonicalize non-canonical pathnames (e.g. `/settings` -> `/settings/general`, `/p/p1/bogus` -> `/p/p1`)
-    const canonicalBase = baseUrlForRoute(route);
-    if (location.pathname !== canonicalBase || searchParams.has('milestone')) {
-      const preservedSearch = route.drawer ? withDrawerSearch(searchParams, route.drawer) : withDrawerSearch(searchParams, null);
-      navigate(`${canonicalBase}${preservedSearch}`, { replace: true });
-      return;
-    }
-
-    // Invalid/deleted project ID fallback once project list is loaded
-    if (route.kind === 'project' && projects) {
-      if (!projects.projects.some((p) => p.id === route.projectId)) {
-        if (projects.projects.length > 0) {
-          switchTo(projects.projects[0].id, undefined, { replace: true });
-        } else {
-          switchTo('all', undefined, { replace: true });
-        }
-        return;
-      }
-    }
-
-    // Invalid/deleted drawer target fallback once backing data is loaded
-    const drawer = route.drawer;
-    if (drawer) {
-      if (drawer.kind === 'slice' && plan.plan && !entryOf(drawer.specPath)) {
-        replaceWith(withoutDrawer(route));
-        return;
-      }
-      if (drawer.kind === 'need' && route.kind !== 'all' && plan.plan && dashboard) {
-        const needKey = drawer.key;
-        const exists =
-          others.some((r) => r.key === needKey) ||
-          projectActions.some((a) => a.key === needKey && !keptSentNeeds.includes(sentKeyOf(a)));
-        if (!exists) {
-          replaceWith(withoutDrawer(route));
-          return;
-        }
-      }
-    }
-
-    // Invalid/deleted sub-route fallbacks
-    if (route.kind === 'project') {
-      if (route.section === 'roadmap' && route.milestone && plan.plan && !plan.plan.milestones.some((m) => m.id === route.milestone)) {
-        replaceWith({ kind: 'project', projectId: route.projectId, section: 'roadmap', drawer: route.drawer });
-        return;
-      }
-      if (route.section === 'chat') {
-        if (ownChat.current && route.sessionId === ownChat.current) {
-          replaceWith({ kind: 'project', projectId: route.projectId, section: 'lead', drawer: route.drawer });
-          return;
-        }
-        if (sessions && route.sessionId !== 'new' && !sessions.some((s) => s.id === route.sessionId)) {
-          replaceWith({ kind: 'project', projectId: route.projectId, section: 'lead', drawer: route.drawer });
-          return;
-        }
-      }
-      if (route.section === 'knowledge') {
-        if ((route.knowledge.view === 'topic' || route.knowledge.view === 'topicEdit') && knowledge && !topics.some((t) => t.name === (route.knowledge as { name: string }).name)) {
-          replaceWith({ kind: 'project', projectId: route.projectId, section: 'knowledge', knowledge: { view: 'index' }, drawer: route.drawer });
-          return;
-        }
-        if (route.knowledge.view === 'suggestions' && rawProposals !== undefined && rawProposals.length === 0) {
-          replaceWith({ kind: 'project', projectId: route.projectId, section: 'knowledge', knowledge: { view: 'index' }, drawer: route.drawer });
-          return;
-        }
-      }
-      if (route.section === 'preview' && route.preview.page !== 'overview' && running.view && !running.view.recipe) {
-        replaceWith({ kind: 'project', projectId: route.projectId, section: 'preview', preview: { page: 'overview' }, drawer: route.drawer });
-        return;
-      }
-    }
-    if (route.kind === 'agents' && (route.agents.view === 'agent' || route.agents.view === 'edit') && team && !agents.some((a) => a.name === (route.agents as { name: string }).name)) {
-      replaceWith({ kind: 'agents', agents: { view: 'index' }, drawer: route.drawer });
-      return;
-    }
-    if (route.kind === 'subscriptions' && route.subscriptions.view === 'sub' && subs && !subs.some((s) => s.name === (route.subscriptions as { name: string }).name)) {
-      replaceWith({ kind: 'subscriptions', subscriptions: { view: 'index' }, drawer: route.drawer });
-      return;
-    }
-  }, [
-    route,
-    location.pathname,
-    location.search,
-    searchParams,
-    navigate,
-    activeProjectId,
-    every,
-    opensAt,
-    projects,
-    plan.plan,
-    dashboard,
-    others,
-    sessions,
-    knowledge,
-    topics,
-    rawProposals,
-    switchTo,
-    running.view,
-    team,
-    agents,
-    subs,
-    entryOf,
-    projectActions,
-    keptSentNeeds,
-  ]);
-
-  const chatId = isProject && route.section === 'chat' ? route.sessionId : undefined;
-  onChat.current = chatId ?? (isProject && route.section === 'lead' && !inAllMode ? ownChat.current : undefined);
-  useEffect(() => {
-    if (chatId && shownIn[chatId]) {
-      setShownIn((was) => Object.fromEntries(Object.entries(was).filter(([id]) => id !== chatId)));
-      setNotice((was) => (was?.sessionId === chatId ? null : was));
-    }
-  }, [chatId, shownIn]);
-
-  const chatRow = chatId ? chats.find((row) => row.id === chatId) : undefined;
-  const chatSlice = chatId ? chatRow?.slice : undefined;
-
-  const drawerEntry = route.drawer?.kind === 'slice' ? entryOf(route.drawer.specPath) : undefined;
-  const { history: drawerHistory } = useSlice(bridge, drawerEntry);
-
-  const deleteOld = () =>
-    void bridge.host('host.deleteChats', { sessionIds: old }).then((answer) => {
-      const said = answer.ok ? deletedSaid(answer.value) : { text: 'The chats could not be deleted.', bad: true };
-      if (said) {
-        (said.bad ? feedback.fail : feedback.done)(said.text);
-      }
-    });
-
-  const latest = useRef({ entries, sliceAct });
-  latest.current = { entries, sliceAct };
-  const sliceCard = useCallback(
-    (specPath: string) => {
-      const entry = entries.find((candidate) => candidate.slice.specPath === specPath.replace(/\\/g, '/'));
-      return entry ? <SliceCard entry={entry} act={latest.current.sliceAct} onOpen={() => openDrawer({ kind: 'slice', specPath: entry.slice.specPath, tab: 'steps' })} /> : null;
-    },
-    [entries, openDrawer, running.view, running.now.state, running.now.target],
-  );
-
-  const chatWith = (name: string) =>
-    void bridge.request('agent.chat', { agentName: name, cwd: projectRoot ?? '' }).then((answer) => (answer.ok ? showChat(answer.value.id) : feedback.tell(answer)));
-
-  const milestonesNow = plan.plan?.milestones;
-  const linkOf = useCallback(
-    (link: ReplyLink): LinkShown | undefined => {
-      const said = replyLinkSaid(link, milestonesNow ?? [], entries);
-      if (!said) {
-        return undefined;
-      }
-      const milestoneId = link.to === 'milestone' || link.to === 'release' ? (milestoneByRef(milestonesNow ?? [], link.to === 'milestone' ? link.id : link.milestone)?.id ?? '') : '';
-      const open = (): void => {
-        if (link.to === 'slice') {
-          const matched = entries.find((entry) => replyLinkSaid(link, milestonesNow ?? [], [entry]))?.slice.specPath ?? link.specPath;
-          openDrawer({ kind: 'slice', specPath: matched, tab: 'overview' });
-        } else if (link.to === 'milestone' || link.to === 'release') {
-          openMilestone(milestoneId);
-        } else if (link.to === 'topic') {
-          if (activeProjectId) {
-            navigateToRoute({ kind: 'project', projectId: activeProjectId, section: 'knowledge', knowledge: { view: 'topic', name: link.name } });
-          }
-        } else if (link.to === 'run' || link.to === 'data') {
-          navigateToSection('product');
-        } else if (link.to === 'settings') {
-          navigateToSection('projectSettings');
-        } else {
-          navigateToSection(link.to);
-        }
-      };
-      return { ...said, open };
-    },
-    [entries, milestonesNow, activeProjectId, openDrawer, openMilestone, navigateToRoute, navigateToSection],
-  );
-
-  const inside = useMemo(
-    () => ({
-      linkOf,
-      started: (id: string) => {
-        if (activeProjectId) {
-          navigateToRoute({ kind: 'project', projectId: activeProjectId, section: 'chat', sessionId: id }, { fallback: true });
-        }
-      },
-      openAgents: () => navigateToSection('agents'),
-      openChat: showChat,
-      openDetail: showDetail,
-      openJob: (runId: string) => showDetail({ kind: 'job', runId }),
-      openFile: (path: string, from: { cwd?: string; line?: number; sessionId?: string }) => openFileDrawer(path, from),
-      openSlice: (specPath: string) => openDrawer({ kind: 'slice', specPath, tab: 'overview' }),
-      openSliceOfRun: (runId: string) => {
-        const built = latest.current.entries.find((entry) => entry.slice.runId === runId || entry.slice.copyRunId === runId || entry.slice.record?.runId === runId);
-        showDetail(built ? { kind: 'slice', specPath: built.slice.specPath, tab: 'overview' } : { kind: 'job', runId });
-      },
-      sliceCard,
-    }),
-    [sliceCard, linkOf, activeProjectId, navigateToRoute, navigateToSection, showChat, showDetail, openFileDrawer, openDrawer],
-  );
+  const d = { plan, setup, health, git, dashboard, proposals, planned, needs, chats, ownChat, onChat, shownIn, setShownIn, setNotice, setReading, projectRoot };
+  const a = useShellActs(bridge, r, d);
+  useRouteCanon(r, { every, opensAt, ownChat, plan: plan.plan, dashboard, others: a.others, sessions, knowledge, topics, rawProposals, runningView: a.running.view, team, agents, subs, entryOf: a.entryOf, projectActions: a.projectActions, keptSentNeeds: a.keptSentNeeds });
+  const ins = useShellInside(bridge, r, d, a);
 
   const hasList = LISTED.includes(activeSection);
-
   // Selected item in list-based sections (explicit route or desktop default first item)
-  const sortedSubs = useMemo(
-    () => [...(subs ?? [])].sort((a, b) => Math.max(-1, ...b.limits.map((row) => row.usedPercent)) - Math.max(-1, ...a.limits.map((row) => row.usedPercent))),
-    [subs],
-  );
+  const sortedSubs = useMemo(() => [...(subs ?? [])].sort((x, y) => Math.max(-1, ...y.limits.map((row) => row.usedPercent)) - Math.max(-1, ...x.limits.map((row) => row.usedPercent))), [subs]);
   const selectedSubName = route.kind === 'subscriptions' && route.subscriptions.view === 'sub' ? route.subscriptions.name : sortedSubs[0]?.name;
   const selectedAgentName = route.kind === 'agents' && (route.agents.view === 'agent' || route.agents.view === 'edit' || route.agents.view === 'map') ? route.agents.name : agents[0]?.name;
-  const selectedTopicName =
-    isProject && route.section === 'knowledge'
-      ? route.knowledge.view === 'topic' || route.knowledge.view === 'topicEdit'
-        ? route.knowledge.name
-        : route.knowledge.view === 'suggestions'
-          ? ''
-          : proposals.length
-            ? ''
-            : topics[0]?.name
-      : undefined;
-
-  const list =
-    activeSection === 'usage' ? (
-      <SubsList
-        subs={subs}
-        selected={route.kind === 'subscriptions' && route.subscriptions.view === 'sub' ? route.subscriptions.name : !narrow ? selectedSubName : undefined}
-        onPick={(name) => navigateToRoute({ kind: 'subscriptions', subscriptions: { view: 'sub', name } })}
-        onAdd={() => void bridge.host('host.subs.add', {}).then((answer) => feedback.tell(answer))}
-        reading={reading}
-      />
-    ) : activeSection === 'agents' ? (
-      <AgentList
-        agents={team?.agents}
-        catalog={team?.catalog ?? {}}
-        dashboard={dashboard}
-        asking={agentsAsking(needs)}
-        selected={route.kind === 'agents' && route.agents.view === 'agent' ? route.agents.name : !narrow ? selectedAgentName : undefined}
-        onPick={(name) => navigateToRoute({ kind: 'agents', agents: { view: 'agent', name } })}
-        onNew={() => navigateToRoute({ kind: 'agents', agents: { view: 'new' } })}
-        onMap={() => navigateToRoute({ kind: 'agents', agents: { view: 'map' } })}
-      />
-    ) : activeSection === 'knowledge' && activeProjectId ? (
-      <TopicList
-        topics={knowledge?.topics}
-        selected={
-          isProject && route.section === 'knowledge' && route.knowledge.view !== 'index'
-            ? route.knowledge.view === 'suggestions'
-              ? ''
-              : (route.knowledge as { name?: string }).name
-            : !narrow
-              ? selectedTopicName
-              : undefined
-        }
-        onPick={(name) =>
-          navigateToRoute({
-            kind: 'project',
-            projectId: activeProjectId,
-            section: 'knowledge',
-            knowledge: name ? { view: 'topic', name } : { view: 'suggestions' },
-          })
-        }
-        onNew={() =>
-          void bridge.host('host.knowledge.create', {}).then(
-            (answer) =>
-              answer.ok &&
-              answer.value.name &&
-              navigateToRoute({
-                kind: 'project',
-                projectId: activeProjectId,
-                section: 'knowledge',
-                knowledge: { view: 'topicEdit', name: answer.value.name as string },
-              }),
-          )
-        }
-        suggestions={proposals.length}
-      />
-    ) : null;
-
-  // Determine whether a sub-page / item is open in the middle (for narrow back-to-list and pagebar Back button)
-  const inListDetail =
-    (route.kind === 'agents' && route.agents.view !== 'index') ||
-    (route.kind === 'subscriptions' && route.subscriptions.view !== 'index') ||
-    (isProject && route.section === 'knowledge' && route.knowledge.view !== 'index');
-  const isOver =
-    (isProject && (route.section === 'chat' || route.section === 'job')) ||
-    (isProject && route.section === 'preview' && route.preview.page === 'service') ||
-    (isProject && route.section === 'knowledge' && route.knowledge.view === 'topicEdit') ||
-    (route.kind === 'agents' && (route.agents.view === 'new' || route.agents.view === 'edit' || route.agents.view === 'map'));
-
-  const goBackFromPage = () => {
-    if (route.kind === 'agents') {
-      if (route.agents.view === 'edit') {
-        navigateToRoute({ kind: 'agents', agents: { view: 'agent', name: route.agents.name } });
-      } else {
-        navigateToRoute({ kind: 'agents', agents: { view: 'index' } });
-      }
-      return;
-    }
-    if (route.kind === 'subscriptions') {
-      navigateToRoute({ kind: 'subscriptions', subscriptions: { view: 'index' } });
-      return;
-    }
-    if (route.kind === 'project') {
-      if (route.section === 'preview' && route.preview.page === 'service') {
-        navigateToRoute({ kind: 'project', projectId: route.projectId, section: 'preview', preview: { page: 'overview' } });
-      } else if (route.section === 'knowledge' && route.knowledge.view === 'topicEdit') {
-        navigateToRoute({ kind: 'project', projectId: route.projectId, section: 'knowledge', knowledge: { view: 'topic', name: route.knowledge.name } });
-      } else if (route.section === 'knowledge') {
-        navigateToRoute({ kind: 'project', projectId: route.projectId, section: 'knowledge', knowledge: { view: 'index' } });
-      } else {
-        navigateToRoute({ kind: 'project', projectId: route.projectId, section: 'lead' });
-      }
-    }
-  };
-
-  // Which slice or milestone a commit in the Git graph belongs to
-  const commitOwner = (hash: string): { label: string; open(): void } | undefined => {
-    const milestones = plan.plan?.milestones ?? [];
-    const owners = ownersOf(
-      graph,
-      [...entries.flatMap((entry) => (entry.slice.record?.mergeCommit ? [{ commit: entry.slice.record.mergeCommit, owner: `slice:${entry.slice.specPath}` }] : [])), ...milestones.flatMap((milestone) => (milestone.record?.mergeCommit ? [{ commit: milestone.record.mergeCommit, owner: `milestone:${milestone.id}` }] : []))],
-      milestones.flatMap((milestone) => (milestone.record ? [{ ref: milestone.record.branch, owner: `milestone:${milestone.id}` }] : [])),
-    );
-    const owner = owners.get(hash);
-    if (owner?.startsWith('slice:')) {
-      const entry = entryOf(owner.slice('slice:'.length));
-      return entry ? { label: `Open its slice: ${entry.n} ${entry.slice.title}`, open: () => openDrawer({ kind: 'slice', specPath: entry.slice.specPath, tab: 'overview' }) } : undefined;
-    }
-    if (owner?.startsWith('milestone:')) {
-      const milestone = milestones.find((candidate) => candidate.id === owner.slice('milestone:'.length));
-      return milestone ? { label: `Open its milestone: ${milestone.title}`, open: () => openMilestone(milestone.id) } : undefined;
-    }
-    return undefined;
-  };
-
+  const selectedTopicName = isProject && route.section === 'knowledge' ? (route.knowledge.view === 'topic' || route.knowledge.view === 'topicEdit' ? route.knowledge.name : route.knowledge.view === 'suggestions' ? '' : proposals.length ? '' : topics[0]?.name) : undefined;
   const selectedCommit = isProject && route.section === 'git' ? route.sha : undefined;
-  const activeCommit = isProject && route.section === 'git' ? (route.drawer?.kind === 'commit' ? route.drawer.hash : selectedCommit) : undefined;
-  const agentShown = route.kind === 'agents' && selectedAgentName ? agents.find((candidate) => candidate.name === selectedAgentName) : undefined;
-  const showAgentSide = route.kind === 'agents' && (route.agents.view === 'agent' || (route.agents.view === 'index' && !narrow)) && agentShown;
-  const sideBody = chatSlice ? (
-    <section>
-      <Button variant="link" title="What happened to it, step by step, and who did what" onClick={() => openDrawer({ kind: 'slice', specPath: chatSlice.slice.specPath, tab: 'steps' })}>
-        {chatSlice.slice.title}: its steps
-      </Button>
-    </section>
-  ) : showAgentSide ? (
-    <AgentSide working={worksOn(dashboard, agentShown.name)} />
-  ) : null;
-
-  const sideColumn = sideBody ? (
-    <>
-      <PaneBar title={chatSlice ? 'The slice it builds' : 'What it is doing now'} />
-      {sideBody}
-    </>
-  ) : null;
 
   const showAdding = !inAllMode && isProject && route.section === 'lead' && addingShown(adding, leftAdding);
   useEffect(() => {
@@ -1050,1015 +177,73 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
   }, [isProject, route.kind === 'project' ? route.section : route.kind, adding?.stage]);
 
   // Canvased routes: AllHome, Lead, Roadmap, Board; SlideOver drawer opens over any route when ?slice=, ?need=, ?commit= (or legacy /git/:sha) is set
-  const canvased = route.kind === 'all' || (isProject && CANVASED.includes(activeSection) && !isOver);
-  const panelOf =
-    route.drawer &&
-    route.drawer.kind !== 'file' &&
-    route.drawer.kind !== 'earlier' &&
-    route.drawer.kind !== 'remove' &&
-    route.drawer.kind !== 'add' &&
-    !(route.drawer.kind === 'need' && (route.kind === 'all' || Boolean(matchedNeedQuestion)))
-      ? route.drawer
-      : undefined;
+  const canvased = route.kind === 'all' || (isProject && CANVASED.includes(activeSection) && !pageDepth(route).isOver);
+  const drawer = route.drawer;
+  const panelOf = drawer && drawer.kind !== 'file' && drawer.kind !== 'earlier' && drawer.kind !== 'remove' && drawer.kind !== 'add' && !(drawer.kind === 'need' && (route.kind === 'all' || Boolean(a.matchedNeedQuestion))) ? drawer : undefined;
   const effectivePanel = panelOf ?? (selectedCommit ? ({ kind: 'commit', hash: selectedCommit } as const) : undefined);
 
-  const renderLeadOrAll = (pid: string) => {
-    if (showAdding && adding) {
-      return <AddingPage view={adding} baseline={plan.plan?.core?.baseline} act={addingAct} />;
-    }
-    if (!plan.plan) {
-      return currentProjectRow && (!currentProjectRow.up || currentProjectRow.problem) ? (
-        <div className="rl-starting">
-          {currentProjectRow.problem ? (
-            <>
-              <b>{projectName ?? 'Project'} could not start</b>
-              <p className="rl-muted">{currentProjectRow.problem}</p>
-              {caps.hasServerStatus && pid ? (
-                <ProjectStoreBackupRestore
-                  projectId={pid}
-                  onDone={(msg, bad) => (bad ? feedback.fail(msg) : feedback.done(msg))}
-                />
-              ) : null}
-            </>
-          ) : (
-            <>
-              <div className="k-line">
-                <Spinner label="Starting" />
-                <b>Setting up {projectName ?? 'project'}…</b>
-              </div>
-              <p className="rl-muted">{currentProjectRow.startingPhase || 'Starting project engine…'}</p>
-            </>
-          )}
-          {caps.hasServerLogs ? (
-            <Button variant="link" onClick={openServerLogs}>
-              View server logs
-            </Button>
-          ) : null}
-        </div>
-      ) : (
-        <p className="rl-muted rl-mid">Loading…</p>
-      );
-    }
-    return (
-      <ProjectPage
-        project={{ id: pid, name: projectName ?? 'Your project', root: projectRoot ?? undefined }}
-        milestones={plan.plan.milestones}
-        actions={projectActions}
-        needKey={route.drawer?.kind === 'need' ? route.drawer.key : null}
-        onOpenNeed={(key) => (key ? openDrawer({ kind: 'need', key }) : closeDrawer())}
-        sentNeedKeys={keptSentNeeds}
-        entries={entries}
-        chats={chatsAtWork(dashboard)}
-        product={running.view?.run ? { state: running.now.state, url: running.view.run.url, outside: running.now.state === 'running' && running.view.run.outside, goneAt: running.now.state === 'stopped' ? running.view.run.goneAt : undefined } : { state: running.now.state, url: null }}
-        lead={projectChat?.agent ?? 'Lead'}
-        conversation={
-          projectChat?.sessionId ? (
-            <div className="rl-chat">
-              <ChatView key={projectChat.sessionId} bridge={bridge} sessionId={projectChat.sessionId} inside={inside} project projectId={pid} />
-            </div>
-          ) : (
-            <p className="rl-muted rl-mid">{projectChat?.problem ?? 'Loading…'}</p>
-          )
-        }
-        pill={projectChat?.sessionId ? <HelpersPillFor bridge={bridge} sessionId={projectChat.sessionId} onOpen={showChat} /> : null}
-        narrow={narrow}
-        onEarlier={openEarlier}
-        onSlice={(specPath) => openDrawer({ kind: 'slice', specPath, tab: 'overview' })}
-        onChat={showChat}
-        onMilestone={openMilestone}
-        onRoadmap={() => navigateToRoute({ kind: 'project', projectId: pid, section: 'roadmap' })}
-        onBoard={() => navigateToRoute({ kind: 'project', projectId: pid, section: 'board' })}
-        onRun={() => navigateToRoute({ kind: 'project', projectId: pid, section: 'preview', preview: { page: 'overview' } })}
-        empty={!plan.plan.hasRoadmap ? <NoRoadmap planning={plan.plan.planning} onPlan={plan.actions.planRoadmap} onChat={showChat} /> : null}
-      />
-    );
-  };
-
-  const renderAgentMiddle = () => {
-    if (route.kind !== 'agents') {
-      return null;
-    }
-    const sub = route.agents;
-    if (sub.view === 'new') {
-      return (
-        <div className="rl-embed">
-          <AgentEditor key="new" bridge={bridge} agentName={undefined} scope={undefined} />
-        </div>
-      );
-    }
-    if (sub.view === 'edit') {
-      return (
-        <div className="rl-embed">
-          <AgentEditor key={`edit:${sub.name}`} bridge={bridge} agentName={sub.name} scope={undefined} />
-        </div>
-      );
-    }
-    if (sub.view === 'map') {
-      return (
-        <div className="rl-embed rl-embed-fill">
-          <TeamMap bridge={bridge} agentName={sub.name} />
-        </div>
-      );
-    }
-    const agent = selectedAgentName ? agents.find((candidate) => candidate.name === selectedAgentName) : undefined;
-    if (!agent) {
-      return <p className="rl-muted rl-mid">{team ? 'No agents yet.' : 'Loading…'}</p>;
-    }
-    return (
-      <div className="rl-embed">
-        <AgentEditor key={`read:${agent.name}`} bridge={bridge} agentName={agent.name} scope={undefined} start="read" onChat={chatWith} />
-      </div>
-    );
-  };
-
-  const renderSubMiddle = () => {
-    const shownSub = selectedSubName ? subs?.find((candidate) => candidate.name === selectedSubName) : undefined;
-    if (!shownSub) {
-      return <p className="rl-muted rl-mid">{subs && !subs.length ? 'Add an AI tool to start.' : subs ? 'Pick a subscription.' : 'Loading…'}</p>;
-    }
-    return <SubPage sub={shownSub} reading={reading} actions={subActions(bridge, readUsage)} />;
-  };
-
-  const renderKnowledgeMiddle = (pid: string) => {
-    if (!isProject || route.section !== 'knowledge') {
-      return null;
-    }
-    const k = route.knowledge;
-    if (k.view === 'topicEdit') {
-      return (
-        <div className="rl-embed">
-          <TopicEditor key={`edit:${k.name}`} bridge={bridge} topicName={k.name} />
-        </div>
-      );
-    }
-    if (k.view === 'suggestions' || (k.view === 'index' && proposals.length > 0)) {
-      return <Suggestions proposals={proposals} onResolve={(id, accept) => void bridge.request('proposals.resolve', { id, accept }).then((answer) => feedback.tell(answer))} />;
-    }
-    const topicName = k.view === 'topic' ? k.name : topics[0]?.name;
-    const topic = topicName ? topics.find((candidate) => candidate.name === topicName) : undefined;
-    if (!topic) {
-      return <p className="rl-muted rl-mid">{knowledge ? 'No knowledge yet. A topic is what agents are told about a part of the project.' : 'Loading…'}</p>;
-    }
-    return (
-      <div className="rl-embed">
-        <TopicEditor
-          key={`read:${pid}:${topic.name}`}
-          bridge={bridge}
-          topicName={topic.name}
-          start="read"
-          standing={((stands) => (stands.tone === 'work' ? undefined : { word: stands.why ? `${stands.word}: ${stands.why}` : stands.word, tone: stands.tone }))(topicStanding(topic))}
-          used={topic.given}
-        />
-      </div>
-    );
-  };
-
-  // (a link of a slice's chain, or a question's on the Roadmap: a decision or a question goes to its address on the
-  // Roadmap, which closes the drawer onto its milestone; a commit opens the commit drawer)
-  const onChain = (to: ChainTo) => {
-    const route = to.kind === 'commit' || !activeProjectId ? undefined : chainRoute(to.id, activeProjectId);
-    if (to.kind === 'commit') {
-      openDrawer({ kind: 'commit', hash: to.hash });
-    } else if (route) {
-      navigateToRoute(route);
-    }
-  };
-
-  const renderProjectRoute = () => {
-    if (!isProject) {
-      return null;
-    }
-    const pid = route.projectId;
-    switch (route.section) {
-      case 'lead':
-        return renderLeadOrAll(pid);
-      case 'needs': {
-        const visibleActions = projectActions.filter((action) => !keptSentNeeds.includes(sentKeyOf(action)));
-        return (
-          <div className="sf-col">
-            <PageTitle>Needs you</PageTitle>
-            <About where={visibleActions.length ? `${visibleActions.length} thing${visibleActions.length === 1 ? '' : 's'} only you can decide` : 'Nothing needs you right now'} />
-            <ActionCards
-              actions={projectActions}
-              projectId={pid}
-              openKey={route.drawer?.kind === 'need' ? route.drawer.key : null}
-              onOpenKey={(key) => (key ? openDrawer({ kind: 'need', key }) : closeDrawer())}
-              sentKeys={keptSentNeeds}
-              renderDrawer={false}
-            />
-            <Hint>Needs you holds only questions, releases, usage limits and failures Relay could not settle. Relay’s own suggestions stay in the conversation.</Hint>
-          </div>
-        );
-      }
-      case 'preview':
-        return (
-          <ProductPage
-            bridge={bridge}
-            project={projectName ?? 'your project'}
-            running={running}
-            services={productServices ?? []}
-            picked={route.preview}
-            onPick={(chosen) => navigateToRoute({ kind: 'project', projectId: pid, section: 'preview', preview: chosen })}
-            act={productAct}
-          />
-        );
-      case 'roadmap':
-      case 'board':
-        if (!plan.plan) {
-          return <p className="rl-muted rl-mid">Loading…</p>;
-        }
-        if (!plan.plan.milestones.length) {
-          return (
-            <div className="rl-canvas-empty">
-              <NoRoadmap planning={plan.plan.planning} onPlan={plan.actions.planRoadmap} onChat={showChat} />
-            </div>
-          );
-        }
-        return (
-          <RoadmapPage
-            projectId={pid}
-            tab={route.section}
-            milestoneId={route.section === 'roadmap' ? route.milestone : undefined}
-            milestones={plan.plan.milestones}
-            entries={entries}
-            selectedSlice={panelOf?.kind === 'slice' ? panelOf.specPath : undefined}
-            actions={planActions}
-            more={roadmap}
-            board={{
-              build: (specPath) => bridge.host('host.plan.buildWhenReady', { specPath }).then((answer) => (feedback.tell(answer, answer.ok && answer.value.queued ? 'Queued: it starts by itself as soon as it can.' : 'Building.'), moveOutcome(answer, answer.ok && answer.value.queued))),
-              stop: (specPath) => bridge.host('host.plan.stop', { specPath }).then((answer) => (feedback.tell(answer, 'Stopped. Its work is kept; building it again carries on from there.'), moveOutcome(answer))),
-              retry: (specPath) => bridge.host('host.plan.retry', { specPath }).then((answer) => (feedback.tell(answer, 'Trying again.'), moveOutcome(answer))),
-              refuse: (why) => feedback.fail(why),
-              open: (specPath) => openDrawer({ kind: 'slice', specPath, tab: 'overview' }),
-            }}
-            onTab={(tab) => navigateToRoute({ kind: 'project', projectId: pid, section: tab })}
-            onMilestone={(id) => navigateToRoute(id ? { kind: 'project', projectId: pid, section: 'roadmap', milestone: id } : { kind: 'project', projectId: pid, section: 'roadmap' })}
-            onSlice={(specPath) => openDrawer({ kind: 'slice', specPath, tab: 'overview' })}
-            bridge={bridge}
-            projectRoot={projectRoot ?? undefined}
-            decision={route.section === 'roadmap' && route.item?.kind === 'decision' ? route.item.n : undefined}
-            // (never while one of Shell's drawers is open: two drawers are never shown at once)
-            investigation={route.section === 'roadmap' && route.item?.kind === 'investigation' && !route.drawer ? route.item.n : undefined}
-            onInvestigation={(id) => onChain({ kind: 'investigation', id })}
-            onDecision={(id) => onChain({ kind: 'decision', id })}
-          />
-        );
-      case 'knowledge':
-        return renderKnowledgeMiddle(pid);
-      case 'git':
-        return (
-          <GitSection
-            bridge={bridge}
-            git={git}
-            act={gitAct}
-            selected={activeCommit}
-            onPick={(hash) => {
-              if (activeCommit === hash) {
-                if (route.drawer?.kind === 'commit') {
-                  closeDrawer();
-                } else {
-                  navigateToRoute({ kind: 'project', projectId: pid, section: 'git' });
-                }
-              } else if (route.sha) {
-                navigateToRoute({ kind: 'project', projectId: pid, section: 'git', drawer: { kind: 'commit', hash } });
-              } else {
-                openDrawer({ kind: 'commit', hash });
-              }
-            }}
-            onCommits={setGraph}
-          />
-        );
-      case 'chat':
-        return (
-          <div className="rl-chat">
-            <ChatView key={route.sessionId} bridge={bridge} sessionId={route.sessionId === 'new' ? undefined : route.sessionId} inside={inside} projectId={pid} />
-          </div>
-        );
-      case 'job':
-        return (
-          <div className="rl-embed">
-            <RunView key={route.runId} bridge={bridge} runId={route.runId} />
-          </div>
-        );
-      case 'settings':
-        return (
-          <ProjectSettingsSection
-            bridge={bridge}
-            setup={setup.setup}
-            core={plan.plan?.core}
-            projectId={pid}
-            activeTab={route.tab}
-            onTabChange={(nextTab) => navigateToRoute({ kind: 'project', projectId: pid, section: 'settings', tab: nextTab })}
-            onSetupFix={setup.fix}
-            onSetupHide={setup.hide}
-            onRemove={() => openRemoving(pid)}
-          />
-        );
-      case 'terminal':
-        return <HostTerminalPage />;
-    }
-  };
-
-  // Drawer body for URL-driven ?slice=..., ?need=..., ?commit=... (and legacy /git/:sha) SlideOver drawers
-  const drawerBody = ((): ReactNode => {
-    const drawer = effectivePanel;
-    if (!drawer) {
-      return null;
-    }
-    if (drawer.kind === 'commit') {
-      return (
-        <>
-          <PageTitle>Commit</PageTitle>
-          <CommitSide bridge={bridge} hash={drawer.hash} owner={commitOwner(drawer.hash)} />
-        </>
-      );
-    }
-    if (drawer.kind === 'slice') {
-      return drawerEntry ? (
-        <SlicePage
-          bridge={bridge}
-          entry={drawerEntry}
-          tab={drawer.tab}
-          onTab={(tab) => navigateToRoute(withDrawer(route, { kind: 'slice', specPath: drawer.specPath, tab }))}
-          act={sliceAct}
-          history={drawerHistory}
-          entries={entries}
-          onSlice={(specPath) => openDrawer({ kind: 'slice', specPath, tab: 'overview' })}
-          projectRoot={projectRoot ?? undefined}
-          onChain={onChain}
-        />
-      ) : (
-        <p className="rl-muted rl-mid">This slice is no longer in the plan.</p>
-      );
-    }
-    const needRow = others.find((candidate) => candidate.key === drawer.key);
-    return needRow ? <NeedPage bridge={bridge} row={needRow} /> : <p className="rl-muted rl-mid">This item no longer needs your attention.</p>;
-  })();
-
-  // "Earlier chats" is a panel over the Lead page (or ?earlier=1 anywhere); a URL drawer takes its place
-  const earlierOpen = route.drawer?.kind === 'earlier' || (earlier && isProject && route.section === 'lead' && !inAllMode && !panelOf);
-  const removingId = route.drawer?.kind === 'remove' ? (route.drawer.projectId ?? activeProjectId ?? null) : removing;
-  const addOpen = addModalOpen || route.drawer?.kind === 'add';
-  const closeEarlier = () => {
-    setEarlier(false);
-    if (route.drawer?.kind === 'earlier') {
-      closeDrawer();
-    }
-  };
-  const closeRemoving = () => {
-    setRemoving(null);
-    if (route.drawer?.kind === 'remove') {
-      closeDrawer();
-    }
-  };
-  const closeAdd = () => {
-    setAddModalOpen(false);
-    if (route.drawer?.kind === 'add') {
-      closeDrawer();
-    }
-  };
-  const fills =
-    (canvased && !showAdding) ||
-    (hasList && !narrow) ||
-    (isProject && route.section === 'chat') ||
-    (isProject && route.section === 'terminal') ||
-    (route.kind === 'agents' && route.agents.view === 'map') ||
-    route.kind === 'efficiency';
+  const fills = (canvased && !showAdding) || (hasList && !narrow) || (isProject && route.section === 'chat') || (isProject && route.section === 'terminal') || (route.kind === 'agents' && route.agents.view === 'map') || route.kind === 'efficiency';
   const centreClass = `rl-centre${fills ? ' rl-centre-fill' : ''}${showAdding ? ' add-centre' : ''}`;
-  const said = feedback.said ?? plan.said ?? setup.said;
-  const toast = <Toast said={said} others={[feedback.said, plan.said, setup.said]} onClose={feedback.clear} />;
-  const setFull = (full: boolean) => void bridge.host('host.window.full', { full }).then((answer) => feedback.tell(answer));
+  const said = r.feedback.said ?? plan.said ?? setup.said;
+  const toast = <Toast said={said} others={[r.feedback.said, plan.said, setup.said]} onClose={r.feedback.clear} />;
+  const setFull = (full: boolean) => void bridge.host('host.window.full', { full }).then((answer) => r.feedback.tell(answer));
 
   const commands = useMemo(
-    () =>
-      commandsOf({
-        entries: inAllMode ? [] : entries,
-        milestones: inAllMode ? [] : (plan.plan?.milestones ?? []),
-        chats: inAllMode ? [] : chats,
-        projectId: activeProjectId,
-        go: navigateToRoute,
-        full: narrow ? () => setFull(true) : () => setFull(false),
-        narrow,
-        inApp: isInApp,
-        sections: inAllMode ? EVERY_PROJECT : undefined,
-      }),
-    [inAllMode, entries, plan.plan, chats, activeProjectId, navigateToRoute, narrow, isInApp],
+    () => commandsOf({ entries: inAllMode ? [] : a.entries, milestones: inAllMode ? [] : (plan.plan?.milestones ?? []), chats: inAllMode ? [] : chats, projectId: activeProjectId, go: navigateToRoute, full: narrow ? () => setFull(true) : () => setFull(false), narrow, inApp: isInApp, sections: inAllMode ? EVERY_PROJECT : undefined }),
+    [inAllMode, a.entries, plan.plan, chats, activeProjectId, navigateToRoute, narrow, isInApp],
   );
 
-  // Top project rail buttons (Lead, App Preview, Roadmap, Board, Knowledge, Git, Project Settings — or Home in /all)
-  const topRailButtons = inAllMode ? (
-    <RailButton
-      key="slices"
-      sectionId="slices"
-      icon="home"
-      label={HOME_ACROSS}
-      current={route.kind === 'all'}
-      count={counts.slices}
-      onClick={() => navigateToSection('slices')}
-    />
-  ) : (
-    <>
-      {PROJECT_SECTIONS.map(([id, label]) => (
-        <RailButton
-          key={id}
-          sectionId={id}
-          icon={id}
-          label={label}
-          current={isProject && (activeSection === id || (id === 'slices' && activeSection === 'needs'))}
-          count={counts[id]}
-          onClick={() => navigateToSection(id)}
-        />
-      ))}
-    </>
-  );
-
-  // Bottom global rail buttons (Agents, Subscriptions, optional Terminal, Settings)
-  const bottomRailButtons = (
-    <>
-      <RailButton
-        sectionId="agents"
-        icon="agents"
-        label="Agents"
-        current={route.kind === 'agents'}
-        onClick={() => navigateToSection('agents')}
-      />
-      <RailButton
-        sectionId="usage"
-        icon="usage"
-        label="Subscriptions"
-        current={route.kind === 'subscriptions'}
-        counted={subs}
-        onClick={() => navigateToSection('usage')}
-      />
-      {caps.hasHostTerminal && activeProjectId ? (
-        <RailButton
-          sectionId="terminal"
-          icon="terminal"
-          label="Terminal"
-          current={isProject && route.section === 'terminal'}
-          onClick={() => navigateToSection('terminal')}
-        />
-      ) : null}
-      <RailButton
-        sectionId="efficiency"
-        icon="efficiency"
-        label="Efficiency"
-        current={route.kind === 'efficiency'}
-        onClick={() => navigateToSection('efficiency')}
-      />
-      <RailButton
-        sectionId="settings"
-        icon="settings"
-        label="Settings"
-        current={route.kind === 'globalSettings'}
-        count={counts.settings}
-        onClick={() => navigateToSection('settings')}
-      />
-    </>
-  );
-
+  const v: ShellView = {
+    ...r, ...d, ...a, ...ins, bridge, isInApp, narrow, hasList, caps, projectName, currentProjectRow, projectChat, adding, addingAct, showAdding, knowledge, topics, team, agents, subs, reading, notice, setGraph,
+    setCommanding, actionsSlot, titleSlot, setActionsSlot, setTitleSlot, addModalOpen, setAddModalOpen, openServerLogs, openEarlier, openRemoving, setFull, selectedSubName, selectedAgentName, selectedTopicName, panelOf, effectivePanel,
+    commitOwner: (hash) => commitOwnerOf(hash, graph, plan.plan?.milestones ?? [], a, openDrawer, r.openMilestone),
+  };
+  const sideColumn = sideColumnOf(v);
   const bar = <CommandBar open={commanding} onClose={() => setCommanding(false)} commands={commands} />;
-  const noticeChat = notice?.sessionId ? chats.find((row) => row.id === notice.sessionId) : undefined;
-  const fileDrawer = route.drawer?.kind === 'file' ? route.drawer : undefined;
-  const fileCtx = fileDrawer ? fileContext[fileDrawer.path] : undefined;
-
-  const overlays = (
-    <>
-      {notice ? (
-        <div className="k-fnote" role="status">
-          <span className="k-fnote-dot" aria-hidden="true" />
-          <span>
-            <b>
-              {noticeChat?.agent ?? 'An agent'} showed you {notice.path.split(/[\\/]/).pop()}
-            </b>
-            {noticeChat ? <small>in “{noticeChat.title}”</small> : null}
-          </span>
-          <a
-            href="#"
-            onClick={(event) => {
-              event.preventDefault();
-              openFileDrawer(notice.path, { sessionId: notice.sessionId });
-              setNotice(null);
-              if (notice.sessionId) {
-                setShownIn((was) => Object.fromEntries(Object.entries(was).filter(([id]) => id !== notice.sessionId)));
-              }
-            }}
-          >
-            Open
-          </a>
-          <button type="button" className="k-fnote-x" aria-label="Dismiss" onClick={() => setNotice(null)}>
-            ✕
-          </button>
-        </div>
-      ) : null}
-      {fileDrawer ? (
-        <FileModal
-          key={`${fileDrawer.path}:${fileCtx?.at ?? 0}`}
-          bridge={bridge}
-          path={fileDrawer.path}
-          cwd={fileCtx?.cwd}
-          line={fileDrawer.line}
-          sessionId={fileCtx?.sessionId}
-          at={fileDrawer.tab}
-          onTab={(nextTab) =>
-            navigateToRoute(withDrawer(navRef.current.route, { kind: 'file', path: fileDrawer.path, line: fileDrawer.line, tab: nextTab }))
-          }
-          entries={entries}
-          onSlice={(specPath) => openDrawer({ kind: 'slice', specPath, tab: 'steps' })}
-          onClose={closeDrawer}
-          onFile={(path, from) => openFileDrawer(path, from)}
-        />
-      ) : null}
-      {addOpen ? (
-        <Suspense fallback={null}>
-          <AddProjectModal
-            onClose={closeAdd}
-            onSelectFolder={(fullPath) => {
-              closeAdd();
-              projectsApi()?.addFolder?.(fullPath);
-            }}
-            onCloned={(url) => {
-              closeAdd();
-              if (url.startsWith('/p/')) {
-                switchTo(decodeURIComponent(url.slice(3)));
-              } else {
-                window.location.assign(url);
-              }
-            }}
-          />
-        </Suspense>
-      ) : null}
-    </>
-  );
-
-  const back = (label: string) => <IconButton icon="arrow-left" label={label} onClick={goBackFromPage} />;
-  const openFileInside = (path: string, from?: { cwd?: string; line?: number; sessionId?: string }) => openFileDrawer(path, from);
-
-  const centre = (
-    <InsideRelay.Provider
-      value={{
-        actions: actionsSlot,
-        title: titleSlot,
-        openAgent: (name) => navigateToRoute({ kind: 'agents', agents: name ? { view: 'edit', name } : { view: 'new' } }),
-        openFile: openFileInside,
-        openChat: showChat,
-      }}
-    >
-      <header className="k-pagebar">
-        {isOver ? back('Back') : narrow && hasList && inListDetail ? back('Back to the list') : null}
-        <div className="k-pagebar-title" ref={setTitleSlot} />
-        <div className="k-pagebar-do" ref={setActionsSlot} />
-      </header>
-      <Suspense fallback={<p className="rl-muted rl-mid">Loading…</p>}>
-        <Routes>
-          <Route
-            path="/all/*"
-            element={
-              <AllHome
-                rows={projects?.projects ?? []}
-                feedback={feedback}
-                onOpen={(id, at) => switchTo(id, at)}
-                onAdd={() => projectsApi()?.add()}
-                needKey={route.kind === 'all' && route.drawer?.kind === 'need' ? route.drawer.key : null}
-                onNeedKey={(key, opts) =>
-                  key
-                    ? openDrawer({ kind: 'need', key })
-                    : navigateToRoute(withoutDrawer(navRef.current.route), opts?.replace ? { fallback: true } : undefined)
-                }
-                onInvalidNeed={projects ? () => navigateToRoute(withoutDrawer(navRef.current.route), { fallback: true }) : undefined}
-              />
-            }
-          />
-          <Route path="/agents/*" element={renderAgentMiddle()} />
-          <Route path="/subscriptions/*" element={renderSubMiddle()} />
-          <Route path="/efficiency/*" element={<EfficiencyPage route={route.kind === 'efficiency' ? route : { kind: 'efficiency', tab: 'trends', scope: 'all' }} projects={projects?.projects} bridge={bridge} onRoute={navigateToRoute} />} />
-          <Route
-            path="/settings/*"
-            element={
-              <GlobalSettingsSection
-                bridge={bridge}
-                health={health.report}
-                activeTab={route.kind === 'globalSettings' ? route.tab : 'general'}
-                onTabChange={(nextTab) => navigateToRoute({ kind: 'globalSettings', tab: nextTab })}
-                onCopyHealth={health.copy}
-                onClearHealth={health.clear}
-              />
-            }
-          />
-          <Route path="/p/:projectId/*" element={renderProjectRoute()} />
-          <Route path="*" element={null} />
-        </Routes>
-      </Suspense>
-      {earlierOpen ? (
-        <SlideOver key="earlier" label="Earlier chats" onClose={closeEarlier}>
-          {(slots) => (
-            <InsideRelay.Provider
-              value={{
-                actions: slots.actions,
-                title: slots.title,
-                openAgent: (name) => navigateToRoute({ kind: 'agents', agents: name ? { view: 'edit', name } : { view: 'new' } }),
-                openFile: openFileInside,
-                openChat: showChat,
-              }}
-            >
-              <PageTitle>Earlier chats</PageTitle>
-              <EarlierChats rows={chats} onPick={(id) => (closeEarlier(), showChat(id))} old={old.length} onDeleteOld={deleteOld} />
-            </InsideRelay.Provider>
-          )}
-        </SlideOver>
-      ) : null}
-      {removingId ? (
-        <RemoveDrawer
-          key={removingId}
-          bridge={removingId === activeProjectId ? bridge : (bridgeTo(removingId) ?? bridge)}
-          name={projects?.projects.find((row) => row.id === removingId)?.name ?? projectName ?? 'this project'}
-          onClose={closeRemoving}
-          onDone={(text) => (closeRemoving(), feedback.done(text))}
-        />
-      ) : null}
-      {matchedNeedQuestion && matchedNeedAction ? (
-        <QuestionDrawer
-          key={matchedNeedAction.key}
-          question={matchedNeedQuestion}
-          projectId={activeProjectId}
-          onClose={closeDrawer}
-          onSent={() => {
-            const sk = sentKeyOf(matchedNeedAction);
-            setSentNeeds((was) => [...was.filter((k) => currentSentKeys.includes(k)), sk]);
-            navigateToRoute(withoutDrawer(navRef.current.route), { fallback: true });
-          }}
-        />
-      ) : null}
-      {effectivePanel ? (
-        <SlideOver
-          key={effectivePanel.kind === 'slice' ? effectivePanel.specPath : effectivePanel.kind === 'commit' ? effectivePanel.hash : effectivePanel.key}
-          label={DETAIL_LABEL[effectivePanel.kind]}
-          auto={effectivePanel.kind === 'commit'}
-          footActions={narrow}
-          onClose={panelOf ? closeDrawer : () => (isProject && route.section === 'git' ? navigateToRoute({ kind: 'project', projectId: route.projectId, section: 'git' }) : closeDrawer())}
-        >
-          {(slots) => (
-            <InsideRelay.Provider
-              value={{
-                actions: narrow ? slots.foot : slots.actions,
-                title: slots.title,
-                openAgent: (name) => navigateToRoute({ kind: 'agents', agents: name ? { view: 'edit', name } : { view: 'new' } }),
-                openFile: openFileInside,
-                openChat: showChat,
-              }}
-            >
-              <Suspense fallback={<p className="rl-muted rl-mid">Loading…</p>}>{drawerBody}</Suspense>
-            </InsideRelay.Provider>
-          )}
-        </SlideOver>
-      ) : null}
-    </InsideRelay.Provider>
-  );
-
-  const switcherProjects = projects
-    ? { ...projects, shown: inAllMode ? 'all' : (activeProjectId ?? projects.shown) }
-    : undefined;
-
-  const activeBuildsCount = inAllMode
-    ? (projects?.projects ?? []).reduce((sum, row) => sum + (row.working ?? 0), 0)
-    : entries.filter((entry) => entry.group === 'active').length + chatsAtWork(dashboard).length;
-  const headerNeedsCount = counts.slices ?? 0;
-  const runningState = running.now.state;
+  const escGuard = <ShellEscGuard commanding={commanding} mobileSheet={r.mobileSheet} onCloseCommanding={() => setCommanding(false)} onCloseSheet={() => setMobileSheet(null)} />;
+  const switcherProjects = projects ? { ...projects, shown: inAllMode ? 'all' : (activeProjectId ?? projects.shown) } : undefined;
+  const headerNeedsCount = a.counts.slices ?? 0;
+  const runningState = a.running.now.state;
   const runningTone = runningState === 'running' ? 'done' : runningState === 'starting' || runningState === 'stopping' ? 'work' : runningState === 'failed' ? 'bad' : 'quiet';
   const runningWord = runningState === 'running' ? 'Running' : runningState === 'starting' ? 'Starting' : runningState === 'stopping' ? 'Stopping' : runningState === 'failed' ? 'Could not start' : 'Not running';
-
-  const crumbText =
-    route.kind === 'all' || route.kind === 'root'
-      ? HOME_ACROSS
-      : route.kind === 'agents'
-        ? 'Agents · every project'
-        : route.kind === 'subscriptions'
-          ? 'Subscriptions · every project'
-          : route.kind === 'efficiency'
-            ? 'Efficiency · every project'
-          : route.kind === 'globalSettings'
-            ? 'Settings · every project'
-            : route.section === 'needs'
-              ? 'Needs you'
-              : route.section === 'preview'
-                ? 'App Preview'
-                : route.section === 'roadmap' || route.section === 'board'
-                  ? 'Roadmap'
-                  : route.section === 'knowledge'
-                      ? 'Knowledge'
-                      : route.section === 'git'
-                        ? 'Git'
-                        : route.section === 'settings'
-                          ? 'Project Settings'
-                          : route.section === 'terminal'
-                            ? 'Terminal'
-                            : 'Lead';
-
-  const mobileSheets = (
-    <>
-      {mobileSheet === 'switch' ? (
-        <SlideOver key="sheet-switch" label="Switch project" auto sheet onClose={() => setMobileSheet(null)}>
-          {(slots) => (
-            <InsideRelay.Provider value={{ actions: slots.actions, title: slots.title, openAgent: () => undefined, openFile: openFileInside, openChat: showChat }}>
-              <PageTitle>Switch project</PageTitle>
-              <div className="sf-sheet-rows">
-                {(projects?.projects ?? []).map((row) => (
-                  <button
-                    key={row.id}
-                    type="button"
-                    className="sf-sheet-row"
-                    aria-current={!inAllMode && activeProjectId === row.id ? 'true' : undefined}
-                    onClick={() => (setMobileSheet(null), switchTo(row.id))}
-                  >
-                    <ProjectMark project={{ id: row.id, name: row.name, root: row.root }} size="lg" />
-                    <span className="sf-sheet-t">
-                      <b>{row.name}</b>
-                      <span>
-                        {row.problem
-                          ? row.problem
-                          : !row.up
-                            ? row.startingPhase || 'Starting…'
-                            : [row.working ? `${row.working} being built` : '', row.needs ? `${row.needs} need you` : ''].filter(Boolean).join(' · ') || 'All quiet'}
-                      </span>
-                    </span>
-                    {row.needs ? <span className="k-chip k-chip-needs">{row.needs}</span> : null}
-                  </button>
-                ))}
-                <button type="button" className="sf-sheet-row" onClick={() => (setMobileSheet(null), switchTo('all'))}>
-                  <span className="sf-sheet-ic" aria-hidden="true">
-                    <svg viewBox="0 0 24 24">{ICONS.home}</svg>
-                  </span>
-                  <span className="sf-sheet-t">
-                    <b>All Projects</b>
-                    <span>Home</span>
-                  </span>
-                </button>
-                <button type="button" className="sf-sheet-row" onClick={() => (setMobileSheet(null), projectsApi()?.add())}>
-                  <span className="sf-sheet-ic" aria-hidden="true">
-                    <svg viewBox="0 0 24 24">{ICONS.plus}</svg>
-                  </span>
-                  <span className="sf-sheet-t">
-                    <b>Add project…</b>
-                  </span>
-                </button>
-              </div>
-            </InsideRelay.Provider>
-          )}
-        </SlideOver>
-      ) : null}
-      {mobileSheet === 'more' ? (
-        <SlideOver key="sheet-more" label="More" auto sheet onClose={() => setMobileSheet(null)}>
-          {(slots) => (
-            <InsideRelay.Provider value={{ actions: slots.actions, title: slots.title, openAgent: () => undefined, openFile: openFileInside, openChat: showChat }}>
-              <PageTitle>More</PageTitle>
-              <div className="sf-sheet-sec">
-                <button type="button" className="sf-sheet-row sf-sheet-proj" onClick={() => setMobileSheet('switch')}>
-                  {currentProjectRow ? (
-                    <ProjectMark project={{ id: currentProjectRow.id, name: currentProjectRow.name, root: currentProjectRow.root }} size="lg" />
-                  ) : (
-                    <span className="k-pmark k-pmark-all" aria-hidden="true">ALL</span>
-                  )}
-                  <span className="sf-sheet-t">
-                    <b>{currentProjectRow?.name ?? 'All Projects'}</b>
-                    <span>Switch project</span>
-                  </span>
-                  <span className="sf-sheet-chev" aria-hidden="true">
-                    <svg viewBox="0 0 24 24">{ICONS.chev}</svg>
-                  </span>
-                </button>
-                {activeProjectId ? (
-                  <>
-                    <div className="k-label"><span>This project</span></div>
-                    <div className="sf-tiles">
-                      <button type="button" className="sf-tile" onClick={() => (setMobileSheet(null), navigateToSection('product'))}>
-                        <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.product}</svg>
-                        <span>App Preview</span>
-                      </button>
-                      <button type="button" className="sf-tile" onClick={() => (setMobileSheet(null), navigateToSection('knowledge'))}>
-                        <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.knowledge}</svg>
-                        <span>Knowledge</span>
-                      </button>
-                      <button type="button" className="sf-tile" onClick={() => (setMobileSheet(null), navigateToSection('git'))}>
-                        <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.git}</svg>
-                        <span>Git</span>
-                      </button>
-                      <button type="button" className="sf-tile" onClick={() => (setMobileSheet(null), navigateToSection('projectSettings'))}>
-                        <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.projectSettings}</svg>
-                        <span>Project Settings</span>
-                      </button>
-                    </div>
-                  </>
-                ) : null}
-                <div className="k-label"><span>Relay</span></div>
-                <div className="sf-sheet-rows">
-                  <button type="button" className="sf-sheet-row" onClick={() => (setMobileSheet(null), navigateToSection('agents'))}>
-                    <span className="sf-sheet-ic" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.agents}</svg></span>
-                    <span className="sf-sheet-t"><b>Agents</b></span>
-                    <span className="sf-sheet-chev" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.chev}</svg></span>
-                  </button>
-                  <button type="button" className="sf-sheet-row" onClick={() => (setMobileSheet(null), navigateToSection('usage'))}>
-                    <span className="sf-sheet-ic" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.usage}</svg></span>
-                    <span className="sf-sheet-t"><b>Subscriptions</b></span>
-                    <span className="sf-sheet-chev" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.chev}</svg></span>
-                  </button>
-                  {caps.hasHostTerminal && activeProjectId ? (
-                    <button type="button" className="sf-sheet-row" onClick={() => (setMobileSheet(null), navigateToSection('terminal'))}>
-                      <span className="sf-sheet-ic" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.terminal}</svg></span>
-                      <span className="sf-sheet-t"><b>Terminal</b></span>
-                      <span className="sf-sheet-chev" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.chev}</svg></span>
-                    </button>
-                  ) : null}
-                  <button type="button" className="sf-sheet-row" onClick={() => (setMobileSheet(null), navigateToSection('efficiency'))}>
-                    <span className="sf-sheet-ic" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.efficiency}</svg></span>
-                    <span className="sf-sheet-t"><b>Efficiency</b></span>
-                    <span className="sf-sheet-chev" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.chev}</svg></span>
-                  </button>
-                  <button type="button" className="sf-sheet-row" onClick={() => (setMobileSheet(null), navigateToSection('settings'))}>
-                    <span className="sf-sheet-ic" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.settings}</svg></span>
-                    <span className="sf-sheet-t"><b>Settings</b></span>
-                    <span className="sf-sheet-chev" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.chev}</svg></span>
-                  </button>
-                  <button type="button" className="sf-sheet-row" onClick={() => (setMobileSheet(null), switchTo('all'))}>
-                    <span className="sf-sheet-ic" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.home}</svg></span>
-                    <span className="sf-sheet-t"><b>All Projects</b></span>
-                    <span className="sf-sheet-chev" aria-hidden="true"><svg viewBox="0 0 24 24">{ICONS.chev}</svg></span>
-                  </button>
-                  {!isInApp ? (
-                    <button type="button" className="sf-sheet-row" onClick={() => (setMobileSheet(null), setFull(true))}>
-                      <span className="sf-sheet-t"><b>Open full view</b></span>
-                    </button>
-                  ) : null}
-                </div>
-              </div>
-            </InsideRelay.Provider>
-          )}
-        </SlideOver>
-      ) : null}
-    </>
-  );
+  const canvasClass = `sf-canvas ${centreClass}${!stripOpen && isProject && route.section === 'lead' ? ' sf-strip-hidden' : ''}`;
 
   if (narrow) {
-    const showCentre = !hasList || inListDetail;
-    const firstProjectId = projects?.projects[0]?.id;
-    const targetProjectId = activeProjectId ?? firstProjectId;
-    const moreActive =
-      mobileSheet === 'more' ||
-      (!mobileSheet &&
-        ['product', 'knowledge', 'git', 'projectSettings', 'agents', 'usage', 'settings', 'terminal'].includes(activeSection) &&
-        route.kind !== 'all');
-    const leadActive = !mobileSheet && ((isProject && route.section === 'lead') || route.kind === 'all');
-    const needsActive = !mobileSheet && isProject && route.section === 'needs';
-    const planActive = !mobileSheet && isProject && (route.section === 'board' || route.section === 'roadmap');
-    return (
-      <div className={`rl rl-narrow sf-app sf-mobile${keyboardOpen ? ' sf-kb' : ''}`}>
-        <ShellEscGuard commanding={commanding} mobileSheet={mobileSheet} onCloseCommanding={() => setCommanding(false)} onCloseSheet={() => setMobileSheet(null)} />
-        <header className="sf-head">
-          <div className="sf-hd-l">
-            {switcherProjects?.projects.length ? (
-              <ProjectSwitch
-                now={switcherProjects}
-                onSwitch={(to) => switchTo(to)}
-                onAdd={() => projectsApi()?.add()}
-                onRemove={openRemoving}
-                onAddAgain={(root) => projectsApi()?.addAgain?.(root)}
-                onOpenSheet={() => setMobileSheet((s) => (s === 'switch' ? null : 'switch'))}
-              />
-            ) : (
-              <button type="button" className="k-pswitch-btn sf-proj" onClick={() => setMobileSheet((s) => (s === 'switch' ? null : 'switch'))}>
-                <span className="k-pmark k-pmark-sm" aria-hidden="true">
-                  {initialsOf(projectName ?? 'Relay')}
-                </span>
-                <b>{projectName ?? 'Relay'}</b>
-              </button>
-            )}
-          </div>
-          <div className="sf-hd-r">
-            {targetProjectId ? (
-              <button
-                type="button"
-                className="sf-hd-ic"
-                aria-label="App Preview"
-                title={`App Preview · ${runningWord}`}
-                onClick={() => navigateToRoute({ kind: 'project', projectId: targetProjectId, section: 'preview', preview: { page: 'overview' } })}
-              >
-                <span className={`sf-live sf-live-${runningTone}`} aria-hidden="true" />
-              </button>
-            ) : null}
-            <button type="button" className="sf-hd-ic" aria-label="Search" title="Jump to a slice, page or chat (⌘K)" onClick={() => setCommanding(true)}>
-              <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.search}</svg>
-            </button>
-          </div>
-        </header>
-        <main className={`sf-canvas ${centreClass}${!stripOpen && isProject && route.section === 'lead' ? ' sf-strip-hidden' : ''}`}>
-          {showCentre ? (
-            <>
-              {centre}
-              {sideColumn && !fills ? <aside className="rl-right rl-right-under">{sideColumn}</aside> : null}
-            </>
-          ) : (
-            <section className="sf-mobile-list" aria-label={activeSection}>
-              {list}
-            </section>
-          )}
-        </main>
-        {toast}
-        {!keyboardOpen ? (
-          <nav className="sf-dock" aria-label="Relay mobile navigation">
-            <button
-              type="button"
-              className="sf-dk"
-              aria-current={leadActive ? 'page' : undefined}
-              onClick={() => {
-                setMobileSheet(null);
-                if (inAllMode && firstProjectId) {
-                  switchTo(firstProjectId);
-                } else if (activeProjectId) {
-                  navigateToRoute({ kind: 'project', projectId: activeProjectId, section: 'lead' });
-                } else {
-                  navigateToRoute({ kind: 'all' });
-                }
-              }}
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.slices}</svg>
-              <span>Lead</span>
-            </button>
-            <button
-              type="button"
-              className="sf-dk"
-              aria-current={needsActive ? 'page' : undefined}
-              onClick={() => {
-                setMobileSheet(null);
-                if (targetProjectId) {
-                  navigateToRoute({ kind: 'project', projectId: targetProjectId, section: 'needs' });
-                } else {
-                  navigateToRoute({ kind: 'all' });
-                }
-              }}
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.needs}</svg>
-              <span>Needs</span>
-              {headerNeedsCount ? <span className="sf-bdg">{headerNeedsCount}</span> : null}
-            </button>
-            <button
-              type="button"
-              className="sf-dk"
-              aria-current={planActive ? 'page' : undefined}
-              onClick={() => {
-                setMobileSheet(null);
-                if (!targetProjectId) {
-                  navigateToRoute({ kind: 'all' });
-                  return;
-                }
-                navigateToRoute({ kind: 'project', projectId: targetProjectId, section: 'roadmap' });
-              }}
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.board}</svg>
-              <span>Roadmap</span>
-            </button>
-            <button
-              type="button"
-              className="sf-dk"
-              aria-current={moreActive ? 'page' : undefined}
-              aria-expanded={mobileSheet === 'more'}
-              onClick={() => setMobileSheet((s) => (s === 'more' ? null : 'more'))}
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.dots}</svg>
-              <span>More</span>
-            </button>
-          </nav>
-        ) : null}
-        {mobileSheets}
-        {bar}
-        {overlays}
-      </div>
-    );
+    return mobileShellOf(v, { escGuard, switcherProjects, runningTone, runningWord, canvasClass, centre: centreOf(v), list: listOf(v), sideColumn: sideColumn && !fills ? sideColumn : null, toast, headerNeedsCount, after: (<>{mobileSheetsOf(v)}{bar}{overlaysOf(v)}</>) });
   }
 
+  const activeBuildsCount = inAllMode ? (projects?.projects ?? []).reduce((sum, row) => sum + (row.working ?? 0), 0) : a.entries.filter((entry) => entry.group === 'active').length + chatsAtWork(dashboard).length;
+  const centre = centreOf(v);
   return (
     <div className={`rl sf-app${railWide ? ' sf-wide' : ''}`}>
-      <ShellEscGuard commanding={commanding} mobileSheet={mobileSheet} onCloseCommanding={() => setCommanding(false)} onCloseSheet={() => setMobileSheet(null)} />
+      {escGuard}
       <nav className="sf-rail rl-rail" aria-label="Relay sections">
         <div className="sf-logo">
           <span className="sf-logo-m" aria-hidden="true">R</span>
           <span className="sf-rl">Relay</span>
         </div>
         <div className="rl-rail-group" data-rail-group="project">
-          {topRailButtons}
+          {inAllMode ? (
+            <RailButton key="slices" sectionId="slices" icon="home" label={HOME_ACROSS} current={route.kind === 'all'} count={a.counts.slices} onClick={() => navigateToSection('slices')} />
+          ) : (
+            <>
+              {PROJECT_SECTIONS.map(([id, label]) => (
+                <RailButton key={id} sectionId={id} icon={id} label={label} current={isProject && (activeSection === id || (id === 'slices' && activeSection === 'needs'))} count={a.counts[id]} onClick={() => navigateToSection(id)} />
+              ))}
+            </>
+          )}
         </div>
         <span className="k-grow" />
         <hr className="rl-rail-sep" aria-hidden="true" />
         {caps.hasServerStatus && railWide ? <PreviewSwitcher projectsVersion={projects?.projects.length ?? 0} /> : null}
         <div className="rl-rail-group" data-rail-group="global">
-          {bottomRailButtons}
+          <RailButton sectionId="agents" icon="agents" label="Agents" current={route.kind === 'agents'} onClick={() => navigateToSection('agents')} />
+          <RailButton sectionId="usage" icon="usage" label="Subscriptions" current={route.kind === 'subscriptions'} counted={subs} onClick={() => navigateToSection('usage')} />
+          {caps.hasHostTerminal && activeProjectId ? <RailButton sectionId="terminal" icon="terminal" label="Terminal" current={isProject && route.section === 'terminal'} onClick={() => navigateToSection('terminal')} /> : null}
+          <RailButton sectionId="efficiency" icon="efficiency" label="Efficiency" current={route.kind === 'efficiency'} onClick={() => navigateToSection('efficiency')} />
+          <RailButton sectionId="settings" icon="settings" label="Settings" current={route.kind === 'globalSettings'} count={a.counts.settings} onClick={() => navigateToSection('settings')} />
         </div>
-        <button
-          type="button"
-          className="rl-rb sf-rail-toggle"
-          aria-expanded={railWide}
-          aria-label={railWide ? 'Collapse the menu' : 'Show names'}
-          title={railWide ? 'Collapse the menu' : 'Show names'}
-          onClick={toggleRailWide}
-        >
+        <button type="button" className="rl-rb sf-rail-toggle" aria-expanded={railWide} aria-label={railWide ? 'Collapse the menu' : 'Show names'} title={railWide ? 'Collapse the menu' : 'Show names'} onClick={r.toggleRailWide}>
           <svg viewBox="0 0 24 24" aria-hidden="true">
             {ICONS.collapse}
           </svg>
@@ -2098,7 +283,7 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
               <b>{projectName ?? 'Relay'}</b>
             </span>
           )}
-          <span className="sf-crumb">/ {crumbText}</span>
+          <span className="sf-crumb">/ {crumbOf(route)}</span>
         </div>
         <button type="button" className="sf-cmdk-trig" onClick={() => setCommanding(true)} aria-label="Jump to a slice, page or chat">
           <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.search}</svg>
@@ -2112,43 +297,26 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
               <span>Preview</span>
             </button>
           ) : null}
-          <button
-            type="button"
-            className={`sf-hd-ind${headerNeedsCount > 0 ? ' sf-hd-needs' : ''}`}
-            onClick={() => (activeProjectId ? navigateToRoute({ kind: 'project', projectId: activeProjectId, section: 'needs' }) : navigateToRoute({ kind: 'all' }))}
-            title={`${headerNeedsCount} need you`}
-          >
+          <button type="button" className={`sf-hd-ind${headerNeedsCount > 0 ? ' sf-hd-needs' : ''}`} onClick={() => (activeProjectId ? navigateToRoute({ kind: 'project', projectId: activeProjectId, section: 'needs' }) : navigateToRoute({ kind: 'all' }))} title={`${headerNeedsCount} need you`}>
             <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.needs}</svg>
             <span>{headerNeedsCount}</span>
           </button>
-          <button
-            type="button"
-            className={`sf-hd-ind${activeBuildsCount > 0 ? ' sf-hd-work' : ''}`}
-            onClick={() => (activeProjectId ? navigateToSection('board') : navigateToRoute({ kind: 'all' }))}
-            title={`${activeBuildsCount} being built`}
-          >
+          <button type="button" className={`sf-hd-ind${activeBuildsCount > 0 ? ' sf-hd-work' : ''}`} onClick={() => (activeProjectId ? navigateToSection('board') : navigateToRoute({ kind: 'all' }))} title={`${activeBuildsCount} being built`}>
             {activeBuildsCount > 0 ? <Spinner /> : <span className="sf-dot-idle" aria-hidden="true" />}
             <span>{activeBuildsCount}</span>
           </button>
           {isProject && route.section === 'lead' ? (
-            <button
-              type="button"
-              className="sf-hd-ic"
-              aria-pressed={stripOpen}
-              aria-label={stripOpen ? 'Hide the context strip' : 'Show the context strip'}
-              title={stripOpen ? 'Hide the context strip' : 'Show the context strip'}
-              onClick={toggleStrip}
-            >
+            <button type="button" className="sf-hd-ic" aria-pressed={stripOpen} aria-label={stripOpen ? 'Hide the context strip' : 'Show the context strip'} title={stripOpen ? 'Hide the context strip' : 'Show the context strip'} onClick={r.toggleStrip}>
               <svg viewBox="0 0 24 24" aria-hidden="true">{ICONS.collapse}</svg>
             </button>
           ) : null}
         </div>
       </header>
-      <main className={`sf-canvas ${centreClass}${!stripOpen && isProject && route.section === 'lead' ? ' sf-strip-hidden' : ''}`}>
+      <main className={canvasClass}>
         {hasList ? (
           <div className="sf-split">
             <nav className="sf-split-list" aria-label={activeSection}>
-              {list}
+              {listOf(v)}
             </nav>
             <div className="sf-split-main">
               {centre}
@@ -2164,8 +332,42 @@ function Root({ bridge, version, open: opensAt, projectId, everyProject }: RootP
       </main>
       {toast}
       {bar}
-      {overlays}
+      {overlaysOf(v)}
     </div>
+  );
+}
+
+/** The list beside the page in Subscriptions, Agents and Knowledge. */
+function listOf(v: ShellView): ReactNode {
+  const { route, bridge, narrow, activeSection, activeProjectId, navigateToRoute } = v;
+  if (activeSection === 'usage') {
+    return <SubsList subs={v.subs} selected={route.kind === 'subscriptions' && route.subscriptions.view === 'sub' ? route.subscriptions.name : !narrow ? v.selectedSubName : undefined} onPick={(name) => navigateToRoute({ kind: 'subscriptions', subscriptions: { view: 'sub', name } })} onAdd={() => void bridge.host('host.subs.add', {}).then((answer) => v.feedback.tell(answer))} reading={v.reading} />;
+  }
+  if (activeSection === 'agents') {
+    return (
+      <AgentList
+        agents={v.team?.agents}
+        catalog={v.team?.catalog ?? {}}
+        dashboard={v.dashboard}
+        asking={agentsAsking(v.needs)}
+        selected={route.kind === 'agents' && route.agents.view === 'agent' ? route.agents.name : !narrow ? v.selectedAgentName : undefined}
+        onPick={(name) => navigateToRoute({ kind: 'agents', agents: { view: 'agent', name } })}
+        onNew={() => navigateToRoute({ kind: 'agents', agents: { view: 'new' } })}
+        onMap={() => navigateToRoute({ kind: 'agents', agents: { view: 'map' } })}
+      />
+    );
+  }
+  if (activeSection !== 'knowledge' || !activeProjectId) {
+    return null;
+  }
+  return (
+    <TopicList
+      topics={v.knowledge?.topics}
+      selected={route.kind === 'project' && route.section === 'knowledge' && route.knowledge.view !== 'index' ? (route.knowledge.view === 'suggestions' ? '' : (route.knowledge as { name?: string }).name) : !narrow ? v.selectedTopicName : undefined}
+      onPick={(name) => navigateToRoute({ kind: 'project', projectId: activeProjectId, section: 'knowledge', knowledge: name ? { view: 'topic', name } : { view: 'suggestions' } })}
+      onNew={() => void bridge.host('host.knowledge.create', {}).then((answer) => answer.ok && answer.value.name && navigateToRoute({ kind: 'project', projectId: activeProjectId, section: 'knowledge', knowledge: { view: 'topicEdit', name: answer.value.name as string } }))}
+      suggestions={v.proposals.length}
+    />
   );
 }
 
