@@ -119,6 +119,9 @@ export interface RuntimeHost {
   readonly slicePlanOf: RuntimeDeps['slicePlan'];
   readonly milestoneTags: MilestoneTags;
   readonly superseding: Set<string>;
+  readonly subjects: Map<string, string>;
+  readonly pullRequestMode: (project: string) => boolean;
+  readonly copiesHome: string | undefined;
   holdsWork(runId: string): boolean;
   chatBusy(sessionId: string): boolean;
   sliceEnded(record: SliceRecord): Promise<void>;
