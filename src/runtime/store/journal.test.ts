@@ -1,7 +1,14 @@
 import * as assert from 'node:assert/strict';
 import type { Runtime } from '../Runtime';
 import { TestWorld } from '../testing/harness';
-import type { Outcome } from './StoreCore';
+import { stoppedByLimit } from '../usage/stopped';
+import { JournalStore } from './JournalStore';
+import { MIGRATIONS } from './migrations';
+import { StoreCore, type Outcome } from './StoreCore';
+
+/** What a full read of every item and every chat gives: the chats with something to see, and the facts each row keeps. */
+const SCANNED_SHOWN = `SELECT DISTINCT session_id AS id FROM items WHERE hidden = 0 AND kind IN ('user_message', 'assistant_message', 'reasoning', 'tool_call', 'edits', 'question')
+  AND NOT (kind = 'question' AND json_extract(payload_json, '$.automatic') = 1) ORDER BY id`;
 
 suite('Journal', () => {
   let world: TestWorld;
@@ -189,5 +196,92 @@ suite('Journal', () => {
     assert.equal(journal.setTurnState(turn.id, 'ended').ok, false);
     const after = journal.getTurn(turn.id);
     assert.deepEqual([after?.state, after?.stopReason, after?.endedAt], ['stopped', 'user', 3000]);
+  });
+  /** What `run` asks the store, by its SQL. */
+  const traced = <T>(run: () => T): [T, string[]] => {
+    const read: string[] = [];
+    const { all, get } = runtime.core;
+    runtime.core.all = (sql, ...params) => (read.push(sql), all.call(runtime.core, sql, ...params)) as never;
+    runtime.core.get = (sql, ...params) => (read.push(sql), get.call(runtime.core, sql, ...params)) as never;
+    try {
+      return [run(), read];
+    } finally {
+      runtime.core.all = all;
+      runtime.core.get = get;
+    }
+  };
+  /** How SQLite runs `sql` (no statistics, as the store has): it must start from the index made for it, with no sort of its own. */
+  const plan = (sql: string): string => {
+    const steps = runtime.core.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`).map((row) => row.detail);
+    assert.deepEqual(steps.filter((step) => /TEMP B-TREE/.test(step)), [], sql);
+    return steps.join(' | ');
+  };
+
+  test('the chat list is made without reading any item, and lists the chats a full read of the items gives, as items are added, hidden and taken back', () => {
+    const { journal } = runtime;
+    const chat = (agentName: string) => journal.createSession({ agentName, runnerKind: 'fake' }).id;
+    const [said, notice, settled, hidden, taken] = ['A', 'B', 'C', 'D', 'E'].map(chat);
+    journal.upsertItem({ sessionId: said, kind: 'user_message', payload: { text: 'go' } });
+    journal.upsertItem({ sessionId: notice, kind: 'notice', payload: { noticeKind: 'x' } });
+    journal.upsertItem({ sessionId: settled, kind: 'question', payload: { state: 'answered', automatic: true } });
+    journal.upsertItem({ sessionId: hidden, itemId: 'h', kind: 'assistant_message', payload: { text: 'hi' } });
+    journal.upsertItem({ sessionId: hidden, itemId: 'h', kind: 'assistant_message', payload: { text: 'hi' }, hidden: true });
+    const queued = value(journal.createTurn({ sessionId: taken, source: 'user' }));
+    journal.upsertItem({ sessionId: taken, turnId: queued.id, kind: 'user_message', payload: { text: 'wait' } });
+    assert.deepEqual([...journal.shownSessionIds()].sort(), [said, taken].sort());
+    journal.dropQueued(taken, queued.id);
+
+    const [listed, read] = traced(() => [...journal.shownSessionIds()].sort());
+    assert.equal(read.length, 1);
+    assert.doesNotMatch(read[0], /\bitems\b/);
+    assert.match(plan(read[0]), /COVERING INDEX sessions_shown/);
+    assert.deepEqual(listed, [said]);
+    assert.deepEqual(listed, runtime.core.all<{ id: string }>(SCANNED_SHOWN).map((row) => row.id));
+  });
+
+  test('a store one version behind opens with each chat\'s facts as a full read gives: what it shows, and the turn a limit stopped', () => {
+    world.dispose();
+    world = new TestWorld();
+    const old = new StoreCore({ path: world.storePath, clock: world.clock, ids: world.ids, migrations: MIGRATIONS.filter((migration) => migration.version <= 76) });
+    const journal = new JournalStore(old);
+    for (const id of ['shows', 'blank', 'limited']) {
+      journal.createSession({ id, agentName: 'Coder', runnerKind: 'fake' });
+    }
+    // (written as that version wrote them: its own item writes did not keep the facts)
+    const item = (sessionId: string, kind: string) => old.run(`INSERT INTO items (session_id, item_id, ordinal, revision, kind, payload_json, hidden, created_at, updated_at) VALUES (?, ?, 1, 1, ?, '{}', 0, 1, 1)`, sessionId, kind, kind);
+    item('shows', 'reasoning');
+    item('blank', 'notice');
+    old.run('UPDATE sessions SET runner_json = ? WHERE id = ?', JSON.stringify({ limited: { turnId: 't-1', at: 5 } }), 'limited');
+    old.close();
+    runtime = world.open();
+    const facts = runtime.core.all<{ id: string; hasShown: number; limitedTurn: string | null }>('SELECT id, has_shown AS hasShown, limited_turn_id AS limitedTurn FROM sessions ORDER BY id');
+    assert.deepEqual(facts, [
+      { id: 'blank', hasShown: 0, limitedTurn: null },
+      { id: 'limited', hasShown: 0, limitedTurn: 't-1' },
+      { id: 'shows', hasShown: 1, limitedTurn: null },
+    ]);
+    assert.deepEqual([...runtime.journal.shownSessionIds()], runtime.core.all<{ id: string }>(SCANNED_SHOWN).map((row) => row.id));
+  });
+
+  test('a chat whose last turn a usage limit stopped is listed as stopped by it, and not once it carries on or the mark is cleared', () => {
+    const { journal } = runtime;
+    const session = journal.createSession({ agentName: 'Coder', runnerKind: 'fake' });
+    const turn = value(journal.createTurn({ sessionId: session.id, source: 'user' }));
+    value(journal.setSessionState(session.id, 'idle'));
+    journal.setRunnerInfo(session.id, { runner: { model: 'm', limited: { turnId: turn.id, at: 1 } } });
+    const stopped = () => stoppedByLimit(journal, [], 10).flatMap((stop) => stop.sessions);
+    const [first, read] = traced(stopped);
+    assert.deepEqual(first, [session.id]);
+    assert.match(plan(read[0]), /^SCAN s USING INDEX sessions_limited\b/, 'only the chats a limit marked are read');
+    journal.setRunnerInfo(session.id, { runnerSessionId: 'r-1' });
+    assert.deepEqual(stopped(), [session.id], 'a write that leaves the runner as it was keeps the mark');
+    value(journal.createTurn({ sessionId: session.id, source: 'user' }));
+    assert.deepEqual(stopped(), []);
+    const other = journal.createSession({ agentName: 'Lead', runnerKind: 'fake' });
+    const cut = value(journal.createTurn({ sessionId: other.id, source: 'user' }));
+    value(journal.setSessionState(other.id, 'idle'));
+    journal.setRunnerInfo(other.id, { runner: { limited: { turnId: cut.id, at: 1 } } });
+    journal.setRunnerInfo(other.id, { runner: {} });
+    assert.deepEqual(stopped(), []);
   });
 });

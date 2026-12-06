@@ -20,22 +20,20 @@ export const limitedOf = (session: Session): { turnId: string; at: number; reset
  * (the latest of those reached; null when the tool does not say). Never a chat of Relay's own, or one marked done.
  */
 export function stoppedByLimit(
-  journal: Pick<JournalStore, 'listSessions' | 'listTurns'>,
+  journal: Pick<JournalStore, 'limitedSessionIds' | 'getSession'>,
   usage: UsageRow[],
   now: number,
   toolOf: (runnerKind: string) => string = (kind) => kind,
   include?: (session: Session) => boolean,
 ): LimitStop[] {
   const stops = new Map<string, LimitStop>();
-  for (const session of journal.listSessions()) {
+  // (only the chats whose last turn a limit stopped are read: the store keeps that fact beside `runner.limited`)
+  for (const session of journal.limitedSessionIds().flatMap((id) => journal.getSession(id) ?? [])) {
     const limited = limitedOf(session);
     if (!limited || session.doneAt || session.state === 'working' || session.state === 'starting') {
       continue;
     }
     if (include && !include(session)) {
-      continue;
-    }
-    if (journal.listTurns(session.id).at(-1)?.id !== limited.turnId) {
       continue;
     }
     const reached = usage.filter((row) => row.runnerKind === session.runnerKind && limitStanding(row, now) === 'reached');

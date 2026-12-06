@@ -1,6 +1,7 @@
 import type { Item, ItemKind } from '../../shared/contracts/journal';
 import { ok, refuse, type Outcome } from './StoreCore';
 import { FIRST_LINE_CHARS } from './migrations';
+import { shownRule } from './migrations/chatFacts';
 import { isSameOutput, joinPayload, splitPayload } from './Blobs';
 import type { JournalStoreHost } from './journalTypes';
 
@@ -135,9 +136,8 @@ export function streamItem(host: JournalStoreHost, input: { sessionId: string; i
   host.core.emit({ table: 'items', op: 'update', id: input.itemId, sessionId: input.sessionId, kind: input.kind });
 }
 
-/** The rule `lastShown` gives, as SQL over `items` (`hidden`, `kind`, `payload_json`): an item the owner can see. */
-const SHOWN = `hidden = 0 AND kind IN ('user_message', 'assistant_message', 'reasoning', 'tool_call', 'edits', 'question')
-  AND NOT (kind = 'question' AND json_extract(payload_json, '$.automatic') = 1)`;
+/** The rule `lastShown` gives, as SQL over `items`: an item the owner can see (`shownRule`, which the chat's `has_shown` keeps too). */
+const SHOWN = shownRule();
 
 /**
  * When the newest thing in a chat that the owner can see was written; null for a chat with nothing to show. The one
@@ -164,15 +164,9 @@ export function shownChats(host: JournalStoreHost, sessionIds: readonly string[]
   return new Map(rows.flatMap((row) => (row.shown === null ? [] : [[row.id, { agent: row.agent, shown: row.shown, replying: row.replying === 1 }] as const])));
 }
 
-/** The sessions that hold at least one item the owner can see, in one query (replaces per-session `lastShown`). */
+/** The chats (not Relay's own) that hold at least one item the owner can see: read from the fact the store keeps on each (`has_shown`, migrations/chatFacts.ts), by its index. */
 export function shownSessionIds(host: JournalStoreHost): Set<string> {
-  return new Set(
-    host.core
-      .all<{ sessionId: string }>(
-        `SELECT DISTINCT session_id AS sessionId FROM items WHERE ${SHOWN}`,
-      )
-      .map((row) => row.sessionId),
-  );
+  return new Set(host.core.all<{ id: string }>('SELECT id FROM sessions WHERE internal = 0 AND has_shown = 1').map((row) => row.id));
 }
 
 /** Of these chats, those with a question open, in one read by the index: the lists of chats look at a chat marked done only when it asks. */

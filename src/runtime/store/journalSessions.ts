@@ -91,6 +91,17 @@ export function setRunnerInfo(host: JournalStoreHost, id: string, info: { runner
   });
 }
 
+/** The chats (not Relay's own) whose last turn is the one a usage limit stopped, as `runner.limited` says (`limited_turn_id`, which the store keeps from it): by its index `sessions_limited` (`+` keeps SQLite from walking every chat by `sessions_internal_created`). */
+export function limitedSessionIds(host: Pick<JournalStoreHost, 'core'>): string[] {
+  return host.core
+    .all<{ id: string }>(
+      `SELECT s.id FROM sessions s WHERE s.limited_turn_id IS NOT NULL AND +s.internal = 0
+         AND s.limited_turn_id = (SELECT t.id FROM turns t WHERE t.session_id = s.id ORDER BY t.ordinal DESC LIMIT 1)
+       ORDER BY s.created_at, s.rowid`,
+    )
+    .map((row) => row.id);
+}
+
 /**
  * Records a turn, whatever started it. It starts `queued`; `setTurnState(id, 'running')` starts it,
  * which is refused while another turn of the session is running.

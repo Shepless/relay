@@ -209,6 +209,10 @@ export class JournalStore {
     return items.shownSessionIds(this);
   }
 
+  limitedSessionIds(): string[] {
+    return sessions.limitedSessionIds(this);
+  }
+
   /** The session's queued turns, oldest first. */
   queuedTurns(sessionId: string): Turn[] {
     return this.core.all<Turn>(`SELECT ${TURN_COLUMNS} FROM turns WHERE session_id = ? AND state = 'queued' ORDER BY ordinal`, sessionId);
