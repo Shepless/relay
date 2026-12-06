@@ -1,14 +1,14 @@
 import type { Check, Loop } from '../../shared/contracts/orchestration';
-import type { Failure, SentBack, SliceRecord, SliceState, SliceView } from '../../shared/contracts/slices';
+import type { Failure, SentBack, SliceRecord, SliceState, SliceTokens, SliceView } from '../../shared/contracts/slices';
 import { liveStep } from '../board/activity';
 import { sliceProgress } from '../board/progress';
 import { workChat } from '../board/workChat';
 import type { RunLanding } from '../store/OrchestrationStore';
 import { markedLine, plain, STARTING_MS, type SliceRecordsHost } from './sliceRecordsTypes';
 
-/** A record as a screen shows it; `known`: the new core's reading of it, when the caller has already made it. */
-export function view(host: SliceRecordsHost, record: SliceRecord, known?: { core: ReturnType<NonNullable<SliceRecordsHost['deps']['ofCore']>> }): SliceView {
-  const tokens = record.runId ? host.tokens(record.runId) : undefined;
+/** A record as a screen shows it; `known`: the new core's reading of it and its token totals, when the caller has already read them. */
+export function view(host: SliceRecordsHost, record: SliceRecord, known?: { core: ReturnType<NonNullable<SliceRecordsHost['deps']['ofCore']>>; tokens: SliceTokens | undefined }): SliceView {
+  const tokens = known ? known.tokens : record.runId ? host.tokens(record.runId) : undefined;
   const { store } = host.deps;
   // (what its agent at work is doing this minute: the one rule, liveStep)
   const live = record.runId && (record.state === 'building' || record.state === 'checking' || record.state === 'reviewing') ? liveStep({ store, journal: host.deps.journal }, record.runId) : null;

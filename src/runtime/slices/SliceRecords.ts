@@ -116,7 +116,10 @@ export class SliceRecords implements SliceRecordsHost {
 
   /** The project's slices that stand for a build, each with how a screen shows it: each row and its summary read once (the Roadmap). */
   viewed(project: string): { record: SliceRecord; core: Core; view: SliceView }[] {
-    return this.rows(project).map(({ record, core }) => ({ record, core, view: view(this, record, { core }) }));
+    const rows = this.rows(project);
+    // (every slice's token totals from one query, each handed its own)
+    const tokens = this.efficiency.tokensOf(rows.flatMap(({ record }) => (record.runId ? [record.runId] : [])));
+    return rows.map(({ record, core }) => ({ record, core, view: view(this, record, { core, tokens: record.runId ? tokens.get(record.runId) : undefined }) }));
   }
 
   private rows(project: string): { record: SliceRecord; core: Core }[] {

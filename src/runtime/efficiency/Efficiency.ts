@@ -66,34 +66,45 @@ export class Efficiency {
   /**
    * What a job spent in tokens: every recorded reply of the chats its tasks ran in, each counted once, for the task that
    * chat was on when the reply began (a chat kept for a later task, its builder's for "what it does now", counts
-   * there). Nothing while no reply of the job recorded any.
+   * there). Nothing while no reply of the job recorded any. (Read through `tokensOf`, the one rule.)
    */
   tokens(runId: string): SliceTokens | undefined {
-    const rows = this.core.all<{ role: string; input: number; cacheRead: number; output: number }>(
-      `SELECT tasks.role AS role, SUM(COALESCE(turns.input_tokens, 0)) AS input, SUM(COALESCE(turns.cache_read_tokens, 0)) AS cacheRead, SUM(COALESCE(turns.output_tokens, 0)) AS output
+    return this.tokensOf([runId]).get(runId);
+  }
+
+  /** `tokens` for many jobs from one query, keyed by job: a job none of whose replies recorded any is absent. */
+  tokensOf(runIds: readonly string[]): Map<string, SliceTokens> {
+    const found = new Map<string, SliceTokens>();
+    if (!runIds.length) {
+      return found;
+    }
+    const ids = JSON.stringify([...new Set(runIds)]);
+    const rows = this.core.all<{ runId: string; role: string; input: number; cacheRead: number; output: number }>(
+      `SELECT tasks.run_id AS runId, tasks.role AS role, SUM(COALESCE(turns.input_tokens, 0)) AS input, SUM(COALESCE(turns.cache_read_tokens, 0)) AS cacheRead, SUM(COALESCE(turns.output_tokens, 0)) AS output
        FROM turns
        JOIN dispatches ON dispatches.id = COALESCE(
          (SELECT d.id FROM dispatches d WHERE d.session_id = turns.session_id AND d.created_at <= turns.created_at ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1),
          (SELECT d.id FROM dispatches d WHERE d.session_id = turns.session_id ORDER BY d.created_at, d.rowid LIMIT 1))
        JOIN tasks ON tasks.id = dispatches.task_id
-       WHERE tasks.run_id = ? AND turns.session_id IN (SELECT d.session_id FROM dispatches d JOIN tasks t ON t.id = d.task_id WHERE t.run_id = ? AND d.session_id IS NOT NULL)
+       WHERE tasks.run_id IN (SELECT value FROM json_each(?)) AND turns.session_id IN (SELECT d.session_id FROM dispatches d JOIN tasks t ON t.id = d.task_id WHERE t.run_id IN (SELECT value FROM json_each(?)) AND d.session_id IS NOT NULL)
          AND (turns.input_tokens IS NOT NULL OR turns.output_tokens IS NOT NULL)
-       GROUP BY tasks.role`,
-      runId,
-      runId,
+       GROUP BY tasks.run_id, tasks.role`,
+      ids,
+      ids,
     );
-    if (!rows.length) {
-      return undefined;
-    }
     const sum = (of: typeof rows): TokenSum => {
       const input = of.reduce((n, row) => n + row.input, 0);
       const cacheRead = of.reduce((n, row) => n + row.cacheRead, 0);
       const output = of.reduce((n, row) => n + row.output, 0);
       return { input, cacheRead, output, total: input + cacheRead + output };
     };
-    const build = rows.filter((row) => row.role === 'build');
-    const review = rows.filter((row) => row.role === 'review');
-    return { ...sum(rows), byRole: { ...(build.length ? { build: sum(build) } : {}), ...(review.length ? { review: sum(review) } : {}) } };
+    for (const runId of new Set(rows.map((row) => row.runId))) {
+      const mine = rows.filter((row) => row.runId === runId);
+      const build = mine.filter((row) => row.role === 'build');
+      const review = mine.filter((row) => row.role === 'review');
+      found.set(runId, { ...sum(mine), byRole: { ...(build.length ? { build: sum(build) } : {}), ...(review.length ? { review: sum(review) } : {}) } });
+    }
+    return found;
   }
 
   /** What one task's chat replies cost in all (input, cache read, cache write and output, as the report counts them); null while none recorded any. */

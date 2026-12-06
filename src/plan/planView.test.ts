@@ -102,8 +102,8 @@ suite('The Roadmap\'s data: read from each slice\'s summary, never from its hist
     const task = runtime.orchestration.createTask({ runId: run.id, title: id, spec: '', role: 'build' });
     const coder = chat('Coder');
     assert.ok(runtime.orchestration.createDispatch({ taskId: task.id, agentName: 'Coder', sessionId: coder }).ok);
-    // (a reply of its builder's that spent tokens)
-    runtime.core.run("INSERT INTO turns (id, session_id, ordinal, source, state, created_at, input_tokens, cache_read_tokens, output_tokens) VALUES (?, ?, 1, 'user', 'done', ?, 100, 20, 30)", `t-${id}`, coder, world.time + 1);
+    // (a reply of its builder's that spent tokens, a different number for each slice)
+    runtime.core.run("INSERT INTO turns (id, session_id, ordinal, source, state, created_at, input_tokens, cache_read_tokens, output_tokens) VALUES (?, ?, 1, 'user', 'done', ?, ?, 20, 30)", `t-${id}`, coder, world.time + 1, 100 + Number(id.split('-')[1]));
   };
 
   /** What a slice's build left besides its history: a ruled check, a ticked task, evidence, a revision, and (done) the owner's look. */
@@ -160,11 +160,12 @@ suite('The Roadmap\'s data: read from each slice\'s summary, never from its hist
     useRecordsRoot((root) => path.join(root, '.relay'));
   });
 
-  test('building it over finished slices reads no history, and more slices add only the statements of the two deferred readers', async () => {
+  test('building it over finished slices reads no history, and more slices add only the statements of the deferred reader', async () => {
     const plan = await project([MERGED, MERGED, MERGED, MERGED, MERGED, MERGED]);
     plan.get();
     const all = statementsOf(() => plan.get());
     assert.deepEqual(all.filter((sql) => /slice_log/.test(sql)), [], 'a slice\'s history was read');
+    assert.equal(all.filter((sql) => /^SELECT tasks\.run_id AS runId, tasks\.role AS role, SUM/.test(sql)).length, 1, 'the token totals took more than one query');
     // (the same look with half of them gone: what each slice costs is what the two differ by, over three)
     runtime.core.run("DELETE FROM slices WHERE id IN ('slice-3', 'slice-4', 'slice-5')");
     const half = statementsOf(() => plan.get());
@@ -174,7 +175,7 @@ suite('The Roadmap\'s data: read from each slice\'s summary, never from its hist
     // (every statement that grew, named by the deferred reader it is of, with how many more times it ran per slice;
     // one of no reader named is a statement per slice this slice was to remove)
     const grew = [...more].flatMap(([sql, n]) => (n > (fewer.get(sql) ?? 0) ? [[DEFERRED.find(([, of]) => of.test(sql))?.[0] ?? sql, (n - (fewer.get(sql) ?? 0)) / 3] as const] : []));
-    assert.deepEqual(Object.fromEntries(grew), PER_SLICE, 'three more finished slices ran statements beyond the two deferred readers');
+    assert.deepEqual(Object.fromEntries(grew), PER_SLICE, 'three more finished slices ran statements beyond the deferred reader');
     assert.equal(all.length - half.length, 3 * Object.values(PER_SLICE).reduce((sum, n) => sum + n, 0));
   });
 
@@ -190,6 +191,8 @@ suite('The Roadmap\'s data: read from each slice\'s summary, never from its hist
     assert.deepEqual([waiting.record?.core?.times.building, waiting.record?.core?.times.held], [BUILDING, 60_000]);
     // (what its build left is read for the project at once, the same as for it alone)
     assert.deepEqual([merged.checks?.[0].status, merged.tasks?.[0].done, merged.evidence?.map((one) => one.current), merged.revisions?.map((one) => one.current), merged.delivered?.seen, !!merged.record?.tokens, merged.delivered?.restore?.id], ['met', true, [true, false], [false, true], true, true, 'b-slice-0']);
+    // (each slice's token totals, read for the project at once, are what its own reader gives it alone)
+    assert.deepEqual(fromSummaries.milestones[0].slices.map((slice) => slice.record?.tokens), [0, 1, 2, 3].map((i) => runtime.sliceRecords.tokens(`r-slice-${i}`)));
     // (with no summary on a row, its history is replayed: what every look did before)
     runtime.core.run('UPDATE slices SET core_json = NULL');
     assert.deepEqual(JSON.parse(JSON.stringify(plan.get())), JSON.parse(JSON.stringify(fromSummaries)));
@@ -197,13 +200,12 @@ suite('The Roadmap\'s data: read from each slice\'s summary, never from its hist
 });
 
 /**
- * The two readers a look at the Roadmap still runs once per slice, each deferred to its own follow-up slice in M19:
- * its token totals (`Efficiency.tokens`: "The Roadmap reads every slice's token totals in one…", M19/13) and the chat
+ * The reader a look at the Roadmap still runs once per slice, deferred to its own follow-up slice in M19: the chat
  * to show for it (`workChat`, for its job's two chats: "The Roadmap finds every slice's work chat with a f…", M19/14).
- * (Its backup, which this fixture keeps, is read from its summary: M19/12.)
+ * (Its backup, which this fixture keeps, is read from its summary: M19/12; its token totals, for every slice at once, by
+ * one query: M19/13.)
  */
 const DEFERRED: [string, RegExp][] = [
-  ['tokens: its totals', /^SELECT tasks\.role AS role, SUM\(COALESCE\(turns\.input_tokens/],
   ['workChat: its job', /FROM runs WHERE id = \?$/],
   ['workChat: its job\'s agents', /FROM dispatches WHERE task_id IN \(SELECT id FROM tasks WHERE run_id = \?\)/],
   ['workChat: each chat is not Relay\'s own', /^SELECT internal FROM sessions WHERE id = \?/],
@@ -212,7 +214,6 @@ const DEFERRED: [string, RegExp][] = [
   ['workChat: whether each chat is replying', /FROM turns WHERE session_id = \? AND state = 'running'/],
 ];
 const PER_SLICE: Record<string, number> = {
-  'tokens: its totals': 1,
   'workChat: its job': 1,
   'workChat: its job\'s agents': 1,
   'workChat: each chat': 2,
