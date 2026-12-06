@@ -1,0 +1,68 @@
+import { RPC_CATALOG } from './rpc/catalog';
+import { count, name, sliceId, timestamp } from './rpc/common';
+import { array, discriminated, literal, object, oneOf, string, type Infer, type Schema } from './schema';
+
+/**
+ * Typed Views: state a screen subscribes to by name, pushed to subscribed sockets only. A view's value is what its
+ * read procedure answers, so a screen renders a subscription and a one-off read alike; each `view.patch` carries the
+ * whole value at its `rev`, sent only when that value changed.
+ */
+
+/** Where a project's engine stands in its supervised life: `cold` uses no memory. */
+const engineState = oneOf(['cold', 'starting', 'active', 'draining']);
+
+/** What `/all` shows of one project, kept by the server from the engine's `sync.summary` so no engine is woken to show it. */
+export const projectSummary = object({ title: string(), active: count, queued: count, needs: count, releaseReady: count, updatedAt: timestamp });
+
+const projects = object({ projects: array(object({ projectId: name, engine: engineState, summary: projectSummary })) });
+
+/** A view of one project, so the subscription names the project: served by its engine unless said otherwise. */
+const projectView = <const N extends string, P extends Record<string, Schema<unknown>>, V>(view: N, params: P, value: Schema<V>) => ({
+  ref: object({ name: literal(view), projectId: name, ...params }),
+  value: object({ name: literal(view), value }),
+});
+
+/** A host-wide view: served by the server from `global.db`. */
+const systemView = <const N extends string, V>(view: N, value: Schema<V>) => ({
+  ref: object({ name: literal(view) }),
+  value: object({ name: literal(view), value }),
+});
+
+const plan = projectView('plan', {}, RPC_CATALOG['roadmap.get'].output);
+const slice = projectView('slice', { sliceId }, RPC_CATALOG['pipeline.slice'].output);
+const chats = projectView('chats', {}, RPC_CATALOG['chat.list'].output);
+const needs = projectView('needs', {}, RPC_CATALOG['chat.inbox'].output);
+const git = projectView('git', {}, RPC_CATALOG['git.view'].output);
+const knowledge = projectView('knowledge', {}, RPC_CATALOG['knowledge.list'].output);
+const baseline = projectView('baseline', {}, RPC_CATALOG['pipeline.baseline'].output);
+const all = systemView('projects', projects);
+const agents = systemView('agents', RPC_CATALOG['global.agents.list'].output);
+const subscriptions = systemView('subscriptions', RPC_CATALOG['global.subscriptions.list'].output);
+const health = systemView('health', RPC_CATALOG['health.get'].output);
+const server = systemView('server', RPC_CATALOG['global.server.status'].output);
+/** Served by the server's preview manager, yet scoped by project: each project's preview runs on its own. */
+const preview = projectView('preview', {}, RPC_CATALOG['preview.status'].output);
+
+/** Which view a subscription asks for, with what it is scoped to. */
+const viewRef = discriminated(
+  'name',
+  plan.ref, slice.ref, chats.ref, needs.ref, git.ref, knowledge.ref, baseline.ref, preview.ref,
+  all.ref, agents.ref, subscriptions.ref, health.ref, server.ref,
+);
+
+/** A view's name with its current value. */
+const viewValue = discriminated(
+  'name',
+  plan.value, slice.value, chats.value, needs.value, git.value, knowledge.value, baseline.value, preview.value,
+  all.value, agents.value, subscriptions.value, health.value, server.value,
+);
+
+/** Names one subscription on one socket; the client picks it and every later message about it carries it. */
+const subId = name;
+
+export const viewSub = object({ type: literal('view.sub'), subId, view: viewRef });
+export const viewPatch = object({ type: literal('view.patch'), subId, rev: count, view: viewValue });
+export const viewUnsub = object({ type: literal('view.unsub'), subId });
+
+export type ViewSub = Infer<typeof viewSub>;
+export type ViewPatch = Infer<typeof viewPatch>;

@@ -1,0 +1,37 @@
+import { RPC_CATALOG } from './rpc/catalog';
+import { count, name, runId, sessionId, sliceId, timestamp } from './rpc/common';
+import { array, discriminated, literal, object, optional, string, type Infer } from './schema';
+
+/**
+ * Scoped Streams: append-only output (chat turns, check and preview logs, pipeline events) sent to the sockets
+ * subscribed to that one scope. Each `stream.delta` carries only what is new, numbered by `seq` so a gap is seen.
+ */
+
+/** Lines appended to a log since the last delta. */
+const logLines = object({ lines: array(string()) });
+
+const pipelineEvent = object({ sliceId, at: timestamp, kind: name, detail: string() });
+
+/** Which stream a subscription follows. `after` resumes past the last turn or event already shown. */
+const streamRef = discriminated(
+  'name',
+  object({ name: literal('chat'), projectId: name, sessionId, after: optional(count) }),
+  object({ name: literal('checkLog'), projectId: name, runId }),
+  object({ name: literal('pipeline'), projectId: name, sliceId: optional(sliceId), after: optional(timestamp) }),
+  object({ name: literal('previewLog'), projectId: name, service: optional(name) }),
+);
+
+/** What a delta adds. A chat delta has the transcript's shape: `more` is true while catch-up turns are still to come. */
+const streamChunk = discriminated(
+  'name',
+  object({ name: literal('chat'), chunk: RPC_CATALOG['chat.transcript'].output }),
+  object({ name: literal('checkLog'), chunk: logLines }),
+  object({ name: literal('pipeline'), chunk: object({ events: array(pipelineEvent) }) }),
+  object({ name: literal('previewLog'), chunk: logLines }),
+);
+
+export const streamSub = object({ type: literal('stream.sub'), subId: name, stream: streamRef });
+export const streamDelta = object({ type: literal('stream.delta'), subId: name, seq: count, stream: streamChunk });
+export const streamUnsub = object({ type: literal('stream.unsub'), subId: name });
+
+export type StreamDelta = Infer<typeof streamDelta>;

@@ -1,0 +1,158 @@
+import { expect, expectTypeOf, test } from 'vitest';
+import {
+  engineToServer,
+  serverToEngine,
+  streamDelta,
+  streamSub,
+  streamUnsub,
+  viewPatch,
+  viewSub,
+  viewUnsub,
+  type EngineToServer,
+  type RunId,
+  type ServerToEngine,
+  type SessionId,
+  type SliceId,
+  type StreamDelta,
+  type ViewPatch,
+  type ViewSub,
+} from './index';
+
+const SLICE = '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b' as SliceId;
+const RUN = '9e8d7c6b-5a49-4382-8170-6f5e4d3c2b1a' as RunId;
+const SESSION = '11111111-2222-4333-8444-555555555555' as SessionId;
+
+interface Parser {
+  parse(value: unknown): unknown;
+  safeParse(value: unknown): unknown;
+}
+
+/** True when `any` appears anywhere in a type: at its top, in an array's items or in any field. */
+type HasAny<T> = 0 extends 1 & T
+  ? true
+  : T extends readonly (infer E)[]
+    ? HasAny<E>
+    : T extends object
+      ? true extends { [K in keyof T]-?: HasAny<T[K]> }[keyof T] ? true : false
+      : false;
+
+/** Each valid message survives JSON and parses back equal; each malformed one is refused, with an issue at the path given. */
+function roundTrips(schema: Parser, valid: readonly unknown[], malformed: readonly (readonly [unknown, string])[]): void {
+  for (const message of valid) expect(schema.parse(JSON.parse(JSON.stringify(message)))).toEqual(message);
+  for (const [message, path] of malformed) {
+    expect(schema.safeParse(message), JSON.stringify(message)).toMatchObject({ ok: false, issues: expect.arrayContaining([expect.objectContaining({ path })]) });
+  }
+}
+
+test('view and stream envelopes round-trip, refuse malformed payloads and type each view by its name', () => {
+  const sub: ViewSub = { type: 'view.sub', subId: 'v1', view: { name: 'slice', projectId: 'relay', sliceId: SLICE } };
+  const patch: ViewPatch = { type: 'view.patch', subId: 'v1', rev: 3, view: { name: 'baseline', value: { standing: 'passing', checkedAt: 5 } } };
+  const delta: StreamDelta = { type: 'stream.delta', subId: 's1', seq: 0, stream: { name: 'checkLog', chunk: { lines: ['ok'] } } };
+  roundTrips(viewSub, [
+    sub,
+    { type: 'view.sub', subId: 'v2', view: { name: 'agents' } },
+    { type: 'view.sub', subId: 'v3', view: { name: 'preview', projectId: 'relay' } },
+  ], [
+    [{ ...sub, view: { name: 'slice', projectId: 'relay', sliceId: 'S-1' } }, '$.view.sliceId'],
+    [{ ...sub, view: { name: 'plan' } }, '$.view.projectId'],
+    [{ ...sub, view: { name: 'agents', projectId: 'relay' } }, '$.view.projectId'],
+    [{ ...sub, view: { name: 'preview' } }, '$.view.projectId'],
+    [{ ...sub, view: { name: 'everything' } }, '$.view.name'],
+  ]);
+  roundTrips(viewPatch, [patch], [
+    [{ ...patch, rev: -1 }, '$.rev'],
+    [{ ...patch, view: { name: 'baseline', value: { standing: 'green', checkedAt: 5 } } }, '$.view.value.standing'],
+  ]);
+  roundTrips(viewUnsub, [{ type: 'view.unsub', subId: 'v1' }], [[{ type: 'view.unsub', subId: '' }, '$.subId']]);
+
+  roundTrips(streamSub, [
+    { type: 'stream.sub', subId: 's1', stream: { name: 'chat', projectId: 'relay', sessionId: SESSION, after: 12 } },
+    { type: 'stream.sub', subId: 's2', stream: { name: 'previewLog', projectId: 'relay' } },
+  ], [
+    [{ type: 'stream.sub', subId: 's1', stream: { name: 'checkLog', projectId: 'relay' } }, '$.stream.runId'],
+    [{ type: 'stream.sub', subId: 's2', stream: { name: 'previewLog' } }, '$.stream.projectId'],
+    [{ type: 'stream.sub', subId: 's1', stream: { name: 'chat', projectId: 'relay', sessionId: SESSION, after: 1.5 } }, '$.stream.after'],
+  ]);
+  roundTrips(streamDelta, [delta, {
+    type: 'stream.delta', subId: 's3', seq: 4,
+    stream: { name: 'pipeline', chunk: { events: [{ sliceId: SLICE, at: 9, kind: 'step', detail: 'build' }] } },
+  }], [
+    [{ ...delta, stream: { name: 'chat', chunk: { lines: ['ok'] } } }, '$.stream.chunk.turns'],
+    [{ ...delta, seq: undefined }, '$.seq'],
+  ]);
+  roundTrips(streamUnsub, [{ type: 'stream.unsub', subId: 's1' }], [[{ type: 'stream.unsub', subId: 's1', extra: 1 }, '$.extra']]);
+
+  // @ts-expect-error a view's value must be the one its name declares
+  const wrongValue: ViewPatch = { ...patch, view: { name: 'baseline', value: { lines: [] } } };
+  // @ts-expect-error a stream chunk must be the one its name declares
+  const wrongChunk: StreamDelta = { ...delta, stream: { name: 'checkLog', chunk: { events: [] } } };
+  expect([wrongValue, wrongChunk]).toHaveLength(2);
+});
+
+test('server-engine IPC envelopes round-trip each message kind and type relayed RPC by procedure', () => {
+  const call: ServerToEngine = { type: 'rpc.call', callId: 7, call: { name: 'roadmap.tick', input: { sliceId: SLICE, task: 1, done: true } } };
+  roundTrips(serverToEngine, [
+    { type: 'lifecycle.wake', projectId: 'relay' },
+    { type: 'lifecycle.drain', reason: 'idle' },
+    { type: 'lifecycle.shutdown' },
+    { type: 'snapshot.config', config: { settings: { notify: true, modelTiers: { fast: ['claude/haiku'] } } } },
+    { type: 'snapshot.quota', quota: { subscriptions: [{ id: 'a', runner: 'codex', label: 'Work', signedIn: true, usage: null }] } },
+    {
+      type: 'snapshot.pools',
+      pools: {
+        fast: [{ runner: 'claude', model: 'haiku', available: true, speed: 'fast' }],
+        standard: [],
+        deep: [{ runner: 'codex', model: 'gpt-5', available: false, effort: 'high' }],
+      },
+    },
+    { type: 'lease.grant', requestId: 'r1', leaseId: 'l1' },
+    { type: 'lease.deny', requestId: 'r2', reason: 'memory' },
+    { type: 'preview.answer', callId: 3, answer: { tool: 'exec', output: { exitCode: 1, output: 'no such table' } } },
+    { type: 'preview.error', callId: 4, error: { code: 'failed', message: 'preview is stopped' } },
+    call,
+    { type: 'view.sub', subId: 'v1', view: { name: 'plan', projectId: 'relay' } },
+    { type: 'stream.unsub', subId: 's1' },
+  ], [
+    [{ type: 'lifecycle.drain', reason: 'bored' }, '$.reason'],
+    [{ ...call, call: { name: 'roadmap.tick', input: { sliceId: SLICE } } }, '$.call.input.task'],
+    [{ ...call, call: { name: 'roadmap.nope', input: {} } }, '$.call.name'],
+    [{ type: 'lease.revoke', leaseId: 'l1' }, '$.type'],
+    [{ type: 'snapshot.pools', pools: { fast: ['claude/haiku'], standard: [], deep: [] } }, '$.pools.fast[0]'],
+    [{ type: 'lease.deny', requestId: 'r2' }, '$.reason'],
+    [{ type: 'preview.answer', callId: 3, answer: { tool: 'logs', output: { exitCode: 0 } } }, '$.answer.output.lines'],
+  ]);
+
+  const answer: EngineToServer = { type: 'rpc.answer', callId: 7, answer: { name: 'pipeline.baseline', output: { standing: 'unknown', checkedAt: null } } };
+  roundTrips(engineToServer, [
+    { type: 'lifecycle.ready', version: '3.0.0' },
+    { type: 'lifecycle.drained' },
+    { type: 'sync.summary', summary: { title: 'Relay', active: 1, queued: 2, needs: 0, releaseReady: 1, updatedAt: 9 } },
+    { type: 'sync.models', models: [{ runner: 'claude', model: 'opus', available: false }] },
+    { type: 'lease.request', requestId: 'r1', kind: 'test', runId: RUN },
+    { type: 'lease.release', leaseId: 'l1' },
+    { type: 'preview.command', callId: 3, command: { tool: 'exec', input: { service: 'db', command: 'psql -c "select 1"' } } },
+    { type: 'preview.command', callId: 5, command: { tool: 'control', input: { action: 'restartService', service: 'db' } } },
+    { type: 'preview.command', callId: 6, command: { tool: 'status', input: {} } },
+    answer,
+    { type: 'rpc.error', callId: 7, error: { code: 'notFound', message: 'no such slice' } },
+    { type: 'view.patch', subId: 'v1', rev: 0, view: { name: 'git', value: { branch: 'main', ahead: 0, behind: 0, dirty: [], stashes: [], worktrees: [] } } },
+    { type: 'stream.delta', subId: 's1', seq: 1, stream: { name: 'chat', chunk: { turns: [{ id: 1, author: 'agent', text: 'hi', at: 2 }], more: false } } },
+  ], [
+    [{ ...answer, answer: { name: 'pipeline.baseline', output: { standing: 'unknown' } } }, '$.answer.output.checkedAt'],
+    [{ type: 'lease.request', requestId: 'r1', kind: 'agent', runId: 'run-1' }, '$.runId'],
+    [{ type: 'lease.request', requestId: 'r1', runId: RUN }, '$.kind'],
+    [{ type: 'preview.command', callId: 5, command: { tool: 'control', input: { action: 'explode' } } }, '$.command.input.action'],
+    [{ type: 'preview.command', command: { tool: 'status', input: {} } }, '$.callId'],
+    [{ type: 'sync.models', models: [{ runner: 'gpt', model: 'x', available: true }] }, '$.models[0].runner'],
+  ]);
+
+  // @ts-expect-error a relayed call's input must be its procedure's input
+  const wrongInput: ServerToEngine = { type: 'rpc.call', callId: 1, call: { name: 'roadmap.tick', input: { sliceId: SLICE } } };
+  // @ts-expect-error a relayed answer's output must be its procedure's output
+  const wrongOutput: EngineToServer = { type: 'rpc.answer', callId: 1, answer: { name: 'pipeline.baseline', output: { ok: true } } };
+  // @ts-expect-error a preview answer's output must be its tool's output
+  const wrongPreview: ServerToEngine = { type: 'preview.answer', callId: 1, answer: { tool: 'exec', output: { lines: [] } } };
+  expect([wrongInput, wrongOutput, wrongPreview]).toHaveLength(3);
+
+  expectTypeOf<HasAny<ViewSub> | HasAny<ViewPatch> | HasAny<StreamDelta> | HasAny<ServerToEngine> | HasAny<EngineToServer>>().toEqualTypeOf<false>();
+});

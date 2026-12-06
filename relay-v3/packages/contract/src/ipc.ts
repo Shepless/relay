@@ -1,0 +1,113 @@
+import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
+import { count, name, runId, runner } from './rpc/common';
+import { array, boolean, discriminated, literal, number, object, oneOf, optional, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
+import { streamDelta, streamSub, streamUnsub } from './streams';
+import { projectSummary, viewPatch, viewSub, viewUnsub } from './views';
+
+/**
+ * The server–engine IPC: the only way the server reaches a project's engine. Each side sends one discriminated union,
+ * checked on receipt, so a message is either one of these or refused.
+ */
+
+type RpcCall = { [N in RpcName]: { readonly name: N; readonly input: RpcInput<N> } }[RpcName];
+type RpcAnswer = { [N in RpcName]: { readonly name: N; readonly output: RpcOutput<N> } }[RpcName];
+
+type NamedOption = ObjectSchema<{ readonly name: LiteralSchema<RpcName>; readonly [field: string]: Schema<unknown> }>;
+
+/** One option per procedure, told apart by `name`; the union is built from the catalog that `T` maps, so its type is `T`. */
+function byProcedure<T>(option: (rpc: RpcName) => NamedOption): Schema<T> {
+  const [first, ...rest] = (Object.keys(RPC_CATALOG) as RpcName[]).map(option);
+  if (first === undefined) throw new Error('the RPC catalog is empty');
+  return discriminated('name', first, ...rest) as Schema<unknown> as Schema<T>;
+}
+
+/** A procedure with its checked input, and the answer with its checked output. */
+const rpcCall = byProcedure<RpcCall>((rpc) => object({ name: literal(rpc), input: RPC_CATALOG[rpc].input }));
+const rpcAnswer = byProcedure<RpcAnswer>((rpc) => object({ name: literal(rpc), output: RPC_CATALOG[rpc].output }));
+
+/** Pairs an RPC answer with its call. */
+const callId = count;
+
+const rpcError = object({ code: oneOf(['invalid', 'notFound', 'conflict', 'failed']), message: string() });
+
+/** One pool entry as `ModelRouter` needs it: which model, how it runs, and whether its last probe found it available. */
+const poolEntry = object({
+  runner,
+  model: name,
+  available: boolean(),
+  effort: optional(oneOf(['low', 'medium', 'high'])),
+  speed: optional(oneOf(['standard', 'fast'])),
+});
+
+/** The `fast`/`standard`/`deep` model pools, each an ordered list of entries. */
+const pools = object({ fast: array(poolEntry), standard: array(poolEntry), deep: array(poolEntry) });
+
+/** Which cross-project cap a lease counts against. */
+const leaseKind = oneOf(['agent', 'test']);
+
+/**
+ * An agent's `preview_*` tool call, which the engine forwards to the server's preview manager. Each tool takes its
+ * `input` and is answered with its `output`, correlated by `callId` like a relayed RPC.
+ */
+const previewTool = <const T extends string, I, O>(tool: T, input: Schema<I>, output: Schema<O>) => ({
+  command: object({ tool: literal(tool), input }),
+  answer: object({ tool: literal(tool), output }),
+});
+
+const previewStatus = previewTool('status', RPC_CATALOG['preview.status'].input, RPC_CATALOG['preview.status'].output);
+const previewLogs = previewTool('logs', RPC_CATALOG['preview.logs'].input, RPC_CATALOG['preview.logs'].output);
+const previewSnapshot = previewTool('snapshot', object({ path: optional(name) }), object({ url: name, snapshot: string() }));
+const previewExec = previewTool(
+  'exec',
+  object({ service: name, command: name }),
+  object({ exitCode: number({ integer: true }), output: string() }),
+);
+const previewControl = previewTool('control', RPC_CATALOG['preview.control'].input, RPC_CATALOG['preview.control'].output);
+
+const previewCommand = discriminated(
+  'tool',
+  previewStatus.command, previewLogs.command, previewSnapshot.command, previewExec.command, previewControl.command,
+);
+const previewAnswer = discriminated(
+  'tool',
+  previewStatus.answer, previewLogs.answer, previewSnapshot.answer, previewExec.answer, previewControl.answer,
+);
+
+/** Sent by the server: lifecycle, the host's snapshots, lease answers, preview tool answers, and the client calls and subscriptions it forwards. */
+export const serverToEngine = discriminated(
+  'type',
+  object({ type: literal('lifecycle.wake'), projectId: name }),
+  object({ type: literal('lifecycle.drain'), reason: oneOf(['idle', 'restart', 'update']) }),
+  object({ type: literal('lifecycle.shutdown') }),
+  object({ type: literal('snapshot.config'), config: RPC_CATALOG['global.settings.get'].output }),
+  object({ type: literal('snapshot.quota'), quota: RPC_CATALOG['global.subscriptions.list'].output }),
+  object({ type: literal('snapshot.pools'), pools }),
+  object({ type: literal('lease.grant'), requestId: name, leaseId: name }),
+  object({ type: literal('lease.deny'), requestId: name, reason: oneOf(['cap', 'memory', 'disk']) }),
+  object({ type: literal('preview.answer'), callId, answer: previewAnswer }),
+  object({ type: literal('preview.error'), callId, error: rpcError }),
+  object({ type: literal('rpc.call'), callId, call: rpcCall }),
+  viewSub,
+  viewUnsub,
+  streamSub,
+  streamUnsub,
+);
+
+/** Sent by the engine: lifecycle, what the server caches for `/all`, lease requests, forwarded preview tool calls, and RPC, view and stream answers. */
+export const engineToServer = discriminated(
+  'type',
+  object({ type: literal('lifecycle.ready'), version: name }),
+  object({ type: literal('lifecycle.drained') }),
+  object({ type: literal('sync.summary'), summary: projectSummary }),
+  object({ type: literal('sync.models'), models: array(object({ runner, model: name, available: boolean() })) }),
+  object({ type: literal('lease.request'), requestId: name, kind: leaseKind, runId }),
+  object({ type: literal('lease.release'), leaseId: name }),
+  object({ type: literal('preview.command'), callId, command: previewCommand }),
+  object({ type: literal('rpc.answer'), callId, answer: rpcAnswer }),
+  object({ type: literal('rpc.error'), callId, error: rpcError }),
+  viewPatch,
+  streamDelta,
+);
+
+export type ServerToEngine = Infer<typeof serverToEngine>;
+export type EngineToServer = Infer<typeof engineToServer>;
