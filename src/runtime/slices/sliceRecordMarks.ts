@@ -86,15 +86,28 @@ export function attach(host: SliceRecordsHost, run: Run): SliceRecord | undefine
 
 /**
  * Brings every slice that is not done in step with what the engine knows of its job. Safe to call at any time, any number of times.
+ * `settled`: the done slices (by id and job) whose earlier builds were already set aside, kept by the caller across syncs.
  */
-export function sync(host: SliceRecordsHost): void {
+export function sync(host: SliceRecordsHost, settled: Set<string>): void {
   if (host.stopped) {
     return;
   }
   const { core } = host.deps;
-  // A second build of a slice that is done, still at work when the first was merged, is cleared away once it has come to rest
-  for (const done of core.all<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE state = 'done' AND run_id IS NOT NULL AND marked_json IS NULL AND updated_at > ?`, core.clock.now() - 7 * 24 * 60 * 60_000)) {
+  // A done slice's earlier builds are set aside once, when it is first seen done: at engine start `settled` is empty, so
+  // a slice that finished just before a restart is caught by this first pass; after that only one just done is new here
+  const recent = core.all<{ id: string; runId: string }>(`SELECT id, run_id AS runId FROM slices WHERE state = 'done' AND run_id IS NOT NULL AND marked_json IS NULL AND updated_at > ?`, core.clock.now() - 7 * 24 * 60 * 60_000);
+  const fresh = recent.filter((done) => !settled.has(`${done.id}:${done.runId}`)).map((done) => done.id);
+  // A second build of a slice that is done, still at work when the first was merged, is cleared away once it has come to rest:
+  // the done slices that still have another, unmerged build holding a copy (as `supersede` finds them, in one query)
+  const leftover = core.all<{ id: string }>(`SELECT DISTINCT s.id FROM runs r
+    CROSS JOIN worktrees w ON w.id = r.worktree_id
+    CROSS JOIN sessions se ON se.id = r.coordinator_session_id
+    CROSS JOIN slices s ON s.project = se.cwd AND s.spec_path = replace(r.spec_path, '\\', '/') AND s.run_id != r.id
+    WHERE r.worktree_id IS NOT NULL AND r.spec_path IS NOT NULL AND r.landed_at IS NULL AND w.state = 'ready' AND s.state = 'done' AND s.marked_json IS NULL`);
+  for (const id of new Set([...fresh, ...leftover.map((row) => row.id)])) {
+    const done = core.get<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE id = ?`, id) as SliceRecord;
     host.deps.supersede(done.project, done.specPath, done.runId as string);
+    settled.add(`${done.id}:${done.runId}`);
   }
   for (const record of core.all<SliceRecord>(`SELECT ${COLUMNS} FROM slices WHERE state != 'done' AND run_id IS NOT NULL`)) {
     testRuns(host, record);

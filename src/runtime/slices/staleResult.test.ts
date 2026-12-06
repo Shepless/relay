@@ -27,9 +27,28 @@ suite('A failed slice result is cleared once a later job merges the slice', func
   });
   teardown(() => world.shutdown());
 
+  /** Each slice whose earlier builds are set aside from now on, by its plan. */
+  const counting = (): string[] => {
+    const asked: string[] = [];
+    const deps = runtime.sliceRecords.deps;
+    const supersede = deps.supersede.bind(deps);
+    deps.supersede = (project, specPath, keepRunId) => (asked.push(specPath), supersede(project, specPath, keepRunId));
+    return asked;
+  };
+  /** `n` slices merged this week, each from a job of its own. */
+  const mergedThisWeek = (dir: string, n: number) => {
+    for (let i = 0; i < n; i++) {
+      runtime['core'].run("INSERT INTO slices (id, project, spec_path, state, run_id, created_at, updated_at) VALUES (?, ?, ?, 'done', ?, ?, ?)", `old-${i}`, dir, `.relay/milestones/v0/${i}.md`, `old-run-${i}`, world.clock.now(), world.clock.now());
+    }
+  };
+
   test('the earlier job\'s card is left quiet, saying what became of it; a later sync changes nothing', async () => {
     runtime = await world.start();
     const dir = fs.realpathSync(world.dir);
+    // (200 slices merged this week, already looked at: a sync does not go through them again)
+    mergedThisWeek(dir, 200);
+    runtime.sliceRecords.sync();
+    const asked = counting();
     const first = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: dir }));
     const second = value(await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'generic', cwd: dir }));
     const failed = value(runtime.orchestrator.runCreate(first.id, { objective: 'build the worker split', specPath: SPEC })) as { runId: string };
@@ -44,6 +63,7 @@ suite('A failed slice result is cleared once a later job merges the slice', func
     assert.ok(record, 'its record');
     runtime['core'].run("UPDATE slices SET state = 'done', run_id = ?, merge_commit = 'abc1234', merged_at = ? WHERE id = ?", merged.runId, Date.now(), record.id);
     runtime.sliceRecords.sync();
+    assert.deepEqual(asked, [SPEC], 'only the slice just merged is looked at');
     const now = runtime.journal.getItem(first.id, `slice-result:${failed.runId}`) as Item;
     assert.deepEqual([now.payload.state, now.payload.text, now.payload.failed, now.payload.specPath, now.payload.title], ['superseded', 'Failed in this job; built again later and merged as abc1234.', card.text, SPEC, 'Worker split']);
     // (once: a later sync reads and writes nothing of it again)
@@ -51,5 +71,16 @@ suite('A failed slice result is cleared once a later job merges the slice', func
     runtime.sliceRecords.sync();
     assert.equal((runtime.journal.getItem(first.id, `slice-result:${failed.runId}`) as Item).updatedAt, at);
     assert.equal(world.events('slice.result_retired').length, 1);
+    assert.deepEqual(asked, [SPEC]);
+  });
+
+  test('a slice merged just before a restart has its earlier builds set aside at start', async () => {
+    runtime = await world.start();
+    const dir = fs.realpathSync(world.dir);
+    runtime.sliceRecords.stop();
+    mergedThisWeek(dir, 1);
+    const asked = counting();
+    runtime.sliceRecords.start();
+    assert.deepEqual(asked, ['.relay/milestones/v0/0.md']);
   });
 });

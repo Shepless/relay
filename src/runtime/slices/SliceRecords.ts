@@ -23,6 +23,8 @@ export class SliceRecords implements SliceRecordsHost {
   private soon: NodeJS.Timeout | undefined;
   private timer: NodeJS.Timeout | undefined;
   private stopListening: (() => void) | undefined;
+  /** The done slices (`id:runId`) whose earlier builds `sync` has set aside since start: each is looked at once, not every sync. */
+  private readonly settled = new Set<string>();
   stopped = true;
   /** Every usage number (tokens, tries, minutes) is read through `efficiency`; a milestone's questions and decisions are `trace`. */
   readonly efficiency: Efficiency;
@@ -34,6 +36,8 @@ export class SliceRecords implements SliceRecordsHost {
   /** Keeps the records in step from now on: whenever the engine records something about a job, and every half minute. */
   start(): void {
     this.stopped = false;
+    // (the first sync then looks once at every slice done this week: one may have finished just before a restart)
+    this.settled.clear();
     this.stopListening = this.deps.core.onChange((event) => {
       if (event.table === 'runs' && event.op === 'insert') {
         const run = this.deps.store.getRun(event.id);
@@ -170,7 +174,7 @@ export class SliceRecords implements SliceRecordsHost {
   }
 
   sync(): void {
-    marks.sync(this);
+    marks.sync(this, this.settled);
   }
 
   landed(runId: string, result: { state: string; commit?: string; into?: string }): void {
