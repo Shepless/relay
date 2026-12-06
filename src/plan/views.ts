@@ -3,6 +3,7 @@ import { ViewHub, type ViewDef } from '../runtime/views/ViewHub';
 import type { ProductView } from '../shared/contracts/product';
 import type { StoreTable } from '../shared/contracts/runtimeApi';
 import type { HostRequestName } from '../shared/contracts/webviewProtocol';
+import type { NeedsView } from './needsView';
 
 /**
  * What the plan is read from (`PlanService.get` and the rules it calls): the slices and their jobs, checks and reviews,
@@ -33,6 +34,13 @@ export const contextOnly = (event: { table: string; kind?: string }): boolean =>
  */
 export const autoSettled = (event: { table: string; settled?: string }): boolean => event.table === 'items' && event.settled === 'auto';
 
+/**
+ * What the engine's `needs` view is read from (src/plan/needsView.ts): the plan's slices, milestones (and their
+ * releases), its own rows and the jobs that build it; the chats, their replies and questions, the decisions asked in
+ * their jobs, and the usage limits.
+ */
+export const NEEDS_TABLES: readonly StoreTable[] = ['slices', 'milestones', 'plan', 'runs', 'tasks', 'dispatches', 'loops', 'gates', 'sessions', 'turns', 'items', 'usage_limits'];
+
 export const PLAN_TABLES: readonly StoreTable[] = ['sessions', 'items', 'runs', 'tasks', 'dispatches', 'checks', 'reviews', 'loops', 'review_findings', 'worktrees', 'slices', 'milestones', 'product_runs', 'project_state', 'baselines', 'plan'];
 
 /**
@@ -40,7 +48,7 @@ export const PLAN_TABLES: readonly StoreTable[] = ['sessions', 'items', 'runs', 
  * Each is made by the very handler that answers the screen's request for it, so nothing about what a screen says
  * moves here: only how often it is made (once, for every window) and how much of it is sent (what changed).
  */
-export function screenViews(parts: { runtime: Runtime; handler(name: HostRequestName): ((params: object) => Promise<unknown>) | undefined; productView?: () => ProductView | undefined }, log?: { warn(event: string, facts?: unknown): void; info?(event: string, facts?: unknown): void }): ViewHub {
+export function screenViews(parts: { runtime: Runtime; handler(name: HostRequestName): ((params: object) => Promise<unknown>) | undefined; productView?: () => ProductView | undefined; needs?: () => NeedsView | undefined }, log?: { warn(event: string, facts?: unknown): void; info?(event: string, facts?: unknown): void }): ViewHub {
   const { runtime } = parts;
   const runtimeValue = async (name: 'dashboard.get' | 'proposals.list' | 'sessions.list') => {
     const answer = await runtime.request(name, {});
@@ -100,6 +108,9 @@ export function screenViews(parts: { runtime: Runtime; handler(name: HostRequest
     product: { build: host('host.run.get'), tables: ['product_runs', 'milestones', 'worktrees', 'slices'], everyMs: 1000, refreshMs: 10_000 },
     // Store-backed product state (no `lsof` or `docker compose` probes, no timer) for background engine notification watches
     ...(parts.productView ? { productState: { build: () => parts.productView?.(), tables: ['product_runs'], everyMs: 250 } } : {}),
+    // What needs the owner, for the engine's watch on it (src/plan/needsView.ts): no window shows it. Made again as the
+    // Dashboard is, a quiet chat leaving "Your turn" with time included
+    ...(parts.needs ? { needs: { build: () => parts.needs?.(), tables: NEEDS_TABLES, unless: stepOnly, topics: ['plan'], everyMs: 250, refreshMs: DASHBOARD_REFRESH_MS } } : {}),
     // (the product's services change by themselves, a container stopping: looked at again every few seconds while shown)
     productServices: { build: host('host.run.services'), tables: ['product_runs'], everyMs: 1000, refreshMs: 5000 },
     // (a service's log, followed while shown)

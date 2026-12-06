@@ -33,7 +33,8 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
   env.onDispose(() => store.close());
   env.onDispose(runtime.onChange((event) => event.table === 'plan' && changed()));
   const lead = () => env.leadAgent();
-  const load = (root: string, sliceRecordsList = runtime.sliceRecords.list(root)) => {
+  // (`lean`: for the engine's `needs` view, which reads where each slice stands and no job report or commit: neither is read)
+  const load = (root: string, sliceRecordsList = runtime.sliceRecords.list(root), lean = false) => {
     const active = runtime.activeSpecs();
     const merged = new Set<string>();
     const unfinished = new Set<string>();
@@ -44,7 +45,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
         unfinished.add(record.specPath);
       }
     }
-    return { active, roadmap: loadWorkspaceRoadmap(root, { activeSpecs: new Set(active.map((entry) => entry.specPath.replace(/\\/g, '/'))), receipts: listRunReceipts(root), isAncestorOfMain: gitIsAncestorOfMain(root, () => changed()), merged, unfinished }) };
+    return { active, roadmap: loadWorkspaceRoadmap(root, { activeSpecs: new Set(active.map((entry) => entry.specPath.replace(/\\/g, '/'))), ...(lean ? {} : { receipts: listRunReceipts(root), isAncestorOfMain: gitIsAncestorOfMain(root, () => changed()) }), merged, unfinished }) };
   };
 
   // (set further down, once what settles a finished slice is defined)
@@ -131,7 +132,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
   // (stopped with the plan: nothing it scheduled runs after the store has closed)
   env.onDispose(() => clearTimeout(timer));
   const service = {
-    ...viewActs(host),
+    ...viewActs(host, (root, list) => load(root, list, true)),
     ...buildActs(host),
     ...productActs(host),
     ...editActs(host),

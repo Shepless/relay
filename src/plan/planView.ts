@@ -9,7 +9,8 @@ import { sliceLinks } from '../roadmap/SliceSpec';
 import { projectRiskRules } from './runtimeDeps';
 import { OFFER_KEY } from '../runtime/checks/FullRuns';
 import { delivered } from '../runtime/coreFacts';
-import { sliceLine } from '../shared/contracts/slices';
+import { sliceLine, type SliceRecord, type SliceView } from '../shared/contracts/slices';
+import { view } from '../runtime/slices/SliceRecords';
 import { waitsToBuild } from '../shared/core';
 import { tasksDone } from '../shared/tasks';
 import type { PlanHost } from './planTypes';
@@ -37,6 +38,13 @@ export interface PlanShared {
   product(): ReturnType<Runtime['product']['view']>;
   riskRules(): ReturnType<typeof projectRiskRules>;
 }
+/** A milestone's own record (its branch and how merging it went), as every view of the plan gives it. */
+const milestoneRecord = (runtime: Runtime, root: string, id: string): Plan['milestones'][number]['record'] =>
+  ((found) => (found ? { branch: found.branch, baseBranch: found.baseBranch, state: found.state, reason: found.reason, mergeCommit: found.mergeCommit, mergedAt: found.mergedAt, failure: runtime.milestones.failureOf(found) } : null))(runtime.milestones.get(root, id));
+/** The chat a slice is built from: the one building it now; once started, its job's chat while that chat is kept. */
+const chatOf = (running: { sessionId: string } | undefined, started: boolean, chats: ReadonlyMap<string, string>, specPath: string): string | null =>
+  running?.sessionId ?? (started ? (chats.get(specPath) ?? null) : null);
+
 /** One milestone as the tab shows it. */
 export const milestoneView = (host: PlanHost, root: string, milestone: Loaded['roadmap']['milestones'][number], active: Loaded['active'], limit: number, shared: PlanShared): Plan['milestones'][number] => {
   const { runtime } = host;
@@ -85,7 +93,7 @@ export const milestoneView = (host: PlanHost, root: string, milestone: Loaded['r
     serial: host.inGit && buildable.length > 1 && buildable.some((slice, index) => buildable.slice(index + 1).some((other) => lanesOverlap(slice.lanes, other.lanes))),
     // (its release, once its last slice is merged and the project has a way to be released)
     release: runtime.releases.view(root, milestone.id),
-    record: ((found) => (found ? { branch: found.branch, baseBranch: found.baseBranch, state: found.state, reason: found.reason, mergeCommit: found.mergeCommit, mergedAt: found.mergedAt, failure: runtime.milestones.failureOf(found) } : null))(runtime.milestones.get(root, milestone.id)),
+    record: milestoneRecord(runtime, root, milestone.id),
     slices: milestone.slices.map((slice) => {
       const titleOf = (dependency: string) => milestone.slices.find((other) => other.specFile === dependency || other.specPath === dependency || path.posix.basename(other.specFile) === path.posix.basename(dependency));
       // (a slice it needs is in when it is merged: its record says done, or, never started, it was ticked off. The one
@@ -153,7 +161,7 @@ export const milestoneView = (host: PlanHost, root: string, milestone: Loaded['r
         queued: host.queue.includes(slice.specPath),
         copyRunId: running?.runId ?? null,
         sessionId: running?.sessionId ?? null,
-        chatId: running?.sessionId ?? (record ? (aux.chats.get(slice.specPath) ?? null) : null),
+        chatId: chatOf(running, !!record, aux.chats, slice.specPath),
       };
     }),
   };
@@ -163,14 +171,79 @@ export const milestoneView = (host: PlanHost, root: string, milestone: Loaded['r
   return { ...made, done: milestoneProgress(made).done, status: stands.word, tone: ({ done: 'done', work: 'working', needs: 'waiting', bad: 'waiting', quiet: 'idle' } as const)[stands.tone] };
 };
 
-/** The plan as the tab shows it: the plan service's `get`. */
-export function viewActs(host: PlanHost) {
+/**
+ * A slice's record with only where it stands (the engine's `needs` view): its state, its job and, failed, its failure,
+ * by the one rule (`view`, given what it would otherwise read: no token totals, no chat). Nothing else is read.
+ */
+const leanRecord = (runtime: Runtime, record: SliceRecord): SliceView =>
+  record.state === 'failed' ? view(runtime.sliceRecords, record, { core: runtime.sliceRecords.deps.ofCore?.(record), tokens: undefined, chat: null }) : { ...record, detail: '', tries: null, retry: null };
+
+/**
+ * One milestone with only what the rules of what needs the owner and its notices read (src/shared/needs.ts,
+ * src/app/engine/needsWatch.ts): its id, title, record and release; each slice's plan, title, record, tick and chats.
+ * The rest is left empty, so it is neither worked out nor compared from one making to the next.
+ */
+const leanMilestone = (runtime: Runtime, root: string, milestone: Loaded['roadmap']['milestones'][number], active: Loaded['active'], records: ReadonlyMap<string, SliceRecord>, chats: ReadonlyMap<string, string>): Plan['milestones'][number] => {
+  const made = {
+    id: milestone.id,
+    title: milestone.title,
+    status: '',
+    tone: 'idle' as const,
+    hint: '',
+    summary: [],
+    roadmapPath: null,
+    total: milestone.totalSlices,
+    done: 0,
+    canPlan: false,
+    planning: null,
+    next: null,
+    ready: [],
+    serial: false,
+    release: runtime.releases.view(root, milestone.id),
+    record: milestoneRecord(runtime, root, milestone.id),
+    slices: milestone.slices.map((slice) => {
+      const running = active.find((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath);
+      const record = records.get(slice.specPath);
+      return {
+        specPath: slice.specPath,
+        specFile: slice.specFile,
+        title: slice.title,
+        hasSpec: !!slice.spec,
+        status: running ? ('building' as const) : slice.status,
+        checked: slice.checked,
+        record: record ? leanRecord(runtime, record) : null,
+        step: 1,
+        needs: [],
+        unlocks: [],
+        blockedOn: [],
+        acceptance: { total: 0 },
+        report: null,
+        noTests: false,
+        runId: running?.runId ?? null,
+        sessionId: running?.sessionId ?? null,
+        chatId: chatOf(running, !!record, chats, slice.specPath),
+      };
+    }),
+  };
+  return { ...made, done: milestoneProgress(made).done };
+};
+
+/** The plan of a window with no project. */
+const NO_PLAN: Plan = { title: 'Plan', hasRoadmap: false, hasProject: false, planning: null, milestones: [], total: 0, done: 0, parallel: false, limit: 1, check: null, problems: [] };
+
+/**
+ * The plan as the tab shows it: the plan service's `get`. `needsPlan`: every milestone and slice with only where each
+ * stands, for the engine's `needs` view (src/plan/needsView.ts), read from the slices' rows (`list`), its jobs' chats and
+ * the roadmap read without its job reports (`loadLean`): no token totals, checks, tasks, evidence, revisions, steps,
+ * build state, product or done cards.
+ */
+export function viewActs(host: PlanHost, loadLean: PlanHost['load'] = host.load) {
   return {
     get(): Plan {
       const { runtime, rootOf, load } = host;
       const root = rootOf();
       if (!root) {
-        return { title: 'Plan', hasRoadmap: false, hasProject: false, planning: null, milestones: [], total: 0, done: 0, parallel: false, limit: 1, check: null, problems: [] };
+        return NO_PLAN;
       }
       // (each slice's row and its summary are read once, for its record and its view)
       const viewed = runtime.sliceRecords.viewed(root);
@@ -210,5 +283,20 @@ export function viewActs(host: PlanHost) {
         milestones,
       };
     },
+    needsPlan(): Plan {
+      const { runtime, rootOf } = host;
+      const root = rootOf();
+      if (!root) {
+        return NO_PLAN;
+      }
+      const list = runtime.sliceRecords.list(root);
+      const { active, roadmap } = loadLean(root, list);
+      // (each started slice's chat: the chat of the agent in charge of its job, while that chat is kept, as `ofProject` reads it)
+      const chats = runtime.core.all<{ specPath: string; chat: string }>('SELECT s.spec_path AS specPath, r.coordinator_session_id AS chat FROM slices s JOIN runs r ON r.id = s.run_id JOIN sessions c ON c.id = r.coordinator_session_id WHERE s.project = ? AND s.run_id IS NOT NULL', root);
+      const records = new Map(list.map((record) => [record.specPath, record]));
+      const milestones = roadmap.milestones.map((milestone) => leanMilestone(runtime, root, milestone, active, records, new Map(chats.map((row) => [row.specPath, row.chat]))));
+      return { title: roadmap.project?.title ?? 'Plan', hasRoadmap: !!roadmap.project || milestones.length > 0, hasProject: true, planning: null, ...planProgress({ milestones }), parallel: false, limit: 1, check: null, problems: [], milestones };
+    },
   };
 }
+

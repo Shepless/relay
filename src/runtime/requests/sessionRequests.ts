@@ -1,5 +1,6 @@
 import type { Session } from '../../shared/contracts/journal';
-import type { WorkNode } from '../../shared/contracts/dashboard';
+import type { Dashboard, LimitStop, WorkNode } from '../../shared/contracts/dashboard';
+import type { UsageRow } from '../../shared/contracts/usage';
 import { relativeInside } from '../../shared/contracts/changes';
 import { DISMISS } from '../../shared/needs';
 import { buildDashboard, loopStory } from '../board/dashboard';
@@ -13,6 +14,18 @@ import type { RuntimeHost } from '../runtimeHost';
 import type { RequestParts } from './requestParts';
 import { closeFinishedJobs } from '../housekeeping';
 import { settleChat } from '../openQuestions';
+
+/**
+ * The Dashboard as the owner's screens and the engine's `needs` view read it: one way, so the two never differ on when
+ * a quiet chat is done (`doneAfterMs`), what time it is, or which chats a usage limit stopped (a usage limit that has
+ * stopped work is one thing for the owner, not a chat "with a problem" each). `only` picks the chats read, from the
+ * limits; with none, the chats the Dashboard lists.
+ */
+export function ownerDashboard(rt: RuntimeHost, doneAfterMs: number | undefined, read: { usage: UsageRow[]; only?: (limits: LimitStop[]) => ReadonlySet<string> }): Dashboard {
+  const limits = rt.limitStops();
+  const dashboard = buildDashboard(rt.journal, rt.orchestration, read.usage, { recent: 12, doneAfterMs, now: rt.core.clock.now(), limited: new Set(limits.flatMap((limit) => limit.sessions)), only: read.only?.(limits) });
+  return { ...dashboard, projectChats: rt.projectChats.all(), limits };
+}
 
 /** The runtime's answers to session and gate requests: asking an AI tool what it offers, deleting, marking and closing a chat, its pending files, its workers, the Dashboard and answering a gate. */
 export function sessionRequests(rt: RuntimeHost, deps: RuntimeDeps, parts: RequestParts) {
@@ -242,9 +255,7 @@ export function sessionRequests(rt: RuntimeHost, deps: RuntimeDeps, parts: Reque
   'dashboard.get': () => {
     // Usage of a tool that is no longer set up is not shown: its last figures stay in the store, unseen
     const kinds = deps.agents ? new Set(deps.agents().map((agent) => agent.runnerKind)) : undefined;
-    // (a usage limit that has stopped work is one thing for the owner, not a chat "with a problem" each)
-    const limits = rt.limitStops();
-    return { ...buildDashboard(journal, orchestration, rt.usage.list().filter((row) => !kinds || kinds.has(row.runnerKind)), { recent: 12, doneAfterMs: deps.chatsDoneAfterMs?.(), now: rt.core.clock.now(), limited: new Set(limits.flatMap((limit) => limit.sessions)) }), projectChats: rt.projectChats.all(), limits };
+    return ownerDashboard(rt, deps.chatsDoneAfterMs?.(), { usage: rt.usage.list().filter((row) => !kinds || kinds.has(row.runnerKind)) });
   },
   'session.work': (params) => {
     // (a helper's own tree is found from its top-level chat down; only that chat and its helpers are read)
