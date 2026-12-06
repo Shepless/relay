@@ -110,6 +110,17 @@ suite('Relay watching itself', function () {
     assert.deepEqual(at(95).map((finding) => [finding.kind, finding.severity]), [['disk_filling', 'problem']]);
   });
 
+  test("the engine keeping requests waiting is nothing at 250 ms for nine in ten, a warning above it and a problem above 1,000 ms", () => {
+    const at = (p90: number) => {
+      const health = new Health(() => ({ journal: runtime.journal, store: runtime.orchestration, worktrees: runtime.worktrees, activity: runtime.activity, isLive: () => false, startedAt: 0 }));
+      health.blocked({ p90, max: 4400 });
+      return health.check(1000).map((finding) => [finding.kind, finding.severity, finding.what]);
+    };
+    assert.deepEqual(at(250), []);
+    assert.deepEqual(at(812), [['engine_blocked', 'warning', "Relay's engine kept requests waiting: 812 ms for nine in ten, 4400 ms at worst, in the last minute."]]);
+    assert.deepEqual(at(1001).map(([kind, severity]) => [kind, severity]), [['engine_blocked', 'problem']]);
+  });
+
   test('the runtime counts its own warnings for the check', async () => {
     assert.ok(runtime.health);
     assert.deepEqual(runtime.health.check(1000), []);

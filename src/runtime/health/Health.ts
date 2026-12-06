@@ -20,6 +20,9 @@ const UNATTENDED = 5 * MINUTE;
 const FORGOTTEN = 60 * MINUTE;
 /** The same warning this many times since the last look is worth saying. */
 const REPEATED = 3;
+/** The engine kept nine requests in ten waiting longer than this (ms) in the last minute: a warning; past BLOCKED_BAD, a problem. */
+const BLOCKED = 250;
+const BLOCKED_BAD = 1000;
 
 export interface HealthDeps {
   journal: JournalStore;
@@ -50,6 +53,8 @@ export class Health {
   private readonly warned = new Map<string, number>();
   /** What the host noticed itself (a screen that broke, a slow screen), since the last look. */
   private readonly noticed: HealthFinding[] = [];
+  /** How long the engine's thread kept requests waiting in the last minute (`src/app/engine/loopDelay.ts`), in ms. */
+  private loopDelay: { p90: number; max: number } | undefined;
 
   /** (what it reads is made after the log it watches: it is asked for when needed) */
   constructor(private readonly given: () => HealthDeps) {}
@@ -79,6 +84,11 @@ export class Health {
     } else {
       this.noticed.push({ ...finding, at: now });
     }
+  }
+
+  /** The engine's last minute's reading of its own thread. */
+  blocked(reading: { p90: number; max: number }): void {
+    this.loopDelay = reading;
   }
 
   /** Looks now. What was noted and warned since the last look is reported once, then forgotten. */
@@ -183,6 +193,12 @@ export class Health {
     const disk = diskFinding(this.deps.disk?.(now));
     if (disk) {
       add('disk_filling', disk.severity, disk.what, ['disk']);
+    }
+
+    // The engine's thread kept requests waiting
+    if (this.loopDelay && this.loopDelay.p90 > BLOCKED) {
+      const { p90, max } = this.loopDelay;
+      add('engine_blocked', p90 > BLOCKED_BAD ? 'problem' : 'warning', `Relay's engine kept requests waiting: ${p90} ms for nine in ten, ${max} ms at worst, in the last minute.`, ['engine.loop_delay']);
     }
 
     // Warnings that keep coming back

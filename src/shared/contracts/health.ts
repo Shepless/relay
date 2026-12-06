@@ -22,6 +22,8 @@ export const HEALTH_KINDS = [
   'stray_process',
   /** The project's store was made by another Relay home: nothing is carried on or started by itself (`Runtime.start`). */
   'other_home_store',
+  /** The engine's own thread kept requests waiting in the last minute (`loopDelay`). */
+  'engine_blocked',
 ] as const;
 
 /**

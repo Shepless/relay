@@ -31,6 +31,7 @@ import { importVsCodeSettings, readExtensionState, SettingsFiles } from './setti
 import { readSettings } from '../../shared/settings';
 import { type logTo } from './log';
 import { watchReadings } from './readings';
+import { watchLoopDelay } from './loopDelay';
 import { addingHost, addingRequests } from '../../plan/adding';
 import { state } from './engineState';
 import { parent, pickFiles, questions, testSlots } from './engineMessages';
@@ -277,6 +278,9 @@ export function startHousekeeping(runtime: Runtime, env: Env, subs: Loaded['subs
   // (and the pictures and long tool outputs of rows written before are moved to files, in the background, a batch at a time)
   const payloads = setTimeout(() => void runtime.tidyPayloads().catch((error: unknown) => projectLog.warn('app.payloads_failed', { message: error instanceof Error ? error.message : String(error) })), 5_000);
   env.onDispose(() => clearTimeout(payloads));
+  // How long the engine's own thread kept requests waiting, read each minute: logged, and judged by Health (loopDelay.ts)
+  const loopDelay = watchLoopDelay({ log: projectLog, onReading: (reading) => runtime.health.blocked(reading) });
+  env.onDispose(() => loopDelay.stop());
 }
 
 /** The screens' requests and Relay's own actions for agents: both on the same hosts. */
