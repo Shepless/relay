@@ -5,6 +5,7 @@ import type { TurnEnd } from '../runners/RunnerAdapter';
 import { ok, refuse, type Outcome } from '../store/StoreCore';
 import { FRESH_KIND } from './history';
 import { cutOffByUsage } from './limits';
+import { canUseFor } from './sessionAccess';
 import { openQuestions } from './sessionQuestions';
 import { start } from './sessionStart';
 import type { Live, NextRoute, SendInput, SessionHost, SessionRoute } from './sessionTypes';
@@ -165,8 +166,10 @@ export async function handOver(manager: SessionHost, sessionId: string, live: Li
  */
 export function freshFromRecords(manager: SessionHost, sessionId: string, live: Live, by: 'owner' | 'relay', limit: boolean): Promise<Outcome<Session>> {
   const session = manager.deps.journal.getSession(sessionId) as Session;
-  const next = limit ? manager.deps.nextRouteFor?.(session, manager.limitTried.get(sessionId) ?? []) : undefined;
-  const route = next && next.room !== false ? next : undefined;
+  // (a chat that may only read moves only to a tool that can be held to it)
+  const canUse = limit ? canUseFor(manager, session) : undefined;
+  const next = limit ? manager.deps.nextRouteFor?.(session, manager.limitTried.get(sessionId) ?? [], canUse) : undefined;
+  const route = next && next.room !== false && (!canUse || canUse(next.runner, next.runnerKind)) ? next : undefined;
   const on = route ? ` on ${route.runner}${route.model ? ` · ${route.model}` : ''}` : '';
   const text = `${session.agentName} started fresh${on} from Relay's notes of this chat.`;
   return restart(manager, sessionId, live, { note: noteFromRecords(manager, sessionId), from: 'records', by, route, said: { noticeKind: FRESH_KIND, agent: session.agentName, by, fromRecords: true, text } });

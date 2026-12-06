@@ -78,7 +78,7 @@ export class TestWorld {
   upkeepHost?: UpkeepHost;
   /** What the resolver would find for a task, when a test has knowledge to give. */
   taskKnowledge?: (input: { session: { agentName: string }; taskText: string; role: string }) => TaskKnowledge[];
-  nextRouteFor?: (session: { agentName: string; runner: Record<string, unknown> | null }, tried?: { runner: string; model?: string }[]) => NextRoute | undefined;
+  nextRouteFor?: (session: { agentName: string; runner: Record<string, unknown> | null }, tried?: { runner: string; model?: string }[], canUse?: (runner: string, runnerKind: string) => boolean) => NextRoute | undefined;
   /** Where a chat runs when the owner picks another AI tool for it: here any tool, on the scripted runner. */
   routeTo?: (session: { agentName: string }, runner: string, model: string | undefined) => SessionRoute | undefined = (session, runner, model) => ({ runner, runnerKind: runner === 'Antigravity' ? 'antigravity' : 'generic', model, why: `You moved ${session.agentName} to ${runner}.`, tag: 'moved' });
   routeFor?: (agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier; round?: number }) => SessionRoute | undefined;
@@ -205,7 +205,7 @@ export class TestWorld {
       preambleFor: () => this.preamble,
       settingsFor: (session) => this.settings[session.agentName],
       routeFor: (agentName, need) => this.routeFor?.(agentName, need),
-      nextRouteFor: (session, tried) => this.nextRouteFor?.(session, tried),
+      nextRouteFor: (session, tried, canUse) => this.nextRouteFor?.(session, tried, canUse),
       routeTo: (session, runner, model) => this.routeTo?.(session, runner, model),
       permissions: () => this.permissions,
       chatsDoneAfterMs: () => this.chatsDoneAfterMs,

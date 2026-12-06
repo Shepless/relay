@@ -284,6 +284,22 @@ suite('Where a chat runs, worked out each time it starts', function () {
     value(await runtime.sessions.resume(session.id));
   };
 
+  /**
+   * A read-only chat's fallback list, as `nextRouteFor` gives it: Antigravity first (out of usage, and it cannot be kept
+   * read-only here), then Claude Code. Options the chat cannot use are skipped with `canUse`, as the product's are;
+   * returned is, for each time it was asked, whether `canUse` came with the question.
+   */
+  const readOnlyFallbacks = (): boolean[] => {
+    const asked: boolean[] = [];
+    const order = [{ ...on('Antigravity', 'antigravity', 'fake-fast'), room: false }, { ...on('Claude Code', 'generic', 'fake-fast'), room: true }];
+    world.nextRouteFor = (_session, tried = [], canUse) => {
+      asked.push(!!canUse);
+      const next = order.find((option) => (!canUse || canUse(option.runner, option.runnerKind)) && !tried.some((done) => done.runner === option.runner && done.model === option.model));
+      return next && { ...next, sameTool: false };
+    };
+    return asked;
+  };
+
   setup(() => {
     world = new TestWorld();
     world.fakeArgs = ['--options', '--all-options'];
@@ -390,20 +406,31 @@ suite('Where a chat runs, worked out each time it starts', function () {
     world.settings = { Lead: { access: 'read' } };
     fs.writeFileSync(path.join(world.dir, 'antigravity-settings.json'), JSON.stringify({ toolPermission: 'always-proceed' }));
     tier = on('Tool', 'generic', 'fake-smart');
-    // (its fallback list: Antigravity first, which cannot be kept read-only and is out of usage too, then Claude Code)
-    const order = [{ ...on('Antigravity', 'antigravity', 'fake-fast'), room: false }, { ...on('Claude Code', 'generic', 'fake-fast'), room: true }];
-    world.nextRouteFor = (_session, tried = []) => {
-      const next = order.find((option) => !tried.some((done) => done.runner === option.runner && done.model === option.model));
-      return next && { ...next, sameTool: false };
-    };
+    const asked = readOnlyFallbacks();
     const lead = await open('Lead');
     value(runtime.sessions.send(lead.id, { source: 'user', text: script({ fail: 'Usage limit reached.' }, { say: 'on the fallback' }) }));
     await runtime.sessions.settled(lead.id);
+    assert.ok(asked.length > 0 && asked.every(Boolean), 'asked for the next option with what the chat can use');
     assert.deepEqual([now(lead).runnerKind, route(lead)?.runner], ['generic', 'Claude Code']);
     // (moved once, past Antigravity, to Claude Code, and said so)
     assert.deepEqual(world.events('turn.moved_after_limit').map((facts) => facts.runner), ['generic']);
     const moved = runtime.journal.listItems(lead.id).find((item) => item.payload.noticeKind === 'usage_limit' && item.payload.moved);
     assert.match(String(moved?.payload.text), /carries on on Claude Code · fake-fast\.$/);
+  });
+
+  test('a chat that may only read, started fresh from Relay\'s notes after a usage limit, starts and says it starts only on a tool that can be held to it', async () => {
+    world.settings = { Lead: { access: 'read' } };
+    fs.writeFileSync(path.join(world.dir, 'antigravity-settings.json'), JSON.stringify({ toolPermission: 'always-proceed' }));
+    // (asked for its hand-over note, the agent is cut off by a usage limit: Relay starts it fresh from its records)
+    world.agents = { Lead: { onMail: [{ fail: 'Usage limit reached.' }] } };
+    tier = on('Tool', 'generic', 'fake-smart');
+    const asked = readOnlyFallbacks();
+    const lead = await open('Lead');
+    value(await runtime.sessions.startFresh(lead.id));
+    assert.deepEqual(asked, [true], 'asked for the next option with what the chat can use');
+    assert.deepEqual([now(lead).runnerKind, route(lead)?.runner, (now(lead).runner?.handover as { from: string }).from], ['generic', 'Claude Code', 'records']);
+    const notice = runtime.journal.listItems(lead.id).filter((item) => item.payload.noticeKind === 'fresh_start').at(-1);
+    assert.equal(notice?.payload.text, "Lead started fresh on Claude Code · fake-fast from Relay's notes of this chat.");
   });
 
   test('working out where a chat starts runs the same statements however long the chat and however many chats there are', () => {
