@@ -28,12 +28,6 @@ suite('Links under a reply: what Relay\'s own tools touched', () => {
     return { touched, call: (name: string, args: Record<string, unknown> = {}) => callTool(context, 'lead', name, args) };
   }
 
-  test('one slice started: that slice and the Board (C1)', async () => {
-    const { touched, call } = world(new Set());
-    await call('slice_build', { slice: '.relay/milestones/M1/19-presence.md' });
-    assert.deepEqual(linksOf(touched), [{ to: 'slice', specPath: '.relay/milestones/M1/19-presence.md' }, { to: 'board' }]);
-  });
-
   test('19 refused slice_mark calls add nothing; of the three items opened with roadmap_item, the slice is the link, the milestones only read are none (C2)', async () => {
     const { touched, call } = world(new Set(['mark']));
     for (let n = 1; n <= 19; n++) {

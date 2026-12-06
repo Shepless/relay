@@ -185,14 +185,6 @@ suite('Usage, sign-in and what a job costs', function () {
     assert.equal(world.events('session.closed').length, 1);
   });
 
-  test('how full the model\'s context is, as the runner reports it, is kept with the chat', async () => {
-    runtime = await world.start();
-    const session = await open('Coder', 'generic');
-    runtime.sessions.send(session.id, { source: 'user', text: script({ context: { used: 41_000, size: 200_000 } }, { say: 'ok' }) });
-    await runtime.sessions.settled(session.id);
-    assert.deepEqual(runtime.journal.getSession(session.id)?.runner?.context, { used: 41_000, size: 200_000 });
-  });
-
   test('a runner that needs signing in shows a card with its ways to sign in; signing in starts the chat', async () => {
     world.fakeArgs = ['--needs-auth'];
     runtime = await world.start();

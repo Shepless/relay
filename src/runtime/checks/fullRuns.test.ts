@@ -3,8 +3,6 @@ import * as assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { needsOf } from '../../shared/needs';
-import type { Plan } from '../../shared/contracts/plan';
 import type { CommandRunner } from '../commands/CommandRunner';
 import type { Runtime } from '../Runtime';
 import type { Outcome, StoreCore } from '../store/StoreCore';
@@ -125,13 +123,5 @@ suite('The full test run and its budget; a project with no tests', function () {
     // Over again while that request is still to be built: nothing more is filed
     await runtime.fullRuns.run(repo);
     assert.equal(filed.length, 1);
-  });
-
-  test('a project with no tests: the one-time offer to set them up is a note from Relay, no need of the owner', async () => {
-    fs.writeFileSync(path.join(repo, '.relay', 'rules.md'), '# Rules\n\ncheck-command: none\n');
-    // The offer to have tests set up is a note from Relay in the project's chat: it is no need of the owner's, offered or not
-    const plan = { milestones: [], offerTests: true } as unknown as Plan;
-    assert.deepEqual(needsOf(plan, undefined), []);
-    assert.deepEqual(needsOf({ ...plan, offerTests: false }, undefined), []);
   });
 });

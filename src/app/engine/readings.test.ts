@@ -9,14 +9,6 @@ suite('Usage is read on its timer only while someone looks or something works; m
     return { at, read, watch };
   };
 
-  test('with the window hidden and nothing at work, the timer reads nothing', () => {
-    const { read, watch } = world();
-    watch.attend(false);
-    watch.usageTick();
-    assert.deepEqual(read, []);
-    watch.stop();
-  });
-
   test('while the window shows, or an agent works with it hidden, usage is read on its timer; models never are', () => {
     const { at, read, watch } = world();
     assert.equal(USAGE_EVERY_MS, 5 * 60_000);

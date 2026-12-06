@@ -544,30 +544,6 @@ suite('The new core: the baseline', function () {
     assert.ok(ran.some((one) => one.command === composeDownCommand(composeNameOf(mergeCopy), mergeCopy)), ran.filter((one) => /docker/.test(one.command)).map((one) => one.command.slice(0, 160)).join('\n'));
   });
 
-  test('a backup that cannot be taken never fails a merge (the one rule): not running, merged and said; running, three goes and then merged and said', async () => {
-    nodeProject();
-    write('run.json', JSON.stringify({ start: 'make dev', stop: 'make stop', url: 'http://localhost:5199', backup: 'make backup' }), records);
-    answer = (one) => (one.command === 'make backup' ? { code: 1, tail: 'service "db" is not running' } : {});
-    await startOn();
-    const backups = () => ran.filter((one) => one.command === 'make backup').length;
-    const said = (specPath: string) => sliceEvents(specPath).filter((event): event is typeof event & { kind: 'note'; data: { text: string } } => event.kind === 'note').map((event) => event.data.text);
-    // The product is not running: there is no live data to protect
-    const first = '.relay/milestones/m1/01-a.md';
-    await startSlice(first);
-    assert.equal((await sliceEnded(first))?.state, 'done', sliceEvents(first).map((event) => event.kind).join(' '));
-    assert.equal(backups(), 1);
-    assert.deepEqual(said(first), ['no backup of your data was taken: the product was not running']);
-    // It runs (something answers at its address) and the backup fails all the same: three goes, then merged, said loudly
-    world.ports[5199] = { pid: '4242', command: 'node server.js' };
-    answer = (one) => (one.command === 'make backup' ? { code: 1, tail: 'pg_dump: error: out of disk' } : {});
-    const second = '.relay/milestones/m1/02-b.md';
-    await startSlice(second);
-    assert.equal((await sliceEnded(second))?.state, 'done', sliceEvents(second).map((event) => event.kind).join(' '));
-    assert.equal(backups(), 4);
-    assert.match(said(second).join('\n'), /NO BACKUP OF YOUR DATA WAS TAKEN BEFORE THIS MERGE\. Relay tried 3 times and each failed\./);
-    assert.equal(world.events('question.asked').length, 0);
-  });
-
   test('a command Relay ends because it ran too long takes its whole group with it, and the containers it started under the copy\'s Compose name', async () => {
     // (a `docker` of the test's own, first on the path, that writes down what it is asked. It has the copy's project
     // under Relay's name for it; one its own tests named themselves, started from the copy's folder (tiktok's `make

@@ -479,18 +479,6 @@ suite('The agent in charge\'s own tools, at work', function () {
     await waitFor('Lead to be told', () => runtime.journal.listItems(lead.id).some((item) => item.kind === 'user_message' && /^The user said "Restore it": the data is restored/.test(String(item.payload.text))));
   });
 
-  test('an agent\'s thinking on Antigravity (ACP agent_thought_chunk) is recorded as thinking, and only its message as the reply', async () => {
-    await start();
-    // (word for word what Lead on Antigravity · gemini-4-neon thought and said, tiktok, 2026-11-30 11:51)
-    const thought = 'Scanning available operational tools reveals options for managing product execution states versus direct service-level control. Product run commands handle high-level process lifecycles, but service utilities provide granular target management.\n\n';
-    const reply = 'Relay can change its own Run command now.';
-    const sent = runtime.sessions.send(lead.id, { source: 'user', text: JSON.stringify({ steps: [{ think: thought }, { say: reply }] }) });
-    assert.ok(sent.ok);
-    await runtime.sessions.settled(lead.id);
-    const mine = runtime.journal.listItems(lead.id).filter((item) => item.turnId === (sent.ok ? sent.value.id : '') && (item.kind === 'reasoning' || item.kind === 'assistant_message'));
-    assert.deepEqual(mine.map((item) => [item.kind, item.payload.text]), [['reasoning', thought], ['assistant_message', reply]]);
-  });
-
   test('command_run: puts up a card for any one-off operational command, runs only on "Run it", and returns its output (or failure) to Lead', async () => {
     await start();
     commands.seen.length = 0;

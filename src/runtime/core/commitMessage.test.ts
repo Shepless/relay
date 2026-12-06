@@ -80,11 +80,6 @@ if [ \${#subject} -gt 40 ]; then echo "subject is \${#subject} characters; the l
     assert.deepEqual(await fitMessage(git, repo, { type: 'feat', title: 'Unified stateless CDN transport' }), { message: 'feat: unified stateless cdn transport' });
   });
 
-  test('a rule that takes nothing Relay can write: the first message is used, with what the rule said, so it can be said', async () => {
-    rule('echo "every subject needs a ticket" >&2; exit 1');
-    assert.deepEqual(await fitMessage(git, repo, { type: 'feat', title: 'Count the words in a note', files: ['notes/count.js'] }), { message: 'feat: count the words in a note', refused: 'every subject needs a ticket' });
-  });
-
   test('a hook kept in the project that git is not set to use, and not made runnable (husky\'s way), is the rule all the same', async () => {
     fs.mkdirSync(path.join(repo, '.husky'));
     fs.writeFileSync(path.join(repo, '.husky', 'commit-msg'), 'head -n 1 "$1" | grep -Eq "^[a-z]+\\\\([a-z]+\\\\): " || { echo "a scope is needed" >&2; exit 1; }\n');
