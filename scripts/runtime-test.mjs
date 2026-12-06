@@ -80,7 +80,7 @@ function testsIn(dir) {
 /** The files to give mocha: each test file, or its parts, biggest first so the long ones start at once. */
 function units(parallel, testRoot) {
   // (the app's component tests render to markup in Node; they are compiled by webview/tsconfig.test.json)
-  const files = [...["runtime", "shared", "app", "plan", "test", "server"].flatMap((dir) => testsIn(path.join(OUT, dir))), ...testsIn(path.join(OUT, "webview-test", "webview"))];
+  const files = [...["runtime", "shared", "app", "plan", "test", "server", "mcp"].flatMap((dir) => testsIn(path.join(OUT, dir))), ...testsIn(path.join(OUT, "webview-test", "webview"))];
   if (!files.length) {
     console.error("No compiled tests in out/: run npm run compile-tests first.");
     process.exit(1);

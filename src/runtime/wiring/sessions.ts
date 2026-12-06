@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { AcpAdapter } from '../acp/session/AcpAdapter';
 import { dialectFor } from '../acp/dialects';
 import { antigravityHoldsReadOnly, antigravityToolPermission, canIsolateAntigravityReadOnly, ensureAntigravityReadOnlySettings, isolateAntigravityReadOnly, upgradeAntigravityReadOnlyHookIfPresent } from '../acp/dialects/antigravitySettings';
@@ -11,6 +12,7 @@ import type { RuntimeDeps } from '../runtimeTypes';
 import { copyOnlyOf, inOwnCopy, ownsChat, inOthersCopy } from '../start';
 import { reachedResetAt, rememberLimitReset } from '../limitCarryOn';
 import { agentEnv } from '../coreFacts';
+import { describeTools } from '../orchestration/tools';
 
 type Registry = ConstructorParameters<typeof ProcessRegistry>;
 
@@ -40,6 +42,49 @@ export function processHome(rt: RuntimeHost): Registry[6] {
   };
 }
 
+/** Where a chat's list of Relay's tools is handed to its tool-server (`RELAY_TOOLS`): under this home, named for the chat. */
+export const toolListPath = (rt: Pick<RuntimeHost, 'relayHome'>, sessionId: string): string => path.join(rt.relayHome, 'tool-lists', `${sessionId}.json`);
+
+/**
+ * Writes the chat's tool list for its tool-server, so it answers `tools/list` at once rather than by a round trip to a
+ * busy engine, which can outlast the AI tool's start-up limit. Undefined when it could not be written: the tool-server
+ * then asks the engine, as before.
+ */
+function handToolList(rt: RuntimeHost, log: RuntimeLog, sessionId: string): string | undefined {
+  const file = toolListPath(rt, sessionId);
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, JSON.stringify(describeTools(rt.tools, sessionId)), { mode: 0o600 });
+    return file;
+  } catch (error) {
+    log.warn('tool_list.not_written', { sessionId, error: (error as Error).message });
+    return undefined;
+  }
+}
+
+/** The process registry as the session manager reaches it: closing a chat's processes also removes its tool list. */
+function closingToolLists(rt: RuntimeHost): ProcessRegistry {
+  return new Proxy(rt.processes, {
+    get: (target, key) => {
+      if (key === 'closeSession') {
+        return async (sessionId: string) => {
+          try {
+            return await target.closeSession(sessionId);
+          } finally {
+            try {
+              fs.rmSync(toolListPath(rt, sessionId), { force: true });
+            } catch {
+              // (a list that cannot be removed must not stop the chat closing: it holds no secret, only tool names)
+            }
+          }
+        };
+      }
+      const value: unknown = Reflect.get(target, key);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
 /** What the session manager is given: the runtime's parts it reaches, and how each chat's AI tool is started. */
 export function sessionDeps(rt: RuntimeHost, deps: RuntimeDeps, parts: { log: RuntimeLog; clock: Clock; spawner: ProcessSpawner; roadmapOf: (project: string | undefined) => string | undefined; projectUploadsDir: string | undefined }): SessionManagerDeps {
   const { log, clock, spawner, roadmapOf, projectUploadsDir } = parts;
@@ -60,7 +105,7 @@ export function sessionDeps(rt: RuntimeHost, deps: RuntimeDeps, parts: { log: Ru
     projectFolder: { looksOnly: (session) => rt.newCore.looksOnly(session), watch: (session, folder) => rt.newCore.watch(session, folder) },
     journal: rt.journal,
     guarded: (sessionId) => rt.guarded(sessionId),
-    registry: rt.processes,
+    registry: closingToolLists(rt),
     clock,
     log,
     stopGraceMs: deps.timing?.stopGraceMs,
@@ -119,9 +164,13 @@ export function sessionDeps(rt: RuntimeHost, deps: RuntimeDeps, parts: { log: Ru
     mcpServersFor: (session) => [
       ...(deps.mcpServersFor?.(session) ?? []),
       ...(deps.mcpServer && rt.toolServer.listening
-        ? // (its pid is recorded when it says hello: it carries this home as everything Relay starts does, since an AI
-          // tool may start it with only a few of its own variables)
-          [{ name: 'relay', command: deps.mcpServer.command, args: [deps.mcpServer.script], env: { ...(deps.mcpServer.env ?? {}), RELAY_URL: rt.toolServer.url, RELAY_TOKEN: rt.toolServer.token, RELAY_CALLER: session.id, [STARTED_BY]: rt.relayHome } }]
+        ? (() => {
+            // (its list of tools is written now, before the session request that names it, and removed with the chat's processes)
+            const tools = handToolList(rt, log, session.id);
+            // (its pid is recorded when it says hello: it carries this home as everything Relay starts does, since an AI
+            // tool may start it with only a few of its own variables)
+            return [{ name: 'relay', command: deps.mcpServer.command, args: [deps.mcpServer.script], env: { ...(deps.mcpServer.env ?? {}), RELAY_URL: rt.toolServer.url, RELAY_TOKEN: rt.toolServer.token, RELAY_CALLER: session.id, ...(tools ? { RELAY_TOOLS: tools } : {}), [STARTED_BY]: rt.relayHome } }];
+          })()
         : []),
     ],
     adapterFor: (session, sink) => {

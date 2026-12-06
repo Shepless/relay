@@ -6,13 +6,34 @@
  *   RELAY_URL     the runtime's loopback address
  *   RELAY_TOKEN   the secret for it
  *   RELAY_CALLER  the id of the session this instance serves
+ *   RELAY_TOOLS   a file holding the caller's list of tools, written by Relay as it started the chat (optional)
  */
+import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as readline from 'node:readline';
 
 const url = new URL(process.env.RELAY_URL ?? 'http://127.0.0.1:0/');
 const token = process.env.RELAY_TOKEN ?? '';
 const caller = process.env.RELAY_CALLER ?? '';
+
+/**
+ * The list handed over at start, so `tools/list` is answered at once: an AI tool gives its servers only a few seconds
+ * to answer, and the engine may be busy. It may grow stale (a caller's tools depend on its depth and on being asked
+ * only to look), but every call is checked again by the engine, so at worst it shows a tool that is then refused.
+ * Without one (an older caller, or a file that cannot be read) the engine is asked.
+ */
+const handed: unknown[] | undefined = (() => {
+  const file = process.env.RELAY_TOOLS;
+  if (!file) {
+    return undefined;
+  }
+  try {
+    const list: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return Array.isArray(list) ? list : undefined;
+  } catch {
+    return undefined; // (gone or unreadable: the engine is asked instead)
+  }
+})();
 
 function post(body: Record<string, unknown>): Promise<any> {
   return new Promise((resolve, reject) => {
@@ -60,6 +81,9 @@ async function handle(message: { id?: unknown; method?: unknown; params?: any })
     case 'ping':
       return result({});
     case 'tools/list':
+      if (handed) {
+        return result({ tools: handed });
+      }
       try {
         return result({ tools: (await post({ method: 'list' })).tools });
       } catch {
