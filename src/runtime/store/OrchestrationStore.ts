@@ -262,7 +262,7 @@ export class OrchestrationStore {
 
   listLoops(runId?: string): Loop[] {
     return this.core
-      .all<Omit<Loop, 'config'> & { configJson: string }>(`SELECT ${LOOP_COLUMNS} FROM loops WHERE (?1 IS NULL OR run_id = ?1) ORDER BY created_at, rowid`, runId ?? null)
+      .all<Omit<Loop, 'config'> & { configJson: string }>(`SELECT ${LOOP_COLUMNS} FROM loops ${runId === undefined ? '' : 'WHERE run_id = ?'} ORDER BY created_at, rowid`, ...(runId === undefined ? [] : [runId]))
       .map(({ configJson, ...rest }) => ({ ...rest, config: JSON.parse(configJson) as Json }));
   }
 

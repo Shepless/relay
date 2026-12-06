@@ -185,6 +185,10 @@ export class StoreCore {
       this.db.exec('PRAGMA checkpoint_fullfsync = ON');
       this.db.exec(`PRAGMA journal_size_limit = ${JOURNAL_SIZE_LIMIT_BYTES}`);
       this.db.exec('PRAGMA busy_timeout = 5000');
+      // (a store grows past 100 MB: a 32 MB page cache, reads through a 256 MB map, sorts kept in memory)
+      this.db.exec('PRAGMA cache_size = -32768');
+      this.db.exec('PRAGMA mmap_size = 268435456');
+      this.db.exec('PRAGMA temp_store = MEMORY');
       // (links between tables are checked once the changes are in, not while they run: SQLite ignores this setting
       // inside a transaction, and a change that rebuilds a table others point at needs it off)
       this.db.exec('PRAGMA foreign_keys = OFF');

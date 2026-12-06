@@ -38,11 +38,16 @@ export function recordProcess(host: OrchestrationStoreHost, input: { id?: string
 }
 
 export function listProcesses(host: OrchestrationStoreHost, filter: { sessionId?: string; state?: ProcessState } = {}): ProcessRecord[] {
-  return host.core.all<ProcessRecord>(
-    `SELECT ${PROCESS_COLUMNS} FROM processes WHERE (?1 IS NULL OR session_id = ?1) AND (?2 IS NULL OR state = ?2) ORDER BY recorded_at, rowid`,
-    filter.sessionId ?? null,
-    filter.state ?? null,
-  );
+  // (each filter given is its own term, never `?1 IS NULL OR ...`, which stops SQLite using the indexes)
+  const terms: [string, string][] = [];
+  if (filter.sessionId !== undefined) {
+    terms.push(['session_id = ?', filter.sessionId]);
+  }
+  if (filter.state !== undefined) {
+    terms.push(['state = ?', filter.state]);
+  }
+  const where = terms.length === 0 ? '' : `WHERE ${terms.map(([sql]) => sql).join(' AND ')}`;
+  return host.core.all<ProcessRecord>(`SELECT ${PROCESS_COLUMNS} FROM processes ${where} ORDER BY recorded_at, rowid`, ...terms.map(([, value]) => value));
 }
 
 export function setProcessState(host: OrchestrationStoreHost, id: string, to: ProcessState): Outcome<ProcessRecord> {
