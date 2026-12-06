@@ -65,14 +65,20 @@ export class Releases {
   async saveRecipe(project: string, recipe: ReleaseRecipe, from: string): Promise<DryRun> {
     const version = recipe.kind === 'tag' || recipe.kind === 'registry' ? await nextVersion(this.deps.git, project, false) : null;
     const proved = await dryRun(this.deps.git, project, recipe, version);
-    this.deps.state.set(RECIPE_KEY(project), { recipe, from, savedAt: this.deps.core.clock.now(), proved } satisfies SavedRecipe);
+    const { core } = this.deps;
+    // (the saved recipe and the releases it drops are one write)
+    core.transaction(() => {
+      this.deps.state.set(RECIPE_KEY(project), { recipe, from, savedAt: core.clock.now(), proved } satisfies SavedRecipe);
+      if (recipe.kind === 'none') {
+        core.run("DELETE FROM releases WHERE project = ? AND state IN ('ready', 'failed')", project);
+        core.emit({ table: 'milestones', op: 'update', id: project });
+      } else {
+        // (what was prepared with another recipe says what the new one runs)
+        core.run("DELETE FROM releases WHERE project = ? AND state = 'ready'", project);
+      }
+    });
     this.deps.log.info('release.recipe_saved', { kind: recipe.kind, problems: proved.problems.length });
-    if (recipe.kind === 'none') {
-      this.deps.core.run("DELETE FROM releases WHERE project = ? AND state IN ('ready', 'failed')", project);
-      this.deps.core.emit({ table: 'milestones', op: 'update', id: project });
-    } else {
-      // (what was prepared with another recipe says what the new one runs)
-      this.deps.core.run("DELETE FROM releases WHERE project = ? AND state = 'ready'", project);
+    if (recipe.kind !== 'none') {
       await this.sync(project);
     }
     return proved;
@@ -122,9 +128,11 @@ export class Releases {
       const milestones = (this.deps.roadmap(project) ?? []).filter((milestone) => milestone.key !== SIDE_REQUESTS.id);
       if (!recipe || recipe.kind === 'none') {
         // (no recipe now: a release left ready or failed on a milestone given a slice since still goes)
-        for (const milestone of milestones.filter((one) => this.unmerged(project, one.key).length)) {
-          this.dropWaiting(this.get(project, milestone.key));
-        }
+        this.deps.core.transaction(() => {
+          for (const milestone of milestones.filter((one) => this.unmerged(project, one.key).length)) {
+            this.dropWaiting(this.get(project, milestone.key));
+          }
+        });
         return;
       }
       const tags = this.deps.tagOf(project, milestones.map((milestone) => milestone.key));
@@ -210,12 +218,14 @@ export class Releases {
    */
   recover(): number {
     const { core } = this.deps;
-    const cut = core.all<{ id: string }>("SELECT id FROM releases WHERE state = 'releasing'");
-    for (const { id } of cut) {
-      core.run("UPDATE releases SET state = 'failed', found = ?, safe = NULL, updated_at = ? WHERE id = ?", CLOSED_WHILE_RELEASING, core.clock.now(), id);
-      core.emit({ table: 'milestones', op: 'update', id });
-    }
-    return cut.length;
+    return core.transaction(() => {
+      const cut = core.all<{ id: string }>("SELECT id FROM releases WHERE state = 'releasing'");
+      for (const { id } of cut) {
+        core.run("UPDATE releases SET state = 'failed', found = ?, safe = NULL, updated_at = ? WHERE id = ?", CLOSED_WHILE_RELEASING, core.clock.now(), id);
+        core.emit({ table: 'milestones', op: 'update', id });
+      }
+      return cut.length;
+    });
   }
 
   /** "Not yet": it stays ready, and is quiet. Its milestone's page still offers Release. */

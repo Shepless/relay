@@ -118,27 +118,30 @@ export function createTurn(host: JournalStoreHost, input: { id?: string; session
 /** A turn ends in exactly one terminal state, written once. A user stop is `stopped`, not a failure. */
 export function setTurnState(host: JournalStoreHost, id: string, to: TurnState, detail: { stopReason?: string } = {}): Outcome<Turn> {
   const now = host.core.clock.now();
-  const moved = host.core.move({
-    table: 'turns',
-    id,
-    to,
-    map: TURN_TRANSITIONS,
-    read: (key) => host.getTurn(key),
-    guard: (turn) => {
-      if (to !== 'running') {
-        return undefined;
-      }
-      const running = host.core.get<{ id: string }>(`SELECT id FROM turns WHERE session_id = ? AND state = 'running'`, turn.sessionId);
-      return running ? `turn ${running.id} of session ${turn.sessionId} is still running` : undefined;
-    },
-    set: to === 'running' ? { started_at: now } : isTerminal(TURN_TRANSITIONS, to) ? { ended_at: now, stop_reason: detail.stopReason ?? null } : {},
-    event: (turn) => ({ id: turn.id, sessionId: turn.sessionId }),
+  // (the end state and the steps it finishes are one write: a turn is never left ended with its steps still going)
+  return host.core.transaction(() => {
+    const moved = host.core.move({
+      table: 'turns',
+      id,
+      to,
+      map: TURN_TRANSITIONS,
+      read: (key) => host.getTurn(key),
+      guard: (turn) => {
+        if (to !== 'running') {
+          return undefined;
+        }
+        const running = host.core.get<{ id: string }>(`SELECT id FROM turns WHERE session_id = ? AND state = 'running'`, turn.sessionId);
+        return running ? `turn ${running.id} of session ${turn.sessionId} is still running` : undefined;
+      },
+      set: to === 'running' ? { started_at: now } : isTerminal(TURN_TRANSITIONS, to) ? { ended_at: now, stop_reason: detail.stopReason ?? null } : {},
+      event: (turn) => ({ id: turn.id, sessionId: turn.sessionId }),
+    });
+    // (a turn that ended other than normally leaves no step still going: what it had under way is finished as stopped)
+    if (moved.ok && (to === 'stopped' || to === 'failed' || to === 'interrupted')) {
+      finishSteps(host, moved.value.sessionId, id);
+    }
+    return moved;
   });
-  // (a turn that ended other than normally leaves no step still going: what it had under way is finished as stopped)
-  if (moved.ok && (to === 'stopped' || to === 'failed' || to === 'interrupted')) {
-    finishSteps(host, moved.value.sessionId, id);
-  }
-  return moved;
 }
 
 /** The steps (`tool_call`) of a turn still pending or running are finished as stopped. Returns how many. */

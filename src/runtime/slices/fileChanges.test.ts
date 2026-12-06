@@ -4,6 +4,7 @@ import type { Session } from '../../shared/contracts/journal';
 import type { Outcome, StoreCore } from '../store/StoreCore';
 import type { ActivityEntry, FileHistoryRow } from '../../shared/contracts/slices';
 import { pipelineWorld, SPEC, steps, verdictOf, waitFor } from '../core/pipelineFixture';
+import { TestWorld } from '../testing/harness';
 
 const report = (extra: Record<string, unknown> = {}) => ({ relay: { tool: 'report_done', args: { taskId: '$task', dispatchId: '$dispatch', outcome: 'succeeded', summary: 'done', ...extra } } });
 
@@ -220,5 +221,43 @@ suite('The record of the work: each file changed, by whom, for which task, and w
     assert.deepEqual(shown(), { sessionId: newest.id, agent: agentOf(newest.id) });
     // (and each chat in the list says whether it holds anything to see)
     assert.deepEqual((await listed()).filter((session) => session.shows === false).map((session) => session.id).sort(), chats.filter((id) => runtime.journal.lastShown(id) === null).sort());
+  });
+});
+
+suite('The record of the work is written whole', () => {
+  test('when one file\'s reason cannot be written, none of the turn\'s files or reasons are kept and no screen is told', () => {
+    const world = new TestWorld();
+    try {
+      const runtime = world.open();
+      const { journal, orchestration } = runtime;
+      const ok = <T>(outcome: Outcome<T>): T => (outcome as { ok: true; value: T }).value;
+      // Given a builder's turn in a job's own copy that changed two files, and a report explaining both
+      const lead = journal.createSession({ agentName: 'Lead', runnerKind: 'fake', cwd: '/p' });
+      const coder = journal.createSession({ agentName: 'Coder', runnerKind: 'fake', cwd: '/p', worktreeId: 'copy' });
+      const run = orchestration.createRun({ objective: 'Build it', coordinatorSessionId: lead.id });
+      const task = orchestration.createTask({ runId: run.id, title: 'Build it', spec: 'Build', role: 'build' });
+      ok(orchestration.createDispatch({ taskId: task.id, agentName: 'Coder', sessionId: coder.id }));
+      for (const state of ['ready', 'dispatched'] as const) {
+        ok(orchestration.setTaskState(task.id, state));
+      }
+      ok(orchestration.setTaskState(task.id, 'completed', { result: { changes: [{ file: 'a.txt', why: 'Adds a.' }, { file: 'b.txt', why: 'Adds b.' }] } }));
+      const turn = ok(journal.createTurn({ sessionId: coder.id, source: 'mail' }));
+      ok(journal.setTurnState(turn.id, 'running'));
+      journal.upsertItem({ sessionId: coder.id, itemId: `${turn.id}:edits`, turnId: turn.id, kind: 'notice', payload: { files: [{ path: 'a.txt', added: 1, removed: 0 }, { path: 'b.txt', added: 2, removed: 0 }] } });
+      const ended = ok(journal.setTurnState(turn.id, 'ended'));
+      // (writing the second file's reason fails, after the first was written)
+      runtime.core.run(`CREATE TEMP TRIGGER no_reason BEFORE UPDATE OF why ON file_changes WHEN NEW.path = 'b.txt' BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+      const heard: string[] = [];
+      runtime.core.onChange((event) => heard.push(event.table));
+
+      // When the turn's end is recorded
+      assert.throws(() => runtime.fileChanges.turnEnded(journal.getSession(coder.id) as Session, ended), /disk full/);
+
+      // Then nothing of it is kept, and no change notice was raised
+      assert.deepEqual(runtime.fileChanges.ofRun(run.id), []);
+      assert.deepEqual(heard, []);
+    } finally {
+      world.dispose();
+    }
   });
 });

@@ -41,34 +41,35 @@ export class FileChanges {
     const project = journal.getSession(run.coordinatorSessionId)?.cwd ?? session.cwd ?? '';
     const sliceId = run.specPath ? (core.get<{ id: string }>('SELECT id FROM slices WHERE project = ? AND spec_path = ?', project, norm(run.specPath))?.id ?? null) : null;
     const at = turn.endedAt ?? core.clock.now();
+    // (the files, their reasons and the notice are one write: a failure part-way keeps none of it and tells no screen)
+    core.transaction(() => {
+      for (const file of files) {
+        core.run(
+          `INSERT INTO file_changes (project, slice_id, run_id, task_id, turn_id, session_id, agent, path, added, removed, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (turn_id, path) DO UPDATE SET added = excluded.added, removed = excluded.removed`,
+          project,
+          sliceId,
+          run.id,
+          task?.id ?? null,
+          turn.id,
+          session.id,
+          session.agentName,
+          norm(file.path),
+          file.added ?? 0,
+          file.removed ?? 0,
+          at,
+        );
+      }
+      // (a report given in this turn explains this turn's files and the task's earlier ones)
+      if (task) {
+        this.explain(task.id, this.reasonsOf(task.id), session.cwd ?? project);
+      }
+      if (files.length) {
+        core.emit({ table: 'file_changes', op: 'insert', id: turn.id, runId: run.id });
+      }
+    });
     if (files.length) {
-      core.transaction(() => {
-        for (const file of files) {
-          core.run(
-            `INSERT INTO file_changes (project, slice_id, run_id, task_id, turn_id, session_id, agent, path, added, removed, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT (turn_id, path) DO UPDATE SET added = excluded.added, removed = excluded.removed`,
-            project,
-            sliceId,
-            run.id,
-            task?.id ?? null,
-            turn.id,
-            session.id,
-            session.agentName,
-            norm(file.path),
-            file.added ?? 0,
-            file.removed ?? 0,
-            at,
-          );
-        }
-      });
       this.deps.log.info('file_changes.recorded', { runId: run.id, taskId: task?.id ?? null, turnId: turn.id, files: files.length });
-    }
-    // (a report given in this turn explains this turn's files and the task's earlier ones)
-    if (task) {
-      this.explain(task.id, this.reasonsOf(task.id), session.cwd ?? project);
-    }
-    if (files.length) {
-      core.emit({ table: 'file_changes', op: 'insert', id: turn.id, runId: run.id });
     }
   }
 

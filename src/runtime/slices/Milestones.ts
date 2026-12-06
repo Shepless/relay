@@ -193,8 +193,10 @@ export class Milestones {
     if (!record || record.state !== 'awaiting') {
       return false;
     }
-    this.deps.core.run('UPDATE milestones SET approved_at = ? WHERE id = ?', this.deps.core.clock.now(), record.id);
-    this.set(record, 'open', null);
+    this.deps.core.transaction(() => {
+      this.deps.core.run('UPDATE milestones SET approved_at = ? WHERE id = ?', this.deps.core.clock.now(), record.id);
+      this.set(record, 'open', null);
+    });
     await this.sync();
     return true;
   }

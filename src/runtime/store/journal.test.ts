@@ -61,6 +61,22 @@ suite('Journal', () => {
     assert.equal(journal.getItem(session.id, 'd')?.payload.state, 'running');
   });
 
+  test('a turn whose unfinished steps cannot be finished is not left in its end state, and no screen is told it ended', () => {
+    const { journal } = runtime;
+    const session = journal.createSession({ agentName: 'Coder', runnerKind: 'fake' });
+    const turn = value(journal.createTurn({ sessionId: session.id, source: 'user' }));
+    value(journal.setTurnState(turn.id, 'running'));
+    journal.upsertItem({ sessionId: session.id, itemId: 'a', turnId: turn.id, kind: 'tool_call', payload: { state: 'running' } });
+    // (finishing a step fails part-way, after the turn's end state was written)
+    runtime.core.run(`CREATE TEMP TRIGGER no_step_update BEFORE UPDATE ON items BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+    const heard: string[] = [];
+    runtime.core.onChange((event) => heard.push(event.table));
+    assert.throws(() => journal.setTurnState(turn.id, 'stopped'), /disk full/);
+    assert.deepEqual([journal.getTurn(turn.id)?.state, journal.getTurn(turn.id)?.endedAt ?? null], ['running', null]);
+    assert.equal(journal.getItem(session.id, 'a')?.payload.state, 'running');
+    assert.deepEqual(heard, []);
+  });
+
   test('at the engine\'s start, the steps of a turn cut off by the restart, and those an older version left going on a stopped turn, are finished as stopped', () => {
     const { journal } = runtime;
     const session = journal.createSession({ agentName: 'Coder', runnerKind: 'fake' });
