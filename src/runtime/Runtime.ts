@@ -26,8 +26,6 @@ import { NewCore } from './core/NewCore';
 import { lookCopiesOf, type LookCopies } from './core/lookCopy';
 import { PlanRows } from './plan/PlanRows';
 import { Pipeline } from './core/pipeline';
-import { approvedOf, heldOf, nowSaid, progressOf, proofOf as coreProofOf, reviewOf, shownAs, stateOf, timesOf, triesOf } from './core/sliceLog';
-import { heldToBuild } from '../shared/core';
 import { Receipts } from './receipts/Receipts';
 import type { Run } from '../shared/contracts/orchestration';
 import { SliceRuns } from './slices/SliceRuns';
@@ -39,7 +37,6 @@ import type { ActivityEntry, SliceDelivered, SliceRecord, SliceState, SliceView 
 import { Milestones } from './slices/Milestones';
 import { ProductRuns } from './product/ProductRuns';
 import { ProductRefresh } from './product/ProductRefresh';
-import { sliceLabel } from '../shared/refresh';
 import { UsageService } from './usage/UsageService';
 import { RunFolders } from './worktrees/RunFolders';
 import { createHash } from 'node:crypto';
@@ -56,7 +53,9 @@ import type { Session } from '../shared/contracts/journal';
 import type { LimitStop } from '../shared/contracts/dashboard';
 import { Releases } from './release/Releases';
 import { PullRequests } from './release/PullRequests';
-import { landNow, prepareCopy, sliceSubject } from './landing/landCore';
+import { prepareCopy } from './landing/landCore';
+import { land, inTurn, sliceName } from './landing/landQueue';
+import { builderOf, coreOf, settleClash, repair } from './landing/settle';
 import { landOrPutUp } from './landing/landPipeline';
 import { checkFoundIn, commitLineOf } from './replyParsing';
 import { chatRequests } from './requests/chatRequests';
@@ -424,149 +423,26 @@ export class Runtime {
   }
 
   /** Jobs are added to a project one at a time: each is combined with what the one before it added. The merge lock. */
-  private landing: Promise<unknown> = Promise.resolve();
+  landing: Promise<unknown> = Promise.resolve();
   /** The jobs waiting to be added or being added now, each with its one go at it. */
-  private readonly landingNow = new Map<string, Promise<LandResult>>();
+  readonly landingNow = new Map<string, Promise<LandResult>>();
   /** The merge queue, in order: the one being merged first, then those waiting their turn (a job's id, or a milestone's merge). */
-  private readonly mergeQueue: { id: string; name: string | null }[] = [];
+  readonly mergeQueue: { id: string; name: string | null }[] = [];
   milestoneMerges = 0;
 
-  /**
-   * Adds a finished job's work to the project it came from (see `run.land`). Several jobs may finish
-   * close together; they are taken in turn, so each is tested together with what was added before it.
-   */
+  /** Adds a finished job's work to the project it came from, in turn (`landing/landQueue.ts`). */
   async land(runId: string): Promise<LandResult> {
-    // (asked again while it is waiting or being added: the same go, not a second one in the line)
-    const under = this.landingNow.get(runId);
-    if (under) {
-      return under;
-    }
-    // Said at once: it waits its turn behind any other being added, and the owner sees that it does
-    this.orchestration.setLanding(runId, { state: 'waiting', files: [], text: '' });
-    const next = (async (): Promise<LandResult> => {
-      // Not while an agent still works in the job's copy (a knowledge check after its approval, a follow-up): the copy
-      // is removed once its work is added. Waited for BEFORE it takes its place in the line, and so is the wording of
-      // its one commit (the project's own rule may have an agent reword it): the merge lock is never held while an
-      // agent works (tiktok, 2026-11-30: a slice held it for 17 minutes while its builder looked into a failure)
-      const stopped = await this.quietCopy(runId);
-      if (stopped) {
-        return stopped;
-      }
-      await this.subjectFirst(runId).catch(() => undefined);
-      return this.inTurn({ id: runId, name: this.sliceName(runId) ?? null }, () => this.landTurn(runId));
-    })();
-    this.landingNow.set(runId, next);
-    void next.catch(() => undefined).finally(() => this.landingNow.delete(runId));
-    // The slice's own record follows, whoever asked for the merge
-    void next.then(
-      (result) => (this.sessions.closing && result.state !== 'added' && result.state !== 'nothing' ? undefined : this.sliceRecords.landed(runId, result)),
-      () => this.sliceRecords.sync(),
-    );
-    return next;
+    return land(this, runId);
   }
 
-  /**
-   * Takes a place at the back of the merge queue and does the work once its turn comes (the merge lock): first come,
-   * first served, and one that comes back (it gave way, and passed its tests again) joins at the back. A slice that
-   * has to wait says so in its list, with whom it waits after, and how long it waited (`Pipeline.waited`).
-   */
+  /** Takes a place at the back of the merge queue and does the work once its turn comes (`landing/landQueue.ts`). */
   inTurn<T>(entry: { id: string; name: string | null }, work: () => Promise<T>): Promise<T> {
-    const ahead = this.mergeQueue[0];
-    const queuedAt = Date.now();
-    this.mergeQueue.push(entry);
-    if (ahead) {
-      this.pipeline.waited(entry.id, 'merge', ahead.name);
-    }
-    const next = this.landing.then(async () => {
-      if (ahead) {
-        this.pipeline.waited(entry.id, 'merge', ahead.name, Date.now() - queuedAt);
-      }
-      try {
-        return await work();
-      } finally {
-        this.mergeQueue.splice(this.mergeQueue.indexOf(entry), 1);
-      }
-    });
-    this.landing = next.catch(() => undefined);
-    return next;
+    return inTurn(this, entry, work);
   }
 
-  /** Waits until no agent works in a job's copy (a knowledge check, a follow-up), outside the merge lock. A result when it is not to be merged now. */
-  private async quietCopy(runId: string): Promise<LandResult | undefined> {
-    await this.upkeep.quietFor(runId);
-    const deadline = Date.now() + 30 * 60_000;
-    while (this.activity.working(runId).length) {
-      // (Relay is quitting: no verdict. It stays waiting, and is added when Relay next starts)
-      if (this.sessions.closing) {
-        this.orchestration.setLanding(runId, { state: 'waiting', files: [], text: '' });
-        return { state: 'blocked' as const, files: [], text: 'Relay quit before it could be added; it is added when Relay next starts.' };
-      }
-      if (Date.now() > deadline) {
-        const result = { state: 'blocked' as const, files: [], text: 'An agent is still working in its copy of the project. Its work is added when that agent has finished.' };
-        this.orchestration.setLanding(runId, result);
-        return result;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    }
-    return undefined;
-  }
-
-  /** A slice of the pipeline's one commit message, worked out before its turn (`sliceSubject` keeps it): never under the merge lock. */
-  private async subjectFirst(runId: string): Promise<void> {
-    const run = this.orchestration.getRun(runId);
-    const worktree = run?.worktreeId ? this.worktrees?.get(run.worktreeId) : undefined;
-    const title = this.pipeline.titleOf(runId);
-    if (run && worktree?.state === 'ready' && title && this.pipeline.ownsRun(runId)) {
-      await sliceSubject(this, run, worktree, title);
-    }
-  }
-
-  /** A job's slice as every list names it ("M2 11"; "Side 08"): its milestone's tag and its number. Undefined for a job that is no slice's. */
+  /** A job's slice as every list names it ("M2 11"; "Side 08"). Undefined for a job that is no slice's. */
   sliceName(runId: string): string | undefined {
-    const record = this.sliceRecords.ofRun(runId);
-    const parts = /(?:^|\/)milestones\/([^/]+)\/(\d{1,3})[^/]*$/.exec(record?.specPath ?? '');
-    if (!record || !parts) {
-      return this.pipeline.titleOf(runId)?.slice(0, 60);
-    }
-    const tag = this.milestoneTags.of(record.project, [parts[1]]).get(parts[1]) ?? parts[1];
-    return `${tag} ${parts[2].padStart(2, '0')}`;
-  }
-
-  /** One job's go at being added, in its turn (under the merge lock). */
-  private async landTurn(runId: string): Promise<LandResult> {
-    this.orchestrator.landing.add(runId);
-    this.orchestration.setLanding(runId, { state: 'adding', files: [], text: '' });
-    // (where it lands, read before its copy goes with the merge: the running product there is refreshed after it)
-    const landingRun = this.orchestration.getRun(runId);
-    const into = (landingRun?.worktreeId ? this.worktrees?.get(landingRun.worktreeId)?.repoRoot : undefined) ?? this.sliceRecords.ofRun(runId)?.project;
-    try {
-      const result = await landNow(this, runId);
-      if (result.state === 'added' && into && result.files.length) {
-        const record = this.sliceRecords.ofRun(runId);
-        this.refresh.merged(into, { runId, label: sliceLabel(record?.specPath, this.pipeline.titleOf(runId) ?? landingRun?.objective.split('\n')[0].slice(0, 60) ?? 'the work'), files: result.files });
-      }
-      // (cut short by Relay quitting, a question cancelled by the quit: not a verdict. It waits, to be added on the
-      // next start, rather than being recorded as refused or blocked for good)
-      if (this.sessions.closing && result.state !== 'added' && result.state !== 'nothing') {
-        this.orchestration.setLanding(runId, { state: 'waiting', files: [], text: '' });
-        return result;
-      }
-      // The one record of how it went, kept with the job: in, or why not. One that gave way is not being added any
-      // more: it is back in its own copy, and nothing stands against its merge
-      if (result.state === 'added' || (result.state === 'nothing' && this.orchestration.landedAt(runId) === null && !this.holdsWork(runId))) {
-        this.orchestration.markLanded(runId);
-      } else if (result.state === 'nothing' || result.gaveWay) {
-        this.orchestration.setLanding(runId, null);
-      } else {
-        this.orchestration.setLanding(runId, { state: result.state, files: result.files, text: result.text, ...(result.tried?.length ? { tried: result.tried } : {}) });
-      }
-      return result;
-    } catch (error) {
-      this.orchestration.setLanding(runId, { state: 'blocked', files: [], text: 'Something went wrong adding it. Try again.' });
-      throw error;
-    } finally {
-      this.orchestrator.landing.delete(runId);
-    }
+    return sliceName(this, runId);
   }
 
   /** Runs the project check on a job's files as they are, and tells the chat that asked how it went, as a message. */
@@ -607,142 +483,22 @@ export class Runtime {
 
   /** The agent that built a job's work (the builder of its last build, check and review). */
   builderOf(runId: string): string | undefined {
-    const loop = this.orchestration
-      .listLoops(runId)
-      .filter((candidate) => candidate.kind === 'review_loop')
-      .at(-1);
-    return typeof loop?.config.builder === 'string' ? loop.config.builder : this.pipeline.builderOf(runId);
+    return builderOf(this, runId);
   }
 
   /** A slice of the new core as its record and its view show it: every part read from its event list (core/sliceLog.ts). */
   coreOf(record: SliceRecord): { state: SliceState; reason: string | null; view: NonNullable<SliceView['core']>; output: string | null; approved: boolean } | undefined {
-    // (asked for every slice at every look: only one with a list is the pipeline's)
-    if (!this.pipeline?.owns(record.id)) {
-      return undefined;
-    }
-    const events = this.pipeline.log.of(record.id);
-    const shown = shownAs(events);
-    if (!shown) {
-      return undefined;
-    }
-    const failedTest = events.filter((event) => event.kind === 'test' && event.data.exit !== 0 && !event.data.none).at(-1);
-    const held = heldOf(events);
-    return { ...shown, approved: approvedOf(events), view: { state: stateOf(events), held, line: progressOf(events), tries: triesOf(events), proof: coreProofOf(events), review: reviewOf(events), times: timesOf(events, this.now()), now: nowSaid(events) }, output: failedTest?.kind === 'test' ? (failedTest.data.tail ?? null) : null, ...(held?.kind === 'baseline' ? { waits: heldToBuild(this.newCore.view(record.project), this.now()) } : {}) };
+    return coreOf(this, record);
   }
 
-  /**
-   * A clash, settled by an agent in the worktree it is in: the merge is left under way there with git's
-   * markers in the files, the agent is given the one task of settling them, and what it left is then
-   * checked (see Worktrees.settled). True when it is settled; otherwise the worktree is as it was.
-   */
+  /** A clash, settled by an agent in the worktree it is in (`landing/settle.ts`). */
   async settleClash(input: { run: Run; worktreeId: string; agent: string; what: string; files: string[]; whileMerging?: boolean }): Promise<boolean> {
-    if (!this.worktrees) {
-      return false;
-    }
-    const kept = await this.worktrees.sync(input.worktreeId, { keep: true });
-    if (!kept.ok) {
-      return false;
-    }
-    if (!kept.value.clash.length) {
-      return true; // (it no longer clashes)
-    }
-    const files = kept.value.clash;
-    // (a slice of the new core: its reply ending is the signal, as for its build. Nothing depends on a report: what it
-    // left is measured, `Worktrees.settled`)
-    const core = this.coreStepFor(input.run, 'clash');
-    const started = this.orchestrator.startTask(input.run, {
-      title: `Settle a clash: ${input.what}`,
-      spec: [
-        `Other work was merged before this was, and both changed ${files.join(', ')}. A merge of that work is under way in this folder: ${files.length === 1 ? 'that file holds' : 'those files hold'} git's conflict markers (<<<<<<<, =======, >>>>>>>).`,
-        'Settle each clash so that what BOTH changes were for is kept, and remove every marker. Change nothing else, and do not start the work again.',
-        'When the files are right, stage them with `git add` and finish the merge with `git commit --no-edit`. Relay then runs the tests and merges it.',
-        core ? 'Then end your reply. If you cannot settle it, say why in your reply.' : 'Report with report_done when it is done, or when you cannot settle it (say why in your summary).',
-      ].join('\n\n'),
-      role: 'other',
-      agent: input.agent,
-      whileMerging: input.whileMerging,
-      ...(core ? { core } : {}),
-    });
-    if (started.ok) {
-      // (a slice of the new core: its builder at work on the clash is a line of its list, from when it starts)
-      const step = core && input.whileMerging ? { role: 'merge' as const, step: core.step, taskId: started.value.taskId, agent: input.agent } : undefined;
-      if (step) {
-        this.pipeline.mergeLogged(input.run.id, 'agent_started', { ...step, reason: 'clash' });
-      }
-      const event = await started.value.ended;
-      const sessionId = event.kind === 'reported' ? event.sessionId : this.orchestration.getDispatch(started.value.dispatchId)?.sessionId;
-      if (sessionId) {
-        await this.sessions.settled(sessionId);
-      }
-      if (step) {
-        this.pipeline.mergeLogged(input.run.id, 'agent_ended', { ...step, ok: event.kind === 'reported', ...(event.kind === 'reported' ? {} : { why: event.reason }), ...(sessionId ? { sessionId } : {}) });
-      }
-    }
-    this.core.log.info('clash.settle_ended', { runId: input.run.id, started: started.ok });
-    return this.worktrees.settled(input.worktreeId);
+    return settleClash(this, input);
   }
 
-  /**
-   * The tests fail on work that is about to be merged: an agent finds out why and fixes it, in the folder the work
-   * is in, before the owner hears of it. The cause may be the code or the folder itself (packages half installed,
-   * a link replaced by a copy), so the agent is told to look at both. What it reported, the cause first; null when
-   * it could not be asked or did not report.
-   */
+  /** The tests fail on work about to be merged: an agent finds out why and fixes it (`landing/settle.ts`). */
   async repair(input: { run: Run; agent: string; what: string; command: string; output: string; whileMerging?: boolean }): Promise<string | null> {
-    // (a slice of the new core: its reply ending is the signal, and what it said is its account. The tests, run again,
-    // are what says whether it is fixed: an agent that fixes it and reports nothing has still fixed it)
-    const core = this.coreStepFor(input.run, 'repair');
-    const started = this.orchestrator.startTask(input.run, {
-      title: `Fix a failure: ${input.what}`,
-      spec: [
-        `The tests fail on ${input.what}, as it stands in this folder (\`${input.command}\`). It is not merged until they pass.`,
-        'Find the cause first. It may be the code. It may also be this folder itself: packages that are missing or half installed, a shared folder that was replaced by a copy, a file the tests need that is not here. Fix whichever it is, here in this folder. Do not start the work again, and change no more than the fix needs.',
-        `The end of the output:\n\n\`\`\`\n${input.output.slice(-4000)}\n\`\`\``,
-        core
-          ? 'Then end your reply with one plain sentence that says what the cause was, and what you did. If you cannot fix it, say what the cause is and what the owner would have to do.'
-          : 'Commit any code you change. Then report with report_done. Begin your summary with one plain sentence that says what the cause was, then say what you did. If you cannot fix it, say what the cause is and what the owner would have to do.',
-        core ? 'Relay runs the tests again when your reply ends.' : 'Relay runs the tests again when you report.',
-      ].join('\n\n'),
-      role: 'other',
-      agent: input.agent,
-      whileMerging: input.whileMerging,
-      ...(core ? { core } : {}),
-    });
-    if (!started.ok) {
-      return null;
-    }
-    // (a slice of the new core: its builder at work on the failure is a line of its list, from when it starts)
-    const step = core && input.whileMerging ? { role: 'merge' as const, step: core.step, taskId: started.value.taskId, agent: input.agent } : undefined;
-    if (step) {
-      this.pipeline.mergeLogged(input.run.id, 'agent_started', { ...step, reason: 'repair' });
-    }
-    const event = await started.value.ended;
-    const sessionId = event.kind === 'reported' ? event.sessionId : this.orchestration.getDispatch(started.value.dispatchId)?.sessionId;
-    if (sessionId) {
-      await this.sessions.settled(sessionId);
-    }
-    if (step) {
-      const said = event.kind === 'reported' ? event.summary.trim().split('\n')[0].slice(0, 300) : '';
-      this.pipeline.mergeLogged(input.run.id, 'agent_ended', { ...step, ok: event.kind === 'reported', ...(event.kind === 'reported' ? {} : { why: event.reason }), ...(sessionId ? { sessionId } : {}), ...(said ? { said } : {}) });
-    }
-    this.core.log.info('failure.repair_ended', { runId: input.run.id, reported: event.kind === 'reported' });
-    if (core && event.kind === 'reported') {
-      return event.summary.trim().slice(0, 1500) || 'It ended its reply without saying what the cause was.';
-    }
-    return event.kind === 'reported' && event.summary.trim() ? event.summary.trim().slice(0, 1500) : null;
-  }
-
-  /**
-   * For a job of the new core's pipeline: the step an agent is given while its slice is being merged (a clash to
-   * settle, a failure on the merged result to fix), named so that each is its own, and ended by its reply ending
-   * (docs/plans/relay-core.md, rule 3). Undefined for any other job, which reports as before.
-   */
-  private coreStepFor(run: Run, what: 'clash' | 'repair'): { ends: 'turn'; step: string } | undefined {
-    if (!this.pipeline.ownsRun(run.id)) {
-      return undefined;
-    }
-    const n = this.orchestration.listTasks(run.id).filter((task) => this.orchestrator.coreStep(task.id)?.step.startsWith(`${what}#`)).length + 1;
-    return { ends: 'turn', step: `${what}#${n}` };
+    return repair(this, input);
   }
 
   readonly openProjects: () => string[];

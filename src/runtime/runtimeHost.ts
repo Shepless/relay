@@ -45,7 +45,7 @@ import type { SliceRecord, SliceState, SliceView } from '../shared/contracts/sli
 import type { PlanRows } from './plan/PlanRows';
 import type { RiskRules } from './review/risk';
 
-/** The members of `Runtime` its request groups (`requests/`), its constructor's wiring (`wiring/`), its start, restart and stopping, its housekeeping, open questions and core facts reach. */
+/** The members of `Runtime` its request groups (`requests/`), its constructor's wiring (`wiring/`), its start, restart and stopping, its housekeeping, open questions, core facts, merge queue and settling reach. */
 export interface RuntimeHost {
   readonly journal: JournalStore;
   readonly orchestration: OrchestrationStore;
@@ -99,6 +99,9 @@ export interface RuntimeHost {
   readonly headsUpListeners: Set<(input: { sessionId: string; app: string; text: string }) => void>;
   held: boolean;
   milestoneMerges: number;
+  landing: Promise<unknown>;
+  readonly landingNow: Map<string, Promise<LandResult>>;
+  readonly mergeQueue: { id: string; name: string | null }[];
   readonly startsNothing: boolean;
   request<K extends RuntimeRequestName>(name: K, params: unknown): Promise<RuntimeResponse<K>>;
   agentEnv(session: { id: string; cwd?: string | null }, own: Record<string, string> | undefined): Record<string, string>;
