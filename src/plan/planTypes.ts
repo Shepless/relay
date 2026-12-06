@@ -42,7 +42,7 @@ export const RUN_NOT_ALLOWED = 'the user has not allowed Relay to run these comm
 export const recordsShown = (root: string) => (recordsInProject(root) ? '.relay' : recordsRoot(root));
 
 /**
- * What the plan service's groups of methods are given (`productActs`, `buildActs`, `editActs`, `planAsk`, `pagesActs`, `planSettle`: src/plan/planProduct.ts, planBuild.ts, planEdit.ts, planAsk.ts, planPages.ts, planSettle.ts): the one object in
+ * What the plan service's groups of methods are given (`productActs`, `buildActs`, `editActs`, `planAsk`, `pagesActs`, `planSettle`, `leadActs`, `releaseActs`, `viewActs`: src/plan/planProduct.ts, planBuild.ts, planEdit.ts, planAsk.ts, planPages.ts, planSettle.ts, planLead.ts, planRelease.ts, planView.ts): the one object in
  * place of reaching into `createPlan`'s closure. It holds only what those groups reach; the service methods they call
  * on each other are in `calls`, with their signatures written out.
  */
@@ -77,6 +77,12 @@ export interface PlanHost {
   /** The slices the owner unticked, each with the build it was unticked at (`planSettle`, src/plan/planSettle.ts). */
   readonly unticked: Record<string, string | undefined>;
   setUnticked(next: Record<string, string | undefined>): void;
+  /** The chat planning `key` ('' is the roadmap itself) while it is still at it, or null (`planAsk`, src/plan/planAsk.ts). */
+  planningNow(key: string): string | null;
+  /** The chat the last `ask` opened. */
+  asked(): string | undefined;
+  /** Failures handed to the agent in charge: the chat that has each, since when, and how it is tried again (`planSettle`). */
+  readonly handed: Map<string, { sessionId: string; at: number; again(): Promise<unknown> }>;
   calls: {
     runStart(target: string, byAgent?: boolean): Promise<string | null>;
     runStop(byAgent?: boolean): Promise<string | null>;
@@ -90,5 +96,7 @@ export interface PlanHost {
     saveSlice(input: SliceInput, by: string): Promise<{ problem: string | null; specPath?: string; added?: boolean; warnings?: string[] }>;
     retry(specPath: string, before?: () => void): Promise<string | null>;
     putBack(specPath: string, by?: string): Promise<string | null>;
+    notesGo(specPath: string): { label: string; to: string; how: 'slice' | 'chat'; chat?: string } | null;
+    retryMilestone(id: string): Promise<string | null>;
   };
 }

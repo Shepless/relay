@@ -1,0 +1,210 @@
+import { milestoneProgress, milestoneStanding as standingForAll } from '../shared/needs';
+import { planProgress } from '../shared/planStatus';
+import * as path from 'node:path';
+import type { Runtime } from '../runtime/Runtime';
+import { riskOf } from '../runtime/review/risk';
+import type { Plan } from '../shared/contracts/plan';
+import { lanesOverlap, milestoneStanding, sliceSteps } from '../roadmap/Roadmap';
+import { sliceLinks } from '../roadmap/SliceSpec';
+import { projectRiskRules } from './runtimeDeps';
+import { OFFER_KEY } from '../runtime/checks/FullRuns';
+import { sliceLine } from '../shared/contracts/slices';
+import { waitsToBuild } from '../shared/core';
+import { tasksDone } from '../shared/tasks';
+import type { PlanHost } from './planTypes';
+
+/** Why a check is not met, from the engine's short reason, in plain words. */
+export const whyNotMet = (reason: string | null): string =>
+  ({
+    'claimed-not-met': 'The reviewers found it is not met.',
+    'no-claim': 'The reviewers did not say whether it is met.',
+    'no-evidence': 'It was said to be met, with no file to show it.',
+    'evidence-missing': 'The files named to show it are not there.',
+    'evidence-outside': 'The files named to show it are not in the project.',
+    'check-not-passed': 'The tests did not pass on this code.',
+    'no-covering-test': 'No passing test covers it: what was shown is not one of the project\'s tests.',
+    'covering-test-missing': 'The test named to cover it is not there.',
+  })[reason ?? ''] ?? 'Not shown to be met.';
+
+export type Loaded = ReturnType<PlanHost['load']>;
+export interface PlanShared {
+  records: Map<string, ReturnType<Runtime['sliceRecords']['view']>>;
+  core: ReturnType<Runtime['newCore']['view']>;
+  testCommand: string | undefined;
+  product(): ReturnType<Runtime['product']['view']>;
+  riskRules(): ReturnType<typeof projectRiskRules>;
+}
+/** One milestone as the tab shows it. */
+export const milestoneView = (host: PlanHost, root: string, milestone: Loaded['roadmap']['milestones'][number], active: Loaded['active'], limit: number, shared: PlanShared): Plan['milestones'][number] => {
+  const { runtime } = host;
+  const { records, core, testCommand, product, riskRules } = shared;
+  // (why a slice asked for has not started, when it is only that the project cannot be built yet: the one sentence, `waitsToBuild`)
+  const held = (specPath: string): string | undefined => (core?.need && runtime.newCore.holds(root, specPath) ? waitsToBuild(core) : undefined);
+  const beingPlanned = host.planningNow(milestone.id);
+  const standing = beingPlanned ? { label: 'Being planned', tone: 'working' as const, hint: 'An agent is writing its slices and their specs now. They appear here as they are written.' } : milestoneStanding(milestone);
+  const steps = sliceSteps(milestone.slices);
+  // (finished is merged: the one rule a dependency is read by too, `isIn` below and `shipped` in deriveSliceStatus.
+  // A slice the engine has a record of is finished when its record says done; one with none, when it was ticked)
+  const isFinished = (slice: (typeof milestone.slices)[number]) => (records.has(slice.specPath) ? records.get(slice.specPath)?.state === 'done' : slice.checked);
+  const building = milestone.slices.some((slice) => slice.status === 'building');
+  const inOrder = [...milestone.slices].sort((a, b) => (steps.get(a.specPath)?.step ?? 1) - (steps.get(b.specPath)?.step ?? 1));
+  // (one with a record has been started: failed, it is tried again with Retry, not built afresh in a slot of its own)
+  const buildable = beingPlanned ? [] : inOrder.filter((slice) => !isFinished(slice) && !records.has(slice.specPath) && slice.status !== 'building' && !!slice.spec && slice.unblocked);
+  // One at a time where builds share the folder; up to the limit where each has its own copy
+  const room = host.inGit ? active.length < limit : active.length === 0 && !building;
+  // Slices are only built side by side when they say which files they change and those do not
+  // meet: otherwise their work would clash when it is added to the project
+  const underWay = milestone.slices.filter((slice) => slice.status === 'building' || active.some((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath));
+  const apart = (slice: (typeof milestone.slices)[number], others: typeof milestone.slices) => others.every((other) => !lanesOverlap(slice.lanes, other.lanes));
+  const next = room ? buildable.find((slice) => apart(slice, underWay)) : undefined;
+  const ready: typeof milestone.slices = [];
+  const slots = host.inGit ? Math.max(0, limit - active.length) : room ? 1 : 0;
+  // (a plan with its checks written is ready to build: nothing is agreed first, decision 7)
+  for (const slice of buildable) {
+    if (ready.length < slots && apart(slice, [...underWay, ...ready])) {
+      ready.push(slice);
+    }
+  }
+  const made = {
+    id: milestone.id,
+    title: milestone.title,
+    status: standing.label,
+    tone: standing.tone,
+    hint: standing.hint,
+    summary: milestone.summary ?? [],
+    roadmapPath: milestone.roadmapPath ?? null,
+    total: milestone.totalSlices,
+    done: milestone.shippedOrVerifiedCount,
+    canPlan: !beingPlanned && !milestone.totalSlices && milestone.status !== 'shipped',
+    planning: beingPlanned,
+    next: next?.specPath ?? null,
+    ready: ready.map((slice) => slice.specPath),
+    serial: host.inGit && buildable.length > 1 && buildable.some((slice, index) => buildable.slice(index + 1).some((other) => lanesOverlap(slice.lanes, other.lanes))),
+    // (its release, once its last slice is merged and the project has a way to be released)
+    release: runtime.releases.view(root, milestone.id),
+    record: ((found) => (found ? { branch: found.branch, baseBranch: found.baseBranch, state: found.state, reason: found.reason, mergeCommit: found.mergeCommit, mergedAt: found.mergedAt, failure: runtime.milestones.failureOf(found) } : null))(runtime.milestones.get(root, milestone.id)),
+    slices: milestone.slices.map((slice) => {
+      const titleOf = (dependency: string) => milestone.slices.find((other) => other.specFile === dependency || other.specPath === dependency || path.posix.basename(other.specFile) === path.posix.basename(dependency));
+      // (a slice it needs is in when it is merged: its record says done, or, never started, it was ticked off. The one
+      // reading every screen and both of the agents' tools make of a slice, `slicePhase`: never "approved", never a receipt)
+      const isIn = (other: (typeof milestone.slices)[number] | undefined) => !!other && (records.has(other.specPath) ? records.get(other.specPath)?.state === 'done' : other.checked);
+      const running = active.find((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath);
+      const report = slice.receipt;
+      const record = records.get(slice.specPath) ?? null;
+      // Where each of its checks stands, as last ruled on the plan as it is now; and the tasks its builder has ticked
+      const ruled = new Map((record ? runtime.sliceRecords.checks(root, slice.specPath) : []).filter((check) => check.spec === slice.spec?.bodyHash).map((check) => [check.checkId, check]));
+      const ticked = new Set(record ? runtime.sliceRecords.tasksDone(root, slice.specPath) : []);
+      const waitsFor = slice.depends.filter((dependency) => !isIn(titleOf(dependency))).map((dependency) => titleOf(dependency)?.title ?? dependency);
+      // Its one status line: from its record once it has been started; before that, what it is waiting on
+      const line = record
+        ? sliceLine(record)
+        : slice.checked
+          ? 'Done'
+          : waitsFor.length
+            ? `Plan · waits for ${waitsFor.join(', ')}`
+            : // (asked to be built, and held only because the project cannot be built yet: said on its own line, never as a failure)
+              host.queue.includes(slice.specPath) && held(slice.specPath)
+              ? `Plan · ${held(slice.specPath)}`
+            : !slice.spec
+              ? 'Plan · its spec is not written yet'
+              : 'Plan · ready to build';
+      return {
+        specPath: slice.specPath,
+        specFile: slice.specFile,
+        title: slice.title,
+        record,
+        // (its record's size once its build decided it; before it is built, the same rule from its lanes)
+        checkSize: record
+          ? (record.tier ?? null)
+          : slice.checked
+            ? null
+            : riskOf({ files: (slice.spec?.lanes.length ? slice.spec.lanes : slice.lanes).map((file) => ({ path: file })), planned: true }, { ...riskRules(), noTests: !testCommand, namedReviewers: (slice.spec?.reviewers ?? []).length }).tier,
+        line,
+        hasSpec: !!slice.spec,
+        step: steps.get(slice.specPath)?.step ?? 1,
+        needs: steps.get(slice.specPath)?.needs ?? [],
+        unlocks: steps.get(slice.specPath)?.unlocks ?? [],
+        status: running ? 'building' : slice.status,
+        checked: slice.checked,
+        blockedOn: slice.depends.filter((dependency) => !isIn(titleOf(dependency))).map((dependency) => titleOf(dependency)?.title ?? dependency),
+        acceptance: { total: slice.spec?.acceptance.length ?? 0 },
+        outcome: slice.spec?.outcome ?? null,
+        checks: (slice.spec?.acceptance ?? []).map((item) => {
+          const ruling = ruled.get(item.id);
+          // (met only on the code as it is now: a ruling made on older code no longer counts)
+          const older = !!ruling?.stamp && !!record?.stamp && ruling.stamp !== record.stamp && record.state !== 'done' && record.state !== 'merging';
+          return { id: item.id, text: item.text, kind: item.kind, status: older ? ('unknown' as const) : (ruling?.status ?? null), why: older ? 'Its evidence is from older code: it is ruled on again at the next review.' : ruling?.status && ruling.status !== 'met' ? whyNotMet(ruling.reason) : null, evidence: older ? [] : (ruling?.evidence ?? []) };
+        }),
+        evidence: record ? runtime.sliceRecords.evidence(root, slice.specPath).map((entry) => (entry.kind === 'review' && entry.result !== 'passed' ? { ...entry, text: whyNotMet(entry.text || null) } : entry)) : [],
+        revisions: record ? runtime.sliceRecords.revisions(root, slice.specPath) : [],
+        // (each done by the one rule: ticked in the plan, by its builder as it went, or the slice finished, `isFinished`)
+        tasks: tasksDone(slice.spec?.tasks ?? [], { ticked, merged: isFinished(slice) }),
+        // (done: its card, from the engine's one reading; the product is read once for the milestone)
+        delivered: record?.state === 'done' ? runtime.delivered(root, slice.specPath, { met: (slice.spec?.acceptance ?? []).filter((item) => ruled.get(item.id)?.status === 'met').length, total: slice.spec?.acceptance.length ?? 0 }, product()) : null,
+        ...sliceLinks(slice.spec),
+        report: report?.file ? { path: path.relative(root, report.file).replace(/\\/g, '/'), date: report.date, verdict: report.verdict, tries: report.rounds } : null,
+        noTests: !!report && report.checkPassed === undefined,
+        runId: running?.runId ?? null,
+        queued: host.queue.includes(slice.specPath),
+        copyRunId: running?.runId ?? null,
+        sessionId: running?.sessionId ?? null,
+        chatId: running?.sessionId ?? ((runId) => {
+          const chat = runId ? runtime.orchestration.getRun(runId)?.coordinatorSessionId : undefined;
+          return chat && runtime.journal.getSession(chat) ? chat : null;
+        })(record?.runId),
+      };
+    }),
+  };
+  // How far it is and how it stands are said one way, for every screen (src/shared/needs.ts): from its slices'
+  // records, where done means merged. What the roadmap's files say only names one with no slices yet
+  const stands = standingForAll(made, standing.label);
+  return { ...made, done: milestoneProgress(made).done, status: stands.word, tone: ({ done: 'done', work: 'working', needs: 'waiting', bad: 'waiting', quiet: 'idle' } as const)[stands.tone] };
+};
+
+/** The plan as the tab shows it: the plan service's `get`. */
+export function viewActs(host: PlanHost) {
+  return {
+    get(): Plan {
+      const { runtime, rootOf, load } = host;
+      const root = rootOf();
+      if (!root) {
+        return { title: 'Plan', hasRoadmap: false, hasProject: false, planning: null, milestones: [], total: 0, done: 0, parallel: false, limit: 1, check: null, problems: [] };
+      }
+      const sliceRecordList = runtime.sliceRecords.list(root);
+      const { active, roadmap } = load(root, sliceRecordList);
+      const records = new Map(sliceRecordList.map((record) => [record.specPath, runtime.sliceRecords.view(record)]));
+      const core = runtime.newCore.view(root);
+      const testCommand = runtime.testCommandOf(root);
+      let productRead: ReturnType<Runtime['product']['view']> | undefined;
+      let rulesRead: ReturnType<typeof projectRiskRules> | undefined;
+      const shared: PlanShared = {
+        records,
+        core,
+        testCommand,
+        product: () => (productRead ??= runtime.product.view(root)),
+        riskRules: () => (rulesRead ??= projectRiskRules()),
+      };
+      const limit = host.env.settings.buildAtOnce();
+      // (each milestone's short tag: given once by the engine and kept, read here for every screen)
+      const tags = runtime.milestoneTags.of(root, roadmap.milestones.map((milestone) => milestone.id));
+      const milestones = roadmap.milestones.map((milestone) => ({ ...milestoneView(host, root, milestone, active, limit, shared), tag: tags.get(milestone.id) }));
+      return {
+        title: roadmap.project?.title ?? 'Plan',
+        hasRoadmap: !!roadmap.project || roadmap.milestones.length > 0,
+        hasProject: true,
+        planning: host.planningNow(''),
+        // (how far the whole plan is: its milestones' own count, where done means merged)
+        ...planProgress({ milestones }),
+        parallel: host.inGit,
+        limit,
+        check: testCommand ?? null,
+        // (on the new core "no tests" is what the baseline found, not a guess from the files: it installs, and has none)
+        offerTests: (runtime.newCore.on(root) ? runtime.newCore.baselineOf(root)?.state === 'no_tests' : !testCommand) && !runtime.projectState.get(`${OFFER_KEY}:${root}`),
+        core,
+        // (a slice listed before its spec is written is shown on its row, not as a fault)
+        problems: roadmap.errors.filter((problem) => !/: spec \S+ not found$/.test(problem)),
+        milestones,
+      };
+    },
+  };
+}

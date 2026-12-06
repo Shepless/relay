@@ -1,26 +1,20 @@
-import { milestoneProgress, milestoneStanding as standingForAll } from '../shared/needs';
-import { planProgress } from '../shared/planStatus';
 import { gitText } from '../runtime/git/Git';
 import * as path from 'node:path';
 import type { Runtime } from '../runtime/Runtime';
-import { riskOf } from '../runtime/review/risk';
-import type { Plan } from '../shared/contracts/plan';
 import { listRunReceipts } from '../roadmap/Receipts';
-import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, sliceSteps } from '../roadmap/Roadmap';
-import { sliceLinks } from '../roadmap/SliceSpec';
+import { gitIsAncestorOfMain, loadWorkspaceRoadmap } from '../roadmap/Roadmap';
 import { planStore, type PlanStoreLog } from './PlanStore';
-import { projectRiskRules } from './runtimeDeps';
-import { OFFER_KEY } from '../runtime/checks/FullRuns';
-import { SIDE_REQUESTS, sliceLine } from '../shared/contracts/slices';
-import { waitsToBuild } from '../shared/core';
-import { tasksDone } from '../shared/tasks';
-import { BASELINE_FIX, type PlanEnv, type PlanHost } from './planTypes';
+import { SIDE_REQUESTS } from '../shared/contracts/slices';
+import type { PlanEnv, PlanHost } from './planTypes';
 import { productActs } from './planProduct';
 import { buildActs, planQueue } from './planBuild';
 import { editActs } from './planEdit';
 import { planAsk } from './planAsk';
 import { pagesActs } from './planPages';
 import { planSettle } from './planSettle';
+import { leadActs } from './planLead';
+import { releaseActs } from './planRelease';
+import { viewActs } from './planView';
 
 export { BASELINE_FIX, RUN_NOT_ALLOWED, type PlanEnv } from './planTypes';
 export { SLICE_FILES_MAX, planScopeLines, sliceScopeWarnings } from './sliceScope';
@@ -31,7 +25,7 @@ export { SLICE_FILES_MAX, planScopeLines, sliceScopeWarnings } from './sliceScop
  * files, the job reports and the jobs running now, so it is right after a reload.
  */
 export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, log?: PlanStoreLog) {
-  const { settings, openChat } = { settings: env.settings, openChat: (sessionId: string) => env.openChat(sessionId) };
+  const { openChat } = { openChat: (sessionId: string) => env.openChat(sessionId) };
   const rootOf = () => env.root();
   // The plan in Relay's store (rule 2): from here on every reading and every change of a moved project's plan goes
   // through it (`loadWorkspaceRoadmap`, `planFiles`). A change to it, whoever made it, is a change to the plan's view
@@ -86,153 +80,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
     env.state.set('relay.plan.finished', []);
   }
 
-  /** Why a check is not met, from the engine's short reason, in plain words. */
-  const whyNotMet = (reason: string | null): string =>
-    ({
-      'claimed-not-met': 'The reviewers found it is not met.',
-      'no-claim': 'The reviewers did not say whether it is met.',
-      'no-evidence': 'It was said to be met, with no file to show it.',
-      'evidence-missing': 'The files named to show it are not there.',
-      'evidence-outside': 'The files named to show it are not in the project.',
-      'check-not-passed': 'The tests did not pass on this code.',
-      'no-covering-test': 'No passing test covers it: what was shown is not one of the project\'s tests.',
-      'covering-test-missing': 'The test named to cover it is not there.',
-    })[reason ?? ''] ?? 'Not shown to be met.';
-
-  type Loaded = ReturnType<typeof load>;
-  interface PlanShared {
-    records: Map<string, ReturnType<typeof runtime.sliceRecords.view>>;
-    core: ReturnType<typeof runtime.newCore.view>;
-    testCommand: string | undefined;
-    product(): ReturnType<typeof runtime.product.view>;
-    riskRules(): ReturnType<typeof projectRiskRules>;
-  }
-  /** One milestone as the tab shows it. */
-  const milestoneView = (root: string, milestone: Loaded['roadmap']['milestones'][number], active: Loaded['active'], limit: number, shared: PlanShared): Plan['milestones'][number] => {
-          const { records, core, testCommand, product, riskRules } = shared;
-          // (why a slice asked for has not started, when it is only that the project cannot be built yet: the one sentence, `waitsToBuild`)
-          const held = (specPath: string): string | undefined => (core?.need && runtime.newCore.holds(root, specPath) ? waitsToBuild(core) : undefined);
-          const beingPlanned = planningNow(milestone.id);
-          const standing = beingPlanned ? { label: 'Being planned', tone: 'working' as const, hint: 'An agent is writing its slices and their specs now. They appear here as they are written.' } : milestoneStanding(milestone);
-          const steps = sliceSteps(milestone.slices);
-          // (finished is merged: the one rule a dependency is read by too, `isIn` below and `shipped` in deriveSliceStatus.
-          // A slice the engine has a record of is finished when its record says done; one with none, when it was ticked)
-          const isFinished = (slice: (typeof milestone.slices)[number]) => (records.has(slice.specPath) ? records.get(slice.specPath)?.state === 'done' : slice.checked);
-          const building = milestone.slices.some((slice) => slice.status === 'building');
-          const inOrder = [...milestone.slices].sort((a, b) => (steps.get(a.specPath)?.step ?? 1) - (steps.get(b.specPath)?.step ?? 1));
-          // (one with a record has been started: failed, it is tried again with Retry, not built afresh in a slot of its own)
-          const buildable = beingPlanned ? [] : inOrder.filter((slice) => !isFinished(slice) && !records.has(slice.specPath) && slice.status !== 'building' && !!slice.spec && slice.unblocked);
-          // One at a time where builds share the folder; up to the limit where each has its own copy
-          const room = inGit ? active.length < limit : active.length === 0 && !building;
-          // Slices are only built side by side when they say which files they change and those do not
-          // meet: otherwise their work would clash when it is added to the project
-          const underWay = milestone.slices.filter((slice) => slice.status === 'building' || active.some((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath));
-          const apart = (slice: (typeof milestone.slices)[number], others: typeof milestone.slices) => others.every((other) => !lanesOverlap(slice.lanes, other.lanes));
-          const next = room ? buildable.find((slice) => apart(slice, underWay)) : undefined;
-          const ready: typeof milestone.slices = [];
-          const slots = inGit ? Math.max(0, limit - active.length) : room ? 1 : 0;
-          // (a plan with its checks written is ready to build: nothing is agreed first, decision 7)
-          for (const slice of buildable) {
-            if (ready.length < slots && apart(slice, [...underWay, ...ready])) {
-              ready.push(slice);
-            }
-          }
-          const made = {
-            id: milestone.id,
-            title: milestone.title,
-            status: standing.label,
-            tone: standing.tone,
-            hint: standing.hint,
-            summary: milestone.summary ?? [],
-            roadmapPath: milestone.roadmapPath ?? null,
-            total: milestone.totalSlices,
-            done: milestone.shippedOrVerifiedCount,
-            canPlan: !beingPlanned && !milestone.totalSlices && milestone.status !== 'shipped',
-            planning: beingPlanned,
-            next: next?.specPath ?? null,
-            ready: ready.map((slice) => slice.specPath),
-            serial: inGit && buildable.length > 1 && buildable.some((slice, index) => buildable.slice(index + 1).some((other) => lanesOverlap(slice.lanes, other.lanes))),
-            // (its release, once its last slice is merged and the project has a way to be released)
-            release: runtime.releases.view(root, milestone.id),
-            record: ((found) => (found ? { branch: found.branch, baseBranch: found.baseBranch, state: found.state, reason: found.reason, mergeCommit: found.mergeCommit, mergedAt: found.mergedAt, failure: runtime.milestones.failureOf(found) } : null))(runtime.milestones.get(root, milestone.id)),
-            slices: milestone.slices.map((slice) => {
-              const titleOf = (dependency: string) => milestone.slices.find((other) => other.specFile === dependency || other.specPath === dependency || path.posix.basename(other.specFile) === path.posix.basename(dependency));
-              // (a slice it needs is in when it is merged: its record says done, or, never started, it was ticked off. The one
-              // reading every screen and both of the agents' tools make of a slice, `slicePhase`: never "approved", never a receipt)
-              const isIn = (other: (typeof milestone.slices)[number] | undefined) => !!other && (records.has(other.specPath) ? records.get(other.specPath)?.state === 'done' : other.checked);
-              const running = active.find((entry) => entry.specPath.replace(/\\/g, '/') === slice.specPath);
-              const report = slice.receipt;
-              const record = records.get(slice.specPath) ?? null;
-              // Where each of its checks stands, as last ruled on the plan as it is now; and the tasks its builder has ticked
-              const ruled = new Map((record ? runtime.sliceRecords.checks(root, slice.specPath) : []).filter((check) => check.spec === slice.spec?.bodyHash).map((check) => [check.checkId, check]));
-              const ticked = new Set(record ? runtime.sliceRecords.tasksDone(root, slice.specPath) : []);
-              const waitsFor = slice.depends.filter((dependency) => !isIn(titleOf(dependency))).map((dependency) => titleOf(dependency)?.title ?? dependency);
-              // Its one status line: from its record once it has been started; before that, what it is waiting on
-              const line = record
-                ? sliceLine(record)
-                : slice.checked
-                  ? 'Done'
-                  : waitsFor.length
-                    ? `Plan · waits for ${waitsFor.join(', ')}`
-                    : // (asked to be built, and held only because the project cannot be built yet: said on its own line, never as a failure)
-                      queueKept.queue.includes(slice.specPath) && held(slice.specPath)
-                      ? `Plan · ${held(slice.specPath)}`
-                    : !slice.spec
-                      ? 'Plan · its spec is not written yet'
-                      : 'Plan · ready to build';
-              return {
-                specPath: slice.specPath,
-                specFile: slice.specFile,
-                title: slice.title,
-                record,
-                // (its record's size once its build decided it; before it is built, the same rule from its lanes)
-                checkSize: record
-                  ? (record.tier ?? null)
-                  : slice.checked
-                    ? null
-                    : riskOf({ files: (slice.spec?.lanes.length ? slice.spec.lanes : slice.lanes).map((file) => ({ path: file })), planned: true }, { ...riskRules(), noTests: !testCommand, namedReviewers: (slice.spec?.reviewers ?? []).length }).tier,
-                line,
-                hasSpec: !!slice.spec,
-                step: steps.get(slice.specPath)?.step ?? 1,
-                needs: steps.get(slice.specPath)?.needs ?? [],
-                unlocks: steps.get(slice.specPath)?.unlocks ?? [],
-                status: running ? 'building' : slice.status,
-                checked: slice.checked,
-                blockedOn: slice.depends.filter((dependency) => !isIn(titleOf(dependency))).map((dependency) => titleOf(dependency)?.title ?? dependency),
-                acceptance: { total: slice.spec?.acceptance.length ?? 0 },
-                outcome: slice.spec?.outcome ?? null,
-                checks: (slice.spec?.acceptance ?? []).map((item) => {
-                  const ruling = ruled.get(item.id);
-                  // (met only on the code as it is now: a ruling made on older code no longer counts)
-                  const older = !!ruling?.stamp && !!record?.stamp && ruling.stamp !== record.stamp && record.state !== 'done' && record.state !== 'merging';
-                  return { id: item.id, text: item.text, kind: item.kind, status: older ? ('unknown' as const) : (ruling?.status ?? null), why: older ? 'Its evidence is from older code: it is ruled on again at the next review.' : ruling?.status && ruling.status !== 'met' ? whyNotMet(ruling.reason) : null, evidence: older ? [] : (ruling?.evidence ?? []) };
-                }),
-                evidence: record ? runtime.sliceRecords.evidence(root, slice.specPath).map((entry) => (entry.kind === 'review' && entry.result !== 'passed' ? { ...entry, text: whyNotMet(entry.text || null) } : entry)) : [],
-                revisions: record ? runtime.sliceRecords.revisions(root, slice.specPath) : [],
-                // (each done by the one rule: ticked in the plan, by its builder as it went, or the slice finished, `isFinished`)
-                tasks: tasksDone(slice.spec?.tasks ?? [], { ticked, merged: isFinished(slice) }),
-                // (done: its card, from the engine's one reading; the product is read once for the milestone)
-                delivered: record?.state === 'done' ? runtime.delivered(root, slice.specPath, { met: (slice.spec?.acceptance ?? []).filter((item) => ruled.get(item.id)?.status === 'met').length, total: slice.spec?.acceptance.length ?? 0 }, product()) : null,
-                ...sliceLinks(slice.spec),
-                report: report?.file ? { path: path.relative(root, report.file).replace(/\\/g, '/'), date: report.date, verdict: report.verdict, tries: report.rounds } : null,
-                noTests: !!report && report.checkPassed === undefined,
-                runId: running?.runId ?? null,
-                queued: queueKept.queue.includes(slice.specPath),
-                copyRunId: running?.runId ?? null,
-                sessionId: running?.sessionId ?? null,
-                chatId: running?.sessionId ?? ((runId) => {
-                  const chat = runId ? runtime.orchestration.getRun(runId)?.coordinatorSessionId : undefined;
-                  return chat && runtime.journal.getSession(chat) ? chat : null;
-                })(record?.runId),
-              };
-            }),
-          };
-          // How far it is and how it stands are said one way, for every screen (src/shared/needs.ts): from its slices'
-          // records, where done means merged. What the roadmap's files say only names one with no slices yet
-          const stands = standingForAll(made, standing.label);
-          return { ...made, done: milestoneProgress(made).done, status: stands.word, tone: ({ done: 'done', work: 'working', needs: 'waiting', bad: 'waiting', quiet: 'idle' } as const)[stands.tone] };
-  };
-
   const host: PlanHost = {
     env,
     runtime,
@@ -256,6 +103,11 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       return settler.unticked;
     },
     setUnticked: (next) => settler.setUnticked(next),
+    planningNow: (key) => asking.planningNow(key),
+    asked: () => asking.asked(),
+    get handed() {
+      return settler.handed;
+    },
     calls: {
       runStart: (target, byAgent) => service.runStart(target, byAgent),
       runStop: (byAgent) => service.runStop(byAgent),
@@ -269,356 +121,22 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       saveSlice: (input, by) => service.saveSlice(input, by),
       retry: (specPath, before) => service.retry(specPath, before),
       putBack: (specPath, by) => service.putBack(specPath, by),
+      notesGo: (specPath) => service.notesGo(specPath),
+      retryMilestone: (id) => service.retryMilestone(id),
     },
   };
   const asking = planAsk(host);
-  const { ask, planningNow } = asking;
   const settler = planSettle(host);
-  const { handed } = settler;
   settleLater = settler.settleSoon;
   // (stopped with the plan: nothing it scheduled runs after the store has closed)
   env.onDispose(() => clearTimeout(timer));
   const service = {
-    get(): Plan {
-      const root = rootOf();
-      if (!root) {
-        return { title: 'Plan', hasRoadmap: false, hasProject: false, planning: null, milestones: [], total: 0, done: 0, parallel: false, limit: 1, check: null, problems: [] };
-      }
-      const sliceRecordList = runtime.sliceRecords.list(root);
-      const { active, roadmap } = load(root, sliceRecordList);
-      const records = new Map(sliceRecordList.map((record) => [record.specPath, runtime.sliceRecords.view(record)]));
-      const core = runtime.newCore.view(root);
-      const testCommand = runtime.testCommandOf(root);
-      let productRead: ReturnType<typeof runtime.product.view> | undefined;
-      let rulesRead: ReturnType<typeof projectRiskRules> | undefined;
-      const shared: PlanShared = {
-        records,
-        core,
-        testCommand,
-        product: () => (productRead ??= runtime.product.view(root)),
-        riskRules: () => (rulesRead ??= projectRiskRules()),
-      };
-      const limit = settings.buildAtOnce();
-      // (each milestone's short tag: given once by the engine and kept, read here for every screen)
-      const tags = runtime.milestoneTags.of(root, roadmap.milestones.map((milestone) => milestone.id));
-      const milestones = roadmap.milestones.map((milestone) => ({ ...milestoneView(root, milestone, active, limit, shared), tag: tags.get(milestone.id) }));
-      return {
-        title: roadmap.project?.title ?? 'Plan',
-        hasRoadmap: !!roadmap.project || roadmap.milestones.length > 0,
-        hasProject: true,
-        planning: planningNow(''),
-        // (how far the whole plan is: its milestones' own count, where done means merged)
-        ...planProgress({ milestones }),
-        parallel: inGit,
-        limit,
-        check: testCommand ?? null,
-        // (on the new core "no tests" is what the baseline found, not a guess from the files: it installs, and has none)
-        offerTests: (runtime.newCore.on(root) ? runtime.newCore.baselineOf(root)?.state === 'no_tests' : !testCommand) && !runtime.projectState.get(`${OFFER_KEY}:${root}`),
-        core,
-        // (a slice listed before its spec is written is shown on its row, not as a fault)
-        problems: roadmap.errors.filter((problem) => !/: spec \S+ not found$/.test(problem)),
-        milestones,
-      };
-    },
+    ...viewActs(host),
     ...buildActs(host),
     ...productActs(host),
     ...editActs(host),
-    /**
-     * The owner's notes on lines of a slice's change (its Changes tab), sent together, and where they go is decided
-     * here only: one in the project becomes a new slice, linked to it, that Lead writes and builds; one being worked
-     * on goes into its chat, for the agent in charge to hand to its builder.
-     */
-    notesGo(specPath: string): { label: string; to: string; how: 'slice' | 'chat'; chat?: string } | null {
-      const root = rootOf();
-      const record = root ? runtime.sliceRecords.get(root, specPath) : undefined;
-      if (!record) {
-        return null;
-      }
-      // (a slice of the pipeline's is changed only by its own builder, in its copy, from what the pipeline gives it: notes
-      // on it become a new slice that follows it, never a second writer in that copy)
-      if (record.state === 'done' || runtime.pipeline.owns(record.id)) {
-        return { label: 'Send as a change request', to: 'Lead, as a new slice', how: 'slice' };
-      }
-      const chat = record.runId ? runtime.orchestration.getRun(record.runId)?.coordinatorSessionId : undefined;
-      return chat && runtime.journal.getSession(chat) ? { label: 'Send to its builder', to: 'its builder', how: 'chat', chat } : null;
-    },
-    async sliceNotes(specPath: string, text: string): Promise<{ problem: string | null; sentTo: string | null }> {
-      const root = rootOf();
-      const record = root ? runtime.sliceRecords.get(root, specPath) : undefined;
-      const go = this.notesGo(specPath);
-      if (!root || !record || !go) {
-        return { problem: !record ? 'This slice has no change to write notes on yet.' : 'This slice has no chat to send them to. Ask for the changes with Review plan.', sentTo: null };
-      }
-      const title = findSlice(load(root).roadmap, specPath)?.slice.title || specPath;
-      if (go.how === 'slice') {
-        const problem = await ask(
-          [
-            record.state === 'done'
-              ? `The slice "${title}" (${specPath}) is in the project${record.mergeCommit ? ` (merged as ${record.mergeCommit})` : ''}. I read its change and want these things different:\n\n${text}`
-              : `The slice "${title}" (${specPath}) is being built. I read its change so far and want these things different:\n\n${text}`,
-            record.state === 'done'
-              ? `Write one new slice for them, in the same milestone as that one and in the same form as its plan, saying in it that it follows "${title}". Use slice_save, then build it at once with slice_build. Tell me in a sentence what the new slice is called.`
-              : `Write one new slice for them, in the same milestone as that one and in the same form as its plan, saying in it that it follows "${title}" and needing it first (depends). Use slice_save, then slice_build: it starts by itself once "${title}" is merged. Tell me in a sentence what the new slice is called.`,
-          ].join('\n\n'),
-          `Changes to: ${title}`,
-        );
-        return { problem, sentTo: problem ? null : go.to };
-      }
-      const sent = await runtime.request('session.send', { sessionId: go.chat ?? '', text: `My notes on lines of this slice's change ("${title}"), for the agent building it. Hand them to it as they are, and have it change the work in its copy:\n\n${text}` });
-      changed();
-      return sent.ok ? { problem: null, sentTo: go.to } : { problem: sent.error.issues[0] || 'The notes could not be sent.', sentTo: null };
-    },
-    /**
-     * "Fix it with Lead": a failure the owner does not want to look into themselves is given to the agent in charge,
-     * in a chat of its own, with everything known about it: what failed, where its work is, the output, and what
-     * was already tried. When that chat has finished, it is tried again by itself.
-     */
-    async fixWithLead(target: { milestoneId?: string; specPath?: string }): Promise<string | null> {
-      const root = rootOf();
-      if (!root) {
-        return 'Open a project folder first.';
-      }
-      const milestone = target.milestoneId ? runtime.milestones.get(root, target.milestoneId) : undefined;
-      const slice = target.specPath ? runtime.sliceRecords.get(root, target.specPath) : undefined;
-      const failure = milestone ? runtime.milestones.failureOf(milestone) : slice ? runtime.sliceRecords.view(slice).failure : undefined;
-      const reason = (milestone ?? slice)?.reason;
-      if (!failure || !(milestone ?? slice)) {
-        return 'It has not failed, so there is nothing to fix.';
-      }
-      const title = milestone ? milestone.title : ((target.specPath && findSlice(load(root).roadmap, target.specPath)?.slice.title) || target.specPath || '');
-      const worktreeId = milestone ? milestone.worktreeId : slice?.runId ? runtime.orchestration.getRun(slice.runId)?.worktreeId : undefined;
-      const folder = worktreeId ? runtime.worktrees?.get(worktreeId) : undefined;
-      const at = runtime.now();
-      // (a slice of the pipeline's: Lead only looks. Its builder changes the code when it is tried again; Lead may
-      // rewrite its plan, which the next build is built from)
-      const pipeline = !!slice && runtime.pipeline.owns(slice.id);
-      const problem = await ask(
-        [
-          `${milestone ? `The milestone "${title}" could not be merged` : `The slice "${title}" (${target.specPath}) could not be finished`}: ${reason ?? 'no reason was recorded'}.`,
-          folder ? (pipeline ? `Its work is in ${folder.path}, on the branch ${folder.branch}. Read it there; do not change any file.` : `Its work is in ${folder.path}, on the branch ${folder.branch}. Work there, not in the project's own folder.`) : 'Its own folder is no longer there.',
-          failure.tried.length ? `What was already tried:\n${failure.tried.map((tried) => `- ${tried.agent}: ${tried.said}`).join('\n')}` : '',
-          failure.output ? `The end of the output of what failed:\n\n\`\`\`\n${failure.output}\n\`\`\`` : '',
-          pipeline
-            ? 'Find the cause. It may be the code, the plan, or the project\'s set-up. Change no file: when it is tried again its builder gets what failed. If its plan asks for something that cannot be built as written, rewrite the plan with slice_save; the next build is built from it.'
-            : 'Find the cause and fix it. It may be the code, or the folder itself: packages that are missing or half installed, a shared folder that was replaced by a copy, a file the tests need that is not there. Commit any code you change. Do not start the work again, and do not build anything new.',
-          'Then tell me, in plain words: one sentence on what the cause was, and what you did. If only I can settle it, say exactly what I have to do. When you have finished, Relay tries again by itself.',
-        ]
-          .filter(Boolean)
-          .join('\n\n'),
-        `Fix: ${title}`,
-        undefined,
-        // (the owner, 2026-11-29: "Fix it with Lead" carries on in the conversation beside the failure)
-        true,
-      );
-      if (!problem && asking.asked()) {
-        const specPath = target.specPath;
-        handed.set(milestone ? `milestone:${milestone.key}` : `slice:${specPath}`, { sessionId: asking.asked() as string, at, again: () => (milestone ? this.retryMilestone(milestone.key) : this.retry(specPath as string)) });
-      }
-      return problem;
-    },
-    /**
-     * "Let Lead re-plan the slice" (D.2): after two rounds its check and its builder could not settle, Lead is given the
-     * slice, each point still open and both sides of it. It rewrites the plan as a new revision; when its chat has
-     * finished, the slice is built again from the new plan, from the start.
-     */
-    async replanWithLead(specPath: string): Promise<string | null> {
-      const root = rootOf();
-      const slice = root ? runtime.sliceRecords.get(root, specPath) : undefined;
-      const failure = slice ? runtime.sliceRecords.view(slice).failure : undefined;
-      if (!root || !slice || failure?.owner !== 'settle') {
-        return 'Its check and its builder have not given up on it, so there is nothing to re-plan.';
-      }
-      const title = findSlice(load(root).roadmap, specPath)?.slice.title || specPath;
-      const at = runtime.now();
-      const problem = await ask(
-        [
-          `The slice "${title}" (${specPath}) was checked twice, and its reviewers and its builder could not settle what is left. Where they stand:`,
-          (failure.sides ?? []).map((side) => `- ${side.reviewer} wants: ${side.wants}\n  ${side.builder} says: ${side.says ?? 'nothing against it, but it is still not settled'}`).join('\n'),
-          'Re-plan the slice so it can be finished: read its plan, decide what it should do about each point, and rewrite the plan with slice_save as a new revision (its checks and tasks as they should now be). Do not build anything, and do not edit the code.',
-          'Then tell me, in plain words, what you changed in the plan and why. When you have finished, Relay builds the slice again from the new plan.',
-        ]
-          .filter(Boolean)
-          .join('\n\n'),
-        `Re-plan: ${title}`,
-      );
-      if (!problem && asking.asked()) {
-        handed.set(`slice:${specPath}`, { sessionId: asking.asked() as string, at, again: () => this.retry(specPath) });
-      }
-      return problem;
-    },
-    /**
-     * The owner's answer to "Set up tests for this project" (D.8): Add it saves a Side Request that sets them up;
-     * Not now is remembered, and it is never offered again.
-     */
-    async setUpTests(answer: 'add' | 'not_now'): Promise<string | null> {
-      const root = rootOf();
-      if (!root) {
-        return 'Open a project folder first.';
-      }
-      if (answer === 'add') {
-        const saved = await this.saveSlice(
-          {
-            milestone: SIDE_REQUESTS.id,
-            title: 'Set up tests for this project',
-            plan: [
-              '## Outcome',
-              '',
-              "The project has tests that Relay runs on every slice, so its slices are proven by tests.",
-              '',
-              '## Acceptance',
-              '',
-              "- [ ] One command runs the project's tests, named as `check-command:` in its rules (proof: by hand | id: check-command)",
-              "- [ ] A first test covers what the project already does, and passes (proof: tests | id: first-test)",
-              '',
-              '## Tasks',
-              '',
-              '- [ ] Choose the test runner the project\'s language usually uses, with no real network and nothing slow',
-              '- [ ] Write a first test of what the project already does',
-              "- [ ] Name the command that runs them as `check-command:` in the project's rules",
-            ].join('\n'),
-          },
-          'Relay',
-        );
-        if (saved.problem) {
-          return saved.problem;
-        }
-      }
-      runtime.projectState.set(`${OFFER_KEY}:${root}`, answer === 'add' ? 'added' : 'not_now');
-      changed();
-      return null;
-    },
-    /**
-     * The new core's baseline, when it says nothing builds (docs/plans/relay-core.md, rule 4). `run`: installed and
-     * tested again in a fresh copy, now. `fix`: a slice in Side Requests that puts it right, with what is missing and
-     * the output; it is the one slice that may build while the baseline fails (`NewCore.exempt`), and when it is
-     * merged the baseline is run again.
-     */
-    async baseline(action: 'run' | 'fix'): Promise<string | null> {
-      const root = rootOf();
-      if (!root) {
-        return 'Open a project folder first.';
-      }
-      if (!runtime.newCore.on(root)) {
-        return 'Relay\'s new core is not on for this project.';
-      }
-      if (action === 'run') {
-        void runtime.newCore.runBaseline(root).then(changed, changed);
-        changed();
-        return null;
-      }
-      const baseline = runtime.newCore.baselineOf(root);
-      if (baseline?.state !== 'failed') {
-        return 'Nothing is missing: the project installs and its tests run in a fresh copy.';
-      }
-      // (asked for a second time, from the note and from Settings: the slice that is already there is the one, and it is started)
-      const have = load(root).roadmap.milestones.find((milestone) => milestone.id === SIDE_REQUESTS.id)?.slices.find((slice) => slice.title === BASELINE_FIX && !slice.checked && runtime.sliceRecords.get(root, slice.specPath)?.state !== 'done');
-      if (have) {
-        runtime.newCore.exempt(root, have.specPath);
-        await this.buildWhenReady(have.specPath);
-        return null;
-      }
-      const saved = await this.saveSlice(
-        {
-          milestone: SIDE_REQUESTS.id,
-          title: BASELINE_FIX,
-          plan: [
-            '## Outcome',
-            '',
-            'A fresh copy of the project, made from git, installs and its tests pass in it, so Relay can build in it.',
-            '',
-            '## Acceptance',
-            '',
-            "- [ ] The project's tests pass (proof: tests | id: suite-green)",
-            '',
-            '## Tasks',
-            '',
-            `- [ ] Find out why this fails in a fresh copy of the project, and fix it in the project's own files: ${baseline.missing.join(' ') || 'it could not be installed and tested.'}`,
-            ...(baseline.recipe ? [`- [ ] What Relay ran: ${[...baseline.recipe.install, ...(baseline.recipe.test ? [baseline.recipe.test] : [])].map((command) => `\`${command}\``).join(', then ') || 'nothing'}`] : []),
-            ...(baseline.tail ? ['', 'The end of the output:', '', '```', baseline.tail.trim().slice(-3000), '```'] : []),
-          ].join('\n'),
-        },
-        'Relay',
-      );
-      if (saved.problem || !saved.specPath) {
-        return saved.problem ?? 'The slice could not be saved.';
-      }
-      runtime.newCore.exempt(root, saved.specPath);
-      // (asking for it was the go-ahead: it is built now, or as soon as it can be)
-      await this.buildWhenReady(saved.specPath);
-      changed();
-      return null;
-    },
-    /** The owner settles a failure that was theirs to settle, from its card: switches back to the branch, or allows the tests. Then it is tried again. */
-    async settleFailure(target: { milestoneId?: string; specPath?: string; action: 'switch' | 'allow' }): Promise<string | null> {
-      const root = rootOf();
-      const settled = root ? await runtime.request('failure.settle', { project: root, key: target.milestoneId, specPath: target.specPath, action: target.action }) : undefined;
-      changed();
-      if (!settled?.ok || settled.value.problem) {
-        return settled?.ok ? settled.value.problem : 'It could not be done.';
-      }
-      return target.specPath && !target.milestoneId ? this.retry(target.specPath) : null;
-    },
-    /**
-     * The owner's go: releases a milestone that is ready (its recipe is run in the project's folder), or tries again one
-     * whose release failed. What an earlier try already did is found first (`Releases.release`).
-     */
-    async release(id: string): Promise<string | null> {
-      const root = rootOf();
-      const answer = root ? await runtime.request('release.go', { project: root, milestone: id }) : undefined;
-      changed();
-      return answer?.ok ? answer.value.problem : 'Open a project folder first.';
-    },
-    /** "Not yet": the milestone stays ready to release, on its own page, and asks nothing. */
-    async releaseNotYet(id: string): Promise<string | null> {
-      const root = rootOf();
-      const answer = root ? await runtime.request('release.notYet', { project: root, milestone: id }) : undefined;
-      changed();
-      return answer?.ok && answer.value.done ? null : 'This milestone is not waiting to be released.';
-    },
-    /** "Ask Lead to fix the release": Lead is given what failed, its output and what was already done, in the project's chat. */
-    releaseFix(id: string): Promise<string | null> {
-      const root = rootOf();
-      const milestone = root ? this.get().milestones.find((candidate) => candidate.id === id) : undefined;
-      const release = milestone?.release;
-      if (!milestone || !release || release.state !== 'failed') {
-        return Promise.resolve('This milestone has no failed release to fix.');
-      }
-      return ask(
-        [
-          `Releasing "${milestone.title}" failed. ${release.runs}`,
-          release.found ? `What was found: ${release.found}` : '',
-          release.already ? `What was already done: ${release.already}` : '',
-          release.output ? `The end of what it printed:\n\n${release.output.slice(-3000)}` : '',
-          'Find out what stops the release. If the project itself must change (its release script, its version, its settings), write that as a slice with slice_save in Side Requests and start it with slice_build; you never edit the project yourself. Tell me in plain words what was wrong and what happens next. Do not run the release yourself: I start it from Relay once it is fixed.',
-        ]
-          .filter(Boolean)
-          .join('\n\n'),
-        `Fix the release: ${milestone.title}`,
-        id,
-        true,
-      );
-    },
-    /** Tries again to merge a milestone that could not be merged. */
-    async retryMilestone(id: string): Promise<string | null> {
-      const root = rootOf();
-      const retried = root ? await runtime.request('milestone.retry', { project: root, key: id }) : undefined;
-      changed();
-      return retried?.ok && retried.value.retried ? null : 'This milestone is not waiting to be merged again.';
-    },
-    /** "Commit first": the user's message, then their uncommitted changes are committed and the merge that waited carries on. */
-    async commitFirst(): Promise<string | null> {
-      const root = rootOf();
-      if (!root) {
-        return 'Open a project folder first.';
-      }
-      const message = await env.ask({ title: 'Commit your changes', prompt: 'Everything uncommitted in your project is committed with this message, then the merge carries on.', value: 'Changes before merging a milestone' });
-      if (message === undefined || !message.trim()) {
-        return null;
-      }
-      const committed = await runtime.request('project.commitFirst', { project: root, message });
-      changed();
-      return committed.ok ? committed.value.problem : (committed.error.issues[0] ?? 'It could not be committed.');
-    },
+    ...leadActs(host),
+    ...releaseActs(host),
     ...asking.acts,
     ...pagesActs(host),
   };

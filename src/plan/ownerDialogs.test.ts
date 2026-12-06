@@ -35,7 +35,7 @@ const OWNER_DIALOGS: Record<string, string> = {
   'src/plan/planProduct.ts › runRestore › confirm': 'Your data\'s Restore (Lead: backup_restore, a card)',
   'src/plan/planEdit.ts › deleteSlice › confirm': 'the slice\'s Delete (an agent: slice_remove, a card; asked = true)',
   'src/plan/planEdit.ts › deleteMilestone › confirm': 'the milestone\'s Delete (an agent: milestone_remove, a card; asked = true)',
-  'src/plan/PlanService.ts › commitFirst › ask': 'the merge\'s "Commit first" (Lead: git_tidy commit_first, a card)',
+  'src/plan/planRelease.ts › commitFirst › ask': 'the merge\'s "Commit first" (Lead: git_tidy commit_first, a card)',
   'src/plan/planBuild.ts › stopSlice › confirm': 'the Board\'s Stop, when it asks (Lead: slice_stop, which never asks)',
   'src/plan/knowledgeFiles.ts › addFile › ask': 'the Knowledge page\'s "New file" (Lead: topic_write)',
   'src/plan/knowledgeFiles.ts › remove › confirm': 'the Knowledge page\'s Delete (Lead: topic_remove, a card; asked = true)',
