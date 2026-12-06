@@ -1,0 +1,175 @@
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, describe, expect, it } from 'vitest';
+import { migrateV2ToV3 } from '../index';
+import { writeV2Home } from './fixture';
+
+const NOW = () => 1_000_000;
+const roots: string[] = [];
+
+function tempRoot(): string {
+  const root = mkdtempSync(join(tmpdir(), 'relay-migrator-'));
+  roots.push(root);
+  return root;
+}
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+/** Every file under `dir` with the SHA-256 of its bytes, so any write, new file or removal shows. */
+function snapshot(dir: string): Record<string, string> {
+  const files = readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+  return Object.fromEntries(files.map((entry) => {
+    const path = join(entry.parentPath, entry.name);
+    return [path, createHash('sha256').update(readFileSync(path)).digest('hex')];
+  }));
+}
+
+function open(path: string): DatabaseSync {
+  return new DatabaseSync(path, { readOnly: true });
+}
+
+const rows = (db: DatabaseSync, sql: string): unknown[] => db.prepare(sql).all().map((row) => ({ ...row }));
+
+/** The host's workflows as slug, step and ordered models: what the tier translation decides. */
+const WORKFLOW_SLOTS = `SELECT w.slug, w.kind, w.on_failure AS onFailure, s.step_name AS step, s.enabled,
+    (SELECT group_concat(m.runner || '/' || m.model || coalesce(':' || m.effort, ''), ', ')
+      FROM (SELECT * FROM workflow_step_models WHERE step_id = s.id ORDER BY position) AS m) AS models
+  FROM workflows AS w JOIN workflow_steps AS s ON s.workflow_id = w.id ORDER BY w.slug, s.position`;
+
+describe('v2 → v3 migrator core', () => {
+  it('migrates a v2 home read-only into whole v3 stores with ten workflows and every known anomaly healed', async () => {
+    const root = tempRoot();
+    const v2 = writeV2Home(root);
+    const before = snapshot(v2);
+
+    const report = await migrateV2ToV3(v2, join(root, 'v3'), NOW);
+
+    expect(snapshot(v2)).toEqual(before);
+    const global = open(join(root, 'v3', 'global.db'));
+    const project = open(join(root, 'v3', 'projects', 'p1', 'project.db'));
+    for (const db of [global, project]) {
+      expect(rows(db, 'PRAGMA integrity_check')).toEqual([{ integrity_check: 'ok' }]);
+      expect(rows(db, 'PRAGMA foreign_key_check')).toEqual([]);
+    }
+
+    // Tiers → all ten built-in workflows; unknown tools and blank models are skipped and reported.
+    expect(report.workflows).toBe(10);
+    const slots = rows(global, WORKFLOW_SLOTS) as { slug: string; step: string; models: string | null }[];
+    const modelsOf = (slug: string, step: string): string | null | undefined => slots.find((row) => row.slug === slug && row.step === step)?.models;
+    expect(modelsOf('feature', 'build')).toBe('claude/opus:medium, agy/gemini-4-neon:medium');
+    expect(modelsOf('feature', 'repair')).toBe('claude/opus:medium, agy/gemini-4-neon:medium, agy/gemini-4-neon:high, claude/fable:high');
+    expect(modelsOf('bugfix', 'repair')).toBe('agy/gemini-4-neon:high, claude/fable:high, claude/opus:medium, agy/gemini-4-neon:medium');
+    expect(modelsOf('release', 'release_notes')).toBe('claude/haiku, agy/gemini-4-hydrogen, claude/opus:medium, agy/gemini-4-neon:medium');
+    expect(modelsOf('feature', 'merge')).toBeNull();
+    expect(slots.find((row) => row.slug === 'feature' && row.step === 'knowledge')).toMatchObject({ enabled: 0 });
+    expect(new Set(slots.map((row) => row.slug)).size).toBe(10);
+    expect(report.anomalies).toEqual(expect.arrayContaining([expect.stringContaining('"Cursor/composer" skipped'), expect.stringContaining('"Codex/" skipped')]));
+
+    // Settings: theme and notification choices kept, Lead default from the standard tier, the explicit spill override
+    // kept, retired settings dropped.
+    expect(rows(global, `SELECT theme, notify, notify_failures AS failures, notify_slice_completed AS sliceCompleted,
+      notify_questions AS questions, lead_default_runner AS runner, lead_default_model AS model, lead_default_effort AS effort,
+      spill_watermark_percent AS spill FROM settings`)).toEqual([{ theme: 'graphite', notify: 0, failures: 0, sliceCompleted: 1, questions: 1,
+      runner: 'claude', model: 'opus', effort: 'medium', spill: 90 }]);
+    expect(report.droppedSettings).toEqual(expect.arrayContaining(['knowledge.checkSources', 'knowledge.deepRunsOn', 'modelTiers.deep']));
+    expect(report.droppedSettings).toHaveLength(6 + 5);
+
+    // Agents keep their behaviour and lose every model-routing key; the freshest usage reading wins.
+    expect(rows(global, 'SELECT name, read_only, knowledge_packs_json AS packs, custom FROM agents ORDER BY name')).toEqual([
+      { name: 'Auditor', read_only: 1, packs: '["security","v3-architecture"]', custom: 1 },
+      { name: 'Coder', read_only: 0, packs: '[]', custom: 0 },
+    ]);
+    expect(report.strippedAgentKeys).toEqual({ Auditor: ['tier', 'model', 'agent', 'fallbacks'], Coder: ['tier', 'effort'] });
+    expect(rows(global, 'SELECT id, used_percent FROM usage_limits ORDER BY id')).toEqual([
+      { id: 'agy:Gemini · 5-hour limit', used_percent: 12 }, { id: 'claude:Weekly limit', used_percent: 60 },
+    ]);
+
+    // One id per slice (the UUID once built, else the plan's hex id), linked by folder to its milestone and released.
+    expect(rows(project, 'SELECT id, milestone_id, slice_kind, state, release_id FROM slices ORDER BY milestone_id, position')).toEqual([
+      { id: '5dd9ae54-baa8-4e04-b8fa-b8c4316f2c49', milestone_id: 'M1', slice_kind: 'bugfix', state: 'released', release_id: 'rel-1' },
+      { id: '7b96e5ff9fc05f98', milestone_id: 'M1', slice_kind: 'feature', state: 'planned', release_id: null },
+      { id: '2e775a9d-82eb-41d8-8d56-a393fb6b9afa', milestone_id: 'M19', slice_kind: 'feature', state: 'completed', release_id: null },
+    ]);
+    expect(rows(project, 'SELECT slice_id, depends_on_id FROM slice_dependencies')).toEqual([
+      { slice_id: '7b96e5ff9fc05f98', depends_on_id: '5dd9ae54-baa8-4e04-b8fa-b8c4316f2c49' },
+    ]);
+
+    // Provenance, verdict and heartbeat backfilled (the verdict on the review attempt that succeeded only); each turn's
+    // dispatch matched once by time.
+    expect(rows(project, `SELECT id, slice_id, workflow_slug, workflow_kind FROM runs ORDER BY id`)).toEqual([
+      { id: 'run-1', slice_id: '5dd9ae54-baa8-4e04-b8fa-b8c4316f2c49', workflow_slug: 'bugfix', workflow_kind: 'delivery' },
+      { id: 'run-2', slice_id: '2e775a9d-82eb-41d8-8d56-a393fb6b9afa', workflow_slug: 'feature', workflow_kind: 'delivery' },
+      { id: 'run-3', slice_id: null, workflow_slug: null, workflow_kind: null },
+    ]);
+    expect(rows(project, `SELECT id, step_name, attempt, runner_kind, workflow_slug, verdict, required_repair, last_heartbeat_at
+      FROM step_dispatches ORDER BY id`)).toEqual([
+      { id: 'd-build', step_name: 'build', attempt: 1, runner_kind: 'claude', workflow_slug: 'bugfix', verdict: null, required_repair: 0,
+        last_heartbeat_at: 2000 },
+      { id: 'd-crash', step_name: 'review', attempt: 1, runner_kind: 'agy', workflow_slug: 'bugfix', verdict: null, required_repair: 0,
+        last_heartbeat_at: 2080 },
+      { id: 'd-review', step_name: 'review', attempt: 2, runner_kind: 'agy', workflow_slug: 'bugfix', verdict: 'approve_with_fixes',
+        required_repair: 1, last_heartbeat_at: 3000 },
+    ]);
+    expect(rows(project, 'SELECT t.session_id, t.ordinal, t.dispatch_id FROM turns AS t ORDER BY t.id')).toEqual([
+      { session_id: 'lead', ordinal: 1, dispatch_id: null },
+      { session_id: 'coder', ordinal: 1, dispatch_id: 'd-build' },
+      { session_id: 'rev', ordinal: 1, dispatch_id: 'd-review' },
+      { session_id: 'coder', ordinal: 2, dispatch_id: null },
+    ]);
+
+    // Known live anomalies healed and reported: 'relay' mail, mail to no session, the dangling spec_path, the unclosed
+    // M19/06 event.
+    expect(rows(project, 'SELECT sender_session_id AS sender, kind FROM agent_mail ORDER BY id')).toEqual([
+      { sender: 'coder', kind: 'report' }, { sender: null, kind: 'escalation' },
+    ]);
+    expect(rows(project, `SELECT to_state FROM pipeline_events WHERE slice_id = '2e775a9d-82eb-41d8-8d56-a393fb6b9afa' ORDER BY id`))
+      .toEqual([{ to_state: 'building' }, { to_state: 'failed' }, { to_state: 'planned' }]);
+    expect(report.anomalies).not.toContain('mail mail-3 from "ghost" carried as a system note (no sender session)');
+    expect(report.anomalies).toEqual(expect.arrayContaining([
+      'mail mail-2 from "relay" carried as a system note (no sender session)',
+      'mail mail-3 to "nobody" skipped (no recipient session)',
+      'run run-3: spec_path .relay/milestones/M19/02-settle.md names no slice, cleared',
+      expect.stringMatching(/^slice 2e775a9d-82eb-41d8-8d56-a393fb6b9afa: unclosed state event \d+ closed as planned$/),
+      '1 sessions name unknown runner "cursor"',
+    ]));
+
+    // Large payloads live in blobs/, their items keeping v2's times; 8 empty + 4 shadow tables retired; what is left
+    // uncarried is named.
+    expect(rows(project, `SELECT item_key, payload_json IS NULL AS external, size_bytes, updated_at FROM items
+      LEFT JOIN item_blobs ON item_id = id ORDER BY id`)).toEqual([
+      { item_key: 'i-1', external: 0, size_bytes: null, updated_at: 1500 }, { item_key: 'i-2', external: 1, size_bytes: 6010, updated_at: 1600 },
+    ]);
+    expect(report.retiredTables).toHaveLength(12);
+    expect(report.projects).toEqual([expect.objectContaining({ id: 'p1', v2SchemaVersion: 78, notCarried: ['git_actions'] })]);
+    expect(readdirSync(join(root, 'v3', 'projects', 'p1', 'records', 'slices'))).toHaveLength(3);
+    global.close();
+    project.close();
+  });
+
+  it('migrates the same v2 home to the same workflows and counts every time', async () => {
+    const root = tempRoot();
+    const v2 = writeV2Home(root);
+
+    const first = await migrateV2ToV3(v2, join(root, 'first'), NOW);
+    const second = await migrateV2ToV3(v2, join(root, 'second'), NOW);
+
+    expect(second.projects).toEqual(first.projects);
+    expect(first.projects[0]?.counts).toEqual({ milestones: 2, slices: 3, releases: 1, runs: 3, dispatches: 3, turns: 4, items: 2, blobs: 1 });
+    expect(second.anomalies).toEqual(first.anomalies);
+    const slotsOf = (dir: string): unknown[] => {
+      const db = open(join(root, dir, 'global.db'));
+      try {
+        return rows(db, WORKFLOW_SLOTS);
+      } finally {
+        db.close();
+      }
+    };
+    expect(slotsOf('second')).toEqual(slotsOf('first'));
+    await expect(migrateV2ToV3(v2, join(root, 'first'), NOW)).rejects.toThrow(/not empty/);
+  });
+});

@@ -13,6 +13,7 @@ export { BlobStore } from './blobs/store';
 export { ItemPayloads } from './blobs/payloads';
 export { sweepOrphanBlobs } from './blobs/sweep';
 export { pruneWorkerItems } from './blobs/retention';
+export { migrateV2ToV3 } from './migrator';
 
 /** A `CHECK` clause that keeps a column to the lifecycle states the contract names. */
 export function lifecycleCheck(column: string): string {

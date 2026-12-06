@@ -1,0 +1,107 @@
+// One v2 project store (`relay.db`, read-only) migrated into a fresh v3 project folder: `project.db`, `blobs/` for
+// payloads too large to keep inline, and `records/` exported from the migrated roadmap.
+import { mkdirSync } from 'node:fs';
+import type { DatabaseSync } from 'node:sqlite';
+import { join } from 'node:path';
+import { BlobStore } from '../blobs/store';
+import type { SqlConnection } from '../migrations/runner';
+import { openProjectDatabase } from '../project/database';
+import { RoadmapExporter } from '../roadmap/export';
+import {
+  closeUnclosedEvents, EMPTY_TABLES, healDanglingSpecPaths, healMailSenders, reportRetiredRows, reportUnknownRunners, reportUnmatchedTurns,
+  SHADOW_TABLES,
+} from './anomalies';
+import { assertIntegrity } from './integrity';
+import type { MigrationReport, ProjectReport } from './report';
+import { ROADMAP_TABLES, migrateRoadmap } from './roadmap';
+import { attachReadOnly, tablesOf } from './source';
+import { migrateWork, WORK_TABLES } from './work';
+
+/** v2 tables a project's migration reads, and the ones it leaves on purpose: v2's own migration log, and the usage
+ * limits already consolidated into `global.db`. */
+const READ_TABLES = [...ROADMAP_TABLES, ...WORK_TABLES];
+const SETTLED_TABLES = new Set([...READ_TABLES, ...EMPTY_TABLES, ...SHADOW_TABLES, 'schema_migrations', 'usage_limits']);
+
+/** Migrates the v2 store at `v2Store` into the v3 project folder `dir` (created fresh); returns what it holds now. */
+export async function migrateProject(
+  projectId: string, v2Store: string, dir: string, now: () => number, report: MigrationReport,
+): Promise<ProjectReport> {
+  mkdirSync(dir, { recursive: true });
+  const conn = openProjectDatabase(join(dir, 'project.db'), now);
+  try {
+    attachReadOnly(conn.db, v2Store, 'v2');
+    const tables = tablesOf(conn.db, 'v2');
+    const missing = READ_TABLES.filter((table) => !tables.has(table));
+    if (missing.length > 0) throw new Error(`v2 store ${v2Store} is not a supported layout: it lacks ${missing.join(', ')}`);
+    const { user_version: v2SchemaVersion } = conn.db.prepare('PRAGMA v2.user_version').get() as { user_version: number };
+    const at = now();
+    conn.transaction(() => {
+      conn.db.exec('PRAGMA defer_foreign_keys = ON');
+      migrateRoadmap(conn.db, at, report);
+      migrateWork(conn.db);
+      healMailSenders(conn.db, report);
+      healDanglingSpecPaths(conn.db, report);
+      closeUnclosedEvents(conn.db, report);
+      reportUnknownRunners(conn.db, report);
+      reportUnmatchedTurns(conn.db, report);
+      reportRetiredRows(conn.db, tables, report);
+    });
+    const blobs = new BlobStore(join(dir, 'blobs'));
+    externalizePayloads(conn, blobs);
+    const notCarried = uncarriedTables(conn.db, tables);
+    conn.db.exec('DETACH DATABASE v2');
+    assertIntegrity(conn.db, `project ${projectId}`);
+    await exportRecords(conn, join(dir, 'records'), report);
+    return { id: projectId, v2SchemaVersion, counts: { ...countRows(conn.db), blobs: blobs.list().length }, notCarried };
+  } finally {
+    conn.db.close();
+  }
+}
+
+/** Each item left without its payload by `migrateWork` (too large to keep inline), with that payload from the v2 store. */
+const OVERSIZED = `SELECT n.id, v.payload_json AS payload FROM items AS n
+  JOIN v2.items AS v ON v.session_id = n.session_id AND v.item_id = n.item_key WHERE n.payload_json IS NULL ORDER BY n.id`;
+const REFERENCE = 'INSERT INTO item_blobs (item_id, hash, size_bytes) VALUES (?, ?, ?)';
+
+/**
+ * Moves each payload too large to keep inline to blobs/, streamed one row at a time and referenced in one
+ * transaction; the item keeps the times v2 gave it.
+ */
+function externalizePayloads(conn: SqlConnection, blobs: BlobStore): void {
+  conn.transaction(() => {
+    const reference = conn.prepare(REFERENCE);
+    for (const row of conn.prepare(OVERSIZED).iterate()) {
+      const blob = blobs.put(String(row['payload']));
+      reference.run(Number(row['id']), blob.hash, blob.sizeBytes);
+    }
+  });
+}
+
+/** v2 tables holding rows this core neither carries nor retires, by name, so nothing is left behind unseen. */
+function uncarriedTables(db: DatabaseSync, tables: ReadonlySet<string>): string[] {
+  return [...tables]
+    .filter((table) => !SETTLED_TABLES.has(table))
+    .filter((table) => db.prepare(`SELECT EXISTS (SELECT 1 FROM v2."${table}") AS held`).get()?.['held'] === 1)
+    .sort();
+}
+
+/**
+ * Writes every migrated milestone and slice to `records/` through the roadmap's own exporter. Noting a change schedules
+ * the exporter's own export on the next `setImmediate`; it is let run first (those run in order), so the final flush
+ * waits for it, retries what it could not write and rejects if that fails, and nothing is left scheduled to run
+ * against the database once it is closed.
+ */
+async function exportRecords(conn: SqlConnection, recordsDir: string, report: MigrationReport): Promise<void> {
+  const exporter = new RoadmapExporter(conn, recordsDir, (error) => report.anomalies.push(`records export: ${String(error)}`));
+  for (const table of ['milestones', 'slices']) {
+    for (const row of conn.prepare(`SELECT id FROM ${table} ORDER BY id`).all()) exporter.noteChange({ table, entityId: String(row['id']) });
+  }
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await exporter.flush();
+}
+
+function countRows(db: DatabaseSync): Omit<ProjectReport['counts'], 'blobs'> {
+  return db.prepare(`SELECT (SELECT count(*) FROM milestones) AS milestones, (SELECT count(*) FROM slices) AS slices,
+    (SELECT count(*) FROM releases) AS releases, (SELECT count(*) FROM runs) AS runs, (SELECT count(*) FROM step_dispatches) AS dispatches,
+    (SELECT count(*) FROM turns) AS turns, (SELECT count(*) FROM items) AS items`).get() as unknown as Omit<ProjectReport['counts'], 'blobs'>;
+}
