@@ -20,4 +20,10 @@ export const SLICE_SUMMARY_MIGRATIONS: readonly Migration[] = [
     version: 73,
     sql: 'CREATE INDEX IF NOT EXISTS slices_core_state ON slices (core_state);',
   },
+  {
+    // A slice's summary now keeps the backup taken before its merge (so the Roadmap reads no history for it): every row
+    // is written again, in the new shape, by the start-up heal (`SliceLog.heal`).
+    version: 74,
+    sql: 'UPDATE slices SET log_seq = 0;',
+  },
 ];

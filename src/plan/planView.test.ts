@@ -8,6 +8,7 @@ import { useRecordsRoot } from '../runtime/records';
 import type { Runtime } from '../runtime/Runtime';
 import { TestWorld } from '../runtime/testing/harness';
 import type { Plan } from '../shared/contracts/plan';
+import type { ProductBackup } from '../shared/contracts/product';
 import { readSettings } from '../shared/settings';
 import { agentTools } from './agentTools';
 import { createPlan, type PlanEnv } from './PlanService';
@@ -66,6 +67,9 @@ suite('The Roadmap\'s data: read from each slice\'s summary, never from its hist
     const tools = agentTools(runtime, plan, () => repo, undefined, undefined, async () => null);
     assert.equal((await tools.saveMilestone({ sessionId: 's', agent: 'Lead', chat: 'Project' }, { title: 'First things' })).problem, null);
     const milestone = plan.get().milestones[0].id;
+    // (backups are kept: each finished slice's, taken just before its merge)
+    const kept: ProductBackup[] = [];
+    runtime.product.backups = () => kept;
     for (const [i, history] of slices.entries()) {
       const saved = await plan.saveSlice({ milestone, title: `Slice ${i}`, plan: PLAN(`Slice ${i}`), lanes: [`s${i}.txt`] }, 'Lead');
       assert.equal(saved.problem, null);
@@ -73,7 +77,11 @@ suite('The Roadmap\'s data: read from each slice\'s summary, never from its hist
       const done = history.at(-1)?.[1].to === 'merged';
       job(id);
       runtime.core.run('INSERT INTO slices (id, project, spec_path, state, run_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)', id, repo, saved.specPath as string, done ? 'done' : 'building', `r-${id}`, i, i);
-      for (const [kind, data] of [begun(id, saved.specPath as string), ...history]) {
+      if (done) {
+        kept.push({ id: `b-${id}`, at: i, why: `before "Slice ${i}" reaches the product`, bytes: 1 });
+      }
+      const backup: History = done ? [['backup', { id: `b-${id}`, at: i }]] : [];
+      for (const [kind, data] of [begun(id, saved.specPath as string), ...history.slice(0, -1), ...backup, ...history.slice(-1)]) {
         world.time += 1000;
         runtime.pipeline.log.add(id, kind as never, data as never);
       }
@@ -181,7 +189,7 @@ suite('The Roadmap\'s data: read from each slice\'s summary, never from its hist
     assert.match(waiting.record?.detail ?? '', /^waiting/);
     assert.deepEqual([waiting.record?.core?.times.building, waiting.record?.core?.times.held], [BUILDING, 60_000]);
     // (what its build left is read for the project at once, the same as for it alone)
-    assert.deepEqual([merged.checks?.[0].status, merged.tasks?.[0].done, merged.evidence?.map((one) => one.current), merged.revisions?.map((one) => one.current), merged.delivered?.seen, !!merged.record?.tokens], ['met', true, [true, false], [false, true], true, true]);
+    assert.deepEqual([merged.checks?.[0].status, merged.tasks?.[0].done, merged.evidence?.map((one) => one.current), merged.revisions?.map((one) => one.current), merged.delivered?.seen, !!merged.record?.tokens, merged.delivered?.restore?.id], ['met', true, [true, false], [false, true], true, true, 'b-slice-0']);
     // (with no summary on a row, its history is replayed: what every look did before)
     runtime.core.run('UPDATE slices SET core_json = NULL');
     assert.deepEqual(JSON.parse(JSON.stringify(plan.get())), JSON.parse(JSON.stringify(fromSummaries)));
@@ -192,7 +200,7 @@ suite('The Roadmap\'s data: read from each slice\'s summary, never from its hist
  * The two readers a look at the Roadmap still runs once per slice, each deferred to its own follow-up slice in M19:
  * its token totals (`Efficiency.tokens`: "The Roadmap reads every slice's token totals in one…", M19/13) and the chat
  * to show for it (`workChat`, for its job's two chats: "The Roadmap finds every slice's work chat with a f…", M19/14).
- * (Its backup is looked up only when backups are kept, and this fixture keeps none: M19/12.)
+ * (Its backup, which this fixture keeps, is read from its summary: M19/12.)
  */
 const DEFERRED: [string, RegExp][] = [
   ['tokens: its totals', /^SELECT tasks\.role AS role, SUM\(COALESCE\(turns\.input_tokens/],

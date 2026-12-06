@@ -23,7 +23,7 @@ suite('a slice\'s summary kept on its row', () => {
   // back while it was building: a part of each still going; an event's time is 1000 × its place unless it says)
   const histories: Record<string, [string, Record<string, unknown>, number?][]> = {
     planned: [begun('planned')],
-    merged: [begun('merged'), ['state', { to: 'building' }], ['state', { to: 'testing' }], ['test', { exit: 1, tail: 'boom' }], ['state', { to: 'building' }], ['state', { to: 'testing' }], ['test', { exit: 0 }], ['state', { to: 'checking' }], ['state', { to: 'merged' }]],
+    merged: [begun('merged'), ['state', { to: 'building' }], ['state', { to: 'testing' }], ['test', { exit: 1, tail: 'boom' }], ['state', { to: 'building' }], ['state', { to: 'testing' }], ['test', { exit: 0 }], ['state', { to: 'checking' }], ['backup', { id: 'b-1', at: 7500 }], ['state', { to: 'merged' }]],
     held: [begun('held'), ['state', { to: 'building' }], ['held', { kind: 'owner', text: 'Stuck', will: '', tried: [] }]],
     baseline: [begun('baseline'), ['state', { to: 'building' }], ['held', { kind: 'baseline', text: 'Waiting for the baseline.', will: '', tried: [] }]],
     backwards: [begun('backwards'), ['state', { to: 'building' }], ['agent_started', { role: 'build', step: 'build', taskId: 't', agent: 'Coder' }, 500]],
@@ -79,7 +79,8 @@ suite('a slice\'s summary kept on its row', () => {
       }
       const failedTest = events.filter((event) => event.kind === 'test' && event.data.exit !== 0 && !event.data.none).at(-1);
       const held = heldOf(events);
-      return { ...shown, approved: approvedOf(events), view: { state: stateOf(events), held, line: progressOf(events), tries: triesOf(events), proof: proofOf(events), review: reviewOf(events), times: timesOf(events, rt.now()), now: nowSaid(events) }, output: failedTest?.kind === 'test' ? (failedTest.data.tail ?? null) : null, ...(held?.kind === 'baseline' ? { waits: heldToBuild(rt.newCore.view(record.project), rt.now()) } : {}) };
+      const backup = events.filter((event) => event.kind === 'backup').at(-1)?.data;
+      return { ...shown, approved: approvedOf(events), view: { state: stateOf(events), held, line: progressOf(events), tries: triesOf(events), proof: proofOf(events), review: reviewOf(events), times: timesOf(events, rt.now()), now: nowSaid(events) }, output: failedTest?.kind === 'test' ? (failedTest.data.tail ?? null) : null, ...(backup ? { backup } : {}), ...(held?.kind === 'baseline' ? { waits: heldToBuild(rt.newCore.view(record.project), rt.now()) } : {}) };
     };
     const world = new TestWorld();
     try {
@@ -92,6 +93,27 @@ suite('a slice\'s summary kept on its row', () => {
         }
       }
       assert.equal(coreOf(runtime, { id: 'planned', project: '/p' } as SliceRecord), undefined);
+    } finally {
+      await world.shutdown();
+    }
+  });
+
+  test('a row whose summary was written before it kept the backup shows it after the migration, equal to its replay', async () => {
+    const world = new TestWorld();
+    try {
+      // (a store as it was: every summary written, in the shape from before the backup was kept in it)
+      const old = new StoreCore({ path: world.storePath, clock: world.clock, migrations: MIGRATIONS.filter((migration) => migration.version < 74) });
+      writeRaw(old);
+      new SliceLog(old).heal();
+      const json = old.get<{ json: string }>("SELECT core_json AS json FROM slices WHERE id = 'merged'")!.json;
+      const { backup, ...before } = JSON.parse(json) as { backup?: unknown };
+      assert.ok(backup);
+      old.run("UPDATE slices SET core_json = ? WHERE id = 'merged'", JSON.stringify(before));
+      old.close();
+      world.quiet = true;
+      const runtime = await world.start();
+      assertEqualsReplay(runtime.pipeline.log, 'merged');
+      assert.deepEqual(JSON.parse(runtime.pipeline.log.stored('merged')!.coreJson!).backup, { id: 'b-1', at: 7500 });
     } finally {
       await world.shutdown();
     }

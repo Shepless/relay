@@ -1,5 +1,6 @@
 import { approvedOf, goOf, heldOf, openSteps, stateOf, type LogEvent } from './sliceLog';
 import type { PipelineHost } from './pipelineTypes';
+import { backupIn } from './sliceSummary';
 
 /** The owner stops a slice: it is held as stopped, its work kept. Returns its job, for the caller to stop its agents; undefined when there is nothing to stop. */
 export function stop_(host: PipelineHost, sliceId: string): { runId: string } | undefined {
@@ -154,7 +155,7 @@ export function planMayChange(host: PipelineHost, sliceId: string): boolean {
 
 /** The id of the backup of the owner's data taken just before a slice's merge (Revert offers it back), when one was. */
 export function backupOf(host: PipelineHost, sliceId: string): { id: string; at: number } | undefined {
-  return host.log.of(sliceId).filter((event): event is LogEvent<'backup'> => event.kind === 'backup').at(-1)?.data;
+  return backupIn(host.log.of(sliceId));
 }
 
 /** The backup of the owner's data taken before a job's merge: written to its slice's list as it is taken. */

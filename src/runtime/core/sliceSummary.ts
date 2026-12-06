@@ -24,6 +24,14 @@ export interface SliceSummary {
   /** The end of the output of its last failed run of the tests. */
   output: string | null;
   times: RawTimes;
+  /** The backup of the owner's data taken just before its merge (Revert offers it back): absent when none was. */
+  backup?: Backup;
+}
+
+/** A backup of the owner's data, as a slice's event list has it. */
+export interface Backup {
+  id: string;
+  at: number;
 }
 
 /**
@@ -37,6 +45,7 @@ export function summaryOf(events: readonly LogEvent[]): SliceSummary | undefined
   if (!shown) {
     return undefined;
   }
+  const backup = backupIn(events);
   const failedTest = events.filter((event) => event.kind === 'test' && event.data.exit !== 0 && !event.data.none).at(-1);
   return {
     ...shown,
@@ -44,7 +53,13 @@ export function summaryOf(events: readonly LogEvent[]): SliceSummary | undefined
     view: { state: stateOf(events), held: heldOf(events), line: progressOf(events), tries: triesOf(events), proof: proofOf(events), review: reviewOf(events), now: nowSaid(events) },
     output: failedTest?.kind === 'test' ? (failedTest.data.tail ?? null) : null,
     times: rawTimesOf(events),
+    ...(backup ? { backup } : {}),
   };
+}
+
+/** The latest backup on a slice's event list, the one rule for it (its summary keeps it; `backupOf` reads it). */
+export function backupIn(events: readonly LogEvent[]): Backup | undefined {
+  return events.filter((event): event is LogEvent<'backup'> => event.kind === 'backup').at(-1)?.data;
 }
 
 /**
