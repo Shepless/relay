@@ -1,27 +1,26 @@
 import { milestoneProgress, milestoneStanding as standingForAll } from '../shared/needs';
-import { planProgress, planStatusText } from '../shared/planStatus';
+import { planProgress } from '../shared/planStatus';
 import { gitText } from '../runtime/git/Git';
 import * as path from 'node:path';
 import type { Runtime } from '../runtime/Runtime';
 import { riskOf } from '../runtime/review/risk';
 import type { Plan } from '../shared/contracts/plan';
 import { listRunReceipts } from '../roadmap/Receipts';
-import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, slicePlanFormat, sliceSteps, tickSliceChecklistItem } from '../roadmap/Roadmap';
+import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, sliceSteps } from '../roadmap/Roadmap';
 import { sliceLinks } from '../roadmap/SliceSpec';
-import { planFiles } from '../roadmap/PlanFiles';
-import { planStore, type MoveResult, type PlanStoreLog } from './PlanStore';
+import { planStore, type PlanStoreLog } from './PlanStore';
 import { projectRiskRules } from './runtimeDeps';
-import { contextOnly } from './views';
-import { hadLastWord } from '../roadmap/Finished';
 import { OFFER_KEY } from '../runtime/checks/FullRuns';
 import { SIDE_REQUESTS, sliceLine } from '../shared/contracts/slices';
 import { waitsToBuild } from '../shared/core';
 import { tasksDone } from '../shared/tasks';
-import { recordPath, recordsInProject, recordsRoot } from '../runtime/records';
-import { BASELINE_FIX, recordsShown, type PlanEnv, type PlanHost } from './planTypes';
+import { BASELINE_FIX, type PlanEnv, type PlanHost } from './planTypes';
 import { productActs } from './planProduct';
 import { buildActs, planQueue } from './planBuild';
 import { editActs } from './planEdit';
+import { planAsk } from './planAsk';
+import { pagesActs } from './planPages';
+import { planSettle } from './planSettle';
 
 export { BASELINE_FIX, RUN_NOT_ALLOWED, type PlanEnv } from './planTypes';
 export { SLICE_FILES_MAX, planScopeLines, sliceScopeWarnings } from './sliceScope';
@@ -68,22 +67,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
   const queueKept = planQueue(env);
   let drainLater: () => void = () => undefined;
 
-  // Which chat is planning what ('' is the roadmap itself). Kept until that chat stops working.
-  const PLANNING = 'relay.plan.planning';
-  let planning = env.state.get<Record<string, string>>(PLANNING) ?? {};
-  const planningNow = (key: string): string | null => {
-    const sessionId = planning[key.toLowerCase()];
-    const session = sessionId ? runtime.journal.getSession(sessionId) : undefined;
-    // Still planning while it works, or while it waits for the user to answer something it asked
-    const asking = !!session && (session.state === 'needs_user' || runtime.journal.openQuestions(session.id).length > 0);
-    if (sessionId && !asking && !runtime.chatBusy(sessionId)) {
-      planning = Object.fromEntries(Object.entries(planning).filter(([, id]) => id !== sessionId));
-      env.state.set(PLANNING, planning);
-      return null;
-    }
-    return sessionId ?? null;
-  };
-
   // Whether the project is in git: there each build has its own copy, so several can run at once
   let inGit = false;
   const lookForGit = async (): Promise<void> => {
@@ -102,101 +85,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
   if (env.state.get<unknown[]>('relay.plan.finished')?.length) {
     env.state.set('relay.plan.finished', []);
   }
-  const UNTICKED = 'relay.plan.unticked';
-  let unticked: Record<string, string | undefined> = env.state.get<Record<string, string | undefined>>(UNTICKED) ?? {};
-  const settle = (): void => {
-    const root = rootOf();
-    if (!root) {
-      return;
-    }
-    // A slice that is merged (its record says done: the one rule) is ticked in its milestone's list, so the plan's
-    // pages say what the screens say; on the new core too, where nothing writes a job report (the setting can leave
-    // the ticks to the user). One the owner unticked is not ticked again until a newer build of it is merged
-    if (settings.tickWhenDone()) {
-      const { roadmap } = load(root);
-      let ticked = false;
-      for (const milestone of roadmap.milestones) {
-        for (const slice of milestone.slices) {
-          const record = runtime.sliceRecords.get(root, slice.specPath);
-          if (!milestone.roadmapPath || slice.checked || record?.state !== 'done' || (slice.specPath in unticked && unticked[slice.specPath] !== undefined && unticked[slice.specPath] === (record.runId ?? ''))) {
-            continue;
-          }
-          ticked = tickSliceChecklistItem(recordPath(root, milestone.roadmapPath), slice.specFile, true, planFiles(root)).changed || ticked;
-        }
-      }
-      if (ticked) {
-        changed();
-      }
-    }
-    // A failure the owner handed to the agent in charge: once that chat has finished with it, it is tried again, once
-    for (const [key, fix] of [...handed]) {
-      if (!runtime.chatBusy(fix.sessionId) && hadLastWord(runtime.journal.listTurns(fix.sessionId).at(-1), fix.at)) {
-        handed.delete(key);
-        void fix.again();
-      }
-    }
-    // (approved work is merged by the engine itself, the moment it is approved: see SliceRecords. Nothing here starts it.)
-  };
-  /** Failures handed to the agent in charge ("Fix it with Lead"): the chat that has each, since when, and how it is tried again. */
-  const handed = new Map<string, { sessionId: string; at: number; again(): Promise<unknown> }>();
-  let settling: NodeJS.Timeout | undefined;
-  const settleSoon = () => (settling ??= setTimeout(() => ((settling = undefined), settle()), 1500));
-  // (not for how full an agent's memory is: nothing settled here reads it, and it comes many times a turn)
-  env.onDispose(runtime.onChange((event) => (event.table === 'runs' || event.table === 'loops' || event.table === 'turns' || event.table === 'sessions') && !contextOnly(event) && settleSoon()));
-  settleLater = settleSoon;
-  // (stopped with the plan: nothing it scheduled runs after the store has closed)
-  env.onDispose(() => (clearTimeout(settling), clearTimeout(timer)));
-  settleSoon();
-
-  /** Starts a chat with the agent in charge and gives it its first message. */
-  /** The chat the last `ask` opened. */
-  let asked: string | undefined;
-  const ask = async (text: string, title: string, what?: string, /** Said in the project's own chat, where the owner already talks to the agent in charge, not in a chat of its own. */ here = false): Promise<string | null> => {
-    asked = undefined;
-    const root = rootOf();
-    const agent = lead();
-    if (!root || !agent) {
-      return !root ? 'Open a project folder first.' : 'There is no agent to give this to. Add one on the Agents page.';
-    }
-    const opened = here ? await runtime.request('project.chat', { cwd: root, agentName: agent }) : await runtime.request('session.open', { agentName: agent, cwd: root });
-    if (!opened.ok) {
-      return opened.error.issues[0] || 'The agent could not be started.';
-    }
-    // (in the app the records are outside the project: the agent is told where they really are)
-    const sent = await runtime.request('session.send', { sessionId: opened.value.id, text: recordsInProject(root) ? text : text.replace(/(^|[\s`("'])\.relay\//g, `$1${recordsShown(root)}/`) });
-    if (here && !sent.ok) {
-      // (the project's chat failed or was cut off, and is the owner's to resume: nothing was handed over)
-      return 'Lead\'s chat is not running. Open Project, resume it, and try this again.';
-    }
-    asked = opened.value.id;
-    // (named for what it is for, so it can be told apart on the Dashboard and in History; the project's chat has no name)
-    if (!here) {
-      await runtime.request('session.setTitle', { sessionId: opened.value.id, title });
-    }
-    if (what !== undefined) {
-      planning = { ...planning, [what.toLowerCase()]: opened.value.id };
-      env.state.set(PLANNING, planning);
-      changed();
-    }
-    openChat(opened.value.id);
-    return null;
-  };
-
-  const start = async (specPath: string, title: string): Promise<string | null> => {
-    const root = rootOf();
-    const agent = lead();
-    if (!root || !agent) {
-      return !root ? 'Open a project folder first.' : 'There is no agent to build it. Add one on the Agents page.';
-    }
-    const answer = await runtime.request('slice.start', { specPath, cwd: root, agentName: agent });
-    if (!answer.ok) {
-      return answer.error.issues[0] || 'The slice could not be started.';
-    }
-    // The chat is named after the slice it builds, not after the instruction Relay gave it
-    // (the slice is on Relay's Slices list from here on, with its chat one click away: no tab is opened for it)
-    await runtime.request('session.setTitle', { sessionId: answer.value.sessionId, title: `Build: ${title}` });
-    return null;
-  };
 
   /** Why a check is not met, from the engine's short reason, in plain words. */
   const whyNotMet = (reason: string | null): string =>
@@ -350,17 +238,24 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
     runtime,
     rootOf,
     changed,
-    ask,
+    ask: (text, title, what, here) => asking.ask(text, title, what, here),
     load,
     get inGit() {
       return inGit;
     },
     lookForGit,
-    start,
+    start: (specPath, title) => asking.start(specPath, title),
     get queue() {
       return queueKept.queue;
     },
     setQueue: (next) => queueKept.setQueue(next),
+    lead,
+    openChat,
+    store,
+    get unticked() {
+      return settler.unticked;
+    },
+    setUnticked: (next) => settler.setUnticked(next),
     calls: {
       runStart: (target, byAgent) => service.runStart(target, byAgent),
       runStop: (byAgent) => service.runStop(byAgent),
@@ -376,6 +271,13 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       putBack: (specPath, by) => service.putBack(specPath, by),
     },
   };
+  const asking = planAsk(host);
+  const { ask, planningNow } = asking;
+  const settler = planSettle(host);
+  const { handed } = settler;
+  settleLater = settler.settleSoon;
+  // (stopped with the plan: nothing it scheduled runs after the store has closed)
+  env.onDispose(() => clearTimeout(timer));
   const service = {
     get(): Plan {
       const root = rootOf();
@@ -508,9 +410,9 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
         // (the owner, 2026-11-29: "Fix it with Lead" carries on in the conversation beside the failure)
         true,
       );
-      if (!problem && asked) {
+      if (!problem && asking.asked()) {
         const specPath = target.specPath;
-        handed.set(milestone ? `milestone:${milestone.key}` : `slice:${specPath}`, { sessionId: asked, at, again: () => (milestone ? this.retryMilestone(milestone.key) : this.retry(specPath as string)) });
+        handed.set(milestone ? `milestone:${milestone.key}` : `slice:${specPath}`, { sessionId: asking.asked() as string, at, again: () => (milestone ? this.retryMilestone(milestone.key) : this.retry(specPath as string)) });
       }
       return problem;
     },
@@ -539,8 +441,8 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
           .join('\n\n'),
         `Re-plan: ${title}`,
       );
-      if (!problem && asked) {
-        handed.set(`slice:${specPath}`, { sessionId: asked, at, again: () => this.retry(specPath) });
+      if (!problem && asking.asked()) {
+        handed.set(`slice:${specPath}`, { sessionId: asking.asked() as string, at, again: () => this.retry(specPath) });
       }
       return problem;
     },
@@ -717,182 +619,8 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
       changed();
       return committed.ok ? committed.value.problem : (committed.error.issues[0] ?? 'It could not be committed.');
     },
-    /** "Review plan" on a slice: a chat with the agent in charge about its plan. The owner talks it through, or says what to change and the agent edits the file. */
-    refine(specPath: string): Promise<string | null> {
-      const root = rootOf();
-      const title = (root && findSlice(load(root).roadmap, specPath)?.slice.title) || specPath;
-      // (a plan in Relay's store is changed with the tools: its page is written by Relay, and a change made there is not read)
-      const how = root && store.moved(root) ? `save the whole plan again with slice_save (milestone, slice "${specPath}", plan), never by editing the file, and keep its form:` : 'make it in that file and keep its form:';
-      return ask(
-        [
-          `I want to go over the plan of the slice "${title}", at ${specPath}. Read it first.`,
-          `Then ask me, in one short question, what I want to look at or change. If I ask a question about it, answer from the plan and the code. If I ask for a change, ${how} an Outcome in one sentence, its Acceptance checks (each one something that can be shown to be met, keeping the ids of the ones that stay), and its Tasks. Leave the task and check boxes as they are: they are ticked by the agents that do the work.`,
-          'Do not build anything, and do not start a build. If the plan changed, tell me in a sentence or two what is different. I build it from Relay myself.',
-        ].join('\n\n'),
-        `Plan: ${title}`,
-      );
-    },
-    /** "Review plan" on a milestone: a chat with the agent in charge about the milestone, its slices and their plans. */
-    reviewMilestone(id: string): Promise<string | null> {
-      const root = rootOf();
-      const milestone = root ? load(root).roadmap.milestones.find((candidate) => candidate.id === id) : undefined;
-      if (!milestone) {
-        return Promise.resolve('That milestone is no longer in the plan.');
-      }
-      return ask(
-        [
-          root && store.moved(root)
-            ? `I want to go over the milestone "${milestone.title}" (${id}). Read it with roadmap_item (milestone "${id}"), and each of its slices' plans with roadmap_item too: where each stands is what those and roadmap_status say, and nothing else.`
-            : `I want to go over the milestone "${milestone.title}" (${id}). Read .relay/milestones/${id}/roadmap.md and the plans of its slices beside it. Where each slice stands is what roadmap_status and roadmap_item say, never what those files say.`,
-          `Then ask me, in one short question, what I want to look at or change. If I ask about it, answer from its plans and the code. If I ask for a change (a slice added, split, reordered or reworded), ${root && store.moved(root) ? 'make it with slice_save and milestone_save (and slice_remove), never by editing those files: they are written by Relay from its store, and a change made in them is not read. Keep the form of the slices already there' : 'make it in those files, in the same form as the slices already there'}, and leave slices that are built or being built as they are unless I say otherwise.`,
-          'Do not build anything, and do not start a build. If anything changed, tell me in a few lines what is different. New and changed slices appear on my Roadmap by themselves; I build them there.',
-        ].join('\n\n'),
-        `Plan: ${milestone.title || id}`,
-      );
-    },
-    /** Has a milestone broken into slices: a roadmap for it, and a spec per slice with what "done" means. */
-    planMilestone(id: string, title: string): Promise<string | null> {
-      const root = rootOf();
-      // A project whose plan is in Relay's store is planned with the tools: nothing is written under .relay/ by hand
-      if (root && store.moved(root)) {
-        return ask(
-          [
-            `Plan the milestone "${title}" (${id}) of this project's roadmap.`,
-            `Have the Architect break it into slices that can each be built and checked on their own. Save each slice with slice_save, in the order they are built: milestone "${id}", its title, its plan, "depends" (the slices it needs first, by the file names slice_save gave them; leave it out when there are none) and "lanes" (the files or folders it changes). Relay builds slices side by side when their lanes do not meet, so two slices that change the same file must depend one on the other, and every slice must list its lanes. Each plan says what to build and where, and has these three sections. "## Outcome": one sentence, in the user's words, on what they will be able to do or see when it is done. "## Acceptance": the checks that say what done means, written before any code, one per line as "- [ ] A sentence that can be checked (proof: tests | id: short-name)". "proof" is how it is shown to be met: "tests" (a test covers it), "in the product" (it is seen in the running product) or "by hand"; "id" is a short name that stays the same when the sentence is reworded. "## Tasks": the work in order, as "- [ ] ..." lines, three to seven of them; its builder ticks them as it goes.`,
-            'Read roadmap_status first. If the milestone is not on the roadmap yet, add it with milestone_save as part of this. This project\'s plan is kept in Relay\'s store: change it only with those tools, never by writing files under .relay/ (those pages are written by Relay, and a change made in them is not read). Do not build anything, and do not ask me whether to go ahead: what you save appears on my Roadmap by itself, and I build each slice from there. A choice I have to make about one slice belongs in that slice\'s plan, as a check or a note. End by telling me the slices in a short list.',
-          ].join('\n\n'),
-          `Plan: ${title || id}`,
-          id,
-        );
-      }
-      return ask(
-        [
-          `Plan the milestone "${title}" (${id}) of this project's roadmap in .relay/roadmap.md.`,
-          `Have the Architect break it into slices that can each be built and checked on their own. Write the milestone's roadmap to .relay/milestones/${id}/roadmap.md as a checklist of its slices in order, and one spec per slice in that same folder. Write each line of the checklist exactly like this: "- [ ] \`02-name.md\` Title (depends: \`01-other.md\` | lanes: src/parser/**, test/parser.test.js)". "depends" names the slices it needs first (leave it out when there are none). "lanes" names the files or folders it changes. Relay builds slices side by side when their lanes do not meet, so two slices that change the same file must depend one on the other, and every slice must list its lanes. Write each spec before, or straight after, the line that lists it. Each spec says what to build and where, and has these three sections. "## Outcome": one sentence, in the user\'s words, on what they will be able to do or see when it is done. "## Acceptance": the checks that say what done means, written before any code, one per line as "- [ ] A sentence that can be checked (proof: tests | id: short-name)". "proof" is how it is shown to be met: "tests" (a test covers it), "in the product" (it is seen in the running product) or "by hand"; "id" is a short name that stays the same when the sentence is reworded. "## Tasks": the work in order, as "- [ ] ..." lines, three to seven of them; its builder ticks them as it goes.`,
-          'Read roadmap_status first. If the milestone is not in .relay/roadmap.md yet, add it there as part of this. Do not build anything, and do not ask me whether to go ahead: what you write under .relay/ appears on my Roadmap by itself, and I build each slice from there. A choice I have to make about one slice belongs in that slice\'s plan, as a check or a note. End by telling me the slices in a short list.',
-        ].join('\n\n'),
-        `Plan: ${title || id}`,
-        id,
-      );
-    },
-    /** Starts a roadmap from a plan the project already keeps outside Relay (an implementation plan, say). */
-    planRoadmapFrom: (file: string) =>
-      ((root) => !!root && store.moved(root))(rootOf())
-        ? ask(
-            [
-              `This project keeps its plan in ${file}. Turn it into a Relay roadmap.`,
-              `Read ${file} first. Add each milestone with milestone_save: a title, a status and one line on what it is for (its purpose), following the plan's own order and grouping. Work the plan says is finished is a milestone with status shipped. The status is one of: active (being worked on now), scoped (up next), horizon (later), shipped (done). Do not change ${file} itself, and write nothing under .relay/: this project's plan is kept in Relay's store, and its pages are written by Relay.`,
-              'Do not plan the milestones into slices and do not build anything. When they are saved, list the milestones for me, so I can check them on the Roadmap in Relay and plan the first one from there.',
-            ].join('\n\n'),
-            'Make the roadmap',
-            '',
-          )
-        : ask(
-        [
-          `This project keeps its plan in ${file}. Turn it into a Relay roadmap.`,
-          `Read ${file} first. Write .relay/roadmap.md: a title and its milestones, each with an id, a title, a status and one line on what it is for, following the plan's own order and grouping. Work the plan says is finished is a milestone with status shipped. Write each milestone exactly like this:\n\n## short-id: Title\n\n- status: active\n- One line on what it is for.\n\nThe status is one of: active (being worked on now), scoped (up next), horizon (later), shipped (done). Do not change ${file} itself.`,
-          'Do not plan the milestones into slices and do not build anything. When it is written, list the milestones for me, so I can check them on the Roadmap in Relay and plan the first one from there.',
-        ].join('\n\n'),
-        'Make the roadmap',
-        '',
-      ),
-    /** Starts a roadmap from nothing: the agent in charge asks what the project is for, then writes it. */
-    planRoadmap: () =>
-      ((root) => !!root && store.moved(root))(rootOf())
-        ? ask(
-            [
-              'This project has no roadmap yet. Help me write one.',
-              'First ask me, with ask_user, what I want this project to do next (two or three questions at most). Then add a short list of milestones with milestone_save, each with a title, a status and one line on what it is for (its purpose). Keep it to what we talked about. The status is one of: active (being worked on now), scoped (up next), horizon (later), shipped (done). Write nothing under .relay/: this project\'s plan is kept in Relay\'s store, and its pages are written by Relay.',
-              'Do not build anything. What you save appears on my Roadmap by itself: tell me the milestones in a short list, and do not ask whether to go ahead.',
-            ].join('\n\n'),
-            'Plan the roadmap',
-            '',
-          )
-        : ask(
-        [
-          'This project has no roadmap yet. Help me write one.',
-          'First ask me, with ask_user, what I want this project to do next (two or three questions at most). Then write .relay/roadmap.md: a title and a short list of milestones, each with an id, a title, a status and one line on what it is for. Keep it to what we talked about. Write each milestone exactly like this:\n\n## short-id: Title\n\n- status: active\n- One line on what it is for.\n\nThe status is one of: active (being worked on now), scoped (up next), horizon (later), shipped (done).',
-          'Do not build anything. When it is written it appears on my Roadmap by itself: tell me the milestones in a short list, and do not ask whether to go ahead.',
-        ].join('\n\n'),
-        'Plan the roadmap',
-        '',
-      ),
-    /** Ticks a slice off (or back on) in its milestone's list, from the user's click. (Relay ticks a slice whose work is in the project by itself, `tickWhenDone`.) */
-    tick(specPath: string, checked: boolean): string | null {
-      const root = rootOf();
-      const found = root ? findSlice(load(root).roadmap, specPath) : undefined;
-      if (!root || !found?.milestone.roadmapPath) {
-        return 'That slice is not in a milestone\'s list.';
-      }
-      // (on the new core a tick says a slice is merged, and only Relay's merge writes it: one is never ticked by hand)
-      if (checked && runtime.newCore.on(root)) {
-        return 'A slice is done when Relay merges it. Build it instead.';
-      }
-      // (unticked by the user: not ticked again by itself until a newer build of it is merged)
-      unticked = { ...unticked, [found.slice.specPath]: checked ? undefined : (runtime.sliceRecords.get(root, found.slice.specPath)?.runId ?? '') };
-      env.state.set(UNTICKED, unticked);
-      const result = tickSliceChecklistItem(recordPath(root, found.milestone.roadmapPath), found.slice.specFile, checked, planFiles(root));
-      changed();
-      return result.ok ? null : (result.error ?? 'It could not be ticked.');
-    },
-    /** Opens a roadmap file, a spec or a job report: only ever one inside the project's `.relay/`. */
-    async open(relative: string): Promise<void> {
-      const root = rootOf();
-      const file = root ? recordPath(root, relative) : undefined;
-      if (root && file && file.startsWith(path.resolve(recordsRoot(root)) + path.sep)) {
-        await env.openToRead(file);
-      }
-    },
-    /** A spec's text, to be read where it is agreed (only a file inside the project's .relay folder). */
-    spec(relative: string): string | null {
-      const root = rootOf();
-      const file = root ? recordPath(root, relative) : undefined;
-      if (!root || !file || !file.startsWith(path.resolve(recordsRoot(root)) + path.sep)) {
-        return null;
-      }
-      try {
-        // (the front matter Relay keeps, such as its agreed-hash, is not part of what is read; a plan in Relay's store is read from there)
-        return planFiles(root as string).read(file).replace(/^---\n[\s\S]*?\n---\n/, '');
-      } catch {
-        return null;
-      }
-    },
-    /**
-     * The plan in Relay's store (docs/plans/relay-core.md, rule 2). `movePlan`: brought over by itself when the new
-     * core is on for the project (asked at start, and when the new core is turned on), once; a project on the old
-     * core keeps its files. `checkPlanPages`: the pages
-     * written again from the store where somebody changed one by hand.
-     */
-    movePlan(): MoveResult | undefined {
-      const root = rootOf();
-      const moved = root && runtime.newCore.on(root) ? store.moveByItself(root) : undefined;
-      if (moved) {
-        changed();
-      }
-      return moved;
-    },
-    checkPlanPages(): void {
-      const root = rootOf();
-      if (root && store.moved(root)) {
-        store.writePages(root);
-      }
-    },
-    /** Whether this project's plan is in Relay's store. */
-    /**
-     * The roadmap as agents are told it (`roadmap_status`, and a fresh start's project state): written from the plan
-     * the screens are drawn from, so it says of every slice what the Board and `roadmap_item` say.
-     */
-    statusText(): string {
-      const root = rootOf();
-      if (!root) {
-        return 'This project has no roadmap.';
-      }
-      return `${planStatusText(this.get(), store.moved(root))}\n\n${slicePlanFormat(root)}`;
-    },
-    planInStore(): boolean {
-      const root = rootOf();
-      return !!root && store.moved(root);
-    },
+    ...asking.acts,
+    ...pagesActs(host),
   };
   drainLater = () => void service.drain();
   // A Side Request the engine files by itself (the full test run over its budget, D.6) is saved as any slice is

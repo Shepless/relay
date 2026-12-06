@@ -4,6 +4,7 @@ import type { loadWorkspaceRoadmap } from '../roadmap/Roadmap';
 import type { Plan } from '../shared/contracts/plan';
 import type { SliceInput } from '../runtime/orchestration/relayActions';
 import { recordsInProject, recordsRoot } from '../runtime/records';
+import type { MoveResult } from './PlanStore';
 
 /**
  * What the plan needs from where Relay runs (docs/plans/relay-app.md, A.3): the app gives it the engine's folder,
@@ -41,7 +42,7 @@ export const RUN_NOT_ALLOWED = 'the user has not allowed Relay to run these comm
 export const recordsShown = (root: string) => (recordsInProject(root) ? '.relay' : recordsRoot(root));
 
 /**
- * What the plan service's groups of methods are given (`productActs`, `buildActs`, `editActs`: src/plan/planProduct.ts, planBuild.ts, planEdit.ts): the one object in
+ * What the plan service's groups of methods are given (`productActs`, `buildActs`, `editActs`, `planAsk`, `pagesActs`, `planSettle`: src/plan/planProduct.ts, planBuild.ts, planEdit.ts, planAsk.ts, planPages.ts, planSettle.ts): the one object in
  * place of reaching into `createPlan`'s closure. It holds only what those groups reach; the service methods they call
  * on each other are in `calls`, with their signatures written out.
  */
@@ -64,6 +65,18 @@ export interface PlanHost {
   /** The slices queued to build when ready, in order (`planQueue`, src/plan/planBuild.ts). */
   readonly queue: string[];
   setQueue(next: string[]): void;
+  /** The agent in charge, which plans and starts work. */
+  lead(): string | undefined;
+  openChat(sessionId: string): void;
+  /** The plan in Relay's store (`planStore`, src/plan/PlanStore.ts): only what the groups reach. */
+  store: {
+    moved(root: string): boolean;
+    moveByItself(root: string): MoveResult | undefined;
+    writePages(root: string): { written: string[]; writtenOver: string[] };
+  };
+  /** The slices the owner unticked, each with the build it was unticked at (`planSettle`, src/plan/planSettle.ts). */
+  readonly unticked: Record<string, string | undefined>;
+  setUnticked(next: Record<string, string | undefined>): void;
   calls: {
     runStart(target: string, byAgent?: boolean): Promise<string | null>;
     runStop(byAgent?: boolean): Promise<string | null>;
