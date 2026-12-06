@@ -192,7 +192,8 @@ suite('An open chat reads only what changed (docs/plans/performance.md, item 9c 
   });
 
   test("steps asked for slim draw the same chat: the app's chat needs a step's one line, never what the tool was given in full or gave back", () => {
-    const turns = [turn('t1', 1, 'user', 'ended')];
+    // (an ended turn has its end time: what it worked is the same at every draw, whatever the clock says)
+    const turns = [{ ...turn('t1', 1, 'user', 'ended'), endedAt: 53_000 }];
     const items = [
       item('user_message', 't1', { text: 'do it' }),
       item('tool_call', 't1', { title: 'Bash', toolKind: 'execute', state: 'completed', rawInput: { command: 'npm test', description: 'Run the tests' }, rawOutput: 'x'.repeat(5000), content: [{ type: 'text', text: 'y'.repeat(5000) }] }),
@@ -210,7 +211,14 @@ suite('An open chat reads only what changed (docs/plans/performance.md, item 9c 
     assert.deepEqual(drawn(slim), drawn(items));
     assert.equal(drawn(slim)[0].steps.length, 8);
     const html = (list: Item[]) => renderToStaticMarkup(<ExchangeView exchange={exchangesOf(buildTranscript(turns, list), '/work/project', stepTitle)[0]} actions={actions} agent="Lead" />);
-    assert.equal(html(slim), html(items));
+    const clock = Date.now;
+    let at = 1_000_000;
+    Date.now = () => (at += 1_000);
+    try {
+      assert.equal(html(slim), html(items), 'the clock moved on a second between the two draws');
+    } finally {
+      Date.now = clock;
+    }
     // (anything that is not a step is as it was: the very same object)
     assert.equal(slimItem(items[0]), items[0]);
     assert.ok(JSON.stringify(slim).length < JSON.stringify(items).length / 10);

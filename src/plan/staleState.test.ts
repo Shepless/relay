@@ -59,9 +59,14 @@ suite('Nothing kept past what overtakes it (stale audit, finding 16)', () => {
     return {
       heard: (...events: Array<Parameters<typeof views.changed>[0]>): boolean => (events.forEach((event) => views.changed(event)), held.length > 0 || built.length > 0),
       rebuilt: async (): Promise<string[]> => {
-        const both = new Promise<void>((resolve) => (made = () => (built.length === 2 ? resolve() : undefined)));
-        held.splice(0).forEach((fire) => fire());
-        await both;
+        let both = false;
+        made = () => (both = built.length === 2);
+        // (every timer held, as long as both are not made: one fired while another view's build has spent the shared
+        // budget sets itself again, and that one is fired too)
+        while (!both) {
+          held.splice(0).forEach((fire) => fire());
+          await new Promise((resolve) => setImmediate(resolve));
+        }
         // (and until both builds have ended: a change heard while one is made waits for it)
         await new Promise((resolve) => setImmediate(resolve));
         const names = [...built].sort();
