@@ -1,5 +1,9 @@
 import type { Migration } from '../runner';
 import initial from './001_initial';
+import workflowRuntime from './002_workflow_runtime';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
-export const PROJECT_MIGRATIONS: readonly Migration[] = [{ version: 1, name: 'initial', sql: initial }];
+export const PROJECT_MIGRATIONS: readonly Migration[] = [
+  { version: 1, name: 'initial', sql: initial },
+  { version: 2, name: 'workflow_runtime', sql: workflowRuntime },
+];

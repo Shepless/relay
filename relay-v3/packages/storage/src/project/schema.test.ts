@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LIFECYCLE_STATES } from '@relay-v3/contract';
 import { afterEach, expect, test } from 'vitest';
+import { plainConnection } from '../global/fixture';
 import { migrate, openProjectDatabase, PROJECT_MIGRATIONS } from '../index';
 import { count, migratedProjectDb, seedProject } from './fixture';
 
@@ -27,7 +28,10 @@ test('project.db migrates once, idempotently, into 26 strict tables that pass th
 
   const { db } = conn;
   seedProject(db);
-  expect(db.prepare('SELECT version, name FROM schema_migrations').all()).toEqual([{ version: 1, name: 'initial' }]);
+  expect(db.prepare('SELECT version, name FROM schema_migrations').all()).toEqual([
+    { version: 1, name: 'initial' },
+    { version: 2, name: 'workflow_runtime' },
+  ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const tables = db.prepare("SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
@@ -94,6 +98,46 @@ test('foreign keys reject orphans, and deletes cascade, restrict or set null as 
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });
 
+test('002 carries a 001 project over: the tier goes, workflow, verdict, heartbeat and wake state arrive, a release run links its release', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 1));
+  seedProject(db);
+  db.exec("UPDATE step_dispatches SET tier = 'deep' WHERE id = 'd1'");
+
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(1);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  const columns = (table: string): string[] => (db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[]).map((c) => c.name);
+  expect(columns('step_dispatches')).not.toContain('tier');
+  expect(db.prepare("SELECT required_repair, verdict, last_heartbeat_at FROM step_dispatches WHERE id = 'd1'").get())
+    .toEqual({ required_repair: 0, verdict: null, last_heartbeat_at: null });
+  expect(db.prepare("SELECT stopped_by_owner, wake_failures FROM sessions WHERE id = 'lead'").get()).toEqual({ stopped_by_owner: 0, wake_failures: 0 });
+  expect(count(db, 'agent_mail', 'only_if_idle = 0')).toBe(1);
+  expect(columns('project_settings')).toContain('lead_speed');
+
+  // The verdict and the workflow kind are kept to what the FSM and the rankings branch on.
+  const set = (sql: string): void => void db.exec(`UPDATE step_dispatches SET ${sql} WHERE id = 'd1'`);
+  set("verdict = 'needs_decision', workflow_kind = 'release'");
+  expect(() => set("verdict = 'maybe'")).toThrow(/CHECK/);
+  expect(() => set("workflow_kind = 'chore'")).toThrow(/CHECK/);
+  expect(() => set('required_repair = 2')).toThrow(/CHECK/);
+  expect(() => db.exec("UPDATE runs SET workflow_kind = 'chore' WHERE id = 'r1'")).toThrow(/CHECK/);
+  expect(() => db.exec("UPDATE sessions SET wake_failures = -1 WHERE id = 'lead'")).toThrow(/CHECK/);
+
+  // A release run links its release; the link is refused when the release is missing and cleared when it goes.
+  const releaseRun = (id: string, releaseId: string): void =>
+    void db.exec(`INSERT INTO runs (id, release_id, workflow_slug, workflow_kind, objective, pipeline_json, state, created_at, updated_at)
+      VALUES ('${id}', '${releaseId}', 'release', 'release', 'Publish', '[]', 'active', 2, 2)`);
+  expect(() => releaseRun('r3', 'missing')).toThrow(/FOREIGN KEY/);
+  releaseRun('r2', 'rel1');
+  db.exec("UPDATE slices SET release_id = NULL; DELETE FROM releases WHERE id = 'rel1'");
+  expect(count(db, 'runs', "id = 'r2' AND release_id IS NULL")).toBe(1);
+  db.close();
+});
+
+/** The rankings' predicate, as `EfficiencyStore` writes it, so the planner may use the efficiency indexes. */
+const RANKED_WINDOW = `ended_at IS NOT NULL AND runner_kind IS NOT NULL AND workflow_slug IS NOT NULL AND workflow_kind IS NOT NULL
+  AND model_id IS NOT NULL AND created_at >= ? AND created_at < ?`;
+
 /** Each hot lookup and the index its plan must use. */
 const HOT_LOOKUPS: readonly (readonly [sql: string, index: string])[] = [
   ["SELECT id FROM slices WHERE state IN ('queued', 'active', 'awaiting_gate') ORDER BY state, updated_at", 'slices_active'],
@@ -113,6 +157,13 @@ const HOT_LOOKUPS: readonly (readonly [sql: string, index: string])[] = [
   ['SELECT pid FROM active_processes WHERE dispatch_id = ?', 'active_processes_dispatch'],
   ['SELECT id FROM releases WHERE idempotency_key = ?', 'sqlite_autoindex_releases_2'],
   ['SELECT id FROM sessions WHERE is_primary_lead = 1', 'sessions_primary_lead'],
+  ['SELECT id FROM runs WHERE release_id = ?', 'runs_release'],
+  ['SELECT id FROM runs WHERE workflow_slug = ? ORDER BY created_at DESC LIMIT ?', 'runs_workflow_created'],
+  // EfficiencyStore: the watchdog sweep's halves, and the rankings by time window and by workflow and step.
+  ['SELECT id FROM step_dispatches WHERE ended_at IS NULL AND last_heartbeat_at < ?', 'step_dispatches_heartbeat'],
+  ['SELECT id FROM step_dispatches WHERE ended_at IS NULL AND last_heartbeat_at IS NULL AND created_at < ?', 'step_dispatches_heartbeat'],
+  [`SELECT count(*) FROM step_dispatches WHERE ${RANKED_WINDOW} GROUP BY workflow_slug, step_name`, 'step_dispatches_efficiency_time'],
+  [`SELECT count(*) FROM step_dispatches WHERE ${RANKED_WINDOW} AND workflow_slug = ? AND step_name = ? GROUP BY model_id`, 'step_dispatches_efficiency_workflow'],
 ];
 
 test('hot lookups use their index with no table scan, every foreign key is indexed, and no table has a project column', () => {

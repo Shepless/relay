@@ -1,0 +1,113 @@
+import { withinBudget } from '@relay-v3/storage/testing';
+import type { DatabaseSync } from 'node:sqlite';
+import { expect, test } from 'vitest';
+import { plainConnection } from '../global/fixture';
+import { EfficiencyStore } from '../index';
+import { migratedProjectDb } from './fixture';
+
+const DAY = 24 * 60 * 60 * 1000;
+const NOW = 100 * DAY;
+
+/** One dispatch to seed; each field left out takes its value from `FIRST_PASS_BUILD`. */
+interface Dispatch {
+  id: string;
+  /** Its own run unless given. */
+  run?: string;
+  workflow?: [slug: string, kind: string];
+  step?: string;
+  route?: [runner: string, model: string, effort: string | null];
+  attempt?: number;
+  outcome?: string;
+  repair?: 0 | 1;
+  /** input, cache read, cache write */
+  tokens?: [number, number, number];
+  telemetry?: 'full' | 'partial';
+  cost?: number;
+  activeMs?: number;
+  createdAt?: number;
+  /** Finished a millisecond after it was created; false leaves it running. */
+  ended?: boolean;
+  heartbeatAt?: number | null;
+}
+
+const FIRST_PASS_BUILD: Required<Omit<Dispatch, 'id' | 'run' | 'createdAt'>> = {
+  workflow: ['feature', 'delivery'], step: 'build', route: ['claude', 'opus', 'high'], attempt: 1, outcome: 'succeeded', repair: 0,
+  tokens: [0, 0, 0], telemetry: 'full', cost: 1, activeMs: 1000, ended: true, heartbeatAt: null,
+};
+
+/** A project with the dispatches given, created a day before `NOW` unless they say otherwise. */
+function projectWith(dispatches: Dispatch[]): DatabaseSync {
+  const db = migratedProjectDb();
+  const addRun = db.prepare("INSERT OR IGNORE INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES (?, 'Build', '[]', 'active', 1, 1)");
+  const insert = db.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, workflow_slug, workflow_kind, slice_kind,
+      runner_kind, model_id, effort, outcome, required_repair, input_tokens, cache_read_tokens, cache_write_tokens, telemetry_quality,
+      cost_usd, active_ms, state, created_at, updated_at, ended_at, last_heartbeat_at)
+    VALUES (?, ?, ?, 'agent', ?, ?, ?, 'feature', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'done', ?, ?, ?, ?)`);
+  dispatches.forEach((given, n) => {
+    const d = { ...FIRST_PASS_BUILD, run: `run-${given.id}`, createdAt: NOW - DAY + n, ...given };
+    addRun.run(d.run);
+    insert.run(d.id, d.run, d.step, d.attempt, ...d.workflow, ...d.route, d.outcome, d.repair, ...d.tokens, d.telemetry, d.cost,
+      d.activeMs, d.createdAt, d.createdAt, d.ended ? d.createdAt + 1 : null, d.heartbeatAt);
+  });
+  return db;
+}
+
+const rank = (db: DatabaseSync, filter?: Parameters<EfficiencyStore['stepRankings']>[0]) =>
+  withinBudget(db, { maxQueries: 1 }, (counted) => new EfficiencyStore(plainConnection(counted), () => NOW).stepRankings(filter));
+
+test('step rankings group by workflow, step, model and effort in one indexed query, with a cache hit rate over full telemetry only', async () => {
+  const db = projectWith([
+    { id: 'a', tokens: [100, 300, 100], cost: 2, activeMs: 1000 }, // first pass, 60% cache hits
+    { id: 'b', repair: 1, tokens: [0, 5000, 0], telemetry: 'partial', cost: 4, activeMs: 2000 }, // needed a repair; its cache is not counted
+    // a fallback that only ever ran a retry: no first-pass rate, ranked after rated models; partial telemetry only: no cache rate
+    { id: 'c', route: ['codex', 'gpt-5', null], attempt: 2, tokens: [10, 90, 0], telemetry: 'partial', cost: 1 },
+    { id: 'd', attempt: 2 }, // a retry is never a first pass, nor counted against one
+    { id: 'e', workflow: ['research', 'thinking'], step: 'answer' },
+    { id: 'running', ended: false }, // not finished: not ranked
+    { id: 'old', createdAt: NOW - 40 * DAY }, // outside the default 30-day window
+  ]);
+
+  const rows = await rank(db);
+  expect(rows.map((row) => [row.workflowSlug, row.stepName, row.runner, row.model, row.dispatches])).toEqual([
+    ['feature', 'build', 'claude', 'opus', 3],
+    ['feature', 'build', 'codex', 'gpt-5', 1],
+    ['research', 'answer', 'claude', 'opus', 1],
+  ]);
+  expect(rows[0]).toEqual({
+    workflowSlug: 'feature', workflowKind: 'delivery', stepName: 'build', runner: 'claude', model: 'opus', effort: 'high', speed: null,
+    dispatches: 3, firstPassCount: 1, firstPassRate: 1 / 2, repairCount: 1, repairRate: 1 / 3,
+    totalCostUsd: 7, avgCostUsd: 7 / 3, totalActiveMs: 4000, avgActiveMs: 1333,
+    inputTokens: 100, outputTokens: 0, cacheReadTokens: 5300, cacheWriteTokens: 100, cacheHitRate: 0.6,
+  });
+  expect(rows[1]).toMatchObject({ effort: null, firstPassRate: null, cacheHitRate: null });
+
+  // Every filter, alone or together, stays one indexed query.
+  expect((await rank(db, { workflowKind: 'thinking' })).map((row) => row.workflowSlug)).toEqual(['research']);
+  expect(await rank(db, { workflowSlug: 'feature', stepName: 'build', sliceKind: 'feature' })).toHaveLength(2);
+  expect(await rank(db, { workflowSlug: 'feature', stepName: 'review' })).toEqual([]);
+  expect(await rank(db, { since: 0 })).toHaveLength(3); // the old dispatch joins its group
+  expect((await rank(db, { since: 0 }))[0]?.dispatches).toBe(4);
+  db.close();
+});
+
+test('the watchdog finds running dispatches gone quiet, and run measures add up a run, each in one indexed query', async () => {
+  const cutOff = NOW - 60_000;
+  const db = projectWith([
+    { id: 'quiet', run: 'r1', step: 'review', ended: false, heartbeatAt: cutOff - 1 },
+    { id: 'alive', ended: false, heartbeatAt: cutOff + 1 },
+    { id: 'never-beat', ended: false, createdAt: cutOff - 5 },
+    { id: 'just-started', ended: false, createdAt: cutOff + 5 },
+    { id: 'finished', run: 'r1', heartbeatAt: cutOff - 1_000, cost: 0.5, activeMs: 300, tokens: [10, 20, 5] },
+  ]);
+
+  const stale = await withinBudget(db, { maxQueries: 1 }, (counted) => new EfficiencyStore(plainConnection(counted)).findStaleDispatches(cutOff));
+  expect(stale).toEqual([
+    { id: 'quiet', runId: 'r1', createdAt: NOW - DAY, lastHeartbeatAt: cutOff - 1 },
+    { id: 'never-beat', runId: 'run-never-beat', createdAt: cutOff - 5, lastHeartbeatAt: null },
+  ]);
+
+  const measures = (runId: string) => withinBudget(db, { maxQueries: 1 }, (counted) => new EfficiencyStore(plainConnection(counted)).runMeasures(runId));
+  expect(await measures('r1')).toEqual({ activeMs: 1300, waitMs: 0, heldMs: 0, tokens: 35, costUsd: 1.5 });
+  expect(await measures('missing')).toEqual({ activeMs: 0, waitMs: 0, heldMs: 0, tokens: 0, costUsd: 0 });
+  db.close();
+});

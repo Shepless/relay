@@ -6,6 +6,7 @@ export { GLOBAL_MIGRATIONS } from './migrations/global';
 export { PROJECT_MIGRATIONS } from './migrations/project';
 export { GlobalStore, openGlobalStore } from './global/store';
 export { openProjectDatabase } from './project/database';
+export { EfficiencyStore } from './project/efficiency';
 export { RevisionConflict, RoadmapStore } from './roadmap/store';
 export { RoadmapExporter } from './roadmap/export';
 export { BlobStore } from './blobs/store';

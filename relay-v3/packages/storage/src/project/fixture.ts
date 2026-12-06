@@ -1,10 +1,15 @@
 // Test-only: never imported by a program.
 import type { DatabaseSync } from 'node:sqlite';
-import { openProjectDatabase } from '../index';
+import { migratedGlobalDb } from '../global/fixture';
+import { PROJECT_MIGRATIONS } from '../index';
+import type { Migration } from '../migrations/runner';
 
-/** An in-memory, migrated `project.db`. */
-export function migratedProjectDb(): DatabaseSync {
-  return openProjectDatabase(':memory:').db;
+/**
+ * An in-memory `project.db`, migrated through `migrations` (all of them unless given). The in-memory set-up is
+ * written once, in `migratedGlobalDb`, which takes any migration list.
+ */
+export function migratedProjectDb(migrations: readonly Migration[] = PROJECT_MIGRATIONS): DatabaseSync {
+  return migratedGlobalDb(migrations);
 }
 
 /**
