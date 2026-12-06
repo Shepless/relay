@@ -1,14 +1,14 @@
 import { MAIN_TARGET, type ProductView } from '../shared/contracts/product';
 import { Activity } from './activity';
 import { diskReader, Health, pidAlive } from './health/Health';
-import { inside, profileEnv, profileRootOf } from './browser/agentBrowser';
+import { profileEnv, profileRootOf } from './browser/agentBrowser';
 import type { TaskEvent } from './orchestration/Orchestrator';
 import type { RelayActions } from './orchestration/relayActions';
 import { Upkeep } from './knowledge/Upkeep';
 import { deleteInternalChats } from './store/deleteChat';
 import { DISPATCH_TRANSITIONS, isTerminal } from './store/transitions';
 import { pruneLeftovers } from './changes/leftovers';
-import { titleFrom, titleFromSummary } from '../shared/title';
+import { titleFrom } from '../shared/title';
 import { runtimeRequests, type ChangeEvent, type StreamDelta, type RuntimeRequestName, type RuntimeResponse, type RuntimeResult } from '../shared/contracts/runtimeApi';
 import { validate } from '../shared/validate';
 import { JournalStore } from './store/JournalStore';
@@ -59,7 +59,6 @@ import { Worktrees } from './worktrees/Worktrees';
 import { ToolServer } from './mcp/ToolServer';
 import { Orchestrator } from './orchestration/Orchestrator';
 import type { ToolContext } from './orchestration/tools';
-import { workerPreamble } from './orchestration/workerPreamble';
 import { NodeGitRunner, type GitRunner } from './git/Git';
 import { GitActivity } from './git/GitActivity';
 import type { Session } from '../shared/contracts/journal';
@@ -84,6 +83,9 @@ import { toolContext, toolServerHandlers } from './wiring/tools';
 import { checkAndTell, checkFor, coreActivity, retireSliceResults, revertIfAsked, settleIfJobEnded, sliceEnded, sliceEndedWhy } from './sliceEnd';
 import { carryOnAfterLimit, carryOnWhenLimitsReset, limitStops, reachedResetAt, readUsage, readUsageWhenQuiet, rememberLimitReset } from './limitCarryOn';
 import { accounts, offered, offeredAt, takeReading } from './readings';
+import { start, copyOnlyOf, ownsChat, inOthersCopy, inOwnCopy } from './start';
+import { liftQuiet } from './restart';
+import { shutdown, freeze, close } from './stopping';
 import { isOutcome, type RuntimeDeps, type RecoveryReport, type SharedReading, type LandResult, type Handlers } from './runtimeTypes';
 
 export { checkFoundIn, commitLineOf };
@@ -207,10 +209,10 @@ export class Runtime {
   /** The Relay home this Relay is (`RuntimeDeps.relayHome`). */
   readonly relayHome: string;
   /** Whether this store is this home's (`ownStore`), once read. */
-  private storeOwned: boolean | undefined;
+  storeOwned: boolean | undefined;
   /** The store is another Relay home's (copied from it): nothing is carried on or started by itself, for the whole run. */
   othersStore = false;
-  private releaseSoon: NodeJS.Timeout | undefined;
+  releaseSoon: NodeJS.Timeout | undefined;
   readonly slices: SliceRuns;
   /** One record per roadmap slice: the only truth about where it is, and what merges approved work. */
   readonly sliceRecords: SliceRecords;
@@ -238,7 +240,7 @@ export class Runtime {
    */
   roadmapText: ((project: string) => string | undefined) | undefined;
   readonly toolServer: ToolServer;
-  private readonly carryOn: boolean;
+  readonly carryOn: boolean;
   private readonly riskRulesOf: (project: string) => RiskRules;
   readonly signedIn = new Map<string, { label: string | null; email: string | null; plan: string | null }>();
   /** What each AI tool offers, as read in another project, and when (newer than this project's own reading wins). */
@@ -257,7 +259,7 @@ export class Runtime {
   readonly projectChats: ProjectChats;
   /** The full test run and its time budget (D.6). */
   readonly fullRuns: FullRuns;
-  private fullRunTimer: NodeJS.Timeout | undefined;
+  fullRunTimer: NodeJS.Timeout | undefined;
   /** The reading of each AI tool's usage that waits for replies to stop coming (see `readUsageWhenQuiet`). */
   readonly usageSoon = new Map<string, NodeJS.Timeout>();
   readonly usageQuietMs: number;
@@ -268,14 +270,14 @@ export class Runtime {
   stopping = false;
   /** When each usage limit that stopped work was last seen to start again, by AI tool (`carryOnWhenLimitsReset`). */
   readonly limitsSeen = new Map<string, number>();
-  private limitTimer: NodeJS.Timeout | undefined;
+  limitTimer: NodeJS.Timeout | undefined;
   readonly toolNameFor: (runnerKind: string) => string | undefined;
   /** Nothing is started by Relay itself yet (`RuntimeDeps.quiet`): lifted by the owner's first message. */
   quietStart = false;
   /** A quiet start held back carrying work on and starting work by itself, until the owner writes (`liftQuiet`). */
   held = false;
   /** Looks at every project's milestones for a release to prepare (set by `start`). */
-  private releaseAll: () => void = () => undefined;
+  releaseAll: () => void = () => undefined;
   readonly gitRunner: GitRunner;
   readonly lookCopies: LookCopies;
   /** A spec's acceptance items, when the host can read them. */
@@ -418,7 +420,7 @@ export class Runtime {
     // (the owner wrote something: from here Relay starts what it needs as always, and carries on what a quiet start held)
     if (name === 'session.send' || name === 'session.start') {
       this.quietStart = false;
-      await this.liftQuiet();
+      await liftQuiet(this);
     }
     try {
       const answer = await (this.handlers[name] as (params: unknown) => unknown)(checked.value);
@@ -488,7 +490,7 @@ export class Runtime {
   }
 
   /** After a restart: questions that were still being answered are watched again, so their answers still arrive and their jobs close. */
-  private rewatchConsults(): void {
+  rewatchConsults(): void {
     for (const run of this.orchestration.listRuns().filter((candidate) => candidate.state === 'active' && candidate.objective.startsWith('A question for '))) {
       const task = this.orchestration.listTasks(run.id).find((candidate) => candidate.title.startsWith('Question from '));
       const dispatch = task ? this.orchestration.listDispatches(task.id).at(-1) : undefined;
@@ -827,8 +829,8 @@ export class Runtime {
     return { ends: 'turn', step: `${what}#${n}` };
   }
 
-  private readonly openProjects: () => string[];
-  private relaySoon: NodeJS.Timeout | undefined;
+  readonly openProjects: () => string[];
+  relaySoon: NodeJS.Timeout | undefined;
 
   /** Something changed in a project's `.relay/`: it is kept committed a moment after things settle. */
   relayTouched(): void {
@@ -1329,7 +1331,7 @@ export class Runtime {
    * At the engine's start: the questions still open of slices that are stopped, merged or back to Planned (left by a
    * version from before they were withdrawn with their slice) are withdrawn now, as a stop does.
    */
-  private withdrawStaleQuestions(): void {
+  withdrawStaleQuestions(): void {
     const seen = new Set<string>();
     for (const item of this.journal.allOpenQuestions()) {
       const specPath = this.sliceQuestions.sliceOfSession(item.sessionId);
@@ -1355,7 +1357,7 @@ export class Runtime {
    * At the engine's start: a check's consent card or a workflow's card that nothing waits on any more (its waiter
    * lived in memory, and Relay was closed) would do nothing when answered. It is withdrawn, with why.
    */
-  private withdrawOrphanCards(): void {
+  withdrawOrphanCards(): void {
     const orphans = this.journal.allOpenQuestions().filter((item) => {
       const consent = item.payload.consent as { key?: unknown; check?: unknown } | undefined;
       if (consent?.check === true) {
@@ -1369,455 +1371,23 @@ export class Runtime {
   }
 
   async start(): Promise<ReconcileReport> {
-    await this.toolServer.start();
-    // Usage limits that are no longer current are dropped: a store from before that rule kept a refusal for ever
-    this.usage.prune();
-    // Nothing half-done survives a restart (docs/how-relay-works.md, "No stale state"): a release left releasing is
-    // failed, a refresh left under way is cut short, and a failure no one is reading any more is not "being read"
-    this.releases.recover();
-    this.product.recover(Object.keys(this.projectState.all()).filter((key) => key.startsWith('refreshed:')).map((key) => key.slice('refreshed:'.length)));
-    // Chats from before chats had titles are named after what was first asked in them, once
-    for (const session of this.journal.listSessions()) {
-      if (typeof session.runner?.autoTitle !== 'string') {
-        // (what the user first asked; for a chat Relay started itself, or a helper's, what it was first told)
-        const messages = this.journal.listItems(session.id).filter((item) => item.kind === 'user_message');
-        const asked = messages.find((item) => !item.payload.source) ?? messages[0];
-        const title = typeof asked?.payload.text === 'string' ? titleFrom(asked.payload.text) : '';
-        if (title) {
-          this.journal.setRunnerInfo(session.id, { runner: { ...(session.runner ?? {}), autoTitle: title } }, true);
-        }
-      }
-      // (and who began each chat from before that was kept: the owner, when its first message was theirs)
-      const marked = this.journal.getSession(session.id) ?? session;
-      if (typeof marked.runner?.byOwner !== 'boolean') {
-        const first = this.journal.listItems(session.id).find((item) => item.kind === 'user_message');
-        if (first) {
-          this.journal.setRunnerInfo(session.id, { runner: { ...(marked.runner ?? {}), byOwner: !first.payload.source } }, true);
-        }
-      }
-      // (and chats from before they were named by their first summary are named by it, once)
-      const fresh = this.journal.getSession(session.id) ?? session;
-      // (looked at once: a chat with no summary yet is named when its first one is written, by the session manager)
-      if (!fresh.parentSessionId && typeof fresh.runner?.namedBySummary !== 'boolean') {
-        const summary = this.journal.listItems(session.id).find((item) => item.kind === 'summary');
-        const named = typeof summary?.payload.text === 'string' ? titleFromSummary(summary.payload.text) : undefined;
-        this.journal.setRunnerInfo(session.id, { runner: { ...(fresh.runner ?? {}), ...(named ? { autoTitle: named } : {}), namedBySummary: !!named } }, true);
-      }
-    }
-    const report = await this.processes.reconcile((sessionId) => !!this.journal.getSession(sessionId));
-    // What a restart carries on starts agents and runners by itself. A quiet start (RELAY_NO_PROBE=1, a throwaway
-    // copy for a screenshot) holds all of it, as it was, until the owner's first message (`liftQuiet`): its store may
-    // be a copy of the owner's, whose chats name the owner's real agent conversations (2026-11-30: a quiet copy sent
-    // "you were cut off" into them, and started a build). Held, not ended: nothing is marked cut off that was not
-    // A store copied from another Relay home (its chats, its copies and its processes are that Relay's) is held the same
-    // way, for the whole run: nothing is carried on, built, merged or released by itself here (2026-12-01)
-    this.othersStore = !this.ownStore();
-    if (this.othersStore) {
-      this.core.log.warn('runtime.store_of_another_home', { home: this.relayHome });
-      this.health.note({ kind: 'other_home_store', severity: 'warning', what: 'This project\'s store was made by another Relay (another RELAY_HOME): Relay carries on and starts nothing by itself here, and never ends, continues or removes what that Relay started.', count: 1, ids: [] }, this.now());
-    }
-    this.held = this.quietStart || this.othersStore;
-    if (this.held) {
-      this.core.log.info('runtime.held_quiet', {});
-    } else {
-      await this.carryOnAfterRestart();
-    }
-    // (jobs left open from before jobs were closed when over)
-    this.closeFinishedJobs();
-    // Slices are brought in step with what was carried on or cut off, and approved work that was never
-    // merged (the window closed first) is merged now
-    this.sliceRecords.start();
-    // (questions left open by slices that are stopped, merged or back to Planned: withdrawn, as a stop does now)
-    this.withdrawStaleQuestions();
-    this.withdrawOrphanCards();
-    // The new core's slices: each one not merged is looked at, and its next step done (again, when it was cut short)
-    if (!this.held) {
-      this.pipeline.start();
-    }
-    // A helper that fails or is cut off after its job ended, or whose job ends after it failed, is left as it is at once
-    this.core.onChange((event) => {
-      if (event.table === 'sessions' && event.sessionId) {
-        settleIfJobEnded(this, event.sessionId);
-      } else if (event.table === 'runs' && event.op === 'update' && this.orchestration.getRun(event.id)?.state !== 'active') {
-        for (const dispatch of this.orchestration.listRunDispatches(event.id)) {
-          if (dispatch.sessionId) {
-            settleIfJobEnded(this, dispatch.sessionId);
-          }
-        }
-      }
-    });
-    // Relay's own files written by a job are added the moment that job comes to rest
-    this.core.onChange((event) => {
-      if (event.table === 'sessions' || event.table === 'turns' || event.table === 'dispatches' || event.table === 'runs' || event.table === 'slices' || event.table === 'milestones') {
-        this.relaySoon ??= setTimeout(() => ((this.relaySoon = undefined), void this.keepRelayFolder().catch(() => undefined)), 3000);
-        this.relaySoon.unref?.();
-      }
-    });
-    void this.keepRelayFolder().catch(() => undefined);
-    this.milestones.start();
-    // (the new core: a baseline that is due is run, now and every hour)
-    if (!this.held) {
-      this.newCore.start();
-    }
-    // (prune old exited process rows so the table stays bounded across long-lived stores)
-    this.orchestration.pruneExitedProcesses(this.core.clock.now() - 7 * 24 * 60 * 60_000);
-    // (every project with a run record or run recipe is looked at again: it may have been started or stopped while Relay was closed)
-    const knownProjects = [
-      ...new Set([
-        ...this.openProjects(),
-        ...this.core.all<{ project: string }>('SELECT DISTINCT project FROM slices').map((row) => row.project),
-        ...this.planRows.projects(),
-      ]),
-    ];
-    void this.product.lookAgainAll(knownProjects).catch(() => undefined);
-    // The full test run is timed while the project is idle, now and then (D.6): never in a slice's way
-    const time = () => {
-      if (this.startsNothing) {
-        return;
-      }
-      for (const { project } of this.core.all<{ project: string }>('SELECT DISTINCT project FROM slices')) {
-        void this.fullRuns.consider(project).catch(() => undefined);
-      }
-    };
-    this.fullRunTimer = setInterval(time, 10 * 60_000);
-    this.fullRunTimer.unref?.();
-    // A milestone whose last slice is merged has its release prepared: looked at when a slice or plan moves, and now
-    const releases = (this.releaseAll = () => {
-      if (this.held) {
-        return;
-      }
-      const projects = new Set<string>([
-        ...this.core.all<{ project: string }>('SELECT DISTINCT project FROM slices').map((row) => row.project),
-        ...this.planRows.projects(),
-      ]);
-      for (const project of projects) {
-        void this.releases.sync(project).catch(() => undefined);
-      }
-    });
-    this.core.onChange((event) => {
-      if ((event.table === 'slices' || event.table === 'plan') && !this.stopping) {
-        clearTimeout(this.releaseSoon);
-        this.releaseSoon = setTimeout(releases, 400);
-        this.releaseSoon.unref?.();
-      }
-    });
-    releases();
-    // Pull requests Relay opened are looked at every few minutes while it runs
-    if (!this.held) {
-      this.pullRequests.start();
-    }
-    // Work a usage limit stopped is carried on when the limit starts again
-    this.limitTimer = setInterval(() => void this.carryOnWhenLimitsReset().catch(() => undefined), 60_000);
-    this.limitTimer.unref?.();
-    return report;
+    return start(this);
   }
 
-  /**
-   * The copy of the project a chat works in (`<relay home>/worktrees/<project>/<copy>`), when it works in one and no
-   * other live chat works there: a browser left to launchd inside it is then this chat's (`ProcessRegistry.closeSession`).
-   */
   copyOnlyOf(sessionId: string): string | undefined {
-    const cwd = this.journal.getSession(sessionId)?.cwd;
-    if (!cwd || !this.copiesHome || !inside(cwd, this.copiesHome)) {
-      return undefined;
-    }
-    const [project, copy] = nodePath.relative(nodePath.resolve(this.copiesHome), nodePath.resolve(cwd)).split(nodePath.sep);
-    if (!project || !copy) {
-      return undefined;
-    }
-    const folder = nodePath.join(this.copiesHome, project, copy);
-    const shared = this.journal.listSessions().some((other) => other.id !== sessionId && this.sessions.isLive(other.id) && !!other.cwd && inside(other.cwd, folder));
-    return shared ? undefined : folder;
+    return copyOnlyOf(this, sessionId);
   }
 
-  /**
-   * Whether this store is this Relay home's. Marked with the home that first opened it from this version on
-   * (`relay.home`); a store from before is this home's unless every copy it records was made outside this home's copies
-   * (a store copied from another home, as a throwaway Relay was given on 2026-12-01). Marked when it is this home's.
-   */
-  private ownStore(): boolean {
-    if (this.storeOwned !== undefined) {
-      return this.storeOwned;
-    }
-    const marked = this.projectState.get<string>('relay.home');
-    if (typeof marked === 'string') {
-      this.storeOwned = marked === this.relayHome;
-      return this.storeOwned;
-    }
-    const copies = this.core.all<{ path: string }>('SELECT path FROM worktrees').map((row) => row.path);
-    const home = this.copiesHome;
-    this.storeOwned = !home || !copies.length || copies.some((copy) => inside(copy, home));
-    if (this.storeOwned) {
-      this.projectState.set('relay.home', this.relayHome);
-    }
-    return this.storeOwned;
-  }
-
-  /** Whether a chat is this Relay home's: marked so as its runner started, else as its store is (`ownStore`). */
   ownsChat(session: Session): boolean {
-    const home = session.runner?.home;
-    return typeof home === 'string' ? home === this.relayHome : this.ownStore();
+    return ownsChat(this, session);
   }
 
-  /** Whether a folder is inside a copy this store records that was made outside this home's copies: another Relay's. */
   inOthersCopy(folder: string): boolean {
-    const home = this.copiesHome;
-    return !!home && this.core.all<{ path: string }>('SELECT path FROM worktrees').some((row) => !inside(row.path, home) && inside(folder, row.path));
+    return inOthersCopy(this, folder);
   }
 
-  /** Whether a folder is inside this project's copies: the folders its copies were made in, removed ones too. */
   inOwnCopy(folder: string): boolean {
-    const homes = new Set(this.core.all<{ path: string }>('SELECT path FROM worktrees').map((row) => nodePath.dirname(row.path)));
-    return [...homes].some((home) => !!this.copiesHome && inside(home, this.copiesHome) && inside(folder, home));
-  }
-
-  /**
-   * What was under way when Relay last stopped is carried on, or ended where it cannot be (engine start). A loop an
-   * older Relay left running is ended.
-   */
-  private async carryOnAfterRestart(): Promise<void> {
-    this.rewatchConsults();
-    // (a loop an older Relay left running is ended: slices are built by the pipeline alone)
-    const cut = this.orchestration.lastRecovery.loops;
-    for (const loopId of cut) {
-      this.orchestration.endLoop(loopId, 'interrupted', { reason: 'host_restart' });
-    }
-    if (this.carryOn) {
-      await this.continueAfterRestart(cut);
-      this.orchestrator.restartUnconfirmed(cut);
-    }
-    // Work that could not be continued has no runner any more
-    this.orchestrator.recover(cut);
-    this.orchestration.lastRecovery = { loops: [] };
-  }
-
-  /**
-   * The owner wrote in a quiet start (RELAY_NO_PROBE=1): what the start held back is done now, once, as a start
-   * does it. Work cut off by the last stop is carried on (or ended where it cannot be), approved work is merged,
-   * the new core's slices move on, a due baseline runs, releases and pull requests are looked at. Until then a
-   * throwaway copy started for a screenshot showed the copied store as it is and started no agent by itself; nothing
-   * was ended or written in its place, so the work can still be carried on.
-   */
-  private async liftQuiet(): Promise<void> {
-    // (a store of another Relay home's stays held: what it would carry on is that Relay's)
-    if (!this.held || this.stopping || this.othersStore) {
-      return;
-    }
-    this.held = false;
-    this.core.log.info('runtime.held_released', {});
-    await this.carryOnAfterRestart();
-    this.closeFinishedJobs();
-    this.sliceRecords.sync();
-    this.pipeline.start();
-    this.newCore.start();
-    this.releaseAll();
-    this.pullRequests.start();
-  }
-
-  /**
-   * Carries on after a restart that cut work off (the owner's decision of 2026-11-19): each chat that
-   * was working is continued with its memory and told to pick up where it left off; chats that were
-   * idle may be started again by mail. A loop an older Relay left running is ended and its slice shows
-   * as failed, to be tried again on the pipeline; its workers are then not continued.
-   */
-  private async continueAfterRestart(cutLoops: string[]): Promise<void> {
-    const { interrupted, closed } = this.journal.lastRecovery;
-    // (the agents that could not be picked up again: the slices they were building have failed, cut off)
-    const lost: string[] = [];
-    this.sessions.markRetired(closed);
-    const cutLoopRuns = new Set(cutLoops.map((loopId) => this.orchestration.getLoop(loopId)?.runId));
-    await Promise.all(
-      interrupted.map(async (sessionId) => {
-        const session = this.journal.getSession(sessionId);
-        if (!session || this.journal.isInternal(sessionId)) {
-          return;
-        }
-        const dispatch = this.orchestrator.currentDispatch(sessionId);
-        const task = dispatch && this.orchestration.getTask(dispatch.taskId);
-        if (task && cutLoopRuns.has(task.runId)) {
-          return;
-        }
-        // Its agent never got its task (it was cut off while starting), or the chat never got anything at all:
-        // there is nothing to carry on. A task it never got is given to it afresh (see restartUnconfirmed).
-        if (dispatch?.state === 'start_unknown' || this.journal.listTurns(sessionId).length === 0) {
-          return;
-        }
-        // Its last reply had finished, and it was waiting on the owner (a runtime-owned question card that outlives
-        // the turn): nothing was cut off. Stale ACP runner question cards (`origin !== 'runtime'`) cannot be answered
-        // while the runner is not live, so only runtime-owned open questions hold back automatic restart recovery.
-        if (this.journal.openQuestions(sessionId).some((q) => q.payload.origin === 'runtime')) {
-          return;
-        }
-        const last = this.journal.listTurns(sessionId).filter((turn) => turn.state !== 'queued').at(-1);
-        if (last && last.state !== 'interrupted' && !this.journal.listTurns(sessionId).some((turn) => turn.state === 'queued')) {
-          return;
-        }
-        // Its agent was still being started for a message of the owner's when Relay went away (a new chat's first
-        // message, or one to a chat that had been closed): no reply was cut off, so it is not told one was. It is
-        // started, and the message that waited is sent
-        if ((!last || last.state !== 'interrupted') && !dispatch && !session.parentSessionId) {
-          const resumed = await this.sessions.resume(sessionId, { preserveAutoContinues: true });
-          if (!resumed.ok) {
-            this.core.log.warn('runtime.continue_failed', { sessionId });
-            return;
-          }
-          this.sessions.continueQueue(sessionId);
-          this.core.log.info('runtime.continued', { sessionId, dispatchId: null });
-          return;
-        }
-        // A helper that is no longer on any task (it was given up, or handed to a fresh chat) has nothing
-        // of its own to carry on: telling it to would have it redo work someone else now has
-        if (session.parentSessionId && !dispatch) {
-          return;
-        }
-        // Crash-loop cap: at most 3 automatic continuations within 5 minutes. Beyond that, set the chat aside
-        // in Needs you rather than retrying a crashing session for ever.
-        const now = this.core.clock.now();
-        const prior = Array.isArray(session.runner?.autoContinues) ? (session.runner.autoContinues as unknown[]).filter((t): t is number => typeof t === 'number' && now - t < 5 * 60_000) : [];
-        if (prior.length >= 3) {
-          this.journal.upsertItem({
-            sessionId,
-            kind: 'notice',
-            payload: {
-              noticeKind: 'crash_loop',
-              text: 'This chat was cut off 3 times in 5 minutes, so Relay paused it instead of retrying again. Send a message or click Resume when you want it to carry on.',
-            },
-          });
-          this.core.log.warn('runtime.continue_capped', { sessionId, recent: prior.length });
-          lost.push(sessionId);
-          return;
-        }
-        this.journal.setRunnerInfo(sessionId, { runner: { ...(session.runner ?? {}), autoContinues: [...prior, now] } });
-        // Inspect the interrupted turn's tool calls so the resumed agent knows which step was cut off (e.g. a
-        // migration or docker compose up) and verifies whether it already took effect before repeating it.
-        // JournalStore.recover() transitions interrupted pending/running/in_progress tool calls to `state: 'stopped'`.
-        const lastItems = last ? this.journal.listItems(sessionId).filter((item) => item.turnId === last.id) : [];
-        const hadOutput = lastItems.some((item) => item.kind !== 'user_message' && item.kind !== 'notice');
-        const toolCalls = lastItems.filter((item) => item.kind === 'tool_call');
-        const inFlight = toolCalls.filter(
-          (item) =>
-            item.payload.state === 'stopped' ||
-            item.payload.state === 'running' ||
-            item.payload.state === 'pending' ||
-            item.payload.state === 'in_progress',
-        );
-        const notedCalls = inFlight.slice(-5).map((item) => {
-          const rawTool =
-            typeof item.payload.tool === 'string' && item.payload.tool.trim()
-              ? item.payload.tool.trim()
-              : typeof item.payload.name === 'string' && item.payload.name.trim()
-                ? item.payload.name.trim()
-                : '';
-          const detail =
-            typeof item.payload.title === 'string' && item.payload.title.trim()
-              ? item.payload.title.trim().slice(0, 120)
-              : typeof item.payload.command === 'string' && item.payload.command.trim()
-                ? item.payload.command.trim().slice(0, 120)
-                : '';
-          if (rawTool && detail && detail !== rawTool) {
-            return `${rawTool} (${detail})`;
-          }
-          return rawTool || detail || 'tool';
-        });
-        const cutOffDetail = notedCalls.length
-          ? `Steps that were in flight when Relay stopped: ${notedCalls.join('; ')}. Verify whether they already took effect before repeating them (for example, do not run a migration or docker compose up a second time if it already ran).`
-          : !hadOutput
-            ? 'Your previous turn stopped before any reply or tool call ran, so it is safe to proceed cleanly from the last message.'
-            : '';
-        const resumed = await this.sessions.resume(sessionId, { preserveAutoContinues: true });
-        if (!resumed.ok) {
-          this.core.log.warn('runtime.continue_failed', { sessionId });
-          lost.push(sessionId);
-          return;
-        }
-        this.journal.upsertItem({ sessionId, kind: 'notice', payload: { noticeKind: 'continued_after_restart' } });
-        // Its conversation could not be picked up (its tool started it afresh): it remembers nothing, so it is given
-        // its task again, as it was first given (`workerPreamble`), with what to check before it changes anything.
-        // Told only "carry on", it had to piece its task together from the inbox and git (2026-11-30)
-        const run = dispatch && task && this.sessions.startedFresh(sessionId) ? this.orchestration.getRun(task.runId) : undefined;
-        const ends = task ? this.orchestrator.coreStep(task.id)?.ends : undefined;
-        this.sessions.send(sessionId, {
-          source: 'system',
-          from: 'Relay',
-          text: run && dispatch && task
-            ? [
-                '[restart] You were cut off',
-                '',
-                'Relay was restarted while you were working, and your earlier conversation could not be picked up again, so you do not remember it. Here is the task you were given. What you had already done is still in the files (they are as you left them): check it first (git status, git diff), then carry on from there. Do not start again from the beginning.',
-                ...(cutOffDetail ? ['', cutOffDetail] : []),
-                '',
-                workerPreamble({ run, task, dispatch, coordinator: this.journal.getSession(run.coordinatorSessionId)?.agentName ?? 'Lead', followUp: false, ends }),
-              ].join('\n')
-            : [
-                '[restart] You were cut off',
-                ...(dispatch && task ? [`run: ${task.runId}`, `task: ${task.id}`, `dispatch: ${dispatch.id}`] : []),
-                '',
-                'Relay was restarted while you were working, so your last reply was cut off part-way. Check what you had already done (the files are as you left them), then carry on from there. Do not start again from the beginning.',
-                ...(cutOffDetail ? ['', cutOffDetail] : []),
-                // (a step of the new core's pipeline ends as it was told at first: with its reply, or its one verdict)
-                ...(dispatch && task ? [ends === 'turn' ? 'When you are done, simply end your reply: there is nothing you have to report.' : ends === 'verdict' ? 'End with ONE call of the `verdict` tool, then end your reply.' : `When you are done, report with report_done (task "${task.id}", dispatch "${dispatch.id}"), exactly once.`] : []),
-              ].join('\n'),
-        });
-        this.sessions.continueQueue(sessionId);
-        this.core.log.info('runtime.continued', { sessionId, dispatchId: dispatch?.id ?? null });
-      }),
-    );
-    // A chat that was resting while its helpers worked was closed by the restart. Its helpers carry
-    // on, so it is started again now, to be there when they report: a chat in charge of running
-    // work must not read as closed. (If it cannot be started, their report still starts it later.)
-    const cut = new Set(cutLoops);
-    const inCharge = new Set(
-      this.orchestration
-        .listRuns()
-        .filter((run) => run.state === 'active')
-        // (a slice of the new core is followed by its pipeline, not by its chat: nobody reports to that chat, so it is
-        // not started for it. Starting it held the whole start back by 20 seconds after a crash, 2026-11-29)
-        .filter((run) => !this.pipeline.ownsRun(run.id))
-        .filter((run) => this.activity.busy(run.id, cut))
-        .map((run) => run.coordinatorSessionId),
-    );
-    await Promise.all(
-      closed
-        .filter((sessionId) => inCharge.has(sessionId) && !this.sessions.isLive(sessionId) && !this.journal.isInternal(sessionId))
-        .map(async (sessionId) => {
-          const resumed = await this.sessions.resume(sessionId);
-          this.core.log[resumed.ok ? 'info' : 'warn'](resumed.ok ? 'runtime.woken_for_helpers' : 'runtime.wake_failed', { sessionId });
-          if (!resumed.ok) {
-            lost.push(sessionId);
-          }
-        }),
-    );
-    await this.cutOffSlices(lost);
-  }
-
-  /**
-   * A slice whose build had an agent that could not be picked up again after a restart has failed, cut off: its job is
-   * stopped where it stands (its work stays in its copy) and its record says so, so it is never left stuck as "being
-   * built". Its next build carries on in that copy; the first is started by Relay itself (PlanService).
-   */
-  private async cutOffSlices(lost: string[]): Promise<void> {
-    const runs = new Set<string>();
-    for (const sessionId of lost) {
-      const dispatch = this.orchestrator.currentDispatch(sessionId);
-      const runId = (dispatch && this.orchestration.getTask(dispatch.taskId)?.runId) ?? this.orchestration.listRuns().find((run) => run.coordinatorSessionId === sessionId && run.state === 'active')?.id;
-      if (runId) {
-        runs.add(runId);
-      }
-    }
-    for (const runId of runs) {
-      const run = this.orchestration.getRun(runId);
-      const record = run?.specPath ? this.sliceRecords.forRun(runId) : undefined;
-      if (!run || run.state !== 'active' || !record) {
-        continue;
-      }
-      // (a slice of the new core is not cut off: its pipeline gives the step to an agent again)
-      if (this.pipeline.ownsRun(runId)) {
-        continue;
-      }
-      this.sliceRecords.cutOff(record.project, record.specPath, runId);
-      await this.orchestrator.stopRun(runId);
-      this.core.log.warn('slice.cut_off', { runId, specPath: record.specPath });
-    }
+    return inOwnCopy(this, folder);
   }
 
   /** Where the agent tools are served, and the secret for it. For the MCP server processes only. */
@@ -1825,40 +1395,12 @@ export class Runtime {
     return { url: this.toolServer.url, token: this.toolServer.token };
   }
 
-  /** Closes every live session and its processes, then the store. */
   async shutdown(): Promise<void> {
-    await this.freeze();
-    this.close();
+    return shutdown(this);
   }
 
-  /**
-   * Everything under way is left exactly as it stands, as on quitting (the next start carries it on), with the store
-   * still open: what quitting does, and what a project being removed from Relay does before its copies go.
-   */
   async freeze(): Promise<void> {
-    this.stopping = true;
-    this.refresh.stop();
-    this.usageSoon.forEach((timer) => clearTimeout(timer));
-    this.usageSoon.clear();
-    this.upkeep.stop();
-    this.sliceRecords.stop();
-    this.pipeline.stop();
-    this.newCore.stop();
-    clearTimeout(this.relaySoon);
-    clearInterval(this.fullRunTimer);
-    clearInterval(this.limitTimer);
-    clearTimeout(this.releaseSoon);
-    this.pullRequests.stop();
-    this.milestones.stop();
-    this.toolServer.stop();
-    // Work under way is not ended, it is left exactly as it stands: the loops and workflows stop
-    // driving, the runners are ended without a word written, and the next start carries everything
-    // on as it does after a crash. Nothing here may read as "the user stopped it" or "it failed".
-    this.checks.cancelWaiting();
-    this.commands.abortAll?.();
-    await this.sessions.freezeAll();
-    // (what the procedures were in the middle of gets a moment to notice and step back)
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    return freeze(this);
   }
 
   get schemaVersion(): number {
@@ -1866,22 +1408,6 @@ export class Runtime {
   }
 
   close(): void {
-    this.stopping = true;
-    this.processes.stop();
-    this.refresh.stop();
-    this.usageSoon.forEach((timer) => clearTimeout(timer));
-    this.usageSoon.clear();
-    this.upkeep.stop();
-    this.sliceRecords.stop();
-    this.pipeline.stop();
-    this.newCore.stop();
-    clearTimeout(this.relaySoon);
-    clearInterval(this.fullRunTimer);
-    clearInterval(this.limitTimer);
-    clearTimeout(this.releaseSoon);
-    this.pullRequests.stop();
-    this.milestones.stop();
-    this.toolServer.stop();
-    this.core.close();
+    close(this);
   }
 }

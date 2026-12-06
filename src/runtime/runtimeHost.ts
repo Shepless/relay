@@ -42,8 +42,9 @@ import type { TaskEvent } from './orchestration/Orchestrator';
 import type { RelayActions } from './orchestration/relayActions';
 import type { ToolContext } from './orchestration/tools';
 import type { SliceRecord, SliceState, SliceView } from '../shared/contracts/slices';
+import type { PlanRows } from './plan/PlanRows';
 
-/** The members of `Runtime` its request groups (`requests/`) and its constructor's wiring (`wiring/`) reach. */
+/** The members of `Runtime` its request groups (`requests/`), its constructor's wiring (`wiring/`), its start, restart and stopping reach. */
 export interface RuntimeHost {
   readonly journal: JournalStore;
   readonly orchestration: OrchestrationStore;
@@ -58,7 +59,7 @@ export interface RuntimeHost {
   readonly lookCopies: LookCopies;
   readonly trials: Map<string, { command: string; args: string[]; env?: Record<string, string> }>;
   readonly quietStart: boolean;
-  readonly othersStore: boolean;
+  othersStore: boolean;
   readonly slices: SliceRuns;
   readonly fullRuns: FullRuns;
   readonly sliceRecords: SliceRecords;
@@ -95,7 +96,7 @@ export interface RuntimeHost {
   readonly signedIn: Map<string, { label: string | null; email: string | null; plan: string | null }>;
   readonly streamListeners: Set<(delta: StreamDelta) => void>;
   readonly headsUpListeners: Set<(input: { sessionId: string; app: string; text: string }) => void>;
-  readonly held: boolean;
+  held: boolean;
   milestoneMerges: number;
   readonly startsNothing: boolean;
   request<K extends RuntimeRequestName>(name: K, params: unknown): Promise<RuntimeResponse<K>>;
@@ -134,11 +135,27 @@ export interface RuntimeHost {
   checkAndTell(run: Run, cwd: string, caller: string, project: string | undefined, about?: string, then?: () => void): void;
   readonly acceptanceItems: NonNullable<RuntimeDeps['acceptance']>['items'] | undefined;
   readonly resultsRetired: Set<string>;
-  readonly stopping: boolean;
+  stopping: boolean;
   readonly usageSoon: Map<string, NodeJS.Timeout>;
   readonly usageQuietMs: number;
   readonly limitsSeen: Map<string, number>;
   readonly toolNameFor: (runnerKind: string) => string | undefined;
   readonly offeredElsewhere: Map<string, { options: unknown[]; at: number }>;
   working(): number;
+  readonly carryOn: boolean;
+  readonly openProjects: () => string[];
+  readonly planRows: PlanRows;
+  storeOwned: boolean | undefined;
+  releaseSoon: NodeJS.Timeout | undefined;
+  fullRunTimer: NodeJS.Timeout | undefined;
+  limitTimer: NodeJS.Timeout | undefined;
+  relaySoon: NodeJS.Timeout | undefined;
+  releaseAll: () => void;
+  rewatchConsults(): void;
+  withdrawStaleQuestions(): void;
+  withdrawOrphanCards(): void;
+  keepRelayFolder(): Promise<void>;
+  carryOnWhenLimitsReset(): Promise<void>;
+  freeze(): Promise<void>;
+  close(): void;
 }
