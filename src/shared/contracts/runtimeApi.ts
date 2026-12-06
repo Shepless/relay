@@ -66,6 +66,8 @@ export const changeEventSchema = z.object({
   runId: z.string().optional(),
   /** For an item: its kind, so that what does not show a reply's text is not made again at every word of it. */
   kind: z.string().optional(),
+  /** For a question: written already answered by Relay itself (a permission it allowed or refused), which no plan or dashboard shows. */
+  settled: z.literal('auto').optional(),
 });
 export type ChangeEvent = z.infer<typeof changeEventSchema>;
 

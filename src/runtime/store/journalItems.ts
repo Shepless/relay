@@ -68,6 +68,10 @@ export function upsertItem(
     const now = host.core.clock.now();
     const itemId = input.itemId ?? host.core.ids.next();
     const existing = host.getItem(input.sessionId, itemId);
+    // (a permission Relay settled by itself is written already answered: said on the notice, so the views that never
+    // show one are not made again for it. A question that was open and is now answered, even by Relay, is not one)
+    const merged = input.mode === 'merge' && existing ? { ...existing.payload, ...input.payload } : input.payload;
+    const settled = input.kind === 'question' && merged.automatic === true && merged.state === 'answered' && existing?.payload.state !== 'open' ? { settled: 'auto' as const } : {};
     if (!existing) {
       const next = host.core.get<{ n: number }>('SELECT COALESCE(MAX(ordinal), 0) + 1 AS n FROM items WHERE session_id = ?', input.sessionId) as { n: number };
       host.core.run(
@@ -87,7 +91,7 @@ export function upsertItem(
       if (input.kind === 'user_message' && typeof input.payload.text === 'string') {
         host.core.run('UPDATE sessions SET first_line = ?, first_at = ? WHERE id = ? AND first_at IS NULL', input.payload.text.trim().slice(0, FIRST_LINE_CHARS), now, input.sessionId);
       }
-      host.core.emit({ table: 'items', op: 'insert', id: itemId, sessionId: input.sessionId, kind: input.kind });
+      host.core.emit({ table: 'items', op: 'insert', id: itemId, sessionId: input.sessionId, kind: input.kind, ...settled });
       return ok(host.getItem(input.sessionId, itemId) as Item);
     }
     if (existing.kind !== input.kind) {
@@ -105,7 +109,7 @@ export function upsertItem(
       input.sessionId,
       itemId,
     );
-    host.core.emit({ table: 'items', op: 'update', id: itemId, sessionId: input.sessionId, kind: input.kind });
+    host.core.emit({ table: 'items', op: 'update', id: itemId, sessionId: input.sessionId, kind: input.kind, ...settled });
     return ok(host.getItem(input.sessionId, itemId) as Item);
   });
 }

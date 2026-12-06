@@ -11,7 +11,7 @@ export interface ViewDef<T = unknown> {
   /** The store tables it is read from: made again when one of them changes. */
   tables?: 'all' | readonly StoreTable[];
   /** A change of one of its tables that it does not show (a word more of a reply's text): not made again for it. */
-  unless?(event: Pick<ChangeEvent, 'table' | 'op' | 'kind'>): boolean;
+  unless?(event: Pick<ChangeEvent, 'table' | 'op' | 'kind' | 'settled'>): boolean;
   /** What else it is made from (the plan files, the agents, the AI tools…): made again when told one changed. */
   topics?: readonly string[];
   /** Made again at most this often, however fast changes come. 100 ms when not said. */
@@ -190,7 +190,7 @@ export class ViewHub {
   }
 
   /** A store change: each view read from that table is made again soon. */
-  changed(event: Pick<ChangeEvent, 'table'> & Partial<Pick<ChangeEvent, 'op' | 'kind'>>): void {
+  changed(event: Pick<ChangeEvent, 'table'> & Partial<Pick<ChangeEvent, 'op' | 'kind' | 'settled'>>): void {
     for (const [name, view] of this.live) {
       const tables = view.def.tables;
       if ((tables === 'all' || tables?.includes(event.table)) && !view.def.unless?.({ op: 'update', ...event })) {

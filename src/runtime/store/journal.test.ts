@@ -92,6 +92,23 @@ suite('Journal', () => {
     assert.deepEqual(['left', 'under'].map((id) => journal.getItem(session.id, id)?.payload.state), ['stopped', 'stopped']);
   });
 
+  test('a question written already answered by Relay is said on its notice as settled by itself; one asked, or open and then answered (even by Relay), is not', () => {
+    const { journal } = runtime;
+    const session = journal.createSession({ agentName: 'Coder', runnerKind: 'fake' });
+    const heard: Array<[string, string | undefined]> = [];
+    runtime.core.onChange((event) => (event.table === 'items' ? heard.push([event.op, event.settled]) : undefined));
+    journal.upsertItem({ sessionId: session.id, itemId: 'p', kind: 'question', payload: { questionKind: 'permission', state: 'answered', answer: 'allow', automatic: true } });
+    journal.upsertItem({ sessionId: session.id, itemId: 'q', kind: 'question', payload: { questionKind: 'choice', state: 'open' } });
+    // (as the pipeline answers an owner's question it no longer waits for)
+    journal.upsertItem({ sessionId: session.id, itemId: 'q', kind: 'question', mode: 'merge', payload: { state: 'answered', answer: 'merge', automatic: true } });
+    assert.deepEqual(heard, [
+      ['insert', 'auto'],
+      ['insert', undefined],
+      ['update', undefined],
+    ]);
+    assert.equal(journal.getItem(session.id, 'p')?.payload.automatic, true, 'the stored item is as it was written');
+  });
+
   test('the same item id in two sessions is two items', () => {
     const { journal } = runtime;
     const a = journal.createSession({ agentName: 'A', runnerKind: 'fake' });

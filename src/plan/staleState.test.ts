@@ -33,8 +33,11 @@ suite('Nothing kept past what overtakes it (stale audit, finding 16)', () => {
     assert.ok(builds >= 0);
   });
 
-  test('how full an agent\'s memory is, said many times a turn, makes neither the plan nor the Dashboard again; a chat\'s other changes do', async () => {
-    // (a rebuild waits on a timer: the test holds each one and fires it itself, then waits until both views are made again)
+  /**
+   * The plan and the Dashboard, both watched, with each rebuild's timer held: `heard` tells both views of changes and
+   * says whether either is even waiting to be made again; `rebuilt` fires what is held and waits until both are made.
+   */
+  async function planAndDashboard() {
     const built: string[] = [];
     let made = (): void => undefined;
     const make = (name: string) => (built.push(name), made(), { n: built.length });
@@ -43,30 +46,58 @@ suite('Nothing kept past what overtakes it (stale audit, finding 16)', () => {
     const real = globalThis.setTimeout;
     const held: Array<() => void> = [];
     globalThis.setTimeout = ((fn: () => void) => (held.push(fn), {})) as unknown as typeof setTimeout;
+    // (each view is sent to its watcher once its first build has ended)
+    const sent: Array<Promise<void>> = [];
+    const stops = ['plan', 'dashboard'].map((name) => {
+      let ended = (): void => undefined;
+      sent.push(new Promise((resolve) => (ended = resolve)));
+      return views.watch(name, () => ended());
+    });
+    await Promise.all(sent);
+    assert.deepEqual(built.sort(), ['dashboard', 'plan']);
+    built.length = 0;
+    return {
+      heard: (...events: Array<Parameters<typeof views.changed>[0]>): boolean => (events.forEach((event) => views.changed(event)), held.length > 0 || built.length > 0),
+      rebuilt: async (): Promise<string[]> => {
+        const both = new Promise<void>((resolve) => (made = () => (built.length === 2 ? resolve() : undefined)));
+        held.splice(0).forEach((fire) => fire());
+        await both;
+        // (and until both builds have ended: a change heard while one is made waits for it)
+        await new Promise((resolve) => setImmediate(resolve));
+        const names = [...built].sort();
+        built.length = 0;
+        return names;
+      },
+      dispose: () => {
+        stops.forEach((stop) => stop());
+        globalThis.setTimeout = real;
+        views.dispose();
+      },
+    };
+  }
+
+  test('how full an agent\'s memory is, said many times a turn, makes neither the plan nor the Dashboard again; a chat\'s other changes do', async () => {
+    const views = await planAndDashboard();
     try {
-      // (each view is sent to its watcher once its first build has ended)
-      const sent: Array<Promise<void>> = [];
-      const stops = ['plan', 'dashboard'].map((name) => {
-        let ended = (): void => undefined;
-        sent.push(new Promise((resolve) => (ended = resolve)));
-        return views.watch(name, () => ended());
-      });
-      await Promise.all(sent);
-      assert.deepEqual(built.sort(), ['dashboard', 'plan']);
-      built.length = 0;
-      for (let i = 0; i < 5; i++) {
-        views.changed({ table: 'sessions', op: 'update', kind: 'context' });
-      }
-      assert.equal(held.length, 0, 'no rebuild is even waiting');
-      assert.deepEqual(built, [], 'only its memory: nothing made again');
-      views.changed({ table: 'sessions', op: 'update' });
-      const both = new Promise<void>((resolve) => (made = () => (built.length === 2 ? resolve() : undefined)));
-      held.splice(0).forEach((fire) => fire());
-      await both;
-      assert.deepEqual(built.sort(), ['dashboard', 'plan'], 'any other change of a chat: both made again');
-      stops.forEach((stop) => stop());
+      const context = { table: 'sessions', op: 'update', kind: 'context' } as const;
+      assert.equal(views.heard(context, context, context, context, context), false, 'only its memory: nothing made again, nothing even waiting');
+      views.heard({ table: 'sessions', op: 'update' });
+      assert.deepEqual(await views.rebuilt(), ['dashboard', 'plan'], 'any other change of a chat: both made again');
     } finally {
-      globalThis.setTimeout = real;
+      views.dispose();
+    }
+  });
+
+  test('a permission Relay settled by itself makes neither the plan nor the Dashboard again; a question that is asked or answered does', async () => {
+    const views = await planAndDashboard();
+    try {
+      const allowed = { table: 'items', op: 'insert', kind: 'question', settled: 'auto' } as const;
+      assert.equal(views.heard(allowed, allowed, { ...allowed, op: 'update' }), false, 'settled by Relay: nothing made again');
+      views.heard({ table: 'items', op: 'insert', kind: 'question' });
+      assert.deepEqual(await views.rebuilt(), ['dashboard', 'plan'], 'a question asked: both made again');
+      views.heard({ table: 'items', op: 'update', kind: 'question' });
+      assert.deepEqual(await views.rebuilt(), ['dashboard', 'plan'], 'an open question answered: both made again');
+    } finally {
       views.dispose();
     }
   });
