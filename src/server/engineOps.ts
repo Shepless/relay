@@ -37,13 +37,17 @@ export function findFallbackEngineId(sup: EngineSupervisorHost): string | null {
 export function health(sup: EngineSupervisorHost) {
   const listed = sup.opts.withRelayHome(() => listProjects());
   const enginesUp = [...sup.engines.values()].filter((e) => e.up).length;
-  const enginesReady =
-    !sup.opts.spawnEngines ||
-    listed.length === 0 ||
-    listed.every((entry) => {
-      const eng = sup.engines.get(entry.id);
-      return Boolean(eng && eng.up && eng.problem === null);
-    });
+  // One project's fault is not the server's: ok while at least one listed engine is up
+  // (a release that breaks every engine still fails health and is rolled back). Known and
+  // accepted: a release that breaks only one project of several is not rolled back by
+  // health alone; that project shows its problem on its own screen and in projectsUnwell.
+  const projectsUnwell = sup.opts.spawnEngines
+    ? listed.flatMap((entry) => {
+        const eng = sup.engines.get(entry.id);
+        return eng && eng.up && eng.problem === null ? [] : [{ id: entry.id, problem: eng?.problem ?? 'Its engine is not up yet.' }];
+      })
+    : [];
+  const enginesReady = !sup.opts.spawnEngines || listed.length === 0 || projectsUnwell.length < listed.length;
   const freeDisk = freeDiskBytes(sup.opts.homeDir);
   let totalDisk: number | null = null;
   try {
@@ -71,6 +75,7 @@ export function health(sup: EngineSupervisorHost) {
     version: sup.opts.version,
     uptimeSec: Math.floor((Date.now() - sup.opts.startedAt) / 1000),
     projects: listed.length,
+    projectsUnwell,
     enginesUp,
     clients: sup.opts.hooks.clientCount(),
     freeDiskBytes: freeDisk,

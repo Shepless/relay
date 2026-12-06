@@ -116,22 +116,29 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
     }
   });
 
-  test('/api/health returns 503 { ok: false } when spawned project engines are not ready and 200 { ok: true } once ready', async () => {
+  test('/api/health is not ok while no project engine is up, and stays ok with one project unwell beside one up', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-srv-health-'));
     const relayHome = path.join(tmp, 'home');
     const projRoot = path.join(tmp, 'proj-h');
+    const brokenRoot = path.join(tmp, 'proj-broken');
     fs.mkdirSync(relayHome, { recursive: true });
     fs.mkdirSync(projRoot, { recursive: true });
+    fs.mkdirSync(brokenRoot, { recursive: true });
     fs.writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({ version: '2.1.11' }));
 
-    const delayedEngine = path.join(tmp, 'delayed-engine.js');
+    // A project folder ending in "broken" reports a failed engine; any other comes up after 250 ms.
+    const fakeEngine = path.join(tmp, 'fake-engine.js');
     fs.writeFileSync(
-      delayedEngine,
+      fakeEngine,
       [
         'process.on("message", (msg) => {',
         '  if (msg && msg.type === "quit") process.exit(0);',
         '});',
-        'setTimeout(() => process.send && process.send({ type: "engine", state: "ready" }), 250);',
+        'if (String(process.env.RELAY_APP_PROJECT || "").endsWith("broken")) {',
+        '  process.send && process.send({ type: "engine", state: "failed", message: "disk full" });',
+        '} else {',
+        '  setTimeout(() => process.send && process.send({ type: "engine", state: "ready" }), 250);',
+        '}',
       ].join('\n'),
     );
 
@@ -139,33 +146,46 @@ suite('Phase 2 & 3 — Registry Updater Sidecar, Web Push, Registry Release Reci
       host: '127.0.0.1',
       port: 0,
       installRoot: tmp,
-      engineEntry: delayedEngine,
+      engineEntry: fakeEngine,
       relayHome,
       spawnEngines: true,
       log: () => undefined,
     });
+    type Health = { ok: boolean; projectsUnwell: { id: string; problem: string }[] };
+    const check = async () => {
+      const res = await httpReq(`http://127.0.0.1:${srv.port}/api/health`);
+      return { status: res.status, body: JSON.parse(res.body) as Health };
+    };
+    const waitFor = async (done: (h: { status: number; body: Health }) => boolean) => {
+      const deadline = Date.now() + 4000;
+      let last = await check();
+      while (!done(last) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 40));
+        last = await check();
+      }
+      return last;
+    };
     try {
-      // 0 projects -> healthy 200
-      const zero = await httpReq(`http://127.0.0.1:${srv.port}/api/health`);
-      assert.equal(zero.status, 200);
-      assert.equal((JSON.parse(zero.body) as { ok: boolean }).ok, true);
+      // No projects -> healthy
+      assert.equal((await check()).status, 200);
 
-      // Register a project -> engine not ready yet -> 503 { ok: false }
+      // One project listed, its engine not up yet -> 503, not ok
       const added = srv.addProjectFolder(projRoot);
       assert.equal(added.ok, true);
-      const starting = await httpReq(`http://127.0.0.1:${srv.port}/api/health`);
+      const starting = await check();
       assert.equal(starting.status, 503);
-      assert.equal((JSON.parse(starting.body) as { ok: boolean }).ok, false);
+      assert.equal(starting.body.ok, false);
 
-      // Wait for engine to report ready -> 200 { ok: true }
-      const deadline = Date.now() + 4000;
-      let status = 503;
-      while (status !== 200 && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 40));
-        const res = await httpReq(`http://127.0.0.1:${srv.port}/api/health`);
-        status = res.status;
-      }
-      assert.equal(status, 200);
+      // Its engine comes up -> healthy
+      assert.equal((await waitFor((h) => h.status === 200)).status, 200);
+
+      // A second project fails -> still healthy, and the failed one is named with its problem
+      const broken = srv.addProjectFolder(brokenRoot);
+      assert.ok(broken.ok);
+      const mixed = await waitFor((h) => h.body.projectsUnwell.some((one) => one.problem.includes('disk full')));
+      assert.equal(mixed.status, 200);
+      assert.equal(mixed.body.ok, true);
+      assert.deepEqual(mixed.body.projectsUnwell, [{ id: broken.entry.id, problem: 'It stopped with: disk full.' }]);
     } finally {
       await srv.close();
       fs.rmSync(tmp, { recursive: true, force: true });
