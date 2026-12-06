@@ -1,30 +1,27 @@
 import { milestoneProgress, milestoneStanding as standingForAll } from '../shared/needs';
 import { planProgress, planStatusText } from '../shared/planStatus';
 import { gitText } from '../runtime/git/Git';
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Runtime } from '../runtime/Runtime';
 import { riskOf } from '../runtime/review/risk';
 import type { Plan } from '../shared/contracts/plan';
 import { listRunReceipts } from '../roadmap/Receipts';
-import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, slicePlanFormat, sliceSteps, tickSliceChecklistItem, withoutMilestone, withoutSliceLine } from '../roadmap/Roadmap';
+import { findSlice, gitIsAncestorOfMain, lanesOverlap, loadWorkspaceRoadmap, milestoneStanding, slicePlanFormat, sliceSteps, tickSliceChecklistItem } from '../roadmap/Roadmap';
 import { sliceLinks } from '../roadmap/SliceSpec';
-import { ensureSideRequests, saveMilestoneFiles, saveSliceFiles } from '../roadmap/RoadmapEdit';
 import { planFiles } from '../roadmap/PlanFiles';
 import { planStore, type MoveResult, type PlanStoreLog } from './PlanStore';
 import { projectRiskRules } from './runtimeDeps';
 import { contextOnly } from './views';
-import type { MilestoneInput, SliceInput } from '../runtime/orchestration/relayActions';
 import { hadLastWord } from '../roadmap/Finished';
 import { OFFER_KEY } from '../runtime/checks/FullRuns';
-import { resolveProjectCheck, withCheckCommand } from '../runtime/checks/projectCheck';
 import { SIDE_REQUESTS, sliceLine } from '../shared/contracts/slices';
 import { waitsToBuild } from '../shared/core';
 import { tasksDone } from '../shared/tasks';
 import { recordPath, recordsInProject, recordsRoot } from '../runtime/records';
 import { BASELINE_FIX, recordsShown, type PlanEnv, type PlanHost } from './planTypes';
 import { productActs } from './planProduct';
-import { planScopeLines, sliceScopeWarnings } from './sliceScope';
+import { buildActs, planQueue } from './planBuild';
+import { editActs } from './planEdit';
 
 export { BASELINE_FIX, RUN_NOT_ALLOWED, type PlanEnv } from './planTypes';
 export { SLICE_FILES_MAX, planScopeLines, sliceScopeWarnings } from './sliceScope';
@@ -57,26 +54,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
     return { active, roadmap: loadWorkspaceRoadmap(root, { activeSpecs: new Set(active.map((entry) => entry.specPath.replace(/\\/g, '/'))), receipts: listRunReceipts(root), isAncestorOfMain: gitIsAncestorOfMain(root, () => changed()), merged, unfinished }) };
   };
 
-  // What stops a slice or a milestone from being deleted now: one rule, asked by the delete itself and by Lead before
-  // it puts up its card. Being worked on: its record, or a job of its still at work (one that failed while its chat
-  // still works, or one just starting)
-  const sliceBusy = (root: string, specPath: string) => ['building', 'checking', 'reviewing', 'awaiting', 'merging'].includes(runtime.sliceRecords.get(root, specPath)?.state ?? '') || runtime.activeSpecs().some((entry) => entry.specPath.replace(/\\/g, '/') === specPath);
-  const deleteSliceProblem = (specPath: string): string | null => {
-    const root = rootOf();
-    if (!root || !findSlice(load(root).roadmap, specPath)) {
-      return 'That slice is no longer in the roadmap.';
-    }
-    return sliceBusy(root, specPath) ? 'It is being worked on. Stop its chat first, then delete it.' : null;
-  };
-  const deleteMilestoneProblem = (id: string): string | null => {
-    const root = rootOf();
-    const milestone = root ? load(root).roadmap.milestones.find((candidate) => candidate.id === id) : undefined;
-    if (!root || !milestone) {
-      return 'That milestone is no longer in the roadmap.';
-    }
-    return milestone.slices.some((slice) => sliceBusy(root, slice.specPath)) ? 'One of its slices is being worked on. Stop its chat first, then delete the milestone.' : null;
-  };
-
   // (set further down, once what settles a finished slice is defined)
   let settleLater: () => void = () => undefined;
   let gitLater: () => Promise<void> = async () => undefined;
@@ -88,14 +65,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
   // (`baselines`: a project that can now be built starts the slices that waited for that; `slices`: pure slice transitions drain/settle too)
   env.onDispose(runtime.onChange((event) => (event.table === 'runs' || event.table === 'loops' || event.table === 'baselines' || event.table === 'slices') && touched()));
 
-  // Build when ready (the owner, 2026-11-27): the slices the owner asked to build, in the order asked, each started by
-  // itself as soon as it can be (what it needs is in, there is a free build slot, nothing under way shares its files)
-  const QUEUE = 'relay.plan.queue';
-  let queue = env.state.get<string[]>(QUEUE) ?? [];
-  const setQueue = (next: string[]) => {
-    queue = next;
-    env.state.set(QUEUE, next);
-  };
+  const queueKept = planQueue(env);
   let drainLater: () => void = () => undefined;
 
   // Which chat is planning what ('' is the roadmap itself). Kept until that chat stops working.
@@ -317,7 +287,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
                   : waitsFor.length
                     ? `Plan · waits for ${waitsFor.join(', ')}`
                     : // (asked to be built, and held only because the project cannot be built yet: said on its own line, never as a failure)
-                      queue.includes(slice.specPath) && held(slice.specPath)
+                      queueKept.queue.includes(slice.specPath) && held(slice.specPath)
                       ? `Plan · ${held(slice.specPath)}`
                     : !slice.spec
                       ? 'Plan · its spec is not written yet'
@@ -359,7 +329,7 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
                 report: report?.file ? { path: path.relative(root, report.file).replace(/\\/g, '/'), date: report.date, verdict: report.verdict, tries: report.rounds } : null,
                 noTests: !!report && report.checkPassed === undefined,
                 runId: running?.runId ?? null,
-                queued: queue.includes(slice.specPath),
+                queued: queueKept.queue.includes(slice.specPath),
                 copyRunId: running?.runId ?? null,
                 sessionId: running?.sessionId ?? null,
                 chatId: running?.sessionId ?? ((runId) => {
@@ -375,16 +345,35 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
           return { ...made, done: milestoneProgress(made).done, status: stands.word, tone: ({ done: 'done', work: 'working', needs: 'waiting', bad: 'waiting', quiet: 'idle' } as const)[stands.tone] };
   };
 
-  let starting: Promise<unknown> = Promise.resolve();
   const host: PlanHost = {
     env,
     runtime,
     rootOf,
     changed,
     ask,
+    load,
+    get inGit() {
+      return inGit;
+    },
+    lookForGit,
+    start,
+    get queue() {
+      return queueKept.queue;
+    },
+    setQueue: (next) => queueKept.setQueue(next),
     calls: {
       runStart: (target, byAgent) => service.runStart(target, byAgent),
       runStop: (byAgent) => service.runStop(byAgent),
+      get: () => service.get(),
+      spec: (relative) => service.spec(relative),
+      tick: (specPath, checked) => service.tick(specPath, checked),
+      build: (specPath) => service.build(specPath),
+      buildOne: (specPath) => service.buildOne(specPath),
+      buildWhenReady: (specPath) => service.buildWhenReady(specPath),
+      buildNow: (root, input) => service.buildNow(root, input),
+      saveSlice: (input, by) => service.saveSlice(input, by),
+      retry: (specPath, before) => service.retry(specPath, before),
+      putBack: (specPath, by) => service.putBack(specPath, by),
     },
   };
   const service = {
@@ -429,365 +418,9 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
         milestones,
       };
     },
-    /**
-     * Builds a slice from its plan as it is written. Nothing is agreed first (decision 7): a plan with its checks
-     * written is ready to build.
-     */
-    build(specPath: string): Promise<{ problem: string | null; waits?: boolean }> {
-      // One at a time: two clicks close together must not both pass the checks below before either build exists
-      const next = starting.then(() => this.buildOne(specPath));
-      starting = next.then(
-        () => undefined,
-        () => undefined,
-      );
-      return next;
-    },
-    async buildOne(specPath: string): Promise<{ problem: string | null; waits?: boolean }> {
-      await lookForGit();
-      const root = rootOf();
-      if (!root) {
-        return { problem: 'Open a project folder first.' };
-      }
-      const slice = findSlice(load(root).roadmap, specPath)?.slice;
-      if (!slice) {
-        return { problem: `${specPath} is not a slice of this project's roadmap.` };
-      }
-      if (!slice.spec) {
-        return { problem: 'Its spec has not been written yet, so there is nothing to build from.' };
-      }
-      if (!slice.unblocked && slice.depends.length) {
-        return { problem: 'This slice is locked until the slices it needs are done.', waits: true };
-      }
-      if (slice.status === 'building') {
-        return { problem: 'Nothing to do: this slice is already being built again. Its agent in charge started it; it is under Active.' };
-      }
-      // The new core: no baseline, no builds. Said here once, in plain words, with what is missing (the plan's `core.need`)
-      const held = runtime.newCore.holds(root, slice.specPath);
-      if (held) {
-        return { problem: held, waits: true };
-      }
-      // Builds that share the folder would write over each other; builds with their own copy are limited in number
-      const under = runtime.activeSpecs().length;
-      const limit = settings.buildAtOnce();
-      if (!inGit && under > 0) {
-        return { problem: 'This folder is not in git, so builds here run one at a time. Wait for the one under way to finish.', waits: true };
-      }
-      if (inGit && under >= limit) {
-        return { problem: `${under} builds are already under way in this project, the most at once. This one starts when one of them finishes.`, waits: true };
-      }
-      const clashing = runtime.activeSpecs().map((entry) => findSlice(load(root).roadmap, entry.specPath.replace(/\\/g, '/'))?.slice).find((other) => other && other.specPath !== slice.specPath && lanesOverlap(slice.lanes, other.lanes));
-      if (clashing) {
-        return { problem: `"${clashing.title}" is being built and may change the same files, so this one starts when that is done. (Slices are built side by side only when each says which files it changes, with "lanes:" in the milestone's list, and those do not meet.)`, waits: true };
-      }
-      // (the plan is taken as written: nothing is stamped on it, and nothing is agreed first)
-      return { problem: await start(specPath, slice.title) };
-    },
-    /**
-     * The command that runs the project's tests, asked of the user and saved as `check-command:` in
-     * the project's `.relay/rules.md`, where Relay looks first. Relay asks again before first running it.
-     */
-    async setCheck(): Promise<string | null> {
-      const root = rootOf();
-      if (!root) {
-        return 'Open a project folder first.';
-      }
-      const command = await env.ask({
-        title: 'How are this project\'s tests run?',
-        prompt: 'The command, as you would type it in a terminal from the project folder. Relay runs it after each build, and asks you before the first time.',
-        placeHolder: 'For example: npm test, or node --test calculator/',
-        value: resolveProjectCheck(root).command ?? '',
-      });
-      if (command === undefined) {
-        return null;
-      }
-      const rules = path.join(recordsRoot(root), 'rules.md');
-      const written = withCheckCommand(fs.existsSync(rules) ? fs.readFileSync(rules, 'utf8') : '', command);
-      try {
-        fs.mkdirSync(recordsRoot(root), { recursive: true });
-        fs.writeFileSync(rules, written);
-      } catch {
-        return 'The command could not be saved in .relay/rules.md.';
-      }
-      changed();
-      return null;
-    },
-    /** Starts every slice of a milestone that is ready, up to the limit on builds at once. */
-    async buildReady(id: string): Promise<{ problem: string | null; said: string | null }> {
-      const milestone = this.get().milestones.find((candidate) => candidate.id === id);
-      if (!milestone) {
-        return { problem: 'That milestone is no longer in the plan.', said: null };
-      }
-      const limit = settings.buildAtOnce();
-      const under = runtime.activeSpecs().length;
-      const room = Math.max(0, limit - under);
-      const wanted = milestone.ready.slice(0, room);
-      let started = 0;
-      let problem: string | null = null;
-      for (const specPath of wanted) {
-        const answer = await this.build(specPath);
-        if (answer.problem) {
-          problem = answer.problem;
-          break;
-        }
-        started++;
-      }
-      const left = milestone.ready.length - started;
-      const said = [started ? `Started ${started} ${started === 1 ? 'build' : 'builds'}.` : '', left > 0 && !problem ? `${left} more ${left === 1 ? 'is' : 'are'} ready and will fit once one finishes.` : ''].filter(Boolean).join(' ');
-      return { problem, said: said || null };
-    },
+    ...buildActs(host),
     ...productActs(host),
-    /** A slice's timeline, with its plan as it is written (the engine's stepsOf; the plan is read here, where the plans are). */
-    async steps(specPath: string) {
-      const root = rootOf();
-      if (!root) {
-        return [];
-      }
-      const spec = findSlice(load(root).roadmap, specPath)?.slice.spec;
-      const text = this.spec(specPath);
-      const answer = await runtime.request('slice.steps', { project: root, specPath, ...(text !== null ? { plan: { text, checks: spec?.acceptance.length ?? 0, items: (spec?.acceptance ?? []).map((item, index) => ({ n: index + 1, text: item.text, ...(item.kind ? { proof: item.kind } : {}) })) } } : {}) });
-      return answer.ok ? answer.value : [];
-    },
-    /** Which slices and agents changed a file of the project, when and why, newest first. */
-    async fileHistory(file: string) {
-      const root = rootOf();
-      const answer = root ? await runtime.request('file.history', { project: root, path: path.isAbsolute(file) ? path.relative(root, file).replace(/\\/g, '/') : file }) : undefined;
-      return answer?.ok ? answer.value : [];
-    },
-    /** What happened to a slice and when, oldest first. */
-    async history(specPath: string) {
-      const root = rootOf();
-      const answer = root ? await runtime.request('slice.history', { project: root, specPath }) : undefined;
-      return answer?.ok ? answer.value : [];
-    },
-    /**
-     * Deletes a slice the owner no longer wants: its line in its milestone's list and its plan file. Asked
-     * once; refused while it is being built or merged. What was already merged stays in the project.
-     */
-    /** Why a slice cannot be deleted now (gone, or being worked on), or null: asked before the Delete button's dialog and before an agent's card alike. */
-    deleteSliceProblem,
-    async deleteSlice(specPath: string, /** Asked already (the owner's click on an agent's card, or Lead moving a slice it wrote that was never built): never asked in a dialog. */ asked = false): Promise<string | null> {
-      const root = rootOf();
-      const found = root ? findSlice(load(root).roadmap, specPath) : undefined;
-      const problem = deleteSliceProblem(specPath);
-      if (!root || !found || problem) {
-        return problem ?? 'That slice is no longer in the roadmap.';
-      }
-      const state = runtime.sliceRecords.get(root, specPath)?.state;
-      // (the app's dialog only for the owner's own Delete: an agent's ask is a card in its chat, `slice_remove`)
-      const sure = asked || await env.confirm({ message: `Delete the slice "${found.slice.title}"?`, detail: `Its plan file and its line in ${found.milestone.title} are removed.${state === 'done' ? ' The work it merged stays in your project.' : ''}`, action: 'Delete' });
-      if (!sure) {
-        return null;
-      }
-      const touched = [specPath];
-      try {
-        // (the project's plan pages: its files, or Relay's store when its plan was moved there)
-        const files = planFiles(root);
-        if (found.milestone.roadmapPath) {
-          const file = recordPath(root, found.milestone.roadmapPath);
-          const without = withoutSliceLine(files.read(file), found.slice.specFile);
-          if (without !== undefined) {
-            files.write(file, without);
-            touched.push(found.milestone.roadmapPath);
-          }
-        }
-        files.remove(recordPath(root, specPath));
-      } catch {
-        return 'It could not be deleted: its files could not be changed.';
-      }
-      // (its record and queue entry go with it: a slice written later under the same name starts fresh)
-      runtime.sliceRecords.forget(root, specPath);
-      if (queue.includes(specPath)) {
-        setQueue(queue.filter((queued) => queued !== specPath));
-      }
-      await runtime.worktrees?.keepRelay(root).catch(() => false);
-      changed();
-      return null;
-    },
-    /** Deletes a milestone the owner no longer wants: its entry in the roadmap, and its folder with every slice plan in it. */
-    /** Why a milestone cannot be deleted now (gone, or one of its slices being worked on), or null: asked before the Delete button's dialog and before an agent's card alike. */
-    deleteMilestoneProblem,
-    async deleteMilestone(id: string, /** Asked already (the owner's click on an agent's card): never asked in a dialog. */ asked = false): Promise<string | null> {
-      const root = rootOf();
-      const milestone = root ? load(root).roadmap.milestones.find((candidate) => candidate.id === id) : undefined;
-      const problem = deleteMilestoneProblem(id);
-      if (!root || !milestone || problem) {
-        return problem ?? 'That milestone is no longer in the roadmap.';
-      }
-      // (the app's dialog only for the owner's own Delete: an agent's ask is a card in its chat, `milestone_remove`)
-      const sure = asked || await env.confirm({ message: `Delete the milestone "${milestone.title}"?`, detail: `Its entry in the roadmap and its ${milestone.slices.length} slice plan${milestone.slices.length === 1 ? '' : 's'} are removed. Work already merged stays in your project.`, action: 'Delete' });
-      if (!sure) {
-        return null;
-      }
-      const touched = ['.relay/roadmap.md'];
-      try {
-        const files = planFiles(root);
-        const file = path.join(recordsRoot(root), 'roadmap.md');
-        const without = withoutMilestone(files.read(file), id);
-        if (without !== undefined) {
-          files.write(file, without);
-        }
-        // (its own folder, and only when that is inside .relay/milestones)
-        const folder = milestone.roadmapPath ? path.posix.dirname(milestone.roadmapPath) : `.relay/milestones/${id}`;
-        if (/^\.relay\/milestones\/[^/]+$/.test(folder)) {
-          files.removeFolder(recordPath(root, folder));
-          touched.push(folder);
-        }
-      } catch {
-        return 'It could not be deleted: its files could not be changed.';
-      }
-      // (its record, release row and its slices' records/queue entries go with it: made again later under the same names, they start fresh)
-      const removedPaths = new Set(milestone.slices.map((slice) => slice.specPath));
-      for (const slice of milestone.slices) {
-        runtime.sliceRecords.forget(root, slice.specPath);
-      }
-      if (queue.some((queued) => removedPaths.has(queued))) {
-        setQueue(queue.filter((queued) => !removedPaths.has(queued)));
-      }
-      runtime.milestones.forget(root, id);
-      runtime.releases.forget(root, id);
-      await runtime.worktrees?.keepRelay(root).catch(() => false);
-      changed();
-      return null;
-    },
-    /** Adds a milestone to the roadmap, or changes one, for an agent's tool (see RoadmapEdit): saved, committed, and on the screens at once. */
-    async saveMilestone(input: MilestoneInput, _by: string): Promise<{ problem: string | null; id?: string; added?: boolean }> {
-      const root = rootOf();
-      if (!root) {
-        return { problem: 'Open a project folder first.' };
-      }
-      // (on the new core a sliced milestone is finished when its release is out, never by hand; empty pre-existing milestones may be imported as shipped)
-      if (input.status === 'shipped' && runtime.newCore.on(root)) {
-        const existing = input.id ? load(root).roadmap.milestones.find((candidate) => candidate.id === input.id) : undefined;
-        if (existing && existing.slices.length > 0) {
-          return { problem: 'a milestone is shipped when its release is out, and Relay marks it so. Leave its status out, or say active, scoped or horizon' };
-        }
-      }
-      const saved = saveMilestoneFiles(root, input);
-      if ('problem' in saved) {
-        return { problem: saved.problem };
-      }
-      await runtime.worktrees?.keepRelay(root).catch(() => false);
-      changed();
-      return { problem: null, id: saved.id, added: saved.added };
-    },
-    /**
-     * Adds a slice to a milestone, or changes one, for an agent's tool. A plan is not changed under a slice that
-     * is being worked on, nor on one that is done.
-     */
-    async saveSlice(input: SliceInput, _by: string): Promise<{ problem: string | null; specPath?: string; added?: boolean; warnings?: string[] }> {
-      const root = rootOf();
-      if (!root) {
-        return { problem: 'Open a project folder first.' };
-      }
-      // (Side Requests, by its id or its name, is made the first time a slice goes in it)
-      if (/^side[\s_-]?requests$/i.test(input.milestone.trim())) {
-        const made = ensureSideRequests(root);
-        if ('problem' in made) {
-          return { problem: made.problem };
-        }
-        input = { ...input, milestone: SIDE_REQUESTS.id };
-      }
-      // (whether a slice's plan may change: for a slice of the pipeline's, the pipeline says, from its event list. It is
-      // Planned, held, stopped, or Lead is asked to re-plan it: then the new plan is what it is built from next)
-      const saved = saveSliceFiles(root, load(root).roadmap, input, (specPath) => {
-        const record = runtime.sliceRecords.get(root, specPath);
-        if (record && runtime.pipeline.owns(record.id)) {
-          return runtime.pipeline.planMayChange(record.id) ? undefined : record.state === 'done' ? 'done' : 'building';
-        }
-        return record?.state;
-      });
-      if ('problem' in saved) {
-        return { problem: saved.problem };
-      }
-      await runtime.worktrees?.keepRelay(root).catch(() => false);
-      changed();
-      // (what is worth fixing before it is built, from its plan and lanes as saved: said, never refused)
-      let warnings: string[] = [];
-      if (input.plan !== undefined || input.lanes !== undefined) {
-        const slice = findSlice(load(root).roadmap, saved.specPath)?.slice;
-        const lines = input.plan !== undefined ? planScopeLines(input.plan) : [...(slice?.spec?.acceptance ?? []).map((item) => item.text), ...(slice?.spec?.tasks ?? []).map((task) => task.text)];
-        warnings = sliceScopeWarnings(lines, slice?.lanes.length ? slice.lanes : (input.lanes ?? slice?.spec?.lanes ?? []));
-      }
-      return { problem: null, specPath: saved.specPath, added: saved.added, ...(warnings.length ? { warnings } : {}) };
-    },
-    /**
-     * Work an older version left in a plain chat's job copy becomes a slice in Side Requests, saved as an agent's
-     * slice_save saves one (B.5; which copies, and once each, is Runtime.bringInJobCopies). Run at each start.
-     */
-    bringInJobCopies(): Promise<number> {
-      const real = (folder: string) => {
-        try {
-          return fs.realpathSync(folder);
-        } catch {
-          return path.resolve(folder);
-        }
-      };
-      return runtime.bringInJobCopies(async (repoRoot, slice) => {
-        const root = rootOf();
-        // (a copy of another folder's is not this project's to plan)
-        if (!root || real(repoRoot) !== real(root)) {
-          return { problem: `it is a copy of ${repoRoot}, not of this project` };
-        }
-        const saved = await this.saveSlice({ milestone: SIDE_REQUESTS.id, title: slice.title, plan: slice.plan }, 'Relay');
-        return saved.problem || !saved.specPath ? { problem: saved.problem ?? 'it was not saved' } : { specPath: saved.specPath };
-      });
-    },
-    /**
-     * A slice marked done or not done by hand, for an agent's tool, with who says so and why. One that was never
-     * built has no record: its tick in its milestone's list is what says it is done.
-     */
-    async mark(specPath: string, as: 'done' | 'not_done', reason: string, by: string): Promise<{ problem: string | null; did?: 'put_back' }> {
-      const root = rootOf();
-      const found = root ? findSlice(load(root).roadmap, specPath) : undefined;
-      if (!root || !found) {
-        return { problem: `${specPath} is not a slice of this project's roadmap.` };
-      }
-      // On the new core a slice is done only when Relay merges it, and its state is its event list's: a mark by hand
-      // would say what did not happen. "Not done" of one being built is a real move, back to Planned; nothing else is
-      if (runtime.newCore.on(root)) {
-        const record = runtime.sliceRecords.get(root, found.slice.specPath);
-        if (as === 'done') {
-          return { problem: 'a slice is done when Relay merges it, and only then. To have it built, use slice_build or try_again' };
-        }
-        if (record?.runId && runtime.pipeline.owns(record.id)) {
-          const problem = await this.putBack(found.slice.specPath, by);
-          return problem ? { problem } : { problem: null, did: 'put_back' };
-        }
-        if (!record?.runId && !found.slice.checked) {
-          return { problem: 'it is not being built: it is Planned already' };
-        }
-      }
-      if (!runtime.sliceRecords.get(root, found.slice.specPath)?.runId) {
-        if (found.slice.checked === (as === 'done')) {
-          return { problem: `it is already ${as === 'done' ? 'done' : 'not done'}` };
-        }
-        return { problem: this.tick(found.slice.specPath, as === 'done') };
-      }
-      const problem = runtime.sliceRecords.mark(root, found.slice.specPath, { as: as === 'done' ? 'done' : 'failed', reason, by });
-      changed();
-      return { problem };
-    },
-    /** Retry of a failed slice: its approved work is merged again; anything else is built again. */
-    async retry(specPath: string, before?: () => void): Promise<string | null> {
-      const root = rootOf();
-      if (!root) {
-        return 'Open a project folder first.';
-      }
-      if (runtime.sliceRecords.get(root, specPath)?.state !== 'failed') {
-        return 'This slice has not failed, so there is nothing to retry.';
-      }
-      before?.();
-      const tried = await runtime.request('slice.retry', { project: root, specPath });
-      if (!tried.ok || !tried.value.did) {
-        return 'This slice has not failed, so there is nothing to retry.';
-      }
-      changed();
-      if (tried.value.did !== 'build') {
-        return null;
-      }
-      // (built again from its plan as it stands now)
-      return (await this.build(specPath)).problem;
-    },
+    ...editActs(host),
     /**
      * The owner's notes on lines of a slice's change (its Changes tab), sent together, and where they go is decided
      * here only: one in the project becomes a new slice, linked to it, that Lead writes and builds; one being worked
@@ -1259,179 +892,6 @@ export function createPlan(env: PlanEnv, runtime: Runtime, changed: () => void, 
     planInStore(): boolean {
       const root = rootOf();
       return !!root && store.moved(root);
-    },
-    /** Build when ready: built now if it can be, else queued to start by itself as soon as it can. */
-    async buildWhenReady(specPath: string): Promise<{ problem: string | null; queued: boolean }> {
-      const answer = await this.build(specPath);
-      if (!answer.waits) {
-        setQueue(queue.filter((queued) => queued !== specPath));
-        changed();
-        return { problem: answer.problem, queued: false };
-      }
-      if (!queue.includes(specPath)) {
-        setQueue([...queue, specPath]);
-      }
-      changed();
-      return { problem: null, queued: true };
-    },
-    /**
-     * Request changes on a done slice (stage 5, Part E; the mock-up's screen C): a new slice "Changes to <title>" in
-     * the same milestone, with the owner's words as its brief and `follows:` the slice it changes, agreed by the
-     * asking and built at once, as a chat request is. Nothing goes to an agent before the owner has said what they want.
-     */
-    async changeDone(specPath: string, text: string): Promise<{ problem: string | null; specPath: string | null }> {
-      const root = rootOf();
-      const found = root ? findSlice(load(root).roadmap, specPath) : undefined;
-      const words = text.replace(/\s+/g, ' ').trim();
-      if (!root || !found) {
-        return { problem: `${specPath} is not a slice of this project's roadmap.`, specPath: null };
-      }
-      if (runtime.sliceRecords.get(root, specPath)?.state !== 'done') {
-        return { problem: 'Only a done slice can have changes requested this way.', specPath: null };
-      }
-      if (!words) {
-        return { problem: 'Say what should change first.', specPath: null };
-      }
-      const { title } = found.slice;
-      const asked = `${words.charAt(0).toUpperCase()}${words.slice(1)}${/[.!?]$/.test(words) ? '' : '.'}`;
-      const plan = [
-        '## Outcome',
-        '',
-        asked,
-        '',
-        `This changes "${title}" (${found.slice.specPath}), which is in the project: everything else it does stays as it is.`,
-        '',
-        '## Acceptance',
-        '',
-        `- [ ] ${asked.replace(/[()]/g, '')} (id: asked)`,
-        "- [ ] The project's tests pass (proof: tests | id: suite-green)",
-        '',
-        '## Tasks',
-        '',
-        `- [ ] Read the plan of "${title}" and the code it added`,
-        '- [ ] Make the change asked for, and nothing else',
-      ].join('\n');
-      return this.buildNow(root, { milestone: found.milestone.id, title: `Changes to ${title}`, lanes: found.slice.lanes, plan, meta: { follows: found.slice.specPath } });
-    },
-    /**
-     * Revert a done slice (stage 5, Part E; the mock-up's screen D): a new slice "Revert <title>" in the same milestone,
-     * its one check that the project's tests pass. Its copy has the commit Relay recorded when adding the slice
-     * reverted in it before its builder starts (`Runtime.revertIfAsked`); a clash is settled by its builder. It is
-     * tested and added like any slice: history is never rewritten. With `restore`, the backup of the owner's data
-     * from just before the slice was added is put back once the revert is in.
-     */
-    async revertDone(specPath: string, restore: boolean): Promise<{ problem: string | null; specPath: string | null }> {
-      const root = rootOf();
-      const found = root ? findSlice(load(root).roadmap, specPath) : undefined;
-      if (!root || !found) {
-        return { problem: `${specPath} is not a slice of this project's roadmap.`, specPath: null };
-      }
-      const record = runtime.sliceRecords.get(root, specPath);
-      if (record?.state !== 'done') {
-        return { problem: 'Only a done slice can be reverted.', specPath: null };
-      }
-      if (!record.mergeCommit) {
-        return { problem: 'Relay has no record of the commit that added it, so it cannot revert it. Ask Lead for a slice that undoes it.', specPath: null };
-      }
-      if (load(root).roadmap.milestones.some((milestone) => milestone.slices.some((slice) => slice.spec?.reverts === specPath))) {
-        return { problem: 'It is already being reverted.', specPath: null };
-      }
-      const backup = restore ? runtime.delivered(root, specPath, { met: 0, total: 0 }, runtime.product.view(root))?.restore : undefined;
-      if (restore && !backup) {
-        return { problem: 'The backup of your data from before this slice is not there any more, so nothing was reverted.', specPath: null };
-      }
-      const { title } = found.slice;
-      const plan = [
-        '## Outcome',
-        '',
-        `What "${title}" added is taken back out of the project; nothing else changes.`,
-        '',
-        '## Acceptance',
-        '',
-        "- [ ] The project's tests pass (proof: tests | id: suite-green)",
-        '',
-        '## Tasks',
-        '',
-        `- [ ] Relay reverts the commit that added it (\`${record.mergeCommit}\`) in this slice's copy before you start: settle any clash git left there, keeping the revert, and change nothing else`,
-      ].join('\n');
-      return this.buildNow(root, { milestone: found.milestone.id, title: `Revert ${title}`, lanes: found.slice.lanes, plan, meta: { reverts: specPath, ...(backup ? { 'restore-data': backup.id } : {}) } });
-    },
-    /** A slice Relay writes for the owner (Request changes, Revert): saved, and built now, or as soon as it can be. */
-    async buildNow(_root: string, input: SliceInput): Promise<{ problem: string | null; specPath: string | null }> {
-      const saved = await this.saveSlice(input, 'you');
-      if (saved.problem || !saved.specPath) {
-        return { problem: saved.problem ?? 'The new slice could not be saved.', specPath: null };
-      }
-      const started = await this.buildWhenReady(saved.specPath);
-      return { problem: started.problem, specPath: saved.specPath };
-    },
-    /** The owner opened a done slice: its dot on Home clears (stage 5, Part E). */
-    seen(specPath: string): void {
-      const root = rootOf();
-      if (root && runtime.sliceRecords.seen(root, specPath)) {
-        changed();
-      }
-    },
-    /** Takes a slice out of the queue: it waits for the owner's Build again. */
-    unqueue(specPath: string): void {
-      setQueue(queue.filter((queued) => queued !== specPath));
-      changed();
-    },
-    /** Starts what can be started from the queue, in order; drops what is built, being built, or gone. */
-    async drain(): Promise<void> {
-      const root = rootOf();
-      if (!root) {
-        return;
-      }
-      // A slice cut off by a restart is carried on once by Relay itself, in the copy that holds its work, before the
-      // owner is asked anything; cut off again, it stays failed for them (its reason says it was already tried)
-      for (const record of runtime.sliceRecords.list(root)) {
-        if (record.state === 'failed' && runtime.sliceRecords.wasCutOff(root, record.specPath) && !/even after carrying it on once/.test(record.reason ?? '')) {
-          await this.retry(record.specPath);
-        }
-      }
-      if (!queue.length) {
-        return;
-      }
-      const roadmap = load(root).roadmap;
-      for (const specPath of [...queue]) {
-        const record = runtime.sliceRecords.get(root, specPath);
-        const gone = !findSlice(roadmap, specPath);
-        const settled = record && record.state !== 'stopped' && record.state !== 'failed';
-        if (gone || settled || runtime.activeSpecs().some((entry) => entry.specPath.replace(/\\/g, '/') === specPath)) {
-          setQueue(queue.filter((queued) => queued !== specPath));
-          continue;
-        }
-        const answer = await this.build(specPath);
-        if (!answer.waits) {
-          // (started, or refused for good, as a slice already built whose work waits to be added: it leaves the queue)
-          setQueue(queue.filter((queued) => queued !== specPath));
-        }
-      }
-      changed();
-    },
-    /** Puts a slice back to Planned (its builder did not build it, on purpose): it waits, unbuilt, and leaves the queue. */
-    async putBack(specPath: string, by = 'You'): Promise<string | null> {
-      const root = rootOf();
-      if (!root) {
-        return 'Open a project folder first.';
-      }
-      const answer = await runtime.request('slice.putBack', { project: root, specPath, by });
-      setQueue(queue.filter((queued) => queued !== specPath));
-      changed();
-      return answer.ok ? answer.value.problem : (answer.error.issues[0] ?? 'It could not be put back to Planned.');
-    },
-    /** The owner stops a slice's build: its work is kept, and building it again carries on from there. */
-    async stopSlice(specPath: string, ask = false): Promise<{ problem: string | null; cancelled?: boolean }> {
-      const root = rootOf();
-      const title = root ? findSlice(load(root).roadmap, specPath)?.slice.title || specPath : specPath;
-      if (ask && !(await env.confirm({ message: `Stop "${title}"?`, detail: 'Its agents stop after the step under way. Its work so far is kept in its own copy; building it again carries on from there.', action: 'Stop' }))) {
-        return { problem: null, cancelled: true };
-      }
-      const answer = root ? await runtime.request('slice.stop', { project: root, specPath }) : undefined;
-      setQueue(queue.filter((queued) => queued !== specPath));
-      changed();
-      return { problem: !answer ? 'Open a project folder first.' : answer.ok ? answer.value.problem : (answer.error.issues[0] ?? 'Its build could not be stopped.') };
     },
   };
   drainLater = () => void service.drain();
