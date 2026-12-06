@@ -33,6 +33,35 @@ suite('Phase 0 — SQLite durability, pre-migration backups, disk guard, cut-off
     }
   });
 
+  test('a failed inner transaction caught by the outer one leaves none of its rows or change notices', () => {
+    const store = new StoreCore({ path: path.join(tmp, 'relay.db'), migrations: [{ version: 1, sql: 'CREATE TABLE demo (id TEXT PRIMARY KEY);' }] });
+    try {
+      const heard: string[] = [];
+      store.onChange((event) => heard.push(event.id));
+      const write = (id: string) => {
+        store.run('INSERT INTO demo (id) VALUES (?)', id);
+        store.emit({ table: 'sessions', op: 'insert', id });
+      };
+
+      store.transaction(() => {
+        write('outer-before');
+        assert.throws(() =>
+          store.transaction(() => {
+            write('inner');
+            throw new Error('inner fails');
+          }),
+        );
+        write('outer-after');
+      });
+
+      const rows = store.all<{ id: string }>('SELECT id FROM demo ORDER BY id').map((row) => row.id);
+      assert.deepEqual(rows, ['outer-after', 'outer-before']);
+      assert.deepEqual(heard, ['outer-before', 'outer-after']);
+    } finally {
+      store.close();
+    }
+  });
+
   test('StoreCore backs up before migrating, preserves boundary on retry, keeps last 2 boundaries, and restores cleanly', () => {
     const dbPath = path.join(tmp, 'relay.db');
     let now = 1_000_000;

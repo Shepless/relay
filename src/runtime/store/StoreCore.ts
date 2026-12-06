@@ -216,12 +216,28 @@ export class StoreCore {
   }
 
   /**
-   * Runs `work` in one transaction. Nested calls join the outer one. Change events raised inside are
-   * handed to listeners only after the commit; a rollback drops them.
+   * Runs `work` in one transaction. Change events raised inside are handed to listeners only after
+   * the commit; a rollback drops them. A nested call runs inside a savepoint: if it throws, its
+   * writes and events are undone even when the outer work catches the error and carries on.
    */
   transaction<T>(work: () => T): T {
     if (this.depth > 0) {
-      return work();
+      const savepoint = `relay_sp_${this.depth}`;
+      const mark = this.pending.length;
+      this.db.exec(`SAVEPOINT ${savepoint}`);
+      this.depth += 1;
+      try {
+        const result = work();
+        this.db.exec(`RELEASE ${savepoint}`);
+        return result;
+      } catch (error) {
+        this.db.exec(`ROLLBACK TO ${savepoint}`);
+        this.db.exec(`RELEASE ${savepoint}`);
+        this.pending.length = mark;
+        throw error;
+      } finally {
+        this.depth -= 1;
+      }
     }
     this.db.exec('BEGIN IMMEDIATE');
     this.depth = 1;
