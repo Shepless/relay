@@ -4,6 +4,7 @@ import { hadLastWord } from '../roadmap/Finished';
 import { recordPath } from '../runtime/records';
 import { contextOnly } from './views';
 import type { PlanHost } from './planTypes';
+import { slowTask, storeTaskDeps } from '../runtime/slowTask';
 
 /**
  * Settling what has finished (a merged slice ticked in its milestone's list, a failure handed to the agent in charge
@@ -51,7 +52,7 @@ export function planSettle(host: PlanHost) {
   /** Failures handed to the agent in charge ("Fix it with Lead"): the chat that has each, since when, and how it is tried again. */
   const handed = new Map<string, { sessionId: string; at: number; again(): Promise<unknown> }>();
   let settling: NodeJS.Timeout | undefined;
-  const settleSoon = () => (settling ??= setTimeout(() => ((settling = undefined), settle()), 1500));
+  const settleSoon = () => (settling ??= setTimeout(() => ((settling = undefined), slowTask('plan.settle', settle, storeTaskDeps(runtime.core))), 1500));
   // A slice's record changing may make it done; a chat's turns and sessions matter only while a failure is handed to
   // one (not for how full an agent's memory is: nothing settled here reads it, and it comes many times a turn)
   env.onDispose(runtime.onChange((event) => (event.table === 'slices' || (handed.size > 0 && (event.table === 'turns' || event.table === 'sessions') && !contextOnly(event))) && settleSoon()));

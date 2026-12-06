@@ -5,6 +5,7 @@ import type { SliceInput } from '../runtime/orchestration/relayActions';
 import { resolveProjectCheck, withCheckCommand } from '../runtime/checks/projectCheck';
 import { recordsRoot } from '../runtime/records';
 import type { PlanEnv, PlanHost } from './planTypes';
+import { slowTask, storeTaskDeps } from '../runtime/slowTask';
 
 // Build when ready (the owner, 2026-11-27): the slices the owner asked to build, in the order asked, each started by
 // itself as soon as it can be (what it needs is in, there is a free build slot, nothing under way shares its files)
@@ -28,6 +29,41 @@ export function planQueue(env: PlanEnv): { readonly queue: string[]; setQueue(ne
 /** Building slices (Build, Build when ready, the queue, Stop, Put back): the plan service's methods for it. */
 export function buildActs(host: PlanHost) {
   let starting: Promise<unknown> = Promise.resolve();
+  /** Starts what can be started from the queue, in order; drops what is built, being built, or gone. */
+  const drainNow = async (): Promise<void> => {
+    const root = host.rootOf();
+    if (!root) {
+      return;
+    }
+    // A slice cut off by a restart is carried on once by Relay itself, in the copy that holds its work, before the
+    // owner is asked anything; cut off again, it stays failed for them (its reason says it was already tried)
+    // (only the failed ones are read, in one query: a cut-off build is marked failed on its row)
+    for (const { specPath } of host.runtime.core.all<{ specPath: string }>("SELECT spec_path AS specPath FROM slices WHERE project = ? AND state = 'failed' AND run_id IS NOT NULL ORDER BY created_at, rowid", root)) {
+      const record = host.runtime.sliceRecords.get(root, specPath);
+      if (record?.state === 'failed' && host.runtime.sliceRecords.wasCutOff(root, specPath) && !/even after carrying it on once/.test(record.reason ?? '')) {
+        await host.calls.retry(specPath);
+      }
+    }
+    if (!host.queue.length) {
+      return;
+    }
+    const roadmap = host.load(root).roadmap;
+    for (const specPath of [...host.queue]) {
+      const record = host.runtime.sliceRecords.get(root, specPath);
+      const gone = !findSlice(roadmap, specPath);
+      const settled = record && record.state !== 'stopped' && record.state !== 'failed';
+      if (gone || settled || host.runtime.activeSpecs().some((entry) => entry.specPath.replace(/\\/g, '/') === specPath)) {
+        host.setQueue(host.queue.filter((queued) => queued !== specPath));
+        continue;
+      }
+      const answer = await host.calls.build(specPath);
+      if (!answer.waits) {
+        // (started, or refused for good, as a slice already built whose work waits to be added: it leaves the queue)
+        host.setQueue(host.queue.filter((queued) => queued !== specPath));
+      }
+    }
+    host.changed();
+  };
   return {
     /**
      * Builds a slice from its plan as it is written. Nothing is agreed first (decision 7): a plan with its checks
@@ -170,40 +206,9 @@ export function buildActs(host: PlanHost) {
       host.setQueue(host.queue.filter((queued) => queued !== specPath));
       host.changed();
     },
-    /** Starts what can be started from the queue, in order; drops what is built, being built, or gone. */
-    async drain(): Promise<void> {
-      const root = host.rootOf();
-      if (!root) {
-        return;
-      }
-      // A slice cut off by a restart is carried on once by Relay itself, in the copy that holds its work, before the
-      // owner is asked anything; cut off again, it stays failed for them (its reason says it was already tried)
-      // (only the failed ones are read, in one query: a cut-off build is marked failed on its row)
-      for (const { specPath } of host.runtime.core.all<{ specPath: string }>("SELECT spec_path AS specPath FROM slices WHERE project = ? AND state = 'failed' AND run_id IS NOT NULL ORDER BY created_at, rowid", root)) {
-        const record = host.runtime.sliceRecords.get(root, specPath);
-        if (record?.state === 'failed' && host.runtime.sliceRecords.wasCutOff(root, specPath) && !/even after carrying it on once/.test(record.reason ?? '')) {
-          await host.calls.retry(specPath);
-        }
-      }
-      if (!host.queue.length) {
-        return;
-      }
-      const roadmap = host.load(root).roadmap;
-      for (const specPath of [...host.queue]) {
-        const record = host.runtime.sliceRecords.get(root, specPath);
-        const gone = !findSlice(roadmap, specPath);
-        const settled = record && record.state !== 'stopped' && record.state !== 'failed';
-        if (gone || settled || host.runtime.activeSpecs().some((entry) => entry.specPath.replace(/\\/g, '/') === specPath)) {
-          host.setQueue(host.queue.filter((queued) => queued !== specPath));
-          continue;
-        }
-        const answer = await host.calls.build(specPath);
-        if (!answer.waits) {
-          // (started, or refused for good, as a slice already built whose work waits to be added: it leaves the queue)
-          host.setQueue(host.queue.filter((queued) => queued !== specPath));
-        }
-      }
-      host.changed();
+    /** Starts what can be started from the queue, named in the log when it holds the engine. */
+    drain(): Promise<void> {
+      return slowTask('plan.drain', drainNow, storeTaskDeps(host.runtime.core));
     },
     /** Puts a slice back to Planned (its builder did not build it, on purpose): it waits, unbuilt, and leaves the queue. */
     async putBack(specPath: string, by = 'You'): Promise<string | null> {

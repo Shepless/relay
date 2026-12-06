@@ -8,10 +8,13 @@ import type { RuntimeHost } from './runtimeHost';
 import { settleIfJobEnded } from './sliceEnd';
 import { closeFinishedJobs } from './housekeeping';
 import { withdrawStaleQuestions, withdrawOrphanCards } from './openQuestions';
+import { slowTask, storeTaskDeps } from './slowTask';
 
 /** How the runtime starts (`Runtime.start`), and whose store, chats and copies it holds. */
 export async function start(rt: RuntimeHost): Promise<ReconcileReport> {
   await rt.toolServer.start();
+  // (background work below is named in the log when it holds the engine: `engine.slow_task`)
+  const slow = storeTaskDeps(rt.core);
   // Usage limits that are no longer current are dropped: a store from before that rule kept a refusal for ever
   rt.usage.prune();
   // Nothing half-done survives a restart (docs/how-relay-works.md, "No stale state"): a release left releasing is
@@ -91,7 +94,7 @@ export async function start(rt: RuntimeHost): Promise<ReconcileReport> {
   // Relay's own files written by a job are added the moment that job comes to rest
   rt.core.onChange((event) => {
     if (event.table === 'sessions' || event.table === 'turns' || event.table === 'dispatches' || event.table === 'runs' || event.table === 'slices' || event.table === 'milestones') {
-      rt.relaySoon ??= setTimeout(() => ((rt.relaySoon = undefined), void rt.keepRelayFolder().catch(() => undefined)), 3000);
+      rt.relaySoon ??= setTimeout(() => ((rt.relaySoon = undefined), void slowTask('relay.folder', () => rt.keepRelayFolder(), slow).catch(() => undefined)), 3000);
       rt.relaySoon.unref?.();
     }
   });
@@ -121,20 +124,20 @@ export async function start(rt: RuntimeHost): Promise<ReconcileReport> {
       void rt.fullRuns.consider(project).catch(() => undefined);
     }
   };
-  rt.fullRunTimer = setInterval(time, 10 * 60_000);
+  rt.fullRunTimer = setInterval(() => slowTask('fullRuns.consider', time, slow), 10 * 60_000);
   rt.fullRunTimer.unref?.();
   // A milestone whose last slice is merged has its release prepared: looked at when a slice or plan moves, and now
   const releases = (rt.releaseAll = () => {
     if (rt.held) {
       return;
     }
-    const projects = new Set<string>([
-      ...rt.core.all<{ project: string }>('SELECT DISTINCT project FROM slices').map((row) => row.project),
-      ...rt.planRows.projects(),
-    ]);
-    for (const project of projects) {
-      void rt.releases.sync(project).catch(() => undefined);
-    }
+    void slowTask('releases.sync', () => {
+      const projects = new Set<string>([
+        ...rt.core.all<{ project: string }>('SELECT DISTINCT project FROM slices').map((row) => row.project),
+        ...rt.planRows.projects(),
+      ]);
+      return Promise.all([...projects].map((project) => rt.releases.sync(project).catch(() => undefined)));
+    }, slow);
   });
   rt.core.onChange((event) => {
     if ((event.table === 'slices' || event.table === 'plan') && !rt.stopping) {
@@ -149,7 +152,7 @@ export async function start(rt: RuntimeHost): Promise<ReconcileReport> {
     rt.pullRequests.start();
   }
   // Work a usage limit stopped is carried on when the limit starts again
-  rt.limitTimer = setInterval(() => void rt.carryOnWhenLimitsReset().catch(() => undefined), 60_000);
+  rt.limitTimer = setInterval(() => void slowTask('limits.carryOn', () => rt.carryOnWhenLimitsReset(), slow).catch(() => undefined), 60_000);
   rt.limitTimer.unref?.();
   return report;
 }
