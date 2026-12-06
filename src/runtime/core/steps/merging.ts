@@ -86,6 +86,16 @@ export async function merging(host: PipelineHost, at: At): Promise<boolean> {
   host.clearSliceLimits(host.log.of(at.sliceId));
   host.add(at, 'merge', nothing ? { step: 'nothing' } : { step: 'merged', commit: now?.mergeCommit ?? undefined, into: now?.mergedInto ?? undefined });
   host.add(at, 'state', { to: 'merged' });
+  // Its build chats are done with it, at the merge (the owner's own "done" flag: off "Your turn", and not read again):
+  // this build's, and those of its earlier builds in this project (each build opens its own chat)
+  const doneAt = store.landedAt(run.id) ?? host.deps.core.clock.now();
+  const builds = store.listRuns().filter((other) => other.specPath?.replace(/\\/g, '/') === at.record.specPath);
+  for (const sessionId of new Set([run.coordinatorSessionId, ...builds.map((other) => other.coordinatorSessionId)])) {
+    const session = host.deps.journal.getSession(sessionId);
+    if (session?.doneAt === null && (sessionId === run.coordinatorSessionId || session.cwd === at.project)) {
+      host.deps.journal.setDone(sessionId, doneAt);
+    }
+  }
   host.deps.log.info('pipeline.merged', { sliceId: at.sliceId, runId: run.id });
   return false;
 }

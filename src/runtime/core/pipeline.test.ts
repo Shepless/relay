@@ -31,6 +31,8 @@ suite('The new core: the slice pipeline', function () {
     assert.equal(slice?.doesNow, 'The parser reads a file and prints its lines.');
     assert.equal(slice?.mergeCommit, git('rev-parse', '--short=7', 'HEAD'));
     assert.deepEqual(questions(), [], 'nothing was asked');
+    // Its build chat is done at the merge: off "Your turn"
+    assert.deepEqual(w.buildChat(), { doneAt: w.runtime.orchestration.landedAt(slice?.runId as string), yourTurn: false });
     // What the screens read: the view's derived fields, and the Activity, from the list alone
     const view = (await w.runtime.request('slices.list', { project: w.repo })) as { ok: true; value: { core?: { state: string; proof: string } }[] };
     assert.equal(view.value[0].core?.state, 'merged');

@@ -2,6 +2,7 @@ import * as assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { buildDashboard } from '../board/dashboard';
 import type { CommandRunner } from '../commands/CommandRunner';
 import { useRecordsRoot } from '../records';
 import type { Runtime } from '../Runtime';
@@ -99,6 +100,12 @@ export function pipelineWorld() {
     await waitFor(`${specPath} to be held (${kind})`, () => heldOf(events(specPath))?.kind === kind || stateOf(events(specPath)) === 'merged');
     assert.equal(heldOf(events(specPath))?.kind, kind, kinds(specPath).join(' '));
   };
+  /** The slice's build chat: when it was marked done, and whether "Your turn" lists it. */
+  const buildChat = (specPath = SPEC) => {
+    const id = runtime.orchestration.getRun(record(specPath)?.runId as string)?.coordinatorSessionId as string;
+    const yourTurn = buildDashboard(runtime.journal, runtime.orchestration, []).yourTurn.some((work) => work.sessionId === id);
+    return { doneAt: runtime.journal.getSession(id)?.doneAt, yourTurn };
+  };
   const questions = () => runtime.journal.listSessions().flatMap((session) => runtime.journal.listItems(session.id)).filter((item) => item.kind === 'question' && item.payload.state === 'open');
 
   setup(() => {
@@ -144,6 +151,6 @@ export function pipelineWorld() {
     get tests() {
       return tests;
     },
-    git, subjects, read, marker, record, events, kinds, startOn, build, merged, held, questions,
+    git, subjects, read, marker, record, events, kinds, startOn, build, merged, held, questions, buildChat,
   };
 }

@@ -47,7 +47,7 @@ suite('the milestone trace: investigations and decisions', function () {
   test('trace-migrates: a store one version behind opens with both tables; a fresh one has them', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-trace-'));
     try {
-      const before = MIGRATIONS.filter((m) => !TRACE_MIGRATIONS.includes(m));
+      const before = MIGRATIONS.filter((m) => m.version < TRACE_MIGRATIONS[0].version);
       const dbPath = path.join(dir, 'relay.db');
       const old = new StoreCore({ path: dbPath, migrations: before });
       const behind = old.schemaVersion;

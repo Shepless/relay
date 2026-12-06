@@ -144,6 +144,8 @@ suite('The new core: the slice pipeline', function () {
     await startOn();
     await build();
     await held('owner');
+    // Waiting on the owner: its build chat is not done, and is theirs to answer
+    assert.deepEqual(w.buildChat(), { doneAt: null, yourTurn: true });
     assert.equal(kinds().filter((kind) => kind === 'replan:done').length, 1);
     const asked = questions();
     assert.equal(asked.length, 1);
