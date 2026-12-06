@@ -85,7 +85,6 @@ export async function moveToRemote(input: MoveToRemoteInput): Promise<UpToDate> 
   const removeCopy = async () => {
     await git.run(project, ['worktree', 'remove', '--force', copy]);
     await fs.promises.rm(copy, { recursive: true, force: true }).catch(() => undefined);
-    await git.run(project, ['worktree', 'prune']);
   };
   // (the folder is looked at again just before it moves: changed meanwhile, it is worked out again)
   for (let round = 0; round < 3; round++) {

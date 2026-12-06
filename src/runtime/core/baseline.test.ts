@@ -14,6 +14,7 @@ import type { ProcessRegistry } from '../processes/ProcessRegistry';
 import { NodeProcessSpawner } from '../processes/ProcessSpawner';
 import { composeDownCommand, composeNameOf } from './compose';
 import { NOT_ASKED, steps, verdictOf } from './pipelineFixture';
+import { removeCopy } from './coreBaseline';
 import { approvedOf, heldOf, stateOf } from './sliceLog';
 import { portsFor, recipeFoundIn, recipeFromManifests, recipeInputs } from './recipe';
 
@@ -586,6 +587,27 @@ suite('The new core: the baseline', function () {
     assert.equal(Number(one.API_PORT), Number(one.PORT) + 1);
     assert.equal(Math.abs(Number(one.RELAY_PORT_BASE) - Number(two.RELAY_PORT_BASE)) >= 20, true);
     assert.deepEqual(await portsFor('/relay/copies/slice-a', { ports: [] }), {});
+  });
+
+  test('removing one copy clears its own entry in git and leaves every other copy\'s, even one whose folder is not there yet (no project-wide prune)', async () => {
+    write('a.txt', 'one\n');
+    commit('one');
+    const copies = path.join(fs.realpathSync(world.dir), 'copies');
+    const [gone, making] = [path.join(copies, 'baseline'), path.join(copies, 'spare')];
+    git('worktree', 'add', '-q', '--detach', gone, 'HEAD');
+    git('worktree', 'add', '-q', '--detach', making, 'HEAD');
+    fs.rmSync(gone, { recursive: true, force: true });
+    // (a copy being made: registered in git, its folder not there at this moment)
+    fs.rmSync(making, { recursive: true, force: true });
+    const said: string[][] = [];
+    const real = new NodeGitRunner();
+    const host = { containersDown: async () => undefined, ports: new Map(), deps: { git: { run: (cwd: string, args: string[]) => (said.push(args), real.run(cwd, args)) }, changes: { forget: () => undefined } } };
+    await removeCopy(host as unknown as Parameters<typeof removeCopy>[0], repo, gone);
+    const listed = () => git('worktree', 'list', '--porcelain').split('\n').filter((line) => line.startsWith('worktree ')).map((line) => line.slice('worktree '.length));
+    assert.deepEqual(listed(), [repo, making]);
+    assert.equal(said.some((args) => args.includes('prune')), false, said.map((args) => args.join(' ')).join('\n'));
+    git('worktree', 'add', '-q', '--detach', gone, 'HEAD');
+    assert.deepEqual(listed().sort(), [repo, gone, making].sort());
   });
 
   test('an agent\'s reply is read for the commands only, and names nothing when it found nothing', () => {

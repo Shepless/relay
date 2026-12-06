@@ -109,7 +109,6 @@ export function mergeCopyPath(home: string, project: string): string {
 async function removeCopy(git: GitRunner, project: string, copy: string): Promise<void> {
   await git.run(project, ['worktree', 'remove', '--force', copy]);
   await removeTree(copy);
-  await git.run(project, ['worktree', 'prune']);
 }
 
 /**

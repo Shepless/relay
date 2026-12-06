@@ -270,7 +270,6 @@ export async function removeCopy(host: NewCoreHost, project: string, copy: strin
   await host.containersDown(copy);
   await host.deps.git.run(project, ['worktree', 'remove', '--force', copy]);
   await removeTree(copy).catch(() => undefined);
-  await host.deps.git.run(project, ['worktree', 'prune']);
   host.ports.delete(copy);
   host.deps.changes.forget(copy);
 }
