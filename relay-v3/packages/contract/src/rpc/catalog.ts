@@ -1,0 +1,37 @@
+import type { Infer } from '../schema';
+import { CHAT_PROCEDURES } from './chat';
+import { EFFICIENCY_PROCEDURES } from './efficiency';
+import { GIT_PROCEDURES } from './git';
+import { GLOBAL_PROCEDURES } from './global';
+import { HEALTH_PROCEDURES } from './health';
+import { KNOWLEDGE_PROCEDURES } from './knowledge';
+import { PIPELINE_PROCEDURES } from './pipeline';
+import { PREVIEW_PROCEDURES } from './preview';
+import { RELEASE_PROCEDURES } from './release';
+import { ROADMAP_PROCEDURES } from './roadmap';
+
+/** The one typed RPC catalog: every procedure the web app (and Lead's tools) may call, by `namespace.procedure`. */
+export const RPC_CATALOG = {
+  ...GLOBAL_PROCEDURES,
+  ...ROADMAP_PROCEDURES,
+  ...PIPELINE_PROCEDURES,
+  ...CHAT_PROCEDURES,
+  ...GIT_PROCEDURES,
+  ...PREVIEW_PROCEDURES,
+  ...RELEASE_PROCEDURES,
+  ...KNOWLEDGE_PROCEDURES,
+  ...EFFICIENCY_PROCEDURES,
+  ...HEALTH_PROCEDURES,
+} as const;
+
+type RpcCatalog = typeof RPC_CATALOG;
+
+export type RpcName = keyof RpcCatalog;
+export type RpcInput<N extends RpcName> = Infer<RpcCatalog[N]['input']>;
+export type RpcOutput<N extends RpcName> = Infer<RpcCatalog[N]['output']>;
+
+/** Serves one procedure: given its checked input, it answers with its output. */
+export type RpcHandler<N extends RpcName> = (input: RpcInput<N>) => Promise<RpcOutput<N>>;
+
+/** A handler for every procedure: one left out, or one with the wrong types, fails to compile. */
+export type RpcHandlerMap = { readonly [N in RpcName]: RpcHandler<N> };

@@ -1,0 +1,100 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { expect, expectTypeOf, test } from 'vitest';
+import { HTTP_ROUTES, RPC_CATALOG, SchemaError, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from '../index';
+
+const CONTRACT = join(import.meta.dirname, '..');
+const MATRIX = join(CONTRACT, '..', '..', '..', 'parity-matrix.json');
+const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'git', 'preview', 'release', 'knowledge', 'efficiency', 'health'];
+
+const SLICE = '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b';
+const RUN = '9e8d7c6b-5a49-4382-8170-6f5e4d3c2b1a';
+const SESSION = '11111111-2222-4333-8444-555555555555';
+
+interface MatrixEntry {
+  readonly id: string;
+  readonly status: string;
+  readonly v3?: { readonly surface: string; readonly target: string };
+}
+
+function activeTargets(surface: string): Map<string, string[]> {
+  const { entries } = JSON.parse(readFileSync(MATRIX, 'utf8')) as { entries: MatrixEntry[] };
+  const targets = new Map<string, string[]>();
+  for (const entry of entries) {
+    if (entry.status !== 'active' || entry.v3?.surface !== surface) continue;
+    targets.set(entry.v3.target, [...(targets.get(entry.v3.target) ?? []), entry.id]);
+  }
+  return targets;
+}
+
+/** True when `any` appears anywhere in a type: at its top, in an array's items or in any field. */
+type HasAny<T> = 0 extends 1 & T
+  ? true
+  : T extends readonly (infer E)[]
+    ? HasAny<E>
+    : T extends object
+      ? true extends { [K in keyof T]-?: HasAny<T[K]> }[keyof T] ? true : false
+      : false;
+
+test('no procedure takes or answers `any`, and a handler of the wrong shape does not compile', () => {
+  expectTypeOf<{ [N in RpcName]: HasAny<RpcInput<N>> | HasAny<RpcOutput<N>> }[RpcName]>().toEqualTypeOf<false>();
+  expectTypeOf<RpcHandlerMap['chat.transcript']>().parameter(0).toEqualTypeOf<RpcInput<'chat.transcript'>>();
+
+  const listAgents: RpcHandler<'global.agents.list'> = async () => ({ agents: [{ name: 'coder', role: 'coder', custom: false }] });
+  // @ts-expect-error an answer missing a field the output schema requires
+  const broken: RpcHandler<'global.agents.list'> = async () => ({ agents: [{ name: 'coder' }] });
+  // @ts-expect-error an input field the procedure does not take
+  const wrongInput: RpcHandler<'git.remove'> = async (input) => ({ ok: input.index });
+  expect([listAgents, broken, wrongInput]).toHaveLength(3);
+});
+
+test('every active rpc and http entry in the parity matrix maps to a declared procedure or route', () => {
+  const names = Object.keys(RPC_CATALOG);
+  const unmappedRpc = [...activeTargets('rpc')].filter(([target]) => !names.includes(target));
+  const unmappedHttp = [...activeTargets('http')].filter(([target]) => !Object.hasOwn(HTTP_ROUTES, target));
+  expect(unmappedRpc).toEqual([]);
+  expect(unmappedHttp).toEqual([]);
+  expect(names.length).toBeGreaterThanOrEqual(65);
+  expect(names.length).toBeLessThanOrEqual(75);
+  expect(new Set(names.map((rpc) => rpc.split('.')[0]))).toEqual(new Set(NAMESPACES));
+});
+
+/** For each namespace: one procedure, a valid input and output, and a malformed input with the path it fails at. */
+const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; bad: unknown; badPath: string }[] = [
+  { name: 'global.subscriptions.change', input: { op: 'add', runner: 'codex', label: 'Work' }, output: { ok: true }, bad: { op: 'add', runner: 'gpt', label: 'Work' }, badPath: '$.runner' },
+  { name: 'roadmap.tick', input: { sliceId: SLICE, task: 2, done: true }, output: { ok: true }, bad: { sliceId: 'S-1', task: 2, done: true }, badPath: '$.sliceId' },
+  {
+    name: 'pipeline.runs',
+    input: { scope: 'one', runId: RUN },
+    output: { runs: [{ runId: RUN, sliceId: SLICE, sessionId: null, step: 'build', status: 'running', startedAt: 1, endedAt: null }], more: false },
+    bad: { scope: 'all' },
+    badPath: '$.scope',
+  },
+  { name: 'chat.transcript', input: { sessionId: SESSION, limit: 50 }, output: { turns: [{ id: 1, author: 'owner', text: 'hi', at: 2 }], more: false }, bad: { sessionId: SESSION, limit: 0 }, badPath: '$.limit' },
+  { name: 'git.changes', input: { of: 'stash', stash: 'stash@{0}' }, output: { files: [{ path: 'a.ts', status: 'added', additions: 3, deletions: 0 }], patch: null }, bad: { of: 'stash', stash: '' }, badPath: '$.stash' },
+  { name: 'preview.control', input: { action: 'restartService', service: 'db' }, output: { ok: true }, bad: { action: 'restartService' }, badPath: '$.service' },
+  { name: 'release.settings', input: { op: 'set', changes: { pullRequests: true } }, output: { settings: { byItself: false, pullRequests: true } }, bad: { op: 'set', changes: { theme: 'dark' } }, badPath: '$.changes.theme' },
+  { name: 'knowledge.read', input: { pack: 'v3' }, output: { pack: 'v3', text: '# v3', links: [] }, bad: { pack: 'v3', extra: 1 }, badPath: '$.extra' },
+  { name: 'efficiency.runMeasures', input: { runId: RUN }, output: { activeMs: 1, waitMs: 0, heldMs: 0, tokens: 9, costUsd: 0.5 }, bad: {}, badPath: '$.runId' },
+  { name: 'health.logs', input: { source: 'project', projectId: 'relay' }, output: { lines: ['up'] }, bad: { source: 'ops', lines: 1.5 }, badPath: '$.lines' },
+];
+
+test('schemas round-trip valid payloads and reject malformed ones in all ten namespaces, with no runtime dependency', () => {
+  expect(new Set(ROUND_TRIPS.map((trip) => trip.name.split('.')[0]))).toEqual(new Set(NAMESPACES));
+  for (const { name, input, output, bad, badPath } of ROUND_TRIPS) {
+    const { input: inSchema, output: outSchema } = RPC_CATALOG[name] as { input: { parse(value: unknown): unknown; safeParse(value: unknown): unknown }; output: { parse(value: unknown): unknown } };
+    expect(inSchema.parse(JSON.parse(JSON.stringify(input))), name).toEqual(input);
+    expect(outSchema.parse(JSON.parse(JSON.stringify(output))), name).toEqual(output);
+    expect(inSchema.safeParse(bad), name).toMatchObject({ ok: false, issues: [{ path: badPath }] });
+    expect(() => inSchema.parse(bad), name).toThrow(SchemaError);
+  }
+  const answers = (route: HttpRoute, body: unknown): boolean => route.kind === 'json' && route.response.safeParse(body).ok;
+  expect(answers(HTTP_ROUTES['/api/health'], { ok: true, version: '3.0.0' })).toBe(true);
+  expect(answers(HTTP_ROUTES['/api/push/key'], { publicKey: '' })).toBe(false);
+
+  const parsed = RPC_CATALOG['chat.send'].input.parse(JSON.parse(`{"kind":"answer","sessionId":"${SESSION}","answers":{"__proto__":"yes"}}`));
+  const answersGiven = parsed.kind === 'answer' ? parsed.answers : {};
+  expect(Object.getPrototypeOf(answersGiven)).toBe(Object.prototype);
+  expect(Object.entries(answersGiven)).toEqual([['__proto__', 'yes']]);
+  expect(JSON.parse(readFileSync(join(CONTRACT, '..', 'package.json'), 'utf8'))).not.toHaveProperty('dependencies');
+});

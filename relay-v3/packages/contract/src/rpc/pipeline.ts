@@ -1,0 +1,127 @@
+import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
+import {
+  count,
+  done,
+  holdKind,
+  lifecycleState,
+  milestoneId,
+  name,
+  none,
+  page,
+  procedure,
+  runId,
+  sessionId,
+  sliceId,
+  standing,
+  timestamp,
+  toMilestone,
+  toSlice,
+} from './common';
+
+const runSummary = object({
+  runId,
+  sliceId: nullable(sliceId),
+  sessionId: nullable(sessionId),
+  step: nullable(name),
+  status: oneOf(['running', 'succeeded', 'failed', 'stopped']),
+  startedAt: timestamp,
+  endedAt: nullable(timestamp),
+});
+
+/** How one acceptance check of a slice was ruled, and on what. */
+const check = object({
+  checkId: name,
+  n: count,
+  status: oneOf(['met', 'not-met', 'unknown']),
+  reason: nullable(string()),
+  evidence: array(string()),
+  ruledBy: name,
+  ruledAt: timestamp,
+});
+
+/** One piece of evidence recorded for a check (or the slice as a whole, without a check). */
+const evidence = object({
+  id: count,
+  checkId: nullable(name),
+  kind: oneOf(['tests', 'review', 'shown']),
+  result: oneOf(['passed', 'failed', 'unknown']),
+  text: string(),
+  files: array(name),
+  by: name,
+  at: timestamp,
+  current: boolean(),
+});
+
+/** One revision of a slice's work put up for its checks, with the owner's review of it. */
+const revision = object({
+  n: count,
+  commit: nullable(name),
+  at: timestamp,
+  met: count,
+  total: count,
+  current: boolean(),
+  outcome: nullable(oneOf(['approved', 'changes'])),
+  outcomeText: nullable(string()),
+});
+
+/** Slices in execution: build, stop, retry, gates and failures, runs and the project check. */
+export const PIPELINE_PROCEDURES = {
+  'pipeline.build': procedure(
+    discriminated(
+      'target',
+      object({ target: literal('slice'), sliceId, whenReady: optional(boolean()) }),
+      object({ target: literal('ready'), milestoneId: optional(milestoneId) }),
+    ),
+    object({ queued: array(sliceId) }),
+  ),
+  'pipeline.stop': procedure(
+    discriminated(
+      'target',
+      object({ target: literal('slice'), sliceId, unqueue: optional(boolean()) }),
+      object({ target: literal('run'), runId }),
+    ),
+    done,
+  ),
+  'pipeline.retry': procedure(discriminated('target', toSlice, toMilestone, object({ target: literal('land'), runId })), done),
+  'pipeline.putBack': procedure(object({ sliceId, reason: name }), done),
+  'pipeline.revert': procedure(object({ sliceId }), object({ sliceId })),
+  'pipeline.resolve': procedure(
+    discriminated(
+      'of',
+      object({ of: literal('gate'), sliceId, approve: boolean(), note: optional(string()) }),
+      object({ of: literal('failure'), sliceId, settle: oneOf(['retry', 'accept', 'putBack']) }),
+    ),
+    done,
+  ),
+  'pipeline.baseline': procedure(none, object({ standing, checkedAt: nullable(timestamp) })),
+  /** One slice as it is being built: its steps, checks, evidence, revisions and ticked tasks, and a window of its events (`before` an event's time). */
+  'pipeline.slice': procedure(
+    object({ sliceId, ...page }),
+    object({
+      sliceId,
+      state: lifecycleState,
+      holdKind,
+      currentStep: nullable(name),
+      steps: array(object({ name, type: name, status: name })),
+      checks: array(check),
+      evidence: array(evidence),
+      revisions: array(revision),
+      tasksDone: array(count),
+      events: array(object({ at: timestamp, kind: name, detail: string() })),
+      more: boolean(),
+    }),
+  ),
+  /** Runs, newest first: a window of a slice's or a chat's runs (`before` a run's start time), or one run. */
+  'pipeline.runs': procedure(
+    discriminated(
+      'scope',
+      object({ scope: literal('list'), sliceId: optional(sliceId), sessionId: optional(sessionId), ...page }),
+      object({ scope: literal('one'), runId }),
+    ),
+    object({ runs: array(runSummary), more: boolean() }),
+  ),
+  'pipeline.tests': procedure(
+    discriminated('op', object({ op: literal('get') }), object({ op: literal('set'), command: name })),
+    object({ command: nullable(name), standing }),
+  ),
+} as const;
