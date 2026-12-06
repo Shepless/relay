@@ -1,0 +1,6 @@
+{
+  "name": "@relay-v3/contract",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" }
+}

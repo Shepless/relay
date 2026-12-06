@@ -1,0 +1,7 @@
+{
+  "name": "@relay-v3/engine",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "@relay-v3/storage": "*", "@relay-v3/contract": "*" }
+}

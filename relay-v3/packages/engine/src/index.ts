@@ -1,0 +1,11 @@
+/** What `relay-engine` is started with: the project folder whose `project.db` it owns. */
+export interface EngineArgs {
+  projectDir: string;
+}
+
+export function parseEngineArgs(argv: readonly string[]): EngineArgs {
+  const at = argv.indexOf('--project-dir');
+  const projectDir = at === -1 ? undefined : argv[at + 1];
+  if (!projectDir || projectDir.startsWith('--')) throw new Error('relay-engine needs --project-dir <folder>');
+  return { projectDir };
+}

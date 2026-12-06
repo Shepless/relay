@@ -1,0 +1,10 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/contract" },
+    { "path": "packages/storage" },
+    { "path": "packages/engine" },
+    { "path": "packages/server" },
+    { "path": "packages/web" }
+  ]
+}

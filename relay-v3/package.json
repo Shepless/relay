@@ -1,0 +1,27 @@
+{
+  "name": "relay-v3",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "typecheck": "tsc -b && tsc -p tsconfig.test.json",
+    "build": "node scripts/build.mjs",
+    "test": "vitest run",
+    "check:m0": "node --test \"scripts/*.test.mjs\" && node scripts/parity-check.mjs",
+    "check": "npm run typecheck && npm run build && npm test && npm run check:m0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "esbuild": "^0.25.0",
+    "typescript": "~5.9.2",
+    "vite": "^7.1.0",
+    "vitest": "^3.2.0"
+  }
+}
