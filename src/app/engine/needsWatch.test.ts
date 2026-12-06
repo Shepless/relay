@@ -7,6 +7,8 @@ import { ViewHub } from '../../runtime/views/ViewHub';
 import { SettingsFiles } from './settings';
 import { noticeOf, shouldNotifyNotice, watchNeeds, type Notice } from './needsWatch';
 
+/** The hub's one `needs` view, made from the plan and the Dashboard as they are when it is made. */
+const needsView = (plan: () => unknown, dashboard: () => unknown) => ({ build: () => ({ plan: plan(), dashboard: dashboard() }), tables: 'all' as const, everyMs: 1 });
 const settle = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 const slice = (file: string, title: string, extra: Record<string, unknown> = {}) => ({ specPath: `.relay/milestones/M4/${file}`, specFile: file, title, hasSpec: true, status: 'agreed', checked: false, record: null, chatId: null, sessionId: null, ...extra });
 const ask = (extra: Record<string, unknown> = {}) => ({ kind: 'answer', text: 'Split long alerts, or send them as a file?\nMore words.', agent: 'Lead', sessionId: 's1', chatId: 'c1', runId: null, questionId: 'q1', gateId: null, options: [], ...extra });
@@ -36,7 +38,7 @@ suite('The menu bar and notifications: what needs the owner', () => {
     // (a plan that was never agreed, and one changed since: neither waits on the owner, nothing is agreed before a build)
     let plan = { milestones: [{ id: 'M4', slices: [slice('03.md', 'Ans key logic', { record: failed }), slice('04.md', 'Alerts', { status: 'draft' }), slice('05.md', 'Digest', { status: 'drifted' })], record: null }] };
     let dashboard = { needsYou: [] as unknown[] };
-    const hub = new ViewHub({ plan: { build: () => plan, tables: 'all', everyMs: 1 }, dashboard: { build: () => dashboard, tables: 'all', everyMs: 1 } });
+    const hub = new ViewHub({ needs: needsView(() => plan, () => dashboard) });
     const counts: number[] = [];
     const kinds: string[] = [];
     const notices: Notice[] = [];
@@ -69,7 +71,7 @@ suite('The menu bar and notifications: what needs the owner', () => {
   test('what Lead itself asks in the project’s chat is counted once, as a question, and its notification opens the Project page', async () => {
     const plan = { milestones: [] };
     let dashboard: { needsYou: unknown[]; projectChats: string[] } = { needsYou: [], projectChats: ['own'] };
-    const hub = new ViewHub({ plan: { build: () => plan, tables: 'all', everyMs: 1 }, dashboard: { build: () => dashboard, tables: 'all', everyMs: 1 } });
+    const hub = new ViewHub({ needs: needsView(() => plan, () => dashboard) });
     const told: [number, number][] = [];
     const notices: Notice[] = [];
     const stop = watchNeeds(hub, 'argus', { count: (n, by) => told.push([n, by.question]), notify: (notice) => notices.push(notice) });
@@ -90,7 +92,7 @@ suite('The menu bar and notifications: what needs the owner', () => {
   test('a failed or cut-off project chat is classified as failed (red), not question, and a failed one notifies', async () => {
     const plan = { milestones: [] };
     let dashboard: { needsYou: unknown[]; projectChats: string[] } = { needsYou: [], projectChats: ['own'] };
-    const hub = new ViewHub({ plan: { build: () => plan, tables: 'all', everyMs: 1 }, dashboard: { build: () => dashboard, tables: 'all', everyMs: 1 } });
+    const hub = new ViewHub({ needs: needsView(() => plan, () => dashboard) });
     const told: [number, number, number][] = [];
     const notices: Notice[] = [];
     const stop = watchNeeds(hub, 'argus', { count: (n, by) => told.push([n, by.failed, by.question]), notify: (notice) => notices.push(notice) });
@@ -155,8 +157,7 @@ suite('The menu bar and notifications: what needs the owner', () => {
     };
 
     const hub = new ViewHub({
-      plan: { build: () => plan, tables: 'all', everyMs: 1 },
-      dashboard: { build: () => dashboard, tables: 'all', everyMs: 1 },
+      needs: needsView(() => plan, () => dashboard),
       product: { build: () => product, tables: 'all', everyMs: 1 },
     });
     const notices: Notice[] = [];
@@ -360,8 +361,7 @@ suite('The menu bar and notifications: what needs the owner', () => {
     };
 
     const hub = new ViewHub({
-      plan: { build: () => ({ milestones: [] }), tables: 'all', everyMs: 1 },
-      dashboard: { build: () => ({ needsYou: [], projectChats: [] }), tables: 'all', everyMs: 1 },
+      needs: needsView(() => ({ milestones: [] }), () => ({ needsYou: [], projectChats: [] })),
       product: { build: () => (productBuilds++, productState), tables: ['product_runs'], everyMs: 1, refreshMs: 10 },
       productState: { build: () => productState, tables: ['product_runs'], everyMs: 1 },
     });
@@ -515,8 +515,7 @@ suite('The menu bar and notifications: what needs the owner', () => {
     };
 
     const hub = new ViewHub({
-      plan: { build: () => ({ milestones: [] }), tables: 'all', everyMs: 1 },
-      dashboard: { build: () => dashboard, tables: 'all', everyMs: 1 },
+      needs: needsView(() => ({ milestones: [] }), () => dashboard),
     });
     const notices: Notice[] = [];
     const stop = watchNeeds(hub, 'argus', {

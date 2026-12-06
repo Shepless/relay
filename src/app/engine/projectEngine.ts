@@ -14,6 +14,7 @@ import { restoreKept } from './removal';
 import { NodeGitRunner } from '../../runtime/git/Git';
 import { shouldNotifyNotice, watchNeeds } from './needsWatch';
 import { screenViews } from '../../plan/views';
+import { readNeeds } from '../../plan/needsView';
 import { watchGit } from './gitWatch';
 import { healthHost } from '../../plan/health';
 import { knowledgeHost } from '../../plan/knowledge';
@@ -46,6 +47,7 @@ import { appPrefsFrom, broadcastAppPrefs, themeFrom } from './appPrefs';
 type Log = ReturnType<typeof logTo>;
 type Store = ReturnType<typeof prepareStore>;
 type Env = ReturnType<typeof engineHostEnv>;
+const needsOf = new WeakMap<Env, () => ReturnType<typeof readNeeds>>();
 type Out = { toWindows(message: unknown): void; toMain(message: MainMessage): void; pickFiles: typeof pickFiles; log: Log };
 
 export interface PreparedRecords {
@@ -212,6 +214,7 @@ export function loadPlan(entry: ProjectEntry, runtime: Runtime, settings: Settin
   const env = engineHostEnv(entry.root, runtime, settings, out, questions, home, installRoot, process.env.RELAY_APP_VERSION ?? '0.0.0');
   reportPhase('Loading project plan & repository…');
   const plan = createPlan(env, runtime, () => tell('plan'), projectLog);
+  needsOf.set(env, () => readNeeds(runtime, plan, env.settings.chatsDoneAfterMs()));
   // The plan of a project on the new core is kept in Relay's store: brought over once, here or when the new core is
   // turned on, and only when the store reads exactly as its files do (`PlanStore.move`)
   const moved = plan.movePlan();
@@ -349,8 +352,8 @@ export function watchForOwner(entry: ProjectEntry, runtime: Runtime, settings: S
   // the theme, start at log-in, notifications. Told at start, and again whenever one changes (there, or in the file itself)
   broadcastAppPrefs(settings, (msg) => parent?.postMessage(msg));
 
-  // The screens' views, made once here for every window and kept current (A.6)
-  state.views = screenViews({ runtime, handler: (name) => state.screenHandlers[name], productView: () => runtime.product.view(entry.root) }, projectLog);
+  // The screens' views, made once here for every window and kept current (A.6); what needs the owner from its own small view (`needsOf`, from `loadPlan`)
+  state.views = screenViews({ runtime, handler: (name) => state.screenHandlers[name], productView: () => runtime.product.view(entry.root), needs: needsOf.get(env) }, projectLog);
   state.views.setShown(state.windowShown);
   // (what git holds changes outside Relay too: its views are told when the project's HEAD or refs change, not polled)
   const stopGit = watchGit(entry.root, () => state.views?.told('git'));

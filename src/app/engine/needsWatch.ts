@@ -1,6 +1,7 @@
 import { askKey, needsOf, projectNeedsSummary, slicePhase, type Need, type NeedKind, type SlicePhase } from '../../shared/needs';
-import type { Dashboard, Work } from '../../shared/contracts/dashboard';
+import type { Work } from '../../shared/contracts/dashboard';
 import type { Plan } from '../../shared/contracts/plan';
+import type { NeedsView } from '../../plan/needsView';
 import type { ProductView } from '../../shared/contracts/product';
 import { shouldNotify, type NotificationEvent, type NotificationEventPrefs } from '../../shared/notifications';
 import type { ViewHub } from '../../runtime/views/ViewHub';
@@ -86,7 +87,7 @@ export function noticeOf(need: Need, plan: Plan | undefined, project: string): N
 
 /**
  * What needs the owner, for the menu bar and notifications (docs/plans/relay-app.md, A.10): the one list Home draws
- * (`needsOf`), read from the views the engine keeps current. `count` is told each time the number changes; `notify`
+ * (`needsOf`), read from the hub's small `needs` view (src/plan/needsView.ts), never the Roadmap or Dashboard a window shows. `count` is told each time the number changes; `notify`
  * once for each need or transition that is new since the last look, never for what was already present when Relay started.
  */
 export function watchNeeds(
@@ -117,11 +118,11 @@ export function watchNeeds(
   let told = '';
 
   const look = () => {
-    const plan = views.current('plan') as Plan | undefined;
-    const dashboard = views.current('dashboard') as Dashboard | undefined;
-    if (!plan || !dashboard) {
+    const view = views.current('needs') as NeedsView | undefined;
+    if (!view) {
       return;
     }
+    const { plan, dashboard } = view;
     const needs = needsOf(plan, dashboard);
     // What the agent in charge itself asks in the project's chat is answered there: one more in the count (as on the
     // rail's Project), classified via chatNeedKind (red when failed/cut off, amber for a question), and notified on
@@ -325,7 +326,7 @@ export function watchNeeds(
     }
   };
 
-  const stops = [views.watch('plan', look), views.watch('dashboard', look), views.watch(productViewName, lookProduct)];
+  const stops = [views.watch('needs', look), views.watch(productViewName, lookProduct)];
   return () => {
     if (productProbeTimer) {
       clearInterval(productProbeTimer);
