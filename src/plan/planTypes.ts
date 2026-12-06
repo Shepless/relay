@@ -1,4 +1,5 @@
 import type { readSettings } from '../shared/settings';
+import type { Runtime } from '../runtime/Runtime';
 import { recordsInProject, recordsRoot } from '../runtime/records';
 
 /**
@@ -35,3 +36,23 @@ export const BASELINE_FIX = 'Make the project install and pass its tests in a fr
 export const RUN_NOT_ALLOWED = 'the user has not allowed Relay to run these commands yet: ask on a card (product_run puts one up)';
 /** How a project's records are named to an agent: `.relay/…` while they are in the project, their real folder otherwise. */
 export const recordsShown = (root: string) => (recordsInProject(root) ? '.relay' : recordsRoot(root));
+
+/**
+ * What the plan service's groups of methods are given (`productActs`, src/plan/planProduct.ts): the one object in
+ * place of reaching into `createPlan`'s closure. It holds only what those groups reach; the service methods they call
+ * on each other are in `calls`, with their signatures written out.
+ */
+export interface PlanHost {
+  env: PlanEnv;
+  runtime: Runtime;
+  /** The project's main folder. */
+  rootOf(): string | undefined;
+  /** Says the plan's view has changed. */
+  changed(): void;
+  /** Starts a chat with the agent in charge and gives it its first message (`here`: in the project's own chat); a problem, or null. */
+  ask(text: string, title: string, what?: string, here?: boolean): Promise<string | null>;
+  calls: {
+    runStart(target: string, byAgent?: boolean): Promise<string | null>;
+    runStop(byAgent?: boolean): Promise<string | null>;
+  };
+}
