@@ -58,11 +58,11 @@ export interface RuntimeDeps {
   /** What a session's agent file asks for: model, effort, mode, and whether it may only look. */
   settingsFor?(session: Session): AgentSettings | undefined;
   /** Where a chat whose reply was cut off by a usage limit carries on: the agent's fallback list, in its order (`tried`: passed over). */
-  nextRouteFor?(session: Session, tried?: { runner: string; model?: string }[]): NextRoute | undefined;
+  nextRouteFor?(session: Session, tried?: { runner: string; model?: string }[], canUse?: (runner: string, runnerKind: string) => boolean): NextRoute | undefined;
   /** Where a chat runs when the owner picks another AI tool for it in its picker. */
   routeTo?(session: Session, runner: string, model: string | undefined): SessionRoute | undefined;
   /** Where a new chat for an agent should run, when not simply on its own AI tool and model (fallbacks, a rival model family). */
-  routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier; /** The review round (1 = initial check, 2+ = re-check of prior findings). */ round?: number; /** A builder's turn: `fix` is the small fixes after an approval (the Fast tier, when the tiers are set). */ step?: 'build' | 'fix' }): SessionRoute | undefined;
+  routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier; /** The review round (1 = initial check, 2+ = re-check of prior findings). */ round?: number; /** A builder's turn: `fix` is the small fixes after an approval (the Fast tier, when the tiers are set). */ step?: 'build' | 'fix'; /** Whether the chat can use an AI tool: one it cannot is never picked, and the pick says why it was skipped. */ canUse?: (runner: string, runnerKind: string) => boolean }): SessionRoute | undefined;
   mcpServersFor?(session: Session): McpServerSpec[];
   clientInfo?: { name: string; version: string };
   /** The knowledge packs that concern a session's agent (brief, section 12). */

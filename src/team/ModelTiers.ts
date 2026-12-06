@@ -1,5 +1,5 @@
 import type { ModelTier, ModelTiersConfig } from '../shared/settings';
-import { routeKey, type Route } from './ModelRouting';
+import { modelProviderOf, routeKey, type Route } from './ModelRouting';
 import { hasRoom, nextRoute, pickRoute, type RoutePick, type RouteQuestion } from './RoutePick';
 
 /**
@@ -130,10 +130,63 @@ function poolAgent(name: string, routes: Route[], effort: string): RouteQuestion
 const TIER_NAME: Record<ModelTier, string> = { fast: 'Fast', standard: 'Standard', deep: 'Deep' };
 const said = (route: Route) => `${route.runner} · ${route.model ?? "the tool's own choice"}`;
 
-/** Options for the tier route pickers. `spill`: fall to the next pool in `POOL_ORDER` when a pool has no room. */
+/**
+ * Options for the tier route pickers. `spill`: fall to the next pool in `POOL_ORDER` when a pool has no room.
+ * `unusable`: why the chat cannot use an AI tool (said in the pick's words), or nothing when it can; such a tool is
+ * never picked.
+ */
 export interface TierRouteOptions {
   spill?: boolean;
+  unusable?: (runner: string) => string | undefined;
 }
+
+type TierQuestion = Omit<RouteQuestion, 'agent'> & { agentName: string };
+/** A tool a pool names that the chat cannot use, and why. */
+type Skip = { runner: string; why: string };
+
+/** The question with only the AI tools the chat can use: THE rule that such a tool is never picked. */
+function usableOnly(question: TierQuestion, options: TierRouteOptions): TierQuestion {
+  const { unusable } = options;
+  return unusable ? { ...question, runners: question.runners.filter((runner) => !unusable(runner)) } : question;
+}
+
+/** Each unusable tool among `routes`, once, with why. */
+function skipsAmong(routes: Route[], unusable: TierRouteOptions['unusable']): Skip[] {
+  const skips: Skip[] = [];
+  for (const { runner } of routes) {
+    const why = unusable?.(runner);
+    if (why && !skips.some((one) => one.runner === runner)) {
+      skips.push({ runner, why });
+    }
+  }
+  return skips;
+}
+
+/**
+ * The tools the chat cannot use that a pick really passed over: those named before it as the pools in `pools` are
+ * walked in order (as every set-up tool names them), or all of them when nothing with room was found (`picked`
+ * undefined). THE rule for what a pick says it skipped, for the start and the carry-on alike.
+ */
+function passedOver(asked: TierQuestion, tiers: ModelTiersConfig, pools: readonly ModelTier[], picked: Route | undefined, options: TierRouteOptions): Skip[] {
+  if (!options.unusable) {
+    return [];
+  }
+  const walk = pools.flatMap((tier) => tierRoutes(tiers, tier, asked.runners));
+  const end = picked ? walk.findIndex((route) => routeKey(route) === routeKey(picked)) : -1;
+  return skipsAmong(end < 0 ? walk : walk.slice(0, end), options.unusable);
+}
+
+/** A pick with the tools it skipped said in its words and on its card, and whether it has room. */
+function withSkips<T extends { why: string; tag: string }>(pick: T, skipped: Skip[], room: boolean): T & { room?: boolean } {
+  if (!skipped.length) {
+    return pick;
+  }
+  const said = skipped.map((one) => `${one.runner} (${one.why})`).join(', ');
+  return { ...pick, why: `${pick.why} Skipped ${said}.`, tag: `skipped ${said}`, room };
+}
+
+/** Whether a check wanted another model family (from the builder, or the first reviewer) and the pick is not one. */
+const rivalMissed = (question: TierQuestion, pick: Route) => [question.differFrom, question.avoid].some((other) => other && modelProviderOf(other) === modelProviderOf(pick));
 
 /**
  * Where a new chat runs in a tier: the pool's first route with room (quota first), a different model family from
@@ -142,30 +195,55 @@ export interface TierRouteOptions {
  * `spill`, the first pool in `POOL_ORDER` holding a set-up route with room is used; when none has room, the first
  * set-up route in that order is tried anyway.
  */
-export function pickTierRoute(question: Omit<RouteQuestion, 'agent'> & { agentName: string }, tiers: ModelTiersConfig, chosen: { tier: ModelTier; why: string }, options: TierRouteOptions = {}): RoutePick | undefined {
-  if (!options.spill) {
-    return pickInPool(question, tiers, chosen.tier, tierRoutes(tiers, chosen.tier, question.runners), chosen);
-  }
-  const pool = spillPools(tiers, chosen.tier, question.runners).find((one) => one.routes.some((route) => hasRoom(question, route)));
-  if (pool) {
-    return pickInPool(question, tiers, pool.tier, pool.routes, chosen);
+export function pickTierRoute(asked: TierQuestion, tiers: ModelTiersConfig, chosen: { tier: ModelTier; why: string }, options: TierRouteOptions = {}): (RoutePick & { room?: boolean }) | undefined {
+  const question = usableOnly(asked, options);
+  const order = options.spill ? POOL_ORDER[chosen.tier] : [chosen.tier];
+  const pool = spillPools(tiers, chosen.tier, question.runners).slice(0, order.length).find((one) => one.routes.some((route) => hasRoom(question, route)));
+  if (pool || !options.spill) {
+    const tier = pool?.tier ?? chosen.tier;
+    const pick = pickInPool(question, tiers, tier, pool?.routes ?? tierRoutes(tiers, tier, question.runners), chosen);
+    if (!pick) {
+      return undefined;
+    }
+    const walked = order.slice(0, order.indexOf(tier) + 1);
+    // (a check that could not get another model family passed over every tool of that pool it cannot use)
+    const missed = rivalMissed(question, pick) ? skipsAmong(tierRoutes(tiers, tier, asked.runners), options.unusable) : [];
+    const skipped = [...passedOver(asked, tiers, walked, pool && pick, options), ...missed].filter((one, index, all) => all.findIndex((other) => other.runner === one.runner) === index);
+    return withSkips(pick, skipped, !!pool);
   }
   const home = homeRoute(tiers, chosen.tier, question.runners);
   if (!home) {
     return undefined;
   }
   const effort = tiers.effort[home.tier];
-  return {
+  return withSkips({
     runner: home.runner,
     model: home.model,
     effort,
     why: `Every pool is at its usage limit, so ${question.agentName} tries ${said(home)} from the ${TIER_NAME[home.tier]} tier anyway (${chosen.why}), at ${effort} effort.`,
     tag: 'every option is at its usage limit',
-  };
+  }, passedOver(asked, tiers, order, undefined, options), false);
+}
+
+/**
+ * Where a chat runs when no pool names an AI tool it can use and that is set up: the first such tool with room, else
+ * the first, at its own model; it says which tools it skipped (those the pools name, and those ahead of it).
+ */
+export function untieredRoute(asked: TierQuestion, tiers: ModelTiersConfig, chosen: { tier: ModelTier; why: string }, options: TierRouteOptions = {}): (RoutePick & { room?: boolean }) | undefined {
+  const usable = usableOnly(asked, options).runners;
+  const runner = usable.find((name) => hasRoom(asked, { runner: name })) ?? usable[0];
+  if (!runner) {
+    return undefined;
+  }
+  const named = POOL_ORDER[chosen.tier].flatMap((tier) => tierRoutes(tiers, tier, asked.runners));
+  const ahead = asked.runners.slice(0, asked.runners.indexOf(runner)).map((name) => ({ runner: name }));
+  const effort = tiers.effort[chosen.tier];
+  const pick = { runner, effort, why: `No model tier names an AI tool that is set up, so ${asked.agentName} runs on ${runner} at its own model (${chosen.why}), at ${effort} effort.`, tag: 'no tier set up' };
+  return withSkips(pick, skipsAmong([...named, ...ahead], options.unusable), hasRoom(asked, { runner }));
 }
 
 /** The pick within one pool's routes; said as a spill when the pool is not the step's own tier. */
-function pickInPool(question: Omit<RouteQuestion, 'agent'> & { agentName: string }, tiers: ModelTiersConfig, tier: ModelTier, routes: Route[], chosen: { tier: ModelTier; why: string }): RoutePick | undefined {
+function pickInPool(question: TierQuestion, tiers: ModelTiersConfig, tier: ModelTier, routes: Route[], chosen: { tier: ModelTier; why: string }): RoutePick | undefined {
   if (!routes.length) {
     return undefined;
   }
@@ -192,23 +270,31 @@ function pickInPool(question: Omit<RouteQuestion, 'agent'> & { agentName: string
  * the step's tier instead, each route once and never the one it is on or one already tried: the first route with
  * room wins, else the first of them is given with `room: false`; nothing when no route is left.
  */
-export function nextTierRoute(question: Omit<RouteQuestion, 'agent'> & { agentName: string }, tiers: ModelTiersConfig, preferred: ModelTier, current: Route, tried: Route[] = [], options: TierRouteOptions = {}): ReturnType<typeof nextRoute> {
-  if (options.spill) {
-    return spillNext(question, tiers, preferred, current, tried);
-  }
-  const order: ModelTier[] = [preferred, ...(['fast', 'standard', 'deep'] as ModelTier[]).filter((tier) => tier !== preferred)];
-  const tier = order.find((one) => tierRoutes(tiers, one, question.runners).some((route) => routeKey(route) === routeKey(current)));
+export function nextTierRoute(asked: TierQuestion, tiers: ModelTiersConfig, preferred: ModelTier, current: Route, tried: Route[] = [], options: TierRouteOptions = {}): ReturnType<typeof nextRoute> {
+  const order: ModelTier[] = options.spill ? [...POOL_ORDER[preferred]] : [preferred, ...(['fast', 'standard', 'deep'] as ModelTier[]).filter((tier) => tier !== preferred)];
+  // (the pool the chat is on is found among every tool set up: it may be on one it can no longer use)
+  const tier = options.spill ? preferred : order.find((one) => tierRoutes(tiers, one, asked.runners).some((route) => routeKey(route) === routeKey(current)));
   if (!tier) {
     return undefined;
   }
+  const question = usableOnly(asked, options);
+  const next = options.spill ? spillNext(question, tiers, preferred, current, tried) : nextInPool(question, tiers, tier, current, tried);
+  return next && withSkips(next, passedOver(asked, tiers, options.spill ? order : [tier], next.room ? next : undefined, options), next.room);
+}
+
+/** The next route in one pool, from the tools the chat can use; nothing when the pool names none of them. */
+function nextInPool(question: TierQuestion, tiers: ModelTiersConfig, tier: ModelTier, current: Route, tried: Route[]): ReturnType<typeof nextRoute> {
   const routes = tierRoutes(tiers, tier, question.runners);
+  if (!routes.length) {
+    return undefined;
+  }
   const effort = tiers.effort[tier];
   const { agentName, ...rest } = question;
   const next = nextRoute({ ...rest, agent: poolAgent(agentName, routes, effort) }, current, tried);
   return next && { ...next, effort };
 }
 
-function spillNext(question: Omit<RouteQuestion, 'agent'> & { agentName: string }, tiers: ModelTiersConfig, preferred: ModelTier, current: Route, tried: Route[]): ReturnType<typeof nextRoute> {
+function spillNext(question: TierQuestion, tiers: ModelTiersConfig, preferred: ModelTier, current: Route, tried: Route[]): ReturnType<typeof nextRoute> {
   const out = new Set([current, ...tried].map(routeKey));
   const left = spillPools(tiers, preferred, question.runners).flatMap((pool) => pool.routes.filter((route) => !out.has(routeKey(route))).map((route) => ({ route, tier: pool.tier })));
   const room = left.find((one) => hasRoom(question, one.route));

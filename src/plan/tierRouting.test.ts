@@ -138,6 +138,34 @@ suite('Routing runs on the tiers alone: where a chat starts and carries on', () 
     assert.equal(deps.nextRouteFor?.(reviewing({ tier: 'normal', round: 1 })), undefined);
   });
 
+  test('a tool the chat cannot use is skipped with its reason, never picked, and the pick says when nothing usable has room', () => {
+    const deps = makeDeps();
+    const noAgy = (_runner: string, kind: string) => kind !== 'antigravity';
+    const skipped = deps.routeFor?.('Coder', { canUse: noAgy });
+    assert.deepEqual(on(skipped), ['Claude Code', 'opus', 'medium']);
+    assert.match(skipped?.why ?? '', /Skipped Antigravity \(this chat cannot use it\)\.$/);
+    assert.equal(skipped?.tag, 'skipped Antigravity (this chat cannot use it)');
+    assert.equal(skipped?.room, true);
+    usage = [{ runnerKind: 'claude', label: 'Weekly limit', usedPercent: 100 }];
+    const full = deps.routeFor?.('Coder', { canUse: noAgy });
+    assert.deepEqual([full?.runner, full?.room], ['Claude Code', false], 'every usable option at its limit: room false, not the unusable tool with room');
+    assert.equal(deps.routeFor?.('Coder', { canUse: () => false }), undefined, 'no usable tool: no pick');
+    usage = [];
+    assert.deepEqual(on(deps.nextRouteFor?.(session('Coder', { route: { runner: 'Claude Code', model: 'opus' } }), [], noAgy)), ['Claude Code', 'fable', 'high'], 'the carry-on skips it too');
+    const first = deps.routeFor?.('Architect', { canUse: noAgy });
+    assert.deepEqual([first?.tag, first?.why.includes('Skipped')], ['Deep tier', false], 'a tool named only after the pick was never passed over');
+    const fixing = session('Coder', { route: { runner: 'Claude Code', model: 'haiku' }, routeNeed: { step: 'fix' } });
+    assert.equal(deps.nextRouteFor?.(fixing, [], noAgy), undefined, 'a fix: the only other Fast option is on a tool it cannot use');
+    Object.assign(stored, { 'modelTiers.fast': 'Antigravity/gemini-4-hydrogen', 'modelTiers.standard': 'Antigravity/gemini-4-argon', 'modelTiers.deep': '' });
+    usage = [{ runnerKind: 'claude', label: 'Weekly limit', usedPercent: 100 }];
+    const untiered = deps.routeFor?.('Coder', { canUse: noAgy });
+    assert.deepEqual([untiered?.runner, untiered?.tag, untiered?.room], ['Claude Code', 'skipped Antigravity (this chat cannot use it)', false], 'no tier names a usable tool: it says so, and that it has no room');
+    usage = [];
+    Object.assign(stored, { 'modelTiers.fast': '', 'modelTiers.standard': '' });
+    const noClaude = deps.routeFor?.('Coder', { canUse: (_runner, kind) => kind !== 'claude' });
+    assert.deepEqual([noClaude?.runner, noClaude?.tag], ['Antigravity', 'skipped Claude Code (this chat cannot use it)'], 'no tier set up: the first usable tool, not the first set up');
+  });
+
   test('routeTo picks the first model the agent\'s tier names for the tool; settingsFor and the agent list give the agent\'s effort or its tier\'s', () => {
     const deps = makeDeps();
     assert.deepEqual(on(deps.routeTo?.(session('Coder', null), 'Claude Code', undefined)), ['Claude Code', 'opus', 'medium']);
@@ -221,14 +249,17 @@ suite('Routing runs on the tiers alone: agent files and the AI tool a chat start
     assert.deepEqual([configs['Other@Antigravity']?.runner, configs['Other@Antigravity']?.command], ['Antigravity', 'agy'], 'its copy on another tool');
   });
 
-  test('a chat with no recorded route starts on the tool of its runnerKind, else its tier\'s home route; a routed one on its route', () => {
+  test('a chat with no recorded route starts on its tier\'s home route, not its old tool, unless its owner hand-picked a model; a routed one on its route', () => {
     const deps = makeDeps();
     writeAgent('Coder', '---\nname: Coder\nagent: Claude Code\nmodel: opus\n---\nBuild.\n');
-    assert.equal(deps.launchKindFor?.(session('Coder', null, 'antigravity')), 'antigravity', 'an old chat stays on its tool');
-    assert.equal(deps.launchFor?.(session('Coder', null, 'antigravity'))?.command, 'agy');
-    assert.equal(deps.settingsFor?.(session('Coder', null, 'antigravity'))?.model, 'gemini-4-argon', 'at the first model its tier names there');
-    assert.equal(deps.launchKindFor?.(session('Coder', null, 'claude')), 'claude');
-    assert.equal(deps.launchKindFor?.(session('Coder', null, 'codex')), 'antigravity', 'a tool not set up: the Standard tier\'s home route');
+    writeAgent('Lead', '---\nname: Lead\ndefault: true\n---\nLead.\n');
+    stored['modelTiers.deep'] = 'Antigravity/gemini-4-neon, Claude Code/fable';
+    assert.equal(deps.launchKindFor?.(session('Lead', null, 'claude')), 'antigravity', 'Lead on Claude Code before: its Deep tier\'s first option');
+    assert.equal(deps.settingsFor?.(session('Lead', null, 'claude'))?.model, 'gemini-4-neon');
+    assert.equal(deps.launchKindFor?.(session('Lead', { chosen: { model: 'default' } }, 'claude')), 'antigravity', 'a model left at default is no pick');
+    const picked = session('Coder', { chosen: { model: 'opus' } }, 'claude');
+    assert.equal(deps.launchKindFor?.(picked), 'claude', 'a hand-picked model keeps its tool');
+    assert.equal(deps.launchFor?.(picked)?.command, 'claude');
     assert.equal(deps.launchKindFor?.(session('Coder', { route: { runner: 'Claude Code', model: 'opus' } }, 'antigravity')), 'claude', 'a routed chat: its route');
   });
 

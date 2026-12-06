@@ -15,7 +15,7 @@ import { areasOf, everyoneAreas, projectAreas, rulesForAgents } from '../team/Ag
 import { appendNote, createArea } from '../team/Knowledge';
 import { fitKnowledge } from '../team/KnowledgeInjection';
 import { resolveKnowledge } from '../team/KnowledgeResolver';
-import { defaultTierOf, effortForStep, homeRoute, nextTierRoute, pickTierRoute, tierForStep, tierRoutes, type TierAgent } from '../team/ModelTiers';
+import { defaultTierOf, effortForStep, homeRoute, nextTierRoute, pickTierRoute, tierForStep, tierRoutes, untieredRoute, type TierAgent } from '../team/ModelTiers';
 import type { RouteQuestion } from '../team/RoutePick';
 import { relayDir } from '../utils/RelayHome';
 import { workspaceFolders } from '../utils/Workspace';
@@ -56,9 +56,9 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
   /** The first model the agent's own tier names for an AI tool, or nothing (the tool's own choice). */
   const tierModelFor = (tiers: ModelTiersConfig, agent: TierAgent, runner: string) => tierRoutes(tiers, defaultTierOf(agent), [runner])[0]?.model;
   /**
-   * Where a chat runs: the route it was given; one with none recorded (an old chat) stays on the AI tool of its
-   * `runnerKind`, at the first model its agent's tier names for it; else its agent's tier's home route, else the first
-   * set-up tool. Nothing for an agent that is gone.
+   * Where a chat runs: the route it was given; one with none recorded runs on its agent's tier's home route, else the
+   * first set-up tool. Only an old chat whose owner hand-picked a model (`chosen.model`, not 'default') stays on the
+   * AI tool of its `runnerKind`, at the first model its agent's tier names for it. Nothing for an agent that is gone.
    */
   const launchRouteOf = (session: { agentName: string; runnerKind?: string; runner: Record<string, unknown> | null }): { runner: string; model?: string } | undefined => {
     const routed = session.runner?.route as { runner?: unknown; model?: unknown } | undefined;
@@ -73,7 +73,9 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
     const runners = runnersOf(configs);
     const tiers = tiersNow();
     const agent = tierAgentOf(session.agentName, definition);
-    const kept = session.runnerKind ? runners.find((name) => runnerKindOfCommand(configs[name].command, configs[name].args ?? []) === session.runnerKind) : undefined;
+    const picked = (session.runner?.chosen as { model?: unknown } | undefined)?.model;
+    const handPicked = typeof picked === 'string' && picked !== '' && picked !== 'default';
+    const kept = handPicked && session.runnerKind ? runners.find((name) => runnerKindOfCommand(configs[name].command, configs[name].args ?? []) === session.runnerKind) : undefined;
     if (kept) {
       return { runner: kept, model: tierModelFor(tiers, agent, kept) };
     }
@@ -111,6 +113,9 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
     const tiersFor = (tier: ModelTier): ModelTiersConfig => ({ ...tiers, effort: { ...tiers.effort, [tier]: effortForStep(tiers, agent, tier) } });
     return { question, kindOf, agent, tiers, tiersFor };
   };
+  /** A chat's `canUse` as the tier pickers ask it: why a tool is skipped, or nothing when the chat can use it. */
+  const unusableFor = (canUse: ((runner: string, runnerKind: string) => boolean) | undefined, kindOf: (runner: string) => string) =>
+    canUse && ((runner: string) => (canUse(runner, kindOf(runner)) ? undefined : 'this chat cannot use it'));
   /** How the agent list says where an agent runs: "Deep tier · medium". */
   const runsOnOf = (name: string, definition: { tier?: TierAgent['tier']; isDefault?: boolean; effort?: string }) => {
     const agent = tierAgentOf(name, definition);
@@ -275,7 +280,7 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
       // pools after it (`pickTierRoute`, quota first, another model family for a check), at `effortForStep`. The small
       // fixes after an approval ask only the Fast pool and otherwise carry on where the builder is. When no pool names
       // a set-up AI tool, the first set-up tool at its own model.
-      routeFor: (agentName, need: { differFromSession?: string; secondOpinion?: boolean; tier?: Tier; round?: number; step?: 'build' | 'fix' }) => {
+      routeFor: (agentName, need: { differFromSession?: string; secondOpinion?: boolean; tier?: Tier; round?: number; step?: 'build' | 'fix'; canUse?: (runner: string, runnerKind: string) => boolean }) => {
         const asked = routeQuestion(agentName);
         if (!asked) {
           return undefined;
@@ -287,25 +292,22 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
         const chosen = tierForStep({ agent, review: need.tier, round: need.round, step: need.step });
         const tiers = tiersFor(chosen.tier);
         const spill = need.step !== 'fix';
+        const unusable = unusableFor(need.canUse, kindOf);
         // (a second opinion first works out where the first reviewer runs, then keeps away from that family too)
-        const first = need.secondOpinion ? pickTierRoute(question, tiers, chosen, { spill }) : undefined;
-        const on = pickTierRoute({ ...question, avoid: first && { runner: first.runner, model: first.model } }, tiers, chosen, { spill });
+        const first = need.secondOpinion ? pickTierRoute(question, tiers, chosen, { spill, unusable }) : undefined;
+        const on = pickTierRoute({ ...question, avoid: first && { runner: first.runner, model: first.model } }, tiers, chosen, { spill, unusable });
         if (on) {
           return { ...on, runnerKind: kindOf(on.runner) };
         }
         if (!spill) {
           return undefined;
         }
-        const runner = question.runners[0];
-        if (!runner) {
-          return undefined;
-        }
-        const effort = tiers.effort[chosen.tier];
-        return { runner, runnerKind: kindOf(runner), effort, why: `No model tier names an AI tool that is set up, so ${agentName} runs on ${runner} at its own model (${chosen.why}), at ${effort} effort.`, tag: 'no tier set up' };
+        const last = untieredRoute(question, tiers, chosen, { unusable });
+        return last && { ...last, runnerKind: kindOf(last.runner) };
       },
       // Where a chat carries on when a usage limit cut its reply off: the next route with room in the pools, from its
       // step's tier on (`nextTierRoute`); the small fixes after an approval keep to the pool they are on
-      nextRouteFor: (session, tried) => {
+      nextRouteFor: (session, tried, canUse) => {
         const asked = routeQuestion(session.agentName);
         const on = launchRouteOf(session);
         if (!asked || !on) {
@@ -317,7 +319,7 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
         // (the pool the chat was started in is searched first: the need it was routed for is kept on it)
         const need = session.runner?.routeNeed as { tier?: Tier; round?: number; step?: 'build' | 'fix' } | undefined;
         const preferred = tierForStep({ agent: asked.agent, review: need?.tier, round: need?.round, step: need?.step }).tier;
-        const next = nextTierRoute(asked.question, asked.tiersFor(preferred), preferred, current, tried, { spill: need?.step !== 'fix' });
+        const next = nextTierRoute(asked.question, asked.tiersFor(preferred), preferred, current, tried, { spill: need?.step !== 'fix', unusable: unusableFor(canUse, asked.kindOf) });
         return next && { ...next, runnerKind: asked.kindOf(next.runner) };
       },
       // An AI tool the owner picked for a chat in its picker: where that runs, at the model named, else the first its

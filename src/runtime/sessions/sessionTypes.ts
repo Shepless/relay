@@ -64,12 +64,12 @@ export interface SessionManagerDeps {
    */
   settingsFor?(session: Session): AgentSettings | undefined;
   /** Where a new chat for an agent should run, when not simply on its own AI tool and model. */
-  routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier; round?: number; /** A builder's turn: `fix` is the small fixes after an approval. */ step?: 'build' | 'fix' }): SessionRoute | undefined;
+  routeFor?(agentName: string, need: { differFromSession?: string; secondOpinion?: boolean; /** The size of the check it is part of, for a reviewer (D.7: its effort follows it). */ tier?: Tier; round?: number; /** A builder's turn: `fix` is the small fixes after an approval. */ step?: 'build' | 'fix'; /** Whether the chat can use an AI tool: one it cannot is never picked, and the pick says why it was skipped. */ canUse?: (runner: string, runnerKind: string) => boolean }): SessionRoute | undefined;
   /**
    * Where a chat whose reply was cut off by a usage limit carries on: the agent's fallback list, in its order, the
    * first option after the one it is on that has room (`tried`: options already cut off for this message, passed over).
    */
-  nextRouteFor?(session: Session, tried?: { runner: string; model?: string }[]): NextRoute | undefined;
+  nextRouteFor?(session: Session, tried?: { runner: string; model?: string }[], canUse?: (runner: string, runnerKind: string) => boolean): NextRoute | undefined;
   /** Where a chat runs when the owner picks another AI tool for it in its picker; nothing when that tool is not set up. */
   routeTo?(session: Session, runner: string, model: string | undefined): SessionRoute | undefined;
   /** Told when a reply was cut off by a usage limit, so the figures can be read again at once. */
@@ -154,6 +154,8 @@ export interface SessionRoute {
   tag: string;
   /** The builder's step Relay chose it for (`fix`: the small fixes after an approval), kept as the chat's route need. */
   step?: 'build' | 'fix';
+  /** Whether it has room: set when a tool the chat cannot use was skipped (`false`: every usable option is at its limit). */
+  room?: boolean;
 }
 
 /** The next option for a chat a usage limit cut off: whether it is on the same AI tool, whether it has room, and what it ran out on. */
