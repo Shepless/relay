@@ -8,7 +8,7 @@ import { backInCopy, clashFiles, declinedSaid, first, startBuilder } from './bui
  */
 export async function building(host: PipelineHost, at: At): Promise<boolean> {
   const { events } = at;
-  const open = openSteps(events).find((step) => step.data.role === 'build');
+  const open = openSteps(goOf(events)).find((step) => step.data.role === 'build');
   if (open) {
     return host.watch(at, open);
   }

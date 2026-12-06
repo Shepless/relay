@@ -24,7 +24,7 @@ export function progressOf(events: readonly LogEvent[]): string {
   }
   const state = stateOf(events);
   const tries = triesOf(events);
-  const open = openSteps(events);
+  const open = openSteps(goOf(events));
   const builder = open.find((step) => step.data.role === 'build');
   const replan = last(goOf(events), 'replan');
   if (replan?.data.step === 'asked' && !builder) {

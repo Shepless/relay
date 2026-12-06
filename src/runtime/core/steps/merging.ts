@@ -148,7 +148,7 @@ export async function doesNow(host: PipelineHost, at: At): Promise<'done' | 'mov
   const go = goOf(events);
   const asked = go.filter((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started' && event.data.role === 'does_now').at(-1);
   if (asked) {
-    const open = openSteps(events).find((step) => step.data.taskId === asked.data.taskId);
+    const open = openSteps(go).find((step) => step.data.taskId === asked.data.taskId);
     if (open) {
       return (await host.watch(at, open)) ? 'moved' : 'waiting';
     }

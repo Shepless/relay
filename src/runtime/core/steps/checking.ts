@@ -49,7 +49,7 @@ export async function checking(host: PipelineHost, at: At): Promise<boolean> {
       continue;
     }
     const now = host.log.of(at.sliceId);
-    const open = openSteps(now).find((step) => step.data.role === 'review' && step.data.round === round && step.data.key === key);
+    const open = openSteps(goOf(now)).find((step) => step.data.role === 'review' && step.data.round === round && step.data.key === key);
     if (open) {
       moved = (await watchReviewer(host, { ...at, events: now }, open)) || moved;
       continue;

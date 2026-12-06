@@ -217,6 +217,24 @@ suite('The new core: the slice pipeline', function () {
     assert.equal(events().filter((event) => event.kind === 'agent_started' && event.data.role === 'build').length, 1, 'the build was given once');
   });
 
+  test('put back to Planned while its builder is at work: the list ends that builder, and the next build starts a new one and is not held as stopped', async () => {
+    // (slice 8b49b0fb, 2026-12-06: put back mid-build with no end written, its next build took the old builder for its own)
+    const count = marker('coder-count');
+    w.world.agents.Coder.onDispatch = steps({ wait: 1500, nth: { file: count, is: [1] }, unless: NOT_ASKED }, { write: { path: 'a.txt', text: 'built\n' }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });
+    await startOn();
+    await build();
+    await waitFor('its builder to be at work', () => events().some((event) => event.kind === 'agent_started' && event.data.role === 'build'));
+    const id = record()?.id as string;
+    assert.equal(await w.runtime.pipeline.putBack(id), null);
+    const list = w.runtime.pipeline.log.of(id);
+    const first = list.find((event): event is LogEvent<'agent_started'> => event.kind === 'agent_started' && event.data.role === 'build') as LogEvent<'agent_started'>;
+    assert.deepEqual(list.filter((event): event is LogEvent<'agent_ended'> => event.kind === 'agent_ended').map((event) => [event.data.taskId, event.data.ok, event.data.why]), [[first.data.taskId, false, 'stopped']], 'put-back-closes-steps');
+    await build();
+    await merged();
+    assert.equal(events().some((event) => event.kind === 'held'), false, kinds().join(' '));
+    assert.equal(events().filter((event) => event.kind === 'agent_started' && event.data.role === 'build').length, 2, 'rebuilt-after-put-back: a new builder');
+  });
+
   test('the builder runs out of allowance mid-build: the step goes to what it runs on next, in the same copy', async () => {
     const count = marker('coder-count');
     w.world.agents.Coder.onDispatch = steps({ say: 'You have hit your usage limit.', nth: { file: count, is: [1] }, unless: NOT_ASKED }, { write: { path: 'a.txt', text: 'built\n' }, nth: { file: count, is: [2, 3] }, unless: NOT_ASKED }, { say: 'It reads a file.', only: NOT_ASKED });

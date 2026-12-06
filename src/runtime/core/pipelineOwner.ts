@@ -1,4 +1,4 @@
-import { approvedOf, goOf, heldOf, stateOf, type LogEvent } from './sliceLog';
+import { approvedOf, goOf, heldOf, openSteps, stateOf, type LogEvent } from './sliceLog';
 import type { PipelineHost } from './pipelineTypes';
 
 /** The owner stops a slice: it is held as stopped, its work kept. Returns its job, for the caller to stop its agents; undefined when there is nothing to stop. */
@@ -120,6 +120,11 @@ export async function putBack(host: PipelineHost, sliceId: string, by = 'You'): 
   host.clearTriedFor(sliceId);
   host.clearSliceLimits(events);
   closeQuestion(host, runId, sliceId, 'planned');
+  // (each agent still at its step is ended in the list, so the list says no agent is at work once it is Planned)
+  for (const open of openSteps(goOf(events))) {
+    const { role, step, taskId, agent, round, key } = open.data;
+    host.log.add(sliceId, 'agent_ended', { role, step, taskId, agent, ok: false, why: 'stopped', ...(round !== undefined ? { round } : {}), ...(key !== undefined ? { key } : {}) }, runId);
+  }
   host.log.add(sliceId, 'state', { to: 'planned', why: by }, runId);
   host.deps.log.info('pipeline.put_back', { sliceId, runId, by });
   await host.deps.orchestrator.stopRun(runId);
