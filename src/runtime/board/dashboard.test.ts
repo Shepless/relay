@@ -304,4 +304,42 @@ suite('Dashboard', () => {
     assert.ok(best < 250, `made in ${best.toFixed(1)} ms`);
     core.close();
   });
+
+  test('with a thousand chats marked done and three open, only the open ones, the recent few done and one done that asks again are read, with their helpers (M19/i1)', () => {
+    const core = new StoreCore({ path: world.storePath, clock: world.clock, ids: world.ids });
+    const journal = new JournalStore(core);
+    const orchestration = new OrchestrationStore(core);
+    const runner = JSON.stringify({ options: [{ category: 'model', current: 'big' }], notes: 'x'.repeat(3000) });
+    const chat = (id: string, at: number, done: boolean, parentSessionId?: string) => {
+      journal.createSession({ id, agentName: 'Lead', runnerKind: 'fake', parentSessionId });
+      core.run("UPDATE sessions SET state = 'stopped', runner_json = ?, updated_at = ?, done_at = ? WHERE id = ?", runner, at, done ? at : null, id);
+    };
+    core.transaction(() => {
+      for (let n = 0; n < 1000; n++) {
+        chat(`done-${n}`, 1000 + n, true);
+        chat(`done-${n}-helper`, 1000 + n, false, `done-${n}`);
+      }
+      for (const id of ['open-a', 'open-b', 'open-c']) {
+        chat(id, 5000, false);
+      }
+      chat('open-a-helper', 5000, false, 'open-a');
+    });
+    // (an old chat marked done whose question is still open: read, as it asks again)
+    journal.upsertItem({ sessionId: 'done-3', itemId: 'q', kind: 'question', payload: { questionId: 'q', title: 'Which port?', state: 'open', options: [] } });
+
+    // Every chat row read in full (with what its runner reported) is counted
+    const read: string[] = [];
+    const [get, all] = [core.get.bind(core), core.all.bind(core)];
+    const counted = <T>(sql: string, rows: T[]): T[] => (/runner_json/.test(sql) && read.push(...rows.map((row) => String((row as { id: string }).id))), rows);
+    core.get = ((sql: string, ...params: never[]) => counted(sql, [get(sql, ...params)].filter(Boolean))[0]) as typeof core.get;
+    core.all = ((sql: string, ...params: never[]) => counted(sql, all(sql, ...params))) as typeof core.all;
+    const dashboard = buildDashboard(journal, orchestration, [], { recent: 12 });
+    core.get = get;
+    core.all = all;
+
+    const recent = Array.from({ length: 12 }, (_, n) => `done-${999 - n}`);
+    assert.deepEqual(new Set(read), new Set(['open-a', 'open-b', 'open-c', 'open-a-helper', 'done-3', 'done-3-helper', ...recent, ...recent.map((id) => `${id}-helper`)]));
+    assert.deepEqual([dashboard.yourTurn.map((work) => work.sessionId).sort(), dashboard.recent.map((work) => work.sessionId)], [['open-a', 'open-b', 'open-c'], recent]);
+    core.close();
+  });
 });

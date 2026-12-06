@@ -26,31 +26,12 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
     return String((summary && reply ? (summary.ordinal > reply.ordinal ? summary : reply) : (summary ?? reply))?.payload.text ?? '');
   };
   const only = limits.only;
-  // Of the chats marked done, only the most recent are read (they are all the list shows), and any that asks something
-  // again: the rest, with their helpers, are not read at all (wan-editor: 542 chats, read at every build)
-  const every = journal.listSessions();
-  const older = only
-    ? []
-    : every
-        .filter((session) => !session.parentSessionId && session.doneAt !== null)
-        .sort((a, b) => b.updatedAt - a.updatedAt)
-        .slice(Math.max(0, limits.recent))
-        .map((session) => session.id);
-  const asking = journal.asking(older);
-  const skipped = new Set(older.filter((id) => !asking.has(id)));
-  const ofEvery = new Map(every.map((session) => [session.id, session]));
-  const rootOf = (session: Session): string => {
-    let current = session;
-    for (let depth = 0; current.parentSessionId && depth < 20; depth++) {
-      current = ofEvery.get(current.parentSessionId) ?? current;
-      if (!current.parentSessionId) {
-        break;
-      }
-    }
-    return current.id;
-  };
-  const sessions = only ? every.filter((session) => only.has(session.id)) : every.filter((session) => !skipped.has(rootOf(session)));
+  // Only the chats shown are read, with their helpers: those not marked done, the most recent marked done (all the list
+  // shows), and any that asks something again. The rest, with their helpers, are not read at all (M19/i1: 1,248 chats)
+  const sessions = only ? journal.listTrees([...only]).filter((session) => only.has(session.id)) : journal.listTrees(journal.shownTops(limits.recent));
   const byId = new Map(sessions.map((session) => [session.id, session]));
+  // (the chat a helper works for is one of these, but for a helper's own tree the chat in charge of its job may not be)
+  const sessionOf = (id: string): Session | undefined => byId.get(id) ?? journal.getSession(id);
   const runs = store.listRuns().filter((run) => byId.has(run.coordinatorSessionId));
   // Who helps whom: every attempt of every job, under the chat in charge of that job
   const helpers = new Map<string, { dispatch: Dispatch; task: Task }[]>();
@@ -146,7 +127,7 @@ export function buildDashboard(journal: JournalStore, store: OrchestrationStore,
       ask({ chatId: session.id, kind: 'answer', text: 'It is waiting for you. Open its chat to see what it asks.', agent: session.agentName, sessionId: session.id, runId: attempt?.task.runId ?? null, questionId: null, gateId: null, options: [] }, session.updatedAt);
     }
     // (a chat left as it is, dismissed or a helper whose job ended, is never asked about: `settledChat`, `helperJobEnded`)
-    const leftAsIs = () => settledChat(session) || helperJobEnded(session, (id) => ofEvery.get(id), store);
+    const leftAsIs = () => settledChat(session) || helperJobEnded(session, sessionOf, store);
     if (!questions.length && !limits.limited?.has(session.id) && (state === 'cut_off' || state === 'failed') && (session.state === 'interrupted' || session.state === 'failed') && !leftAsIs()) {
       ask({ chatId: session.id, kind: state === 'cut_off' ? 'cut_off' : 'failed', text: state === 'cut_off' ? 'Was cut off when the window closed and could not be continued.' : 'Stopped with a problem.', agent: session.agentName, sessionId: session.id, runId: attempt?.task.runId ?? null, questionId: null, gateId: null, options: [] }, session.updatedAt);
     }

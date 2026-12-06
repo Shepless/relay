@@ -55,6 +55,30 @@ export class JournalStore {
     return this.core.all<SessionRow>(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE internal = 0 ORDER BY created_at, rowid`).map(toSession);
   }
 
+  /**
+   * The top-level chats the Dashboard lists, by id: every one not marked done, the `recent` marked done that changed
+   * last, and any other marked done that still asks something. Only ids are read: none of the hundreds of done chats a
+   * project keeps is parsed.
+   */
+  shownTops(recent: number): string[] {
+    const tops = this.core.all<{ id: string; doneAt: number | null }>(`SELECT id, done_at AS doneAt FROM sessions WHERE internal = 0 AND parent_session_id IS NULL ORDER BY updated_at DESC, created_at, rowid`);
+    const done = tops.filter((top) => top.doneAt !== null).map((top) => top.id);
+    const older = done.slice(Math.max(0, recent));
+    const asking = this.asking(older);
+    return [...tops.filter((top) => top.doneAt === null).map((top) => top.id), ...done.slice(0, Math.max(0, recent)), ...older.filter((id) => asking.has(id))];
+  }
+
+  /** The given chats and every helper under them, at any depth, in the order `listSessions` gives. No other chat is read. */
+  listTrees(tops: readonly string[]): Session[] {
+    return this.core
+      .all<SessionRow>(
+        `WITH RECURSIVE tree(id) AS (SELECT value FROM json_each(?) UNION SELECT s.id FROM sessions s JOIN tree t ON s.parent_session_id = t.id)
+           SELECT ${SESSION_COLUMNS} FROM sessions WHERE internal = 0 AND id IN (SELECT id FROM tree) ORDER BY created_at, rowid`,
+        JSON.stringify(tops),
+      )
+      .map(toSession);
+  }
+
   /** Relay's own chats (reading usage, reading what a tool offers), which no list shows. */
   listInternalSessions(): Session[] {
     return this.core.all<SessionRow>(`SELECT ${SESSION_COLUMNS} FROM sessions WHERE internal = 1 ORDER BY created_at, rowid`).map(toSession);
