@@ -3,7 +3,9 @@ import { LIFECYCLE_STATES } from '@relay-v3/contract';
 export { openConnection, openDatabase } from './core/connection';
 export { migrate, type SqlConnection } from './migrations/runner';
 export { GLOBAL_MIGRATIONS } from './migrations/global';
+export { PROJECT_MIGRATIONS } from './migrations/project';
 export { GlobalStore, openGlobalStore } from './global/store';
+export { openProjectDatabase } from './project/database';
 
 /** A `CHECK` clause that keeps a column to the lifecycle states the contract names. */
 export function lifecycleCheck(column: string): string {
