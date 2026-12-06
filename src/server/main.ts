@@ -1,4 +1,5 @@
 import * as path from 'node:path';
+import { onProcessFaults } from './processFaults';
 import { startRelayServer } from './server';
 
 /**
@@ -48,16 +49,18 @@ async function main(): Promise<void> {
   });
 
   let shuttingDown = false;
-  const shutdown = (signal: string) => {
+  const shutdown = (signal: string, code = 0) => {
     if (shuttingDown) {
       return;
     }
     shuttingDown = true;
     console.log(`[relay-server] received ${signal}, shutting down…`);
-    void running.close().finally(() => process.exit(0));
+    void running.close().finally(() => process.exit(code));
   };
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
+  // (a fault outside any request stops the server the same way, with code 1 so the container's restart policy brings it back)
+  onProcessFaults((line) => console.error(`[relay-server] ${line}`), () => shutdown('a fault', 1));
 }
 
 void main().catch((error: unknown) => {

@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import { addProject, listProjects, lockProject, projectHome, type ProjectEntry } from './projects';
 import { logTo } from './log';
+import { onProcessFaults } from '../../server/processFaults';
 import { state } from './engineState';
 import { listenToParent, parent, questions } from './engineMessages';
 import { startGlobalOnlyEngine } from './globalEngine';
@@ -33,13 +34,13 @@ function pickProject(): ProjectEntry | undefined {
   return listProjects()[0];
 }
 
-const shutdownAndExit = () => {
+const shutdownAndExit = (code = 0) => {
   if (state.shuttingDown) {
     return;
   }
   state.shuttingDown = true;
   // (asked to quit while still starting: the start is let finish, so what it carried on is frozen properly too)
-  void starting.then(() => state.quit()).finally(() => process.exit(0));
+  void starting.then(() => state.quit()).finally(() => process.exit(code));
 };
 
 // If the parent server process dies unexpectedly under Node IPC, exit cleanly and release the project lock
@@ -47,7 +48,17 @@ if (typeof process.send === 'function') {
   process.on('disconnect', () => shutdownAndExit());
 }
 
-listenToParent(shutdownAndExit);
+listenToParent(() => shutdownAndExit());
+process.on('SIGTERM', () => shutdownAndExit());
+process.on('SIGINT', () => shutdownAndExit());
+// (a fault nobody caught is logged and stops the engine as a quit does, freezing its chats and releasing its lock)
+onProcessFaults(
+  (line) => {
+    console.error(`[engine] ${line}`);
+    state.log?.warn('process fault', { fault: line });
+  },
+  () => shutdownAndExit(1),
+);
 
 async function main(): Promise<void> {
   const entry = process.env.RELAY_APP_GLOBAL_ONLY === '1' ? undefined : pickProject();
