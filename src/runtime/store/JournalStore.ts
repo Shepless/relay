@@ -201,6 +201,10 @@ export class JournalStore {
     return items.lastShown(this, sessionId);
   }
 
+  shownChats(sessionIds: readonly string[]): Map<string, { agent: string; shown: number; replying: boolean }> {
+    return items.shownChats(this, sessionIds);
+  }
+
   shownSessionIds(): Set<string> {
     return items.shownSessionIds(this);
   }

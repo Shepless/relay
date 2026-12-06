@@ -1,5 +1,6 @@
 import type { Run } from '../../shared/contracts/orchestration';
 import type { SliceCheck, SliceEvent, SliceEvidence, SliceRecord, SliceRevision, SliceState, SliceTokens, SliceView } from '../../shared/contracts/slices';
+import { workChats } from '../board/workChat';
 import { Efficiency } from '../efficiency/Efficiency';
 import { Trace } from '../trace/Trace';
 import * as evidence from './sliceRecordEvidence';
@@ -118,8 +119,11 @@ export class SliceRecords implements SliceRecordsHost {
   viewed(project: string): { record: SliceRecord; core: Core; view: SliceView }[] {
     const rows = this.rows(project);
     // (every slice's token totals from one query, each handed its own)
-    const tokens = this.efficiency.tokensOf(rows.flatMap(({ record }) => (record.runId ? [record.runId] : [])));
-    return rows.map(({ record, core }) => ({ record, core, view: view(this, record, { core, tokens: record.runId ? tokens.get(record.runId) : undefined }) }));
+    const runIds = rows.flatMap(({ record }) => (record.runId ? [record.runId] : []));
+    const tokens = this.efficiency.tokensOf(runIds);
+    // (and the chat to show for each, by the one rule, from three queries)
+    const chats = workChats({ store: this.deps.store, journal: this.deps.journal }, runIds);
+    return rows.map(({ record, core }) => ({ record, core, view: view(this, record, { core, tokens: record.runId ? tokens.get(record.runId) : undefined, chat: record.runId ? (chats.get(record.runId) ?? null) : null }) }));
   }
 
   private rows(project: string): { record: SliceRecord; core: Core }[] {

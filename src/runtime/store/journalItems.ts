@@ -135,6 +135,10 @@ export function streamItem(host: JournalStoreHost, input: { sessionId: string; i
   host.core.emit({ table: 'items', op: 'update', id: input.itemId, sessionId: input.sessionId, kind: input.kind });
 }
 
+/** The rule `lastShown` gives, as SQL over `items` (`hidden`, `kind`, `payload_json`): an item the owner can see. */
+const SHOWN = `hidden = 0 AND kind IN ('user_message', 'assistant_message', 'reasoning', 'tool_call', 'edits', 'question')
+  AND NOT (kind = 'question' AND json_extract(payload_json, '$.automatic') = 1)`;
+
 /**
  * When the newest thing in a chat that the owner can see was written; null for a chat with nothing to show. The one
  * rule for "can be seen": a message, a reply, a step, changed files or a question that was asked. Never a notice
@@ -142,13 +146,22 @@ export function streamItem(host: JournalStoreHost, input: { sessionId: string; i
  * permission Relay settled by itself.
  */
 export function lastShown(host: JournalStoreHost, sessionId: string): number | null {
-  return (
-    host.core.get<{ at: number }>(
-      `SELECT updated_at AS at FROM items WHERE session_id = ? AND hidden = 0 AND kind IN ('user_message', 'assistant_message', 'reasoning', 'tool_call', 'edits', 'question')
-           AND NOT (kind = 'question' AND json_extract(payload_json, '$.automatic') = 1) ORDER BY ordinal DESC LIMIT 1`,
-      sessionId,
-    )?.at ?? null
+  return host.core.get<{ at: number }>(`SELECT updated_at AS at FROM items WHERE session_id = ? AND ${SHOWN} ORDER BY ordinal DESC LIMIT 1`, sessionId)?.at ?? null;
+}
+
+/**
+ * Of these chats, each that is not Relay's own and has something to show (`lastShown`), with its agent and whether it
+ * is in the middle of a reply: one query however many there are (the chat to show for each slice, `workChats`).
+ */
+export function shownChats(host: JournalStoreHost, sessionIds: readonly string[]): Map<string, { agent: string; shown: number; replying: boolean }> {
+  const rows = host.core.all<{ id: string; agent: string; shown: number | null; replying: number }>(
+    `SELECT s.id, s.agent_name AS agent,
+         (SELECT updated_at FROM items WHERE session_id = s.id AND ${SHOWN} ORDER BY ordinal DESC LIMIT 1) AS shown,
+         EXISTS (SELECT 1 FROM turns WHERE session_id = s.id AND state = 'running') AS replying
+       FROM sessions s WHERE s.id IN (SELECT value FROM json_each(?)) AND s.internal = 0`,
+    JSON.stringify(sessionIds),
   );
+  return new Map(rows.flatMap((row) => (row.shown === null ? [] : [[row.id, { agent: row.agent, shown: row.shown, replying: row.replying === 1 }] as const])));
 }
 
 /** The sessions that hold at least one item the owner can see, in one query (replaces per-session `lastShown`). */
@@ -156,9 +169,7 @@ export function shownSessionIds(host: JournalStoreHost): Set<string> {
   return new Set(
     host.core
       .all<{ sessionId: string }>(
-        `SELECT DISTINCT session_id AS sessionId FROM items
-           WHERE hidden = 0 AND kind IN ('user_message', 'assistant_message', 'reasoning', 'tool_call', 'edits', 'question')
-             AND NOT (kind = 'question' AND json_extract(payload_json, '$.automatic') = 1)`,
+        `SELECT DISTINCT session_id AS sessionId FROM items WHERE ${SHOWN}`,
       )
       .map((row) => row.sessionId),
   );

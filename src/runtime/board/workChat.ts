@@ -13,20 +13,27 @@ import { isWorking } from '../activity';
  * - Else none. A chat with nothing to show is never offered, the agent in charge's included: no button, not a blank page.
  */
 export function workChat(deps: { store: OrchestrationStore; journal: JournalStore }, runId: string): { sessionId: string; agent: string } | null {
-  const { store, journal } = deps;
-  const run = store.getRun(runId);
-  if (!run) {
-    return null;
-  }
-  const goes = store.listRunDispatches(runId).filter((go) => !!go.sessionId).sort((a, b) => b.createdAt - a.createdAt);
-  // (those at work first, the newest task first; then the rest; then the agent in charge)
-  const ids = new Set([...[...goes.filter((go) => isWorking(go)), ...goes].map((go) => go.sessionId as string), run.coordinatorSessionId]);
-  const chats = [...ids].flatMap((id) => {
-    const session = journal.getSession(id);
-    const shown = session && !journal.isInternal(id) ? journal.lastShown(id) : null;
-    return session && shown !== null ? [{ sessionId: id, agent: session.agentName, shown }] : [];
-  });
-  const replying = chats.find((chat) => !!journal.runningTurn(chat.sessionId));
-  const last = replying ?? chats.reduce<(typeof chats)[number] | null>((newest, chat) => (!newest || chat.shown > newest.shown ? chat : newest), null);
-  return last ? { sessionId: last.sessionId, agent: last.agent } : null;
+  return workChats(deps, [runId]).get(runId) ?? null;
+}
+
+/** The chat to show for each of these jobs (`workChat`'s rule), read in three queries however many there are: the Roadmap's every slice. */
+export function workChats(deps: { store: OrchestrationStore; journal: JournalStore }, runIds: readonly string[]): Map<string, { sessionId: string; agent: string } | null> {
+  const runs = deps.store.runsWithDispatches(runIds);
+  // (each job's chats in the order the rule looks at them: those at work first, the newest task first; then the rest; then the agent in charge)
+  const order = new Map(
+    [...runs].map(([runId, run]) => {
+      const goes = run.dispatches.filter((go) => !!go.sessionId).sort((a, b) => b.createdAt - a.createdAt);
+      return [runId, [...new Set([...[...goes.filter((go) => isWorking(go)), ...goes].map((go) => go.sessionId as string), run.coordinatorSessionId])]];
+    }),
+  );
+  const shown = deps.journal.shownChats([...new Set([...order.values()].flat())]);
+  return new Map(
+    runIds.map((runId) => {
+      // (a chat with nothing to show, or Relay's own, is never offered)
+      const chats = (order.get(runId) ?? []).flatMap((id) => ((chat) => (chat ? [{ sessionId: id, ...chat }] : []))(shown.get(id)));
+      const replying = chats.find((chat) => chat.replying);
+      const last = replying ?? chats.reduce<(typeof chats)[number] | null>((newest, chat) => (!newest || chat.shown > newest.shown ? chat : newest), null);
+      return [runId, last ? { sessionId: last.sessionId, agent: last.agent } : null];
+    }),
+  );
 }

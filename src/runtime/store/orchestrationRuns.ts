@@ -140,6 +140,25 @@ export function listRunDispatches(host: OrchestrationStoreHost, runId: string): 
   );
 }
 
+/** Of these runs, each one found with its chat in charge and its dispatches (oldest first), in two queries however many there are. */
+export function runsWithDispatches(host: OrchestrationStoreHost, runIds: readonly string[]): Map<string, { coordinatorSessionId: string; dispatches: Dispatch[] }> {
+  const ids = JSON.stringify(runIds);
+  const found = new Map(
+    host.core
+      .all<{ id: string; coordinatorSessionId: string }>('SELECT id, coordinator_session_id AS coordinatorSessionId FROM runs WHERE id IN (SELECT value FROM json_each(?))', ids)
+      .map((run) => [run.id, { coordinatorSessionId: run.coordinatorSessionId, dispatches: [] as Dispatch[] }]),
+  );
+  const rows = host.core.all<Dispatch & { runId: string }>(
+    `SELECT ${DISPATCH_COLUMNS}, (SELECT run_id FROM tasks WHERE tasks.id = task_id) AS runId FROM dispatches
+       WHERE task_id IN (SELECT id FROM tasks WHERE run_id IN (SELECT value FROM json_each(?))) ORDER BY created_at, rowid`,
+    ids,
+  );
+  for (const { runId, ...dispatch } of rows) {
+    found.get(runId)?.dispatches.push(dispatch);
+  }
+  return found;
+}
+
 export function setDispatchState(host: OrchestrationStoreHost, id: string, to: DispatchState, detail: { outcome?: DispatchOutcome; lastError?: string; sessionId?: string } = {}): Outcome<Dispatch> {
   const now = host.core.clock.now();
   return host.core.move({

@@ -6,14 +6,18 @@ import { workChat } from '../board/workChat';
 import type { RunLanding } from '../store/OrchestrationStore';
 import { markedLine, plain, STARTING_MS, type SliceRecordsHost } from './sliceRecordsTypes';
 
-/** A record as a screen shows it; `known`: the new core's reading of it and its token totals, when the caller has already read them. */
-export function view(host: SliceRecordsHost, record: SliceRecord, known?: { core: ReturnType<NonNullable<SliceRecordsHost['deps']['ofCore']>>; tokens: SliceTokens | undefined }): SliceView {
+/** A record as a screen shows it; `known`: the new core's reading of it, its token totals and its work chat, when the caller has already read them. */
+export function view(
+  host: SliceRecordsHost,
+  record: SliceRecord,
+  known?: { core: ReturnType<NonNullable<SliceRecordsHost['deps']['ofCore']>>; tokens: SliceTokens | undefined; chat: SliceView['workChat'] },
+): SliceView {
   const tokens = known ? known.tokens : record.runId ? host.tokens(record.runId) : undefined;
   const { store } = host.deps;
   // (what its agent at work is doing this minute: the one rule, liveStep)
   const live = record.runId && (record.state === 'building' || record.state === 'checking' || record.state === 'reviewing') ? liveStep({ store, journal: host.deps.journal }, record.runId) : null;
   // (the chat to show for it: the one rule, workChat)
-  const chat = record.runId ? workChat({ store, journal: host.deps.journal }, record.runId) : null;
+  const chat = known ? known.chat : record.runId ? workChat({ store, journal: host.deps.journal }, record.runId) : null;
   const pullRequest = record.runId && record.state !== 'done' ? host.deps.pullRequestOf?.(record.runId) : undefined;
   // The new core: its line, its tries and what holds it are its summary's (one rule each, in core/sliceSummary.ts);
   // asked first, so none of the old build's facts below are read for a slice of the pipeline's

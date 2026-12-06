@@ -155,6 +155,10 @@ export class OrchestrationStore {
     return runs.listRunDispatches(this, runId);
   }
 
+  runsWithDispatches(runIds: readonly string[]): Map<string, { coordinatorSessionId: string; dispatches: Dispatch[] }> {
+    return runs.runsWithDispatches(this, runIds);
+  }
+
   setDispatchState(id: string, to: DispatchState, detail: { outcome?: DispatchOutcome; lastError?: string; sessionId?: string } = {}): Outcome<Dispatch> {
     return runs.setDispatchState(this, id, to, detail);
   }
