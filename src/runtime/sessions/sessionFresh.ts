@@ -1,12 +1,12 @@
 import type { Item, Session } from '../../shared/contracts/journal';
 import { FRESH_PERCENT } from '../../shared/limits';
 import { ownQuestion } from '../../shared/questions';
-import type { Tier } from '../review/risk';
 import type { TurnEnd } from '../runners/RunnerAdapter';
 import { ok, refuse, type Outcome } from '../store/StoreCore';
 import { FRESH_KIND } from './history';
 import { cutOffByUsage } from './limits';
 import { openQuestions } from './sessionQuestions';
+import { start } from './sessionStart';
 import type { Live, NextRoute, SendInput, SessionHost, SessionRoute } from './sessionTypes';
 
 /**
@@ -191,35 +191,10 @@ export function stoppedByLimitNow(manager: SessionHost, sessionId: string): bool
 /**
  * What a new session of a chat's agent is to start from, written on the chat: the hand-over note (the agent's own,
  * or Relay's from its records), and, when it moves, where it now runs (`route`: another model, or another AI tool).
- * A move is Relay's or the owner's latest word on where it runs: an earlier pick in the chat gives way to it.
+ * A move is Relay's or the owner's latest word on where it runs: an earlier pick in the chat gives way to it. Only a
+ * move the owner picked (`pin`) keeps the chat there whatever its tier says; who asked for the fresh start (`by`) does not.
  */
-/**
- * A fresh start of a chat Relay routed when it was made: routed again, for the same need, so a chat sent to a
- * fallback while its agent's first choice was near its limit goes back once it has room. Not a route the chat was
- * given, one the owner or Relay moved it to since (`routeBy`), or one with a model the owner picked in it.
- */
-export function reroute(manager: SessionHost, session: Session): Session {
-  const { journal } = manager.deps;
-  const runner = session.runner ?? {};
-  const need = runner.routeNeed as { differFromSession?: string; secondOpinion?: boolean; tier?: Tier; round?: number; step?: 'build' | 'fix' } | undefined;
-  // (not its very first start: it was routed a moment ago, when it was made)
-  if (!need || !runner.capabilities || runner.routeBy || (runner.chosen as { model?: string } | undefined)?.model || !manager.deps.routeFor) {
-    return session;
-  }
-  const was = runner.route as SessionRoute | undefined;
-  const route = manager.deps.routeFor(session.agentName, need);
-  if (!route || (was && route.runnerKind === was.runnerKind && route.model === was.model && route.effort === was.effort)) {
-    return session;
-  }
-  const { options: _options, capabilities: _capabilities, context: _context, ...rest } = runner as Record<string, unknown>;
-  journal.setRunnerInfo(session.id, { runner: route.runnerKind === session.runnerKind ? { ...runner, route } : { ...rest, route } });
-  journal.setRunnerKind(session.id, route.runnerKind);
-  journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'route', text: route.why } });
-  manager.deps.log.info('session.rerouted', { sessionId: session.id, agent: session.agentName, from: session.runnerKind, to: route.runnerKind });
-  return journal.getSession(session.id) as Session;
-}
-
-export function prime(manager: SessionHost, sessionId: string, input: { note: string; from: 'agent' | 'records'; by: 'owner' | 'relay'; route?: SessionRoute }): void {
+export function prime(manager: SessionHost, sessionId: string, input: { note: string; from: 'agent' | 'records'; by: 'owner' | 'relay'; route?: SessionRoute; pin?: boolean }): void {
   const { journal } = manager.deps;
   const before = journal.getSession(sessionId) as Session;
   const { limited: _limited, ...runner } = { ...(before.runner ?? {}) } as Record<string, unknown>;
@@ -231,7 +206,12 @@ export function prime(manager: SessionHost, sessionId: string, input: { note: st
   if (input.route) {
     const { sameTool: _same, room: _room, from: _was, ...route } = input.route as NextRoute;
     runner.route = route;
-    runner.routeBy = input.by;
+    // (the owner's move pins the chat; one Relay made is undone at its next start when its tier has room again)
+    if (input.pin) {
+      runner.routeBy = 'owner';
+    } else {
+      delete runner.routeBy;
+    }
     delete runner.chosen;
     if (route.runnerKind !== before.runnerKind) {
       // (another AI tool: what the old one offered is not what this one offers; it says its own when it starts)
@@ -248,9 +228,10 @@ export function prime(manager: SessionHost, sessionId: string, input: { note: st
  * Starts a chat's agent again in the same chat, on a new session of its AI tool (or of another, `route`), from a
  * hand-over note (`prime`): the old session is closed; the chat, and everything in it, stays. `said` is the line
  * the chat shows once the new session is up; `resend` is a message the new session is sent first. `live` must be
- * idle and held by the caller.
+ * idle and held by the caller. A `route` given is where this start runs (not worked out again from the tier: a
+ * fallback from a usage limit is started there, not on what just ran out); only a pinned one is kept after.
  */
-export async function restart(manager: SessionHost, sessionId: string, live: Live, input: { note: string; from: 'agent' | 'records'; by: 'owner' | 'relay'; route?: SessionRoute; said?: Record<string, unknown>; resend?: SendInput }): Promise<Outcome<Session>> {
+export async function restart(manager: SessionHost, sessionId: string, live: Live, input: { note: string; from: 'agent' | 'records'; by: 'owner' | 'relay'; route?: SessionRoute; pin?: boolean; said?: Record<string, unknown>; resend?: SendInput }): Promise<Outcome<Session>> {
   const { journal, log } = manager.deps;
   // (still in the list of live chats while it closes: a message sent now waits)
   live.closing = true;
@@ -271,7 +252,7 @@ export async function restart(manager: SessionHost, sessionId: string, live: Liv
   if (!moved.ok) {
     return moved;
   }
-  const starting = manager.start(moved.value, undefined);
+  const starting = start(manager, moved.value, undefined, undefined, !!input.route);
   manager.resuming.set(sessionId, starting);
   void starting.finally(() => manager.resuming.get(sessionId) === starting && manager.resuming.delete(sessionId));
   const started = await starting;

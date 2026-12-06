@@ -29,7 +29,12 @@ export async function setOption(manager: SessionHost, sessionId: string, optionI
     const now = journal.getSession(sessionId)?.runner ?? {};
     const { limited: _limited, ...rest } = now;
     const chosen = { ...((now.chosen as Record<string, string> | undefined) ?? {}) };
-    if (option?.category === 'model') {
+    if (option?.category === 'model' && value === 'default') {
+      // ('default' is no pick: the chat goes back to its tier at its next start)
+      delete chosen.model;
+      delete rest.chosen;
+      delete rest.routeBy;
+    } else if (option?.category === 'model') {
       chosen.model = value;
     } else if (option?.category === 'effort') {
       chosen.effort = value;
@@ -98,7 +103,7 @@ export async function moveChat(manager: SessionHost, sessionId: string, runner: 
   const live = manager.live.get(sessionId);
   if (!live) {
     // (not running: it starts there, from the note, with the next message)
-    prime(manager, sessionId, { note, from: 'records', by: 'owner', route });
+    prime(manager, sessionId, { note, from: 'records', by: 'owner', route, pin: true });
     journal.upsertItem({ sessionId, kind: 'notice', payload: said });
     return ok(journal.getSession(sessionId) as Session);
   }
@@ -108,7 +113,7 @@ export async function moveChat(manager: SessionHost, sessionId: string, runner: 
   if (live.turnId || live.pumping || journal.queuedTurns(sessionId).length) {
     return refuse('conflict', `${session.agentName} is in the middle of a reply. It can be moved once it has finished.`);
   }
-  const work = restart(manager, sessionId, live, { note, from: 'records', by: 'owner', route, said });
+  const work = restart(manager, sessionId, live, { note, from: 'records', by: 'owner', route, pin: true, said });
   live.pumping = work.then(
     () => undefined,
     () => undefined,

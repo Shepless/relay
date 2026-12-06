@@ -1,4 +1,5 @@
 import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Dashboard } from '../../shared/contracts/dashboard';
 import type { Item, Session, Turn } from '../../shared/contracts/journal';
@@ -6,7 +7,9 @@ import { needKindOf, needsOf } from '../../shared/needs';
 import type { Runtime, SharedReading } from '../Runtime';
 import type { Outcome } from '../store/StoreCore';
 import { TestWorld } from '../testing/harness';
+import { resolveStartRoute } from './sessionAccess';
 import { script } from './sessionsFixture';
+import type { SessionRoute } from './sessionTypes';
 
 
 suite('Sessions on the fake runner', function () {
@@ -258,30 +261,165 @@ suite('Sessions on the fake runner', function () {
     assert.equal(items(coder).filter((item) => item.payload.noticeKind === 'fresh_start').at(-1)?.payload.text, "Coder carries on on Antigravity · fake-fast, from Relay's notes of this chat.");
     assert.equal(model(), 'fake-fast');
   });
+});
 
-  test('a chat routed away from its agent\'s own model starts there, says why, and stays there when it is continued', async () => {
+suite('Where a chat runs, worked out each time it starts', function () {
+  this.timeout(30000);
+  let world: TestWorld;
+  let runtime: Runtime;
+  /** The first usable option of the agents' tier, as `routeFor` gives it: what each test changes. */
+  let tier: SessionRoute | undefined;
+  const on = (runner: string, runnerKind: string, model: string): SessionRoute => ({ runner, runnerKind, model, why: `${runner} · ${model} is first in the tier.`, tag: 'tier' });
+  const value = <T>(outcome: Outcome<T>): T => {
+    assert.equal(outcome.ok, true, outcome.ok ? '' : outcome.detail);
+    return (outcome as { ok: true; value: T }).value;
+  };
+  const now = (session: Session) => runtime.journal.getSession(session.id) as Session;
+  const route = (session: Session) => now(session).runner?.route as SessionRoute | undefined;
+  const model = (session: Session) => ((now(session).runner?.options ?? []) as { category: string; current: string }[]).find((option) => option.category === 'model')?.current;
+  const said = (session: Session) => runtime.journal.listItems(session.id).filter((item) => item.payload.noticeKind === 'route').map((item) => item.payload.text);
+  const open = async (agentName: string) => value(await runtime.sessions.open({ agentName, runnerKind: 'generic', cwd: world.dir }));
+  const startAgain = async (session: Session) => {
+    value(await runtime.sessions.close(session.id));
+    value(await runtime.sessions.resume(session.id));
+  };
+
+  setup(() => {
+    world = new TestWorld();
     world.fakeArgs = ['--options', '--all-options'];
-    world.settings = { Coder: { model: 'fake-smart', effort: 'high' } };
-    const asked: unknown[] = [];
-    world.routeFor = (agentName, need) => {
-      asked.push([agentName, need.differFromSession]);
-      return agentName === 'Coder' ? { runner: 'Other Tool', runnerKind: 'generic', model: 'fake-fast', why: 'Tool · fake-smart is at 97% of its usage (Weekly limit), so Coder runs on Other Tool · fake-fast here.', tag: 'fake-smart at 97% of its usage' } : undefined;
-    };
+    world.agents = { Lead: { onMail: [{ say: 'NOTE THE AGENT WROTE' }] }, Coder: {} };
+    world.routeFor = () => tier;
+    runtime = world.open();
+  });
+  teardown(() => world.shutdown());
+
+  test('a new chat, and a legacy one with no route and its picker on "default", start on the tier\'s first usable option and say so once', async () => {
+    tier = on('Other Tool', 'generic', 'fake-fast');
     const coder = await open('Coder');
-    const stored = () => runtime.journal.getSession(coder.id)?.runner as { route?: { runner: string; model: string; tag: string }; options: { category: string; current: string }[] };
-    const current = () => Object.fromEntries(stored().options.map((option) => [option.category, option.current]));
-    // The route's model, and the tool's own effort: the agent's "high" belongs to its own tool
-    assert.deepEqual([stored().route?.runner, current().model, current().effort], ['Other Tool', 'fake-fast', 'medium']);
-    assert.deepEqual(items(coder).map((item) => [item.payload.noticeKind, item.payload.text]), [['route', 'Tool · fake-smart is at 97% of its usage (Weekly limit), so Coder runs on Other Tool · fake-fast here.']]);
-    // Its card says why in a few words
-    const work = await runtime.request('session.work', { sessionId: coder.id });
-    assert.deepEqual(work.ok && work.value.root.reasons, ['fake-fast · medium', 'fake-smart at 97% of its usage']);
-    // Continued later: not asked again, and still where it started
-    value(await runtime.sessions.close(coder.id));
-    value(await runtime.sessions.resume(coder.id));
-    assert.deepEqual([asked, stored().route?.runner, current().model], [[['Coder', undefined]], 'Other Tool', 'fake-fast']);
-    // An agent that is not routed runs on what its file says
-    const critic = await open('Critic');
-    assert.equal(runtime.journal.getSession(critic.id)?.runner?.route, undefined);
+    assert.deepEqual([route(coder)?.runner, model(coder), said(coder)], ['Other Tool', 'fake-fast', [tier.why]]);
+    // (Lead's chat as it was kept before: no route, no need, and "default" picked)
+    tier = undefined;
+    const lead = await open('Lead');
+    const { routeNeed: _need, ...legacy } = now(lead).runner ?? {};
+    runtime.journal.setRunnerInfo(lead.id, { runner: { ...legacy, chosen: { model: 'default' } } });
+    tier = on('Other Tool', 'generic', 'fake-fast');
+    await startAgain(lead);
+    assert.deepEqual([route(lead)?.runner, model(lead), said(lead), now(lead).runner?.chosen], ['Other Tool', 'fake-fast', [tier.why], undefined]);
+  });
+
+  test('a chat follows its tier at its next start, and back from a fallback Relay made: same tool, same conversation; another tool, Relay\'s notes; a fresh start keeps the agent\'s own note', async () => {
+    tier = on('Tool', 'generic', 'fake-smart');
+    const lead = await open('Lead');
+    value(runtime.sessions.send(lead.id, { source: 'user', text: script({ say: 'We ship v1 on port 8080.' }) }));
+    await runtime.sessions.settled(lead.id);
+    const first = now(lead).runnerSessionId;
+    // Unchanged: the same conversation, nothing said
+    await startAgain(lead);
+    assert.deepEqual([now(lead).runnerSessionId, said(lead).length], [first, 1]);
+    // The tier's first option is another model of the same tool: moved, in the same conversation
+    tier = on('Tool', 'generic', 'fake-fast');
+    await startAgain(lead);
+    assert.deepEqual([now(lead).runnerSessionId, model(lead), said(lead).length], [first, 'fake-fast', 2]);
+    // Another tool: a new conversation there, from Relay's notes of this one
+    tier = on('Antigravity', 'antigravity', 'fake-fast');
+    await startAgain(lead);
+    const handover = now(lead).runner?.handover as { from: string; note: string };
+    assert.deepEqual([now(lead).runnerKind, handover.from, said(lead).length], ['antigravity', 'records', 3]);
+    assert.notEqual(now(lead).runnerSessionId, first);
+    assert.ok(handover.note.includes('We ship v1 on port 8080.'));
+    // Cut off by a usage limit: the chat starts on the fallback Relay moved it to, not straight back on the tier's first option
+    world.nextRouteFor = () => ({ ...on('Claude Code', 'generic', 'fake-fast'), sameTool: false, room: true });
+    value(runtime.sessions.send(lead.id, { source: 'user', text: script({ fail: 'Usage limit reached.' }, { say: 'on the fallback' }) }));
+    await runtime.sessions.settled(lead.id);
+    assert.deepEqual([now(lead).runnerKind, route(lead)?.runner, now(lead).runner?.routeBy], ['generic', 'Claude Code', undefined]);
+    // That fallback is not kept: the next start goes back to the tier
+    await startAgain(lead);
+    assert.deepEqual([now(lead).runnerKind, route(lead)?.runner], ['antigravity', 'Antigravity']);
+    // A fresh start onto another tool keeps the note the agent wrote
+    tier = on('Tool', 'generic', 'fake-smart');
+    value(await runtime.sessions.startFresh(lead.id));
+    assert.deepEqual([now(lead).runnerKind, route(lead)?.runner, (now(lead).runner?.handover as { from: string }).from], ['generic', 'Tool', 'agent']);
+  });
+
+  test('a model the owner picked, or a tool they moved the chat to, is kept across starts and fresh starts; picking "default" hands it back to the tier', async () => {
+    tier = on('Tool', 'generic', 'fake-smart');
+    const coder = await open('Coder');
+    value(await runtime.sessions.setOption(coder.id, 'model', 'fake-fast'));
+    tier = on('Other Tool', 'generic', 'fake-smart');
+    await startAgain(coder);
+    assert.deepEqual([route(coder)?.runner, model(coder), said(coder).length], ['Tool', 'fake-fast', 1]);
+    // ...and across a fresh start
+    value(await runtime.sessions.startFresh(coder.id));
+    assert.deepEqual([route(coder)?.runner, model(coder)], ['Tool', 'fake-fast']);
+    // Moved by the owner to another tool: stays there too, across a start and a fresh start
+    value(await runtime.request('session.move', { sessionId: coder.id, runner: 'Antigravity', model: 'fake-fast' }) as Outcome<Session>);
+    await startAgain(coder);
+    assert.deepEqual([now(coder).runnerKind, now(coder).runner?.routeBy], ['antigravity', 'owner']);
+    value(await runtime.sessions.startFresh(coder.id));
+    assert.deepEqual([now(coder).runnerKind, route(coder)?.runner, now(coder).runner?.routeBy], ['antigravity', 'Antigravity', 'owner']);
+    // "default": no pick any more, and the next start is on the tier
+    value(await runtime.sessions.setOption(coder.id, 'model', 'default'));
+    assert.deepEqual([now(coder).runner?.chosen, now(coder).runner?.routeBy], [undefined, undefined]);
+    await startAgain(coder);
+    assert.deepEqual([now(coder).runnerKind, route(coder)?.runner, model(coder)], ['generic', 'Other Tool', 'fake-smart']);
+  });
+
+  test('a chat that may only read, whose tier skips a tool that cannot be held to it, is not started when what is left is out of usage or nothing', async () => {
+    world.settings = { Lead: { access: 'read' } };
+    fs.writeFileSync(path.join(world.dir, 'antigravity-settings.json'), JSON.stringify({ toolPermission: 'always-proceed' }));
+    world.nextRouteFor = () => undefined;
+    // (the tier as `routeFor` gives it: Antigravity first; skipped, the next usable option, or none)
+    let rest: SessionRoute | undefined;
+    world.routeFor = (_agent, need) => ((need as { canUse?: (runner: string, runnerKind: string) => boolean }).canUse?.('Antigravity', 'antigravity') === false ? rest : on('Antigravity', 'antigravity', 'fake-fast'));
+    const stopLine = async () => {
+      assert.equal((await runtime.sessions.open({ agentName: 'Lead', runnerKind: 'claude', cwd: world.dir })).ok, false);
+      const failed = runtime.journal.listSessions().filter((session) => session.agentName === 'Lead' && session.state === 'failed').at(-1) as Session;
+      return [failed.runnerKind, String(runtime.journal.listItems(failed.id).find((item) => item.payload.noticeKind === 'runner_start_failed')?.payload.text)];
+    };
+    rest = { ...on('Claude Code', 'generic', 'opus'), room: false };
+    const [fullOn, full] = await stopLine();
+    assert.equal(fullOn, 'claude', 'never moved to, or started on, the option out of usage');
+    assert.match(full, /^Lead only reads here, and Antigravity cannot be kept read-only; Claude Code · opus, its next option that can be, is at its usage limit\./);
+    rest = undefined;
+    const [noneOn, none] = await stopLine();
+    assert.equal(noneOn, 'claude');
+    assert.match(none, /^Lead only reads here, and Antigravity cannot be kept read-only: it runs commands/);
+  });
+
+  test('working out where a chat starts runs the same statements however long the chat and however many chats there are', () => {
+    const { journal } = runtime;
+    const chat = (items: number) => {
+      const session = journal.createSession({ agentName: 'Coder', runnerKind: 'generic', cwd: world.dir });
+      journal.setRunnerInfo(session.id, { runner: { route: on('Tool', 'generic', 'fake-smart'), routeNeed: {} } });
+      for (let index = 0; index < items; index++) {
+        journal.upsertItem({ sessionId: session.id, kind: index % 2 ? 'assistant_message' : 'user_message', payload: { text: `message ${index}` } });
+      }
+      return journal.getSession(session.id) as Session;
+    };
+    const statements = (session: Session) => {
+      const before = journal.core.prepares.made + journal.core.prepares.reused;
+      assert.ok(!('problem' in resolveStartRoute(runtime.sessions, session, 'conversation')));
+      return journal.core.prepares.made + journal.core.prepares.reused - before;
+    };
+    // (moved to another tool after a conversation: the most it reads; and unchanged, which reads no item at all)
+    const moved = (items: number) => {
+      tier = on('Antigravity', 'antigravity', 'fake-fast');
+      return statements(chat(items));
+    };
+    const unchanged = (items: number) => {
+      tier = on('Tool', 'generic', 'fake-smart');
+      return statements(chat(items));
+    };
+    const short = [moved(5), unchanged(5)];
+    assert.deepEqual([moved(200), unchanged(200)], short, '5 items or 200');
+    for (let index = 0; index < 48; index++) {
+      chat(3);
+    }
+    assert.deepEqual([moved(5), unchanged(5)], short, '1 finished chat or 50');
+    const read = journal.listItems.bind(journal);
+    let reads = 0;
+    journal.listItems = (...args) => (reads++, read(...args));
+    unchanged(200);
+    assert.equal(reads, 0, 'an unchanged route reads no item');
   });
 });

@@ -5,8 +5,8 @@ import { scratchEnv } from '../core/lookCopy';
 import { ok, refuse, type Outcome } from '../store/StoreCore';
 import type { Session } from '../../shared/contracts/journal';
 import type { Live, OpenInput, SendInput, SessionHost } from './sessionTypes';
-import { noteFromRecords, prime, reroute } from './sessionFresh';
-import { applySettings, followAgent, holdToReadOnly, notOwnConversation } from './sessionAccess';
+import { noteFromRecords, prime } from './sessionFresh';
+import { applySettings, followAgent, notOwnConversation, resolveStartRoute } from './sessionAccess';
 import { sendWaiting } from './sessionSend';
 import { sinkFor } from './sessionSink';
 import { runnerExited } from './turnFinish';
@@ -31,31 +31,26 @@ export function openClosed(manager: SessionHost, input: OpenInput): Session {
   return manager.deps.journal.getSession(session.id) as Session;
 }
 
-/** Writes a chat's row, with where it runs and what it may do: `starting`, its runner not started yet. */
+/**
+ * Writes a chat's row, with what it may do: `starting`, its runner not started yet. Where it runs is worked out when
+ * it starts (`resolveStartRoute`), from the need kept here (`routeNeed`); a route given by whoever starts the chat,
+ * such as a knowledge check on a fast model, is kept (`routeFixed`) and taken as it is when it starts.
+ */
 function create(manager: SessionHost, input: OpenInput): Session {
-  // Decided once, when the chat is made: a chat that is continued later stays where it started
-  // (a route given by whoever starts the chat, such as a knowledge check on a fast model, is used as it is)
-  const asked = { differFromSession: input.differFromSession, secondOpinion: input.secondOpinion, tier: input.tier, round: input.round, ...(input.step ? { step: input.step } : {}) };
-  const route = input.internal ? undefined : (input.route ?? manager.deps.routeFor?.(input.agentName, asked));
-  const { differFromSession: _unused, secondOpinion: _second, tier: _tier, round: _round, step: _step, route: _route, lookOnly, mayChange, folders, ...row } = input;
+  const { differFromSession, secondOpinion, tier, round, step, route: given, lookOnly, mayChange, folders, ...row } = input;
+  const route = input.internal ? undefined : given;
   const session = manager.deps.journal.createSession({ ...row, runnerKind: route?.runnerKind ?? input.runnerKind });
-  if (route) {
-    // (a route Relay chose is chosen again at each fresh start, for the same need: `reroute`)
-    // (a route given for a builder's step, such as the small fixes on the Fast tier, keeps that step as its need)
-    const need = input.route ? (input.route.step ? { step: input.route.step } : undefined) : asked;
-    manager.deps.journal.setRunnerInfo(session.id, { runner: { route, ...(need ? { routeNeed: need } : {}) } });
-    manager.deps.journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'route', text: route.why } });
-    manager.deps.log.info('session.routed', { sessionId: session.id, agent: input.agentName, runner: route.runnerKind });
-  }
-  if (lookOnly) {
-    // Asked only to look and answer: held to read only for as long as this chat lives
-    manager.deps.journal.setRunnerInfo(session.id, { runner: { ...(manager.deps.journal.getSession(session.id)?.runner ?? {}), lookOnly: true } });
-  } else if (mayChange) {
-    // Given work that changes files, such as knowledge upkeep by an agent that otherwise only looks: not read only in this chat
-    manager.deps.journal.setRunnerInfo(session.id, { runner: { ...(manager.deps.journal.getSession(session.id)?.runner ?? {}), mayChange: true } });
-  }
-  if (folders?.length) {
-    manager.deps.journal.setRunnerInfo(session.id, { runner: { ...(manager.deps.journal.getSession(session.id)?.runner ?? {}), folders } });
+  // (a route given for a builder's step, such as the small fixes on the Fast tier, keeps that step as its need)
+  const need = route ? (route.step ? { step: route.step } : undefined) : { differFromSession, secondOpinion, tier, round, ...(step ? { step } : {}) };
+  const runner: Record<string, unknown> = {
+    ...(input.internal ? {} : { ...(need ? { routeNeed: need } : {}), ...(route ? { routeFixed: route } : {}) }),
+    // (asked only to look and answer: held to read only for as long as this chat lives; given work that changes files,
+    // such as knowledge upkeep by an agent that otherwise only looks: not read only in this chat)
+    ...(lookOnly ? { lookOnly: true } : mayChange ? { mayChange: true } : {}),
+    ...(folders?.length ? { folders } : {}),
+  };
+  if (Object.keys(runner).length) {
+    manager.deps.journal.setRunnerInfo(session.id, { runner });
   }
   return manager.deps.journal.getSession(session.id) as Session;
 }
@@ -126,34 +121,31 @@ export async function signIn(manager: SessionHost, sessionId: string, methodId: 
   return manager.start(moved.value, moved.value.runnerSessionId ?? undefined, methodId);
 }
 
-export function start(manager: SessionHost, session: Session, earlierRunnerSessionId: string | undefined, authenticate?: string): Promise<Outcome<Session>> {
+/** Starts a chat's runner. `keepRoute`: the route it was just given is kept for this start (`resolveStartRoute`). */
+export function start(manager: SessionHost, session: Session, earlierRunnerSessionId: string | undefined, authenticate?: string, keepRoute = false): Promise<Outcome<Session>> {
   if (manager.frozen) {
     return Promise.resolve(refuse('conflict', 'Relay is closing'));
   }
-  const started = startRunner(manager, session, earlierRunnerSessionId, authenticate);
+  const started = startRunner(manager, session, earlierRunnerSessionId, authenticate, keepRoute);
   manager.startings.add(started);
   void started.finally(() => manager.startings.delete(started));
   return started;
 }
 
-async function startRunner(manager: SessionHost, given: Session, earlier: string | undefined, authenticate?: string, attempt = 1): Promise<Outcome<Session>> {
+async function startRunner(manager: SessionHost, given: Session, earlier: string | undefined, authenticate: string | undefined, keepRoute: boolean, attempt = 1): Promise<Outcome<Session>> {
   const { journal, log } = manager.deps;
   const internal = journal.isInternal(given.id);
-  if (!internal && !earlier) {
-    given = reroute(manager, given);
-  }
-  // (its agent was moved to another AI tool since this chat was made: the chat moves with it, before anything reads its tool)
-  const followed = internal ? undefined : followAgent(manager, given);
-  given = followed ?? given;
-  // (a chat that may only read is never started on an AI tool that cannot be held to it: it moves to one that can)
-  const held = internal ? { session: given, moved: false } : holdToReadOnly(manager, given);
-  if ('problem' in held) {
-    journal.upsertItem({ sessionId: given.id, turnId: manager.waiting.has(given.id) ? (journal.queuedTurns(given.id)[0]?.id ?? null) : null, kind: 'notice', payload: { noticeKind: 'runner_start_failed', text: held.problem } });
+  // (where it runs, worked out each time it starts: its tier, the owner's pick, and what a read-only chat can be held to)
+  const routed = internal ? { session: given, earlier } : resolveStartRoute(manager, given, earlier, keepRoute);
+  if ('problem' in routed) {
+    journal.upsertItem({ sessionId: given.id, turnId: manager.waiting.has(given.id) ? (journal.queuedTurns(given.id)[0]?.id ?? null) : null, kind: 'notice', payload: { noticeKind: 'runner_start_failed', text: routed.problem } });
     log.warn('session.read_only_not_held', { sessionId: given.id, agent: given.agentName, runner: given.runnerKind });
     const failed = journal.setSessionState(given.id, 'failed');
-    return failed.ok ? refuse('conflict', held.problem) : failed;
+    return failed.ok ? refuse('conflict', routed.problem) : failed;
   }
-  const session = held.session;
+  // (its agent was moved to another AI tool since this chat was made, and nothing routes it: the chat moves with it)
+  const followed = internal ? undefined : followAgent(manager, routed.session);
+  const session = followed ?? routed.session;
   // (another Relay home's chat, in a store copied from it: its conversation is that Relay's, and is never continued here;
   // and one that works in a copy that Relay made is not started at all: the copy is that Relay's)
   if (session.cwd && manager.deps.home?.othersCopy?.(session.cwd)) {
@@ -169,7 +161,7 @@ async function startRunner(manager: SessionHost, given: Session, earlier: string
     notOwnConversation(manager, session);
   }
   // (moved to another AI tool: the earlier conversation was the other tool's, and is not continued)
-  const earlierRunnerSessionId = held.moved || followed || foreign ? undefined : earlier;
+  const earlierRunnerSessionId = followed || foreign ? undefined : routed.earlier;
   const facts = { sessionId: session.id, agent: session.agentName, runner: session.runnerKind };
   let starting: RunnerAdapter | undefined;
   try {
@@ -306,7 +298,7 @@ async function startRunner(manager: SessionHost, given: Session, earlier: string
       // (tried once more before anything is said: a start that fails for a passing reason is not the owner's to deal with)
       await manager.deps.registry.closeSession(session.id);
       log.info('session.open_retried', facts);
-      return startRunner(manager, session, earlierRunnerSessionId, authenticate, 2);
+      return startRunner(manager, session, earlierRunnerSessionId, authenticate, keepRoute, 2);
     }
     journal.upsertItem({
       sessionId: session.id,

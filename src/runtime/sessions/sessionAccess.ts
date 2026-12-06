@@ -68,57 +68,176 @@ export function notOwnConversation(manager: SessionHost, session: Session): void
   log.warn('session.other_home', { sessionId: session.id, agent: session.agentName });
 }
 
+/** Where a chat starts, once it is worked out (`resolveStartRoute`): its row as it now is, and the conversation to carry on, if any. */
+export type StartRoute = { session: Session; earlier: string | undefined } | { problem: string };
+
+/** The need a chat was routed for, as kept on it (`routeNeed`). */
+type RouteNeed = Parameters<NonNullable<SessionHost['deps']['routeFor']>>[1];
+
 /**
- * A chat that may only read (Lead, a chat in the project folder, a reviewer) is never run on an AI tool that cannot
- * be held to read only (`keepsReadOnly`: Antigravity set to "always-proceed"): such a tool runs commands and edits
- * without asking, and a write outside the project is seen by no check. It moves to the next option of its agent's
- * list that can be held, and one line says so ("Lead runs on Claude Code here: Antigravity cannot be kept
- * read-only"). With no such option, or only one out of usage, it is not started, and the line says what to do.
+ * Whether the chat keeps where it runs whatever its tier says: the owner moved it (`routeBy: 'owner'`), or picked a
+ * model in its picker ('default' is not a pick: it hands the chat back to its tier).
  */
-export function holdToReadOnly(manager: SessionHost, session: Session): { session: Session; moved: boolean } | { problem: string } {
-  const holds = (kind: string, candidate: Session) => manager.deps.keepsReadOnly?.(kind, candidate) !== false;
-  if (accessOf(manager, session) !== 'read' || holds(session.runnerKind, session)) {
-    return { session, moved: false };
+export function isOwnerPinned(runner: Record<string, unknown> | null | undefined): boolean {
+  const model = (runner?.chosen as { model?: unknown } | undefined)?.model;
+  return runner?.routeBy === 'owner' || (typeof model === 'string' && model !== '' && model !== 'default');
+}
+
+/** Whether a chat can use an AI tool, and the tools it was found not to be able to (`rejected`, in the order asked). */
+type CanUse = ((runner: string, runnerKind: string) => boolean) & { rejected: string[] };
+
+/**
+ * Which AI tools a chat may run on: for a chat that may only read, one that can be held to it (`keepsReadOnly`, asked
+ * with the chat as it would be there, once per tool); undefined for any other chat, which may use them all.
+ */
+export function canUseFor(manager: SessionHost, session: Session): CanUse | undefined {
+  const keeps = manager.deps.keepsReadOnly;
+  if (!keeps || accessOf(manager, session) !== 'read') {
+    return undefined;
   }
-  const { journal } = manager.deps;
-  const on = session.runner?.route as SessionRoute | undefined;
-  const tool = on?.runner ?? session.runnerKind.charAt(0).toUpperCase() + session.runnerKind.slice(1);
+  const seen = new Map<string, boolean>();
+  const rejected: string[] = [];
+  const canUse = (runner: string, runnerKind: string) => {
+    const key = `${runner}\u0000${runnerKind}`;
+    let held = seen.get(key);
+    if (held === undefined) {
+      held = keeps(runnerKind, { ...session, runnerKind, runner: { ...(session.runner ?? {}), route: { runner, runnerKind } } }) !== false;
+      seen.set(key, held);
+      if (!held) {
+        rejected.push(runner);
+      }
+    }
+    return held;
+  };
+  return Object.assign(canUse, { rejected });
+}
+
+/**
+ * The one rule for where a chat runs, applied each time it starts (its first start, a resume after a restart or an
+ * idle close, a fresh start): a chat the owner pinned, or given a route by whoever made it (`routeFixed`), stays where
+ * it is; any other runs on the first usable option its agent's tier names now (`routeFor`), so it follows the tier
+ * and comes back from a fallback Relay chose. A chat that may only read is never started on a tool that cannot be
+ * held to it: it moves to the next option that can, or is not started, and the line says what to do. An unchanged
+ * route writes nothing and carries the conversation on; a move says so in one line, and a move to another AI tool
+ * starts from Relay's notes of a chat that has a conversation. `keepRoute`: this start keeps the route the chat was
+ * just given (a fallback Relay moved it to, started at once), without pinning it for later starts.
+ */
+export function resolveStartRoute(manager: SessionHost, session: Session, earlier: string | undefined, keepRoute = false): StartRoute {
+  const runner = session.runner ?? {};
+  const was = runner.route as SessionRoute | undefined;
+  const canUse = canUseFor(manager, session);
+  const routeFor = manager.deps.routeFor;
+  const given = runner.routeFixed as SessionRoute | undefined;
+  const fixed = keepRoute || isOwnerPinned(runner) || !!given || !routeFor;
+  const asked = fixed ? undefined : routeFor(session.agentName, { ...((runner.routeNeed ?? {}) as RouteNeed), ...(canUse ? { canUse } : {}) });
+  // (the tier skipped a tool this chat cannot be held to read only on: what it gives instead may be out of usage, or nothing)
+  const skipped = canUse?.rejected[0];
+  if (skipped && asked?.room === false) {
+    return { problem: outOfUsage(session, skipped, asked) };
+  }
+  if (skipped && !fixed && !asked) {
+    return { problem: nothingHeld(session, skipped) };
+  }
+  const picked = fixed ? (was ?? given) : (asked ?? was);
+  const gated = holdToReadOnly(manager, session, picked, canUse);
+  if ('problem' in gated) {
+    return gated;
+  }
+  const next = gated.route;
+  if (!next || (was && sameRoute(next, was) && next.runnerKind === session.runnerKind)) {
+    return { session, earlier };
+  }
+  return moveTo(manager, session, next, earlier);
+}
+
+function sameRoute(a: SessionRoute, b: SessionRoute): boolean {
+  return a.runner === b.runner && a.runnerKind === b.runnerKind && a.model === b.model && a.effort === b.effort;
+}
+
+/** The AI tool a chat runs on, named for the owner. */
+function toolName(session: Session, route: SessionRoute | undefined): string {
+  return route?.runner ?? (session.runnerKind === 'claude' ? 'Claude Code' : session.runnerKind.charAt(0).toUpperCase() + session.runnerKind.slice(1));
+}
+
+/** Why a chat that may only read is not started: every option that can be held to it is at its usage limit. */
+function outOfUsage(session: Session, tool: string, next: SessionRoute): string {
+  const label = `${next.runner}${next.model ? ` · ${next.model}` : ''}`;
+  return `${session.agentName} only reads here, and ${tool} cannot be kept read-only; ${label}, its next option that can be, is at its usage limit. Send your message again once it has room, or add another Claude Code or Codex model to ${session.agentName}'s tier in the model tiers (Global Settings).`;
+}
+
+/** Why a chat that may only read is not started: no option it has can be held to it. */
+function nothingHeld(session: Session, tool: string): string {
+  return `${session.agentName} only reads here, and ${tool} cannot be kept read-only: it runs commands and changes files without asking Relay. Add a Claude Code or Codex model to ${session.agentName}'s tier in the model tiers (Global Settings), and send your message again.`;
+}
+
+/**
+ * The read-only gate: `route` (or, with none, the chat's own tool) when the chat may use it; else the next option of
+ * its agent's list that can be held to read only and has room; else why it is not started.
+ */
+function holdToReadOnly(manager: SessionHost, session: Session, route: SessionRoute | undefined, canUse: CanUse | undefined): { route: SessionRoute | undefined } | { problem: string } {
+  const tool = toolName(session, route);
+  if (!canUse || canUse(tool, route?.runnerKind ?? session.runnerKind)) {
+    return { route };
+  }
+  const candidate: Session = route ? { ...session, runnerKind: route.runnerKind, runner: { ...(session.runner ?? {}), route } } : session;
   const tried: { runner: string; model?: string }[] = [];
-  let next: NextRoute | undefined;
   for (let step = 0; step < 12; step++) {
-    next = manager.deps.nextRouteFor?.(session, tried);
-    const candidate: Session | undefined = next
-      ? { ...session, runnerKind: next.runnerKind, runner: { ...(session.runner ?? {}), route: { runner: next.runner, runnerKind: next.runnerKind, ...(next.model ? { model: next.model } : {}), ...(next.effort ? { effort: next.effort } : {}), why: next.why, tag: next.tag } } }
-      : undefined;
-    if (!next || (candidate && holds(next.runnerKind, candidate))) {
+    const next = manager.deps.nextRouteFor?.(candidate, tried, canUse);
+    if (!next) {
       break;
     }
-    tried.push({ runner: next.runner, model: next.model });
+    if (!canUse(next.runner, next.runnerKind)) {
+      tried.push({ runner: next.runner, model: next.model });
+      continue;
+    }
+    // (every option that can be held is out of usage: not started there to be cut off at once)
+    if (next.room === false) {
+      return { problem: outOfUsage(session, tool, next) };
+    }
+    const label = `${next.runner}${next.model ? ` · ${next.model}` : ''}`;
+    return { route: { runner: next.runner, runnerKind: next.runnerKind, ...(next.model ? { model: next.model } : {}), ...(next.effort ? { effort: next.effort } : {}), why: `${session.agentName} runs on ${label} here: ${tool} cannot be kept read-only.`, tag: `${tool} cannot be kept read-only` } };
   }
-  const finalCandidate: Session | undefined = next
-    ? { ...session, runnerKind: next.runnerKind, runner: { ...(session.runner ?? {}), route: { runner: next.runner, runnerKind: next.runnerKind, ...(next.model ? { model: next.model } : {}), ...(next.effort ? { effort: next.effort } : {}), why: next.why, tag: next.tag } } }
-    : undefined;
-  if (!next || !finalCandidate || !holds(next.runnerKind, finalCandidate)) {
-    return { problem: `${session.agentName} only reads here, and ${tool} cannot be kept read-only: it runs commands and changes files without asking Relay. Add a Claude Code or Codex model to ${session.agentName}'s tier in the model tiers (Global Settings), and send your message again.` };
+  return { problem: nothingHeld(session, tool) };
+}
+
+/**
+ * Moves a chat to `route`, said in one line. On the same AI tool the conversation is kept; on another, what the old
+ * tool offered is dropped, the old conversation is not carried on, and a resumed chat that has one starts from
+ * Relay's notes of it (a fresh start keeps the note its agent wrote). A pick Relay made before is not kept.
+ */
+function moveTo(manager: SessionHost, session: Session, route: SessionRoute, earlier: string | undefined): StartRoute {
+  const { journal, log } = manager.deps;
+  const { sameTool: _same, from: _from, room: _room, ...clean } = route as NextRoute;
+  const sameTool = clean.runnerKind === session.runnerKind;
+  if (!sameTool && earlier && journal.hasVisibleUserMessage(session.id)) {
+    prime(manager, session.id, { note: noteFromRecords(manager, session.id), from: 'records', by: 'relay' });
   }
-  // (every option that can be held is out of usage: not started there to be cut off at once, and moved back here again)
-  if (next.room === false) {
-    return { problem: `${session.agentName} only reads here, and ${tool} cannot be kept read-only; ${next.runner}${next.model ? ` · ${next.model}` : ''}, its next option that can be, is at its usage limit. Send your message again once it has room, or add another Claude Code or Codex model to ${session.agentName}'s tier in the model tiers (Global Settings).` };
+  const now = { ...(journal.getSession(session.id)?.runner ?? {}) } as Record<string, unknown>;
+  if (now.routeBy === 'relay') {
+    delete now.routeBy;
   }
-  const why = `${session.agentName} runs on ${next.runner}${next.model ? ` · ${next.model}` : ''} here: ${tool} cannot be kept read-only.`;
-  const route: SessionRoute = { runner: next.runner, runnerKind: next.runnerKind, ...(next.model ? { model: next.model } : {}), ...(next.effort ? { effort: next.effort } : {}), why, tag: `${tool} cannot be kept read-only` };
-  // (a chat with a conversation already: the agent on the new tool starts from Relay's notes of it, as any move does)
-  const talked = journal.listItems(session.id).some((item) => item.kind === 'user_message' && !item.hidden);
-  if (talked) {
-    prime(manager, session.id, { note: noteFromRecords(manager, session.id), from: 'records', by: 'relay', route });
-  } else {
-    const { options: _options, capabilities: _capabilities, context: _context, chosen: _chosen, ...runner } = { ...(session.runner ?? {}) } as Record<string, unknown>;
-    journal.setRunnerInfo(session.id, { runner: { ...runner, route } });
-    journal.setRunnerKind(session.id, route.runnerKind);
+  const chosen = now.chosen as { model?: string } | undefined;
+  if (chosen?.model === 'default' || (!sameTool && chosen)) {
+    const { model: _model, ...rest } = chosen;
+    if (sameTool && Object.keys(rest).length) {
+      now.chosen = rest;
+    } else {
+      delete now.chosen;
+    }
   }
-  journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'route', text: why } });
-  manager.deps.log.info('session.read_only_moved', { sessionId: session.id, agent: session.agentName, from: session.runnerKind, to: route.runnerKind });
-  return { session: journal.getSession(session.id) as Session, moved: true };
+  if (!sameTool) {
+    // (what the old tool offered is not what this one offers; it says its own when it starts)
+    delete now.options;
+    delete now.capabilities;
+    delete now.context;
+  }
+  journal.setRunnerInfo(session.id, { runner: { ...now, route: clean } });
+  if (!sameTool) {
+    journal.setRunnerKind(session.id, clean.runnerKind);
+  }
+  journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'route', text: clean.why } });
+  log.info(session.runner?.route ? 'session.rerouted' : 'session.routed', { sessionId: session.id, agent: session.agentName, from: session.runnerKind, to: clean.runnerKind });
+  return { session: journal.getSession(session.id) as Session, earlier: sameTool ? earlier : undefined };
 }
 
 /**
@@ -137,7 +256,8 @@ export async function applySettings(manager: SessionHost, session: Session, live
   }
   // What the owner picked in the chat wins over both, every time it starts: their choice is kept until they change it
   const chosen = runner?.chosen as { model?: string; effort?: string } | undefined;
-  if (chosen?.model) {
+  // ('default' with a route is a stale pick: the route, from the tier, says the model)
+  if (chosen?.model && !(route && chosen.model === 'default')) {
     wanted.model = chosen.model;
   }
   if (chosen?.effort) {
@@ -182,7 +302,7 @@ export async function applySettings(manager: SessionHost, session: Session, live
 /**
  * Whether tightening a live chat's access requires restarting/resuming its adapter so spawn-time isolation takes effect:
  * - Claude Code tightened into `read` needs `sessionMeta({ readOnly: true })` (`disallowedTools`) on `open`.
- * - Antigravity tightened into `read` or `ask` needs `isolateAntigravityReadOnly` (and `holdToReadOnly` for `read`).
+ * - Antigravity tightened into `read` or `ask` needs `isolateAntigravityReadOnly` (and the read-only gate of `resolveStartRoute` for `read`).
  */
 export function needsAccessRestart(manager: SessionHost, session: Session, live: Live, access: Access): boolean {
   if (access === live.access) {

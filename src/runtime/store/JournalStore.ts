@@ -175,6 +175,11 @@ export class JournalStore {
     return this.core.all<ItemRow>(`SELECT ${ITEM_COLUMNS} FROM items WHERE session_id = ? AND ordinal > ? ORDER BY ordinal`, sessionId, afterOrdinal).map(toItem);
   }
 
+  /** Whether the owner (or anyone the chat shows) has said anything in it: one row at most is read, however long the chat. */
+  hasVisibleUserMessage(sessionId: string): boolean {
+    return !!this.core.get(`SELECT 1 AS one FROM items WHERE session_id = ? AND kind = 'user_message' AND hidden = 0 LIMIT 1`, sessionId);
+  }
+
   /**
    * The session's items written at or after a moment (`updatedAt` of the newest one a reader already has), in
    * transcript order: what a chat that is open needs to catch up, without the rest. "At", not only "after": two
