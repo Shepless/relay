@@ -1,7 +1,7 @@
 import type { Run } from '../../shared/contracts/orchestration';
 import type { SliceRecord, SliceState, SliceView } from '../../shared/contracts/slices';
 import { heldToBuild } from '../../shared/core';
-import { approvedOf, heldOf, nowSaid, progressOf, proofOf as coreProofOf, reviewOf, shownAs, stateOf, timesOf, triesOf } from '../core/sliceLog';
+import { summaryOf, timesAt } from '../core/sliceSummary';
 import type { RuntimeHost } from '../runtimeHost';
 
 /** The agent that built a job's work (the builder of its last build, check and review). */
@@ -19,14 +19,13 @@ export function coreOf(rt: RuntimeHost, record: SliceRecord): { state: SliceStat
   if (!rt.pipeline?.owns(record.id)) {
     return undefined;
   }
-  const events = rt.pipeline.log.of(record.id);
-  const shown = shownAs(events);
-  if (!shown) {
+  const summary = summaryOf(rt.pipeline.log.of(record.id));
+  if (!summary) {
     return undefined;
   }
-  const failedTest = events.filter((event) => event.kind === 'test' && event.data.exit !== 0 && !event.data.none).at(-1);
-  const held = heldOf(events);
-  return { ...shown, approved: approvedOf(events), view: { state: stateOf(events), held, line: progressOf(events), tries: triesOf(events), proof: coreProofOf(events), review: reviewOf(events), times: timesOf(events, rt.now()), now: nowSaid(events) }, output: failedTest?.kind === 'test' ? (failedTest.data.tail ?? null) : null, ...(held?.kind === 'baseline' ? { waits: heldToBuild(rt.newCore.view(record.project), rt.now()) } : {}) };
+  // (all but the two parts that depend on the clock is the summary: its lengths at this moment, and a baseline's wait)
+  const { times, view, ...rest } = summary;
+  return { ...rest, view: { ...view, times: timesAt(times, rt.now()) }, ...(view.held?.kind === 'baseline' ? { waits: heldToBuild(rt.newCore.view(record.project), rt.now()) } : {}) };
 }
 
 /**

@@ -7,7 +7,8 @@ import type { CommandRunner } from '../commands/CommandRunner';
 import { useRecordsRoot } from '../records';
 import type { Runtime } from '../Runtime';
 import { TestWorld } from '../testing/harness';
-import { heldOf, isWait, stateOf } from './sliceLog';
+import { heldOf, isWait, SliceLog, stateOf, timesOf } from './sliceLog';
+import { summaryOf, timesAt } from './sliceSummary';
 
 export async function waitFor(what: string, check: () => boolean, ms = 30000): Promise<void> {
   const deadline = Date.now() + ms;
@@ -63,6 +64,34 @@ export class Tests implements CommandRunner {
 export const SPEC = '.relay/milestones/m1/01-parser.md';
 
 /**
+ * Has every event added while it is on check that the summary written with it equals a replay of the list, and that
+ * its times give `timesOf`'s at a fixed clock (before, at and after the event). Returns what disagreed, and the undo.
+ */
+export function checkSummaries(): { wrong: string[]; undo: () => void } {
+  const wrong: string[] = [];
+  const add = SliceLog.prototype.add;
+  SliceLog.prototype.add = function (this: SliceLog, ...args: Parameters<SliceLog['add']>) {
+    const event = add.apply(this, args);
+    const stored = this.stored(event.sliceId);
+    if (stored) {
+      const events = this.of(event.sliceId);
+      const summary = summaryOf(events);
+      const said = `${event.sliceId}#${event.seq} (${event.kind})`;
+      if (stored.logSeq !== event.seq || stored.coreState !== stateOf(events) || stored.coreJson !== (summary ? JSON.stringify(summary) : null)) {
+        wrong.push(`${said}: stored ${JSON.stringify(stored)}`);
+      }
+      for (const at of [event.at - 1, event.at, event.at + 60_000]) {
+        if (summary && JSON.stringify(timesAt(summary.times, at)) !== JSON.stringify(timesOf(events, at))) {
+          wrong.push(`${said}: times at ${at}`);
+        }
+      }
+    }
+    return event;
+  } as SliceLog['add'];
+  return { wrong, undo: () => (SliceLog.prototype.add = add) };
+}
+
+/**
  * The pipeline suite's world: registers its setup and teardown (call it inside the suite) and returns the world, runtime,
  * repository and scripted tests, set afresh before each test, with the helpers that drive and read them.
  */
@@ -71,6 +100,7 @@ export function pipelineWorld() {
   let runtime: Runtime;
   let repo: string;
   let tests: Tests;
+  let summaries: ReturnType<typeof checkSummaries>;
   const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const subjects = () => git('log', '--format=%s', 'main').split('\n');
   const read = (file: string) => fs.readFileSync(path.join(repo, file), 'utf8');
@@ -109,6 +139,7 @@ export function pipelineWorld() {
   const questions = () => runtime.journal.listSessions().flatMap((session) => runtime.journal.listItems(session.id)).filter((item) => item.kind === 'question' && item.payload.state === 'open');
 
   setup(() => {
+    summaries = checkSummaries();
     world = new TestWorld();
     world.ticking = true;
     world.permissions = 'auto';
@@ -131,9 +162,14 @@ export function pipelineWorld() {
     world.agents.Critic.onDispatch = steps(verdictOf('approve'));
   });
   teardown(async () => {
-    await runtime?.newCore.settled().catch(() => undefined);
-    await world.shutdown();
-    useRecordsRoot((project) => path.join(project, '.relay'));
+    try {
+      await runtime?.newCore.settled().catch(() => undefined);
+      await world.shutdown();
+      useRecordsRoot((project) => path.join(project, '.relay'));
+    } finally {
+      summaries.undo();
+    }
+    assert.deepEqual(summaries.wrong, [], 'a summary kept on a slice differs from a replay of its list');
   });
   return {
     get world() {

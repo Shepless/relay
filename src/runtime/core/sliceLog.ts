@@ -1,5 +1,6 @@
 import type { StoreCore } from '../store/StoreCore';
 import { stateOf } from './sliceLogFacts';
+import { summaryOf } from './sliceSummary';
 import type { LogData, LogEvent, LogKind } from './sliceLogTypes';
 
 /**
@@ -39,9 +40,38 @@ export class SliceLog {
       const seq = (core.get<{ n: number }>('SELECT coalesce(max(seq), 0) AS n FROM slice_log WHERE slice_id = ?', sliceId)?.n ?? 0) + 1;
       const at = core.clock.now();
       core.run('INSERT INTO slice_log (slice_id, seq, at, kind, data_json) VALUES (?, ?, ?, ?, ?)', sliceId, seq, at, kind, JSON.stringify(data));
+      this.summarise(sliceId, seq);
       core.emit({ table: 'slices', op: 'update', id: sliceId, ...(runId ? { runId } : {}) });
       return { sliceId, seq, at, kind, data } as LogEvent<K>;
     });
+  }
+
+  /**
+   * Writes where a slice stands onto its row, from its list as it is up to `seq` (the one writer of `core_state`,
+   * `core_json` and `log_seq`). A slice with no row has nothing to write to: no row is made here.
+   */
+  private summarise(sliceId: string, seq: number): void {
+    const events = this.of(sliceId);
+    const summary = summaryOf(events);
+    this.core.run('UPDATE slices SET core_state = ?, core_json = ?, log_seq = ? WHERE id = ?', stateOf(events), summary ? JSON.stringify(summary) : null, seq, sliceId);
+  }
+
+  /**
+   * At start: every row whose summary is behind its list is written again. This is also the back-fill of the migration
+   * that added the summary (which cannot replay a list in SQL): after it, every row is behind, once; afterwards none is,
+   * unless its list was added to by a Relay from before the summary. A change to what `summaryOf` returns ships with a
+   * migration `UPDATE slices SET log_seq = 0`, so that this writes every row again in the new shape.
+   */
+  heal(): void {
+    const behind = this.core.all<{ id: string; top: number }>('SELECT s.id AS id, l.top AS top FROM slices s JOIN (SELECT slice_id, max(seq) AS top FROM slice_log GROUP BY slice_id) l ON l.slice_id = s.id WHERE s.log_seq < l.top');
+    if (behind.length > 0) {
+      this.core.transaction(() => behind.forEach((row) => this.summarise(row.id, row.top)));
+    }
+  }
+
+  /** What is kept on a slice's row of where it stands (undefined with no row). */
+  stored(sliceId: string): { coreState: string | null; coreJson: string | null; logSeq: number } | undefined {
+    return this.core.get('SELECT core_state AS coreState, core_json AS coreJson, log_seq AS logSeq FROM slices WHERE id = ?', sliceId);
   }
 
   /** The slices that have a list and are between Building and Merged: the ones the pipeline still has to move (one put back to Planned waits for a new build). */

@@ -53,6 +53,9 @@ export class Pipeline {
 
   constructor(readonly deps: PipelineDeps) {
     this.log = new SliceLog(deps.core);
+    // (every summary behind its list is written again here, at open: before anything reads one, and whether or not
+    // this start is held, since the store is already migrated and this writes no more than its back-fill)
+    this.log.heal();
   }
 
   // ---- When it runs --------------------------------------------------------------------------------
