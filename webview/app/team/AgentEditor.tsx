@@ -3,13 +3,14 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Feedback, useFeedback } from '../feedback';
 import { ActionBar, PageTitle } from '../inside';
 import { About, BarActions, Chip, Disclosure, SegControl, Select } from '../kit';
-import { Markdown } from '../Markdown';
-import type { AgentEdit, AgentSource, Team, TeamAgent } from '../../../src/shared/contracts/team';
+import type { AgentEdit, Team } from '../../../src/shared/contracts/team';
 import type { Bridge } from '../bridge';
 import { Icon } from '../ui';
-import { SOURCE_LABEL, TIER_LABEL, useTeam } from './TeamTab';
-
-const list = (text: string | undefined) => (text ?? '').split(',').map((entry) => entry.trim()).filter(Boolean);
+import { SOURCE_LABEL, useTeam } from './TeamTab';
+import { AgentRead } from './AgentRead';
+import { EFFORTS, TIER_CHOICES, applyRemoveFromTeam, applySaveToTeam, formValuesOf, list, saveShown, tierChoiceOf, tierWordOf, type TierChoice } from './AgentValues';
+export { AgentRead, agentSentences } from './AgentRead';
+export { EFFORTS, TIER_CHOICES, applyRemoveFromTeam, applySaveToTeam, formValuesOf, saveShown, tierChoiceOf, type TierChoice } from './AgentValues';
 
 export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
@@ -89,29 +90,6 @@ export function Choice({ value, options, empty, label, free = true, onChange }: 
       {typing ? <input type="text" autoFocus value={current} placeholder="Type it as the tool names it" aria-label={`${label}, typed`} onChange={(event) => onChange(event.target.value)} /> : null}
     </span>
   );
-}
-
-/** An agent's tier: one of the three global model tiers (Model tiers in Global Settings decide what each runs on). */
-export type TierChoice = 'fast' | 'standard' | 'deep';
-export const TIER_CHOICES: { value: TierChoice; label: string }[] = (['fast', 'standard', 'deep'] as const).map((value) => ({ value, label: TIER_LABEL[value] }));
-const tierWordOf = (value: string | undefined): TierChoice | null => {
-  const word = (value ?? '').trim().toLowerCase();
-  return TIER_CHOICES.some((choice) => choice.value === word) ? (word as TierChoice) : null;
-};
-
-/** Which tier the form shows pressed: the file's own tier, else the tier the team view resolved for the agent, else none (''). */
-export function tierChoiceOf(values: Record<string, string>, resolved: TierChoice | null | undefined): TierChoice | '' {
-  return tierWordOf(values.tier) ?? resolved ?? '';
-}
-
-/** How hard an agent may think: the tier's own effort (nothing written), or one of these. */
-export const EFFORTS = ['low', 'medium', 'high'];
-
-/** Keys an agent file may still hold that no longer decide anything (the tiers alone decide where it runs): never shown, never sent. */
-const DEAD_KEYS = ['agent', 'model', 'fallbacks'];
-/** What the form edits of an agent file: everything it holds but the dead keys. */
-export function formValuesOf(own: Record<string, string>): Record<string, string> {
-  return Object.fromEntries(Object.entries(own).filter(([key]) => !DEAD_KEYS.includes(key)));
 }
 
 /**
@@ -209,111 +187,6 @@ export function AgentForm({ team, isNew, name, values, instructions, onName, onV
       </div>
     </div>
   );
-}
-
-const yes = (value: string | undefined, fallback: boolean) => (value === undefined || value === '' ? fallback : /^(true|yes|on)$/i.test(value));
-/** What an agent may do, in a sentence (the levels are ACCESS_CHOICES). */
-const ACCESS_SAID: Record<string, string> = { 'read-only': 'read only: it cannot change files', auto: 'changes files without asking', asks: 'asks you before each change' };
-
-/**
- * What an agent's settings mean, in a few plain sentences: only what is set beyond the usual (the owner, 2026-11-29),
- * so no icon, no "no helpers", no 3 tries, no Relay's usual permissions, no knowledge of its own and nothing every
- * agent is given. Every setting, the usual ones too, is in Edit.
- */
-export function agentSentences(team: Team, values: Record<string, string>, name?: string): string[] {
-  const of = (key: string) => (values[key] ?? '').trim();
-  const tier = tierChoiceOf(values, team.agents.find((agent) => agent.name === name)?.tier);
-  const rounds = of('max-rounds');
-  const topics = list(of('knowledge')).map((topic) => team.topics.find((known) => known.name === topic)?.title ?? topic);
-  const handoffs = list(of('handoffs'));
-  const effort = of('effort');
-  return [
-    tier ? `Runs on the ${TIER_LABEL[tier]} tier${effort ? `, thinking at ${effort}` : ''}` : effort ? `Thinks at ${effort}` : '',
-    yes(of('default'), false) ? 'starts new chats' : '',
-    yes(of('native-subagents'), true) ? "may use its AI tool's own helpers" : '',
-    handoffs.length ? `may give work to ${handoffs.join(', ')}` : '',
-    rounds && rounds !== '3' ? `${rounds} tries for a build, check and review` : '',
-    ACCESS_SAID[of('access')] ?? '',
-    topics.length ? `is given ${topics.join(', ')}` : '',
-  ].filter(Boolean);
-}
-
-/**
- * An agent, read (the owner, 2026-11-29): its settings as a few sentences, only what is set beyond the usual, then
- * its instructions as they read. Edit turns the page into the form, which has every setting.
- */
-export function AgentRead({ team, name, values, instructions }: { team: Team; name?: string; values: Record<string, string>; instructions: string }) {
-  const said = agentSentences(team, values, name);
-  return (
-    <>
-      {said.length ? <p className="agent-says">{said.join(' · ')}.</p> : null}
-      <div className="agent-text">{instructions.trim() ? <Markdown text={instructions} /> : <p className="k-hint">It has no instructions of its own.</p>}</div>
-    </>
-  );
-}
-
-const ACCESS_TO_TEAM: Record<string, TeamAgent['access']> = { 'read-only': 'read', auto: 'auto', asks: 'ask' };
-const sortAgents = (agents: TeamAgent[]) =>
-  [...agents].sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || Number(b.handoffs.length > 0) - Number(a.handoffs.length > 0) || a.name.localeCompare(b.name));
-
-function buildTeamAgent(name: string, values: Record<string, string>, existing: TeamAgent | undefined): TeamAgent {
-  const value = (key: string) => (values[key] ?? '').trim();
-  const access = ACCESS_TO_TEAM[value('access')] ?? null;
-  const builtin = existing?.source === 'builtin' || existing?.source === 'builtin_changed';
-  const source: AgentSource = builtin ? 'builtin_changed' : 'yours';
-  return {
-    name,
-    description: value('description') || null,
-    icon: value('icon') || null,
-    effort: value('effort') || null,
-    mode: existing?.mode ?? null,
-    // (a placeholder shown until the real team arrives: the server's `defaultTierOf` stays the one rule)
-    tier: tierWordOf(value('tier')) ?? existing?.tier ?? 'standard',
-    handoffs: list(value('handoffs')).filter((entry) => entry !== name),
-    knowledge: list(value('knowledge')),
-    maxRounds: Math.max(1, Number.parseInt(value('max-rounds'), 10) || 3),
-    readOnly: access === 'read',
-    access,
-    isDefault: yes(value('default'), false),
-    nativeSubagents: yes(value('native-subagents'), true),
-    source,
-    canReset: builtin || (existing?.canReset ?? false),
-    checks: existing?.checks ?? [],
-  };
-}
-
-/** Applies a saved global agent edit onto the cached `team` view so AgentList updates immediately. */
-export function applySaveToTeam(team: Team, opts: { name: string; values: Record<string, string> }): Team {
-  const existing = team.agents.find((candidate) => candidate.name === opts.name);
-  const updated = buildTeamAgent(opts.name, opts.values, existing);
-  const agents = sortAgents(existing ? team.agents.map((candidate) => (candidate.name === opts.name ? updated : candidate)) : [...team.agents, updated]);
-  return { ...team, agents };
-}
-
-/**
- * Whether the real team shows a save: its tier is compared only when the form picked one, never against
- * the placeholder (with none picked, the server's `defaultTierOf` decides).
- */
-export const saveShown = (trimmed: string, expected: TeamAgent | undefined, picked: TierChoice | null) => (real: Team) => {
-  const actual = real.agents.find((candidate) => candidate.name === trimmed);
-  if (!actual || !expected) {
-    return false;
-  }
-  return (
-    actual.effort === expected.effort &&
-    actual.description === expected.description &&
-    actual.icon === expected.icon &&
-    actual.isDefault === expected.isDefault &&
-    actual.access === expected.access &&
-    actual.maxRounds === expected.maxRounds &&
-    actual.nativeSubagents === expected.nativeSubagents &&
-    (!picked || actual.tier === picked)
-  );
-};
-
-/** Applies a global agent removal onto the cached `team` view immediately. */
-export function applyRemoveFromTeam(team: Team, opts: { name: string }): Team {
-  return { ...team, agents: team.agents.filter((candidate) => candidate.name !== opts.name) };
 }
 
 /**

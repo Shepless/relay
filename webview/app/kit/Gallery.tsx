@@ -1,8 +1,9 @@
-import { useState, type ReactNode } from 'react';
 import { GalleryKind } from './GalleryKind';
 import { GalleryListDetail } from './GalleryListDetail';
-import type { ChangedFile } from '../../../src/shared/contracts/git';
-import { DidNote, FoundList, FoundRow, Segmented, StepRow, StepRows, StepSub, MemoryMeter, RelayNote, Changes, noteKey, About, CheckBadge, Setting, Settings, Switch, AskDialog, ConfirmDialog, Notices, PickDialog, Bar, Box, Button, Chip, PageBar, Choices, Code, Delta, FileRow, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
+import { GalleryGit } from './GalleryGit';
+import { GalleryNotes } from './GalleryNotes';
+import { Case, Piece, noop } from './GalleryParts';
+import { About, CheckBadge, Bar, Box, Button, Chip, PageBar, Choices, Empty, Facts, Field, Fold, Hint, Label, Line, ListHead, Mark, Panel, Row, Select, Spinner, Stack, Table, Tabs, TextInput, Tile, type Tone } from './index';
 
 /** What the gallery is filled with: a project's milestones and slices, its agents and its chats. */
 export interface GalleryData {
@@ -14,7 +15,6 @@ export interface GalleryData {
   checks: { command: string; state: string; secs: number | null }[];
 }
 
-const noop = () => undefined;
 const ago = (mins: number) => (mins < 1 ? 'just now' : mins < 60 ? `${mins}m ago` : mins < 60 * 24 ? `${Math.floor(mins / 60)}h ago` : `${Math.floor(mins / (60 * 24))}d ago`);
 const STANDING: Record<string, { word: string; tone: Tone; spin?: boolean }> = {
   done: { word: 'Done', tone: 'done' },
@@ -25,58 +25,6 @@ const STANDING: Record<string, { word: string; tone: Tone; spin?: boolean }> = {
   failed: { word: 'Failed', tone: 'bad' },
   planned: { word: 'Planned', tone: 'quiet' },
 };
-
-const SAMPLE_CHANGES: ChangedFile[] = [
-  {
-    path: 'alerts/discord.py',
-    from: null,
-    status: 'changed',
-    added: 3,
-    removed: 1,
-    binary: false,
-    big: false,
-    who: 'Coder',
-    why: 'Long alerts are split on sentences, not mid-word',
-    hunks: [
-      {
-        header: 'def send(message):',
-        lines: [
-          { kind: ' ', old: 40, new: 40, text: '    chunks = []' },
-          { kind: '-', old: 41, new: null, text: '    for i in range(0, len(message), 2000):' },
-          { kind: '+', old: null, new: 41, text: '    for part in split_sentences(message, limit=2000):' },
-          { kind: '+', old: null, new: 42, text: '        chunks.append(part)' },
-          { kind: '+', old: null, new: 43, text: '    return post_all(chunks)' },
-        ],
-      },
-    ],
-  },
-  { path: 'tests/test_discord.py', from: null, status: 'added', added: 24, removed: 0, binary: false, big: false, who: 'Coder', why: 'Proves check 2 with a 5,000-character alert', hunks: [] },
-  { path: 'docs/alerts.png', from: null, status: 'changed', added: 0, removed: 0, binary: true, big: false, who: null, why: null, hunks: [] },
-];
-
-function ChangesSample() {
-  const [notes, setNotes] = useState<Record<string, string>>({ [noteKey('alerts/discord.py', SAMPLE_CHANGES[0].hunks[0].lines[2])]: 'Keep the 2,000 limit in one named constant.' });
-  return <Changes files={SAMPLE_CHANGES} notes={notes} onNotes={setNotes} send={{ label: 'Send to its builder', to: 'its builder', run: noop }} onOpen={noop} />;
-}
-
-function Piece({ name, what, children }: { name: string; what: string; children: ReactNode }) {
-  return (
-    <section className="kg-piece" id={name.toLowerCase().replace(/[^a-z]+/g, '-')}>
-      <div className="kg-say">
-        <h2>{name}</h2>
-        <p>{what}</p>
-      </div>
-      <div className="kg-show">{children}</div>
-    </section>
-  );
-}
-
-const Case = ({ says, children, narrow }: { says: string; children: ReactNode; narrow?: boolean }) => (
-  <div className={`kg-case${narrow ? ' kg-narrow' : ''}`}>
-    <span className="kg-cap">{says}</span>
-    {children}
-  </div>
-);
 
 /**
  * Every piece of the kit, in every state, on one page: what the owner signs off, and what a new screen is checked
@@ -288,73 +236,7 @@ export function Gallery({ data }: { data: GalleryData }) {
         </Case>
       </Piece>
 
-      <Piece name="Button" what="One button, the height of a tab or a field. Primary for the one thing a page is for, plain for the rest, danger for what cannot be undone, quiet for what is minor. A button that goes somewhere is quiet with an arrow. There is no link that looks like text.">
-        <Case says="The kinds">
-          <Line>
-            <Button variant="primary">Build</Button>
-            <Button>Open its chat</Button>
-            <Button variant="danger">Delete</Button>
-            <Button variant="quiet">Show the log</Button>
-            <Button to>Its receipt</Button>
-            <Button disabled>Not now</Button>
-          </Line>
-        </Case>
-        <Case says="With an icon; small, inside a row; large, for an answer">
-          <Line>
-            <Button icon="refresh">Read usage again</Button>
-            <Button icon="add">Add an AI tool</Button>
-            <Button size="sm">Build</Button>
-            <Button size="sm" to>See why</Button>
-            <Button variant="primary" size="lg">Send them as a file</Button>
-            <Button size="lg">Split long alerts</Button>
-          </Line>
-        </Case>
-      </Piece>
-
-      <Piece name="Git" what="A commit and what it changed, from the same pieces: a label, the commit's name in code letters, and one row per file. A file's name comes first and its folder quietly under it, so a path never wraps. Lines added and removed are always green and red.">
-        <Case says="A commit, beside the list" narrow>
-          <Panel title="A commit" open hint="">
-            <div className="k-file">
-              <span className="codicon codicon-git-commit" aria-hidden="true" />
-              <span className="k-file-name">Milestone: {last.title}</span>
-              <Code>{pick(all.length - 1).commit ?? '48788d8'}</Code>
-              <span className="k-file-dir">merged into {last.base_branch ?? 'your branch'} · 7m ago</span>
-            </div>
-          </Panel>
-          <Label end={<Delta added={271} removed={540} />}>What it changed · 8 files</Label>
-          <Panel title="Files" open>
-            <FileRow path=".relay/agents/Coder.agent.md" added={1} removed={1} onClick={noop} />
-            <FileRow path=".relay/agents/LTX-Trainer.agent.md" added={0} removed={44} onClick={noop} />
-            <FileRow path=".relay/knowledge/backend/backend.md" added={47} removed={39} onClick={noop} />
-            <FileRow path=".relay/knowledge/blender-scripts/conventions.md" from=".relay/agents/Blender-Expert.agent.md" added={7} removed={14} onClick={noop} />
-            <FileRow path=".relay/knowledge/ltx-2-5/dataset-design.md" added={88} removed={0} onClick={noop} />
-            <FileRow path=".relay/knowledge/ltx-2-5/03-run3-plan.md" added={0} removed={130} onClick={noop} />
-          </Panel>
-        </Case>
-        <Case says="In a chat: what an agent changed in one reply, and what is left to keep or undo (deleted is struck through; a picture is binary)">
-          <div className="k-files">
-            <FileRow path="frontend/src/components/characters/characterSliderDna.config.ts" added={82} removed={4} status="modified" onClick={noop} />
-            <FileRow path="frontend/src/components/characters/old.config.ts" added={0} removed={40} status="deleted" onClick={noop} />
-            <FileRow path="frontend/public/plate.png" added={null} removed={null} status="added" onClick={noop} />
-            <FileRow path="frontend/scripts/body-stop.test.ts" added={76} removed={0} status="added" onClick={noop} end={<><Button>Keep</Button><Button>Undo</Button></>} />
-          </div>
-        </Case>
-        <Case says="Counts on their own, wherever they appear">
-          <Line>
-            <Delta added={47} removed={39} />
-            <Delta added={88} removed={0} />
-            <Delta added={0} removed={130} />
-            <Code>milestone/{last.key}</Code>
-            <Code>{pick(all.length - 1).commit ?? '48788d8'}</Code>
-          </Line>
-        </Case>
-      </Piece>
-
-      <Piece name="Changes" what="A change, file by file, from git's own diff: Relay's diff viewer. Each file is a box headed by its name, its lines added and removed, and who changed it and why; opened, its lines are numbered, added in green and removed in red, with a few around them. Click a line to write a note to the agent that made it; the notes wait in a tray and go together.">
-        <Case says="A slice's Changes tab, with one note kept">
-          <ChangesSample />
-        </Case>
-      </Piece>
+      <GalleryGit all={all} pick={pick} last={last} />
 
       <Piece name="Tabs" what="The views of one thing: a slice's Overview, Plan and History; the sections of Settings.">
         <Case says="A slice">
@@ -489,136 +371,7 @@ export function Gallery({ data }: { data: GalleryData }) {
         </Case>
       </Piece>
 
-      <Piece name="Bar" what="How far something is. Green as it fills; amber or red when the amount itself is the warning.">
-        <Case says="Progress, and an allowance" narrow>
-          <Stack>
-            <div className="k-meter">
-              {done.length} / {all.length}
-              <Bar value={done.length} of={all.length} says={`${done.length} of ${all.length} slices done`} />
-            </div>
-            <div className="k-meter">
-              82%
-              <Bar value={82} of={100} tone="needs" says="82% of the allowance used" />
-            </div>
-            <div className="k-meter">
-              100%
-              <Bar value={100} of={100} tone="bad" says="All of the allowance used" />
-            </div>
-          </Stack>
-        </Case>
-      </Piece>
-
-      <Piece name="MemoryMeter" what="An agent's memory, beside a chat's message box: a small bar and its words, then Start fresh. Plain until it fills; amber from 75%, red from 90%, as a usage bar.">
-        <Case says="Plain, nearly full, full; and while the agent is mid-reply" narrow>
-          <Stack>
-            <Line>
-              <MemoryMeter agent="Lead" percent={18} onFresh={noop} />
-            </Line>
-            <Line>
-              <MemoryMeter agent="Lead" percent={77} onFresh={noop} />
-            </Line>
-            <Line>
-              <MemoryMeter agent="Reviewer" percent={92} onFresh={noop} busy />
-            </Line>
-          </Stack>
-        </Case>
-      </Piece>
-
-      <Piece name="RelayNote" what="A note from Relay in the project's conversation: a suggestion with its buttons and Not now. At rest, one line on what became of it.">
-        <Case says="Waiting, with its buttons">
-          <RelayNote when="18:18" text="Relay does not know how to test this project's builds. It looks like `npm test` does." state="open" actions={[{ id: 'useCheck', label: 'Use npm test' }, { id: 'setCheck', label: 'Something else…' }]} onAct={noop} />
-        </Case>
-        <Case says="Acted on; put off; no longer needed">
-          <Stack>
-            <RelayNote when="18:02" text="Each build works in its own copy of the project, made from git, so it would be missing node_modules and .env." state="done" chose="Give copies what they need" did="A build's own copy gets node_modules and .env." actions={[]} />
-            <RelayNote when="18:05" text="Relay found no command that runs this project's tests." state="not_now" actions={[]} />
-            <RelayNote when="18:09" text="Relay does not know how to test this project's builds." state="gone" did="Relay tests each build with `npm test` (from this project's rules)." actions={[]} />
-          </Stack>
-        </Case>
-      </Piece>
-
-      <Piece name="StepRows" what="Steps under way, a row each (adding a project; the Run page's start): a mark, the name with the command it runs, its own time, and under it what it did or the latest line it printed.">
-        <Case says="Done, under way, still ahead, failed">
-          <StepRows label="The check, step by step">
-            <StepRow state="done" name="Make a fresh copy of main" time="1 s">
-              <StepSub text="at 49ec3f0 · outside the project folder, which is not touched" />
-            </StepRow>
-            <StepRow state="now" name="Install" shown="npm --prefix frontend ci" time="0:09">
-              <StepSub line="added 312 packages in 10s" wait="installing what it needs" />
-            </StepRow>
-            <StepRow state="ahead" name="Run its tests" shown="make test" time="" />
-            <StepRow state="bad" name="Run its tests" shown="make test" time="1:07">
-              <StepSub line="1 failed, 1566 passed, 1 skipped" />
-            </StepRow>
-          </StepRows>
-        </Case>
-      </Piece>
-
-      <Piece name="FoundRow" what="What Relay found in a project being added: one word each (Found, Guessed, Needs you), a plain sentence, why it is a guess, and a control only where one is needed.">
-        <Case says="Found, Guessed with its buttons, a choice of two, Needs you">
-          <FoundList>
-            <FoundRow state="found" title="How it’s tested" text={['`make test` runs its tests in containers (`docker-compose.test.yml`).']} />
-            <FoundRow state="guessed" title="How it runs" text={['From its Makefile: `make dev` starts its 7 services. It answers at **localhost:5175**.']} why="Guessed: the start is two of its targets put together." actions={<><Button size="sm">Looks right</Button><Button variant="quiet" size="sm">Change</Button></>} />
-            <FoundRow state="found" title="Its plan" text={['Bring in `IMPLEMENTATION_PLAN.md` as the roadmap? It has **9 phases**.']} actions={<Segmented label="Its plan" value="in" options={[{ value: 'in', label: 'Bring it in' }, { value: 'out', label: 'Leave it out' }]} onChange={noop} />} />
-            <FoundRow state="needs" title="Main branch" text={['It is not in git. Relay builds each slice in a copy made with git.']} />
-          </FoundList>
-        </Case>
-      </Piece>
-
-      <Piece name="DidNote" what="What Relay did, said in the project's conversation once a project is added: a tick for each thing done, a spinner for what is still under way, and the one next step.">
-        <Case says="Just added">
-          <DidNote head="What Relay did" when="just now" lines={[{ text: 'Added tiktok. Nothing was written in its folder.', working: false }, { text: 'Knowledge is being built in the background: 2 of 7 topics.', working: true }]} action={{ id: 'planLead', label: 'Plan with Lead' }} hint="Lead plans M1 Safety fixes into slices you can build." onAct={noop} />
-        </Case>
-      </Piece>
-
-      <Piece name="Dialog" what="The app's own questions: agree to one thing, type a line, pick one of a list. A card over the dimmed window; the main button last, red when it throws something away. Escape cancels. Notices go by themselves.">
-        <Case says="Agree to one thing">
-          <div className="kg-frame kg-frame-dialog">
-            <ConfirmDialog message={`Delete the slice "${all[0]?.title ?? 'Add a percent key'}"?`} detail={`Its plan file and its line in ${data.milestones[0]?.title ?? 'the milestone'} are removed. The work it merged stays in your project.`} action="Delete" danger onAnswer={noop} />
-          </div>
-        </Case>
-        <Case says="Type a line">
-          <div className="kg-frame kg-frame-dialog">
-            <AskDialog title="How does this project run its tests?" prompt="The command, as you would type it in a terminal from the project folder." placeHolder="npm test" onAnswer={noop} />
-          </div>
-        </Case>
-        <Case says="Pick one of a list">
-          <div className="kg-frame kg-frame-dialog">
-            <PickDialog title="Which agent?" items={data.agents.map((name, index) => ({ label: name, description: index === 0 ? 'leads' : undefined }))} onAnswer={noop} />
-          </div>
-        </Case>
-        <Case says="A notice">
-          <div className="kg-frame kg-frame-dialog kg-frame-short">
-            <Notices notices={[{ id: 1, message: 'The run recipe is saved.' }]} onGone={noop} />
-          </div>
-        </Case>
-      </Piece>
-
-      <Piece name="Settings" what="Settings: one bordered group; each setting is a row, its name and a line of help on the left and its one control on the right. On or off is a Switch; a pick from a few is a Select.">
-        <Case says="Settings › General, in the app">
-          <Settings>
-            <Setting name="Start Relay when you log in" help="Relay waits in the menu bar, so agents can carry on with work cut off when the Mac last stopped.">
-              <Switch label="Start at log-in" on onChange={noop} />
-            </Setting>
-            <Setting name="Theme" help="All four are dark. It can be changed any time.">
-              <Select label="Theme" value="original" onChange={noop} options={[{ value: 'original', label: 'Original' }, { value: 'graphite', label: 'Graphite' }]} />
-            </Setting>
-            <Setting name="Notifications" help="Only for what needs you: a question, a decision, something agents couldn’t settle, a usage limit that stopped work.">
-              <Switch label="Notifications" on={false} onChange={noop} />
-            </Setting>
-          </Settings>
-        </Case>
-      </Piece>
-
-      <Piece name="Empty" what="There is nothing here, said in one plain line. And the one style of small print.">
-        <Case says="Nothing here, and a hint" narrow>
-          <Stack>
-            <Empty>Nothing needs you.</Empty>
-            <Hint>Its build waits on this question, and carries on with your answer.</Hint>
-          </Stack>
-        </Case>
-      </Piece>
-
+      <GalleryNotes data={data} all={all} done={done} />
       <GalleryListDetail />
       <GalleryKind />
     </div>

@@ -1,12 +1,10 @@
 import type { FileChange } from '../../../src/shared/contracts/changes';
 import { TOUCHED_NOTICE, type Touch } from '../../../src/shared/touched';
 import type { Item, Session, Turn } from '../../../src/shared/contracts/journal';
-import type { Work } from '../../../src/shared/contracts/dashboard';
-import type { JobView } from '../../../src/shared/contracts/jobView';
-import type { RuntimeResult } from '../../../src/shared/contracts/runtimeApi';
 import { noteOf } from '../../../src/shared/notes';
-import { sameValue } from '../../../src/shared/patch';
-import type { Bridge } from '../bridge';
+import { builtSlice, shownFile, stepOf, type Step } from './modelSteps';
+export { builtSlice, shownFile, stepOf, took, workCounts, type Step, type StepKind } from './modelSteps';
+export { keptHelping, readHelping, type Helping } from './modelHelping';
 
 /** One turn as the chat draws it. */
 export interface TurnBlock {
@@ -149,16 +147,6 @@ export function withOpenQuestionsLast(blocks: TurnBlock[]): TurnBlock[] {
  * answer, what it asks, and one line for anything that happened to it (failed, a slice's result). Nothing is said
  * twice: a failed reply's error is its line, not also its message; an answered question is the answer's.
  */
-export type StepKind = 'run' | 'read' | 'edit' | 'know' | 'relay' | 'think';
-export interface Step {
-  id: string;
-  kind: StepKind;
-  /** In plain words: the agent's own one line for a command, or what Relay's tool did. */
-  text: string;
-  /** A file it read or changed, shown as code after the words. */
-  path?: string;
-  live: boolean;
-}
 
 export type Opening =
   | { kind: 'you'; item: Item; text: string; /** The question this answers, when it answers one. */ answering?: string; /** Several questions answered together (the deck): a line each, one that was skipped with no answer. */ answers?: { question: string; answer: string | null }[] }
@@ -218,55 +206,6 @@ export const replyText = (exchange: Pick<Exchange, 'answer'>): string =>
     .map((item) => (typeof item.payload.text === 'string' ? item.payload.text.trim() : ''))
     .filter(Boolean)
     .join('\n\n');
-
-/** What Relay's own tools did, when the agent gave no line of its own; read from the tool's input. */
-// (Relay's tools as the AI tools name them: "mcp__relay__inbox", "Run mcp_relay_knowledge_get"; never a path in .relay/)
-const RELAY_TOOL = /\bmcp_{1,2}relay_{1,2}(\w+)/;
-/** Steps that are only an agent finding or ticking its own tools: not shown. */
-const SILENT_TOOLS = /^(ToolSearch|TodoWrite|update_steps|Run update_steps)$/;
-
-export function stepOf(item: Item, cwd: string | null, title: (item: Item) => string): Step | undefined {
-  const live = item.payload.state === 'running' || item.payload.state === 'pending';
-  if (item.kind === 'reasoning') {
-    const text = typeof item.payload.text === 'string' ? item.payload.text.trim() : '';
-    return text ? { id: item.itemId, kind: 'think', text, live: false } : undefined;
-  }
-  const raw = (item.payload.rawInput ?? {}) as Record<string, unknown>;
-  const said = typeof raw.toolSummary === 'string' && raw.toolSummary.trim() ? raw.toolSummary.trim() : typeof raw.description === 'string' && raw.description.trim() ? raw.description.trim() : undefined;
-  const name = String(item.payload.title ?? item.payload.runnerTool ?? '').split('\n')[0];
-  if (SILENT_TOOLS.test(name) || SILENT_TOOLS.test(String(item.payload.runnerTool ?? ''))) {
-    return undefined;
-  }
-  const relay = RELAY_TOOL.exec(name)?.[1];
-  const toolKind = String(item.payload.toolKind ?? '');
-  const kind: StepKind = relay ? (relay.startsWith('knowledge') ? 'know' : 'relay') : toolKind === 'read' || toolKind === 'search' || toolKind === 'fetch' ? 'read' : toolKind === 'edit' || toolKind === 'delete' || toolKind === 'move' ? 'edit' : 'run';
-  const located = Array.isArray(item.payload.locations) ? (item.payload.locations as { path?: unknown }[]).find((location) => typeof location.path === 'string')?.path : undefined;
-  const file = typeof located === 'string' ? located : name.startsWith('File ') ? name.slice(5) : undefined;
-  const shown = file && cwd && file.startsWith(`${cwd.replace(/\/+$/, '')}/`) ? file.slice(cwd.replace(/\/+$/, '').length + 1) : file;
-  if (said) {
-    return { id: item.itemId, kind, text: said, live };
-  }
-  if (relay === 'knowledge_get' && typeof raw.pack === 'string') {
-    return { id: item.itemId, kind, text: `Read ${raw.pack} knowledge`, live };
-  }
-  if (!relay && (kind === 'read' || kind === 'edit') && shown) {
-    return { id: item.itemId, kind, text: kind === 'read' ? 'Read' : 'Edited', path: shown, live };
-  }
-  return { id: item.itemId, kind, text: title(item), live };
-}
-
-/** "12 commands · 4 files read · 3 knowledge": what a reply's work was, by kind. */
-export function workCounts(steps: Step[]): string {
-  const n = (kind: StepKind) => steps.filter((step) => step.kind === kind).length;
-  const said = (count: number, one: string, many: string) => (count ? `${count} ${count === 1 ? one : many}` : '');
-  return [said(n('run'), 'command', 'commands'), said(n('read'), 'file read', 'files read'), said(n('edit'), 'file edited', 'files edited'), n('know') ? `${n('know')} knowledge` : '', n('relay') ? `${n('relay')} in Relay` : ''].filter(Boolean).join(' · ');
-}
-
-/** "2m 44s", "50s". */
-export function took(ms: number): string {
-  const seconds = Math.max(0, Math.round(ms / 1000));
-  return seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`;
-}
 
 /** Notices that are not the owner's to act on: Relay already put things right (they are in Health), or they are drawn elsewhere. */
 const NOT_IN_CHAT = new Set(['outside_copy', 'read_only_put_back', 'read_only_broken', 'knowledge_outside', 'continued_after_restart', 'plan', 'worker', 'loop', 'slice_result', 'turn_failed', 'usage_limit', 'route']);
@@ -404,34 +343,6 @@ export function exchangesOf(blocks: TurnBlock[], cwd: string | null, title: (ite
   return out;
 }
 
-/** What a chat knows of who helps in it: its helpers, the work as the engine reads it, and (in a tab of its own) its job. */
-export interface Helping {
-  workers: WorkerRow[];
-  work: Work | undefined;
-  job: JobView | undefined;
-}
-type WorkerRow = RuntimeResult<'session.workers'>[number];
-
-/**
- * Reads who helps in a chat, in one go: the helpers and the work asked for together, and the job only where its
- * strip is drawn (`withJob`: a chat in a tab of its own; Relay's own window never draws it, so never asks). What
- * could not be read is kept as it was. The answer is what to make of the chat's reading so far: one change of state,
- * and none at all when everything says what it said (`keptHelping`).
- */
-export async function readHelping(bridge: Pick<Bridge, 'request'>, sessionId: string, withJob: boolean): Promise<(before: Helping) => Helping> {
-  const [workers, tree] = await Promise.all([bridge.request('session.workers', { sessionId }), bridge.request('session.work', { sessionId })]);
-  const view = withJob && tree.ok && tree.value.runId ? await bridge.request('job.view', { runId: tree.value.runId }) : undefined;
-  return (before) => keptHelping(before, { workers: workers.ok ? workers.value : before.workers, work: tree.ok ? tree.value : before.work, job: tree.ok ? (view?.ok ? view.value : undefined) : before.job });
-}
-
-/** `next`, with every part that says the same as before being the one from before: nothing that did not change is drawn again. */
-export function keptHelping(before: Helping, next: Helping): Helping {
-  const workers = sameValue(before.workers, next.workers) ? before.workers : next.workers;
-  const work = sameValue(before.work, next.work) ? before.work : next.work;
-  const job = sameValue(before.job, next.job) ? before.job : next.job;
-  return workers === before.workers && work === before.work && job === before.job ? before : { workers, work, job };
-}
-
 function openingOf(item: Item, turn: Turn | undefined, asked: string | undefined): Opening {
   const text = typeof item.payload.text === 'string' ? item.payload.text : '';
   const source = typeof item.payload.source === 'string' ? item.payload.source : turn?.source === 'mail' || turn?.source === 'dispatch' || turn?.source === 'system' ? turn.source : 'user';
@@ -476,30 +387,6 @@ export function withoutSummary(text: string): string {
     out.push(lines[index]);
   }
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-}
-
-/** The file an agent showed the owner with Relay's "show a file", from that step; or undefined. */
-/** The slice a call of Relay's slice_build started, by its plan's path: only one that went through (not refused). */
-export function builtSlice(item: Item): string | undefined {
-  if (item.kind !== 'tool_call' || item.payload.state !== 'completed') {
-    return undefined;
-  }
-  const name = String(item.payload.title ?? item.payload.runnerTool ?? '');
-  const raw = (item.payload.rawInput ?? {}) as Record<string, unknown>;
-  return RELAY_TOOL.exec(name)?.[1] === 'slice_build' && typeof raw.slice === 'string' && raw.slice.trim() ? raw.slice.trim() : undefined;
-}
-
-export function shownFile(item: Item): string | undefined {
-  if (item.kind !== 'tool_call') {
-    return undefined;
-  }
-  const name = String(item.payload.title ?? item.payload.runnerTool ?? '');
-  if (RELAY_TOOL.exec(name)?.[1] !== 'show_file') {
-    return undefined;
-  }
-  const raw = (item.payload.rawInput ?? {}) as Record<string, unknown>;
-  const path = typeof raw.path === 'string' ? raw.path : typeof raw.file === 'string' ? raw.file : undefined;
-  return path?.trim() || undefined;
 }
 
 /** A file's folder as a chat says it: inside the chat's folder, from there; else as it is, home written as ~. */

@@ -1,14 +1,18 @@
-import type { Dashboard, WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { QuestionUpload, UploadedFileRef } from '../../../src/shared/contracts/items';
-import type { Session } from '../../../src/shared/contracts/journal';
 import type { Plan, PlanMilestone, PlanSlice } from '../../../src/shared/contracts/plan';
-import { PHASE_WORD, SIDE_REQUESTS, type SliceEvent } from '../../../src/shared/contracts/slices';
-import { SLICE_STATE as STATE_PHASE, asksOfSlices, chatStanding, chatsAsking, milestoneProgress, milestoneStanding, slicePhase, sliceWaits, type Need, type NeedKind } from '../../../src/shared/needs';
-import { chatTitle } from '../../../src/shared/title';
+import { PHASE_WORD, SIDE_REQUESTS } from '../../../src/shared/contracts/slices';
+import { SLICE_STATE as STATE_PHASE, milestoneProgress, milestoneStanding, slicePhase, sliceWaits } from '../../../src/shared/needs';
 import type { ReplyLink } from '../../../src/shared/touched';
 import { numberOf, tagOf } from '../../../src/shared/sliceTag';
 import { lastedSaid, nowLine } from '../../../src/shared/core';
 import type { DeckAsk } from '../next/Needs';
+import { actionOf, type ActionKind } from './modelBoard';
+export { ACTION_WORD, BOARD_COLUMNS, actionOf, boardColumnOf, boardMove, startAllOf, type ActionKind, type BoardColumn, type BoardMove } from './modelBoard';
+export { chatRows, deletedSaid, oldChats, worksOn, type ChatRow } from './modelChats';
+export { LINK_WORD, linksOf, type SliceLinkKind } from './modelLinks';
+export { runSaid, serviceSaid } from './modelRun';
+export { KIND_WORD, checksOf, onTheWay, reachedAt } from './modelSliceHistory';
+export { listedKeys, withQuestions } from './modelQuestions';
 
 /**
  * The phases of a slice, and the only words for where it is (docs/look-and-feel.md). "Check" is the independent check
@@ -71,23 +75,6 @@ export interface SliceEntry {
   question?: { key: string; title: string; meta?: string; actions: { label: string; run(): void; quiet?: boolean; title?: string }[]; open?(): void; chat?: { sessionId: string; questionId: string | null }; /** The question, to answer in place (see `InboxRow.ask`). */ ask?: QuestionAsk; /** Several questions at once: how many. Answered together, in the chat they were asked in. */ deck?: number; /** Those questions, each whole, to answer together (see `InboxRow.deckAsk`). */ deckAsk?: DeckAsk };
 }
 
-/**
- * Each slice with the question its own chat is asking the owner, when there is one: such a slice needs them
- * (to answer), and says that, not "Failed" or "Build". The questions left over belong to no slice.
- */
-export function withQuestions<Row extends NonNullable<SliceEntry['question']> & { chat?: { chatId?: string; runId?: string | null; asks?: boolean; specPath?: string } }>(entries: SliceEntry[], rows: Row[]): { entries: SliceEntry[]; rest: Row[] } {
-  // (which slice a question belongs to is decided in one place: src/shared/needs.ts)
-  const tied = asksOfSlices(entries.map((entry) => entry.slice), rows.map((row) => ({ key: row.key, chatId: row.chat?.chatId, runId: row.chat?.runId, asks: row.chat?.asks, specPath: row.chat?.specPath })));
-  const next = entries.map((entry) => {
-    const row = rows.find((candidate) => candidate.key === tied.get(entry.slice.specPath));
-    return row ? { ...entry, group: 'needs' as const, question: row } : entry;
-  });
-  return { entries: next, rest: rows.filter((row) => ![...tied.values()].includes(row.key)) };
-}
-
-/** What Home lists under "Needs you", by key, as it is drawn: checked against the one list (src/shared/needs.ts) so the two can never drift apart unseen. */
-export const listedKeys = (entries: SliceEntry[], others: { key: string }[]): string[] => [...entries.filter((entry) => entry.group === 'needs').map((entry) => `slice:${entry.slice.specPath}`), ...others.map((row) => row.key)];
-
 /** (a slice's number and a milestone's tag are the shared rule: src/shared/sliceTag.ts) */
 export { numberOf, tagOf };
 
@@ -137,99 +124,6 @@ export function firstSlice(entries: SliceEntry[]): string | undefined {
 export function agoOf(at: number, now: number): string {
   const minutes = Math.floor(Math.max(0, now - at) / 60_000);
   return minutes < 1 ? 'just now' : minutes < 60 ? `${minutes}m ago` : minutes < 60 * 24 ? `${Math.floor(minutes / 60)}h ago` : `${Math.floor(minutes / (60 * 24))}d ago`;
-}
-
-const sentence = (text: string) => (text ? `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}` : '');
-
-/** When a slice last reached each phase. */
-export function reachedAt(events: SliceEvent[]): Partial<Record<Phase, number>> {
-  const reached: Partial<Record<Phase, number>> = {};
-  for (const event of events) {
-    if (event.kind === 'state' && event.state) {
-      reached[STATE_PHASE[event.state]] = event.at;
-    }
-  }
-  return reached;
-}
-
-/** What a slice went through on the way to where it is, in a sentence: its tries, and any clash. */
-export function onTheWay(slice: Pick<PlanSlice, 'record'>, events: SliceEvent[]): string {
-  const tries = slice.record?.tries;
-  const clashes = events.filter((event) => event.kind === 'clash');
-  const retries = events.filter((event) => event.kind === 'retry' || (event.kind === 'state' && event.text === 'built again')).length;
-  const parts = [
-    tries ? `${tries.n} ${tries.n === 1 ? 'try' : 'tries'} of ${tries.of}.` : '',
-    clashes.length ? sentence(clashes.at(-1)?.text ?? '') : '',
-    retries ? `Retried ${retries === 1 ? 'once' : `${retries} times`}.` : '',
-  ].filter(Boolean);
-  return parts.join(' ');
-}
-
-/** How many of a slice's checks are met, of how many it has, and whether they have been ruled on at all. */
-export function checksOf(slice: Pick<PlanSlice, 'checks'>): { met: number; total: number; ruled: boolean } {
-  const checks = slice.checks ?? [];
-  return { met: checks.filter((check) => check.status === 'met').length, total: checks.length, ruled: checks.some((check) => check.status !== null) };
-}
-
-export const KIND_WORD = { product: 'In the product', tests: 'Tests', hand: 'By hand' } as const;
-
-export interface ChatRow {
-  id: string;
-  title: string;
-  agent: string;
-  at: number;
-  /** The slice it builds, when it is a slice's chat. */
-  slice: SliceEntry | undefined;
-  state: 'needs' | 'work' | 'done' | 'open';
-}
-
-/** Every conversation the owner started that holds something to see (the engine says which: `shows`), newest first. */
-export function chatRows(sessions: Session[], entries: SliceEntry[], dashboard: Dashboard | undefined, /** What needs the owner (src/shared/needs.ts): a chat "needs you" when, and only when, something in that list is asked in it. */ needs: Need[]): ChatRow[] {
-  // (a chat stands one way, here and at the top of its own page: src/shared/needs.ts. A slice's own question is
-  // asked in its chat, so the list of what needs the owner is read too)
-  const asks = chatsAsking(needs);
-  const works = new Map([...(dashboard?.now ?? []), ...(dashboard?.yourTurn ?? []), ...(dashboard?.recent ?? [])].map((work) => [work.sessionId, work]));
-  return sessions
-    // (the owner's own chats: one Relay began (a slice's build, knowledge upkeep) opens from its slice or topic)
-    // (never one with nothing to show: a chat Relay opened for a slice's job holds nothing until its agent is told how it ended)
-    // (never the project's own chat: that is the conversation on the Lead page)
-    .filter((session) => !session.parentSessionId && session.runner?.byOwner !== false && session.shows !== false && !session.project)
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, 300)
-    .map((session) => ({
-      id: session.id,
-      title: chatTitle(session) || 'Untitled chat',
-      agent: session.agentName,
-      at: session.updatedAt,
-      slice: entries.find((entry) => (entry.slice.chatId ?? entry.slice.sessionId) === session.id),
-      state: asks.has(session.id) ? 'needs' : chatStanding(works.get(session.id), session),
-    }));
-}
-
-const WEEK = 7 * 24 * 60 * 60 * 1000;
-
-/** The chats "Delete old chats" would delete: not changed for a week, with no agent at work in them. */
-export function oldChats(rows: ChatRow[], now: number): string[] {
-  return rows.filter((row) => row.state !== 'work' && row.state !== 'needs' && now - row.at > WEEK).map((row) => row.id);
-}
-
-/** The chats an agent is at work in right now, by title. */
-export function worksOn(dashboard: Dashboard | undefined, agent: string): string[] {
-  const has = (node: WorkNode): boolean => (node.agent === agent && (node.state === 'working' || node.state === 'starting' || node.state === 'waiting')) || node.children.some(has);
-  return [...(dashboard?.now ?? []), ...(dashboard?.yourTurn ?? [])].filter((work) => has(work.root)).map((work) => work.title);
-}
-
-/** What deleting several chats did, in words. */
-export function deletedSaid(result: { deleted: number; kept: string[]; problem: string | null }): { text: string; bad: boolean } | undefined {
-  if (result.problem) {
-    return { text: result.problem, bad: true };
-  }
-  if (!result.deleted && !result.kept.length) {
-    return undefined;
-  }
-  const deleted = result.deleted ? `Deleted ${result.deleted} chat${result.deleted === 1 ? '' : 's'}.` : '';
-  const kept = result.kept.length ? ` Not deleted: ${result.kept.map((line) => line.replace(/\.?$/, '.')).join(' ')}` : '';
-  return { text: `${deleted}${kept}`.trim(), bad: result.kept.length > 0 };
 }
 
 /** A slice's one mark, from how it stands: the same mark on every list, never decided a second way. */
@@ -286,130 +180,6 @@ export function standingOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group' |
       // (a plan with its checks written is ready to build: nothing is agreed first)
       return { word: 'Planned', tone: 'quiet' };
   }
-}
-
-/** The Board's columns (the owner, 2026-11-27; "In review" went on 2026-11-29, when nothing was left to wait for the owner before a merge): where a slice is, from planned to merged. */
-export type BoardColumn = 'todo' | 'progress' | 'failed' | 'done';
-export const BOARD_COLUMNS: { id: BoardColumn; name: string; says: string; empty: string }[] = [
-  { id: 'todo', name: 'To do', says: 'planned', empty: 'Nothing waiting to be built.' },
-  { id: 'progress', name: 'In progress', says: 'Relay moves these', empty: 'Nothing is being worked on.' },
-  { id: 'failed', name: 'Failed', says: 'Relay could not finish', empty: 'Nothing failed.' },
-  { id: 'done', name: 'Done', says: 'merged', empty: 'Nothing merged yet.' },
-];
-
-/**
- * Which column of the Board a slice is in, read from where it stands (its phase). Planned, and stopped by the owner:
- * To do. Being built, tested, checked or merged: In progress. It could not be finished, and that is not settled yet:
- * Failed. Merged: Done.
- */
-export function boardColumnOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group'>): BoardColumn {
-  switch (entry.phase) {
-    case 'done':
-      return 'done';
-    case 'failed':
-      return 'failed';
-    case 'plan':
-    case 'stopped':
-      return 'todo';
-    default:
-      return 'progress';
-  }
-}
-
-/**
- * What "Start all" at the top of the Board's To do column starts (the owner, 2026-11-30): every planned slice among
- * those given (the column as it is shown: one milestone's, when the Board shows one) that a drag to In progress would
- * build (`boardMove`): its plan is written, and it is not already queued. Never one the owner stopped: that one is
- * theirs to start again. In the order they can be built: a slice after those it needs, else in the plan's order.
- * Empty when nothing is planned, or all of it is queued already: then there is no button.
- */
-export function startAllOf(entries: SliceEntry[]): SliceEntry[] {
-  const planned = entries.filter((entry) => entry.phase === 'plan' && boardColumnOf(entry) === 'todo' && 'do' in boardMove(entry, 'progress'));
-  const byPath = new Map(planned.map((entry) => [entry.slice.specPath, entry]));
-  const ordered: SliceEntry[] = [];
-  const placed = new Set<string>();
-  const place = (entry: SliceEntry, seen: ReadonlySet<string>) => {
-    const { specPath } = entry.slice;
-    // (a loop in what needs what is not followed for ever)
-    if (placed.has(specPath) || seen.has(specPath)) {
-      return;
-    }
-    for (const need of entry.slice.needs) {
-      const before = byPath.get(need);
-      if (before) {
-        place(before, new Set([...seen, specPath]));
-      }
-    }
-    placed.add(specPath);
-    ordered.push(entry);
-  };
-  planned.forEach((entry) => place(entry, new Set()));
-  return ordered;
-}
-
-/** What the owner has to do about a slice, by kind, each with its own colour wherever it is shown. Null: nothing. */
-export type ActionKind = NeedKind;
-/**
- * A milestone's short name as the screens show it: the tag the plan gives it ("M5", and "Side" for Side Requests),
- * which the engine gave once and keeps (`MilestoneTags`). No screen works one out. (A plan made before tags were
- * given has none: its id is shown, as it was.)
- */
-
-export const ACTION_WORD: Record<ActionKind, string> = { question: 'Question', failed: 'Failed', limit: 'Usage limit', release: 'Release' };
-
-/** Which kind of action a slice needs, read from the one rule of what waits for the owner (its group): a question, or a failure. */
-export function actionOf(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group' | 'question'>): 'question' | 'failed' | null {
-  if (entry.question && entry.phase !== 'done') {
-    return 'question';
-  }
-  if (entry.group !== 'needs') {
-    return null;
-  }
-  // (a slice its check and its builder could not settle asks the owner to choose: a question, as needKindOf says)
-  return sliceWaits(entry.slice) === 'settle' ? 'question' : 'failed';
-}
-
-/** What dropping a slice's card on a column does: one of the owner's own actions, or nothing, with why. */
-export type BoardMove = { do: 'build' | 'stop' | 'retry' } | { no: string | null };
-
-/**
- * A drag on the Board is a real action or it is refused, said once here (the owner, 2026-11-27): To do → In progress
- * builds it (now, or by itself as soon as it can: Build when ready); In progress → To do stops it, keeping its work;
- * Failed → In progress tries it again. Relay alone moves a slice into Failed and Done, and Done is never left.
- */
-export function boardMove(entry: Pick<SliceEntry, 'slice' | 'phase' | 'group'>, to: BoardColumn): BoardMove {
-  const from = boardColumnOf(entry);
-  if (from === to) {
-    return { no: null };
-  }
-  if (entry.phase === 'merging') {
-    return { no: 'It is being merged now: it moves to Done when that finishes.' };
-  }
-  if (from === 'done') {
-    return { no: 'It is in your project. To take it back out, open it and press Revert.' };
-  }
-  if (to === 'done') {
-    return { no: 'Done means merged: Relay moves a slice there once it is in your project.' };
-  }
-  if (to === 'failed') {
-    return { no: 'Relay puts a slice there when it could not finish it.' };
-  }
-  if (from === 'failed') {
-    return to === 'progress' ? { do: 'retry' } : { no: 'Drag it to In progress to try again, or open it to fix it with Lead.' };
-  }
-  if (from === 'todo' && to === 'progress') {
-    if (!entry.slice.hasSpec) {
-      return { no: 'Its plan is not written yet. Lead writes it; then it can be built.' };
-    }
-    if (entry.slice.queued) {
-      return { no: entry.slice.blockedOn.length ? `Already queued: it starts by itself when ${entry.slice.blockedOn.join(' and ')} ${entry.slice.blockedOn.length > 1 ? 'are' : 'is'} in.` : 'Already queued: it starts by itself when a build slot frees.' };
-    }
-    return { do: 'build' };
-  }
-  if (from === 'progress' && to === 'todo') {
-    return { do: 'stop' };
-  }
-  return { no: 'That is not something Relay can do.' };
 }
 
 /**
@@ -521,24 +291,6 @@ export function cellOf(entry: SliceEntry): CellKind {
   return actionOf(entry) ?? (entry.group === 'active' ? 'work' : 'quiet');
 }
 
-/**
- * How slices are linked (stage 5): the done slice one changes (Request changes makes it, `follows:`) or takes back
- * out (Revert, `reverts:`), and, from the other side, those that follow or revert it. Each shown as a quiet link on
- * the line under both pages' bar.
- */
-export type SliceLinkKind = 'follows' | 'reverts' | 'followedBy' | 'revertedBy';
-export const LINK_WORD: Record<SliceLinkKind, string> = { follows: 'Follows', reverts: 'Reverts', followedBy: 'Followed by', revertedBy: 'Reverted by' };
-export function linksOf(entry: Pick<SliceEntry, 'slice'>, entries: SliceEntry[]): { kind: SliceLinkKind; entry: SliceEntry }[] {
-  const { slice } = entry;
-  const to = (kind: 'follows' | 'reverts', specPath: string | null | undefined) => entries.filter((one) => !!specPath && one.slice.specPath === specPath).map((one) => ({ kind, entry: one }));
-  return [
-    ...to('follows', slice.follows),
-    ...to('reverts', slice.reverts),
-    ...entries.filter((one) => one.slice.follows === slice.specPath).map((one) => ({ kind: 'followedBy' as const, entry: one })),
-    ...entries.filter((one) => one.slice.reverts === slice.specPath).map((one) => ({ kind: 'revertedBy' as const, entry: one })),
-  ];
-}
-
 /** How long something has been going, in a few characters ("4 min", "1 h 12 min"). Never an estimate of what is left. */
 export function lastedOf(since: number, now: number): string {
   return lastedSaid(since, now);
@@ -567,43 +319,6 @@ export function progressOf(entry: SliceEntry, now: number): { line: string; doin
 export const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 export function doneThisWeek(entries: SliceEntry[], now: number): SliceEntry[] {
   return inGroup(entries, 'done').filter((entry) => (entry.slice.record?.mergedAt ?? entry.at ?? 0) >= now - WEEK_MS);
-}
-
-/**
- * Whether the product runs, in a word and a colour: the one way it is said, on the Lead page's pill and as the
- * name of App Preview's page. (Which state it is in is the engine's one rule, `ProductRuns.standing`, read through
- * `useRunning`.) One that is up though Relay did not start it is running too, with `note` to say so.
- */
-export function runSaid(product: { state: string; url: string | null; outside?: boolean; goneAt?: number } | undefined): { tone: 'done' | 'bad' | 'work' | 'quiet'; word: string; url?: string; note?: string } {
-  // (Relay's own run, found stopped when it was looked at again: nothing failed, it was stopped outside Relay)
-  if (product?.state === 'stopped' && product.goneAt) {
-    return { tone: 'quiet', word: 'Stopped', note: `it was stopped outside Relay at about ${new Date(product.goneAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}` };
-  }
-  if (product?.state === 'running') {
-    return { tone: 'done', word: 'Running', ...(product.url ? { url: product.url.replace(/^https?:\/\//, '').replace(/\/$/, '') } : {}), ...(product.outside ? { note: 'started outside Relay' } : {}) };
-  }
-  return product?.state === 'starting' ? { tone: 'work', word: 'Starting' } : product?.state === 'stopping' ? { tone: 'work', word: 'Stopping' } : product?.state === 'failed' ? { tone: 'bad', word: 'Could not start' } : { tone: 'quiet', word: 'Not running' };
-}
-
-/**
- * How one service of the product stands, in a word and a colour: the one way it is said, on Run's page and on the
- * service's own. A service that ended by itself with exit code 0 did its job and finished (a one-shot: a migration, an
- * `-init`): "Finished", quietly, never a red "Stopped". One that ended any other way went wrong (`failed`).
- */
-export function serviceSaid(service: { state: 'running' | 'stopped' | 'exited' | 'starting' | 'waiting' | 'unknown'; exitCode: number | null; health?: string | null }): { tone: 'done' | 'bad' | 'work' | 'quiet' | 'open'; word: string; failed: boolean } {
-  switch (service.state) {
-    case 'running':
-      // (a healthy one just runs: only one whose health check fails gets a word of its own)
-      return service.health === 'unhealthy' ? { tone: 'bad', word: 'Unhealthy', failed: true } : { tone: 'done', word: 'Running', failed: false };
-    case 'waiting':
-      return { tone: 'open', word: 'Waiting', failed: false };
-    case 'starting':
-      return { tone: 'work', word: 'Starting', failed: false };
-    case 'exited':
-      return service.exitCode === 0 ? { tone: 'quiet', word: 'Finished', failed: false } : { tone: 'bad', word: `Stopped${service.exitCode !== null ? ` · exit code ${service.exitCode}` : ''}`, failed: true };
-    default:
-      return { tone: 'quiet', word: 'Stopped', failed: false };
-  }
 }
 
 /** A milestone as a link names it: "M1 Safety fixes"; Side Requests by its title alone. */
