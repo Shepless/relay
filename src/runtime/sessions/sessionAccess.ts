@@ -7,8 +7,8 @@ import { recordOptions } from './sessionOptions';
 import type { Live, NextRoute, SessionHost, SessionRoute } from './sessionTypes';
 
 /**
- * What a chat's agent may touch (`SessionManager`'s access group): the one reading of its level, a chat moved to the
- * AI tool its agent now runs on or held to one that can be kept read-only, a chat of another Relay home's, and the
+ * What a chat's agent may touch (`SessionManager`'s access group): the one reading of its level, where a chat starts
+ * (held to a tool that can be kept read-only when it may only read), a chat of another Relay home's, and the
  * tool put in the mode that fits when it starts and when its level changes.
  */
 
@@ -23,36 +23,6 @@ export function accessOf(manager: SessionHost, session: Session): Access {
   const access = wanted.access ?? (wanted.readOnly ? 'read' : undefined);
   const sealed = !runner?.mayChange && manager.deps.projectFolder?.looksOnly(session) === true;
   return runner?.lookOnly || sealed ? 'read' : access && !(runner?.mayChange && access === 'read') ? access : manager.deps.permissions?.() === 'ask' ? 'ask' : 'auto';
-}
-
-/**
- * A chat whose agent now runs on another AI tool than the one the chat was made on (the owner moved the agent since:
- * 2026-11-30, a Coder made on Claude Code was started on Antigravity after a restart, still labelled, spoken to and
- * resumed as Claude Code, and lost its conversation). Its runner is started from the agent as it is now
- * (`launchFor`), so the chat is moved to that tool first: its tool is set, what the old tool offered is dropped,
- * the old tool's conversation id is not sent (the caller drops it), and a chat with a conversation starts from
- * Relay's notes of it, as any move to another tool does. One line says so. Not a chat routed somewhere on purpose
- * (its route decides where it runs). Undefined when nothing moved.
- */
-export function followAgent(manager: SessionHost, session: Session): Session | undefined {
-  const now = session.runner?.route ? undefined : manager.deps.launchKindFor?.(session);
-  if (!now || now === session.runnerKind) {
-    return undefined;
-  }
-  const { journal, log } = manager.deps;
-  const talked = journal.listItems(session.id).some((item) => item.kind === 'user_message' && !item.hidden);
-  if (talked) {
-    prime(manager, session.id, { note: noteFromRecords(manager, session.id), from: 'records', by: 'relay' });
-  }
-  // (what the old tool offered, and a model picked on it, are not this one's: it says its own when it starts)
-  const { options: _options, capabilities: _capabilities, context: _context, chosen: _chosen, ...runner } = { ...(journal.getSession(session.id)?.runner ?? {}) } as Record<string, unknown>;
-  journal.setRunnerInfo(session.id, { runner });
-  journal.setRunnerKind(session.id, now);
-  const tool = (kind: string) => (kind === 'claude' ? 'Claude Code' : kind.charAt(0).toUpperCase() + kind.slice(1));
-  const why = `${session.agentName} now runs on ${tool(now)}, not ${tool(session.runnerKind)}: ${talked ? 'it starts again here from Relay\'s notes of this chat.' : 'this chat starts there.'}`;
-  journal.upsertItem({ sessionId: session.id, kind: 'notice', payload: { noticeKind: 'route', text: why } });
-  log.info('session.agent_moved', { sessionId: session.id, agent: session.agentName, from: session.runnerKind, to: now });
-  return journal.getSession(session.id) as Session;
 }
 
 /**

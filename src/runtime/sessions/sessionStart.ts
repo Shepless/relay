@@ -6,7 +6,7 @@ import { ok, refuse, type Outcome } from '../store/StoreCore';
 import type { Session } from '../../shared/contracts/journal';
 import type { Live, OpenInput, SendInput, SessionHost } from './sessionTypes';
 import { noteFromRecords, prime } from './sessionFresh';
-import { applySettings, followAgent, notOwnConversation, resolveStartRoute } from './sessionAccess';
+import { applySettings, notOwnConversation, resolveStartRoute } from './sessionAccess';
 import { sendWaiting } from './sessionSend';
 import { sinkFor } from './sessionSink';
 import { runnerExited } from './turnFinish';
@@ -143,9 +143,7 @@ async function startRunner(manager: SessionHost, given: Session, earlier: string
     const failed = journal.setSessionState(given.id, 'failed');
     return failed.ok ? refuse('conflict', routed.problem) : failed;
   }
-  // (its agent was moved to another AI tool since this chat was made, and nothing routes it: the chat moves with it)
-  const followed = internal ? undefined : followAgent(manager, routed.session);
-  const session = followed ?? routed.session;
+  const session = routed.session;
   // (another Relay home's chat, in a store copied from it: its conversation is that Relay's, and is never continued here;
   // and one that works in a copy that Relay made is not started at all: the copy is that Relay's)
   if (session.cwd && manager.deps.home?.othersCopy?.(session.cwd)) {
@@ -160,8 +158,8 @@ async function startRunner(manager: SessionHost, given: Session, earlier: string
   if (foreign && !internal) {
     notOwnConversation(manager, session);
   }
-  // (moved to another AI tool: the earlier conversation was the other tool's, and is not continued)
-  const earlierRunnerSessionId = followed || foreign ? undefined : routed.earlier;
+  // (moved to another AI tool, `resolveStartRoute` already dropped the other tool's conversation)
+  const earlierRunnerSessionId = foreign ? undefined : routed.earlier;
   const facts = { sessionId: session.id, agent: session.agentName, runner: session.runnerKind };
   let starting: RunnerAdapter | undefined;
   try {

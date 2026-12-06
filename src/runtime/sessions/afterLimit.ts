@@ -7,12 +7,13 @@ import type { Live, SessionHost } from './sessionTypes';
 import { noteFromRecords, restart } from './sessionFresh';
 import { recordOptions } from './sessionOptions';
 import { openQuestions } from './sessionQuestions';
+import { canUseFor } from './sessionAccess';
 
 /** How a chat carries on after a usage limit or a tool error (`SessionManager`'s after-limit group). */
 
 /**
  * A reply cut off by a usage limit carries on by itself on the next option of the agent's fallback list, in its
- * order, that has room (`nextRouteFor`; the rule table, docs/how-relay-works.md). On the same AI tool, the chat's
+ * order, that has room and, for a chat that may only read, can be held to it (`nextRouteFor`, `canUseFor`; the rule table, docs/how-relay-works.md). On the same AI tool, the chat's
  * model is switched and it carries on in the same conversation, told where it stopped. On another AI tool, the same
  * chat carries on there: a new session of that tool, started from a note Relay writes from its records (the model
  * that ran out never writes it), and sent the message that was cut off. One line says what Relay did. It stays
@@ -52,14 +53,22 @@ export async function afterUsageLimit(manager: SessionHost, sessionId: string, l
   };
   const tried = [...(manager.limitTried.get(sessionId) ?? [])];
   const asked = items.find((item) => item.kind === 'user_message');
+  // (a chat that may only read carries on only on a tool that can be held to it)
+  const canUse = canUseFor(manager, session);
   for (;;) {
-    const next = manager.deps.nextRouteFor?.(journal.getSession(sessionId) as Session, tried);
+    const next = manager.deps.nextRouteFor?.(journal.getSession(sessionId) as Session, tried, canUse);
     const from = next?.from;
     if (from && !tried.some((route) => route.runner === from.runner && route.model === from.model)) {
       tried.push(from);
     }
     manager.limitTried.set(sessionId, tried);
-    if (!next || next.room === false || tried.some((route) => route.runner === next.runner && route.model === next.model)) {
+    const done = next && tried.some((route) => route.runner === next.runner && route.model === next.model);
+    // (a tool the chat cannot use is passed over, whether or not it has room)
+    if (next && !done && canUse && !canUse(next.runner, next.runnerKind)) {
+      tried.push({ runner: next.runner, model: next.model });
+      continue;
+    }
+    if (!next || done || next.room === false) {
       // (said in its chat, and kept on the chat as the reply a limit stopped: while that reply is its last, the limit is
       // one thing in "Needs you", `stoppedByLimit`)
       say(`${next ? `Every option for ${agent} is out of usage` : `${was} is out of usage, and ${agent} has nothing else set to run on`}${until ? ` until ${until}` : ''}. Pick another model below, or add one to its tier in the model tiers (Global Settings).`, false);

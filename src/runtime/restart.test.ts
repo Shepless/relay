@@ -217,7 +217,7 @@ suite('Carrying on after a restart', function () {
     }
   });
 
-  test('a chat whose agent was moved to another AI tool since it was made moves with it when started again: its tool is set, the old tool\'s conversation is not asked for, and the agent starts from Relay\'s notes', async () => {
+  test('a chat whose tier now points to another AI tool moves there when started again: its tool is set, the old tool\'s conversation is not asked for, and the agent starts from Relay\'s notes', async () => {
     const first = await world.start();
     const chat = value(await first.sessions.open({ agentName: 'Coder', runnerKind: 'generic', cwd: world.dir }));
     value(first.sessions.send(chat.id, { source: 'user', text: JSON.stringify({ steps: [{ say: 'hello' }] }) }));
@@ -225,21 +225,25 @@ suite('Carrying on after a restart', function () {
     const before = first.journal.getSession(chat.id) as Session;
     assert.ok(before.runnerSessionId);
     await first.shutdown();
-    // (made on Claude Code; its agent has been moved since, so its runner now starts on another tool)
+    // (made on Claude Code; its tier now names another tool)
     const raw = new StoreCore({ path: world.storePath });
     raw.run(`UPDATE sessions SET runner_kind = 'claude' WHERE id = ?`, chat.id);
     raw.close();
-    world.launchKind = () => 'generic';
-    const runtime: Runtime = await world.start();
-    value(await runtime.sessions.resume(chat.id));
-    const now = runtime.journal.getSession(chat.id) as Session;
-    assert.equal(now.runnerKind, 'generic');
-    assert.notEqual(now.runnerSessionId, before.runnerSessionId, "the old tool's conversation was not sent to the new one");
-    assert.equal(now.runner?.route, undefined, 'it follows its agent: no route is pinned on it');
-    assert.equal((now.runner?.handover as { from?: string } | undefined)?.from, 'records');
-    const notices = runtime.journal.listItems(chat.id).filter((item) => item.kind === 'notice');
-    assert.deepEqual(notices.map((item) => [item.payload.noticeKind, item.payload.text]), [['route', "Coder now runs on Generic, not Claude Code: it starts again here from Relay's notes of this chat."]]);
-    assert.deepEqual(world.events('session.agent_moved').map((facts) => [facts.from, facts.to]), [['claude', 'generic']]);
+    world.routeFor = () => ({ runner: 'Generic', runnerKind: 'generic', why: 'Coder runs on Generic: first in its tier.', tag: 'tier' });
+    try {
+      const runtime: Runtime = await world.start();
+      value(await runtime.sessions.resume(chat.id));
+      const now = runtime.journal.getSession(chat.id) as Session;
+      assert.equal(now.runnerKind, 'generic');
+      assert.notEqual(now.runnerSessionId, before.runnerSessionId, "the old tool's conversation was not sent to the new one");
+      assert.equal((now.runner?.route as { runner?: string } | undefined)?.runner, 'Generic');
+      assert.equal(now.runner?.routeBy, undefined, 'not pinned: the next start follows the tier again');
+      assert.equal((now.runner?.handover as { from?: string } | undefined)?.from, 'records');
+      const notices = runtime.journal.listItems(chat.id).filter((item) => item.kind === 'notice');
+      assert.deepEqual(notices.map((item) => [item.payload.noticeKind, item.payload.text]), [['route', 'Coder runs on Generic: first in its tier.']]);
+    } finally {
+      world.routeFor = undefined;
+    }
   });
 
   test('a build, check and review that was cut off is handed back to the agent in charge once, with its worker not left running', async () => {

@@ -386,6 +386,26 @@ suite('Where a chat runs, worked out each time it starts', function () {
     assert.match(none, /^Lead only reads here, and Antigravity cannot be kept read-only: it runs commands/);
   });
 
+  test('a chat that may only read, cut off by a usage limit, carries on only on a tool that can be held to it', async () => {
+    world.settings = { Lead: { access: 'read' } };
+    fs.writeFileSync(path.join(world.dir, 'antigravity-settings.json'), JSON.stringify({ toolPermission: 'always-proceed' }));
+    tier = on('Tool', 'generic', 'fake-smart');
+    // (its fallback list: Antigravity first, which cannot be kept read-only and is out of usage too, then Claude Code)
+    const order = [{ ...on('Antigravity', 'antigravity', 'fake-fast'), room: false }, { ...on('Claude Code', 'generic', 'fake-fast'), room: true }];
+    world.nextRouteFor = (_session, tried = []) => {
+      const next = order.find((option) => !tried.some((done) => done.runner === option.runner && done.model === option.model));
+      return next && { ...next, sameTool: false };
+    };
+    const lead = await open('Lead');
+    value(runtime.sessions.send(lead.id, { source: 'user', text: script({ fail: 'Usage limit reached.' }, { say: 'on the fallback' }) }));
+    await runtime.sessions.settled(lead.id);
+    assert.deepEqual([now(lead).runnerKind, route(lead)?.runner], ['generic', 'Claude Code']);
+    // (moved once, past Antigravity, to Claude Code, and said so)
+    assert.deepEqual(world.events('turn.moved_after_limit').map((facts) => facts.runner), ['generic']);
+    const moved = runtime.journal.listItems(lead.id).find((item) => item.payload.noticeKind === 'usage_limit' && item.payload.moved);
+    assert.match(String(moved?.payload.text), /carries on on Claude Code · fake-fast\.$/);
+  });
+
   test('working out where a chat starts runs the same statements however long the chat and however many chats there are', () => {
     const { journal } = runtime;
     const chat = (items: number) => {
