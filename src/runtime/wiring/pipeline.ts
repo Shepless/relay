@@ -6,6 +6,8 @@ import type { RuntimeLog } from '../store/StoreCore';
 import { outsideSaid, putRightSaid } from '../../shared/core';
 import type { RuntimeHost } from '../runtimeHost';
 import type { RuntimeDeps } from '../runtimeTypes';
+import { landOrPutUp } from '../landing/landPipeline';
+import { sliceName } from '../landing/landQueue';
 
 /** What the slice pipeline is given: every part a build, a check and a merge reach, and what it tells the records. */
 export function pipelineDeps(rt: RuntimeHost, deps: RuntimeDeps, parts: { log: RuntimeLog; gitRunner: GitRunner }): PipelineDeps {
@@ -26,7 +28,7 @@ export function pipelineDeps(rt: RuntimeHost, deps: RuntimeDeps, parts: { log: R
     slice: (sliceId) => rt.sliceRecords.byId(sliceId),
     attach: (run) => rt.sliceRecords.attach(run),
     sync: () => rt.sliceRecords.sync(),
-    land: (runId) => rt.landOrPutUp(runId),
+    land: (runId) => landOrPutUp(rt, runId),
     folderNotes: (runId, since) =>
       rt.git
         .forRun(runId)
@@ -52,7 +54,7 @@ export function pipelineDeps(rt: RuntimeHost, deps: RuntimeDeps, parts: { log: R
     },
     timing: deps.timing?.pipeline,
     testSlots: deps.testSlots,
-    nameOf: (runId) => rt.sliceName(runId),
+    nameOf: (runId) => sliceName(rt, runId),
   };
 }
 

@@ -134,7 +134,7 @@ export async function carryOnWhenLimitsReset(rt: RuntimeHost): Promise<void> {
   const now = rt.core.clock.now();
   for (const stop of rt.limitStops()) {
     if (stop.resetsAt && stop.resetsAt > now) {
-      rt.rememberLimitReset(stop.runnerKind, stop.resetsAt);
+      rememberLimitReset(rt, stop.runnerKind, stop.resetsAt);
     } else if ((savedLimitReset(rt, stop.runnerKind, stop.sessions) ?? Infinity) <= now) {
       await rt.carryOnAfterLimit(stop.runnerKind);
     }

@@ -25,7 +25,7 @@ export async function land(rt: RuntimeHost, runId: string): Promise<LandResult> 
       return stopped;
     }
     await subjectFirst(rt, runId).catch(() => undefined);
-    return rt.inTurn({ id: runId, name: rt.sliceName(runId) ?? null }, () => landTurn(rt, runId));
+    return inTurn(rt, { id: runId, name: sliceName(rt, runId) ?? null }, () => landTurn(rt, runId));
   })();
   rt.landingNow.set(runId, next);
   void next.catch(() => undefined).finally(() => rt.landingNow.delete(runId));

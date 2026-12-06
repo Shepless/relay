@@ -1,7 +1,6 @@
 import type { ProductView } from '../shared/contracts/product';
 import { Activity } from './activity';
 import { diskReader, Health, pidAlive } from './health/Health';
-import type { TaskEvent } from './orchestration/Orchestrator';
 import type { RelayActions } from './orchestration/relayActions';
 import { Upkeep } from './knowledge/Upkeep';
 import { deleteInternalChats } from './store/deleteChat';
@@ -17,7 +16,7 @@ import { StoreCore, silentLog, type Outcome } from './store/StoreCore';
 import { ProcessRegistry, type ReconcileReport } from './processes/ProcessRegistry';
 import { homedSpawner, NodeProcessInspector, NodeProcessSpawner } from './processes/ProcessSpawner';
 import { SessionManager } from './sessions/SessionManager';
-import type { RiskRules, Tier } from './review/risk';
+import type { RiskRules } from './review/risk';
 import { Changes } from './changes/Changes';
 import { ShellCommandRunner, type CommandRunner } from './commands/CommandRunner';
 import { Consents } from './store/Consents';
@@ -27,13 +26,12 @@ import { lookCopiesOf, type LookCopies } from './core/lookCopy';
 import { PlanRows } from './plan/PlanRows';
 import { Pipeline } from './core/pipeline';
 import { Receipts } from './receipts/Receipts';
-import type { Run } from '../shared/contracts/orchestration';
 import { SliceRuns } from './slices/SliceRuns';
 import { FullRuns } from './checks/FullRuns';
 import { SliceRecords } from './slices/SliceRecords';
 import { SliceQuestions } from './slices/SliceQuestions';
 import { FileChanges } from './slices/FileChanges';
-import type { ActivityEntry, SliceDelivered, SliceRecord, SliceState, SliceView } from '../shared/contracts/slices';
+import type { SliceDelivered } from '../shared/contracts/slices';
 import { Milestones } from './slices/Milestones';
 import { ProductRuns } from './product/ProductRuns';
 import { ProductRefresh } from './product/ProductRefresh';
@@ -49,14 +47,10 @@ import { Orchestrator } from './orchestration/Orchestrator';
 import type { ToolContext } from './orchestration/tools';
 import { NodeGitRunner, type GitRunner } from './git/Git';
 import { GitActivity } from './git/GitActivity';
-import type { Session } from '../shared/contracts/journal';
 import type { LimitStop } from '../shared/contracts/dashboard';
 import { Releases } from './release/Releases';
 import { PullRequests } from './release/PullRequests';
-import { prepareCopy } from './landing/landCore';
-import { land, inTurn, sliceName } from './landing/landQueue';
-import { builderOf, coreOf, settleClash, repair } from './landing/settle';
-import { landOrPutUp } from './landing/landPipeline';
+import { land } from './landing/landQueue';
 import { checkFoundIn, commitLineOf } from './replyParsing';
 import { chatRequests } from './requests/chatRequests';
 import { sessionRequests } from './requests/sessionRequests';
@@ -70,15 +64,15 @@ import { productRefreshDeps, leaveProduct, answerListeners } from './wiring/prod
 import { orchestratorDeps, findCheck, sliceRecordsDeps, pullRequestsDeps, releasesDeps } from './wiring/slices';
 import { pipelineDeps, fullRunsDeps, sliceRunsDeps } from './wiring/pipeline';
 import { toolContext, toolServerHandlers } from './wiring/tools';
-import { checkAndTell, checkFor, coreActivity, retireSliceResults, revertIfAsked, sliceEnded } from './sliceEnd';
-import { carryOnAfterLimit, carryOnWhenLimitsReset, limitStops, reachedResetAt, readUsage, readUsageWhenQuiet, rememberLimitReset } from './limitCarryOn';
+import { checkFor, revertIfAsked } from './sliceEnd';
+import { carryOnAfterLimit, carryOnWhenLimitsReset, limitStops, readUsage, readUsageWhenQuiet } from './limitCarryOn';
 import { accounts, offered, offeredAt, takeReading } from './readings';
-import { start, copyOnlyOf, ownsChat, inOthersCopy, inOwnCopy } from './start';
+import { start } from './start';
 import { liftQuiet } from './restart';
 import { shutdown, freeze, close } from './stopping';
-import { relayTouched, keepRelayFolder, closeFinishedJobs, bringInJobCopies, trimIdle, warmChats, retired, removeLeftoverCopies, tidyPayloads, chatBusy } from './housekeeping';
-import { answerConsult, rewatchConsults, endSliceQuestions, settleChat, dismissNeed, withdrawStaleQuestions, withdrawOrphanCards } from './openQuestions';
-import { agentEnv, delivered, testCommandOf, plannedCheck } from './coreFacts';
+import { keepRelayFolder, bringInJobCopies, trimIdle, warmChats, retired, removeLeftoverCopies, tidyPayloads, chatBusy } from './housekeeping';
+import { endSliceQuestions, dismissNeed } from './openQuestions';
+import { delivered, testCommandOf } from './coreFacts';
 import { isOutcome, type RuntimeDeps, type RecoveryReport, type SharedReading, type LandResult, type Handlers } from './runtimeTypes';
 
 export { checkFoundIn, commitLineOf };
@@ -124,10 +118,6 @@ export class Runtime {
   /** Where agents' profile roots are made, when there is such a place (`RuntimeDeps.profilesHome`). */
   profilesHome: string | undefined;
 
-  agentEnv(session: { id: string; cwd?: string | null }, own: Record<string, string> | undefined): Record<string, string> {
-    return agentEnv(this, session, own);
-  }
-
   delivered(project: string, specPath: string, checks: { met: number; total: number }, product: Pick<ProductView, 'run' | 'backups'>): SliceDelivered | null {
     return delivered(this, project, specPath, checks, product);
   }
@@ -136,9 +126,6 @@ export class Runtime {
     return testCommandOf(this, project);
   }
 
-  plannedCheck(project: string, lanes: string[], reviewers: string[]): Tier {
-    return plannedCheck(this, project, lanes, reviewers);
-  }
   /** A milestone's release, the last step of the pipeline (rule 7): prepared when its last slice is merged. */
   readonly releases: Releases;
   /** Pull-request mode: a slice's work put up for the project's own checks, in place of being merged by Relay. */
@@ -414,14 +401,6 @@ export class Runtime {
   }
 
 
-  answerConsult(runId: string, agent: string, ended: Promise<TaskEvent>): void {
-    answerConsult(this, runId, agent, ended);
-  }
-
-  rewatchConsults(): void {
-    rewatchConsults(this);
-  }
-
   /** Jobs are added to a project one at a time: each is combined with what the one before it added. The merge lock. */
   landing: Promise<unknown> = Promise.resolve();
   /** The jobs waiting to be added or being added now, each with its one go at it. */
@@ -435,21 +414,6 @@ export class Runtime {
     return land(this, runId);
   }
 
-  /** Takes a place at the back of the merge queue and does the work once its turn comes (`landing/landQueue.ts`). */
-  inTurn<T>(entry: { id: string; name: string | null }, work: () => Promise<T>): Promise<T> {
-    return inTurn(this, entry, work);
-  }
-
-  /** A job's slice as every list names it ("M2 11"; "Side 08"). Undefined for a job that is no slice's. */
-  sliceName(runId: string): string | undefined {
-    return sliceName(this, runId);
-  }
-
-  /** Runs the project check on a job's files as they are, and tells the chat that asked how it went, as a message. */
-  checkAndTell(run: Run, cwd: string, caller: string, project: string | undefined, about?: string, then?: () => void): void {
-    checkAndTell(this, run, cwd, caller, project, about, then);
-  }
-
   /**
    * An agent in a chat asks for the project's tests to be run: on a slice's work as it is now, in the slice's own
    * folder; on a milestone's combined work, in the milestone's folder; or, with neither, on the project as it is
@@ -460,53 +424,11 @@ export class Runtime {
     return checkFor(this, caller, project, target);
   }
 
-  /** The Activity of a slice of the new core: read from its event list alone. Undefined for any other slice. */
-  coreActivity(project: string, specPath: string, plan?: { text: string; checks: number }): ActivityEntry[] | undefined {
-    return coreActivity(this, project, specPath, plan);
-  }
-
-  async sliceEnded(record: SliceRecord): Promise<void> {
-    return sliceEnded(this, record);
-  }
-
   /** The jobs whose failed result in their chat has been cleared (`retireSliceResults`): never read again. */
   readonly resultsRetired = new Set<string>();
 
-  /**
-   * What an earlier job's chat said of a slice that failed there ("Failed … Try it again, or stop it?") is cleared once
-   * it no longer stands (docs/how-relay-works.md, "No stale state"): the slice was built again and merged, marked done,
-   * or failed again in a later job, whose own line says so. It stays, quiet, saying what became of it. Each job once.
-   */
-  retireSliceResults(project: string, specPath: string, keepRunId: string, how: 'merged' | 'marked' | 'again', runs?: Run[]): void {
-    retireSliceResults(this, project, specPath, keepRunId, how, runs);
-  }
-
-  /** The agent that built a job's work (the builder of its last build, check and review). */
-  builderOf(runId: string): string | undefined {
-    return builderOf(this, runId);
-  }
-
-  /** A slice of the new core as its record and its view show it: every part read from its event list (core/sliceLog.ts). */
-  coreOf(record: SliceRecord): { state: SliceState; reason: string | null; view: NonNullable<SliceView['core']>; output: string | null; approved: boolean } | undefined {
-    return coreOf(this, record);
-  }
-
-  /** A clash, settled by an agent in the worktree it is in (`landing/settle.ts`). */
-  async settleClash(input: { run: Run; worktreeId: string; agent: string; what: string; files: string[]; whileMerging?: boolean }): Promise<boolean> {
-    return settleClash(this, input);
-  }
-
-  /** The tests fail on work about to be merged: an agent finds out why and fixes it (`landing/settle.ts`). */
-  async repair(input: { run: Run; agent: string; what: string; command: string; output: string; whileMerging?: boolean }): Promise<string | null> {
-    return repair(this, input);
-  }
-
   readonly openProjects: () => string[];
   relaySoon: NodeJS.Timeout | undefined;
-
-  relayTouched(): void {
-    relayTouched(this);
-  }
 
   async keepRelayFolder(): Promise<void> {
     return keepRelayFolder(this);
@@ -518,10 +440,6 @@ export class Runtime {
     return !!run?.worktreeId && this.worktrees?.get(run.worktreeId)?.state === 'ready';
   }
 
-  closeFinishedJobs(sessionId?: string): number {
-    return closeFinishedJobs(this, sessionId);
-  }
-
   async bringInJobCopies(addSlice: (repoRoot: string, slice: { title: string; plan: string }) => Promise<{ specPath: string } | { problem: string }>): Promise<number> {
     return bringInJobCopies(this, addSlice);
   }
@@ -531,11 +449,6 @@ export class Runtime {
 
   /** How many times an agent is asked to fix failing tests on work about to be merged before the owner is. */
   private static readonly FIX_TRIES = 2;
-
-  /** A build's copy made self-contained from the project's recipe (`landing/landCore.ts`). */
-  async prepareCopy(repoRoot: string, copy: string, checkoutMs?: number): Promise<{ missing: string } | undefined> {
-    return prepareCopy(this, repoRoot, copy, checkoutMs);
-  }
 
   /** The top of each job's commit, once worked out (`sliceSubject`). */
   readonly subjects = new Map<string, string>();
@@ -572,19 +485,6 @@ export class Runtime {
       // (asked and answered: nothing of it is kept)
       deleteInternalChats(this.core, [opened.value.id]);
     }
-  }
-
-  /** The merge step of a slice of the pipeline, or putting it up as a pull request (`landing/landPipeline.ts`). */
-  async landOrPutUp(runId: string): Promise<LandResult | { state: 'pr_open' | 'pr_closed'; files: string[]; text: string; number: number | null; url: string | null }> {
-    return landOrPutUp(this, runId);
-  }
-
-  reachedResetAt(runnerKind: string): number | null {
-    return reachedResetAt(this, runnerKind);
-  }
-
-  rememberLimitReset(runnerKind: string, resetsAt: number): void {
-    rememberLimitReset(this, runnerKind, resetsAt);
   }
 
   /** The usage limits that have stopped work, as they stand now: the one rule, `stoppedByLimit`. */
@@ -650,16 +550,12 @@ export class Runtime {
 
   /** Closes chats idle for longer than `maxIdleMs`; a helper's copy goes with its chat. */
   async retireIdle(maxIdleMs: number): Promise<string[]> {
-    return this.retired(await this.sessions.retireIdle(maxIdleMs));
+    return retired(this, await this.sessions.retireIdle(maxIdleMs));
   }
 
   /** Closes chats the app's one warm-chat limit asked this engine to close, each only if it is still idle. */
   async closeWarm(ids: readonly string[]): Promise<string[]> {
-    return this.retired(await this.sessions.closeIdle(ids));
-  }
-
-  async retired(ids: string[]): Promise<string[]> {
-    return retired(this, ids);
+    return retired(this, await this.sessions.closeIdle(ids));
   }
 
   async removeLeftoverCopies(): Promise<string[]> {
@@ -704,53 +600,16 @@ export class Runtime {
     this.health.note({ kind: 'agent_guard', severity: 'warning', what: 'An agent changed files it may not change (read only, outside its copy, or not knowledge). Relay put them back or moved them into its copy.', count: 1, ids: [sessionId] }, this.now());
   }
 
-  /**
-   * A slice that is stopped, put back to Planned or merged has nothing to ask the owner: what its job asked is
-   * withdrawn everywhere (`SessionManager.withdraw`), and so is any question repeating it (old data: Lead asked it
-   * again before a slice's question was one question). Returns how many were withdrawn.
-   */
-  withdrawSliceQuestions(specPath: string, why: string): number {
-    return this.endSliceQuestions(specPath, why);
-  }
-
   endSliceQuestions(specPath: string, why: string): number {
     return endSliceQuestions(this, specPath, why);
-  }
-
-  settleChat(sessionId: string, line: string): boolean {
-    return settleChat(this, sessionId, line);
   }
 
   dismissNeed(input: { sessionId: string; questionId?: string; gateId?: string }, by: 'owner' | 'lead'): Outcome<{ dismissed: true }> {
     return dismissNeed(this, input, by);
   }
 
-  withdrawStaleQuestions(): void {
-    withdrawStaleQuestions(this);
-  }
-
-  withdrawOrphanCards(): void {
-    withdrawOrphanCards(this);
-  }
-
   async start(): Promise<ReconcileReport> {
     return start(this);
-  }
-
-  copyOnlyOf(sessionId: string): string | undefined {
-    return copyOnlyOf(this, sessionId);
-  }
-
-  ownsChat(session: Session): boolean {
-    return ownsChat(this, session);
-  }
-
-  inOthersCopy(folder: string): boolean {
-    return inOthersCopy(this, folder);
-  }
-
-  inOwnCopy(folder: string): boolean {
-    return inOwnCopy(this, folder);
   }
 
   /** Where the agent tools are served, and the secret for it. For the MCP server processes only. */

@@ -5,10 +5,13 @@ import type { RuntimeLog } from '../store/StoreCore';
 import type { Worktrees } from '../worktrees/Worktrees';
 import type { RuntimeHost } from '../runtimeHost';
 import type { RuntimeDeps } from '../runtimeTypes';
+import { prepareCopy } from '../landing/landCore';
+import { inTurn } from '../landing/landQueue';
+import { builderOf, settleClash, repair } from '../landing/settle';
 
 /** The hooks the copies are given: the new core's part in them, git's record, and rewording a refused message. */
 export function worktreeHooks(rt: RuntimeHost, worktrees: Worktrees, deps: RuntimeDeps): void {
-  worktrees.core = { on: (repoRoot) => rt.newCore.on(repoRoot), mainOf: (repoRoot) => rt.newCore.mainOf(repoRoot), recipeOf: (repoRoot) => rt.newCore.recipeOf(repoRoot), prepare: (repoRoot, copy, checkoutMs) => rt.prepareCopy(repoRoot, copy, checkoutMs), takeSpare: (repoRoot, target, branch, start) => rt.newCore.takeSpare(repoRoot, target, branch, start) };
+  worktrees.core = { on: (repoRoot) => rt.newCore.on(repoRoot), mainOf: (repoRoot) => rt.newCore.mainOf(repoRoot), recipeOf: (repoRoot) => rt.newCore.recipeOf(repoRoot), prepare: (repoRoot, copy, checkoutMs) => prepareCopy(rt, repoRoot, copy, checkoutMs), takeSpare: (repoRoot, target, branch, start) => rt.newCore.takeSpare(repoRoot, target, branch, start) };
   worktrees.activity = rt.git;
   // A message of Relay's that the project's own rule refuses: an agent writes one that follows it, in a chat of
   // Relay's own that only looks (it may read the rule), opened for that and closed. Never listed anywhere
@@ -33,7 +36,7 @@ export function milestonesDeps(rt: RuntimeHost, deps: RuntimeDeps, parts: { log:
     // (never while a quiet start holds back what Relay does by itself: its store may be a copy of the owner's)
     autoMerge: () => !rt.quietStart && !rt.held && (deps.autoMerge?.() ?? true),
     // (the merge queue: in the same line as a job's or a slice's work going into the project)
-    inLine: (work) => rt.inTurn({ id: `milestone:${++rt.milestoneMerges}`, name: 'a milestone' }, work),
+    inLine: (work) => inTurn(rt, { id: `milestone:${++rt.milestoneMerges}`, name: 'a milestone' }, work),
     beforeMerge: async (project, title) => (rt.product.backsUp(project) ? rt.product.backup(project, `before the milestone "${title}" reaches the product`) : null),
     retiring: async (project, key) => {
       const running = rt.product.view(project).run;
@@ -44,7 +47,7 @@ export function milestonesDeps(rt: RuntimeHost, deps: RuntimeDeps, parts: { log:
     settle: async ({ title, worktreeId, runId, files }) => {
       // (settled by the builder of its last slice, as a job of its own in that slice's chat, working in the milestone's worktree)
       const last = rt.orchestration.getRun(runId);
-      const builder = rt.builderOf(runId);
+      const builder = builderOf(rt, runId);
       const created = last && builder ? rt.orchestrator.runCreate(last.coordinatorSessionId, { objective: `Merge the milestone ${title}` }) : undefined;
       const run = created?.ok ? rt.orchestration.getRun(created.value.runId as string) : undefined;
       if (!run || !builder) {
@@ -52,7 +55,7 @@ export function milestonesDeps(rt: RuntimeHost, deps: RuntimeDeps, parts: { log:
       }
       rt.orchestration.setRunWorktree(run.id, worktreeId);
       try {
-        return await rt.settleClash({ run, worktreeId, agent: builder, what: `the milestone ${title}`, files });
+        return await settleClash(rt, { run, worktreeId, agent: builder, what: `the milestone ${title}`, files });
       } finally {
         rt.orchestration.setRunState(run.id, 'completed');
       }
@@ -60,7 +63,7 @@ export function milestonesDeps(rt: RuntimeHost, deps: RuntimeDeps, parts: { log:
     repair: async ({ title, worktreeId, runId, command, output }) => {
       // (by the builder of its last slice, as a job of its own in that slice's chat, working in the milestone's worktree)
       const last = rt.orchestration.getRun(runId);
-      const builder = rt.builderOf(runId);
+      const builder = builderOf(rt, runId);
       const created = last && builder ? rt.orchestrator.runCreate(last.coordinatorSessionId, { objective: `Fix the tests on the milestone ${title}` }) : undefined;
       const run = created?.ok ? rt.orchestration.getRun(created.value.runId as string) : undefined;
       if (!run || !builder) {
@@ -68,7 +71,7 @@ export function milestonesDeps(rt: RuntimeHost, deps: RuntimeDeps, parts: { log:
       }
       rt.orchestration.setRunWorktree(run.id, worktreeId);
       try {
-        const said = await rt.repair({ run, agent: builder, what: `the whole milestone ${title}`, command, output });
+        const said = await repair(rt, { run, agent: builder, what: `the whole milestone ${title}`, command, output });
         return said === null ? null : { agent: builder, said };
       } finally {
         rt.orchestration.setRunState(run.id, 'completed');

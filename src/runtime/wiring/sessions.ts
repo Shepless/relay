@@ -8,6 +8,9 @@ import type { SessionManagerDeps } from '../sessions/SessionManager';
 import type { Clock, RuntimeLog } from '../store/StoreCore';
 import type { RuntimeHost } from '../runtimeHost';
 import type { RuntimeDeps } from '../runtimeTypes';
+import { copyOnlyOf, inOwnCopy, ownsChat, inOthersCopy } from '../start';
+import { reachedResetAt, rememberLimitReset } from '../limitCarryOn';
+import { agentEnv } from '../coreFacts';
 
 type Registry = ConstructorParameters<typeof ProcessRegistry>;
 
@@ -17,7 +20,7 @@ export function processBrowsers(rt: RuntimeHost, deps: RuntimeDeps): Registry[5]
     home: deps.profilesHome,
     // (said in Relay's health, so a recurrence is seen)
     leftRunning: (found) => rt.health.note({ kind: 'agent_browser', severity: 'warning', what: 'A browser an agent started was still running after the agent ended. Relay ended it.', count: found.length, ids: [...new Set(found.flatMap((browser) => (browser.sessionId ? [browser.sessionId] : [])))] }, rt.now()),
-    ...(deps.worktreesHome ? { copies: deps.worktreesHome, copyOf: (sessionId: string) => rt.copyOnlyOf(sessionId), ownCopy: (folder: string) => rt.inOwnCopy(folder) } : {}),
+    ...(deps.worktreesHome ? { copies: deps.worktreesHome, copyOf: (sessionId: string) => copyOnlyOf(rt, sessionId), ownCopy: (folder: string) => inOwnCopy(rt, folder) } : {}),
   } : undefined;
 }
 
@@ -68,13 +71,13 @@ export function sessionDeps(rt: RuntimeHost, deps: RuntimeDeps, parts: { log: Ru
     launchKindFor: deps.launchKindFor,
     // (the next chat for this agent should see the limit, so it starts on a fallback)
     onUsageLimit: (session) => {
-      const resetsAt = rt.reachedResetAt(session.runnerKind);
+      const resetsAt = reachedResetAt(rt, session.runnerKind);
       if (resetsAt) {
-        rt.rememberLimitReset(session.runnerKind, resetsAt);
+        rememberLimitReset(rt, session.runnerKind, resetsAt);
       }
       void rt.request('usage.refresh', { runnerKind: session.runnerKind });
     },
-    resetsAtFor: (runnerKind) => rt.reachedResetAt(runnerKind),
+    resetsAtFor: (runnerKind) => reachedResetAt(rt, runnerKind),
     onHeadsUp: (input) => rt.headsUpListeners.forEach((listener) => listener(input)),
     permissions: deps.permissions,
     continueAfterRestart: deps.continueAfterRestart !== false,
@@ -94,7 +97,7 @@ export function sessionDeps(rt: RuntimeHost, deps: RuntimeDeps, parts: { log: Ru
     // (a slice's question is one question, however many cards show it: answering one answers them all)
     twinsOf: (sessionId, item) => rt.sliceQuestions.twins(sessionId, item),
     // (a chat of another Relay home's, in a store copied from it, never continues that Relay's conversation, nor starts in its copies)
-    home: { home: rt.relayHome, owns: (session) => rt.ownsChat(session), othersCopy: (folder) => rt.inOthersCopy(folder) },
+    home: { home: rt.relayHome, owns: (session) => ownsChat(rt, session), othersCopy: (folder) => inOthersCopy(rt, folder) },
     uploadsDir: projectUploadsDir,
     // (Antigravity asks before it acts when isolated to Relay's own `relay-read-only` CLI dir, or when its own setting says so)
     keepsReadOnly: (runnerKind, session) => {
@@ -165,7 +168,7 @@ export function sessionDeps(rt: RuntimeHost, deps: RuntimeDeps, parts: { log: Ru
       })();
       return new AcpAdapter({
         sessionId: session.id,
-        launch: { ...effectiveLaunch, env: rt.agentEnv(session, effectiveLaunch.env) },
+        launch: { ...effectiveLaunch, env: agentEnv(rt, session, effectiveLaunch.env) },
         nativeSubagents: effectiveLaunch.nativeSubagents,
         readOnly,
         dialect: dialectFor(session.runnerKind),

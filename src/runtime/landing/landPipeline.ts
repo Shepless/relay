@@ -8,6 +8,7 @@ import type { Worktrees } from '../worktrees/Worktrees';
 import type { RuntimeHost } from '../runtimeHost';
 import type { LandResult } from '../runtimeTypes';
 import { backupBeforeMove, mergedSince, sliceSubject } from './landCore';
+import { builderOf } from './settle';
 
 /**
  * The merge of a slice of the pipeline, under the merge lock, as Relay's code only (docs/plans/relay-core.md, rules
@@ -28,7 +29,7 @@ export async function landPipeline(rt: RuntimeHost, run: Run, worktree: Worktree
   const runId = run.id;
   const project = worktree.repoRoot;
   const title = rt.pipeline.titleOf(runId) ?? run.objective.split('\n')[0].slice(0, 120);
-  const builder = rt.builderOf(runId);
+  const builder = builderOf(rt, runId);
   // Main moved on since its copy started: which slices were merged since, said in its list as the merge begins
   const base = rt.pipeline.baseOf(runId) || worktree.baseCommit;
   const since = await mergedSince(rt, project, base);

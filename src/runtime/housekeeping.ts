@@ -4,13 +4,6 @@ import { DISPATCH_TRANSITIONS, isTerminal } from './store/transitions';
 import { movePayloads, reclaimSpace, sweepBlobs } from './store/payloadMove';
 import type { RuntimeHost } from './runtimeHost';
 
-/** Something changed in a project's `.relay/`: it is kept committed a moment after things settle. */
-export function relayTouched(rt: RuntimeHost): void {
-  clearTimeout(rt.relaySoon);
-  rt.relaySoon = setTimeout(() => ((rt.relaySoon = undefined), void rt.keepRelayFolder().catch(() => undefined)), 3000);
-  rt.relaySoon.unref?.();
-}
-
 /**
  * Relay's folder is kept in one place (see `Worktrees.keepRelay` and `relayFrom`): what was changed in it in a
  * job's copy goes to the project's own once nothing is at work in that job, and each project's is then committed
@@ -152,7 +145,7 @@ export async function trimIdle(rt: RuntimeHost, policy: { keep?: number; maxIdle
       }
     }
   }
-  return rt.retired(await rt.sessions.trimIdle({ ...policy, ...trimRules(rt, inCharge, onTask) }));
+  return retired(rt, await rt.sessions.trimIdle({ ...policy, ...trimRules(rt, inCharge, onTask) }));
 }
 
 /** What the trim spares, keeps out of the count and takes as finished: one place, for the trim and for `warmChats`. */

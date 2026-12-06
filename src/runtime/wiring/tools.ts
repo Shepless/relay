@@ -10,6 +10,8 @@ import type { OrchestrationStore } from '../store/OrchestrationStore';
 import { ok, refuse, type RuntimeLog } from '../store/StoreCore';
 import type { RuntimeHost } from '../runtimeHost';
 import type { RuntimeDeps } from '../runtimeTypes';
+import { answerConsult } from '../openQuestions';
+import { checkAndTell } from '../sliceEnd';
 
 /** What agents' tools are given (`this.tools`): the orchestrator, the caller's chat, and each procedure a tool runs. */
 export function toolContext(rt: RuntimeHost, deps: RuntimeDeps, parts: { log: RuntimeLog; clock: { now(): number }; roadmapOf: (project: string | undefined) => string | undefined }): ToolContext {
@@ -97,7 +99,7 @@ export function toolContext(rt: RuntimeHost, deps: RuntimeDeps, parts: { log: Ru
           rt.orchestration.setRunState(run.id, 'stopped');
           return started;
         }
-        rt.answerConsult(run.id, input.agent, started.value.ended);
+        answerConsult(rt, run.id, input.agent, started.value.ended);
         log.info('consult.started', { runId: run.id, taskId: started.value.taskId });
         return ok({ taskId: started.value.taskId, next: `${input.agent} is looking into it. The answer arrives as a message; carry on with what does not depend on it, or end your turn.` });
       },
@@ -108,7 +110,7 @@ export function toolContext(rt: RuntimeHost, deps: RuntimeDeps, parts: { log: Ru
         }
         const worktree = run.worktreeId ? rt.worktrees?.get(run.worktreeId) : undefined;
         const cwd = worktree?.state === 'ready' ? worktree.path : (rt.journal.getSession(caller)?.cwd ?? process.cwd());
-        rt.checkAndTell(run, cwd, caller, worktree?.repoRoot);
+        checkAndTell(rt, run, cwd, caller, worktree?.repoRoot);
         return ok({ runId: run.id, state: 'started', next: 'The check runs on its own. End your turn; the result arrives as a message.' });
       },
       roadmapStatus: (caller) => {

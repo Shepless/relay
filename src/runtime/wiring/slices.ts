@@ -15,6 +15,9 @@ import type { GitRunner } from '../git/Git';
 import type { RunFolders } from '../worktrees/RunFolders';
 import type { RuntimeHost } from '../runtimeHost';
 import type { RuntimeDeps } from '../runtimeTypes';
+import { sliceEnded, retireSliceResults } from '../sliceEnd';
+import { coreOf } from '../landing/settle';
+import { endSliceQuestions } from '../openQuestions';
 
 /** What the orchestrator is given: the store, the sessions, the agents and the folder each job works in. */
 export function orchestratorDeps(rt: RuntimeHost, deps: RuntimeDeps, parts: { log: RuntimeLog; folders: RunFolders }): OrchestratorDeps {
@@ -94,10 +97,10 @@ export function sliceRecordsDeps(rt: RuntimeHost, parts: { log: RuntimeLog }): S
       const head = worktree?.state === 'ready' ? await rt.gitRunner.run(worktree.path, ['rev-parse', '--short', 'HEAD']) : undefined;
       return head?.code === 0 ? head.stdout.trim() : undefined;
     },
-    ended: (record) => void rt.sliceEnded(record).catch(() => log.warn('slice.result_failed', { sliceId: record.id })),
-    ofCore: (record) => rt.coreOf(record),
+    ended: (record) => void sliceEnded(rt, record).catch(() => log.warn('slice.result_failed', { sliceId: record.id })),
+    ofCore: (record) => coreOf(rt, record),
     // (a slice stopped, put back to Planned or merged: what its job asked the owner is withdrawn everywhere)
-    questionsEnd: (record, why) => rt.withdrawSliceQuestions(record.specPath, why),
+    questionsEnd: (record, why) => endSliceQuestions(rt, record.specPath, why),
     supersede: (project, specPath, keepRunId) => {
       // An earlier build of the slice, never merged: the merged one replaces it
       const runs = rt.orchestration.listRuns();
@@ -113,7 +116,7 @@ export function sliceRecordsDeps(rt: RuntimeHost, parts: { log: RuntimeLog }): S
         }
       }
       // (and what an earlier job's chat said of its failure is cleared: the slice is merged now)
-      rt.retireSliceResults(project, specPath, keepRunId, 'merged', runs);
+      retireSliceResults(rt, project, specPath, keepRunId, 'merged', runs);
     },
   };
 }

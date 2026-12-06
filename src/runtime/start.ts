@@ -6,6 +6,8 @@ import type { ReconcileReport } from './processes/ProcessRegistry';
 import { carryOnAfterRestart } from './restart';
 import type { RuntimeHost } from './runtimeHost';
 import { settleIfJobEnded } from './sliceEnd';
+import { closeFinishedJobs } from './housekeeping';
+import { withdrawStaleQuestions, withdrawOrphanCards } from './openQuestions';
 
 /** How the runtime starts (`Runtime.start`), and whose store, chats and copies it holds. */
 export async function start(rt: RuntimeHost): Promise<ReconcileReport> {
@@ -63,13 +65,13 @@ export async function start(rt: RuntimeHost): Promise<ReconcileReport> {
     await carryOnAfterRestart(rt);
   }
   // (jobs left open from before jobs were closed when over)
-  rt.closeFinishedJobs();
+  closeFinishedJobs(rt);
   // Slices are brought in step with what was carried on or cut off, and approved work that was never
   // merged (the window closed first) is merged now
   rt.sliceRecords.start();
   // (questions left open by slices that are stopped, merged or back to Planned: withdrawn, as a stop does now)
-  rt.withdrawStaleQuestions();
-  rt.withdrawOrphanCards();
+  withdrawStaleQuestions(rt);
+  withdrawOrphanCards(rt);
   // The new core's slices: each one not merged is looked at, and its next step done (again, when it was cut short)
   if (!rt.held) {
     rt.pipeline.start();

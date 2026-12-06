@@ -5,6 +5,7 @@ import type { ReleaseRecipe } from '../release/recipe';
 import type { Handlers, RuntimeDeps } from '../runtimeTypes';
 import type { RuntimeHost } from '../runtimeHost';
 import type { RequestParts } from './requestParts';
+import { coreActivity } from '../sliceEnd';
 
 /** The runtime's answers to project and product requests: the running product, knowledge, copies, git, a slice's changes and activity, usage, releases, answers, jobs and the inbox. */
 export function projectRequests(rt: RuntimeHost, deps: RuntimeDeps, _parts: RequestParts) {
@@ -54,11 +55,11 @@ export function projectRequests(rt: RuntimeHost, deps: RuntimeDeps, _parts: Requ
     const said = record.runId ? rt.fileChanges.reasons(record.runId) : new Map();
     return found && said.size ? { ...found, files: found.files.map((file) => ((one) => (one ? { ...file, who: one.who, why: one.why } : file))(said.get(file.path))) } : found;
   },
-  'slice.activity': (params) => rt.coreActivity(params.project, params.specPath, params.plan) ?? activityOf({ store: rt.orchestration, journal: rt.journal, sliceRecords: rt.sliceRecords, fileChanges: rt.fileChanges }, params.project, params.specPath, params.plan),
+  'slice.activity': (params) => coreActivity(rt, params.project, params.specPath, params.plan) ?? activityOf({ store: rt.orchestration, journal: rt.journal, sliceRecords: rt.sliceRecords, fileChanges: rt.fileChanges }, params.project, params.specPath, params.plan),
   // (its timeline: the same Activity, grouped by its steps, `stepsOf`; a slice of the new core's with its times and goes)
   'slice.steps': (params) => {
     const record = rt.sliceRecords.get(params.project, params.specPath);
-    const core = rt.coreActivity(params.project, params.specPath, params.plan);
+    const core = coreActivity(rt, params.project, params.specPath, params.plan);
     return core && record ? stepsOf(core, { events: rt.pipeline.log.of(record.id), now: rt.now(), checks: params.plan?.checks }) : stepsOf(activityOf({ store: rt.orchestration, journal: rt.journal, sliceRecords: rt.sliceRecords, fileChanges: rt.fileChanges }, params.project, params.specPath, params.plan));
   },
   'file.history': (params) => fileHistory({ fileChanges: rt.fileChanges, store: rt.orchestration, specOf: (sliceId) => rt.sliceRecords.specOf(sliceId) }, params.project, params.path),

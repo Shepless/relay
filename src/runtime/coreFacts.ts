@@ -5,7 +5,6 @@ import { profileEnv, profileRootOf } from './browser/agentBrowser';
 import { proofOf } from './board/delivered';
 import { resolveProjectCheck } from './checks/projectCheck';
 import { proofOf as coreProofOf } from './core/sliceLog';
-import { riskOf, type Tier } from './review/risk';
 import type { RuntimeHost } from './runtimeHost';
 
 /**
@@ -65,13 +64,4 @@ export function delivered(rt: RuntimeHost, project: string, specPath: string, ch
 export function testCommandOf(rt: RuntimeHost, project: string): string | undefined {
   const proved = rt.newCore.testCommand(project);
   return proved !== undefined ? (proved === 'none' ? undefined : proved) : (resolveProjectCheck(project).command ?? undefined);
-}
-
-/**
- * How big a check a slice will get, before it is built: `riskOf` (the one rule) from its plan's lanes, read as the
- * review loop reads them before a build. Its build decides it again from the change; the slice's record keeps that.
- */
-export function plannedCheck(rt: RuntimeHost, project: string, lanes: string[], reviewers: string[]): Tier {
-  const rules = { ...rt.riskRulesOf(project), noTests: !rt.testCommandOf(project), namedReviewers: reviewers.length };
-  return riskOf({ files: lanes.map((path) => ({ path })), planned: true }, rules).tier;
 }

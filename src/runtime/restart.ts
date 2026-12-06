@@ -1,12 +1,14 @@
 import { workerPreamble } from './orchestration/workerPreamble';
 import type { RuntimeHost } from './runtimeHost';
+import { rewatchConsults } from './openQuestions';
+import { closeFinishedJobs } from './housekeeping';
 
 /**
  * What was under way when Relay last stopped is carried on, or ended where it cannot be (engine start). A loop an
  * older Relay left running is ended.
  */
 export async function carryOnAfterRestart(rt: RuntimeHost): Promise<void> {
-  rt.rewatchConsults();
+  rewatchConsults(rt);
   // (a loop an older Relay left running is ended: slices are built by the pipeline alone)
   const cut = rt.orchestration.lastRecovery.loops;
   for (const loopId of cut) {
@@ -36,7 +38,7 @@ export async function liftQuiet(rt: RuntimeHost): Promise<void> {
   rt.held = false;
   rt.core.log.info('runtime.held_released', {});
   await carryOnAfterRestart(rt);
-  rt.closeFinishedJobs();
+  closeFinishedJobs(rt);
   rt.sliceRecords.sync();
   rt.pipeline.start();
   rt.newCore.start();

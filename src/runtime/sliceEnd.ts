@@ -11,6 +11,7 @@ import { upkeepLine } from './knowledge/Upkeep';
 import { recordPath, recordsRoot } from './records';
 import { sliceReceipt, sliceResultLine, type SliceReceiptFacts } from './slices/SliceReceipt';
 import type { RuntimeHost } from './runtimeHost';
+import { settleChat } from './openQuestions';
 
 /**
  * A slice has just become done, or failed. Its one line is said in the chat that built it, and its
@@ -55,7 +56,7 @@ export function checkFor(rt: RuntimeHost, caller: string, project: string, targe
     if (worktree?.state !== 'ready') {
       return 'its work is no longer in a folder of its own (it was merged, or the folder was removed), so there is nothing of its own to test. Its milestone, or the project itself, can be tested.';
     }
-    rt.checkAndTell(run, worktree.path, caller, worktree.repoRoot, ` of ${nodePath.posix.basename(record.specPath)}`);
+    checkAndTell(rt, run, worktree.path, caller, worktree.repoRoot, ` of ${nodePath.posix.basename(record.specPath)}`);
     return null;
   }
   let cwd = project;
@@ -77,7 +78,7 @@ export function checkFor(rt: RuntimeHost, caller: string, project: string, targe
   }
   // (a short job of the chat's own, so the result is on record with the code it ran on)
   const run = rt.orchestration.createRun({ objective: `The tests${about}`, coordinatorSessionId: caller });
-  rt.checkAndTell(run, cwd, caller, project, about, () => rt.orchestration.setRunState(run.id, 'completed'));
+  checkAndTell(rt, run, cwd, caller, project, about, () => rt.orchestration.setRunState(run.id, 'completed'));
   return null;
 }
 
@@ -223,7 +224,7 @@ export async function sliceEnded(rt: RuntimeHost, record: SliceRecord): Promise<
   // An earlier job's failure of the same slice no longer stands: it is merged (marked done too), or failed again since,
   // and only the newest failure keeps its "Try it again"
   if (record.runId) {
-    rt.retireSliceResults(record.project, record.specPath, record.runId, record.state === 'done' ? (record.mergeCommit ? 'merged' : 'marked') : 'again');
+    retireSliceResults(rt, record.project, record.specPath, record.runId, record.state === 'done' ? (record.mergeCommit ? 'merged' : 'marked') : 'again');
   }
   try {
     fs.mkdirSync(nodePath.join(recordsRoot(record.project), 'reports'), { recursive: true });
@@ -284,6 +285,6 @@ export function settleIfJobEnded(rt: RuntimeHost, sessionId: string): void {
   }
   const specPath = rt.sliceQuestions.sliceOfSession(sessionId);
   if (helperJobEnded(session, (id) => rt.journal.getSession(id), rt.orchestration) || (specPath && sliceEndedWhy(rt, specPath))) {
-    rt.settleChat(sessionId, DISMISS.helperEnded);
+    settleChat(rt, sessionId, DISMISS.helperEnded);
   }
 }

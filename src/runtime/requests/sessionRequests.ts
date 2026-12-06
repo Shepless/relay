@@ -11,6 +11,8 @@ import { ok, refuse } from '../store/StoreCore';
 import { KEPT_CHAT, type Handlers, type RuntimeDeps } from '../runtimeTypes';
 import type { RuntimeHost } from '../runtimeHost';
 import type { RequestParts } from './requestParts';
+import { closeFinishedJobs } from '../housekeeping';
+import { settleChat } from '../openQuestions';
 
 /** The runtime's answers to session and gate requests: asking an AI tool what it offers, deleting, marking and closing a chat, its pending files, its workers, the Dashboard and answering a gate. */
 export function sessionRequests(rt: RuntimeHost, deps: RuntimeDeps, parts: RequestParts) {
@@ -115,7 +117,7 @@ export function sessionRequests(rt: RuntimeHost, deps: RuntimeDeps, parts: Reque
     }
     const marked = journal.setDone(session.id, params.done ? rt.core.clock.now() : null);
     if (marked.ok && params.done) {
-      rt.closeFinishedJobs(session.id);
+      closeFinishedJobs(rt, session.id);
       // Nothing is left for its agents to do: they are closed now rather than after sitting idle, and a
       // message to the chat starts its agent again
       for (const id of chatTree(rt.core, session.id)) {
@@ -138,7 +140,7 @@ export function sessionRequests(rt: RuntimeHost, deps: RuntimeDeps, parts: Reque
   // is no longer asked about)
   'session.close': async (params) => {
     const closed = await sessions.close(params.sessionId);
-    if (closed.ok && rt.settleChat(params.sessionId, DISMISS.closed)) {
+    if (closed.ok && settleChat(rt, params.sessionId, DISMISS.closed)) {
       return ok(journal.getSession(params.sessionId) as Session);
     }
     return closed;

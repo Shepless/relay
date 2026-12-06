@@ -35,7 +35,7 @@ export function rewatchConsults(rt: RuntimeHost): void {
       rt.orchestration.setRunState(run.id, 'completed');
       continue;
     }
-    rt.answerConsult(run.id, dispatch.agentName, task.state === 'failed' ? Promise.resolve({ kind: 'ended', reason: String(task.result?.reason ?? 'failed') }) : rt.orchestrator.observe(task.id));
+    answerConsult(rt, run.id, dispatch.agentName, task.state === 'failed' ? Promise.resolve({ kind: 'ended', reason: String(task.result?.reason ?? 'failed') }) : rt.orchestrator.observe(task.id));
   }
 }
 
@@ -51,7 +51,7 @@ export function endSliceQuestions(rt: RuntimeHost, specPath: string, why: string
   for (const sessionId of rt.sliceQuestions.sessionsOf(specPath)) {
     const session = rt.journal.getSession(sessionId);
     if (session && (session.parentSessionId || session.dispatchId)) {
-      rt.settleChat(sessionId, DISMISS.helperEnded);
+      settleChat(rt, sessionId, DISMISS.helperEnded);
     }
   }
   return withdrawn;
@@ -90,7 +90,7 @@ export function dismissNeed(rt: RuntimeHost, input: { sessionId: string; questio
     const dismissed = rt.sessions.dismiss(input.sessionId, input.questionId);
     return dismissed.ok ? ok({ dismissed: true }) : dismissed;
   }
-  return rt.settleChat(input.sessionId, DISMISS.dismissed) ? ok({ dismissed: true }) : refuse('illegal_transition', 'that chat has no problem to dismiss: it is not stopped with a problem or cut off, or it was already left as it is');
+  return settleChat(rt, input.sessionId, DISMISS.dismissed) ? ok({ dismissed: true }) : refuse('illegal_transition', 'that chat has no problem to dismiss: it is not stopped with a problem or cut off, or it was already left as it is');
 }
 
 /**
