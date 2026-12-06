@@ -129,6 +129,10 @@ suite('Retry order on a usage limit (executionRoutes)', () => {
     assert.deepStrictEqual(executionRoutes([opus, { runner: 'Claude', model: 'CLAUDE-OPUS-5-5' }, sonnet], { index: 0, route: opus, skipped: [] }), [opus, sonnet], 'each route once');
   });
 
+  test('a planned route that is itself used up is tried alone, never followed by the others', () => {
+    assert.deepStrictEqual(executionRoutes([opus, sonnet, gemini], { index: 0, route: opus, skipped: [{ route: opus, limit: full }] }), [opus]);
+  });
+
   test('runWithRateLimitRetry moves on only after a usage-limit error', async () => {
     const tried: string[] = [];
     const ran = await runWithRateLimitRetry([gemini, opus, sonnet], async route => {
