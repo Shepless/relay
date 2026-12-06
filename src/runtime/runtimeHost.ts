@@ -132,4 +132,13 @@ export interface RuntimeHost {
   sliceName(runId: string): string | undefined;
   answerConsult(runId: string, agent: string, ended: Promise<TaskEvent>): void;
   checkAndTell(run: Run, cwd: string, caller: string, project: string | undefined, about?: string, then?: () => void): void;
+  readonly acceptanceItems: NonNullable<RuntimeDeps['acceptance']>['items'] | undefined;
+  readonly resultsRetired: Set<string>;
+  readonly stopping: boolean;
+  readonly usageSoon: Map<string, NodeJS.Timeout>;
+  readonly usageQuietMs: number;
+  readonly limitsSeen: Map<string, number>;
+  readonly toolNameFor: (runnerKind: string) => string | undefined;
+  readonly offeredElsewhere: Map<string, { options: unknown[]; at: number }>;
+  working(): number;
 }
