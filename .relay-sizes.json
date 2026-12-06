@@ -1,6 +1,5 @@
 {
   "skip": [
-    "webview/**",
     "docs/**",
     "resources/codicons/**",
     "scripts/install-server.sh",
@@ -9,15 +8,6 @@
     "scripts/live-core.mjs"
   ],
   "over": {
-    "docs/how-relay-works.md": 1323,
-    "src/app/engine/main.ts": 766,
-    "src/plan/PlanService.ts": 1954,
-    "src/plan/knowledge.ts": 410,
-    "src/plan/leadActions.ts": 1136,
-    "src/plan/runtimeDeps.ts": 441,
-    "src/runtime/Runtime.ts": 3766,
-    "src/runtime/core/pipeline.ts": 519,
-    "src/server/server.ts": 1080,
-    "src/shared/contracts/webviewProtocol.ts": 505
+    "src/runtime/Runtime.ts": 635
   }
 }

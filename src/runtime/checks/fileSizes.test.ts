@@ -97,9 +97,10 @@ suite('File sizes: the pure rules', () => {
 });
 
 suite('File sizes: Relay\'s own list', () => {
-  test('skips the webview, the docs, the codicons and the single-file scripts, and lists every other tracked file over its limit at or above its size', () => {
+  test('checks the screens, skips the docs, the codicons and the single-file scripts, and lists every other tracked file over its limit at or above its size', () => {
     const rules = rulesOf(ROOT, ROOT);
-    for (const glob of ['webview/**', 'docs/**', 'resources/codicons/**', 'scripts/install-server.sh', 'scripts/server/app-updater.mjs', 'scripts/server/host-terminal-proxy.py', 'scripts/live-core.mjs']) {
+    assert.ok(!rules.skip.includes('webview/**'), 'the screens are checked like any other code');
+    for (const glob of ['docs/**', 'resources/codicons/**', 'scripts/install-server.sh', 'scripts/server/app-updater.mjs', 'scripts/server/host-terminal-proxy.py', 'scripts/live-core.mjs']) {
       assert.ok(rules.skip.includes(glob), glob);
     }
     const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).split('\0').filter(Boolean);
@@ -115,5 +116,18 @@ suite('File sizes: Relay\'s own list', () => {
       }
     }
     assert.deepEqual(missing, [], `add these to ${SIZES_FILE}'s "over" list`);
+  });
+
+  test('every listed file is over its limit at exactly its listed size, so the list says what is true', () => {
+    const rules = rulesOf(ROOT, ROOT);
+    const wrong: string[] = [];
+    for (const [file, listed] of Object.entries(rules.over)) {
+      const content = contentOf(ROOT, file);
+      const now = content ? lineCount(content) : undefined;
+      if (now === undefined || now <= limitOf(file) || now !== listed) {
+        wrong.push(`"${file}": listed ${listed}, has ${now ?? 'no file'}`);
+      }
+    }
+    assert.deepEqual(wrong, [], `correct or remove these in ${SIZES_FILE}'s "over" list`);
   });
 });
