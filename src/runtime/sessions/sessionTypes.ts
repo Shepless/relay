@@ -126,11 +126,6 @@ export interface SessionManagerDeps {
     /** Whether a folder is inside a copy of a project that another Relay home made: an agent is never started there. */
     othersCopy?(folder: string): boolean;
   };
-  /**
-   * The AI tool a chat's runner is started on now (`launchFor`'s, by the same reading of its agent): it differs from
-   * the chat's recorded one when its agent was moved to another tool since the chat was made. Left out: never moved.
-   */
-  launchKindFor?(session: Session): string | undefined;
   /** Optional per-project staged uploads directory exposed to runners (`additionalDirectories`). */
   uploadsDir?: string;
   /**

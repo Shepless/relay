@@ -254,13 +254,12 @@ suite('Routing runs on the tiers alone: agent files and the AI tool a chat start
     writeAgent('Coder', '---\nname: Coder\nagent: Claude Code\nmodel: opus\n---\nBuild.\n');
     writeAgent('Lead', '---\nname: Lead\ndefault: true\n---\nLead.\n');
     stored['modelTiers.deep'] = 'Antigravity/gemini-4-neon, Claude Code/fable';
-    assert.equal(deps.launchKindFor?.(session('Lead', null, 'claude')), 'antigravity', 'Lead on Claude Code before: its Deep tier\'s first option');
+    assert.equal(deps.launchFor?.(session('Lead', null, 'claude'))?.command, 'agy', 'Lead on Claude Code before: its Deep tier\'s first option');
     assert.equal(deps.settingsFor?.(session('Lead', null, 'claude'))?.model, 'gemini-4-neon');
-    assert.equal(deps.launchKindFor?.(session('Lead', { chosen: { model: 'default' } }, 'claude')), 'antigravity', 'a model left at default is no pick');
+    assert.equal(deps.launchFor?.(session('Lead', { chosen: { model: 'default' } }, 'claude'))?.command, 'agy', 'a model left at default is no pick');
     const picked = session('Coder', { chosen: { model: 'opus' } }, 'claude');
-    assert.equal(deps.launchKindFor?.(picked), 'claude', 'a hand-picked model keeps its tool');
-    assert.equal(deps.launchFor?.(picked)?.command, 'claude');
-    assert.equal(deps.launchKindFor?.(session('Coder', { route: { runner: 'Claude Code', model: 'opus' } }, 'antigravity')), 'claude', 'a routed chat: its route');
+    assert.equal(deps.launchFor?.(picked)?.command, 'claude', 'a hand-picked model keeps its tool');
+    assert.equal(deps.launchFor?.(session('Coder', { route: { runner: 'Claude Code', model: 'opus' } }, 'antigravity'))?.command, 'claude', 'a routed chat: its route');
   });
 
   test('saveAgent: a tier is refused when it is not one, written in its own word, and read back', () => {

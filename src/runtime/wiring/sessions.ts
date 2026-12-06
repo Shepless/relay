@@ -113,7 +113,6 @@ export function sessionDeps(rt: RuntimeHost, deps: RuntimeDeps, parts: { log: Ru
     routeFor: deps.routeFor,
     nextRouteFor: deps.nextRouteFor,
     routeTo: deps.routeTo,
-    launchKindFor: deps.launchKindFor,
     // (the next chat for this agent should see the limit, so it starts on a fallback)
     onUsageLimit: (session) => {
       const resetsAt = reachedResetAt(rt, session.runnerKind);

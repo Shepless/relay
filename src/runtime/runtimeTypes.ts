@@ -32,8 +32,6 @@ export interface RuntimeDeps {
   inspector?: ProcessInspector;
   /** How to start the runner of a session's agent. Undefined when the agent has no runner configured. */
   launchFor?(session: Session): (RunnerLaunch & { nativeSubagents?: boolean }) | undefined;
-  /** The AI tool `launchFor` starts for a session, by the same reading of its agent (see `SessionManagerDeps.launchKindFor`). */
-  launchKindFor?(session: Session): string | undefined;
   /** The agents a chat can be started with. */
   agents?(): AgentInfo[];
   preambleFor?(session: Session): string | undefined;

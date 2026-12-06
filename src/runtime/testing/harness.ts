@@ -7,7 +7,6 @@ import type { UpkeepHost } from '../knowledge/Upkeep';
 import type { TaskKnowledge } from '../orchestration/knowledge';
 import { Runtime } from '../Runtime';
 import type { Tier } from '../review/risk';
-import type { Session } from '../../shared/contracts/journal';
 import type { NextRoute, SessionRoute } from '../sessions/SessionManager';
 import type { LogFacts, RuntimeLog } from '../store/StoreCore';
 import { NodeProcessInspector, NodeProcessSpawner, STARTED_BY, type ProcessInspector, type ProcessSpawner } from '../processes/ProcessSpawner';
@@ -106,8 +105,6 @@ export class TestWorld {
   testSlots: ConstructorParameters<typeof Runtime>[0]['testSlots'];
   /** Start no AI tool by itself until the owner sends a message (RELAY_NO_PROBE=1). */
   quiet = false;
-  /** The AI tool a session's agent is started on now, when a test moves an agent to another tool (`launchKindFor`). */
-  launchKind: ((session: Session) => string | undefined) | undefined;
   /** What starts processes, when a test counts them. */
   spawner: ConstructorParameters<typeof Runtime>[0]['spawner'];
   /** Where agents' profile roots are made, when a test has one (a folder of this world's). */
@@ -181,7 +178,6 @@ export class TestWorld {
         };
       },
       agents: () => Object.entries(this.agents).map(([name, agent]) => ({ name, runnerKind: 'generic', handoffs: agent.handoffs, maxRounds: agent.maxRounds, ...(name === this.inCharge ? { isDefault: true } : {}) })),
-      launchKindFor: (session) => this.launchKind?.(session),
       knowledgeFor: () => this.packs,
       knowledgeUpkeep: this.upkeepHost,
       acceptance: this.acceptance,

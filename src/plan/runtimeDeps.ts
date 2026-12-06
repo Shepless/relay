@@ -146,11 +146,6 @@ export function runtimeDeps(options: RuntimeDepsOptions, runtime: () => Runtime)
         // (an exact npx package npx already has is started straight from its own program, with node: `directLaunch`)
         return config && { ...directLaunch(config.command, config.args ?? []), env: config.env, shell: 'login', nativeSubagents: config.definition?.nativeSubagents ?? true };
       },
-      // (the tool that start is on: read from the same config, so the two never disagree)
-      launchKindFor: (session) => {
-        const config = configOf(session);
-        return config && runnerKindOfCommand(config.command, config.args ?? []);
-      },
       chatsDoneAfterMs: () => settings.chatsDoneAfterMs(),
       worktreesHome: path.join(relayDir(), 'worktrees'),
       // (beside the project's store and log: ~/.relay/projects/<id>/backups, the id as the app names the project)
