@@ -1,0 +1,392 @@
+/* The agent editor */
+.agent-editor {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: var(--s-4) var(--s-5) var(--s-5);
+}
+.agent-editor h2 {
+  margin: 0 0 var(--s-2);
+  font-size: var(--k-t-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.field .hint {
+  font-size: var(--k-t-xs);
+}
+.field input[type='text'],
+.agent-editor textarea {
+  font: inherit;
+  padding: 4px 8px;
+  color: var(--r-field-fg);
+  background: var(--r-field);
+  border: 1px solid var(--r-field-line, var(--line));
+  border-radius: var(--k-r-sm);
+  min-width: 0;
+}
+.field input:disabled {
+  opacity: 0.7;
+}
+.field select {
+  max-width: 320px;
+}
+.field-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+.field-row input {
+  flex: 1;
+}
+.checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1) var(--s-4);
+}
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+}
+.instructions {
+  width: 100%;
+  resize: vertical;
+  font-family: var(--code-font) !important;
+  font-size: var(--code-size) !important;
+  line-height: 1.5;
+}
+
+.editor-actions {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-2) 0;
+  background: var(--r-bg);
+  border-top: 1px solid var(--line);
+}
+
+/* Choices in the agent editor */
+.field-row select {
+  flex: 0 1 320px;
+  min-width: 0;
+}
+.fallback-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+  width: 100%;
+}
+
+/* Chat titles */
+.chat-head {
+  align-items: center;
+}
+.chat-title {
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-title.unnamed {
+  font-weight: 400;
+  color: var(--muted);
+  font-style: italic;
+}
+.title-pencil {
+  opacity: 0;
+  cursor: pointer;
+}
+.chat-head:hover .title-pencil,
+.hist-row:hover .title-pencil,
+.title-pencil:focus-visible {
+  opacity: 1;
+}
+.title-pencil .codicon {
+  font-size: var(--k-t-sm);
+}
+.title-input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-weight: 600;
+  padding: 1px 6px;
+  color: var(--r-field-fg);
+  background: var(--r-field);
+  border: 1px solid var(--r-focus);
+  border-radius: var(--k-r-sm);
+}
+.hist-row {
+  cursor: pointer;
+}
+
+/* A subscription's version, said plainly */
+.version-line,
+.version-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: var(--k-t-sm);
+  margin-bottom: 6px;
+}
+.version-line > .codicon,
+.version-note > .codicon {
+  position: relative;
+  top: 2px;
+  color: var(--muted);
+}
+.version-line > .relay-mark {
+  position: relative;
+  top: 3px;
+}
+.version-line.good > .codicon {
+  color: var(--done);
+}
+.version-line.warn > .codicon {
+  color: var(--waiting);
+}
+.version-note {
+  margin: 6px 0 0;
+  padding: 5px 8px;
+  border-radius: var(--k-r-sm);
+  border: 1px solid color-mix(in srgb, var(--done) 45%, transparent);
+  flex-wrap: wrap;
+}
+.version-note > .codicon {
+  color: var(--done);
+}
+.version-note.bad {
+  border-color: color-mix(in srgb, var(--failed) 50%, transparent);
+}
+.version-note.bad > .codicon {
+  color: var(--failed);
+}
+.sub-note.spaced {
+  margin-top: 6px;
+}
+
+/* New chat: agents, then AI tools */
+.start-agent-on {
+  font-size: var(--k-t-xs);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.start-agent.plain {
+  align-items: center;
+}
+.start-agent.plain .agent-face {
+  color: var(--handing);
+  background: color-mix(in srgb, var(--handing) 14%, transparent);
+}
+.start-bar select {
+  max-width: 170px;
+}
+
+/* What a project changes about a shared agent */
+
+.field.changed {
+  border-left: 3px solid var(--handing);
+  padding-left: var(--s-2);
+  margin-left: calc(-1 * var(--s-2) - 3px);
+}
+
+.instructions.changed {
+  border-color: var(--handing) !important;
+}
+
+/* ── The chat, as a flow ───────────────────────────────────────────────────── */
+.chat-head {
+  gap: var(--s-2);
+}
+.chat-head .agent-face {
+  width: 24px;
+  height: 24px;
+}
+.chat-agent {
+  font-size: var(--k-t-sm);
+  font-weight: 400;
+  color: var(--muted);
+}
+.turn {
+  gap: var(--s-2);
+  padding-bottom: var(--s-4);
+}
+
+/* The user's own message */
+.opening-user,
+.opening:not(.opening-system) {
+  border-radius: 12px 12px 2px 12px;
+  background: color-mix(in srgb, var(--working) 12%, var(--r-field));
+  border-color: color-mix(in srgb, var(--working) 35%, transparent);
+}
+/* Steps: one quiet line, opened for the detail */
+.steps > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 2px 0;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: var(--k-t-sm);
+  list-style: none;
+  min-width: 0;
+}
+.steps > summary::-webkit-details-marker {
+  display: none;
+}
+.steps > summary:hover {
+  color: var(--r-fg);
+}
+.steps > summary > .codicon {
+  font-size: var(--k-t-md);
+  color: var(--done);
+}
+.steps.has-failed > summary > .codicon {
+  color: var(--waiting);
+}
+.steps.running > summary {
+  color: var(--r-fg);
+}
+.steps-now {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.steps-last {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.75;
+}
+.steps-last::before {
+  content: '· last: ';
+}
+.steps-failed {
+  color: var(--waiting);
+  white-space: nowrap;
+}
+.steps-list {
+  margin: var(--s-1) 0 var(--s-1) 6px;
+  padding-left: var(--s-3);
+  border-left: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+}
+.steps-list .tool {
+  border: none;
+  border-radius: var(--k-r-sm);
+}
+.steps-list .tool-head {
+  padding: 1px var(--s-1);
+  font-size: var(--k-t-sm);
+}
+.steps-list .tool-head:hover:not(:disabled) {
+  background: var(--card-hover);
+}
+.steps-list .dot {
+  width: 6px;
+  height: 6px;
+}
+/* Work passing between agents, in the colours of the Relay mark: out is violet, back is green */
+.handover {
+  border: 1px solid color-mix(in srgb, var(--handing) 45%, transparent);
+  border-left: 3px solid var(--handing);
+  border-radius: var(--k-r-sm);
+  background: color-mix(in srgb, var(--handing) 6%, transparent);
+  min-width: 0;
+}
+.handover.back {
+  border-color: color-mix(in srgb, var(--done) 45%, transparent);
+  border-left-color: var(--done);
+  background: color-mix(in srgb, var(--done) 6%, transparent);
+}
+.handover.alert {
+  border-color: color-mix(in srgb, var(--waiting) 55%, transparent);
+  border-left-color: var(--waiting);
+  background: color-mix(in srgb, var(--waiting) 6%, transparent);
+}
+.handover > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 6px var(--s-2);
+  cursor: pointer;
+  list-style: none;
+  min-width: 0;
+}
+.handover > summary::-webkit-details-marker {
+  display: none;
+}
+.handover .agent-face {
+  width: 22px;
+  height: 22px;
+  color: var(--handing);
+  background: color-mix(in srgb, var(--handing) 16%, transparent);
+}
+.handover.back .agent-face {
+  color: var(--done);
+  background: color-mix(in srgb, var(--done) 16%, transparent);
+}
+.handover .agent-face .codicon {
+  font-size: var(--k-t-md);
+}
+
+.handover > summary > .codicon {
+  color: var(--muted);
+}
+
+.summary {
+  border-left-color: var(--working);
+  background: color-mix(in srgb, var(--working) 4%, transparent);
+}
+.notice {
+  border-left: none;
+  padding-left: 0;
+}
+
+.opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 6px;
+  border: 1px solid var(--r-field-line, var(--line));
+  border-radius: var(--k-r-sm);
+  background: var(--r-field);
+}
+.opt .codicon {
+  font-size: var(--k-t-sm);
+  color: var(--muted);
+}
+.opt select {
+  border: none;
+  background: transparent;
+  max-width: 150px;
+}
+
+/* Pages an agent made, one click from the chat */
+.previews {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: var(--s-2);
+}
+.turn > .previews {
+  margin-top: 0;
+}

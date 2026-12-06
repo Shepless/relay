@@ -16,7 +16,8 @@ suite('Approach B Spatial Focus: Lead page, context strip, 390px Composer, and c
   const root = path.resolve(__dirname, '..', '..', '..', '..', '..');
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const kitCss = (require(path.join(root, 'scripts', 'app-styles.cjs')) as { styleFiles(root: string): { kit: string[] } }).styleFiles(root).kit.map((file) => fs.readFileSync(file, 'utf8')).join('\n');
-  const appCss = fs.readFileSync(path.join(root, 'webview', 'app', 'app.css'), 'utf8');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const appCss = (require(path.join(root, 'scripts', 'app-styles.cjs')) as { styleFiles(root: string): { screens: string[] } }).styleFiles(root).screens.map((file) => fs.readFileSync(file, 'utf8')).join('\n');
   const noop = () => undefined;
 
   const rec = (state: 'building' | 'done' | 'failed', extra: Record<string, unknown> = {}) => ({

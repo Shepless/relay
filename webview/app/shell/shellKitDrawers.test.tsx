@@ -376,11 +376,11 @@ suite('Spatial Focus kit primitives, responsive desktop/mobile frame, and Esc la
 
   test('shared Approach B styles (shared-styles-complete): step line, timeline row, file row, Needs card, command bar foot, wrapped code, sheet-on-phone Add project, and the file viewer on --r-bg with quiet icons', () => {
     const root = path.resolve(__dirname, '..', '..', '..', '..', '..');
-    const read = (file: string) => fs.readFileSync(path.join(root, 'webview', 'app', file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
     const rule = (css: string, selector: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find((m) => m[1].split(',').map((one) => one.trim()).includes(selector))?.[2] ?? '';
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const kit = (require(path.join(root, 'scripts', 'app-styles.cjs')) as { styleFiles(root: string): { kit: string[] } }).styleFiles(root).kit.map((file) => fs.readFileSync(file, 'utf8')).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
-    const app = read('app.css');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const app = (require(path.join(root, 'scripts', 'app-styles.cjs')) as { styleFiles(root: string): { screens: string[] } }).styleFiles(root).screens.map((file) => fs.readFileSync(file, 'utf8')).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
     assert.match(rule(kit, '.deck-dots'), /display: flex;/);
     assert.match(rule(kit, '.stepline'), /display: flex;[\s\S]*flex-wrap: wrap;/);
     assert.match(rule(kit, '.tl-i'), /grid-template-columns: 22px minmax\(0, 1fr\);[\s\S]*border-bottom: 1px solid var\(--k-line\);/);

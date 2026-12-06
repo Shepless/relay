@@ -1,0 +1,267 @@
+/* A slice as an item: a coloured dot for how it stands, its title, how long ago; then one quiet line */
+.rl-item-slice .rl-sub {
+  grid-column: 2 / 4;
+}
+.rl-item-slice .rl-ago {
+  grid-column: 3;
+  text-align: right;
+  line-height: 20px;
+}
+.rl-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin: 6px 2px 0;
+  background: var(--muted);
+  flex: none;
+}
+.rl-dot.k-spin {
+  width: 10px;
+  height: 10px;
+  margin: 5px 1px 0;
+  background: none;
+}
+.rl-item-one .rl-dot {
+  margin-top: 0;
+}
+.rl-dot-needs {
+  background: var(--waiting);
+}
+.rl-dot-done {
+  background: var(--done);
+}
+.rl-dot-bad {
+  background: var(--failed);
+}
+.rl-dot-accent {
+  background: var(--accent);
+}
+.rl-item-need .rl-sub {
+  grid-column: 2 / 4;
+}
+.rl-item-slice .rl-sub:empty {
+  display: none;
+}
+.rl-item-n {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.rl-is-done .rl-ico {
+  background: color-mix(in srgb, var(--done) 22%, transparent);
+  color: var(--done);
+}
+.rl-is-needs .rl-ico {
+  background: color-mix(in srgb, var(--waiting) 20%, transparent);
+  color: var(--waiting);
+}
+.rl-is-quiet .rl-ico {
+  background: var(--rl-card);
+  color: var(--muted);
+}
+.rl-is-done:not([aria-current='true']) b {
+  color: var(--rl-soft);
+}
+
+/*
+ * ── The chat inside Relay, in Relay's look ────────────────────────────────────────────────────────
+ * One language with the rest: cards, round tiles with an initial, coloured labels. What the owner said
+ * is a tinted card on the right; what an agent answered is under its tile; what agents said to each
+ * other, and the work they did, are single quiet lines that open when asked.
+ */
+.slice-result {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.rl .chat {
+  max-width: 940px;
+  font-size: var(--k-t-md);
+}
+.rl .chat-head {
+  align-items: center;
+  gap: 10px;
+  padding: 10px 20px;
+  min-height: 44px;
+}
+.rl .chat-head .chat-title {
+  font-size: var(--k-t-lg);
+  font-weight: 600;
+}
+.rl .chat-head .agent-face {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--rl-sel);
+}
+.rl .transcript {
+  padding: 18px 20px 12px;
+}
+.rl .turn {
+  gap: 12px;
+  padding-bottom: 18px;
+}
+/* What the owner said */
+/* What an agent, or Relay, sent in: one quiet line on the left, the whole of it one click away */
+.rl .in-body {
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+  background: var(--rl-panel);
+  padding: 10px 12px;
+  margin-top: 6px;
+}
+/* What came back: the agent's tile, its name, then its answer */
+.rl .tl {
+  padding-left: 32px;
+  gap: 10px;
+}
+.rl .tl::before {
+  left: 10px;
+  top: 26px;
+  bottom: 4px;
+  width: 1px;
+  background: var(--line);
+}
+.rl .tl-mark.say {
+  left: -32px;
+  top: -2px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--rl-sel);
+  color: var(--accent);
+  box-shadow: none;
+  font-size: var(--k-t-xs);
+  font-weight: 700;
+}
+body.vscode-dark .rl .tl-mark.say,
+body.vscode-high-contrast .rl .tl-mark.say {
+  color: #c9c9ff;
+}
+.rl .tl-mark.say::before {
+  content: attr(data-i);
+}
+.rl .tl-mark.say::after {
+  display: none;
+}
+.rl .tl-say {
+  align-items: center;
+  min-height: 20px;
+}
+.rl .tl-name {
+  font-size: var(--k-t-md);
+}
+.rl .tl-mark:not(.say) {
+  box-shadow: 0 0 0 3px var(--r-pane, var(--r-bg));
+}
+/* The work it did: one line that opens */
+/* Its summary, the files it changed, how it ended: cards */
+.rl .tl .summary {
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+  background: var(--rl-panel);
+  padding: 10px 12px;
+}
+.rl .tl .edits {
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+  background: var(--rl-panel);
+}
+/* (the box is the card: its file rows sit straight in it, under its heading, with no second border) */
+.rl .tl .edits {
+  overflow: hidden;
+  gap: 0;
+}
+.rl .tl .edits > .k-label {
+  padding: var(--k-s-2) var(--k-s-3) var(--k-s-1);
+}
+.rl .tl .edits > .k-files {
+  border: 0;
+  border-top: 1px solid var(--k-line);
+  border-radius: 0;
+}
+.pending > .k-files {
+  margin-top: var(--s-2);
+}
+.rl .slice-result {
+  border-radius: var(--k-r-md);
+  background: var(--rl-panel);
+  align-items: center;
+}
+.rl .notice {
+  border-left: 0;
+  padding: 0;
+  font-size: var(--k-t-sm);
+}
+.rl .question {
+  border-radius: var(--k-r-md);
+  background: var(--rl-panel);
+  padding: 12px 14px;
+}
+.rl .question .question-title {
+  font-size: var(--k-t-md);
+}
+.rl .question-actions {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.rl .turn-end {
+  font-size: var(--k-t-sm);
+  color: var(--muted);
+}
+/* The strips over the message box, and the message box: cards with room around them */
+
+.rl .now-strip {
+  margin: 0 16px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+}
+.rl .now-strip.ask {
+  border-color: color-mix(in srgb, var(--waiting) 45%, transparent);
+}
+.rl details.pending {
+  margin: 0 16px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+}
+.rl .composer {
+  margin: 0 16px 14px;
+  padding: 8px 10px;
+  border: 1px solid var(--rl-line-strong);
+  border-radius: var(--k-r-md);
+  background: var(--rl-card);
+  gap: 6px;
+}
+.rl .composer:focus-within {
+  border-color: var(--rl-accent-line);
+}
+.rl .composer textarea {
+  border: 0;
+  background: none;
+  padding: 4px 2px;
+  outline: none;
+}
+.rl .composer textarea:focus-visible {
+  outline: none;
+}
+.rl .job-strip {
+  padding: 6px 20px;
+}
+/* In the narrow list, a slice's title keeps the whole row; its label and "how long ago" sit under it */
+.rl-list .rl-item-slice b {
+  grid-column: 2 / 4;
+}
+.rl-list .rl-item-slice .k-chip {
+  grid-column: 2;
+  grid-row: 2;
+  justify-self: start;
+}
+.rl-list .rl-item-slice .rl-ago {
+  grid-column: 3;
+  grid-row: 2;
+  align-self: center;
+}
+.rl-list .rl-item-slice .rl-sub {
+  grid-column: 2 / 4;
+  grid-row: 3;
+}
+/* (a summary drawn as a "Requested → Done" list is that list's own card: not a card inside a card) */

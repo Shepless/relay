@@ -1,0 +1,280 @@
+/* Graphs (the job view and the plan map): boxes and arrows, laid out by Relay */
+.graph-frame {
+  position: relative;
+}
+.graph-canvas {
+  position: relative;
+  overflow: hidden;
+  height: clamp(260px, 52vh, 640px);
+  border: 1px solid var(--r-line, rgba(128, 128, 128, 0.25));
+  border-radius: var(--k-r-sm);
+  background-color: var(--r-bg);
+  /* a dotted floor, so moving and zooming can be felt */
+  background-image: radial-gradient(var(--r-line, rgba(128, 128, 128, 0.35)) 1px, transparent 1px);
+  background-size: 18px 18px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.graph-canvas.dragging {
+  cursor: grabbing;
+}
+.graph-canvas.dragging .graph-node {
+  pointer-events: none;
+}
+.graph {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+.graph-tools {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 6px;
+  border-radius: var(--k-r-sm);
+  border: 1px solid var(--r-line, rgba(128, 128, 128, 0.35));
+  background: var(--r-raised, var(--r-bg));
+}
+.graph-zoom {
+  font-size: var(--k-t-xs);
+  color: var(--r-muted);
+  min-width: 34px;
+  text-align: right;
+}
+.graph-lines {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.graph-line {
+  fill: none;
+  stroke: var(--r-muted);
+  stroke-width: 1.5;
+  opacity: 0.7;
+}
+.graph-line.kind-back {
+  stroke: var(--r-needs);
+  stroke-dasharray: 5 4;
+}
+.graph-line.kind-gave {
+  stroke: var(--r-focus);
+}
+.graph-line.picked {
+  opacity: 1;
+  stroke-width: 2.5;
+}
+.graph-arrow path {
+  fill: var(--r-muted);
+}
+.graph-arrow.kind-back path {
+  fill: var(--r-needs);
+}
+.graph-arrow.kind-gave path {
+  fill: var(--r-focus);
+}
+.graph-node {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--k-r-sm);
+}
+.graph-node.picked > * {
+  outline: 2px solid var(--r-focus);
+}
+.job-node,
+.map-node {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 6px 8px;
+  border-radius: var(--k-r-sm);
+  border: 1px solid var(--r-line, rgba(128, 128, 128, 0.35));
+  border-left-width: 3px;
+  background: var(--r-pane, var(--r-bg));
+  overflow: hidden;
+}
+.tone-edge-done {
+  border-left-color: var(--r-passed, #3fb950);
+}
+.tone-edge-working {
+  border-left-color: var(--r-focus);
+}
+.tone-edge-waiting {
+  border-left-color: var(--r-needs);
+}
+.tone-edge-failed {
+  border-left-color: var(--r-bad);
+}
+.job-node-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.job-node-agent {
+  font-weight: 600;
+}
+.job-node-time {
+  color: var(--r-muted);
+  font-size: var(--k-t-xs);
+}
+.job-node-title {
+  color: var(--r-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.job-node .k-chip,
+.map-node .k-chip {
+  align-self: flex-start;
+}
+.job {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.job.wide {
+  flex-direction: row;
+  align-items: flex-start;
+}
+.job-main {
+  flex: 1;
+  min-width: 0;
+}
+.job-legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.job-key {
+  display: inline-block;
+  width: 16px;
+  border-top: 2px solid var(--r-muted);
+  vertical-align: middle;
+}
+.job-key.kind-gave {
+  border-top-color: var(--r-focus);
+}
+.job-key.kind-back {
+  border-top: 2px dashed var(--r-needs);
+}
+.job-inspector {
+  border: 1px solid var(--r-line, rgba(128, 128, 128, 0.35));
+  border-radius: var(--k-r-sm);
+  padding: 10px 12px;
+  background: var(--r-pane, var(--r-bg));
+}
+.job.wide .job-inspector {
+  width: 340px;
+  flex: none;
+  position: sticky;
+  top: 8px;
+  max-height: 90vh;
+  overflow: auto;
+}
+.job-inspector-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.job-task {
+  max-height: 220px;
+  overflow: auto;
+}
+.job-file {
+  font-family: var(--r-mono, monospace);
+  font-size: var(--k-t-sm);
+  overflow-wrap: anywhere;
+}
+.job-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.job-timeline li {
+  display: flex;
+  gap: 8px;
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid var(--r-line, rgba(128, 128, 128, 0.35));
+}
+.job-timeline li.tone-dot-done {
+  border-left-color: var(--r-passed, #3fb950);
+}
+.job-timeline li.tone-dot-failed {
+  border-left-color: var(--r-bad);
+}
+.job-timeline li.tone-dot-waiting {
+  border-left-color: var(--r-needs);
+}
+.job-timeline li.tone-dot-working {
+  border-left-color: var(--r-focus);
+}
+.job-timeline li.picked {
+  background: var(--r-hover);
+}
+.job-time {
+  color: var(--r-muted);
+  font-size: var(--k-t-xs);
+  flex: none;
+  width: 44px;
+  padding-top: 2px;
+}
+.job-line {
+  text-align: left;
+  color: var(--r-fg);
+}
+.map-node-title {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.map-node.finished .map-node-title {
+  color: var(--r-muted);
+  font-weight: normal;
+}
+.plan-map-picked {
+  margin-top: 10px;
+  padding: 4px 10px;
+  border: 1px solid var(--r-line, rgba(128, 128, 128, 0.35));
+  border-radius: var(--k-r-sm);
+}
+.graph-group {
+  position: absolute;
+  padding: 0;
+  border: 1px dashed var(--r-line, rgba(128, 128, 128, 0.45));
+  border-radius: var(--k-r-md);
+  background: color-mix(in srgb, var(--r-pane, #000) 55%, transparent);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: flex-start;
+}
+.graph-group.picked {
+  border-style: solid;
+  border-color: var(--r-focus);
+}
+.graph-line.kind-next {
+  stroke: var(--r-fg);
+  stroke-width: 2;
+  opacity: 0.6;
+}
+.graph-arrow.kind-next path {
+  fill: var(--r-fg);
+}

@@ -1,0 +1,283 @@
+/*
+ * ── Relay's full layout (docs/design/relay-full-layout.md) ────────────────────────────────────────
+ * The rail · the list of a section · the selected thing · its context. It fills the window, or sits
+ * beside the code as one column (.rl-narrow). Colour is the editor theme's, tinted; Relay's own accent
+ * marks what is selected.
+ */
+.rl {
+  --rl-side: color-mix(in srgb, var(--r-fg) 3%, transparent);
+  --rl-panel: color-mix(in srgb, var(--r-fg) 4%, transparent);
+  --rl-card: color-mix(in srgb, var(--r-fg) 7%, transparent);
+  --rl-sel: color-mix(in srgb, var(--accent) 18%, transparent);
+  --rl-accent-line: color-mix(in srgb, var(--accent) 70%, transparent);
+  --rl-line-strong: color-mix(in srgb, var(--r-fg) 26%, transparent);
+  --rl-soft: color-mix(in srgb, var(--r-fg) 84%, transparent);
+  --rl-prob-bg: color-mix(in srgb, var(--failed) 16%, transparent);
+  display: grid;
+  grid-template-columns: 86px 380px minmax(0, 1fr) 320px;
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+  font-size: var(--k-t-md);
+  line-height: 1.45;
+}
+
+.rl.rl-narrow {
+  display: flex;
+  flex-direction: column;
+}
+.rl code {
+  font-family: var(--code-font);
+  font-size: var(--k-t-xs);
+}
+
+.rl-muted {
+  color: var(--muted);
+  margin: 0;
+}
+
+.rl-mid {
+  margin: auto;
+  max-width: 46ch;
+  text-align: center;
+}
+
+.rl-needs-text {
+  color: var(--waiting);
+}
+.rl-bad-text {
+  color: var(--failed);
+}
+
+/* The rail */
+.rl-rail {
+  background: var(--rl-side);
+  border-right: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+.rl-rail-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+}
+:root[data-relay-theme] .rl:not(.rl-narrow) .rl-rail-group {
+  align-items: stretch;
+  gap: 2px;
+}
+.rl-rail-sep {
+  width: calc(100% - 16px);
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 6px 0;
+  flex: none;
+}
+
+.rl-ver {
+  font-size: var(--k-t-xs);
+  color: var(--muted);
+  padding-top: 4px;
+  user-select: text;
+}
+/* (an update ready to install, in the version's place: a quiet link, not a need) */
+.rl-update {
+  border: 0;
+  background: none;
+  padding-inline: 0;
+  text-align: left;
+  color: var(--accent);
+  cursor: pointer;
+}
+.rl-update:hover {
+  text-decoration: underline;
+}
+/* (waiting to quit for it: who it waits for, plainly, and "Update now") */
+.rl-update-wait {
+  overflow-wrap: anywhere;
+}
+.rl-update-wait > .rl-update {
+  font-size: inherit;
+}
+
+.rl-rb {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 76px;
+  padding: 7px 0;
+  border: 0;
+  border-radius: var(--k-r-md);
+  background: none;
+  color: var(--muted);
+  font-size: var(--k-t-xs);
+  font-weight: 500;
+  position: relative;
+  flex: none;
+}
+
+.rl-rb svg {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.rl-rb-l {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rl-rb[aria-current='page'] {
+  background: var(--rl-sel);
+  color: var(--r-fg);
+}
+.rl-rb:hover {
+  color: var(--r-fg);
+}
+.rl-rb .rl-n {
+  position: absolute;
+  top: 2px;
+  right: 6px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--k-r-md);
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: var(--k-t-xs);
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+}
+
+@media (max-width: 520px) {
+  /* (beside the code and thin: the sections are their icons, each named by its tooltip) */
+  
+  
+}
+
+/* The list */
+.rl-list {
+  border-right: 1px solid var(--line);
+  padding: 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-height: 0;
+  overflow-y: auto;
+}
+.rl-narrow .rl-list {
+  flex: 1 1 0;
+  min-height: 0;
+  border-right: 0;
+  padding: 12px;
+}
+
+.rl-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px 10px;
+  align-items: start;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+  background: var(--rl-card);
+  text-align: left;
+  width: 100%;
+  flex: none;
+}
+.rl-tone-needs {
+  color: var(--waiting);
+}
+.rl-tone-bad {
+  color: var(--failed);
+}
+.rl-item-one {
+  align-items: center;
+  padding-block: 7px;
+}
+/* (a subscription's name is a short tool name: it keeps its width, and its meta gives way and ellipsises) */
+.rl-item-subs {
+  grid-template-columns: auto minmax(0, max-content) minmax(0, 1fr);
+}
+.rl-item-subs .rl-ago {
+  justify-self: end;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rl-item:hover {
+  border-color: var(--rl-line-strong);
+}
+.rl-item[aria-current='true'] {
+  border-color: var(--rl-accent-line);
+  background: var(--rl-sel);
+}
+.rl-item b {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rl-item .rl-sub {
+  grid-column: 2 / 4;
+  font-size: var(--k-t-sm);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.rl-item .rl-sub.rl-needs-text {
+  color: var(--waiting);
+}
+.rl-item .rl-sub.rl-bad-text {
+  color: var(--failed);
+}
+.rl-ago {
+  font-size: var(--k-t-xs);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.rl-ico {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--k-r-md);
+  background: var(--rl-sel);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: var(--k-t-xs);
+  flex: none;
+}
+body.vscode-dark .rl-ico,
+body.vscode-high-contrast .rl-ico {
+  color: #c9c9ff;
+}
+.rl-ico.rl-round {
+  border-radius: 50%;
+}
+.rl-ico.rl-bad {
+  background: var(--rl-prob-bg);
+  color: var(--failed);
+}
+.rl-ico.rl-big {
+  width: 46px;
+  height: 46px;
+  border-radius: var(--k-r-md);
+  font-size: var(--k-t-lg);
+}
+.rl-ico.rl-big.rl-round {
+  border-radius: 50%;
+}

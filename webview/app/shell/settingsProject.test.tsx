@@ -576,7 +576,8 @@ suite('Project Settings (Approach B): hairline field rows, disclosures and a pho
   });
 
   test('the stylesheet: a 220px name column on a desktop, one column and 44px touch targets on a phone, a tab bar that does not wrap', () => {
-    const css = fs.readFileSync(path.join(path.resolve(__dirname, '..', '..', '..', '..', '..'), 'webview', 'app', 'app.css'), 'utf8');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const css = (require(path.join(path.resolve(__dirname, '..', '..', '..', '..', '..'), 'scripts', 'app-styles.cjs')) as { styleFiles(root: string): { screens: string[] } }).styleFiles(path.resolve(__dirname, '..', '..', '..', '..', '..')).screens.filter((file) => /[\\/]app[\\/](app\.css$|styles[\\/])/.test(file)).map((file) => fs.readFileSync(file, 'utf8')).join('\n');
     const block = (selector: string, from = 0) => {
       const at = css.indexOf(`${selector} {`, from);
       assert.ok(at >= 0, `${selector} has a rule`);

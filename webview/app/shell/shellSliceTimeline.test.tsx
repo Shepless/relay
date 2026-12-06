@@ -54,7 +54,8 @@ suite('A slice\'s "Now:" line and its steps (docs/design/mockups/slice-timeline.
     assert.deepEqual([...a.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`), ['Overview:false', 'Steps:true', 'Changes:false', 'Git:false', 'Knowledge:false', 'Usage:false']);
     // (each mark sits on the line of its word, inside a step's button too: a dot's and a spinner's own top margin, which
     // set them lower than the words in the drawer, is taken off for any dot in a step, not only one directly in it)
-    const app = fs.readFileSync(path.join(process.cwd(), 'webview', 'app', 'app.css'), 'utf8');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const app = (require(path.join(process.cwd(), 'scripts', 'app-styles.cjs')) as { styleFiles(root: string): { screens: string[] } }).styleFiles(process.cwd()).screens.map((file) => fs.readFileSync(file, 'utf8')).join('\n');
     assert.match(app, /\n\.rl-step \.rl-dot \{\s*margin: 0;\s*\}/);
     assert.ok(app.indexOf('\n.rl-step .rl-dot {') > app.indexOf('\n.rl-dot.k-spin {'), 'after the spinner\'s own margin, so it wins');
     assert.doesNotMatch(app, /\.rl-step > \.rl-dot/);

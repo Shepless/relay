@@ -1,0 +1,332 @@
+/* The Relay Viewer: one tab per file */
+.viewer {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: var(--r-bg);
+  color: var(--r-fg);
+}
+.viewer-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.viewer-name {
+  font-weight: 600;
+}
+.viewer-path {
+  color: var(--r-muted);
+  font-size: var(--k-t-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+.viewer-where {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--waiting) 12%, transparent);
+  font-size: var(--k-t-sm);
+}
+.viewer-body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.viewer-page {
+  max-width: 860px;
+  min-width: 0;
+  margin: 0 auto;
+  padding: 16px 24px 48px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.md-image {
+  max-width: 100%;
+}
+.viewer-picture {
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background-color: #fff;
+  background-image: linear-gradient(45deg, #e8e8e8 25%, transparent 25%), linear-gradient(-45deg, #e8e8e8 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #e8e8e8 75%), linear-gradient(-45deg, transparent 75%, #e8e8e8 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+.viewer-picture img {
+  max-width: 100%;
+  max-height: calc(100vh - 80px);
+  cursor: zoom-in;
+}
+.viewer-picture.actual {
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+.viewer-picture.actual img {
+  max-width: none;
+  max-height: none;
+  cursor: zoom-out;
+}
+.viewer-media {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100vh - 80px);
+  margin: 16px auto;
+}
+.viewer-audio {
+  display: block;
+  width: min(600px, 90%);
+  margin: 32px auto;
+}
+.viewer-code {
+  font-family: var(--r-mono, monospace);
+  font-size: var(--r-mono-size, 13px);
+  padding: 8px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.code-chunk {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 3600px;
+}
+.code-line {
+  display: flex;
+  min-width: 0;
+}
+.code-line.at {
+  background: color-mix(in srgb, var(--working) 22%, transparent);
+}
+.code-n {
+  flex: none;
+  width: 4.5em;
+  padding-right: 1em;
+  text-align: right;
+  color: var(--r-faint, var(--r-muted));
+  user-select: none;
+}
+.code-t {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.viewer-table {
+  padding: 0 0 16px;
+  min-width: 0;
+  overflow-x: hidden;
+}
+.viewer-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--k-t-sm);
+}
+.viewer-table th,
+.viewer-table td {
+  border: 1px solid var(--line);
+  padding: 3px 8px;
+  text-align: left;
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.viewer-table th {
+  position: sticky;
+  top: 0;
+  background: var(--r-pane, var(--r-bg));
+}
+.viewer-json {
+  font-family: var(--r-mono, monospace);
+  font-size: var(--r-mono-size, 13px);
+  padding: 12px 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.json-children {
+  padding-left: 18px;
+}
+.json-node > summary {
+  cursor: pointer;
+}
+.json-count {
+  color: var(--r-muted);
+  margin: 0 6px;
+  font-size: 0.9em;
+}
+.json-key {
+  color: var(--r-code-name, var(--r-fg));
+}
+.json-string {
+  color: var(--r-code-string, #ce9178);
+}
+.json-number,
+.json-boolean {
+  color: var(--r-code-number, #b5cea8);
+}
+.json-null {
+  color: var(--r-muted);
+}
+.viewer-pdf {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  background: var(--r-pane, #333);
+}
+.pdf-tools {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  background: var(--r-bg);
+  border-bottom: 1px solid var(--line);
+}
+.pdf-pages {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  overflow-x: auto;
+}
+.pdf-page {
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.4);
+  background: #fff;
+}
+.viewer-note {
+  display: flex;
+  gap: 12px;
+  max-width: 640px;
+  margin: 48px auto;
+  padding: 16px 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+}
+.viewer-note > .codicon {
+  font-size: var(--k-t-xl);
+  color: var(--r-muted);
+}
+.viewer-note ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+/* ---- The redesign: the one status language ---- */
+.mk {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+.mk .codicon {
+  font-size: var(--k-t-xs);
+  font-weight: 700;
+}
+.mk-needs {
+  background: color-mix(in srgb, var(--waiting) 22%, transparent);
+  color: var(--waiting);
+}
+.mk-work {
+  background: color-mix(in srgb, var(--working) 18%, transparent);
+  color: var(--working);
+}
+.mk-done {
+  background: var(--done);
+  color: var(--r-bg, #1e1e1e);
+}
+.mk-prob {
+  background: var(--failed);
+  color: var(--r-bg, #1e1e1e);
+}
+.mk-skip {
+  background: color-mix(in srgb, var(--muted) 24%, transparent);
+  color: var(--muted);
+}
+.mk-idle {
+  box-shadow: inset 0 0 0 1.5px var(--muted);
+  opacity: 0.8;
+}
+
+@keyframes mk-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.pip {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  vertical-align: middle;
+}
+.pip i {
+  width: 16px;
+  height: 5px;
+  border-radius: var(--k-r-sm);
+  background: var(--line-strong);
+  display: block;
+}
+.pip i.pip-done {
+  background: var(--done);
+}
+.pip i.pip-work {
+  background: var(--working);
+}
+.pip i.pip-needs {
+  background: var(--waiting);
+}
+.pip i.pip-prob {
+  background: var(--failed);
+}
+
+.sp-section h5 {
+  margin: 0 0 6px;
+  font-size: var(--k-t-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.timeline-next {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.timeline-next li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: start;
+}
+.tln-text {
+  overflow-wrap: anywhere;
+}
+.tln-when {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--k-t-xs);
+}
+
+.lane-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--k-t-sm);
+}
+
+.sp-note {
+  color: var(--muted);
+  font-size: var(--k-t-sm);
+}

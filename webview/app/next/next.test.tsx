@@ -254,7 +254,8 @@ suite('The redesign: the subscriptions drawer', () => {
     const page = renderToStaticMarkup(<SubPage sub={sub('Claude Code', [{ label: 'Five-hour', usedPercent: 40 }, { label: 'Weekly', usedPercent: 88 }], { tiers: ['standard'] })} now={0} reading={false} actions={actions} />);
     assert.equal((page.match(/<section class="sd-sec[^"]*">/g) ?? []).length, 3);
     assert.match(page, /<section class="sd-sec">.*Allowances.*<div class="sd-usage"><div class="limit"><span class="limit-name">Weekly<\/span><span class="limit-value">88%<\/span><span class="bar high" role="progressbar" aria-valuenow="88"[^>]*><i style="width:88%"><\/i><\/span><\/div><div class="limit"><span class="limit-name">Five-hour<\/span>/);
-    const css = fs.readFileSync(path.join(path.resolve(__dirname, '..', '..', '..', '..', '..'), 'webview', 'app', 'app.css'), 'utf8');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const css = (require(path.join(path.resolve(__dirname, '..', '..', '..', '..', '..'), 'scripts', 'app-styles.cjs')) as { styleFiles(root: string): { screens: string[] } }).styleFiles(path.resolve(__dirname, '..', '..', '..', '..', '..')).screens.filter((file) => /[\\/]app[\\/](app\.css$|styles[\\/])/.test(file)).map((file) => fs.readFileSync(file, 'utf8')).join('\n');
     const rule = (selector: string, from = 0) => {
       const at = css.indexOf(`${selector} {`, from);
       assert.ok(at >= 0, `${selector} is styled`);

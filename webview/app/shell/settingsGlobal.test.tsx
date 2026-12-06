@@ -461,7 +461,8 @@ suite('Global Settings (Approach B): hairline rows, theme swatches, Server, Logs
   });
 
   test('the stylesheet: swatches four-up on a desktop, two-up on a phone, 44px touch targets, tokens for corners and text', () => {
-    const css = fs.readFileSync(path.join(path.resolve(__dirname, '..', '..', '..', '..', '..'), 'webview', 'app', 'app.css'), 'utf8');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const css = (require(path.join(path.resolve(__dirname, '..', '..', '..', '..', '..'), 'scripts', 'app-styles.cjs')) as { styleFiles(root: string): { screens: string[] } }).styleFiles(path.resolve(__dirname, '..', '..', '..', '..', '..')).screens.map((file) => fs.readFileSync(file, 'utf8')).join('\n');
     const start = css.indexOf('Global Settings (Approach B)');
     assert.ok(start > 0);
     const ours = css.slice(start, css.indexOf('Global Subscriptions (Approach B)', start));

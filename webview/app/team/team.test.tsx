@@ -275,7 +275,8 @@ suite('Team tab and agent editor', () => {
     assert.deepEqual([...more.matchAll(/<span class="k-field-name">([^<]+)<\/span>/g)].map((match) => match[1]), ['Icon', 'New chats start with this agent', "May use its AI tool&#x27;s own helpers", 'May give work to', 'Tries for a build, check and review', 'What it may do', 'Knowledge topics it is given']);
     assert.match(more, /aria-expanded="true"/);
 
-    const css = fs.readFileSync(path.join(process.cwd(), 'webview', 'app', 'app.css'), 'utf8');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const css = (require(path.join(process.cwd(), 'scripts', 'app-styles.cjs')) as { styleFiles(root: string): { screens: string[] } }).styleFiles(process.cwd()).screens.map((file) => fs.readFileSync(file, 'utf8')).join('\n');
     const rule = (selector: string, from = 0) => {
       const at = css.indexOf(`${selector} {`, from);
       assert.ok(at >= 0, `a rule for ${selector}`);

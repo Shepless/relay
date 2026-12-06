@@ -1,0 +1,326 @@
+/* Questions */
+.question {
+  border: 1px solid var(--r-needs);
+  border-radius: var(--k-r-sm);
+  padding: var(--s-2) var(--s-3);
+}
+.question-answered,
+.question-cancelled {
+  border-color: var(--line);
+  color: var(--muted);
+}
+.question-title {
+  margin: var(--s-1) 0 var(--s-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.question-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+.question-result {
+  font-size: var(--k-t-xs);
+}
+
+/* Summary: always whole */
+.summary {
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--r-link);
+  border-radius: var(--k-r-sm);
+  padding: var(--s-2) var(--s-3);
+}
+
+/* Edits and pending changes */
+.edits,
+.pending {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pending {
+  border-top: 1px solid var(--line);
+  padding: var(--s-2) var(--s-4);
+  max-height: 30%;
+  overflow-y: auto;
+}
+.problem {
+  padding: var(--s-1) var(--s-4);
+  font-size: var(--k-t-xs);
+  color: var(--muted);
+}
+.problem {
+  color: var(--r-bad);
+}
+
+/* Composer */
+.composer {
+  position: relative;
+  border-top: 1px solid var(--line);
+  padding: var(--s-2) var(--s-4) var(--s-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+.composer textarea {
+  resize: none;
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--s-2);
+  border-radius: var(--k-r-sm);
+  border: 1px solid var(--r-field-line, var(--line));
+  background: var(--r-field);
+  color: var(--r-field-fg);
+}
+.composer textarea::placeholder {
+  color: var(--r-faint);
+}
+
+.composer-resume {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  color: var(--muted);
+}
+.composer-resume {
+  flex-direction: row;
+}
+.composer-images {
+  display: flex;
+  gap: var(--s-2);
+}
+.composer-image {
+  padding: 0;
+}
+.composer-image img {
+  display: block;
+  height: 48px;
+  border-radius: var(--k-r-sm);
+}
+.suggest {
+  position: absolute;
+  bottom: 100%;
+  left: var(--s-4);
+  margin: 0;
+  padding: var(--s-1) 0;
+  list-style: none;
+  min-width: 240px;
+  max-width: 80%;
+  background: var(--r-raised);
+  border: 1px solid var(--r-line, var(--line));
+  border-radius: var(--k-r-sm);
+  z-index: 1;
+}
+.suggest li {
+  padding: 2px var(--s-2);
+  cursor: pointer;
+  font-family: var(--code-font);
+  font-size: var(--code-size);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.suggest li.active {
+  background: var(--r-sel);
+  color: var(--r-fg, inherit);
+}
+
+/* New chat: say what you want, pick who starts */
+.start {
+  /* (it fills the pane it is in, up to a width that still reads well; a short pane scrolls, it never squeezes the box) */
+  width: 100%;
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: var(--s-5) var(--s-4) var(--s-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  overflow-y: auto;
+}
+.start > * {
+  flex: none;
+}
+.start .k-compose textarea {
+  min-height: 9.5em;
+}
+.start-hero {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+.start-hero h1 {
+  font-size: var(--k-t-xl);
+  font-weight: 600;
+  margin: 0;
+}
+.start-hero .relay-mark {
+  width: 26px;
+  height: 26px;
+}
+.start-hero .relay-mark svg,
+.start-hero .relay-mark path {
+  animation: none;
+  opacity: 1;
+}
+.start h2 {
+  margin: 0 0 var(--s-2);
+  font-size: var(--k-t-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.k-compose textarea {
+  display: block;
+  width: 100%;
+  resize: none;
+  border: none;
+  outline: none;
+  padding: var(--s-3) var(--s-3) var(--s-2);
+  background: transparent;
+  color: var(--r-field-fg);
+  font-size: var(--k-t-md);
+  line-height: 1.5;
+}
+.start-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-2);
+}
+.start-agents {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: var(--s-2);
+}
+.start-agent {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+  padding: var(--s-2);
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-sm);
+  text-align: left;
+  min-width: 0;
+}
+.start-agent:hover {
+  background: var(--card-hover);
+}
+.start-agent.selected {
+  border-color: var(--r-focus);
+  background: color-mix(in srgb, var(--working) 10%, transparent);
+}
+.start-agent-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.start-agent-desc {
+  font-size: var(--k-t-sm);
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Workers nested under the turn that started them */
+.worker {
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-sm);
+}
+.worker summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-1) var(--s-2);
+  cursor: pointer;
+}
+.worker-agent {
+  font-weight: 600;
+}
+.worker-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.worker-needs-user {
+  border-color: var(--r-needs);
+}
+.worker-body {
+  padding: var(--s-2) var(--s-3);
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  align-items: flex-start;
+}
+
+/* Board */
+.board {
+  padding: var(--s-2);
+}
+
+.run h2 {
+  font-size: var(--k-t-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin: var(--s-2) 0 var(--s-1);
+}
+
+.count {
+  font-weight: 400;
+}
+
+/* Run view and settings */
+.run {
+  max-width: 920px;
+  margin: 0 auto;
+  padding: var(--s-4);
+}
+.run-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-3);
+}
+.run h1 {
+  font-size: var(--k-t-lg);
+  margin: 0;
+  flex: 1;
+}
+.run-state {
+  font-size: var(--k-t-xs);
+  color: var(--muted);
+}
+.run-state-failed {
+  color: var(--r-bad);
+}
+.run-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.run-table th,
+.run-table td {
+  text-align: left;
+  vertical-align: top;
+  padding: var(--s-1) var(--s-2);
+  border-bottom: 1px solid var(--line);
+}
+.run-table th {
+  font-size: var(--k-t-xs);
+  font-weight: 400;
+  color: var(--muted);
+}
+.run-table code {
+  font-family: var(--code-font);
+  font-size: var(--code-size);
+}
+
+.attempt {
+  display: block;
+}

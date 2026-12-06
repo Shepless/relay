@@ -55,7 +55,8 @@ suite('The team map', () => {
     assert.match(page, /<section class="plan-map-picked tm-picked" aria-label="Lead, picked">/);
 
     // On a phone: the detail wraps rather than scrolling sideways, and its Edit button is a full touch target
-    const css = fs.readFileSync(path.join(process.cwd(), 'webview', 'app', 'app.css'), 'utf8');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const css = (require(path.join(process.cwd(), 'scripts', 'app-styles.cjs')) as { styleFiles(root: string): { screens: string[] } }).styleFiles(process.cwd()).screens.map((file) => fs.readFileSync(file, 'utf8')).join('\n');
     assert.match(css, /\.run\.map-page \.plan-map-picked \{[^}]*min-width: 0;[^}]*overflow-wrap: anywhere;/);
     assert.match(css, /@media \(max-width: 899px\) \{\s*\.run\.map-page \.plan-map-milestone \.k-btn \{\s*min-height: 44px;/);
     assert.match(css, /\.sf-mobile \.run\.map-page \.plan-map-milestone \.k-btn \{\s*min-height: 44px;/);

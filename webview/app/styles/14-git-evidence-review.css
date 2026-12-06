@@ -1,0 +1,336 @@
+/* Git: the project's branches as lines and nodes */
+.gg {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  max-width: 980px;
+}
+.gg-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: var(--k-t-sm);
+  color: var(--muted);
+}
+.gg-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.gg-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: currentColor;
+  display: inline-block;
+}
+.gg-dot.gg-merge {
+  background: none;
+  box-shadow: inset 0 0 0 2px var(--muted);
+}
+.gg-l0 {
+  color: color-mix(in srgb, var(--r-fg) 62%, transparent);
+}
+.gg-l1 {
+  color: var(--accent);
+}
+body.vscode-dark .gg-l1,
+body.vscode-high-contrast .gg-l1 {
+  color: #a9a9ff;
+}
+.gg-l2 {
+  color: var(--working);
+}
+.gg-body {
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+  background: var(--rl-panel, transparent);
+  overflow: hidden;
+}
+.gg-lines {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+.gg-edge {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+}
+.gg-node {
+  fill: currentColor;
+  stroke: var(--r-pane, var(--r-bg));
+  stroke-width: 2;
+}
+.gg-node.gg-merge {
+  fill: var(--r-pane, var(--r-bg));
+  stroke: currentColor;
+  stroke-width: 2.2;
+}
+.gg-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0 12px 0 0;
+}
+.gg-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--k-t-sm);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+  box-sizing: border-box;
+}
+.gg-row:last-child {
+  border-bottom: 0;
+}
+.gg-subject {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gg-is-merge .gg-subject {
+  font-weight: 600;
+}
+.gg-own .gg-subject {
+  color: var(--muted);
+}
+.gg-ref {
+  flex: none;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 1px 7px;
+  border: 1px solid currentColor;
+  border-radius: var(--k-r-pill);
+  font-family: var(--code-font);
+  font-size: var(--k-t-xs);
+  white-space: nowrap;
+}
+@media (max-width: 899px) {
+  .gg-ref {
+    max-width: 96px;
+  }
+}
+.sf-mobile .gg-ref {
+  max-width: 96px;
+}
+.gg-hash {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--k-t-xs);
+}
+.gg-when {
+  flex: none;
+  min-width: 52px;
+  text-align: right;
+  color: var(--muted);
+  font-size: var(--k-t-xs);
+}
+
+/* A commit in the picture can be picked: what it changed is shown beside the picture */
+.gg-row.gg-pick {
+  cursor: pointer;
+}
+.gg-row.gg-pick:hover {
+  background: var(--r-hover, rgba(128, 128, 128, 0.12));
+}
+.gg-row.gg-current {
+  background: var(--rl-sel, var(--accent-soft));
+  box-shadow: inset -2px 0 0 var(--accent);
+}
+.gg-row.gg-pick:focus-visible {
+  outline: 1px solid var(--r-focus);
+  outline-offset: -1px;
+}
+.gg-rows {
+  position: relative;
+}
+.rl-commit-subject {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.rl-commit-body {
+  margin: 0;
+  font-size: var(--k-t-sm);
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Evidence: one row per thing recorded, with the code it was recorded on */
+.rl-ev {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px 9px;
+  align-items: start;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+  background: var(--rl-panel);
+  font-size: var(--k-t-sm);
+}
+.rl-ev.rl-ev-old {
+  opacity: 0.62;
+}
+
+.rl-ev-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+.rl-ev-file {
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-sm);
+  background: none;
+  padding: 1px 6px;
+  color: inherit;
+}
+.rl-ev-file:hover {
+  border-color: var(--rl-accent-line);
+}
+
+.rl-ev-tests {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+  background: var(--rl-panel);
+}
+.rl-ev-tests.rl-ev-pass {
+  border-color: color-mix(in srgb, var(--done) 45%, transparent);
+}
+.rl-ev-tests.rl-ev-fail {
+  border-color: var(--failed);
+}
+.rl-evc {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+  background: var(--rl-panel);
+}
+.rl-evc.rl-evc-bad {
+  border-color: color-mix(in srgb, var(--failed) 60%, transparent);
+}
+.rl-evc-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+}
+.rl-evc-text {
+  font-weight: 600;
+  font-size: var(--k-t-md);
+  overflow-wrap: anywhere;
+}
+.rl-evc-text code,
+.rl-evl code {
+  font-weight: 400;
+  padding: 0 4px;
+  border-radius: var(--k-r-sm);
+  background: color-mix(in srgb, var(--r-fg) 9%, transparent);
+}
+.rl-evl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 10px;
+  margin-left: 48px;
+  padding: 8px 0 0;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  font-size: var(--k-t-sm);
+}
+.rl-evl-main {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rl-evl-who {
+  font-size: var(--k-t-xs);
+  color: var(--muted);
+}
+.rl-ev-older {
+  margin-left: 26px;
+}
+.rl-ev-older .rl-evl {
+  margin-left: 0;
+  opacity: 0.7;
+}
+.rl-ev-tests .rl-ev-older {
+  margin-left: 0;
+}
+
+/* A check with nothing recorded for it yet: how it is to be proved, under its sentence */
+.rl-evc > .rl-k {
+  margin: -4px 0 0 48px;
+  font-size: var(--k-t-xs);
+  color: var(--muted);
+}
+
+/* The owner's own review of an outcome: what is asked of them, and their words when they ask for changes */
+/* A slice started from a chat, as its card in the reply (stage 2): its title, steps and checks, as on its page */
+
+.rl-review {
+  border-color: color-mix(in srgb, var(--waiting) 55%, transparent);
+}
+/* The done card's facts: the names quiet, the values readable at full width (stage 5) */
+.rl-done .k-facts {
+  row-gap: var(--k-s-2);
+}
+.rl-review-text {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 8px 10px;
+  border-radius: var(--k-r-md);
+  border: 1px solid var(--r-field-line, var(--line));
+  background: var(--r-field, transparent);
+  color: var(--r-field-fg, inherit);
+  font: inherit;
+}
+.rl-review-text:focus {
+  outline: 1px solid var(--r-focus, var(--accent));
+  outline-offset: -1px;
+}
+
+.rl-rows {
+  border: 1px solid var(--line);
+  border-radius: var(--k-r-md);
+  background: var(--rl-panel);
+  overflow: hidden;
+}
+.rl-rowline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  font-size: var(--k-t-sm);
+}
+.rl-rowline + .rl-rowline {
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+.rl-rowline-top {
+  align-items: flex-start;
+}
+.rl-rowtext {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.rl-rowtext > .rl-muted {
+  font-size: var(--k-t-sm);
+  overflow-wrap: anywhere;
+}
+.rl-path {
+  font-family: var(--code-font);
+  font-size: var(--k-t-xs);
+}
+
+/* (a row that opens something: the whole row is the button) */
