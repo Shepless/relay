@@ -2,11 +2,12 @@
 import * as assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
+import realFs from 'node:fs';
 import * as path from 'node:path';
 import type { Item, Session } from '../../shared/contracts/journal';
 import { chatHistory } from '../sessions/history';
 import { TestWorld } from '../testing/harness';
-import { BLOB_KEY, Blobs, ORPHAN_AGE_MS, SAME_KEY, TEXT_OVER, sameOutputOf } from './Blobs';
+import { BLOB_KEY, Blobs, ORPHAN_AGE_MS, SAME_KEY, TEXT_OVER, sameOutputOf, splitPayload } from './Blobs';
 import { JournalStore } from './JournalStore';
 import { MOVED_KEY, movePayloads, payloadsMoved, reclaimSpace, sweepBlobs } from './payloadMove';
 import { StoreCore } from './StoreCore';
@@ -262,6 +263,27 @@ suite('Big payloads out of the chat rows', function () {
     const memory = new JournalStore(new StoreCore({ path: ':memory:' }));
     assert.equal(memory.blobs, undefined);
     core.close();
+  });
+
+  test('a new file and its folder are flushed to disk before the row is written; a file already there is only touched', () => {
+    const blobs = new Blobs(path.join(world.dir, 'flushed'));
+    const { pieces } = splitPayload('tool_call', textCall('a', output(TEXT_OVER + 1)));
+    const flushed: string[] = [];
+    const fsync = realFs.fsyncSync;
+    realFs.fsyncSync = (fd: number) => {
+      flushed.push(realFs.fstatSync(fd).isDirectory() ? 'folder' : 'file');
+      fsync(fd);
+    };
+    try {
+      blobs.writeSync(pieces);
+      assert.deepEqual(flushed, ['file', 'folder']);
+      flushed.length = 0;
+      blobs.writeSync(pieces);
+      assert.deepEqual(flushed, []);
+    } finally {
+      realFs.fsyncSync = fsync;
+    }
+    assert.ok(blobs.has(pieces[0].ref[BLOB_KEY]));
   });
 
   test('a step\'s output is kept once: the same text, in a fence, or as blocks of its own; anything else as it is; made again exactly', () => {

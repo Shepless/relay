@@ -212,8 +212,9 @@ export class Blobs {
     return fs.existsSync(this.pathOf(hash));
   }
 
-  /** Writes the pieces atomically before the row that names them is written (matching SQLite synchronous=NORMAL). One already there costs nothing. */
+  /** Writes the pieces atomically and durably (fsync of each new file, then of the folder) before the row that names them is written. One already there is only touched. */
   writeSync(pieces: readonly Piece[]): void {
+    let made = false;
     for (const piece of pieces) {
       const target = this.pathOf(piece.ref[BLOB_KEY]);
       if (fs.existsSync(target)) {
@@ -221,14 +222,19 @@ export class Blobs {
         continue;
       }
       fs.mkdirSync(this.dir, { recursive: true });
-      const temp = path.join(this.dir, `.tmp-${randomUUID()}`);
+      const temp = this.tempPath();
       const fd = fs.openSync(temp, 'w');
       try {
         fs.writeSync(fd, piece.bytes);
+        fs.fsyncSync(fd);
       } finally {
         fs.closeSync(fd);
       }
       fs.renameSync(temp, target);
+      made = true;
+    }
+    if (made) {
+      this.syncDir();
     }
   }
 
@@ -242,7 +248,7 @@ export class Blobs {
         continue;
       }
       await fs.promises.mkdir(this.dir, { recursive: true });
-      const temp = path.join(this.dir, `.tmp-${randomUUID()}`);
+      const temp = this.tempPath();
       const handle = await fs.promises.open(temp, 'w');
       try {
         await handle.writeFile(piece.bytes);
@@ -256,6 +262,11 @@ export class Blobs {
     if (made) {
       this.syncDir();
     }
+  }
+
+  /** (a file is written under a name no reader takes for a piece, then renamed into place whole) */
+  private tempPath(): string {
+    return path.join(this.dir, `.tmp-${randomUUID()}`);
   }
 
   /** (a file used again is marked as new, so the sweep of files no row names never takes one a row has just named) */
