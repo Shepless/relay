@@ -2,6 +2,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { checkDiskSpace, MIN_BACKUP_FREE_BYTES, MIN_BUILD_FREE_BYTES, setDiskFreeOverrideForTests } from '../core/diskGuard';
 import { TestWorld } from '../testing/harness';
 import { JOURNAL_SIZE_LIMIT_BYTES, listStoreBackups, restoreStoreBackup, StoreCore } from './StoreCore';
@@ -121,6 +122,55 @@ suite('Phase 0 — SQLite durability, pre-migration backups, disk guard, cut-off
       assert.equal(restored.get<{ name: string }>('SELECT name FROM demo WHERE id = 1')?.name, 'after-v2');
     } finally {
       restored.close();
+    }
+  });
+
+  test('a store that applied version N+1 but not N applies N at its next open, once', () => {
+    const dbPath = path.join(tmp, 'relay.db');
+    const v1 = { version: 1, sql: 'CREATE TABLE a (x);' };
+    const v3 = { version: 3, sql: 'CREATE TABLE c (x);' };
+    new StoreCore({ path: dbPath, migrations: [v1, v3] }).close();
+    const withLower = [v1, { version: 2, sql: 'CREATE TABLE b (x);' }, v3];
+    const store = new StoreCore({ path: dbPath, migrations: withLower });
+    try {
+      assert.equal(store.get<{ n: number }>(`SELECT count(*) AS n FROM sqlite_master WHERE name = 'b'`)?.n, 1);
+      assert.equal(store.schemaVersion, 3);
+      assert.deepEqual(listStoreBackups(dbPath).map((backup) => backup.id), ['from-v3-adding-v2']);
+    } finally {
+      store.close();
+    }
+    // (run twice, CREATE TABLE b would throw)
+    new StoreCore({ path: dbPath, migrations: withLower }).close();
+  });
+
+  test('a store from before versions were recorded takes every earlier version as applied and re-runs none', () => {
+    const dbPath = path.join(tmp, 'relay.db');
+    const old = new DatabaseSync(dbPath);
+    old.exec('CREATE TABLE a (x); CREATE TABLE b (x); PRAGMA user_version = 2;');
+    old.close();
+    const migrations = [1, 2, 3].map((version) => ({ version, sql: `CREATE TABLE ${'abc'[version - 1]} (x);` }));
+    const store = new StoreCore({ path: dbPath, migrations });
+    try {
+      assert.deepEqual(store.all<{ version: number }>('SELECT version FROM schema_migrations ORDER BY version').map((row) => row.version), [1, 2, 3]);
+      assert.equal(store.schemaVersion, 3);
+    } finally {
+      store.close();
+    }
+  });
+
+  test('a change may rebuild a table others point at, but one that leaves a broken link fails the start and is rolled back', () => {
+    const dbPath = path.join(tmp, 'relay.db');
+    const v1 = { version: 1, sql: "CREATE TABLE parent (id TEXT PRIMARY KEY); CREATE TABLE child (pid TEXT REFERENCES parent(id)); INSERT INTO parent VALUES ('p'); INSERT INTO child VALUES ('p');" };
+    const rebuild = { version: 2, sql: 'CREATE TABLE parent_new (id TEXT PRIMARY KEY, note TEXT); INSERT INTO parent_new (id) SELECT id FROM parent; DROP TABLE parent; ALTER TABLE parent_new RENAME TO parent;' };
+    new StoreCore({ path: dbPath, migrations: [v1, rebuild] }).close();
+    assert.throws(() => new StoreCore({ path: dbPath, migrations: [v1, rebuild, { version: 3, sql: 'DELETE FROM parent;' }] }), /child -> parent/);
+    const after = new StoreCore({ path: dbPath, migrations: [v1, rebuild] });
+    try {
+      assert.equal(after.schemaVersion, 2);
+      assert.equal(after.get<{ n: number }>('SELECT count(*) AS n FROM parent')?.n, 1);
+      assert.equal(after.get<{ foreign_keys: number }>('PRAGMA foreign_keys')?.foreign_keys, 1);
+    } finally {
+      after.close();
     }
   });
 

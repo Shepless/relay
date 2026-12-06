@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ChangeEvent } from '../../shared/contracts/runtimeApi';
 import { checkDiskSpace, MIN_MIGRATION_OVERHEAD_BYTES } from '../core/diskGuard';
-import { MIGRATIONS, type Migration } from './migrations';
+import { applyMigration, appliedVersions, MIGRATIONS, type Migration } from './migrations';
 import { listStoreBackups, restoreStoreBackup, storeBackupsDirOf, type StoreBackup } from './storeBackups';
 import type { TransitionMap } from './transitions';
 
@@ -73,6 +73,8 @@ function fileSize(file: string): number {
  * Creates a self-contained SQLite snapshot via `VACUUM INTO` before applying pending schema migrations.
  * Keeps the last `STORE_BACKUPS_KEPT` version boundaries and never overwrites an existing backup for the
  * same `fromVersion -> toVersion` boundary (so a retry after a failed upgrade preserves the clean snapshot).
+ * `adding` names the lowest pending version when it is below `fromVersion` (a change written out of order), so such a
+ * store is backed up even when `fromVersion` equals `toVersion`, under an id of its own.
  */
 export function backupStoreBeforeMigration(
   storePath: string,
@@ -81,12 +83,14 @@ export function backupStoreBeforeMigration(
   clock: Clock,
   log: RuntimeLog,
   openDb?: DatabaseSync,
+  adding?: number,
 ): StoreBackup | null {
-  if (!storePath || storePath === ':memory:' || fromVersion <= 0 || fromVersion >= toVersion || !fs.existsSync(storePath)) {
+  const nothingNew = adding === undefined ? fromVersion >= toVersion : adding >= fromVersion;
+  if (!storePath || storePath === ':memory:' || fromVersion <= 0 || nothingNew || !fs.existsSync(storePath)) {
     return null;
   }
   const root = storeBackupsDirOf(storePath);
-  const id = `from-v${fromVersion}-to-v${toVersion}`;
+  const id = adding === undefined ? `from-v${fromVersion}-to-v${toVersion}` : `from-v${fromVersion}-adding-v${adding}`;
   const target = path.join(root, id);
   const existingMeta = path.join(target, 'meta.json');
   if (fs.existsSync(existingMeta)) {
@@ -173,9 +177,12 @@ export class StoreCore {
       // (macOS APFS / power-cut safety in WAL mode: ensure checkpoints issue F_FULLFSYNC and cap WAL growth at 64 MiB)
       this.db.exec('PRAGMA checkpoint_fullfsync = ON');
       this.db.exec(`PRAGMA journal_size_limit = ${JOURNAL_SIZE_LIMIT_BYTES}`);
-      this.db.exec('PRAGMA foreign_keys = ON');
       this.db.exec('PRAGMA busy_timeout = 5000');
+      // (links between tables are checked once the changes are in, not while they run: SQLite ignores this setting
+      // inside a transaction, and a change that rebuilds a table others point at needs it off)
+      this.db.exec('PRAGMA foreign_keys = OFF');
       this.migrate(options.migrations ?? MIGRATIONS, options.path);
+      this.db.exec('PRAGMA foreign_keys = ON');
     } catch (error) {
       this.db.close();
       throw error;
@@ -186,31 +193,24 @@ export class StoreCore {
     return (this.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
   }
 
+  /**
+   * Applies, in version order, every change not yet recorded in `schema_migrations`, whatever its number: one written
+   * on another branch below a version already applied is still applied. `user_version` stays the highest applied.
+   */
   private migrate(migrations: readonly Migration[], storePath: string): void {
     const known = migrations.reduce((highest, migration) => Math.max(highest, migration.version), 0);
     const found = this.schemaVersion;
     if (found > known) {
       throw new StoreTooNewError(found, known);
     }
-    if (found > 0 && found < known) {
-      backupStoreBeforeMigration(storePath, found, known, this.clock, this.log, this.db);
+    const applied = this.transaction(() => appliedVersions(this.db, migrations, found, this.clock.now()));
+    const pending = [...migrations].sort((a, b) => a.version - b.version).filter((migration) => !applied.has(migration.version));
+    if (found > 0 && pending.length > 0) {
+      const lowest = pending[0].version;
+      backupStoreBeforeMigration(storePath, found, known, this.clock, this.log, this.db, lowest < found ? lowest : undefined);
     }
-    for (const migration of [...migrations].sort((a, b) => a.version - b.version)) {
-      if (migration.version <= found) {
-        continue;
-      }
-      this.transaction(() => {
-        this.db.exec(migration.sql);
-        // (a column a version makes sure of is added only where it is missing; the names are from our own list)
-        for (const column of migration.columns ?? []) {
-          const has = (this.db.prepare(`PRAGMA table_info(${column.table})`).all() as { name: string }[]).some((row) => row.name === column.name);
-          if (!has) {
-            this.db.exec(`ALTER TABLE ${column.table} ADD COLUMN ${column.name} ${column.type}`);
-          }
-        }
-        // (PRAGMA takes no bound values; the version is a number from our own list)
-        this.db.exec(`PRAGMA user_version = ${Math.trunc(migration.version)}`);
-      });
+    for (const migration of pending) {
+      this.transaction(() => applyMigration(this.db, migration, this.clock.now()));
       this.log.info('store.migrated', { version: migration.version });
     }
   }

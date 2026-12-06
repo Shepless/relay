@@ -19,7 +19,7 @@ suite('Usage limits and where an agent starts', function () {
     await runtime.shutdown();
     // (the owner's tiktok store as the update finds it, before version 65: the refusal from 12:59, then a full reading at 21:03)
     const db = new DatabaseSync(world.storePath);
-    db.exec('ALTER TABLE usage_limits DROP COLUMN read_at; PRAGMA user_version = 64;');
+    db.exec('ALTER TABLE usage_limits DROP COLUMN read_at; DELETE FROM schema_migrations WHERE version > 64; PRAGMA user_version = 64;');
     const reset = 1_796_403_600_000;
     const add = db.prepare('INSERT INTO usage_limits (runner_kind, label, used_percent, resets_at, status, updated_at) VALUES (?, ?, ?, ?, ?, ?)');
     add.run('claude', 'Weekly limit (incl. extra usage)', 100, reset, 'rejected', 1_796_043_574_501);

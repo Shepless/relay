@@ -145,7 +145,7 @@ suite('Runtime', () => {
     assert.throws(() => new StoreCore({ path: world.storePath, migrations: [good, { version: 2, sql: 'CREATE TABLE b (x); CREATE TABLE a (x);' }] }));
     const after = new StoreCore({ path: world.storePath, migrations: [good] });
     assert.equal(after.schemaVersion, 1);
-    assert.deepEqual(after.all<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).map((row) => row.name), ['a']);
+    assert.deepEqual(after.all<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).map((row) => row.name), ['a', 'schema_migrations']);
     after.close();
   });
 

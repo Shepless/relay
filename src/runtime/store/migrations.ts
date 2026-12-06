@@ -2,6 +2,7 @@
  * Forward-only migrations. A released migration is never edited: a change to the schema is a new
  * entry with the next version. Times are milliseconds since the epoch; `*_json` columns hold JSON text.
  */
+import type { DatabaseSync } from 'node:sqlite';
 import { PLAN_MIGRATIONS } from './planMigrations';
 import { LATER_MIGRATIONS } from './migrations/index';
 import { V001_MIGRATIONS } from './migrations/v001';
@@ -152,3 +153,45 @@ CREATE INDEX IF NOT EXISTS worktrees_run ON worktrees (run_id);
   },
   ...LATER_MIGRATIONS,
 ];
+
+/**
+ * The versions a store has applied, from `schema_migrations` (made here if missing). A store from before versions were
+ * recorded one by one (a `user_version` and no records) is taken to have applied every known version up to it, once.
+ * Run inside a transaction.
+ */
+export function appliedVersions(db: DatabaseSync, migrations: readonly Migration[], found: number, now: number): Set<number> {
+  db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)');
+  const recorded = () => (db.prepare('SELECT version FROM schema_migrations').all() as { version: number }[]).map((row) => row.version);
+  if (found > 0 && recorded().length === 0) {
+    const adopt = db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)');
+    for (const migration of migrations.filter((each) => each.version <= found)) {
+      adopt.run(migration.version, now);
+    }
+  }
+  return new Set(recorded());
+}
+
+/**
+ * Applies one version and records it: its SQL, the columns it makes sure of, then a check that no row points at a row
+ * that is not there (links are not enforced while changes run, so a table others point at can be rebuilt). Keeps
+ * `user_version` at the highest applied. Run inside a transaction, so a failure leaves nothing behind.
+ */
+export function applyMigration(db: DatabaseSync, migration: Migration, now: number): void {
+  db.exec(migration.sql);
+  // (a column a version makes sure of is added only where it is missing; the names are from our own list)
+  for (const column of migration.columns ?? []) {
+    const has = (db.prepare(`PRAGMA table_info(${column.table})`).all() as { name: string }[]).some((row) => row.name === column.name);
+    if (!has) {
+      db.exec(`ALTER TABLE ${column.table} ADD COLUMN ${column.name} ${column.type}`);
+    }
+  }
+  const broken = db.prepare('PRAGMA foreign_key_check').all() as { table: string; parent: string }[];
+  if (broken.length > 0) {
+    const links = [...new Set(broken.map((row) => `${row.table} -> ${row.parent}`))].join(', ');
+    throw new Error(`The store has rows pointing at rows that are not there, found after change ${migration.version} (${links}).`);
+  }
+  db.prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)').run(migration.version, now);
+  const highest = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+  // (PRAGMA takes no bound values; the version is a number from our own list)
+  db.exec(`PRAGMA user_version = ${Math.trunc(Math.max(highest, migration.version))}`);
+}

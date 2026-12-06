@@ -10,6 +10,9 @@ suite("A chat's tool-server is handed its list of tools", function () {
   let world: TestWorld;
   setup(() => {
     world = new TestWorld();
+    // (test files run side by side under one Relay home, where another world's chat id-1 removes tool-lists/id-1.json)
+    const counted = world.ids.next;
+    world.ids.next = () => `tool-list-${counted()}`;
   });
   teardown(() => world.shutdown());
 
