@@ -1,0 +1,22 @@
+import type { SqlConnection } from '../migrations/runner';
+import type { BlobStore } from './store';
+
+/**
+ * Of the candidate hashes, those nothing references. Each candidate is one probe of the `item_blobs_hash` index and
+ * one of the partial `check_runs_output_hash` index; `items` is never read.
+ */
+const UNREFERENCED = `SELECT c.value AS hash FROM json_each(?) AS c
+  WHERE NOT EXISTS (SELECT 1 FROM item_blobs WHERE hash = c.value)
+    AND NOT EXISTS (SELECT 1 FROM check_runs WHERE output_hash = c.value)`;
+
+/**
+ * Deletes the blobs among `candidates` that no `item_blobs` row or check output references, in one query, and returns
+ * how many it deleted. Without candidates it reconciles every blob on disk.
+ */
+export function sweepOrphanBlobs(conn: SqlConnection, blobs: BlobStore, candidates: readonly string[] = blobs.list()): number {
+  const unique = [...new Set(candidates)];
+  if (unique.length === 0) return 0;
+  const orphans = conn.prepare(UNREFERENCED).all(JSON.stringify(unique)) as { hash: string }[];
+  for (const { hash } of orphans) blobs.remove(hash);
+  return orphans.length;
+}

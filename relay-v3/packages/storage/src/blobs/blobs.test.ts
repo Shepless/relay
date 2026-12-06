@@ -1,0 +1,108 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { withinBudget } from '@relay-v3/storage/testing';
+import { afterEach, beforeEach, expect, test } from 'vitest';
+import { BlobStore, ItemPayloads, pruneWorkerItems, sweepOrphanBlobs } from '../index';
+import { count, migratedProjectDb, seedProject } from '../project/fixture';
+import { plainConnection } from '../roadmap/fixture';
+
+const DAY = 86_400_000;
+const LARGE = JSON.stringify({ text: 'x'.repeat(5000) });
+
+let dir = '';
+let blobs: BlobStore;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'relay-blobs-'));
+  blobs = new BlobStore(join(dir, 'blobs'));
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+/** Adds item `id` to `session` (its turn 1 when `turn` is given). */
+function addItem(db: DatabaseSync, id: number, session: string, turn: number | null = null): void {
+  db.prepare('INSERT INTO items (id, session_id, turn_id, item_key, ordinal, kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 1)')
+    .run(id, session, turn, `k${id}`, id, 'message');
+}
+
+test('large payloads go to deduplicated blobs named by item_blobs, and the sweep deletes unreferenced ones without reading items', async () => {
+  const db = migratedProjectDb();
+  seedProject(db);
+  for (const id of [10, 11, 12]) addItem(db, id, 'w');
+  const payloads = new ItemPayloads(plainConnection(db), blobs, () => 2);
+
+  payloads.write(10, '{"small":true}');
+  payloads.write(11, LARGE);
+  payloads.write(12, LARGE);
+  expect(count(db, 'items', 'id IN (11, 12) AND payload_json IS NULL')).toBe(2);
+  expect(db.prepare('SELECT DISTINCT hash, size_bytes FROM item_blobs WHERE item_id IN (11, 12)').all()).toHaveLength(1);
+  expect(blobs.list()).toHaveLength(1); // two items, one blob
+  expect([payloads.read(10), payloads.read(12)]).toEqual(['{"small":true}', LARGE]);
+
+  const checkOutput = blobs.put('check output '.repeat(400)).hash;
+  db.prepare('UPDATE check_runs SET output_hash = ? WHERE id = 1').run(checkOutput);
+  const stray = blobs.put('left by a failed write '.repeat(400)).hash;
+  payloads.write(11, '{}'); // item 11 shrinks back inline; item 12 still holds the shared blob
+
+  // One query over every blob on disk; its plan (checked by the budget) may walk only its own candidate list, so it
+  // reaches item_blobs and check_runs by index and never names items.
+  const swept = await withinBudget(db, { maxQueries: 1, allowScans: { c: 'the candidate hashes themselves' } }, (counted) =>
+    sweepOrphanBlobs(plainConnection(counted), blobs),
+  );
+  expect(swept).toBe(1);
+  expect(blobs.list().sort()).toEqual([checkOutput, blobs.put(LARGE).hash].sort());
+  expect(blobs.list()).not.toContain(stray);
+
+  // The project's limit decides: 3000 bytes stays inline under the default 4096 and goes to a blob under 2048.
+  const middling = JSON.stringify({ text: 'm'.repeat(3000) });
+  payloads.write(10, middling);
+  expect(count(db, 'item_blobs', 'item_id = 10')).toBe(0);
+  db.exec('UPDATE project_settings SET inline_payload_max_bytes = 2048');
+  payloads.write(10, middling);
+  expect([count(db, 'item_blobs', 'item_id = 10'), payloads.read(10)]).toEqual([1, middling]);
+  expect(() => payloads.write(99, '{}')).toThrow(/No such item: 99/);
+});
+
+test('retention pruning deletes aged worker items and their blobs, keeping Lead chats, recent runs, turns, tokens and file changes', async () => {
+  const db = migratedProjectDb();
+  seedProject(db); // run r1 with worker session w (turn 1, item 1, file change), led by Lead session `lead`
+  db.exec(`
+    DELETE FROM item_blobs; -- the seed's blob has no file
+    UPDATE project_settings SET worker_retention_days = 7;
+    UPDATE runs SET ended_at = 0 WHERE id = 'r1';
+    UPDATE turns SET input_tokens = 900 WHERE id = 1;
+    INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at, ended_at) VALUES ('r2', 'Later', '[]', 'done', 1, 1, ${5 * DAY});
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES ('d2', 'r2', 'build', 'agent', 'done', 1, 1);
+    INSERT INTO sessions (id, agent_name, runner_kind, dispatch_id, state, created_at, updated_at) VALUES ('w2', 'Coder', 'codex', 'd2', 'done', 1, 1);
+    INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r3', 'Still going', '[]', 'running', 0, 0);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES ('d3', 'r3', 'build', 'agent', 'running', 0, 0);
+    INSERT INTO sessions (id, agent_name, runner_kind, dispatch_id, state, created_at, updated_at) VALUES ('w3', 'Coder', 'codex', 'd3', 'running', 0, 0);
+  `);
+  addItem(db, 2, 'w', 1);
+  addItem(db, 3, 'lead');
+  addItem(db, 4, 'w2');
+  addItem(db, 5, 'w3');
+  const payloads = new ItemPayloads(plainConnection(db), blobs);
+  payloads.write(1, JSON.stringify({ only: 'w'.repeat(5000) }));
+  payloads.write(2, LARGE);
+  payloads.write(3, LARGE); // the Lead chat shares item 2's blob
+  const workerOnly = blobs.list().filter((hash) => hash !== blobs.put(LARGE).hash);
+
+  // Day 8: r1 ended 8 days ago (past the 7-day setting), r2 only 3, and r3, begun on day 0, has not ended.
+  // BEGIN, three statements, COMMIT, one sweep.
+  const pruned = await withinBudget(
+    db,
+    { maxQueries: 6, allowScans: { h: 'the walk over sessions still holding items, one index seek each', a: 'the session ids', c: 'the candidate hashes' } },
+    (counted) => pruneWorkerItems(plainConnection(counted), blobs, 8 * DAY),
+  );
+
+  expect(pruned).toEqual({ sessions: 1, items: 2, blobs: 1 });
+  expect(count(db, 'items', "session_id = 'w'")).toBe(0);
+  expect(['lead', 'w2', 'w3'].map((session) => count(db, 'items', `session_id = '${session}'`))).toEqual([1, 1, 1]);
+  expect(blobs.list()).not.toContain(workerOnly[0]);
+  expect(payloads.read(3)).toBe(LARGE);
+  expect(db.prepare("SELECT count(*) AS sessions FROM sessions WHERE id = 'w'").get()).toEqual({ sessions: 1 });
+  expect(db.prepare('SELECT input_tokens FROM turns WHERE id = 1').get()).toEqual({ input_tokens: 900 });
+  expect(count(db, 'file_changes', 'turn_id = 1')).toBe(1);
+  expect(pruneWorkerItems(plainConnection(db), blobs, 8 * DAY)).toEqual({ sessions: 0, items: 0, blobs: 0 });
+});

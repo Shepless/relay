@@ -8,6 +8,10 @@ export { GlobalStore, openGlobalStore } from './global/store';
 export { openProjectDatabase } from './project/database';
 export { RevisionConflict, RoadmapStore } from './roadmap/store';
 export { RoadmapExporter } from './roadmap/export';
+export { BlobStore } from './blobs/store';
+export { ItemPayloads } from './blobs/payloads';
+export { sweepOrphanBlobs } from './blobs/sweep';
+export { pruneWorkerItems } from './blobs/retention';
 
 /** A `CHECK` clause that keeps a column to the lifecycle states the contract names. */
 export function lifecycleCheck(column: string): string {
