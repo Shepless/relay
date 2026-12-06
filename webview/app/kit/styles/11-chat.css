@@ -1,0 +1,388 @@
+/* A chat, as signed off (the owner, 2026-11-27, docs/design/mockups/chat.html). One column; each exchange is what was
+   sent in (your bubble on the right, or one line for a report or Relay's request), then one reply: who answered,
+   its work as one folded line, its helpers, its answer, what it asks, and one line for what happened to it. */
+.rl .chat:has(> .k-chat),
+.k-conv .chat {
+  max-width: none;
+}
+.k-chat {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+}
+/* A chat never scrolls sideways (the owner, 2026-11-30: a run of inline code, a long path or a URL with no place to
+   break made the whole chat twice as wide as the window). Every part of it may be narrower than what it holds; a run
+   of text with no space in it breaks anywhere; a block of code and a table are the only things wider than the
+   column, and each scrolls inside its own box */
+.k-chat-col {
+  max-width: 720px;
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  margin: 0 auto;
+  padding: var(--k-s-5) var(--k-s-5) var(--k-s-5);
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  overflow-wrap: anywhere;
+}
+.k-chat-col > *,
+.k-ex > *,
+.k-reply > *,
+.k-answer .md > *,
+.k-step > span {
+  min-width: 0;
+  max-width: 100%;
+}
+.k-chat-col .md pre,
+.k-chat-col .md-table,
+.k-chat-col .k-answer table {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.k-chat-col .md pre,
+.k-chat-col .md table {
+  /* (their columns and lines keep their widths and scroll in their box: never a word cut in the middle of a cell) */
+  overflow-wrap: normal;
+}
+.k-chat-earlier {
+  align-self: center;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--k-t-sm);
+  cursor: pointer;
+}
+.k-chat-empty {
+  margin: 0;
+  color: var(--k-faint);
+  text-align: center;
+}
+.k-ex {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+.k-you {
+  align-self: flex-end;
+  max-width: 84%;
+  padding: 9px 13px;
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-lg) var(--k-r-lg) var(--k-r-code) var(--k-r-lg);
+  background: var(--k-raised);
+  box-shadow: var(--r-hi, none);
+  font-size: var(--k-t-read);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--k-fg);
+}
+.k-you-t {
+  display: block;
+  margin-top: 3px;
+  text-align: right;
+  font-size: var(--k-t-xs);
+  color: var(--k-faint);
+}
+.k-you-re {
+  display: block;
+  max-width: 100%;
+  margin-bottom: 6px;
+  padding: 2px 0 2px var(--k-s-2);
+  border-left: 2px solid var(--k-needs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--k-t-sm);
+  color: var(--k-needs);
+}
+.k-you-att {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: var(--k-s-2);
+  white-space: normal;
+}
+.k-you-att > button {
+  padding: 2px var(--k-s-2);
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-sm);
+  background: var(--k-field);
+  color: var(--k-muted);
+  font: inherit;
+  font-size: var(--k-t-xs);
+  cursor: pointer;
+}
+.k-you-att > button[aria-pressed='true'] {
+  border-color: var(--k-accent-line);
+  color: var(--k-fg);
+}
+.k-you-pics {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: var(--k-s-2);
+}
+.k-you-pics > button {
+  padding: 0;
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: none;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+.k-you-pics > button:hover {
+  border-color: var(--k-accent-line);
+}
+.k-you-pics img {
+  display: block;
+  height: 72px;
+  max-width: 160px;
+  object-fit: cover;
+}
+.k-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  display: grid;
+  place-items: center;
+  padding: 40px;
+  background: color-mix(in srgb, var(--r-shadow, black) 82%, transparent);
+  cursor: zoom-out;
+}
+.k-lightbox > img {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: var(--k-r-md);
+  box-shadow: 0 20px 60px color-mix(in srgb, var(--r-shadow, black) 60%, transparent);
+  cursor: default;
+}
+.k-lightbox-close {
+  position: absolute;
+  top: var(--k-s-4);
+  right: var(--k-s-4);
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--k-line-strong);
+  border-radius: 50%;
+  background: var(--k-raised);
+  color: var(--k-fg);
+  font: inherit;
+  cursor: pointer;
+}
+.k-lightbox-n {
+  position: absolute;
+  bottom: var(--k-s-4);
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-in {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  max-width: 100%;
+  padding: var(--k-s-1) var(--k-s-3);
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-pill);
+  background: var(--k-head);
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-in > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.k-in > i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--k-done);
+}
+.k-in-relay > i {
+  background: var(--accent);
+}
+.k-in > a {
+  flex: none;
+  color: var(--accent);
+  text-decoration: none;
+}
+.k-in-whole {
+  padding: var(--k-s-3) var(--k-s-4);
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-head);
+  font-size: var(--k-t-row);
+}
+.k-reply {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.k-rhead {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-rhead > b {
+  font-size: var(--k-t-md);
+  font-weight: 600;
+  color: var(--k-fg);
+}
+.k-rroute {
+  color: var(--k-faint);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-av {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent);
+  font-size: var(--k-t-xs);
+  font-weight: 700;
+}
+
+.k-chev {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  color: var(--k-faint);
+  transition: transform 0.12s;
+}
+details[open] > summary > .k-chev {
+  transform: rotate(90deg);
+}
+.k-work {
+  border: 0;
+  background: none;
+}
+.k-edited {
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-head);
+}
+.k-work > summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  padding: var(--k-s-1) 0;
+  color: var(--k-muted);
+  font-size: var(--k-t-sm);
+  cursor: pointer;
+}
+.k-work > summary:hover {
+  color: var(--k-fg);
+}
+.k-edited > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  padding: 7px 11px;
+  color: var(--k-muted);
+  font-size: var(--k-t-sm);
+  cursor: pointer;
+}
+.k-work > summary::-webkit-details-marker,
+.k-edited > summary::-webkit-details-marker,
+.k-ev > summary::-webkit-details-marker {
+  display: none;
+}
+.k-wlive {
+  color: var(--k-fg);
+}
+.k-wspin {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--k-work);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: k-turn 0.9s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .k-wspin {
+    animation: none;
+  }
+}
+ol.k-steps {
+  list-style: none;
+  margin: 2px 0 2px 10px;
+  padding: 2px 0 2px 14px;
+  border: 0;
+  border-left: 1px solid var(--k-line);
+  border-radius: 0;
+  background: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.k-step {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: var(--k-s-2);
+  align-items: start;
+  padding: var(--k-s-1) 0;
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-step > svg {
+  width: 13px;
+  height: 13px;
+  margin-top: 2px;
+  color: var(--k-faint);
+}
+.k-step code {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+  background: var(--k-code-bg);
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-code);
+  padding: 0 var(--k-s-1);
+}
+.k-step-now {
+  color: var(--k-fg);
+}
+.k-step-think {
+  color: var(--k-faint);
+  font-style: italic;
+  cursor: pointer;
+}
+.k-step-think > svg {
+  color: var(--k-muted);
+}
+.k-step-think > span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-line;
+}
+.k-step-think.k-step-open > span {
+  display: block;
+}
+.k-answer {
+  font-size: var(--k-t-read);
+  line-height: 1.6;
+  color: var(--k-fg);
+  min-width: 0;
+}

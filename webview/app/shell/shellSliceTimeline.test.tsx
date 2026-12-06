@@ -39,7 +39,8 @@ suite('A slice\'s "Now:" line and its steps (docs/design/mockups/slice-timeline.
     assert.doesNotMatch(card('a'), /k-stepn|Try \d of/);
     assert.equal(nowOf(card('d')), '<div class="k-now k-now-done" title="Plan to merged in 1 h 23 min · merging took 13 min: a clash and one failed test run"><b>Merged</b><span class="k-now-t">Plan to merged in 1 h 23 min · merging took 13 min: a clash and one failed test run</span></div>');
     // One line of a fixed height that never wraps; too long, its words are cut before the time, never the time
-    const css = fs.readFileSync(path.join(process.cwd(), 'webview', 'app', 'kit', 'kit.css'), 'utf8');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const css = (require(path.join(process.cwd(), 'scripts', 'app-styles.cjs')) as { styleFiles(root: string): { kit: string[] } }).styleFiles(process.cwd()).kit.map((file) => fs.readFileSync(file, 'utf8')).join('\n');
     const rule = (name: string) => new RegExp(`\\n${name.replace(/[.]/g, '\\.')} \\{([^}]*)\\}`).exec(css)?.[1] ?? '';
     assert.match(rule('.k-now'), /height: 20px;[\s\S]*white-space: nowrap;[\s\S]*overflow: hidden;/);
     assert.match(rule('.k-now-t'), /overflow: hidden;\s*text-overflow: ellipsis;/);

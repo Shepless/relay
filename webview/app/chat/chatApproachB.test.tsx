@@ -14,7 +14,8 @@ import { createInteractiveDom } from './chatDomTestKit';
 
 suite('Approach B Spatial Focus: Lead page, context strip, 390px Composer, and chat parity', () => {
   const root = path.resolve(__dirname, '..', '..', '..', '..', '..');
-  const kitCss = fs.readFileSync(path.join(root, 'webview', 'app', 'kit', 'kit.css'), 'utf8');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const kitCss = (require(path.join(root, 'scripts', 'app-styles.cjs')) as { styleFiles(root: string): { kit: string[] } }).styleFiles(root).kit.map((file) => fs.readFileSync(file, 'utf8')).join('\n');
   const appCss = fs.readFileSync(path.join(root, 'webview', 'app', 'app.css'), 'utf8');
   const noop = () => undefined;
 

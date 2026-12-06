@@ -1,0 +1,382 @@
+/* Changes: a change file by file, from git's own diff (docs/plans/relay-app.md, A.7). Each file a bordered box, its
+   head the file's name, its counts and who changed it and why; opened, its lines numbered, added green, removed red. */
+.k-changes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-2);
+  min-width: 0;
+}
+.k-changes-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--k-s-2) var(--k-s-3);
+}
+.k-label-text {
+  font-size: var(--k-t-xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--k-muted);
+}
+.k-changes-hint {
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-diff {
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-card);
+  overflow: hidden;
+  min-width: 0;
+}
+.k-diff-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--k-s-2);
+  padding-right: var(--k-s-2);
+  background: var(--k-head);
+}
+.k-diff-head > .k-btn {
+  margin-top: var(--k-s-1);
+}
+.k-diff-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--k-s-1) var(--k-s-3);
+  padding: var(--k-s-2) var(--k-s-3);
+  border: 0;
+  background: none;
+  color: var(--k-fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.k-diff-path {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-sm);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.k-diff-tag {
+  font-size: var(--k-t-xs);
+  color: var(--k-muted);
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-pill);
+  padding: 0 var(--k-s-2);
+}
+.k-diff-who {
+  flex-basis: 100%;
+  padding-left: 22px;
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-diff-says {
+  margin: 0;
+  padding: var(--k-s-2) var(--k-s-3);
+  border-top: 1px solid var(--k-line);
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+/* (a diff's lines: its own name, apart from .k-code, the small code tag, whose look it must not take) */
+.k-diff-code {
+  overflow-x: auto;
+  border-top: 1px solid var(--k-line);
+  font-family: var(--k-mono);
+  font-size: var(--k-t-sm);
+  line-height: 1.6;
+}
+.k-code-gap {
+  padding: var(--k-s-1) var(--k-s-3);
+  color: var(--k-muted);
+  background: var(--k-head);
+  border-block: 1px solid var(--k-line);
+  white-space: pre;
+}
+.k-cl {
+  display: grid;
+  grid-template-columns: 48px 20px minmax(max-content, 1fr);
+}
+.k-cl-pick {
+  cursor: pointer;
+}
+.k-cl-pick:hover {
+  background: var(--k-hover);
+}
+.k-cl-add {
+  background: color-mix(in srgb, var(--k-done) 13%, transparent);
+}
+.k-cl-del {
+  background: color-mix(in srgb, var(--k-bad) 13%, transparent);
+}
+.k-cl-no {
+  padding-right: var(--k-s-2);
+  text-align: right;
+  color: var(--k-faint);
+  user-select: none;
+}
+.k-cl-sign {
+  text-align: center;
+  color: var(--k-faint);
+  user-select: none;
+}
+.k-cl-add .k-cl-sign {
+  color: var(--k-done);
+}
+.k-cl-del .k-cl-sign {
+  color: var(--k-bad);
+}
+.k-cl-text {
+  white-space: pre;
+  padding-right: var(--k-s-3);
+}
+.k-note {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-2);
+  margin: var(--k-s-1) var(--k-s-3) var(--k-s-2) 68px;
+  padding: var(--k-s-2) var(--k-s-3);
+  border-left: 2px solid var(--k-accent-line);
+  background: var(--k-sel);
+  border-radius: var(--k-r-sm);
+  font-family: var(--r-font, inherit);
+  font-size: var(--k-t-md);
+  white-space: normal;
+  max-width: 72ch;
+}
+.k-note-kept {
+  border-top: 0;
+  border-right: 0;
+  border-bottom: 0;
+  color: var(--k-fg);
+  text-align: left;
+  white-space: pre-wrap;
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--k-t-md);
+}
+.k-note textarea {
+  resize: vertical;
+}
+.k-tray {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--k-s-2);
+  padding: var(--k-s-2) var(--k-s-3);
+  border: 1px solid var(--k-accent-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+  font-size: var(--k-t-md);
+}
+
+/* A status dot: grey, or the colour of where a thing stands. */
+.k-map-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--k-faint);
+}
+.k-map-dot-needs {
+  background: var(--k-needs);
+}
+.k-map-dot-work {
+  background: var(--k-work);
+}
+.k-map-dot-done {
+  background: var(--k-done);
+}
+.k-map-dot-bad {
+  background: var(--k-bad);
+}
+.k-map-dot-agreed {
+  background: color-mix(in srgb, var(--k-work) 45%, var(--k-faint));
+}
+
+/* Board: every slice as a card in four columns, To do to Done, which share the page's whole width. A card is dragged
+   to build, stop or try again; a column lights up when a drop there does something, and goes red when it would be
+   refused. */
+.k-board-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.k-board-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--k-s-2) var(--k-s-3);
+  padding: var(--k-s-2) var(--k-s-3);
+  border-bottom: 1px solid var(--k-line);
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+
+.k-board-hint {
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-board {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  /* (as many equal columns as there are, across the whole page: never a fixed count with an empty track at the right) */
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(180px, 1fr);
+  gap: var(--k-s-2);
+  padding: var(--k-s-3);
+  overflow: auto;
+}
+.k-bcol {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--r-pane);
+}
+.k-bcol-yes {
+  border-color: var(--k-accent-line);
+  background: color-mix(in srgb, var(--accent) 6%, var(--r-pane));
+}
+.k-bcol-no {
+  border-color: color-mix(in srgb, var(--k-bad) 50%, transparent);
+}
+.k-bcol-head {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  /* (its content as tall as its small button, with or without one, so the four headers line up: content-box, since
+     every box elsewhere counts its padding and border in its height, and then this 24px held them and did nothing) */
+  box-sizing: content-box;
+  min-height: 24px;
+  padding: var(--k-s-2) var(--k-s-3);
+  border-bottom: 1px solid var(--k-line);
+}
+.k-bcol-head b {
+  white-space: nowrap;
+  font-size: var(--k-t-xs);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--k-fg);
+}
+.k-bcol-n {
+  font-size: var(--k-t-sm);
+  color: var(--k-faint);
+  font-variant-numeric: tabular-nums;
+}
+.k-bcol-says {
+  flex: 1;
+  text-align: right;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--k-t-xs);
+  color: var(--k-faint);
+}
+.k-bcol-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-2);
+  padding: var(--k-s-2);
+  overflow-y: auto;
+  flex: 1;
+  min-height: 80px;
+}
+.k-bcol-empty {
+  margin: var(--k-s-1);
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-bcard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-1);
+  padding: var(--k-s-2) var(--k-s-3);
+  border: 1px solid var(--k-line-strong);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.k-bcard:hover {
+  background: var(--k-hover);
+}
+.k-bcard:focus-visible,
+[data-graph-slice]:focus-visible {
+  outline: 2px solid var(--r-focus);
+  outline-offset: 1px;
+}
+
+.k-bcard-current {
+  border-color: var(--k-accent-line);
+  box-shadow: 0 0 0 2px var(--k-sel);
+}
+.k-bcard-lifted {
+  opacity: 0.45;
+}
+.k-bcard-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  gap: var(--k-s-1) var(--k-s-2);
+}
+.k-bcard-meta > .k-actpill {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.k-bcard-tag {
+  border: 1px solid var(--k-line-strong);
+  border-radius: var(--k-r-pill);
+  padding: 0 var(--k-s-2);
+  background: none;
+  color: var(--k-muted);
+  font: inherit;
+  font-size: var(--k-t-xs);
+  flex: none;
+  cursor: pointer;
+}
+.k-bcard-tag:hover {
+  color: var(--k-fg);
+}
+.k-bcard-num {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+  color: var(--k-faint);
+  flex: none;
+}
+.k-bcard-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--k-t-md);
+  color: var(--k-fg);
+  line-height: 1.3;
+}
+/* (why a failed slice failed: two lines at most, so a card keeps its height) */
+.k-bcard-why {
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.k-bcol-head > .k-btn {
+  flex: none;
+  align-self: center;
+}

@@ -138,7 +138,8 @@ suite('The Board and the Roadmap canvas (the owner, 2026-11-27)', () => {
   });
 
   test('the Board\'s columns share the page\'s whole width: as many equal columns as there are, never a fixed count with an empty track', () => {
-    const css = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', '..', 'webview', 'app', 'kit', 'kit.css'), 'utf8');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const css = (require(path.join(path.resolve(__dirname, '..', '..', '..', '..', '..'), 'scripts', 'app-styles.cjs')) as { styleFiles(root: string): { kit: string[] } }).styleFiles(path.resolve(__dirname, '..', '..', '..', '..', '..')).kit.map((file) => fs.readFileSync(file, 'utf8')).join('\n');
     const board = /\n\.k-board \{([^}]*)\}/.exec(css)?.[1] ?? '';
     assert.match(board, /grid-auto-flow: column;\s*grid-auto-columns: minmax\(180px, 1fr\);/);
     assert.doesNotMatch(board, /grid-template-columns|repeat\(/);

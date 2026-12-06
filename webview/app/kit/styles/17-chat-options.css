@@ -1,0 +1,219 @@
+/* The chat's options, one panel above its chip: who and on what, the model, how hard it thinks */
+
+.who-label {
+  cursor: default;
+}
+.k-opts {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + var(--k-s-2));
+  z-index: 30;
+  width: 440px;
+  max-width: calc(100vw - 48px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: var(--k-s-3);
+  border: 1px solid var(--k-line-strong);
+  border-radius: var(--k-r-lg);
+  background: var(--k-raised);
+  box-shadow: 0 14px 36px color-mix(in srgb, var(--r-shadow, black) 55%, transparent);
+}
+.k-mpop {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + var(--k-s-2));
+  z-index: 30;
+  width: min(360px, calc(100vw - var(--k-s-5)));
+  max-height: min(520px, 72vh);
+  overflow-y: auto;
+  padding: var(--k-s-2);
+  border-radius: var(--k-r-lg);
+}
+.k-mp {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-2);
+  padding: var(--k-s-1);
+  min-width: 0;
+}
+.k-mp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.k-mp-lbl {
+  font-size: var(--k-t-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--k-faint);
+  margin-top: var(--k-s-1);
+}
+.k-mp .k-mrow {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: var(--k-s-2) 10px;
+  border: 0;
+  border-radius: var(--k-r-sm);
+  background: none;
+  color: var(--k-fg);
+  font: inherit;
+  font-size: var(--k-t-md);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+.k-mp .k-mrow:hover {
+  background: var(--k-hover);
+}
+.k-mp .k-mrow[aria-checked='true'] {
+  background: var(--accent-soft);
+}
+.k-mp .k-rad {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 1.5px solid var(--k-field-line);
+  flex: none;
+  box-sizing: border-box;
+}
+.k-mp .k-mrow[aria-checked='true'] > .k-rad {
+  border-width: 5px;
+  border-color: var(--accent);
+}
+.k-mp .k-mrow-t {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-mp .k-mrow-t b {
+  font-weight: 500;
+}
+.k-mp-trow {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-3);
+  padding: var(--k-s-2) 0;
+  border-top: 1px solid var(--k-line);
+  border-bottom: 1px solid var(--k-line);
+  min-width: 0;
+}
+.k-mp-tt {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.k-mp-tt b {
+  font-size: var(--k-t-md);
+  font-weight: 500;
+  color: var(--k-fg);
+}
+.k-mp-tt span {
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-mp-mem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.k-mp-mem .k-bar {
+  flex: 1;
+}
+.k-mp-pct {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+  color: var(--k-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.k-mp-explain {
+  margin: 0;
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+  line-height: 1.45;
+}
+.k-mp-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+}
+.k-opts-head {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  padding-bottom: var(--k-s-2);
+  border-bottom: 1px solid var(--k-line);
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-opts-head > b {
+  font-size: var(--k-t-md);
+  font-weight: 600;
+  color: var(--k-fg);
+}
+.k-opt {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+}
+.k-opt > .k-select,
+.k-opt > .k-select > .k-select-btn {
+  width: 100%;
+}
+.k-opt-name {
+  font-size: var(--k-t-row);
+  color: var(--k-muted);
+}
+.k-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--r-bg);
+  flex: none;
+}
+.k-seg.k-seg-full {
+  display: flex;
+  width: 100%;
+}
+.k-seg > button {
+  flex: 1 1 auto;
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--k-r-sm);
+  background: none;
+  color: var(--k-muted);
+  font: inherit;
+  font-size: var(--k-t-sm);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.k-seg.k-seg-full > button {
+  flex: 1 1 0;
+  text-align: center;
+  padding: 0 6px;
+}
+.k-seg > button:hover {
+  color: var(--k-fg);
+}
+.k-seg > button[aria-checked='true'],
+.k-seg > button[aria-pressed='true'] {
+  background: var(--k-raised);
+  color: var(--k-fg);
+  box-shadow: var(--r-lift-sm), var(--r-hi);
+}

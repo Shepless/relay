@@ -1,0 +1,386 @@
+/* SlideOver: a slice's or a milestone's page over the right of the Roadmap or the Board, which stay put behind it. */
+.k-scrim {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in srgb, var(--r-shadow, black) 50%, transparent);
+  z-index: 39;
+  animation: k-fade 0.15s ease;
+}
+.k-scrim-sheet {
+  z-index: 44;
+}
+@keyframes k-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes k-slup {
+  from {
+    transform: translateY(60px);
+    opacity: 0;
+  }
+}
+.k-slide {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(560px, 94%);
+  max-height: 100vh;
+  max-height: 100dvh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--r-bg);
+  border-left: 1px solid var(--k-line);
+  box-shadow: -20px 0 60px color-mix(in srgb, var(--r-shadow, black) 45%, transparent);
+  transform: translateX(105%);
+  transition: transform 0.18s ease-out;
+  z-index: 40;
+}
+.k-slide.k-sheet {
+  z-index: 45;
+}
+.k-slide-open {
+  transform: none;
+}
+.k-slide-grab {
+  display: none;
+}
+@media (max-width: 899px) {
+  .k-slide {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    height: 92%;
+    max-height: 92%;
+    border-left: 0;
+    border-top: 1px solid var(--k-line);
+    border-radius: var(--k-r-sheet);
+    box-shadow: 0 -20px 60px color-mix(in srgb, var(--r-shadow, black) 50%, transparent);
+    transform: translateY(60px);
+  }
+  .k-slide-open {
+    transform: none;
+  }
+  .k-slide.k-slide-auto {
+    height: auto;
+    max-height: 86%;
+  }
+  .k-slide-grab {
+    display: block;
+    width: 36px;
+    height: 4px;
+    border-radius: var(--k-r-xs);
+    background: var(--k-line-strong);
+    margin: var(--k-s-2) auto 0;
+    flex: none;
+  }
+  .k-slide-bar {
+    min-height: 48px;
+    height: auto;
+    padding-left: var(--k-s-4);
+    padding-block: var(--k-s-1);
+  }
+  .k-pagebar {
+    min-height: 48px;
+    height: auto;
+    padding-block: var(--k-s-1);
+  }
+  .k-pagebar:has(.k-pagebar-title > .k-chip) {
+    flex-wrap: wrap;
+  }
+  .k-pagebar:has(.k-pagebar-title > .k-chip) .k-pagebar-title {
+    min-width: 50%;
+  }
+  .k-pagebar .k-btn-icon,
+  .k-slide-bar .k-btn-icon {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .k-pagebar .k-seg {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .k-seg > button {
+    min-height: 44px;
+    padding: 0 var(--k-s-3);
+  }
+  .k-slide-body {
+    padding: 14px var(--k-s-4) 22px;
+  }
+  .k-slide-foot {
+    padding: 10px var(--k-s-4) max(14px, env(safe-area-inset-bottom));
+  }
+  .k-slide-foot-says {
+    flex: 1 1 100%;
+  }
+  .k-slide-foot > .k-grow {
+    display: none;
+  }
+  .k-slide-foot .k-btn,
+  .k-slide-foot .rb {
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.2;
+    min-height: 40px;
+    height: auto;
+    padding-block: var(--k-s-1);
+    justify-content: center;
+  }
+  .k-slide-foot .k-btn-icon {
+    flex: none;
+    width: 44px;
+  }
+}
+.sf-mobile .k-slide {
+  top: auto;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: auto;
+  height: 92%;
+  max-height: 92%;
+  border-left: 0;
+  border-top: 1px solid var(--k-line);
+  border-radius: var(--k-r-sheet);
+  box-shadow: 0 -20px 60px color-mix(in srgb, var(--r-shadow, black) 50%, transparent);
+  transform: translateY(60px);
+}
+.sf-mobile .k-slide-open {
+  transform: none;
+}
+.sf-mobile .k-slide.k-slide-auto {
+  height: auto;
+  max-height: 86%;
+}
+.sf-mobile .k-slide-grab {
+  display: block;
+  width: 36px;
+  height: 4px;
+  border-radius: var(--k-r-xs);
+  background: var(--k-line-strong);
+  margin: var(--k-s-2) auto 0;
+  flex: none;
+}
+.sf-mobile .k-slide-bar {
+  min-height: 48px;
+  height: auto;
+  padding-left: var(--k-s-4);
+  padding-block: var(--k-s-1);
+}
+.sf-mobile .k-pagebar {
+  min-height: 48px;
+  height: auto;
+  padding-block: var(--k-s-1);
+}
+.sf-mobile .k-pagebar:has(.k-pagebar-title > .k-chip) {
+  flex-wrap: wrap;
+}
+.sf-mobile .k-pagebar:has(.k-pagebar-title > .k-chip) .k-pagebar-title {
+  min-width: 50%;
+}
+.sf-mobile .k-pagebar .k-btn-icon,
+.sf-mobile .k-slide-bar .k-btn-icon {
+  min-width: 44px;
+  min-height: 44px;
+}
+.sf-mobile .k-pagebar .k-seg {
+  min-width: 0;
+  max-width: 100%;
+}
+.sf-mobile .k-seg > button {
+  min-height: 44px;
+  padding: 0 var(--k-s-3);
+}
+.sf-mobile .k-slide-body {
+  padding: 14px var(--k-s-4) 22px;
+}
+.sf-mobile .k-slide-foot {
+  padding: 10px var(--k-s-4) max(14px, env(safe-area-inset-bottom));
+}
+.sf-mobile .k-slide-foot-says {
+  flex: 1 1 100%;
+}
+.sf-mobile .k-slide-foot > .k-grow {
+  display: none;
+}
+.sf-mobile .k-slide-foot .k-btn,
+.sf-mobile .k-slide-foot .rb {
+  flex: 1 1 0;
+  min-width: 0;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.2;
+  min-height: 40px;
+  height: auto;
+  padding-block: var(--k-s-1);
+  justify-content: center;
+}
+.sf-mobile .k-slide-foot .k-btn-icon {
+  flex: none;
+  width: 44px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .k-slide,
+  .k-scrim,
+  .k-disc-ic {
+    transition: none;
+    animation: none;
+  }
+}
+.k-slide-bar {
+  border-bottom: 1px solid var(--k-line);
+}
+.k-slide-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: var(--k-s-4) var(--k-s-5) var(--k-s-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-3);
+}
+
+/* Action: what the owner has to do about something, by kind, in that kind's colour wherever it is shown (the owner,
+   2026-11-27; the kinds as they are since 2026-11-29): a question yellow, a usage limit that stopped work violet, a
+   milestone ready to release teal, a failure red. */
+.k-act-question {
+  --k-ac: var(--k-needs);
+}
+.k-act-limit {
+  --k-ac: var(--k-plan);
+}
+.k-act-release {
+  --k-ac: var(--k-approve);
+}
+.k-act-failed {
+  --k-ac: var(--k-bad);
+}
+.k-actpill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--k-s-2);
+  border-radius: var(--k-r-pill);
+  font-size: var(--k-t-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--k-ac);
+  background: color-mix(in srgb, var(--k-ac) 16%, transparent);
+}
+.k-bcard.k-act {
+  border-color: color-mix(in srgb, var(--k-ac) 60%, transparent);
+}
+.k-bcard-meta > .k-actpill:first-of-type {
+  margin-left: auto;
+}
+
+/* The Project page (the owner, 2026-11-29, mock-up docs/design/mockups/first-use-fixes.html, screens A): one slim
+   line on the project; then the conversation with the agent in charge, its message box at its foot, and beside it a
+   narrow column on where the project is (Needs you, Working now, Done, Milestones). It fills the middle. */
+.k-proj {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.k-proj-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--k-s-2) var(--k-s-3);
+  padding: var(--k-s-3) var(--k-s-5);
+  border-bottom: 1px solid var(--k-line);
+}
+.k-proj-head > h1 {
+  margin: 0;
+  font-size: var(--k-t-lg);
+  font-weight: 700;
+}
+
+.k-proj-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.k-conv {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+.k-conv-head {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  height: 48px;
+  padding: 0 var(--k-s-4);
+  border-bottom: 1px solid var(--k-line);
+  font-size: var(--k-t-md);
+  min-width: 0;
+}
+.k-conv-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--k-muted);
+  font-size: var(--k-t-sm);
+}
+.k-conv-note {
+  flex: none;
+  padding: 6px var(--k-s-4);
+  border-bottom: 1px solid var(--k-line);
+  background: var(--k-head);
+  color: var(--k-muted);
+  font-size: var(--k-t-sm);
+}
+.k-conv-note b {
+  color: var(--k-fg);
+  font-weight: 600;
+}
+.k-ctx-line {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 40px;
+  padding: 0 var(--k-s-3);
+  border: 0;
+  border-bottom: 1px solid var(--k-line);
+  background: none;
+  color: var(--k-muted);
+  font: inherit;
+  font-size: var(--k-t-row);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.k-ctx-line:hover {
+  background: var(--k-hover);
+  color: var(--k-fg);
+}
+.k-ctx-line b {
+  color: var(--k-needs);
+  font-weight: 600;
+}
+.k-ctx-sep {
+  color: var(--k-faint);
+}
+.k-ctx-chev {
+  width: 13px;
+  height: 13px;
+  color: var(--k-faint);
+  flex: none;
+}

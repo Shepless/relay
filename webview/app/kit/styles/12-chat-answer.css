@@ -1,0 +1,395 @@
+/* An answer being written: a soft caret at the end of its last line of text. It takes no room (its width is given
+   back), so nothing moves when it goes as the reply ends */
+.k-answer-live .md > p:last-child::after,
+.k-answer-live .md > :is(ul, ol):last-child > li:last-child::after {
+  content: '';
+  display: inline-block;
+  width: 0;
+  height: 1em;
+  margin-left: 1px;
+  margin-right: -3px;
+  border-left: 2px solid var(--k-work);
+  vertical-align: text-bottom;
+  animation: k-caret 1.1s ease-in-out infinite;
+}
+@keyframes k-caret {
+  50% {
+    opacity: 0.25;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .k-answer-live .md > p:last-child::after,
+  .k-answer-live .md > :is(ul, ol):last-child > li:last-child::after {
+    animation: none;
+  }
+}
+.k-answer .md > :first-child {
+  margin-top: 0;
+}
+.k-answer .md > :last-child {
+  margin-bottom: 0;
+}
+.k-answer h1,
+.k-answer h2,
+.k-answer h3,
+.k-answer h4 {
+  font-size: var(--k-t-read);
+  font-weight: 600;
+  margin: 16px 0 6px;
+}
+.k-answer hr {
+  display: none;
+}
+.k-answer table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: var(--k-t-row);
+}
+.k-answer th,
+.k-answer td {
+  border: 1px solid var(--k-line);
+  padding: 6px var(--k-s-2);
+  text-align: left;
+  vertical-align: top;
+}
+.k-answer th {
+  color: var(--k-muted);
+  background: var(--k-head);
+}
+.k-answer code {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-sm);
+  background: var(--k-code-bg);
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-code);
+  padding: 0 var(--k-s-1);
+}
+.k-fl,
+.k-answer a.k-fl {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-sm);
+  color: var(--accent);
+  text-decoration: none;
+  border-bottom: 1px dotted color-mix(in srgb, var(--accent) 50%, transparent);
+}
+.k-foot {
+  font-size: var(--k-t-sm);
+  color: var(--k-faint);
+}
+.k-edited ul {
+  list-style: none;
+  margin: 0;
+  padding: var(--k-s-1) 11px var(--k-s-2);
+  border-top: 1px solid var(--k-line);
+}
+.k-edited li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--k-s-2);
+  padding: 3px 0;
+  font-size: var(--k-t-sm);
+}
+.k-edited li a {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+  color: var(--k-fg);
+  text-decoration: none;
+}
+.k-edited li a:hover {
+  color: var(--accent);
+}
+.k-edited li span {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+  color: var(--k-done);
+}
+.k-helpers {
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  overflow: hidden;
+}
+.k-hh {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  padding: 6px 11px;
+  border-bottom: 1px solid var(--k-line);
+  background: var(--k-head);
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-hh-loop {
+  font-size: var(--k-t-row);
+  color: var(--k-fg);
+  text-decoration: none;
+  background: color-mix(in srgb, var(--k-work) 8%, transparent);
+}
+.k-hh-loop:hover {
+  background: color-mix(in srgb, var(--k-work) 14%, transparent);
+}
+.k-hh-loop > i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--k-work);
+}
+.k-helper {
+  display: grid;
+  grid-template-columns: 16px auto minmax(0, 1fr) auto;
+  gap: var(--k-s-2);
+  align-items: center;
+  padding: 7px 11px;
+  border-top: 1px solid var(--k-line);
+  font-size: var(--k-t-row);
+  color: var(--k-fg);
+  text-decoration: none;
+}
+.k-hh + .k-helper {
+  border-top: 0;
+}
+.k-helper:hover {
+  background: var(--k-hover);
+}
+.k-helper > i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--k-faint);
+}
+.k-helper > b {
+  font-weight: 600;
+}
+.k-helper > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--k-muted);
+}
+.k-helper > em {
+  font-style: normal;
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-helper-done > i {
+  background: var(--k-done);
+}
+.k-helper-done > em {
+  color: var(--k-done);
+}
+.k-helper-working > i {
+  background: var(--k-work);
+}
+.k-helper-working > em {
+  color: var(--k-work);
+}
+.k-helper-waiting > i {
+  background: var(--k-needs);
+}
+.k-helper-waiting > em {
+  color: var(--k-needs);
+}
+.k-helper-failed > i {
+  background: var(--k-bad);
+}
+.k-helper-failed > em {
+  color: var(--k-bad);
+}
+.k-ev {
+  --k-c: var(--k-faint);
+  display: flex;
+  align-items: baseline;
+  gap: var(--k-s-2);
+  padding: 6px 11px;
+  border: 1px solid color-mix(in srgb, var(--k-c) 35%, var(--k-line));
+  border-radius: var(--k-r-md);
+  background: color-mix(in srgb, var(--k-c) 7%, transparent);
+  font-size: var(--k-t-row);
+  color: var(--k-fg);
+  text-decoration: none;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+a.k-ev:hover {
+  border-color: color-mix(in srgb, var(--k-c) 70%, var(--k-line));
+}
+.k-ev i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--k-c);
+  transform: translateY(-1px);
+}
+.k-ev-done {
+  --k-c: var(--k-done);
+}
+.k-ev-bad {
+  --k-c: var(--k-bad);
+  border-left-width: 2px;
+  border-left-color: var(--k-bad);
+}
+.k-ev-quiet {
+  --k-c: var(--k-faint);
+  color: var(--k-muted);
+}
+details.k-ev {
+  display: block;
+}
+details.k-ev > summary {
+  list-style: none;
+  display: flex;
+  align-items: baseline;
+  gap: var(--k-s-2);
+  cursor: pointer;
+}
+details.k-ev pre {
+  margin: var(--k-s-2) 0 2px;
+  white-space: pre-wrap;
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+  color: var(--k-muted);
+}
+.k-ask {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-2);
+  padding: var(--k-s-3) 14px;
+  border: 1px solid var(--k-line);
+  border-left: 2px solid var(--k-needs);
+  border-radius: var(--k-r-md);
+  background: color-mix(in srgb, var(--k-needs) 4%, transparent);
+  min-width: 0;
+}
+.k-ask-head {
+  font-size: var(--k-t-xs);
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--k-needs);
+}
+.k-ask-q {
+  font-size: var(--k-t-read);
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--k-fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.k-ask-q .k-code {
+  font-weight: 400;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.k-ask-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.k-ask-opt {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px var(--k-s-3);
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+  color: var(--k-fg);
+  font: inherit;
+  font-size: var(--k-t-md);
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.k-ask-rad {
+  width: 15px;
+  height: 15px;
+  border-radius: var(--k-r-pill);
+  border: 1px solid var(--k-field-line);
+  justify-self: center;
+  flex: none;
+}
+.k-ask-opt[aria-checked='true'] .k-ask-rad,
+.k-ask-opt[aria-pressed='true'] .k-ask-rad {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 4px var(--accent);
+}
+.deck-dots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--k-s-1);
+  align-items: center;
+}
+.deck-dots button {
+  position: relative;
+  min-width: 24px;
+  min-height: 24px;
+  padding: var(--k-s-2) 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.deck-dots button::before {
+  content: '';
+  width: 22px;
+  height: 6px;
+  border-radius: var(--k-r-pill);
+  background: var(--k-quiet-soft);
+}
+.deck-dots button.done::before {
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.deck-dots button[aria-current='step']::before,
+.deck-dots button[aria-current='true']::before {
+  background: var(--accent);
+}
+@media (max-width: 899px) {
+  .deck-dots button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+.sf-mobile .deck-dots button {
+  min-width: 44px;
+  min-height: 44px;
+}
+.k-ask-opt:not(:has(> kbd)):not(:has(> span + span)) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.k-ask-opt:hover {
+  background: var(--k-hover);
+  border-color: var(--k-line-strong);
+}
+.k-ask-opt > kbd {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+  line-height: 18px;
+  text-align: center;
+  color: var(--k-faint);
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-code);
+}
+.k-ask-hint {
+  font-size: var(--k-t-sm);
+  color: var(--k-faint);
+}
+/* (what choosing an answer means, when the agent said: quietly under it) */
+.k-ask-opt > span > small {
+  display: block;
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}

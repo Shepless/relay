@@ -1,0 +1,331 @@
+/* The helpers pill in the conversation's head: a dot and "2 helpers"; its list is the card's helper rows in a pop */
+.k-hpill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-s-1);
+  padding: 2px var(--k-s-2);
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-pill);
+  background: none;
+  color: var(--k-muted);
+  font: inherit;
+  font-size: var(--k-t-sm);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.k-hpill:hover {
+  background: var(--k-hover);
+  color: var(--k-fg);
+}
+.k-hpill-work {
+  color: var(--k-fg);
+}
+.k-hpill-list {
+  right: 0;
+  left: auto;
+  width: 360px;
+  max-width: calc(100vw - var(--k-s-5));
+  padding: 0;
+  overflow: hidden;
+}
+.k-hpill-list > .k-helper:first-child {
+  border-top: 0;
+}
+/* (under the rows: the new ones folded into one line, "+N more in Earlier chats", and "Mark all seen") */
+.k-hpill-list > .k-menu-item {
+  border-top: 1px solid var(--k-line);
+  border-radius: 0;
+  font-size: var(--k-t-sm);
+}
+.k-hpill-list > .k-menu-item:first-child {
+  border-top: 0;
+}
+.k-hpill-list > .k-hpill-more {
+  color: var(--k-muted);
+  cursor: default;
+}
+.k-hpill-list > .k-hpill-more:hover {
+  background: none;
+}
+.k-conv > .rl-chat {
+  border-top: 0;
+}
+.k-side {
+  flex: none;
+  width: 296px;
+  box-sizing: border-box;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 14px 10px 20px;
+  border-left: 1px solid var(--k-line);
+  background: color-mix(in srgb, var(--r-rail) 40%, var(--r-bg));
+}
+.k-st-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.k-st-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0 var(--k-s-2) 6px;
+  font-size: var(--k-t-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--k-faint);
+}
+.k-st-n {
+  font-size: var(--k-t-xs);
+  font-weight: 500;
+  color: var(--k-faint);
+  letter-spacing: 0;
+  text-transform: none;
+  font-variant-numeric: tabular-nums;
+}
+.k-st-needs {
+  color: var(--k-needs);
+}
+.k-st-link {
+  margin-left: auto;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--k-muted);
+  font: inherit;
+  font-size: var(--k-t-xs);
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  cursor: pointer;
+}
+.k-st-link:hover {
+  color: var(--k-fg);
+}
+.k-st-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 34px;
+  padding: 0 var(--k-s-2);
+  border: 0;
+  border-radius: var(--k-r-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: var(--k-t-row);
+  width: 100%;
+  text-align: left;
+  min-width: 0;
+  cursor: pointer;
+}
+.k-st-row:hover {
+  background: var(--k-hover);
+}
+.k-st-acc {
+  width: 3px;
+  height: 16px;
+  border-radius: var(--k-r-xs);
+  flex: none;
+  background: var(--k-ac, var(--k-faint));
+}
+.k-st-t {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-st-t b {
+  font-weight: 500;
+  color: var(--k-faint);
+  margin-right: 5px;
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+}
+.k-st-ph {
+  font-size: var(--k-t-xs);
+  color: var(--k-work);
+  flex: none;
+}
+.k-st-chev {
+  width: 12px;
+  height: 12px;
+  color: var(--k-faint);
+  flex: none;
+}
+.k-st-pl {
+  position: absolute;
+  left: 26px;
+  right: var(--k-s-2);
+  bottom: 3px;
+  height: 2px;
+  border-radius: var(--k-r-xs);
+  background: var(--k-quiet-soft);
+  overflow: hidden;
+}
+.k-st-pl > i {
+  display: block;
+  height: 100%;
+  border-radius: var(--k-r-xs);
+  background: var(--k-work);
+}
+.k-st-more {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.k-st-more > .k-disc {
+  padding: 6px var(--k-s-2);
+  font-size: var(--k-t-sm);
+}
+.k-st-ms {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) 56px;
+  align-items: center;
+  gap: var(--k-s-2);
+  height: 30px;
+  padding: 0 var(--k-s-2);
+  border: 0;
+  border-radius: var(--k-r-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: var(--k-t-sm);
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+.k-st-ms:hover {
+  background: var(--k-hover);
+}
+.k-st-ms-id {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-xs);
+  color: var(--k-faint);
+}
+.k-st-ms-nm {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-st-ms .k-bar {
+  height: 4px;
+}
+.k-st-quiet {
+  padding: var(--k-s-2);
+  margin: 0;
+  font-size: var(--k-t-sm);
+  color: var(--k-faint);
+}
+/* (in the narrow column a card takes the width) */
+.k-side .k-acards {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* (mobile Lead keeps conversation as the sole vertical scroller with context strip collapsed into the 40px sheet trigger) */
+.k-proj-narrow {
+  overflow: hidden;
+}
+.k-proj-narrow > .k-proj-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.k-proj-narrow .k-conv {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+.k-proj-narrow .k-conv-head {
+  height: 44px;
+  padding: 0 var(--k-s-3);
+}
+.k-proj-narrow .k-conv-sub {
+  display: none;
+}
+.k-proj-narrow .k-side {
+  display: none;
+}
+
+/* Where a chat's agent was started fresh: one quiet line of Relay's across the thread, a rule either side */
+.k-fresh {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-3);
+}
+.k-fresh::before,
+.k-fresh::after {
+  content: '';
+  flex: 1;
+  min-width: 12px;
+  height: 1px;
+  background: var(--k-line);
+}
+.k-fresh > .k-in {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+/* An agent's memory, in the message box's own row after who answers: a small bar and its words; plain until it fills */
+.k-mem {
+  flex: none;
+  margin-left: var(--k-s-2);
+  cursor: default;
+}
+.k-mem > .k-bar {
+  flex: none;
+  width: 44px;
+}
+.k-mem > .k-bar:not(.k-bar-needs):not(.k-bar-bad) > i {
+  background: var(--k-faint);
+}
+.k-mem-warn {
+  color: var(--k-fg);
+}
+
+/* A note from Relay in a conversation: quiet, Relay's accent down its left; who and when, what it says, its buttons */
+.k-note {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-2);
+  padding: var(--k-s-2) var(--k-s-3);
+  border: 1px solid var(--k-line);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--k-r-md);
+  background: var(--k-head);
+  font-size: var(--k-t-row);
+  color: var(--k-fg);
+}
+.k-note > p {
+  margin: 0;
+  line-height: 1.5;
+}
+.k-note-head {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-note-head > i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.k-note-head > b {
+  font-weight: 600;
+  color: var(--k-fg);
+}
+.k-note-do {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--k-s-2);
+}

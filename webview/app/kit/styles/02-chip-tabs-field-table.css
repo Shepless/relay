@@ -1,0 +1,394 @@
+/* Chip: how something stands, as one coloured word. The only badge there is. */
+.k-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-s-1);
+  padding: 1px var(--k-s-2);
+  border-radius: var(--k-r-sm);
+  font-size: var(--k-t-xs);
+  font-weight: 700;
+  white-space: nowrap;
+  background: var(--k-quiet-soft);
+  color: var(--k-muted);
+}
+/* (Relay's own colour: a plain fact that is not a state, such as a revision's number. A state's colour wins over it.) */
+/* The size of a slice's check (CheckBadge): outlined, so it is never read as how the slice stands; a bar a step */
+.k-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-s-1);
+  padding: 0 var(--k-s-2);
+  border: 1px solid var(--k-line-strong);
+  border-radius: var(--k-r-pill);
+  font-size: var(--k-t-xs);
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  color: var(--k-fg);
+  flex: none;
+}
+.k-check-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 1px;
+  height: 9px;
+}
+.k-check-bars > i {
+  width: 2px;
+  background: var(--k-line-strong);
+}
+.k-check-bars > i:nth-child(1) { height: 3px; }
+.k-check-bars > i:nth-child(2) { height: 5px; }
+.k-check-bars > i:nth-child(3) { height: 7px; }
+.k-check-bars > i:nth-child(4) { height: 9px; }
+.k-check-bars > i.on {
+  background: currentColor;
+}
+.k-chip-accent {
+  background: var(--k-sel);
+  color: var(--k-fg);
+}
+.k-chip-lg {
+  padding: var(--k-s-1) var(--k-s-3);
+  font-size: var(--k-t-sm);
+}
+.k-chip-needs {
+  background: var(--k-needs-soft);
+  color: var(--k-needs);
+}
+.k-chip-work {
+  background: var(--k-work-soft);
+  color: var(--k-work);
+}
+.k-chip-done {
+  background: var(--k-done-soft);
+  color: var(--k-done);
+}
+.k-chip-bad {
+  background: var(--k-bad-soft);
+  color: var(--k-bad);
+}
+.k-chip-release {
+  background: color-mix(in srgb, var(--k-approve) 16%, transparent);
+  color: var(--k-approve);
+}
+
+/* Mark: how something stands, as a small round sign. Spinner: work under way. */
+.k-mark {
+  width: 11px;
+  height: 11px;
+  border-radius: var(--k-r-pill);
+  flex: none;
+  display: inline-block;
+}
+.k-mark-needs {
+  background: var(--k-needs);
+}
+.k-mark-work {
+  box-shadow: inset 0 0 0 2px var(--k-work);
+}
+.k-mark-done {
+  background: var(--k-done);
+}
+.k-mark-bad {
+  background: var(--k-bad);
+}
+.k-mark-next {
+  box-shadow: inset 0 0 0 2px var(--k-muted);
+}
+.k-spin {
+  width: 10px;
+  height: 10px;
+  border-radius: var(--k-r-pill);
+  border: 1.5px solid var(--k-work);
+  border-right-color: transparent;
+  display: inline-block;
+  flex: none;
+  animation: k-turn 0.9s linear infinite;
+}
+@keyframes k-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .k-spin {
+    animation: none;
+  }
+}
+
+/* Tabs: the views of one thing. */
+/* (underlined, the approved design: the views of one thing, on one rule, the one shown marked in the accent) */
+.k-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  gap: var(--k-s-1);
+  /* the rule is inside the scroll box, so scrolling cannot clip the active tab's underline */
+  box-shadow: inset 0 -1px 0 var(--k-line);
+}
+.k-tabs::-webkit-scrollbar {
+  display: none;
+}
+.k-tab {
+  flex: none;
+  white-space: nowrap;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--k-muted);
+  font: inherit;
+  font-size: var(--k-t-md);
+  padding: var(--k-s-2) var(--k-s-3);
+  cursor: pointer;
+}
+.k-tab:hover {
+  color: var(--k-fg);
+}
+.k-tab[aria-selected='true'] {
+  color: var(--k-fg);
+  font-weight: 500;
+  border-bottom-color: var(--accent);
+}
+.k-tab-n {
+  margin-left: var(--k-s-1);
+  color: var(--k-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Label: the quiet heading over a run of things. Something may sit at its right. */
+.k-label {
+  display: flex;
+  align-items: baseline;
+  gap: var(--k-s-2);
+  font-size: var(--k-t-xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--k-muted);
+}
+.k-label > :first-child {
+  flex: 1;
+}
+.k-label > :not(:first-child) {
+  letter-spacing: 0;
+  text-transform: none;
+  font-weight: 500;
+}
+
+/* Field: a setting or a choice, with its name and a line of help. */
+.k-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-1);
+  min-width: 0;
+}
+.k-field-inline {
+  flex: 1 1 0;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--k-s-2);
+}
+.k-field-name {
+  font-size: var(--k-t-sm);
+  font-weight: 600;
+  color: var(--k-muted);
+  white-space: nowrap;
+}
+.k-field-help {
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-input {
+  font: inherit;
+  font-size: var(--k-t-md);
+  color: var(--r-field-fg, var(--k-fg));
+  background: var(--r-field, var(--k-card));
+  border: 1px solid var(--k-line-strong);
+  border-radius: var(--k-r-sm);
+  padding: var(--k-s-1) var(--k-s-2);
+  min-height: 30px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.k-input:focus-visible {
+  outline: 2px solid var(--r-focus);
+  outline-offset: 1px;
+}
+/* (one of a few choices, each with what it means) */
+.k-choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px var(--k-s-3);
+  align-items: start;
+  padding: var(--k-s-3);
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-card);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  width: 100%;
+  cursor: pointer;
+}
+.k-choice[aria-checked='true'] {
+  border-color: var(--k-accent-line);
+  background: var(--k-sel);
+}
+.k-choice-dot {
+  width: 12px;
+  height: 12px;
+  margin-top: 3px;
+  border-radius: var(--k-r-pill);
+  box-shadow: inset 0 0 0 1.5px var(--k-muted);
+}
+.k-choice[aria-checked='true'] .k-choice-dot {
+  box-shadow: inset 0 0 0 4px var(--accent);
+}
+.k-choice b {
+  font-size: var(--k-t-md);
+}
+.k-choice span:last-child {
+  grid-column: 2;
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+
+/* Fold: detail kept out of the way inside a page. The chevron is on the left, as on a panel. */
+.k-fold {
+  border-top: 1px solid var(--k-line);
+  padding-top: var(--k-s-2);
+}
+.k-fold > summary {
+  cursor: pointer;
+  display: flex;
+  align-items: baseline;
+  gap: var(--k-s-2);
+  list-style: none;
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+.k-fold > summary::-webkit-details-marker {
+  display: none;
+}
+.k-fold > summary::before {
+  content: '\eab6';
+  font-family: codicon;
+  font-size: var(--k-t-sm);
+  align-self: center;
+  flex: none;
+}
+.k-fold[open] > summary::before {
+  content: '\eab4';
+}
+.k-fold > summary b {
+  color: var(--k-fg);
+}
+.k-fold[open] > summary {
+  margin-bottom: var(--k-s-2);
+}
+
+/* Empty: there is nothing here, said in a line. Hint: small print under something. */
+.k-empty,
+.k-hint {
+  margin: 0;
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+
+/* Table: things with the same few facts each. Facts: a name and its value, down a page. */
+.k-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--k-t-md);
+}
+.k-table th {
+  text-align: left;
+  font-size: var(--k-t-xs);
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--k-muted);
+  padding: var(--k-s-2) var(--k-s-3);
+  background: var(--k-head);
+  border-bottom: 1px solid var(--k-line);
+}
+.k-table td {
+  padding: var(--k-s-2) var(--k-s-3);
+  border-bottom: 1px solid var(--k-line);
+  vertical-align: middle;
+}
+.k-table tr:last-child td {
+  border-bottom: 0;
+}
+.k-table .k-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.k-table-wrap {
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-card);
+  overflow-x: auto;
+}
+.k-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--k-s-1) var(--k-s-4);
+  margin: 0;
+  font-size: var(--k-t-md);
+}
+.k-facts dt {
+  color: var(--k-muted);
+}
+.k-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.k-facts .k-code,
+.k-kv .k-code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Bar: how far something is. */
+.k-bar {
+  display: block;
+  height: 4px;
+  border-radius: var(--k-r-pill);
+  background: var(--k-line);
+  overflow: hidden;
+  flex: 1 1 auto;
+  min-width: 36px;
+}
+.k-bar > i {
+  display: block;
+  height: 100%;
+  background: var(--k-done);
+}
+.k-bar-bad > i {
+  background: var(--k-bad);
+}
+.k-bar-needs > i {
+  background: var(--k-needs);
+}
+.k-bar-work > i {
+  background: var(--k-work);
+}
+.k-bar-quiet > i {
+  background: var(--k-faint);
+}
+.k-mp-mem .k-bar:not(.k-bar-needs):not(.k-bar-bad) > i {
+  background: var(--accent);
+}
+.k-meter {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+  font-variant-numeric: tabular-nums;
+}

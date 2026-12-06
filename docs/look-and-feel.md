@@ -364,7 +364,7 @@ There is no "Remove" at the foot of the project menu: the owner turned that down
 
 ## The pieces
 
-All are exported from `webview/app/kit`. Their one look is in `webview/app/kit/kit.css`.
+All are exported from `webview/app/kit`. Their one look is in `webview/app/kit/kit.css` (the tokens) and the numbered parts in `webview/app/kit/styles/` (the pieces' rules), joined in the order `scripts/app-styles.cjs` gives.
 
 | Piece | What it is for |
 | --- | --- |

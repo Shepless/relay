@@ -1,0 +1,352 @@
+/* The foot of a reply, one line that never wraps (C): the links Relay adds from what the reply's Relay calls
+   touched, "Nothing changed", and "Copy reply" at its end */
+.c-foot {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--k-s-2);
+  min-width: 0;
+  margin-top: var(--k-s-2);
+}
+.c-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.c-chip {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 4px 10px;
+  white-space: nowrap;
+  text-decoration: none;
+  color: var(--k-fg);
+  font-size: var(--k-t-sm);
+  cursor: pointer;
+}
+.c-chip > span:first-of-type {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+.c-chip:hover {
+  border-color: var(--k-c);
+}
+.c-chip:focus-visible {
+  outline: 2px solid var(--k-accent-line);
+  outline-offset: 1px;
+}
+.c-work {
+  --k-c: var(--k-work);
+}
+.c-done {
+  --k-c: var(--k-done);
+}
+.c-needs {
+  --k-c: var(--k-needs);
+}
+.c-bad {
+  --k-c: var(--k-bad);
+}
+.c-quiet,
+.c-go,
+.c-more {
+  --k-c: var(--k-faint);
+}
+.c-st {
+  color: var(--k-muted);
+  flex: none;
+}
+.c-arrow {
+  color: var(--k-faint);
+  flex: none;
+}
+.c-more {
+  flex: none;
+  color: var(--k-muted);
+  cursor: default;
+}
+.c-foot > .k-foot {
+  flex: none;
+  white-space: nowrap;
+}
+.c-copy {
+  opacity: 0.45;
+}
+.c-copy:hover,
+.c-copy:focus-visible {
+  opacity: 1;
+}
+
+/* The owner's message while it waits to be sent: not filled, a dashed edge, muted words; its foot says what it waits
+   for, with Edit and Cancel on the same line. Sent, it is the usual bubble in place: the same padding and border
+   width, and a foot of the same height */
+.k-you-queued {
+  background: transparent;
+  border: 1px dashed var(--k-line);
+  box-shadow: none;
+  color: var(--k-muted);
+}
+.k-you-wait {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--k-s-1);
+  white-space: nowrap;
+}
+.k-you-wait .codicon {
+  font-size: var(--k-t-xs);
+}
+.k-you-wait .k-btn {
+  height: auto;
+  min-height: 0;
+  padding: 0 var(--k-s-1);
+  font-size: var(--k-t-xs);
+  line-height: inherit;
+}
+
+/* A large thing linked from a chat (a slice, a milestone, a release, a run), compact (the owner, 2026-11-30; what it
+   shows folded is decided in kit/Detail.tsx, ChatCard): one header line that opens its detail in the drawer, its
+   live steps beside it when they fit, else under it, and one quiet line that unfolds the rest in place */
+.k-ccard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-2);
+  min-width: 0;
+  padding: 10px var(--k-s-3);
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: color-mix(in srgb, var(--k-fg) 2.5%, transparent);
+}
+.k-ccard:hover {
+  border-color: var(--k-line-strong);
+}
+
+/* ===== Adding a project (docs/design/mockups/add-project.html) ===== */
+.add-centre {
+  gap: var(--k-s-4);
+}
+.add-path {
+  font-family: var(--k-mono);
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+}
+/* What Relay found: one row per thing, its word, a plain sentence, and a control only where one is needed */
+.add-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-raised);
+}
+.add-item {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr) auto;
+  gap: 3px 14px;
+  align-items: start;
+  padding: 11px 14px;
+}
+.add-item + .add-item {
+  border-top: 1px solid var(--k-line);
+}
+.add-item > .k-chip {
+  justify-self: start;
+  margin-top: 1px;
+}
+.add-what {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.add-what > b {
+  font-weight: 600;
+}
+.add-what p {
+  margin: 0;
+  color: var(--k-muted);
+  max-width: 86ch;
+}
+.add-what p b {
+  color: var(--k-fg);
+  font-weight: 600;
+}
+.add-do {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.add-what .add-why {
+  color: var(--k-needs);
+}
+
+.k-ccard-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--k-s-2) var(--k-s-3);
+  min-width: 0;
+}
+.k-ccard-head {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--k-fg);
+  font: inherit;
+  font-size: var(--k-t-row);
+  text-align: left;
+  cursor: pointer;
+}
+.k-ccard-head > .k-chip {
+  flex: none;
+}
+.k-ccard-where {
+  flex: none;
+  color: var(--k-muted);
+  font-size: var(--k-t-sm);
+  white-space: nowrap;
+}
+.k-ccard-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.k-ccard-head:hover .k-ccard-title {
+  color: var(--accent);
+}
+.k-ccard-strip {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.k-ccard-strip .rl-steps {
+  margin: 0;
+  padding: 2px var(--k-s-2);
+}
+.k-ccard-fold {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-s-1);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--k-muted);
+  font: inherit;
+  font-size: var(--k-t-sm);
+  cursor: pointer;
+}
+.k-ccard-fold:hover {
+  color: var(--k-fg);
+}
+.k-ccard-chev {
+  display: inline-block;
+  transition: transform 0.12s;
+}
+.k-ccard-fold[aria-expanded='true'] .k-ccard-chev {
+  transform: rotate(90deg);
+}
+.k-ccard-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-2);
+  min-width: 0;
+}
+.k-ccard-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.k-ccard-row > button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 7px minmax(0, 1fr) auto;
+  gap: var(--k-s-2);
+  align-items: baseline;
+  padding: 3px 0;
+  border: 0;
+  background: none;
+  color: var(--k-fg);
+  font: inherit;
+  font-size: var(--k-t-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.k-ccard-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-ccard-row-whole .k-ccard-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.k-ccard-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--k-faint);
+  transform: translateY(-1px);
+}
+.k-ccard-word {
+  color: var(--k-muted);
+  white-space: nowrap;
+}
+.k-ccard-dot.k-ccard-done {
+  background: var(--k-done);
+}
+.k-ccard-dot.k-ccard-work {
+  background: var(--k-work);
+}
+.k-ccard-dot.k-ccard-needs {
+  background: var(--k-needs);
+}
+.k-ccard-dot.k-ccard-bad {
+  background: var(--k-bad);
+}
+.k-ccard-word.k-ccard-done {
+  color: var(--k-done);
+}
+.k-ccard-word.k-ccard-bad {
+  color: var(--k-bad);
+}
+
+.add-seg {
+  display: inline-flex;
+  border: 1px solid var(--k-line-strong);
+  border-radius: var(--k-r-sm);
+  overflow: hidden;
+}
+.add-seg button {
+  font: inherit;
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+  background: none;
+  border: 0;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+.add-seg button + button {
+  border-left: 1px solid var(--k-line-strong);
+}
+.add-seg button[aria-pressed='true'] {
+  background: var(--k-sel);
+  color: var(--k-fg);
+  font-weight: 600;
+}

@@ -1,0 +1,324 @@
+/* Panel: a group that opens and closes. A quiet heading as its top edge, chevron on the left, rows inside. */
+.k-panel {
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-card);
+  overflow: hidden;
+  flex: none;
+}
+.k-ph {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--k-s-2);
+  padding: 0 var(--k-s-3);
+  min-height: 34px;
+  background: var(--k-head);
+}
+.k-panel[data-open='true'] > .k-ph {
+  border-bottom: 1px solid var(--k-line);
+}
+.k-ph-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--k-s-2);
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  padding: var(--k-s-2) 0;
+  text-align: left;
+  min-width: 0;
+  cursor: pointer;
+}
+.k-ph-toggle:not(.k-ph-whole) {
+  flex: none;
+}
+.k-ph-whole {
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 0 var(--k-s-2);
+}
+.k-chev {
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+  flex: none;
+  align-self: center;
+}
+.k-ph-toggle:hover .k-chev,
+.k-ph-toggle:hover .k-ph-title {
+  color: var(--k-fg);
+}
+.k-ph-title {
+  flex: 1 1 84px;
+  min-width: 0;
+  font-size: var(--k-t-xs);
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--k-muted);
+  overflow-wrap: break-word;
+  text-align: left;
+}
+.k-ph-link {
+  border: 0;
+  background: none;
+  font-family: inherit;
+  padding: var(--k-s-2) 0;
+  cursor: pointer;
+}
+.k-ph-link:hover,
+.k-ph-link[aria-current='true'] {
+  color: var(--k-fg);
+}
+/* (a thing's own name as a panel's title: it reads as a name, with how far it is under it) */
+.k-ph-main {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-1);
+  padding: var(--k-s-2) 0;
+}
+.k-ph-name {
+  flex: none;
+  padding: 0;
+  font-size: var(--k-t-md);
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--k-fg);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.k-ph-name:hover {
+  text-decoration: underline;
+}
+.k-ph-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--k-s-2);
+}
+.k-ph-meta .k-ph-hint {
+  margin-left: 0;
+  line-height: inherit;
+}
+.k-ph-meta .k-bar {
+  flex: 0 0 72px;
+}
+.k-ph-hint {
+  flex: none;
+  max-width: 100%;
+  margin-left: auto;
+  line-height: 24px;
+  font-size: var(--k-t-sm);
+  font-weight: 500;
+  color: var(--k-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.k-ph .k-bar {
+  flex: 0 0 40px;
+}
+.k-ph .k-mark {
+  width: 11px;
+  height: 11px;
+}
+/* (what is inside a panel is rows of it, not cards of their own) */
+.k-pb > .rl-item,
+.k-pb > .k-row {
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+.k-pb > * + .rl-item,
+.k-pb > * + .k-row {
+  border-top: 1px solid var(--k-line);
+}
+.k-pb > .rl-item:hover,
+.k-pb > .k-row:hover {
+  background: var(--k-sel);
+}
+.k-pb > .rl-item[aria-current='true'],
+.k-pb > .k-row[aria-current='true'] {
+  background: var(--k-sel);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.k-pb > .k-empty {
+  padding: var(--k-s-2) var(--k-s-3);
+}
+
+/* A plain group, in a list pane: no box; a quiet heading with what is inside on its right, and its rows straight on the base, each lifting when picked. */
+.k-panel-plain {
+  border: 0;
+  background: none;
+  overflow: visible;
+}
+.k-panel-plain > .k-ph {
+  background: none;
+  min-height: 30px;
+  padding: 0 var(--k-s-2);
+}
+.k-panel-plain[data-open='true'] > .k-ph {
+  border-bottom: 0;
+}
+.k-panel-plain .k-ph-hint {
+  font-weight: 400;
+  font-size: var(--k-t-xs);
+  color: var(--k-faint);
+}
+.k-panel-plain > .k-pb > * + .rl-item,
+.k-panel-plain > .k-pb > * + .k-row {
+  border-top: 0;
+}
+.k-panel-plain > .k-pb > .rl-item,
+.k-panel-plain > .k-pb > .k-row {
+  border-radius: var(--k-r-md);
+  margin: 1px 0;
+}
+.k-panel-plain > .k-pb > .rl-item:hover,
+.k-panel-plain > .k-pb > .k-row:hover {
+  background: var(--k-hover);
+}
+.k-panel-plain > .k-pb > .rl-item[aria-current='true'],
+.k-panel-plain > .k-pb > .k-row[aria-current='true'] {
+  background: var(--k-raised);
+  box-shadow: none;
+}
+.k-panel-plain > .k-pb > .k-empty {
+  padding: var(--k-s-1) var(--k-s-3) var(--k-s-2) 30px;
+  color: var(--k-faint);
+  font-size: var(--k-t-sm);
+}
+
+/* Box: one thing set apart. Plain, waiting on the owner, or a problem. */
+.k-box {
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-card);
+  padding: var(--k-s-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--k-s-3);
+  min-width: 0;
+}
+.k-box-needs {
+  border-color: var(--k-line);
+  border-left: var(--k-r-xs) solid var(--k-needs);
+  background: color-mix(in srgb, var(--k-needs) 6%, var(--k-raised));
+}
+.k-box-release {
+  border-color: var(--k-line);
+  border-left: var(--k-r-xs) solid var(--k-approve);
+  background: color-mix(in srgb, var(--k-approve) 6%, var(--k-raised));
+}
+.k-box-bad {
+  border-color: var(--k-line);
+  border-left: var(--k-r-xs) solid var(--k-bad);
+  background: color-mix(in srgb, var(--k-bad) 6%, var(--k-raised));
+}
+.k-box-tight {
+  padding: var(--k-s-3);
+  gap: var(--k-s-2);
+}
+.k-box > h3 {
+  margin: 0;
+  font-size: var(--k-t-lg);
+  font-weight: 600;
+  text-wrap: balance;
+}
+.k-box > p {
+  margin: 0;
+}
+
+/* Row: one thing in a list. A tile, its name, how it stands, when, and a line under it. */
+.k-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px var(--k-s-3);
+  align-items: center;
+  padding: var(--k-s-2) var(--k-s-3);
+  border: 1px solid var(--k-line);
+  border-radius: var(--k-r-md);
+  background: var(--k-card);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  width: 100%;
+}
+button.k-row {
+  cursor: pointer;
+}
+.k-row:hover {
+  border-color: var(--k-line-strong);
+}
+.k-row[aria-current='true'] {
+  border-color: var(--k-accent-line);
+  background: var(--k-sel);
+}
+.k-row-title {
+  font-weight: 600;
+  font-size: var(--k-t-md);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-row-when {
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+  white-space: nowrap;
+}
+.k-row-sub {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--k-s-1) var(--k-s-2);
+  font-size: var(--k-t-sm);
+  color: var(--k-muted);
+  min-width: 0;
+}
+.k-row-end {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+  align-self: center;
+}
+
+/* Tile: the square that names a thing (a slice's number, an agent's initial, a milestone's letters). */
+.k-tile {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--k-r-sm);
+  background: var(--k-quiet-soft);
+  font-size: var(--k-t-xs);
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.k-tile-round {
+  border-radius: var(--k-r-pill);
+}
+.k-tile-big {
+  width: 44px;
+  height: 44px;
+  font-size: var(--k-t-md);
+  border-radius: var(--k-r-md);
+}
+.k-tile-done {
+  background: var(--k-done-soft);
+  color: var(--k-done);
+}
+.k-tile-bad {
+  background: var(--k-bad-soft);
+  color: var(--k-bad);
+}
+.k-tile-needs {
+  background: var(--k-needs-soft);
+  color: var(--k-needs);
+}

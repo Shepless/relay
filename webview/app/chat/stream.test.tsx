@@ -20,7 +20,8 @@ const actions: ItemActions = { cwd: '/work/tiktok', openLink: () => undefined, o
 const step = (one: Item) => String(one.payload.title ?? '');
 
 /** The app's stylesheet for the chat, with its comments taken out. */
-const css = fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', '..', 'webview', 'app', 'kit', 'kit.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const css = (require(path.join(path.resolve(__dirname, '..', '..', '..', '..', '..'), 'scripts', 'app-styles.cjs')) as { styleFiles(root: string): { kit: string[] } }).styleFiles(path.resolve(__dirname, '..', '..', '..', '..', '..')).kit.map((file) => fs.readFileSync(file, 'utf8')).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
 /** The declarations of every rule whose selector list names `selector` exactly. */
 const rulesOf = (selector: string): string =>
   [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]

@@ -378,7 +378,8 @@ suite('Spatial Focus kit primitives, responsive desktop/mobile frame, and Esc la
     const root = path.resolve(__dirname, '..', '..', '..', '..', '..');
     const read = (file: string) => fs.readFileSync(path.join(root, 'webview', 'app', file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
     const rule = (css: string, selector: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find((m) => m[1].split(',').map((one) => one.trim()).includes(selector))?.[2] ?? '';
-    const kit = read('kit/kit.css');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const kit = (require(path.join(root, 'scripts', 'app-styles.cjs')) as { styleFiles(root: string): { kit: string[] } }).styleFiles(root).kit.map((file) => fs.readFileSync(file, 'utf8')).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
     const app = read('app.css');
     assert.match(rule(kit, '.deck-dots'), /display: flex;/);
     assert.match(rule(kit, '.stepline'), /display: flex;[\s\S]*flex-wrap: wrap;/);
