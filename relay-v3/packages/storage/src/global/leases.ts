@@ -1,0 +1,66 @@
+import type { SqlConnection } from '../migrations/runner';
+import type { IdRow } from './write';
+
+/** A request for one slot of `scope`, which holds at most `capacity` live leases across the host. */
+interface LeaseRequest {
+  readonly scope: string;
+  /** Who holds the slot, unique within its scope (an engine, a dispatch). */
+  readonly holder: string;
+  readonly projectId: string;
+  readonly capacity: number;
+  /** How long the lease lives unless acquired again; a holder that stops renewing loses its slot. */
+  readonly ttlMs: number;
+}
+
+/**
+ * The `concurrency_leases` table: host-wide caps on concurrent work. Each acquire, renewal and release runs in one
+ * `BEGIN IMMEDIATE` transaction, so two callers can never both take the last slot. Expiry is by the store's clock:
+ * a lease past `expires_at` holds nothing and is cleared by the next acquire in its scope.
+ */
+export class Leases {
+  constructor(
+    private readonly conn: SqlConnection,
+    private readonly now: () => number,
+  ) {}
+
+  /** Takes a slot, or renews the one `holder` already has; false when the scope is at capacity. */
+  acquire(request: LeaseRequest): boolean {
+    const { scope, holder, projectId, capacity, ttlMs } = request;
+    if (!(ttlMs > 0)) throw new RangeError(`A lease must live for some time; ttlMs was ${ttlMs}`);
+    return this.conn.transaction(() => {
+      const now = this.now();
+      this.clearExpired(scope, now);
+      const renewed = this.conn
+        .prepare('UPDATE concurrency_leases SET expires_at = ? WHERE scope = ? AND holder = ? RETURNING id')
+        .get(now + ttlMs, scope, holder) as IdRow | undefined;
+      if (renewed) {
+        this.conn.changed('concurrency_leases', renewed.id);
+        return true;
+      }
+      const { live } = this.conn.prepare('SELECT count(*) AS live FROM concurrency_leases WHERE scope = ?').get(scope) as { live: number };
+      if (live >= capacity) return false;
+      const taken = this.conn
+        .prepare('INSERT INTO concurrency_leases (scope, holder, project_id, acquired_at, expires_at) VALUES (?, ?, ?, ?, ?) RETURNING id')
+        .get(scope, holder, projectId, now, now + ttlMs) as IdRow;
+      this.conn.changed('concurrency_leases', taken.id);
+      return true;
+    });
+  }
+
+  /** Gives the slot back; true when `holder` had a live one (a lapsed lease held nothing to give back). */
+  release(scope: string, holder: string): boolean {
+    return this.conn.transaction(() => {
+      this.clearExpired(scope, this.now());
+      const released = this.conn.prepare('DELETE FROM concurrency_leases WHERE scope = ? AND holder = ? RETURNING id').get(scope, holder) as
+        | IdRow
+        | undefined;
+      if (released) this.conn.changed('concurrency_leases', released.id);
+      return released !== undefined;
+    });
+  }
+
+  private clearExpired(scope: string, now: number): void {
+    const expired = this.conn.prepare('DELETE FROM concurrency_leases WHERE scope = ? AND expires_at <= ? RETURNING id').all(scope, now) as IdRow[];
+    for (const { id } of expired) this.conn.changed('concurrency_leases', id);
+  }
+}

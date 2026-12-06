@@ -1,0 +1,48 @@
+import { openConnection } from '../core/connection';
+import { GLOBAL_MIGRATIONS } from '../migrations/global';
+import { migrate, type SqlConnection } from '../migrations/runner';
+import { Agents } from './agents';
+import { Leases } from './leases';
+import { Previews } from './previews';
+import { Projects } from './projects';
+import { PushSubscriptions } from './push-subscriptions';
+import { SettingsStore } from './settings';
+import { UsageLimits } from './usage-limits';
+
+/** `global.db`, the host-wide control plane `relay-server` alone owns: one typed part per table. */
+export class GlobalStore {
+  readonly projects: Projects;
+  readonly previews: Previews;
+  readonly agents: Agents;
+  readonly usageLimits: UsageLimits;
+  readonly pushSubscriptions: PushSubscriptions;
+  readonly settings: SettingsStore;
+  readonly leases: Leases;
+
+  /** `now` is the clock for stored times and lease expiry, in epoch milliseconds. */
+  constructor(conn: SqlConnection, now: () => number = Date.now) {
+    this.projects = new Projects(conn, now);
+    this.previews = new Previews(conn);
+    this.agents = new Agents(conn, now);
+    this.usageLimits = new UsageLimits(conn, now);
+    this.pushSubscriptions = new PushSubscriptions(conn, now);
+    this.settings = new SettingsStore(conn);
+    this.leases = new Leases(conn, now);
+  }
+}
+
+/**
+ * Opens `global.db` at `path`, brings it up to the newest migration and wraps it in a {@link GlobalStore}.
+ * Returns the connection beside the store: its owner listens on `conn.onChange`, runs `conn.maintain()` when idle and
+ * closes `conn.db` on shutdown. A failed migration closes the file before it throws.
+ */
+export function openGlobalStore(path: string, now: () => number = Date.now): { conn: ReturnType<typeof openConnection>; store: GlobalStore } {
+  const conn = openConnection(path);
+  try {
+    migrate(conn, GLOBAL_MIGRATIONS, now);
+  } catch (error) {
+    conn.db.close();
+    throw error;
+  }
+  return { conn, store: new GlobalStore(conn, now) };
+}
