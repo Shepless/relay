@@ -40,7 +40,7 @@ test('no procedure takes or answers `any`, and a handler of the wrong shape does
   expectTypeOf<{ [N in RpcName]: HasAny<RpcInput<N>> | HasAny<RpcOutput<N>> }[RpcName]>().toEqualTypeOf<false>();
   expectTypeOf<RpcHandlerMap['chat.transcript']>().parameter(0).toEqualTypeOf<RpcInput<'chat.transcript'>>();
 
-  const listAgents: RpcHandler<'global.agents.list'> = async () => ({ agents: [{ name: 'coder', role: 'coder', custom: false }] });
+  const listAgents: RpcHandler<'global.agents.list'> = async () => ({ agents: [{ name: 'coder', role: 'coder', readOnly: false, custom: false }] });
   // @ts-expect-error an answer missing a field the output schema requires
   const broken: RpcHandler<'global.agents.list'> = async () => ({ agents: [{ name: 'coder' }] });
   // @ts-expect-error an input field the procedure does not take
@@ -55,13 +55,13 @@ test('every active rpc and http entry in the parity matrix maps to a declared pr
   expect(unmappedRpc).toEqual([]);
   expect(unmappedHttp).toEqual([]);
   expect(names.length).toBeGreaterThanOrEqual(65);
-  expect(names.length).toBeLessThanOrEqual(75);
+  expect(names.length).toBeLessThanOrEqual(80);
   expect(new Set(names.map((rpc) => rpc.split('.')[0]))).toEqual(new Set(NAMESPACES));
 });
 
 /** For each namespace: one procedure, a valid input and output, and a malformed input with the path it fails at. */
 const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; bad: unknown; badPath: string }[] = [
-  { name: 'global.subscriptions.change', input: { op: 'add', runner: 'codex', label: 'Work' }, output: { ok: true }, bad: { op: 'add', runner: 'gpt', label: 'Work' }, badPath: '$.runner' },
+  { name: 'global.projects.add', input: { op: 'init', path: '/w/new', name: 'New' }, output: { projectId: 'p1', said: null }, bad: { op: 'init', name: 'New' }, badPath: '$.path' },
   { name: 'roadmap.tick', input: { sliceId: SLICE, task: 2, done: true }, output: { ok: true }, bad: { sliceId: 'S-1', task: 2, done: true }, badPath: '$.sliceId' },
   {
     name: 'pipeline.runs',
@@ -75,7 +75,17 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
   { name: 'preview.control', input: { action: 'restartService', service: 'db' }, output: { ok: true }, bad: { action: 'restartService' }, badPath: '$.service' },
   { name: 'release.settings', input: { op: 'set', changes: { pullRequests: true } }, output: { settings: { byItself: false, pullRequests: true } }, bad: { op: 'set', changes: { theme: 'dark' } }, badPath: '$.changes.theme' },
   { name: 'knowledge.read', input: { pack: 'v3' }, output: { pack: 'v3', text: '# v3', links: [] }, bad: { pack: 'v3', extra: 1 }, badPath: '$.extra' },
-  { name: 'efficiency.runMeasures', input: { runId: RUN }, output: { activeMs: 1, waitMs: 0, heldMs: 0, tokens: 9, costUsd: 0.5 }, bad: {}, badPath: '$.runId' },
+  {
+    name: 'efficiency.stepRankings',
+    input: { workflowKind: 'release', stepName: 'release_notes', since: 0 },
+    output: { rows: [{
+      workflowSlug: 'release', workflowKind: 'release', stepName: 'release_notes', runner: 'claude', model: 'sonnet', effort: null, speed: 'fast',
+      dispatches: 4, firstPassCount: 3, firstPassRate: 0.75, repairCount: 1, repairRate: 0.25, totalCostUsd: 2, avgCostUsd: 0.5,
+      totalActiveMs: 400, avgActiveMs: 100, inputTokens: 9, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0, cacheHitRate: null,
+    }] },
+    bad: { workflowKind: 'chore' },
+    badPath: '$.workflowKind',
+  },
   { name: 'health.logs', input: { source: 'project', projectId: 'relay' }, output: { lines: ['up'] }, bad: { source: 'ops', lines: 1.5 }, badPath: '$.lines' },
 ];
 
@@ -97,4 +107,35 @@ test('schemas round-trip valid payloads and reject malformed ones in all ten nam
   expect(Object.getPrototypeOf(answersGiven)).toBe(Object.prototype);
   expect(Object.entries(answersGiven)).toEqual([['__proto__', 'yes']]);
   expect(JSON.parse(readFileSync(join(CONTRACT, '..', 'package.json'), 'utf8'))).not.toHaveProperty('dependencies');
+});
+
+test('a held slice carries a typed hold reason and its workflow, and a review may need the owner\'s decision', () => {
+  const DISPATCH = '22222222-3333-4444-8555-666666666666';
+  const slice = {
+    sliceId: SLICE, state: 'active', holdKind: 'owner', currentStep: 'review', steps: [], checks: [], evidence: [], tasksDone: [], events: [], more: false,
+    workflowSlug: 'feature',
+    holdReason: { code: 'needs_decision', dispatchId: DISPATCH, summary: 'Two designs fit', findings: ['A is simpler'] },
+    revisions: [{ n: 1, commit: null, at: 1, met: 0, total: 2, current: true, outcome: 'needs_decision', outcomeText: null }],
+  };
+  const output = RPC_CATALOG['pipeline.slice'].output;
+  expect(output.parse(slice)).toEqual(slice);
+  expect(output.parse({ ...slice, holdKind: null, holdReason: null })).toMatchObject({ holdReason: null });
+  expect(output.safeParse({ ...slice, holdReason: { code: 'needs_decision', summary: '', findings: [] } })).toMatchObject({ ok: false, issues: [{ path: '$.holdReason.dispatchId' }] });
+  expect(output.safeParse({ ...slice, holdReason: { code: 'tired' } })).toMatchObject({ ok: false, issues: [{ path: '$.holdReason.code' }] });
+  const noModel = { code: 'no_available_model', workflowSlug: 'feature', stepName: 'build', stepType: 'agent', missingSlots: [{ runner: 'codex', model: 'gpt-5', reason: 'over_quota' }] };
+  expect(output.parse({ ...slice, holdReason: noModel }).holdReason).toEqual(noModel);
+});
+
+test('settings and agents carry no model tier, effort or background knowledge upkeep', () => {
+  const settings = RPC_CATALOG['global.settings.set'].input;
+  expect(settings.parse({ changes: { leadDefault: null, spillWatermarkPercent: 100 } })).toEqual({ changes: { leadDefault: null, spillWatermarkPercent: 100 } });
+  for (const [field, value] of [['modelTiers', {}], ['checkSources', true], ['deepPerDay', 1], ['spillWatermarkPercent', 0]] as const) {
+    expect(settings.safeParse({ changes: { [field]: value } }), field).toMatchObject({ ok: false, issues: [{ path: `$.changes.${field}` }] });
+  }
+  const agent = { name: 'Coder', role: 'coder', instructions: 'Build it.', readOnly: true, tools: ['ask'], knowledgePacks: ['v3'], custom: false };
+  expect(RPC_CATALOG['global.agents.read'].output.parse(agent)).toEqual(agent);
+  for (const field of ['model', 'tier', 'effort']) {
+    expect(RPC_CATALOG['global.agents.read'].output.safeParse({ ...agent, [field]: 'deep' }), field).toMatchObject({ ok: false });
+    expect(RPC_CATALOG['global.agents.change'].input.safeParse({ op: 'save', name: 'Coder', instructions: '', [field]: 'deep' }), field).toMatchObject({ ok: false });
+  }
 });

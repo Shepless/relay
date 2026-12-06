@@ -1,16 +1,14 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import type { SQLOutputValue } from 'node:sqlite';
 import type { SqlConnection } from '../migrations/runner';
+import { slotOf } from './workflows';
 import { flag } from './write';
 
 /** Relay's own settings, the one typed object `global.settings.get` answers and `global.settings.set` changes. */
 type Settings = RpcOutput<'global.settings.get'>['settings'];
 type NotifyEvent = keyof NonNullable<Settings['notifyEvents']>;
 type Theme = NonNullable<Settings['theme']>;
-type Effort = NonNullable<NonNullable<NonNullable<Settings['modelTiers']>['effort']>['fast']>;
-
-const TIERS = ['fast', 'standard', 'deep'] as const;
-type Tier = (typeof TIERS)[number];
+type Slot = NonNullable<Settings['leadDefault']>;
 
 /** Each notify event's column: a `Record`, so an event the contract adds does not compile until it has a column. */
 const EVENT_COLUMN: Record<NotifyEvent, string> = {
@@ -25,44 +23,45 @@ const EVENT_COLUMN: Record<NotifyEvent, string> = {
   leadReplied: 'notify_lead_replied',
 };
 
-/** The settings row as columns hold it; the model pools live in `model_pools`. */
+/** The settings row as its columns hold it. */
 interface Stored {
   theme: Theme;
   notify: boolean;
   notifyEvents: Record<NotifyEvent, boolean>;
-  effort: Partial<Record<Tier, Effort>>;
+  leadDefault: Slot | null;
+  spillWatermarkPercent: number;
 }
 
 const EVENT_COLUMNS = Object.entries(EVENT_COLUMN) as [NotifyEvent, string][];
-const EFFORT_COLUMNS = TIERS.map((tier) => [tier, `effort_${tier}`] as const);
-const COLUMNS = ['theme', 'notify', ...EVENT_COLUMNS.map(([, column]) => column), ...EFFORT_COLUMNS.map(([, column]) => column)];
+const LEAD_COLUMNS = ['lead_default_runner', 'lead_default_model', 'lead_default_effort', 'lead_default_speed'];
+const COLUMNS = ['theme', 'notify', ...EVENT_COLUMNS.map(([, column]) => column), ...LEAD_COLUMNS, 'spill_watermark_percent'];
 const SELECT_ROW = `SELECT ${COLUMNS.join(', ')} FROM settings WHERE id = 1`;
 const UPDATE_ROW = `UPDATE settings SET ${COLUMNS.map((column) => `${column} = ?`).join(', ')} WHERE id = 1`;
 
-/** The singleton `settings` row with the `model_pools` it names, read and changed as one typed object. */
+/** The singleton `settings` row, read and changed as one typed object. */
 export class SettingsStore {
   constructor(private readonly conn: SqlConnection) {}
 
   get(): Settings {
-    const { theme, notify, notifyEvents, effort } = this.stored();
-    return { theme, notify, notifyEvents, modelTiers: { ...this.pools(), effort } };
+    return this.stored();
   }
 
-  /** Applies `changes`; a field left out is left as it is, and a tier pool given replaces that tier's pool. */
+  /** Applies `changes`; a field left out is left as it is, and a `leadDefault` of null clears it. */
   set(changes: Settings): void {
     this.conn.transaction(() => {
       const next = merge(this.stored(), changes);
+      const lead = next.leadDefault;
       this.conn.prepare(UPDATE_ROW).run(
         next.theme,
         flag(next.notify),
         ...EVENT_COLUMNS.map(([event]) => flag(next.notifyEvents[event])),
-        ...EFFORT_COLUMNS.map(([tier]) => next.effort[tier] ?? null),
+        lead?.runner ?? null,
+        lead?.model ?? null,
+        lead?.effort ?? null,
+        lead?.speed ?? null,
+        next.spillWatermarkPercent,
       );
       this.conn.changed('settings', 1);
-      for (const tier of TIERS) {
-        const pool = changes.modelTiers?.[tier];
-        if (pool) this.replacePool(tier, pool);
-      }
     });
   }
 
@@ -73,23 +72,18 @@ export class SettingsStore {
       theme: row['theme'] as Theme,
       notify: row['notify'] === 1,
       notifyEvents: mapValues(EVENT_COLUMN, (column) => row[column] === 1),
-      effort: Object.fromEntries(EFFORT_COLUMNS.flatMap(([tier, column]) => present(tier, row[column]))),
+      leadDefault: leadDefault(row),
+      spillWatermarkPercent: row['spill_watermark_percent'] as number,
     };
   }
+}
 
-  private pools(): Record<Tier, string[]> {
-    const pools: Record<Tier, string[]> = { fast: [], standard: [], deep: [] };
-    const rows = this.conn.prepare('SELECT tier, entry FROM model_pools ORDER BY tier, position').all() as { tier: Tier; entry: string }[];
-    for (const { tier, entry } of rows) pools[tier].push(entry);
-    return pools;
-  }
-
-  private replacePool(tier: Tier, entries: readonly string[]): void {
-    this.conn.prepare('DELETE FROM model_pools WHERE tier = ?').run(tier);
-    const insert = this.conn.prepare('INSERT INTO model_pools (tier, position, entry) VALUES (?, ?, ?)');
-    entries.forEach((entry, position) => insert.run(tier, position, entry));
-    this.conn.changed('model_pools', tier);
-  }
+/** The Lead default the row holds; null when it holds none. */
+function leadDefault(row: Record<string, SQLOutputValue>): Slot | null {
+  const runner = row['lead_default_runner'] as Slot['runner'] | null;
+  const model = row['lead_default_model'] as string | null;
+  if (runner === null || model === null) return null;
+  return slotOf(runner, model, row['lead_default_effort'] as NonNullable<Slot['effort']> | null, row['lead_default_speed'] as NonNullable<Slot['speed']> | null);
 }
 
 /** `record` with each value replaced by `map(value)`, keeping every key its type names. */
@@ -99,16 +93,13 @@ function mapValues<K extends string, V, W>(record: Record<K, V>, map: (value: V)
   return mapped;
 }
 
-/** `[[tier, effort]]` when the column holds an effort, else nothing. */
-const present = (tier: Tier, value: SQLOutputValue | undefined): [Tier, Effort][] =>
-  value === null || value === undefined ? [] : [[tier, value as Effort]];
-
 function merge(current: Stored, changes: Settings): Stored {
   return {
     theme: changes.theme ?? current.theme,
     notify: changes.notify ?? current.notify,
     notifyEvents: { ...current.notifyEvents, ...definedOnly(changes.notifyEvents) },
-    effort: { ...current.effort, ...definedOnly(changes.modelTiers?.effort) },
+    leadDefault: changes.leadDefault === undefined ? current.leadDefault : changes.leadDefault,
+    spillWatermarkPercent: changes.spillWatermarkPercent ?? current.spillWatermarkPercent,
   };
 }
 

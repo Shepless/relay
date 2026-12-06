@@ -1,6 +1,19 @@
-import { isId, type MilestoneId, type RunId, type SessionId, type SliceId } from '../ids';
+import { isId, type DispatchId, type MilestoneId, type RunId, type SessionId, type SliceId } from '../ids';
 import { HOLD_KINDS, LIFECYCLE_STATES } from '../lifecycle';
-import { branded, discriminated, literal, nullable, number, object, oneOf, optional, string, type Schema } from '../schema';
+import {
+  EFFORTS,
+  FAILURE_POLICIES,
+  RUNNERS,
+  SLICE_KINDS,
+  SPEEDS,
+  STEP_TYPES,
+  WORKFLOW_KINDS,
+  type StepSlotConfig,
+  type Workflow,
+  type WorkflowDefinition,
+  type WorkflowStep,
+} from '../pipeline';
+import { array, boolean, branded, discriminated, literal, nullable, number, object, oneOf, optional, string, type Schema } from '../schema';
 
 /** One RPC procedure: what it takes and what it gives back, both checked at runtime. */
 export interface Procedure<I, O> {
@@ -14,6 +27,7 @@ export const sliceId = branded('slice id', (value: string): value is SliceId => 
 export const milestoneId = branded('milestone id', (value: string): value is MilestoneId => isId('milestone', value));
 export const runId = branded('run id', (value: string): value is RunId => isId('run', value));
 export const sessionId = branded('session id', (value: string): value is SessionId => isId('session', value));
+const dispatchId = branded('dispatch id', (value: string): value is DispatchId => isId('dispatch', value));
 
 /** A name, path or other text that may not be empty. */
 export const name = string(1);
@@ -37,8 +51,13 @@ export const none = shared(object({}));
 /** An action that succeeded and has nothing to report beyond that. */
 export const done = shared(object({ ok: literal(true) }));
 
-/** The AI tools a chat or subscription runs on. */
-export const runner = oneOf(['claude', 'agy', 'codex']);
+/** The AI tools a chat, subscription or workflow step runs on. */
+export const runner = oneOf(RUNNERS);
+export const effort = oneOf(EFFORTS);
+export const speed = oneOf(SPEEDS);
+export const workflowKind = oneOf(WORKFLOW_KINDS);
+export const sliceKind = oneOf(SLICE_KINDS);
+const stepType = oneOf(STEP_TYPES);
 
 /** How a passing, failing or not-yet-run check stands. */
 export const standing = oneOf(['passing', 'failing', 'unknown']);
@@ -60,3 +79,57 @@ export const fileChange = shared(object({
   additions: count,
   deletions: count,
 }));
+
+/** One ordered fallback model of a workflow step. */
+export const stepSlotConfig: Schema<StepSlotConfig> = object({ runner, model: name, effort: optional(effort), speed: optional(speed) });
+
+const workflowStep: Schema<WorkflowStep> = object({
+  step_name: name,
+  step_type: stepType,
+  role: nullable(name),
+  adapter: nullable(name),
+  enabled: boolean(),
+  models: array(stepSlotConfig),
+  max_retries: count,
+  timeout_ms: number({ integer: true, min: 1 }),
+  idle_timeout_ms: nullable(number({ integer: true, min: 1 })),
+  token_or_cost_cap: optional(number({ min: 0 })),
+});
+
+const workflowFields = {
+  slug: name,
+  title: name,
+  kind: workflowKind,
+  usesWorktree: boolean(),
+  onFailure: oneOf(FAILURE_POLICIES),
+  steps: array(workflowStep),
+};
+
+/** A workflow as a save carries it, keyed by slug: the server assigns its id and whether it is built in. */
+export const workflowDefinition: Schema<WorkflowDefinition> = object(workflowFields);
+/** One stored Delivery, Thinking or Release workflow. */
+export const workflowSchema: Schema<Workflow> = object({ id: name, builtIn: boolean(), ...workflowFields });
+
+/** A model as the host's catalog has it, and whether its last probe found it available. */
+export const modelAvailability = shared(object({ runner, model: name, available: boolean() }));
+
+/** An agent's role behaviour: what it is told, whether it may only look, its tools and knowledge packs. No model, tier or effort. */
+export const agentBehavior = { role: name, instructions: string(), readOnly: boolean(), tools: array(name), knowledgePacks: array(name) };
+
+/** Why a held slice waits, in a form a screen can act on (pick a model and resume, decide, or read the failure). */
+export const holdReason = discriminated(
+  'code',
+  object({
+    code: literal('no_available_model'),
+    workflowSlug: name,
+    stepName: name,
+    stepType,
+    missingSlots: array(object({ runner, model: name, reason: oneOf(['unconfigured', 'signed_out', 'unavailable', 'over_quota']) })),
+  }),
+  object({ code: literal('no_cross_family_reviewer'), workflowSlug: name, stepName: name, builderFamily: name, configuredCount: count }),
+  object({ code: literal('needs_decision'), dispatchId, summary: string(), findings: array(string()) }),
+  object({ code: literal('escalation_exhausted'), stepName: name, attempts: count, lastError: string() }),
+  object({ code: literal('quota_exhausted'), runners: array(runner), earliestResetAt: nullable(timestamp) }),
+  object({ code: literal('baseline_failing'), commitId: name, summary: string() }),
+  object({ code: literal('owner_requested'), message: string() }),
+);

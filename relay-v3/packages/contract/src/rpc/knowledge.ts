@@ -1,5 +1,15 @@
 import { array, boolean, discriminated, literal, object, oneOf, optional, string } from '../schema';
-import { done, name, none, procedure, sliceId, timestamp } from './common';
+import { done, name, none, procedure, sliceId, stepSlotConfig, timestamp } from './common';
+
+/**
+ * Knowledge upkeep runs only when asked: `check` is a deterministic staleness check; `refresh` runs on `slot`, or on
+ * the project's `feature` workflow's `knowledge` step models.
+ */
+const upkeep = discriminated(
+  'op',
+  object({ op: literal('check'), pack: optional(name) }),
+  object({ op: literal('refresh'), pack: optional(name), slot: optional(stepSlotConfig) }),
+);
 
 /** Knowledge packs, their files and proposals. */
 export const KNOWLEDGE_PROCEDURES = {
@@ -19,8 +29,5 @@ export const KNOWLEDGE_PROCEDURES = {
   'knowledge.remove': procedure(object({ pack: name, file: optional(name) }), done),
   'knowledge.proposals': procedure(none, object({ proposals: array(object({ id: name, pack: name, summary: string(), at: timestamp })) })),
   'knowledge.resolveProposal': procedure(object({ id: name, accept: boolean() }), done),
-  'knowledge.upkeep': procedure(
-    discriminated('op', object({ op: literal('check'), pack: optional(name) }), object({ op: literal('refresh'), pack: optional(name) })),
-    done,
-  ),
+  'knowledge.upkeep': procedure(upkeep, done),
 } as const;

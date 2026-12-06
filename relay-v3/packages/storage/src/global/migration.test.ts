@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { GLOBAL_MIGRATIONS, migrate, openGlobalStore } from '../index';
+import { migratedGlobalDb, plainConnection, storeAt } from './fixture';
 
 let dir = '';
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -16,24 +17,62 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
   expect(migrate(conn, GLOBAL_MIGRATIONS)).toBe(0);
 
   const { db } = conn;
-  expect(db.prepare('SELECT version, name FROM schema_migrations').all()).toEqual([{ version: 1, name: 'initial' }]);
+  expect(db.prepare('SELECT version, name FROM schema_migrations').all()).toEqual([
+    { version: 1, name: 'initial' },
+    { version: 2, name: 'unified_workflows' },
+  ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const tables = db.prepare("SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
   expect(tables).toEqual(
-    ['agents', 'concurrency_leases', 'model_pools', 'previews', 'projects', 'push_subscriptions', 'schema_migrations', 'settings', 'usage_limits'].map(
-      (name) => ({ name, strict: 1 }),
-    ),
+    [
+      'agents', 'concurrency_leases', 'previews', 'projects', 'push_subscriptions', 'schema_migrations', 'settings', 'usage_limits',
+      'workflow_step_models', 'workflow_steps', 'workflows',
+    ].map((name) => ({ name, strict: 1 })),
   );
   expect(db.prepare('SELECT count(*) AS rows FROM settings').get()).toEqual({ rows: 1 });
+
+  // Every foreign key leads a non-partial index (or is the primary key), so a parent's delete never scans its children.
+  const unindexed = db
+    .prepare(
+      `SELECT t.name AS tbl, fk."from" AS col FROM pragma_table_list AS t, pragma_foreign_key_list(t.name) AS fk
+       WHERE t.schema = 'main' AND NOT EXISTS (
+         SELECT 1 FROM pragma_index_list(t.name) AS il, pragma_index_info(il.name) AS ii
+         WHERE il.partial = 0 AND ii.seqno = 0 AND ii.name = fk."from")
+       AND NOT EXISTS (SELECT 1 FROM pragma_table_info(t.name) AS c WHERE c.name = fk."from" AND c.pk = 1)`,
+    )
+    .all();
+  expect(unindexed).toEqual([]);
 
   // Forward-only: a history this code does not hold (a renamed migration, or a gap) is refused, not overwritten,
   // and opening such a file closes it again.
   db.prepare("UPDATE schema_migrations SET name = 'renamed' WHERE version = 1").run();
   expect(() => migrate(conn, GLOBAL_MIGRATIONS)).toThrow(/001_renamed/);
-  db.prepare("UPDATE schema_migrations SET version = 2, name = 'initial'").run();
-  const next = [...GLOBAL_MIGRATIONS, { version: 2, name: 'initial', sql: 'SELECT 1' }];
-  expect(() => migrate(conn, next)).toThrow(/has migration 002_initial where this program expects 001_initial/);
+  db.prepare('DELETE FROM schema_migrations WHERE version = 1').run();
+  expect(() => migrate(conn, GLOBAL_MIGRATIONS)).toThrow(/has migration 002_unified_workflows where this program expects 001_initial/);
   db.close();
-  expect(() => openGlobalStore(path)).toThrow(/002_initial/);
+  expect(() => openGlobalStore(path)).toThrow(/002_unified_workflows/);
+});
+
+test('002 carries a 001 database over: agents keep their definitions, settings gain the defaults, the tier pools go', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 1));
+  db.exec(`INSERT INTO agents (name, role, instructions, updated_at) VALUES ('Coder', 'coder', 'Build it.', 1);
+    INSERT INTO model_pools (tier, position, entry) VALUES ('fast', 0, 'claude/haiku');
+    UPDATE settings SET effort_deep = 'high', theme = 'carbon'`);
+
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  const store = storeAt(db, { now: 2 });
+  expect(store.agents.read('Coder')).toEqual({
+    name: 'Coder', role: 'coder', instructions: 'Build it.', readOnly: false, tools: [], knowledgePacks: [], custom: false,
+  });
+  expect(store.settings.get()).toMatchObject({ theme: 'carbon', leadDefault: null, spillWatermarkPercent: 80 });
+  expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'model_pools'").all()).toEqual([]);
+
+  // the kind, policy and watermark are kept to what the contract allows
+  const workflow = (kind: string, onFailure: string) =>
+    db.prepare('INSERT INTO workflows (id, slug, title, kind, on_failure, updated_at) VALUES (?, ?, ?, ?, ?, 1)').run(`${kind}-${onFailure}`, 'x', 'X', kind, onFailure);
+  expect(() => workflow('chore', 'pause_owner')).toThrow(/CHECK/);
+  expect(() => workflow('delivery', 'retry_forever')).toThrow(/CHECK/);
+  expect(() => db.prepare('UPDATE settings SET spill_watermark_percent = 0').run()).toThrow(/CHECK/);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });

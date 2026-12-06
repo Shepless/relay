@@ -7,7 +7,7 @@
  * It re-reads live v2's source for everything v2 can do (owner actions, agent tools, HTTP routes, screens) and
  * checks `relay-v3/parity-matrix.json` against it. It exits 1, listing the ids, when an item is missing from the
  * matrix, is in the matrix twice, is in the matrix but no longer in v2, has a bad or missing field, is active with
- * no v3 target, or is retired outside the three agreed groups, or when a window request or preload message is not
+ * no v3 target, or is retired outside the agreed groups, or when a window request or preload message is not
  * classified in v2's owner-actions file. It exits 0 otherwise. Plain Node, no dependencies;
  * it only reads.
  */
@@ -20,7 +20,7 @@ const MATRIX = join(ROOT, 'relay-v3', 'parity-matrix.json');
 
 const KINDS = ['screen', 'ownerAction', 'tool', 'httpRoute'];
 const SURFACES = ['rpc', 'http', 'tool', 'screen', 'window'];
-const RETIRED_GROUPS = ['vscode-stub', 'electron', 'global-engine'];
+const RETIRED_GROUPS = ['vscode-stub', 'electron', 'global-engine', 'v3-redesign'];
 const RPC_NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'git', 'preview', 'release', 'knowledge', 'efficiency', 'health'];
 
 const read = (path) => readFileSync(join(ROOT, path), 'utf8');

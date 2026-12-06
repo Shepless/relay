@@ -25,9 +25,10 @@ test('the global store reads back what it writes in every table, finding single 
     expect(store.previews.get('p2')?.pinned).toBe(true);
     expect(store.previews.idle(600)).toEqual(['p1']);
 
-    store.agents.save({ name: 'Coder', role: 'coder', instructions: 'Build it.', custom: false });
-    store.agents.save({ name: 'Coder', role: 'coder', instructions: 'Build it well.', custom: true });
-    expect(store.agents.read('Coder')).toEqual({ name: 'Coder', role: 'coder', instructions: 'Build it well.', custom: true });
+    const coder = { name: 'Coder', role: 'coder', instructions: 'Build it.', readOnly: false, tools: [], knowledgePacks: [], custom: false };
+    store.agents.save(coder);
+    store.agents.save({ ...coder, instructions: 'Build it well.', readOnly: true, tools: ['ask'], knowledgePacks: ['v3'], custom: true });
+    expect(store.agents.read('Coder')).toEqual({ ...coder, instructions: 'Build it well.', readOnly: true, tools: ['ask'], knowledgePacks: ['v3'], custom: true });
 
     store.usageLimits.save({ id: 'u1', runner: 'claude', label: 'Work' });
     expect(store.usageLimits.recordUsage('u1', true, { usedPercent: 42, resetsAt: 5_000 })).toBe(true);
@@ -35,8 +36,8 @@ test('the global store reads back what it writes in every table, finding single 
     store.pushSubscriptions.save({ endpoint: 'https://push/a', p256dh: 'k1', auth: 'a1' });
     store.pushSubscriptions.save({ endpoint: 'https://push/a', p256dh: 'k2', auth: 'a2' });
 
-    store.settings.set({ theme: 'carbon', notifyEvents: { failures: false }, modelTiers: { fast: ['claude/haiku', 'codex/mini'], effort: { deep: 'high' } } });
-    store.settings.set({ notify: false, modelTiers: { deep: ['opus'] } }); // any non-empty entry, as the contract accepts
+    store.settings.set({ theme: 'carbon', notifyEvents: { failures: false }, leadDefault: { runner: 'codex', model: 'gpt-5', speed: 'fast' } });
+    store.settings.set({ notify: false, spillWatermarkPercent: 60 }); // a field left out is kept
   });
 
   // Every write announces its row by the table's own key; a push subscription and a lease by their integer id.
@@ -53,26 +54,25 @@ test('the global store reads back what it writes in every table, finding single 
     ['push_subscriptions', 1],
     ['push_subscriptions', 1],
     ['settings', 1],
-    ['model_pools', 'fast'],
     ['settings', 1],
-    ['model_pools', 'deep'],
   ]);
 
   // List reads, each of which returns its whole table.
   await withinBudget(
     db,
-    { maxQueries: 6, allowScans: { projects: LISTS, agents: LISTS, usage_limits: LISTS, push_subscriptions: LISTS, model_pools: LISTS } },
+    { maxQueries: 6, allowScans: { projects: LISTS, agents: LISTS, usage_limits: LISTS, push_subscriptions: LISTS } },
     (counted) => {
       const store = storeAt(counted, clock);
       expect(store.projects.list().map((project) => project.id)).toEqual(['p1', 'p2']);
-      expect(store.agents.list()).toEqual([{ name: 'Coder', role: 'coder', custom: true }]);
+      expect(store.agents.list()).toEqual([{ name: 'Coder', role: 'coder', readOnly: true, custom: true }]);
       expect(store.usageLimits.list()).toEqual([
         { id: 'u1', runner: 'claude', label: 'Work', signedIn: true, usage: { usedPercent: 42, resetsAt: 5_000 } },
       ]);
       expect(store.pushSubscriptions.list()).toEqual([{ endpoint: 'https://push/a', p256dh: 'k2', auth: 'a2' }]);
-      const settings = store.settings.get();
-      expect(settings).toMatchObject({ theme: 'carbon', notify: false, notifyEvents: { failures: false, questions: true } });
-      expect(settings.modelTiers).toEqual({ fast: ['claude/haiku', 'codex/mini'], standard: [], deep: ['opus'], effort: { deep: 'high' } });
+      expect(store.settings.get()).toMatchObject({
+        theme: 'carbon', notify: false, notifyEvents: { failures: false, questions: true },
+        leadDefault: { runner: 'codex', model: 'gpt-5', speed: 'fast' }, spillWatermarkPercent: 60,
+      });
     },
   );
 
@@ -82,6 +82,8 @@ test('the global store reads back what it writes in every table, finding single 
     expect(store.pushSubscriptions.remove('https://push/a')).toBe(true);
     expect(store.usageLimits.remove('u1')).toBe(true);
     expect(store.agents.remove('Coder')).toBe(true);
+    store.settings.set({ leadDefault: null });
+    expect(store.settings.get().leadDefault).toBeNull();
     expect(store.projects.remove('p1')).toBe(true);
     expect(store.previews.get('p1')).toBeUndefined();
   });

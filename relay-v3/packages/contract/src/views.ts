@@ -37,6 +37,7 @@ const knowledge = projectView('knowledge', {}, RPC_CATALOG['knowledge.list'].out
 const baseline = projectView('baseline', {}, RPC_CATALOG['pipeline.baseline'].output);
 const all = systemView('projects', projects);
 const agents = systemView('agents', RPC_CATALOG['global.agents.list'].output);
+const workflows = systemView('workflows', RPC_CATALOG['global.workflows.list'].output);
 const subscriptions = systemView('subscriptions', RPC_CATALOG['global.subscriptions.list'].output);
 const health = systemView('health', RPC_CATALOG['health.get'].output);
 const server = systemView('server', RPC_CATALOG['global.server.status'].output);
@@ -47,14 +48,14 @@ const preview = projectView('preview', {}, RPC_CATALOG['preview.status'].output)
 const viewRef = discriminated(
   'name',
   plan.ref, slice.ref, chats.ref, needs.ref, git.ref, knowledge.ref, baseline.ref, preview.ref,
-  all.ref, agents.ref, subscriptions.ref, health.ref, server.ref,
+  all.ref, agents.ref, workflows.ref, subscriptions.ref, health.ref, server.ref,
 );
 
 /** A view's name with its current value. */
 const viewValue = discriminated(
   'name',
   plan.value, slice.value, chats.value, needs.value, git.value, knowledge.value, baseline.value, preview.value,
-  all.value, agents.value, subscriptions.value, health.value, server.value,
+  all.value, agents.value, workflows.value, subscriptions.value, health.value, server.value,
 );
 
 /** Names one subscription on one socket; the client picks it and every later message about it carries it. */

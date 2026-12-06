@@ -2,11 +2,11 @@ import { withinBudget } from '@relay-v3/storage/testing';
 import { expect, test } from 'vitest';
 import { migratedGlobalDb, storeAt } from './fixture';
 
-test('leases cap a scope, renew for their holder, free on release, and lapse when their time is up', async () => {
+test('leases cap a scope, renew only while live, free on release, and lapse when their time is up', async () => {
   const db = migratedGlobalDb();
   const clock = { now: 0 };
 
-  await withinBudget(db, { maxQueries: 60 }, (counted) => {
+  await withinBudget(db, { maxQueries: 70 }, (counted) => {
     const store = storeAt(counted, clock);
     store.projects.add({ id: 'p1', name: 'Alpha', path: '/w/alpha', position: 1 });
     const lease = (holder: string): boolean => store.leases.acquire({ scope: 'agents', holder, projectId: 'p1', capacity: 2, ttlMs: 100 });
@@ -27,13 +27,14 @@ test('leases cap a scope, renew for their holder, free on release, and lapse whe
     expect(lease('d')).toBe(true); // c lapsed at 100, b still holds
     expect(lease('e')).toBe(false);
 
+    expect(store.leases.renew('agents', 'd', 50)).toBe(true); // d now lives to 150
+
     clock.now = 190;
+    expect(store.leases.renew('agents', 'b', 100)).toBe(false); // lapsed at 190: renewal is refused, never a fresh take
+    expect(store.leases.renew('agents', 'nobody', 100)).toBe(false);
     expect(store.leases.release('agents', 'b')).toBe(false); // lapsed: it held nothing to give back
     expect(lease('e')).toBe(true);
   });
 
-  expect(db.prepare("SELECT holder FROM concurrency_leases WHERE scope = 'agents' ORDER BY holder").all()).toEqual([
-    { holder: 'd' },
-    { holder: 'e' },
-  ]);
+  expect(db.prepare("SELECT holder FROM concurrency_leases WHERE scope = 'agents' ORDER BY holder").all()).toEqual([{ holder: 'e' }]);
 });

@@ -1,6 +1,6 @@
 import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
-import { count, name, runId, runner } from './rpc/common';
-import { array, boolean, discriminated, literal, number, object, oneOf, optional, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
+import { agentBehavior, count, modelAvailability, name, runId, workflowSchema } from './rpc/common';
+import { array, discriminated, literal, number, object, oneOf, optional, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
 import { streamDelta, streamSub, streamUnsub } from './streams';
 import { projectSummary, viewPatch, viewSub, viewUnsub } from './views';
 
@@ -29,18 +29,6 @@ const rpcAnswer = byProcedure<RpcAnswer>((rpc) => object({ name: literal(rpc), o
 const callId = count;
 
 const rpcError = object({ code: oneOf(['invalid', 'notFound', 'conflict', 'failed']), message: string() });
-
-/** One pool entry as `ModelRouter` needs it: which model, how it runs, and whether its last probe found it available. */
-const poolEntry = object({
-  runner,
-  model: name,
-  available: boolean(),
-  effort: optional(oneOf(['low', 'medium', 'high'])),
-  speed: optional(oneOf(['standard', 'fast'])),
-});
-
-/** The `fast`/`standard`/`deep` model pools, each an ordered list of entries. */
-const pools = object({ fast: array(poolEntry), standard: array(poolEntry), deep: array(poolEntry) });
 
 /** Which cross-project cap a lease counts against. */
 const leaseKind = oneOf(['agent', 'test']);
@@ -81,9 +69,12 @@ export const serverToEngine = discriminated(
   object({ type: literal('lifecycle.shutdown') }),
   object({ type: literal('snapshot.config'), config: RPC_CATALOG['global.settings.get'].output }),
   object({ type: literal('snapshot.quota'), quota: RPC_CATALOG['global.subscriptions.list'].output }),
-  object({ type: literal('snapshot.pools'), pools }),
+  /** The project's effective workflows (its overrides over the host's), with the host's model catalog for preflight. */
+  object({ type: literal('snapshot.workflows'), workflows: array(workflowSchema), catalog: array(modelAvailability) }),
+  object({ type: literal('snapshot.agents'), agents: array(object({ name, ...agentBehavior })) }),
   object({ type: literal('lease.grant'), requestId: name, leaseId: name }),
-  object({ type: literal('lease.deny'), requestId: name, reason: oneOf(['cap', 'memory', 'disk']) }),
+  /** `expired`: a renewal came after the lease had lapsed, so the slot it held is gone. */
+  object({ type: literal('lease.deny'), requestId: name, reason: oneOf(['cap', 'memory', 'disk', 'expired']) }),
   object({ type: literal('preview.answer'), callId, answer: previewAnswer }),
   object({ type: literal('preview.error'), callId, error: rpcError }),
   object({ type: literal('rpc.call'), callId, call: rpcCall }),
@@ -99,8 +90,10 @@ export const engineToServer = discriminated(
   object({ type: literal('lifecycle.ready'), version: name }),
   object({ type: literal('lifecycle.drained') }),
   object({ type: literal('sync.summary'), summary: projectSummary }),
-  object({ type: literal('sync.models'), models: array(object({ runner, model: name, available: boolean() })) }),
+  object({ type: literal('sync.models'), models: array(modelAvailability) }),
   object({ type: literal('lease.request'), requestId: name, kind: leaseKind, runId }),
+  /** Keeps a long-running lease alive; answered by `lease.grant`, or `lease.deny` with `expired` once it has lapsed. */
+  object({ type: literal('lease.renew'), requestId: name, leaseId: name, kind: leaseKind }),
   object({ type: literal('lease.release'), leaseId: name }),
   object({ type: literal('preview.command'), callId, command: previewCommand }),
   object({ type: literal('rpc.answer'), callId, answer: rpcAnswer }),

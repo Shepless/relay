@@ -1,40 +1,89 @@
 import { expect, test } from 'vitest';
-import { DEFAULT_PRESETS, presetMerges, presetProblems, SLICE_KINDS, type PipelinePreset, type PipelineStep } from './index';
+import {
+  BUILT_IN_WORKFLOW_SLUGS,
+  DEFAULT_WORKFLOW_TEMPLATES,
+  REVIEW_VERDICTS,
+  type ReviewVerdict,
+  withoutRepeatedSlots,
+  workflowMerges,
+  workflowProblems,
+  type WorkflowDefinition,
+  type WorkflowStep,
+} from './index';
 
-test('all five default presets validate cleanly, and only spike does not merge', () => {
-  expect(SLICE_KINDS).toEqual(['feature', 'bugfix', 'docs', 'revert', 'spike']);
-  for (const kind of SLICE_KINDS) {
-    const preset = DEFAULT_PRESETS[kind];
-    expect(preset.kind).toBe(kind);
-    expect(presetProblems(preset), kind).toEqual([]);
-    expect(presetMerges(preset), kind).toBe(kind !== 'spike');
+const { feature, research, release } = DEFAULT_WORKFLOW_TEMPLATES;
+const step = (workflow: WorkflowDefinition, name: string): WorkflowStep => workflow.steps.find((s) => s.step_name === name)!;
+const without = (workflow: WorkflowDefinition, name: string): WorkflowStep[] => workflow.steps.filter((s) => s.step_name !== name);
+
+test('all ten built-in workflows validate, and only the delivery ones merge', () => {
+  expect(Object.keys(DEFAULT_WORKFLOW_TEMPLATES)).toEqual([...BUILT_IN_WORKFLOW_SLUGS]);
+  for (const slug of BUILT_IN_WORKFLOW_SLUGS) {
+    const workflow = DEFAULT_WORKFLOW_TEMPLATES[slug];
+    expect(workflow.slug, slug).toBe(slug);
+    expect(workflowProblems(workflow), slug).toEqual([]);
+    expect(workflowMerges(workflow), slug).toBe(workflow.kind === 'delivery');
   }
+  // optional steps ship disabled, so a toggle keeps their models
+  expect([step(feature, 'knowledge'), step(feature, 'human_gate'), step(release, 'post_release_verify')].map((s) => s.enabled)).toEqual([false, false, false]);
 });
 
-test('the step schema refuses a step routed the wrong way or with bad limits', () => {
-  const bad: PipelineStep = {
-    step_name: 'build', step_type: 'agent', role: null, adapter: 'merge-queue', base_tier: null, max_retries: -1, timeout_ms: 0,
+test('the four review verdicts are stated once, and repeated model slots are told apart by runner, model, effort and speed', () => {
+  const verdicts: readonly ReviewVerdict[] = REVIEW_VERDICTS;
+  expect(verdicts).toEqual(['approve', 'approve_with_fixes', 'changes_needed', 'needs_decision']);
+  const slots = [{ runner: 'claude', model: 'opus' }, { runner: 'claude', model: 'opus', effort: 'high' }, { runner: 'claude', model: 'opus' }] as const;
+  expect(withoutRepeatedSlots(slots)).toEqual([slots[0], slots[1]]);
+});
+
+test('a step is refused when routed the wrong way, with bad models or with bad limits', () => {
+  const agent: WorkflowStep = {
+    step_name: 'investigate', step_type: 'agent', role: ' ', adapter: 'merge-queue', enabled: true,
+    models: [{ runner: 'claude', model: 'opus' }, { runner: 'claude', model: 'opus' }, { runner: 'gpt' as 'codex', model: '' }],
+    max_retries: -1, timeout_ms: 0, idle_timeout_ms: 1.5, token_or_cost_cap: Infinity,
   };
-  expect(presetProblems({ kind: 'feature', steps: [bad] })).toEqual([
-    'build: needs a role', 'build: must not name an adapter', 'build: needs a base_tier',
-    'build: max_retries must be a whole number of 0 or more', 'build: timeout_ms must be a whole number above 0',
+  const gate: WorkflowStep = { ...agent, step_name: 'gate', step_type: 'gate', role: 'reviewer', adapter: '', models: [{ runner: 'codex', model: 'x' }], max_retries: 0, timeout_ms: 1, idle_timeout_ms: null, token_or_cost_cap: 1 };
+  expect(workflowProblems({ ...research, steps: [agent, gate] })).toEqual([
+    'investigate: needs a role', 'investigate: must not name an adapter', 'investigate: model 2: unknown runner gpt', 'investigate: model 2: needs a model',
+    'investigate: models must not repeat', 'investigate: max_retries must be a whole number of 0 or more', 'investigate: timeout_ms must be a whole number above 0',
+    'investigate: idle_timeout_ms must be null or a whole number above 0', 'investigate: token_or_cost_cap must be a finite number above 0',
+    'gate: must not name a role', 'gate: needs an adapter', 'gate: must not list models',
   ]);
 });
 
-test('the step schema refuses blank route fields, an infinite cap and an unknown kind', () => {
-  const agent: PipelineStep = {
-    step_name: 'build', step_type: 'agent', role: '  ', adapter: null, base_tier: 'fast', max_retries: 0, timeout_ms: 1, token_or_cost_cap: Infinity,
-  };
-  const command: PipelineStep = { ...agent, step_name: 'test', step_type: 'command', role: null, adapter: '', base_tier: null, token_or_cost_cap: 1 };
-  const preset = { kind: 'chore', steps: [agent, command] } as unknown as PipelinePreset;
-  expect(presetProblems(preset)).toEqual([
-    'build: needs a role', 'build: token_or_cost_cap must be a finite number above 0', 'test: needs an adapter', 'unknown kind chore',
+test('the onFailure policy, the fields and the step list are checked whatever the kind', () => {
+  const noRepair = without(feature, 'repair');
+  expect(workflowProblems({ ...feature, slug: 'Feature!', title: ' ', steps: noRepair })).toEqual([
+    'slug "Feature!" must be lowercase letters, digits, _ or -', 'needs a title', 'onFailure repair_then_replan needs an enabled repair step',
   ]);
+  expect(workflowProblems({ ...research, onFailure: 'repair_then_replan', steps: [...research.steps, { ...step(feature, 'repair'), enabled: false }] })).toEqual([
+    'onFailure repair_then_replan needs an enabled repair step', 'only a delivery workflow may replan',
+  ]);
+  const disabled = research.steps.map((s) => ({ ...s, enabled: false }));
+  expect(workflowProblems({ ...research, steps: [...disabled, ...disabled] })).toEqual(['a workflow needs at least one enabled step', 'step names must be unique']);
+  const repair = step(feature, 'repair');
+  expect(workflowProblems({ ...feature, steps: [repair, { ...repair, step_name: 'repair2' }, ...noRepair] })).toEqual(['a workflow has at most one repair step']);
 });
 
-test('a preset refuses a merge before its last step and repeated step names', () => {
-  const [build, check, , merge] = DEFAULT_PRESETS.feature.steps as PipelineStep[];
-  expect(presetProblems({ kind: 'feature', steps: [build!, merge!, check!, check!] })).toEqual([
-    'step names must be unique', 'the merge step must be the last step',
+test('delivery builds in a worktree and ends in its one merge; thinking never merges or publishes', () => {
+  const merge = step(feature, 'merge');
+  const publish = step(release, 'publish');
+  expect(workflowProblems({ ...feature, usesWorktree: false, steps: [merge, ...without(feature, 'merge')] })).toEqual([
+    'a delivery workflow builds in a worktree', 'the merge step must be the last step',
+  ]);
+  expect(workflowProblems({ ...feature, steps: [...without(feature, 'merge'), publish, { ...merge, enabled: false }] })).toEqual([
+    'a delivery workflow needs an enabled merge step', 'a delivery workflow must not publish or gate a release',
+  ]);
+  expect(workflowProblems({ ...research, steps: [...research.steps, merge] })).toEqual(['a thinking workflow never merges or publishes']);
+});
+
+test('a release runs on the main checkout and publishes exactly once, after its gate', () => {
+  const [notes, verify, gate, publish, after] = release.steps as WorkflowStep[];
+  expect(workflowProblems({ ...release, usesWorktree: true, steps: [notes!, verify!, publish!, gate!, after!] })).toEqual([
+    'a release workflow runs on the main checkout, not a worktree', 'an enabled release-gate step must come before the publish step',
+  ]);
+  expect(workflowProblems({ ...release, steps: [notes!, gate!, publish!, { ...publish!, step_name: 'publish2' }] })).toEqual([
+    'a release workflow needs exactly one enabled release-publish command step',
+  ]);
+  expect(workflowProblems({ ...release, steps: [notes!, { ...gate!, enabled: false }, publish!, step(feature, 'merge')] })).toEqual([
+    'a release workflow never merges', 'an enabled release-gate step must come before the publish step',
   ]);
 });

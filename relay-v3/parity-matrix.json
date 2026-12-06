@@ -1,5 +1,5 @@
 {
-  "$comment": "Golden parity matrix (roadmap M0/01): everything live Relay v2 can do, each mapped to v3 or retired in one of the three agreed groups. Checked by relay-v3/scripts/parity-check.mjs; `verified` is ticked in M6 and M7.",
+  "$comment": "Golden parity matrix (roadmap M0/01): everything live Relay v2 can do, each mapped to v3 or retired in one of the four agreed groups. Checked by relay-v3/scripts/parity-check.mjs; `verified` is ticked in M6 and M7.",
   "entries": [
     {"id":"screen:efficiency","kind":"screen","v2Source":"webview/app/shell/routes.ts","status":"active","verified":false,"v3":{"surface":"screen","target":"efficiency"}},
     {"id":"screen:all","kind":"screen","v2Source":"webview/app/shell/routes.ts","status":"active","verified":false,"v3":{"surface":"screen","target":"all"}},
@@ -89,8 +89,8 @@
     {"id":"ownerAction:host.theme.set","kind":"ownerAction","v2Source":"src/runtime/orchestration/ownerActions.ts","status":"active","verified":false,"v3":{"surface":"rpc","target":"global.settings.set"}},
     {"id":"ownerAction:host.app.get","kind":"ownerAction","v2Source":"src/runtime/orchestration/ownerActions.ts","status":"active","verified":false,"v3":{"surface":"rpc","target":"global.settings.get"}},
     {"id":"ownerAction:host.app.set","kind":"ownerAction","v2Source":"src/runtime/orchestration/ownerActions.ts","status":"active","verified":false,"v3":{"surface":"rpc","target":"global.settings.set"}},
-    {"id":"ownerAction:host.tiers.get","kind":"ownerAction","v2Source":"src/runtime/orchestration/ownerActions.ts","status":"active","verified":false,"v3":{"surface":"rpc","target":"global.settings.get"}},
-    {"id":"ownerAction:host.tiers.set","kind":"ownerAction","v2Source":"src/runtime/orchestration/ownerActions.ts","status":"active","verified":false,"v3":{"surface":"rpc","target":"global.settings.set"}},
+    {"id":"ownerAction:host.tiers.get","kind":"ownerAction","v2Source":"src/runtime/orchestration/ownerActions.ts","status":"retired","verified":false,"retiredGroup":"v3-redesign","reason":"v3 redesign: the fast/standard/deep model tiers are replaced by per-step ordered models on unified workflows, read with global.workflows.list"},
+    {"id":"ownerAction:host.tiers.set","kind":"ownerAction","v2Source":"src/runtime/orchestration/ownerActions.ts","status":"retired","verified":false,"retiredGroup":"v3-redesign","reason":"v3 redesign: the fast/standard/deep model tiers are replaced by per-step ordered models on unified workflows, changed with global.workflows.change and global.workflows.replaceModel"},
     {"id":"ownerAction:host.project.removal","kind":"ownerAction","v2Source":"src/runtime/orchestration/ownerActions.ts","status":"active","verified":false,"v3":{"surface":"rpc","target":"global.projects.status"}},
     {"id":"ownerAction:host.project.remove","kind":"ownerAction","v2Source":"src/runtime/orchestration/ownerActions.ts","status":"active","verified":false,"v3":{"surface":"rpc","target":"global.projects.remove"}},
     {"id":"ownerAction:host.plan.deleteSlice","kind":"ownerAction","v2Source":"src/runtime/orchestration/ownerActions.ts","status":"active","verified":false,"v3":{"surface":"rpc","target":"roadmap.remove"}},
@@ -128,7 +128,7 @@
     {"id":"ownerAction:host.knowledge.get","kind":"ownerAction","v2Source":"src/runtime/orchestration/ownerActions.ts","status":"active","verified":false,"v3":{"surface":"rpc","target":"knowledge.list"}},
     {"id":"ownerAction:host.knowledge.check","kind":"ownerAction","v2Source":"src/runtime/orchestration/ownerActions.ts","status":"active","verified":false,"v3":{"surface":"rpc","target":"knowledge.upkeep"}},
     {"id":"ownerAction:host.knowledge.refresh","kind":"ownerAction","v2Source":"src/runtime/orchestration/ownerActions.ts","status":"active","verified":false,"v3":{"surface":"rpc","target":"knowledge.upkeep"}},
-    {"id":"ownerAction:host.knowledge.settings","kind":"ownerAction","v2Source":"src/runtime/orchestration/ownerActions.ts","status":"active","verified":false,"v3":{"surface":"window","target":"knowledge.settings"}},
+    {"id":"ownerAction:host.knowledge.settings","kind":"ownerAction","v2Source":"src/runtime/orchestration/ownerActions.ts","status":"retired","verified":false,"retiredGroup":"v3-redesign","reason":"v3 redesign (Lean Knowledge): the background knowledge auto-refresh scheduler and its six upkeep settings are dropped; manual Check and Refresh stay on knowledge.upkeep"},
     {"id":"ownerAction:host.openTopic","kind":"ownerAction","v2Source":"src/runtime/orchestration/ownerActions.ts","status":"retired","verified":false,"retiredGroup":"vscode-stub","reason":"VS Code stub: declared for the retired VS Code extension, a no-op in the app and mapped to nothing in windowRequests.ts"},
     {"id":"ownerAction:host.knowledge.read","kind":"ownerAction","v2Source":"src/runtime/orchestration/ownerActions.ts","status":"active","verified":false,"v3":{"surface":"rpc","target":"knowledge.read"}},
     {"id":"ownerAction:host.knowledge.save","kind":"ownerAction","v2Source":"src/runtime/orchestration/ownerActions.ts","status":"active","verified":false,"v3":{"surface":"rpc","target":"knowledge.save"}},

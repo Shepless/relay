@@ -136,7 +136,9 @@ export const TOOL_REGISTRY: Readonly<Record<string, ToolDefinition>> = {
   release_go: card(LEAD, ['release.decide'], false),
   release_recipe_save: change(LEAD, ['release.recipe']),
   project_setup: change(LEAD, ['roadmap.setup']),
-  ai_tools: change(LEAD, ['global.subscriptions.list', 'global.subscriptions.change', 'global.subscriptions.probe']),
+  ai_tools: change(LEAD, [
+    'global.subscriptions.list', 'global.subscriptions.change', 'global.subscriptions.probe', 'global.workflows.list', 'global.workflows.change',
+  ]),
   house_rules: destroy(LEAD),
   project_remove: card(LEAD, ['global.projects.remove'], true),
   command_run: card(LEAD, [], true),
@@ -144,7 +146,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, ToolDefinition>> = {
   git_status: look(ANY, ['git.view', 'git.graph', 'git.show', 'git.preview', 'git.job', 'git.changes', 'git.fileHistory', 'release.pullRequests']),
   git_tidy: destroy(LEAD, ['git.commit', 'git.remove']),
   relay_health: change(ANY, ['health.get', 'health.act', 'health.logs', 'global.server.status']),
-  efficiency_report: look(ANY, ['efficiency.runMeasures']),
+  efficiency_report: look(ANY, ['efficiency.runMeasures', 'efficiency.stepRankings']),
   efficiency_suggestions: look(ANY),
   // Knowledge topics
   knowledge_status: change(ANY, ['knowledge.list', 'knowledge.proposals', 'knowledge.upkeep']),
@@ -176,6 +178,10 @@ export const LEAD_PARITY_EXCEPTIONS: readonly LeadParityException[] = [
   { rpc: 'chat.sentHistory', reason: 'The message box\'s own history of what the owner typed, a window-only helper.' },
   { rpc: 'chat.rewind', reason: 'Takes back the owner\'s own unsent message.' },
   { rpc: 'preview.select', reason: 'Which project the window\'s shared preview shows, a window-only helper.' },
+  {
+    rpc: 'global.workflows.replaceModel',
+    reason: 'Bulk model replacement mutates every workflow and project override across the host: the owner\'s one-click maintenance action.',
+  },
   { rpc: 'knowledge.resolveProposal', reason: 'The owner\'s answer to an agent\'s proposal: an agent never answers for them.' },
 ];
 

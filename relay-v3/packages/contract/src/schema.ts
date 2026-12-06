@@ -81,12 +81,13 @@ export function string(min = 0): Schema<string> {
   });
 }
 
-/** A finite number; `integer` also refuses fractions, `min` anything below it. */
-export function number(options: { readonly integer?: boolean; readonly min?: number } = {}): Schema<number> {
+/** A finite number; `integer` also refuses fractions, `min` anything below it and `max` anything above it. */
+export function number(options: { readonly integer?: boolean; readonly min?: number; readonly max?: number } = {}): Schema<number> {
   return make((input, path) => {
     if (typeof input !== 'number' || !Number.isFinite(input)) return fail(path, `expected finite number, got ${describe(input)}`);
     if (options.integer === true && !Number.isInteger(input)) return fail(path, 'expected integer');
-    return options.min !== undefined && input < options.min ? fail(path, `expected at least ${options.min}`) : pass(input);
+    if (options.min !== undefined && input < options.min) return fail(path, `expected at least ${options.min}`);
+    return options.max !== undefined && input > options.max ? fail(path, `expected at most ${options.max}`) : pass(input);
   });
 }
 

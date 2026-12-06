@@ -47,6 +47,22 @@ export class Leases {
     });
   }
 
+  /**
+   * Extends `holder`'s live lease by `ttlMs` from now; false when it has lapsed (or never was), so the holder learns
+   * its slot is gone instead of quietly taking a new one past the scope's cap.
+   */
+  renew(scope: string, holder: string, ttlMs: number): boolean {
+    if (!(ttlMs > 0)) throw new RangeError(`A lease must live for some time; ttlMs was ${ttlMs}`);
+    return this.conn.transaction(() => {
+      const now = this.now();
+      const renewed = this.conn
+        .prepare('UPDATE concurrency_leases SET expires_at = ? WHERE scope = ? AND holder = ? AND expires_at > ? RETURNING id')
+        .get(now + ttlMs, scope, holder, now) as IdRow | undefined;
+      if (renewed) this.conn.changed('concurrency_leases', renewed.id);
+      return renewed !== undefined;
+    });
+  }
+
   /** Gives the slot back; true when `holder` had a live one (a lapsed lease held nothing to give back). */
   release(scope: string, holder: string): boolean {
     return this.conn.transaction(() => {

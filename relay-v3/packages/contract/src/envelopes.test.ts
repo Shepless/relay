@@ -1,5 +1,6 @@
 import { expect, expectTypeOf, test } from 'vitest';
 import {
+  DEFAULT_WORKFLOW_TEMPLATES,
   engineToServer,
   serverToEngine,
   streamDelta,
@@ -21,6 +22,7 @@ import {
 const SLICE = '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b' as SliceId;
 const RUN = '9e8d7c6b-5a49-4382-8170-6f5e4d3c2b1a' as RunId;
 const SESSION = '11111111-2222-4333-8444-555555555555' as SessionId;
+const feature = DEFAULT_WORKFLOW_TEMPLATES.feature;
 
 interface Parser {
   parse(value: unknown): unknown;
@@ -89,24 +91,19 @@ test('view and stream envelopes round-trip, refuse malformed payloads and type e
   expect([wrongValue, wrongChunk]).toHaveLength(2);
 });
 
-test('server-engine IPC envelopes round-trip each message kind and type relayed RPC by procedure', () => {
+test('server-engine IPC envelopes round-trip each message kind, the workflow and agent snapshots and lease renewal, and type relayed RPC by procedure', () => {
   const call: ServerToEngine = { type: 'rpc.call', callId: 7, call: { name: 'roadmap.tick', input: { sliceId: SLICE, task: 1, done: true } } };
   roundTrips(serverToEngine, [
     { type: 'lifecycle.wake', projectId: 'relay' },
     { type: 'lifecycle.drain', reason: 'idle' },
     { type: 'lifecycle.shutdown' },
-    { type: 'snapshot.config', config: { settings: { notify: true, modelTiers: { fast: ['claude/haiku'] } } } },
+    { type: 'snapshot.config', config: { settings: { notify: true, leadDefault: { runner: 'claude', model: 'opus', effort: 'high' }, spillWatermarkPercent: 80 } } },
     { type: 'snapshot.quota', quota: { subscriptions: [{ id: 'a', runner: 'codex', label: 'Work', signedIn: true, usage: null }] } },
-    {
-      type: 'snapshot.pools',
-      pools: {
-        fast: [{ runner: 'claude', model: 'haiku', available: true, speed: 'fast' }],
-        standard: [],
-        deep: [{ runner: 'codex', model: 'gpt-5', available: false, effort: 'high' }],
-      },
-    },
+    { type: 'snapshot.workflows', workflows: [{ ...feature, id: 'w1' }], catalog: [{ runner: 'agy', model: 'gemini', available: false }] },
+    { type: 'snapshot.agents', agents: [{ name: 'Coder', role: 'coder', instructions: 'Build it.', readOnly: false, tools: ['ask'], knowledgePacks: [] }] },
     { type: 'lease.grant', requestId: 'r1', leaseId: 'l1' },
     { type: 'lease.deny', requestId: 'r2', reason: 'memory' },
+    { type: 'lease.deny', requestId: 'r3', reason: 'expired' },
     { type: 'preview.answer', callId: 3, answer: { tool: 'exec', output: { exitCode: 1, output: 'no such table' } } },
     { type: 'preview.error', callId: 4, error: { code: 'failed', message: 'preview is stopped' } },
     call,
@@ -117,7 +114,10 @@ test('server-engine IPC envelopes round-trip each message kind and type relayed 
     [{ ...call, call: { name: 'roadmap.tick', input: { sliceId: SLICE } } }, '$.call.input.task'],
     [{ ...call, call: { name: 'roadmap.nope', input: {} } }, '$.call.name'],
     [{ type: 'lease.revoke', leaseId: 'l1' }, '$.type'],
-    [{ type: 'snapshot.pools', pools: { fast: ['claude/haiku'], standard: [], deep: [] } }, '$.pools.fast[0]'],
+    [{ type: 'snapshot.workflows', workflows: [{ ...feature, id: 'w1', steps: [{ ...feature.steps[0], models: ['claude/haiku'] }] }], catalog: [] }, '$.workflows[0].steps[0].models[0]'],
+    [{ type: 'snapshot.config', config: { settings: { modelTiers: { fast: [] } } } }, '$.config.settings.modelTiers'],
+    [{ type: 'snapshot.config', config: { settings: { spillWatermarkPercent: 101 } } }, '$.config.settings.spillWatermarkPercent'],
+    [{ type: 'snapshot.agents', agents: [{ name: 'Coder', role: 'coder', instructions: '', readOnly: false, tools: [], knowledgePacks: [], tier: 'deep' }] }, '$.agents[0].tier'],
     [{ type: 'lease.deny', requestId: 'r2' }, '$.reason'],
     [{ type: 'preview.answer', callId: 3, answer: { tool: 'logs', output: { exitCode: 0 } } }, '$.answer.output.lines'],
   ]);
@@ -129,6 +129,7 @@ test('server-engine IPC envelopes round-trip each message kind and type relayed 
     { type: 'sync.summary', summary: { title: 'Relay', active: 1, queued: 2, needs: 0, releaseReady: 1, updatedAt: 9 } },
     { type: 'sync.models', models: [{ runner: 'claude', model: 'opus', available: false }] },
     { type: 'lease.request', requestId: 'r1', kind: 'test', runId: RUN },
+    { type: 'lease.renew', requestId: 'r2', leaseId: 'l1', kind: 'agent' },
     { type: 'lease.release', leaseId: 'l1' },
     { type: 'preview.command', callId: 3, command: { tool: 'exec', input: { service: 'db', command: 'psql -c "select 1"' } } },
     { type: 'preview.command', callId: 5, command: { tool: 'control', input: { action: 'restartService', service: 'db' } } },
@@ -141,6 +142,7 @@ test('server-engine IPC envelopes round-trip each message kind and type relayed 
     [{ ...answer, answer: { name: 'pipeline.baseline', output: { standing: 'unknown' } } }, '$.answer.output.checkedAt'],
     [{ type: 'lease.request', requestId: 'r1', kind: 'agent', runId: 'run-1' }, '$.runId'],
     [{ type: 'lease.request', requestId: 'r1', runId: RUN }, '$.kind'],
+    [{ type: 'lease.renew', requestId: 'r2', kind: 'agent' }, '$.leaseId'],
     [{ type: 'preview.command', callId: 5, command: { tool: 'control', input: { action: 'explode' } } }, '$.command.input.action'],
     [{ type: 'preview.command', command: { tool: 'status', input: {} } }, '$.callId'],
     [{ type: 'sync.models', models: [{ runner: 'gpt', model: 'x', available: true }] }, '$.models[0].runner'],

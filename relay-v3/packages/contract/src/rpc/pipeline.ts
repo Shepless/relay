@@ -3,6 +3,7 @@ import {
   count,
   done,
   holdKind,
+  holdReason,
   lifecycleState,
   milestoneId,
   name,
@@ -60,7 +61,7 @@ const revision = object({
   met: count,
   total: count,
   current: boolean(),
-  outcome: nullable(oneOf(['approved', 'changes'])),
+  outcome: nullable(oneOf(['approved', 'approved_with_fixes', 'changes', 'needs_decision'])),
   outcomeText: nullable(string()),
 });
 
@@ -94,13 +95,16 @@ export const PIPELINE_PROCEDURES = {
     done,
   ),
   'pipeline.baseline': procedure(none, object({ standing, checkedAt: nullable(timestamp) })),
-  /** One slice as it is being built: its steps, checks, evidence, revisions and ticked tasks, and a window of its events (`before` an event's time). */
+  /** One slice as it is being built: why it is held, its workflow and steps, checks, evidence, revisions and ticked tasks, and a window of its events (`before` an event's time). */
   'pipeline.slice': procedure(
     object({ sliceId, ...page }),
     object({
       sliceId,
       state: lifecycleState,
       holdKind,
+      holdReason: nullable(holdReason),
+      /** The workflow this slice runs. */
+      workflowSlug: name,
       currentStep: nullable(name),
       steps: array(object({ name, type: name, status: name })),
       checks: array(check),

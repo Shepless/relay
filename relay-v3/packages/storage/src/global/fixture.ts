@@ -1,6 +1,7 @@
 // Test-only: never imported by a program.
 import type { DatabaseSync } from 'node:sqlite';
 import { GLOBAL_MIGRATIONS, GlobalStore, migrate, openDatabase, type SqlConnection } from '../index';
+import type { Migration } from '../migrations/runner';
 
 /** A `(table, entityId)` a store announced for the change bus. */
 type Announced = readonly [table: string, entityId: string | number];
@@ -10,7 +11,7 @@ type Announced = readonly [table: string, entityId: string | number];
  * hand it the counting handle `withinBudget` gives and each query is counted and its plan checked. Each change a
  * store announces is pushed onto `announced`.
  */
-function plainConnection(db: DatabaseSync, announced: Announced[] = []): SqlConnection {
+export function plainConnection(db: DatabaseSync, announced: Announced[] = []): SqlConnection {
   return {
     db,
     prepare: (sql) => db.prepare(sql),
@@ -29,10 +30,10 @@ function plainConnection(db: DatabaseSync, announced: Announced[] = []): SqlConn
   };
 }
 
-/** An in-memory, migrated `global.db`. */
-export function migratedGlobalDb(): DatabaseSync {
+/** An in-memory `global.db`, migrated through `migrations` (all of them unless given). */
+export function migratedGlobalDb(migrations: readonly Migration[] = GLOBAL_MIGRATIONS): DatabaseSync {
   const db = openDatabase(':memory:');
-  migrate(plainConnection(db), GLOBAL_MIGRATIONS);
+  migrate(plainConnection(db), migrations);
   return db;
 }
 

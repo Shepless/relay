@@ -1,114 +1,262 @@
-/** What a pipeline step does. Flat rows, no scripting: the engine's table runner gives each type its meaning. */
-const STEP_TYPES = ['agent', 'command', 'review', 'gate', 'merge'] as const;
+/** The AI tools a session runs on: `claude`, `agy` (Antigravity) or `codex`. */
+export const RUNNERS = ['claude', 'agy', 'codex'] as const;
+export type RunnerKind = (typeof RUNNERS)[number];
 
+export const EFFORTS = ['low', 'medium', 'high'] as const;
+export const SPEEDS = ['standard', 'fast'] as const;
+
+/** What a workflow step does. Flat rows, no scripting: the engine's table runner gives each type its meaning. */
+export const STEP_TYPES = ['agent', 'command', 'review', 'repair', 'gate', 'merge'] as const;
 type StepType = (typeof STEP_TYPES)[number];
 
-/** The autonomous model pools a step starts in before any escalation. */
-const MODEL_TIERS = ['fast', 'standard', 'deep'] as const;
+/** `delivery` builds a slice and merges it; `thinking` analyses and never merges; `release` publishes a milestone. */
+export const WORKFLOW_KINDS = ['delivery', 'thinking', 'release'] as const;
+type WorkflowKind = (typeof WORKFLOW_KINDS)[number];
 
-type ModelTier = (typeof MODEL_TIERS)[number];
+/** What happens when a step still fails after its retries: repair, then at most one replan; repair only; or ask the owner. */
+export const FAILURE_POLICIES = ['repair_then_replan', 'repair_only', 'pause_owner'] as const;
+type FailurePolicy = (typeof FAILURE_POLICIES)[number];
 
-/**
- * One flat pipeline step. `agent` and `review` steps name a `role` and a `base_tier`;
- * `command`, `gate` and `merge` steps name an `adapter` and have no tier.
- */
-export interface PipelineStep {
+/** Slice kinds, 1:1 with the built-in slice-capable workflow slugs (four delivery workflows and `spike`). */
+export const SLICE_KINDS = ['feature', 'bugfix', 'docs', 'revert', 'spike'] as const;
+
+export const BUILT_IN_WORKFLOW_SLUGS = [
+  'feature', 'bugfix', 'docs', 'revert',
+  'research', 'architecture', 'ui_design', 'security_audit', 'spike',
+  'release',
+] as const;
+type BuiltInWorkflowSlug = (typeof BUILT_IN_WORKFLOW_SLUGS)[number];
+
+/** A reviewer's verdict; `needs_decision` always skips repair and replan and goes to the owner. */
+export const REVIEW_VERDICTS = ['approve', 'approve_with_fixes', 'changes_needed', 'needs_decision'] as const;
+export type ReviewVerdict = (typeof REVIEW_VERDICTS)[number];
+
+/** One ordered fallback model on a model-bearing step; an omitted effort or speed means the runner's default. */
+export interface StepSlotConfig {
+  readonly runner: RunnerKind;
+  readonly model: string;
+  readonly effort?: (typeof EFFORTS)[number];
+  readonly speed?: (typeof SPEEDS)[number];
+}
+
+/** One flat step. Model steps (`agent`, `review`, `repair`) own `role` and `models`; adapter steps own `adapter`. */
+export interface WorkflowStep {
   readonly step_name: string;
   readonly step_type: StepType;
   readonly role: string | null;
   readonly adapter: string | null;
-  readonly base_tier: ModelTier | null;
+  /** A disabled step keeps its models but is skipped by the runner and by pre-dispatch preflight. */
+  readonly enabled: boolean;
+  readonly models: readonly StepSlotConfig[];
   readonly max_retries: number;
   readonly timeout_ms: number;
+  readonly idle_timeout_ms: number | null;
   readonly token_or_cost_cap?: number;
 }
 
-export const SLICE_KINDS = ['feature', 'bugfix', 'docs', 'revert', 'spike'] as const;
+/** A workflow as the owner defines it, keyed by `slug`: what a save carries. */
+export interface WorkflowDefinition {
+  readonly slug: string;
+  readonly title: string;
+  readonly kind: WorkflowKind;
+  readonly usesWorktree: boolean;
+  readonly onFailure: FailurePolicy;
+  readonly steps: readonly WorkflowStep[];
+}
 
-export type SliceKind = (typeof SLICE_KINDS)[number];
+/** One stored Delivery, Thinking or Release workflow. */
+export interface Workflow extends WorkflowDefinition {
+  readonly id: string;
+  readonly builtIn: boolean;
+}
 
-export interface PipelinePreset {
-  readonly kind: SliceKind;
-  readonly steps: readonly PipelineStep[];
+const isModelStepType = (type: StepType): boolean => type === 'agent' || type === 'review' || type === 'repair';
+
+/** Whether a workflow ends in a merge. Read from its enabled steps, so the fact is stated once. */
+export function workflowMerges(workflow: Pick<WorkflowDefinition, 'steps'>): boolean {
+  return workflow.steps.some((step) => step.enabled && step.step_type === 'merge');
 }
 
 const MINUTE = 60_000;
 
-function agentStep(step_name: string, role: string, base_tier: ModelTier, minutes: number, max_retries = 2): PipelineStep {
-  return { step_name, step_type: 'agent', role, adapter: null, base_tier, max_retries, timeout_ms: minutes * MINUTE };
+function modelStep(
+  step_name: string, step_type: 'agent' | 'review' | 'repair', role: string, enabled: boolean, max_retries: number, wall: number, idle: number,
+): WorkflowStep {
+  return { step_name, step_type, role, adapter: null, enabled, models: [], max_retries, timeout_ms: wall * MINUTE, idle_timeout_ms: idle * MINUTE };
 }
 
-function reviewStep(base_tier: ModelTier): PipelineStep {
-  return { step_name: 'review', step_type: 'review', role: 'reviewer', adapter: null, base_tier, max_retries: 1, timeout_ms: 30 * MINUTE };
+function adapterStep(
+  step_name: string, step_type: 'command' | 'gate' | 'merge', adapter: string, enabled: boolean, max_retries: number, wall: number,
+): WorkflowStep {
+  return { step_name, step_type, role: null, adapter, enabled, models: [], max_retries, timeout_ms: wall * MINUTE, idle_timeout_ms: null };
 }
 
-function adapterStep(step_name: string, step_type: 'command' | 'gate' | 'merge', adapter: string, minutes: number): PipelineStep {
-  return { step_name, step_type, role: null, adapter, base_tier: null, max_retries: step_type === 'merge' ? 3 : 0, timeout_ms: minutes * MINUTE };
-}
+const build = (retries: number, wall: number): WorkflowStep => modelStep('build', 'agent', 'coder', true, retries, wall, 10);
+const test = (wall: number): WorkflowStep => adapterStep('test', 'command', 'project-check', true, 0, wall);
+const repair = (retries: number, wall: number): WorkflowStep => modelStep('repair', 'repair', 'coder', true, retries, wall, 10);
+const REVIEW = modelStep('review', 'review', 'reviewer', true, 1, 30, 10);
+const KNOWLEDGE = modelStep('knowledge', 'agent', 'knowledge', false, 1, 15, 5);
+const MERGE = adapterStep('merge', 'merge', 'merge-queue', true, 3, 10);
 
-const TEST = adapterStep('test', 'command', 'project-check', 20);
-const MERGE = adapterStep('merge', 'merge', 'merge-queue', 10);
+type Template = Omit<Workflow, 'id'>;
+
+const delivery = (slug: string, title: string, onFailure: FailurePolicy, steps: WorkflowStep[]): Template =>
+  ({ slug, title, kind: 'delivery', usesWorktree: true, onFailure, builtIn: true, steps });
+
+const thinking = (slug: string, title: string, usesWorktree: boolean, steps: WorkflowStep[]): Template =>
+  ({ slug, title, kind: 'thinking', usesWorktree, onFailure: 'pause_owner', builtIn: true, steps });
 
 /**
- * The default pipeline for each slice kind (spec 4.1). `feature`'s optional gate is added per slice, not by default.
- * `bugfix` escalates sooner (one retry before the next tier). A `spike` has no merge step: it ends at `completed`.
+ * The ten built-in workflows, seeded with no models: a step's models come from the owner, the v2 tiers or the
+ * signed-in catalog, and a step with none pauses for the owner before dispatch. Optional steps ship disabled.
  */
-export const DEFAULT_PRESETS: Readonly<Record<SliceKind, PipelinePreset>> = {
-  feature: { kind: 'feature', steps: [agentStep('build', 'coder', 'standard', 60), TEST, reviewStep('standard'), MERGE] },
-  bugfix: { kind: 'bugfix', steps: [agentStep('build', 'coder', 'standard', 60, 1), TEST, reviewStep('standard'), MERGE] },
-  docs: { kind: 'docs', steps: [agentStep('build', 'coder', 'fast', 30), TEST, MERGE] },
-  revert: { kind: 'revert', steps: [agentStep('build', 'coder', 'fast', 30), TEST, MERGE] },
-  spike: { kind: 'spike', steps: [agentStep('work', 'researcher', 'deep', 90), agentStep('report', 'researcher', 'standard', 30)] },
+export const DEFAULT_WORKFLOW_TEMPLATES: Readonly<Record<BuiltInWorkflowSlug, Template>> = {
+  feature: delivery('feature', 'Feature', 'repair_then_replan', [
+    build(2, 60), test(20), REVIEW, repair(2, 45), KNOWLEDGE, adapterStep('human_gate', 'gate', 'owner-gate', false, 0, 1440), MERGE,
+  ]),
+  bugfix: delivery('bugfix', 'Bug fix', 'repair_then_replan', [build(1, 60), test(20), REVIEW, repair(2, 45), KNOWLEDGE, MERGE]),
+  docs: delivery('docs', 'Documentation', 'repair_only', [build(1, 30), test(15), repair(1, 20), MERGE]),
+  revert: delivery('revert', 'Revert', 'repair_only', [build(1, 30), test(15), repair(1, 20), MERGE]),
+  research: thinking('research', 'Research', false, [modelStep('investigate', 'agent', 'researcher', true, 1, 30, 10)]),
+  architecture: thinking('architecture', 'Architecture', false, [modelStep('design', 'agent', 'architect', true, 1, 45, 10)]),
+  ui_design: thinking('ui_design', 'UI Design', false, [modelStep('design', 'agent', 'ui-designer', true, 1, 45, 10)]),
+  security_audit: thinking('security_audit', 'Security Audit', false, [modelStep('audit', 'agent', 'security', true, 1, 45, 10)]),
+  spike: thinking('spike', 'Spike', true, [
+    modelStep('work', 'agent', 'researcher', true, 1, 90, 15), modelStep('report', 'agent', 'researcher', true, 1, 30, 10),
+  ]),
+  release: {
+    slug: 'release', title: 'Release', kind: 'release', usesWorktree: false, onFailure: 'pause_owner', builtIn: true,
+    steps: [
+      modelStep('release_notes', 'agent', 'writer', true, 1, 15, 5),
+      adapterStep('verify', 'command', 'project-check', true, 0, 20),
+      adapterStep('release_gate', 'gate', 'release-gate', true, 0, 1440),
+      adapterStep('publish', 'command', 'release-publish', true, 1, 30),
+      adapterStep('post_release_verify', 'command', 'post-release-check', false, 0, 10),
+    ],
+  },
 };
 
-/** Whether a preset ends in a merge. Read from its steps, so the fact is stated once. */
-export function presetMerges(preset: PipelinePreset): boolean {
-  return preset.steps.some((step) => step.step_type === 'merge');
-}
-
+const includes = (values: readonly string[], value: unknown): boolean => typeof value === 'string' && values.includes(value);
+const isBlank = (value: string | null): boolean => value === null || value.trim() === '';
 const isPositiveInteger = (n: number): boolean => Number.isInteger(n) && n > 0;
 
-/** A required field must be a non-blank string; a field the step type does not use must be null. */
-function fieldProblem(field: string, required: boolean, value: string | null): string[] {
-  if (required) return value === null || value.trim() === '' ? [`needs ${field}`] : [];
-  return value === null ? [] : [`must not name ${field}`];
+const slotKey = (slot: StepSlotConfig): string => `${slot.runner}/${slot.model}/${slot.effort ?? ''}/${slot.speed ?? ''}`;
+
+/** `slots` without a repeat of an earlier one, in order: the one rule for when two slots are the same. */
+export function withoutRepeatedSlots(slots: readonly StepSlotConfig[]): StepSlotConfig[] {
+  const seen = new Set<string>();
+  return slots.filter((slot) => {
+    const key = slotKey(slot);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
-function routeProblems(step: PipelineStep): string[] {
-  const byRole = step.step_type === 'agent' || step.step_type === 'review';
-  const problems = [
-    ...fieldProblem('a role', byRole, step.role),
-    ...fieldProblem('an adapter', !byRole, step.adapter),
-    ...fieldProblem('a base_tier', byRole, step.base_tier),
-  ];
-  if (step.base_tier !== null && !(MODEL_TIERS as readonly string[]).includes(step.base_tier)) problems.push(`unknown base_tier ${step.base_tier}`);
+function slotProblems(models: readonly StepSlotConfig[]): string[] {
+  const problems = models.flatMap((slot, index) => [
+    ...(includes(RUNNERS, slot.runner) ? [] : [`model ${index}: unknown runner ${slot.runner}`]),
+    ...(slot.model.trim() === '' ? [`model ${index}: needs a model`] : []),
+    ...(slot.effort === undefined || includes(EFFORTS, slot.effort) ? [] : [`model ${index}: unknown effort ${slot.effort}`]),
+    ...(slot.speed === undefined || includes(SPEEDS, slot.speed) ? [] : [`model ${index}: unknown speed ${slot.speed}`]),
+  ]);
+  if (withoutRepeatedSlots(models).length !== models.length) problems.push('models must not repeat');
   return problems;
 }
 
-function limitProblems(step: PipelineStep): string[] {
+/** Model steps name a role and may list models; adapter steps name an adapter and list none. */
+function routeProblems(step: WorkflowStep): string[] {
+  if (isModelStepType(step.step_type)) {
+    return [...(isBlank(step.role) ? ['needs a role'] : []), ...(step.adapter === null ? [] : ['must not name an adapter']), ...slotProblems(step.models)];
+  }
+  return [
+    ...(step.role === null ? [] : ['must not name a role']),
+    ...(isBlank(step.adapter) ? ['needs an adapter'] : []),
+    ...(step.models.length === 0 ? [] : ['must not list models']),
+  ];
+}
+
+function limitProblems(step: WorkflowStep): string[] {
   const problems: string[] = [];
   if (!Number.isInteger(step.max_retries) || step.max_retries < 0) problems.push('max_retries must be a whole number of 0 or more');
   if (!isPositiveInteger(step.timeout_ms)) problems.push('timeout_ms must be a whole number above 0');
-  if (step.token_or_cost_cap !== undefined && !(Number.isFinite(step.token_or_cost_cap) && step.token_or_cost_cap > 0)) problems.push('token_or_cost_cap must be a finite number above 0');
+  if (step.idle_timeout_ms !== null && !isPositiveInteger(step.idle_timeout_ms)) problems.push('idle_timeout_ms must be null or a whole number above 0');
+  if (step.token_or_cost_cap !== undefined && !(Number.isFinite(step.token_or_cost_cap) && step.token_or_cost_cap > 0)) {
+    problems.push('token_or_cost_cap must be a finite number above 0');
+  }
   return problems;
 }
 
-/** What is wrong with one step, as plain messages; empty when it is valid. */
-function stepProblems(step: PipelineStep): string[] {
+/** What is wrong with one step, as plain messages prefixed by its name; empty when it is valid. */
+function stepProblems(step: WorkflowStep): string[] {
+  const typeKnown = includes(STEP_TYPES, step.step_type);
+  const problems = [
+    ...(step.step_name.trim() === '' ? ['needs a step_name'] : []),
+    ...(typeKnown ? routeProblems(step) : [`unknown step_type ${step.step_type}`]),
+    ...limitProblems(step),
+  ];
+  return problems.map((problem) => `${step.step_name || 'step'}: ${problem}`);
+}
+
+const isAdapter = (step: WorkflowStep, adapter: string): boolean => step.adapter === adapter;
+
+/** The slug, title, kind and policy are each one of what the contract allows. */
+function fieldProblems(workflow: WorkflowDefinition): string[] {
   const problems: string[] = [];
-  if (step.step_name.trim() === '') problems.push('needs a step_name');
-  if (!(STEP_TYPES as readonly string[]).includes(step.step_type)) problems.push(`unknown step_type ${step.step_type}`);
-  return [...problems, ...routeProblems(step), ...limitProblems(step)].map((p) => `${step.step_name || 'step'}: ${p}`);
+  if (!/^[a-z0-9][a-z0-9_-]*$/.test(workflow.slug)) problems.push(`slug ${JSON.stringify(workflow.slug)} must be lowercase letters, digits, _ or -`);
+  if (workflow.title.trim() === '') problems.push('needs a title');
+  if (!includes(WORKFLOW_KINDS, workflow.kind)) problems.push(`unknown kind ${workflow.kind}`);
+  if (!includes(FAILURE_POLICIES, workflow.onFailure)) problems.push(`unknown onFailure ${workflow.onFailure}`);
+  return problems;
 }
 
-/** What is wrong with a preset: an unknown kind, invalid steps, repeated names, or a merge step anywhere but last. */
-export function presetProblems(preset: PipelinePreset): string[] {
-  const problems = preset.steps.flatMap(stepProblems);
-  if (!(SLICE_KINDS as readonly string[]).includes(preset.kind)) problems.push(`unknown kind ${preset.kind}`);
-  if (preset.steps.length === 0) problems.push('a preset needs at least one step');
-  const names = preset.steps.map((step) => step.step_name);
-  if (new Set(names).size !== names.length) problems.push('step names must be unique');
-  const mergeAt = preset.steps.findIndex((step) => step.step_type === 'merge');
-  if (mergeAt !== -1 && mergeAt !== preset.steps.length - 1) problems.push('the merge step must be the last step');
+/** Step counts and names, and what the `onFailure` policy needs, whatever the kind. */
+function shapeProblems(workflow: WorkflowDefinition): string[] {
+  const { steps } = workflow;
+  const problems: string[] = [];
+  if (!steps.some((step) => step.enabled)) problems.push('a workflow needs at least one enabled step');
+  if (new Set(steps.map((step) => step.step_name)).size !== steps.length) problems.push('step names must be unique');
+  if (steps.filter((step) => step.step_type === 'repair').length > 1) problems.push('a workflow has at most one repair step');
+  const repairs = workflow.onFailure === 'repair_only' || workflow.onFailure === 'repair_then_replan';
+  if (repairs && !steps.some((step) => step.enabled && step.step_type === 'repair')) problems.push(`onFailure ${workflow.onFailure} needs an enabled repair step`);
+  if (workflow.onFailure === 'repair_then_replan' && workflow.kind !== 'delivery') problems.push('only a delivery workflow may replan');
   return problems;
+}
+
+function deliveryProblems({ steps, usesWorktree }: WorkflowDefinition): string[] {
+  const problems: string[] = [];
+  if (!usesWorktree) problems.push('a delivery workflow builds in a worktree');
+  const last = steps.at(-1);
+  if (!workflowMerges({ steps })) problems.push('a delivery workflow needs an enabled merge step');
+  else if (last?.step_type !== 'merge' || steps.filter((step) => step.step_type === 'merge').length > 1) problems.push('the merge step must be the last step');
+  if (steps.some((step) => isAdapter(step, 'release-publish') || isAdapter(step, 'release-gate'))) problems.push('a delivery workflow must not publish or gate a release');
+  return problems;
+}
+
+function thinkingProblems({ steps }: WorkflowDefinition): string[] {
+  return steps.some((step) => step.step_type === 'merge' || isAdapter(step, 'release-publish')) ? ['a thinking workflow never merges or publishes'] : [];
+}
+
+function releaseProblems({ steps, usesWorktree }: WorkflowDefinition): string[] {
+  const problems: string[] = [];
+  if (usesWorktree) problems.push('a release workflow runs on the main checkout, not a worktree');
+  if (steps.some((step) => step.step_type === 'merge')) problems.push('a release workflow never merges');
+  const publishes = steps.flatMap((step, index) => (step.enabled && step.step_type === 'command' && isAdapter(step, 'release-publish') ? [index] : []));
+  const publishAt = publishes[0];
+  if (publishes.length !== 1 || publishAt === undefined) return [...problems, 'a release workflow needs exactly one enabled release-publish command step'];
+  const gateAt = steps.findIndex((step) => step.enabled && step.step_type === 'gate' && isAdapter(step, 'release-gate'));
+  if (gateAt === -1 || gateAt > publishAt) problems.push('an enabled release-gate step must come before the publish step');
+  return problems;
+}
+
+const KIND_PROBLEMS: Readonly<Record<WorkflowKind, (workflow: WorkflowDefinition) => string[]>> = {
+  delivery: deliveryProblems,
+  thinking: thinkingProblems,
+  release: releaseProblems,
+};
+
+/** What is wrong with a workflow, as plain messages; empty when it is valid. */
+export function workflowProblems(workflow: WorkflowDefinition): string[] {
+  const byKind = Object.hasOwn(KIND_PROBLEMS, workflow.kind) ? KIND_PROBLEMS[workflow.kind](workflow) : [];
+  return [...workflow.steps.flatMap(stepProblems), ...fieldProblems(workflow), ...shapeProblems(workflow), ...byKind];
 }

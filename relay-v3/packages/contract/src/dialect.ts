@@ -1,19 +1,13 @@
-import type { ServerToEngine } from './ipc';
-
-/** One model-pool entry exactly as `ModelRouter` receives it over the IPC, so the effort and speed unions live once. */
-type PoolEntry = Extract<ServerToEngine, { type: 'snapshot.pools' }>['pools']['standard'][number];
-
-/** The AI tool a session runs on: `claude`, `agy` (Antigravity) or `codex`. */
-type RunnerKind = PoolEntry['runner'];
+import type { RunnerKind, StepSlotConfig } from './pipeline';
 
 /** `full`: the runner reports input, output and cache tokens. `partial`: it leaves some of them out. */
 type TelemetryQuality = 'full' | 'partial';
 
 /**
- * The model, effort and speed a session is asked to run with, as Relay's `ModelRouter` chose them from its pool entry.
+ * The model, effort and speed a session is asked to run with, as Relay's `ModelRouter` chose them from a step's slots.
  * An omitted effort or speed means the runner's default.
  */
-type ModelChoice = Pick<PoolEntry, 'model' | 'effort' | 'speed'>;
+type ModelChoice = Pick<StepSlotConfig, 'model' | 'effort' | 'speed'>;
 
 /** One ACP `session/set_config_option` value: the runner's own option id and the value it takes. */
 interface AcpConfigValue {
