@@ -8,3 +8,5 @@ export { viewPatch, viewSub, viewUnsub, type ViewPatch, type ViewSub } from './v
 export { streamDelta, streamSub, streamUnsub, type StreamDelta } from './streams';
 export { authorizeTool, LEAD_PARITY_EXCEPTIONS, TOOL_REGISTRY, type ToolSession } from './tools';
 export { engineToServer, serverToEngine, type EngineToServer, type ServerToEngine } from './ipc';
+export type { RunnerDialect } from './dialect';
+export type { PreviewAdapter } from './preview';
