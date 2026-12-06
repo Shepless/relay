@@ -1,0 +1,17 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "includeEntryExports": true,
+  "ignore": ["fitness/fixtures/**"],
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/*.mjs", "fitness/*.test.mjs"],
+      "project": ["scripts/**/*.mjs", "fitness/**/*.mjs"]
+    },
+    "packages/engine": {
+      "entry": ["src/main.ts", "src/mcp.ts"]
+    },
+    "packages/server": {
+      "entry": ["src/main.ts"]
+    }
+  }
+}

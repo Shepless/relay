@@ -1,0 +1,1 @@
+{ "name": "dead-export-fixture", "private": true, "type": "module", "exports": { ".": "./src/index.ts" } }
