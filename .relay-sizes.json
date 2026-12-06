@@ -1,6 +1,7 @@
 {
   "skip": [
     "docs/**",
+    "relay-v3/**",
     "resources/codicons/**",
     "scripts/install-server.sh",
     "scripts/server/app-updater.mjs",
