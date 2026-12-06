@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { checkDiskSpace, MIN_BACKUP_FREE_BYTES, MIN_BUILD_FREE_BYTES, setDiskFreeOverrideForTests } from '../core/diskGuard';
+import { checkDiskSpace, MIN_BACKUP_FREE_BYTES, MIN_BUILD_FREE_BYTES, MIN_MIGRATION_OVERHEAD_BYTES, setDiskFreeOverrideForTests } from '../core/diskGuard';
 import { TestWorld } from '../testing/harness';
 import { JOURNAL_SIZE_LIMIT_BYTES, listStoreBackups, restoreStoreBackup, StoreCore } from './StoreCore';
 
@@ -82,8 +82,12 @@ suite('Phase 0 — SQLite durability, pre-migration backups, disk guard, cut-off
     // Upgrade v1 -> v2 creates backup from-v1-to-v2
     const s2 = new StoreCore({ path: dbPath, clock, migrations: m2 });
     assert.equal(s2.schemaVersion, 2);
-    s2.run('UPDATE demo SET name = ? WHERE id = 1', 'after-v2');
     s2.close();
+    // A row written by a connection that stays open (and never checkpoints) lives only in the write-ahead log
+    const holder = new DatabaseSync(dbPath);
+    holder.exec('PRAGMA wal_autocheckpoint = 0');
+    holder.prepare('UPDATE demo SET name = ? WHERE id = 1').run('after-v2');
+    assert.ok(fs.statSync(`${dbPath}-wal`).size > 0, 'the update waits in the write-ahead log');
     const afterV2 = listStoreBackups(dbPath);
     assert.equal(afterV2.length, 1);
     assert.equal(afterV2[0].id, 'from-v1-to-v2');
@@ -99,6 +103,7 @@ suite('Phase 0 — SQLite durability, pre-migration backups, disk guard, cut-off
     const failAt = v2v3.at;
     assert.throws(() => new StoreCore({ path: dbPath, clock, migrations: badM3 }));
     assert.equal(listStoreBackups(dbPath).find((b) => b.id === 'from-v2-to-v3')?.at, failAt, 'retry does not overwrite clean snapshot');
+    holder.close();
 
     // Successful v2 -> v3 -> v4 keeps only the 2 newest distinct boundaries
     const s3 = new StoreCore({ path: dbPath, clock, migrations: m3 });
@@ -190,9 +195,13 @@ suite('Phase 0 — SQLite durability, pre-migration backups, disk guard, cut-off
     setDiskFreeOverrideForTests(null);
     const s1 = new StoreCore({ path: dbPath, migrations: [{ version: 1, sql: 'CREATE TABLE t (id INTEGER);' }] });
     s1.close();
+    // One copy of the store plus the overhead is enough
+    setDiskFreeOverrideForTests(MIN_MIGRATION_OVERHEAD_BYTES + fs.statSync(dbPath).size * 1.5);
+    new StoreCore({ path: dbPath, migrations: [{ version: 1, sql: 'CREATE TABLE t (id INTEGER);' }, { version: 2, sql: 'SELECT 1;' }] }).close();
+    assert.deepEqual(listStoreBackups(dbPath).map((b) => b.id), ['from-v1-to-v2']);
     setDiskFreeOverrideForTests(10 * 1024 * 1024); // 10 MB free
     assert.throws(
-      () => new StoreCore({ path: dbPath, migrations: [{ version: 1, sql: 'CREATE TABLE t (id INTEGER);' }, { version: 2, sql: 'ALTER TABLE t ADD COLUMN x TEXT;' }] }),
+      () => new StoreCore({ path: dbPath, migrations: [{ version: 1, sql: 'CREATE TABLE t (id INTEGER);' }, { version: 2, sql: 'SELECT 1;' }, { version: 3, sql: 'ALTER TABLE t ADD COLUMN x TEXT;' }] }),
       /nearly out of disk space/i,
     );
   });

@@ -70,7 +70,7 @@ function fileSize(file: string): number {
 }
 
 /**
- * Creates a self-contained SQLite snapshot via `VACUUM INTO` before applying pending schema migrations.
+ * Copies the store's database file (after a full WAL checkpoint) before applying pending schema migrations.
  * Keeps the last `STORE_BACKUPS_KEPT` version boundaries and never overwrites an existing backup for the
  * same `fromVersion -> toVersion` boundary (so a retry after a failed upgrade preserves the clean snapshot).
  * `adding` names the lowest pending version when it is below `fromVersion` (a change written out of order), so such a
@@ -104,7 +104,7 @@ export function backupStoreBeforeMigration(
   const base = path.basename(storePath);
   const dir = path.dirname(storePath);
   const totalBytes = fileSize(storePath) + fileSize(path.join(dir, `${base}-wal`));
-  const disk = checkDiskSpace(dir, totalBytes * 2 + MIN_MIGRATION_OVERHEAD_BYTES, 'migration');
+  const disk = checkDiskSpace(dir, totalBytes + MIN_MIGRATION_OVERHEAD_BYTES, 'migration');
   if (!disk.ok) {
     log.warn('store.backup_skipped_low_disk', { fromVersion, toVersion, freeBytes: disk.freeBytes, minBytes: disk.minBytes });
     throw new Error(disk.message);
@@ -113,20 +113,27 @@ export function backupStoreBeforeMigration(
   const temp = `${target}.tmp-${process.pid}-${Date.now()}`;
   fs.mkdirSync(temp, { recursive: true });
   try {
-    const destDb = path.join(temp, base);
-    const vacuumSql = `VACUUM INTO '${destDb.replace(/'/g, "''")}'`;
+    // Checkpoint the write-ahead log fully into the database file, then copy that one file. This runs before any
+    // migration writes, on the store's only connection (the same thread), so nothing can write between the two.
+    const checkpoint = (db: DatabaseSync) => {
+      const result = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as { busy: number } | undefined;
+      if (result?.busy) {
+        throw new Error('The database could not be backed up: another connection is still reading it.');
+      }
+    };
     if (openDb) {
-      openDb.exec(vacuumSql);
+      checkpoint(openDb);
     } else {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const sqlite = require('node:sqlite') as typeof import('node:sqlite');
-      const ro = new sqlite.DatabaseSync(storePath, { readOnly: true });
+      const own = new sqlite.DatabaseSync(storePath);
       try {
-        ro.exec(vacuumSql);
+        checkpoint(own);
       } finally {
-        ro.close();
+        own.close();
       }
     }
+    fs.copyFileSync(storePath, path.join(temp, base), fs.constants.COPYFILE_FICLONE);
     const at = clock.now();
     const files = [base];
     const record: StoreBackup = { id, dir: target, fromVersion, toVersion, at, files };
