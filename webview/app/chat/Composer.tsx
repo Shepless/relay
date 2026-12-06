@@ -1,15 +1,17 @@
 import { Button } from '../Button';
 import { MemoryRing, SlideOver } from '../kit';
-import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FRESH_PERCENT, fullnessTone } from '../../../src/shared/limits';
 import type { Bridge } from '../bridge';
 import { useWantModels } from '../views';
 import type { ChatStatus } from './model';
 import { useRecall } from './recall';
-import { hasOverlay } from './Deck';
 import { attachHint, AttachedFiles, useAttachments, type Attachment } from './useAttachments';
 import { OptionsPanel, type ToolChoices } from './OptionsPanel';
+import { useComposerDraft, useComposerText, type Suggest } from './useComposerText';
+import { useComposerSend } from './useComposerSend';
+import { useComposerKeys } from './useComposerKeys';
 
 // (moved to files of their own; re-exported so every import of them from here still works)
 export { AttachButton, AttachedFiles, PASTE_FOLD_CHARS, PASTE_FOLD_LINES, shouldFoldPaste, useAttachments, type Attachment } from './useAttachments';
@@ -23,15 +25,6 @@ export interface RunnerOptionView {
   label: string;
   current: string | null;
   values: { id: string; label: string }[];
-}
-
-interface Suggest {
-  trigger: '@' | '#';
-  /** Where the trigger character sits in the text. */
-  at: number;
-  query: string;
-  choices: string[];
-  index: number;
 }
 
 /**
@@ -84,33 +77,13 @@ export function Composer(props: {
   const [images, setImages] = useState<{ mimeType: string; data: string }[]>([]);
   // Files attached by the button or by dropping them here: each goes to the agent as a file to read
   const attached = useAttachments(props.bridge, setImages, images.length, props.projectId);
-  const { files, setFiles, dragging, dragHandlers } = attached;
+  const { files, dragging, dragHandlers } = attached;
   const [suggest, setSuggest] = useState<Suggest | undefined>();
   // (the arrow beside Queue: queue it, or steer)
   const [ways, setWays] = useState(false);
   const [whoOpen, setWhoOpen] = useState(Boolean(props.startOptionsOpen));
-  const [agents, setAgents] = useState<string[]>([]);
-  const [resuming, setResuming] = useState(false);
-  const [movingTool, setMovingTool] = useState(false);
-  const [freshing, setFreshing] = useState(false);
-  const rawPasteNext = useRef(false);
   const input = useRef<HTMLTextAreaElement>(null);
-  const searching = useRef(0);
-  const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingDraft = useRef<string | null>(null);
-  const dirty = useRef(false);
-  const committedKey = useRef(props.draftKey);
-  const prevEffectKey = useRef(props.draftKey);
-  const onDraftRef = useRef(props.onDraft);
-  const onDraftChangeRef = useRef(props.onDraftChange);
-  // Keep previous key's callbacks intact until the draftKey effect cleanup flushes any pending draft
-  if (committedKey.current === props.draftKey) {
-    onDraftRef.current = props.onDraft;
-    onDraftChangeRef.current = props.onDraftChange;
-  }
-  const clearAttachedRef = useRef(attached.clear);
-  clearAttachedRef.current = attached.clear;
+  const { flushDraft, updateDraft, dirty, searching, searchTimer } = useComposerDraft({ ...props, clearAttached: attached.clear, setValue });
 
   if (props.draftKey !== prevDraftKey) {
     setPrevDraftKey(props.draftKey);
@@ -120,68 +93,6 @@ export function Composer(props: {
     setWays(false);
     setWhoOpen(false);
   }
-
-  const flushDraft = (override?: string) => {
-    if (draftTimer.current !== null) {
-      clearTimeout(draftTimer.current);
-      draftTimer.current = null;
-    }
-    if (override !== undefined) {
-      pendingDraft.current = null;
-      onDraftChangeRef.current?.(override);
-      onDraftRef.current(override);
-    } else if (pendingDraft.current !== null) {
-      const text = pendingDraft.current;
-      pendingDraft.current = null;
-      onDraftChangeRef.current?.(text);
-      onDraftRef.current(text);
-    }
-  };
-  const scheduleDraft = (text: string) => {
-    pendingDraft.current = text;
-    if (draftTimer.current !== null) {
-      clearTimeout(draftTimer.current);
-    }
-    draftTimer.current = setTimeout(() => {
-      draftTimer.current = null;
-      if (pendingDraft.current !== null) {
-        const latest = pendingDraft.current;
-        pendingDraft.current = null;
-        onDraftChangeRef.current?.(latest);
-        onDraftRef.current(latest);
-      }
-    }, 350);
-  };
-  const updateDraft = (text: string) => {
-    dirty.current = true;
-    onDraftChangeRef.current?.(text);
-    scheduleDraft(text);
-  };
-  useEffect(() => {
-    if (prevEffectKey.current !== props.draftKey) {
-      prevEffectKey.current = props.draftKey;
-      clearAttachedRef.current();
-    }
-    committedKey.current = props.draftKey;
-    onDraftRef.current = props.onDraft;
-    onDraftChangeRef.current = props.onDraftChange;
-    dirty.current = false;
-    pendingDraft.current = null;
-    return () => {
-      flushDraft();
-      if (searchTimer.current !== null) {
-        clearTimeout(searchTimer.current);
-        searchTimer.current = null;
-      }
-    };
-  }, [props.draftKey]);
-
-  // Hydrate delayed transcript drafts unless the user has already typed or sent in this draftKey
-  useEffect(() => {
-    if (!dirty.current) {
-      setValue(props.initialDraft);
-    }
-  }, [props.initialDraft, props.draftKey]);
 
   // Up and Down go back through what the owner said before, as a terminal does
   const recall = useRecall(props.bridge, value, (text) => (setValue(text), updateDraft(text), setSuggest(undefined)));
@@ -235,169 +146,9 @@ export function Composer(props: {
     return () => (window.removeEventListener('pointerdown', away, true), window.removeEventListener('keydown', key, true));
   }, [whoOpen, hasPanel, isMobile]);
 
-  // (a message taken back to be edited is in the box again, the caret at its end)
-  useEffect(() => {
-    if (!props.put) {
-      return;
-    }
-    setValue(props.put.text);
-    updateDraft(props.put.text);
-    const area = input.current;
-    area?.focus();
-    area?.setSelectionRange(props.put.text.length, props.put.text.length);
-  }, [props.put?.at]);
-
-  useEffect(() => {
-    let active = true;
-    void props.bridge.request('agents.list', {}).then((answer) => active && answer.ok && setAgents(answer.value.map((agent) => agent.name)));
-    return () => {
-      active = false;
-    };
-  }, [props.bridge]);
-
-  // Grows with its content, up to a third of the view
-  useLayoutEffect(() => {
-    const area = input.current;
-    if (area) {
-      area.style.height = 'auto';
-      area.style.height = `${Math.min(area.scrollHeight, Math.max(120, window.innerHeight / 3))}px`;
-    }
-  }, [value]);
-
-  const change = (next: string, caret: number) => {
-    recall.typed();
-    setValue(next);
-    updateDraft(next);
-    // A trigger counts at the start or after a space, and runs until the caret with no space in it
-    const before = next.slice(0, caret);
-    const match = /(^|\s)([@#])([^\s@#]*)$/.exec(before);
-    if (searchTimer.current !== null) {
-      clearTimeout(searchTimer.current);
-      searchTimer.current = null;
-    }
-    if (!match) {
-      searching.current++;
-      return setSuggest(undefined);
-    }
-    const trigger = match[2] as '@' | '#';
-    const query = match[3];
-    const at = caret - query.length - 1;
-    if (trigger === '@') {
-      const choices = agents.filter((name) => name.toLowerCase().includes(query.toLowerCase())).slice(0, 8);
-      setSuggest(choices.length ? { trigger, at, query, choices, index: 0 } : undefined);
-    } else {
-      const asked = ++searching.current;
-      searchTimer.current = setTimeout(() => {
-        searchTimer.current = null;
-        if (asked !== searching.current) {
-          return;
-        }
-        void props.bridge.host('host.searchFiles', { query, cwd: props.cwd ?? undefined }).then((answer) => {
-          // (an answer that arrives after the text moved on, or after the message was sent, is not shown)
-          if (asked !== searching.current) {
-            return;
-          }
-          const choices = answer.ok ? answer.value.paths.slice(0, 8) : [];
-          setSuggest(choices.length ? { trigger, at, query, choices, index: 0 } : undefined);
-        });
-      }, 120);
-    }
-  };
-
-  const accept = (choice: string) => {
-    if (!suggest) {
-      return;
-    }
-    const inserted = suggest.trigger === '@' ? `@${choice} ` : `${choice} `;
-    const next = value.slice(0, suggest.at) + inserted + value.slice(suggest.at + 1 + suggest.query.length);
-    setValue(next);
-    updateDraft(next);
-    setSuggest(undefined);
-    requestAnimationFrame(() => {
-      input.current?.focus();
-      input.current?.setSelectionRange(suggest.at + inserted.length, suggest.at + inserted.length);
-    });
-  };
-
-  const send = (now = false) => {
-    const text = value.trim();
-    // (an attachment still being read goes with this message: it waits for it)
-    if ((!text && !images.length && !files.length) || attached.busy) {
-      return;
-    }
-    const kept = { value, images, files };
-    recall.sent(text);
-    searching.current++;
-    if (searchTimer.current !== null) {
-      clearTimeout(searchTimer.current);
-      searchTimer.current = null;
-    }
-    const sent = now && props.onInterrupt ? props.onInterrupt(text, images, files) : props.onSend(text, images, files);
-    // Refused (the agent could not be reached, or could not be interrupted): nothing typed is lost
-    void Promise.resolve(sent)
-      .catch(() => false)
-      .then((ok) => {
-        if (ok === false) {
-          // (anything typed or attached since is kept too: the refused message goes back in front of it)
-          dirty.current = true;
-          setValue((current) => {
-            const merged = current.trim() ? `${kept.value}\n${current}` : kept.value;
-            flushDraft(merged);
-            return merged;
-          });
-          setImages((current) => [...kept.images, ...current]);
-          setFiles((current) => [...kept.files, ...current.filter((file) => !kept.files.some((other) => other.path === file.path))]);
-        }
-      });
-    dirty.current = true;
-    setValue('');
-    setImages([]);
-    attached.clear();
-    setSuggest(undefined);
-    flushDraft('');
-  };
-
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key.toLowerCase() === 'v' && (event.metaKey || event.ctrlKey) && event.shiftKey) {
-      rawPasteNext.current = true;
-    }
-    if (suggest) {
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        event.preventDefault();
-        const step = event.key === 'ArrowDown' ? 1 : -1;
-        return setSuggest({ ...suggest, index: (suggest.index + step + suggest.choices.length) % suggest.choices.length });
-      }
-      if (event.key === 'Enter' || event.key === 'Tab') {
-        event.preventDefault();
-        return accept(suggest.choices[suggest.index]);
-      }
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        return setSuggest(undefined);
-      }
-    }
-    if (recall.onKey(event)) {
-      return;
-    }
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-      // On touch/mobile keyboards (pointer: coarse), bare Enter inserts a newline; tap Send or press ⌘/Ctrl+Enter to send
-      const coarsePointer = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
-      if (coarsePointer && !event.metaKey && !event.ctrlKey) {
-        return;
-      }
-      event.preventDefault();
-      // (Enter sends, or queues while the agent works; ⌘ or Ctrl and Enter gives it the message now)
-      send(status.busy && (event.metaKey || event.ctrlKey));
-    } else if (event.key === 'Escape' && status.busy && !(whoOpen && hasPanel) && !hasOverlay()) {
-      props.onStop();
-    }
-  };
-
-  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const raw = rawPasteNext.current;
-    rawPasteNext.current = false;
-    attached.onPaste(event, raw);
-  };
+  const { change, accept } = useComposerText({ ...props, value, setValue, suggest, setSuggest, input, recall, updateDraft, searching, searchTimer });
+  const { send, runFresh, runResume, runTool, resuming, movingTool, freshing } = useComposerSend({ ...props, value, setValue, images, setImages, attached, setSuggest, recall, flushDraft, dirty, searching, searchTimer });
+  const { onKeyDown, onPaste } = useComposerKeys({ suggest, setSuggest, accept, recall, send, busy: status.busy, optionsOpen: whoOpen && hasPanel, onStop: props.onStop, attached });
 
   const isOnOff = (option: RunnerOptionView) => option.values.length === 2 && option.values.every((choice) => /^(on|off|true|false)$/i.test(choice.id));
   const agent = props.agent ?? 'the agent';
@@ -406,41 +157,6 @@ export function Composer(props: {
   const modelSaid = model ? (model.values.find((choice) => choice.id === model.current)?.label ?? model.current) : undefined;
   const effortSaid = effortOption ? (effortOption.values.find((choice) => choice.id === effortOption.current)?.label ?? effortOption.current) : undefined;
   const primaryModel = modelSaid ?? (movingTool ? 'Switching…' : props.tool) ?? agent;
-  const runFresh = props.onFresh
-    ? () => {
-        if (freshing) {
-          return;
-        }
-        const out = props.onFresh?.();
-        if (out && typeof (out as Promise<unknown>).then === 'function') {
-          setFreshing(true);
-          void (out as Promise<unknown>).finally(() => setFreshing(false));
-        }
-        return out;
-      }
-    : undefined;
-  const runResume = () => {
-    if (resuming) {
-      return;
-    }
-    const out = props.onResume();
-    if (out && typeof (out as Promise<unknown>).then === 'function') {
-      setResuming(true);
-      void (out as Promise<unknown>).finally(() => setResuming(false));
-    }
-  };
-  const runTool = props.onTool
-    ? (runner: string, chosenModel: string | undefined) => {
-        if (movingTool) {
-          return;
-        }
-        const out = props.onTool?.(runner, chosenModel);
-        if (out && typeof (out as Promise<unknown>).then === 'function') {
-          setMovingTool(true);
-          void (out as Promise<unknown>).finally(() => setMovingTool(false));
-        }
-      }
-    : undefined;
   const memTone = props.memory !== undefined ? fullnessTone(props.memory) : '';
 
   const modelPickerTrigger = hasPanel ? (
