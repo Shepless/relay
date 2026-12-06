@@ -2,23 +2,21 @@ import { CHAT_WORD, chatStanding } from '../../../src/shared/needs';
 import { Button, IconButton } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
 import { Menu, memoryPercent, type DetailTarget } from '../kit';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { fileLink, isWebLink } from '../links';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Feedback, useFeedback } from '../feedback';
-import type { WorkNode } from '../../../src/shared/contracts/dashboard';
 import type { Bridge } from '../bridge';
 import { chatTitle } from '../../../src/shared/title';
 import { JobGraph } from '../board/JobGraph';
 import { Icon, TitleEdit } from '../ui';
 import { Composer, toolChoices, type RunnerOptionView } from './Composer';
-import type { Team } from '../../../src/shared/contracts/team';
 import { TurnView, type WorkerView } from './Items';
-import { buildTranscript, chatStatus, exchangesOf, readHelping, withOpenQuestionsLast, type Helping } from './model';
+import type { Helping } from './model';
 import { ExchangeView, type ExchangeActions } from './Exchange';
-import { liveCaughtUp, mergeTranscript, placeDelta, withLive, type Kept, type LiveText } from './transcript';
-import { stepTitle } from '../../../src/shared/steps';
-import { markOpened } from './HelpersPill';
-import { chatCacheOf, touchDraft, touchLru } from './chatCaches';
+import type { Kept } from './transcript';
+import { chatCacheOf } from './chatCaches';
+import { chatActions, useChatHistory } from './useChatHistory';
+import { useChatScroll } from './useChatScroll';
+import { useChatDraft } from './useChatDraft';
 import { JobStrip, NowStrip } from './JobStrip';
 import { Outline, outlineOf } from './Outline';
 import { NO_HELP, SHOWN, Start, latest } from './StartForm';
@@ -55,9 +53,6 @@ export interface ChatInside {
 /** The AI tools by the names the owner knows them by, for the chip beside the message box. */
 const TOOL_NAMES: Record<string, string> = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', gemini: 'Gemini CLI', opencode: 'OpenCode', cursor: 'Cursor' };
 
-/** Initial exchanges rendered in-app before "Show earlier messages" (keeps long chats crisp at <15 ms mount). */
-const INITIAL_EXCHANGES = 35;
-
 /**
  * One chat. Everything it shows is a query result; change events only tell it when to ask again. Drawn again only
  * for what is its own (its chat, what it reads, what Relay's window hands it): the window around it being drawn
@@ -84,7 +79,6 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
   }
   const cacheKey = sessionId ? `${sessionId}:${inside ? 'slim' : 'full'}` : undefined;
   const cachedInitial = cacheKey ? chatCacheOf(bridge).transcripts.get(cacheKey) : undefined;
-  const cachedScroll = sessionId ? chatCacheOf(bridge).scrolls.get(sessionId) : undefined;
   const [data, setData] = useState<Kept | undefined>(cachedInitial);
   const [missing, setMissing] = useState(false);
   // Who helps in this chat: read together and kept as one, so a reading that says nothing new draws nothing
@@ -103,226 +97,9 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
   const workers = useMemo(() => new Map<string, WorkerView>(help.workers.map((worker) => [worker.dispatchId, worker])), [help.workers]);
   // (how the last thing done here went, shown above the message box)
   const feedback = useFeedback();
-  const [icons, setIcons] = useState<Map<string, string>>(() => chatCacheOf(bridge).icons ?? new Map());
-  useEffect(() => {
-    let active = true;
-    let gen = 0;
-    const readIcons = () => {
-      const myGen = ++gen;
-      void bridge.request('agents.list', {}).then((answer) => {
-        if (!active || myGen !== gen || !answer.ok) {
-          return;
-        }
-        const nextIcons = new Map(answer.value.flatMap((agent) => (agent.icon ? [[agent.name, agent.icon] as const] : [])));
-        chatCacheOf(bridge).icons = nextIcons;
-        setIcons(nextIcons);
-      });
-    };
-    const cache = chatCacheOf(bridge);
-    if (cache.icons) {
-      setIcons(cache.icons);
-    } else {
-      readIcons();
-    }
-    const off = bridge.on('team', readIcons);
-    return () => {
-      active = false;
-      off();
-    };
-  }, [bridge]);
-  // (the team, for the AI tools a chat can be moved to in its picker; read again when the team or Subscriptions change)
-  const [team, setTeam] = useState<Team | undefined>(() => chatCacheOf(bridge).team);
-  useEffect(() => {
-    let active = true;
-    let gen = 0;
-    const read = () => {
-      const myGen = ++gen;
-      void bridge.host('host.team.get', {}).then((answer) => {
-        if (!active || myGen !== gen || !answer.ok) {
-          return;
-        }
-        chatCacheOf(bridge).team = answer.value;
-        setTeam(answer.value);
-      });
-    };
-    const cache = chatCacheOf(bridge);
-    if (cache.team) {
-      setTeam(cache.team);
-    } else {
-      read();
-    }
-    const off = bridge.on(['team', 'subs'], read);
-    return () => {
-      active = false;
-      off();
-    };
-  }, [bridge]);
-  const scroller = useRef<HTMLDivElement>(null);
-  /** The chat that was last put at its end on being opened. */
-  const shownFor = useRef<string | undefined>(undefined);
-  // A long chat draws its latest replies only, so each streamed word does not redraw thousands of entries
-  const defaultShown = inside ? INITIAL_EXCHANGES : SHOWN;
-  const [shown, setShown] = useState(defaultShown);
-  useEffect(() => setShown(defaultShown), [sessionId, defaultShown]);
-  // The chats helping in this one, for telling their events from everyone else's
-  const helperIds = useRef(new Set<string>());
+  const { icons, team, shown, setShown, liveAt, blocks, status, loopTitles, exchanges, helping, acts, exchangeActions } = useChatHistory({ bridge, sessionId, embedded, inside, projectId, data, setData, setMissing, work, workers, setHelp, cachedInitial });
   // Questions already answered from here: a second click on the same answer is not sent again
   const answered = useRef(new Set<string>());
-  const stick = useRef(cachedScroll ? cachedScroll.stick : true);
-
-  // What is held of this chat: read whole when it is opened, then only what was written since (transcript.ts)
-  const kept = useRef<Kept | undefined>(cachedInitial);
-  const lastSessionRef = useRef(sessionId);
-  if (lastSessionRef.current !== sessionId) {
-    lastSessionRef.current = sessionId;
-    kept.current = cachedInitial;
-    shownFor.current = undefined;
-    stick.current = cachedScroll ? cachedScroll.stick : true;
-  }
-  const loadGen = useRef(0);
-  const load = useCallback(async (whole = false): Promise<void> => {
-    if (!sessionId) {
-      return;
-    }
-    const gen = ++loadGen.current;
-    const held = !whole && kept.current?.session.id === sessionId ? kept.current : undefined;
-    // (Relay's own window draws a step as one line: it asks for steps without what each tool was given and gave back)
-    const answer = await bridge.request('session.transcript', { sessionId, ...(inside ? { slim: true } : {}), ...(held ? { afterUpdatedAt: held.newest } : {}) });
-    if (gen !== loadGen.current) {
-      return;
-    }
-    if (!answer.ok) {
-      if (answer.error.code === 'not_found') {
-        setMissing(true);
-      }
-      return;
-    }
-    // (put onto what is held now, which may be newer than when this was asked; a whole reading still keeps the
-    // objects that did not change)
-    const next = mergeTranscript(kept.current?.session.id === sessionId ? kept.current : undefined, answer.value, !held);
-    if (!next) {
-      // What is held does not add up to the chat the engine has: read it whole
-      return load(true);
-    }
-    kept.current = next;
-    touchLru(chatCacheOf(bridge).transcripts, `${sessionId}:${inside ? 'slim' : 'full'}`, next);
-    liveCaughtUp(live.current, next);
-    setData(next);
-  }, [bridge, sessionId, !inside]);
-
-  // A reply as it is written: its words come on the live line the moment its AI tool sends them, and are drawn
-  // throttled (~66ms) on top of what is held, ahead of the store (transcript.ts, `withLive`). Nothing is read for them
-  const live = useRef(new Map<string, LiveText>());
-  const [liveAt, setLiveAt] = useState(0);
-  useEffect(() => {
-    live.current = new Map();
-    setLiveAt(0);
-    if (!sessionId || !bridge.onStream) {
-      return;
-    }
-    let frame = 0;
-    let timer = 0;
-    let lastDraw = 0;
-    const draw = () => {
-      frame = 0;
-      lastDraw = Date.now();
-      setLiveAt((at) => at + 1);
-    };
-    const off = bridge.onStream((delta) => {
-      if (delta.sessionId !== sessionId || !placeDelta(live.current, delta, kept.current?.session.id === sessionId ? kept.current.byId.get(delta.itemId) : undefined)) {
-        return;
-      }
-      if (frame || timer) {
-        return;
-      }
-      const wait = 66 - (Date.now() - lastDraw);
-      if (wait <= 0) {
-        frame = requestAnimationFrame(draw);
-      } else {
-        timer = window.setTimeout(() => {
-          timer = 0;
-          frame = requestAnimationFrame(draw);
-        }, wait);
-      }
-    });
-    return () => {
-      off();
-      cancelAnimationFrame(frame);
-      clearTimeout(timer);
-    };
-  }, [bridge, sessionId]);
-  const shownData = useMemo(() => (data ? withLive(data, live.current) : data), [data, liveAt]);
-  // A helper's chat being looked at is opened: once it is finished it no longer keeps its lead's helpers pill up
-  const helperOf = data?.session.parentSessionId;
-  useEffect(() => (helperOf && sessionId ? markOpened(sessionId) : undefined), [helperOf, sessionId]);
-
-
-  const loadWorkers = useCallback(async () => {
-    if (sessionId) {
-      // (the job is for the strip under the title of a chat in a tab of its own: Relay's own window draws none)
-      const update = await readHelping(bridge, sessionId, !embedded && !inside);
-      setHelp((before) => {
-        const next = update(before);
-        touchLru(chatCacheOf(bridge).helps, sessionId, next);
-        return next;
-      });
-    }
-  }, [bridge, sessionId, embedded, !inside]);
-
-  useEffect(() => {
-    void load();
-    void loadWorkers();
-    if (!sessionId) {
-      return;
-    }
-    // (a chat shown beside another is a guest in that tab: the tab stays the main chat's)
-    if (!embedded && !inside) {
-      bridge.showing(sessionId);
-    }
-    // Many events arrive while an answer streams; one query per frame answers them all
-    let frame = 0;
-    let workerFrame = 0;
-    const streaming = !!bridge.onStream;
-    const off = bridge.onChanges((events) => {
-      // A worker's progress shows in this chat too: its rows carry its run or its own session, not this one
-      // (only its own helpers or unscoped job events: another chat streaming in another tab is none of this one's business)
-      const affectsWorkers = events.some((event) => {
-        if (event.table === 'dispatches' || event.table === 'tasks' || event.table === 'loops') {
-          return !event.sessionId || event.sessionId === sessionId || helperIds.current.has(event.sessionId);
-        }
-        return (event.table === 'sessions' || event.table === 'items') && !!event.sessionId && event.sessionId !== sessionId && helperIds.current.has(event.sessionId);
-      });
-      if (affectsWorkers) {
-        // (helpers stream as they work; a few reads a second is plenty for a one-line activity)
-        workerFrame ||= window.setTimeout(() => {
-          workerFrame = 0;
-          void loadWorkers();
-        }, 300);
-      }
-      const mine = events.filter((event) => {
-        if (event.sessionId !== sessionId) {
-          return false;
-        }
-        // When live streaming is active, incremental text/reasoning updates arrive on onStream directly
-        if (streaming && event.table === 'items' && event.op === 'update' && (event.kind === 'assistant_message' || event.kind === 'reasoning')) {
-          return false;
-        }
-        return true;
-      });
-      if (!mine.length) {
-        return;
-      }
-      frame ||= requestAnimationFrame(() => {
-        frame = 0;
-        void load();
-      });
-    });
-    return () => {
-      off();
-      cancelAnimationFrame(frame);
-      clearTimeout(workerFrame);
-    };
-  }, [bridge, sessionId, load, loadWorkers]);
 
   // Two chats side by side need room: in a narrow window the one beside takes the place of this one
   useEffect(() => {
@@ -333,99 +110,8 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
     observer.observe(frame.current);
     return () => observer.disconnect();
   }, [embedded, sessionId, !data]);
-
-  // Follows the newest content unless the user has scrolled up to read (restores remembered scrollTop on tab return)
-  useEffect(() => {
-    const view = scroller.current;
-    if (!view) {
-      return;
-    }
-    if (!stick.current) {
-      if (data && shownFor.current !== sessionId) {
-        shownFor.current = sessionId;
-        const saved = sessionId ? chatCacheOf(bridge).scrolls.get(sessionId) : undefined;
-        if (saved && saved.top > 0) {
-          view.scrollTop = saved.top;
-        }
-      }
-      return;
-    }
-    const down = () => (stick.current && scroller.current ? ((scroller.current.scrollTop = scroller.current.scrollHeight), undefined) : undefined);
-    down();
-    // A chat that has just been opened is shown from its end. Its height is only an estimate until its replies are
-    // laid out, so it is put at the end again once they are, and once more after pictures and long replies settle
-    if (data && shownFor.current !== sessionId) {
-      shownFor.current = sessionId;
-      const frame = requestAnimationFrame(() => requestAnimationFrame(down));
-      const later = [setTimeout(down, 120), setTimeout(down, 400)];
-      return () => (cancelAnimationFrame(frame), later.forEach(clearTimeout));
-    }
-    return undefined;
-    // (and as a reply's live words come in)
-  }, [bridge, data, sessionId, liveAt]);
-
-  // (grouped by reply once, for both ways a chat is drawn)
-  // (with the live words of a reply being written: only its item is new, so only its exchange is drawn again)
-  const grouped = useMemo(() => (shownData ? buildTranscript(shownData.turns, shownData.items) : []), [shownData]);
-  const blocks = useMemo(() => withOpenQuestionsLast(grouped), [grouped]);
-  const status = useMemo(() => (data ? chatStatus(data.session, data.turns, data.items) : undefined), [data]);
-  // (the app's chat: exchanges, as signed off; the latest ones only, as the transcript does)
-  const loopTitles = useMemo(() => [...new Set((data?.items ?? []).filter((item) => item.kind === 'notice' && item.payload.noticeKind === 'loop' && typeof item.payload.title === 'string').map((item) => String(item.payload.title)))], [data]);
-  const exchanges = useMemo(() => (data && inside ? exchangesOf(latest(grouped, shown), data.session.cwd, stepTitle) : []), [grouped, shown, !inside]);
-  // The builds whose cards are in this chat, as one line of their ids: the same line while no card comes or goes
-  const loopCards = useMemo(() => (data?.items ?? []).filter((item) => item.kind === 'notice' && item.payload.noticeKind === 'loop').map((item) => String(item.payload.loopId)).join('\u0000'), [data]);
-  const helping = useMemo(() => {
-    const nodes = new Map<string, WorkNode>();
-    const walk = (node: WorkNode) => {
-      if (node.dispatchId) {
-        nodes.set(node.dispatchId, node);
-      }
-      node.children.forEach(walk);
-    };
-    work?.root.children.forEach(walk);
-    helperIds.current = new Set([...nodes.values()].map((node) => node.sessionId));
-    const loops = new Map((work?.loops ?? []).map((story) => [story.loopId, story]));
-    // Only attempts whose card exists in this chat are folded into it
-    const shown = new Set(loopCards ? loopCards.split('\u0000') : []);
-    const inLoop = new Set((work?.loops ?? []).filter((story) => shown.has(story.loopId)).flatMap((story) => story.dispatchIds));
-    return { nodes, loops, inLoop };
-  }, [work, loopCards]);
-  // What each exchange acts with. Its actions always do the latest thing (through `acts`), so an exchange that did
-  // not change keeps the ones it has and is not drawn again; what it shows from here (its folder, its helpers and
-  // builds, its slices' cards) is compared by `sameExchange`, and a change there does draw it again.
-  const acts = useRef<ExchangeActions | undefined>(undefined);
-  const cwd = data?.session.cwd ?? null;
-  const agentName = data?.session.agentName;
-  const sliceCard = inside?.sliceCard;
-  const linkOf = inside?.linkOf;
-  const exchangeActions = useMemo<ExchangeActions>(() => {
-    const now = () => acts.current as ExchangeActions;
-    return {
-      cwd,
-      projectId,
-      agent: agentName,
-      workers,
-      ...helping,
-      sliceCard,
-      linkOf,
-      openSlice: (specPath) => now().openSlice?.(specPath),
-      openSliceOfRun: (runId) => now().openSliceOfRun?.(runId),
-      openLink: (href) => now().openLink(href),
-      openFile: (path, line) => now().openFile(path, line),
-      openDiff: (path) => now().openDiff(path),
-      answer: (questionId, answer) => now().answer(questionId, answer),
-      answers: (answers) => now().answers?.(answers),
-      takeBack: (turnId, edit) => now().takeBack?.(turnId, edit),
-      note: (id, action) => now().note?.(id, action),
-      signIn: (methodId) => now().signIn?.(methodId),
-      openChat: (id) => now().openChat?.(id),
-      iconOf: (name) => now().iconOf?.(name),
-      stop: (id) => now().stop?.(id),
-      openJob: (runId) => now().openJob?.(runId),
-      preview: (path) => now().preview?.(path),
-      wholeItem: (itemId) => now().wholeItem?.(itemId) ?? Promise.resolve(undefined),
-    };
-  }, [cwd, projectId, agentName, workers, helping, sliceCard, linkOf]);
+  const { scroller, stick, onScroll, jumpTo } = useChatScroll({ bridge, sessionId, data, liveAt });
+  const draft = useChatDraft({ bridge, sessionId, stick });
 
   const say = (answer: Parameters<typeof feedback.tell>[0]) => feedback.tell(answer);
 
@@ -445,58 +131,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
   // (inside Relay a file is shown in Relay; in a chat's own tab, beside it)
   const openFile = (path: string, line?: number) => (inside ? inside.openFile(path, { cwd: session.cwd ?? undefined, line, sessionId }) : void bridge.host('host.openFile', { path, cwd: session.cwd ?? undefined, line, sessionId }));
   const openJobFull = (runId: string) => (inside ? inside.openJob(runId) : void bridge.host('host.openRun', { runId }));
-  const actions: ExchangeActions = {
-    openSlice: inside?.openSlice,
-    openSliceOfRun: inside?.openSliceOfRun,
-    sliceCard: inside?.sliceCard,
-    linkOf: inside?.linkOf,
-    cwd: session.cwd,
-    projectId,
-    openLink: (href) => {
-      if (isWebLink(href)) {
-        void bridge.host('host.openExternal', { url: href });
-        return;
-      }
-      const file = fileLink(href);
-      if (file) {
-        openFile(file.path, file.line);
-      }
-    },
-    openFile,
-    openDiff: (path) => void bridge.host('host.openDiff', { sessionId, path }),
-    wholeItem: (itemId) => bridge.request('session.item', { sessionId, itemId }).then((answer) => (answer.ok ? answer.value : undefined), () => undefined),
-    answer: (questionId, answer) => {
-      // (the same question has buttons in two places, and a double click is easy: one answer is sent)
-      if (answered.current.has(questionId)) {
-        return;
-      }
-      answered.current.add(questionId);
-      void bridge.request('session.answer', { sessionId, questionId, answer }).then((reply) => {
-        if (!reply.ok) {
-          answered.current.delete(questionId);
-        }
-        say(reply);
-      });
-    },
-    // (the deck's Send: every answer in one request, so the agent is told them together)
-    answers: (answers) => bridge.request('session.answers', { sessionId, answers }).then((reply) => (say(reply), reply.ok)),
-    // (Edit or Cancel on a message still waiting to be sent: it leaves the chat; edited, its text is in the box again)
-    takeBack: (turnId, edit) => void bridge.request('session.takeBack', { sessionId, turnId }).then((answer) => (answer.ok ? (edit ? setPutBack({ text: answer.value.text, at: Date.now() }) : undefined) : say(answer))),
-    // (a button of one of Relay's notes: done by the host, which then says on the note what was chosen; agent files are looked at under Agents)
-    note: (id, action) => (action === 'team' ? inside?.openAgents?.() : void bridge.host('host.note.act', { id, action }).then(say)),
-    signIn: (methodId) => void bridge.request('session.signIn', { sessionId, methodId }).then(say),
-    workers,
-    // A helper's chat opens beside this one. (From a chat that is itself beside another, it opens in a tab.)
-    // (inside Relay another chat opens in its place, with Back; in a tab of its own, beside this one)
-    openChat: (id) => (inside ? inside.openChat(id) : embedded ? void bridge.host('host.openChat', { sessionId: id }) : setPane(id)),
-    agent: session.agentName,
-    iconOf: (name) => icons.get(name),
-    ...helping,
-    stop: (id) => void bridge.request('session.stop', { sessionId: id }).then(say),
-    openJob: (runId) => (inside || embedded || !job ? openJobFull(runId) : setPane('job')),
-    // (inside Relay a page is shown in its middle, live; a chat in a tab of its own shows it beside itself)
-    preview: (path) => (inside ? inside.openFile(path, { cwd: session.cwd ?? undefined, sessionId }) : void bridge.host('host.preview', { sessionId, path })),
-  };
+  const actions = chatActions({ bridge, sessionId, session, inside, embedded, projectId, job, workers, icons, helping, answered, say, setPutBack, setPane, openFile, openJobFull });
   acts.current = actions;
   const options = (Array.isArray(session.runner?.options) ? session.runner.options : []) as RunnerOptionView[];
   // (the AI tools this chat can move to: the one it is on, then the rest set up; its tier says the model)
@@ -532,7 +167,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
                   run: () =>
                     void bridge.host('host.deleteChats', { sessionIds: [sessionId] }).then((answer) => {
                       if (answer.ok && answer.value.deleted > 0) {
-                        chatCacheOf(bridge).drafts.delete(sessionId);
+                        draft.forget(sessionId);
                         feedback.done('Chat deleted.');
                       } else {
                         say(answer);
@@ -580,7 +215,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
           <span className="spacer" />
           <Outline
             entries={outlineOf(latest(blocks, shown), helping.loops)}
-            onJump={(turnId) => scroller.current?.querySelector(`[data-turn="${turnId}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' })}
+            onJump={jumpTo}
           />
           {!session.parentSessionId ? (
             session.doneAt ? (
@@ -615,14 +250,7 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
       <div
         className={inside ? 'k-chat' : 'transcript'}
         ref={scroller}
-        onScroll={(event) => {
-          const view = event.currentTarget;
-          const atBottom = view.scrollHeight - view.scrollTop - view.clientHeight < 40;
-          stick.current = atBottom;
-          if (sessionId) {
-            touchLru(chatCacheOf(bridge).scrolls, sessionId, { top: view.scrollTop, stick: atBottom });
-          }
-        }}
+        onScroll={onScroll}
       >
         {inside ? (
           <div className="k-chat-col">
@@ -684,32 +312,17 @@ export const ChatView = memo(function ChatView({ bridge, sessionId: initial, emb
         steers={(session.runner?.capabilities as { steer?: boolean } | undefined)?.steer === true}
         waitingOn={waitingOn}
         options={shownOptions}
-        initialDraft={sessionId && chatCacheOf(bridge).drafts.has(sessionId) ? chatCacheOf(bridge).drafts.get(sessionId)! : data.draft}
+        initialDraft={draft.initialDraft(data.draft)}
         put={putBack}
-        onDraftChange={(text) => {
-          if (sessionId) {
-            touchDraft(bridge, sessionId, text);
-          }
-        }}
-        onDraft={(text) => {
-          if (sessionId) {
-            touchDraft(bridge, sessionId, text);
-            void bridge.request('session.setDraft', { sessionId, text });
-          }
-        }}
+        onDraftChange={draft.onDraftChange}
+        onDraft={draft.onDraft}
         onSend={(text, images, files) => {
-          stick.current = true;
-          if (sessionId) {
-            touchDraft(bridge, sessionId, '');
-          }
+          draft.sending();
           const sent = bridge.request('session.send', { sessionId, text, images: images.length ? images : undefined, files: files.length ? files : undefined });
           return sent.then((answer) => (say(answer), answer.ok));
         }}
         onInterrupt={(text, images, files) => {
-          stick.current = true;
-          if (sessionId) {
-            touchDraft(bridge, sessionId, '');
-          }
+          draft.sending();
           return bridge.request('session.interrupt', { sessionId, text, images: images.length ? images : undefined, files: files.length ? files : undefined }).then((answer) => (say(answer), answer.ok));
         }}
         onStop={() => void bridge.request('session.stop', { sessionId }).then(say)}
