@@ -1,12 +1,17 @@
+import * as fs from 'node:fs';
+import * as nodePath from 'node:path';
+import { makeBranch } from '../host/projectSetup';
+import { withCheckCommand } from '../runtime/checks/projectCheck';
 import type { RelayActions } from '../runtime/orchestration/relayActions';
+import { recordsRoot } from '../runtime/records';
 import { dryRunSaid, validateRegistryRecipe } from '../runtime/release/recipe';
 import type { PutCard } from './leadCards';
 import { limitSaid } from './leadUsage';
 import { removalDetail } from './subscriptions';
 import { names, refused, said, type LeadShared } from './leadTypes';
 
-/** Lead's tools for how the project is released, its AI tools and the Git page. */
-export function setupActions({ runtime, rootOf, parts, tell, project, request }: LeadShared, card: PutCard): Pick<RelayActions, 'releaseRecipe' | 'aiTools' | 'gitTidy'> {
+/** Lead's tools for how the project is released, its AI tools, Relay's set-up notes and the Git page. */
+export function setupActions({ runtime, rootOf, parts, tell, project, request }: LeadShared, card: PutCard): Pick<RelayActions, 'releaseRecipe' | 'aiTools' | 'setup' | 'gitTidy'> {
   return {
     async releaseRecipe(who, input) {
       const root = rootOf();
@@ -96,6 +101,78 @@ export function setupActions({ runtime, rootOf, parts, tell, project, request }:
       }
       // (what removing it means is the tiers whose pools name it, said as the Subscriptions tab says it)
       return card(who, { steps: [{ do: 'tool_remove', name: tool.name }], what: `remove the AI tool ${tool.name}`, did: `${tool.name} is removed`, yes: 'Remove it', no: 'Keep it' }, `Remove the AI tool ${tool.name}? ${removalDetail(tool.tiers ?? [])}`);
+    },
+
+    async setup(who, input) {
+      const root = rootOf();
+      if (!root || !parts?.host) {
+        return refused('Relay\'s set-up for this project cannot be reached here');
+      }
+      const host = parts.host;
+      if (input.do === 'list') {
+        const setup = (await host('host.setup.get', {})) as { items: { id: string; title: string; detail: string; state: string; actions: { id: string; label: string }[] }[] };
+        const notes = runtime.projectChats.notes(root).filter((note) => note.state === 'open');
+        const allowed = await runtime.request('answers.list', {});
+        return said(
+          [
+            'Left to set up (fix with its id):',
+            ...(setup.items.filter((item) => item.state === 'todo').map((item) => `- ${item.id}: ${item.title}. ${item.detail} Buttons: ${item.actions.map((action) => `${action.id} (${action.label})`).join(', ')}`) || []),
+            '',
+            'Relay\'s notes waiting in the project\'s chat (press with note, id and action):',
+            ...notes.map((note) => `- ${note.id}: ${note.text} Buttons: ${note.actions.map((action) => `${action.id} (${action.label})`).join(', ')}, not_now`),
+            '',
+            'Things the user allowed once (forget with its key):',
+            ...(allowed.ok ? allowed.value.map((row) => `- ${row.key}: ${row.label} (${row.value})`) : []),
+          ].join('\n'),
+        );
+      }
+      if (input.do === 'hide') {
+        await host('host.setup.hide', {});
+        return said(tell(who.sessionId, { kind: 'setup', did: 'put what is left to set up away until something else is' }));
+      }
+      if (input.do === 'forget') {
+        if (!input.id) {
+          return refused('say which allowance to forget, by its key');
+        }
+        const problem = await request('answers.remove', { key: input.id });
+        return problem ? refused(problem) : said(tell(who.sessionId, { kind: 'setup', did: `made Relay ask again before "${input.id}"` }));
+      }
+      if (!input.id) {
+        return refused('say which item or note (id), from list');
+      }
+      // (what the window asks the owner in a dialog is given here as value: the test command, a branch's name)
+      const action = input.do === 'fix' ? input.id : input.action;
+      if (action === 'setCheck') {
+        if (!input.value?.trim()) {
+          return refused('give the command that runs the project\'s tests (value)');
+        }
+        const rules = nodePath.join(recordsRoot(root), 'rules.md');
+        fs.mkdirSync(nodePath.dirname(rules), { recursive: true });
+        fs.writeFileSync(rules, withCheckCommand(fs.existsSync(rules) ? fs.readFileSync(rules, 'utf8') : '', input.value.trim()));
+        parts?.setupChanged?.();
+        if (input.do === 'note') {
+          runtime.projectChats.settle(root, input.id, { state: 'done', chose: 'Set the test command', did: `The test command is \`${input.value.trim()}\`.` });
+        }
+        return said(tell(who.sessionId, { kind: 'setup', did: `set the project's test command to \`${input.value.trim()}\`` }));
+      }
+      if (action === 'branch') {
+        if (!input.value?.trim() || !/^[\w./-]+$/.test(input.value.trim())) {
+          return refused('give the new branch\'s name (value): letters, numbers, / . - and _ only');
+        }
+        const problem = await makeBranch(root, input.value.trim());
+        return problem ? refused(problem) : said(tell(who.sessionId, { kind: 'setup', did: `made the branch ${input.value.trim()} for Relay to add finished work to` }));
+      }
+      if (action === 'releaseOther') {
+        return refused('use release_recipe_save with the command');
+      }
+      if (action === 'scm') {
+        return refused('that button only opens the owner\'s git view; read git_status instead');
+      }
+      const done = (input.do === 'fix' ? await host('host.setup.fix', { id: input.id }) : await host('host.note.act', { id: input.id, action: input.do === 'not_now' ? 'not_now' : (input.action ?? '') })) as { problem: string | null };
+      if (done.problem) {
+        return refused(done.problem);
+      }
+      return said(tell(who.sessionId, { kind: 'setup', did: input.do === 'not_now' ? `put Relay's note "${input.id}" away (not now)` : `pressed "${action}" on Relay's ${input.do === 'fix' ? 'set-up' : `note "${input.id}"`}` }));
     },
 
     async gitTidy(who, input) {
