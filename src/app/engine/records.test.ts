@@ -226,6 +226,23 @@ suite('The app: records kept outside the project', () => {
     await committer.stop();
   });
 
+  test('a last commit that never returns does not hold the engine’s stop, and the next start commits what it left', async () => {
+    const records = path.join(tmp, 'records');
+    const stopping = new RecordsCommitter(records, undefined, 10);
+    stopping.start();
+    write(path.join(records, 'roadmap.md'), '# Roadmap\n');
+    stopping.commitNow = () => new Promise<boolean>(() => undefined);
+    await stopping.stop(1);
+    assert.notStrictEqual(git(records, 'status', '--porcelain').trim(), '', 'left uncommitted');
+
+    const next = new RecordsCommitter(records, undefined, 10);
+    next.start();
+    assert.strictEqual(await next.commitNow(), false, 'start already committed what was left');
+    assert.strictEqual(git(records, 'status', '--porcelain').trim(), '');
+    assert.match(git(records, 'log', '-1', '--format=%s'), /roadmap\.md/);
+    await next.stop();
+  });
+
   test('moving records out preserves custom agents and project overrides, even with .gitignore or symlinks or when records already have a commit', () => {
     const project = repo(path.join(tmp, 'project'));
     const sharedDir = path.join(tmp, 'shared-agents');

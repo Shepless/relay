@@ -6,6 +6,34 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 
 /**
+ * The longest an engine's stop waits for its last records commit. Whatever is not committed by then is committed by
+ * the next start (`RecordsCommitter.start` commits anything uncommitted), so nothing is lost by giving up.
+ */
+export const RECORDS_STOP_LIMIT_MS = 3_000;
+
+/**
+ * The longest an engine waits for its runtime to stop (`state.quit` in main.ts), past which it leaves
+ * the rest as a crash would and releases its lock. `freezeAll` (src/runtime/sessions/sessionClose.ts) usually takes
+ * at most 9 s (stop signal 2 s + last output 2 s per chat, in parallel, then chats still starting 5 s), but its
+ * unraced waits can take longer: a runner's session close up to 8 s (`AcpAdapter.close`) and its processes up to
+ * 5 s per signal round (`ProcessRegistry.closeSession`, SIGTERM 3 s + SIGKILL 2 s, browsers after), about 27 s in
+ * all. Bounding it here makes the engine's worst case this number, whatever those steps do.
+ */
+export const ENGINE_FREEZE_LIMIT_MS = 15_000;
+
+/** Waits for `work` at most `limitMs`: true when it settled in time. What it was doing goes on, unwaited. */
+export async function settledWithin(work: Promise<unknown>, limitMs: number): Promise<boolean> {
+  let limit: ReturnType<typeof setTimeout> | undefined;
+  const gaveUp = Symbol('gave up');
+  const timedOut = new Promise<typeof gaveUp>((resolve) => (limit = setTimeout(() => resolve(gaveUp), limitMs)));
+  try {
+    return (await Promise.race([work.then(() => true, () => true), timedOut])) !== gaveUp;
+  } finally {
+    clearTimeout(limit);
+  }
+}
+
+/**
  * A project's records kept outside it (docs/plans/relay-app.md, A.4b): `~/.relay/projects/<id>/records/`, its own
  * git repository, written only by Relay. The project's git then holds only the product.
  */
@@ -112,13 +140,16 @@ export class RecordsCommitter {
     return next;
   }
 
-  async stop(): Promise<void> {
+  /** Stops watching and commits what is left, waiting at most `limitMs`: the next start commits whatever this did not. */
+  async stop(limitMs = RECORDS_STOP_LIMIT_MS): Promise<void> {
     this.stopped = true;
     clearTimeout(this.timer);
     this.timer = undefined;
     this.watcher?.close();
     this.watcher = undefined;
-    await this.commitNow();
+    if (!(await settledWithin(this.commitNow(), limitMs))) {
+      this.log.warn('records.stop_gave_up', { limitMs });
+    }
   }
 }
 

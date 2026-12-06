@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import { addProject, listProjects, lockProject, projectHome, type ProjectEntry } from './projects';
 import { logTo } from './log';
 import { onProcessFaults } from '../../server/processFaults';
+import { ENGINE_FREEZE_LIMIT_MS, settledWithin } from './records';
 import { state } from './engineState';
 import { listenToParent, parent, questions } from './engineMessages';
 import { startGlobalOnlyEngine } from './globalEngine';
@@ -97,9 +98,14 @@ async function main(): Promise<void> {
       state.views?.dispose();
       env.dispose();
       settings.close();
-      await records?.stop();
-      await runtime.shutdown();
+      // (what must not be lost first: chats frozen, store closed, lock released; the records commit last and bounded,
+      // as the next start commits whatever it leaves. A freeze past its limit is left as a crash leaves it, which the
+      // next start carries on, so the lock is still released before the server's allowance runs out.)
+      if (!(await settledWithin(runtime.shutdown(), ENGINE_FREEZE_LIMIT_MS))) {
+        projectLog.warn('engine.freeze_gave_up', { limitMs: ENGINE_FREEZE_LIMIT_MS });
+      }
       lock.release();
+      await records?.stop();
       projectLog.close();
     };
     state.ready(runtime);

@@ -1,6 +1,15 @@
+import { ENGINE_FREEZE_LIMIT_MS, RECORDS_STOP_LIMIT_MS } from '../app/engine/records';
 import { forgetProjectData, listProjects, rememberRemoved, removeProject } from '../app/projectList';
 import { pickReader } from './engineStart';
 import { type EngineSupervisorHost, type ManagedEngine } from './engineSupervisorTypes';
+
+const ENGINE_STOP_MARGIN_MS = 3_000;
+/**
+ * How long the server lets an engine stop after `quit` before it ends it: the engine's worst case (freeze 15 s +
+ * records commit 3 s) + a 3 s margin = 21 s, inside the container's 25 s `stop_grace_period`
+ * (docker-compose.server.yml) and the updater's 35 s `compose stop` (scripts/server/app-updater.mjs).
+ */
+export const ENGINE_STOP_ALLOWANCE_MS = ENGINE_FREEZE_LIMIT_MS + RECORDS_STOP_LIMIT_MS + ENGINE_STOP_MARGIN_MS;
 
 export async function stopProjectEngine(sup: EngineSupervisorHost, id: string): Promise<boolean> {
   const existing = sup.engines.get(id);
@@ -57,7 +66,7 @@ export async function closeAll(sup: EngineSupervisorHost): Promise<void> {
           }
         }
         resolve();
-      }, 7_000);
+      }, ENGINE_STOP_ALLOWANCE_MS);
       for (const one of live) {
         let settled = false;
         const step = () => {
@@ -104,7 +113,7 @@ export async function stopEngineChild(sup: EngineSupervisorHost, engine: Managed
           // already gone
         }
         finish();
-      }, 7_000);
+      }, ENGINE_STOP_ALLOWANCE_MS);
       engine.child.once('exit', finish);
       if (!sup.safeSend(engine, { type: 'quit' })) {
         finish();

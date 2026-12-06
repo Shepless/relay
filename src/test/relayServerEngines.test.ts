@@ -2,7 +2,10 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { ENGINE_FREEZE_LIMIT_MS, RECORDS_STOP_LIMIT_MS } from '../app/engine/records';
 import { EngineSupervisor, type ManagedEngine } from '../server/engineSupervisor';
+import { closeAll, stopEngineChild } from '../server/engineStop';
+import { type EngineSupervisorHost } from '../server/engineSupervisorTypes';
 
 suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudflare Access & Preview Proxy', function () {
   this.timeout(20000);
@@ -245,5 +248,39 @@ suite('Phase 1 — Headless relay-server, Node IPC transport, WebSocket, Cloudfl
       await supervisor.closeAll();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  test('the server gives an engine that does not exit its whole worst-case stop, in both ways it stops one, before ending it', async () => {
+    const delays: number[] = [];
+    const killed: string[] = [];
+    const engine = () => {
+      const child = { pid: 1, exitCode: null, signalCode: null, once: () => undefined, kill: (signal: string) => killed.push(signal) };
+      return { key: 'p', child, ports: new Map(), restartTimer: undefined } as unknown as ManagedEngine;
+    };
+    const one = engine();
+    const sup = {
+      engines: new Map([['p', one]]),
+      closing: false,
+      safeSend: () => true,
+      recentSendIds: { clearPorts: () => undefined },
+      coordinator: { forgetEngine: () => undefined },
+    } as unknown as EngineSupervisorHost;
+    const realSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = ((fn: () => void, ms: number) => {
+      delays.push(ms);
+      return realSetTimeout(fn, 0);
+    }) as typeof setTimeout;
+    try {
+      await stopEngineChild(sup, engine());
+      await closeAll(sup);
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
+    assert.deepEqual(killed, ['SIGKILL', 'SIGKILL']);
+    assert.equal(delays.length, 2);
+    assert.equal(delays[0], delays[1], 'one allowance for both');
+    assert.ok(delays[0] > ENGINE_FREEZE_LIMIT_MS + RECORDS_STOP_LIMIT_MS, `${delays[0]} ms covers freeze + records commit`);
+    const grace = /stop_grace_period:\s*(\d+)s/.exec(fs.readFileSync(path.join(__dirname, '../../docker-compose.server.yml'), 'utf8'));
+    assert.ok(grace && delays[0] < Number(grace[1]) * 1000, `${delays[0]} ms ends before the container is killed`);
   });
 });
