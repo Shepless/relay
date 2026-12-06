@@ -6,6 +6,8 @@ export { GLOBAL_MIGRATIONS } from './migrations/global';
 export { PROJECT_MIGRATIONS } from './migrations/project';
 export { GlobalStore, openGlobalStore } from './global/store';
 export { openProjectDatabase } from './project/database';
+export { RevisionConflict, RoadmapStore } from './roadmap/store';
+export { RoadmapExporter } from './roadmap/export';
 
 /** A `CHECK` clause that keeps a column to the lifecycle states the contract names. */
 export function lifecycleCheck(column: string): string {

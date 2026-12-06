@@ -1,0 +1,293 @@
+import type { SQLInputValue } from 'node:sqlite';
+import type { SqlConnection } from '../migrations/runner';
+
+/** The roadmap tables that carry a revision: a milestone, and a slice with every part it owns. */
+type Revised = 'milestones' | 'slices';
+
+/** An edit made against a revision that is no longer the stored one; nothing was written. `actual` is null when the row is gone. */
+export class RevisionConflict extends Error {
+  override readonly name = 'RevisionConflict';
+
+  constructor(
+    readonly table: Revised,
+    readonly id: string,
+    readonly expected: number,
+    readonly actual: number | null,
+  ) {
+    super(actual === null ? `${table} ${id} no longer exists` : `${table} ${id} is at revision ${actual}, not ${expected}`);
+  }
+}
+
+interface NewMilestone {
+  readonly id: string;
+  readonly title: string;
+  readonly position: number;
+  readonly code?: string;
+  readonly goal?: string;
+}
+
+interface MilestonePatch {
+  readonly title?: string;
+  readonly goal?: string;
+  readonly position?: number;
+}
+
+interface NewSlice {
+  readonly id: string;
+  readonly milestoneId: string;
+  readonly title: string;
+  readonly position: number;
+  readonly kind?: string;
+  readonly specMarkdown?: string;
+  readonly lanes?: readonly string[];
+}
+
+type SlicePatch = Partial<Omit<NewSlice, 'id'>>;
+
+interface ChecklistPatch {
+  readonly text?: string;
+  readonly position?: number;
+  readonly done?: boolean;
+}
+
+interface NewCheck {
+  readonly key: string;
+  readonly text: string;
+  readonly position: number;
+  readonly proof?: string;
+}
+
+interface CheckPatch {
+  readonly text?: string;
+  readonly position?: number;
+  readonly proof?: string;
+  readonly met?: boolean;
+}
+
+type Assignment = readonly [column: string, value: SQLInputValue];
+
+const MILESTONE_COLUMNS: Record<keyof MilestonePatch, string> = { title: 'title', goal: 'goal', position: 'position' };
+const SLICE_COLUMNS: Record<keyof SlicePatch, string> = {
+  milestoneId: 'milestone_id',
+  title: 'title',
+  position: 'position',
+  kind: 'slice_kind',
+  specMarkdown: 'spec_markdown',
+  lanes: 'lanes_json',
+};
+const CHECKLIST_COLUMNS: Record<keyof ChecklistPatch, string> = { text: 'text', position: 'position', done: 'done' };
+const CHECK_COLUMNS: Record<keyof CheckPatch, string> = { text: 'text', position: 'position', proof: 'proof', met: 'met' };
+
+/** Slice fields a milestone's index shows: changing one re-announces the milestone, so its index is exported again. */
+const INDEXED_SLICE_FIELDS: readonly (keyof SlicePatch)[] = ['milestoneId', 'title', 'position'];
+
+const toSql = (value: string | number | boolean | readonly string[]): SQLInputValue =>
+  typeof value === 'boolean' ? Number(value) : typeof value === 'object' ? JSON.stringify(value) : value;
+
+/** The column assignments of the fields `patch` sets, in `columns`' order. */
+function assignments<P extends object>(patch: P, columns: Record<keyof P, string>): Assignment[] {
+  const set: Assignment[] = [];
+  for (const key of Object.keys(columns) as (keyof P)[]) {
+    const value = patch[key] as string | number | boolean | readonly string[] | undefined;
+    if (value !== undefined) set.push([columns[key], toSql(value)]);
+  }
+  return set;
+}
+
+const setSql = (set: readonly Assignment[]): string => set.map(([column]) => `${column} = ?, `).join('');
+
+/**
+ * Row-level writes to the roadmap tables: each edit touches only its own rows, in one `BEGIN IMMEDIATE` transaction,
+ * and never deletes and rewrites a table. Milestones and slices carry a revision: every edit names the revision it
+ * was made against and fails with {@link RevisionConflict} if it is stale. A slice owns its dependencies, task list
+ * and acceptance checks, so editing one of them advances the slice's revision too.
+ *
+ * Each commit announces `('slices', id)` for a slice it changed and `('milestones', id)` for a milestone whose row
+ * or index (slice membership, titles, order) changed; part tables announce their own integer ids beside the slice.
+ */
+export class RoadmapStore {
+  constructor(
+    private readonly conn: SqlConnection,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  addMilestone(milestone: NewMilestone): void {
+    const { id, code, title, goal, position } = milestone;
+    this.conn.transaction(() => {
+      const now = this.now();
+      this.conn
+        .prepare('INSERT INTO milestones (id, code, title, goal, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(id, code ?? null, title, goal ?? '', position, now, now);
+      this.conn.changed('milestones', id);
+    });
+  }
+
+  /** Returns the milestone's new revision. */
+  updateMilestone(id: string, revision: number, patch: MilestonePatch): number {
+    return this.conn.transaction(() => {
+      const next = this.bump('milestones', id, revision, assignments(patch, MILESTONE_COLUMNS)).revision;
+      this.conn.changed('milestones', id);
+      return next;
+    });
+  }
+
+  /** Removes a milestone that has no slices left (its slices restrict the delete). */
+  removeMilestone(id: string, revision: number): void {
+    this.conn.transaction(() => {
+      this.remove('milestones', id, revision);
+      this.conn.changed('milestones', id);
+    });
+  }
+
+  addSlice(slice: NewSlice): void {
+    const { id, milestoneId, title, position, kind, specMarkdown, lanes } = slice;
+    this.conn.transaction(() => {
+      const now = this.now();
+      this.conn
+        .prepare(`INSERT INTO slices (id, milestone_id, title, position, slice_kind, spec_markdown, lanes_json, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, milestoneId, title, position, kind ?? 'feature', specMarkdown ?? '', JSON.stringify(lanes ?? []), now, now);
+      this.conn.changed('slices', id);
+      this.conn.changed('milestones', milestoneId);
+    });
+  }
+
+  /** Returns the slice's new revision. Moving a slice re-announces both milestones it left and joined. */
+  updateSlice(id: string, revision: number, patch: SlicePatch): number {
+    return this.conn.transaction(() => {
+      const left = patch.milestoneId === undefined ? undefined : this.milestoneOf(id);
+      const { revision: next, milestoneId } = this.bump('slices', id, revision, assignments(patch, SLICE_COLUMNS));
+      this.conn.changed('slices', id);
+      if (INDEXED_SLICE_FIELDS.some((field) => patch[field] !== undefined)) this.conn.changed('milestones', milestoneId);
+      if (left !== undefined && left !== milestoneId) this.conn.changed('milestones', left);
+      return next;
+    });
+  }
+
+  /**
+   * Removes a slice with its parts; a slice that has run restricts the delete. Slices that depended on it lose that
+   * dependency by cascade, so each is re-announced too.
+   */
+  removeSlice(id: string, revision: number): void {
+    this.conn.transaction(() => {
+      const dependents = this.conn.prepare('SELECT slice_id AS id FROM slice_dependencies WHERE depends_on_id = ?').all(id) as { id: string }[];
+      const { milestoneId } = this.remove('slices', id, revision);
+      this.conn.changed('slices', id);
+      this.conn.changed('milestones', milestoneId);
+      for (const dependent of dependents) this.conn.changed('slices', dependent.id);
+    });
+  }
+
+  /** Returns the slice's new revision. */
+  addDependency(sliceId: string, revision: number, dependsOnId: string): number {
+    return this.editSlice(sliceId, revision, () => {
+      this.conn.prepare('INSERT INTO slice_dependencies (slice_id, depends_on_id) VALUES (?, ?)').run(sliceId, dependsOnId);
+    });
+  }
+
+  /** Returns the slice's new revision. */
+  removeDependency(sliceId: string, revision: number, dependsOnId: string): number {
+    return this.editSlice(sliceId, revision, () => {
+      this.changedPart('slice_dependencies', null, 'DELETE FROM slice_dependencies WHERE slice_id = ? AND depends_on_id = ?', sliceId, dependsOnId);
+    });
+  }
+
+  /** Returns the slice's new revision and the new item's id. */
+  addChecklistItem(sliceId: string, revision: number, item: { text: string; position: number }): { revision: number; id: number } {
+    let id = 0;
+    const next = this.editSlice(sliceId, revision, () => {
+      id = this.insertPart('slice_checklist', 'INSERT INTO slice_checklist (slice_id, position, text) VALUES (?, ?, ?) RETURNING id', sliceId, item.position, item.text);
+    });
+    return { revision: next, id };
+  }
+
+  updateChecklistItem(sliceId: string, revision: number, id: number, patch: ChecklistPatch): number {
+    return this.editSlice(sliceId, revision, () => this.updatePart('slice_checklist', sliceId, id, assignments(patch, CHECKLIST_COLUMNS)));
+  }
+
+  removeChecklistItem(sliceId: string, revision: number, id: number): number {
+    return this.editSlice(sliceId, revision, () => {
+      this.changedPart('slice_checklist', id, 'DELETE FROM slice_checklist WHERE id = ? AND slice_id = ?', id, sliceId);
+    });
+  }
+
+  /** Returns the slice's new revision and the new check's id. */
+  addAcceptanceCheck(sliceId: string, revision: number, check: NewCheck): { revision: number; id: number } {
+    let id = 0;
+    const next = this.editSlice(sliceId, revision, () => {
+      id = this.insertPart(
+        'acceptance_checks',
+        'INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof) VALUES (?, ?, ?, ?, ?) RETURNING id',
+        sliceId, check.key, check.position, check.text, check.proof ?? 'tests',
+      );
+    });
+    return { revision: next, id };
+  }
+
+  updateAcceptanceCheck(sliceId: string, revision: number, id: number, patch: CheckPatch): number {
+    return this.editSlice(sliceId, revision, () => this.updatePart('acceptance_checks', sliceId, id, assignments(patch, CHECK_COLUMNS)));
+  }
+
+  removeAcceptanceCheck(sliceId: string, revision: number, id: number): number {
+    return this.editSlice(sliceId, revision, () => {
+      this.changedPart('acceptance_checks', id, 'DELETE FROM acceptance_checks WHERE id = ? AND slice_id = ?', id, sliceId);
+    });
+  }
+
+  /** Advances the slice's revision, runs `edit` on one of its parts, and announces the slice: all or nothing. */
+  private editSlice(sliceId: string, revision: number, edit: () => void): number {
+    return this.conn.transaction(() => {
+      const next = this.bump('slices', sliceId, revision, []).revision;
+      edit();
+      this.conn.changed('slices', sliceId);
+      return next;
+    });
+  }
+
+  /** Writes `set` and advances the revision, only if the row is still at `revision`. */
+  private bump(table: Revised, id: string, revision: number, set: readonly Assignment[]): { revision: number; milestoneId: string } {
+    const row = this.conn
+      .prepare(`UPDATE ${table} SET ${setSql(set)}revision = revision + 1, updated_at = ? WHERE id = ? AND revision = ? RETURNING ${returned(table)}`)
+      .get(...set.map(([, value]) => value), this.now(), id, revision) as { revision: number; milestoneId: string } | undefined;
+    return row ?? this.conflict(table, id, revision);
+  }
+
+  /** Deletes the row, only if it is still at `revision`. */
+  private remove(table: Revised, id: string, revision: number): { milestoneId: string } {
+    const row = this.conn.prepare(`DELETE FROM ${table} WHERE id = ? AND revision = ? RETURNING ${returned(table)}`).get(id, revision) as
+      | { milestoneId: string }
+      | undefined;
+    return row ?? this.conflict(table, id, revision);
+  }
+
+  private conflict(table: Revised, id: string, expected: number): never {
+    const row = this.conn.prepare(`SELECT revision FROM ${table} WHERE id = ?`).get(id) as { revision: number } | undefined;
+    throw new RevisionConflict(table, id, expected, row?.revision ?? null);
+  }
+
+  private milestoneOf(sliceId: string): string | undefined {
+    const row = this.conn.prepare('SELECT milestone_id AS milestoneId FROM slices WHERE id = ?').get(sliceId) as { milestoneId: string } | undefined;
+    return row?.milestoneId;
+  }
+
+  private insertPart(table: string, sql: string, ...params: SQLInputValue[]): number {
+    const { id } = this.conn.prepare(sql).get(...params) as { id: number };
+    this.conn.changed(table, id);
+    return id;
+  }
+
+  private updatePart(table: string, sliceId: string, id: number, set: readonly Assignment[]): void {
+    if (set.length === 0) throw new RangeError(`An edit of ${table} ${id} must change something`);
+    const sql = `UPDATE ${table} SET ${setSql(set).slice(0, -2)} WHERE id = ? AND slice_id = ?`;
+    this.changedPart(table, id, sql, ...set.map(([, value]) => value), id, sliceId);
+  }
+
+  /** Runs a write on one part row of a slice, throwing (so the whole edit rolls back) when no such row exists. */
+  private changedPart(table: string, id: number | null, sql: string, ...params: SQLInputValue[]): void {
+    if (Number(this.conn.prepare(sql).run(...params).changes) === 0) throw new Error(`No such ${table} row on this slice: ${params.join(', ')}`);
+    if (id !== null) this.conn.changed(table, id);
+  }
+}
+
+/** What a revised write returns: the new revision and the milestone the row is (or belongs to). */
+const returned = (table: Revised): string => `revision, ${table === 'slices' ? 'milestone_id' : 'id'} AS milestoneId`;
