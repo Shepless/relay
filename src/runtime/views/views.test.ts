@@ -1,7 +1,45 @@
 import * as assert from 'node:assert';
+import type { StoreTable } from '../../shared/contracts/runtimeApi';
 import { ViewHub, type ViewMessage } from './ViewHub';
 
 const settle = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The hub's timers on a clock the test moves: `setTimeout` and `clearTimeout` are replaced until `restore`, and each
+ * timer runs when the clock reaches it (a build moves the clock on by what it takes).
+ */
+function fakeClock() {
+  const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+  let next = 1;
+  const due = new Map<number, { at: number; run: () => void }>();
+  const clock = {
+    now: 1000,
+    /** Lets the hub's promises run. */
+    flush: () => new Promise<void>((resolve) => setImmediate(resolve)),
+    async advance(ms: number) {
+      const until = clock.now + ms;
+      for (;;) {
+        await clock.flush();
+        const first = [...due.entries()].sort(([a, x], [b, y]) => x.at - y.at || a - b).find(([, timer]) => timer.at <= until);
+        if (!first) {
+          break;
+        }
+        due.delete(first[0]);
+        clock.now = Math.max(clock.now, first[1].at);
+        first[1].run();
+      }
+      clock.now = Math.max(clock.now, until);
+    },
+    restore() {
+      Object.assign(globalThis, real);
+    },
+  };
+  Object.assign(globalThis, {
+    setTimeout: (run: () => void, ms = 0) => (due.set(next, { at: clock.now + ms, run }), next++),
+    clearTimeout: (id?: number) => void (id !== undefined && due.delete(id)),
+  });
+  return clock;
+}
 
 suite('Screens that are always current: views made once in the engine', () => {
   test('a window that watches is sent the whole view, then only what changed', async () => {
@@ -210,29 +248,73 @@ suite('Screens that are always current: views made once in the engine', () => {
     hub.dispose();
   });
 
-  test('a view that is slow to make is left to rest three times as long as it took before it is made again, so the engine can answer', async () => {
-    let now = 1000;
-    let takes = 2;
-    const made: number[] = [];
-    const hub = new ViewHub({ plan: { build: () => (made.push(now), (now += takes), { at: now }), tables: ['slices'], everyMs: 0 } }, undefined, () => now);
-    hub.watch('plan', () => undefined);
-    await settle(5);
-    // Quick to make: made again at once
-    hub.changed({ table: 'slices' });
-    await settle(10);
-    assert.equal(made.length, 2);
-    // 40 ms to make: changes that come while it rests are gathered into one, made 120 ms after it ended and no sooner
-    takes = 40;
-    hub.changed({ table: 'slices' });
-    await settle(10);
-    assert.equal(made.length, 3);
-    takes = 1;
-    hub.changed({ table: 'slices' });
-    hub.changed({ table: 'slices' });
-    await settle(60);
-    assert.equal(made.length, 3, 'resting');
-    await settle(100);
-    assert.equal(made.length, 4, 'made once for all that changed meanwhile');
+  test('however many views are watched and changing, making them takes at most a quarter of the engine\'s time between them', async () => {
+    const clock = fakeClock();
+    try {
+      const spans: Record<string, number> = { plan: 0, dashboard: 0, sessions: 0 };
+      const view = (name: string) => ({ build: () => ((clock.now += 400), (spans[name] += 400), { n: spans[name] }), tables: [name as StoreTable], everyMs: 100 });
+      const hub = new ViewHub({ plan: view('plan'), dashboard: view('dashboard'), sessions: view('sessions') }, undefined, () => clock.now);
+      for (const name of Object.keys(spans)) {
+        hub.watch(name, () => undefined);
+      }
+      await clock.flush();
+      const from = clock.now;
+      // A simulated minute, each view's table changing every 50 ms
+      while (clock.now < from + 60_000) {
+        for (const name of Object.keys(spans)) {
+          hub.changed({ table: name as StoreTable });
+        }
+        await clock.advance(50);
+      }
+      const made = Object.values(spans).reduce((sum, ms) => sum + ms, 0) - 3 * 400;
+      assert.ok(made <= (clock.now - from) / 4 + 400, `made for ${made} ms of ${clock.now - from}`);
+      assert.ok(Object.values(spans).every((ms) => ms >= 5 * 400), `each made in turn (${Object.values(spans)})`);
+      hub.dispose();
+    } finally {
+      clock.restore();
+    }
+  });
+
+  test('a change that comes while a view waits its turn is shown once its wait is over', async () => {
+    const clock = fakeClock();
+    try {
+      let n = 0;
+      const hub = new ViewHub({ plan: { build: () => ((clock.now += 1000), { at: clock.now }), tables: ['slices'], everyMs: 0 }, subs: { build: () => ({ n }), topics: ['subs'], everyMs: 0 } }, undefined, () => clock.now);
+      const got: ViewMessage[] = [];
+      hub.watch('plan', () => undefined);
+      hub.watch('subs', (message) => got.push(message));
+      await clock.flush();
+      // The plan took a second: nothing is made for three seconds, however soon the next change comes
+      n = 1;
+      hub.told('subs');
+      await clock.advance(2_900);
+      assert.equal(got.length, 1, 'waiting');
+      await clock.advance(200);
+      assert.deepEqual(got.at(-1), { type: 'view', view: 'subs', version: 2, patch: [{ path: ['n'], value: 1 }] });
+      hub.dispose();
+    } finally {
+      clock.restore();
+    }
+  });
+
+  test('a value is compared as made: a field that is undefined is the same as one that is absent', async () => {
+    const values: Record<string, unknown>[] = [{ a: 1, gone: undefined }, { a: 2 }, { a: 2, gone: undefined }, { a: 2, b: 3 }, { a: 2, b: undefined }];
+    let at = 0;
+    const hub = new ViewHub({ plan: { build: () => values[at], topics: ['plan'], everyMs: 0 } });
+    const got: ViewMessage[] = [];
+    hub.watch('plan', (message) => got.push(message));
+    await settle(1);
+    for (at = 1; at < values.length; at++) {
+      hub.told('plan');
+      await settle(5);
+    }
+    // (as each window has it: the message crosses as JSON)
+    assert.deepEqual(JSON.parse(JSON.stringify(got)), [
+      { type: 'view', view: 'plan', version: 1, value: { a: 1 } },
+      { type: 'view', view: 'plan', version: 2, patch: [{ path: ['a'], value: 2 }] },
+      { type: 'view', view: 'plan', version: 3, patch: [{ path: ['b'], value: 3 }] },
+      { type: 'view', view: 'plan', version: 4, patch: [{ path: ['b'], remove: true }] },
+    ]);
     hub.dispose();
   });
 

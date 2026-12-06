@@ -29,9 +29,10 @@ export interface ViewDef<T = unknown> {
  */
 export const SLOW_BUILD_MS = 250;
 /**
- * A view is not made again sooner after it was made than this many times what making it took: the engine does one
- * thing at a time, and a view that takes seconds, made again the moment it ends, leaves it answering nothing else
- * (wan-editor, 2026-11-30: 2,082 of a run's 2,700 s). At most a quarter of the engine's time goes to any one view.
+ * After any view is made, no view is made again on a change sooner than this many times what making it took: the
+ * engine does one thing at a time, and a view that takes seconds, made again the moment it ends, leaves it answering
+ * nothing else (wan-editor, 2026-11-30: 2,082 of a run's 2,700 s). One budget for all of them: at most a quarter of the
+ * engine's time goes to making views, however many are watched and changing (M19/i1).
  */
 export const REST = 3;
 /** One line per view at most this often, with how many slow builds there were since the last and the worst of them. */
@@ -65,9 +66,6 @@ interface Live {
   /** A first build that failed, or had nothing yet, is tried again while watched. */
   retry?: ReturnType<typeof setTimeout>;
   last: number;
-  /** When it was last made, and how long that took: a view that is slow to make is not made again straight away (`REST`). */
-  ended?: number;
-  took?: number;
   /** Slow builds not yet in the log: how many, the worst, and when the last line was written. */
   slow?: { count: number; worstMs: number; notedAt: number };
 }
@@ -84,6 +82,8 @@ export class ViewHub {
   private disposed = false;
   /** Whether a window is shown (not hidden, not in the Dock), as the main process says: until it says, one is. */
   private shown = true;
+  /** No view is made on a change before this (`REST`): one budget of the engine's time, shared by all of them. */
+  private free = 0;
 
   constructor(
     defs: Record<string, ViewDef>,
@@ -232,12 +232,17 @@ export class ViewHub {
       return;
     }
     const every = view.def.everyMs ?? 100;
-    const wait = Math.max(0, view.last + every - this.now(), (view.ended ?? 0) + REST * (view.took ?? 0) - this.now());
+    const wait = Math.max(0, view.last + every - this.now(), this.free - this.now());
     view.timer = setTimeout(() => {
       view.timer = undefined;
       // (hidden while it waited: made when a window is shown again)
       if (!this.kept(view)) {
         view.behind = view.watchers.size > 0;
+        return;
+      }
+      // (another view was made while it waited and spent the budget: it waits on, its change still to be made)
+      if (this.now() < this.free) {
+        this.soon(name, view);
         return;
       }
       void this.build(name, view);
@@ -295,9 +300,9 @@ export class ViewHub {
       let next: unknown;
       try {
         next = await view.def.build(view.of);
-        view.ended = this.now();
-        view.took = view.ended - view.last;
-        this.timed(name, view, view.took);
+        const ended = this.now();
+        this.free = Math.max(this.free, ended + REST * (ended - view.last));
+        this.timed(name, view, ended - view.last);
       } catch (error) {
         this.log.warn('views.build_failed', { view: name, message: error instanceof Error ? error.message : String(error) });
         this.tryAgain(name, view);
@@ -310,8 +315,8 @@ export class ViewHub {
         this.tryAgain(name, view);
         return;
       }
-      // (through JSON, as it crosses: what is compared is what the window has)
-      next = JSON.parse(JSON.stringify(next));
+      // (compared as made, not copied: `diff` takes an absent field and an undefined one alike, as JSON does when it
+      // crosses; no view's value holds a date or another value JSON would change)
       const before = view.value;
       // (behind while hidden is still fresh: each window holds what it was last sent, so it is sent only what changed)
       const was = view.fresh;
