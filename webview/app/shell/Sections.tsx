@@ -5,13 +5,10 @@ export { BUDGETS, lengthOf, TestsTab } from './settings/TestsTab';
 export {
   ProjectSettingsSection,
   GlobalSettingsSection,
-  SettingsSection,
   PROJECT_SETTINGS_TABS,
   GLOBAL_SETTINGS_TABS,
-  SETTINGS_TABS,
   type ProjectSettingsTab,
   type GlobalSettingsTab,
-  type SettingsTab,
 } from './settings/SettingsSections';
 
 export { EarlierChats, dayOf, AgentList, AgentSide, topicStanding, TopicList, Suggestions } from './AgentsLists';

@@ -16,7 +16,7 @@ import { EarlierChats } from './Sections';
 import { splitActions } from '../kit';
 import { starting, withSlice } from '../actions';
 import { CANVASED, EVERY_PROJECT, GLOBAL_SECTIONS, HOME_ACROSS, LISTED, PROJECT_SECTIONS, SECTIONS, commandsOf, routeFromOpen, toastMs } from './Shell';
-import { cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, projectLine, entriesOf, standingOf, type SliceEntry, replyLinkSaid } from './model';
+import { cellOf, countOf, doneThisWeek, milestoneLine, milestoneNow, entriesOf, standingOf, type SliceEntry, replyLinkSaid } from './model';
 import { noop, MIN, NOW, record, slice, slices, milestone, plan, entries, entry } from './shellTestKit';
 
 suite('Toasts', () => {
@@ -136,23 +136,14 @@ suite('A project\'s Home, Home across projects, and the switcher (the owner, 202
   test('where the milestone under way stands, in one line, from the same entries as the Board', () => {
     // (what the owner has to do in it is a question or a failure: there is no plan to agree and nothing to review)
     assert.deepEqual(countOf(entries), { total: 8, done: 1, working: 2, question: 0, failed: 1 });
-    const line = projectLine([milestone()], entries);
-    assert.equal(line.milestone?.id, 'v1');
-    assert.equal(line.text, 'is under way: 1 of 8 slices in, 2 being built and 1 failed.');
     assert.equal(milestoneLine(milestone(), entries, NOW), '1 of 8 in · 2 being built · 1 failed');
     // Every slice in: said so, with how many; no milestone under way
     const done = milestone({ slices: [slices[0]] });
     assert.equal(milestoneNow([done]), undefined);
-    assert.equal(projectLine([done], entriesOf(plan(done))).text, 'Every planned slice is in: 1 of 1 across 1 milestone. Nothing is being built.');
     assert.equal(milestoneLine(done, entriesOf(plan(done)), NOW), 'Done · 2h ago');
     // A milestone with no slices yet, or being planned
     assert.equal(milestoneLine(milestone({ slices: [], canPlan: true }), [], NOW), 'Not planned yet');
     assert.equal(milestoneLine(milestone({ slices: [], planning: 'chat-9' }), [], NOW), 'Lead is planning it');
-    assert.equal(projectLine([milestone({ slices: [], canPlan: true })], []).text, 'is next, and not planned yet.');
-    assert.equal(projectLine([], []).text, 'No roadmap yet.');
-    // On Home, with nothing needing the owner and nothing at work, the line says so once (Home then shows no empty parts)
-    assert.equal(projectLine([done], entriesOf(plan(done)), { needs: 0, chats: 0 }).text, 'Every planned slice is in: 1 of 1 across 1 milestone. Nothing needs you, and nothing is being built.');
-    assert.equal(projectLine([done], entriesOf(plan(done)), { needs: 1, chats: 0 }).text, 'Every planned slice is in: 1 of 1 across 1 milestone. Nothing is being built.');
   });
 
   test('a milestone\'s bar has a square per slice, in the colour of where it stands; what was done counts for a week', () => {

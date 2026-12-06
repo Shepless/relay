@@ -115,11 +115,6 @@ export function lineOf(slice: Pick<PlanSlice, 'line' | 'record' | 'checked'>): s
   return slice.line ?? PHASE_NAME[phaseOf(slice)];
 }
 
-/** The slice shown when none was picked: the first that needs the owner, else one being worked on, else the next, else the last one done. */
-export function firstSlice(entries: SliceEntry[]): string | undefined {
-  return (['needs', 'active', 'next', 'done', 'later'] as Group[]).map((group) => inGroup(entries, group)[0]).find(Boolean)?.slice.specPath;
-}
-
 /** How long ago, in a few characters ("just now", "14m ago", "3h ago", "2d ago"). */
 export function agoOf(at: number, now: number): string {
   const minutes = Math.floor(Math.max(0, now - at) / 60_000);
@@ -247,33 +242,6 @@ export function milestoneLine(milestone: PlanMilestone, entries: SliceEntry[], n
   }
   const parts = countParts(count);
   return count.done || parts.length ? [`${count.done} of ${count.total} in`, ...parts].join(' · ') : 'Planned · not started';
-}
-
-/**
- * The one line at the top of a project's Home: the milestone under way and how far it is, or that all is in. When
- * nothing needs the owner and nothing is at work it says so here, once: Home then shows no empty parts below it.
- */
-export function projectLine(milestones: PlanMilestone[], entries: SliceEntry[], others?: { needs: number; chats: number }): { milestone: PlanMilestone | null; text: string } {
-  const working = entries.some((entry) => entry.group === 'active') || (others?.chats ?? 0) > 0;
-  // (said only where what needs the owner is known: Home, which then shows no empty parts)
-  const quiet = others && !working && !others.needs ? ' Nothing needs you, and nothing is being built.' : '';
-  if (!milestones.length) {
-    return { milestone: null, text: `No roadmap yet.${quiet}` };
-  }
-  const current = milestoneNow(milestones);
-  if (!current) {
-    return { milestone: null, text: `Every planned slice is in: ${entries.length} of ${entries.length} across ${plural(milestones.length, 'milestone', 'milestones')}.${quiet || (working ? '' : ' Nothing is being built.')}` };
-  }
-  if (current.planning) {
-    return { milestone: current, text: `is being planned by Lead.${quiet}` };
-  }
-  if (!current.slices.length) {
-    return { milestone: current, text: `is next, and not planned yet.${quiet}` };
-  }
-  const count = countOf(entries.filter((entry) => entry.milestone.id === current.id));
-  const parts = [`${count.done} of ${count.total} slices in`, ...countParts(count)];
-  const said = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0];
-  return { milestone: current, text: `${count.done || count.working || count.question || count.failed ? 'is under way' : 'is next'}: ${said}.${quiet}` };
 }
 
 /** Whether a milestone is finished: every slice of it in. Home shows it as one quiet line, not a card with a bar. */

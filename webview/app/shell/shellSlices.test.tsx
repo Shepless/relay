@@ -5,7 +5,7 @@ import { needsOf } from '../../../src/shared/needs';
 import { MilestonePage } from './Sections';
 import { milestoneRow } from './Shell';
 import { Activity, NeedPage, SLICE_TABS, SliceItem, SliceList, SlicePage, knowledgeByAgent } from './Slices';
-import { boardColumnOf, markOf, agoOf, entriesOf, firstSlice, groupOf, inGroup, numberOf, onTheWay, PHASES, phaseOf, reachedAt, standingOf, withQuestions, type SliceEntry } from './model';
+import { boardColumnOf, markOf, agoOf, entriesOf, groupOf, inGroup, numberOf, onTheWay, PHASES, phaseOf, reachedAt, standingOf, withQuestions, type SliceEntry } from './model';
 import { noop, MIN, NOW, record, slice, slices, milestone, plan, entries, entry, event, history, sliceAct, bridge } from './shellTestKit';
 
 suite('The full layout: where a slice is', () => {
@@ -27,9 +27,6 @@ suite('The full layout: where a slice is', () => {
     assert.equal(groupOf(slice('05-arcs.md', 'Arcs', '', { status: 'draft' }), milestone({ ready: ['.relay/milestones/v1/05-arcs.md'] })), 'next');
     // Within a group, the one that moved last is first
     assert.deepEqual(inGroup(entries, 'active').map((candidate) => candidate.n), ['02', '07']);
-    assert.equal(firstSlice(entries), '.relay/milestones/v1/03-grid.md', 'shown first: what needs you');
-    assert.equal(firstSlice(entries.filter((candidate) => candidate.group === 'done' || candidate.group === 'later')), '.relay/milestones/v1/01-core.md');
-    assert.equal(firstSlice([]), undefined);
   });
 
   test('how long ago, in a few characters', () => {

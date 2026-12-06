@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { Board } from './Board';
 import type { ActivityEntry, SliceNow, SliceStep } from '../../../src/shared/contracts/slices';
 import { WorkingRows } from './Home';
-import { Timeline, SliceCard, notesKey, type SliceActions, SlicePage, tokenCount, tokenSplit, tokensSaid } from './Slices';
+import { Timeline, SliceCard, notesKey, type SliceActions, SlicePage, tokenCount, tokensSaid } from './Slices';
 import { entriesOf, type SliceEntry } from './model';
 import { usageTotal } from '../efficiency/useSliceUsage';
 import { noop, MIN, NOW, record, slice, slices, milestone, plan, sliceAct, bridge } from './shellTestKit';
@@ -155,8 +155,6 @@ suite('Token spend: one quiet phrase on a slice\'s page', () => {
   test('counts are short: 950, 477k, 17.0M, 1.2B', () => {
     assert.deepEqual([0, 950, 999, 1_000, 476_600, 999_499, 999_500, 16_977_000, 1_234_000_000].map(tokenCount), ['0', '950', '999', '1k', '477k', '999k', '1.0M', '17.0M', '1.2B']);
     assert.equal(tokensSaid(spent), '17.0M tokens');
-    assert.equal(tokenSplit(spent), '16.5M in (15.0M from cache) · 477k out');
-    assert.equal(tokenSplit({ input: 900, cacheRead: 0, output: 40, total: 940 }), '900 in · 40 out');
   });
 
   test('the Usage tab says the total from the Usage view, and the header leaves it to the chain\'s cost link', () => {

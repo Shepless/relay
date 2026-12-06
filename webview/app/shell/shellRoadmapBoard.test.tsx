@@ -10,7 +10,6 @@ import { pathOf } from './mapRoutes';
 import { ActionCards, homeActions } from './Home';
 import { MilestonePage } from './Sections';
 import { commandsOf } from './Shell';
-import { routeFromOpen } from './shellSections';
 import type { RelayRoute } from './routes';
 import { SliceCard, SliceItem, type SliceActions, SlicePage } from './Slices';
 import { startAllOf, milestoneLine, actionOf, boardColumnOf, boardMove, tagOf, entriesOf, standingOf } from './model';
@@ -59,10 +58,6 @@ suite('The full layout: the Roadmap as a list, and a milestone\'s page', () => {
     assert.deepEqual(opens.map((command) => command.label), ['Milestone v1: Foundation']);
     opens[0].run();
     assert.deepEqual(went, [{ kind: 'project', projectId: 'p1', section: 'roadmap', milestone: 'v1' }]);
-  });
-
-  test('an old open string for a milestone is the Roadmap at it, not a drawer', () => {
-    assert.deepEqual(routeFromOpen('milestone/M1', 'p1'), { kind: 'project', projectId: 'p1', section: 'roadmap', milestone: 'M1' });
   });
 });
 

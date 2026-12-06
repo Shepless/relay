@@ -10,7 +10,6 @@ import { registerHostAdapter } from '../hostAdapter';
 import { ClockProvider } from '../ui';
 import {
   ProjectSettingsSection,
-  SettingsSection,
   type ProjectSettingsTab,
 } from './Sections';
 import {
@@ -94,28 +93,6 @@ suite('Split Settings: Project Settings vs Global Settings', () => {
     assert.deepEqual(
       [...webWithoutProjectHtml.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)<\/button>/g)].map((m) => m[2]),
       ['General', 'Approvals', 'Tests'],
-    );
-  });
-
-  test('legacy SettingsSection remains intact for Shell backward compatibility', () => {
-    setElectronAdapter();
-    const html = renderToStaticMarkup(
-      <ClockProvider>
-        <SettingsSection
-          bridge={createBridge()}
-          setup={undefined}
-          health={undefined}
-          now={NOW}
-          onSetupFix={noop}
-          onSetupHide={noop}
-          onCopyHealth={noop}
-          onClearHealth={noop}
-        />
-      </ClockProvider>,
-    );
-    assert.deepEqual(
-      [...html.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)<\/button>/g)].map((m) => `${m[2]}${m[1] === 'true' ? ' (open)' : ''}`),
-      ['General (open)', 'Approvals', 'Tests'],
     );
   });
 });

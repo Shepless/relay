@@ -6,7 +6,7 @@ import type { ActivityEntry } from '../../../src/shared/contracts/slices';
 import { needsOf } from '../../../src/shared/needs';
 import { feedOf } from './acts';
 import { ActionCards, DoneRows, WorkingRows, homeActions } from './Home';
-import { SettingsSection, TestsTab } from './Sections';
+import { ProjectSettingsSection, TestsTab } from './Sections';
 import { BarActions } from '../kit';
 import { Activity, WordsBox, RevertDialog, type SliceActions, SlicePage } from './Slices';
 import { actionOf, entriesOf, standingOf, type SliceEntry, linksOf } from './model';
@@ -191,18 +191,17 @@ suite('Stage 4, proven by tests: the screens (docs/design/mockups/proven-by-test
   // (while the engine starts, nothing is read yet: General was missing, the page jumped to it later, and Approvals said
   // "Nothing yet." of what had not been read)
   test('Settings before anything has been read: every tab, General open, and "Reading…", never "Nothing yet."', () => {
-    const html = renderToStaticMarkup(<SettingsSection bridge={bridge} setup={undefined} health={undefined} now={NOW} onSetupFix={noop} onSetupHide={noop} onCopyHealth={noop} onClearHealth={noop} />);
+    const html = renderToStaticMarkup(<ProjectSettingsSection bridge={bridge} setup={undefined} now={NOW} onSetupFix={noop} onSetupHide={noop} />);
     assert.deepEqual([...html.matchAll(/role="tab" class="k-tab" aria-selected="(true|false)">([^<]+)<\/button>/g)].map((tab) => `${tab[2]}${tab[1] === 'true' ? ' (open)' : ''}`), ['General (open)', 'Approvals', 'Tests']);
-    assert.match(html, /<div class="rl-narrowcol"><p class="k-empty">Reading…<\/p>/);
+    assert.match(html, /<div class="rl-narrowcol ps-tab"><p class="k-empty">Reading…<\/p>/);
     assert.doesNotMatch(html, /Nothing yet|k-settings/);
   });
 
   test('Settings › Approvals: exposes local Docker registry alongside command, tag, and none for viewing and editing', () => {
     const saved = renderToStaticMarkup(
-      <SettingsSection
+      <ProjectSettingsSection
         bridge={bridge}
         setup={undefined}
-        health={undefined}
         now={NOW}
         initialTab="approvals"
         initialApprovals={{
@@ -217,8 +216,6 @@ suite('Stage 4, proven by tests: the screens (docs/design/mockups/proven-by-test
         }}
         onSetupFix={noop}
         onSetupHide={noop}
-        onCopyHealth={noop}
-        onClearHealth={noop}
       />,
     );
     assert.match(saved, /<b>How this project is released<\/b><span>Now: Publish to 10\.99\.0\.1:5000\/shepless\/relay\./);
@@ -229,10 +226,9 @@ suite('Stage 4, proven by tests: the screens (docs/design/mockups/proven-by-test
     assert.match(saved, /<b>Local Docker registry<\/b><span>Builds Dockerfile and pushes 10\.99\.0\.1:5000\/shepless\/relay \(\+ :latest\) with a git tag backup\.<\/span>.*?<code class="k-code">10\.99\.0\.1:5000\/shepless\/relay<\/code>.*?Edit<\/button>/);
 
     const editing = renderToStaticMarkup(
-      <SettingsSection
+      <ProjectSettingsSection
         bridge={bridge}
         setup={undefined}
-        health={undefined}
         now={NOW}
         initialTab="approvals"
         initialApprovals={{
@@ -248,8 +244,6 @@ suite('Stage 4, proven by tests: the screens (docs/design/mockups/proven-by-test
         }}
         onSetupFix={noop}
         onSetupHide={noop}
-        onCopyHealth={noop}
-        onClearHealth={noop}
       />,
     );
     assert.match(editing, /Use detected 10\.99\.0\.1:5000\/shepless\/iptv/);

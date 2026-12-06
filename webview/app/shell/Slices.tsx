@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { TokenSum, SliceEvent, SliceStep } from '../../../src/shared/contracts/slices';
+import type { SliceEvent, SliceStep } from '../../../src/shared/contracts/slices';
 import type { Bridge } from '../bridge';
 import { Button } from '../Button';
 import { ActionBar, PageTitle } from '../inside';
@@ -31,10 +31,6 @@ export const hasEvidenceTab = (slice: SliceEntry['slice']): boolean => !!slice.r
 /** The tabs a slice's page shows, in order. */
 export const sliceTabsOf = (slice: SliceEntry['slice']): [SliceDrawerTab, string][] => SLICE_TABS.filter(([id]) => id !== 'evidence' || hasEvidenceTab(slice));
 export { tokenCount, tokensSaid };
-
-/** What a spend is made of: "12.0M in (10.0M from cache) · 400k out". */
-export const tokenSplit = (sum: TokenSum): string => `${tokenCount(sum.input)} in${sum.cacheRead ? ` (${tokenCount(sum.cacheRead)} from cache)` : ''} · ${tokenCount(sum.output)} out`;
-
 
 /** What can be done about a slice from its page. Each is one request. */
 export interface SliceActions {

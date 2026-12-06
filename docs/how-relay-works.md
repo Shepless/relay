@@ -973,7 +973,7 @@ slice asked for meanwhile is answered `SWITCHING_HOLDS` and waits in the queue; 
 Relay is moving this project to its new core: checking it can be built: running its tests, 2 min so far"
 (`waitsForSwitch` in `src/shared/core.ts`). That is THE sentence for a project being moved (`movingSaid`): while
 it is, the plan's `core` says `switching` with `on` still false (`NewCore.view`), and the line at the top of the
-Project page (`projectLine`) and the row in Settings (`readySaid`, "Moving to the new core…") say the same. Once it is decided the queue is looked at again, so what waited
+Project page and the row in Settings (`readySaid`, "Moving to the new core…") say the same. Once it is decided the queue is looked at again, so what waited
 starts by itself: on the new core, or as before when the project was not switched. Either way a note of Relay's with no buttons says what
 happened in the project's chat: "Relay switched this project to its new core: it builds and merges every slice in
 copies of its own. Ready to build: … You can turn it off in Settings.", or why not, in plain words, with nothing
