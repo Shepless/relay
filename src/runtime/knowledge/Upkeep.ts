@@ -248,6 +248,10 @@ export class Upkeep {
         await this.finish(cwd, task, result);
         // (its work is over: its AI tool is closed now, not left warm until the trim. Its chat and history stay)
         await sessions.close(session.id).catch(() => undefined);
+        // A chat that ended cleanly is done (off "Your turn"); one that failed, or still asks the owner something, is left as it is, so it still shows
+        if (result !== 'failed' && journal.openQuestions(session.id).length === 0) {
+          journal.setDone(session.id, journal.core.clock.now());
+        }
         return result;
       })().catch((): UpkeepResult => {
         this.deps.log.warn('upkeep.failed', { topic: task.topic });

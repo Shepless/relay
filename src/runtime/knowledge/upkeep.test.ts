@@ -3,7 +3,11 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Session } from '../../shared/contracts/journal';
+import { buildDashboard } from '../board/dashboard';
 import type { Runtime } from '../Runtime';
+import { JournalStore } from '../store/JournalStore';
+import { MIGRATIONS } from '../store/migrations';
+import { StoreCore } from '../store/StoreCore';
 import { TestWorld } from '../testing/harness';
 
 async function waitFor(what: string, check: () => boolean, ms = 15000): Promise<void> {
@@ -70,5 +74,74 @@ suite('Knowledge upkeep started by itself', function () {
     // And writing the topic is not a read-only agent breaking its rule
     assert.equal(docs.runner?.mayChange, true);
     assert.equal(world.warnings('session.read_only_broken').length, 0);
+  });
+
+  test('an upkeep chat that ends cleanly is done and off "Your turn"; one that failed is left as it is', async () => {
+    const done: unknown[] = [];
+    world.upkeepHost = {
+      afterJob: async () => ({ fixed: [], tasks: [] }),
+      finished: async ({ task, result }) => void done.push([task.topic, result]),
+      resultOf: (reply) => (/RESULT: still true/.test(reply) ? 'still_true' : undefined),
+    };
+    world.agents.Docs = {};
+    runtime = await world.start();
+    const task = (topic: string, steps: unknown[]) => ({ topic, kind: 'quick', agent: 'Docs', title: `Knowledge: quick check of ${topic}`, spec: JSON.stringify({ steps }), dir: '.relay/knowledge' });
+    assert.equal((await runtime.request('knowledge.upkeep', { cwd: repo, task: task('clean', [{ say: 'Checked.\nRESULT: still true' }]) })).ok, true);
+    await waitFor('the clean check to end', () => done.length === 1);
+    assert.equal((await runtime.request('knowledge.upkeep', { cwd: repo, task: task('broken', [{ fail: 'cut off' }]) })).ok, true);
+    await waitFor('the failed check to end', () => done.length === 2);
+    await runtime.upkeep.quiet();
+    assert.deepEqual(done, [['clean', 'still_true'], ['broken', 'failed']]);
+    const [clean, broken] = runtime.journal.listSessions().filter((session) => session.agentName === 'Docs');
+    assert.equal(typeof runtime.journal.getSession(clean.id)?.doneAt, 'number');
+    assert.equal(runtime.journal.getSession(broken.id)?.doneAt, null);
+    const yourTurn = buildDashboard(runtime.journal, runtime.orchestration, []).yourTurn.map((work) => work.sessionId);
+    assert.deepEqual([clean.id, broken.id].filter((id) => yourTurn.includes(id)), [broken.id]);
+  });
+});
+
+suite('Knowledge upkeep chats already finished', () => {
+  let world: TestWorld;
+  setup(() => {
+    world = new TestWorld();
+  });
+  teardown(() => world.dispose());
+
+  test('a store one version behind opens with its cleanly finished upkeep chats done at their last update, and nothing else changed', () => {
+    const old = new StoreCore({ path: world.storePath, clock: world.clock, ids: world.ids, migrations: MIGRATIONS.filter((migration) => migration.version <= 75) });
+    const journal = new JournalStore(old);
+    const chat = (id: string, upkeep: boolean, ends: 'ended' | 'failed' | 'running' | undefined, doneAt?: number) => {
+      world.time += 10;
+      journal.createSession({ id, agentName: upkeep ? 'Researcher' : 'Lead', runnerKind: 'fake' });
+      if (upkeep) {
+        journal.setRunnerInfo(id, { runner: { upkeep: { topic: id, kind: 'quick' } } });
+      }
+      if (ends) {
+        const turn = journal.createTurn({ sessionId: id, source: 'system' });
+        assert.equal(turn.ok, true);
+        const turnId = turn.ok ? turn.value.id : '';
+        journal.setTurnState(turnId, 'running');
+        if (ends !== 'running') {
+          journal.setTurnState(turnId, ends);
+        }
+      }
+      if (doneAt !== undefined) {
+        journal.setDone(id, doneAt);
+      }
+    };
+    chat('clean', true, 'ended');
+    chat('failed', true, 'failed');
+    chat('working', true, 'running');
+    chat('marked', true, 'ended', 5);
+    chat('owner', false, 'ended');
+    chat('asking', true, 'ended');
+    journal.upsertItem({ sessionId: 'asking', itemId: 'q1', kind: 'question', payload: { questionId: 'q1', questionKind: 'ask', title: 'Which?', options: [], state: 'open' } });
+    const updated = Object.fromEntries(journal.listSessions().map((session) => [session.id, session.updatedAt]));
+    old.close();
+    world.time = 9000;
+    const core = new StoreCore({ path: world.storePath, clock: world.clock, ids: world.ids });
+    const doneAt = Object.fromEntries(new JournalStore(core).listSessions().map((session) => [session.id, session.doneAt]));
+    assert.deepEqual(doneAt, { clean: updated.clean, failed: null, working: null, marked: 5, owner: null, asking: null });
+    core.close();
   });
 });
