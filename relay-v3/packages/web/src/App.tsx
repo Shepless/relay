@@ -1,11 +1,11 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { ProjectSelector } from './components/ProjectSelector';
 import type { ThemePreference } from './components/theme-preference';
 import { AppShell } from './layouts/AppShell';
 import { useRoute, type RouteId } from './layouts/nav';
 import { SlideOverProvider } from './layouts/slide-over';
 import { RoutePlaceholder } from './components/RoutePlaceholder';
-import { TransportProvider } from './transport/react';
+import { TransportProvider, useLastReady, useView } from './transport/react';
 import type { RelaySocket } from './transport/ws';
 import { TooltipProvider } from './ui/tooltip';
 
@@ -27,11 +27,13 @@ interface AppProps {
 export function App({ socket, themePreference }: AppProps) {
   const route = useRoute();
   const [projectId, setProjectId] = useState<string | null>(null);
+  const [leadUnread, setLeadUnread] = useState(false);
   return (
     <TransportProvider socket={socket}>
+      {projectId !== null && <LeadUnread key={projectId} projectId={projectId} onChange={setLeadUnread} />}
       <TooltipProvider>
         <SlideOverProvider>
-          <AppShell route={route} projectSelector={<ProjectSelector selected={projectId} onSelect={setProjectId} />}>
+          <AppShell route={route} projectSelector={<ProjectSelector selected={projectId} onSelect={setProjectId} />} unreadRoutes={leadUnread ? LEAD_UNREAD : NONE_UNREAD}>
             <Suspense fallback={null}>
               <Page route={route} projectId={projectId} themePreference={themePreference} />
             </Suspense>
@@ -40,6 +42,18 @@ export function App({ socket, themePreference }: AppProps) {
       </TooltipProvider>
     </TransportProvider>
   );
+}
+
+const LEAD_UNREAD: ReadonlySet<RouteId> = new Set(['lead']);
+const NONE_UNREAD: ReadonlySet<RouteId> = new Set();
+
+/** Says whether any of the project's Lead chats has news the owner has not read, from the `chats` view the Lead screen shares. */
+function LeadUnread({ projectId, onChange }: { readonly projectId: string; readonly onChange: (unread: boolean) => void }) {
+  const chats = useLastReady(useView({ name: 'chats', projectId }));
+  const unread = chats?.chats.some((chat) => chat.role === 'lead' && chat.unread === true) ?? false;
+  useEffect(() => onChange(unread), [onChange, unread]);
+  useEffect(() => () => onChange(false), [onChange]);
+  return null;
 }
 
 function Page({ route, projectId, themePreference }: { readonly route: RouteId; readonly projectId: string | null; readonly themePreference: ThemePreference }) {

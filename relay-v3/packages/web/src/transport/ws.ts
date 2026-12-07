@@ -1,4 +1,4 @@
-import { serverToClient, type RpcInput, type RpcName, type RpcOutput, type ServerToClient, type ServerToEngine, type StreamDelta, type ViewPatch, type ViewSub } from '@relay-v3/contract';
+import { serverToClient, type clientWatching, type RpcInput, type RpcName, type RpcOutput, type ServerToClient, type SessionId, type ServerToEngine, type StreamDelta, type ViewPatch, type ViewSub } from '@relay-v3/contract';
 import { animationFrames, FrameBatcher, type FrameScheduler } from './raf-batcher';
 import { RpcClient, RpcFailure, type RpcCallMessage } from './rpc';
 import { Store } from './store';
@@ -48,7 +48,8 @@ export type ViewState = Readonly<Record<string, ViewEntry>>;
 /** `waiting`: the connection was lost and the next attempt is booked; `closed`: closed on purpose, never reopened. */
 type ConnectionStatus = 'connecting' | 'open' | 'waiting' | 'closed';
 
-type ClientMessage = RpcCallMessage | Extract<ServerToEngine, { type: 'view.sub' | 'view.unsub' | 'stream.sub' | 'stream.unsub' }>;
+type Watching = ReturnType<typeof clientWatching.parse>;
+type ClientMessage = RpcCallMessage | Watching | Extract<ServerToEngine, { type: 'view.sub' | 'view.unsub' | 'stream.sub' | 'stream.unsub' }>;
 
 /** The connection under the socket: `/ws` in the browser, a fake in tests. */
 export interface Wire {
@@ -68,6 +69,7 @@ interface SocketOptions {
   readonly onProtocolError?: (problem: string) => void;
 }
 
+const NOT_WATCHING: Watching = { type: 'client.watching', projectId: null, sessionId: null };
 const LOST = 'The connection to Relay was lost';
 /** The wait before the nth reconnect attempt in a row: doubling from half a second, never over ten; an opened connection starts it again. */
 const retryWait = (attempt: number): number => Math.min(500 * 2 ** attempt, 10_000);
@@ -104,6 +106,8 @@ export class RelaySocket {
   private generation = 0;
   private attempts = 0;
   private cancelRetry: (() => void) | undefined;
+  /** The chat this tab is watching, told to each connection: a new one starts from watching nothing. */
+  private watching: Watching = NOT_WATCHING;
 
   constructor(
     private readonly open: OpenWire,
@@ -186,6 +190,14 @@ export class RelaySocket {
     };
   }
 
+  /** Tells the server which chat this visible tab is viewing (`null` on another screen or when hidden), now and after each reconnect. */
+  setWatching(projectId: string | null, sessionId: SessionId | null): void {
+    const next: Watching = projectId === null || sessionId === null ? NOT_WATCHING : { type: 'client.watching', projectId, sessionId };
+    if (this.watching.projectId === next.projectId && this.watching.sessionId === next.sessionId) return;
+    this.watching = next;
+    if (this.wire !== undefined) this.send(this.watching);
+  }
+
   /** Closes the connection for good: no reconnect; every call fails, every view shows why, every stream ends. */
   close(): void {
     if (this.connection.get() === 'closed') return;
@@ -234,6 +246,7 @@ export class RelaySocket {
     if (generation !== this.generation) return; // a `views` listener closed the socket
     for (const shared of this.viewsById.values()) this.send({ type: 'view.sub', subId: shared.subId, view: shared.view });
     for (const [subId, followed] of this.streams) this.send({ type: 'stream.sub', subId, stream: followed.ref });
+    if (this.watching.projectId !== null) this.send(this.watching);
   }
 
   private opened(): void {

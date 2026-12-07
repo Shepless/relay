@@ -103,6 +103,7 @@ function RailBody({ projectId, needs, leadChats, sideChats, opened, onOpenChat, 
             label={chat.title || 'Untitled chat'}
             current={chat.sessionId === opened}
             live={chat.state === 'running'}
+            unread={chat.unread === true}
             onClick={go(() => onOpenChat(chat.sessionId))}
           />
         ))}
@@ -155,16 +156,18 @@ interface RowProps {
   readonly hint?: string | undefined;
   readonly live?: boolean;
   readonly current?: boolean;
+  readonly unread?: boolean;
   readonly onClick?: (() => void) | undefined;
 }
 
-function Row({ icon, label, hint, live = false, current = false, onClick }: RowProps) {
+function Row({ icon, label, hint, live = false, current = false, unread = false, onClick }: RowProps) {
   const body = (
     <>
       <span className="text-muted-foreground [&>svg]:size-3.5">{icon}</span>
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {hint !== undefined && <span className="shrink-0 text-[11px] text-muted-foreground">{hint}</span>}
       {live && <span aria-label="Running" className="size-1.5 shrink-0 animate-pulse rounded-full bg-success" />}
+      {unread && <span aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-primary" />}
     </>
   );
   const className = cn('flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-sm', current && 'bg-accent text-accent-foreground');

@@ -2,7 +2,9 @@
 import { DEFAULT_VERSION, EMPTY_CAPABILITIES, type SessionId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, test, vi, type MockInstance } from 'vitest';
+import { App } from '../App';
+import { ThemePreference } from '../components/theme-preference';
 import { SlideOverProvider } from '../layouts/slide-over';
 import type { FrameScheduler } from '../transport/raf-batcher';
 import { TransportProvider } from '../transport/react';
@@ -30,10 +32,10 @@ type Sent = {
 };
 
 /**
- * The Lead Chat on a socket over a fake wire: `sent` is what it sent, `say` answers as the server, `flush` runs the
- * batched stream frame, `lose` drops the wire and `reopen` opens the next one; `mount` draws the screen again on it.
+ * A socket over a fake wire: `sent` is what it sent, `say` answers as the server, `flush` runs the batched stream
+ * frame, `lose` drops the wire and `reopen` opens the next one.
  */
-function renderLeadChat() {
+function fakeRelay() {
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void; closed(): void } | undefined;
   let frame: (() => void) | undefined;
@@ -43,6 +45,17 @@ function renderLeadChat() {
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), { frames, timer });
   act(() => events?.opened());
   const say = (message: object) => act(() => events?.message(JSON.stringify(message)));
+  const subOf = (name: string) => sent.find((message) => message.view?.name === name || (message.type === 'stream.sub' && name === 'chat'))?.subId;
+  const flush = () => act(() => frame?.());
+  const lose = () => act(() => events?.closed());
+  const reopen = () => act(() => (retry?.(), events?.opened()));
+  return { socket, sent, say, subOf, flush, lose, reopen, events: () => events };
+}
+
+/** The Lead Chat on a fake relay; `mount` draws the screen again on the same socket. */
+function renderLeadChat() {
+  const relay = fakeRelay();
+  const { socket, sent, say, subOf } = relay;
   /** Draws the screen on the same socket, so a screen opened again starts from what the socket kept. */
   const mount = () => {
     const root = createRoot(document.body.appendChild(document.createElement('div')));
@@ -60,17 +73,13 @@ function renderLeadChat() {
     return root;
   };
   const root = mount();
-  const subOf = (name: string) => sent.find((message) => message.view?.name === name || (message.type === 'stream.sub' && name === 'chat'))?.subId;
   const callOf = (name: string) => sent.findLast((message) => message.call?.name === name);
   const answerCall = async (call: Sent | undefined, output: object) =>
-    act(async () => events?.message(JSON.stringify({ type: 'rpc.answer', callId: call?.callId, answer: { name: call?.call?.name, output } })));
+    act(async () => relay.events()?.message(JSON.stringify({ type: 'rpc.answer', callId: call?.callId, answer: { name: call?.call?.name, output } })));
   const answer = async (name: string, output: object) => answerCall(callOf(name), output);
   const chats = (state: string, rev: number) =>
     say({ type: 'view.patch', subId: subOf('chats'), rev, view: { name: 'chats', value: { chats: [summary(state)], folders: [], more: false } } });
-  const flush = () => act(() => frame?.());
-  const lose = () => act(() => events?.closed());
-  const reopen = () => act(() => (retry?.(), events?.opened()));
-  return { root, mount, sent, say, subOf, callOf, answer, answerCall, chats, flush, lose, reopen };
+  return { ...relay, root, mount, callOf, answer, answerCall, chats };
 }
 
 const item = (id: number, kind: 'user_message' | 'assistant_message', text: string) => ({
@@ -126,9 +135,20 @@ function screenWidth(wide: boolean) {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: wide, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
 }
 
+/** The tab shown or hidden, as the browser says through `visibilitychange`; put back after each test. */
+let tab: MockInstance | undefined;
+const setTab = (state: 'visible' | 'hidden') =>
+  act(() => {
+    tab ??= vi.spyOn(document, 'visibilityState', 'get');
+    tab.mockReturnValue(state);
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+
 afterEach(() => {
   document.body.innerHTML = '';
   vi.unstubAllGlobals();
+  tab?.mockRestore();
+  tab = undefined;
 });
 
 test("Lead Chat follows the newest Lead chat's stream, sends, steers and stops it, and a model or effort picked mid-thread never changes the chat until Start fresh opens a new one on it", async () => {
@@ -659,4 +679,76 @@ test('Retry re-runs the latest reply and Edit sends the latest message edited; t
   act(() => textButton('Retry').click());
   expect(input('chat.retry')).toEqual({ sessionId: CHAT, turnId: 3 });
   act(() => screen.root.unmount());
+});
+
+
+const watched = (sent: readonly Sent[]) => sent.filter((message) => message.type === 'client.watching').map((message) => (message as { sessionId?: string | null }).sessionId);
+const reads = (sent: readonly Sent[]) => sent.filter((message) => message.call?.name === 'chat.update').map((message) => message.call?.input);
+
+test('the open chat is watched while its tab is visible, told again after a reconnect, and unwatched when hidden or left', async () => {
+  const screen = renderLeadChat();
+  await openChat(screen);
+  expect(watched(screen.sent)).toEqual([CHAT]);
+  setTab('hidden');
+  expect(screen.sent.at(-1)).toEqual({ type: 'client.watching', projectId: null, sessionId: null });
+  setTab('visible');
+  screen.lose();
+  screen.reopen();
+  expect(watched(screen.sent)).toEqual([CHAT, null, CHAT, CHAT]);
+  act(() => screen.root.unmount());
+  expect(watched(screen.sent).at(-1)).toBeNull();
+});
+
+test('an unread Lead chat shows a dot in the rail; viewing it in a visible, connected tab marks it read, and the dot clears once the server says so', async () => {
+  screenWidth(true);
+  const screen = renderLeadChat();
+  const list = (rev: number, unread: { readonly open: boolean; readonly other: boolean }) =>
+    screen.say({
+      type: 'view.patch', subId: screen.subOf('chats'), rev,
+      view: { name: 'chats', value: { chats: [{ ...summary('idle'), unread: unread.open }, { ...summary('idle'), sessionId: FRESH, title: 'Older', unread: unread.other }], folders: [], more: false } },
+    });
+  const dotted = () => Array.from(rail()?.querySelectorAll('[aria-label="Unread"]') ?? []).map((dot) => dot.closest('button')?.textContent);
+  setTab('hidden');
+  list(1, { open: true, other: true });
+  expect(dotted()).toEqual(['Plan M6/03', 'Older']);
+  expect(reads(screen.sent)).toEqual([]);
+
+  // shown while the connection is down: the read waits for the reconnect, with no error
+  screen.lose();
+  setTab('visible');
+  expect(reads(screen.sent)).toEqual([]);
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  screen.reopen();
+  expect(reads(screen.sent)).toEqual([{ set: 'read', sessionId: CHAT }]);
+  list(2, { open: false, other: true });
+  expect(dotted()).toEqual(['Older']);
+
+  act(() => textButton('Older').click());
+  expect(watched(screen.sent).at(-1)).toBe(FRESH);
+  expect(reads(screen.sent)).toEqual([{ set: 'read', sessionId: CHAT }, { set: 'read', sessionId: FRESH }]);
+  list(3, { open: false, other: false });
+  expect(dotted()).toEqual([]);
+  act(() => screen.root.unmount());
+});
+
+test("the sidebar's Lead item carries a dot, and no other item does, while any Lead chat of the chosen project is unread", () => {
+  window.location.hash = '#/work';
+  const relay = fakeRelay();
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  const themePreference = new ThemePreference({ root: document.documentElement, storage: localStorage, rpc: relay.socket });
+  act(() => root.render(<App socket={relay.socket} themePreference={themePreference} />));
+  const project = { projectId: 'p-a', engine: 'active', summary: { title: 'Alpha', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 0 } };
+  relay.say({ type: 'view.patch', subId: relay.subOf('projects'), rev: 1, view: { name: 'projects', value: { projects: [project] } } });
+  act(() => button('Choose a project').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  act(() => menuItem('Alpha').click());
+  const list = (rev: number, unread: boolean) =>
+    relay.say({ type: 'view.patch', subId: relay.subOf('chats'), rev, view: { name: 'chats', value: { chats: [{ ...summary('idle'), unread }], folders: [], more: false } } });
+  const dotted = () => Array.from(document.querySelectorAll('aside [aria-label="Unread"]')).map((dot) => dot.closest('a')?.textContent);
+
+  list(1, true);
+  expect(dotted()).toEqual(['Lead']);
+  list(2, false);
+  expect(dotted()).toEqual([]);
+  act(() => root.unmount());
+  window.location.hash = '';
 });

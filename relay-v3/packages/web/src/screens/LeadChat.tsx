@@ -1,6 +1,6 @@
 import type { SessionId } from '@relay-v3/contract';
 import { PanelRight, Plus, Search, Sparkles } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { TurnMeta } from '../components/chat-exchanges';
 import { ChatFeed, type ChatActions, type FeedJump, type TurnActions } from '../components/ChatFeed';
 import { ChatSearchBar } from '../components/ChatSearchBar';
@@ -58,6 +58,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const { draft, savedDraft, history, context, compact } = useComposerChat(socket, projectId, opened, picked.item, stream.turns, fail, clearError);
   const editing = useEditing(opened, stream.turns);
   const search = useChatSearch(socket, projectId, opened);
+  useWatchPresence(socket, projectId, thread, fail);
 
   // while Lead replies a message is queued, and taken once it is done; a steer interrupts the reply; an edit replaces the last message
   const send = async (text: string, attachments: readonly string[], steer: boolean) => {
@@ -179,6 +180,34 @@ function useEditing(opened: SessionId | null, turns: ReadonlyMap<number, TurnMet
   );
   const cancel = useCallback(() => setEditing(null), []);
   return { shown: editing?.chat === opened ? editing : null, start, cancel };
+}
+
+function subscribeVisibility(onChange: () => void): () => void {
+  document.addEventListener('visibilitychange', onChange);
+  return () => document.removeEventListener('visibilitychange', onChange);
+}
+const tabVisible = (): boolean => document.visibilityState === 'visible';
+const isOpen = (status: string): boolean => status === 'open';
+
+/**
+ * Tells the server which chat the owner is watching: the open one while this tab is visible, none when it is hidden or
+ * the screen is left. An unread chat watched is marked read, which clears its dot; the server only ever moves it forward.
+ */
+function useWatchPresence(socket: RelaySocket, projectId: string, { opened, summary }: ReturnType<typeof useLeadThread>, fail: (failure: unknown) => void) {
+  const unread = summary?.unread === true;
+  const visible = useSyncExternalStore(subscribeVisibility, tabVisible, () => true);
+  const online = useStore(socket.connection, isOpen);
+  useEffect(() => {
+    socket.setWatching(visible ? projectId : null, visible ? opened : null);
+  }, [socket, projectId, opened, visible]);
+  useEffect(() => () => socket.setWatching(null, null), [socket]);
+  // offline, the read waits for the reconnect, which runs this again; a read lost to a dropped connection is no error to show
+  useEffect(() => {
+    if (!online || !visible || !unread || opened === null) return;
+    socket.call('chat.update', { set: 'read', sessionId: opened }, projectId).catch((failure: unknown) => {
+      if (socket.connection.get() === 'open') fail(failure);
+    });
+  }, [socket, projectId, opened, online, visible, unread, fail]);
 }
 
 /**

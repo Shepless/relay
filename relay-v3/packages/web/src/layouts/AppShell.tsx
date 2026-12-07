@@ -10,19 +10,23 @@ interface AppShellProps {
   readonly route: RouteId;
   /** The Project Selector, given by the app so the shell stays free of data. */
   readonly projectSelector: ReactNode;
+  /** The pages with news the owner has not read, each marked with a dot; given by the app, like the selector. */
+  readonly unreadRoutes?: ReadonlySet<RouteId>;
   readonly children: ReactNode;
 }
+
+const NONE: ReadonlySet<RouteId> = new Set();
 
 /**
  * Relay's frame: one left sidebar (on a phone, a drawer behind the menu button) and the page beside it. The page
  * column never sets a width of its own, so at 390 px nothing scrolls sideways.
  */
-export function AppShell({ route, projectSelector, children }: AppShellProps) {
+export function AppShell({ route, projectSelector, unreadRoutes = NONE, children }: AppShellProps) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   return (
     <div className="flex h-full min-w-0">
       <aside aria-label="Sidebar" className="hidden w-64 shrink-0 border-r bg-sidebar text-sidebar-foreground md:flex">
-        <SidebarBody route={route} projectSelector={projectSelector} />
+        <SidebarBody route={route} projectSelector={projectSelector} unreadRoutes={unreadRoutes} />
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-14 shrink-0 items-center gap-2 border-b px-3 md:hidden">
@@ -35,7 +39,7 @@ export function AppShell({ route, projectSelector, children }: AppShellProps) {
             <SheetContent side="left" className="w-72 gap-0 bg-sidebar p-0 text-sidebar-foreground">
               <SheetTitle className="sr-only">Navigation</SheetTitle>
               <SheetDescription className="sr-only">Projects, their pages and Relay's system pages</SheetDescription>
-              <SidebarBody route={route} projectSelector={projectSelector} onNavigate={() => setDrawerOpen(false)} />
+              <SidebarBody route={route} projectSelector={projectSelector} unreadRoutes={unreadRoutes} onNavigate={() => setDrawerOpen(false)} />
             </SheetContent>
           </Sheet>
           <a href={hrefOf('home')} className="font-semibold">
@@ -48,7 +52,14 @@ export function AppShell({ route, projectSelector, children }: AppShellProps) {
   );
 }
 
-function SidebarBody({ route, projectSelector, onNavigate }: { readonly route: RouteId; readonly projectSelector: ReactNode; readonly onNavigate?: () => void }) {
+interface SidebarBodyProps {
+  readonly route: RouteId;
+  readonly projectSelector: ReactNode;
+  readonly unreadRoutes: ReadonlySet<RouteId>;
+  readonly onNavigate?: () => void;
+}
+
+function SidebarBody({ route, projectSelector, unreadRoutes, onNavigate }: SidebarBodyProps) {
   return (
     <div className="flex h-full w-full flex-col gap-2 overflow-y-auto p-3">
       <a href={hrefOf('home')} onClick={onNavigate} className="px-2 py-1 text-base font-semibold tracking-tight">
@@ -57,14 +68,14 @@ function SidebarBody({ route, projectSelector, onNavigate }: { readonly route: R
       {projectSelector}
       <nav aria-label="Project" className="flex flex-col gap-0.5">
         {PROJECT_NAV.map((item) => (
-          <NavLink key={item.id} item={item} active={route === item.id} onNavigate={onNavigate} />
+          <NavLink key={item.id} item={item} active={route === item.id} unread={unreadRoutes.has(item.id)} onNavigate={onNavigate} />
         ))}
       </nav>
       <div className="flex-1" />
       <Separator />
       <nav aria-label="System" className="flex flex-col gap-0.5 text-muted-foreground">
         {SYSTEM_NAV.map((item) => (
-          <NavLink key={item.id} item={item} active={route === item.id} onNavigate={onNavigate} />
+          <NavLink key={item.id} item={item} active={route === item.id} unread={unreadRoutes.has(item.id)} onNavigate={onNavigate} />
         ))}
       </nav>
     </div>
@@ -74,10 +85,11 @@ function SidebarBody({ route, projectSelector, onNavigate }: { readonly route: R
 interface NavLinkProps {
   readonly item: (typeof PROJECT_NAV)[number] | (typeof SYSTEM_NAV)[number];
   readonly active: boolean;
+  readonly unread?: boolean;
   readonly onNavigate: (() => void) | undefined;
 }
 
-function NavLink({ item, active, onNavigate }: NavLinkProps) {
+function NavLink({ item, active, unread = false, onNavigate }: NavLinkProps) {
   const Icon = item.icon;
   return (
     <a
@@ -91,6 +103,7 @@ function NavLink({ item, active, onNavigate }: NavLinkProps) {
     >
       <Icon className="size-4" />
       {item.label}
+      {unread && <span aria-label="Unread" className="ml-auto size-1.5 shrink-0 rounded-full bg-primary" />}
     </a>
   );
 }
