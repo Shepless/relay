@@ -209,10 +209,6 @@
   * {
     @apply border-border outline-ring/50;
   }
-  /* A compact 14 px root: every rem-based size (text, spacing, radii) shrinks in proportion. */
-  html {
-    font-size: 14px;
-  }
   html,
   body,
   #root {

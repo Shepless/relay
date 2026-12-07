@@ -64,7 +64,7 @@ function SidebarBody({ route, projectSelector, onNavigate }: { readonly route: R
       <Separator />
       <nav aria-label="System" className="flex flex-col gap-0.5 text-muted-foreground">
         {SYSTEM_NAV.map((item) => (
-          <NavLink key={item.id} item={item} active={route === item.id} onNavigate={onNavigate} quiet />
+          <NavLink key={item.id} item={item} active={route === item.id} onNavigate={onNavigate} />
         ))}
       </nav>
     </div>
@@ -75,10 +75,9 @@ interface NavLinkProps {
   readonly item: (typeof PROJECT_NAV)[number] | (typeof SYSTEM_NAV)[number];
   readonly active: boolean;
   readonly onNavigate: (() => void) | undefined;
-  readonly quiet?: boolean;
 }
 
-function NavLink({ item, active, onNavigate, quiet = false }: NavLinkProps) {
+function NavLink({ item, active, onNavigate }: NavLinkProps) {
   const Icon = item.icon;
   return (
     <a
@@ -86,12 +85,11 @@ function NavLink({ item, active, onNavigate, quiet = false }: NavLinkProps) {
       onClick={onNavigate}
       aria-current={active ? 'page' : undefined}
       className={cn(
-        'flex items-center gap-2 rounded-md px-2 font-medium outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring',
-        quiet ? 'h-7 text-xs' : 'h-8 text-sm',
+        'flex h-8 items-center gap-2 rounded-md px-2 text-sm font-medium outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring',
         active && 'bg-sidebar-accent text-sidebar-primary',
       )}
     >
-      <Icon className={quiet ? 'size-3.5' : 'size-4'} />
+      <Icon className="size-4" />
       {item.label}
     </a>
   );

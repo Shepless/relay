@@ -58,6 +58,11 @@ test('the shell has one left sidebar with the project and system nav, a drawer b
   expect(labels(find('nav[aria-label="Project"]', sidebar))).toEqual(['Lead', 'Work', 'Preview', 'Knowledge', 'Efficiency', 'Project settings']);
   expect(labels(find('nav[aria-label="System"]', sidebar))).toEqual(['Workflows', 'Agents', 'Subscriptions', 'Health', 'System settings']);
   expect(find('[aria-current="page"]', sidebar).textContent).toBe('Work');
+  // Project and System links share one size: same row height, text size and icon size.
+  const sizing = (link: HTMLAnchorElement) => [link.className.match(/\b(h-\d+|text-(xs|sm|base))\b/g), link.querySelector('svg')?.getAttribute('class')?.match(/\bsize-[\d.]+\b/g)];
+  for (const name of ['Project', 'System']) {
+    for (const link of links(find(`nav[aria-label="${name}"]`, sidebar))) expect(sizing(link)).toEqual([['h-8', 'text-sm'], ['size-4']]);
+  }
 
   click(find('button[aria-label="Open navigation"]'));
   const lead = links(find('nav[aria-label="Project"]', find('[role="dialog"]'))).find((link) => link.textContent === 'Lead');
