@@ -1,0 +1,113 @@
+import { withinBudget } from '@relay-v3/storage/testing';
+import { expect, test } from 'vitest';
+import { plainConnection, testProject } from '../pipeline/fixture';
+import { adviseEfficiency, readEfficiency } from '../index';
+
+const WINDOW = { since: 0, until: 1_000 };
+
+/** A finished dispatch on `step` of the Feature workflow; `n` copies, numbered from `id`. */
+interface Seed {
+  id: string;
+  n?: number;
+  step: string;
+  route: [runner: string, model: string, effort: string | null];
+  passes: boolean;
+  cost: number;
+  /** active, wait, held */
+  ms: [number, number, number];
+  /** input, cache read */
+  tokens?: [number, number];
+  telemetry?: 'full' | 'partial';
+  ended?: boolean;
+}
+
+/** A project whose history has the routes and outcomes below: the advisor's four findings, simulated. */
+function history(): ReturnType<typeof testProject> {
+  const conn = testProject();
+  const run = conn.prepare("INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES (?, 'Build', '[]', 'active', 1, 1)");
+  const insert = conn.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, workflow_slug, workflow_kind, slice_kind,
+      runner_kind, model_id, effort, outcome, required_repair, input_tokens, cache_read_tokens, telemetry_quality, cost_usd,
+      active_ms, wait_ms, held_ms, state, created_at, updated_at, ended_at)
+    VALUES (?, ?, ?, 'agent', 1, 'feature', 'delivery', 'feature', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'done', 10, 10, ?)`);
+  const seed = (s: Seed): void => {
+    for (let i = 0; i < (s.n ?? 1); i += 1) {
+      const passes = s.passes || i === 0;
+      const id = `${s.id}${i}`;
+      run.run(id);
+      insert.run(id, id, s.step, ...s.route, passes ? 'succeeded' : 'failed', passes ? 0 : 1, ...(s.tokens ?? [0, 0]),
+        s.telemetry ?? 'full', s.cost, ...s.ms, s.ended === false ? null : 20);
+    }
+  };
+  // Build: opus always passes at $3; mini is $1 but passes once in four, so dearer per success.
+  seed({ id: 'opus-build', n: 4, step: 'build', route: ['claude', 'opus', 'high'], passes: true, cost: 3, ms: [60_000, 5_000, 1_000], tokens: [1_000, 9_000] });
+  seed({ id: 'mini-build', n: 4, step: 'build', route: ['codex', 'mini', null], passes: false, cost: 1, ms: [30_000, 0, 0], tokens: [1_000, 9_000] });
+  // Review: sonnet passes as often as opus for a quarter of the price, but reads almost nothing from cache.
+  seed({ id: 'opus-review', n: 3, step: 'review', route: ['claude', 'opus', 'high'], passes: true, cost: 2, ms: [10_000, 0, 0], telemetry: 'partial' });
+  seed({ id: 'sonnet-review', n: 3, step: 'review', route: ['claude', 'sonnet', null], passes: true, cost: 0.5, ms: [10_000, 0, 0], tokens: [9_000, 1_000] });
+  // Still running: in no rollup.
+  seed({ id: 'running', step: 'build', route: ['claude', 'opus', 'high'], passes: true, cost: 50, ms: [999_000, 0, 0], ended: false });
+  return conn;
+}
+
+const read = (conn: ReturnType<typeof testProject>) =>
+  withinBudget(conn.db, { maxQueries: 2 }, (db) => readEfficiency(plainConnection(db), WINDOW));
+
+test('rollups split time and cost by workflow step and rank models with a cache hit rate over full telemetry only, in two indexed queries', async () => {
+  const { rankings, steps } = await read(history());
+
+  expect(steps).toEqual([
+    { workflowSlug: 'feature', stepName: 'build', dispatches: 8, activeMs: 360_000, waitMs: 20_000, heldMs: 4_000, costUsd: 16 },
+    { workflowSlug: 'feature', stepName: 'review', dispatches: 6, activeMs: 60_000, waitMs: 0, heldMs: 0, costUsd: 7.5 },
+  ]);
+  const route = (step: string, model: string) => rankings.find((row) => row.stepName === step && row.model === model);
+  expect(route('build', 'opus')).toMatchObject({ dispatches: 4, firstPassRate: 1, repairRate: 0, totalCostUsd: 12, avgActiveMs: 60_000, cacheHitRate: 0.9 });
+  expect(route('build', 'mini')).toMatchObject({ dispatches: 4, firstPassCount: 1, firstPassRate: 0.25, repairRate: 0.75, avgCostUsd: 1 });
+  expect(route('review', 'opus')?.cacheHitRate).toBeNull();
+  expect(route('review', 'sonnet')?.cacheHitRate).toBe(0.1);
+});
+
+test('the advisor flags cache bleed, an over-provisioned model, a false-economy model and the top bottlenecks, from the rollups alone', async () => {
+  const { rankings, steps } = await read(history());
+
+  const suggestions = adviseEfficiency(rankings, steps);
+
+  expect(suggestions.map(({ kind, stepName, route, instead }) => ({ kind, stepName, route, instead }))).toEqual([
+    { kind: 'cache_bleed', stepName: 'review', route: 'claude/sonnet', instead: null },
+    { kind: 'over_provisioned', stepName: 'review', route: 'claude/opus@high', instead: 'claude/sonnet' },
+    { kind: 'false_economy', stepName: 'build', route: 'codex/mini', instead: 'claude/opus@high' },
+    { kind: 'bottleneck', stepName: 'build', route: null, instead: null },
+    { kind: 'bottleneck', stepName: 'review', route: null, instead: null },
+  ]);
+  expect(suggestions[1]?.detail).toContain('about $4.50 saved');
+});
+
+type Ranking = Parameters<typeof adviseEfficiency>[0][number];
+type Time = Parameters<typeof adviseEfficiency>[1][number];
+
+/** A judged ranking row on the `fix` step; `rate` is null when the route only ran retries. */
+const ranking = (model: string, speed: 'standard' | 'fast' | null, avgCostUsd: number, rate: number | null): Ranking => ({
+  workflowSlug: 'feature', workflowKind: 'delivery', stepName: 'fix', runner: 'claude', model, effort: null, speed,
+  dispatches: 20, firstPassCount: rate === null ? 0 : Math.round(rate * 20), firstPassRate: rate, repairCount: 0, repairRate: rate === null ? null : 0,
+  totalCostUsd: avgCostUsd * 20, avgCostUsd, totalActiveMs: 0, avgActiveMs: 0, inputTokens: 0, outputTokens: 0,
+  cacheReadTokens: 0, cacheWriteTokens: 0, cacheHitRate: null,
+});
+const time = (stepName: string, activeMs: number): Time =>
+  ({ workflowSlug: 'feature', stepName, dispatches: 1, activeMs, waitMs: 0, heldMs: 0, costUsd: 0 });
+
+test('the advisor never flags a free route, a retry-only fallback or a contradiction, tells speeds apart and ranks bottlenecks itself', () => {
+  const brief = (rankings: Ranking[], steps: Time[] = []) =>
+    adviseEfficiency(rankings, steps).map(({ kind, route, instead }) => ({ kind, route, instead }));
+
+  // Two free subscription routes: neither is "cheaper" than the other.
+  expect(brief([ranking('opus', null, 0, 1), ranking('sonnet', null, 0, 1)])).toEqual([]);
+  // A cheap fallback that only ever ran retries has no first-pass rate: it is not a false economy.
+  expect(brief([ranking('opus', null, 3, 1), ranking('mini', null, 1, null)])).toEqual([]);
+  // At low pass rates B is cheaper a dispatch but dearer a success: only the false economy is named, never both ways.
+  expect(brief([ranking('a', null, 1, 0.1), ranking('b', null, 0.55, 0.05)]))
+    .toEqual([{ kind: 'false_economy', route: 'claude/b', instead: 'claude/a' }]);
+  // The same model at two speeds is two routes.
+  expect(brief([ranking('opus', 'standard', 3, 1), ranking('opus', 'fast', 1, 1)]))
+    .toEqual([{ kind: 'over_provisioned', route: 'claude/opus:standard', instead: 'claude/opus:fast' }]);
+  // Unsorted step times: slowest first, a step that took no time is never a bottleneck.
+  expect(adviseEfficiency([], [time('idle', 0), time('plan', 1_000), time('build', 9_000)]).map((s) => s.stepName)).toEqual(['build', 'plan']);
+});
