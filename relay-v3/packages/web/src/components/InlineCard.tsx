@@ -1,5 +1,5 @@
 import type { MilestoneId } from '@relay-v3/contract';
-import { GitMerge, Loader2, RefreshCw, Rocket, Timer, Zap } from 'lucide-react';
+import { History, Loader2, RefreshCw, Rocket, Timer, Zap } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -7,18 +7,41 @@ import { Card } from '../ui/card';
 import { cn } from '../ui/cn';
 import type { ChatCard, ModelRoute } from './chat-text';
 
-/** The frame every inline card shares: an icon and a badge on top, its body below. */
-export function InlineCard({ icon, badge, children, className }: { readonly icon: ReactNode; readonly badge: ReactNode; readonly children: ReactNode; readonly className?: string }) {
+interface InlineCardProps {
+  readonly icon: ReactNode;
+  readonly badge: ReactNode;
+  readonly children: ReactNode;
+  /** How the card ended (answered, released, moved, or offered earlier); a settled card keeps its frame and offers no actions. */
+  readonly settled?: ReactNode;
+}
+
+/** The frame every inline card shares, for life: an icon and a badge on top, its body below, and its outcome once settled. */
+export function InlineCard({ icon, badge, children, settled }: InlineCardProps) {
   return (
-    <Card className={cn('gap-3 py-4', className)}>
+    <Card className="gap-3 py-4">
       <div className="flex items-center gap-2 px-4 text-muted-foreground [&>svg]:size-4">
         {icon}
         {badge}
       </div>
-      <div className="flex min-w-0 flex-col gap-3 px-4">{children}</div>
+      <div className="flex min-w-0 flex-col gap-3 px-4">
+        {children}
+        {settled !== undefined && (
+          <div data-slot="settled" className="flex min-w-0 items-start gap-2 border-t pt-3 text-sm break-words [&>span]:min-w-0 [&>svg]:mt-0.5 [&>svg]:size-4 [&>svg]:shrink-0">
+            {settled}
+          </div>
+        )}
+      </div>
     </Card>
   );
 }
+
+/** A settled outcome told quietly: a card offered earlier, or a choice that needs no success mark. */
+const pastOutcome = (text: string): ReactNode => (
+  <>
+    <History className="text-muted-foreground" />
+    <span className="text-muted-foreground">{text}</span>
+  </>
+);
 
 /** One card action at a time: while it runs the card shows it, and if it fails the card says why. */
 export function useCardAction() {
@@ -85,19 +108,22 @@ export function ReleaseCard({ card, live, resolved, onResolved, release }: Resol
   const action = useCardAction();
   const released = resolved === 'released';
   const offered = live && !released;
+  const settled = released ? (
+    <>
+      <Rocket className="text-success" />
+      <span>Release started for {card.milestoneId}</span>
+    </>
+  ) : offered ? undefined : (
+    pastOutcome('Offered earlier in this chat.')
+  );
   return (
     <InlineCard
-      className={cn(offered && 'border-primary/40')}
       icon={<Rocket className={offered ? 'text-primary' : undefined} />}
       badge={released ? <Badge variant="success">Released</Badge> : <Badge variant={offered ? 'default' : 'secondary'}>Release ready</Badge>}
+      settled={settled}
     >
       <span className="font-semibold">{card.title}</span>
       <ReleaseStats stats={card.stats} />
-      {released && (
-        <span className="flex items-center gap-2 text-sm">
-          <GitMerge className="size-4 text-success" /> Release started for {card.milestoneId}
-        </span>
-      )}
       {offered && (
         <div>
           <Button size="sm" disabled={action.pending} onClick={() => action.run(() => release(card.milestoneId), () => onResolved('released'))}>
@@ -106,7 +132,6 @@ export function ReleaseCard({ card, live, resolved, onResolved, release }: Resol
           </Button>
         </div>
       )}
-      {!live && !released && <p className="text-xs text-muted-foreground">Offered earlier in this chat.</p>}
       <CardError error={action.error} />
     </InlineCard>
   );
@@ -132,31 +157,30 @@ const routeLabel = (route: ModelRoute): string => `${route.runner} · ${route.mo
 export function HandoffCard({ card, live, resolved, onResolved, move }: ResolvableProps<'handoff'> & { readonly move: (route: ModelRoute) => Promise<unknown> }) {
   const action = useCardAction();
   const settled = resolved ?? (live ? undefined : `${routeLabel(card.from)} hit its rate limit earlier in this chat.`);
-  if (settled !== undefined) {
-    return (
-      <div className="flex items-center gap-3 text-xs text-muted-foreground">
-        <span className="h-px flex-1 bg-border" />
-        <span className="max-w-[80%] text-center">{settled}</span>
-        <span className="h-px flex-1 bg-border" />
-      </div>
-    );
-  }
   const waitLabel = card.resetsAt === null ? 'Wait for the limit to reset' : `Wait until ${card.resetsAt}`;
   return (
-    <InlineCard className="border-destructive/40" icon={<Timer className="text-destructive" />} badge={<Badge variant="destructive">Rate limit</Badge>}>
+    <InlineCard
+      icon={<Timer />}
+      badge={<Badge variant={settled === undefined ? 'destructive' : 'secondary'}>Rate limit</Badge>}
+      settled={settled === undefined ? undefined : pastOutcome(settled)}
+    >
       <p className="text-sm">
-        <span className="font-medium">{routeLabel(card.from)} hit its rate limit.</span>{' '}
-        <span className="text-muted-foreground">Your message has not been sent anywhere else: choose where it goes.</span>
+        <span className="font-medium">{routeLabel(card.from)} hit its rate limit.</span>
+        {settled === undefined && <span className="text-muted-foreground"> Your message has not been sent anywhere else: choose where it goes.</span>}
       </p>
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" disabled={action.pending} onClick={() => action.run(() => move(card.to), () => onResolved(`You moved this chat from ${routeLabel(card.from)} to ${routeLabel(card.to)}.`))}>
-          <Zap /> Move chat to {routeLabel(card.to)}
-        </Button>
-        <Button size="sm" variant="outline" disabled={action.pending} onClick={() => onResolved(`You chose to wait for ${routeLabel(card.from)}'s limit to reset.`)}>
-          <Timer /> {waitLabel}
-        </Button>
-      </div>
-      <p className="text-xs text-muted-foreground">Moving rebuilds the prompt cache on the new model; the thread comes with it.</p>
+      {settled === undefined && (
+        <>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={action.pending} onClick={() => action.run(() => move(card.to), () => onResolved(`You moved this chat from ${routeLabel(card.from)} to ${routeLabel(card.to)}.`))}>
+              <Zap /> Move chat to {routeLabel(card.to)}
+            </Button>
+            <Button size="sm" variant="outline" disabled={action.pending} onClick={() => onResolved(`You chose to wait for ${routeLabel(card.from)}'s limit to reset.`)}>
+              <Timer /> {waitLabel}
+            </Button>
+          </div>
+          <p className="text-xs text-muted-foreground">Moving rebuilds the prompt cache on the new model; the thread comes with it.</p>
+        </>
+      )}
       <CardError error={action.error} />
     </InlineCard>
   );

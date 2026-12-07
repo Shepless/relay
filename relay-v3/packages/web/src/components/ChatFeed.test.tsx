@@ -36,7 +36,7 @@ const turn = (streaming: boolean, upTo = 7): ChatItem[] =>
     answer(7, ['## Plan', 'Here is the plan for `M6/03`, **bold** first.', fence('ts', 'const sends = "Enter";')].join('\n\n'), streaming),
   ].slice(0, upTo) as ChatItem[];
 
-/** Lead's newest answer with every inline card; an older one whose decision is closed and whose release is history. */
+/** Lead's newest answer with every inline card; an older one whose decision is closed and whose release and rate limit are history. */
 const CARDS = [
   card({ type: 'slice', sliceId: SLICE, title: 'Lead Chat screen', summary: '3 checks' }),
   card({ type: 'decision', id: 'send-key', question: 'Which key sends?', options: ['Enter', { label: 'Ctrl + Enter', description: 'Enter adds a line' }] }),
@@ -44,7 +44,11 @@ const CARDS = [
   card({ type: 'replan', summary: 'A check failed twice, so M6/03 was split.', changes: [{ mark: '+', name: 'M6/03b · Composer', note: 'new slice' }] }),
   card({ type: 'release', milestoneId: MILESTONE, title: 'M6 · Web shell', stats: [{ label: 'Slices', value: '7' }] }),
 ].join('\n\n');
-const OLD = [card({ type: 'decision', id: 'old-key', question: 'Which theme first?', options: ['Dark'] }), card({ type: 'release', milestoneId: MILESTONE, title: 'M5 · Engine', stats: [] })].join('\n\n');
+const OLD = [
+  card({ type: 'decision', id: 'old-key', question: 'Which theme first?', options: ['Dark'] }),
+  card({ type: 'release', milestoneId: MILESTONE, title: 'M5 · Engine', stats: [] }),
+  card({ type: 'handoff', from: { runner: 'claude', model: 'opus' }, to: { runner: 'codex', model: 'gpt-5.5' }, resetsAt: null }),
+].join('\n\n');
 
 /** Card actions that record what they were asked and succeed. */
 function fakeActions() {
@@ -134,9 +138,13 @@ test('an exchange shows its work live and folds it once answered, summarises com
   act(() => root.unmount());
 });
 
-test("inline cards open the slice slide-over, answer a decision, and release or move only on the owner's click and only in Lead's newest answer", async () => {
+test("inline cards open the slice slide-over, answer a decision, and release or move only on the owner's click and only in Lead's newest answer; settled or older cards keep their neutral frame with the outcome inside and no buttons", async () => {
   const actions = fakeActions();
   const root = render([answer(1, OLD), owner(2, 'Plan it'), answer(3, CARDS)], actions);
+  const neutralFrames = () => {
+    for (const frame of Array.from(document.querySelectorAll('[data-slot="card"]'))) expect(frame.className).not.toMatch(/border-(primary|destructive|warning)/);
+  };
+  neutralFrames(); // live cards too
   await click(byText('Open slice'));
   expect(actions.loadSlicePlan).toHaveBeenCalledWith(SLICE);
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Outcome: the owner talks to Lead.');
@@ -159,6 +167,24 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
   // The older decision is closed on the server: it reads as answered, with nothing to click.
   expect(document.body.textContent).toContain('Which theme first?');
   expect(Array.from(document.querySelectorAll('button')).some((each) => each.textContent?.includes('Dark'))).toBe(false);
+
+  // Settled now (answered, moved, released) or offered earlier: each keeps its whole card, says how it ended, offers nothing.
+  const outcomes = [
+    'You chose Ctrl + Enter.',
+    'You moved this chat from claude · opus to codex · gpt-5.5.',
+    `Release started for ${MILESTONE}`,
+    'Answered.',
+    'Offered earlier in this chat.',
+    'claude · opus hit its rate limit earlier in this chat.',
+  ];
+  for (const outcome of outcomes) {
+    const frame = byText(outcome, '[data-slot="settled"]').closest('[data-slot="card"]');
+    expect(frame).not.toBeNull();
+    expect(frame?.querySelectorAll('button')).toHaveLength(0);
+  }
+  expect(byText('Answered.', '[data-slot="card"]').textContent).toContain('Which theme first?');
+  expect(Array.from(document.querySelectorAll('[data-slot="card"]')).filter((each) => each.textContent?.includes('Rate limit'))).toHaveLength(2);
+  neutralFrames();
   act(() => root.unmount());
 });
 

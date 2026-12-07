@@ -44,6 +44,7 @@ export function ApprovalCard({ questions, open, resolved, onResolved, answer, up
   const question = questions[step];
   const last = step === questions.length - 1;
   const decided = resolved !== undefined || open === false;
+  const closed = decided || question === undefined;
   const blocked = action.pending || attachments.uploading || open !== true;
 
   const submit = (all: Readonly<Record<string, string>>) => action.run(() => answer(all), () => onResolved(summaryOf(questions, all)));
@@ -76,12 +77,16 @@ export function ApprovalCard({ questions, open, resolved, onResolved, answer, up
 
   return (
     <InlineCard
-      className={cn(!decided && 'border-warning/40')}
       icon={<CircleHelp className={decided ? undefined : 'text-warning'} />}
       badge={<WizardBadge decided={decided} step={step} total={questions.length} />}
+      settled={closed ? <Answered summary={resolved} /> : undefined}
     >
-      {decided || question === undefined ? (
-        <Answered questions={questions} summary={resolved} />
+      {closed ? (
+        questions.map((each) => (
+          <p key={each.key} className="text-sm font-medium break-words">
+            {each.title}
+          </p>
+        ))
       ) : (
         <div className="flex flex-col gap-3" onKeyDown={onKeyDown}>
           <p className="text-sm font-medium break-words">{question.title}</p>
@@ -210,28 +215,21 @@ function WizardNav({ step, last, blocked, picked, skippable, onBack, onNext, onS
   );
 }
 
-/** Questions no longer open: what the owner answered, when it is known. */
-function Answered({ questions, summary }: { readonly questions: readonly WizardQuestion[]; readonly summary: string | undefined }) {
+/** What the owner answered to questions no longer open, when it is known. */
+function Answered({ summary }: { readonly summary: string | undefined }) {
   return (
-    <div className="flex flex-col gap-1.5">
-      {questions.map((question) => (
-        <p key={question.key} className="text-sm font-medium break-words">
-          {question.title}
-        </p>
-      ))}
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <Check className="size-4 text-success" />
-        <span className="min-w-0 break-words">
-          {summary === undefined || summary === '' ? (
-            'Answered.'
-          ) : (
-            <>
-              You chose <span className="font-medium">{summary}</span>.
-            </>
-          )}
-        </span>
-      </div>
-    </div>
+    <>
+      <Check className="text-success" />
+      <span>
+        {summary === undefined || summary === '' ? (
+          'Answered.'
+        ) : (
+          <>
+            You chose <span className="font-medium">{summary}</span>.
+          </>
+        )}
+      </span>
+    </>
   );
 }
 
