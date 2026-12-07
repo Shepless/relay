@@ -23,8 +23,8 @@ const text = string();
 const state = string();
 
 /**
- * One item of a chat as `project.db` holds it, its payload read from `blobs/` when kept there. A revised item (text
- * streaming in, a tool call finishing, a question answered) is sent again whole, under the same `id`.
+ * One item of a chat as `project.db` holds it, its payload read from `blobs/` when kept there. A revised item (a tool
+ * call finishing, a question answered) is sent again whole, under the same `id`; text streaming in is sent as appends.
  */
 const chatItem = discriminated(
   'kind',
@@ -39,6 +39,12 @@ const chatItem = discriminated(
   }),
   object({ kind: literal('notice'), ...itemBase, noticeKind: nullable(string()), text, state: nullable(state) }),
 );
+
+/**
+ * Text added to a streaming message or reasoning item the subscriber was already sent: its text from character `from`
+ * on is `append`. Only a `chat` stream chunk carries these, each instead of the item whole.
+ */
+const textAppend = object({ id: count, from: count, append: string(), at: timestamp, streaming: boolean() });
 
 const need = object({ id: name, sessionId: nullable(sessionId), sliceId: nullable(sliceId), title: string(), at: timestamp });
 
@@ -61,12 +67,16 @@ export const CHAT_PROCEDURES = {
   'chat.item': procedure(object({ sessionId }), object({ chat: chatSummary, options: record(string()) })),
   /**
    * A page of a chat's `items`, newest first before `before` (an item's ordinal), given in reading order. `turns` are its
-   * messages in the older flat shape, and `items` optional, only until M6/05b moves the web client onto `items`. `queued`
-   * is the chat's whole queue, oldest first after any steer; a `chat` stream chunk carries it whenever it changed.
+   * messages in the older flat shape, and `items` optional, only until M6/05b moves the web client onto `items`; a `chat`
+   * stream chunk leaves `turns` empty, and gives text added to an item it already sent as `appends`. `queued` is the
+   * chat's whole queue, oldest first after any steer; a `chat` stream chunk carries it whenever it changed.
    */
   'chat.transcript': procedure(
     object({ sessionId, ...page }),
-    object({ items: optional(array(chatItem)), turns: array(turn), more: boolean(), queued: optional(array(queuedMessage)) }),
+    object({
+      items: optional(array(chatItem)), appends: optional(array(textAppend)), turns: array(turn), more: boolean(),
+      queued: optional(array(queuedMessage)),
+    }),
   ),
   /** The files a chat changed since its base: listed, kept (one, or all without a path) or one undone back to the base. */
   'chat.changes': procedure(

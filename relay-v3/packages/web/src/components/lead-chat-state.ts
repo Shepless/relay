@@ -22,7 +22,7 @@ const START: ChatStream = { items: [], queued: [], caughtUp: false, ended: null 
 
 /**
  * One chat's structured items from its scoped `chat` stream, once a frame: catch-up first, then each item as it is
- * written or revised, and its queue whenever a chunk carries it. They are kept with the chat they belong to, so a newly opened chat never shows the last one's.
+ * written or revised (text streaming in added as it comes), and its queue whenever a chunk carries it. They are kept with the chat they belong to, so a newly opened chat never shows the last one's.
  */
 export function useChatItems(socket: RelaySocket, projectId: string, sessionId: SessionId | null): ChatStream & { readonly retry: () => void } {
   const [attempt, setAttempt] = useState(0);
@@ -37,11 +37,10 @@ export function useChatItems(socket: RelaySocket, projectId: string, sessionId: 
       {
         onChunks: (chunks) => {
           const deltas = chunks.flatMap((chunk) => (chunk.stream.name === 'chat' ? [chunk.stream.chunk] : []));
-          const incoming = deltas.flatMap((delta) => delta.items ?? []);
           const caughtUp = deltas.some((delta) => !delta.more);
           // each chunk that carries the queue carries all of it, so the last one is the queue as it now is
           const queued = deltas.findLast((delta) => delta.queued !== undefined)?.queued;
-          update((now) => ({ ...now, items: mergeItems(now.items, incoming), queued: queued ?? now.queued, caughtUp: now.caughtUp || caughtUp }));
+          update((now) => ({ ...now, items: mergeItems(now.items, deltas), queued: queued ?? now.queued, caughtUp: now.caughtUp || caughtUp }));
         },
         onEnd: (message) => update((now) => ({ ...now, ended: message })),
       },

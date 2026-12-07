@@ -35,7 +35,8 @@ interface FollowedStream {
 
 interface ChatSeen {
   furthest: number;
-  readonly writing: Set<number>;
+  /** Each item still being written, by `id`: its ordinal (text appends name the item only by `id`). */
+  readonly writing: Map<number, number>;
 }
 
 /** One subscribed view as a screen sees it: waiting for its first patch, its latest value, or why it ended. */
@@ -173,7 +174,7 @@ export class RelaySocket {
       ref: stream,
       batcher: new FrameBatcher((chunks) => listener.onChunks(chunks), this.frames),
       onEnd: (message) => listener.onEnd(message),
-      seen: { furthest: stream.name === 'chat' ? (stream.after ?? -1) : -1, writing: new Set() },
+      seen: { furthest: stream.name === 'chat' ? (stream.after ?? -1) : -1, writing: new Map() },
     };
     this.streams.set(subId, followed);
     if (this.wire !== undefined) this.send({ type: 'stream.sub', subId, stream });
@@ -341,26 +342,29 @@ export class RelaySocket {
  * A resumable stream's ref moved past what a delta carried: a chat's furthest item (by ordinal: a revised item resent
  * whole may come after newer ones), or the last pipeline event. A chat resumes just before its earliest item still being
  * written, since the server resends only items past `after`: one that went on (or finished) while the connection was
- * down comes again whole and replaces the one shown.
+ * down comes again whole and replaces the one shown. An item stops being written when it comes whole or its last text
+ * append says so.
  */
 function resumedPast(ref: StreamRef, delta: StreamDelta['stream'], seen: ChatSeen): StreamRef {
-  if (ref.name === 'chat' && delta.name === 'chat') {
-    const items = delta.chunk.items ?? [];
-    if (items.length === 0) return ref;
-    for (const item of items) {
-      seen.furthest = Math.max(seen.furthest, item.ordinal);
-      if (item.streaming) seen.writing.add(item.ordinal);
-      else seen.writing.delete(item.ordinal);
-    }
-    let after = seen.furthest;
-    for (const ordinal of seen.writing) after = Math.min(after, ordinal - 1);
-    return { ...ref, after };
-  }
+  if (ref.name === 'chat' && delta.name === 'chat') return chatResumedPast(ref, delta.chunk, seen);
   if (ref.name === 'pipeline' && delta.name === 'pipeline') {
     const last = delta.chunk.events.at(-1);
     return last === undefined ? ref : { ...ref, after: last.at };
   }
   return ref;
+}
+
+type ChatRef = Extract<StreamRef, { name: 'chat' }>;
+
+function chatResumedPast(ref: ChatRef, { items = [], appends = [] }: Extract<StreamDelta['stream'], { name: 'chat' }>['chunk'], seen: ChatSeen): ChatRef {
+  if (items.length === 0 && appends.length === 0) return ref;
+  for (const item of items) {
+    seen.furthest = Math.max(seen.furthest, item.ordinal);
+    if (item.streaming) seen.writing.set(item.id, item.ordinal);
+    else seen.writing.delete(item.id);
+  }
+  for (const append of appends) if (!append.streaming) seen.writing.delete(append.id);
+  return { ...ref, after: Math.min(seen.furthest, ...[...seen.writing.values()].map((ordinal) => ordinal - 1)) };
 }
 
 /** A stream the server or the connection ended: the deltas already received are delivered first, then the reason. */

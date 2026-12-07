@@ -2,6 +2,8 @@ import type { RpcOutput } from '@relay-v3/contract';
 
 /** One structured item of a chat, as `chat.transcript` and the `chat` stream give it. */
 export type ChatItem = NonNullable<RpcOutput<'chat.transcript'>['items']>[number];
+/** Text the `chat` stream adds to a message or reasoning item it already sent. */
+type TextAppend = NonNullable<RpcOutput<'chat.transcript'>['appends']>[number];
 type Of<K extends ChatItem['kind']> = Extract<ChatItem, { kind: K }>;
 
 export type WorkItem = Of<'reasoning'> | Of<'tool_call'> | Of<'edits'>;
@@ -29,22 +31,42 @@ export interface Exchange {
   readonly streaming: boolean;
 }
 
+/** What one `chat` stream delta changes of the items shown: items new or revised whole, and text streaming in. */
+interface ItemsDelta {
+  readonly items?: readonly ChatItem[];
+  readonly appends?: readonly TextAppend[];
+}
+
 /**
- * Adds a delta's items to those shown: a new item (past the last ordinal) goes on the end, one already shown (revised
- * as it streams) is replaced where it is. Revisions are of recent items, so the search runs from the end.
+ * Adds deltas' items to those shown, each delta in the order it came, so a later whole item is never overwritten by
+ * an earlier append: a new item (past the last ordinal) goes on the end, one already shown (revised) is replaced where
+ * it is, and text streaming in is added to its item's text from where the append says it starts. Revisions are of
+ * recent items, so the search runs from the end.
  */
-export function mergeItems(shown: readonly ChatItem[], incoming: readonly ChatItem[]): readonly ChatItem[] {
-  if (incoming.length === 0) return shown;
+export function mergeItems(shown: readonly ChatItem[], deltas: readonly ItemsDelta[]): readonly ChatItem[] {
+  if (deltas.every((delta) => !delta.items?.length && !delta.appends?.length)) return shown;
   const merged = [...shown];
-  for (const item of incoming) {
-    if (item.ordinal > (merged.at(-1)?.ordinal ?? -1)) {
-      merged.push(item);
-      continue;
-    }
-    const at = merged.findLastIndex((each) => each.id === item.id);
-    if (at !== -1) merged[at] = item;
+  for (const { items = [], appends = [] } of deltas) {
+    for (const item of items) replaceOrAdd(merged, item);
+    for (const append of appends) applyAppend(merged, append);
   }
   return merged;
+}
+
+function replaceOrAdd(merged: ChatItem[], item: ChatItem): void {
+  if (item.ordinal > (merged.at(-1)?.ordinal ?? -1)) {
+    merged.push(item);
+    return;
+  }
+  const at = merged.findLastIndex((each) => each.id === item.id);
+  if (at !== -1) merged[at] = item;
+}
+
+/** Replaces the message or reasoning item `append` names with its text extended from where the append starts. */
+function applyAppend(merged: ChatItem[], { id, from, append, at, streaming }: TextAppend): void {
+  const index = merged.findLastIndex((each) => each.id === id);
+  const item = merged[index];
+  if (item?.kind === 'assistant_message' || item?.kind === 'reasoning') merged[index] = { ...item, text: item.text.slice(0, from) + append, at, streaming };
 }
 
 const isWork = (item: ChatItem): item is WorkItem => item.kind === 'reasoning' || item.kind === 'tool_call' || item.kind === 'edits';

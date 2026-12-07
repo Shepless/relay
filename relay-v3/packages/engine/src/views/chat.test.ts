@@ -2,6 +2,8 @@ import type { EngineToServer, SessionId } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
+import { SessionRecords } from '../acp/records';
+import { TurnStream } from '../acp/stream';
 import { queuedMessages } from './chat-queue';
 import { ChatReads } from './chat-reads';
 import { LEAD_CHAT, rpc, seedMigratedChat, testEngine } from './fixture';
@@ -89,7 +91,7 @@ test('chats and needs views patch from project.db, and chat RPCs answer and chan
 
 test('a chat stream catches up (from the start without `after`), follows new items of every author, and stops on unsub', async () => {
   const engine = migrated();
-  const { session, sent, answer } = engine;
+  const { session, sent } = engine;
   const { sessionId: empty } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder' });
 
   await session.receive({ type: 'stream.sub', subId: 'all', stream: { name: 'chat', projectId: 'p1', sessionId: lead } });
@@ -111,24 +113,21 @@ test('a chat stream catches up (from the start without `after`), follows new ite
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Not streamed' });
   await settle();
 
-  // Each commit is its own delta, sent as soon as it is committed; `turns` keep their flat shape beside `items`. The
-  // queue comes with the first delta and again once it changed: the steer waits there, out of the items, until taken.
+  // Each commit is its own delta, sent as soon as it is committed, with no flat `turns` beside its `items`. The queue
+  // comes with the first delta and again once it changed: the steer waits there, out of the items, until taken.
   const shown = deltas(sent).map(({ subId, seq, stream }) => {
     const chunk = stream.name === 'chat' ? stream.chunk : null;
     return { subId, seq, ordinals: chunk?.items?.map((item) => item.ordinal), turns: chunk?.turns, more: chunk?.more, queued: chunk?.queued?.map((q) => q.text) };
   });
-  const asked = { id: 1, author: 'owner', text: 'Plan the views', at: 10 };
-  const answered = { id: 3, author: 'agent', text: answer, at: 12 };
   expect(shown).toEqual([
-    { subId: 'all', seq: 0, ordinals: [1, 2, 3], turns: [asked, answered], more: false, queued: [] },
+    { subId: 'all', seq: 0, ordinals: [1, 2, 3], turns: [], more: false, queued: [] },
     { subId: 'none', seq: 0, ordinals: [], turns: [], more: false, queued: [] },
-    { subId: 's1', seq: 0, ordinals: [2, 3], turns: [answered], more: false, queued: [] },
+    { subId: 's1', seq: 0, ordinals: [2, 3], turns: [], more: false, queued: [] },
     { subId: 's1', seq: 1, ordinals: [], turns: [], more: false, queued: ['Shorter, please'] },
-    { subId: 's1', seq: 2, ordinals: [5, 6], queued: undefined, turns: [
-      { id: 5, author: 'agent', text: 'Done.', at: 43 },
-      { id: 6, author: 'system', text: `Relay ${'z'.repeat(5000)}`, at: 44 },
-    ], more: false },
+    { subId: 's1', seq: 2, ordinals: [5, 6], queued: undefined, turns: [], more: false },
   ]);
+  const last = deltas(sent).at(-1)?.stream;
+  expect(last?.name === 'chat' && last.chunk.items?.map((item) => ('text' in item ? item.text : ''))).toEqual(['Done.', `Relay ${'z'.repeat(5000)}`]);
   // Relay's own message is not one the owner typed, wherever it is kept.
   expect((await rpc(engine, 'chat.sentHistory', {})).messages).toEqual(['Not streamed', 'Shorter, please', 'Plan the views']);
 });
@@ -150,8 +149,63 @@ test('a turn ending stops its items streaming on every follower of its chat, and
   await settle();
 
   const streamed = deltas(sent).flatMap(({ subId, stream }) =>
-    (stream.name === 'chat' ? (stream.chunk.items ?? []).map((item) => ({ subId, id: item.id, streaming: item.streaming })) : []));
+    (stream.name === 'chat' ? [...stream.chunk.items ?? [], ...stream.chunk.appends ?? []].map((item) => ({ subId, id: item.id, streaming: item.streaming })) : []));
   expect(streamed).toEqual([{ subId: 'lead', id: 10, streaming: true }, { subId: 'lead', id: 10, streaming: false }]);
+});
+
+/** The reply is sent whole once, when it starts: its completion is an append, never a resend. */
+function expectCompletedByAppend(sent: ReturnType<typeof deltas>): void {
+  const chunks = sent.flatMap(({ stream }) => (stream.name === 'chat' ? [stream.chunk] : []));
+  expect(chunks.flatMap((chunk) => chunk.items ?? []).filter((item) => item.kind === 'assistant_message')).toHaveLength(1);
+  expect([chunks.at(-1)?.items, chunks.at(-1)?.appends?.map((append) => append.streaming)]).toEqual([[], [false]]);
+}
+
+test('a long reply streams as text appends, >30x fewer bytes than resending it whole, and the appends rebuild it exactly', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const chat = '00000000-0000-4000-8000-000000000002' as SessionId;
+  let clock = 0;
+  const now = () => (clock += 60); // every chunk is a revision
+  const records = new SessionRecords(engine.conn, engine.blobs, { sessionId: chat, agentName: 'Lead', runner: 'claude', model: 'opus', effort: null, speed: null, dispatchId: null }, now);
+  const turnId = records.startTurn('owner');
+  const stream = new TurnStream(records, turnId, now);
+  await engine.session.receive({ type: 'stream.sub', subId: 'live', stream: { name: 'chat', projectId: 'p1', sessionId: chat } });
+  const pieces = Array.from({ length: 1400 }, (_, n) => `${n} word, `.padEnd(14, '.'));
+
+  for (const piece of pieces) {
+    stream.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: piece } });
+    await settle();
+  }
+  stream.flush();
+  records.finishTurn(turnId, { state: 'done', stopReason: 'end_turn', usage: null });
+  await settle();
+
+  // What the subscriber rebuilds from the deltas, and what each delta would have cost as the item and its turn whole.
+  const texts = new Map<number, string>();
+  let sentBytes = 0;
+  let wholeBytes = 0;
+  let streaming = true;
+  for (const { stream: delta } of deltas(engine.sent)) {
+    if (delta.name !== 'chat') continue;
+    const bytes = JSON.stringify(delta).length;
+    sentBytes += bytes;
+    expect(delta.chunk.turns).toEqual([]);
+    for (const item of delta.chunk.items ?? []) {
+      if (item.kind !== 'assistant_message') continue;
+      texts.set(item.id, item.text);
+      streaming = item.streaming;
+    }
+    for (const { id, from, append, streaming: still } of delta.chunk.appends ?? []) {
+      texts.set(id, (texts.get(id) ?? '').slice(0, from) + append);
+      streaming = still;
+    }
+    wholeBytes += bytes + 2 * [...texts.values()].reduce((sum, text) => sum + text.length, 0);
+  }
+  expect([...texts.values()]).toEqual([pieces.join('')]);
+  expect(streaming).toBe(false);
+  expectCompletedByAppend(deltas(engine.sent));
+  expect(sentBytes).toBeLessThan(1_500_000);
+  expect(wholeBytes / sentBytes).toBeGreaterThan(30);
 });
 
 test('a chat page reads one bounded seek whatever the chat holds, and the revised items by rowid', async () => {

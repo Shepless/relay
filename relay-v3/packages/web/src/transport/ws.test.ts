@@ -145,7 +145,7 @@ test('a lost connection reopens with bounded backoff and resubscribes every foll
   socket.subscribeStream(CHAT, { onChunks: (chunks) => void chat.push(...chunks.map(({ seq }) => `delta ${seq}`)), onEnd: (message) => void chat.push(`end: ${message}`) });
   const chatId = sent.at(-1)?.['subId'];
   say({ type: 'stream.delta', subId: chatId, seq: 1, stream: { name: 'chat', chunk: { items: [reply(7, 40, false), reply(8, 42, true), reply(9, 43, true)], turns: [], more: false } } });
-  say({ type: 'stream.delta', subId: chatId, seq: 2, stream: { name: 'chat', chunk: { items: [reply(9, 43, false)], turns: [], more: false } } });
+  say({ type: 'stream.delta', subId: chatId, seq: 2, stream: { name: 'chat', chunk: { items: [], appends: [{ id: 8, from: 2, append: ' there', at: 3, streaming: false }], turns: [], more: false } } });
   const logEnds: string[] = [];
   socket.subscribeStream(CHECK_LOG, { onChunks: () => undefined, onEnd: (message) => void logEnds.push(message) });
   const call = socket.call('health.get', {});
@@ -163,7 +163,7 @@ test('a lost connection reopens with bounded backoff and resubscribes every foll
   expect(opens()).toBe(2);
   expect(sent.slice(before)).toEqual([
     { type: 'view.sub', subId, view: { name: 'projects' } },
-    { type: 'stream.sub', subId: chatId, stream: { ...CHAT, after: 41 } }, // just before the reply still being written, so it comes again whole
+    { type: 'stream.sub', subId: chatId, stream: { ...CHAT, after: 42 } }, // past the reply its last append finished, just before the one still being written
   ]);
   // The new subscription's revisions start again: its first patch is taken, not refused as older than rev 5.
   expect(socket.views.get()[subId]).toEqual({ status: 'loading' });

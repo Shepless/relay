@@ -104,13 +104,20 @@ export class SessionRecords {
 
   /** Writes item `key` of `turnId`; a revision of an item seen before merges onto what it held. */
   item(turnId: number, key: string, kind: string, payload: Readonly<Record<string, unknown>>): void {
-    const at = this.now();
-    const { id, revision } = this.conn.transaction(() =>
-      this.conn.prepare(UPSERT_ITEM).get(this.who.sessionId, turnId, key, this.who.sessionId, kind, at, at) as { id: number; revision: number });
+    const { id, revision } = this.upsertItem(turnId, key, kind);
     const before = revision > 1 ? this.payloads.read(id) : null;
     const merged = before === null ? payload : { ...(JSON.parse(before) as Record<string, unknown>), ...payload };
     // Announces the item once its payload is in, so a reader never sees the new revision without it.
     this.payloads.write(id, JSON.stringify(merged));
+  }
+
+  /**
+   * Writes text run `key` of `turnId` whole (each write holds all of it, so nothing is read back): inline while it is
+   * `streaming`, and to `blobs/` once, on its last write, when it is past the inline limit.
+   */
+  textRun(turnId: number, key: string, kind: string, text: string, streaming: boolean): void {
+    const { id } = this.upsertItem(turnId, key, kind);
+    this.payloads.write(id, JSON.stringify({ sessionUpdate: kind, text }), { streaming });
   }
 
   fileChanged(turnId: number, path: string, added: number, removed: number): void {
@@ -118,6 +125,12 @@ export class SessionRecords {
       const { id } = this.conn.prepare(ADD_FILE_CHANGE).get(turnId, this.who.dispatchId, this.sliceId, path, added, removed, this.now()) as { id: number };
       this.conn.changed('file_changes', id);
     });
+  }
+
+  private upsertItem(turnId: number, key: string, kind: string): { id: number; revision: number } {
+    const at = this.now();
+    return this.conn.transaction(() =>
+      this.conn.prepare(UPSERT_ITEM).get(this.who.sessionId, turnId, key, this.who.sessionId, kind, at, at) as { id: number; revision: number });
   }
 
   private writeSession(sql: string, ...params: SQLInputValue[]): void {

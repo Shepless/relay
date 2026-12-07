@@ -42,12 +42,12 @@ test('a transcript gives every item kind of a migrated chat as structured items,
   expect(transcript.turns.map((turn) => turn.id)).toEqual([1, 3]);
 });
 
-test('each commit that writes or revises an item reaches the chat stream at once, a revised item again whole', async () => {
+test('each commit that writes or revises an item reaches the chat stream at once, a revised item again whole or as the text it added', async () => {
   const engine = everyKind();
   const { conn, session, sent } = engine;
   await session.receive({ type: 'stream.sub', subId: 's1', stream: { name: 'chat', projectId: 'p1', sessionId: lead, after: 7 } });
   const items = () => sent.flatMap((message: EngineToServer) =>
-    (message.type === 'stream.delta' && message.stream.name === 'chat' ? [message.stream.chunk.items ?? []] : []));
+    (message.type === 'stream.delta' && message.stream.name === 'chat' ? [[...message.stream.chunk.items ?? [], ...message.stream.chunk.appends ?? []]] : []));
   /** Commits `sql` (with `params`) as the runtime does, announcing item `id`, and waits no timer: only the commit's own microtasks. */
   const commit = async (id: number, sql: string, ...params: (string | number)[]) => {
     conn.transaction(() => {
@@ -63,6 +63,8 @@ test('each commit that writes or revises an item reaches the chat stream at once
   await commit(8, add, 8, 'think', 8, 'reasoning', '{"text":"Hm"}');
   await commit(9, add, 9, 'say', 9, 'assistant_message', '{"text":"Sh"}');
   await commit(9, revise, '{"text":"Shipping."}', 9);
+  await commit(9, revise, '{"text":"Shipped!"}', 9); // no longer the text sent grown: resent whole
+  await commit(9, revise, '{"text":"Shipped! Done."}', 9); // and appended from the text resent
   await commit(10, add, 10, 'tool', 10, 'tool_call', '{"callId":"c2","title":"Run tests","status":"in_progress"}');
   await commit(10, revise, '{"callId":"c2","title":"Run tests","status":"completed"}', 10);
   await commit(11, add, 11, 'ask', 11, 'question', '{"title":"Release?","state":"open","options":[{"id":"go","label":"Go"}]}');
@@ -72,7 +74,9 @@ test('each commit that writes or revises an item reaches the chat stream at once
     [],
     [{ kind: 'reasoning', id: 8, ordinal: 8, ...live, text: 'Hm' }],
     [{ kind: 'assistant_message', id: 9, ordinal: 9, ...live, text: 'Sh' }],
-    [{ kind: 'assistant_message', id: 9, ordinal: 9, ...live, at: 21, text: 'Shipping.' }],
+    [{ id: 9, from: 2, append: 'ipping.', at: 21, streaming: true }],
+    [{ kind: 'assistant_message', id: 9, ordinal: 9, ...live, at: 21, text: 'Shipped!' }],
+    [{ id: 9, from: 8, append: ' Done.', at: 21, streaming: true }],
     [{ kind: 'tool_call', id: 10, ordinal: 10, ...live, callId: 'c2', title: 'Run tests', toolKind: null, state: 'in_progress' }],
     [{ kind: 'tool_call', id: 10, ordinal: 10, ...live, at: 21, callId: 'c2', title: 'Run tests', toolKind: null, state: 'completed' }],
     [{ kind: 'question', id: 11, ordinal: 11, ...live, title: 'Release?', questionKind: 'choice', state: 'open', options: [{ id: 'go', label: 'Go' }], answer: null }],

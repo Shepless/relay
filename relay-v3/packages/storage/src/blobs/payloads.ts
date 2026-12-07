@@ -1,11 +1,13 @@
 import type { SqlConnection } from '../migrations/runner';
 import type { BlobStore } from './store';
+import { sweepOrphanBlobs } from './sweep';
 
 const INLINE_LIMIT = 'SELECT inline_payload_max_bytes AS limitBytes FROM project_settings WHERE id = 1';
 const SET_INLINE = 'UPDATE items SET payload_json = ?, updated_at = ? WHERE id = ?';
 const DROP_REFERENCE = 'DELETE FROM item_blobs WHERE item_id = ?';
 const SET_REFERENCE = `INSERT INTO item_blobs (item_id, hash, size_bytes) VALUES (?, ?, ?)
   ON CONFLICT (item_id) DO UPDATE SET hash = excluded.hash, size_bytes = excluded.size_bytes`;
+const REFERENCED = 'SELECT hash FROM item_blobs WHERE item_id = ?';
 const READ = `SELECT i.payload_json AS inline, b.hash AS hash
   FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id WHERE i.id = ?`;
 
@@ -21,19 +23,27 @@ export class ItemPayloads {
   ) {}
 
   /**
-   * Sets the payload of item `itemId` in one transaction, announcing the item. A blob is written before the
-   * transaction; if the transaction fails it stays unreferenced until the next orphan sweep removes it.
+   * Sets the payload of item `itemId` in one transaction, announcing the item. A `streaming` payload (one still being
+   * revised) stays inline whatever its size, so it goes to `blobs/` once, on its last write. A blob is written before
+   * the transaction; if the transaction fails it stays unreferenced until the next orphan sweep removes it. The blob
+   * the item named before, when it named another, is swept once the transaction is in, so a revision leaves no orphan.
    */
-  write(itemId: number, payloadJson: string): void {
-    const { limitBytes } = this.conn.prepare(INLINE_LIMIT).get() as { limitBytes: number };
-    const blob = Buffer.byteLength(payloadJson, 'utf8') > limitBytes ? this.blobs.put(payloadJson) : null;
-    this.conn.transaction(() => {
+  write(itemId: number, payloadJson: string, { streaming = false }: { readonly streaming?: boolean } = {}): void {
+    const blob = !streaming && Buffer.byteLength(payloadJson, 'utf8') > this.inlineLimit() ? this.blobs.put(payloadJson) : null;
+    const replaced = this.conn.transaction(() => {
+      const before = (this.conn.prepare(REFERENCED).get(itemId) as { hash: string } | undefined)?.hash ?? null;
       const updated = this.conn.prepare(SET_INLINE).run(blob ? null : payloadJson, this.now(), itemId);
       if (Number(updated.changes) === 0) throw new Error(`No such item: ${itemId}`);
       if (blob) this.conn.prepare(SET_REFERENCE).run(itemId, blob.hash, blob.sizeBytes);
-      else this.conn.prepare(DROP_REFERENCE).run(itemId);
+      else if (before !== null) this.conn.prepare(DROP_REFERENCE).run(itemId);
       this.conn.changed('items', itemId);
+      return before !== null && before !== blob?.hash ? before : null;
     });
+    if (replaced !== null) sweepOrphanBlobs(this.conn, this.blobs, [replaced]);
+  }
+
+  private inlineLimit(): number {
+    return (this.conn.prepare(INLINE_LIMIT).get() as { limitBytes: number }).limitBytes;
   }
 
   /** The payload of item `itemId`, from wherever it is kept; null when it has none or the item is gone. */

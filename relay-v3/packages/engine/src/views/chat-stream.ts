@@ -1,23 +1,53 @@
 // The `chat` stream: a subscriber is sent the items of one chat past the last it showed, first as catch-up (`more`
 // while catch-up is still to come), then as soon as a commit writes or revises items: new ones, and revised ones again
-// whole (text streaming in, a tool call finishing, a question answered, its turn ending). The commits of one synchronous
-// run are read once, for the followers of the chats they touched, in the microtask right after them: no timer or poll.
-// A chat's queue is sent with the first delta and again, whole, in the next delta after it changed.
+// whole (a tool call finishing, a question answered, its turn ending), except text streaming into an item it was sent,
+// which goes as just the text added. The commits of one synchronous run are read once, for the followers of the chats
+// they touched, in the microtask right after them: no timer or poll. A chat's queue is sent with the first delta and
+// again, whole, in the next delta after it changed. A stream chunk never carries the flat `turns`.
 import type { ServerToEngine, StreamDelta } from '@relay-v3/contract';
 import type { ChatReads } from './chat-reads';
 
 type StreamRef = Extract<ServerToEngine, { type: 'stream.sub' }>['stream'];
 type Queue = ReturnType<ChatReads['queue']>;
+type Chunk = ReturnType<ChatReads['itemsSince']>;
+type ChatItem = NonNullable<Chunk['items']>[number];
+type TextAppend = NonNullable<Chunk['appends']>[number];
 
 /**
- * One subscriber: its chat, the ordinal of the last item it has been sent, the `seq` of its next delta, and the queue it
- * was last sent (as JSON; null before the first).
+ * One subscriber: its chat, the ordinal of the last item it has been sent, the `seq` of its next delta, the queue it
+ * was last sent (as JSON; null before the first), and the text it was last sent of each message still streaming.
  */
 interface Follower {
   readonly sessionId: string;
   last: number;
   seq: number;
   queue: string | null;
+  readonly texts: Map<number, string>;
+}
+
+/**
+ * What `follower` is sent of `items`: each text item it was sent while streaming, whose text only grew, as the text
+ * added (its last one saying it stopped streaming); every other item whole. It keeps the text of those still
+ * streaming, and forgets those that have stopped.
+ */
+function compact(follower: Follower, items: readonly ChatItem[]): { items: ChatItem[]; appends: TextAppend[] } {
+  const whole: ChatItem[] = [];
+  const appends: TextAppend[] = [];
+  for (const item of items) {
+    if (item.kind !== 'assistant_message' && item.kind !== 'reasoning') {
+      whole.push(item);
+      continue;
+    }
+    const sent = follower.texts.get(item.id);
+    if (sent !== undefined && item.text.startsWith(sent)) {
+      appends.push({ id: item.id, from: sent.length, append: item.text.slice(sent.length), at: item.at, streaming: item.streaming });
+    } else {
+      whole.push(item);
+    }
+    if (item.streaming) follower.texts.set(item.id, item.text);
+    else follower.texts.delete(item.id);
+  }
+  return { items: whole, appends };
 }
 
 /** No item is numbered below this, so a subscriber past it is sent every item of the chat. */
@@ -57,7 +87,7 @@ export class ChatStreams {
    */
   subscribe(subId: string, ref: Extract<StreamRef, { name: 'chat' }>): void {
     this.unsubscribe(subId);
-    const follower: Follower = { sessionId: ref.sessionId, last: ref.after ?? BEFORE_FIRST, seq: 0, queue: null };
+    const follower: Follower = { sessionId: ref.sessionId, last: ref.after ?? BEFORE_FIRST, seq: 0, queue: null, texts: new Map() };
     const followers = this.chats.get(ref.sessionId) ?? new Map<string, Follower>();
     followers.set(subId, follower);
     this.chats.set(ref.sessionId, followers);
@@ -108,8 +138,8 @@ export class ChatStreams {
   }
 
   /**
-   * Sends `follower` every item past its last and each of `revised` in its chat, a page per delta, the first carrying
-   * `queue` when it differs from the queue the follower was last sent; `always` sends one even when there is nothing new.
+   * Sends `follower` every item past its last and each of `revised` in its chat (text streaming in as appends), a page
+   * per delta, the first carrying `queue` when it differs from the queue the follower was last sent; `always` sends one even when there is nothing new.
    * Each page drops the revised items it sent, so the next page asks only for the rest.
    */
   private catchUp(subId: string, follower: Follower, revised: readonly number[], queue: Queue | null, always: boolean): void {
@@ -124,9 +154,10 @@ export class ChatStreams {
       const sent = new Set(items.map((item) => item.id));
       pending = pending.filter((id) => !sent.has(id));
       follower.last = Math.max(follower.last, ...items.map((item) => item.ordinal));
-      const withQueue = queued === null ? chunk : { ...chunk, queued };
+      const { items: whole, appends } = compact(follower, items);
+      const sending: Chunk = { items: whole, ...(appends.length > 0 ? { appends } : {}), turns: [], more: chunk.more, ...(queued === null ? {} : { queued }) };
       queued = null;
-      this.send({ type: 'stream.delta', subId, seq: follower.seq++, stream: { name: 'chat', chunk: withQueue } });
+      this.send({ type: 'stream.delta', subId, seq: follower.seq++, stream: { name: 'chat', chunk: sending } });
       if (!chunk.more) return;
     }
   }

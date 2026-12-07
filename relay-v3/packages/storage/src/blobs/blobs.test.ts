@@ -63,6 +63,25 @@ test('large payloads go to deduplicated blobs named by item_blobs, and the sweep
   expect(() => payloads.write(99, '{}')).toThrow(/No such item: 99/);
 });
 
+test('a streaming payload stays inline whatever its size, and each write sweeps the blob it replaced unless another item names it', () => {
+  const db = migratedProjectDb();
+  seedProject(db);
+  for (const id of [10, 11]) addItem(db, id, 'w');
+  const payloads = new ItemPayloads(plainConnection(db), blobs);
+  const revision = (n: number): string => JSON.stringify({ text: `${n} ${'r'.repeat(5000)}` });
+
+  payloads.write(10, revision(1), { streaming: true });
+  expect([blobs.list(), payloads.read(10)]).toEqual([[], revision(1)]);
+  for (const n of [2, 3, 4]) payloads.write(10, revision(n));
+  expect([blobs.list(), payloads.read(10)]).toEqual([[blobs.put(revision(4)).hash], revision(4)]);
+
+  payloads.write(11, revision(4)); // shares item 10's blob
+  payloads.write(10, '{}');
+  expect(blobs.list()).toEqual([blobs.put(revision(4)).hash]);
+  payloads.write(11, revision(5), { streaming: true });
+  expect(blobs.list()).toEqual([]);
+});
+
 test('retention pruning deletes aged worker items and their blobs, keeping Lead chats, recent runs, turns, tokens and file changes', async () => {
   const db = migratedProjectDb();
   seedProject(db); // run r1 with worker session w (turn 1, item 1, file change), led by Lead session `lead`
