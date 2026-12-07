@@ -1,0 +1,203 @@
+// @vitest-environment jsdom
+import type { WorkflowDefinition, WorkflowStep } from '@relay-v3/contract';
+import { act, useState, type ComponentProps } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, expect, test, vi } from 'vitest';
+import { TooltipProvider } from '../../ui/tooltip';
+import { STANDARD_EFFORTS, type Provider } from '../ModelPicker';
+import { ConfirmWorkflowDialog, NewWorkflowDialog, ReplaceModelDialog } from './WorkflowDialogs';
+import { WorkflowDrawer } from './WorkflowDrawer';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); // the Switch measures its thumb
+
+const PROVIDERS: readonly Provider[] = [
+  { runner: 'claude', label: 'Claude Max', providerKey: 'claude', models: [{ id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet' }], reading: false, usedPercent: null, efforts: STANDARD_EFFORTS },
+  { runner: 'codex', label: 'ChatGPT Pro', providerKey: 'codex', models: [{ id: 'gpt-5', label: 'GPT-5' }], reading: false, usedPercent: null, efforts: STANDARD_EFFORTS },
+];
+const ROLES = [{ id: 'coder', label: 'Coder' }, { id: 'reviewer', label: 'Reviewer' }];
+
+const step = (step_name: string, models: WorkflowStep['models']): WorkflowStep =>
+  ({ step_name, step_type: 'agent', role: 'coder', adapter: null, enabled: true, models, max_retries: 1, timeout_ms: 1_800_000, idle_timeout_ms: 600_000 });
+const workflow = (slug: string, steps: readonly WorkflowStep[]): WorkflowDefinition =>
+  ({ slug, title: slug.charAt(0).toUpperCase() + slug.slice(1), kind: 'delivery', usesWorktree: true, onFailure: 'pause_owner', steps });
+
+const FEATURE = workflow('feature', [step('build', [{ runner: 'claude', model: 'opus' }, { runner: 'claude', model: 'sonnet' }, { runner: 'codex', model: 'gpt-5' }])]);
+
+let root: Root | null = null;
+afterEach(() => {
+  act(() => root?.unmount());
+  root = null;
+  document.body.innerHTML = '';
+});
+
+function mount(node: React.ReactNode) {
+  root = createRoot(document.body.appendChild(document.createElement('div')));
+  act(() => root?.render(<TooltipProvider>{node}</TooltipProvider>));
+}
+
+type Entity = ComponentProps<typeof WorkflowDrawer>['entity'];
+
+/** The drawer over a draft it keeps, as the screen does: `drafts` is every edit it sent. */
+function renderDrawer(entity: Entity) {
+  const drafts: WorkflowDefinition[] = [];
+  const onRemove = vi.fn();
+  function Host() {
+    const [draft, setDraft] = useState(FEATURE);
+    const change = (next: WorkflowDefinition) => (drafts.push(next), setDraft(next));
+    return <WorkflowDrawer workflow={draft} entity={entity} providers={PROVIDERS} roles={ROLES} onChange={change} onRemove={onRemove} onClose={() => undefined} />;
+  }
+  mount(<Host />);
+  return { drafts, onRemove, models: () => drafts.at(-1)?.steps[0]?.models };
+}
+
+const sheet = () => document.querySelector<HTMLElement>('[data-slot="sheet-content"]');
+const byLabel = (name: string) => document.querySelector<HTMLElement>(`[aria-label="${name}"]`);
+/** The shadcn ButtonGroups shown, by name (the picker's own Reasoning list is not one). */
+const groups = () => Array.from(document.querySelectorAll('[data-slot="button-group"]')).map((group) => group.getAttribute('aria-label'));
+const choice = (group: string, name: string) =>
+  Array.from(document.querySelectorAll(`[data-slot="button-group"][aria-label="${group}"] [role="radio"]`)).find((item) => item.textContent === name);
+const pickModel = (name: string) => click(Array.from(document.querySelectorAll('[role="menuitemradio"]')).find((item) => item.textContent?.includes(name)));
+const labels = () => Array.from(sheet()?.querySelectorAll('label') ?? []).map((label) => label.textContent);
+const buttonNamed = (text: string) => Array.from(document.querySelectorAll('button')).find((button) => button.textContent?.trim() === text);
+const click = (element: Element | null | undefined) => act(() => void element?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+
+test('a step shows only its models, limits, Enabled and Remove', () => {
+  const asStep = renderDrawer({ kind: 'step', step: 'build', label: 'Build' });
+  expect(sheet()?.querySelector('h2')?.textContent).toBe('Build');
+  expect(byLabel('Models')?.querySelectorAll('li')).toHaveLength(3);
+  expect(labels()).toEqual(['Max retries', 'Time limit (min)', 'Idle limit (min)', 'Enabled']);
+  expect(buttonNamed('Remove step')).toBeDefined();
+  expect(sheet()?.textContent).not.toContain('Role');
+  click(buttonNamed('Remove step'));
+  expect(asStep.onRemove).toHaveBeenCalledWith({ kind: 'step', step: 'build', label: 'Build' });
+});
+
+test('a model slot shows only its picker, Effort and Speed groups and Remove: no step limits, models list or agent', () => {
+  renderDrawer({ kind: 'model', step: 'build', slot: 1 });
+  expect(sheet()?.querySelector('h2')?.textContent).toBe('Model 2: Sonnet');
+  expect(byLabel('Providers')).not.toBeNull();
+  expect(groups()).toEqual(['Effort', 'Speed']);
+  expect(document.querySelectorAll('[aria-label="Effort"]')).toHaveLength(1); // the picker adds no second Effort
+  expect(buttonNamed('Remove model')).toBeDefined();
+  expect(labels()).toEqual([]);
+  expect(byLabel('Models')).toBeNull();
+  expect(buttonNamed('Remove step')).toBeUndefined();
+});
+
+test('an agent shows only its role and summary', () => {
+  renderDrawer({ kind: 'agent', step: 'build' });
+  expect(labels()).toEqual(['Role']);
+  expect(sheet()?.querySelector('[role="combobox"]')?.textContent).toContain('Coder');
+  expect(sheet()?.textContent).toContain('Runs as Coder, trying its 3 models in order.');
+  expect(groups()).toEqual([]);
+  expect(sheet()?.querySelectorAll('button')).toHaveLength(2); // the role Select and Close
+});
+
+test('the trigger shows only its summary', () => {
+  renderDrawer({ kind: 'trigger' });
+  expect(sheet()?.querySelector('h2')?.textContent).toBe('Slice ready');
+  expect(sheet()?.querySelectorAll('input, [role="combobox"], [role="radiogroup"]')).toHaveLength(0);
+  expect(sheet()?.querySelectorAll('button')).toHaveLength(1); // Close only
+});
+
+test('Effort and Speed are button groups whose chosen item carries the primary highlight', () => {
+  const drawer = renderDrawer({ kind: 'model', step: 'build', slot: 0 });
+  expect(choice('Speed', 'Standard')?.getAttribute('aria-checked')).toBe('true');
+  click(choice('Speed', 'Fast'));
+  click(choice('Effort', 'High'));
+  expect(drawer.models()?.[0]).toEqual({ runner: 'claude', model: 'opus', speed: 'fast', effort: 'high' });
+  expect(choice('Speed', 'Fast')?.getAttribute('aria-checked')).toBe('true');
+  expect(choice('Speed', 'Fast')?.className).toContain('bg-primary');
+  expect(choice('Speed', 'Standard')?.className).not.toContain('bg-primary');
+  click(choice('Effort', 'Default'));
+  expect(drawer.models()?.[0]).toEqual({ runner: 'claude', model: 'opus', speed: 'fast' });
+});
+
+/** Puts each model row at 40px pitch, so a pointer's y picks where it drops. */
+function layRows() {
+  byLabel('Models')?.querySelectorAll('li').forEach((row, index) => {
+    row.getBoundingClientRect = () => ({ top: index * 40, height: 40, bottom: index * 40 + 40, left: 0, right: 300, width: 300, x: 0, y: index * 40, toJSON: () => ({}) });
+  });
+}
+const pointer = (target: EventTarget, type: string, clientY: number) =>
+  act(() => void target.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: 10, clientY })));
+
+test('a model slot drags by its grip, with a ghost and a drop line, and lands where it is dropped; there are no arrow buttons', () => {
+  const drawer = renderDrawer({ kind: 'step', step: 'build', label: 'Build' });
+  layRows();
+  expect(document.querySelectorAll('button[aria-label*="up" i], button[aria-label*="down" i]')).toHaveLength(0);
+  const grip = byLabel('Drag Opus to reorder');
+  pointer(grip as HTMLElement, 'pointerdown', 20);
+  pointer(window, 'pointermove', 100);
+  pointer(window, 'pointercancel', 100);
+  expect(drawer.drafts).toHaveLength(0); // a cancelled drag moves nothing
+  expect(document.querySelector('[data-slot="drag-ghost"]')).toBeNull();
+  pointer(grip as HTMLElement, 'pointerdown', 20);
+  pointer(window, 'pointermove', 100);
+  const ghost = document.querySelector('[data-slot="drag-ghost"]');
+  expect(ghost?.textContent).toContain('Opus');
+  expect(document.querySelectorAll('[data-slot="drop-indicator"]')).toHaveLength(1);
+  expect(byLabel('Models')?.querySelectorAll('li')[2]?.querySelector('[data-slot="drop-indicator"]')).not.toBeNull();
+  pointer(window, 'pointerup', 100);
+  expect(drawer.models()?.map((slot) => slot.model)).toEqual(['sonnet', 'opus', 'gpt-5']);
+  expect(document.querySelector('[data-slot="drag-ghost"]')).toBeNull();
+});
+
+test('+ Add model picks inline in the drawer and appends the slot', () => {
+  const drawer = renderDrawer({ kind: 'step', step: 'build', label: 'Build' });
+  click(buttonNamed('Add model'));
+  click(byLabel('ChatGPT Pro'));
+  pickModel('GPT-5');
+  expect(drawer.models()?.at(-1)).toEqual({ runner: 'codex', model: 'gpt-5' });
+  expect(buttonNamed('Done')).toBeDefined();
+});
+
+test('Replace model previews the slots it touches and asks to swap the model for the new slot', () => {
+  const docs = workflow('docs', [step('write', [{ runner: 'claude', model: 'sonnet' }]), step('check', [{ runner: 'claude', model: 'opus', effort: 'high' }])]);
+  const onReplace = vi.fn();
+  mount(<ReplaceModelDialog open onOpenChange={() => undefined} workflows={[FEATURE, docs]} providers={PROVIDERS} onReplace={onReplace} />);
+  expect(document.body.textContent).toContain('2 slots in 2 workflows');
+  expect(document.body.textContent).toContain('Docs: check');
+  expect(buttonNamed('Replace')?.disabled).toBe(true);
+  click(byLabel('ChatGPT Pro'));
+  pickModel('GPT-5');
+  click(choice('Speed', 'Fast'));
+  click(buttonNamed('Replace'));
+  expect(onReplace).toHaveBeenCalledWith({ from: { runner: 'claude', model: 'opus' }, to: { runner: 'codex', model: 'gpt-5', speed: 'fast' } });
+});
+
+test('New workflow slugs the name, keeps a typed slug as typed, chooses its kind and refuses a taken or bad slug', () => {
+  const onCreate = vi.fn();
+  mount(<NewWorkflowDialog open onOpenChange={() => undefined} workflows={[FEATURE]} onCreate={onCreate} />);
+  const [name, slug] = Array.from(document.querySelectorAll('input'));
+  const type = (input: HTMLInputElement | undefined, text: string) => act(() => {
+    if (input === undefined) return;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, text);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  type(name, 'Feature');
+  expect(slug?.value).toBe('feature');
+  expect(buttonNamed('Create')?.disabled).toBe(true);
+  type(slug, '');
+  expect(slug?.value).toBe('');
+  type(slug, 'Deep Dive');
+  expect(buttonNamed('Create')?.disabled).toBe(true);
+  type(slug, 'deep_');
+  expect(slug?.value).toBe('deep_');
+  type(name, '');
+  expect(buttonNamed('Create')?.disabled).toBe(true);
+  type(name, 'Deep Dive');
+  type(slug, 'deep_dive');
+  click(choice('Kind', 'Thinking'));
+  click(buttonNamed('Create'));
+  expect(onCreate).toHaveBeenCalledWith({ slug: 'deep_dive', title: 'Deep Dive', kind: 'thinking', usesWorktree: false, onFailure: 'pause_owner', steps: [] });
+});
+
+test('Confirm asks before deleting a custom workflow', () => {
+  const onConfirm = vi.fn();
+  mount(<ConfirmWorkflowDialog open onOpenChange={() => undefined} action="delete" workflowTitle="Deep Dive" onConfirm={onConfirm} />);
+  expect(document.body.textContent).toContain('Delete “Deep Dive”?');
+  click(buttonNamed('Delete'));
+  expect(onConfirm).toHaveBeenCalledOnce();
+});
