@@ -1,12 +1,12 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
-import { ArrowDown, Loader2, Paperclip, Pencil, RotateCcw, Sparkles } from 'lucide-react';
+import { ArrowDown, Loader2, Pencil, RotateCcw, Sparkles } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
 import { ApprovalCard, type WizardQuestion } from './ApprovalCard';
-import type { Upload } from './attachments';
+import { attachmentUrl, SentAttachments, type Upload } from './attachments';
 import { groupExchanges, type ActivityItem, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem, type TurnMeta } from './chat-exchanges';
 import type { ChatCard, ModelRoute } from './chat-text';
 import { ChatMarkdown, replyFilePaths, type FileLinks } from './ChatMarkdown';
@@ -76,11 +76,14 @@ interface FeedContext {
   readonly files: FileLinks;
   /** Asks once which of `paths` exist, skipping any already asked: the answer lands in `files.existing`. */
   readonly checkFiles: (paths: readonly string[]) => void;
+  /** Opens a file a sent message carried in the viewer. */
+  readonly openAttachment: (path: string) => void;
 }
 
-/** A project file a reply's reference opened, at its line. */
+/** A file opened in the viewer: a project file a reply referenced, at its line, or a sent attachment. */
 interface OpenedFile {
   readonly path: string;
+  readonly url: string;
   readonly line: number | null;
 }
 
@@ -96,10 +99,12 @@ export function ChatFeed({ items, turns, running, openNeeds, actions, turnAction
   const newestAnswer = useMemo(() => items.findLast((item) => item.kind === 'assistant_message')?.id, [items]);
   const [opened, setOpened] = useState<OpenedFile | null>(null);
   const { existing, checkFiles } = useFileChecks(actions.filesExist);
-  const files = useMemo<FileLinks>(() => ({ existing, openFile: (path, line) => setOpened({ path, line }) }), [existing]);
+  const { fileUrl } = actions;
+  const files = useMemo<FileLinks>(() => ({ existing, openFile: (path, line) => setOpened({ path, url: fileUrl(path), line }) }), [existing, fileUrl]);
+  const openAttachment = useCallback((path: string) => setOpened({ path, url: attachmentUrl(path, fileUrl), line: null }), [fileUrl]);
   const context = useMemo<FeedContext>(
-    () => ({ newestAnswer, openNeeds, resolved, onResolve, actions, files, checkFiles }),
-    [newestAnswer, openNeeds, resolved, onResolve, actions, files, checkFiles],
+    () => ({ newestAnswer, openNeeds, resolved, onResolve, actions, files, checkFiles, openAttachment }),
+    [newestAnswer, openNeeds, resolved, onResolve, actions, files, checkFiles, openAttachment],
   );
   const last = exchanges.at(-1);
   const offers = useMemo(() => (turnActions === null ? null : offersFor(last, turns, running, turnActions)), [last, turns, running, turnActions]);
@@ -138,7 +143,7 @@ export function ChatFeed({ items, turns, running, openNeeds, actions, turnAction
         )}
       />
       {leftAt !== null && <ScrollToLatest unread={leftAt !== items} onClick={() => list.current?.scrollToEnd()} />}
-      {opened !== null && <OpenedFileViewer key={`${opened.path}:${opened.line ?? ''}`} file={opened} fileUrl={actions.fileUrl} onClose={() => setOpened(null)} />}
+      {opened !== null && <OpenedFileViewer key={`${opened.url}:${opened.line ?? ''}`} file={opened} onClose={() => setOpened(null)} />}
     </div>
   );
 }
@@ -165,9 +170,9 @@ function useFileChecks(filesExist: ChatActions['filesExist']) {
   return { existing, checkFiles };
 }
 
-/** The viewer for a file a reply referenced: its type read by one `HEAD`, then shown at its line; a failure is said. */
-function OpenedFileViewer({ file, fileUrl, onClose }: { readonly file: OpenedFile; readonly fileUrl: (path: string) => string; readonly onClose: () => void }) {
-  const url = fileUrl(file.path);
+/** The viewer for an opened file: its type read by one `HEAD`, then shown (at its line); a failure is said. */
+function OpenedFileViewer({ file, onClose }: { readonly file: OpenedFile; readonly onClose: () => void }) {
+  const { url } = file;
   const state = useFileMeta(url);
   if (state.status === 'failed') {
     return (
@@ -305,6 +310,8 @@ const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers,
         <Prompt
           text={prompt.text}
           attachments={prompt.attachments}
+          fileUrl={context.actions.fileUrl}
+          onOpenAttachment={context.openAttachment}
           edited={edited}
           highlighted={highlight === prompt.id}
           onEdit={offers?.edit ?? null}
@@ -382,6 +389,8 @@ function QuietAction({ label, icon, onClick }: { readonly label: string; readonl
 interface PromptProps {
   readonly text: string;
   readonly attachments: readonly string[];
+  readonly fileUrl: (path: string) => string;
+  readonly onOpenAttachment: (path: string) => void;
   /** Replaced by an edited message: kept, muted and marked. */
   readonly edited: boolean;
   readonly highlighted: boolean;
@@ -389,19 +398,11 @@ interface PromptProps {
 }
 
 /** The owner's message: right-aligned, with the files it carried, and Edit while it is the newest. */
-function Prompt({ text, attachments, edited, highlighted, onEdit }: PromptProps) {
+function Prompt({ text, attachments, fileUrl, onOpenAttachment, edited, highlighted, onEdit }: PromptProps) {
   return (
     <div className={cn('flex min-w-0 flex-col items-end gap-1.5', edited && 'opacity-75')}>
       <div className={cn('max-w-[85%] min-w-0 rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap', WRAP, highlighted && HIGHLIGHT)}>{text}</div>
-      {attachments.length > 0 && (
-        <div className="flex max-w-[85%] min-w-0 flex-wrap justify-end gap-1.5">
-          {attachments.map((path) => (
-            <span key={path} className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border px-2 py-0.5 text-xs text-muted-foreground">
-              <Paperclip className="size-3 shrink-0" /> <span className="truncate">{path.split('/').at(-1)}</span>
-            </span>
-          ))}
-        </div>
-      )}
+      {attachments.length > 0 && <SentAttachments paths={attachments} fileUrl={fileUrl} onOpen={onOpenAttachment} className="max-w-[85%] justify-end" />}
       {edited && <Badge variant="secondary">Edited</Badge>}
       {onEdit !== null && <QuietAction label="Edit" icon={<Pencil />} onClick={onEdit} />}
     </div>

@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { AttachmentChips, useAttachments, type Upload } from './attachments';
 import type { ChatItem } from './chat-exchanges';
 import { ChatFeed, type ChatActions } from './ChatFeed';
 import { FileViewerModal, type FileKind } from './FileViewerModal';
@@ -36,6 +37,8 @@ HTMLElement.prototype.scrollTo = function (this: HTMLElement, options?: ScrollTo
 /** The file route, faked: each path answers its type and body, and every request is kept. */
 const FILES: Readonly<Record<string, { type: string; body: string }>> = {
   '/api/file/p-a/docs/notes.md': { type: 'text/markdown; charset=utf-8', body: '# Notes\n\nHello **there**' },
+  '/api/file/p-a@uploads/shot%20one.png': { type: 'image/png', body: 'png' },
+  '/api/file/p-a@uploads/spec%20%E2%80%94%20v2.pdf': { type: 'application/pdf', body: 'pdf' },
 };
 const requests: { url: string; method: string }[] = [];
 const writeText = vi.fn(() => Promise.resolve());
@@ -148,4 +151,50 @@ test('the viewer shows each type in its own view, opens text at its line, and lo
   expect(pdf.opened).toEqual([{ url: fileUrl('spec.pdf'), disableAutoFetch: true, disableStream: true }]); // pages by range, never the whole file
   expect(dialog()?.querySelector('canvas[aria-label="Page 1"]')).not.toBeNull();
   act(() => doc.unmount());
+});
+
+const UPLOADS = '/srv/relay/projects/p-a/uploads';
+const sent = (attachments: string[]): ChatItem => ({ kind: 'user_message', id: 1, ordinal: 1, turnId: 1, at: 1_796_637_600_000, streaming: false, text: 'Look', source: 'owner', attachments });
+
+test('a sent image opens full screen and a sent PDF in the pdf.js viewer, each from the uploads route', async () => {
+  const root = mount();
+  act(() => root.render(<ChatFeed turns={new Map()} items={[sent([`${UPLOADS}/shot one.png`, `${UPLOADS}/spec — v2.pdf`])]} running={false} openNeeds={null} actions={actions} />));
+  const image = '/api/file/p-a@uploads/shot%20one.png';
+  expect(button('Open shot one.png')?.querySelector('img')?.getAttribute('src')).toBe(image); // a tile, before anything is opened
+
+  await act(async () => button('Open shot one.png')?.click());
+  await settle();
+  expect(dialog()?.querySelector('img')?.getAttribute('src')).toBe(image);
+  await act(async () => button('Close', dialog() as HTMLElement)?.click());
+
+  await act(async () => button('Open spec — v2.pdf')?.click());
+  await settle();
+  await settle();
+  expect(pdf.opened.at(-1)?.url).toBe('/api/file/p-a@uploads/spec%20%E2%80%94%20v2.pdf');
+  act(() => root.unmount());
+});
+
+function Composer({ upload }: { readonly upload: Upload }) {
+  const attachments = useAttachments(upload);
+  return (
+    <>
+      <button type="button" onClick={() => attachments.add([new File(['x'], 'shot.png', { type: 'image/png' })])}>Attach</button>
+      <AttachmentChips attachments={attachments} />
+    </>
+  );
+}
+
+test('a picked image shows as a thumbnail while it uploads, and its object URL is let go when it is removed', async () => {
+  const revoked: string[] = [];
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: () => 'blob:shot', revokeObjectURL: (url: string) => void revoked.push(url) }));
+  const root = mount();
+  act(() => root.render(<Composer upload={() => new Promise<string>(() => undefined)} />));
+  await act(async () => button('Attach')?.click());
+  expect(document.querySelector('img')?.getAttribute('src')).toBe('blob:shot'); // before the upload has finished
+  expect(document.querySelector('[aria-label="Uploading"]')).not.toBeNull();
+
+  await act(async () => button('Remove shot.png')?.click());
+  expect(revoked).toEqual(['blob:shot']);
+  expect(document.querySelector('img')).toBeNull();
+  act(() => root.unmount());
 });

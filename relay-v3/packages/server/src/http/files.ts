@@ -1,4 +1,5 @@
 // `GET /api/file/<projectId>/<path>`: a project's file, served by byte range, or a folder's entries or a name search.
+// `GET /api/file/<projectId>@uploads/<name>`: a file the owner attached in the project's chat, served the same way.
 // `HEAD` answers the same headers (type, length, ranges, download name) without reading the file or the folder.
 // Never a full-tree crawl: version control, dependencies and build caches are skipped, and a search stops at its cap.
 import { createReadStream } from 'node:fs';
@@ -13,13 +14,19 @@ const SKIPPED = new Set(['.git', 'node_modules', '.cache', '.next', '.turbo', '.
 const SEARCH_RESULTS = 200;
 const SEARCH_VISITS = 20_000;
 
-/** The project's folder, by id; null when there is no such project. */
+/** A folder of the project's, by its id; null when there is no such project. */
 type ProjectRoot = (projectId: string) => string | null;
 
-export function fileRoute(rootOf: ProjectRoot) {
+/** Marks the first part of the path as naming the project's uploads folder rather than its own folder. */
+const UPLOADS = '@uploads';
+
+/** Files under the project's folder (`rootOf`) or, by `<projectId>@uploads`, under its uploads folder (`uploadsOf`). */
+export function fileRoute(rootOf: ProjectRoot, uploadsOf: ProjectRoot) {
   return async ({ req, res, rest, query }: RouteContext): Promise<void> => {
-    const [projectId = '', ...parts] = rest.split('/');
-    const root = rootOf(projectId);
+    const [first = '', ...parts] = rest.split('/');
+    const uploads = first.endsWith(UPLOADS);
+    const projectId = uploads ? first.slice(0, -UPLOADS.length) : first;
+    const root = (uploads ? uploadsOf : rootOf)(projectId);
     if (root === null) throw new HttpError(404, `No project ${projectId}`);
     const { realRoot, path } = await resolveInside(root, parts.filter((part) => part !== ''));
     const found = await stat(path);
@@ -43,9 +50,11 @@ export function fileRoute(rootOf: ProjectRoot) {
 async function resolveInside(root: string, parts: readonly string[]): Promise<{ realRoot: string; path: string }> {
   if (parts.some(climbs)) throw new HttpError(403, 'The path leaves the project');
   if (parts.some((part) => SKIPPED.has(part))) throw new HttpError(404, 'The path is not served');
-  const realRoot = await realpath(root);
+  let realRoot: string;
   let real: string;
   try {
+    // a project with nothing uploaded yet has no uploads folder: its files are missing like any other
+    realRoot = await realpath(root);
     real = await realpath(join(realRoot, ...parts));
   } catch {
     throw new HttpError(404, 'No such file');

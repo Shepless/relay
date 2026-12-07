@@ -161,7 +161,10 @@ await recoverImports(home);
 const routes = router(
   {
     ...uploadRoutes(home, (projectId) => store.projects.get(projectId) !== undefined),
-    '/api/file/*': fileRoute((projectId) => store.projects.get(projectId)?.path ?? null),
+    '/api/file/*': fileRoute(
+      (projectId) => store.projects.get(projectId)?.path ?? null,
+      (projectId) => (store.projects.get(projectId) === undefined ? null : join(projectDataDir(home, projectId), 'uploads')),
+    ),
     ...handoverRoutes({
       home,
       project: (projectId) => store.projects.get(projectId) ?? null,
