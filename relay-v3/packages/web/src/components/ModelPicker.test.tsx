@@ -3,7 +3,8 @@ import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { TooltipProvider } from '../ui/tooltip';
-import { ModelPicker, STANDARD_EFFORTS, type LeadRoute, type Provider } from './ModelPicker';
+import { ButtonGroup } from '../ui/button-group';
+import { ModelPicker, ModelPickerPanel, STANDARD_EFFORTS, type LeadRoute, type Provider } from './ModelPicker';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -42,16 +43,16 @@ function renderPicker(start: LeadRoute = { runner: 'claude', model: 'opus', effo
 
 const trigger = () => document.querySelector<HTMLButtonElement>('button[aria-label="Model and effort"]') as HTMLButtonElement;
 const menu = () => document.querySelector<HTMLElement>('[role="menu"]') as HTMLElement;
-const rows = () => Array.from(menu().querySelectorAll<HTMLElement>('[role="menuitemradio"]'));
-const rowLabels = () => rows().map((row) => row.textContent);
+const rows = (scope: ParentNode = menu()) => Array.from(scope.querySelectorAll<HTMLElement>('[role="menuitemradio"]'));
+const rowLabels = (scope: ParentNode = menu()) => rows(scope).map((row) => row.textContent);
 const logos = (scope: ParentNode) => Array.from(scope.querySelectorAll('[data-provider-logo]')).map((logo) => logo.getAttribute('data-provider-logo'));
 const railTab = (label: string) => menu().querySelector<HTMLButtonElement>(`[aria-label="Providers"] button[aria-label="${label}"]`) as HTMLButtonElement;
 const textButton = (text: string) => Array.from(menu().querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent === text);
-const search = () => menu().querySelector<HTMLInputElement>('input[aria-label="Search models"]') as HTMLInputElement;
-const typeSearch = (text: string) =>
+const search = (scope: ParentNode = menu()) => scope.querySelector<HTMLInputElement>('input[aria-label="Search models"]') as HTMLInputElement;
+const typeSearch = (text: string, scope: ParentNode = menu()) =>
   act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(search(), text);
-    search().dispatchEvent(new Event('input', { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(search(scope), text);
+    search(scope).dispatchEvent(new Event('input', { bubbles: true }));
   });
 
 afterEach(() => {
@@ -110,8 +111,12 @@ test('search filters the active provider’s rows without hover or typing taking
   expect(rowLabels()).toEqual(['Sonnet', 'Sonnet Long']);
   expect(document.activeElement).toBe(search());
   typeSearch('gpt'); // another provider's model is found on its own tab, not here
-  expect(menu().textContent).toContain('No models match');
-  typeSearch('');
+  expect(menu().textContent).toContain('No Claude Max models match "gpt"');
+  const box = search();
+  act(() => menu().querySelector<HTMLButtonElement>('button[aria-label="Clear search"]')?.click());
+  expect(search()).toBe(box); // the same box, emptied and focused, never re-created
+  expect(document.activeElement).toBe(box);
+  expect(rowLabels()).toHaveLength(5);
 
   act(() => railTab('ChatGPT Pro').click());
   expect(railTab('ChatGPT Pro').getAttribute('aria-pressed')).toBe('true');
@@ -123,4 +128,54 @@ test('search filters the active provider’s rows without hover or typing taking
   expect(picker.routes.at(-1)).toEqual({ runner: 'codex', model: 'gpt-5.5', effort: 'xhigh' });
   expect(trigger().textContent).toBe('GPT-5.5·Extra high');
   act(() => picker.root.unmount());
+});
+
+test('the shared panel offers Workflows a Default effort that survives a provider move, and marks each model already in the stack with its rank', () => {
+  const routes: LeadRoute[] = [];
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  function Host() {
+    const [route, setRoute] = useState<LeadRoute>({ runner: 'claude', model: 'sonnet', effort: 'default' });
+    const change = (next: LeadRoute) => (routes.push(next), setRoute(next));
+    return <ModelPickerPanel providers={PROVIDERS} route={route} onChange={change} allowDefaultEffort inStack={[{ runner: 'claude', model: 'opus' }, { runner: 'claude', model: 'sonnet' }]} />;
+  }
+  act(() =>
+    root.render(
+      <TooltipProvider>
+        <Host />
+      </TooltipProvider>,
+    ),
+  );
+  const effortOptions = () => Array.from(host.querySelectorAll<HTMLElement>('[aria-label="Effort"] [role="radio"]'));
+  expect(effortOptions().map((each) => [each.textContent, each.getAttribute('aria-checked')])).toEqual([['Default', 'true'], ['low', 'false'], ['medium', 'false'], ['high', 'false']]);
+  expect(Array.from(host.querySelectorAll('[aria-label$="in the stack"]')).map((badge) => [badge.closest('[role="menuitemradio"]')?.textContent?.replace(/#\d/, ''), badge.textContent])).toEqual([['Opus', '#1'], ['Sonnet', '#2']]);
+  act(() => (host.querySelector('[aria-label="Providers"] button[aria-label="ChatGPT Pro"]') as HTMLButtonElement).click());
+  act(() => rows(host)[0]?.click());
+  expect(routes).toEqual([{ runner: 'codex', model: 'gpt-5.5', effort: 'default' }]);
+  expect(host.querySelectorAll('[aria-label$="in the stack"]')).toHaveLength(0); // the stack's models are Claude's, not ChatGPT Pro's
+  act(() => root.unmount());
+});
+
+test('a ButtonGroup fills only the chosen option with the highlight, and the arrow keys move the choice and focus, wrapping', () => {
+  const chosen: string[] = [];
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  const SPEEDS = [{ value: 'default', label: 'Default' }, { value: 'standard', label: 'Standard' }, { value: 'fast', label: 'Fast' }] as const;
+  function Host() {
+    const [value, setValue] = useState<string>('standard');
+    return <ButtonGroup label="Speed" options={SPEEDS} value={value} onChange={(next) => (chosen.push(next), setValue(next))} />;
+  }
+  act(() => root.render(<Host />));
+  const options = () => Array.from(host.querySelectorAll<HTMLElement>('[role="radiogroup"][aria-label="Speed"] [role="radio"]'));
+  const filled = () => options().map((option) => option.classList.contains('bg-primary'));
+  expect(filled()).toEqual([false, true, false]);
+  expect(options().map((option) => option.tabIndex)).toEqual([-1, 0, -1]);
+  act(() => options()[1]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })));
+  act(() => options()[2]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })));
+  expect(chosen).toEqual(['fast', 'default']);
+  expect(filled()).toEqual([true, false, false]);
+  expect(document.activeElement).toBe(options()[0]);
+  act(() => options()[2]?.click());
+  expect(chosen.at(-1)).toBe('fast');
+  act(() => root.unmount());
 });

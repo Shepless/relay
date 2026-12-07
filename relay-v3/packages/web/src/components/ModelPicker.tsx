@@ -1,9 +1,11 @@
 import { EFFORTS, type AcpOptionValue, type RunnerKind } from '@relay-v3/contract';
-import { Check, ChevronDown, RotateCcw, Search } from 'lucide-react';
-import { useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Check, ChevronDown, RotateCcw, Search, X } from 'lucide-react';
+import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../ui/dropdown-menu';
+import { Input } from '../ui/input';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import type { ModelRoute } from './chat-text';
 import { ProviderLogo } from './ProviderLogo';
@@ -71,24 +73,30 @@ function modelsOf(provider: Provider, words: string, expanded: boolean): readonl
   return provider.models.filter((model) => `${model.label} ${model.id}`.toLowerCase().includes(words));
 }
 
+/** What `ModelPickerPanel` shows and does; the Lead pill passes the first three, Workflows the badges too. */
+interface ModelPickerPanelProps {
+  readonly providers: readonly Provider[];
+  /** The route whose model and effort are checked; its provider's tab is active when the panel opens. */
+  readonly route: LeadRoute;
+  /** Called only with a whole route: a provider is committed together with one of its models, never on its own. */
+  readonly onChange: (route: LeadRoute) => void;
+  /** Offer a `Default` effort first (id `default`): the runner's own, as a workflow slot may leave it. */
+  readonly allowDefaultEffort?: boolean;
+  /** Models already in a step's stack, in rank order: each matching row shows its `#n`. */
+  readonly inStack?: readonly ModelRoute[];
+}
+
+const DEFAULT_EFFORT: AcpOptionValue = { id: 'default', label: 'Default' };
+
 /**
- * One compact `Model · Effort` pill. It opens three columns: a rail of signed-in subscriptions' logos, the active one's
- * models with a search box and "Show more", and the chosen subscription's reasoning efforts, over the active one's bar of
- * quota used. It opens on the route's subscription, else the first. On a phone the columns stack. What a pick does is
- * the screen's to decide.
+ * One compact `Model · Effort` pill over the shared `ModelPickerPanel`. It opens on the route's subscription, else the
+ * first. What a pick does is the screen's to decide.
  */
 export function ModelPicker({ providers, route, staged, onChange, onOpenChange }: ModelPickerProps) {
-  const [tab, setTab] = useState(route.runner);
   const current = providers.find((provider) => provider.runner === route.runner);
   const labels = routeLabels(providers, route);
-  const active = providers.find((provider) => provider.runner === tab) ?? current ?? providers[0];
-  const openChange = (open: boolean) => {
-    if (open) setTab(route.runner);
-    onOpenChange(open);
-  };
-  const pick = (provider: Provider, model: string) => onChange({ runner: provider.runner, model, effort: effortFor(provider.efforts, route.effort) });
   return (
-    <DropdownMenu onOpenChange={openChange}>
+    <DropdownMenu onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
         <Button variant="outline" size="sm" className="h-7 max-w-[60vw] gap-1 rounded-full px-2.5 text-xs font-normal" aria-label="Model and effort">
           {staged && <span aria-label="Not applied yet" className="size-1.5 shrink-0 rounded-full bg-warning" />}
@@ -100,14 +108,37 @@ export function ModelPicker({ providers, route, staged, onChange, onOpenChange }
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top" className="flex max-h-[min(80vh,var(--radix-dropdown-menu-content-available-height))] w-[34rem] max-w-[calc(100vw-1rem)] flex-col overflow-y-auto p-0 sm:overflow-hidden">
-        <div className="flex shrink-0 flex-col sm:min-h-0 sm:flex-1 sm:flex-row">
-          <ProviderRail providers={providers} active={active?.runner} onTab={setTab} />
-          <ModelColumn provider={active} route={route} onPick={pick} />
-          <ReasoningColumn efforts={current?.efforts ?? STANDARD_EFFORTS} chosen={route.effort} onChoose={(effort) => onChange({ ...route, effort })} />
-        </div>
-        {active !== undefined && <QuotaFooter provider={active} />}
+        <ModelPickerPanel providers={providers} route={route} onChange={onChange} />
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+/**
+ * Three columns: a rail of signed-in subscriptions' logos (one active at a time), the active one's models with a
+ * search box and "Show more", and the chosen subscription's reasoning efforts, over the active one's bar of quota
+ * used. On a phone the columns stack. Models are plain radio buttons, never menu items, so neither hover nor typing
+ * takes focus from the search box. Its host (a menu, a popover or a dialog) mounts it on open, so it opens on the
+ * route's subscription and with an empty search.
+ */
+export function ModelPickerPanel({ providers, route, onChange, allowDefaultEffort = false, inStack = [] }: ModelPickerPanelProps) {
+  const [tab, setTab] = useState(route.runner);
+  const current = providers.find((provider) => provider.runner === route.runner);
+  const active = providers.find((provider) => provider.runner === tab) ?? current ?? providers[0];
+  const effortsOf = (provider: Provider | undefined) => {
+    const efforts = provider?.efforts ?? STANDARD_EFFORTS;
+    return allowDefaultEffort && !efforts.some((effort) => effort.id === DEFAULT_EFFORT.id) ? [DEFAULT_EFFORT, ...efforts] : efforts;
+  };
+  const pick = (provider: Provider, model: string) => onChange({ runner: provider.runner, model, effort: effortFor(effortsOf(provider), route.effort) });
+  return (
+    <div className="flex shrink-0 flex-col sm:min-h-0 sm:flex-1">
+      <div className="flex shrink-0 flex-col sm:min-h-0 sm:flex-1 sm:flex-row">
+        <ProviderRail providers={providers} active={active?.runner} onTab={setTab} />
+        <ModelColumn provider={active} route={route} inStack={inStack} onPick={pick} />
+        <ReasoningColumn efforts={effortsOf(current)} chosen={route.effort} onChoose={(effort) => onChange({ ...route, effort })} />
+      </div>
+      {active !== undefined && <QuotaFooter provider={active} />}
+    </div>
   );
 }
 
@@ -144,28 +175,41 @@ function RailTab({ label, active, onClick, children }: { readonly label: string;
   );
 }
 
-/** Typing filters the models; keys stay in the box, so the menu's type-to-jump never takes focus. Escape still closes. */
+/**
+ * Typing filters the models; keys stay in the box, so a host menu's type-to-jump never takes focus. Escape still
+ * closes. The box is never re-created while typing; Clear shows only with a query, and gives focus back.
+ */
 function SearchBox({ query, onQuery }: { readonly query: string; readonly onQuery: (query: string) => void }) {
+  const box = useRef<HTMLInputElement>(null);
   const keepKeys = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key !== 'Escape') event.stopPropagation();
   };
+  const clear = () => {
+    onQuery('');
+    box.current?.focus();
+  };
   return (
-    <label className="flex shrink-0 items-center gap-2 rounded-md border border-input bg-input/30 px-2">
-      <Search className="size-3.5 shrink-0 text-muted-foreground" />
-      <input
-        aria-label="Search models"
-        placeholder="Search models..."
-        value={query}
-        onChange={(event) => onQuery(event.target.value)}
-        onKeyDown={keepKeys}
-        className="h-8 w-full min-w-0 bg-transparent text-[16px] outline-none placeholder:text-muted-foreground md:text-sm"
-      />
-    </label>
+    <div className="relative shrink-0">
+      <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2 size-3.5 shrink-0 -translate-y-1/2 text-muted-foreground" />
+      <Input ref={box} aria-label="Search models" placeholder="Search models..." value={query} onChange={(event) => onQuery(event.target.value)} onKeyDown={keepKeys} className="h-8 px-7" />
+      {query !== '' && (
+        <button type="button" aria-label="Clear search" onClick={clear} className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground">
+          <X className="size-3.5" />
+        </button>
+      )}
+    </div>
   );
 }
 
-/** The search box over the active subscription's models, folded behind "Show more" while not searching. Both reset as the menu closes. */
-function ModelColumn({ provider, route, onPick }: { readonly provider: Provider | undefined; readonly route: LeadRoute; readonly onPick: (provider: Provider, model: string) => void }) {
+interface ModelColumnProps {
+  readonly provider: Provider | undefined;
+  readonly route: LeadRoute;
+  readonly inStack: readonly ModelRoute[];
+  readonly onPick: (provider: Provider, model: string) => void;
+}
+
+/** The search box over the active subscription's models, folded behind "Show more" while not searching. Both reset as the panel unmounts. */
+function ModelColumn({ provider, route, inStack, onPick }: ModelColumnProps) {
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState(false);
   const words = query.trim().toLowerCase();
@@ -176,7 +220,7 @@ function ModelColumn({ provider, route, onPick }: { readonly provider: Provider 
         {provider === undefined ? (
           <Note text="No signed-in subscriptions" />
         ) : (
-          <ModelList provider={provider} models={modelsOf(provider, words, expanded)} searching={words !== ''} route={route} onPick={(model) => onPick(provider, model)} />
+          <ModelList provider={provider} models={modelsOf(provider, words, expanded)} query={query.trim()} route={route} inStack={inStack} onPick={(model) => onPick(provider, model)} />
         )}
       </div>
       {words === '' && provider !== undefined && provider.models.length > FOLDED && (
@@ -188,17 +232,26 @@ function ModelColumn({ provider, route, onPick }: { readonly provider: Provider 
   );
 }
 
-/**
- * The active subscription's models as plain radio buttons, not menu items: the menu never moves focus to a row on hover
- * or type-to-jump, so the search box keeps it. Or why it lists none.
- */
-function ModelList({ provider, models, searching, route, onPick }: { readonly provider: Provider; readonly models: readonly AcpOptionValue[]; readonly searching: boolean; readonly route: LeadRoute; readonly onPick: (model: string) => void }) {
+interface ModelListProps {
+  readonly provider: Provider;
+  readonly models: readonly AcpOptionValue[];
+  /** The search as typed, trimmed; empty while not searching. */
+  readonly query: string;
+  readonly route: LeadRoute;
+  readonly inStack: readonly ModelRoute[];
+  readonly onPick: (model: string) => void;
+}
+
+/** The active subscription's models as plain buttons (never Radix menu items, so hover never takes focus), each with its `#n` when it is already in the stack; or why it lists none. */
+function ModelList({ provider, models, query, route, inStack, onPick }: ModelListProps) {
   if (provider.models.length === 0) return <Note text={provider.reading ? 'Reading its models…' : 'No models found: open the menu again to retry'} />;
-  if (searching && models.length === 0) return <Note text="No models match" />;
+  if (query !== '' && models.length === 0) return <Note text={`No ${provider.label} models match "${query}"`} />;
+  const rankOf = (model: string) => inStack.findIndex((slot) => slot.runner === provider.runner && slot.model === model) + 1;
   return (
-    <div role="radiogroup" aria-label={provider.label} className="flex flex-col">
+    <div role="radiogroup" aria-label={`${provider.label} models`} className="flex flex-col">
       {models.map((model) => {
         const chosen = provider.runner === route.runner && model.id === route.model;
+        const rank = rankOf(model.id);
         return (
           <button
             key={model.id}
@@ -210,6 +263,11 @@ function ModelList({ provider, models, searching, route, onPick }: { readonly pr
           >
             <ProviderLogo provider={provider.providerKey} className="size-3.5" />
             <span className="min-w-0 flex-1 truncate">{model.label}</span>
+            {rank > 0 && (
+              <Badge variant="outline" aria-label={`Model ${rank} in the stack`} className="px-1 py-0 text-[10px] tabular-nums">
+                #{rank}
+              </Badge>
+            )}
             {chosen && <Check aria-hidden="true" className="size-3.5 shrink-0 text-primary" />}
           </button>
         );
@@ -222,7 +280,7 @@ function Note({ text }: { readonly text: string }) {
   return <p className="px-2 py-1 text-xs text-muted-foreground">{text}</p>;
 }
 
-/** The efforts the chosen model's subscription advertises, one per line, the chosen one checked. */
+/** The efforts the chosen model's subscription advertises, one per line right under the heading, the chosen one checked. */
 function ReasoningColumn({ efforts, chosen, onChoose }: { readonly efforts: readonly AcpOptionValue[]; readonly chosen: string; readonly onChoose: (effort: string) => void }) {
   if (efforts.length === 0) return null;
   return (

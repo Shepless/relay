@@ -1,0 +1,360 @@
+import type { WorkflowDefinition, WorkflowStep } from '@relay-v3/contract';
+
+/**
+ * The Workflows canvas's pure model: where every node of a workflow sits, what its problems say in plain English
+ * with the quick fixes that clear them, which steps its kind may hold, and the edits of its one `steps` array.
+ * Nothing here reads the DOM or the server, so the same draft always lays out and reads the same way.
+ */
+
+type FailurePolicy = WorkflowDefinition['onFailure'];
+
+// ── Layout ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+type NodeKind = 'trigger' | 'step' | 'model' | 'pick' | 'agent' | 'escalation' | 'add';
+type EdgeKind = 'spine' | 'stub' | 'sub' | 'fails' | 'changes-needed' | 're-test' | 'still-failing';
+
+interface LayoutNode {
+  readonly id: string;
+  readonly kind: NodeKind;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  /** The step it is, or belongs to. */
+  readonly step?: string;
+  /** A model circle's index in its step's `models`. */
+  readonly slot?: number;
+  /** Drawn dashed: a disabled step, or Repair while failures go to the owner. */
+  readonly dashed?: boolean;
+  readonly label?: string;
+}
+
+interface LayoutEdge {
+  readonly id: string;
+  readonly kind: EdgeKind;
+  readonly source: string;
+  readonly target: string;
+  readonly label?: string;
+  readonly dashed?: boolean;
+  /** Where its `+` inserts a step: an index in `steps`. */
+  readonly insertAt?: number;
+  /** What its × does: unplug a step, or remove one model slot. */
+  readonly cut?: { readonly type: 'detach'; readonly step: string } | { readonly type: 'remove-slot'; readonly step: string; readonly slot: number };
+}
+
+const CENTRE_Y = 40;
+const GAP = 44;
+const TRIGGER = { column: 100, size: 80 };
+const ADAPTER = { column: 112, size: 80 };
+const CARD = { width: 204, height: 72 };
+const CIRCLE = 56;
+const CIRCLE_PITCH = 92;
+const CIRCLE_DROP = 88;
+const REPAIR_Y = 300;
+const PILL = { gap: 84, width: 120, height: 28 };
+const STUB = 58;
+const ADD = 28;
+
+const isModelStep = (step: WorkflowStep): boolean => step.step_type === 'agent' || step.step_type === 'review' || step.step_type === 'repair';
+const stepId = (step: WorkflowStep): string => `step:${step.step_name}`;
+const columnWidth = (step: WorkflowStep): number =>
+  isModelStep(step) ? Math.max(CARD.width, (Math.max(1, step.models.length) + 1) * CIRCLE_PITCH) : ADAPTER.column;
+
+/** A step's card, and for a model step its circles: each model (or one "pick" when it has none), then its agent. */
+function stepNodes(step: WorkflowStep, x: number, top: number, dashed: boolean): { nodes: LayoutNode[]; edges: LayoutEdge[] } {
+  const id = stepId(step);
+  const size = isModelStep(step) ? CARD : { width: ADAPTER.size, height: ADAPTER.size };
+  const card: LayoutNode = { id, kind: 'step', x, y: top, width: size.width, height: size.height, step: step.step_name, dashed, label: stepTitle(step.step_name) };
+  if (!isModelStep(step)) return { nodes: [card], edges: [] };
+  const circleY = top + size.height / 2 + CIRCLE_DROP - CIRCLE / 2;
+  const circle = (kind: NodeKind, index: number, slot?: number): LayoutNode => ({
+    id: `${kind}:${step.step_name}${slot === undefined ? '' : `:${slot}`}`, kind, x: x + index * CIRCLE_PITCH, y: circleY, width: CIRCLE, height: CIRCLE, step: step.step_name, ...(slot === undefined ? {} : { slot }),
+  });
+  const circles = step.models.length === 0 ? [circle('pick', 0)] : step.models.map((_, slot) => circle('model', slot, slot));
+  circles.push(circle('agent', circles.length));
+  const edges = circles.map((node): LayoutEdge => ({
+    id: `sub:${node.id}`, kind: 'sub', source: id, target: node.id, ...(node.slot === undefined ? {} : { cut: { type: 'remove-slot', step: step.step_name, slot: node.slot } }),
+  }));
+  return { nodes: [card, ...circles], edges };
+}
+
+const ESCALATION: Readonly<Record<FailurePolicy, string>> = { repair_then_replan: 'Replan with Lead', repair_only: 'Owner hold', pause_owner: 'Owner hold' };
+
+/** Repair below the spine, under the last check before it (else the last spine step before it), with its failure edges and escalation pill. */
+function repairNodes(workflow: WorkflowDefinition, repairAt: number, placed: ReadonlyMap<string, number>): { nodes: LayoutNode[]; edges: LayoutEdge[] } {
+  const repair = workflow.steps[repairAt] as WorkflowStep;
+  const before = workflow.steps.slice(0, repairAt);
+  const anchor = before.findLast((step) => step.step_type === 'command') ?? before.at(-1);
+  const anchorId = anchor === undefined ? 'trigger' : stepId(anchor);
+  const owner = workflow.onFailure === 'pause_owner';
+  const own = stepNodes(repair, placed.get(anchorId) ?? 0, REPAIR_Y, owner || !repair.enabled);
+  const card = own.nodes[0] as LayoutNode;
+  const pill: LayoutNode = {
+    id: 'escalation', kind: 'escalation', x: card.x + card.width + PILL.gap, y: card.y + (card.height - PILL.height) / 2, width: PILL.width, height: PILL.height, label: ESCALATION[workflow.onFailure],
+  };
+  const detach = { type: 'detach', step: repair.step_name } as const;
+  const edges: LayoutEdge[] = owner
+    ? [{ id: 'fails', kind: 'fails', source: anchorId, target: pill.id, label: 'fails' }]
+    : [
+        { id: 'fails', kind: 'fails', source: anchorId, target: card.id, label: 'fails', cut: detach },
+        ...before.filter((step) => step.step_type === 'review').map((step): LayoutEdge => ({ id: `changes:${step.step_name}`, kind: 'changes-needed', source: stepId(step), target: card.id, label: 'changes needed', cut: detach })),
+        { id: 're-test', kind: 're-test', source: card.id, target: anchorId, label: 're-test', cut: detach },
+        { id: 'still-failing', kind: 'still-failing', source: card.id, target: pill.id, label: 'still failing' },
+      ];
+  return { nodes: [...own.nodes, pill], edges: [...own.edges, ...edges] };
+}
+
+/** Whether the spine ends in a `+` stub: always, except a non-empty Delivery that already ends with Merge. */
+const hasTrailingStub = ({ kind, steps }: WorkflowDefinition): boolean => !(kind === 'delivery' && steps.at(-1)?.step_type === 'merge');
+
+/**
+ * Lays a workflow out left to right: the Trigger, then every step but Repair in array order on one centre line, each
+ * model step's circles below it, Repair below the spine, and a trailing `+` stub. Deterministic: positions follow
+ * from the steps alone.
+ */
+export function layoutWorkflow(workflow: WorkflowDefinition): { readonly nodes: readonly LayoutNode[]; readonly edges: readonly LayoutEdge[] } {
+  const nodes: LayoutNode[] = [{ id: 'trigger', kind: 'trigger', x: 0, y: CENTRE_Y - TRIGGER.size / 2, width: TRIGGER.size, height: TRIGGER.size }];
+  const edges: LayoutEdge[] = [];
+  const placed = new Map<string, number>([['trigger', 0]]);
+  let x = TRIGGER.column + GAP;
+  let previous: { id: string; enabled: boolean } = { id: 'trigger', enabled: true };
+  workflow.steps.forEach((step, index) => {
+    if (step.step_type === 'repair') return;
+    const height = isModelStep(step) ? CARD.height : ADAPTER.size;
+    const own = stepNodes(step, x, CENTRE_Y - height / 2, !step.enabled);
+    nodes.push(...own.nodes);
+    edges.push(...own.edges, {
+      id: `spine:${stepId(step)}`, kind: 'spine', source: previous.id, target: stepId(step), insertAt: index, dashed: !previous.enabled || !step.enabled, cut: { type: 'detach', step: step.step_name },
+    });
+    placed.set(stepId(step), x);
+    previous = { id: stepId(step), enabled: step.enabled };
+    x += columnWidth(step) + GAP;
+  });
+  const repairAt = workflow.steps.findIndex((step) => step.step_type === 'repair');
+  if (repairAt !== -1) {
+    const repair = repairNodes(workflow, repairAt, placed);
+    nodes.push(...repair.nodes);
+    edges.push(...repair.edges);
+  }
+  if (hasTrailingStub(workflow)) {
+    const right = nodes.filter((node) => node.y < CENTRE_Y && node.y + node.height > CENTRE_Y).reduce((edge, node) => Math.max(edge, node.x + node.width), 0);
+    nodes.push({ id: 'add', kind: 'add', x: right + STUB, y: CENTRE_Y - ADD / 2, width: ADD, height: ADD, label: 'Add step' });
+    edges.push({ id: 'stub', kind: 'stub', source: previous.id, target: 'add', insertAt: workflow.steps.length });
+  }
+  return { nodes, edges };
+}
+
+// ── Step palette ────────────────────────────────────────────────────────────────────────────────────────────────
+
+type PaletteId = 'agent' | 'review' | 'repair' | 'check' | 'gate' | 'merge' | 'release_gate' | 'publish';
+
+const MINUTE = 60_000;
+const modelStep = (step_name: string, step_type: 'agent' | 'review' | 'repair', role: string, retries: number, wall: number): WorkflowStep =>
+  ({ step_name, step_type, role, adapter: null, enabled: true, models: [], max_retries: retries, timeout_ms: wall * MINUTE, idle_timeout_ms: 10 * MINUTE });
+const adapterStep = (step_name: string, step_type: 'command' | 'gate' | 'merge', adapter: string, retries: number, wall: number): WorkflowStep =>
+  ({ step_name, step_type, role: null, adapter, enabled: true, models: [], max_retries: retries, timeout_ms: wall * MINUTE, idle_timeout_ms: null });
+
+/** What each palette card adds, with the built-ins' own defaults. */
+const PALETTE: Readonly<Record<PaletteId, WorkflowStep>> = {
+  agent: modelStep('agent', 'agent', 'coder', 1, 30),
+  review: modelStep('review', 'review', 'reviewer', 1, 30),
+  repair: modelStep('repair', 'repair', 'coder', 2, 45),
+  check: adapterStep('test', 'command', 'project-check', 0, 20),
+  gate: adapterStep('human_gate', 'gate', 'owner-gate', 0, 1440),
+  merge: adapterStep('merge', 'merge', 'merge-queue', 3, 10),
+  release_gate: adapterStep('release_gate', 'gate', 'release-gate', 0, 1440),
+  publish: adapterStep('publish', 'command', 'release-publish', 1, 30),
+};
+
+const PALETTE_TITLE: Readonly<Record<PaletteId, string>> = {
+  agent: 'Agent', review: 'Review', repair: 'Repair', check: 'Test / Check', gate: 'Human gate', merge: 'Merge', release_gate: 'Release gate', publish: 'Publish',
+};
+
+const isPublish = (step: WorkflowStep): boolean => step.step_type === 'command' && step.adapter === 'release-publish';
+const ALREADY = 'This workflow already has one';
+
+const already = (steps: readonly WorkflowStep[], test: (step: WorkflowStep) => boolean): string | null => (steps.some(test) ? ALREADY : null);
+
+/** Whether each card can be added to a workflow: `hidden` for its kind, else why it is dimmed, else null. */
+const PALETTE_RULES: Readonly<Record<PaletteId, (workflow: WorkflowDefinition) => 'hidden' | string | null>> = {
+  agent: () => null,
+  review: () => null,
+  repair: ({ steps }) => already(steps, (step) => step.step_type === 'repair'),
+  check: () => null,
+  gate: ({ kind }) => (kind === 'release' ? 'Release workflows use the Release gate' : null),
+  merge: ({ kind, steps }) => (kind === 'release' ? 'hidden' : kind === 'thinking' ? 'Delivery only' : already(steps, (step) => step.step_type === 'merge')),
+  release_gate: ({ kind }) => (kind === 'release' ? null : 'hidden'),
+  publish: ({ kind, steps }) => (kind === 'release' ? already(steps, isPublish) : 'hidden'),
+};
+
+/** The palette cards a workflow's kind shows, each available or dimmed with its reason: the one rule the palette and the `+` menu share. */
+export function stepPalette(workflow: WorkflowDefinition): readonly { readonly id: PaletteId; readonly disabledReason: string | null }[] {
+  return (Object.keys(PALETTE) as PaletteId[]).flatMap((id) => {
+    const rule = PALETTE_RULES[id](workflow);
+    return rule === 'hidden' ? [] : [{ id, disabledReason: rule }];
+  });
+}
+
+// ── Edits of `steps` ────────────────────────────────────────────────────────────────────────────────────────────
+
+/** A title as a slug or step name: lowercase letters and digits joined by `_`, never empty. */
+export function slugify(title: string): string {
+  const slug = title.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  return slug === '' ? 'workflow' : slug;
+}
+
+/** `base`, or `base_2`, `base_3`… : the first not already a step's name. */
+function uniqueName(base: string, steps: readonly WorkflowStep[]): string {
+  const taken = new Set(steps.map((step) => step.step_name));
+  let name = base;
+  for (let n = 2; taken.has(name); n += 1) name = `${base}_${n}`;
+  return name;
+}
+
+/** Where a one-click add lands: before a trailing Merge or Publish, else at the end. */
+const defaultInsertAt = (steps: readonly WorkflowStep[]): number => {
+  const last = steps.at(-1);
+  return last !== undefined && (last.step_type === 'merge' || isPublish(last)) ? steps.length - 1 : steps.length;
+};
+
+/** `workflow` with a new `id` step at `at` (else where a one-click add lands), named uniquely. */
+export function insertWorkflowStep(workflow: WorkflowDefinition, id: PaletteId, at = defaultInsertAt(workflow.steps)): WorkflowDefinition {
+  const template = PALETTE[id];
+  const step = { ...template, step_name: uniqueName(template.step_name, workflow.steps) };
+  return { ...workflow, steps: [...workflow.steps.slice(0, at), step, ...workflow.steps.slice(at)] };
+}
+
+export function removeWorkflowStep(workflow: WorkflowDefinition, stepName: string): WorkflowDefinition {
+  return { ...workflow, steps: workflow.steps.filter((step) => step.step_name !== stepName) };
+}
+
+const mapStep = (workflow: WorkflowDefinition, stepName: string, edit: (step: WorkflowStep) => WorkflowStep): WorkflowDefinition =>
+  ({ ...workflow, steps: workflow.steps.map((step) => (step.step_name === stepName ? edit(step) : step)) });
+
+/** `workflow` with one step's model moved from rank `from` to rank `to` (0-based), the rest keeping their order. */
+export function reorderStepModels(workflow: WorkflowDefinition, stepName: string, from: number, to: number): WorkflowDefinition {
+  return mapStep(workflow, stepName, (step) => {
+    const moved = step.models[from];
+    if (moved === undefined || to < 0 || to >= step.models.length) return step;
+    const rest = step.models.filter((_, index) => index !== from);
+    return { ...step, models: [...rest.slice(0, to), moved, ...rest.slice(to)] };
+  });
+}
+
+/** A draft edit a quick fix makes. */
+type WorkflowEdit =
+  | { readonly type: 'enable'; readonly step: string }
+  | { readonly type: 'add'; readonly id: PaletteId; readonly at: number }
+  | { readonly type: 'move-to-end'; readonly step: string }
+  | { readonly type: 'on-failure'; readonly onFailure: FailurePolicy };
+
+export function applyWorkflowEdit(workflow: WorkflowDefinition, edit: WorkflowEdit): WorkflowDefinition {
+  switch (edit.type) {
+    case 'enable': return mapStep(workflow, edit.step, (step) => ({ ...step, enabled: true }));
+    case 'add': return insertWorkflowStep(workflow, edit.id, edit.at);
+    case 'on-failure': return { ...workflow, onFailure: edit.onFailure };
+    case 'move-to-end': {
+      const step = workflow.steps.find((each) => each.step_name === edit.step);
+      return step === undefined ? workflow : { ...workflow, steps: [...workflow.steps.filter((each) => each !== step), step] };
+    }
+  }
+}
+
+// ── Problems in plain English ───────────────────────────────────────────────────────────────────────────────────
+
+/** A button beside a notice: a draft edit, or opening the step whose field is wrong. */
+type QuickFix = { readonly label: string } & ({ readonly edit: WorkflowEdit } | { readonly openStep: string });
+
+interface WorkflowNotice {
+  readonly text: string;
+  readonly fixes: readonly QuickFix[];
+}
+
+/** `release_gate` as the owner reads it: `Release gate`. */
+const stepTitle = (name: string): string => {
+  const words = name.replace(/[_-]+/g, ' ').trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+const sentence = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? '' : '.'}`;
+
+const POLICY_TITLE: Readonly<Record<FailurePolicy, string>> = { repair_then_replan: 'Repair → Replan', repair_only: 'Repair only', pause_owner: 'Pause for owner' };
+
+/** Enable the first disabled step that passes `test`, else add `id` at `at` (else where a one-click add lands). */
+function enableOrAdd(workflow: WorkflowDefinition, test: (step: WorkflowStep) => boolean, id: PaletteId, at = defaultInsertAt(workflow.steps)): QuickFix {
+  const off = workflow.steps.find((step) => !step.enabled && test(step));
+  if (off !== undefined) return { label: `Enable ${stepTitle(off.step_name)}`, edit: { type: 'enable', step: off.step_name } };
+  return { label: `+ Add ${PALETTE_TITLE[id]} step`, edit: { type: 'add', id, at } };
+}
+
+const ofType = (type: WorkflowStep['step_type']) => (step: WorkflowStep) => step.step_type === type;
+const plain = (text: string): WorkflowNotice => ({ text, fixes: [] });
+
+/** Each whole-workflow problem string `workflowProblems()` writes, as a notice for this draft. */
+const WORKFLOW_NOTICES: Readonly<Record<string, (workflow: WorkflowDefinition) => WorkflowNotice>> = {
+  'a workflow needs at least one enabled step': (workflow) => ({ text: 'This workflow needs at least one active step before saving.', fixes: [enableOrAdd(workflow, () => true, 'agent')] }),
+  'a delivery workflow needs an enabled merge step': (workflow) => ({ text: 'Delivery workflows must end with an enabled Merge step.', fixes: [enableOrAdd(workflow, ofType('merge'), 'merge', workflow.steps.length)] }),
+  'the merge step must be the last step': (workflow) => ({
+    text: 'Merge must be the last step of a Delivery workflow.',
+    fixes: workflow.steps.filter(ofType('merge')).slice(0, 1).map((step) => ({ label: 'Move Merge to the end', edit: { type: 'move-to-end', step: step.step_name } })),
+  }),
+  'only a delivery workflow may replan': () => ({ text: 'Only Delivery workflows can hand a failure back to Lead to replan.', fixes: [{ label: 'Use Repair only', edit: { type: 'on-failure', onFailure: 'repair_only' } }] }),
+  'a release workflow needs exactly one enabled release-publish command step': (workflow) => ({
+    text: 'Release workflows need exactly one enabled Publish step.',
+    fixes: workflow.steps.some((step) => step.enabled && isPublish(step)) ? [] : [enableOrAdd(workflow, isPublish, 'publish', workflow.steps.length)],
+  }),
+  'an enabled release-gate step must come before the publish step': (workflow) => ({
+    text: 'An enabled Release gate must come before Publish.',
+    fixes: [{ label: '+ Add Release gate step', edit: { type: 'add', id: 'release_gate', at: Math.max(0, workflow.steps.findIndex(isPublish)) } }],
+  }),
+  'step names must be unique': () => plain('Every step needs its own name.'),
+  'a workflow has at most one repair step': () => plain('A workflow can have only one Repair step.'),
+  'needs a title': () => plain('This workflow needs a title.'),
+  'a delivery workflow builds in a worktree': () => plain('Delivery workflows build in a worktree.'),
+  'a delivery workflow must not publish or gate a release': () => plain('Delivery workflows can’t publish or gate a release.'),
+  'a thinking workflow never merges or publishes': () => plain('Thinking workflows never merge or publish.'),
+  'a release workflow runs on the main checkout, not a worktree': () => plain('Release workflows run on the main checkout, not a worktree.'),
+  'a release workflow never merges': () => plain('Release workflows never merge.'),
+};
+
+/** `onFailure X needs an enabled repair step`, as a notice with the fixes that clear it. */
+function repairNotice(workflow: WorkflowDefinition, policy: FailurePolicy): WorkflowNotice {
+  return {
+    text: `${POLICY_TITLE[policy]} requires an enabled Repair step.`,
+    fixes: [enableOrAdd(workflow, ofType('repair'), 'repair'), { label: 'Pause for owner instead', edit: { type: 'on-failure', onFailure: 'pause_owner' } }],
+  };
+}
+
+/** One step's field problem (the part after `name: `) in plain words. */
+const STEP_FIELDS: readonly (readonly [RegExp, (...groups: string[]) => string])[] = [
+  [/^max_retries /, () => 'Max retries must be a whole number, 0 or more'],
+  [/^timeout_ms /, () => 'Time limit must be a whole number of milliseconds above 0'],
+  [/^idle_timeout_ms /, () => 'Idle limit must be empty or a whole number of milliseconds above 0'],
+  [/^token_or_cost_cap /, () => 'Cap must be a number above 0'],
+  [/^needs a role$/, () => 'Choose the role this step runs as'],
+  [/^needs an adapter$/, () => 'Choose what this step runs'],
+  [/^models must not repeat$/, () => 'The same model is listed twice'],
+  [/^model (\d+): needs a model$/, (index) => `Model ${Number(index) + 1} needs a model`],
+  [/^model (\d+): (.*)$/, (index, rest) => `Model ${Number(index) + 1}: ${rest}`],
+];
+
+function stepNotice(stepName: string, problem: string): WorkflowNotice {
+  const match = STEP_FIELDS.map(([pattern, say]) => [pattern.exec(problem), say] as const).find(([found]) => found !== null);
+  const words = match === undefined ? problem : match[1](...(match[0] as RegExpExecArray).slice(1));
+  return { text: `Step "${stepTitle(stepName)}": ${sentence(words)}`, fixes: [{ label: 'Open step', openStep: stepName }] };
+}
+
+/** One raw problem as a notice: a whole-workflow one, a step's (by its `name: ` prefix), else in sentence case. */
+function noticeOf(workflow: WorkflowDefinition, problem: string): WorkflowNotice {
+  const whole = WORKFLOW_NOTICES[problem];
+  if (whole !== undefined) return whole(workflow);
+  const repair = /^onFailure (\w+) needs an enabled repair step$/.exec(problem)?.[1];
+  if (repair !== undefined && Object.hasOwn(POLICY_TITLE, repair)) return repairNotice(workflow, repair as FailurePolicy);
+  const step = workflow.steps.filter((each) => problem.startsWith(`${each.step_name}: `)).sort((a, b) => b.step_name.length - a.step_name.length)[0];
+  if (step !== undefined) return stepNotice(step.step_name, problem.slice(step.step_name.length + 2));
+  return plain(sentence(problem));
+}
+
+/** `workflowProblems(workflow)`'s raw strings as plain-English notices, each with the quick fixes that clear it. */
+export function formatWorkflowProblems(workflow: WorkflowDefinition, problems: readonly string[]): readonly WorkflowNotice[] {
+  return problems.map((problem) => noticeOf(workflow, problem));
+}

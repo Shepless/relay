@@ -1,0 +1,115 @@
+import { DEFAULT_WORKFLOW_TEMPLATES, FAILURE_POLICIES, workflowProblems, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
+import { expect, test } from 'vitest';
+import {
+  applyWorkflowEdit, formatWorkflowProblems, insertWorkflowStep, layoutWorkflow, removeWorkflowStep, reorderStepModels, slugify, stepPalette,
+} from './workflow-model';
+
+const TEMPLATES: readonly WorkflowDefinition[] = Object.values(DEFAULT_WORKFLOW_TEMPLATES);
+const SLOTS = [{ runner: 'claude', model: 'opus' }, { runner: 'codex', model: 'gpt-5.5' }, { runner: 'agy', model: 'gemini' }];
+const withModels = (workflow: WorkflowDefinition, count: number): WorkflowDefinition => ({
+  ...workflow,
+  steps: workflow.steps.map((step) => (step.role === null ? step : { ...step, models: SLOTS.slice(0, count) })),
+});
+const step = (workflow: WorkflowDefinition, name: string): WorkflowStep => workflow.steps.find((each) => each.step_name === name) as WorkflowStep;
+const FEATURE = DEFAULT_WORKFLOW_TEMPLATES.feature;
+
+test('every built-in, under every onFailure its kind allows and with 0 to 3 models a step, lays out with no two nodes overlapping and Repair below the spine', () => {
+  let layouts = 0;
+  for (const template of TEMPLATES) {
+    const policies = FAILURE_POLICIES.filter((policy) => template.kind === 'delivery' || policy !== 'repair_then_replan');
+    for (const onFailure of policies) {
+      for (const count of [0, 1, 3]) {
+        const { nodes } = layoutWorkflow(withModels({ ...template, onFailure }, count));
+        const overlaps = nodes.flatMap((a, i) =>
+          nodes.slice(i + 1).filter((b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height).map((b) => `${a.id} × ${b.id}`),
+        );
+        expect(overlaps, `${template.slug} / ${onFailure} / ${count} models`).toEqual([]);
+        const repair = nodes.find((node) => node.kind === 'step' && node.step === 'repair');
+        const spineBottom = Math.max(...nodes.filter((node) => node.step !== 'repair' && node.kind !== 'escalation').map((node) => node.y + node.height));
+        if (repair !== undefined) {
+          expect(repair.y).toBeGreaterThan(spineBottom);
+          expect(nodes.some((node) => node.kind === 'escalation')).toBe(true);
+        }
+        layouts += 1;
+      }
+    }
+  }
+  expect(layouts).toBe(10 * 2 * 3 + 4 * 1 * 3); // four delivery built-ins also take repair_then_replan
+  expect(layoutWorkflow(FEATURE)).toEqual(layoutWorkflow(FEATURE)); // deterministic
+});
+
+test('Repair hangs under the last check before it, and under pause_owner the fails edge goes to the owner instead', () => {
+  const { nodes, edges } = layoutWorkflow(FEATURE);
+  const at = (id: string) => nodes.find((node) => node.id === id);
+  expect(at('step:repair')?.x).toBe(at('step:test')?.x);
+  expect(edges.filter((edge) => edge.target === 'step:repair').map((edge) => [edge.source, edge.label])).toEqual([['step:test', 'fails'], ['step:review', 'changes needed']]);
+  const held = layoutWorkflow({ ...FEATURE, onFailure: 'pause_owner' });
+  expect(held.nodes.find((node) => node.id === 'step:repair')?.dashed).toBe(true);
+  expect(held.edges.filter((edge) => edge.kind === 'fails').map((edge) => [edge.source, edge.target])).toEqual([['step:test', 'escalation']]);
+});
+
+test('a Trigger-only workflow of every kind shows the + stub, and only a Delivery ending in Merge has none', () => {
+  for (const template of [FEATURE, DEFAULT_WORKFLOW_TEMPLATES.research, DEFAULT_WORKFLOW_TEMPLATES.release]) {
+    const { nodes, edges } = layoutWorkflow({ ...template, steps: [] });
+    expect(nodes.map((node) => node.kind)).toEqual(['trigger', 'add']);
+    expect(edges).toEqual([{ id: 'stub', kind: 'stub', source: 'trigger', target: 'add', insertAt: 0 }]);
+  }
+  expect(layoutWorkflow(FEATURE).nodes.some((node) => node.kind === 'add')).toBe(false);
+  expect(layoutWorkflow(DEFAULT_WORKFLOW_TEMPLATES.release).edges.find((edge) => edge.kind === 'stub')?.insertAt).toBe(5);
+});
+
+test('raw problems read as plain English, and each quick-fix edit clears the problem it is offered for', () => {
+  const broken: WorkflowDefinition[] = [
+    { ...FEATURE, steps: FEATURE.steps.map((each) => ({ ...each, enabled: false })) },
+    { ...FEATURE, steps: FEATURE.steps.filter((each) => each.step_type !== 'merge' && each.step_type !== 'repair') },
+    { ...FEATURE, steps: [...FEATURE.steps.slice(-1), ...FEATURE.steps.slice(0, -1)] },
+    { ...DEFAULT_WORKFLOW_TEMPLATES.research, onFailure: 'repair_then_replan' },
+    { ...DEFAULT_WORKFLOW_TEMPLATES.release, steps: DEFAULT_WORKFLOW_TEMPLATES.release.steps.filter((each) => each.step_type !== 'gate' && each.step_name !== 'publish') },
+  ];
+  for (const workflow of broken) {
+    const problems = workflowProblems(workflow);
+    const notices = formatWorkflowProblems(workflow, problems);
+    notices.forEach((notice, index) => {
+      expect(notice.text).not.toBe(problems[index]);
+      expect(notice.text).toMatch(/^[A-Z"].*[.]$/);
+      for (const fix of notice.fixes) {
+        if ('edit' in fix) expect(workflowProblems(applyWorkflowEdit(workflow, fix.edit)), `${fix.label} for ${problems[index]}`).not.toContain(problems[index]);
+      }
+    });
+  }
+  const [noEnabled] = formatWorkflowProblems(broken[0] as WorkflowDefinition, ['a workflow needs at least one enabled step']);
+  expect(noEnabled?.fixes.map((fix) => fix.label)).toEqual(['Enable Build']);
+  const replan = formatWorkflowProblems(broken[1] as WorkflowDefinition, workflowProblems(broken[1] as WorkflowDefinition));
+  expect(replan.map((notice) => [notice.text, notice.fixes.map((fix) => fix.label)])).toEqual([
+    ['Repair → Replan requires an enabled Repair step.', ['+ Add Repair step', 'Pause for owner instead']],
+    ['Delivery workflows must end with an enabled Merge step.', ['+ Add Merge step']],
+  ]);
+  const field = { ...FEATURE, steps: FEATURE.steps.map((each) => (each.step_name === 'human_gate' ? { ...each, max_retries: -1 } : each)) };
+  expect(formatWorkflowProblems(field, workflowProblems(field))).toEqual([
+    { text: 'Step "Human gate": Max retries must be a whole number, 0 or more.', fixes: [{ label: 'Open step', openStep: 'human_gate' }] },
+  ]);
+  expect(formatWorkflowProblems(FEATURE, ['something new went wrong'])).toEqual([{ text: 'Something new went wrong.', fixes: [] }]);
+});
+
+test('steps insert before a trailing Merge with a unique name, remove by name, and a step’s models reorder by rank', () => {
+  const added = insertWorkflowStep(FEATURE, 'review');
+  expect(added.steps.map((each) => each.step_name).slice(-2)).toEqual(['review_2', 'merge']);
+  expect(workflowProblems(added)).toEqual([]);
+  expect(insertWorkflowStep({ ...FEATURE, steps: [] }, 'agent', 0).steps.map((each) => each.step_name)).toEqual(['agent']);
+  expect(removeWorkflowStep(FEATURE, 'review').steps.map((each) => each.step_name)).not.toContain('review');
+  const stacked = withModels(FEATURE, 3);
+  expect(step(reorderStepModels(stacked, 'build', 2, 0), 'build').models.map((slot) => slot.model)).toEqual(['gemini', 'opus', 'gpt-5.5']);
+  expect(reorderStepModels(stacked, 'build', 0, 3)).toEqual(stacked); // out of range changes nothing
+});
+
+test('the palette follows the workflow’s kind and what it already holds', () => {
+  const palette = (workflow: WorkflowDefinition) => Object.fromEntries(stepPalette(workflow).map((item) => [item.id, item.disabledReason]));
+  expect(palette(FEATURE)).toEqual({ agent: null, review: null, repair: 'This workflow already has one', check: null, gate: null, merge: 'This workflow already has one' });
+  expect(palette(DEFAULT_WORKFLOW_TEMPLATES.research)).toMatchObject({ repair: null, merge: 'Delivery only' });
+  expect(palette(DEFAULT_WORKFLOW_TEMPLATES.release)).toEqual({
+    agent: null, review: null, repair: null, check: null, gate: 'Release workflows use the Release gate', release_gate: null, publish: 'This workflow already has one',
+  });
+  expect(slugify('  Security Audit (v2)! ')).toBe('security_audit_v2');
+  expect(slugify('Résumé Naïve')).toBe('resume_naive');
+  expect(slugify('—')).toBe('workflow');
+});
