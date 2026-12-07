@@ -1,0 +1,357 @@
+// The flat step-table workflow runner: one workflow row after another, each step type handled by an injected
+// adapter, every move committed with its runtime in one `BEGIN IMMEDIATE` so a restart resumes where it stopped.
+import type { DispatchId, ReviewVerdict, StepSlotConfig, Workflow, WorkflowStep } from '@relay-v3/contract';
+import type { SqlConnection } from '@relay-v3/storage';
+import { writeMove, type Hold, type HoldReason } from './fsm';
+import { onFailure, repairStep } from './policy';
+import { RuntimeStore, type Counters, type Decision, type DispatchEnd, type SliceRuntime } from './runtime';
+
+/** What a step adapter is given for one dispatch. */
+export interface StepContext {
+  readonly sliceId: string;
+  readonly runId: string;
+  readonly dispatchId: DispatchId;
+  readonly step: WorkflowStep;
+  readonly attempt: number;
+  /** Routes this step already ran on in this run, oldest first: pick the next one in the step's fallback list. */
+  readonly triedRoutes: readonly StepSlotConfig[];
+  readonly mergeQueueSeq: number | null;
+  /** The milestone's decisions, for a review step; empty for every other step. */
+  readonly decisions: readonly Decision[];
+  /** Aborted when the watchdog reaps the dispatch. */
+  readonly signal: AbortSignal;
+  /** A sign of life: call it on every runner stream delta or tool tick. */
+  heartbeat(): void;
+}
+
+/** How one dispatch ended. */
+export interface StepResult {
+  readonly outcome: 'succeeded' | 'failed';
+  readonly route?: StepSlotConfig;
+  /** A review step's verdict: only `approve` passes the step. */
+  readonly verdict?: ReviewVerdict;
+  /** The error, or a reviewer's summary. */
+  readonly summary?: string;
+  readonly findings?: readonly string[];
+  readonly usage?: { readonly inputTokens: number; readonly outputTokens: number; readonly costUsd: number };
+}
+
+export interface StepAdapter {
+  run(context: StepContext): Promise<StepResult>;
+}
+
+type DispatchedStepType = Exclude<WorkflowStep['step_type'], 'gate'>;
+
+/** One adapter per dispatched step type; a `gate` waits for the owner and dispatches nothing. */
+export type StepAdapters = Readonly<Record<DispatchedStepType, StepAdapter>>;
+
+export interface RunnerOptions {
+  readonly conn: SqlConnection;
+  readonly adapters: StepAdapters;
+  /** The `architecture` workflow's `design` step: the models the one replan runs on. Null: replan holds for the owner. */
+  readonly replanStep: WorkflowStep | null;
+  readonly now?: () => number;
+}
+
+/** Where a slice stands after one `advance`. */
+export type Advance =
+  | { readonly status: 'progressed' }
+  | { readonly status: 'waiting'; readonly until: number | null }
+  | { readonly status: 'held' }
+  | { readonly status: 'done' };
+
+/** The current step a replan runs as, so a restart mid-replan replans again rather than losing it. */
+const REPLAN = 'replan';
+const BACKOFF_BASE_MS = 30_000;
+const BACKOFF_MAX_MS = 15 * 60_000;
+
+const backoff = (retry: number): number => Math.min(BACKOFF_BASE_MS * 2 ** retry, BACKOFF_MAX_MS);
+
+/** The first enabled step after `after` (from the start when null) that runs on the happy path. */
+function nextStep(workflow: Workflow, after: string | null): WorkflowStep | undefined {
+  const from = after === null ? 0 : workflow.steps.findIndex((step) => step.step_name === after) + 1;
+  return workflow.steps.slice(from).find((step) => step.enabled && step.step_type !== 'repair');
+}
+
+/** Where the checks start again after a repair: the first enabled check or review. */
+function recheckStep(workflow: Workflow): WorkflowStep | undefined {
+  return workflow.steps.find((step) => step.enabled && (step.step_type === 'command' || step.step_type === 'review'));
+}
+
+const passed = (step: WorkflowStep, result: StepResult): boolean =>
+  result.outcome === 'succeeded' && (step.step_type !== 'review' || result.verdict === 'approve');
+
+function toEnd(result: StepResult): DispatchEnd {
+  const failed = result.outcome === 'failed';
+  return {
+    outcome: result.outcome,
+    route: result.route ?? null,
+    verdict: result.verdict ?? null,
+    error: failed ? result.summary ?? 'Step failed' : null,
+    inputTokens: result.usage?.inputTokens ?? 0,
+    outputTokens: result.usage?.outputTokens ?? 0,
+    costUsd: result.usage?.costUsd ?? 0,
+  };
+}
+
+/** Runs workflows over slices. Holds nothing a restart needs: only the abort handles of dispatches in flight. */
+export class WorkflowRunner {
+  private readonly conn: SqlConnection;
+  private readonly store: RuntimeStore;
+  private readonly now: () => number;
+  private readonly inflight = new Map<string, AbortController>();
+  /** Slices with a dispatch awaiting its adapter: a second `advance` waits rather than dispatching the step twice. */
+  private readonly busy = new Set<string>();
+
+  constructor(private readonly options: RunnerOptions) {
+    this.conn = options.conn;
+    this.store = new RuntimeStore(options.conn);
+    this.now = options.now ?? Date.now;
+  }
+
+  /** Starts a queued slice on `workflow`: opens its run on a snapshot of the workflow and makes it active. */
+  start(sliceId: string, workflow: Workflow): void {
+    const first = nextStep(workflow, null);
+    if (!first) throw new Error(`Workflow ${workflow.slug} has no enabled step to run`);
+    const at = this.now();
+    this.conn.transaction(() => {
+      const runId = this.store.openRun(sliceId, workflow, at);
+      writeMove(this.conn, { sliceId, event: 'start', from: 'queued', to: 'active', step: first.step_name, runId, at, data: { workflow: workflow.slug } });
+    });
+  }
+
+  /** Advances the slice until it waits, is held or is done. */
+  async run(sliceId: string): Promise<Advance> {
+    for (;;) {
+      const result = await this.advance(sliceId);
+      if (result.status !== 'progressed') return result;
+    }
+  }
+
+  /** Runs at most one dispatch of the slice's current step and settles what follows from it. */
+  async advance(sliceId: string): Promise<Advance> {
+    if (this.busy.has(sliceId)) return { status: 'waiting', until: null };
+    const loaded = this.load(sliceId);
+    const blocked = this.blocked(loaded);
+    if (blocked) return blocked;
+    const step = this.currentStep(loaded);
+    if (step.step_type === 'gate') return this.enterGate(loaded);
+    const rt = step.step_type === 'merge' ? this.mergeTurn(loaded) : loaded;
+    if (!rt) return { status: 'waiting', until: null };
+    const breach = this.budgetBreach(rt, step);
+    if (breach) return this.hold(rt, breach);
+    await this.dispatch(rt, step);
+    return { status: 'progressed' };
+  }
+
+  /** The owner's answer at a gate: approve moves on (or completes); refuse holds the slice for the owner. */
+  resolveGate(sliceId: string, approve: boolean, note?: string): void {
+    const rt = this.load(sliceId);
+    if (rt.state !== 'awaiting_gate') throw new Error(`Slice ${sliceId} is not waiting at a gate`);
+    const at = this.now();
+    this.conn.transaction(() => {
+      if (approve) this.moveOn(rt, { ...rt, retryCount: 0 }, rt.currentStep, at);
+      else writeMove(this.conn, { sliceId, event: 'gate_refused', runId: rt.runId, at, hold: ownerHold({ code: 'owner_requested', message: note ?? 'The gate was refused' }) });
+    });
+  }
+
+  /** Aborts a dispatch in flight (the watchdog reaped it); its step settles as a failure. */
+  abort(dispatchId: string, reason: string): void {
+    this.inflight.get(dispatchId)?.abort(new Error(reason));
+  }
+
+  private load(sliceId: string): SliceRuntime {
+    const rt = this.store.load(sliceId);
+    if (!rt) throw new Error(`Slice ${sliceId} has not been started`);
+    return rt;
+  }
+
+  private blocked(rt: SliceRuntime): Advance | null {
+    if (rt.state === 'completed' || rt.state === 'released') return { status: 'done' };
+    if (rt.holdKind !== null && rt.holdKind !== 'retrying') return { status: 'held' };
+    if (rt.state !== 'active') return { status: 'waiting', until: null };
+    if (rt.nextRetryAt !== null && this.now() < rt.nextRetryAt) return { status: 'waiting', until: rt.nextRetryAt };
+    return null;
+  }
+
+  private currentStep(rt: SliceRuntime): WorkflowStep {
+    const step = rt.workflow.steps.find((candidate) => candidate.step_name === rt.currentStep);
+    if (step) return step;
+    if (rt.currentStep === REPLAN && this.options.replanStep) return { ...this.options.replanStep, step_name: REPLAN, step_type: 'agent' };
+    throw new Error(`Slice ${rt.sliceId} is on step ${String(rt.currentStep)}, which its workflow does not have`);
+  }
+
+  private enterGate(rt: SliceRuntime): Advance {
+    const at = this.now();
+    this.conn.transaction(() => writeMove(this.conn, { sliceId: rt.sliceId, event: 'gate', to: 'awaiting_gate', runId: rt.runId, at }));
+    return { status: 'waiting', until: null };
+  }
+
+  /** Takes a merge queue position on first reaching the merge step; the slice holding it when it is its turn, else null. */
+  private mergeTurn(rt: SliceRuntime): SliceRuntime | null {
+    return this.conn.transaction(() => {
+      let queued = rt;
+      if (rt.mergeQueueSeq === null) {
+        queued = { ...rt, mergeQueueSeq: this.store.nextMergeSeq() };
+        this.store.saveCounters(rt.sliceId, queued, this.now());
+      }
+      return this.store.mergeHead() === queued.mergeQueueSeq ? queued : null;
+    });
+  }
+
+  /** The hold for a step whose spend has reached its cap, or null while it is under (or has no cap). */
+  private budgetBreach(rt: SliceRuntime, step: WorkflowStep): HoldReason | null {
+    const cap = step.token_or_cost_cap;
+    if (cap === undefined) return null;
+    const spend = this.store.spent(rt.runId, step.step_name);
+    // A runner that reports cost is capped in dollars; one that reports only tokens, in tokens.
+    const used = spend.costUsd > 0 ? spend.costUsd : spend.tokens;
+    if (used < cap) return null;
+    return { code: 'escalation_exhausted', stepName: step.step_name, attempts: spend.dispatches, lastError: `Budget cap ${cap} reached: spent ${used}` };
+  }
+
+  private hold(rt: SliceRuntime, reason: HoldReason): Advance {
+    const at = this.now();
+    this.conn.transaction(() => {
+      writeMove(this.conn, { sliceId: rt.sliceId, event: 'hold', runId: rt.runId, at, hold: ownerHold(reason) });
+      this.store.saveCounters(rt.sliceId, { ...rt, mergeQueueSeq: null, nextRetryAt: null }, at);
+    });
+    return { status: 'held' };
+  }
+
+  private async dispatch(rt: SliceRuntime, step: WorkflowStep): Promise<void> {
+    const at = this.now();
+    const { id, attempt } = this.conn.transaction(() => {
+      const opened = this.store.openDispatch(rt.runId, step, at);
+      writeMove(this.conn, { sliceId: rt.sliceId, event: 'dispatch', runId: rt.runId, dispatchId: opened.id, at, data: { step: step.step_name, attempt: opened.attempt } });
+      if (rt.nextRetryAt !== null) this.store.saveCounters(rt.sliceId, { ...rt, nextRetryAt: null }, at);
+      return opened;
+    });
+    this.busy.add(rt.sliceId);
+    try {
+      const result = await this.execute(rt, step, id, attempt);
+      // Settles on the runtime as stored now, not as it was before the await.
+      this.conn.transaction(() => this.settle(this.load(rt.sliceId), step, id, attempt, result));
+    } finally {
+      this.busy.delete(rt.sliceId);
+    }
+  }
+
+  private async execute(rt: SliceRuntime, step: WorkflowStep, dispatchId: DispatchId, attempt: number): Promise<StepResult> {
+    const controller = new AbortController();
+    this.inflight.set(dispatchId, controller);
+    const adapter = this.options.adapters[step.step_type as DispatchedStepType];
+    const aborted = new Promise<never>((_, reject) => {
+      controller.signal.addEventListener('abort', () => reject(controller.signal.reason as Error), { once: true });
+    });
+    try {
+      return await Promise.race([adapter.run({
+        sliceId: rt.sliceId, runId: rt.runId, dispatchId, step, attempt,
+        triedRoutes: rt.triedRoutes.filter((tried) => tried.step === step.step_name).map((tried) => tried.route),
+        mergeQueueSeq: rt.mergeQueueSeq,
+        decisions: step.step_type === 'review' ? this.store.decisions(rt.milestoneId) : [],
+        signal: controller.signal,
+        heartbeat: () => this.store.heartbeat(dispatchId, this.now()),
+      }), aborted]);
+    } catch (error) {
+      return { outcome: 'failed', summary: error instanceof Error ? error.message : String(error) };
+    } finally {
+      this.inflight.delete(dispatchId);
+    }
+  }
+
+  /** Records the dispatch and moves the slice on, retries, repairs, replans or holds it. Inside a transaction. */
+  private settle(rt: SliceRuntime, step: WorkflowStep, dispatchId: DispatchId, attempt: number, result: StepResult): void {
+    const at = this.now();
+    const end = toEnd(result);
+    const recorded = this.store.finishDispatch(dispatchId, end, at);
+    const triedRoutes = end.route ? [...rt.triedRoutes, { step: step.step_name, route: end.route }] : rt.triedRoutes;
+    const replanDispatchId = step.step_name === REPLAN ? dispatchId : rt.replanDispatchId;
+    const counters: Counters = { ...rt, triedRoutes, replanDispatchId };
+    if (recorded && passed(step, result)) {
+      this.pass(rt, step, counters, at);
+      return;
+    }
+    // A failed dispatch carries its error; a review that ran but did not approve carries the reviewer's summary.
+    const said = end.error ?? result.summary ?? `Review: ${String(end.verdict)}`;
+    const error = recorded ? said : this.store.dispatchError(dispatchId) ?? 'Step ended elsewhere';
+    this.fail(rt, step, { ...counters, failureCount: rt.failureCount + 1 }, { dispatchId, attempt, error, verdict: recorded ? end.verdict : null, findings: result.findings ?? [] }, at);
+  }
+
+  private pass(rt: SliceRuntime, step: WorkflowStep, counters: Counters, at: number): void {
+    if (step.step_name === REPLAN) {
+      this.restartAfterReplan(rt, counters, at);
+      return;
+    }
+    const settled = { ...counters, retryCount: 0, mergeQueueSeq: step.step_type === 'merge' ? null : counters.mergeQueueSeq };
+    if (step.step_type === 'repair') {
+      const recheck = recheckStep(rt.workflow);
+      this.moveTo(rt, settled, recheck?.step_name ?? null, at);
+      return;
+    }
+    this.moveOn(rt, settled, step.step_name, at);
+  }
+
+  /** Moves to the step after `after`, or completes the slice when there is none. */
+  private moveOn(rt: SliceRuntime, counters: Counters, after: string | null, at: number): void {
+    this.moveTo(rt, counters, nextStep(rt.workflow, after)?.step_name ?? null, at);
+  }
+
+  /** Moves to `stepName` (back to active from a gate), or completes the slice when it is null. */
+  private moveTo(rt: SliceRuntime, counters: Counters, stepName: string | null, at: number): void {
+    this.store.saveCounters(rt.sliceId, counters, at);
+    if (stepName === null) {
+      this.store.endRun(rt.runId, 'completed', at);
+      writeMove(this.conn, { sliceId: rt.sliceId, event: 'complete', to: 'completed', step: null, runId: rt.runId, at });
+      return;
+    }
+    writeMove(this.conn, { sliceId: rt.sliceId, event: 'step', to: 'active', step: stepName, runId: rt.runId, at });
+  }
+
+  /** After the one replan: a fresh run on the same workflow snapshot, from its first step; counters carry over. */
+  private restartAfterReplan(rt: SliceRuntime, counters: Counters, at: number): void {
+    this.store.saveCounters(rt.sliceId, counters, at);
+    this.store.endRun(rt.runId, 'replanned', at);
+    const runId = this.store.openRun(rt.sliceId, rt.workflow, at);
+    const first = nextStep(rt.workflow, null);
+    writeMove(this.conn, { sliceId: rt.sliceId, event: 'replanned', step: first?.step_name ?? null, runId, at });
+  }
+
+  private fail(
+    rt: SliceRuntime, step: WorkflowStep, counters: Counters,
+    failure: { dispatchId: DispatchId; attempt: number; error: string; verdict: ReviewVerdict | null; findings: readonly string[] },
+    at: number,
+  ): void {
+    const repair = repairStep(rt.workflow);
+    const proposed = onFailure({
+      workflow: rt.workflow, step, ...failure,
+      retriesUsed: rt.retryCount,
+      repairsUsed: repair ? this.store.repairs(rt.runId, repair.step_name) : 0,
+      // With no replan step configured there is nothing to replan on: the owner decides instead.
+      replanUsed: counters.replanDispatchId !== null || this.options.replanStep === null,
+    });
+    // A step over its budget is not tried again by any route: the owner decides at once, with no backoff first.
+    const breach = proposed.kind === 'owner' ? null : this.budgetBreach(rt, step);
+    const action = breach ? { kind: 'owner' as const, reason: breach } : proposed;
+    const base = { sliceId: rt.sliceId, runId: rt.runId, dispatchId: failure.dispatchId, at };
+    switch (action.kind) {
+      case 'retry': {
+        const retrying = { ...counters, retryCount: rt.retryCount + 1, lastRetryAt: at, nextRetryAt: at + backoff(rt.retryCount) };
+        this.store.saveCounters(rt.sliceId, retrying, at);
+        writeMove(this.conn, { ...base, event: 'retry_scheduled', hold: { kind: 'retrying', reason: null }, data: { until: retrying.nextRetryAt } });
+        return;
+      }
+      case 'repair':
+      case 'replan':
+        if (action.kind === 'repair') this.store.markRequiredRepair(failure.dispatchId);
+        this.store.saveCounters(rt.sliceId, { ...counters, retryCount: 0 }, at);
+        writeMove(this.conn, { ...base, event: action.kind, step: action.kind === 'repair' ? action.step.step_name : REPLAN });
+        return;
+      case 'owner':
+        this.store.saveCounters(rt.sliceId, { ...counters, mergeQueueSeq: null, nextRetryAt: null }, at);
+        writeMove(this.conn, { ...base, event: 'hold', hold: ownerHold(action.reason) });
+    }
+  }
+}
+
+const ownerHold = (reason: HoldReason): Hold => ({ kind: 'owner', reason });

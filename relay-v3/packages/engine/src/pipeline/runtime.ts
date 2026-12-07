@@ -1,0 +1,249 @@
+// What the pipeline needs after a crash, read and written in `project.db`: the slice's `pipeline_runtime` row, its
+// run (with the workflow snapshot it started on) and its step dispatches. Every write here runs inside the caller's
+// `BEGIN IMMEDIATE`, beside the lifecycle move it belongs to; nothing the runner needs lives only in memory.
+import { isId, type DispatchId, type HoldKind, type LifecycleState, type ReviewVerdict, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { EfficiencyStore, type SqlConnection } from '@relay-v3/storage';
+import { randomUUID } from 'node:crypto';
+
+/** A route a step was dispatched on, kept so a retry or repair moves on to the next model in its fallback list. */
+interface TriedRoute {
+  readonly step: string;
+  readonly route: StepSlotConfig;
+}
+
+/** The durable counters of one slice in flight. */
+export interface Counters {
+  /** Retries used on the current step; back to 0 when the step changes. */
+  readonly retryCount: number;
+  /** Every failed dispatch of the slice, across runs. */
+  readonly failureCount: number;
+  readonly lastRetryAt: number | null;
+  /** While a retry backs off: when it may be dispatched. */
+  readonly nextRetryAt: number | null;
+  readonly triedRoutes: readonly TriedRoute[];
+  /** The one replan, once it has run. */
+  readonly replanDispatchId: string | null;
+  /** The slice's place in the merge queue, from reaching its merge step until it merges. */
+  readonly mergeQueueSeq: number | null;
+}
+
+/** One slice in flight: its lifecycle row, its counters and the workflow snapshot its run started on. */
+export interface SliceRuntime extends Counters {
+  readonly sliceId: string;
+  readonly milestoneId: string;
+  readonly state: LifecycleState;
+  readonly currentStep: string | null;
+  readonly holdKind: HoldKind | null;
+  readonly runId: string;
+  readonly workflow: Workflow;
+}
+
+/** What a finished dispatch ran on and spent. */
+export interface DispatchEnd {
+  readonly outcome: 'succeeded' | 'failed';
+  readonly route: StepSlotConfig | null;
+  readonly verdict: ReviewVerdict | null;
+  readonly error: string | null;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly costUsd: number;
+}
+
+/** What a step has spent across its dispatches in a run: the budget a cap is checked against. */
+export interface Spend {
+  readonly dispatches: number;
+  readonly tokens: number;
+  readonly costUsd: number;
+}
+
+/** One milestone decision, as a reviewer is shown it. */
+export interface Decision {
+  readonly n: number;
+  readonly sentence: string;
+  readonly reason: string;
+}
+
+/** The deadlines a dispatch carries in `config_json`, so the watchdog judges it without its workflow. */
+export interface DispatchDeadlines {
+  readonly timeoutMs: number;
+  readonly idleTimeoutMs: number | null;
+}
+
+const SELECT_RUNTIME = `SELECT s.id AS sliceId, s.milestone_id AS milestoneId, s.state, s.current_step AS currentStep,
+    s.hold_kind AS holdKind, p.run_id AS runId, p.retry_count AS retryCount, p.failure_count AS failureCount,
+    p.last_retry_at AS lastRetryAt, p.next_retry_at AS nextRetryAt, p.tried_routes_json AS triedRoutes,
+    p.replan_dispatch_id AS replanDispatchId, p.merge_queue_seq AS mergeQueueSeq, r.pipeline_json AS workflow
+  FROM slices AS s JOIN pipeline_runtime AS p ON p.slice_id = s.id JOIN runs AS r ON r.id = p.run_id
+  WHERE s.id = ?`;
+
+const INSERT_RUN = `INSERT INTO runs (id, slice_id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind,
+    slice_kind, created_at, updated_at)
+  SELECT ?, id, title, ?, 'active', ?, ?, ?, slice_kind, ?, ? FROM slices WHERE id = ?`;
+
+/** A new run keeps the slice's failure count and its replan; everything scoped to a run starts over. */
+const UPSERT_RUNTIME = `INSERT INTO pipeline_runtime (slice_id, run_id, updated_at) VALUES (?, ?, ?)
+  ON CONFLICT (slice_id) DO UPDATE SET run_id = excluded.run_id, retry_count = 0, tried_routes_json = '[]',
+    last_retry_at = NULL, next_retry_at = NULL, merge_queue_seq = NULL, updated_at = excluded.updated_at`;
+
+const UPDATE_COUNTERS = `UPDATE pipeline_runtime SET retry_count = ?, failure_count = ?, last_retry_at = ?, next_retry_at = ?,
+    tried_routes_json = ?, replan_dispatch_id = ?, merge_queue_seq = ?, updated_at = ?
+  WHERE slice_id = ?`;
+
+const END_RUN = 'UPDATE runs SET state = ?, updated_at = ?, ended_at = ? WHERE id = ?';
+
+const NEXT_ATTEMPT = 'SELECT coalesce(max(attempt), 0) + 1 AS n FROM step_dispatches WHERE run_id = ? AND step_name = ?';
+
+const INSERT_DISPATCH = `INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, state, config_json,
+    workflow_id, workflow_slug, workflow_kind, slice_kind, created_at, updated_at)
+  SELECT ?, id, ?, ?, ?, ?, 'running', ?, workflow_id, workflow_slug, workflow_kind, slice_kind, ?, ? FROM runs WHERE id = ?`;
+
+const FINISH_DISPATCH = `UPDATE step_dispatches SET state = 'ended', outcome = ?, runner_kind = ?, model_id = ?, effort = ?,
+    speed = ?, verdict = ?, last_error = ?, input_tokens = ?, output_tokens = ?, cost_usd = ?, updated_at = ?, ended_at = ?
+  WHERE id = ? AND ended_at IS NULL`;
+
+const END_DISPATCHES = `UPDATE step_dispatches SET state = 'ended', outcome = ?, last_error = ?, updated_at = ?, ended_at = ?
+  WHERE id IN (SELECT value FROM json_each(?)) AND ended_at IS NULL`;
+
+const MARK_REPAIR = 'UPDATE step_dispatches SET required_repair = 1 WHERE id = ?';
+
+const HEARTBEAT = 'UPDATE step_dispatches SET last_heartbeat_at = ? WHERE id = ? AND ended_at IS NULL';
+
+const DISPATCH_ERROR = 'SELECT last_error AS error FROM step_dispatches WHERE id = ?';
+
+const DEADLINES = `SELECT id, config_json AS config FROM step_dispatches WHERE id IN (SELECT value FROM json_each(?))`;
+
+const SPENT = `SELECT count(*) AS dispatches, total(input_tokens + output_tokens) AS tokens, total(cost_usd) AS costUsd
+  FROM step_dispatches WHERE run_id = ? AND step_name = ?`;
+
+/** Repairs that ran in this run; one interrupted by a restart is not counted against the repair budget. */
+const REPAIRS = `SELECT count(*) AS n FROM step_dispatches
+  WHERE run_id = ? AND step_name = ? AND ended_at IS NOT NULL AND outcome IS NOT 'interrupted'`;
+
+const NEXT_MERGE_SEQ = 'SELECT coalesce(max(merge_queue_seq), 0) + 1 AS n FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL';
+const MERGE_HEAD = 'SELECT min(merge_queue_seq) AS n FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL';
+
+const DECISIONS = 'SELECT n, sentence, reason FROM decisions WHERE milestone_id = ? ORDER BY n';
+
+const ACTIVE_SLICES = "SELECT id FROM slices WHERE state = 'active' ORDER BY updated_at";
+
+/** Reads and writes one `project.db`'s pipeline runtime; each method is one indexed statement. */
+export class RuntimeStore {
+  constructor(private readonly conn: SqlConnection) {}
+
+  /** The slice in flight, or undefined when it has never been started. */
+  load(sliceId: string): SliceRuntime | undefined {
+    const row = this.conn.prepare(SELECT_RUNTIME).get(sliceId) as
+      (Omit<SliceRuntime, 'triedRoutes' | 'workflow'> & { triedRoutes: string; workflow: string }) | undefined;
+    if (!row) return undefined;
+    return { ...row, triedRoutes: JSON.parse(row.triedRoutes) as TriedRoute[], workflow: JSON.parse(row.workflow) as Workflow };
+  }
+
+  /** Starts a run of `workflow` for the slice, snapshotting the workflow into `runs.pipeline_json`; returns its id. */
+  openRun(sliceId: string, workflow: Workflow, at: number): string {
+    const runId = randomUUID();
+    this.conn.prepare(INSERT_RUN).run(runId, JSON.stringify(workflow), workflow.id, workflow.slug, workflow.kind, at, at, sliceId);
+    this.conn.prepare(UPSERT_RUNTIME).run(sliceId, runId, at);
+    this.conn.changed('runs', runId);
+    return runId;
+  }
+
+  endRun(runId: string, state: 'completed' | 'replanned', at: number): void {
+    this.conn.prepare(END_RUN).run(state, at, at, runId);
+  }
+
+  saveCounters(sliceId: string, counters: Counters, at: number): void {
+    const c = counters;
+    this.conn.prepare(UPDATE_COUNTERS).run(
+      c.retryCount, c.failureCount, c.lastRetryAt, c.nextRetryAt, JSON.stringify(c.triedRoutes),
+      c.replanDispatchId, c.mergeQueueSeq, at, sliceId,
+    );
+  }
+
+  /** Opens the next attempt of `step` in the run; returns its id and attempt number. */
+  openDispatch(runId: string, step: WorkflowStep, at: number): { id: DispatchId; attempt: number } {
+    const id = randomUUID();
+    if (!isId('dispatch', id)) throw new Error(`randomUUID gave a non-canonical id ${id}`);
+    const { n: attempt } = this.conn.prepare(NEXT_ATTEMPT).get(runId, step.step_name) as { n: number };
+    const deadlines: DispatchDeadlines = { timeoutMs: step.timeout_ms, idleTimeoutMs: step.idle_timeout_ms };
+    this.conn.prepare(INSERT_DISPATCH).run(
+      id, step.step_name, step.step_type, step.role, attempt, JSON.stringify(deadlines), at, at, runId,
+    );
+    this.conn.changed('step_dispatches', id);
+    return { id, attempt };
+  }
+
+  /** Records how a dispatch ended. False when it had already ended (the watchdog reaped it first). */
+  finishDispatch(id: string, end: DispatchEnd, at: number): boolean {
+    const r = end.route;
+    const { changes } = this.conn.prepare(FINISH_DISPATCH).run(
+      end.outcome, r?.runner ?? null, r?.model ?? null, r?.effort ?? null, r?.speed ?? null, end.verdict, end.error,
+      end.inputTokens, end.outputTokens, end.costUsd, at, at, id,
+    );
+    return changes > 0;
+  }
+
+  /** Ends every still-running dispatch among `ids` with `outcome`; returns how many it ended. */
+  endDispatches(ids: readonly string[], outcome: 'interrupted' | 'timed_out', error: string, at: number): number {
+    if (ids.length === 0) return 0;
+    return Number(this.conn.prepare(END_DISPATCHES).run(outcome, error, at, at, JSON.stringify(ids)).changes);
+  }
+
+  markRequiredRepair(dispatchId: string): void {
+    this.conn.prepare(MARK_REPAIR).run(dispatchId);
+  }
+
+  /** A running dispatch's sign of life, which keeps the idle watchdog off it. */
+  heartbeat(dispatchId: string, at: number): void {
+    this.conn.prepare(HEARTBEAT).run(at, dispatchId);
+  }
+
+  dispatchError(id: string): string | null {
+    return (this.conn.prepare(DISPATCH_ERROR).get(id) as { error: string | null } | undefined)?.error ?? null;
+  }
+
+  /** The deadlines of each of `ids`, keyed by dispatch id, in one query. */
+  deadlines(ids: readonly string[]): Map<string, DispatchDeadlines> {
+    const rows = this.conn.prepare(DEADLINES).all(JSON.stringify(ids)) as { id: string; config: string }[];
+    return new Map(rows.map((row) => [row.id, JSON.parse(row.config) as DispatchDeadlines]));
+  }
+
+  spent(runId: string, stepName: string): Spend {
+    return this.conn.prepare(SPENT).get(runId, stepName) as unknown as Spend;
+  }
+
+  repairs(runId: string, stepName: string): number {
+    return (this.conn.prepare(REPAIRS).get(runId, stepName) as { n: number }).n;
+  }
+
+  nextMergeSeq(): number {
+    return (this.conn.prepare(NEXT_MERGE_SEQ).get() as { n: number }).n;
+  }
+
+  /** The merge queue position allowed to merge now, or null when the queue is empty. */
+  mergeHead(): number | null {
+    return (this.conn.prepare(MERGE_HEAD).get() as { n: number | null }).n;
+  }
+
+  /** The milestone's decisions, in order: the packet a reviewer checks the change against. */
+  decisions(milestoneId: string): Decision[] {
+    return this.conn.prepare(DECISIONS).all(milestoneId) as unknown as Decision[];
+  }
+
+  /** Slices being built, oldest move first: what a restarted engine resumes. */
+  activeSlices(): string[] {
+    return (this.conn.prepare(ACTIVE_SLICES).all() as { id: string }[]).map((row) => row.id);
+  }
+}
+
+/**
+ * Crash-restart reconciliation, run once when the engine starts at `at`: every dispatch still running had its process
+ * die with the old engine (whatever its timestamps say, so a clock stepped back across the restart misses none), so it ends as `interrupted` (not a failure: no counter moves, the step runs again as its
+ * next attempt). Backoffs, tried routes, counters and merge positions are already in `pipeline_runtime`. Returns the
+ * slices to resume.
+ */
+export function reconcileAfterRestart(conn: SqlConnection, at: number): string[] {
+  const store = new RuntimeStore(conn);
+  const orphans = new EfficiencyStore(conn).findStaleDispatches(Number.MAX_SAFE_INTEGER).map((dispatch) => dispatch.id);
+  conn.transaction(() => store.endDispatches(orphans, 'interrupted', 'The engine restarted while this step ran', at));
+  return store.activeSlices();
+}

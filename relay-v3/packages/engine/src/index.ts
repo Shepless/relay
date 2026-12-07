@@ -9,3 +9,7 @@ export function parseEngineArgs(argv: readonly string[]): EngineArgs {
   if (!projectDir || projectDir.startsWith('--')) throw new Error('relay-engine needs --project-dir <folder>');
   return { projectDir };
 }
+
+export { WorkflowRunner, type Advance, type StepAdapters, type StepContext, type StepResult } from './pipeline/runner';
+export { reconcileAfterRestart } from './pipeline/runtime';
+export { sweepStaleDispatches } from './pipeline/watchdog';
