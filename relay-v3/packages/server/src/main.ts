@@ -21,7 +21,9 @@ import { spaFallback, spaRoutes } from './http/spa';
 import { uploadRoutes } from './http/uploads';
 import { guardedHandler, guardedUpgrade } from './index';
 import { PreviewManager } from './previews/manager';
+import { gitWorktrees } from './previews/targets';
 import { WebComposeAdapter } from './previews/web-compose';
+import { WebProcessAdapter } from './previews/web-process';
 import { EngineSupervisor } from './supervisor/supervisor';
 import { Multiplexer } from './ws/multiplexer';
 import { acceptWebSocket } from './ws/socket';
@@ -106,13 +108,21 @@ function watchEngine(projectId: string, child: ChildProcess): void {
   child.on('exit', () => mux.engineStopped(projectId));
 }
 
-/** Previews run in Compose by the `relay-updater` sidecar, on `<project>.preview.<RELAY_PREVIEW_DOMAIN>` or at `/preview/<project>/`. */
+/**
+ * Previews run in Compose by the `relay-updater` sidecar (the default) or as a plain local web process, on any of the
+ * project's branches/worktrees, served on `<project>.preview.<RELAY_PREVIEW_DOMAIN>` or at `/preview/<project>/`.
+ */
+const webProcesses = new WebProcessAdapter();
 const previews = new PreviewManager({
   store,
-  adapter: new WebComposeAdapter({
-    baseUrl: process.env['RELAY_UPDATER_URL'] ?? 'http://127.0.0.1:4179',
-    token: process.env['RELAY_UPDATER_TOKEN'] ?? '',
-  }),
+  adapters: [
+    new WebComposeAdapter({
+      baseUrl: process.env['RELAY_UPDATER_URL'] ?? 'http://127.0.0.1:4179',
+      token: process.env['RELAY_UPDATER_TOKEN'] ?? '',
+    }),
+    webProcesses,
+  ],
+  targets: gitWorktrees,
   domain: process.env['RELAY_PREVIEW_DOMAIN']?.trim() || null,
   idleMs: positiveOr(Number(process.env['RELAY_PREVIEW_IDLE_MS']), 30 * 60_000),
   now: Date.now,
@@ -164,7 +174,7 @@ const stop = async (): Promise<void> => {
   stopping = true;
   clearInterval(previewSweep);
   server.close();
-  await supervisor.shutdown();
+  await Promise.all([supervisor.shutdown(), webProcesses.stopAll()]);
   conn.db.close();
   process.exit(0);
 };

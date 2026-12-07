@@ -13,6 +13,7 @@ export type { ActiveEngines } from './control/engines';
 export { EngineSupervisor } from './supervisor/supervisor';
 export { PreviewManager } from './previews/manager';
 export { WebComposeAdapter } from './previews/web-compose';
+export { WebProcessAdapter } from './previews/web-process';
 export type { EngineChild } from './supervisor/ipc-bridge';
 
 interface Health {

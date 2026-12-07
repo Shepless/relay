@@ -72,7 +72,13 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
   },
   { name: 'chat.transcript', input: { sessionId: SESSION, limit: 50 }, output: { turns: [{ id: 1, author: 'owner', text: 'hi', at: 2 }], more: false }, bad: { sessionId: SESSION, limit: 0 }, badPath: '$.limit' },
   { name: 'git.changes', input: { of: 'stash', stash: 'stash@{0}' }, output: { files: [{ path: 'a.ts', status: 'added', additions: 3, deletions: 0 }], patch: null }, bad: { of: 'stash', stash: '' }, badPath: '$.stash' },
-  { name: 'preview.control', input: { action: 'restartService', service: 'db' }, output: { ok: true }, bad: { action: 'restartService' }, badPath: '$.service' },
+  {
+    name: 'preview.control',
+    input: { action: 'start', adapter: 'web-process', target: { branch: 'feat', path: '/w/p-feat' } },
+    output: { ok: true },
+    bad: { action: 'pin' },
+    badPath: '$.pinned',
+  },
   { name: 'release.settings', input: { op: 'set', changes: { pullRequests: true } }, output: { settings: { byItself: false, pullRequests: true } }, bad: { op: 'set', changes: { theme: 'dark' } }, badPath: '$.changes.theme' },
   { name: 'knowledge.read', input: { pack: 'v3' }, output: { pack: 'v3', text: '# v3', links: [] }, bad: { pack: 'v3', extra: 1 }, badPath: '$.extra' },
   {
@@ -140,4 +146,19 @@ test('settings and agents carry no model tier, effort or background knowledge up
     expect(RPC_CATALOG['global.agents.read'].output.safeParse({ ...agent, [field]: 'deep' }), field).toMatchObject({ ok: false });
     expect(RPC_CATALOG['global.agents.change'].input.safeParse({ op: 'save', name: 'Coder', instructions: '', [field]: 'deep' }), field).toMatchObject({ ok: false });
   }
+});
+
+test('a preview reports its adapter, shown branch/worktree and targets, and starts, restarts and pins by them', () => {
+  const feat = { branch: 'feat', path: '/w/p-feat' };
+  const look = { branch: null, path: '/w/p-look' };
+  const status = { state: 'running', url: '/preview/p/', pinned: false, services: [{ name: 'web', state: 'running' }], adapter: 'web-process', target: feat, targets: [{ branch: 'main', path: '/w/p' }, feat, look] };
+  const output = RPC_CATALOG['preview.status'].output;
+  expect(output.parse(status)).toEqual(status);
+  expect(output.parse({ ...status, adapter: 'web-compose', target: null })).toMatchObject({ target: null });
+  expect(output.safeParse({ ...status, adapter: 'android' })).toMatchObject({ ok: false, issues: [{ path: '$.adapter' }] });
+  const control = RPC_CATALOG['preview.control'].input;
+  for (const input of [{ action: 'restart', adapter: 'web-compose', target: null }, { action: 'restart', target: look }, { action: 'pin', pinned: true }] as const) {
+    expect(control.parse(input)).toEqual(input);
+  }
+  expect(control.safeParse({ action: 'restart', target: { path: '/w/p' } })).toMatchObject({ ok: false, issues: [{ path: '$.target.branch' }] });
 });

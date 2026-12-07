@@ -1,7 +1,8 @@
-// The server's `PreviewManager`: the one owner of `global.db` `previews` and the one caller of the preview adapter
-// (and so of the sidecar). It runs any number of projects' previews at once, each on its own origin, stops the idle
-// ones unless pinned, and answers the engines' forwarded `preview_*` tool calls.
-import type { EngineToServer, PreviewAdapter, RpcInput, RpcOutput, ServerToEngine } from '@relay-v3/contract';
+// The server's `PreviewManager`: the one owner of `global.db` `previews` and the one caller of the preview adapters
+// (and so of the sidecar). It runs any number of projects' previews at once, each on its own origin, with the adapter
+// and branch/worktree each was started with, stops the idle ones unless pinned, and answers the engines' forwarded
+// `preview_*` tool calls.
+import type { EngineToServer, PreviewAdapter, PreviewAdapterKind, PreviewTarget, RpcInput, RpcOutput, ServerToEngine } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { json, type RouteContext } from '../http/router';
@@ -12,15 +13,26 @@ type Status = RpcOutput<'preview.status'>;
 type Command = Extract<EngineToServer, { type: 'preview.command' }>;
 type Reply = Extract<ServerToEngine, { type: 'preview.answer' | 'preview.error' }>;
 type Answer = Extract<Reply, { type: 'preview.answer' }>['answer'];
+type Control = RpcInput<'preview.control'>;
+type StartOptions = Omit<Extract<Control, { action: 'start' }>, 'action'>;
 
 /** An adapter the proxy can reach: where the project's running preview answers, or null when it is not running. */
 interface ServedAdapter extends PreviewAdapter {
   upstream(projectId: string): Promise<string | null>;
 }
 
+/** What a project's preview was last started with: the adapter that runs it and its branch/worktree (null: its own checkout). */
+interface Shown {
+  readonly adapter: ServedAdapter;
+  readonly target: PreviewTarget | null;
+}
+
 interface PreviewManagerOptions {
   readonly store: GlobalStore;
-  readonly adapter: ServedAdapter;
+  /** One adapter per kind; the first is the one a project's preview starts with until another is asked for. */
+  readonly adapters: readonly [ServedAdapter, ...ServedAdapter[]];
+  /** The branches/worktrees of a project's folder, its own checkout first. */
+  readonly targets: (folder: string) => Promise<PreviewTarget[]>;
   /** The host's domain: previews are served on `<project>.preview.<domain>`. Null serves them only at `/preview/<project>/`. */
   readonly domain: string | null;
   /** How long a preview may go unvisited before it is stopped, unless pinned. */
@@ -36,6 +48,9 @@ const PATH_PREFIX = '/preview/';
 
 export class PreviewManager {
   private readonly hostSuffix: string | null;
+  private readonly adapters = new Map<PreviewAdapterKind, ServedAdapter>();
+  /** Each started preview's adapter and target. In memory: a server restart starts previews afresh with the defaults. */
+  private readonly shown = new Map<string, Shown>();
   /** Each preview's latest visit, kept in memory between the throttled writes of `last_active_at`. */
   private readonly visited = new Map<string, number>();
   private readonly touchEveryMs: number;
@@ -45,38 +60,46 @@ export class PreviewManager {
   constructor(private readonly options: PreviewManagerOptions) {
     this.hostSuffix = options.domain === null ? null : `.preview.${options.domain.toLowerCase()}`;
     this.touchEveryMs = Math.min(TOUCH_EVERY_MS, options.idleMs / 2);
+    for (const adapter of options.adapters) {
+      if (this.adapters.has(adapter.kind)) throw new Error(`Two preview adapters are registered as ${adapter.kind}`);
+      this.adapters.set(adapter.kind, adapter);
+    }
   }
 
-  /** The preview's state from its adapter, with its public URL and pin; a state the sidecar changed is recorded. */
+  /**
+   * The preview's state from its adapter, with its public URL, pin, adapter and branch/worktree, and the targets it
+   * can be started on; a state the adapter changed is recorded.
+   */
   async status(projectId: string): Promise<Status> {
     const row = this.row(projectId);
-    const status = await this.options.adapter.status(projectId);
+    const adapter = this.adapterOf(projectId);
+    const [status, targets] = await Promise.all([adapter.status(projectId), this.options.targets(this.folderOf(projectId))]);
     if ((row?.state ?? 'stopped') !== status.state) this.save(projectId, { state: status.state });
     const running = isActive(status.state);
-    return { ...status, url: running ? this.urlOf(projectId) : null, pinned: row?.pinned ?? false };
+    return {
+      ...status,
+      url: running ? this.urlOf(projectId) : null,
+      pinned: row?.pinned ?? false,
+      adapter: adapter.kind,
+      target: this.shown.get(projectId)?.target ?? null,
+      targets,
+    };
   }
 
-  async control(projectId: string, input: RpcInput<'preview.control'>): Promise<void> {
+  async control(projectId: string, input: Control): Promise<void> {
     this.row(projectId);
-    if (input.action === 'start') await this.start(projectId);
+    if (input.action === 'start') await this.start(projectId, input);
     else if (input.action === 'stop') await this.stop(projectId);
-    else if (input.action === 'restart') {
-      await this.stop(projectId);
-      await this.start(projectId);
-    } else if (input.action === 'refresh') this.record(projectId, await this.options.adapter.refresh(projectId));
-    else throw new PreviewError('invalid', 'A Web/Compose preview restarts as a whole, not one service at a time');
+    else if (input.action === 'restart') await this.start(projectId, input, true);
+    else if (input.action === 'refresh') this.record(projectId, await this.adapterOf(projectId).refresh(projectId));
+    else if (input.action === 'pin') this.save(projectId, { pinned: input.pinned });
+    else throw new PreviewError('invalid', 'A preview restarts as a whole, not one service at a time');
   }
 
   /** Saves the run recipe the preview starts with. */
   saveRecipe(projectId: string, recipe: string): void {
     this.row(projectId);
     this.save(projectId, { recipe });
-  }
-
-  /** "Keep running": a pinned preview is never stopped for being idle. */
-  pin(projectId: string, pinned: boolean): void {
-    this.row(projectId);
-    this.save(projectId, { pinned });
   }
 
   /** Stops every unpinned preview nobody has visited for the idle window; resolves with the projects it stopped. */
@@ -135,7 +158,7 @@ export class PreviewManager {
   };
 
   private async run(projectId: string, command: Command['command']): Promise<Answer> {
-    const { adapter } = this.options;
+    const adapter = this.adapterOf(projectId);
     switch (command.tool) {
       case 'status':
         return { tool: 'status', output: await this.status(projectId) };
@@ -153,21 +176,67 @@ export class PreviewManager {
     }
   }
 
-  private async start(projectId: string): Promise<void> {
+  /**
+   * Starts with the adapter and target asked for, else those last used (a preview moving to another adapter starts on
+   * its own checkout). Everything is checked before the running preview is touched; it is stopped first when restarted
+   * or moved to another adapter.
+   */
+  private async start(projectId: string, options: StartOptions, restart = false): Promise<void> {
     const recipe = this.row(projectId)?.recipe;
     if (!recipe) throw new PreviewError('invalid', 'No run recipe is saved for this project');
+    const { adapter, target } = await this.chosen(projectId, options);
+    const previous = this.shown.get(projectId)?.adapter;
+    if (restart || (previous !== undefined && previous !== adapter)) await this.stop(projectId);
+    this.shown.set(projectId, { adapter, target });
     this.save(projectId, { state: 'starting', lastActiveAt: this.options.now() });
     try {
-      this.record(projectId, await this.options.adapter.start(projectId, recipe));
+      this.record(projectId, await adapter.start(projectId, { recipe, folder: target?.path ?? this.folderOf(projectId), target }));
     } catch (error) {
       this.save(projectId, { state: 'failed' });
       throw error;
     }
   }
 
+  /** The adapter and target a start asks for, else those last used; refused when that adapter cannot run that target. */
+  private async chosen(projectId: string, options: StartOptions): Promise<Shown> {
+    const previous = this.shown.get(projectId);
+    const adapter = options.adapter === undefined ? this.adapterOf(projectId) : this.adapterOfKind(options.adapter);
+    const moving = previous !== undefined && previous.adapter !== adapter;
+    const target = options.target === undefined ? (moving ? null : (previous?.target ?? null)) : await this.targetOf(projectId, options.target);
+    if (target !== null && !adapter.worktrees) {
+      throw new PreviewError('invalid', `A ${adapter.kind} preview runs the project's own checkout; start another branch or worktree with another adapter`);
+    }
+    return { adapter, target };
+  }
+
   private async stop(projectId: string): Promise<void> {
-    this.record(projectId, await this.options.adapter.stop(projectId));
+    this.record(projectId, await this.adapterOf(projectId).stop(projectId));
     this.visited.delete(projectId);
+  }
+
+  private adapterOf(projectId: string): ServedAdapter {
+    return this.shown.get(projectId)?.adapter ?? this.options.adapters[0];
+  }
+
+  private adapterOfKind(kind: PreviewAdapterKind): ServedAdapter {
+    const adapter = this.adapters.get(kind);
+    if (!adapter) throw new PreviewError('invalid', `No ${kind} preview adapter is registered`);
+    return adapter;
+  }
+
+  /** The asked-for target as one of the project's own worktrees (null: its own checkout); any other folder is refused. */
+  private async targetOf(projectId: string, asked: PreviewTarget | null): Promise<PreviewTarget | null> {
+    if (asked === null) return null;
+    const targets = await this.options.targets(this.folderOf(projectId));
+    const index = targets.findIndex((target) => target.path === asked.path);
+    if (index === -1) throw new PreviewError('notFound', `${asked.path} is not a worktree of this project`);
+    return index === 0 ? null : (targets[index] ?? null);
+  }
+
+  private folderOf(projectId: string): string {
+    const project = this.options.store.projects.get(projectId);
+    if (!project) throw new PreviewError('notFound', `No project ${projectId}`);
+    return project.path;
   }
 
   /** Proxies to a started preview; one with no row (no such project) or not started is refused without asking the sidecar. */
@@ -176,7 +245,7 @@ export class PreviewManager {
     if (!row || !isActive(row.state)) return json(res, 503, { error: 'This preview is not running' });
     let upstream: string | null;
     try {
-      upstream = await this.options.adapter.upstream(projectId);
+      upstream = await this.adapterOf(projectId).upstream(projectId);
       if (upstream !== null) this.touch(projectId, row.lastActiveAt);
     } catch (error) {
       return json(res, 502, { error: `The preview could not be reached: ${error instanceof Error ? error.message : String(error)}` });
@@ -206,13 +275,13 @@ export class PreviewManager {
     return `${PATH_PREFIX}${encodeURIComponent(projectId)}/`;
   }
 
-  private record(projectId: string, status: Status): void {
+  private record(projectId: string, status: Pick<Status, 'state'>): void {
     this.save(projectId, { state: status.state });
   }
 
   /** The project's preview row; a project that does not exist is refused. */
   private row(projectId: string) {
-    if (!this.options.store.projects.get(projectId)) throw new PreviewError('notFound', `No project ${projectId}`);
+    this.folderOf(projectId);
     return this.options.store.previews.get(projectId);
   }
 

@@ -1,10 +1,11 @@
 // Test-only: never imported by a program. A mock `relay-updater` sidecar, stand-in preview web apps, and a manager
-// wired to them over loopback HTTP with a fake clock.
+// wired to them (and to a real local web-process adapter) over loopback HTTP with a fake clock.
 import { createServer, request, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { controlStore } from '../control/fixture';
 import { json, router } from '../http/router';
-import { PreviewManager, WebComposeAdapter } from '../index';
+import type { PreviewTarget } from '@relay-v3/contract';
+import { PreviewManager, WebComposeAdapter, WebProcessAdapter } from '../index';
 
 export const TOKEN = 'updater-secret';
 export const IDLE_MS = 30 * 60_000;
@@ -80,7 +81,10 @@ function webApp(name: string, opened: Server[]): Promise<string> {
   );
 }
 
-/** Projects `p-a` and `p-b` with saved recipes and web apps `A` and `B`, a manager on `example.test`, served at `url`. */
+/**
+ * Projects `p-a` and `p-b` with saved recipes and web apps `A` and `B`, a manager on `example.test`, served at `url`.
+ * Web/Compose (the sidecar) is the default adapter; `worktrees` holds each project folder's branches/worktrees.
+ */
 export async function previewHost() {
   const opened: Server[] = [];
   const clock = { now: 1_000_000 };
@@ -88,9 +92,12 @@ export async function previewHost() {
   const sidecar = await mockSidecar(opened);
   sidecar.upstreams.set('p-a', await webApp('A', opened));
   sidecar.upstreams.set('p-b', await webApp('B', opened));
+  const webProcess = new WebProcessAdapter();
+  const worktrees = new Map<string, PreviewTarget[]>();
   const manager = new PreviewManager({
     store,
-    adapter: new WebComposeAdapter({ baseUrl: sidecar.url, token: TOKEN }),
+    adapters: [new WebComposeAdapter({ baseUrl: sidecar.url, token: TOKEN }), webProcess],
+    targets: async (folder) => worktrees.get(folder) ?? [],
     domain: 'example.test',
     idleMs: IDLE_MS,
     now: () => clock.now,
@@ -99,8 +106,11 @@ export async function previewHost() {
   manager.saveRecipe('p-b', 'docker-compose.yml');
   const routes = router({ '/preview/:id/*': manager.pathRoute }, (_req, res) => json(res, 404, { error: 'Not found' }));
   const url = await listen(createServer(manager.serve(routes)), opened);
-  const close = () => Promise.all(opened.map((server) => new Promise((resolve) => server.close(resolve))));
-  return { clock, store, sidecar, manager, url, close };
+  const close = async () => {
+    await webProcess.stopAll();
+    await Promise.all(opened.map((server) => new Promise((resolve) => server.close(resolve))));
+  };
+  return { clock, store, sidecar, worktrees, manager, url, close };
 }
 
 /** GETs `path` from the Relay server at `url` as `host`. */

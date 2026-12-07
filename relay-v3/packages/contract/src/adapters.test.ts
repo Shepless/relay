@@ -39,16 +39,18 @@ const partialDialect = {
   },
 } satisfies RunnerDialect;
 
-const stopped = { state: 'stopped', url: null, pinned: false, services: [] } as const;
-const running = { state: 'running', url: 'http://localhost:5173', pinned: false, services: [{ name: 'web', state: 'running' }] } as const;
+const stopped = { state: 'stopped', services: [] } as const;
+const running = { state: 'running', services: [{ name: 'web', state: 'running' }] } as const;
 
 const mockPreview = {
+  kind: 'web-process',
+  worktrees: true,
   start: async () => running,
   stop: async () => stopped,
   status: async () => running,
   logs: async (_projectId, { lines = 2 }) => ({ lines: ['ready', 'GET /'].slice(0, lines) }),
   refresh: async () => running,
-  snapshot: async (projectId, { path = '/' }) => ({ url: `${running.url}${path}`, snapshot: projectId }),
+  snapshot: async (projectId, { path = '/' }) => ({ url: path, snapshot: projectId }),
   exec: async (projectId, { command }) => ({ exitCode: 0, output: `${projectId}: ${command}` }),
 } satisfies PreviewAdapter;
 
@@ -58,7 +60,7 @@ test('mock RunnerDialect and PreviewAdapter implementations satisfy the contract
   expect(partialDialect.normalizeUsage({ input_tokens: 5, output_tokens: 3 })).toMatchObject({ cacheReadTokens: null, quality: 'partial' });
 
   const adapter: PreviewAdapter = mockPreview;
-  await expect(adapter.start('p', 'npm run dev')).resolves.toMatchObject({ state: 'running' });
+  await expect(adapter.start('p', { recipe: 'npm run dev', folder: '/w/p', target: null })).resolves.toMatchObject({ state: 'running' });
   await expect(adapter.exec('p', { service: 'web', command: 'ls' })).resolves.toEqual({ exitCode: 0, output: 'p: ls' });
 
   // the contracts are complete: an adapter without one of their members is a compile error
@@ -68,7 +70,9 @@ test('mock RunnerDialect and PreviewAdapter implementations satisfy the contract
   const unknownRunner: RunnerDialect = { ...partialDialect, runner: 'gemini' };
   // @ts-expect-error a preview adapter must exec
   const noExec: PreviewAdapter = { ...mockPreview, exec: undefined };
-  expect([noCacheFlag, unknownRunner, noExec]).toHaveLength(3);
+  // @ts-expect-error a preview adapter registers only under a known kind
+  const unknownKind: PreviewAdapter = { ...mockPreview, kind: 'android' };
+  expect([noCacheFlag, unknownRunner, noExec, unknownKind]).toHaveLength(4);
 });
 
 test('the contract package declares no runtime dependencies and imports only its own modules', () => {
