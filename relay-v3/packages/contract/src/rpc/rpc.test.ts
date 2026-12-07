@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, expectTypeOf, test } from 'vitest';
-import { clientWatching, engineToServer, HTTP_ROUTES, RPC_CATALOG, SchemaError, TOOL_REGISTRY, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from '../index';
+import { clientWatching, engineToServer, HTTP_ROUTES, RPC_CATALOG, SchemaError, TOOL_REGISTRY, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, viewPatch, viewSub } from '../index';
 import { HOLD_REASON_CODES, holdReasonCode } from './common';
 
 const CONTRACT = join(import.meta.dirname, '..');
@@ -56,7 +56,7 @@ test('every active rpc and http entry in the parity matrix maps to a declared pr
   expect(unmappedRpc).toEqual([]);
   expect(unmappedHttp).toEqual([]);
   expect(names.length).toBeGreaterThanOrEqual(65);
-  expect(names.length).toBeLessThanOrEqual(86);
+  expect(names.length).toBeLessThanOrEqual(88);
   expect(new Set(names.map((rpc) => rpc.split('.')[0]))).toEqual(new Set(NAMESPACES));
 });
 
@@ -248,4 +248,36 @@ test('the engine sends notify events to the server, a browser says which chat it
   expect(clientWatching.safeParse({ type: 'client.watching', projectId: 'p1', sessionId: 'S-1' })).toMatchObject({ ok: false, issues: [{ path: '$.sessionId' }] });
   expect(TOOL_REGISTRY.chat_history?.rpc).toContain('chat.search');
   expect(TOOL_REGISTRY.chat_manage?.rpc).toEqual(expect.arrayContaining(['chat.compact', 'chat.retry', 'chat.edit']));
+});
+
+test('releases are listed and viewed live, recipes are typed by kind, house rules and project snapshots round-trip, and Lead reaches them', () => {
+  const MILESTONE = '44444444-5555-4666-8777-888888888888';
+  const release = {
+    releaseId: 'rel-1', milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'Screens', version: null, state: 'awaiting_gate', notes: '',
+    notYet: false, notYetNote: null, steps: [{ name: 'publish', type: 'registry', status: 'waiting' }], releasedAt: null,
+  };
+  const list = RPC_CATALOG['release.list'].output;
+  expect(list.parse({ releases: [release] })).toEqual({ releases: [release] });
+  expect(list.safeParse({ releases: [{ ...release, state: 'ready' }] })).toMatchObject({ ok: false, issues: [{ path: '$.releases[0].state' }] });
+  const patch = { type: 'view.patch', subId: 's1', rev: 1, view: { name: 'releases', value: { releases: [release] } } };
+  expect(viewPatch.parse(patch)).toEqual(patch);
+  expect(viewSub.parse({ type: 'view.sub', subId: 's1', view: { name: 'releases', projectId: 'p1' } })).toMatchObject({ view: { name: 'releases' } });
+  const projects = { projects: [{ projectId: 'p1', path: '/w/p1', engine: 'cold', summary: { title: 'P', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1 } }] };
+  expect(viewPatch.parse({ ...patch, view: { name: 'projects', value: projects } }).view.value).toEqual(projects);
+
+  const recipe = RPC_CATALOG['release.recipe'];
+  for (const r of [{ kind: 'none' }, { kind: 'tag' }, { kind: 'command', command: 'npm publish' }, { kind: 'registry', registry: 'ghcr.io', image: 'relay', dockerfile: 'Dockerfile' }]) {
+    expect(recipe.input.parse({ op: 'save', recipe: r }), r.kind).toEqual({ op: 'save', recipe: r });
+    expect(recipe.output.parse({ recipe: r }), r.kind).toEqual({ recipe: r });
+  }
+  expect(recipe.input.safeParse({ op: 'save', recipe: { kind: 'registry', registry: 'ghcr.io' } })).toMatchObject({ ok: false, issues: [{ path: '$.recipe.image' }] });
+  expect(recipe.input.safeParse({ op: 'save', recipe: { kind: 'command', command: '' } })).toMatchObject({ ok: false, issues: [{ path: '$.recipe.command' }] });
+  expect(recipe.output.safeParse({ recipe: 'tag' })).toMatchObject({ ok: false });
+
+  expect(RPC_CATALOG['roadmap.rules'].input.parse({ op: 'set', content: '' })).toEqual({ op: 'set', content: '' });
+  expect(RPC_CATALOG['roadmap.rules'].input.safeParse({ op: 'set' })).toMatchObject({ ok: false, issues: [{ path: '$.content' }] });
+  expect(RPC_CATALOG['global.projects.backups'].input.parse({ op: 'create', projectId: 'p1' })).toEqual({ op: 'create', projectId: 'p1' });
+
+  expect(TOOL_REGISTRY.roadmap_status?.rpc).toContain('release.list');
+  expect(TOOL_REGISTRY.house_rules?.rpc).toEqual(['roadmap.rules']);
 });

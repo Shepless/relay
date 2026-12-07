@@ -1,15 +1,52 @@
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
-import { count, done, milestoneId, name, none, procedure } from './common';
+import { count, done, milestoneId, name, none, procedure, timestamp } from './common';
 
 /** How the project is released: by itself once a milestone is done, and whether through pull requests. */
 const releaseSettings = object({ byItself: optional(boolean()), pullRequests: optional(boolean()) });
 
+/**
+ * How a milestone is shipped: nothing beyond the merge, a git tag, a command, or an image pushed to a registry. Each
+ * kind carries exactly the fields it needs, so a recipe missing one is refused at the boundary.
+ */
+const releaseRecipe = discriminated(
+  'kind',
+  object({ kind: literal('none') }),
+  object({ kind: literal('tag') }),
+  object({ kind: literal('command'), command: name }),
+  object({ kind: literal('registry'), registry: name, image: name, dockerfile: optional(name) }),
+);
+
+/** Where a release stands: being prepared, shipping, waiting for the owner's go, held back, or out. */
+const releaseState = oneOf(['pending', 'running', 'awaiting_gate', 'held', 'released']);
+const releaseStep = object({ name, type: name, status: oneOf(['pending', 'running', 'succeeded', 'failed', 'waiting']) });
+
 /** Releases: the owner's go, the release recipe and settings, and pull requests. */
 export const RELEASE_PROCEDURES = {
   'release.decide': procedure(object({ milestoneId, decision: oneOf(['go', 'notYet']), note: optional(string()) }), done),
+  /** The prepared and shipped releases, newest first; `releaseId` is not a UUID, as migrated v2 ids are like `rel-1`. */
+  'release.list': procedure(
+    none,
+    object({
+      releases: array(
+        object({
+          releaseId: name,
+          milestoneId,
+          milestoneCode: nullable(name),
+          milestoneTitle: string(),
+          version: nullable(name),
+          state: releaseState,
+          notes: string(),
+          notYet: boolean(),
+          notYetNote: nullable(string()),
+          steps: array(releaseStep),
+          releasedAt: nullable(timestamp),
+        }),
+      ),
+    }),
+  ),
   'release.recipe': procedure(
-    discriminated('op', object({ op: literal('get') }), object({ op: literal('save'), recipe: name })),
-    object({ recipe: nullable(string()) }),
+    discriminated('op', object({ op: literal('get') }), object({ op: literal('save'), recipe: releaseRecipe })),
+    object({ recipe: releaseRecipe }),
   ),
   'release.settings': procedure(
     discriminated('op', object({ op: literal('get') }), object({ op: literal('set'), changes: releaseSettings })),

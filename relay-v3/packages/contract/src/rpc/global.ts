@@ -107,8 +107,14 @@ export const GLOBAL_PROCEDURES = {
   ),
   'global.projects.remove': procedure(object({ projectId: name, deleteFiles: boolean() }), done),
   'global.projects.restartEngine': procedure(object({ projectId: name }), done),
+  /** Snapshots of a project's own records (`project.db`): list, take one, or restore one; each answers the list. */
   'global.projects.backups': procedure(
-    discriminated('op', object({ op: literal('list'), projectId: name }), object({ op: literal('restore'), projectId: name, backupId: name })),
+    discriminated(
+      'op',
+      object({ op: literal('list'), projectId: name }),
+      object({ op: literal('create'), projectId: name }),
+      object({ op: literal('restore'), projectId: name, backupId: name }),
+    ),
     object({ backups: array(object({ id: name, at: timestamp, bytes: count })) }),
   ),
   'global.server.status': procedure(

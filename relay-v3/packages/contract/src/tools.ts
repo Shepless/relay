@@ -104,7 +104,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, ToolDefinition>> = {
   gate_resolve: change(LEAD, ['pipeline.resolve']),
   check_start: change(LEAD),
   // The roadmap as a plan, and slices in execution
-  roadmap_status: look(ANY, ['roadmap.get']),
+  roadmap_status: look(ANY, ['roadmap.get', 'release.list']),
   roadmap_item: look(ANY, ['roadmap.item', 'pipeline.slice', 'pipeline.runs']),
   milestone_save: change(CHAT),
   milestone_remove: card(CHAT, ['roadmap.remove'], true),
@@ -140,7 +140,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, ToolDefinition>> = {
     'global.subscriptions.list', 'global.subscriptions.registry', 'global.subscriptions.change', 'global.subscriptions.probe',
     'global.subscriptions.signIn', 'global.workflows.list', 'global.workflows.change',
   ]),
-  house_rules: destroy(LEAD),
+  house_rules: destroy(LEAD, ['roadmap.rules']),
   project_remove: card(LEAD, ['global.projects.remove'], true),
   command_run: card(LEAD, [], true),
   // Git, health and efficiency
@@ -174,7 +174,7 @@ export const LEAD_PARITY_EXCEPTIONS: readonly LeadParityException[] = [
   { rpc: 'global.projects.browse', reason: 'The folder picker of adding a project, a window-only helper.' },
   { rpc: 'global.projects.status', reason: 'The progress of the owner\'s own adding or removal, shown in the window that started it.' },
   { rpc: 'global.projects.restartEngine', reason: 'Restarting a project\'s engine is a server restart: it would end the Lead\'s own session.' },
-  { rpc: 'global.projects.backups', reason: 'Restoring Relay\'s own records replaces the database under the running engine: the owner\'s alone.' },
+  { rpc: 'global.projects.backups', reason: 'Snapshots of Relay\'s own records are the owner\'s: a restore replaces the database under the running engine.' },
   { rpc: 'global.server.act', reason: 'Server restart, update, backup and Docker prune are the owner\'s, on their host.' },
   { rpc: 'roadmap.answers', reason: 'The owner\'s own answers to questions: an agent never edits or removes them.' },
   { rpc: 'roadmap.tick', reason: 'The owner\'s tick on a plan\'s task list; the agent building the slice ticks through task_done.' },
