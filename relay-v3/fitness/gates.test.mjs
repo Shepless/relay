@@ -1,4 +1,4 @@
-// node --test relay-v3/fitness/: each structural gate fails on its violating fixture, and the clean tree passes them all.
+// node --test relay-v3/fitness/: each structural gate fails on its violating fixture (`npm run lint` and `npm run knip` prove the clean tree passes them).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -41,13 +41,6 @@ test('an export nothing imports fails knip', () => {
   const run = knip(join(FIXTURES, 'dead-export'));
   assert.equal(run.status, 1, run.stdout + run.stderr);
   assert.match(run.stdout, /Unused exports \(1\)\s+neverImported\s/);
-});
-
-test('the clean tree passes lint and knip', async () => {
-  const results = await new ESLint({ cwd: ROOT }).lintFiles(['.']);
-  assert.deepEqual(results.flatMap((result) => result.messages.map((m) => `${result.filePath}: ${m.ruleId}`)), []);
-  const run = knip(ROOT);
-  assert.equal(run.status, 0, run.stdout + run.stderr);
 });
 
 test('relay-updater code may import node:* modules and its own files only', async () => {

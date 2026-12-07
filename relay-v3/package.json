@@ -13,7 +13,7 @@
     "build": "node scripts/build.mjs",
     "test": "vitest run",
     "check:m0": "node --test \"scripts/*.test.mjs\" && node scripts/parity-check.mjs",
-    "check": "npm run typecheck && npm run lint && npm run knip && npm run build && npm test && npm run check:m0 && npm run check:fitness",
+    "check": "node scripts/check.mjs",
     "lint": "eslint .",
     "knip": "knip",
     "check:fitness": "node --test \"fitness/*.test.mjs\""
