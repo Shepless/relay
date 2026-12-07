@@ -1,0 +1,125 @@
+// Cloudflare Access: every request through the tunnel carries a JWT signed by the team's Access keys. It is checked
+// here with node:crypto alone (signature, issuer, audience, expiry), so a request that skips the tunnel is refused.
+import { createPublicKey, verify, type JsonWebKey, type KeyObject } from 'node:crypto';
+import type { AuthProvider, AuthRequest, Identity } from './provider';
+
+interface CloudflareAccessOptions {
+  /** The team's Access domain, e.g. `myteam.cloudflareaccess.com`: the issuer, and where its keys are published. */
+  readonly teamDomain: string;
+  /** The Access application's audience tag. */
+  readonly audience: string;
+  /** The team's signing keys; by default fetched from the team's `/cdn-cgi/access/certs`. */
+  readonly loadKeys?: () => Promise<readonly JsonWebKey[]>;
+  /** Epoch milliseconds. */
+  readonly now?: () => number;
+}
+
+/**
+ * A token naming a key the cache does not hold sends for the keys again at most this often, whether the last attempt
+ * worked or not, so forged kids and a failing certs URL cannot flood it.
+ */
+const REFETCH_MS = 60_000;
+/** A certs URL that has not answered by then fails the load, so a hanging one never pins requests open. */
+const FETCH_TIMEOUT_MS = 10_000;
+
+interface Claims {
+  readonly iss?: unknown;
+  readonly aud?: unknown;
+  readonly exp?: unknown;
+  readonly nbf?: unknown;
+  readonly sub?: unknown;
+  readonly email?: unknown;
+}
+
+export function cloudflareAccessProvider(options: CloudflareAccessOptions): AuthProvider {
+  const issuer = `https://${options.teamDomain}`;
+  const now = options.now ?? Date.now;
+  const keys = new KeyCache(options.loadKeys ?? (() => fetchKeys(`${issuer}/cdn-cgi/access/certs`)), now);
+  return {
+    async authenticate(request: AuthRequest): Promise<Identity | null> {
+      const token = tokenOf(request);
+      const parts = token?.split('.');
+      if (parts?.length !== 3) return null;
+      const [head, body, signature] = parts as [string, string, string];
+      const header = decode(head) as { alg?: unknown; kid?: unknown } | null;
+      if (header?.alg !== 'RS256' || typeof header.kid !== 'string') return null;
+      const key = await keys.get(header.kid);
+      if (!key || !verify('sha256', Buffer.from(`${head}.${body}`), key, Buffer.from(signature, 'base64url'))) return null;
+      const claims = decode(body) as Claims | null;
+      return claims && claimsValid(claims, issuer, options.audience, now() / 1000) ? identityOf(claims) : null;
+    },
+  };
+}
+
+function tokenOf({ headers }: AuthRequest): string | undefined {
+  const header = headers['cf-access-jwt-assertion'];
+  if (typeof header === 'string' && header !== '') return header;
+  return /(?:^|;\s*)CF_Authorization=([^;]+)/.exec(headers.cookie ?? '')?.[1];
+}
+
+function decode(part: string): unknown {
+  try {
+    return JSON.parse(Buffer.from(part, 'base64url').toString('utf8'));
+  } catch {
+    return null; // not JSON: not a token, refused like any other malformed one
+  }
+}
+
+function claimsValid(claims: Claims, issuer: string, audience: string, nowSeconds: number): boolean {
+  const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+  return (
+    claims.iss === issuer &&
+    audiences.includes(audience) &&
+    typeof claims.exp === 'number' &&
+    claims.exp > nowSeconds &&
+    (claims.nbf === undefined || (typeof claims.nbf === 'number' && claims.nbf <= nowSeconds)) &&
+    typeof claims.sub === 'string'
+  );
+}
+
+const identityOf = (claims: Claims): Identity => ({
+  subject: claims.sub as string,
+  ...(typeof claims.email === 'string' ? { email: claims.email } : {}),
+});
+
+async function fetchKeys(url: string): Promise<readonly JsonWebKey[]> {
+  const response = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  if (!response.ok) throw new Error(`Cloudflare Access keys at ${url} answered ${response.status}`);
+  const { keys } = (await response.json()) as { keys?: JsonWebKey[] };
+  return keys ?? [];
+}
+
+/**
+ * The team's public keys by `kid`, loaded on first use and again when a token names one it does not hold. Callers
+ * that arrive while a load is under way join it; only RSA keys are kept, as only RS256 tokens are accepted.
+ */
+class KeyCache {
+  private byKid = new Map<string, KeyObject>();
+  private triedAt: number | null = null;
+  private loading: Promise<void> | null = null;
+
+  constructor(
+    private readonly load: () => Promise<readonly JsonWebKey[]>,
+    private readonly now: () => number,
+  ) {}
+
+  async get(kid: string): Promise<KeyObject | undefined> {
+    if (!this.byKid.has(kid)) await (this.loading ?? this.reloadIfStale());
+    return this.byKid.get(kid);
+  }
+
+  private reloadIfStale(): Promise<void> | undefined {
+    if (this.triedAt !== null && this.now() - this.triedAt < REFETCH_MS) return undefined;
+    this.triedAt = this.now();
+    this.loading = this.reload().finally(() => {
+      this.loading = null;
+    });
+    return this.loading;
+  }
+
+  private async reload(): Promise<void> {
+    const keys = await this.load();
+    const rsa = keys.filter((jwk) => jwk.kty === 'RSA' && typeof jwk['kid'] === 'string');
+    this.byKid = new Map(rsa.map((jwk) => [jwk['kid'] as string, createPublicKey({ key: jwk, format: 'jwk' })]));
+  }
+}
