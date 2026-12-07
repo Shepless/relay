@@ -170,7 +170,8 @@ test('loads the host workflows into the left panel, switches between kinds, adds
 
   // Replace model swaps a used model across every workflow on the server.
   click(byText('Replace model'));
-  click(byText('Sonnet', dialog() as HTMLElement));
+  openMenu(document.getElementById(all('label', dialog() as HTMLElement).find((label) => label.textContent === 'To')?.getAttribute('for') ?? '') as HTMLElement);
+  click(all('[role="option"]').find((option) => option.textContent?.includes('Sonnet')) as HTMLElement);
   click(byText('Replace', dialog() as HTMLElement));
   expect(screen.calls('global.workflows.replaceModel')).toEqual([{ from: { runner: 'claude', model: 'opus' }, to: { runner: 'claude', model: 'sonnet' } }]);
 });

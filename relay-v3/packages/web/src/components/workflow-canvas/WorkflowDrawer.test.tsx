@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
-import type { WorkflowDefinition, WorkflowStep } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
 import { act, useState, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
+import { Modal } from '../../ui/modal';
 import { TooltipProvider } from '../../ui/tooltip';
+import { ConfirmModal, NewAgentModal } from '../AgentEditor';
 import { STANDARD_EFFORTS, type Provider } from '../ModelPicker';
+import { WorkflowCanvas } from './WorkflowCanvas';
 import { ConfirmWorkflowDialog, NewWorkflowDialog, ReplaceModelDialog } from './WorkflowDialogs';
 import { WorkflowDrawer } from './WorkflowDrawer';
 
@@ -153,15 +156,32 @@ test('+ Add model picks inline in the drawer and appends the slot', () => {
   expect(buttonNamed('Done')).toBeDefined();
 });
 
-test('Replace model previews the slots it touches and asks to swap the model for the new slot', () => {
+/** Opens the Select labelled `label` and returns its options. */
+function openSelect(label: string) {
+  const trigger = document.getElementById(Array.from(document.querySelectorAll('label')).find((each) => each.textContent === label)?.htmlFor ?? '');
+  act(() => void trigger?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  return Array.from(document.querySelectorAll('[role="option"]'));
+}
+/** Opens the Select labelled `label` and picks the option whose text contains `name`. */
+const choose = (label: string, name: string) => click(openSelect(label).find((option) => option.textContent?.includes(name)));
+const modalSize = () => document.querySelector('[data-slot="modal"]')?.getAttribute('data-size');
+
+test('Replace model is a centred From → To swap that counts the slots it touches and swaps in the picked model', () => {
+  Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its chosen option into view
   const docs = workflow('docs', [step('write', [{ runner: 'claude', model: 'sonnet' }]), step('check', [{ runner: 'claude', model: 'opus', effort: 'high' }])]);
+  const lint = workflow('lint', [step('lint', [{ runner: 'gemini', model: 'pro' }])]); // a runner no subscription has
   const onReplace = vi.fn();
-  mount(<ReplaceModelDialog open onOpenChange={() => undefined} workflows={[FEATURE, docs]} providers={PROVIDERS} onReplace={onReplace} />);
-  expect(document.body.textContent).toContain('2 slots in 2 workflows');
-  expect(document.body.textContent).toContain('Docs: check');
+  mount(<ReplaceModelDialog open onOpenChange={() => undefined} workflows={[lint, FEATURE, docs]} providers={PROVIDERS} onReplace={onReplace} />);
+  expect(modalSize()).toBe('dialog');
+  expect(document.body.textContent).toContain('Replaces 2 slots across 2 workflows');
   expect(buttonNamed('Replace')?.disabled).toBe(true);
-  click(byLabel('ChatGPT Pro'));
-  pickModel('GPT-5');
+  // Options run in subscription order, the unknown runner last, each its logo and model only.
+  expect(openSelect('From').map((option) => option.textContent)).toEqual(['Opus', 'Sonnet', 'GPT-5', 'pro']);
+  act(() => void document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  choose('From', 'GPT-5');
+  expect(document.body.textContent).toContain('Replaces 1 slot across 1 workflow');
+  choose('From', 'Opus');
+  choose('To', 'GPT-5');
   click(choice('Speed', 'Fast'));
   click(buttonNamed('Replace'));
   expect(onReplace).toHaveBeenCalledWith({ from: { runner: 'claude', model: 'opus' }, to: { runner: 'codex', model: 'gpt-5', speed: 'fast' } });
@@ -170,6 +190,7 @@ test('Replace model previews the slots it touches and asks to swap the model for
 test('New workflow slugs the name, keeps a typed slug as typed, chooses its kind and refuses a taken or bad slug', () => {
   const onCreate = vi.fn();
   mount(<NewWorkflowDialog open onOpenChange={() => undefined} workflows={[FEATURE]} onCreate={onCreate} />);
+  expect(modalSize()).toBe('dialog');
   const [name, slug] = Array.from(document.querySelectorAll('input'));
   const type = (input: HTMLInputElement | undefined, text: string) => act(() => {
     if (input === undefined) return;
@@ -194,10 +215,42 @@ test('New workflow slugs the name, keeps a typed slug as typed, chooses its kind
   expect(onCreate).toHaveBeenCalledWith({ slug: 'deep_dive', title: 'Deep Dive', kind: 'thinking', usesWorktree: false, onFailure: 'pause_owner', steps: [] });
 });
 
-test('Confirm asks before deleting a custom workflow', () => {
+test('Confirm is a centred card: Reset carries the theme highlight, only Delete is destructive', () => {
   const onConfirm = vi.fn();
   mount(<ConfirmWorkflowDialog open onOpenChange={() => undefined} action="delete" workflowTitle="Deep Dive" onConfirm={onConfirm} />);
+  expect(modalSize()).toBe('dialog');
   expect(document.body.textContent).toContain('Delete “Deep Dive”?');
+  expect(buttonNamed('Delete')?.className).toContain('bg-destructive');
   click(buttonNamed('Delete'));
   expect(onConfirm).toHaveBeenCalledOnce();
+  act(() => root?.render(<TooltipProvider><ConfirmWorkflowDialog open onOpenChange={() => undefined} action="reset" workflowTitle="Feature" onConfirm={onConfirm} /></TooltipProvider>));
+  expect(buttonNamed('Reset')?.className).toContain('bg-primary');
+  expect(buttonNamed('Reset')?.className).not.toContain('bg-destructive');
+});
+
+test('Modal fills the viewport by default and is a compact centred card as a dialog, which the agent dialogs use', () => {
+  const content = () => document.querySelector('[data-slot="modal"]');
+  mount(<Modal open onOpenChange={() => undefined} title="Preview" description="A file">body</Modal>);
+  expect([modalSize(), content()?.className.includes('inset-0')]).toEqual(['full', true]);
+  act(() => root?.render(<Modal size="dialog" open onOpenChange={() => undefined} title="Ask" description="A form">body</Modal>));
+  expect(modalSize()).toBe('dialog');
+  expect(content()?.className).toContain('max-w-lg');
+  expect(content()?.className).toContain('rounded-xl');
+  expect(content()?.className).not.toContain('inset-0');
+  act(() => root?.render(<TooltipProvider><NewAgentModal open onOpenChange={() => undefined} taken={[]} onCreate={() => undefined} /></TooltipProvider>));
+  expect(modalSize()).toBe('dialog');
+  act(() => root?.render(<TooltipProvider><ConfirmModal open title="Delete agent" message="Delete it?" action="Delete" onConfirm={() => undefined} onCancel={() => undefined} /></TooltipProvider>));
+  expect(modalSize()).toBe('dialog');
+});
+
+test('canvas accents use the theme highlight: Trigger bolt and escalation icon are primary, Agent stays neutral, only Pick model warns', () => {
+  // Lives here because this slice may not touch WorkflowCanvas.test.tsx; React Flow only needs these to exist in jsdom.
+  globalThis.DOMMatrixReadOnly ??= class { m22 = 1; } as unknown as typeof DOMMatrixReadOnly;
+  mount(<WorkflowCanvas workflow={DEFAULT_WORKFLOW_TEMPLATES.feature} selectedId={null} onSelect={vi.fn()} onRemove={vi.fn()} onToggleStep={vi.fn()} onInsert={vi.fn()} />);
+  const iconClass = (selector: string) => document.querySelector(selector)?.getAttribute('class') ?? '';
+  const bolt = iconClass('.react-flow__node-trigger svg.lucide-zap');
+  const escalation = iconClass('.react-flow__node-escalation svg.lucide-user-round');
+  expect([bolt.includes('text-primary'), bolt.includes('fill-primary'), escalation.includes('text-primary')]).toEqual([true, true, true]);
+  for (const accent of [bolt, escalation, iconClass('[aria-label^="Agent:"] svg')]) expect(accent).not.toContain('warning');
+  expect(iconClass('[aria-label="Pick a model for review"]')).toContain('text-warning');
 });

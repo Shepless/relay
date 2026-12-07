@@ -246,7 +246,7 @@ interface NewAgentModalProps {
 /** Names a new custom agent and sets its role and access; nothing is sent until the editor saves it. */
 export function NewAgentModal({ open, onOpenChange, taken, onCreate }: NewAgentModalProps) {
   return (
-    <Modal open={open} onOpenChange={onOpenChange} title="New agent" description="A custom agent: its name, role and access.">
+    <Modal size="dialog" open={open} onOpenChange={onOpenChange} title="New agent" description="A custom agent: its name, role and access.">
       {open && <NewAgentForm taken={taken} onCreate={onCreate} onCancel={() => onOpenChange(false)} />}
     </Modal>
   );
@@ -267,7 +267,7 @@ function NewAgentForm({ taken, onCreate, onCancel }: Pick<NewAgentModalProps, 't
   };
   const showProblem = problem !== null && (tried || trimmed !== '');
   return (
-    <form className="mx-auto flex w-full max-w-[420px] flex-col gap-4 p-4" onSubmit={(event) => (event.preventDefault(), create())}>
+    <form className="flex flex-col gap-4 p-4" onSubmit={(event) => (event.preventDefault(), create())}>
       <div className="flex flex-col gap-1.5">
         <label htmlFor={nameId}><Label>Name</Label></label>
         <Input id={nameId} autoFocus value={name} aria-invalid={showProblem} onChange={(event) => setName(event.target.value)} />
@@ -302,8 +302,8 @@ interface ConfirmModalProps {
 /** Asks before a change that loses something (deleting an agent, dropping unsaved edits); Cancel has the focus first. */
 export function ConfirmModal({ open, title, message, action, onConfirm, onCancel }: ConfirmModalProps) {
   return (
-    <Modal open={open} onOpenChange={(next) => !next && onCancel()} title={title} description={message}>
-      <div role="alertdialog" aria-label={title} className="mx-auto flex w-full max-w-[420px] flex-col gap-4 p-4">
+    <Modal size="dialog" open={open} onOpenChange={(next) => !next && onCancel()} title={title} description={message}>
+      <div role="alertdialog" aria-label={title} className="flex flex-col gap-4 p-4">
         <p className="text-sm">{message}</p>
         <div className="flex justify-end gap-2">
           <Button autoFocus variant="outline" size="sm" onClick={onCancel}>Cancel</Button>

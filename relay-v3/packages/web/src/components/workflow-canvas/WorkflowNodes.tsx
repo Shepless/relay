@@ -210,7 +210,7 @@ export function TriggerNode({ data, selected }: CanvasNodeProps) {
       <SelectBox data={data} selected={selected} label={`Trigger: ${label}`} className="justify-center rounded-[40px_10px_10px_40px]">
         <Icon className="size-6 text-muted-foreground" />
       </SelectBox>
-      <Zap aria-hidden="true" className="pointer-events-none absolute -top-1.5 -left-1.5 size-4 fill-warning text-warning" />
+      <Zap aria-hidden="true" className="pointer-events-none absolute -top-1.5 -left-1.5 size-4 fill-primary text-primary" />
       <Under title={label} caption={`${data.workflowKind} trigger`} />
       <NodeHandles type="trigger" />
     </div>
@@ -336,7 +336,7 @@ export function EscalationPillNode({ data, selected }: CanvasNodeProps) {
   return (
     <div className="relative size-full">
       <SelectBox data={data} selected={selected} label={`On failure: ${data.label ?? ''}`} className="justify-center gap-1.5 rounded-full px-3 text-xs">
-        <UserRound className="size-3.5 text-warning" />
+        <UserRound className="size-3.5 text-primary" />
         <span className="truncate">{data.label}</span>
       </SelectBox>
       <NodeHandles type="escalation" />

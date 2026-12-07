@@ -1,10 +1,19 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { XIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { cn } from './cn';
+
+/** `full` fills the viewport (file, HTML and image previews); `dialog` is a centred card for forms and confirmations. */
+type ModalSize = 'full' | 'dialog';
+
+const CONTENT: Readonly<Record<ModalSize, string>> = {
+  full: 'inset-0 bg-background',
+  dialog: 'top-1/2 left-1/2 max-h-[85vh] w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-2xl',
+};
 
 /**
- * A full-viewport modal: a compact header (title, a screen-reader description, the caller's controls and Close) over a
- * body that fills the rest. Esc or Close dismisses it; it opens and closes with the shared `overlay-motion`.
+ * A modal: a compact header (title, a screen-reader description, the caller's controls and Close) over a body that
+ * fills the rest. Esc or Close dismisses it; it opens and closes with the shared `overlay-motion`.
  */
 export function Modal({
   open,
@@ -13,6 +22,7 @@ export function Modal({
   description,
   actions,
   children,
+  size = 'full',
 }: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -20,6 +30,7 @@ export function Modal({
   readonly description: string;
   readonly actions?: ReactNode;
   readonly children: ReactNode;
+  readonly size?: ModalSize;
 }) {
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
@@ -30,7 +41,11 @@ export function Modal({
         />
         <DialogPrimitive.Content
           data-slot="modal"
-          className="overlay-motion fixed inset-0 z-50 flex flex-col bg-background outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0"
+          data-size={size}
+          className={cn(
+            'overlay-motion fixed z-50 flex flex-col outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0',
+            CONTENT[size],
+          )}
         >
           <header className="flex min-h-11 shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5">
             <DialogPrimitive.Title className="text-sm font-semibold text-foreground">{title}</DialogPrimitive.Title>
@@ -41,7 +56,7 @@ export function Modal({
               <span className="sr-only">Close</span>
             </DialogPrimitive.Close>
           </header>
-          <div className="flex min-h-0 flex-1 flex-col">{children}</div>
+          <div className={cn('flex min-h-0 flex-1 flex-col', size === 'dialog' && 'overflow-y-auto')}>{children}</div>
         </DialogPrimitive.Content>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>

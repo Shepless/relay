@@ -1,11 +1,13 @@
 import { WORKFLOW_KINDS, type StepSlotConfig, type WorkflowDefinition } from '@relay-v3/contract';
+import { ArrowRight } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import { Button } from '../../ui/button';
 import { ButtonGroup } from '../../ui/button-group';
 import { Input } from '../../ui/input';
 import { Modal } from '../../ui/modal';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select';
-import { ModelPickerPanel, type LeadRoute, type Provider } from '../ModelPicker';
+import { type Provider } from '../ModelPicker';
+import { ProviderLogo } from '../ProviderLogo';
 import { slugify } from './workflow-model';
 import { slotLabels, slotOfRoute, SpeedGroup, withSpeed } from './SortableModelList';
 
@@ -33,14 +35,13 @@ function usedModels(workflows: readonly WorkflowDefinition[]): readonly Model[] 
   return [...seen.values()];
 }
 
-/** Each workflow with a slot on `from`, with the steps those slots are on. */
-function affectedBy(workflows: readonly WorkflowDefinition[], from: string): readonly { readonly workflow: WorkflowDefinition; readonly steps: readonly string[]; readonly slots: number }[] {
-  return workflows.flatMap((workflow) => {
-    const steps = workflow.steps.filter((step) => step.models.some((slot) => keyOf(slot) === from));
-    const slots = steps.reduce((count, step) => count + step.models.filter((slot) => keyOf(slot) === from).length, 0);
-    return steps.length === 0 ? [] : [{ workflow, steps: steps.map((step) => step.step_name), slots }];
-  });
+/** How many slots, in how many workflows, are on `from`. */
+function affectedBy(workflows: readonly WorkflowDefinition[], from: string): { readonly slots: number; readonly workflows: number } {
+  const counts = workflows.map((workflow) => workflow.steps.reduce((count, step) => count + step.models.filter((slot) => keyOf(slot) === from).length, 0));
+  return { slots: counts.reduce((sum, count) => sum + count, 0), workflows: counts.filter((count) => count > 0).length };
 }
+
+const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? '' : 's'}`;
 
 interface ReplaceModelDialogProps {
   readonly open: boolean;
@@ -51,55 +52,87 @@ interface ReplaceModelDialogProps {
   readonly onReplace: (replacement: { readonly from: Model; readonly to: StepSlotConfig }) => void;
 }
 
-/** Swaps one used model for another across every workflow, showing which slots it touches before it does. */
+/** Swaps one used model for another across every workflow, saying how many slots it touches before it does. */
 export function ReplaceModelDialog({ open, onOpenChange, workflows, providers, onReplace }: ReplaceModelDialogProps) {
   return (
-    <Modal open={open} onOpenChange={onOpenChange} title="Replace model" description="Swap one model for another in every workflow that uses it.">
-      {open && <ReplaceModelBody workflows={workflows} providers={providers} onReplace={onReplace} />}
+    <Modal size="dialog" open={open} onOpenChange={onOpenChange} title="Replace model" description="Swap one model for another in every workflow that uses it.">
+      {open && <ReplaceModelBody workflows={workflows} providers={providers} onReplace={onReplace} onCancel={() => onOpenChange(false)} />}
     </Modal>
   );
 }
 
-function ReplaceModelBody({ workflows, providers, onReplace }: Pick<ReplaceModelDialogProps, 'workflows' | 'providers' | 'onReplace'>) {
-  const used = usedModels(workflows);
+/** `models` grouped by subscription, in the order `providers` lists them; a runner no subscription has goes last. */
+function bySubscription(models: readonly Model[], providers: readonly Provider[]): readonly Model[] {
+  const rank = (model: Model) => {
+    const index = providers.findIndex((provider) => provider.runner === model.runner);
+    return index === -1 ? providers.length : index;
+  };
+  return [...models].sort((a, b) => rank(a) - rank(b));
+}
+
+/** One model Select: each option its subscription's logo and the model, in the order given. */
+function ModelSelect({ id, models, providers, value, onChange, placeholder }: {
+  readonly id: string;
+  readonly models: readonly Model[];
+  readonly providers: readonly Provider[];
+  readonly value: string;
+  readonly onChange: (key: string) => void;
+  readonly placeholder: string;
+}) {
+  return (
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger id={id} className="w-full min-w-0"><SelectValue placeholder={placeholder} /></SelectTrigger>
+      <SelectContent>
+        {models.map((model) => {
+          const labels = slotLabels(providers, model);
+          return (
+            <SelectItem key={keyOf(model)} value={keyOf(model)}>
+              <ProviderLogo provider={labels.logo} />
+              <span className="truncate">{labels.model}</span>
+            </SelectItem>
+          );
+        })}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function ReplaceModelBody({ workflows, providers, onReplace, onCancel }: Pick<ReplaceModelDialogProps, 'workflows' | 'providers' | 'onReplace'> & { readonly onCancel: () => void }) {
+  const used = bySubscription(usedModels(workflows), providers);
+  const offered = providers.flatMap((provider) => provider.models.map((model) => ({ runner: provider.runner, model: model.id })));
   const [from, setFrom] = useState(used[0] === undefined ? '' : keyOf(used[0]));
-  const [to, setTo] = useState<LeadRoute>({ runner: providers[0]?.runner ?? '', model: '', effort: 'default' });
+  const [to, setTo] = useState('');
   const [speed, setSpeed] = useState<'standard' | 'fast'>('standard');
   const affected = affectedBy(workflows, from);
-  const slots = affected.reduce((count, each) => count + each.slots, 0);
-  const ready = to.model !== '' && slots > 0 && keyOf(to) !== from;
-  const fromId = useId();
   const fromModel = used.find((model) => keyOf(model) === from);
-  const replace = () => fromModel !== undefined && onReplace({ from: fromModel, to: withSpeed(slotOfRoute(to), speed) });
+  const toModel = offered.find((model) => keyOf(model) === to);
+  const ready = fromModel !== undefined && toModel !== undefined && affected.slots > 0 && to !== from;
+  const ids = { from: useId(), to: useId() };
+  const replace = () => fromModel !== undefined && toModel !== undefined && onReplace({ from: fromModel, to: withSpeed(slotOfRoute({ ...toModel, effort: 'default' }), speed) });
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
-      <Labelled label="From" htmlFor={fromId}>
-        <Select value={from} onValueChange={setFrom}>
-          <SelectTrigger id={fromId} className="w-full sm:w-80"><SelectValue placeholder="No workflow uses a model yet" /></SelectTrigger>
-          <SelectContent>
-            {used.map((model) => {
-              const labels = slotLabels(providers, model);
-              return <SelectItem key={keyOf(model)} value={keyOf(model)}>{`${labels.model} · ${labels.provider}`}</SelectItem>;
-            })}
-          </SelectContent>
-        </Select>
-      </Labelled>
-      <Labelled label="To">
-        <div className="flex flex-col overflow-hidden rounded-md border sm:h-80">
-          <ModelPickerPanel providers={providers} route={to} allowDefaultEffort onChange={setTo} />
+    <div className="flex flex-col gap-4 p-4">
+      <div className="flex items-end gap-2">
+        <div className="min-w-0 flex-1">
+          <Labelled label="From" htmlFor={ids.from}>
+            <ModelSelect id={ids.from} models={used} providers={providers} value={from} onChange={setFrom} placeholder="No workflow uses a model yet" />
+          </Labelled>
         </div>
-      </Labelled>
+        <ArrowRight aria-hidden="true" strokeWidth={2.5} className="mb-2 size-5 shrink-0 text-primary" />
+        <div className="min-w-0 flex-1">
+          <Labelled label="To" htmlFor={ids.to}>
+            <ModelSelect id={ids.to} models={offered} providers={providers} value={to} onChange={setTo} placeholder="Pick a model" />
+          </Labelled>
+        </div>
+      </div>
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <span className="w-11">Speed</span>
+        <span>Speed</span>
         <SpeedGroup value={speed} onChange={setSpeed} />
       </div>
-      <section aria-live="polite" className="flex flex-col gap-1 text-sm">
-        <p className="font-medium">{slots === 1 ? '1 slot' : `${slots} slots`} in {affected.length === 1 ? '1 workflow' : `${affected.length} workflows`}</p>
-        <ul className="flex flex-col gap-0.5 text-xs text-muted-foreground">
-          {affected.map(({ workflow, steps }) => <li key={workflow.slug} className="truncate">{workflow.title}: {steps.join(', ')}</li>)}
-        </ul>
-      </section>
-      <Button type="button" className="w-fit" disabled={!ready} onClick={replace}>Replace</Button>
+      <p aria-live="polite" className="text-sm text-muted-foreground">Replaces {plural(affected.slots, 'slot')} across {plural(affected.workflows, 'workflow')}</p>
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="outline" onClick={onCancel}>Cancel</Button>
+        <Button type="button" disabled={!ready} onClick={replace}>Replace</Button>
+      </div>
     </div>
   );
 }
@@ -131,7 +164,7 @@ interface NewWorkflowDialogProps {
 /** Name, a slug that follows the name until edited, Kind, and an optional workflow of that kind to start from. */
 export function NewWorkflowDialog({ open, onOpenChange, workflows, onCreate }: NewWorkflowDialogProps) {
   return (
-    <Modal open={open} onOpenChange={onOpenChange} title="New workflow" description="Name a new workflow, choose its kind and what it starts from.">
+    <Modal size="dialog" open={open} onOpenChange={onOpenChange} title="New workflow" description="Name a new workflow, choose its kind and what it starts from.">
       {open && <NewWorkflowBody workflows={workflows} onCreate={onCreate} />}
     </Modal>
   );
@@ -153,7 +186,7 @@ function NewWorkflowBody({ workflows, onCreate }: Pick<NewWorkflowDialogProps, '
   };
   const create = () => onCreate(newWorkflow(slug, title.trim(), kind, templates.find((workflow) => workflow.slug === start)));
   return (
-    <div className="flex flex-col gap-4 p-4 sm:max-w-md">
+    <div className="flex flex-col gap-4 p-4">
       <Labelled label="Name" htmlFor={ids.name}>
         <Input id={ids.name} value={title} onChange={(event) => setTitle(event.target.value)} />
       </Labelled>
@@ -182,8 +215,8 @@ function NewWorkflowBody({ workflows, onCreate }: Pick<NewWorkflowDialogProps, '
 // ── Confirm ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 const CONFIRM = {
-  reset: { title: 'Reset workflow', verb: 'Reset', body: (name: string) => `Put “${name}” back to how Relay ships it? Your changes to it are lost.` },
-  delete: { title: 'Delete workflow', verb: 'Delete', body: (name: string) => `Delete “${name}”? Slices and tasks can no longer use it.` },
+  reset: { title: 'Reset workflow', verb: 'Reset', variant: 'default', body: (name: string) => `Put “${name}” back to how Relay ships it? Your changes to it are lost.` },
+  delete: { title: 'Delete workflow', verb: 'Delete', variant: 'destructive', body: (name: string) => `Delete “${name}”? Slices and tasks can no longer use it.` },
 } as const;
 
 interface ConfirmWorkflowDialogProps {
@@ -199,12 +232,12 @@ interface ConfirmWorkflowDialogProps {
 export function ConfirmWorkflowDialog({ open, onOpenChange, action, workflowTitle, onConfirm }: ConfirmWorkflowDialogProps) {
   const copy = CONFIRM[action];
   return (
-    <Modal open={open} onOpenChange={onOpenChange} title={copy.title} description="This can’t be undone.">
+    <Modal size="dialog" open={open} onOpenChange={onOpenChange} title={copy.title} description="This can’t be undone.">
       <div className="flex flex-col gap-4 p-4">
         <p className="text-sm">{copy.body(workflowTitle)}</p>
-        <div className="flex gap-2">
-          <Button type="button" variant="destructive" onClick={onConfirm}>{copy.verb}</Button>
+        <div className="flex justify-end gap-2">
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button type="button" variant={copy.variant} onClick={onConfirm}>{copy.verb}</Button>
         </div>
       </div>
     </Modal>
