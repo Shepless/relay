@@ -16,3 +16,6 @@ export { sweepStaleDispatches } from './pipeline/watchdog';
 export { LookPool, LOOK_CAP } from './git/look-pool';
 export { MergeQueue, type Landed } from './git/merge-queue';
 export { Worktrees, type Worktree } from './git/worktrees';
+export { dialectFor } from './dialects/registry';
+export { preflight, routeLead, routeStep, type Availability } from './routing/router';
+export { routeEscalation, type BuildThread } from './routing/escalation';
