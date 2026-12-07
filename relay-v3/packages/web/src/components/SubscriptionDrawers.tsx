@@ -6,6 +6,7 @@ import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
+import { ProviderLogo } from './ProviderLogo';
 
 type Change = RpcInput<'global.subscriptions.change'>;
 type Catalog = RpcOutput<'global.subscriptions.registry'>;
@@ -69,6 +70,8 @@ function useCatalog() {
 interface CatalogEntry {
   readonly key: string;
   readonly title: string;
+  /** Whose logo it shows: a preset's provider, or the generic ACP glyph. */
+  readonly provider: string;
   readonly description: string;
   readonly tag: string | null;
   readonly change: Change | null;
@@ -78,6 +81,7 @@ const presetEntries = (catalog: Catalog): CatalogEntry[] =>
   catalog.presets.map((preset) => ({
     key: preset.id,
     title: preset.label,
+    provider: preset.providerKey,
     description: preset.description,
     tag: preset.installed ? 'Installed' : 'Not installed',
     change: { op: 'add', label: preset.label, providerKey: preset.providerKey, launch: preset.launch },
@@ -93,6 +97,7 @@ const registryEntries = (catalog: Catalog, taken: ReadonlySet<string>): CatalogE
   catalog.registry.map((agent) => ({
     key: agent.id,
     title: agent.name,
+    provider: ACP,
     description: agent.description,
     tag: agent.version === null ? null : `v${agent.version}`,
     change: agentChange(agent, taken),
@@ -146,6 +151,7 @@ function CatalogRow({ entry, pending, onAdd }: { readonly entry: CatalogEntry; r
   return (
     <li className="flex min-w-0 flex-col gap-1 rounded-md border p-3">
       <span className="flex min-w-0 items-center gap-2">
+        <ProviderLogo provider={entry.provider} />
         <span className="min-w-0 flex-1 truncate text-sm font-medium">{entry.title}</span>
         {entry.tag !== null && <Badge variant="outline">{entry.tag}</Badge>}
       </span>
@@ -166,6 +172,10 @@ export function SubscriptionEditorDrawer({ subscription, onDone }: { readonly su
   const change = useChange(onDone);
   return (
     <div className="flex flex-col gap-3">
+      <p className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+        <ProviderLogo provider={subscription.providerKey} className="size-5" />
+        <span className="min-w-0 truncate">{subscription.id}</span>
+      </p>
       {change.error !== null && <p role="alert" className="break-words text-xs text-destructive">{change.error}</p>}
       <LaunchForm
         submitLabel="Save"

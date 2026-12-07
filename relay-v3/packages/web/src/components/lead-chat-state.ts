@@ -172,6 +172,7 @@ function providerOf(subscription: Subscription, now: number): Provider {
   const efforts = subscription.options.find((option) => option.category === 'thought_level')?.values ?? [];
   return {
     runner: subscription.id,
+    providerKey: subscription.providerKey,
     label: subscription.label,
     models: subscription.models,
     reading: subscription.status === 'probing',

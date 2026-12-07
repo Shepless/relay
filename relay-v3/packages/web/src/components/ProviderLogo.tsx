@@ -1,0 +1,55 @@
+import type { ReactNode } from 'react';
+import { cn } from '../ui/cn';
+
+type Brand = 'claude' | 'agy' | 'codex' | 'acp';
+
+/** Which brand a provider key or runner id draws: a built-in runner by its id or an id it prefixes (`claude-work`), else the generic ACP glyph. */
+function brandOf(provider: string): Brand {
+  const key = provider.toLowerCase();
+  if (key.startsWith('claude')) return 'claude';
+  if (key.startsWith('agy') || key.startsWith('antigravity')) return 'agy';
+  if (key.startsWith('codex') || key.startsWith('openai')) return 'codex';
+  return 'acp';
+}
+
+const RAYS = Array.from({ length: 12 }, (_, index) => (index * 360) / 12);
+
+/** Each brand's mark on a 24-unit grid: Claude's clay starburst, Antigravity's arch, OpenAI's knot, and a plain ACP plug. */
+const MARKS: Readonly<Record<Brand, ReactNode>> = {
+  claude: (
+    <g stroke="#D97757" strokeWidth="2.4" strokeLinecap="round">
+      {RAYS.map((angle, index) => (
+        <line key={angle} x1="12" y1={index % 2 === 0 ? 2.5 : 4.5} x2="12" y2="10" transform={`rotate(${angle} 12 12)`} />
+      ))}
+    </g>
+  ),
+  agy: (
+    <g fill="none" strokeLinecap="round">
+      <path d="M4 20V13a8 8 0 0 1 16 0v7" stroke="#4C8DF6" strokeWidth="3.2" />
+      <path d="M9 20v-6a3 3 0 0 1 6 0v6" stroke="#8AB4F8" strokeWidth="2.2" />
+    </g>
+  ),
+  codex: (
+    <g fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round">
+      {[0, 60, 120, 180, 240, 300].map((angle) => (
+        <path key={angle} d="M12 3.2a4.4 4.4 0 0 1 4.4 4.4V12l-3.3 1.9" transform={`rotate(${angle} 12 12)`} />
+      ))}
+    </g>
+  ),
+  acp: (
+    <g fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="4" y="4" width="16" height="16" rx="4" />
+      <path d="M9 9.5 6.5 12 9 14.5M15 9.5l2.5 2.5-2.5 2.5M13 8.5l-2 7" />
+    </g>
+  ),
+};
+
+/** A provider's logo, drawn inline so it stays crisp at any size; decorative, so the name beside it is what is read out. */
+export function ProviderLogo({ provider, className }: { readonly provider: string; readonly className?: string }) {
+  const brand = brandOf(provider);
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" data-provider-logo={brand} className={cn('size-4 shrink-0', brand === 'acp' && 'text-muted-foreground', className)}>
+      {MARKS[brand]}
+    </svg>
+  );
+}

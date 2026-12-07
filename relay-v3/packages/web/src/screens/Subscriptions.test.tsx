@@ -84,6 +84,7 @@ test('each subscription is a card with its usage, state, sign-in, capabilities, 
     }),
     subscription('codex', 'ChatGPT Pro', { status: 'auth_required', auth: { signedIn: false, account: null, signInCommand: null, authMethods: [] } }),
     subscription('claude', 'Claude Code', {
+      providerKey: 'claude',
       quotaWindows: [
         { ...window5h, usedPercent: 100, resetsAt: Date.now() - 60_000 },
         { ...window5h, id: 'week', label: 'Weekly limit', usedPercent: 40, resetsAt: null, status: 'Resets Mon 9am' },
@@ -102,6 +103,8 @@ test('each subscription is a card with its usage, state, sign-in, capabilities, 
   expect(Array.from(work.querySelectorAll('[aria-label="Capabilities"] li')).map((chip) => chip.textContent)).toEqual(['Load session', 'Images']);
   expect(work.textContent).toContain('OpenCode Large');
   expect(card('ChatGPT Pro').textContent).toContain('Sign-in needed');
+  const logoOf = (scope: ParentNode) => scope.querySelector('[data-provider-logo]')?.getAttribute('data-provider-logo');
+  expect([logoOf(card('Claude Code')), logoOf(work)]).toEqual(['claude', 'acp']); // each card wears its provider's logo, a custom tool the ACP glyph
 
   click(work, 'Probe');
   await screen.answer('global.subscriptions.probe', { models: [], subscriptions: [] });
@@ -144,6 +147,7 @@ test('a tool is added from a preset, the ACP Registry or a command of the ownerâ
     ],
     fetchedAt: 0,
   });
+  expect(Array.from(drawer().querySelectorAll('[data-provider-logo]')).map((logo) => logo.getAttribute('data-provider-logo'))).toEqual(['claude']); // a preset shows its provider's logo
   click(drawer(), 'Add Claude Code');
   await screen.answer('global.subscriptions.change', { ok: true });
   expect(document.querySelector('[role="dialog"]')).toBeNull(); // a change that went through closes the slide-over
@@ -168,8 +172,9 @@ test('a tool is added from a preset, the ACP Registry or a command of the ownerâ
   ]);
   await screen.answer('global.subscriptions.change', { ok: true });
 
-  screen.show([subscription('work', 'OpenCode Work')]);
+  screen.show([subscription('work', 'OpenCode Work', { providerKey: 'agy' })]);
   click(card('OpenCode Work'), 'Edit');
+  expect(drawer().querySelector('[data-provider-logo]')?.getAttribute('data-provider-logo')).toBe('agy'); // the editor wears its providerKey's logo, not its id's
   fill('Name', 'OpenCode Team');
   fill('Command', 'bad;command');
   expect(buttonIn(drawer(), 'Save').disabled).toBe(true); // a launch Relay would refuse is never sent

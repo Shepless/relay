@@ -220,9 +220,10 @@ const signedIn = (id: string, label: string, models: object[], extra: object = {
 const sendSubscriptions = (screen: ReturnType<typeof renderLeadChat>, subscriptions: object[], rev = 1) =>
   screen.say({ type: 'view.patch', subId: screen.subOf('subscriptions'), rev, view: { name: 'subscriptions', value: { subscriptions } } });
 const probesSent = (screen: ReturnType<typeof renderLeadChat>) => screen.sent.filter((message) => message.call?.name === 'global.subscriptions.probe');
+const logoIn = (element: Element) => element.querySelector('[data-provider-logo]')?.getAttribute('data-provider-logo');
 const efforts = () => Array.from(document.querySelectorAll('[role="radio"]')).map((radio) => radio.textContent);
 
-test("the picker lists every signed-in subscription, a custom ACP tool too, by its own name with its models' names, its quota in force and its own efforts, and on a chat with nothing in it a pick applies at once; attached files upload and go with the message", async () => {
+test("the picker lists every signed-in subscription, a custom ACP tool too, by its own name with its models' names, its provider's logo, its quota in force and its own efforts, and on a chat with nothing in it a pick applies at once; attached files upload and go with the message", async () => {
   const uploads: string[] = [];
   const reply = (body: object) => ({ ok: true, json: () => Promise.resolve(body), text: () => Promise.resolve('') }) as Response;
   vi.stubGlobal('fetch', (url: string) => (uploads.push(url), Promise.resolve(reply(url.endsWith('/init') ? { uploadId: 'u1' } : { path: 'uploads/u1/notes.md' }))));
@@ -230,7 +231,7 @@ test("the picker lists every signed-in subscription, a custom ACP tool too, by i
   await openChat(screen, true);
   const thinking = { id: 'think', category: 'thought_level', label: 'Thinking', current: null, values: [model('minimal', 'Minimal'), model('max', 'Max')] };
   sendSubscriptions(screen, [
-    signedIn('work', 'OpenCode Work', [model('oc-large', 'OpenCode Large')], { options: [thinking], quotaWindows: [usage('5h', 35), usage('week', 97, Date.now() - 60_000)] }),
+    signedIn('work', 'OpenCode Work', [model('oc-large', 'OpenCode Large')], { providerKey: 'agy', options: [thinking], quotaWindows: [usage('5h', 35), usage('week', 97, Date.now() - 60_000)] }),
     signedIn('codex', 'ChatGPT Pro', [model('gpt-5.5', 'GPT-5.5')], { quotaWindows: [usage('5h', 40), usage('week', 90, Date.now() + 60_000)] }),
     signedIn('gemini', 'Gemini', [model('gemini-3-pro')], { auth: { signedIn: false, account: null, signInCommand: null, authMethods: [] } }),
     signedIn('agy', 'Antigravity', []),
@@ -241,6 +242,9 @@ test("the picker lists every signed-in subscription, a custom ACP tool too, by i
   const meters = Array.from(document.querySelectorAll('[role="meter"]')).map((meter) => [meter.getAttribute('aria-label'), meter.getAttribute('aria-valuenow')]);
   expect(meters).toEqual([['OpenCode Work quota used', '35'], ['ChatGPT Pro quota used', '90']]);
   expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('Gemini');
+  // its logo is its provider key's (agy), never its id's (work would draw the plain ACP glyph)
+  expect(logoIn(button('OpenCode Work'))).toBe('agy');
+  expect(logoIn(menuItem('OpenCode Large'))).toBe('agy');
 
   act(() => menuItem('OpenCode Large').click());
   expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: CHAT, runner: 'work', model: 'oc-large' });
@@ -253,6 +257,7 @@ test("the picker lists every signed-in subscription, a custom ACP tool too, by i
   expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'option', sessionId: CHAT, key: 'effort', value: 'max' });
   await screen.answer('chat.update', { ok: true });
   expect(button('Model and effort').textContent).toBe('OpenCode Large·Max');
+  expect(logoIn(button('Model and effort'))).toBe('agy');
   expect(document.querySelector('[role="status"]')).toBeNull();
   closeMenu();
 

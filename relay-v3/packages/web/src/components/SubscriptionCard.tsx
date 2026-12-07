@@ -5,6 +5,7 @@ import { Badge, type BadgeVariant } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card } from '../ui/card';
 import { cn } from '../ui/cn';
+import { ProviderLogo } from './ProviderLogo';
 import { UsageMeter } from './UsageMeter';
 
 /** What a card asks the screen to do with its subscription. */
@@ -49,6 +50,7 @@ export function SubscriptionCard({ subscription, busy, notice, onAction }: Subsc
   return (
     <Card aria-label={subscription.label} className="min-w-0 gap-3 py-4">
       <div className="flex min-w-0 flex-wrap items-center gap-2 px-4">
+        <ProviderLogo provider={subscription.providerKey} className="size-5" />
         <h2 className="min-w-0 flex-1 truncate font-semibold">{subscription.label}</h2>
         <Badge variant={status.variant}>{status.label}</Badge>
       </div>
