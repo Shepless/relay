@@ -2,10 +2,9 @@ import type { SliceId } from '@relay-v3/contract';
 import { SquareKanban } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useSlideOver } from '../layouts/slide-over';
-import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import type { ChatCard } from './chat-text';
-import { InlineCard } from './InlineCard';
+import { cardHead, InlineCard } from './InlineCard';
 
 type SliceCardData = Extract<ChatCard, { type: 'slice' }>;
 
@@ -26,7 +25,7 @@ export function SliceCard({ card, loadPlan }: SliceCardProps) {
   const openSlice = useOpenSlice(loadPlan);
   const open = () => openSlice(card.sliceId, card.title);
   return (
-    <InlineCard icon={<SquareKanban />} badge={<Badge variant="info">Slice</Badge>}>
+    <InlineCard icon={<SquareKanban />} {...cardHead('highlight', 'Slice')}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
           <span className="font-mono text-xs text-muted-foreground">{card.sliceId}</span>

@@ -256,17 +256,26 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
   const neutralFrames = () => {
     for (const frame of Array.from(document.querySelectorAll('[data-slot="card"]'))) expect(frame.className).not.toMatch(/border-(primary|destructive|warning)/);
   };
-  // Every card badge is tinted, live or settled; returns each badge's tint by text.
-  const tints = () => {
-    const out: Record<string, (string | undefined)[]> = {};
+  // Each card's badge and icon take one tone from the card colour map; returns the tones by badge text, in feed order.
+  const TONE = { info: 'info', success: 'success', warning: 'warning', destructive: 'destructive', primary: 'highlight', secondary: 'secondary' } as const;
+  const tones = () => {
+    const out: Record<string, string[]> = {};
     for (const badge of Array.from(document.querySelectorAll('[data-slot="card"] [data-slot="badge"]'))) {
-      expect(badge.className).toMatch(/bg-(info|success|warning|destructive)\/12/);
-      (out[badge.textContent ?? ''] ??= []).push(badge.className.match(/bg-(\w+)\/12/)?.[1]);
+      const tint = badge.className.match(/\bbg-(info|success|warning|destructive|primary|secondary)\b/)?.[1] as keyof typeof TONE;
+      expect(badge.parentElement?.className).toContain(tint === 'secondary' ? 'text-muted-foreground' : `text-${tint}`); // the icon agrees
+      (out[badge.textContent ?? ''] ??= []).push(TONE[tint]);
     }
     return out;
   };
   neutralFrames(); // live cards too
-  expect(tints()['Release ready']).toEqual(['info', 'info']); // the live offer and the older one
+  expect(tones()).toEqual({
+    'Answered': ['secondary'], // closed earlier on the server: history
+    'Release ready': ['secondary', 'highlight'], // the older offer, then the live one
+    'Rate limit': ['secondary', 'destructive'],
+    'Slice': ['highlight'],
+    'Needs your answer': ['warning'],
+    'Auto-replan': ['info'],
+  });
   await click(byText('Open slice'));
   expect(actions.loadSlicePlan).toHaveBeenCalledWith(SLICE);
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Outcome: the owner talks to Lead.');
@@ -281,10 +290,23 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
   await click(byText('Move chat to codex · gpt-5.5'));
   expect(actions.move).toHaveBeenCalledWith({ runner: 'codex', model: 'gpt-5.5' });
   expect(byText('M6/03b · Composer', 'li').textContent).toBe('+M6/03b · Composernew slice');
-  const releases = Array.from(document.querySelectorAll('button')).filter((each) => each.textContent?.includes(`Release ${MILESTONE}`));
+  expect(document.body.textContent).not.toContain(MILESTONE); // a release card names its milestone by title
+  const releases = Array.from(document.querySelectorAll('button')).filter((each) => each.textContent?.trim() === 'Release');
   expect(releases).toHaveLength(1); // the older answer's release card has no button
+  const releaseBadge = () => byText('M6 · Web shell', '[data-slot="card"]').querySelector('[data-slot="badge"]')?.className ?? '';
+  const stats = byText('Slices', 'dl');
+  expect(stats.className).toContain('flex-wrap'); // wraps on a narrow screen, no empty border-coloured cell
+  expect(stats.className).not.toContain('grid-cols-3');
+  expect(stats.querySelector('dd')?.className).toContain('break-words');
+  expect(stats.querySelector('dd')?.className).not.toContain('truncate');
+  actions.release.mockRejectedValueOnce(new Error('merge queue busy'));
   await click(releases[0] ?? null);
+  expect(document.body.textContent).toContain('merge queue busy');
+  expect(releaseBadge()).toContain('bg-destructive'); // a failed release is red
+  await click(byText('Release'));
+  expect(actions.release).toHaveBeenCalledTimes(2);
   expect(actions.release).toHaveBeenCalledWith(MILESTONE);
+  expect(releaseBadge()).toContain('bg-success');
 
   // The older decision is closed on the server: it reads as answered, with nothing to click.
   expect(document.body.textContent).toContain('Which theme first?');
@@ -294,7 +316,7 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
   const outcomes = [
     'You chose Ctrl + Enter.',
     'You moved this chat from claude · opus to codex · gpt-5.5.',
-    `Release started for ${MILESTONE}`,
+    'Release started for M6 · Web shell',
     'Answered.',
     'Offered earlier in this chat.',
     'claude · opus hit its rate limit earlier in this chat.',
@@ -307,10 +329,8 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
   expect(byText('Answered.', '[data-slot="card"]').textContent).toContain('Which theme first?');
   expect(Array.from(document.querySelectorAll('[data-slot="card"]')).filter((each) => each.textContent?.includes('Rate limit'))).toHaveLength(2);
   neutralFrames();
-  const settledTints = tints();
-  expect(settledTints['Release ready']).toEqual(['info']); // only the older one is left
-  expect(settledTints['Released']).toEqual(['success']);
-  expect(settledTints['Auto-replan']).toEqual(['info']);
+  expect(tones()).toMatchObject({ 'Answered': ['secondary', 'success'], 'Release ready': ['secondary'], 'Released': ['success'], 'Rate limit': ['secondary', 'secondary'] });
+  expect(document.body.textContent).not.toContain(MILESTONE);
   act(() => root.unmount());
 });
 

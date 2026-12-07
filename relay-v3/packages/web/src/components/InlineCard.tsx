@@ -1,25 +1,54 @@
 import type { MilestoneId } from '@relay-v3/contract';
 import { History, Loader2, RefreshCw, Rocket, Timer, Zap } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import { Badge } from '../ui/badge';
+import { Badge, type BadgeVariant } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card } from '../ui/card';
 import { cn } from '../ui/cn';
 import type { ChatCard, ModelRoute } from './chat-text';
 
+/**
+ * The one semantic colour map every inline card uses for its badge and icon (frames stay neutral): `warning` asks the
+ * owner, `destructive` is a rate limit, a failed release or a held slice, `highlight` is on offer (a release, a slice),
+ * `info` is for their information, `success` went through, and `secondary` is history (past or settled).
+ */
+const CARD_TONE = {
+  warning: 'text-warning',
+  destructive: 'text-destructive',
+  highlight: 'text-primary',
+  info: 'text-info',
+  success: 'text-success',
+  secondary: 'text-muted-foreground',
+} as const satisfies Partial<Record<BadgeVariant, string>>;
+
+export type CardTone = keyof typeof CARD_TONE;
+
+/** A card's head in its tone: the badge and the icon colour always agree. `aside` sits quietly at the far end. */
+export const cardHead = (tone: CardTone, label: string, aside?: ReactNode) => ({
+  tone,
+  badge: (
+    <>
+      <Badge variant={tone}>{label}</Badge>
+      {aside !== undefined && <span className="ml-auto text-xs text-muted-foreground tabular-nums">{aside}</span>}
+    </>
+  ),
+});
+
 interface InlineCardProps {
   readonly icon: ReactNode;
   readonly badge: ReactNode;
+  /** Colours the icon from the card colour map; give it with its badge through `cardHead`. */
+  readonly tone?: CardTone;
   readonly children: ReactNode;
   /** How the card ended (answered, released, moved, or offered earlier); a settled card keeps its frame and offers no actions. */
   readonly settled?: ReactNode;
 }
 
 /** The frame every inline card shares, for life: an icon and a badge on top, its body below, and its outcome once settled. */
-export function InlineCard({ icon, badge, children, settled }: InlineCardProps) {
+export function InlineCard({ icon, badge, tone = 'secondary', children, settled }: InlineCardProps) {
   return (
     <Card className="gap-3 py-4">
-      <div className="flex items-center gap-2 px-4 text-muted-foreground [&>svg]:size-4">
+      <div className={cn('flex items-center gap-2 px-4 [&>svg]:size-4', CARD_TONE[tone])}>
         {icon}
         {badge}
       </div>
@@ -78,7 +107,7 @@ const MARK_COLOUR = { '+': 'text-success', '-': 'text-destructive', '~': 'text-i
 
 export function ReplanCard({ card }: { readonly card: Of<'replan'> }) {
   return (
-    <InlineCard icon={<RefreshCw />} badge={<Badge variant="info">Auto-replan</Badge>}>
+    <InlineCard icon={<RefreshCw />} {...cardHead('info', 'Auto-replan')}>
       {card.summary !== '' && <p className="text-sm">{card.summary}</p>}
       {card.changes.length > 0 && (
         <ul className="flex flex-col divide-y rounded-md border text-sm">
@@ -108,18 +137,19 @@ export function ReleaseCard({ card, live, resolved, onResolved, release }: Resol
   const action = useCardAction();
   const released = resolved === 'released';
   const offered = live && !released;
+  const tone: CardTone = released ? 'success' : action.error !== null ? 'destructive' : offered ? 'highlight' : 'secondary';
   const settled = released ? (
     <>
       <Rocket className="text-success" />
-      <span>Release started for {card.milestoneId}</span>
+      <span>Release started for {card.title}</span>
     </>
   ) : offered ? undefined : (
     pastOutcome('Offered earlier in this chat.')
   );
   return (
     <InlineCard
-      icon={<Rocket className={offered ? 'text-primary' : undefined} />}
-      badge={released ? <Badge variant="success">Released</Badge> : <Badge variant="info">Release ready</Badge>}
+      icon={<Rocket />}
+      {...cardHead(tone, released ? 'Released' : 'Release ready')}
       settled={settled}
     >
       <span className="font-semibold">{card.title}</span>
@@ -128,7 +158,7 @@ export function ReleaseCard({ card, live, resolved, onResolved, release }: Resol
         <div>
           <Button size="sm" disabled={action.pending} onClick={() => action.run(() => release(card.milestoneId), () => onResolved('released'))}>
             {action.pending ? <Loader2 className="animate-spin" /> : <Rocket />}
-            {action.pending ? 'Releasing…' : `Release ${card.milestoneId}`}
+            {action.pending ? 'Releasing…' : 'Release'}
           </Button>
         </div>
       )}
@@ -140,11 +170,11 @@ export function ReleaseCard({ card, live, resolved, onResolved, release }: Resol
 function ReleaseStats({ stats }: { readonly stats: Of<'release'>['stats'] }) {
   if (stats.length === 0) return null;
   return (
-    <dl className="grid grid-cols-3 gap-px overflow-hidden rounded-md border bg-border text-sm">
+    <dl className="flex flex-wrap gap-px overflow-hidden rounded-md border bg-border text-sm">
       {stats.map((stat) => (
-        <div key={stat.label} className="flex min-w-0 flex-col gap-0.5 bg-card px-3 py-2">
-          <dt className="truncate text-xs text-muted-foreground">{stat.label}</dt>
-          <dd className="truncate font-medium">{stat.value}</dd>
+        <div key={stat.label} className="flex min-w-0 grow basis-[6.5rem] flex-col gap-0.5 bg-card px-3 py-2">
+          <dt className="text-xs break-words text-muted-foreground">{stat.label}</dt>
+          <dd className="font-medium break-words">{stat.value}</dd>
         </div>
       ))}
     </dl>
@@ -161,7 +191,7 @@ export function HandoffCard({ card, live, resolved, onResolved, move }: Resolvab
   return (
     <InlineCard
       icon={<Timer />}
-      badge={<Badge variant="destructive">Rate limit</Badge>}
+      {...cardHead(settled === undefined ? 'destructive' : 'secondary', 'Rate limit')}
       settled={settled === undefined ? undefined : pastOutcome(settled)}
     >
       <p className="text-sm">

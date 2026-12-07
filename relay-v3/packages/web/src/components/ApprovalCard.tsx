@@ -1,12 +1,11 @@
 import { Check, ChevronLeft, CircleHelp, PenLine, Upload as UploadIcon } from 'lucide-react';
 import { useState, type KeyboardEvent } from 'react';
-import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
 import { AttachmentChips, useAttachments, useFileDrop, useFilePicker, type Attachments, type Upload } from './attachments';
 import type { DecisionOption } from './chat-text';
-import { CardError, InlineCard, useCardAction } from './InlineCard';
+import { CardError, cardHead, InlineCard, useCardAction } from './InlineCard';
 
 /** One question of a wizard: the key its answer is sent under, what it asks, and its options. */
 export interface WizardQuestion {
@@ -77,8 +76,8 @@ export function ApprovalCard({ questions, open, resolved, onResolved, answer, up
 
   return (
     <InlineCard
-      icon={<CircleHelp className={decided ? undefined : 'text-warning'} />}
-      badge={<WizardBadge decided={decided} step={step} total={questions.length} />}
+      icon={<CircleHelp />}
+      {...(decided ? cardHead(resolved === undefined ? 'secondary' : 'success', 'Answered') : cardHead('warning', 'Needs your answer', questions.length > 1 ? `${step + 1} of ${questions.length}` : undefined))}
       settled={closed ? <Answered summary={resolved} /> : undefined}
     >
       {closed ? (
@@ -132,16 +131,6 @@ function without(picks: Readonly<Record<string, string>>, key: string): Readonly
   delete rest[key];
   delete rest[`${key}.files`];
   return rest;
-}
-
-function WizardBadge({ decided, step, total }: { readonly decided: boolean; readonly step: number; readonly total: number }) {
-  if (decided) return <Badge variant="success">Answered</Badge>;
-  return (
-    <>
-      <Badge variant="warning">Needs your answer</Badge>
-      {total > 1 && <span className="ml-auto text-xs tabular-nums">{`${step + 1} of ${total}`}</span>}
-    </>
-  );
 }
 
 const summaryOf = (questions: readonly WizardQuestion[], picks: Readonly<Record<string, string>>): string =>
@@ -219,7 +208,7 @@ function WizardNav({ step, last, blocked, picked, skippable, onBack, onNext, onS
 function Answered({ summary }: { readonly summary: string | undefined }) {
   return (
     <>
-      <Check className="text-success" />
+      <Check className={summary === undefined ? 'text-muted-foreground' : 'text-success'} />
       <span>
         {summary === undefined || summary === '' ? (
           'Answered.'
