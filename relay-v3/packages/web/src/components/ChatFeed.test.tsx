@@ -260,8 +260,8 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
   const tints = () => {
     const out: Record<string, (string | undefined)[]> = {};
     for (const badge of Array.from(document.querySelectorAll('[data-slot="card"] [data-slot="badge"]'))) {
-      expect(badge.className).toMatch(/bg-(info|success|warning|destructive)\/15/);
-      (out[badge.textContent ?? ''] ??= []).push(badge.className.match(/bg-(\w+)\/15/)?.[1]);
+      expect(badge.className).toMatch(/bg-(info|success|warning|destructive)\/12/);
+      (out[badge.textContent ?? ''] ??= []).push(badge.className.match(/bg-(\w+)\/12/)?.[1]);
     }
     return out;
   };

@@ -41,6 +41,7 @@
 }
 
 /* ── Surface tints ─────────────────────────────────────────────────────────────── */
+/* Status colours are muted, and each reads at >= 4.5:1 on its tint's `--card` (checked by tokens.test.ts). */
 
 :root,
 :root[data-tint='original'] {
@@ -57,10 +58,10 @@
   --sidebar: #181818;
   --tint-highlight: #8f8fff;
   --tint-on-highlight: #141424;
-  --destructive: #f85149;
-  --warning: #cca700;
-  --success: #89d185;
-  --info: #3794ff;
+  --destructive: #e06c6c;
+  --warning: #d6b25e;
+  --success: #7fb88a;
+  --info: #6a9fd8;
   --font-sans-face: 'Inter Variable', system-ui, sans-serif;
 }
 
@@ -78,10 +79,10 @@
   --sidebar: #141312;
   --tint-highlight: #ef8fb4;
   --tint-on-highlight: #1b1a19;
-  --destructive: #f2776c;
-  --warning: #e3b450;
-  --success: #93d18c;
-  --info: #72a9ff;
+  --destructive: #e07a70;
+  --warning: #d4b066;
+  --success: #8fbf8a;
+  --info: #7aa6d6;
   --font-sans-face: 'Inter Variable', system-ui, sans-serif;
 }
 
@@ -99,10 +100,10 @@
   --sidebar: #0a0f18;
   --tint-highlight: #3fd0c9;
   --tint-on-highlight: #05211f;
-  --destructive: #ff6f6f;
-  --warning: #f2c14e;
-  --success: #7fd690;
-  --info: #6e9dff;
+  --destructive: #e57a7a;
+  --warning: #d9b866;
+  --success: #7fbf8f;
+  --info: #7aa3e0;
   --font-sans-face: 'IBM Plex Sans', system-ui, sans-serif;
 }
 
@@ -120,10 +121,10 @@
   --sidebar: #000000;
   --tint-highlight: #b9a6ff;
   --tint-on-highlight: #120d24;
-  --destructive: #ff5d5d;
-  --warning: #ffcc4d;
-  --success: #6fdc8c;
-  --info: #5ca2ff;
+  --destructive: #e36a6a;
+  --warning: #d8b45c;
+  --success: #7cbf8e;
+  --info: #6fa3dc;
   --font-sans-face: 'Geist Variable', system-ui, sans-serif;
 }
 
