@@ -2,8 +2,8 @@ import type { RunnerKind, StepSlotConfig, Subscription } from '@relay-v3/contrac
 import type { GlobalStore } from '@relay-v3/storage';
 import { pushQuota, pushWorkflows, type ActiveEngines, type Catalog } from './engines';
 
-/** One usage reading, as the store records it. */
-type Usage = Parameters<GlobalStore['usageLimits']['recordUsage']>[2];
+/** One usage reading of a subscription: how full its one window is and when it resets; null when none could be read. */
+type Usage = { readonly usedPercent: number; readonly resetsAt: number | null } | null;
 
 /** How long a runner's probed models are served to `probe()` before its tool is asked again. */
 const MODELS_FRESH_MS = 5 * 60_000;
@@ -16,7 +16,7 @@ export interface QuotaSource {
 
 /** The subscription `id`; throws when there is none. */
 export function subscriptionOf(store: GlobalStore, id: string): Subscription {
-  const subscription = store.usageLimits.get(id);
+  const subscription = store.subscriptions.get(id);
   if (!subscription) throw new Error(`No subscription ${id}`);
   return subscription;
 }
@@ -74,7 +74,7 @@ export class QuotaPoller {
   }
 
   private async pollOnce(): Promise<void> {
-    const subscriptions = this.store.usageLimits.list();
+    const subscriptions = this.store.subscriptions.list();
     const before = JSON.stringify(this.catalog());
     // one subscription stands for its runner: the models are the tool's, not the subscription's
     const perRunner = [...new Map(subscriptions.map((subscription) => [subscription.providerKey, subscription])).values()];
@@ -86,12 +86,18 @@ export class QuotaPoller {
     subscriptions.forEach((subscription, index) => {
       const usage = usages[index] as PromiseSettledResult<Awaited<ReturnType<QuotaSource['usage']>>>;
       if (usage.status === 'rejected') failures.push(usage.reason);
-      else this.store.usageLimits.recordUsage(subscription.id, usage.value.signedIn, usage.value.usage);
+      else this.record(subscription.id, usage.value.signedIn, usage.value.usage);
     });
     for (const found of models) if (found.status === 'rejected') failures.push(found.reason);
     pushQuota(this.store, this.engines);
     if (JSON.stringify(this.catalog()) !== before) pushWorkflows(this.store, this.engines, this.catalog());
     if (failures.length > 0) throw new AggregateError(failures, `${failures.length} subscription read(s) failed`);
+  }
+
+  /** Stores `usage` as the subscription's one window (none when it could not be read). */
+  private record(id: string, signedIn: boolean, usage: Usage): void {
+    const windows = usage === null ? [] : [{ id: 'usage', label: 'Usage', scope: null, status: null, ...usage }];
+    this.store.subscriptions.replaceQuotaWindows(id, windows, this.now(), signedIn);
   }
 
   /** Asks `subscription`'s provider its runner's models, joining a probe of that runner already under way. */

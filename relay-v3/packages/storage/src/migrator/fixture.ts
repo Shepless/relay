@@ -136,7 +136,8 @@ INSERT INTO proposals VALUES ('pr-1', 'note', 'Coder', 'coder', '{}', 'accepted'
 INSERT INTO standing_answers VALUES ('push', 'Push to main', 'no', 5);
 INSERT INTO knowledge_deliveries VALUES ('coder', 'v3-architecture', 'abc', 950), ('gone', 'v3-architecture', 'abc', 950);
 INSERT INTO schema_migrations VALUES (78, 1);
-INSERT INTO usage_limits VALUES ('claude', 'Weekly limit', 60, 9000, NULL, 2000, 2000), ('antigravity', 'Gemini · 5-hour limit', 12, 0, NULL, 2000, 2000);
+INSERT INTO usage_limits VALUES ('claude', 'Weekly limit', 60, 9000, NULL, 2000, 2000), ('antigravity', 'Gemini · 5-hour limit', 12, 0, 'ok', 2000, 2000),
+  ('claude', 'Opus · Weekly limit', 30, 9000, NULL, 1500, 1500);
 INSERT INTO git_actions (at, kind, text) VALUES (1, 'merge', 'merged run-1');
 INSERT INTO plan_exports VALUES ('${P}', '${M1}/roadmap.md', 'h'); INSERT INTO plan_lists VALUES ('${P}', '${M1}/roadmap.md', 'M1');
 INSERT INTO milestone_tags VALUES ('${P}', 'M1', 1, 980); INSERT INTO delivered_seen VALUES ('5dd9ae54-baa8-4e04-b8fa-b8c4316f2c49', 990);
@@ -152,6 +153,13 @@ const SETTINGS = {
   'modelTiers.standardEffort': 'medium',
   'modelTiers.deepEffort': 'high',
   'fallbacks.switchAtPercent': 90,
+  agents: {
+    'Claude Code': { command: 'npx', args: ['@agentclientprotocol/claude-agent-acp@0.113.0'], env: {} },
+    'Open Code': { command: 'npx', args: ['-y', 'opencode-ai', 'acp'], env: { OPENCODE_MODE: 'acp' } },
+    'Shell Tool': { command: 'sh -c "x; y"', args: [], env: {} },
+    'Open Code!': { command: 'opencode', args: ['acp'], env: {} },
+    'Loose Args': { command: 'tool', args: 'acp' },
+  },
   'knowledge.checkSources': true, 'knowledge.deepWhenShareFlagged': true, 'knowledge.deepPerDay': 0,
   'knowledge.deepBelowUsagePercent': 50, 'knowledge.quickRunsOn': 'Claude Code/haiku', 'knowledge.deepRunsOn': 'Claude Code/opus',
 };
@@ -173,7 +181,7 @@ export function writeV2Home(root: string): string {
   writeFileSync(join(home, 'push-subscriptions.json'), JSON.stringify([{ endpoint: 'https://push.example/1', keys: { p256dh: 'k', auth: 'a' } }]));
   for (const [name, text] of Object.entries(AGENTS)) writeFileSync(join(home, 'agents', name), text);
   const global = new DatabaseSync(join(home, 'global', 'relay.db'));
-  global.exec(`${USAGE_TABLE} INSERT INTO usage_limits VALUES ('claude', 'Weekly limit', 40, 8000, NULL, 1000, 1000);`);
+  global.exec(`${USAGE_TABLE} INSERT INTO usage_limits VALUES ('claude', ' Weekly limit ', 40, 8000, NULL, 1000, 1000);`);
   global.close();
   const project = new DatabaseSync(join(home, 'projects', 'p1', 'relay.db'));
   project.exec(`BEGIN; ${SCHEMA} ${DATA} COMMIT;`);

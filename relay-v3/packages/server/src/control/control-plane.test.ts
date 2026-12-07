@@ -20,19 +20,19 @@ const sentTypes = (engines: ReturnType<typeof fakeEngines>) => engines.sent.map(
 
 test('the quota poller asks each provider once however many engines run, and pushes snapshot.quota to the active ones', async () => {
   const { store, engines, usage, quota } = plane(['p-a', 'p-b'], { models: async () => [] });
-  store.usageLimits.save({ id: 's-claude', runner: 'claude', label: 'Claude' });
-  store.usageLimits.save({ id: 's-codex', runner: 'codex', label: 'Codex' });
+  store.subscriptions.save({ id: 's-claude', providerKey: 'claude', label: 'Claude', launch: { command: 'claude', args: [], env: {} } });
+  store.subscriptions.save({ id: 's-codex', providerKey: 'codex', label: 'Codex', launch: { command: 'codex', args: [], env: {} } });
 
   await Promise.all([quota.poll(), quota.poll()]);
 
   expect(usage).toHaveBeenCalledTimes(2);
   expect(sentTypes(engines)).toEqual([['p-a', 'snapshot.quota'], ['p-b', 'snapshot.quota']]);
-  expect(store.usageLimits.list().map((s) => s.quotaWindows)).toMatchObject([[{ usedPercent: 42, resetsAt: 9_000 }], [{ usedPercent: 42, resetsAt: 9_000 }]]);
+  expect(store.subscriptions.list().map((s) => s.quotaWindows)).toMatchObject([[{ usedPercent: 42, resetsAt: 9_000 }], [{ usedPercent: 42, resetsAt: 9_000 }]]);
 });
 
 test('a poll rebuilds the model catalog with no probe, so it survives a restart, and pushes it to active engines', async () => {
   const { store, engines, quota } = plane(['p-a'], { models: async () => ['claude-opus'] });
-  store.usageLimits.save({ id: 's-claude', runner: 'claude', label: 'Claude' });
+  store.subscriptions.save({ id: 's-claude', providerKey: 'claude', label: 'Claude', launch: { command: 'claude', args: [], env: {} } });
 
   await quota.poll();
 
@@ -49,10 +49,10 @@ test("a runner's tool is probed once however many ask at once; a recent non-empt
   );
   let clock = 0;
   const { store, quota } = plane([], { models }, () => clock);
-  store.usageLimits.save({ id: 's-work', runner: 'claude', label: 'Work' });
-  store.usageLimits.save({ id: 's-home', runner: 'claude', label: 'Home' });
+  store.subscriptions.save({ id: 's-work', providerKey: 'claude', label: 'Work', launch: { command: 'claude', args: [], env: {} } });
+  store.subscriptions.save({ id: 's-home', providerKey: 'claude', label: 'Home', launch: { command: 'claude', args: [], env: {} } });
 
-  const probe = (id: string): Promise<string[]> => quota.probe([store.usageLimits.get(id)!]);
+  const probe = (id: string): Promise<string[]> => quota.probe([store.subscriptions.get(id)!]);
   const polled = quota.poll();
   const probed = Promise.all([probe('s-work'), probe('s-home')]);
   release(['claude-opus']);
@@ -95,7 +95,7 @@ test('the first successful probe fills every empty built-in model step, never on
   const research = store.workflows.list().find(({ workflow }) => workflow.slug === 'research')!.workflow;
   store.workflows.save({ ...research, steps: research.steps.map((step) => ({ ...step, models: [{ runner: 'codex', model: 'gpt-x' }] })) });
   await rpc['global.subscriptions.change']({ op: 'add', providerKey: 'claude', label: 'Claude' });
-  const id = store.usageLimits.list()[0]!.id;
+  const id = store.subscriptions.list()[0]!.id;
   engines.sent.length = 0;
 
   expect(await rpc['global.subscriptions.probe']({ id })).toMatchObject({ models: ['claude-opus', 'claude-sonnet'], subscriptions: [{ id }] });

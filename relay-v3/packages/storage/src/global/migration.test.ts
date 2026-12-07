@@ -21,14 +21,15 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 1, name: 'initial' },
     { version: 2, name: 'unified_workflows' },
     { version: 3, name: 'theme_highlight' },
+    { version: 4, name: 'subscriptions' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const tables = db.prepare("SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
   expect(tables).toEqual(
     [
-      'agents', 'concurrency_leases', 'previews', 'projects', 'push_subscriptions', 'schema_migrations', 'settings', 'usage_limits',
-      'workflow_step_models', 'workflow_steps', 'workflows',
+      'agents', 'concurrency_leases', 'previews', 'projects', 'push_subscriptions', 'schema_migrations', 'settings',
+      'subscription_quota_windows', 'subscriptions', 'workflow_step_models', 'workflow_steps', 'workflows',
     ].map((name) => ({ name, strict: 1 })),
   );
   expect(db.prepare('SELECT count(*) AS rows FROM settings').get()).toEqual({ rows: 1 });
@@ -61,7 +62,7 @@ test('002 and 003 carry a 001 database over: agents keep their definitions, sett
     INSERT INTO model_pools (tier, position, entry) VALUES ('fast', 0, 'claude/haiku');
     UPDATE settings SET effort_deep = 'high', theme = 'carbon'`);
 
-  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(2);
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 3))).toBe(2);
   const store = storeAt(db, { now: 2 });
   expect(store.agents.read('Coder')).toEqual({
     name: 'Coder', role: 'coder', instructions: 'Build it.', readOnly: false, tools: [], knowledgePacks: [], custom: false,
@@ -75,5 +76,34 @@ test('002 and 003 carry a 001 database over: agents keep their definitions, sett
   expect(() => workflow('chore', 'pause_owner')).toThrow(/CHECK/);
   expect(() => workflow('delivery', 'retry_forever')).toThrow(/CHECK/);
   expect(() => db.prepare('UPDATE settings SET spill_watermark_percent = 0').run()).toThrow(/CHECK/);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});
+
+test('004 turns each runner\'s usage_limits rows into one subscription with a child window per reading, then drops usage_limits', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 3));
+  db.exec(`INSERT INTO usage_limits (id, runner, label, signed_in, used_percent, resets_at, polled_at) VALUES
+    ('s-old', 'claude', 'Weekly limit', 0, 10, 100, 1000),
+    ('claude:Weekly limit', 'claude', 'Weekly limit', 1, 60, 9000, 2000),
+    ('claude:Claude & GPT · 5-hour limit', 'claude', ' Claude & GPT · 5-hour limit', 1, 30, NULL, 1500),
+    ('codex:', 'codex', '', 0, NULL, NULL, NULL)`);
+
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+
+  const store = storeAt(db, { now: 3_000 });
+  expect(store.subscriptions.list()).toMatchObject([
+    {
+      id: 'claude', label: 'Claude Code', providerKey: 'claude', status: 'ready',
+      launch: { command: 'npx', args: ['-y', '@agentclientprotocol/claude-agent-acp'], env: {} },
+      auth: { signedIn: true, signInCommand: 'claude' },
+      version: { packageName: '@agentclientprotocol/claude-agent-acp', updateKind: 'npm' },
+      quotaWindows: [
+        { id: 'Claude & GPT · 5-hour limit', scope: 'Claude & GPT', usedPercent: 30, resetsAt: null, polledAt: 1500 },
+        { id: 'Weekly limit', label: 'Weekly limit', scope: null, usedPercent: 60, resetsAt: 9000, polledAt: 2000 },
+      ],
+    },
+    { id: 'codex', label: 'Codex', auth: { signedIn: false, signInCommand: 'codex login' }, quotaWindows: [] },
+  ]);
+  expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'usage_limits'").all()).toEqual([]);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });

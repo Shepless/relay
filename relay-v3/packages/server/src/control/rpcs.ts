@@ -160,25 +160,28 @@ function settingsHandlers({ store, engines }: ControlPlane) {
   };
 }
 
-/** Renames a subscription; its provider and launch are not stored apart from its runner until migration `004`. */
+/** Renames a subscription; changing its provider or launch is served with the subscription service. */
 function editSubscription(store: GlobalStore, input: Extract<RpcInput<'global.subscriptions.change'>, { op: 'edit' }>): void {
   const existing = subscriptionOf(store, input.id);
   if ((input.providerKey !== undefined && input.providerKey !== existing.providerKey) || input.launch !== undefined) {
     throw new Error('Changing a subscription\'s provider or launch command is not served yet');
   }
-  store.usageLimits.save({ id: input.id, runner: existing.providerKey, label: input.label ?? existing.label });
+  store.subscriptions.save({ ...existing, label: input.label ?? existing.label });
 }
 
-/** Adds a subscription under a fresh id, or the one asked for when it is free; a launch is not stored until `004`. */
+/** Adds a subscription under a fresh id, or the one asked for when it is free: a built-in provider's as storage defines it, any other launched by its provider's own program. */
 function addSubscription(store: GlobalStore, input: Extract<RpcInput<'global.subscriptions.change'>, { op: 'add' }>): void {
   if (input.launch !== undefined) throw new Error('Choosing a subscription\'s launch command is not served yet');
-  if (input.id !== undefined && store.usageLimits.get(input.id)) throw new Error(`A subscription ${input.id} already exists`);
-  store.usageLimits.save({ id: input.id ?? randomUUID(), runner: input.providerKey, label: input.label });
+  if (input.id !== undefined && store.subscriptions.get(input.id)) throw new Error(`A subscription ${input.id} already exists`);
+  const { providerKey, label } = input;
+  const builtIn = store.subscriptions.builtIn(providerKey);
+  const id = input.id ?? randomUUID();
+  store.subscriptions.save(builtIn ? { ...builtIn, id, label } : { id, providerKey, label, launch: { command: providerKey, args: [], env: {} } });
 }
 
 function subscriptionHandlers({ store, engines, quota }: ControlPlane) {
   return {
-    'global.subscriptions.list': async () => ({ subscriptions: store.usageLimits.list() }),
+    'global.subscriptions.list': async () => ({ subscriptions: store.subscriptions.list() }),
     'global.subscriptions.change': async (input: RpcInput<'global.subscriptions.change'>) => {
       if (input.op === 'refreshUsage') {
         await quota.poll();
@@ -186,14 +189,14 @@ function subscriptionHandlers({ store, engines, quota }: ControlPlane) {
       }
       if (input.op === 'add') addSubscription(store, input);
       else if (input.op === 'edit') editSubscription(store, input);
-      else if (input.op === 'remove') store.usageLimits.remove(input.id);
+      else if (input.op === 'remove') store.subscriptions.remove(input.id);
       else throw new Error(`${input.op} on a subscription is not served yet`);
       pushQuota(store, engines);
       return DONE;
     },
     'global.subscriptions.probe': async ({ id }: RpcInput<'global.subscriptions.probe'>) => {
       // probing reads models only, so the subscriptions it answers are the rows already read
-      const subscriptions = id === undefined ? store.usageLimits.list() : [subscriptionOf(store, id)];
+      const subscriptions = id === undefined ? store.subscriptions.list() : [subscriptionOf(store, id)];
       return { models: await quota.probe(subscriptions), subscriptions };
     },
   };

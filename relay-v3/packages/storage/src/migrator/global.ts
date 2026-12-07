@@ -1,10 +1,12 @@
 // v2's host-wide configuration (`settings.json`, `agents/*.agent.md`, `projects.json`, `push-subscriptions.json` and
 // the `usage_limits` of every v2 store) written into a fresh v3 `global.db` through the GlobalStore's own parts.
-import { RPC_CATALOG } from '@relay-v3/contract';
+import { launchConfigProblems, RPC_CATALOG, type LaunchConfig } from '@relay-v3/contract';
 import { existsSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { openGlobalStore, type GlobalStore } from '../global/store';
+import { builtInSubscription, type QuotaWindowInput, type SubscriptionInput } from '../global/subscriptions';
+import { groupBy } from '../group-by';
 import { assertIntegrity } from './integrity';
 import type { MigrationReport } from './report';
 import { attachReadOnly, readAgentFiles, readJson, type AgentFile } from './source';
@@ -50,7 +52,8 @@ export function migrateGlobal(v2Home: string, path: string, now: () => number, r
     for (const agent of readAgentFiles(v2Home)) saveAgent(store, agent, report);
     projects.forEach((project, position) => store.projects.add({ id: project.id, name: project.name, path: project.root, position }));
     savePushSubscriptions(store, v2Home);
-    saveFreshestUsage(conn.db, v2Home, projects, report);
+    for (const tool of v2Tools(settings, report)) store.subscriptions.save(tool);
+    saveFreshestUsage(store, conn.db, v2Home, projects, report);
     assertIntegrity(conn.db, 'global.db');
   } finally {
     conn.db.close();
@@ -116,37 +119,112 @@ function savePushSubscriptions(store: GlobalStore, v2Home: string): void {
   }
 }
 
+/** v2's own tools when its settings name none (`DEFAULT_AGENTS` in v2's `src/shared/settings.ts`). */
+const V2_DEFAULT_TOOLS: Readonly<Record<string, LaunchConfig>> = {
+  'Claude Code': { command: 'npx', args: ['@agentclientprotocol/claude-agent-acp@0.113.0'], env: {} },
+  Antigravity: { command: 'agy', args: ['acp'], env: {} },
+};
+
+const MAX_ID = 64;
+
+/** A v2 tool's display name as a runner slug: lower-cased, every other character a dash, at most 64 long. */
+const slugOf = (name: string): string => name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[-_]+|-+$/g, '').slice(0, MAX_ID);
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+const isStrings = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === 'string');
+
+/** A hand-edited v2 tool entry as a launch, when it has the shape of one: a command, string arguments, string values. */
+function launchOf(entry: unknown): LaunchConfig | undefined {
+  if (!isRecord(entry)) return undefined;
+  const { command, args = [], env = {} } = entry;
+  if (typeof command !== 'string' || !isStrings(args) || !isRecord(env)) return undefined;
+  return Object.values(env).every((value) => typeof value === 'string') ? { command, args, env: env as Record<string, string> } : undefined;
+}
+
+/** Why v3 would refuse to start `entry` (its shape, then its safety); `[]` when it is a safe launch. */
+const launchProblems = (entry: unknown, launch: LaunchConfig | undefined): string[] =>
+  launch === undefined ? [`${JSON.stringify(entry)} is not a command with string arguments and values`] : launchConfigProblems(launch);
+
+/** `slug`, or `slug-<n>` with the first `n` that makes it an id no tool (built-in or already carried) has. */
+function freeId(slug: string, taken: ReadonlyMap<string, unknown>): string {
+  const free = (id: string) => !taken.has(id) && builtInSubscription(id) === undefined;
+  if (free(slug)) return slug;
+  for (let n = 2; ; n += 1) {
+    const id = `${slug.slice(0, MAX_ID - String(n).length - 1)}-${n}`;
+    if (free(id)) return id;
+  }
+}
+
+/**
+ * Each AI tool v2 ran (its `agents` setting, or v2's defaults when it set none): a built-in one as its v3 runner with
+ * the launch the owner pinned, any other ACP tool under a free slug of its name. A launch v3 would refuse is reported:
+ * a built-in tool then keeps v3's own launch, any other is skipped.
+ */
+function v2Tools(settings: V2Settings, report: MigrationReport): SubscriptionInput[] {
+  const configured = isRecord(settings['agents']) ? settings['agents'] : V2_DEFAULT_TOOLS;
+  const tools = new Map<string, SubscriptionInput>();
+  for (const [name, entry] of Object.entries(configured)) {
+    const launch = launchOf(entry);
+    const problems = launchProblems(entry, launch);
+    const runner = runnerOf(name);
+    const builtIn = runner === undefined ? undefined : builtInSubscription(runner);
+    if (builtIn !== undefined) {
+      if (problems.length > 0) report.anomalies.push(`AI tool "${name}" keeps v3's own launch: ${problems.join('; ')}`);
+      tools.set(builtIn.id, launch === undefined || problems.length > 0 ? builtIn : { ...builtIn, launch });
+    } else if (launch === undefined || problems.length > 0) {
+      report.anomalies.push(`AI tool "${name}" skipped: ${problems.join('; ')}`);
+    } else {
+      const id = freeId(slugOf(name) || 'acp', tools);
+      tools.set(id, { id, label: name.trim() || id, providerKey: 'acp', launch });
+    }
+  }
+  return [...tools.values()];
+}
+
 interface UsageRow {
   runner_kind: string;
   label: string;
   used_percent: number;
   resets_at: number | null;
+  status: string | null;
   updated_at: number;
 }
 
 /**
- * One `usage_limits` row per (runner, label): v2 kept a copy in its global store and in every project's, so the
- * freshest reading wins. Rows of a runner v3 does not have are skipped and reported.
+ * Each runner's freshest reading of every v2 window: v2 kept a copy in its global store and in every project's. The
+ * windows become the child quota windows of the runner's subscription (added as the built-in tool when v2 configured
+ * none); `"<Scope> · <Window>"` labels give their scope. Rows of a runner v3 does not have are skipped and reported.
  */
-function saveFreshestUsage(db: DatabaseSync, v2Home: string, projects: readonly V2Project[], report: MigrationReport): void {
+function saveFreshestUsage(store: GlobalStore, db: DatabaseSync, v2Home: string, projects: readonly V2Project[], report: MigrationReport): void {
   const stores = [join(v2Home, 'global', 'relay.db'), ...projects.map((project) => v2ProjectStore(v2Home, project.id))].filter(existsSync);
   const freshest = new Map<string, UsageRow & { runner: string }>();
-  for (const store of stores) {
-    for (const row of readUsage(db, store)) {
+  for (const path of stores) {
+    for (const row of readUsage(db, path)) {
       const runner = runnerOf(row.runner_kind);
       if (runner === undefined) {
         report.anomalies.push(`usage limit "${row.label}" of unknown runner "${row.runner_kind}" skipped`);
         continue;
       }
-      const key = `${runner}:${row.label}`;
-      if ((freshest.get(key)?.updated_at ?? -1) < row.updated_at) freshest.set(key, { ...row, runner });
+      const label = row.label.trim() || 'Usage';
+      const key = `${runner}:${label}`;
+      if ((freshest.get(key)?.updated_at ?? -1) < row.updated_at) freshest.set(key, { ...row, label, runner });
     }
   }
-  const insert = db.prepare(`INSERT INTO usage_limits (id, runner, label, signed_in, used_percent, resets_at, polled_at)
-    VALUES (?, ?, ?, 1, ?, ?, ?)`);
-  for (const [id, row] of [...freshest].sort(([a], [b]) => a.localeCompare(b))) {
-    insert.run(id, row.runner, row.label, row.used_percent, row.resets_at || null, row.updated_at);
+  const rows = [...freshest.values()].sort((a, b) => a.label.localeCompare(b.label));
+  for (const [runner, windows] of groupBy(rows, (row) => row.runner)) {
+    if (!store.subscriptions.get(runner)) store.subscriptions.save(builtInSubscription(runner)!);
+    // every window carries the time v2 last read it, so the write's own time is never used
+    store.subscriptions.replaceQuotaWindows(runner, windows.map(windowOf), 0, true);
   }
+}
+
+const SCOPE_MARK = ' · ';
+
+/** A v2 reading (its label already trimmed) as a window, with its own scope, status and reading time. */
+function windowOf({ label, used_percent, resets_at, status, updated_at }: UsageRow): QuotaWindowInput {
+  const mark = label.indexOf(SCOPE_MARK);
+  const scope = mark > 0 ? label.slice(0, mark) : null;
+  return { id: label, label, scope, usedPercent: used_percent, resetsAt: resets_at || null, status, polledAt: updated_at };
 }
 
 function readUsage(db: DatabaseSync, store: string): UsageRow[] {
@@ -154,7 +232,7 @@ function readUsage(db: DatabaseSync, store: string): UsageRow[] {
   try {
     const has = db.prepare("SELECT 1 FROM v2.sqlite_master WHERE type = 'table' AND name = 'usage_limits'").get();
     if (!has) return [];
-    return db.prepare('SELECT runner_kind, label, used_percent, resets_at, updated_at FROM v2.usage_limits').all() as unknown as UsageRow[];
+    return db.prepare('SELECT runner_kind, label, used_percent, resets_at, status, updated_at FROM v2.usage_limits').all() as unknown as UsageRow[];
   } finally {
     db.exec('DETACH DATABASE v2');
   }

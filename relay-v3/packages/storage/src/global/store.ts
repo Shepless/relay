@@ -7,7 +7,7 @@ import { Previews } from './previews';
 import { Projects } from './projects';
 import { PushSubscriptions } from './push-subscriptions';
 import { SettingsStore } from './settings';
-import { UsageLimits } from './usage-limits';
+import { SubscriptionsStore } from './subscriptions';
 import { Workflows } from './workflows';
 
 /** `global.db`, the host-wide control plane `relay-server` alone owns: one typed part per table. */
@@ -15,7 +15,7 @@ export class GlobalStore {
   readonly projects: Projects;
   readonly previews: Previews;
   readonly agents: Agents;
-  readonly usageLimits: UsageLimits;
+  readonly subscriptions: SubscriptionsStore;
   readonly pushSubscriptions: PushSubscriptions;
   readonly settings: SettingsStore;
   readonly leases: Leases;
@@ -26,7 +26,7 @@ export class GlobalStore {
     this.projects = new Projects(conn, now);
     this.previews = new Previews(conn);
     this.agents = new Agents(conn, now);
-    this.usageLimits = new UsageLimits(conn, now);
+    this.subscriptions = new SubscriptionsStore(conn, now);
     this.pushSubscriptions = new PushSubscriptions(conn, now);
     this.settings = new SettingsStore(conn);
     this.leases = new Leases(conn, now);

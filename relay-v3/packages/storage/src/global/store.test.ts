@@ -4,7 +4,7 @@ import { migratedGlobalDb, storeAt } from './fixture';
 
 const LISTS = 'a list read returns every row of its table, in order';
 
-test('the global store reads back what it writes in every table, finding single rows by index', async () => {
+test('the global store reads back what it writes in every table (subscriptions in their own test), finding single rows by index', async () => {
   const db = migratedGlobalDb();
   const clock = { now: 1_000 };
   const announced: (readonly [string, string | number])[] = [];
@@ -30,9 +30,6 @@ test('the global store reads back what it writes in every table, finding single 
     store.agents.save({ ...coder, instructions: 'Build it well.', readOnly: true, tools: ['ask'], knowledgePacks: ['v3'], custom: true });
     expect(store.agents.read('Coder')).toEqual({ ...coder, instructions: 'Build it well.', readOnly: true, tools: ['ask'], knowledgePacks: ['v3'], custom: true });
 
-    store.usageLimits.save({ id: 'u1', runner: 'claude', label: 'Work' });
-    expect(store.usageLimits.recordUsage('u1', true, { usedPercent: 42, resetsAt: 5_000 })).toBe(true);
-
     store.pushSubscriptions.save({ endpoint: 'https://push/a', p256dh: 'k1', auth: 'a1' });
     store.pushSubscriptions.save({ endpoint: 'https://push/a', p256dh: 'k2', auth: 'a2' });
 
@@ -49,8 +46,6 @@ test('the global store reads back what it writes in every table, finding single 
     ['previews', 'p2'],
     ['agents', 'Coder'],
     ['agents', 'Coder'],
-    ['usage_limits', 'u1'],
-    ['usage_limits', 'u1'],
     ['push_subscriptions', 1],
     ['push_subscriptions', 1],
     ['settings', 1],
@@ -60,14 +55,11 @@ test('the global store reads back what it writes in every table, finding single 
   // List reads, each of which returns its whole table.
   await withinBudget(
     db,
-    { maxQueries: 6, allowScans: { projects: LISTS, agents: LISTS, usage_limits: LISTS, push_subscriptions: LISTS } },
+    { maxQueries: 5, allowScans: { projects: LISTS, agents: LISTS, push_subscriptions: LISTS } },
     (counted) => {
       const store = storeAt(counted, clock);
       expect(store.projects.list().map((project) => project.id)).toEqual(['p1', 'p2']);
       expect(store.agents.list()).toEqual([{ name: 'Coder', role: 'coder', readOnly: true, custom: true }]);
-      expect(store.usageLimits.list()).toMatchObject([
-        { id: 'u1', providerKey: 'claude', label: 'Work', auth: { signedIn: true }, quotaWindows: [{ usedPercent: 42, resetsAt: 5_000 }] },
-      ]);
       expect(store.pushSubscriptions.list()).toEqual([{ endpoint: 'https://push/a', p256dh: 'k2', auth: 'a2' }]);
       expect(store.settings.get()).toMatchObject({
         theme: 'carbon', highlight: 'rose', notify: false, notifyEvents: { failures: false, questions: true },
@@ -80,7 +72,6 @@ test('the global store reads back what it writes in every table, finding single 
   await withinBudget(db, { maxQueries: 20 }, (counted) => {
     const store = storeAt(counted, clock);
     expect(store.pushSubscriptions.remove('https://push/a')).toBe(true);
-    expect(store.usageLimits.remove('u1')).toBe(true);
     expect(store.agents.remove('Coder')).toBe(true);
     store.settings.set({ leadDefault: null });
     expect(store.settings.get().leadDefault).toBeNull();

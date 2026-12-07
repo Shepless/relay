@@ -83,9 +83,26 @@ describe('v2 → v3 migrator core', () => {
       { name: 'Coder', read_only: 0, packs: '[]', custom: 0 },
     ]);
     expect(report.strippedAgentKeys).toEqual({ Auditor: ['tier', 'model', 'agent', 'fallbacks'], Coder: ['tier', 'effort'] });
-    expect(rows(global, 'SELECT id, used_percent FROM usage_limits ORDER BY id')).toEqual([
-      { id: 'agy:Gemini · 5-hour limit', used_percent: 12 }, { id: 'claude:Weekly limit', used_percent: 60 },
+    // v2's AI tools become subscriptions: a built-in by its runner keeping the launch v2 pinned, a custom ACP tool by a
+    // free slug with its own launch (one v3 would refuse, or one not shaped as a launch, is reported); a runner with
+    // readings but no tool gets its built-in subscription. Each window keeps its own reading time and status, and a
+    // label repeated with stray spaces is one window, the freshest.
+    expect(rows(global, `SELECT s.id, s.provider_key AS provider, s.launch_command AS command, s.launch_args_json AS args, s.launch_env_json AS env,
+      s.signed_in AS signedIn, w.window_key AS window, w.scope, w.used_percent AS used, w.status, w.polled_at AS polledAt
+      FROM subscriptions AS s LEFT JOIN subscription_quota_windows AS w ON w.subscription_id = s.id ORDER BY s.id, w.window_key`)).toEqual([
+      { id: 'agy', provider: 'agy', command: 'agy', args: '["acp"]', env: '{}', signedIn: 1, window: 'Gemini · 5-hour limit', scope: 'Gemini', used: 12,
+        status: 'ok', polledAt: 2000 },
+      { id: 'claude', provider: 'claude', command: 'npx', args: '["@agentclientprotocol/claude-agent-acp@0.113.0"]', env: '{}', signedIn: 1,
+        window: 'Opus · Weekly limit', scope: 'Opus', used: 30, status: null, polledAt: 1500 },
+      { id: 'claude', provider: 'claude', command: 'npx', args: '["@agentclientprotocol/claude-agent-acp@0.113.0"]', env: '{}', signedIn: 1,
+        window: 'Weekly limit', scope: null, used: 60, status: null, polledAt: 2000 },
+      { id: 'open-code', provider: 'acp', command: 'npx', args: '["-y","opencode-ai","acp"]', env: '{"OPENCODE_MODE":"acp"}', signedIn: 0,
+        window: null, scope: null, used: null, status: null, polledAt: null },
+      { id: 'open-code-2', provider: 'acp', command: 'opencode', args: '["acp"]', env: '{}', signedIn: 0,
+        window: null, scope: null, used: null, status: null, polledAt: null },
     ]);
+    expect(report.anomalies).toEqual(expect.arrayContaining([expect.stringMatching(/^AI tool "Shell Tool" skipped: /),
+      expect.stringMatching(/^AI tool "Loose Args" skipped: /)]));
 
     // One canonical id per milestone (its v2 code kept) and slice (the UUID once built, else one derived from the plan's
     // hex id), each slice linked by folder to its milestone and released; every milestone link joins by that id.

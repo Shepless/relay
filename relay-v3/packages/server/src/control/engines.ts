@@ -27,7 +27,7 @@ export function pushWorkflows(store: GlobalStore, engines: ActiveEngines, catalo
 /** Pushes every active engine the host's subscriptions and their usage. */
 export function pushQuota(store: GlobalStore, engines: ActiveEngines): void {
   if (engines.active().length === 0) return;
-  const quota = { subscriptions: store.usageLimits.list() };
+  const quota = { subscriptions: store.subscriptions.list() };
   pushTo(engines, undefined, () => ({ type: 'snapshot.quota', quota }));
 }
 

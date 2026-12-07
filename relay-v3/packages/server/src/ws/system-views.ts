@@ -14,7 +14,7 @@ const VIEW_OF_TABLE: Readonly<Record<string, SystemViewName>> = {
   projects: 'projects',
   agents: 'agents',
   workflows: 'workflows',
-  usage_limits: 'subscriptions',
+  subscriptions: 'subscriptions',
 };
 
 export const viewOfTable = (table: string): SystemViewName | undefined => VIEW_OF_TABLE[table];
@@ -36,7 +36,7 @@ export function systemViews(store: GlobalStore, engineState: (projectId: string)
       case 'workflows':
         return { name, value: { workflows: store.workflows.list() } };
       case 'subscriptions':
-        return { name, value: { subscriptions: store.usageLimits.list() } };
+        return { name, value: { subscriptions: store.subscriptions.list() } };
     }
   };
 }

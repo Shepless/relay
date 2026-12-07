@@ -54,6 +54,8 @@ try {
   process.exit(1);
 }
 const { conn, store } = opened;
+// a probe or update the last run was in the middle of when it stopped will never finish: settle it before anyone reads it
+store.subscriptions.resetTransientStates();
 
 const teamDomain = process.env['RELAY_CF_TEAM_DOMAIN'];
 const audience = process.env['RELAY_CF_AUDIENCE'];
