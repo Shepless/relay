@@ -209,23 +209,36 @@ test('a dropped connection keeps the open chat and its feed, resumes its stream 
   act(() => screen.root.unmount());
 });
 
-test("the picker groups each runner's models under one provider with its quota used, and on a chat with nothing in it a pick applies at once; attached files upload and go with the message", async () => {
+const signedIn = (id: string, runner: string, label: string, usedPercent: number, resetsAt: number | null = null) => ({ id, runner, label, signedIn: true, usage: { usedPercent, resetsAt } });
+const sendSubscriptions = (screen: ReturnType<typeof renderLeadChat>, subscriptions: object[]) =>
+  screen.say({ type: 'view.patch', subId: screen.subOf('subscriptions'), rev: 1, view: { name: 'subscriptions', value: { subscriptions } } });
+const probesSent = (screen: ReturnType<typeof renderLeadChat>) => screen.sent.filter((message) => message.call?.name === 'global.subscriptions.probe');
+
+test("the picker groups each runner's models under its runner's name with the highest quota still in force, and on a chat with nothing in it a pick applies at once; attached files upload and go with the message", async () => {
   const uploads: string[] = [];
   const reply = (body: object) => ({ ok: true, json: () => Promise.resolve(body), text: () => Promise.resolve('') }) as Response;
   vi.stubGlobal('fetch', (url: string) => (uploads.push(url), Promise.resolve(reply(url.endsWith('/init') ? { uploadId: 'u1' } : { path: 'uploads/u1/notes.md' }))));
   const screen = renderLeadChat();
   await openChat(screen, true);
-  const signedIn = (id: string, runner: string, label: string, usedPercent: number) => ({ id, runner, label, signedIn: true, usage: { usedPercent, resetsAt: null } });
-  const subscriptions = [signedIn('s1', 'claude', 'Claude Max', 35), signedIn('s2', 'codex', 'ChatGPT Pro', 90), signedIn('s3', 'codex', 'ChatGPT Team', 0)];
-  screen.say({ type: 'view.patch', subId: screen.subOf('subscriptions'), rev: 1, view: { name: 'subscriptions', value: { subscriptions } } });
+  const past = Date.now() - 60_000;
+  sendSubscriptions(screen, [
+    signedIn('s1', 'claude', 'Claude & GPT · 5-hour limit', 35),
+    signedIn('s4', 'claude', 'Weekly Fable limit', 97, past),
+    signedIn('s2', 'codex', 'ChatGPT Pro', 40),
+    signedIn('s3', 'codex', 'ChatGPT Team', 90, Date.now() + 60_000),
+    signedIn('s5', 'agy', 'Google AI Ultra', 5),
+  ]);
 
   openPicker();
-  const probes = screen.sent.filter((message) => message.call?.name === 'global.subscriptions.probe');
-  expect(probes.map((probe) => probe.call?.input)).toEqual([{ id: 's1' }, { id: 's2' }]);
+  const probes = probesSent(screen);
+  expect(probes.map((probe) => probe.call?.input)).toEqual([{ id: 's1' }, { id: 's2' }, { id: 's5' }]);
   await screen.answerCall(probes[0], { models: ['opus', 'sonnet'] });
   await screen.answerCall(probes[1], { models: ['gpt-5.5'] });
+  await screen.answerCall(probes[2], { models: ['gemini-3-pro'] });
   const meters = Array.from(document.querySelectorAll('[role="meter"]')).map((meter) => [meter.getAttribute('aria-label'), meter.getAttribute('aria-valuenow')]);
-  expect(meters).toEqual([['Claude Max quota used', '35'], ['ChatGPT Pro quota used', '90']]);
+  expect(meters).toEqual([['Claude Code quota used', '35'], ['Codex quota used', '90'], ['Antigravity quota used', '5']]);
+  const menu = document.querySelector('[role="menu"]')?.textContent ?? '';
+  for (const title of ['Claude & GPT · 5-hour limit', 'Weekly Fable limit', 'ChatGPT Pro', 'Google AI Ultra']) expect(menu).not.toContain(title);
 
   act(() => menuItem('gpt-5.5').click());
   expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: CHAT, runner: 'codex', model: 'gpt-5.5' });
@@ -239,6 +252,68 @@ test("the picker groups each runner's models under one provider with its quota u
   expect(uploads).toEqual(['/api/uploads/init', '/api/uploads/u1/chunk', '/api/uploads/u1/complete']);
   await press(type('Read my notes'));
   expect(screen.callOf('chat.send')?.call?.input).toEqual({ kind: 'message', sessionId: CHAT, text: 'Read my notes', attachments: ['uploads/u1/notes.md'] });
+  act(() => screen.root.unmount());
+});
+
+test("a new chat reads models before the picker opens, retries a failed one when it does, and starts on the owner's Lead default so a message can go at once", async () => {
+  const screen = renderLeadChat();
+  screen.say({ type: 'view.patch', subId: screen.subOf('chats'), rev: 1, view: { name: 'chats', value: { chats: [], folders: [], more: false } } });
+  sendSubscriptions(screen, [signedIn('s1', 'claude', 'Claude Max', 10), signedIn('s2', 'codex', 'ChatGPT Pro', 20)]);
+  const [claude, codex] = probesSent(screen);
+  expect([claude?.call?.input, codex?.call?.input]).toEqual([{ id: 's1' }, { id: 's2' }]);
+  await act(async () => void screen.say({ type: 'rpc.error', callId: claude?.callId, error: { code: 'failed', message: 'probe failed' } }));
+  await screen.answerCall(codex, { models: ['gpt-5.5'] });
+  expect(button('Model and effort').textContent).toContain('gpt-5.5');
+
+  await screen.answer('global.settings.get', { settings: { leadDefault: { runner: 'claude', model: 'opus', effort: 'high' } } });
+  expect(button('Model and effort').textContent).toContain('opus');
+  expect(button('Model and effort').textContent).toContain('high');
+  openPicker();
+  expect(probesSent(screen).map((probe) => probe.call?.input)).toEqual([{ id: 's1' }, { id: 's2' }, { id: 's1' }]);
+  closeMenu();
+
+  await press(type('Hello'));
+  expect(screen.callOf('chat.open')?.call?.input).toEqual({ kind: 'lead' });
+  await screen.answer('chat.open', { sessionId: FRESH });
+  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: FRESH, runner: 'claude', model: 'opus' });
+  await screen.answer('chat.update', { ok: true });
+  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'option', sessionId: FRESH, key: 'effort', value: 'high' });
+  act(() => screen.root.unmount());
+});
+
+test('an opened empty chat with no model, its settings unreadable, starts on the first model found and saves it before the message goes', async () => {
+  const screen = renderLeadChat();
+  screen.chats('idle', 1);
+  await screen.answer('chat.item', { chat: summary('idle'), options: { runner: 'claude', model: '', effort: 'medium' } });
+  screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 1, stream: { name: 'chat', chunk: { items: [], turns: [], more: false } } });
+  screen.flush();
+  const settings = screen.callOf('global.settings.get');
+  await act(async () => void screen.say({ type: 'rpc.error', callId: settings?.callId, error: { code: 'failed', message: 'unreadable' } }));
+  sendSubscriptions(screen, [signedIn('s2', 'codex', 'ChatGPT Pro', 20)]);
+  await screen.answerCall(probesSent(screen)[0], { models: ['gpt-5.5'] });
+  expect(button('Model and effort').textContent).toContain('gpt-5.5');
+  expect(statusText()).toBeNull();
+
+  await press(type('Hello'));
+  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: CHAT, runner: 'codex', model: 'gpt-5.5' });
+  expect(screen.callOf('chat.send')).toBeUndefined();
+  await screen.answer('chat.update', { ok: true });
+  expect(screen.callOf('chat.send')?.call?.input).toEqual({ kind: 'message', sessionId: CHAT, text: 'Hello' });
+  act(() => screen.root.unmount());
+});
+
+test("New chat from a chat already on a model starts on the owner's Lead default, not the chat it left", async () => {
+  const screen = renderLeadChat();
+  await openChat(screen);
+  await screen.answer('global.settings.get', { settings: { leadDefault: { runner: 'claude', model: 'sonnet', effort: 'high' } } });
+  expect(button('Model and effort').textContent).toContain('opus');
+
+  act(() => button('New chat').click());
+  expect(button('Model and effort').textContent).toContain('sonnet');
+  expect(button('Model and effort').textContent).toContain('high');
+  await press(type('Hello'));
+  await screen.answer('chat.open', { sessionId: FRESH });
+  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: FRESH, runner: 'claude', model: 'sonnet' });
   act(() => screen.root.unmount());
 });
 

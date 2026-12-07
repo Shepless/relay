@@ -43,14 +43,14 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const stream = useChatItems(socket, projectId, opened);
   const needs = useNeeds(projectId);
   const rail = useLeadRail();
-  const { providers, setReading } = useProviders(socket);
+  const { providers, onOpenChange } = useProviders(socket);
   const [error, setError] = useState<string | null>(null);
   const fail = useCallback((failure: unknown) => setError(messageOf(failure)), []);
   // A chat counts as started unless it is known to be empty: until its catch-up arrives (or after its stream ended
   // before it did) a pick is only staged, never applied to a chat that may have history.
   const started = opened !== null && (!stream.caughtUp || stream.items.length > 0);
-  const picked = useLeadRoute(socket, projectId, opened, started, fail);
-  const sessionFor = useNewChat(socket, projectId, thread, picked.route);
+  const picked = useLeadRoute(socket, projectId, opened, started, providers, fail);
+  const sessionFor = useNewChat(socket, projectId, thread, picked);
 
   const send = async (text: string, attachments: readonly string[]) => {
     setError(null);
@@ -73,11 +73,16 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
     thread.startNew();
   };
 
-  const actions = useChatActions(socket, projectId, opened, picked.setRoute);
+  const newChat = () => {
+    picked.reset();
+    thread.startNew();
+  };
+
+  const actions = useChatActions(socket, projectId, opened, picked.update);
   return (
     <div className="flex h-full min-h-0">
       <div className="flex min-w-0 flex-1 flex-col">
-        <ChatHeader title={thread.title} railOpen={rail.open} onToggleRail={rail.toggle} onNewChat={thread.startNew} />
+        <ChatHeader title={thread.title} railOpen={rail.open} onToggleRail={rail.toggle} onNewChat={newChat} />
         {stream.items.length === 0 ? (
           <EmptyState loading={!thread.known || (opened !== null && !stream.caughtUp && stream.ended === null)} />
         ) : (
@@ -89,7 +94,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
           onSend={send}
           onStop={stop}
           upload={actions.upload}
-          picker={<ModelPicker providers={providers} route={picked.shown} staged={picked.staged !== null} onChange={picked.change} onOpenChange={setReading} />}
+          picker={<ModelPicker providers={providers} route={picked.shown} staged={picked.staged !== null} onChange={picked.change} onOpenChange={onOpenChange} />}
           notice={picked.staged === null ? null : <StartFreshNotice route={picked.staged} onStartFresh={startFresh} onDiscard={picked.discard} />}
         />
       </div>
@@ -108,17 +113,21 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
 }
 
 /**
- * The chat a message goes to: the open one, or, in a new chat, a Lead chat opened once on the chosen route (a second
+ * The chat a message goes to: the open one (its filled-in route saved first, if it has none), or, in a new chat, a Lead chat opened once on the chosen route (a second
  * message sent while it opens waits for the same one). The project's first Lead chat is its primary one; once one
  * exists, a new chat is a fresh Lead session (`{ kind: 'lead' }` would return the primary chat, under way). Nothing is
  * opened before the chat list is read, so a message never starts a new chat just because the list had not arrived. The
  * new chat is opened in the screen even if saving its route fails.
  */
-function useNewChat(socket: RelaySocket, projectId: string, thread: ReturnType<typeof useLeadThread>, route: LeadRoute) {
+function useNewChat(socket: RelaySocket, projectId: string, thread: ReturnType<typeof useLeadThread>, picked: ReturnType<typeof useLeadRoute>) {
   const opening = useRef<Promise<SessionId> | null>(null);
   const { opened, known, select, leadChats } = thread;
+  const { route } = picked;
   return async (): Promise<SessionId> => {
-    if (opened !== null) return opened;
+    if (opened !== null) {
+      await picked.settle(opened);
+      return opened;
+    }
     if (!known) throw new Error('The chat list has not loaded yet: send again in a moment');
     const open = async () => {
       const fresh = leadChats.length === 0 ? ({ kind: 'lead' } as const) : ({ kind: 'agent', agent: 'Lead' } as const);
@@ -126,6 +135,7 @@ function useNewChat(socket: RelaySocket, projectId: string, thread: ReturnType<t
       try {
         await saveRoute(socket, projectId, sessionId, DEFAULT_ROUTE, route);
       } finally {
+        picked.adopt(sessionId, route);
         select(sessionId);
       }
       return sessionId;

@@ -79,18 +79,32 @@ export function useNeeds(projectId: string) {
  * The route Lead runs on in the open chat, read from its saved options, and a route the owner has picked but not yet
  * applied. A chat that has started never changes model or effort under its own thread: a pick is only staged, and
  * applied by `startFresh`, which the screen pairs with opening a new chat. On a chat with nothing in it yet (or one not
- * yet opened) a pick applies at once and is saved; if a save fails the saved route is read back.
+ * yet opened) a pick applies at once and is saved; if a save fails the saved route is read back. Such a chat with no
+ * model yet shows the fallback route (the Lead default, else the first model found), so a message can go at once.
+ * The saved route is kept with the chat it was read for: until an opened chat's own route is read, it is not known,
+ * so nothing is filled in, applied or saved on it.
  */
-export function useLeadRoute(socket: RelaySocket, projectId: string, opened: SessionId | null, started: boolean, fail: (failure: unknown) => void) {
-  const [route, setRoute] = useState<LeadRoute>(DEFAULT_ROUTE);
+export function useLeadRoute(
+  socket: RelaySocket,
+  projectId: string,
+  opened: SessionId | null,
+  started: boolean,
+  providers: readonly Provider[],
+  fail: (failure: unknown) => void,
+) {
+  const [kept, keep] = useState<{ readonly chat: SessionId | null; readonly route: LeadRoute }>({ chat: null, route: DEFAULT_ROUTE });
+  const known = opened === null || kept.chat === opened;
+  const saved = known ? kept.route : DEFAULT_ROUTE;
+  const fallback = useFallbackRoute(socket, providers);
+  const route = known && !started && saved.model === '' && fallback !== null ? { ...saved, ...fallback } : saved;
   const [staged, setStaged] = useState<LeadRoute | null>(null);
-  // Only the latest change or read may set the route: an earlier one's late answer describes a route no longer chosen.
+  // Only the latest change, read or save may set the route: an earlier one's late answer describes a route no longer chosen.
   const latest = useRef(0);
   const read = useCallback(
-    (sessionId: SessionId, then: (saved: LeadRoute) => void) => {
+    (sessionId: SessionId) => {
       const request = ++latest.current;
       socket.call('chat.item', { sessionId }, projectId).then(
-        (item) => request === latest.current && then(routeOf(item.options)),
+        (item) => request === latest.current && keep({ chat: sessionId, route: routeOf(item.options) }),
         (failure: unknown) => request === latest.current && fail(failure),
       );
     },
@@ -100,33 +114,50 @@ export function useLeadRoute(socket: RelaySocket, projectId: string, opened: Ses
   useEffect(() => {
     setStaged(null);
     if (opened === null) return undefined;
-    read(opened, setRoute);
+    read(opened);
     return () => void ++latest.current;
   }, [opened, read]);
   const change = (next: LeadRoute) => {
-    if (opened !== null && started) {
+    if (opened !== null && (started || !known)) {
       setStaged(sameRoute(next, route) ? null : next);
       return;
     }
     const request = ++latest.current;
-    setRoute(next);
+    keep({ chat: opened, route: next });
     if (opened === null) return;
-    saveRoute(socket, projectId, opened, route, next).catch((failure: unknown) => {
+    saveRoute(socket, projectId, opened, saved, next).catch((failure: unknown) => {
       fail(failure);
-      if (request === latest.current) read(opened, setRoute);
+      if (request === latest.current) read(opened);
     });
   };
+  /** Applies a route change the server has already made on the chat shown. */
+  const update = useCallback((change: (route: LeadRoute) => LeadRoute) => keep((now) => ({ ...now, route: change(now.route) })), []);
   return {
     route,
     /** What the picker shows: the staged route, else the chat's own. */
     shown: staged ?? route,
     staged,
-    setRoute,
+    update,
     change,
+    /** Saves a filled-in route on the open chat before its first message, so it runs on what the picker showed. */
+    settle: async (sessionId: SessionId) => {
+      if (!known || sameRoute(saved, route)) return;
+      const request = ++latest.current;
+      await saveRoute(socket, projectId, sessionId, saved, route);
+      if (request === latest.current) keep({ chat: sessionId, route });
+    },
+    /** Takes a chat just opened on `chosen` as already read, so its route shows while it is read back. */
+    adopt: (sessionId: SessionId, chosen: LeadRoute) => keep({ chat: sessionId, route: chosen }),
     discard: () => setStaged(null),
     /** Makes the staged route the one a fresh chat starts on. */
     startFresh: () => {
-      if (staged !== null) setRoute(staged);
+      if (staged !== null) keep({ chat: null, route: staged });
+      setStaged(null);
+    },
+    /** Forgets the open chat's route, so a new chat starts on the fallback route. */
+    reset: () => {
+      ++latest.current;
+      keep({ chat: null, route: DEFAULT_ROUTE });
       setStaged(null);
     },
   };
@@ -136,42 +167,91 @@ const sameRoute = (a: LeadRoute, b: LeadRoute): boolean => a.runner === b.runner
 
 const SUBSCRIPTIONS = { name: 'subscriptions' } as const;
 
+/** The name the owner knows each runner by, whatever its subscriptions are called. */
+const RUNNER_LABELS: Readonly<Record<RunnerKind, string>> = { claude: 'Claude Code', agy: 'Antigravity', codex: 'Codex' };
+
+type Subscription = { readonly id: string; readonly runner: RunnerKind; readonly signedIn: boolean; readonly usage: { readonly usedPercent: number; readonly resetsAt: number | null } | null };
+
+/** The most of a quota used across a runner's windows still running; a window already reset says nothing about now. */
+function highestActive(rows: readonly Subscription[], now: number): number | null {
+  const active = rows.flatMap(({ usage }) => (usage === null || (usage.resetsAt !== null && usage.resetsAt <= now) ? [] : [usage.usedPercent]));
+  return active.length === 0 ? null : Math.max(...active);
+}
+
 /**
- * The AI tools Lead can run on: one per runner with a signed-in subscription, since a chat moves by runner and model
- * (a second account of one runner adds no choice). Each runner's models are read while the picker is open, once; a
- * failed read is forgotten, so opening the picker again retries it.
+ * The AI tools Lead can run on: one per runner with a signed-in subscription, named for the runner, since a chat moves
+ * by runner and model (a second account adds no choice). Each runner's models are read once, as soon as it signs in;
+ * opening the picker reads again any runner whose read failed or found none, unless one is under way.
  */
-export function useProviders(socket: RelaySocket): { readonly providers: readonly Provider[]; readonly setReading: (open: boolean) => void } {
+export function useProviders(socket: RelaySocket): { readonly providers: readonly Provider[]; readonly onOpenChange: (open: boolean) => void } {
   const view = useView(SUBSCRIPTIONS);
-  const [reading, setReading] = useState(false);
   const [models, setModels] = useState<Partial<Record<RunnerKind, readonly string[] | null>>>({});
-  const asked = useRef(new Set<RunnerKind>());
+  const seen = useRef(new Set<RunnerKind>());
+  const reading = useRef(new Set<RunnerKind>());
   const subscriptions = view.status === 'ready' ? view.value.subscriptions : null;
-  const firsts = useMemo(() => {
-    const byRunner = new Map<RunnerKind, { readonly id: string; readonly runner: RunnerKind; readonly label: string; readonly usage: { readonly usedPercent: number } | null }>();
-    for (const subscription of subscriptions ?? []) if (subscription.signedIn && !byRunner.has(subscription.runner)) byRunner.set(subscription.runner, subscription);
-    return [...byRunner.values()];
+  const runners = useMemo(() => {
+    const byRunner = new Map<RunnerKind, Subscription[]>();
+    for (const subscription of subscriptions ?? []) if (subscription.signedIn) byRunner.set(subscription.runner, [...(byRunner.get(subscription.runner) ?? []), subscription]);
+    const now = Date.now();
+    return [...byRunner].map(([runner, rows]) => ({ runner, probeId: rows[0]?.id ?? '', usedPercent: highestActive(rows, now) }));
   }, [subscriptions]);
-  useEffect(() => {
-    if (!reading) return;
-    for (const { id, runner } of firsts) {
-      if (asked.current.has(runner)) continue;
-      asked.current.add(runner);
+  const probe = useCallback(
+    (runner: RunnerKind, probeId: string) => {
+      reading.current.add(runner);
       setModels((all) => ({ ...all, [runner]: null }));
-      socket.call('global.subscriptions.probe', { id }).then(
-        (answer) => setModels((all) => ({ ...all, [runner]: answer.models })),
-        () => {
-          asked.current.delete(runner);
-          setModels((all) => ({ ...all, [runner]: [] }));
-        },
-      );
-    }
-  }, [socket, reading, firsts]);
-  const providers = useMemo(
-    () => firsts.map(({ runner, label, usage }) => ({ runner, label, models: models[runner] ?? null, usedPercent: usage?.usedPercent ?? null })),
-    [firsts, models],
+      const found = (list: readonly string[]) => {
+        reading.current.delete(runner);
+        setModels((all) => ({ ...all, [runner]: list }));
+      };
+      socket.call('global.subscriptions.probe', { id: probeId }).then((answer) => found(answer.models), () => found([]));
+    },
+    [socket],
   );
-  return { providers, setReading };
+  // A runner is read when it first signs in; one that signs out is forgotten, so signing in again reads it afresh.
+  useEffect(() => {
+    const present = new Set(runners.map(({ runner }) => runner));
+    for (const runner of seen.current) if (!present.has(runner)) seen.current.delete(runner);
+    for (const { runner, probeId } of runners) {
+      if (seen.current.has(runner)) continue;
+      seen.current.add(runner);
+      probe(runner, probeId);
+    }
+  }, [runners, probe]);
+  const onOpenChange = useCallback(
+    (open: boolean) => {
+      if (!open) return;
+      for (const { runner, probeId } of runners) if (!reading.current.has(runner) && (models[runner]?.length ?? 0) === 0) probe(runner, probeId);
+    },
+    [runners, models, probe],
+  );
+  const providers = useMemo(
+    () => runners.map(({ runner, usedPercent }) => ({ runner, label: RUNNER_LABELS[runner], models: models[runner] ?? null, usedPercent })),
+    [runners, models],
+  );
+  return { providers, onOpenChange };
+}
+
+/**
+ * The route a chat with no model yet is filled with: the owner's Lead default (`leadDefault`, read once), else the
+ * first model any provider lists; null while neither is known. Settings that cannot be read, or name no model, leave
+ * the first model found in place: the chat still works, so nothing is reported.
+ */
+function useFallbackRoute(socket: RelaySocket, providers: readonly Provider[]): Partial<LeadRoute> | null {
+  const [leadDefault, setLeadDefault] = useState<Partial<LeadRoute> | null>(null);
+  useEffect(() => {
+    let live = true;
+    socket.call('global.settings.get', {}).then(
+      ({ settings }) => {
+        const slot = settings.leadDefault;
+        if (live && slot != null && slot.model !== '') setLeadDefault({ runner: slot.runner, model: slot.model, ...(slot.effort === undefined ? {} : { effort: slot.effort }) });
+      },
+      () => undefined,
+    );
+    return () => void (live = false);
+  }, [socket]);
+  if (leadDefault !== null) return leadDefault;
+  const first = providers.find((provider) => (provider.models?.length ?? 0) > 0);
+  return first === undefined ? null : { runner: first.runner, model: first.models?.[0] ?? '' };
 }
 
 export const DEFAULT_ROUTE: LeadRoute = { runner: 'claude', model: '', effort: 'medium' };
