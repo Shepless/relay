@@ -1,16 +1,18 @@
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { ProjectSelector } from './components/ProjectSelector';
 import type { ThemePreference } from './components/theme-preference';
 import { AppShell } from './layouts/AppShell';
 import { useRoute, type RouteId } from './layouts/nav';
 import { SlideOverProvider } from './layouts/slide-over';
 import { RoutePlaceholder } from './components/RoutePlaceholder';
-import { LeadChat } from './screens/LeadChat';
-import { Preview } from './screens/Preview';
-import { ThemeSandbox } from './screens/ThemeSandbox';
 import { TransportProvider } from './transport/react';
 import type { RelaySocket } from './transport/ws';
 import { TooltipProvider } from './ui/tooltip';
+
+// Each screen is its own chunk, fetched the first time it is shown: the shell paints without any screen's code.
+const LeadChat = lazy(() => import('./screens/LeadChat').then((module) => ({ default: module.LeadChat })));
+const Preview = lazy(() => import('./screens/Preview').then((module) => ({ default: module.Preview })));
+const ThemeSandbox = lazy(() => import('./screens/ThemeSandbox').then((module) => ({ default: module.ThemeSandbox })));
 
 interface AppProps {
   readonly socket: RelaySocket;
@@ -29,7 +31,9 @@ export function App({ socket, themePreference }: AppProps) {
       <TooltipProvider>
         <SlideOverProvider>
           <AppShell route={route} projectSelector={<ProjectSelector selected={projectId} onSelect={setProjectId} />}>
-            <Page route={route} projectId={projectId} themePreference={themePreference} />
+            <Suspense fallback={null}>
+              <Page route={route} projectId={projectId} themePreference={themePreference} />
+            </Suspense>
           </AppShell>
         </SlideOverProvider>
       </TooltipProvider>

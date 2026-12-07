@@ -4,14 +4,17 @@ import { isId, RUNNERS, type MilestoneId, type RunnerKind, type SliceId } from '
  * What one agent turn's text shows, read from its fenced blocks (a fence of three or more backticks, closed by at least
  * as many): ```` ```thinking ```` is a collapsible thinking
  * block, ```` ```tool <name> <summary> ```` a tool-call row whose body is its detail, ```` ```card ```` an inline
- * card written as JSON, any other fence a code block, and the text between them prose. A fence still open (the turn
- * is streaming) runs to the end of the text; a card whose JSON is not (yet) one of the cards shows as code.
+ * card written as JSON, ```` ```html ```` a live preview of the page it holds, any other fence a code block, and the
+ * text between them prose. A fence still open (the turn
+ * is streaming) runs to the end of the text; a card whose JSON is not (yet) one of the cards, and an html page whose
+ * fence is not closed yet, show as code.
  */
 export type ChatBlock =
   | { readonly kind: 'text'; readonly text: string }
   | { readonly kind: 'code'; readonly lang: string; readonly text: string }
   | { readonly kind: 'thinking'; readonly text: string }
   | { readonly kind: 'tool'; readonly name: string; readonly summary: string; readonly detail: string }
+  | { readonly kind: 'html'; readonly text: string }
   | { readonly kind: 'card'; readonly card: ChatCard };
 
 export interface ModelRoute {
@@ -21,10 +24,16 @@ export interface ModelRoute {
 
 export type ChatCard =
   | { readonly type: 'slice'; readonly sliceId: SliceId; readonly title: string; readonly summary: string }
-  | { readonly type: 'decision'; readonly id: string; readonly question: string; readonly options: readonly string[] }
+  | { readonly type: 'decision'; readonly id: string; readonly question: string; readonly options: readonly DecisionOption[] }
   | { readonly type: 'replan'; readonly summary: string; readonly changes: readonly ReplanChange[] }
   | { readonly type: 'release'; readonly milestoneId: MilestoneId; readonly title: string; readonly stats: readonly ReleaseStat[] }
   | { readonly type: 'handoff'; readonly from: ModelRoute; readonly to: ModelRoute; readonly resetsAt: string | null };
+
+/** A decision's option: written as a plain label, or as `{ label, description }`. */
+export interface DecisionOption {
+  readonly label: string;
+  readonly description: string;
+}
 
 interface ReplanChange {
   readonly mark: '+' | '-' | '~';
@@ -57,7 +66,7 @@ export function parseTurn(text: string): ChatBlock[] {
     }
     endProse();
     const end = closingLine(lines, index + 1, open[1] ?? '```');
-    blocks.push(fenced(open[2] ?? '', open[3] ?? '', lines.slice(index + 1, end).join('\n')));
+    blocks.push(fenced(open[2] ?? '', open[3] ?? '', lines.slice(index + 1, end).join('\n'), end < lines.length));
     index = end;
   }
   endProse();
@@ -76,8 +85,10 @@ function closingLine(lines: readonly string[], from: number, ticks: string): num
   return lines.length;
 }
 
-function fenced(lang: string, info: string, body: string): ChatBlock {
+/** A fenced block; an html page still being written (its fence not closed yet) shows as code, so its preview loads once. */
+function fenced(lang: string, info: string, body: string, closed: boolean): ChatBlock {
   if (lang === 'thinking') return { kind: 'thinking', text: body.trim() };
+  if (lang === 'html') return closed ? { kind: 'html', text: body } : { kind: 'code', lang, text: body };
   if (lang === 'tool') {
     const [name, ...summary] = info.split(/\s+/);
     return { kind: 'tool', name: name || 'tool', summary: summary.join(' '), detail: body };
@@ -119,12 +130,17 @@ const changeOf = (value: unknown): ReplanChange | null => {
   return all<ReplanChange>({ mark, name: text(value['name']), note: text(value['note']) ?? '' });
 };
 
+const optionOf = (value: unknown): DecisionOption | null => {
+  if (typeof value === 'string') return { label: value, description: '' };
+  return isFields(value) ? all<DecisionOption>({ label: text(value['label']), description: text(value['description']) ?? '' }) : null;
+};
+
 const statOf = (value: unknown): ReleaseStat | null => (isFields(value) ? all<ReleaseStat>({ label: text(value['label']), value: text(value['value']) }) : null);
 
 /** Each card's reader, by its `type`: a card with a field missing or of the wrong kind is no card. */
 const CARD_READERS: Readonly<Record<ChatCard['type'], (fields: Fields) => ChatCard | null>> = {
   slice: (f) => all({ type: 'slice' as const, sliceId: sliceIdOf(f['sliceId']), title: text(f['title']), summary: text(f['summary']) ?? '' }),
-  decision: (f) => all({ type: 'decision' as const, id: text(f['id']), question: text(f['question']), options: listOf(f['options'], text) }),
+  decision: (f) => all({ type: 'decision' as const, id: text(f['id']), question: text(f['question']), options: listOf(f['options'], optionOf) }),
   replan: (f) => all({ type: 'replan' as const, summary: text(f['summary']) ?? '', changes: listOf(f['changes'], changeOf) }),
   release: (f) => all({ type: 'release' as const, milestoneId: milestoneIdOf(f['milestoneId']), title: text(f['title']), stats: listOf(f['stats'] ?? [], statOf) }),
   handoff: (f) => {

@@ -12,14 +12,14 @@ interface ComposerProps {
   readonly onSend: (text: string, attachments: readonly string[]) => Promise<unknown>;
   readonly onStop: () => void;
   readonly upload: Upload;
-  /** The Provider → Model → Effort picker, in the toolbar. */
+  /** The model and effort pill, in the toolbar. */
   readonly picker: ReactNode;
-  /** The prompt-cache cue, above the toolbar, when the model or effort changed mid-thread. */
-  readonly cue: ReactNode;
+  /** A notice above the toolbar: a model or effort picked mid-thread, waiting for Start fresh. */
+  readonly notice: ReactNode;
 }
 
 /** The message box pinned under the feed: Enter sends, Shift + Enter adds a line; files upload as chips. */
-export function Composer({ running, onSend, onStop, upload, picker, cue }: ComposerProps) {
+export function Composer({ running, onSend, onStop, upload, picker, notice }: ComposerProps) {
   const [text, setText] = useState('');
   const attachments = useAttachments(upload);
   const files = useFilePicker(attachments.add);
@@ -57,7 +57,7 @@ export function Composer({ running, onSend, onStop, upload, picker, cue }: Compo
             }}
             className="max-h-48 min-h-12 resize-none border-0 bg-transparent px-3.5 pt-3 shadow-none focus-visible:ring-0"
           />
-          {cue}
+          {notice}
           <div className="flex flex-wrap items-center gap-1 p-2">
             {files.element}
             <Tooltip>

@@ -1,10 +1,11 @@
 import type { SessionId } from '@relay-v3/contract';
-import { History, MessagesSquare, Plus, Sparkles } from 'lucide-react';
+import { PanelRight, Plus, Sparkles } from 'lucide-react';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { ChatFeed, type ChatActions } from '../components/ChatFeed';
 import { Composer } from '../components/Composer';
-import { DEFAULT_ROUTE, saveRoute, useChatTurns, useLeadRoute, useLeadThread, useOpenNeeds, useProviders } from '../components/lead-chat-state';
-import { CacheRebuildCue, ModelPicker, type LeadRoute } from '../components/ModelPicker';
+import { DEFAULT_ROUTE, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders } from '../components/lead-chat-state';
+import { LeadRail, useLeadRail } from '../components/LeadRail';
+import { ModelPicker, StartFreshNotice, type LeadRoute } from '../components/ModelPicker';
 import { useTransport } from '../transport/react';
 import { useStore } from '../transport/store';
 import { uploadFile } from '../transport/uploads';
@@ -12,7 +13,6 @@ import type { RelaySocket } from '../transport/ws';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card, CardDescription, CardHeader, CardTitle } from '../ui/card';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '../ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 
 /** The Lead chat of the chosen project; with none chosen, it says to choose one. */
@@ -40,12 +40,16 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const thread = useLeadThread(projectId);
   const { opened } = thread;
   const running = thread.summary?.state === 'running';
-  const stream = useChatTurns(socket, projectId, opened);
-  const openNeeds = useOpenNeeds(projectId);
+  const stream = useChatItems(socket, projectId, opened);
+  const needs = useNeeds(projectId);
+  const rail = useLeadRail();
   const { providers, setReading } = useProviders(socket);
   const [error, setError] = useState<string | null>(null);
   const fail = useCallback((failure: unknown) => setError(messageOf(failure)), []);
-  const picked = useLeadRoute(socket, projectId, opened, stream.turns.length > 0, fail);
+  // A chat counts as started unless it is known to be empty: until its catch-up arrives (or after its stream ended
+  // before it did) a pick is only staged, never applied to a chat that may have history.
+  const started = opened !== null && (!stream.caughtUp || stream.items.length > 0);
+  const picked = useLeadRoute(socket, projectId, opened, started, fail);
   const sessionFor = useNewChat(socket, projectId, thread, picked.route);
 
   const send = async (text: string, attachments: readonly string[]) => {
@@ -54,7 +58,6 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
     try {
       const sessionId = await sessionFor();
       await socket.call('chat.send', { kind: running ? 'steer' : 'message', sessionId, text, ...withFiles }, projectId);
-      picked.sent();
     } catch (failure) {
       fail(failure);
       throw failure;
@@ -65,23 +68,40 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
     if (opened !== null) socket.call('chat.end', { how: 'stop', sessionId: opened }, projectId).catch(fail);
   };
 
+  const startFresh = () => {
+    picked.startFresh();
+    thread.startNew();
+  };
+
   const actions = useChatActions(socket, projectId, opened, picked.setRoute);
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <ChatHeader title={thread.title} chats={thread.leadChats} onOpen={thread.select} onNewChat={thread.startNew} />
-      {stream.turns.length === 0 ? (
-        <EmptyState loading={!thread.known || (opened !== null && !stream.caughtUp && stream.ended === null)} />
-      ) : (
-        <ChatFeed key={opened} turns={stream.turns} running={running} openNeeds={openNeeds} actions={actions} />
-      )}
-      <ChatAlert message={error ?? stream.ended} onReconnect={stream.ended === null ? null : stream.retry} />
-      <Composer
-        running={running}
-        onSend={send}
-        onStop={stop}
-        upload={actions.upload}
-        picker={<ModelPicker providers={providers} route={picked.route} onChange={picked.change} onOpenChange={setReading} />}
-        cue={picked.cue === null ? null : <CacheRebuildCue cue={picked.cue} onDismiss={picked.dismissCue} />}
+    <div className="flex h-full min-h-0">
+      <div className="flex min-w-0 flex-1 flex-col">
+        <ChatHeader title={thread.title} railOpen={rail.open} onToggleRail={rail.toggle} onNewChat={thread.startNew} />
+        {stream.items.length === 0 ? (
+          <EmptyState loading={!thread.known || (opened !== null && !stream.caughtUp && stream.ended === null)} />
+        ) : (
+          <ChatFeed key={opened} items={stream.items} running={running} openNeeds={needs.ids} actions={actions} />
+        )}
+        <ChatAlert message={error ?? stream.ended} onReconnect={stream.ended === null ? null : stream.retry} />
+        <Composer
+          running={running}
+          onSend={send}
+          onStop={stop}
+          upload={actions.upload}
+          picker={<ModelPicker providers={providers} route={picked.shown} staged={picked.staged !== null} onChange={picked.change} onOpenChange={setReading} />}
+          notice={picked.staged === null ? null : <StartFreshNotice route={picked.staged} onStartFresh={startFresh} onDiscard={picked.discard} />}
+        />
+      </div>
+      <LeadRail
+        projectId={projectId}
+        rail={rail}
+        needs={needs.list}
+        leadChats={thread.leadChats}
+        sideChats={thread.sideChats}
+        opened={opened}
+        onOpenChat={thread.select}
+        loadSlicePlan={actions.loadSlicePlan}
       />
     </div>
   );
@@ -89,18 +109,20 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
 
 /**
  * The chat a message goes to: the open one, or, in a new chat, a Lead chat opened once on the chosen route (a second
- * message sent while it opens waits for the same one). Nothing is opened before the chat list is read, so a message
- * never starts a new chat just because the list had not arrived. The new chat is opened in the screen even if saving
- * its route fails.
+ * message sent while it opens waits for the same one). The project's first Lead chat is its primary one; once one
+ * exists, a new chat is a fresh Lead session (`{ kind: 'lead' }` would return the primary chat, under way). Nothing is
+ * opened before the chat list is read, so a message never starts a new chat just because the list had not arrived. The
+ * new chat is opened in the screen even if saving its route fails.
  */
 function useNewChat(socket: RelaySocket, projectId: string, thread: ReturnType<typeof useLeadThread>, route: LeadRoute) {
   const opening = useRef<Promise<SessionId> | null>(null);
-  const { opened, known, select } = thread;
+  const { opened, known, select, leadChats } = thread;
   return async (): Promise<SessionId> => {
     if (opened !== null) return opened;
     if (!known) throw new Error('The chat list has not loaded yet: send again in a moment');
     const open = async () => {
-      const { sessionId } = await socket.call('chat.open', { kind: 'lead' }, projectId);
+      const fresh = leadChats.length === 0 ? ({ kind: 'lead' } as const) : ({ kind: 'agent', agent: 'Lead' } as const);
+      const { sessionId } = await socket.call('chat.open', fresh, projectId);
       try {
         await saveRoute(socket, projectId, sessionId, DEFAULT_ROUTE, route);
       } finally {
@@ -152,12 +174,12 @@ function useChatActions(socket: RelaySocket, projectId: string, sessionId: Sessi
 
 interface ChatHeaderProps {
   readonly title: string;
-  readonly chats: readonly { readonly sessionId: SessionId; readonly title: string }[];
-  readonly onOpen: (sessionId: SessionId) => void;
+  readonly railOpen: boolean;
+  readonly onToggleRail: () => void;
   readonly onNewChat: () => void;
 }
 
-function ChatHeader({ title, chats, onOpen, onNewChat }: ChatHeaderProps) {
+function ChatHeader({ title, railOpen, onToggleRail, onNewChat }: ChatHeaderProps) {
   const socket = useTransport();
   const connection = useStore(socket.connection, whole);
   const online = connection === 'open';
@@ -170,32 +192,17 @@ function ChatHeader({ title, chats, onOpen, onNewChat }: ChatHeaderProps) {
         </Badge>
         <span className={online ? 'size-2 shrink-0 rounded-full bg-success sm:hidden' : 'size-2 shrink-0 rounded-full bg-warning sm:hidden'} aria-label={online ? 'Connected' : 'Reconnecting'} />
       </div>
-      <DropdownMenu>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" aria-label="Chat history">
-                <History />
-              </Button>
-            </DropdownMenuTrigger>
-          </TooltipTrigger>
-          <TooltipContent>Chat history</TooltipContent>
-        </Tooltip>
-        <DropdownMenuContent align="end" className="w-64">
-          <DropdownMenuLabel>Lead chats</DropdownMenuLabel>
-          <DropdownMenuSeparator />
-          {chats.length === 0 && <p className="px-2 py-1.5 text-sm text-muted-foreground">No chats yet</p>}
-          {chats.map((chat) => (
-            <DropdownMenuItem key={chat.sessionId} onSelect={() => onOpen(chat.sessionId)}>
-              <MessagesSquare className="text-muted-foreground" />
-              <span className="truncate">{chat.title || 'Untitled chat'}</span>
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuContent>
-      </DropdownMenu>
       <Button variant="outline" size="sm" onClick={onNewChat} aria-label="New chat">
         <Plus /> <span className="hidden sm:inline">New chat</span>
       </Button>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button variant="ghost" size="icon" aria-label="Lead panel" aria-pressed={railOpen} onClick={onToggleRail}>
+            <PanelRight />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{railOpen ? 'Hide the Lead panel' : 'Show the Lead panel'}</TooltipContent>
+      </Tooltip>
     </header>
   );
 }

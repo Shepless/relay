@@ -41,6 +41,7 @@ function connect() {
 
 const CHECK_LOG = { name: 'checkLog', projectId: 'p-a', runId: '1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9' as RunId } as const;
 const CHAT = { name: 'chat', projectId: 'p-a', sessionId: '11111111-2222-4333-8444-555555555555' as SessionId } as const;
+const reply = (id: number, ordinal: number, streaming: boolean) => ({ kind: 'assistant_message', id, ordinal, turnId: 1, at: 2, streaming, text: 'hi' });
 const line = (subId: unknown, seq: number, text: string) => ({ type: 'stream.delta', subId, seq, stream: { name: 'checkLog', chunk: { lines: [text] } } });
 
 const project = (title: string) => ({ projectId: 'p-a', engine: 'cold', summary: { title, active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 0 } });
@@ -143,7 +144,8 @@ test('a lost connection reopens with bounded backoff and resubscribes every foll
   const chat: string[] = [];
   socket.subscribeStream(CHAT, { onChunks: (chunks) => void chat.push(...chunks.map(({ seq }) => `delta ${seq}`)), onEnd: (message) => void chat.push(`end: ${message}`) });
   const chatId = sent.at(-1)?.['subId'];
-  say({ type: 'stream.delta', subId: chatId, seq: 1, stream: { name: 'chat', chunk: { turns: [{ id: 41, author: 'agent', text: 'hi', at: 2 }], more: false } } });
+  say({ type: 'stream.delta', subId: chatId, seq: 1, stream: { name: 'chat', chunk: { items: [reply(7, 40, false), reply(8, 42, true), reply(9, 43, true)], turns: [], more: false } } });
+  say({ type: 'stream.delta', subId: chatId, seq: 2, stream: { name: 'chat', chunk: { items: [reply(9, 43, false)], turns: [], more: false } } });
   const logEnds: string[] = [];
   socket.subscribeStream(CHECK_LOG, { onChunks: () => undefined, onEnd: (message) => void logEnds.push(message) });
   const call = socket.call('health.get', {});
@@ -154,14 +156,14 @@ test('a lost connection reopens with bounded backoff and resubscribes every foll
   expect(socket.views.get()[subId]).toMatchObject({ status: 'error' });
   expect(logEnds).toHaveLength(1); // a log cannot resume, so its subscriber is told
   tick();
-  expect(chat).toEqual(['delta 1']); // a resumable stream stays followed
+  expect(chat).toEqual(['delta 1', 'delta 2']); // a resumable stream stays followed
 
   const before = sent.length;
   wait();
   expect(opens()).toBe(2);
   expect(sent.slice(before)).toEqual([
     { type: 'view.sub', subId, view: { name: 'projects' } },
-    { type: 'stream.sub', subId: chatId, stream: { ...CHAT, after: 41 } },
+    { type: 'stream.sub', subId: chatId, stream: { ...CHAT, after: 41 } }, // just before the reply still being written, so it comes again whole
   ]);
   // The new subscription's revisions start again: its first patch is taken, not refused as older than rev 5.
   expect(socket.views.get()[subId]).toEqual({ status: 'loading' });

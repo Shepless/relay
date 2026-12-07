@@ -1,15 +1,15 @@
-import type { MilestoneId, RpcOutput, SliceId } from '@relay-v3/contract';
-import { Brain, ChevronRight, Loader2, Sparkles, Wrench } from 'lucide-react';
-import { memo, useCallback, useMemo, useState, type ReactNode } from 'react';
-import { cn } from '../ui/cn';
+import type { MilestoneId, SliceId } from '@relay-v3/contract';
+import { Loader2, Paperclip, Sparkles } from 'lucide-react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { VirtualList } from '../ui/virtual-list';
-import { ApprovalCard } from './ApprovalCard';
+import { ApprovalCard, type WizardQuestion } from './ApprovalCard';
 import type { Upload } from './attachments';
-import { parseTurn, type ChatBlock, type ChatCard, type ModelRoute } from './chat-text';
+import { groupExchanges, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem } from './chat-exchanges';
+import type { ChatCard, ModelRoute } from './chat-text';
+import { ChatMarkdown } from './ChatMarkdown';
+import { ActivityDivider, WorkGroup } from './ChatWork';
 import { HandoffCard, ReleaseCard, ReplanCard } from './InlineCard';
 import { SliceCard } from './SliceCard';
-
-export type ChatTurn = RpcOutput<'chat.transcript'>['turns'][number];
 
 /** What the feed's cards do, given by the screen that knows the chat and the project. */
 export interface ChatActions {
@@ -21,8 +21,8 @@ export interface ChatActions {
 }
 
 interface ChatFeedProps {
-  readonly turns: readonly ChatTurn[];
-  /** Lead is still replying: the last agent turn shows a spinner. */
+  readonly items: readonly ChatItem[];
+  /** Lead is replying: the newest exchange shows it even before its first item arrives. */
   readonly running: boolean;
   /** The decisions the server still treats as open (the `needs` view); null until read. Any other decision card is answered. */
   readonly openNeeds: ReadonlySet<string> | null;
@@ -30,188 +30,153 @@ interface ChatFeedProps {
 }
 
 /**
- * What the owner did on a card in this feed, by `<turn id>:<block index>`, so a row scrolled out of view and back still
- * shows it. Only a hint for what was just done: whether a card can still be acted on comes from the server (decisions)
- * or from the chat (a release or handoff is offered only in Lead's newest turn), never from this.
+ * What the owner did on a card in this feed, by a key stable for the card, so a row scrolled out of view and back still
+ * shows it. Only a hint for what was just done: whether a card can still be acted on comes from the server (decisions,
+ * questions) or from the chat (a release or handoff is offered only in Lead's newest answer), never from this.
  */
 type Resolved = Readonly<Record<string, string>>;
 
-/** The chat, virtualized: a 10,000-turn thread draws only the turns in view, and follows the end as turns arrive. */
-export function ChatFeed({ turns, running, openNeeds, actions }: ChatFeedProps) {
+interface FeedContext {
+  readonly newestAnswer: number | undefined;
+  readonly openNeeds: ReadonlySet<string> | null;
+  readonly resolved: Resolved;
+  readonly onResolve: (key: string, choice: string) => void;
+  readonly actions: ChatActions;
+}
+
+/** The chat as one row per exchange, virtualized: a 10,000-item thread draws only the exchanges in view, and follows the end. */
+export function ChatFeed({ items, running, openNeeds, actions }: ChatFeedProps) {
   const [resolved, setResolved] = useState<Resolved>({});
-  const resolve = useCallback((key: string, choice: string | undefined) => {
-    setResolved((all) => {
-      const next = { ...all };
-      if (choice === undefined) delete next[key];
-      else next[key] = choice;
-      return next;
-    });
-  }, []);
-  const lastId = turns.at(-1)?.id;
-  const newestAgentId = turns.findLast((turn) => turn.author === 'agent')?.id;
+  const onResolve = useCallback((key: string, choice: string) => setResolved((all) => ({ ...all, [key]: choice })), []);
+  const grouped = useRef<readonly Exchange[]>([]);
+  const exchanges = useMemo(() => (grouped.current = groupExchanges(items, grouped.current)), [items]);
+  const newestAnswer = useMemo(() => items.findLast((item) => item.kind === 'assistant_message')?.id, [items]);
+  const context = useMemo<FeedContext>(() => ({ newestAnswer, openNeeds, resolved, onResolve, actions }), [newestAnswer, openNeeds, resolved, onResolve, actions]);
+  const lastKey = exchanges.at(-1)?.key;
   return (
     <VirtualList
       label="Chat"
       className="min-h-0 flex-1"
       followEnd
-      items={turns}
-      estimateSize={96}
-      getKey={(turn) => turn.id}
-      renderItem={(turn) => (
-        <div className="mx-auto w-full max-w-3xl px-4 py-3 md:px-6">
-          <TurnView
-            turn={turn}
-            streaming={running && turn.id === lastId}
-            newest={turn.id === newestAgentId}
-            openNeeds={openNeeds}
-            resolved={resolved}
-            onResolve={resolve}
-            actions={actions}
-          />
+      items={exchanges}
+      estimateSize={160}
+      getKey={(exchange) => exchange.key}
+      renderItem={(exchange) => (
+        <div className="mx-auto w-full max-w-3xl px-4 py-4 md:px-6">
+          <ExchangeView exchange={exchange} live={exchange.streaming || (running && exchange.key === lastKey)} context={context} />
         </div>
       )}
     />
   );
 }
 
-interface TurnViewProps {
-  readonly turn: ChatTurn;
-  readonly streaming: boolean;
-  /** Lead's newest turn: the only one whose release and handoff cards can still be acted on. */
-  readonly newest: boolean;
-  readonly openNeeds: ReadonlySet<string> | null;
-  readonly resolved: Resolved;
-  readonly onResolve: (key: string, choice: string | undefined) => void;
-  readonly actions: ChatActions;
-}
-
-const TurnView = memo(function TurnView(props: TurnViewProps) {
-  const { turn } = props;
-  if (turn.author === 'owner') {
-    return (
-      <div className="flex justify-end">
-        <div className="max-w-[85%] rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap">{turn.text}</div>
-      </div>
-    );
-  }
-  if (turn.author === 'system') {
-    return (
-      <div className="flex items-center gap-3 text-xs text-muted-foreground">
-        <span className="h-px flex-1 bg-border" />
-        <span className="max-w-[80%] text-center break-words">{turn.text}</span>
-        <span className="h-px flex-1 bg-border" />
-      </div>
-    );
-  }
-  return <AgentTurn {...props} />;
+const ExchangeView = memo(function ExchangeView({ exchange, live, context }: { readonly exchange: Exchange; readonly live: boolean; readonly context: FeedContext }) {
+  const replied = exchange.entries.length > 0 || live;
+  return (
+    <article className="flex flex-col gap-4">
+      {exchange.prompt !== null && <Prompt text={exchange.prompt.text} attachments={exchange.prompt.attachments} />}
+      {replied && (
+        <div className="flex flex-col gap-2.5">
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <span className="flex size-5 items-center justify-center rounded-md bg-primary/15 text-primary">
+              <Sparkles className="size-3" />
+            </span>
+            <span className="font-medium text-foreground">Lead</span>
+            {live && <Loader2 aria-label="Replying" className="size-3 animate-spin" />}
+          </div>
+          {exchange.entries.map((entry, index) => (
+            <Entry key={`${entry.type}:${entry.key}`} entry={entry} live={live && index === exchange.entries.length - 1} context={context} />
+          ))}
+        </div>
+      )}
+    </article>
+  );
 });
 
-function AgentTurn({ turn, streaming, newest, openNeeds, resolved, onResolve, actions }: TurnViewProps) {
-  const blocks = useMemo(() => parseTurn(turn.text), [turn.text]);
+/** The owner's message: right-aligned, with the files it carried. */
+function Prompt({ text, attachments }: { readonly text: string; readonly attachments: readonly string[] }) {
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <span className="flex size-5 items-center justify-center rounded-md bg-primary/15 text-primary">
-          <Sparkles className="size-3" />
-        </span>
-        <span className="font-medium text-foreground">Lead</span>
-        {streaming && <Loader2 aria-label="Replying" className="size-3 animate-spin" />}
-      </div>
-      <div className="flex min-w-0 flex-col gap-3 text-sm leading-relaxed break-words">
-        {blocks.map((block, index) => {
-          const key = `${turn.id}:${index}`;
-          return <Block key={key} block={block} newest={newest} openNeeds={openNeeds} resolved={resolved[key]} onResolve={(choice) => onResolve(key, choice)} actions={actions} />;
-        })}
-      </div>
+    <div className="flex flex-col items-end gap-1.5">
+      <div className="max-w-[85%] rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap">{text}</div>
+      {attachments.length > 0 && (
+        <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
+          {attachments.map((path) => (
+            <span key={path} className="inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-0.5 text-xs text-muted-foreground">
+              <Paperclip className="size-3 shrink-0" /> <span className="truncate">{path.split('/').at(-1)}</span>
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
 
-interface BlockProps {
-  readonly block: ChatBlock;
-  readonly newest: boolean;
-  readonly openNeeds: ReadonlySet<string> | null;
-  readonly resolved: string | undefined;
-  readonly onResolve: (choice: string | undefined) => void;
-  readonly actions: ChatActions;
-}
-
-function Block({ block, ...rest }: BlockProps) {
-  switch (block.kind) {
-    case 'text':
-      return <Prose text={block.text} />;
-    case 'code':
-      return <pre className="overflow-x-auto rounded-md border bg-muted px-3 py-2.5 font-mono text-xs leading-relaxed">{block.text}</pre>;
-    case 'thinking':
+/** One entry of an exchange; `live` only for the last entry of a live exchange, as the turn has moved past the others. */
+function Entry({ entry, live, context }: { readonly entry: ExchangeEntry; readonly live: boolean; readonly context: FeedContext }) {
+  switch (entry.type) {
+    case 'work':
+      return <WorkGroup items={entry.items} live={live} />;
+    case 'activity':
+      return <ActivityDivider item={entry.item} />;
+    case 'questions':
+      return <Questions items={entry.items} context={context} resolveKey={`q:${entry.key}`} />;
+    case 'answer':
       return (
-        <Expandable icon={<Brain className="size-3.5 shrink-0" />} title="Thinking">
-          <p className="mt-1 ml-6 border-l pl-3 text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">{block.text}</p>
-        </Expandable>
+        <ChatMarkdown
+          text={entry.item.text}
+          streaming={live}
+          renderCard={(card, index) => <InlineChatCard card={card} newest={entry.item.id === context.newestAnswer} resolveKey={`${entry.item.id}:${index}`} context={context} />}
+        />
       );
-    case 'tool':
-      return (
-        <Expandable icon={<Wrench className="size-3.5 shrink-0" />} title={<span className="font-mono">{block.name}</span>} summary={block.summary}>
-          <pre className="mt-1 ml-6 overflow-x-auto rounded-md border bg-muted px-3 py-2 font-mono text-[11px] leading-relaxed text-muted-foreground">{block.detail}</pre>
-        </Expandable>
-      );
-    case 'card':
-      return <Card card={block.card} {...rest} />;
   }
 }
 
-function Card({ card, newest, openNeeds, resolved, onResolve, actions }: Omit<BlockProps, 'block'> & { readonly card: ChatCard }) {
+/**
+ * Questions Lead asked through its tools: open until each is answered in the chat. Each answer is sent under its
+ * question's title, since the engine hands Lead every answer as `<key>\n<answer>`.
+ */
+function Questions({ items, context, resolveKey }: { readonly items: readonly QuestionItem[]; readonly context: FeedContext; readonly resolveKey: string }) {
+  const questions = useMemo<WizardQuestion[]>(
+    () => items.map((item) => ({ key: item.title || String(item.id), title: item.title, options: item.options.map((option) => ({ label: option.label, description: '' })) })),
+    [items],
+  );
+  const open = items.some((item) => item.answer === null && item.state === 'open');
+  const answered = items.flatMap((item) => (item.answer === null ? [] : [item.answer])).join(' · ');
+  return (
+    <ApprovalCard
+      questions={questions}
+      open={open}
+      resolved={context.resolved[resolveKey] ?? (open ? undefined : answered)}
+      onResolved={(summary) => context.onResolve(resolveKey, summary)}
+      answer={context.actions.answer}
+      upload={context.actions.upload}
+    />
+  );
+}
+
+function InlineChatCard({ card, newest, resolveKey, context }: { readonly card: ChatCard; readonly newest: boolean; readonly resolveKey: string; readonly context: FeedContext }) {
+  const { actions, openNeeds } = context;
+  const resolved = context.resolved[resolveKey];
+  const onResolved = (choice: string) => context.onResolve(resolveKey, choice);
   switch (card.type) {
     case 'slice':
       return <SliceCard card={card} loadPlan={actions.loadSlicePlan} />;
     case 'decision':
-      return <ApprovalCard card={card} open={openNeeds === null ? null : openNeeds.has(card.id)} resolved={resolved} onResolved={onResolve} answer={actions.answer} upload={actions.upload} />;
+      return (
+        <ApprovalCard
+          questions={[{ key: card.id, title: card.question, options: card.options }]}
+          open={openNeeds === null ? null : openNeeds.has(card.id)}
+          resolved={resolved}
+          onResolved={onResolved}
+          answer={actions.answer}
+          upload={actions.upload}
+        />
+      );
     case 'replan':
       return <ReplanCard card={card} />;
     case 'release':
-      return <ReleaseCard card={card} live={newest} resolved={resolved} onResolved={onResolve} release={actions.release} />;
+      return <ReleaseCard card={card} live={newest} resolved={resolved} onResolved={onResolved} release={actions.release} />;
     case 'handoff':
-      return <HandoffCard card={card} live={newest} resolved={resolved} onResolved={onResolve} move={actions.move} />;
+      return <HandoffCard card={card} live={newest} resolved={resolved} onResolved={onResolved} move={actions.move} />;
   }
-}
-
-/** A collapsed row (a thinking block, a tool call) that opens to its detail. */
-function Expandable({ icon, title, summary, children }: { readonly icon: ReactNode; readonly title: ReactNode; readonly summary?: string; readonly children: ReactNode }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="min-w-0 text-xs">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className="flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
-      >
-        <ChevronRight className={cn('size-3.5 shrink-0 transition-transform', open && 'rotate-90')} />
-        {icon}
-        {title}
-        {summary !== undefined && summary !== '' && <span className="truncate">{summary}</span>}
-      </button>
-      {open && children}
-    </div>
-  );
-}
-
-/** Prose: paragraphs split on blank lines, with `inline code`. */
-function Prose({ text }: { readonly text: string }) {
-  return (
-    <>
-      {text.split(/\n{2,}/).map((paragraph, index) => (
-        <p key={index} className="whitespace-pre-wrap">
-          {paragraph.split(/(`[^`\n]+`)/).map((part, at) =>
-            part.length > 2 && part.startsWith('`') && part.endsWith('`') ? (
-              <code key={at} className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.85em]">
-                {part.slice(1, -1)}
-              </code>
-            ) : (
-              part
-            ),
-          )}
-        </p>
-      ))}
-    </>
-  );
 }

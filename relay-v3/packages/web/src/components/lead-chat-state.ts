@@ -2,43 +2,24 @@ import { EFFORTS, RUNNERS, type RunnerKind, type SessionId } from '@relay-v3/con
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
-import type { ChatTurn } from './ChatFeed';
-import { cacheCueFor, type LeadRoute, type Provider } from './ModelPicker';
-
-/**
- * Adds a delta's turns to those shown: a new turn goes on the end, one already shown (revised while it streams) is
- * replaced where it is. Turns arrive in id order, so only a revision looks back, and only from the end.
- */
-function mergeTurns(shown: readonly ChatTurn[], incoming: readonly ChatTurn[]): readonly ChatTurn[] {
-  if (incoming.length === 0) return shown;
-  const merged = [...shown];
-  for (const turn of incoming) {
-    const lastId = merged.at(-1)?.id ?? -1;
-    if (turn.id > lastId) {
-      merged.push(turn);
-      continue;
-    }
-    const at = merged.findLastIndex((each) => each.id === turn.id);
-    if (at !== -1) merged[at] = turn;
-  }
-  return merged;
-}
+import { mergeItems, type ChatItem } from './chat-exchanges';
+import type { LeadRoute, Provider } from './ModelPicker';
 
 interface ChatStream {
-  readonly turns: readonly ChatTurn[];
-  /** The catch-up turns have all arrived, so an empty chat is empty, not loading. */
+  readonly items: readonly ChatItem[];
+  /** The catch-up items have all arrived, so an empty chat is empty, not loading. */
   readonly caughtUp: boolean;
   /** Why the stream ended (the server ended it), until `retry`. */
   readonly ended: string | null;
 }
 
-const START: ChatStream = { turns: [], caughtUp: false, ended: null };
+const START: ChatStream = { items: [], caughtUp: false, ended: null };
 
 /**
- * One chat's turns from its scoped `chat` stream, once a frame: catch-up first, then each turn as it comes. The turns
- * are kept with the chat they belong to, so a newly opened chat never shows the last one's turns for a render.
+ * One chat's structured items from its scoped `chat` stream, once a frame: catch-up first, then each item as it is
+ * written or revised. They are kept with the chat they belong to, so a newly opened chat never shows the last one's.
  */
-export function useChatTurns(socket: RelaySocket, projectId: string, sessionId: SessionId | null): ChatStream & { readonly retry: () => void } {
+export function useChatItems(socket: RelaySocket, projectId: string, sessionId: SessionId | null): ChatStream & { readonly retry: () => void } {
   const [attempt, setAttempt] = useState(0);
   const scope = `${projectId}/${sessionId}/${attempt}`;
   const [state, setState] = useState<ChatStream & { readonly scope: string }>({ ...START, scope });
@@ -51,9 +32,9 @@ export function useChatTurns(socket: RelaySocket, projectId: string, sessionId: 
       {
         onChunks: (chunks) => {
           const deltas = chunks.flatMap((chunk) => (chunk.stream.name === 'chat' ? [chunk.stream.chunk] : []));
-          const incoming = deltas.flatMap((delta) => delta.turns);
+          const incoming = deltas.flatMap((delta) => delta.items ?? []);
           const caughtUp = deltas.some((delta) => !delta.more);
-          update((now) => ({ ...now, turns: mergeTurns(now.turns, incoming), caughtUp: now.caughtUp || caughtUp }));
+          update((now) => ({ ...now, items: mergeItems(now.items, incoming), caughtUp: now.caughtUp || caughtUp }));
         },
         onEnd: (message) => update((now) => ({ ...now, ended: message })),
       },
@@ -73,6 +54,7 @@ type Selection = { readonly kind: 'latest' } | { readonly kind: 'chosen'; readon
 export function useLeadThread(projectId: string) {
   const chats = useLastReady(useView({ name: 'chats', projectId }));
   const leadChats = useMemo(() => (chats === null ? [] : chats.chats.filter((chat) => chat.role === 'lead')), [chats]);
+  const sideChats = useMemo(() => (chats === null ? [] : chats.chats.filter((chat) => chat.role !== 'lead')), [chats]);
   const [selection, setSelection] = useState<Selection>({ kind: 'latest' });
   if (selection.kind === 'latest' && chats !== null) {
     const newest = leadChats[0]?.sessionId;
@@ -83,24 +65,25 @@ export function useLeadThread(projectId: string) {
   const select = useCallback((sessionId: SessionId) => setSelection({ kind: 'chosen', sessionId }), []);
   const startNew = useCallback(() => setSelection({ kind: 'new' }), []);
   const title = summary?.title || (opened === null ? 'New chat' : 'Lead');
-  return { leadChats, opened, known: selection.kind !== 'latest', summary, title, select, startNew };
+  return { leadChats, sideChats, opened, known: selection.kind !== 'latest', summary, title, select, startNew };
 }
 
-/** The ids of the decisions still waiting on the owner, from the `needs` view; null until it is first read. */
-export function useOpenNeeds(projectId: string): ReadonlySet<string> | null {
+/** What still waits on the owner, from the `needs` view, and their ids (the decisions still open); null until it is first read. */
+export function useNeeds(projectId: string) {
   const needs = useLastReady(useView({ name: 'needs', projectId }));
-  return useMemo(() => (needs === null ? null : new Set(needs.needs.map((need) => need.id))), [needs]);
+  const ids = useMemo(() => (needs === null ? null : new Set(needs.needs.map((need) => need.id))), [needs]);
+  return { list: needs?.needs ?? null, ids };
 }
 
 /**
- * The route Lead runs on in the open chat, read from its saved options. A change shows at once and is saved on the
- * chat; if a save fails the saved route is read back. The prompt-cache cue is derived, never stored: mid-thread, it
- * is what differs between the route the thread last sent on and the route now chosen.
+ * The route Lead runs on in the open chat, read from its saved options, and a route the owner has picked but not yet
+ * applied. A chat that has started never changes model or effort under its own thread: a pick is only staged, and
+ * applied by `startFresh`, which the screen pairs with opening a new chat. On a chat with nothing in it yet (or one not
+ * yet opened) a pick applies at once and is saved; if a save fails the saved route is read back.
  */
-export function useLeadRoute(socket: RelaySocket, projectId: string, opened: SessionId | null, midThread: boolean, fail: (failure: unknown) => void) {
+export function useLeadRoute(socket: RelaySocket, projectId: string, opened: SessionId | null, started: boolean, fail: (failure: unknown) => void) {
   const [route, setRoute] = useState<LeadRoute>(DEFAULT_ROUTE);
-  const [sentOn, setSentOn] = useState<LeadRoute | null>(null);
-  const [dismissed, setDismissed] = useState<string | null>(null);
+  const [staged, setStaged] = useState<LeadRoute | null>(null);
   // Only the latest change or read may set the route: an earlier one's late answer describes a route no longer chosen.
   const latest = useRef(0);
   const read = useCallback(
@@ -113,17 +96,18 @@ export function useLeadRoute(socket: RelaySocket, projectId: string, opened: Ses
     },
     [socket, projectId, fail],
   );
+  // A chat opened is read; a new chat keeps the route it was started on.
   useEffect(() => {
-    setRoute(DEFAULT_ROUTE);
-    setSentOn(null);
+    setStaged(null);
     if (opened === null) return undefined;
-    read(opened, (saved) => {
-      setRoute(saved);
-      setSentOn(saved);
-    });
+    read(opened, setRoute);
     return () => void ++latest.current;
   }, [opened, read]);
   const change = (next: LeadRoute) => {
+    if (opened !== null && started) {
+      setStaged(sameRoute(next, route) ? null : next);
+      return;
+    }
     const request = ++latest.current;
     setRoute(next);
     if (opened === null) return;
@@ -132,17 +116,23 @@ export function useLeadRoute(socket: RelaySocket, projectId: string, opened: Ses
       if (request === latest.current) read(opened, setRoute);
     });
   };
-  const cue = midThread && sentOn !== null ? cacheCueFor(sentOn, route) : null;
   return {
     route,
+    /** What the picker shows: the staged route, else the chat's own. */
+    shown: staged ?? route,
+    staged,
     setRoute,
-    cue: cue === dismissed ? null : cue,
     change,
-    dismissCue: () => setDismissed(cue),
-    /** A message went out on the route now chosen: the cache is now built on it. */
-    sent: () => setSentOn(route),
+    discard: () => setStaged(null),
+    /** Makes the staged route the one a fresh chat starts on. */
+    startFresh: () => {
+      if (staged !== null) setRoute(staged);
+      setStaged(null);
+    },
   };
 }
+
+const sameRoute = (a: LeadRoute, b: LeadRoute): boolean => a.runner === b.runner && a.model === b.model && a.effort === b.effort;
 
 const SUBSCRIPTIONS = { name: 'subscriptions' } as const;
 
@@ -158,7 +148,7 @@ export function useProviders(socket: RelaySocket): { readonly providers: readonl
   const asked = useRef(new Set<RunnerKind>());
   const subscriptions = view.status === 'ready' ? view.value.subscriptions : null;
   const firsts = useMemo(() => {
-    const byRunner = new Map<RunnerKind, { readonly id: string; readonly runner: RunnerKind; readonly label: string }>();
+    const byRunner = new Map<RunnerKind, { readonly id: string; readonly runner: RunnerKind; readonly label: string; readonly usage: { readonly usedPercent: number } | null }>();
     for (const subscription of subscriptions ?? []) if (subscription.signedIn && !byRunner.has(subscription.runner)) byRunner.set(subscription.runner, subscription);
     return [...byRunner.values()];
   }, [subscriptions]);
@@ -177,7 +167,10 @@ export function useProviders(socket: RelaySocket): { readonly providers: readonl
       );
     }
   }, [socket, reading, firsts]);
-  const providers = useMemo(() => firsts.map(({ runner, label }) => ({ runner, label, models: models[runner] ?? null })), [firsts, models]);
+  const providers = useMemo(
+    () => firsts.map(({ runner, label, usage }) => ({ runner, label, models: models[runner] ?? null, usedPercent: usage?.usedPercent ?? null })),
+    [firsts, models],
+  );
   return { providers, setReading };
 }
 

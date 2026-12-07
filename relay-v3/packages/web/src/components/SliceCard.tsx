@@ -15,10 +15,16 @@ interface SliceCardProps {
   readonly loadPlan: (sliceId: SliceId) => Promise<string>;
 }
 
+/** Opens a slice's plan in the one contextual slide-over, read when it opens. */
+export function useOpenSlice(loadPlan: (sliceId: SliceId) => Promise<string>) {
+  const slideOver = useSlideOver();
+  return (sliceId: SliceId, title: string) => slideOver.open({ title, description: sliceId, body: <SlicePlan sliceId={sliceId} loadPlan={loadPlan} /> });
+}
+
 /** A compact slice card in the feed; Open shows its plan in the one contextual slide-over. */
 export function SliceCard({ card, loadPlan }: SliceCardProps) {
-  const slideOver = useSlideOver();
-  const open = () => slideOver.open({ title: card.title, description: card.sliceId, body: <SlicePlan sliceId={card.sliceId} loadPlan={loadPlan} /> });
+  const openSlice = useOpenSlice(loadPlan);
+  const open = () => openSlice(card.sliceId, card.title);
   return (
     <InlineCard icon={<SquareKanban />} badge={<Badge variant="info">Slice</Badge>}>
       <div className="flex flex-wrap items-start justify-between gap-3">

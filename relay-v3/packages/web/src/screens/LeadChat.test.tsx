@@ -15,6 +15,10 @@ vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
 vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(100);
 
 const CHAT = '11111111-2222-4333-8444-555555555555' as SessionId;
+const FRESH = '66666666-7777-4888-8999-000000000000' as SessionId;
+const SLICE = '0b5c3a1e-7d2f-4e8a-9c6b-1a2b3c4d5e6f';
+const OTHER_SLICE = '1b5c3a1e-7d2f-4e8a-9c6b-1a2b3c4d5e6f';
+const MILESTONE = '7e1d2c3b-4a5f-4e6d-8c7b-9a0f1e2d3c4b';
 const summary = (state: string) => ({ sessionId: CHAT, title: 'Plan M6/03', role: 'lead', state, done: false, folder: null, updatedAt: 0 });
 type Sent = {
   readonly type: string;
@@ -64,21 +68,35 @@ function renderLeadChat() {
   return { root, sent, say, subOf, callOf, answer, answerCall, chats, flush, lose, reopen };
 }
 
-/** A chat open on opus, its catch-up delivered: the owner's question and Lead's answer. */
-async function openChat(screen: ReturnType<typeof renderLeadChat>) {
+const item = (id: number, kind: 'user_message' | 'assistant_message', text: string) => ({
+  id, ordinal: id, turnId: 1, at: 0, streaming: false, kind, text, ...(kind === 'user_message' ? { source: 'owner', attachments: [] } : {}),
+});
+
+/** A chat open on opus, its catch-up delivered: the owner's question and Lead's answer, or nothing for an empty chat. */
+async function openChat(screen: ReturnType<typeof renderLeadChat>, empty = false) {
   screen.chats('idle', 1);
   await screen.answer('chat.item', { chat: summary('idle'), options: { runner: 'claude', model: 'opus', effort: 'medium' } });
-  screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 1, stream: { name: 'chat', chunk: { turns: [{ id: 1, author: 'owner', text: 'Plan it', at: 0 }], more: true } } });
-  screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 2, stream: { name: 'chat', chunk: { turns: [{ id: 2, author: 'agent', text: 'Planned.', at: 0 }], more: false } } });
+  const delta = (seq: number, items: object[], more: boolean) =>
+    screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq, stream: { name: 'chat', chunk: { items, turns: [], more } } });
+  delta(1, empty ? [] : [item(1, 'user_message', 'Plan it')], !empty);
+  if (!empty) delta(2, [item(2, 'assistant_message', 'Planned.')], false);
   screen.flush();
 }
 
+const statusText = () => document.querySelector('[role="status"]')?.textContent ?? null;
 const feedText = () => document.querySelector('[role="list"]')?.textContent ?? '';
 const press = (box: HTMLTextAreaElement) => act(async () => void box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-const openPicker = () => act(() => button('Provider, model and effort').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+const openPicker = () => act(() => button('Model and effort').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+const closeMenu = () => act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
 const menuItem = (label: string) => {
-  const found = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((item) => item.textContent === label);
+  const found = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')).find((each) => each.textContent === label);
   if (found === undefined) throw new Error(`no menu item ${label}`);
+  return found;
+};
+const effortRadio = (effort: string) => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="radio"]')).find((radio) => radio.textContent === effort);
+const textButton = (text: string) => {
+  const found = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.trim() === text);
+  if (found === undefined) throw new Error(`no button reads ${text}`);
   return found;
 };
 
@@ -98,41 +116,73 @@ function type(text: string) {
   return box;
 }
 
+/** A screen as wide as a desktop (or not): the rail docks beside the chat on one, and slides over a narrower one. */
+function screenWidth(wide: boolean) {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: wide, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
+}
+
 afterEach(() => {
   document.body.innerHTML = '';
+  vi.unstubAllGlobals();
 });
 
-test("Lead Chat follows the newest Lead chat's stream, sends, steers and stops it, and a mid-thread model change is saved with a prompt-cache cue that clears on send", async () => {
+test("Lead Chat follows the newest Lead chat's stream, sends, steers and stops it, and a model or effort picked mid-thread never changes the chat until Start fresh opens a new one on it", async () => {
   const screen = renderLeadChat();
   const { root, sent, callOf, chats } = screen;
+  const input = (name: string) => callOf(name)?.call?.input;
   await openChat(screen);
   expect(sent.find((message) => message.type === 'stream.sub')).toMatchObject({ stream: { name: 'chat', projectId: 'p-a', sessionId: CHAT } });
-  expect(button('Provider, model and effort').textContent).toContain('opus');
+  expect(button('Model and effort').textContent).toContain('opus');
   expect(feedText()).toContain('Planned.');
 
-  // Effort changed mid-thread: saved on the chat at once, with the cue; the model never moves without the owner's pick.
+  // Effort picked mid-thread: shown as staged, nothing is saved on this chat, and messages still go to it.
   openPicker();
-  const high = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="radio"]')).find((radio) => radio.textContent === 'high');
-  act(() => high?.click());
-  expect(callOf('chat.update')?.call?.input).toEqual({ set: 'option', sessionId: CHAT, key: 'effort', value: 'high' });
-  expect(sent.filter((message) => message.call?.name === 'chat.update')).toHaveLength(1);
-  expect(document.querySelector('[role="status"]')?.textContent).toContain('Effort medium → high');
-  act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
-
+  act(() => effortRadio('high')?.click());
+  closeMenu();
+  expect(callOf('chat.update')).toBeUndefined();
+  expect(button('Model and effort').textContent).toContain('high');
+  expect(statusText()).toContain('applies to a fresh chat');
   await press(type('Add a fourth check'));
-  expect(callOf('chat.send')?.call?.input).toEqual({ kind: 'message', sessionId: CHAT, text: 'Add a fourth check' });
+  expect(input('chat.send')).toEqual({ kind: 'message', sessionId: CHAT, text: 'Add a fourth check' });
   await screen.answer('chat.send', { ok: true });
-  expect(document.querySelector('[role="status"]')).toBeNull();
+  expect(callOf('chat.update')).toBeUndefined();
 
   // While Lead replies, a typed message steers it and an empty box offers Stop.
   chats('running', 2);
   act(() => button('Stop').click());
-  expect(callOf('chat.end')?.call?.input).toEqual({ how: 'stop', sessionId: CHAT });
+  expect(input('chat.end')).toEqual({ how: 'stop', sessionId: CHAT });
   type('Only the composer');
   act(() => button('Steer').click());
   await act(async () => undefined);
-  expect(callOf('chat.send')?.call?.input).toEqual({ kind: 'steer', sessionId: CHAT, text: 'Only the composer' });
+  expect(input('chat.send')).toEqual({ kind: 'steer', sessionId: CHAT, text: 'Only the composer' });
+  await screen.answer('chat.send', { ok: true });
+  chats('idle', 3);
+
+  // Start fresh: a new chat, opened on the staged route by the next message.
+  act(() => textButton('Start fresh').click());
+  expect(statusText()).toBeNull();
+  expect(feedText()).toBe('');
+  await press(type('Begin again'));
+  expect(input('chat.open')).toEqual({ kind: 'agent', agent: 'Lead' }); // a fresh Lead session, not the primary chat under way
+  await screen.answer('chat.open', { sessionId: FRESH });
+  expect(input('chat.update')).toEqual({ set: 'move', sessionId: FRESH, runner: 'claude', model: 'opus' });
+  await screen.answer('chat.update', { ok: true });
+  expect(input('chat.update')).toEqual({ set: 'option', sessionId: FRESH, key: 'effort', value: 'high' });
+  await screen.answer('chat.update', { ok: true });
+  expect(input('chat.send')).toEqual({ kind: 'message', sessionId: FRESH, text: 'Begin again' });
   act(() => root.unmount());
+});
+
+test('a pick made before the open chat has caught up is only staged, since the chat may have history', async () => {
+  const screen = renderLeadChat();
+  screen.chats('idle', 1);
+  await screen.answer('chat.item', { chat: summary('idle'), options: { runner: 'claude', model: 'opus', effort: 'medium' } });
+  openPicker();
+  act(() => effortRadio('high')?.click());
+  closeMenu();
+  expect(screen.callOf('chat.update')).toBeUndefined();
+  expect(statusText()).toContain('applies to a fresh chat');
+  act(() => screen.root.unmount());
 });
 
 test('a dropped connection keeps the open chat and its feed, resumes its stream past what was shown, opens no new chat, and a message that fails to send stays in the box', async () => {
@@ -159,14 +209,14 @@ test('a dropped connection keeps the open chat and its feed, resumes its stream 
   act(() => screen.root.unmount());
 });
 
-test('the picker lists one provider per runner and moves the chat only when a model is picked, with the cue; attached files upload and go with the message', async () => {
+test("the picker groups each runner's models under one provider with its quota used, and on a chat with nothing in it a pick applies at once; attached files upload and go with the message", async () => {
   const uploads: string[] = [];
   const reply = (body: object) => ({ ok: true, json: () => Promise.resolve(body), text: () => Promise.resolve('') }) as Response;
   vi.stubGlobal('fetch', (url: string) => (uploads.push(url), Promise.resolve(reply(url.endsWith('/init') ? { uploadId: 'u1' } : { path: 'uploads/u1/notes.md' }))));
   const screen = renderLeadChat();
-  await openChat(screen);
-  const signedIn = (id: string, runner: string, label: string) => ({ id, runner, label, signedIn: true, usage: null });
-  const subscriptions = [signedIn('s1', 'claude', 'Claude Max'), signedIn('s2', 'codex', 'ChatGPT Pro'), signedIn('s3', 'codex', 'ChatGPT Team')];
+  await openChat(screen, true);
+  const signedIn = (id: string, runner: string, label: string, usedPercent: number) => ({ id, runner, label, signedIn: true, usage: { usedPercent, resetsAt: null } });
+  const subscriptions = [signedIn('s1', 'claude', 'Claude Max', 35), signedIn('s2', 'codex', 'ChatGPT Pro', 90), signedIn('s3', 'codex', 'ChatGPT Team', 0)];
   screen.say({ type: 'view.patch', subId: screen.subOf('subscriptions'), rev: 1, view: { name: 'subscriptions', value: { subscriptions } } });
 
   openPicker();
@@ -174,16 +224,14 @@ test('the picker lists one provider per runner and moves the chat only when a mo
   expect(probes.map((probe) => probe.call?.input)).toEqual([{ id: 's1' }, { id: 's2' }]);
   await screen.answerCall(probes[0], { models: ['opus', 'sonnet'] });
   await screen.answerCall(probes[1], { models: ['gpt-5.5'] });
+  const meters = Array.from(document.querySelectorAll('[role="meter"]')).map((meter) => [meter.getAttribute('aria-label'), meter.getAttribute('aria-valuenow')]);
+  expect(meters).toEqual([['Claude Max quota used', '35'], ['ChatGPT Pro quota used', '90']]);
 
-  // Browsing a provider changes nothing; picking one of its models moves the chat and raises the cue.
-  act(() => menuItem('ChatGPT Pro').click());
-  expect(screen.callOf('chat.update')).toBeUndefined();
-  expect(document.querySelector('[role="status"]')).toBeNull();
   act(() => menuItem('gpt-5.5').click());
   expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: CHAT, runner: 'codex', model: 'gpt-5.5' });
   await screen.answer('chat.update', { ok: true });
-  expect(document.querySelector('[role="status"]')?.textContent).toContain('Model opus → gpt-5.5');
-  act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  expect(document.querySelector('[role="status"]')).toBeNull();
+  closeMenu();
 
   const input = document.querySelector('input[type="file"]') as HTMLInputElement;
   Object.defineProperty(input, 'files', { value: [new File(['# notes'], 'notes.md')], configurable: true });
@@ -191,8 +239,46 @@ test('the picker lists one provider per runner and moves the chat only when a mo
   expect(uploads).toEqual(['/api/uploads/init', '/api/uploads/u1/chunk', '/api/uploads/u1/complete']);
   await press(type('Read my notes'));
   expect(screen.callOf('chat.send')?.call?.input).toEqual({ kind: 'message', sessionId: CHAT, text: 'Read my notes', attachments: ['uploads/u1/notes.md'] });
-  await screen.answer('chat.send', { ok: true });
-  expect(document.querySelector('[role="status"]')).toBeNull();
-  vi.unstubAllGlobals();
+  act(() => screen.root.unmount());
+});
+
+const rail = () => document.querySelector('aside[aria-label="Lead panel"], [role="dialog"]');
+const railSections = () => Array.from(rail()?.querySelectorAll('section') ?? []).map((section) => section.getAttribute('aria-label'));
+
+/** What the rail lists: one need, and an active slice beside a completed one. */
+function feedRail(screen: ReturnType<typeof renderLeadChat>) {
+  screen.say({ type: 'view.patch', subId: screen.subOf('needs'), rev: 1, view: { name: 'needs', value: { needs: [{ id: 'n1', sessionId: CHAT, sliceId: null, title: 'Pick a theme', at: 0 }] } } });
+  const slices = [{ sliceId: SLICE, title: 'Composer', state: 'active', holdKind: null }, { sliceId: OTHER_SLICE, title: 'Done one', state: 'completed', holdKind: null }];
+  screen.say({ type: 'view.patch', subId: screen.subOf('plan'), rev: 1, view: { name: 'plan', value: { milestones: [{ milestoneId: MILESTONE, title: 'M6', slices }] } } });
+}
+
+test('on a wide screen the Lead rail is docked open beside the chat, lists what needs the owner, active slices, side chats and earlier chats, and folds with one click', async () => {
+  screenWidth(true);
+  const screen = renderLeadChat();
+  await openChat(screen);
+  feedRail(screen);
+  expect(rail()?.tagName).toBe('ASIDE');
+  expect(railSections()).toEqual(['Needs you', 'Active slices', 'Side chats', 'Earlier chats']);
+  const listed = rail()?.textContent ?? '';
+  expect(listed).toContain('Pick a theme');
+  expect(listed).toContain('Composer');
+  expect(listed).not.toContain('Done one');
+  act(() => button('Lead panel').click());
+  expect(rail()).toBeNull();
+  act(() => screen.root.unmount());
+});
+
+test('at phone width the Lead rail reads nothing until opened, then slides over, and an active slice opens its plan', async () => {
+  screenWidth(false);
+  const screen = renderLeadChat();
+  await openChat(screen);
+  expect(rail()).toBeNull();
+  expect(screen.subOf('plan')).toBeUndefined();
+  act(() => button('Lead panel').click());
+  feedRail(screen);
+  expect(rail()?.getAttribute('role')).toBe('dialog');
+  expect(railSections()).toEqual(['Needs you', 'Active slices', 'Side chats', 'Earlier chats']);
+  act(() => textButton('Composer').click());
+  expect(screen.callOf('roadmap.item')?.call?.input).toEqual({ target: 'slice', sliceId: SLICE });
   act(() => screen.root.unmount());
 });

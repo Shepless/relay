@@ -29,6 +29,13 @@ interface FollowedStream {
   ref: StreamRef;
   readonly batcher: FrameBatcher<StreamChunk>;
   readonly onEnd: (message: string) => void;
+  /** A chat's items seen so far: how far it reached, and the ordinals of those still being written. */
+  readonly seen: ChatSeen;
+}
+
+interface ChatSeen {
+  furthest: number;
+  readonly writing: Set<number>;
 }
 
 /** One subscribed view as a screen sees it: waiting for its first patch, its latest value, or why it ended. */
@@ -162,7 +169,12 @@ export class RelaySocket {
       return () => undefined;
     }
     const subId = `s${this.nextSubId++}`;
-    const followed: FollowedStream = { ref: stream, batcher: new FrameBatcher((chunks) => listener.onChunks(chunks), this.frames), onEnd: (message) => listener.onEnd(message) };
+    const followed: FollowedStream = {
+      ref: stream,
+      batcher: new FrameBatcher((chunks) => listener.onChunks(chunks), this.frames),
+      onEnd: (message) => listener.onEnd(message),
+      seen: { furthest: stream.name === 'chat' ? (stream.after ?? -1) : -1, writing: new Set() },
+    };
     this.streams.set(subId, followed);
     if (this.wire !== undefined) this.send({ type: 'stream.sub', subId, stream });
     return () => {
@@ -301,7 +313,7 @@ export class RelaySocket {
     const followed = this.streams.get(message.subId);
     if (followed === undefined) return;
     if (followed.ref.name !== message.stream.name) return this.onProtocolError(`${message.subId} follows ${followed.ref.name} but was sent ${message.stream.name}`);
-    followed.ref = resumedPast(followed.ref, message.stream);
+    followed.ref = resumedPast(followed.ref, message.stream, followed.seen);
     followed.batcher.push({ seq: message.seq, stream: message.stream });
   }
 
@@ -325,11 +337,24 @@ export class RelaySocket {
   }
 }
 
-/** A resumable stream's ref moved past the last chat turn or pipeline event a delta carried. */
-function resumedPast(ref: StreamRef, delta: StreamDelta['stream']): StreamRef {
+/**
+ * A resumable stream's ref moved past what a delta carried: a chat's furthest item (by ordinal: a revised item resent
+ * whole may come after newer ones), or the last pipeline event. A chat resumes just before its earliest item still being
+ * written, since the server resends only items past `after`: one that went on (or finished) while the connection was
+ * down comes again whole and replaces the one shown.
+ */
+function resumedPast(ref: StreamRef, delta: StreamDelta['stream'], seen: ChatSeen): StreamRef {
   if (ref.name === 'chat' && delta.name === 'chat') {
-    const last = delta.chunk.turns.at(-1);
-    return last === undefined ? ref : { ...ref, after: last.id };
+    const items = delta.chunk.items ?? [];
+    if (items.length === 0) return ref;
+    for (const item of items) {
+      seen.furthest = Math.max(seen.furthest, item.ordinal);
+      if (item.streaming) seen.writing.add(item.ordinal);
+      else seen.writing.delete(item.ordinal);
+    }
+    let after = seen.furthest;
+    for (const ordinal of seen.writing) after = Math.min(after, ordinal - 1);
+    return { ...ref, after };
   }
   if (ref.name === 'pipeline' && delta.name === 'pipeline') {
     const last = delta.chunk.events.at(-1);
