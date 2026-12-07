@@ -30,7 +30,7 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-test('GitHub-flavoured Markdown draws as real elements: headings, tables, task and nested lists, dividers, strikethrough, safe links, no raw HTML', () => {
+test('GitHub-flavoured Markdown draws as real elements: headings, tables, task and nested lists, code in a list item, footnotes, escapes, dividers, strikethrough, safe links', () => {
   const { host } = draw(
     [
       '# Title',
@@ -39,9 +39,11 @@ test('GitHub-flavoured Markdown draws as real elements: headings, tables, task a
       '- [x] done\n- [ ] next',
       '* [x] loose\n\n* [ ] list',
       '3. outer\n   - inner',
+      '- step\n\n  ```sh\n  npm ci\n  ```',
+      'Noted[^1] and \\*not em\\*\n\n[^1]: The note.',
       '---',
       '~~gone~~ and ***both***',
-      '[ok](https://example.com) [bad](javascript:alert(1)) <b>raw</b> Array<string>',
+      '[ok](https://example.com) [bad](javascript:alert(1))',
       '```ts\nconst a = 1;\n```',
     ].join('\n\n'),
   );
@@ -55,15 +57,54 @@ test('GitHub-flavoured Markdown draws as real elements: headings, tables, task a
   expect(taskLists.map((list) => list.classList.contains('list-none'))).toEqual([true, true]);
   expect(host.querySelector('ol')?.getAttribute('start')).toBe('3');
   expect(host.querySelector('ol > li > ul > li')?.textContent).toBe('inner');
+  expect(host.querySelector('li pre code')?.textContent).toBe('npm ci'); // a fence inside a list item is a CodeBlock
+  expect(host.querySelector('li button[aria-label="Copy code"]')).not.toBeNull();
+  expect(host.querySelector('sup')?.textContent).toBe('1');
+  expect(host.querySelector('section.footnotes li')?.textContent).toContain('The note.');
+  expect(host.textContent).toContain('*not em*');
   expect(host.querySelector('hr')).not.toBeNull();
   expect(host.querySelector('del')?.textContent).toBe('gone');
   expect(host.querySelector('em > strong, strong > em')?.textContent).toBe('both');
   const links = Array.from(host.querySelectorAll('a'));
   expect(links.map((link) => [link.textContent, link.getAttribute('href'), link.target, link.rel])).toEqual([['ok', 'https://example.com', '_blank', 'noopener noreferrer']]);
-  expect(host.querySelector('b')).toBeNull();
-  expect(host.textContent).toContain('<b>raw</b> Array<string>');
-  expect(host.querySelector('pre code')?.textContent).toBe('const a = 1;');
-  expect(host.querySelector('button[aria-label="Copy code"]')).not.toBeNull();
+  expect(Array.from(host.querySelectorAll('pre code')).map((code) => code.textContent)).toEqual(['npm ci', 'const a = 1;']);
+});
+
+test('prose HTML keeps only details, summary, kbd, sub, sup, br and mark; scripts, handlers and other tags are stripped', () => {
+  const { host } = draw(
+    [
+      '<details><summary>More</summary>',
+      'Press <kbd>Ctrl</kbd>+<kbd>C</kbd>, H<sub>2</sub>O, x<sup>2</sup>, <mark>this</mark><br>next',
+      '</details>',
+      '<script>window.ran = true</script><b onclick="window.ran = true">bold</b> <img src="/api/x.png" onerror="window.ran = true" alt="pic"> <iframe src="https://evil.example"></iframe>',
+    ].join('\n\n'),
+  );
+
+  expect(host.querySelector('details summary')?.textContent).toBe('More');
+  expect(Array.from(host.querySelectorAll('details kbd')).map((key) => key.textContent)).toEqual(['Ctrl', 'C']);
+  expect(host.querySelector('kbd')?.className).toContain('border-b-2');
+  for (const tag of ['sub', 'sup', 'mark', 'br']) expect(host.querySelector(`details ${tag}`)).not.toBeNull();
+  expect(host.querySelector('script, b, iframe')).toBeNull();
+  expect(host.innerHTML).not.toMatch(/onclick|onerror|window\.ran/);
+  expect(host.textContent).toContain('bold');
+});
+
+test('same-origin images draw inline at a max height and open in the full-screen modal; remote images are plain links', () => {
+  const { host } = draw('![Chart](/api/uploads/chart.png)\n\nSee ![Remote shot](https://cdn.example/shot.png) here. ![Empty]() ![Hash](#x)');
+
+  const inline = host.querySelectorAll('img');
+  expect(inline).toHaveLength(1);
+  expect(inline[0]?.getAttribute('src')).toBe('/api/uploads/chart.png');
+  expect(inline[0]?.className).toContain('max-h-80');
+  const remote = host.querySelector('a');
+  expect([remote?.textContent, remote?.getAttribute('href'), remote?.target]).toEqual(['Remote shot', 'https://cdn.example/shot.png', '_blank']);
+  expect(host.textContent).toContain('See Remote shot here.'); // no stray `!`
+  expect(host.textContent).toContain('Empty'); // an empty or hash-only source is only its alt text
+
+  act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Open Chart"]')?.click());
+  const modal = document.querySelector('[data-slot="modal"]');
+  expect(modal?.querySelector('h2')?.textContent).toBe('Chart');
+  expect(modal?.querySelector('img')?.getAttribute('src')).toBe('/api/uploads/chart.png');
 });
 
 test('a blockquote is a framed prose box whose Copy button copies the quote without its markers', async () => {

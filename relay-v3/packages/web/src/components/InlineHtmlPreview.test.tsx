@@ -10,6 +10,9 @@ import { InlineHtmlPreview } from './InlineHtmlPreview';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const PAGE = '<h1>Hello</h1>';
+/** A self-contained interactive page: a CDN library and an inline script, which only `allow-scripts` lets run. */
+const APP =
+  '<script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1"></script><button id="b">0</button><script>b.onclick = () => (b.textContent = String(+b.textContent + 1));</script>';
 // jsdom gives `import.meta.url` an http scheme, so the stylesheet is found by directory.
 const css = readFileSync(join(import.meta.dirname, '../styles/tokens.css'), 'utf8');
 
@@ -57,6 +60,18 @@ test('slide-overs and the modal share one linear motion: 200 ms open, 150 ms clo
   act(() => root.unmount());
 });
 
+test('an interactive page runs as written, scripts allowed but never same-origin, inline and in the full-screen modal', () => {
+  const root = mount();
+  act(() => root.render(<InlineHtmlPreview html={APP} />));
+  click(document.querySelector('button[aria-label="Expand"]'));
+  const frames = Array.from(document.querySelectorAll('iframe'));
+  expect(frames.map((frame) => [frame.getAttribute('sandbox'), frame.getAttribute('srcdoc')])).toEqual([
+    ['allow-scripts', APP],
+    ['allow-scripts', APP],
+  ]);
+  act(() => root.unmount());
+});
+
 test('Expand opens a full-viewport modal with its own Preview/Code and Desktop/Mobile toggles, closed by Esc or Close', () => {
   const root = mount();
   act(() => root.render(<InlineHtmlPreview html={PAGE} />));
@@ -64,7 +79,6 @@ test('Expand opens a full-viewport modal with its own Preview/Code and Desktop/M
   expect(dialog()?.className).toMatch(/\bfixed\b.*\binset-0\b/);
   expect(inModal('h2').textContent).toBe('Preview');
   const frame = inModal('iframe');
-  expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
   expect(frame.getAttribute('srcdoc')).toBe(PAGE);
   expect(frame.parentElement?.className).toContain('flex-1');
 

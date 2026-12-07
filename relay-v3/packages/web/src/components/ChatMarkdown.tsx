@@ -1,6 +1,9 @@
-import { createContext, memo, useContext, useMemo, type ReactNode } from 'react';
+import { createContext, memo, useContext, useMemo, useState, type ReactNode } from 'react';
 import Markdown, { type Components, type ExtraProps } from 'react-markdown';
+import rehypeRaw from 'rehype-raw';
+import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import remarkGfm from 'remark-gfm';
+import { Modal } from '../ui/modal';
 import { CodeBlock, CopyFrame } from './CodeBlock';
 import { ThinkingRow, ToolDetailRow } from './ChatWork';
 import { parseTurn, type ChatCard } from './chat-text';
@@ -44,6 +47,15 @@ export function ChatMarkdown({ text, streaming, renderCard }: ChatMarkdownProps)
 }
 
 const PLUGINS = [remarkGfm];
+/** The only HTML a reply's prose may hold; everything else written as HTML is dropped, keeping its text. */
+const PROSE_HTML = ['details', 'summary', 'kbd', 'sub', 'sup', 'br', 'mark'];
+/** What Markdown (with GFM's tables, task lists and footnotes) draws itself, so it survives sanitizing. */
+const MARKDOWN_TAGS = ['a', 'blockquote', 'code', 'del', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'img', 'input', 'li', 'ol', 'p', 'pre', 'section', 'strong', 'table', 'tbody', 'td', 'th', 'thead', 'tr', 'ul'];
+/**
+ * Raw HTML is parsed (`rehype-raw`), then everything but Markdown's own elements and `PROSE_HTML` is removed with
+ * GitHub's attribute rules (`rehype-sanitize`): no `<script>` (nor its text), no `on*` handlers, no `javascript:` URLs.
+ */
+const REHYPE = [rehypeRaw, [rehypeSanitize, { ...defaultSchema, tagNames: [...MARKDOWN_TAGS, ...PROSE_HTML] }]] satisfies Parameters<typeof Markdown>[0]['rehypePlugins'];
 const HEADING_CLASS = {
   h1: 'text-lg font-semibold tracking-tight',
   h2: 'text-base font-semibold tracking-tight',
@@ -77,6 +89,60 @@ const SourceText = createContext('');
 const listClass = (marker: string, className: string | undefined) =>
   className?.includes('contains-task-list') === true ? 'list-none space-y-1 [&_ol]:mt-1 [&_ul]:mt-1' : `${marker} ${LIST}`;
 
+/** An image URL on Relay's own origin (an upload or a project file): the only kind drawn, so a reply never fetches elsewhere. */
+function sameOrigin(src: string): boolean {
+  if (src.trim() === '' || src.startsWith('#')) return false;
+  try {
+    const url = new URL(src, window.location.href);
+    return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+/** Relay's own image, kept to a max height in the reply; a click opens it whole in the full-screen modal. */
+function ZoomImage({ src, alt }: { readonly src: string; readonly alt: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" aria-label={`Open ${alt || 'image'}`} onClick={() => setOpen(true)} className="block max-w-full cursor-zoom-in rounded-lg">
+        <img src={src} alt={alt} className="max-h-80 max-w-full rounded-lg border object-contain" />
+      </button>
+      <Modal open={open} onOpenChange={setOpen} title={alt || 'Image'} description="An image from this chat">
+        <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-3">
+          <img src={src} alt={alt} className="max-h-full max-w-full object-contain" />
+        </div>
+      </Modal>
+    </>
+  );
+}
+
+/** Same-origin images are drawn; any other is a plain link (its alt text) that is fetched only if the owner follows it. */
+function ProseImage({ src, alt }: { readonly src: string | undefined; readonly alt: string | undefined }) {
+  const label = alt ?? '';
+  if (src !== undefined && sameOrigin(src)) return <ZoomImage src={src} alt={label} />;
+  if (src !== undefined && SAFE_LINK.test(src)) return <ProseLink href={src}>{label || src}</ProseLink>;
+  return <span>{label}</span>;
+}
+
+function ProseLink({ href, children }: { readonly href: string; readonly children?: ReactNode }) {
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer" className="text-primary underline-offset-4 hover:underline">
+      {children}
+    </a>
+  );
+}
+
+/** A code block written inside prose (indented, or fenced inside a list item): drawn as a `CodeBlock` like any other. */
+function ProseCode({ node }: ExtraProps) {
+  const code = node?.children.find((child) => child.type === 'element' && child.tagName === 'code');
+  if (code?.type !== 'element') return null;
+  const className = code.properties.className;
+  const language = Array.isArray(className) ? className.map(String).find((name) => name.startsWith('language-')) : undefined;
+  const text = code.children.map((child) => (child.type === 'text' ? child.value : '')).join('');
+  return <CodeBlock lang={language?.slice('language-'.length) ?? ''} text={text.replace(/\n$/, '')} />;
+}
+
 /** A quote framed with a Copy button that copies its source lines without their `>` markers. */
 function Quote({ node, children }: ExtraProps & { readonly children?: ReactNode }) {
   const source = useContext(SourceText);
@@ -92,8 +158,8 @@ function Quote({ node, children }: ExtraProps & { readonly children?: ReactNode 
 
 /**
  * How each Markdown element is drawn: dark theme tokens only, tables scroll sideways inside their own box, task boxes
- * are read only, and a link is a link only when it is http(s), opening in a new tab. Raw HTML is shown as its text,
- * never drawn. Defined once, so a streaming block keeps its elements and only their contents change.
+ * are read only, and a link is a link only when it is http(s), opening in a new tab. Only `PROSE_HTML` is drawn from
+ * raw HTML: `<details>` as a quiet collapsible, `<kbd>` as a key cap. Defined once, so a streaming block keeps its elements and only their contents change.
  */
 const COMPONENTS: Components = {
   h1: heading('h1'),
@@ -112,18 +178,20 @@ const COMPONENTS: Components = {
   input: ({ checked }) => <input type="checkbox" checked={checked === true} disabled readOnly className="mr-1.5 translate-y-px accent-primary" />,
   hr: () => <hr className="border-border" />,
   del: ({ children }) => <del className="text-muted-foreground">{children}</del>,
-  a: ({ href, children }) =>
-    href !== undefined && SAFE_LINK.test(href) ? (
-      <a href={href} target="_blank" rel="noopener noreferrer" className="text-primary underline-offset-4 hover:underline">
-        {children}
-      </a>
-    ) : (
-      <span>{children}</span>
-    ),
+  a: ({ href, children }) => (href !== undefined && SAFE_LINK.test(href) ? <ProseLink href={href}>{children}</ProseLink> : <span>{children}</span>),
+  img: ({ src, alt }) => <ProseImage src={typeof src === 'string' ? src : undefined} alt={alt} />,
   code: ({ children }) => <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.85em]">{children}</code>,
-  pre: ({ children }) => (
-    <pre className="overflow-x-auto rounded-lg border bg-muted/60 px-3 py-2.5 font-mono text-xs [&_code]:bg-transparent [&_code]:p-0 [&_code]:text-[inherit]">{children}</pre>
+  pre: ProseCode,
+  details: ({ open, children }) => (
+    <details open={open} className="rounded-md border border-border/60 px-3 py-1.5 [&[open]>summary]:mb-1.5">
+      {children}
+    </details>
   ),
+  summary: ({ children }) => <summary className="cursor-pointer text-muted-foreground select-none hover:text-foreground">{children}</summary>,
+  kbd: ({ children }) => (
+    <kbd className="rounded border border-b-2 bg-muted px-1.5 py-px font-mono text-[0.8em] text-foreground">{children}</kbd>
+  ),
+  mark: ({ children }) => <mark className="rounded-sm bg-primary/20 px-0.5 text-foreground">{children}</mark>,
   table: ({ children }) => (
     <div className="max-w-full overflow-x-auto rounded-lg border">
       <table className="w-full border-collapse text-left text-xs">{children}</table>
@@ -140,7 +208,7 @@ const Prose = memo(function Prose({ text }: { readonly text: string }) {
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <SourceText.Provider value={text}>
-        <Markdown remarkPlugins={PLUGINS} components={COMPONENTS}>
+        <Markdown remarkPlugins={PLUGINS} rehypePlugins={REHYPE} components={COMPONENTS}>
           {text}
         </Markdown>
       </SourceText.Provider>
