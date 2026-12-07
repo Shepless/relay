@@ -7,8 +7,13 @@ afterEach(() => made.splice(0).forEach((engine) => engine.remove()));
 
 const lead = LEAD_CHAT as SessionId;
 const ended = { turnId: 1, streaming: false } as const;
+/** Claude's verbatim `npm test` output, escape codes and all. */
+const CLAUDE_OUTPUT = '\u001b[1;32m✓\u001b[0m contract  \u001b[2m(214 tests)\u001b[0m';
 
-/** The migrated Lead chat with one item of each further kind v2 kept: a tool call, edits, a question and a notice. */
+/**
+ * The migrated Lead chat with one item of each further kind v2 kept: a tool call, edits, a question and a notice; then
+ * tool calls whose output came as ACP gives it: `rawOutput` as a string or an object's `output`, or only `content` text.
+ */
 function everyKind() {
   const engine = testEngine();
   made.push(engine);
@@ -18,6 +23,9 @@ function everyKind() {
     ['edits', { files: [{ path: 'a.ts', status: 'modified', added: 3, removed: 1 }, { path: 'logo.png', added: null, removed: null }] }],
     ['question', { questionKind: 'choice', title: 'Ship it?', options: [{ id: 'y', label: 'Yes', description: 'now' }], state: 'answered', answer: 'y' }],
     ['notice', { noticeKind: 'settled', text: 'Settled the plan.' }],
+    ['tool_call', { callId: 'c3', title: 'npm test', kind: 'execute', status: 'completed', rawOutput: CLAUDE_OUTPUT }],
+    ['tool_call', { callId: 'c4', title: 'npm test', kind: 'execute', status: 'completed', rawOutput: { output: CLAUDE_OUTPUT, exitCode: 0 } }],
+    ['tool_call', { callId: 'c5', title: 'npm test', kind: 'execute', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: CLAUDE_OUTPUT } }] }],
   ] as const;
   const insert = engine.conn.prepare(`INSERT INTO items (id, session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
     VALUES (?, ?, 1, ?, ?, ?, ?, 13, 13)`);
@@ -38,6 +46,9 @@ test('a transcript gives every item kind of a migrated chat as structured items,
     { kind: 'edits', id: 5, ordinal: 5, ...ended, at: 13, files: [{ path: 'a.ts', added: 3, removed: 1 }, { path: 'logo.png', added: null, removed: null }] },
     { kind: 'question', id: 6, ordinal: 6, ...ended, at: 13, title: 'Ship it?', questionKind: 'choice', state: 'answered', options: [{ id: 'y', label: 'Yes' }], answer: 'y' },
     { kind: 'notice', id: 7, ordinal: 7, ...ended, at: 13, noticeKind: 'settled', text: 'Settled the plan.', state: null },
+    ...[8, 9, 10].map((id) => ({
+      kind: 'tool_call', id, ordinal: id, ...ended, at: 13, callId: `c${id - 5}`, title: 'npm test', toolKind: 'execute', state: 'completed', output: CLAUDE_OUTPUT,
+    })),
   ]);
   expect(transcript.turns.map((turn) => turn.id)).toEqual([1, 3]);
 });
@@ -45,7 +56,7 @@ test('a transcript gives every item kind of a migrated chat as structured items,
 test('each commit that writes or revises an item reaches the chat stream at once, a revised item again whole or as the text it added', async () => {
   const engine = everyKind();
   const { conn, session, sent } = engine;
-  await session.receive({ type: 'stream.sub', subId: 's1', stream: { name: 'chat', projectId: 'p1', sessionId: lead, after: 7 } });
+  await session.receive({ type: 'stream.sub', subId: 's1', stream: { name: 'chat', projectId: 'p1', sessionId: lead, after: 10 } });
   const items = () => sent.flatMap((message: EngineToServer) =>
     (message.type === 'stream.delta' && message.stream.name === 'chat' ? [[...message.stream.chunk.items ?? [], ...message.stream.chunk.appends ?? []]] : []));
   /** Commits `sql` (with `params`) as the runtime does, announcing item `id`, and waits no timer: only the commit's own microtasks. */
@@ -60,25 +71,25 @@ test('each commit that writes or revises an item reaches the chat stream at once
   const add = `INSERT INTO items (id, session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES (?, '${lead}', 2, ?, ?, ?, ?, 20, 20)`;
   const revise = 'UPDATE items SET payload_json = ?, revision = revision + 1, updated_at = 21 WHERE id = ?';
 
-  await commit(8, add, 8, 'think', 8, 'reasoning', '{"text":"Hm"}');
-  await commit(9, add, 9, 'say', 9, 'assistant_message', '{"text":"Sh"}');
-  await commit(9, revise, '{"text":"Shipping."}', 9);
-  await commit(9, revise, '{"text":"Shipped!"}', 9); // no longer the text sent grown: resent whole
-  await commit(9, revise, '{"text":"Shipped! Done."}', 9); // and appended from the text resent
-  await commit(10, add, 10, 'tool', 10, 'tool_call', '{"callId":"c2","title":"Run tests","status":"in_progress"}');
-  await commit(10, revise, '{"callId":"c2","title":"Run tests","status":"completed"}', 10);
-  await commit(11, add, 11, 'ask', 11, 'question', '{"title":"Release?","state":"open","options":[{"id":"go","label":"Go"}]}');
+  await commit(11, add, 11, 'think', 11, 'reasoning', '{"text":"Hm"}');
+  await commit(12, add, 12, 'say', 12, 'assistant_message', '{"text":"Sh"}');
+  await commit(12, revise, '{"text":"Shipping."}', 12);
+  await commit(12, revise, '{"text":"Shipped!"}', 12); // no longer the text sent grown: resent whole
+  await commit(12, revise, '{"text":"Shipped! Done."}', 12); // and appended from the text resent
+  await commit(13, add, 13, 'tool', 13, 'tool_call', '{"callId":"c2","title":"Run tests","status":"in_progress"}');
+  await commit(13, revise, '{"callId":"c2","title":"Run tests","status":"completed"}', 13);
+  await commit(14, add, 14, 'ask', 14, 'question', '{"title":"Release?","state":"open","options":[{"id":"go","label":"Go"}]}');
 
   const live = { turnId: 2, streaming: true, at: 20 };
   expect(items()).toEqual([
     [],
-    [{ kind: 'reasoning', id: 8, ordinal: 8, ...live, text: 'Hm' }],
-    [{ kind: 'assistant_message', id: 9, ordinal: 9, ...live, text: 'Sh' }],
-    [{ id: 9, from: 2, append: 'ipping.', at: 21, streaming: true }],
-    [{ kind: 'assistant_message', id: 9, ordinal: 9, ...live, at: 21, text: 'Shipped!' }],
-    [{ id: 9, from: 8, append: ' Done.', at: 21, streaming: true }],
-    [{ kind: 'tool_call', id: 10, ordinal: 10, ...live, callId: 'c2', title: 'Run tests', toolKind: null, state: 'in_progress' }],
-    [{ kind: 'tool_call', id: 10, ordinal: 10, ...live, at: 21, callId: 'c2', title: 'Run tests', toolKind: null, state: 'completed' }],
-    [{ kind: 'question', id: 11, ordinal: 11, ...live, title: 'Release?', questionKind: 'choice', state: 'open', options: [{ id: 'go', label: 'Go' }], answer: null }],
+    [{ kind: 'reasoning', id: 11, ordinal: 11, ...live, text: 'Hm' }],
+    [{ kind: 'assistant_message', id: 12, ordinal: 12, ...live, text: 'Sh' }],
+    [{ id: 12, from: 2, append: 'ipping.', at: 21, streaming: true }],
+    [{ kind: 'assistant_message', id: 12, ordinal: 12, ...live, at: 21, text: 'Shipped!' }],
+    [{ id: 12, from: 8, append: ' Done.', at: 21, streaming: true }],
+    [{ kind: 'tool_call', id: 13, ordinal: 13, ...live, callId: 'c2', title: 'Run tests', toolKind: null, state: 'in_progress' }],
+    [{ kind: 'tool_call', id: 13, ordinal: 13, ...live, at: 21, callId: 'c2', title: 'Run tests', toolKind: null, state: 'completed' }],
+    [{ kind: 'question', id: 14, ordinal: 14, ...live, title: 'Release?', questionKind: 'choice', state: 'open', options: [{ id: 'go', label: 'Go' }], answer: null }],
   ]);
 });

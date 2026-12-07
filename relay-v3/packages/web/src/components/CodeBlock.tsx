@@ -135,13 +135,15 @@ const TERMINAL_LANGS = new Set(['ansi', 'console', 'terminal', 'output', 'shell-
 export const CodeBlock = memo(function CodeBlock({ lang, text, className, streaming }: { readonly lang: string; readonly text: string; readonly className?: string; readonly streaming?: boolean }) {
   const diff = lang === 'diff' || lang === 'patch';
   const terminal = TERMINAL_LANGS.has(lang) || hasAnsi(text);
+  // Only a fence its writer labelled `ansi` reads `[1;32m` as colour: anywhere else it is text the reader should see.
+  const bareSgr = lang === 'ansi';
   const pre = 'overflow-x-auto py-2.5 font-mono text-xs leading-relaxed';
   // Inside the frame (which has no padding of its own) the fold toggle lines up with the text and keeps off the border.
   const toggleClassName = 'mx-1.5 mb-1.5';
   return (
-    <CopyFrame title={<span className="font-mono">{lang || 'text'}</span>} text={terminal ? stripAnsi(text) : text} label="Copy code" className={className}>
+    <CopyFrame title={<span className="font-mono">{lang || 'text'}</span>} text={terminal ? stripAnsi(text, bareSgr) : text} label="Copy code" className={className}>
       {terminal ? (
-        <TerminalOutput text={text} className={cn(pre, 'px-3')} streaming={streaming} toggleClassName={toggleClassName} />
+        <TerminalOutput text={text} className={cn(pre, 'px-3')} streaming={streaming} toggleClassName={toggleClassName} bareSgr={bareSgr} />
       ) : (
         <SourceLines text={text} diff={diff} className={cn(pre, !diff && 'px-3')} streaming={streaming} toggleClassName={toggleClassName} />
       )}

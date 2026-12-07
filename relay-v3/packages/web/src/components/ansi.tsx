@@ -56,9 +56,16 @@ function applyCode(code: number, style: Style): void {
   else style.colour = colourOf(code) ?? style.colour;
 }
 
-/** Terminal text as styled runs: SGR colour and bold kept, every other escape sequence dropped. */
-function parseAnsi(text: string): Segment[] {
-  const source = text.replace(/\r\n/g, '\n');
+/** An SGR whose ESC was lost on the way (`[1;32m`, `[0m`): read as one only where asked, in an `ansi` fence. */
+const BARE_SGR = /(?<!\x1b)\[([0-9;]*)m/g;
+
+/**
+ * Terminal text as styled runs: SGR colour and bold kept, every other escape sequence dropped. With `bareSgr`, an SGR
+ * missing its ESC is read as one too.
+ */
+function parseAnsi(text: string, bareSgr = false): Segment[] {
+  const crlf = text.replace(/\r\n/g, '\n');
+  const source = bareSgr ? crlf.replace(BARE_SGR, '\x1b[$1m') : crlf;
   const segments: Segment[] = [];
   const style: Style = { colour: null, bold: false };
   let last = 0;
@@ -74,8 +81,8 @@ function parseAnsi(text: string): Segment[] {
   return segments;
 }
 
-/** Terminal text with every escape sequence removed: what Copy copies. */
-export const stripAnsi = (text: string): string => parseAnsi(text).map((segment) => segment.text).join('');
+/** Terminal text with every escape sequence (and, with `bareSgr`, every bare SGR) removed: what Copy copies. */
+export const stripAnsi = (text: string, bareSgr = false): string => parseAnsi(text, bareSgr).map((segment) => segment.text).join('');
 
 /** Whether `text` holds any escape sequence. */
 export const hasAnsi = (text: string): boolean => text.includes('\x1b');
@@ -163,10 +170,22 @@ export function Fold({
 
 /**
  * Terminal or tool output: ANSI colours as theme tokens, no raw escape codes, and past `FOLD_LINES` lines folded to its
- * tail. `className` styles the `pre`, `toggleClassName` the fold toggle.
+ * tail. `className` styles the `pre`, `toggleClassName` the fold toggle; `bareSgr` reads SGRs missing their ESC too.
  */
-export function TerminalOutput({ text, className, streaming, toggleClassName }: { readonly text: string; readonly className?: string; readonly streaming?: boolean | undefined; readonly toggleClassName?: string | undefined }) {
-  const segments = useMemo(() => parseAnsi(text), [text]);
+export function TerminalOutput({
+  text,
+  className,
+  streaming,
+  toggleClassName,
+  bareSgr = false,
+}: {
+  readonly text: string;
+  readonly className?: string;
+  readonly streaming?: boolean | undefined;
+  readonly toggleClassName?: string | undefined;
+  readonly bareSgr?: boolean;
+}) {
+  const segments = useMemo(() => parseAnsi(text, bareSgr), [text, bareSgr]);
   const lines = useMemo(() => lineCount(segments), [segments]);
   return (
     <Fold lines={lines} keep="tail" streaming={streaming} toggleClassName={toggleClassName}>

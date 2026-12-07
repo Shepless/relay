@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
+import { WorkGroup } from './ChatWork';
 import { CodeBlock } from './CodeBlock';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -112,4 +113,40 @@ test.each([
   act(() => toggle(host)?.click());
   expect(shownLines(host)).toHaveLength(24);
   expect(scrollIntoView).toHaveBeenCalledTimes(1);
+});
+
+/** Claude's tool output as `claude-agent-acp` stored it (item 44916), escape codes verbatim. */
+const CLAUDE_OUTPUT = '\u001b[1;32m✓\u001b[0m contract  \u001b[2m(214 tests)\u001b[0m';
+
+test('an opened tool row shows its command and its real output in theme colours, no escape codes', () => {
+  const host = document.body.appendChild(document.createElement('div'));
+  const item = { kind: 'tool_call', id: 1, ordinal: 1, turnId: 1, at: 0, streaming: false, callId: 'c1', title: 'npm test', toolKind: 'execute', state: 'completed', output: CLAUDE_OUTPUT } as const;
+  act(() => createRoot(host).render(<WorkGroup items={[item]} live />));
+
+  act(() => Array.from(host.querySelectorAll('button')).find((each) => each.textContent.includes('npm test'))?.click());
+
+  const pre = host.querySelector('pre');
+  expect(host.textContent).toContain('npm test');
+  expect(pre?.textContent).toBe('✓ contract  (214 tests)');
+  expect(pre?.querySelector('.text-success.font-bold')?.textContent).toBe('✓');
+  expect(pre?.textContent).not.toMatch(/\u001b|\[[0-9;]*m/);
+});
+
+test('bare SGR codes colour an ansi fence and are stripped on Copy, while a text fence shows them literally', async () => {
+  const writeText = vi.fn(() => Promise.resolve());
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+  const text = '[1;32mok[0m [38;5;208mwarn[0m done';
+
+  const ansi = draw('ansi', text);
+  const pre = ansi.querySelector('pre');
+  expect(pre?.textContent).toBe('ok warn done');
+  expect(pre?.querySelector('.text-success.font-bold')?.textContent).toBe('ok');
+  await act(async () => {
+    copyButton(ansi)?.click();
+    await Promise.resolve();
+  });
+  expect(writeText).toHaveBeenCalledWith('ok warn done');
+
+  expect(draw('text', text).querySelector('pre')?.textContent).toBe(text);
+  expect(draw('console', text).querySelector('pre')?.textContent).toBe(text);
 });

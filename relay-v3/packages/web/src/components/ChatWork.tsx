@@ -142,7 +142,10 @@ function WorkRow({ item }: { readonly item: WorkItem }) {
         </>
       }
     >
-      <TerminalOutput text={item.title} className={DETAIL} streaming={isRunning(item.state)} />
+      <div className="flex min-w-0 flex-col gap-1">
+        <p className="font-mono text-[11px] break-all text-muted-foreground">{item.title}</p>
+        {typeof item.output === 'string' && <TerminalOutput text={item.output} className={DETAIL} streaming={isRunning(item.state)} />}
+      </div>
     </Expandable>
   );
 }

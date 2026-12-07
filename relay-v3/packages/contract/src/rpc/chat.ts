@@ -33,7 +33,8 @@ const chatItem = discriminated(
   object({ kind: literal('user_message'), ...itemBase, text, source: oneOf(['owner', 'system']), attachments: array(name) }),
   object({ kind: literal('assistant_message'), ...itemBase, text }),
   object({ kind: literal('reasoning'), ...itemBase, text }),
-  object({ kind: literal('tool_call'), ...itemBase, callId: string(), title: text, toolKind: nullable(string()), state }),
+  /** `output`: what the tool returned, its terminal escape codes kept verbatim; absent when it returned no text. */
+  object({ kind: literal('tool_call'), ...itemBase, callId: string(), title: text, toolKind: nullable(string()), state, output: optional(string()) }),
   object({ kind: literal('edits'), ...itemBase, files: array(object({ path: name, added: nullable(count), removed: nullable(count) })) }),
   object({
     kind: literal('question'), ...itemBase, title: text, questionKind: string(), state,

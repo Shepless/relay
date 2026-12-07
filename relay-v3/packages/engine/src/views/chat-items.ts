@@ -112,6 +112,22 @@ export function messageOf(raw: string | null): { text: string; attachments: stri
 }
 
 /**
+ * What an ACP tool call returned, escape codes kept verbatim: its `rawOutput` (a string, or an object's `output`), else
+ * the text of its `content` blocks; nothing when it returned no text.
+ */
+function toolOutput(p: Payload): { output?: string } {
+  const raw = p.rawOutput;
+  const direct = typeof raw === 'object' && raw !== null ? (raw as Payload).output : raw;
+  if (typeof direct === 'string' && direct !== '') return { output: direct };
+  const texts = records(p.content).flatMap((block) => {
+    const inner = block.content;
+    const said = typeof inner === 'object' && inner !== null ? (inner as Payload).text : undefined;
+    return typeof said === 'string' && said !== '' ? [said] : [];
+  });
+  return texts.length > 0 ? { output: texts.join('\n') } : {};
+}
+
+/**
  * How each stored kind a chat shows is picked from its payload: v2's own kinds, and the ACP text runs the engine writes
  * (`agent_message_chunk`, `agent_thought_chunk`) shown as the messages and reasoning they are.
  */
@@ -123,7 +139,7 @@ const SHOWN_AS: Readonly<Record<string, (p: Payload) => Fields>> = {
   agent_thought_chunk: message('reasoning'),
   tool_call: (p) => ({
     kind: 'tool_call', callId: text(p.callId ?? p.toolCallId), title: text(p.title),
-    toolKind: textOrNull(p.toolKind ?? p.kind), state: text(p.state ?? p.status) || 'pending',
+    toolKind: textOrNull(p.toolKind ?? p.kind), state: text(p.state ?? p.status) || 'pending', ...toolOutput(p),
   }),
   edits: (p) => ({
     kind: 'edits',
