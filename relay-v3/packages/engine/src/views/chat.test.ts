@@ -288,3 +288,35 @@ test('a chat\'s queue reads in one indexed query, steer first, however many turn
   const plan = conn.db.prepare(`EXPLAIN QUERY PLAN SELECT id FROM turns WHERE session_id = ? AND state = 'queued'`).all() as { detail: string }[];
   expect(plan.map((row) => row.detail).join()).toMatch(/INDEX turns_active\b/);
 });
+
+test('Retry and Edit replace only the latest asked turn, once nothing is queued or running, keeping the old one marked and deleting nothing', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  const { conn } = engine;
+  const answered = (): void => void conn.prepare("UPDATE turns SET state = 'done' WHERE session_id = ? AND state = 'queued'").run(sessionId);
+  const turn = (id: number) => conn.prepare(`SELECT source, state, replaced_kind AS replaced, supersedes_turn_id AS supersedes,
+    (SELECT json_group_array(json_object('text', json_extract(payload_json, '$.text'), 'hidden', hidden)) FROM items WHERE turn_id = turns.id) AS messages
+    FROM turns WHERE id = ?`).get(id);
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'First' });
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Plan it' });
+  await expect(rpc(engine, 'chat.retry', { sessionId, turnId: 2 })).rejects.toThrow('Wait until'); // still queued
+  answered();
+  await expect(rpc(engine, 'chat.retry', { sessionId, turnId: 1 })).rejects.toThrow('Only the latest');
+
+  // Retry runs the same prompt from a hidden copy, so the chat shows no second bubble once it has run.
+  const retried = await rpc(engine, 'chat.retry', { sessionId, turnId: 2 });
+  expect(turn(2)).toMatchObject({ replaced: 'retried', supersedes: null });
+  expect(turn(retried.turnId)).toEqual({ source: 'retry', state: 'queued', replaced: null, supersedes: 2, messages: '[{"text":"Plan it","hidden":1}]' });
+  answered();
+  expect((await rpc(engine, 'chat.transcript', { sessionId })).turns.map(({ text }) => text)).toEqual(['First', 'Plan it']);
+  await expect(rpc(engine, 'chat.edit', { sessionId, turnId: 2, text: 'Again', attachments: [] })).rejects.toThrow('Only the latest');
+
+  // Edit runs the new text as a visible message; the retried turn stays, marked edited, and the unsent draft goes.
+  conn.prepare("UPDATE sessions SET draft_text = 'half-typed' WHERE id = ?").run(sessionId);
+  const edited = await rpc(engine, 'chat.edit', { sessionId, turnId: retried.turnId, text: 'Plan it better', attachments: [] });
+  expect(turn(retried.turnId)).toMatchObject({ replaced: 'edited' });
+  expect(turn(edited.turnId)).toEqual({ source: 'owner', state: 'queued', replaced: null, supersedes: retried.turnId, messages: '[{"text":"Plan it better","hidden":0}]' });
+  expect(conn.prepare('SELECT draft_text AS draft, (SELECT count(*) FROM turns WHERE session_id = s.id) AS turns FROM sessions AS s WHERE id = ?').get(sessionId))
+    .toEqual({ draft: '', turns: 4 });
+});

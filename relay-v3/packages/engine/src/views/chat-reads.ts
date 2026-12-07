@@ -86,7 +86,7 @@ const CONTEXT = `SELECT context_used AS used, context_size AS size, coalesce(tel
 
 /** What was typed into chats, newest first, numbered by item id; Relay's own messages are left out once read. */
 const SENT = paged(ITEM_SELECT,
-  `i.kind = 'user_message' AND coalesce(json_extract(i.payload_json, '$.source'), 'owner') <> 'system'`, 'i.id', 'ORDER BY i.id DESC LIMIT ?');
+  `i.kind = 'user_message' AND i.hidden = 0 AND coalesce(json_extract(i.payload_json, '$.source'), 'owner') <> 'system'`, 'i.id', 'ORDER BY i.id DESC LIMIT ?');
 
 /**
  * What needs the owner: an open chat waiting on them (through the open-sessions index) and a slice held for them

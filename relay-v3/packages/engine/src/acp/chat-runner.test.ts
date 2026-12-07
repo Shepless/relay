@@ -2,7 +2,7 @@ import { DEFAULT_VERSION, EMPTY_CAPABILITIES, type EngineToServer, type SessionI
 import { afterEach, expect, test } from 'vitest';
 import { ChatRunner, defaultLeadRoute, ToolServer } from '../index';
 import { rpc, testEngine } from '../views/fixture';
-import { mockRunner } from './fixture';
+import { CAPTURED, mockRunner } from './fixture';
 import type { AcpSessionOptions, RunnerProcess } from './session';
 
 const made: { remove: () => void }[] = [];
@@ -31,6 +31,7 @@ function runners(
   onPrompt: (turn: PromptTurn) => Promise<unknown>,
   initialized: () => Promise<unknown> = () => Promise.resolve(),
   steering = false,
+  commands: readonly unknown[] = [],
 ) {
   const calls: string[][] = [];
   const prompts: string[] = [];
@@ -51,7 +52,8 @@ function runners(
         if (method === 'initialize') return initialized().then(() => ({ agentCapabilities: { loadSession: true }, ...offered }));
         if (method === '_session/steering') return (steer(textOf(params)), { outcome: 'injected' });
         const configOptions = [{ id: 'model', category: 'model' }];
-        if (method === 'session/new') return { sessionId: 'thread-1', configOptions };
+        const advertise = (): void => runner.peer.notify('session/update', { sessionId: 'thread-1', update: { sessionUpdate: 'available_commands_update', availableCommands: commands } });
+        if (method === 'session/new') return (advertise(), { sessionId: 'thread-1', configOptions });
         if (method === 'session/load') return { configOptions };
         if (method !== 'session/prompt') return {};
         const text = textOf(params);
@@ -394,4 +396,81 @@ test('a restart mid-reply marks the cut reply interrupted and runs the queue it 
   expect(turnsOf(before, lead)).toEqual([{ state: 'stopped', reason: 'the engine stopped' }, { state: 'done', reason: 'end_turn' }, { state: 'done', reason: 'end_turn' }]);
   expect(await kinds(before, lead)).toEqual(['user_message:Long', 'assistant_message:Half', 'notice:Interrupted', 'user_message:Instead', 'user_message:Later']);
   expect(before.conn.prepare('SELECT state FROM sessions WHERE id = ?').get(lead)).toEqual({ state: 'idle' });
+});
+
+/** The chat's model-switch items as the transcript shows them. */
+const switches = async (engine: Pick<Engine, 'session' | 'sent'>, lead: SessionId) =>
+  ((await rpc(engine, 'chat.transcript', { sessionId: lead })).items ?? []).flatMap((item) => (item.kind === 'model_switch' ? [item] : []));
+
+test('a move shows pending until the next turn runs on the new route, which a new runner starts told the chat so far, within 8 KB', async () => {
+  const live = runners(({ update }) => (update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Noted' } }), Promise.resolve({ stopReason: 'end_turn' })));
+  const engine = await liveEngine(live.spawn);
+  const { lead, read } = engine;
+  const long = `Plan ${'x'.repeat(20_000)}`; // kept in blobs/, and cut to fit the hand-over
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: long });
+  await engine.runner.sent(lead);
+
+  await rpc(engine, 'chat.update', { set: 'move', sessionId: lead, runner: 'codex', model: 'gpt-5', effort: 'high', reason: 'rate_limit' });
+  expect(read('SELECT external_thread_id AS thread, effort FROM sessions WHERE id = ?')).toEqual({ thread: null, effort: 'high' });
+  const moved = { fromRunner: 'claude', fromModel: 'opus', toRunner: 'codex', toModel: 'gpt-5', reason: 'rate_limit' };
+  expect(await switches(engine, lead)).toMatchObject([{ ...moved, status: 'pending', turnId: null }]);
+  // A turn taken after the move failed before it ran there (its runner could not start): the move still waits.
+  engine.conn.db.exec(`INSERT INTO turns (id, session_id, ordinal, source, state, created_at, started_at) VALUES (90, '${lead}', 90, 'owner', 'failed', 1, 1);
+    INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+      VALUES ('${lead}', 90, 'lost', 90, 'user_message', '{"text":"Lost"}', 1, 1);`);
+
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Carry on' });
+  await engine.runner.sent(lead);
+  expect(await switches(engine, lead)).toMatchObject([{ ...moved, status: 'switched' }]);
+  expect(live.calls[1]?.slice(0, 2)).toEqual(['initialize', 'session/new']);
+  const handedOver = live.prompts[1] ?? '';
+  expect(handedOver).toContain('You: Noted');
+  expect(handedOver).toContain('Owner: Plan xxx');
+  expect(handedOver.endsWith('---\n\nCarry on')).toBe(true);
+  expect(handedOver).not.toContain('Owner: Carry on');
+  expect(Buffer.byteLength(handedOver.slice(0, handedOver.indexOf('\n\n---\n\n')), 'utf8')).toBeLessThanOrEqual(8 * 1024);
+
+  // A third turn on the same route carries on its conversation: nothing is handed over again.
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'More' });
+  await engine.runner.sent(lead);
+  expect(live.prompts[2]).toBe('More');
+});
+
+test('compacting runs the runner\'s own /compact when advertised, else hands the chat to a fresh session on the same route, either resetting the context', async () => {
+  const onPrompt = ({ text, update }: PromptTurn): Promise<unknown> => {
+    update(text === 'Hello' ? CAPTURED.claude.usageUpdate : CAPTURED.agy.usageUpdates[1]);
+    return Promise.resolve({ stopReason: 'end_turn' });
+  };
+  const compacted = { kind: 'model_switch', fromRunner: 'claude', fromModel: 'opus', toRunner: 'claude', toModel: 'opus', reason: 'compacted', status: 'switched' };
+  for (const commands of [[CAPTURED.claude.compactCommand], []]) {
+    const live = runners(onPrompt, undefined, false, commands);
+    const engine = await liveEngine(live.spawn);
+    const { lead } = engine;
+    await engine.session.receive({ type: 'stream.sub', subId: 'c', stream: { name: 'chat', projectId: 'p1', sessionId: lead } });
+    await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Hello' });
+    await engine.runner.sent(lead);
+    expect((await rpc(engine, 'chat.item', { sessionId: lead })).context).toMatchObject({ used: 26830 });
+
+    const { mode, turnId } = await rpc(engine, 'chat.compact', { sessionId: lead, instructions: 'keep the plan' });
+    await expect(rpc(engine, 'chat.compact', { sessionId: lead })).rejects.toThrow('Wait until'); // one at a time
+    await engine.runner.sent(lead);
+    expect(engine.conn.prepare('SELECT source, state, context_used AS used FROM turns WHERE id = ?').get(turnId))
+      .toEqual({ source: 'compact', state: 'done', used: 9231 });
+    expect((await rpc(engine, 'chat.item', { sessionId: lead })).context).toEqual({ used: 9231, size: 1048576, quality: 'partial' });
+    expect(await switches(engine, lead)).toMatchObject([{ ...compacted, turnId }]);
+    // The divider reaches the open chat with the context the compaction measured.
+    await until(() => engine.sent.some((message) => message.type === 'stream.delta' && message.stream.name === 'chat'
+      && (message.stream.chunk.turnMeta ?? []).some((meta) => meta.turnId === turnId && meta.contextUsed === 9231)));
+    if (mode === 'native') {
+      expect(commands).toHaveLength(1);
+      expect(live.prompts[1]).toBe('/compact keep the plan');
+      expect(live.calls).toHaveLength(1); // on the runner it was already on
+    } else {
+      expect(commands).toHaveLength(0);
+      expect(live.prompts[1]).toContain('Owner: Hello');
+      expect(live.prompts[1]).toContain('Keep in mind: keep the plan');
+      expect(live.calls[1]?.slice(0, 2)).toEqual(['initialize', 'session/new']); // a fresh session, the old runner ended
+      expect(live.ended).toEqual(new Set([1]));
+    }
+  }
 });

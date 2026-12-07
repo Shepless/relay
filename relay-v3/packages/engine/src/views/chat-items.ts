@@ -2,6 +2,8 @@
 // until the web client reads items (M6/05b). A payload is read inline, or from `blobs/` when it was too large to keep
 // inline; what each kind shows is picked from it field by field, so a payload with more (or less) never breaks a read.
 import type { RpcOutput } from '@relay-v3/contract';
+import type { SqlConnection } from '@relay-v3/storage';
+import { randomUUID } from 'node:crypto';
 
 type Transcript = RpcOutput<'chat.transcript'>;
 type ChatItem = NonNullable<Transcript['items']>[number];
@@ -37,6 +39,63 @@ const records = (value: unknown): Payload[] =>
 type Base = 'id' | 'ordinal' | 'turnId' | 'at' | 'streaming';
 /** An item without the fields every kind shares: its kind and what that kind shows. */
 type Fields = ChatItem extends infer I ? (I extends ChatItem ? Omit<I, Base> : never) : never;
+
+const REASONS = ['rate_limit', 'you_chose', 'compacted'] as const;
+
+/** What a `model_switch` item records: the route the chat left and the one it took, why, and whether it has run there yet. */
+interface ModelSwitch {
+  readonly fromRunner: string | null;
+  readonly fromModel: string | null;
+  readonly toRunner: string;
+  readonly toModel: string | null;
+  readonly reason: (typeof REASONS)[number];
+  readonly status: 'pending' | 'switched';
+}
+
+const INSERT_SWITCH = `INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+  VALUES (?1, ?5, ?2, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1), 'model_switch', ?3, ?4, ?4) RETURNING id`;
+
+/** Writes `change` (made by turn `turnId`, if any) into chat `sessionId`'s timeline, inside the caller's transaction, and announces it. */
+export function addModelSwitch(conn: Pick<SqlConnection, 'prepare' | 'changed'>, sessionId: string, change: ModelSwitch, at: number,
+  turnId: number | null = null): void {
+  const { id } = conn.prepare(INSERT_SWITCH).get(sessionId, `model_switch:${randomUUID()}`, JSON.stringify(change), at, turnId) as { id: number };
+  conn.changed('items', Number(id));
+}
+
+const TURN_DONE = "SELECT 1 AS yes FROM turns WHERE id = ? AND state = 'done'";
+
+/**
+ * Shows compacting turn `turnId` on `route` in the chat's timeline once it has run (`done`; a failed or stopped one shows
+ * nothing): announcing the divider also brings the context that turn has just measured.
+ */
+export function addCompacted(conn: Pick<SqlConnection, 'prepare' | 'transaction' | 'changed'>, sessionId: string, turnId: number,
+  { runner, model }: { runner: string; model: string | null }, at: number): void {
+  conn.transaction(() => {
+    if (!conn.prepare(TURN_DONE).get(turnId)) return;
+    const change = { fromRunner: runner, fromModel: model, toRunner: runner, toModel: model, reason: 'compacted', status: 'switched' } as const;
+    addModelSwitch(conn, sessionId, change, at, turnId);
+  });
+}
+
+/**
+ * Marks the chat's pending moves switched as turn `?3` runs: only those since the latest turn that completed began (a
+ * failed or stopped turn never ran on a move), so the read covers that turn's items, not the whole chat.
+ */
+const SWITCHED = `UPDATE items SET payload_json = json_set(payload_json, '$.status', 'switched'), revision = revision + 1, updated_at = ?1
+  WHERE session_id = ?2 AND kind = 'model_switch' AND json_extract(payload_json, '$.status') = 'pending'
+    AND ordinal > coalesce((SELECT min(i.ordinal) FROM items AS i WHERE i.turn_id = (SELECT id FROM turns
+      WHERE session_id = ?2 AND id <> ?3 AND state IN ('done', 'completed') ORDER BY ordinal DESC LIMIT 1)), 0)
+  RETURNING id`;
+
+/**
+ * Marks chat `sessionId`'s pending moves switched as turn `turnId` runs, inside the caller's transaction, announcing
+ * each; true when there was one.
+ */
+export function markSwitched(conn: Pick<SqlConnection, 'prepare' | 'changed'>, sessionId: string, turnId: number, at: number): boolean {
+  const ids = conn.prepare(SWITCHED).all(at, sessionId, turnId) as { id: number }[];
+  for (const { id } of ids) conn.changed('items', Number(id));
+  return ids.length > 0;
+}
 
 const message = (kind: 'assistant_message' | 'reasoning') => (p: Payload): Fields => ({ kind, text: text(p.text) });
 
@@ -77,6 +136,10 @@ const SHOWN_AS: Readonly<Record<string, (p: Payload) => Fields>> = {
     answer: textOrNull(p.answer),
   }),
   notice: (p) => ({ kind: 'notice', noticeKind: textOrNull(p.noticeKind), text: text(p.text), state: textOrNull(p.state) }),
+  model_switch: (p) => ({
+    kind: 'model_switch', fromRunner: textOrNull(p.fromRunner), fromModel: textOrNull(p.fromModel), toRunner: text(p.toRunner),
+    toModel: textOrNull(p.toModel), reason: REASONS.find((reason) => reason === p.reason) ?? 'you_chose', status: p.status === 'switched' ? 'switched' : 'pending',
+  }) as Fields,
 };
 
 /** The `items.kind` values a chat shows, as an SQL list. */
@@ -111,4 +174,65 @@ export function chunkOf(rows: readonly ItemRow[], readBlob: ReadBlob, more: bool
     if (shown.turn) turns.push(shown.turn);
   }
   return { items, turns, more };
+}
+
+/**
+ * `prompt` for turn `turnId`, which marks the chat's pending moves switched: the first turn on a route a move started
+ * anew (`fresh`, with no conversation to carry on) is told the conversation so far first.
+ */
+export function withHandOver(conn: Pick<SqlConnection, 'prepare' | 'transaction' | 'changed'>, readBlob: ReadBlob,
+  turn: { sessionId: string; turnId: number; fresh: boolean; at: number }, prompt: string): string {
+  const { sessionId, turnId } = turn;
+  const moved = conn.transaction(() => markSwitched(conn, sessionId, turnId, turn.at));
+  const summary = moved && turn.fresh ? handoffSummary(conn, readBlob, sessionId, turnId) : '';
+  return summary === '' ? prompt : `${summary}\n\n---\n\n${prompt}`;
+}
+
+/**
+ * What compacting chat `sessionId` sends: the runner's own `/compact` (`native`), else, to a fresh session, the
+ * conversation so far (`handoff`); either with the owner's `instructions`.
+ */
+export function compactPrompt(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, sessionId: string, mode: 'native' | 'handoff',
+  instructions?: string): string {
+  if (mode === 'native') return instructions ? `/compact ${instructions}` : '/compact';
+  const kept = instructions && `Keep in mind: ${instructions}`;
+  return [handoffSummary(conn, readBlob, sessionId, null), kept, 'Reply in one line that you have the context.'].filter(Boolean).join('\n\n');
+}
+
+/** How many of a chat's latest messages a hand-over carries, and at most how many bytes of them. */
+const HANDOFF_MESSAGES = 20;
+const HANDOFF_BYTES = 8 * 1024;
+const HANDOFF_HEADER = 'This conversation carries on from an earlier session. The latest of it:\n\n';
+const RECENT_MESSAGES = `SELECT i.kind AS kind, i.payload_json AS payload, b.hash AS hash FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id
+  LEFT JOIN turns AS t ON t.id = i.turn_id
+  WHERE i.session_id = ?1 AND i.hidden = 0 AND i.kind IN ('user_message', 'assistant_message', 'agent_message_chunk') AND i.turn_id IS NOT ?2
+    AND t.state IS NOT 'queued'
+  ORDER BY i.ordinal DESC LIMIT ${HANDOFF_MESSAGES}`;
+
+/**
+ * A runner starting a chat afresh (another AI tool, or a compaction) is told the conversation so far: its latest visible
+ * messages (but turn `exceptTurn`'s, the one it is about to run), oldest first, the newest kept first, within
+ * HANDOFF_BYTES. Empty when the chat has none.
+ */
+function handoffSummary(conn: Pick<SqlConnection, 'prepare'>, readBlob: ReadBlob, sessionId: string, exceptTurn: number | null): string {
+  const rows = conn.prepare(RECENT_MESSAGES).all(sessionId, exceptTurn) as unknown as { kind: string; payload: string | null; hash: string | null }[];
+  const lines: string[] = [];
+  let budget = HANDOFF_BYTES - Buffer.byteLength(HANDOFF_HEADER, 'utf8');
+  for (const row of rows) {
+    const who = row.kind === 'user_message' ? 'Owner' : 'You';
+    const said = messageOf(row.hash === null ? row.payload : readBlob(row.hash)).text.trim();
+    if (said === '') continue;
+    const line = clip(`${who}: ${said}`, budget);
+    lines.unshift(line);
+    budget -= Buffer.byteLength(line, 'utf8') + 2;
+    if (budget < 4) break; // room for no more than the mark of a cut
+  }
+  return lines.length === 0 ? '' : `${HANDOFF_HEADER}${lines.join('\n\n')}`;
+}
+
+/** `line` cut to at most `bytes` UTF-8 bytes, marked when cut (a character split by the cut is dropped). */
+function clip(line: string, bytes: number): string {
+  const whole = Buffer.from(line, 'utf8');
+  if (whole.length <= bytes) return line;
+  return `${whole.subarray(0, Math.max(0, bytes - 3)).toString('utf8').replace(/\uFFFD+$/u, '')}…`;
 }

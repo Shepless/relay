@@ -4,6 +4,7 @@
 import { RUNNERS, type RpcInput, type SessionId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
+import { addModelSwitch } from './chat-items';
 import type { ChatQueue, Stored } from './chat-queue';
 
 type Conn = Pick<SqlConnection, 'prepare' | 'transaction' | 'changed'>;
@@ -11,6 +12,9 @@ type Open = RpcInput<'chat.open'>;
 type Send = RpcInput<'chat.send'>;
 type End = RpcInput<'chat.end'>;
 type Update = RpcInput<'chat.update'>;
+type Move = Extract<Update, { set: 'move' }>;
+type Retry = RpcInput<'chat.retry'>;
+type Edit = RpcInput<'chat.edit'>;
 
 const LEAD = 'Lead';
 /** How `chat.inbox` names a need that is a chat waiting on the owner (`ChatReads.needs`). */
@@ -27,6 +31,19 @@ const OWNER_SENT = 'UPDATE sessions SET stopped_by_owner = 0, wake_failures = 0,
 const RUN_OPTIONS: Readonly<Record<string, string>> = { model: 'model_id', effort: 'effort' };
 /** An open chat that already holds items: its conversation has begun on the model it runs on. */
 const UNDER_WAY = 'SELECT 1 AS yes FROM sessions AS s WHERE s.id = ? AND s.ended_at IS NULL AND EXISTS (SELECT 1 FROM items WHERE session_id = s.id)';
+/** The route a chat runs on now, and whether it has any turn, so a move shows in its timeline. */
+const ROUTE = `SELECT runner_kind AS runner, model_id AS model, EXISTS (SELECT 1 FROM turns WHERE session_id = s.id) AS begun
+  FROM sessions AS s WHERE s.id = ?`;
+/** A chat with a turn queued or running: nothing may be retried or edited until it is answered. */
+const BUSY = "SELECT 1 AS yes FROM turns WHERE session_id = ? AND (state = 'queued' OR state = 'running') LIMIT 1";
+/** The chat's latest turn the owner asked (or retried): the only one Retry and Edit may replace. */
+const LATEST_ASKED = `SELECT id, replaced_kind AS replaced FROM turns WHERE session_id = ? AND source IN ('owner', 'retry')
+  ORDER BY ordinal DESC LIMIT 1`;
+const REPLACE = 'UPDATE turns SET replaced_kind = ? WHERE id = ?';
+/** The turn just queued (the chat had none queued) runs as `source`, replacing turn `?`. */
+const SUPERSEDE = "UPDATE turns SET source = ?, supersedes_turn_id = ? WHERE session_id = ? AND state = 'queued' RETURNING id";
+const HIDE_MESSAGES = "UPDATE items SET hidden = 1 WHERE turn_id = ? AND kind = 'user_message'";
+const CLEAR_DRAFT = "UPDATE sessions SET draft_text = '' WHERE id = ?";
 
 export class ChatWrites {
   constructor(
@@ -118,9 +135,63 @@ export class ChatWrites {
           return this.setSession(input.sessionId, `${column} = ?`, [input.value]);
         }
         case 'move':
-          return this.setSession(input.sessionId, 'runner_kind = ?, model_id = ?', [input.runner, input.model ?? null]);
+          return this.move(input);
       }
     });
+  }
+
+  /**
+   * Runs the latest turn the owner asked again, as a new turn, from a hidden copy of its prompt (no second bubble); the
+   * old turn and its reply stay, marked retried.
+   */
+  retry({ sessionId, turnId }: Retry): { turnId: number } {
+    const stored = this.queue.store({ text: this.queue.prompt(turnId) });
+    return this.conn.transaction(() => this.replace(sessionId, turnId, 'retried', stored));
+  }
+
+  /** Runs the owner's edited latest message as a new turn; the old message and its reply stay, marked edited. */
+  edit({ sessionId, turnId, text, attachments }: Edit): { turnId: number } {
+    const stored = this.queue.store({ text, attachments });
+    return this.conn.transaction(() => this.replace(sessionId, turnId, 'edited', stored));
+  }
+
+  /**
+   * Marks turn `turnId` replaced (`kind`) and queues `stored` as the turn replacing it; deletes nothing. Only the chat's
+   * latest asked turn, not yet replaced, with nothing queued or running, may be.
+   */
+  private replace(sessionId: string, turnId: number, kind: 'retried' | 'edited', stored: Stored): { turnId: number } {
+    if (this.conn.prepare(BUSY).get(sessionId)) throw new Error('Wait until this chat has finished replying and its queue is empty');
+    const latest = this.conn.prepare(LATEST_ASKED).get(sessionId) as { id: number; replaced: string | null } | undefined;
+    if (latest?.id !== turnId || latest.replaced !== null) throw new Error('Only the latest message can be retried or edited');
+    this.conn.prepare(REPLACE).run(kind, turnId);
+    this.conn.changed('turns', turnId);
+    this.append(sessionId, stored, false);
+    const { id } = this.conn.prepare(SUPERSEDE).get(kind === 'retried' ? 'retry' : 'owner', turnId, sessionId) as { id: number };
+    if (kind === 'retried') this.conn.prepare(HIDE_MESSAGES).run(id);
+    else this.conn.prepare(CLEAR_DRAFT).run(sessionId);
+    return { turnId: Number(id) };
+  }
+
+  /**
+   * Moves the chat to another runner, model (and effort): a new runner starts a new conversation, so its thread goes. A
+   * chat under way shows the move in its timeline, pending until its next turn runs there.
+   */
+  private move(input: Move): void {
+    const from = this.conn.prepare(ROUTE).get(input.sessionId) as { runner: string; model: string | null; begun: number } | undefined;
+    if (!from) throw new Error(`No chat ${input.sessionId}`);
+    const to = { runner: input.runner, model: input.model ?? null };
+    const assignments = ['runner_kind = ?', 'model_id = ?'];
+    const values: (string | null)[] = [to.runner, to.model];
+    if (input.effort !== undefined) {
+      assignments.push('effort = ?');
+      values.push(input.effort);
+    }
+    if (from.runner !== to.runner) assignments.push('external_thread_id = NULL');
+    this.setSession(input.sessionId, assignments.join(', '), values);
+    if (from.begun !== 1 || (from.runner === to.runner && from.model === to.model)) return;
+    addModelSwitch(this.conn, input.sessionId, {
+      fromRunner: from.runner, fromModel: from.model, toRunner: to.runner, toModel: to.model, reason: input.reason ?? 'you_chose', status: 'pending',
+    }, this.now());
   }
 
   /** Dismisses a need `chat.inbox` listed: a chat waiting on the owner goes back to idle. */

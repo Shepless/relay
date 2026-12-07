@@ -7,10 +7,11 @@
 // way, and their runners, live only here: what a restart needs (the queued turns, the thread ids) is in `project.db`, and
 // a turn a restart cut short is marked interrupted before any runs. A steer joins the turn in flight: sent with its prompt
 // while its runner is still starting, given to it when its runner offers steering, else that turn is cancelled, its
-// partial reply kept and marked "Interrupted", and the steer runs next. A chat the owner stopped keeps its queue until they write again.
-import { EFFORTS, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
+// partial reply kept and marked "Interrupted", and the steer runs next. A chat the owner stopped keeps its queue until they write again. A move shows as a pending switch until a turn runs on it; compacting runs `/compact`, else a fresh-session hand-over.
+import { EFFORTS, type RpcOutput, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { dialectFor } from '../dialects/registry';
+import { addCompacted, compactPrompt, markSwitched, withHandOver } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED } from '../views/chat-queue';
 import { AcpSession, type AcpSessionOptions } from './session';
 import { runnerLaunch } from './spawn';
@@ -55,14 +56,20 @@ interface InFlight {
   prompted: boolean;
 }
 
+type Compacted = RpcOutput<'chat.compact'>;
 /** How long a cancelled turn may take to answer before its runner is ended anyway. */
 const STOP_GRACE_MS = 5_000;
-
 const CHAT = `SELECT agent_name AS agent, is_primary_lead AS primaryLead, runner_kind AS runner, model_id AS model, effort,
   external_thread_id AS thread FROM sessions WHERE id = ?`;
 const TO_IDLE = "UPDATE sessions SET state = 'idle', updated_at = ? WHERE id = ? AND state = 'running'";
 const SET_ROUTE = 'UPDATE sessions SET runner_kind = ?, model_id = ?, effort = ?, updated_at = ? WHERE id = ? AND model_id IS NULL';
 const STILL_RUNNING = "SELECT 1 AS yes FROM turns WHERE id = ? AND state = 'running'";
+const BUSY = "SELECT 1 AS yes FROM turns WHERE session_id = ? AND (state = 'queued' OR state = 'running') LIMIT 1";
+const OPEN_COMPACT = `INSERT INTO turns (session_id, ordinal, source, state, created_at, started_at)
+  VALUES (?1, (SELECT coalesce(max(ordinal), 0) + 1 FROM turns WHERE session_id = ?1), 'compact', 'running', ?2, ?2) RETURNING id`;
+const TO_RUNNING = "UPDATE sessions SET state = 'running', updated_at = ? WHERE id = ?";
+const STILL_OPEN = "SELECT 1 AS yes FROM sessions WHERE id = ? AND state <> 'closed'";
+const HALTED = 'This chat was stopped before it could be compacted';
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -87,6 +94,7 @@ export class ChatRunner {
   private readonly steering = new Map<string, Promise<void>>();
   private readonly now: () => number;
   private readonly queue: ChatQueue;
+  private readonly readBlob = (hash: string): string => this.options.blobs.read(hash);
   private closed = false;
   private resumed = false;
 
@@ -147,6 +155,19 @@ export class ChatRunner {
     } finally {
       if (this.retiring.get(sessionId) === barrier) this.retiring.delete(sessionId);
     }
+  }
+
+  /**
+   * Compacts chat `sessionId`'s context on its route (`compactPrompt`). Answers once that turn is open (a message sent meanwhile waits); a busy chat is refused.
+   */
+  compact(sessionId: string, instructions?: string): Promise<Compacted> {
+    if (this.closed || this.pumps.has(sessionId) || this.held(sessionId) || this.options.conn.prepare(BUSY).get(sessionId)) {
+      return Promise.reject(new Error('Wait until this chat has finished replying and its queue is empty'));
+    }
+    return new Promise((resolve, reject) => {
+      const work = this.compactTurn(sessionId, instructions, resolve).catch(reject); // once open, a failure is said in the chat
+      this.pumps.set(sessionId, this.pump(sessionId, work));
+    });
   }
 
   /** Ends every runner, starting or running, cancelling turns in flight, and waits for each chat's turns to settle. */
@@ -210,9 +231,10 @@ export class ChatRunner {
     if (live) await this.retire(sessionId, live.acp);
   }
 
-  private async pump(sessionId: string): Promise<void> {
+  /** Takes chat `sessionId`'s queued turns once `first` (a compaction) has settled. */
+  private async pump(sessionId: string, first: Promise<void> = Promise.resolve()): Promise<void> {
     try {
-      await Promise.resolve(); // `sent` records this pump before it can find the queue empty and forget itself
+      await first; // `sent` records this pump before it can find the queue empty and forget itself
       for (;;) {
         await this.settled(sessionId);
         const turnId = this.closed ? null : this.queue.take(sessionId);
@@ -231,27 +253,67 @@ export class ChatRunner {
   }
 
   private async run(sessionId: string, turnId: number): Promise<void> {
+    const { conn } = this.options;
     try {
-      const chat = this.options.conn.prepare(CHAT).get(sessionId) as ChatRoute | undefined;
+      const chat = conn.prepare(CHAT).get(sessionId) as ChatRoute | undefined;
       if (!chat) throw new Error(`No chat ${sessionId}`);
       const route = routeOf(this.withDefaultRoute(sessionId, chat));
       if (typeof route === 'string') throw new Error(route);
       const acp = await this.sessionFor(sessionId, chat, route);
       // Stopped as it was taken: nothing is sent; its runner is ended as the stop would have.
-      if (!this.options.conn.prepare(STILL_RUNNING).get(turnId)) {
+      if (!conn.prepare(STILL_RUNNING).get(turnId)) {
         if (this.closed || this.retiring.has(sessionId)) await this.retire(sessionId, acp);
         return;
       }
       // From here a steer is given to the runner, not folded into the prompt, which is read now with every steer folded so far.
       const flight = this.inFlight.get(sessionId);
       if (flight?.turnId === turnId) flight.prompted = true;
-      const end = await acp.prompt(this.queue.prompt(turnId), 'owner', turnId);
+      const prompt = withHandOver(conn, this.readBlob, { sessionId, turnId, fresh: chat.thread === null, at: this.now() }, this.queue.prompt(turnId));
+      const end = await acp.prompt(prompt, 'owner', turnId);
       if (end.state === 'failed') this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed');
     } catch (error) {
       this.fail(sessionId, turnId, reasonOf(error));
     } finally {
-      this.options.conn.transaction(() => this.setState(TO_IDLE, sessionId, this.now()));
+      conn.transaction(() => this.setState(TO_IDLE, sessionId, this.now()));
     }
+  }
+
+  /** Opens and runs chat `sessionId`'s compacting turn, telling `opened` how once it is open; a stop, close or delete meanwhile leaves none (a new runner would write a deleted chat back). */
+  private async compactTurn(sessionId: string, instructions: string | undefined, opened: (compacted: Compacted) => void): Promise<void> {
+    const { conn } = this.options;
+    const chat = conn.prepare(CHAT).get(sessionId) as ChatRoute | undefined;
+    const route = chat ? routeOf(chat) : `No chat ${sessionId}`;
+    if (!chat || typeof route === 'string') throw new Error(route as string);
+    let acp = await this.sessionFor(sessionId, chat, route);
+    const mode = acp.supportsCommand('compact') ? 'native' : 'handoff';
+    const prompt = compactPrompt(conn, this.readBlob, sessionId, mode, instructions);
+    const halted = (): boolean => this.closed || this.retiring.has(sessionId) || !conn.prepare(STILL_OPEN).get(sessionId);
+    if (mode === 'handoff') {
+      await this.retire(sessionId, acp);
+      if (halted()) throw new Error(HALTED);
+      acp = await this.sessionFor(sessionId, { ...chat, thread: null }, route);
+    }
+    const at = this.now();
+    const turnId = conn.transaction(() => { // on a fresh session its new thread has replaced the old one
+      if (halted()) return null;
+      const id = Number((conn.prepare(OPEN_COMPACT).get(sessionId, at) as { id: number }).id);
+      conn.changed('turns', id);
+      this.setState(TO_RUNNING, sessionId, at);
+      markSwitched(conn, sessionId, id, at); // a move made since the last turn has now run
+      return id;
+    });
+    if (turnId === null) await this.retire(sessionId, acp);
+    if (turnId === null) throw new Error(HALTED);
+    opened({ mode, turnId });
+    const done = acp.prompt(prompt, 'compact', turnId).then(
+      (end) => (end.state === 'failed' ? this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed') : addCompacted(conn, sessionId, turnId, route, this.now())),
+      (error: unknown) => this.fail(sessionId, turnId, reasonOf(error)),
+    );
+    this.inFlight.set(sessionId, { turnId, done, prompted: true });
+    await done.finally(() => {
+      this.inFlight.delete(sessionId);
+      conn.transaction(() => this.setState(TO_IDLE, sessionId, this.now()));
+    });
   }
 
   /**

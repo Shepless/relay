@@ -2,7 +2,7 @@
 // handed to the chat runner once it is queued, a steer interrupts the reply in flight, and a stop, close or delete ends
 // the chat's runner. `chat.changes` reads a chat's worktree, which this engine does not hold yet: it stays unanswered;
 // `chat.files` is answered from the repository folder (`chat-files.ts`).
-import type { RpcHandlerMap } from '@relay-v3/contract';
+import type { RpcHandlerMap, RpcOutput } from '@relay-v3/contract';
 import type { ChatQueue } from './chat-queue';
 import type { ChatReads } from './chat-reads';
 import type { ChatWrites } from './chat-writes';
@@ -10,7 +10,7 @@ import type { ViewSource, ViewSources } from './hub';
 
 type ChatProcedures = Pick<RpcHandlerMap,
   'chat.list' | 'chat.item' | 'chat.transcript' | 'chat.inbox' | 'chat.open' | 'chat.send' | 'chat.end' | 'chat.update' | 'chat.rewind'
-  | 'chat.sentHistory' | 'chat.queue'>;
+  | 'chat.sentHistory' | 'chat.queue' | 'chat.compact' | 'chat.retry' | 'chat.edit'>;
 
 const DONE = { ok: true } as const;
 
@@ -22,6 +22,8 @@ export interface ChatTurns {
   sent(sessionId: string): Promise<void>;
   steer(sessionId: string): Promise<void>;
   stopped(sessionId: string): Promise<void>;
+  /** Compacts the chat's context; answers once its compacting turn is open. */
+  compact(sessionId: string, instructions?: string): Promise<RpcOutput<'chat.compact'>>;
   resume(): void;
   close(): Promise<void>;
 }
@@ -70,6 +72,18 @@ export function chatHandlers(reads: ChatReads, writes: ChatWrites, queue: ChatQu
         run(input.sessionId, true);
       }
       return Promise.resolve({ queued: queue.list(input.sessionId) });
+    },
+    'chat.compact': ({ sessionId, instructions }) =>
+      (turns ? turns.compact(sessionId, instructions) : Promise.reject(new Error('This engine runs no chats'))),
+    'chat.retry': (input) => {
+      const retried = writes.retry(input);
+      run(input.sessionId);
+      return Promise.resolve(retried);
+    },
+    'chat.edit': (input) => {
+      const edited = writes.edit(input);
+      run(input.sessionId);
+      return Promise.resolve(edited);
     },
     'chat.rewind': ({ sessionId, turnId }) => Promise.resolve(queue.remove(sessionId, turnId)),
   };
