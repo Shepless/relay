@@ -194,6 +194,10 @@ export class AcpSession {
     try {
       await session.open();
       signal?.throwIfAborted();
+      // Engine logs show every runner was given relay-mcp and which tools it may call (by name: never its token).
+      const { caller, route } = options;
+      const names = options.tools.server.list(session.token)?.map((tool) => tool.name).join(', ') || 'none';
+      console.info(`relay-engine: ${caller.role} session ${caller.sessionId} started on ${route.runner} with relay-mcp tools: ${names}`);
     } catch (error) {
       session.kill();
       await session.exited;

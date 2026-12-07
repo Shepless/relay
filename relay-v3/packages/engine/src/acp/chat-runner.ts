@@ -13,8 +13,9 @@ import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { dialectFor } from '../dialects/registry';
 import { addCompacted, compactPrompt, markSwitched, withHandOver } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED } from '../views/chat-queue';
-import { settleQuestions } from '../tools/lead-tools';
+import { settleQuestions, withLeadRole } from '../tools/lead-tools';
 import { recordReply, replyEvent, type NotifyEvent } from '../views/chat-writes';
+import type { Snapshots } from '../views/session';
 import { AcpSession, type AcpSessionOptions } from './session';
 import { runnerLaunch } from './spawn';
 
@@ -29,6 +30,8 @@ interface ChatRunnerOptions {
   readonly tools: AcpSessionOptions['tools'];
   /** The route a chat with no model yet runs on (and keeps), or null when there is none to give it. */
   readonly defaultRoute?: () => StepSlotConfig | null;
+  /** The host's agents (`snapshot.agents`, null until sent): when given, a fresh Lead thread is first told Lead's role and instructions. */
+  readonly agents?: () => Snapshots['agents'];
   readonly now?: () => number;
 }
 
@@ -71,6 +74,11 @@ const STILL_OPEN = "SELECT 1 AS yes FROM sessions WHERE id = ? AND state <> 'clo
 const HALTED = 'This chat was stopped before it could be compacted';
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+/** Whether `chat` is a Lead's: it may use its Relay tools, though its runner only looks (`AcpSession`). */
+const isLead = (chat: ChatRoute): boolean => chat.primaryLead === 1 || chat.agent.toLowerCase() === 'lead';
+/** `prompt` as `chat` is sent it: a fresh Lead thread, given the host's `agents`, is first told Lead's role. */
+const framed = (chat: ChatRoute, prompt: string, agents?: () => Snapshots['agents']): string =>
+  (agents && chat.thread === null && isLead(chat) ? withLeadRole(prompt, chat.agent, agents()) : prompt);
 
 /** The route `chat` runs on, exactly as the owner picked it, or why it cannot run. */
 function routeOf({ runner, model, effort }: ChatRoute): StepSlotConfig | string {
@@ -117,13 +125,7 @@ export class ChatRunner {
   /** The owner steered chat `sessionId` (queued ahead of the rest): given to the reply in flight when its runner offers steering, else that turn is cancelled and marked interrupted and the steer taken next. Settles once the queue is empty. */
   async steer(sessionId: string): Promise<void> {
     // Steers are settled one at a time, and no turn is taken while one is: a steer the runner took in is never run again.
-    const barrier = (this.steering.get(sessionId) ?? Promise.resolve()).catch(() => undefined).then(() => this.steerInto(sessionId));
-    this.steering.set(sessionId, barrier);
-    try {
-      await barrier;
-    } finally {
-      if (this.steering.get(sessionId) === barrier) this.steering.delete(sessionId);
-    }
+    await holding(this.steering, sessionId, (this.steering.get(sessionId) ?? Promise.resolve()).catch(() => undefined).then(() => this.steerInto(sessionId)));
     await this.sent(sessionId);
   }
 
@@ -140,13 +142,7 @@ export class ChatRunner {
 
   /** Chat `sessionId` was stopped, closed or deleted (its turns already marked stopped): a runner still starting is ended at once; the turn in flight is cancelled and, once answered (or after STOP_GRACE_MS), its runner is ended. A message sent meanwhile waits, then starts it again. */
   async stopped(sessionId: string): Promise<void> {
-    const barrier = this.halt(sessionId);
-    this.retiring.set(sessionId, barrier);
-    try {
-      await barrier;
-    } finally {
-      if (this.retiring.get(sessionId) === barrier) this.retiring.delete(sessionId);
-    }
+    await holding(this.retiring, sessionId, this.halt(sessionId));
   }
 
   /** Compacts chat `sessionId`'s context on its route (`compactPrompt`). Answers once that turn is open (a message sent meanwhile waits); a busy chat is refused. */
@@ -207,9 +203,7 @@ export class ChatRunner {
     for (let barrier = this.held(sessionId); barrier; barrier = this.held(sessionId)) await barrier.catch(() => undefined);
   }
 
-  private held(sessionId: string): Promise<void> | undefined {
-    return this.retiring.get(sessionId) ?? this.steering.get(sessionId);
-  }
+  private held(sessionId: string): Promise<void> | undefined { return this.retiring.get(sessionId) ?? this.steering.get(sessionId); }
 
   private async halt(sessionId: string): Promise<void> {
     this.starting.get(sessionId)?.abort();
@@ -258,7 +252,7 @@ export class ChatRunner {
       if (flight?.turnId === turnId) flight.prompted = true;
       settleQuestions(conn, this.options.blobs, sessionId, turnId, this.now); // the owner's message answers what was asked
       const prompt = withHandOver(conn, this.readBlob, { sessionId, turnId, fresh: chat.thread === null, at: this.now() }, this.queue.prompt(turnId));
-      const end = await acp.prompt(prompt, 'owner', turnId);
+      const end = await acp.prompt(framed(chat, prompt, this.options.agents), 'owner', turnId);
       if (end.state === 'failed') this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed');
     } catch (error) {
       this.fail(sessionId, turnId, reasonOf(error));
@@ -306,7 +300,7 @@ export class ChatRunner {
     if (turnId === null) await this.retire(sessionId, acp);
     if (turnId === null) throw new Error(HALTED);
     opened({ mode, turnId });
-    const done = acp.prompt(prompt, 'compact', turnId).then(
+    const done = acp.prompt(mode === 'handoff' ? framed({ ...chat, thread: null }, prompt, this.options.agents) : prompt, 'compact', turnId).then(
       (end) => (end.state === 'failed' ? this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed') : addCompacted(conn, sessionId, turnId, route, this.now())),
       (error: unknown) => this.fail(sessionId, turnId, reasonOf(error)),
     );
@@ -350,11 +344,10 @@ export class ChatRunner {
     try {
       if (live) await this.retire(sessionId, live.acp);
       const { conn, blobs, spawn, cwd, tools } = this.options;
-      const lead = chat.primaryLead === 1 || chat.agent.toLowerCase() === 'lead'; // may use its Relay tools, though its runner only looks (`AcpSession`)
       const acp = await AcpSession.start({
         conn, blobs, spawn, cwd, tools, route, now: this.now, resume: chat.thread, env: launch.env,
         dialect: dialectFor(providerKey), agentName: chat.agent, command: [launch.command, ...launch.args],
-        caller: { role: lead ? 'lead' : 'chat', readOnly: !lead, sessionId, dispatchId: null },
+        caller: { role: isLead(chat) ? 'lead' : 'chat', readOnly: !isLead(chat), sessionId, dispatchId: null },
       }, starting.signal);
       this.live.set(sessionId, { acp, route: key });
       // A runner that exits by itself is forgotten, so the next message starts it again.
@@ -389,12 +382,19 @@ export class ChatRunner {
   }
 }
 
+/** Holds chat `sessionId` in `barriers` (its next turn waits) until `barrier` settles. */
+async function holding(barriers: Map<string, Promise<void>>, sessionId: string, barrier: Promise<void>): Promise<void> {
+  barriers.set(sessionId, barrier);
+  try {
+    await barrier;
+  } finally {
+    if (barriers.get(sessionId) === barrier) barriers.delete(sessionId);
+  }
+}
+
 /** Waits for `work`, but no longer than `ms`: true when it settled in time. */
 async function within(work: Promise<void>, ms: number): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;
-  try {
-    return await Promise.race([work.then(() => true), new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), ms)))]);
-  } finally {
-    clearTimeout(timer);
-  }
+  const late = new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), ms)));
+  return Promise.race([work.then(() => true), late]).finally(() => clearTimeout(timer));
 }

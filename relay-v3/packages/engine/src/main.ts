@@ -22,6 +22,7 @@ const knowledge = { dir: join(projectDir, 'knowledge'), repoDir };
 // A tool that writes into a chat's turn reaches it through the runner, read once a call comes.
 const tools = new ToolServer(leadTools({
   conn, blobs, knowledge, recordsDir: join(projectDir, 'records'), post: (sessionId, update): boolean => runner.post(sessionId, update),
+  snapshots: () => session.snapshots,
 }));
 const loopback = await serveLoopback(tools);
 const runner = new ChatRunner({
@@ -31,6 +32,8 @@ const runner = new ChatRunner({
   tools: { server: tools, url: loopback.url, mcpCommand: relayMcpCommand(fileURLToPath(import.meta.url)) },
   // A chat with no model yet runs on the owner's default Lead route, else the host's first available model.
   defaultRoute: () => defaultLeadRoute(session.snapshots),
+  // A fresh Lead thread is told its role, with the Lead agent's instructions as the host last pushed them.
+  agents: () => session.snapshots.agents,
 });
 const session: EngineSession = new EngineSession({
   conn,

@@ -1,7 +1,8 @@
 // The Relay tools the engine serves to its chats' agents through the ToolServer (which still decides, default-deny,
 // who may call which): questions put to the owner as cards in the chat, the roadmap read and planned, decisions,
-// reports, designs, files shown, knowledge read and proposed, chat history and efficiency. Each answers through the
-// store or procedure that already owns its data; the owner's next message to the chat settles its open questions.
+// reports, designs, files shown, knowledge read and proposed, chat history and efficiency, and the host's AI tools,
+// workflows and agents as it last pushed them. Each answers through the store, procedure or snapshot that already owns
+// its data; the owner's next message to the chat settles its open questions.
 import { isId, RPC_CATALOG, SLICE_KINDS, type RpcInput, type RpcName } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
@@ -11,6 +12,7 @@ import { KnowledgeProposals } from '../knowledge/proposals';
 import { ChatReads, searchChat } from '../views/chat-reads';
 import { planSource } from '../views/plan';
 import { knowledgeHandlers, projectHandlers, type KnowledgePlaces } from '../views/project-handlers';
+import type { Snapshots } from '../views/session';
 import type { ToolCaller, ToolHandler } from './server';
 
 type Args = Readonly<Record<string, unknown>>;
@@ -25,8 +27,16 @@ interface LeadToolPlaces {
   readonly knowledge: KnowledgePlaces;
   /** Writes `update` into chat `sessionId`'s turn in flight; false when it has none. */
   readonly post: (sessionId: string, update: Update) => boolean;
+  /** The host's latest pushes (`EngineSession.snapshots`): its subscriptions, workflows and agents. */
+  readonly snapshots: () => Readonly<Snapshots>;
   readonly now?: () => number;
 }
+
+/** What Lead is told on a fresh thread, before its own instructions: the words the owner uses name Relay's data, not the runner's. */
+const LEAD_FRAMING = `You are Lead, working with the owner in Relay. Here "workflows", "subscriptions", "agents", "roadmap" and
+"slices" always mean Relay's own screens and data, reached through your Relay tools (the relay MCP server): ai_tools for
+workflows and subscriptions, agent_read for agents, roadmap_status and roadmap_item for the roadmap and its slices. They
+never mean Claude Code's .claude/workflows/ folder or its built-in Workflow tool. Ask the owner with ask_user.`;
 
 /** At most this many questions in one card, as the owner's card steps through them. */
 const MOST_QUESTIONS = 4;
@@ -92,6 +102,15 @@ function questionsOf(args: Args): Update[] {
   const questions = asked.map(questionOf);
   if (new Set(questions.map((question) => question.title)).size !== questions.length) throw new Error('each question must be worded differently');
   return questions;
+}
+
+/**
+ * `prompt` as a fresh Lead thread's first: Lead's framing, then agent `agentName`'s own instructions as the host last
+ * pushed them (none when it has not, or has no such agent).
+ */
+export function withLeadRole(prompt: string, agentName: string, agents: Snapshots['agents']): string {
+  const own = agents?.find((agent) => agent.name.toLowerCase() === agentName.toLowerCase())?.instructions.trim();
+  return [LEAD_FRAMING, ...(own ? [own] : []), prompt].join('\n\n');
 }
 
 export function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
@@ -213,6 +232,21 @@ export function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
       return propose(caller, { pack, file: NOTES_FILE, summary: note, content: `${notes}${notes === '' ? '' : '\n'}- ${note}\n` });
     },
     efficiency_report: (args) => project['efficiency.stepRankings'](input('efficiency.stepRankings', args)),
+    /** The host's AI tools (subscriptions) and its effective workflows; null for one the host has not pushed yet. */
+    ai_tools: () => {
+      const { quota, workflows } = places.snapshots();
+      return { subscriptions: quota?.subscriptions ?? null, workflows: workflows?.workflows ?? null };
+    },
+    /** Every agent (name, role, whether it only looks), or agent `name` in full. */
+    agent_read: (args) => {
+      const agents = places.snapshots().agents;
+      if (agents === null) throw new Error('the host has not sent its agents yet');
+      const name = optionalText(args, 'name');
+      if (name === undefined) return { agents: agents.map(({ name: agent, role, readOnly }) => ({ name: agent, role, readOnly })) };
+      const agent = agents.find((each) => each.name === name);
+      if (!agent) throw new Error(`No agent ${name}`);
+      return agent;
+    },
   };
 }
 
