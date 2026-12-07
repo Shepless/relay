@@ -1,5 +1,5 @@
 import { openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
@@ -14,6 +14,13 @@ afterEach(() => rmSync(folder, { recursive: true, force: true }));
 const SCRIPT = { build: ['fail' as const], test: ['fail' as const], review: ['approve_with_fixes' as const] };
 /** A step budget cap that must survive in the run's snapshot. */
 const FLOW = workflow('feature', {}, { build: { token_or_cost_cap: 1000 } });
+
+/** Opens the project database at `path` as the engine does after a restart, without waiting on the disk for each write. */
+function reopen(path: string): SqlConnection {
+  const conn = openProjectDatabase(path);
+  conn.db.exec('PRAGMA synchronous = OFF');
+  return conn;
+}
 
 const succeededSteps = (conn: SqlConnection): unknown[] =>
   conn.prepare("SELECT step_name FROM step_dispatches WHERE outcome = 'succeeded' ORDER BY rowid").all().map((r) => r.step_name);
@@ -49,11 +56,17 @@ test('a crash at every dispatch resumes from pipeline_runtime with nothing lost 
   const expected = succeededSteps(baseline);
   const dispatches = (baseline.prepare('SELECT count(*) AS n FROM step_dispatches').get() as { n: number }).n;
 
+  // One migrated project with the slice in it, copied for every crash rather than migrated again.
+  const template = join(folder, 'template.db');
+  const seed = testProject(template);
+  addSlice(seed, 's1');
+  seed.db.close();
+
   for (let crashAt = 1; crashAt <= dispatches; crashAt += 1) {
     const path = join(folder, `crash-${crashAt}.db`);
+    copyFileSync(template, path);
     const clock = testClock();
-    const before = testProject(path);
-    addSlice(before, 's1');
+    const before = reopen(path);
     const crashing = crashingAdapters(crashAt, clock);
     const doomed = testRunner(before, crashing.adapters, clock);
     doomed.start('s1', FLOW);
@@ -64,7 +77,7 @@ test('a crash at every dispatch resumes from pipeline_runtime with nothing lost 
     before.db.close();
 
     clock.add(1);
-    const after = openProjectDatabase(path);
+    const after = reopen(path);
     expect(reconcileAfterRestart(after, clock.now()), `crash ${crashAt}`).toEqual(['s1']);
 
     expect(runtimeRow(after, 's1'), `crash ${crashAt}`).toEqual(runtime);

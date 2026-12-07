@@ -5,11 +5,11 @@ import { ViewHub, type ViewMessage } from './ViewHub';
 const settle = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * The hub's timers on a clock the test moves: `setTimeout` and `clearTimeout` are replaced until `restore`, and each
- * timer runs when the clock reaches it (a build moves the clock on by what it takes).
+ * The hub's timers on a clock the test moves: `setTimeout`, `setInterval` and their clears are replaced until `restore`,
+ * and each timer runs when the clock reaches it (a build moves the clock on by what it takes).
  */
 function fakeClock() {
-  const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+  const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, setInterval: globalThis.setInterval, clearInterval: globalThis.clearInterval };
   let next = 1;
   const due = new Map<number, { at: number; run: () => void }>();
   const clock = {
@@ -34,10 +34,15 @@ function fakeClock() {
       Object.assign(globalThis, real);
     },
   };
-  Object.assign(globalThis, {
-    setTimeout: (run: () => void, ms = 0) => (due.set(next, { at: clock.now + ms, run }), next++),
-    clearTimeout: (id?: number) => void (id !== undefined && due.delete(id)),
-  });
+  const once = (run: () => void, ms = 0) => (due.set(next, { at: clock.now + ms, run }), next++);
+  const every = (run: () => void, ms = 1) => {
+    const id = next++;
+    const arm = () => void due.set(id, { at: clock.now + Math.max(1, ms), run: () => (arm(), run()) });
+    arm();
+    return id;
+  };
+  const clear = (id?: number) => void (id !== undefined && due.delete(id));
+  Object.assign(globalThis, { setTimeout: once, clearTimeout: clear, setInterval: every, clearInterval: clear });
   return clock;
 }
 
@@ -171,17 +176,22 @@ suite('Screens that are always current: views made once in the engine', () => {
   });
 
   test('what changes outside Relay is looked at again while it is shown', async () => {
-    let n = 0;
-    const hub = new ViewHub({ git: { build: () => ({ n: n++ }), refreshMs: 10, everyMs: 5 } });
-    const got: ViewMessage[] = [];
-    const stop = hub.watch('git', (message) => got.push(message));
-    await settle(35);
-    stop();
-    const seen = got.length;
-    assert.ok(seen >= 3, `made again while shown (${seen})`);
-    await settle(30);
-    assert.equal(got.length, seen, 'and not once nobody shows it');
-    hub.dispose();
+    const clock = fakeClock();
+    try {
+      let n = 0;
+      const hub = new ViewHub({ git: { build: () => ({ n: n++ }), refreshMs: 10, everyMs: 5 } }, undefined, () => clock.now);
+      const got: ViewMessage[] = [];
+      const stop = hub.watch('git', (message) => got.push(message));
+      await clock.advance(35);
+      stop();
+      const seen = got.length;
+      assert.equal(seen, 4, 'made at once, then again every 10 ms while shown');
+      await clock.advance(30);
+      assert.equal(got.length, seen, 'and not once nobody shows it');
+      hub.dispose();
+    } finally {
+      clock.restore();
+    }
   });
   test('left while it was being made, and changed meanwhile: it is made again when next watched, not sent as it was', async () => {
     let n = 1;
@@ -342,18 +352,23 @@ suite('Screens that are always current: views made once in the engine', () => {
   });
 
   test('while no window is shown, a view looked at again on a timer (the Run button\'s port, git) is not made', async () => {
-    let builds = 0;
-    const hub = new ViewHub({ product: { build: () => (builds++, { n: builds }), everyMs: 5, refreshMs: 10 } });
-    hub.watch('product', () => undefined, { window: true });
-    await settle(0);
-    hub.setShown(false);
-    const before = builds;
-    await settle(60);
-    assert.equal(builds, before, 'hidden: its timer makes nothing');
-    hub.setShown(true);
-    await settle(30);
-    assert.ok(builds > before, 'shown: made again');
-    hub.dispose();
+    const clock = fakeClock();
+    try {
+      let builds = 0;
+      const hub = new ViewHub({ product: { build: () => (builds++, { n: builds }), everyMs: 5, refreshMs: 10 } }, undefined, () => clock.now);
+      hub.watch('product', () => undefined, { window: true });
+      await clock.advance(0);
+      hub.setShown(false);
+      const before = builds;
+      await clock.advance(60);
+      assert.equal(builds, before, 'hidden: its timer makes nothing');
+      hub.setShown(true);
+      await clock.advance(30);
+      assert.ok(builds > before, 'shown: made again');
+      hub.dispose();
+    } finally {
+      clock.restore();
+    }
   });
 
   test('the engine\'s own watch (the Dock\'s count) keeps a view up to date while no window is shown', async () => {
