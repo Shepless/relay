@@ -13,6 +13,33 @@ const chatSummary = object({
 
 const turn = object({ id: count, author: oneOf(['owner', 'agent', 'system']), text: string(), at: timestamp });
 
+/**
+ * What every chat item carries: its row `id`, its place in the chat (`ordinal`, which a page or stream resumes from), the
+ * turn it belongs to, when it last changed, and whether it is still `streaming` (its turn is running).
+ */
+const itemBase = { id: count, ordinal: count, turnId: nullable(count), at: timestamp, streaming: boolean() } as const;
+const text = string();
+/** Free-form state words the runtime writes (a tool call's `running`, a question's `open`): shown, not branched on. */
+const state = string();
+
+/**
+ * One item of a chat as `project.db` holds it, its payload read from `blobs/` when kept there. A revised item (text
+ * streaming in, a tool call finishing, a question answered) is sent again whole, under the same `id`.
+ */
+const chatItem = discriminated(
+  'kind',
+  object({ kind: literal('user_message'), ...itemBase, text, source: oneOf(['owner', 'system']), attachments: array(name) }),
+  object({ kind: literal('assistant_message'), ...itemBase, text }),
+  object({ kind: literal('reasoning'), ...itemBase, text }),
+  object({ kind: literal('tool_call'), ...itemBase, callId: string(), title: text, toolKind: nullable(string()), state }),
+  object({ kind: literal('edits'), ...itemBase, files: array(object({ path: name, added: nullable(count), removed: nullable(count) })) }),
+  object({
+    kind: literal('question'), ...itemBase, title: text, questionKind: string(), state,
+    options: array(object({ id: string(), label: text })), answer: nullable(string()),
+  }),
+  object({ kind: literal('notice'), ...itemBase, noticeKind: nullable(string()), text, state: nullable(state) }),
+);
+
 const need = object({ id: name, sessionId: nullable(sessionId), sliceId: nullable(sliceId), title: string(), at: timestamp });
 
 /** Files attached to a message, by their uploaded path. */
@@ -26,7 +53,11 @@ export const CHAT_PROCEDURES = {
     object({ chats: array(chatSummary), folders: array(name), more: boolean() }),
   ),
   'chat.item': procedure(object({ sessionId }), object({ chat: chatSummary, options: record(string()) })),
-  'chat.transcript': procedure(object({ sessionId, ...page }), object({ turns: array(turn), more: boolean() })),
+  /**
+   * A page of a chat's `items`, newest first before `before` (an item's ordinal), given in reading order. `turns` are its
+   * messages in the older flat shape, and `items` optional, only until M6/05b moves the web client onto `items`.
+   */
+  'chat.transcript': procedure(object({ sessionId, ...page }), object({ items: optional(array(chatItem)), turns: array(turn), more: boolean() })),
   /** The files a chat changed since its base: listed, kept (one, or all without a path) or one undone back to the base. */
   'chat.changes': procedure(
     discriminated(

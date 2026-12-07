@@ -1,23 +1,16 @@
 // Chats as `project.db` holds them, read for the `chat.*` procedures, the `chats` and `needs` views and the `chat`
-// stream. A chat is a top-level session (not a worker's, not a helper's); a transcript turn is one visible message item
-// of it, numbered by the item's ordinal within the session so a page or a stream resumes through `(session_id, ordinal)`.
+// stream. A chat is a top-level session (not a worker's, not a helper's); its transcript is its visible items, numbered
+// by ordinal within the session so a page or a stream resumes through `(session_id, ordinal)`.
 import type { RpcInput, RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
+import { chatItem, chunkOf, ITEM_COLUMNS, SHOWN_KINDS, type ItemRow, type ReadBlob } from './chat-items';
 
 type Conn = Pick<SqlConnection, 'prepare'>;
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
-type Turn = RpcOutput<'chat.transcript'>['turns'][number];
 type Need = RpcOutput<'chat.inbox'>['needs'][number];
-
-/** Reads a payload kept in `blobs/` by its hash. */
-export type ReadBlob = (hash: string) => string;
 
 /** How many rows a page holds when the caller names no `limit`. */
 const PAGE = 50;
-
-/** The message item kinds a transcript shows: what the owner (or Relay) asked, and what the agent answered. */
-const AGENT_KINDS = "'assistant_message', 'agent_message_chunk'";
-const MESSAGE_KINDS = `('user_message', ${AGENT_KINDS})`;
 
 /** A page query twice over: its first page, and the page before cursor `?` (the second-to-last parameter). */
 interface Paged {
@@ -49,24 +42,29 @@ const LIST_OPEN = paged(`SELECT ${SUMMARY_COLUMNS} FROM sessions`, `ended_at IS 
 const LIST_ALL = paged(`SELECT ${SUMMARY_COLUMNS} FROM sessions`, TOP, 'updated_at', 'ORDER BY updated_at DESC LIMIT ?');
 const ONE = `SELECT ${SUMMARY_COLUMNS}, runner_kind AS runner, model_id AS model, effort FROM sessions WHERE id = ?`;
 
-/** A message item with its author settled once its payload is read (inline, or from `blobs/`). */
-const MESSAGE_COLUMNS = `i.kind IN (${AGENT_KINDS}) AS agent, json_extract(i.payload_json, '$.source') AS source,
-  json_extract(i.payload_json, '$.text') AS text, b.hash AS hash
-  FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id`;
-const TURN_SELECT = `SELECT i.ordinal AS id, i.created_at AS at, ${MESSAGE_COLUMNS}`;
-const VISIBLE = `i.session_id = ? AND i.kind IN ${MESSAGE_KINDS} AND i.hidden = 0`;
-/** The newest turns before a turn, newest first; the caller turns them back into reading order. */
-const TURNS_BEFORE = paged(TURN_SELECT, VISIBLE, 'i.ordinal', 'ORDER BY i.ordinal DESC LIMIT ?');
-/** The oldest turns after `after`, oldest first. */
-const TURNS_AFTER = `${TURN_SELECT} WHERE ${VISIBLE} AND i.ordinal > ? ORDER BY i.ordinal LIMIT ?`;
-
+const ITEM_SELECT = `SELECT ${ITEM_COLUMNS}`;
+/** The items of chat `session` (an SQL parameter) a transcript shows. */
+const visible = (session: string): string => `i.session_id = ${session} AND i.kind IN ${SHOWN_KINDS} AND i.hidden = 0`;
+const VISIBLE = visible('?');
+/** The newest items before an ordinal, newest first; the caller turns them back into reading order. */
+const ITEMS_BEFORE = paged(ITEM_SELECT, VISIBLE, 'i.ordinal', 'ORDER BY i.ordinal DESC LIMIT ?');
+/** Items past ordinal `?2`, oldest first, at most `?3`: one seek of the chat's ordinal range, stopping at the limit. */
+const ITEMS_AFTER = `${ITEM_SELECT} WHERE ${visible('?1')} AND i.ordinal > ?2 ORDER BY i.ordinal LIMIT ?3`;
 /**
- * What was typed into chats, newest first, numbered by item id. Relay's own inline messages are left out here; one
- * kept in `blobs/` is known only once read, so `sent` leaves it out then.
+ * `ITEMS_AFTER`, and the items revised since last read (ids as the JSON array `?3`), oldest first, at most `?4`: two
+ * bounded seeks (the chat's ordinal range up to the limit, the revised ids by rowid) rather than an `OR` that would walk
+ * every item of the chat. The unary `+` on the second branch's `i.session_id` keeps SQLite on the rowids there.
  */
-const SENT = paged(`SELECT 0 AS agent, NULL AS source, json_extract(i.payload_json, '$.text') AS text, b.hash AS hash
-  FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id`,
-`i.kind = 'user_message' AND coalesce(json_extract(i.payload_json, '$.source'), 'owner') <> 'system'`, 'i.id', 'ORDER BY i.id DESC LIMIT ?');
+const ITEMS_SINCE = `SELECT * FROM (${ITEM_SELECT} WHERE ${visible('?1')} AND i.ordinal > ?2 ORDER BY i.ordinal LIMIT ?4)
+  UNION SELECT * FROM (${ITEM_SELECT} WHERE i.id IN (SELECT value FROM json_each(?3)) AND +${visible('?1')})
+  ORDER BY ordinal LIMIT ?4`;
+/** The chat of each item committed (ids `?1`) or in a turn changed (ids `?2`): by rowid, and through `items_turn`. */
+const REVISED = `SELECT id, session_id AS sessionId FROM items WHERE id IN (SELECT value FROM json_each(?1))
+  UNION SELECT id, session_id FROM items WHERE turn_id IN (SELECT value FROM json_each(?2))`;
+
+/** What was typed into chats, newest first, numbered by item id; Relay's own messages are left out once read. */
+const SENT = paged(ITEM_SELECT,
+  `i.kind = 'user_message' AND coalesce(json_extract(i.payload_json, '$.source'), 'owner') <> 'system'`, 'i.id', 'ORDER BY i.id DESC LIMIT ?');
 
 /**
  * What needs the owner: an open chat waiting on them (through the open-sessions index) and a slice held for them
@@ -82,27 +80,7 @@ interface SummaryRow extends Omit<ChatSummary, 'done'> {
   readonly done: number;
 }
 
-/** A message item as stored: its text and source inline, or its whole payload in `blobs/` under `hash`. */
-interface MessageRow {
-  readonly agent: number;
-  readonly source: string | null;
-  readonly text: string | null;
-  readonly hash: string | null;
-}
-
-interface TurnRow extends MessageRow {
-  readonly id: number;
-  readonly at: number;
-}
-
 const summary = ({ done, ...row }: SummaryRow): ChatSummary => ({ ...row, done: done === 1 });
-
-/** Who wrote a message and what it says, its payload read from `blobs/` when it was too large to keep inline. */
-function message(row: MessageRow, readBlob: ReadBlob): Pick<Turn, 'author' | 'text'> {
-  const payload = row.hash === null ? row : JSON.parse(readBlob(row.hash)) as { source?: unknown; text?: unknown };
-  const author = row.agent === 1 ? 'agent' : payload.source === 'system' ? 'system' : 'owner';
-  return { author, text: typeof payload.text === 'string' ? payload.text : '' };
-}
 
 /** Up to `limit + 1` rows of `query` (the extra one says more remain), before cursor `before` when one is given. */
 function page(conn: Conn, query: Paged, args: readonly (string | number)[], before: number | undefined, limit: number): unknown[] {
@@ -136,30 +114,43 @@ export class ChatReads {
     return { chat: summary(chat), options };
   }
 
-  /** The newest turns before `before` (a turn id), in reading order, and whether older ones remain. */
+  /** The newest items before `before` (an ordinal), in reading order, and whether older ones remain. */
   transcript(sessionId: string, before: number | undefined, limit = PAGE): RpcOutput<'chat.transcript'> {
-    const rows = page(this.conn, TURNS_BEFORE, [sessionId], before, limit) as unknown as TurnRow[];
-    return { turns: rows.slice(0, limit).reverse().map((row) => this.turn(row)), more: rows.length > limit };
+    const rows = page(this.conn, ITEMS_BEFORE, [sessionId], before, limit) as unknown as ItemRow[];
+    return chunkOf(rows.slice(0, limit).reverse(), this.readBlob, rows.length > limit);
   }
 
-  /** The turns after turn `after`, oldest first, at most `limit`, and whether more follow. */
-  turnsAfter(sessionId: string, after: number, limit = PAGE): RpcOutput<'chat.transcript'> {
-    const rows = this.conn.prepare(TURNS_AFTER).all(sessionId, after, limit + 1) as unknown as TurnRow[];
-    return { turns: rows.slice(0, limit).map((row) => this.turn(row)), more: rows.length > limit };
+  /** The items past ordinal `after` and those of `revised` (item ids), oldest first, at most `limit`, and whether more follow. */
+  itemsSince(sessionId: string, after: number, revised: readonly number[], limit = PAGE): RpcOutput<'chat.transcript'> {
+    const rows = (revised.length === 0
+      ? this.conn.prepare(ITEMS_AFTER).all(sessionId, after, limit + 1)
+      : this.conn.prepare(ITEMS_SINCE).all(sessionId, after, JSON.stringify(revised), limit + 1)) as unknown as ItemRow[];
+    return chunkOf(rows.slice(0, limit), this.readBlob, rows.length > limit);
+  }
+
+  /** The items committed (`itemIds`) or whose turn changed (`turnIds`), by the chat they are in, in one read. */
+  revisedByChat(itemIds: readonly number[], turnIds: readonly number[]): Map<string, number[]> {
+    const rows = this.conn.prepare(REVISED).all(JSON.stringify(itemIds), JSON.stringify(turnIds)) as unknown as { id: number; sessionId: string }[];
+    const byChat = new Map<string, number[]>();
+    for (const { id, sessionId } of rows) {
+      const ids = byChat.get(sessionId);
+      if (ids) ids.push(id);
+      else byChat.set(sessionId, [id]);
+    }
+    return byChat;
   }
 
   sent(input: RpcInput<'chat.sentHistory'>): RpcOutput<'chat.sentHistory'> {
     const limit = input.limit ?? PAGE;
-    const rows = page(this.conn, SENT, [], input.before, limit) as unknown as MessageRow[];
-    const typed = rows.slice(0, limit).map((row) => message(row, this.readBlob)).filter((sent) => sent.author === 'owner');
-    return { messages: typed.map((sent) => sent.text), more: rows.length > limit };
+    const rows = page(this.conn, SENT, [], input.before, limit) as unknown as ItemRow[];
+    const typed = rows.slice(0, limit).flatMap((row) => {
+      const item = chatItem(row, this.readBlob)?.item;
+      return item?.kind === 'user_message' && item.source === 'owner' ? [item.text] : [];
+    });
+    return { messages: typed, more: rows.length > limit };
   }
 
   needs(): RpcOutput<'chat.inbox'> {
     return { needs: this.conn.prepare(NEEDS).all() as unknown as Need[] };
-  }
-
-  private turn(row: TurnRow): Turn {
-    return { id: row.id, ...message(row, this.readBlob), at: row.at };
   }
 }

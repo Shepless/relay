@@ -1,5 +1,8 @@
 import type { EngineToServer, SessionId } from '@relay-v3/contract';
+import { openProjectDatabase } from '@relay-v3/storage';
+import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
+import { ChatReads } from './chat-reads';
 import { LEAD_CHAT, rpc, seedMigratedChat, testEngine } from './fixture';
 
 const made: { remove: () => void }[] = [];
@@ -31,14 +34,13 @@ test('chats and needs views patch from project.db, and chat RPCs answer and chan
   expect(patches(sent, 'needs')[0]?.view).toEqual({ name: 'needs', value: { needs: [] } });
   expect(await rpc(engine, 'chat.item', { sessionId: lead })).toEqual({ chat: summary, options: { runner: 'claude' } });
   expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: lead });
-  expect(await rpc(engine, 'chat.transcript', { sessionId: lead })).toEqual({
-    turns: [{ id: 1, author: 'owner', text: 'Plan the views', at: 10 }, { id: 3, author: 'agent', text: answer, at: 12 }],
-    more: false,
-  });
+  const transcript = await rpc(engine, 'chat.transcript', { sessionId: lead });
+  expect(transcript.turns).toEqual([{ id: 1, author: 'owner', text: 'Plan the views', at: 10 }, { id: 3, author: 'agent', text: answer, at: 12 }]);
+  expect(transcript.items?.map((item) => item.kind)).toEqual(['user_message', 'reasoning', 'assistant_message']);
 
   // The owner's message is kept as a queued turn: it shows at once, and may be taken back until it is sent.
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Add a needs view' });
-  expect((await rpc(engine, 'chat.transcript', { sessionId: lead, limit: 1 }))).toEqual({ turns: [{ id: 4, author: 'owner', text: 'Add a needs view', at: 42 }], more: true });
+  expect((await rpc(engine, 'chat.transcript', { sessionId: lead, limit: 1 }))).toMatchObject({ turns: [{ id: 4, author: 'owner', text: 'Add a needs view', at: 42 }], more: true });
   expect(await rpc(engine, 'chat.sentHistory', {})).toEqual({ messages: ['Add a needs view', 'Plan the views'], more: false });
   expect(await rpc(engine, 'chat.rewind', { sessionId: lead, turnId: 4 })).toEqual({ text: 'Add a needs view' });
   await expect(rpc(engine, 'chat.rewind', { sessionId: lead, turnId: 1 })).rejects.toThrow('already been sent');
@@ -56,6 +58,14 @@ test('chats and needs views patch from project.db, and chat RPCs answer and chan
   await rpc(engine, 'chat.rewind', { sessionId: lead, turnId: 4 });
 
   await rpc(engine, 'chat.update', { set: 'title', sessionId: lead, title: 'Views' });
+  // A chat under way keeps the model and effort it began on; an empty one may still change them.
+  await expect(rpc(engine, 'chat.update', { set: 'option', sessionId: lead, key: 'model', value: 'opus' })).rejects.toThrow('keeps its model');
+  await expect(rpc(engine, 'chat.update', { set: 'option', sessionId: lead, key: 'effort', value: 'high' })).rejects.toThrow('keeps its effort');
+  expect(await rpc(engine, 'chat.item', { sessionId: lead })).toMatchObject({ options: { runner: 'claude' } });
+  const { sessionId: blank } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder' });
+  await rpc(engine, 'chat.update', { set: 'option', sessionId: blank, key: 'model', value: 'opus' });
+  expect((await rpc(engine, 'chat.item', { sessionId: blank })).options).toMatchObject({ model: 'opus' });
+  await rpc(engine, 'chat.end', { how: 'delete', sessionIds: [blank] });
   engine.conn.transaction(() => {
     engine.conn.prepare("UPDATE sessions SET state = 'needs_user' WHERE id = ?").run(lead);
     engine.conn.changed('sessions', lead);
@@ -73,7 +83,7 @@ test('chats and needs views patch from project.db, and chat RPCs answer and chan
   expect(await rpc(engine, 'chat.list', {})).toMatchObject({ chats: [{ sessionId: fresh, title: 'Fix the stream', role: 'Coder' }] });
 });
 
-test('a chat stream catches up (from the start without `after`), follows new turns of every author, and stops on unsub', async () => {
+test('a chat stream catches up (from the start without `after`), follows new items of every author, and stops on unsub', async () => {
   const engine = migrated();
   const { session, sent, answer } = engine;
   const { sessionId: empty } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder' });
@@ -97,19 +107,63 @@ test('a chat stream catches up (from the start without `after`), follows new tur
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Not streamed' });
   await settle();
 
-  const chunk = (turns: unknown[]) => ({ name: 'chat', chunk: { turns, more: false } });
+  // Each commit is its own delta, sent as soon as it is committed; `turns` keep their flat shape beside `items`.
+  const shown = deltas(sent).map(({ subId, seq, stream }) => {
+    const chunk = stream.name === 'chat' ? stream.chunk : null;
+    return { subId, seq, ordinals: chunk?.items?.map((item) => item.ordinal), turns: chunk?.turns, more: chunk?.more };
+  });
   const asked = { id: 1, author: 'owner', text: 'Plan the views', at: 10 };
   const answered = { id: 3, author: 'agent', text: answer, at: 12 };
-  expect(deltas(sent)).toEqual([
-    { type: 'stream.delta', subId: 'all', seq: 0, stream: chunk([asked, answered]) },
-    { type: 'stream.delta', subId: 'none', seq: 0, stream: chunk([]) },
-    { type: 'stream.delta', subId: 's1', seq: 0, stream: chunk([answered]) },
-    { type: 'stream.delta', subId: 's1', seq: 1, stream: chunk([
-      { id: 4, author: 'owner', text: 'Shorter, please', at: 42 },
+  expect(shown).toEqual([
+    { subId: 'all', seq: 0, ordinals: [1, 2, 3], turns: [asked, answered], more: false },
+    { subId: 'none', seq: 0, ordinals: [], turns: [], more: false },
+    { subId: 's1', seq: 0, ordinals: [2, 3], turns: [answered], more: false },
+    { subId: 's1', seq: 1, ordinals: [4], turns: [{ id: 4, author: 'owner', text: 'Shorter, please', at: 42 }], more: false },
+    { subId: 's1', seq: 2, ordinals: [5, 6], turns: [
       { id: 5, author: 'agent', text: 'Done.', at: 43 },
       { id: 6, author: 'system', text: `Relay ${'z'.repeat(5000)}`, at: 44 },
-    ]) },
+    ], more: false },
   ]);
   // Relay's own message is not one the owner typed, wherever it is kept.
   expect((await rpc(engine, 'chat.sentHistory', {})).messages).toEqual(['Not streamed', 'Shorter, please', 'Plan the views']);
+});
+
+test('a turn ending stops its items streaming on every follower of its chat, and other chats\' commits send nothing', async () => {
+  const engine = migrated();
+  const { session, sent } = engine;
+  const { sessionId: other } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder' });
+  await session.receive({ type: 'stream.sub', subId: 'lead', stream: { name: 'chat', projectId: 'p1', sessionId: lead, after: 3 } });
+  await session.receive({ type: 'stream.sub', subId: 'other', stream: { name: 'chat', projectId: 'p1', sessionId: other } });
+  engine.conn.transaction(() => {
+    engine.conn.db.exec(`INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (2, '${lead}', 2, 'user', 'running', 43);
+      INSERT INTO items (id, session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+        VALUES (10, '${lead}', 2, 'c1', 4, 'agent_message_chunk', '{"text":"Work"}', 43, 43);`);
+    engine.conn.changed('items', 10);
+  });
+  await settle();
+  await rpc(engine, 'chat.end', { how: 'stop', sessionId: lead });
+  await settle();
+
+  const streamed = deltas(sent).flatMap(({ subId, stream }) =>
+    (stream.name === 'chat' ? (stream.chunk.items ?? []).map((item) => ({ subId, id: item.id, streaming: item.streaming })) : []));
+  expect(streamed).toEqual([{ subId: 'lead', id: 10, streaming: true }, { subId: 'lead', id: 10, streaming: false }]);
+});
+
+test('a chat page reads one bounded seek whatever the chat holds, and the revised items by rowid', async () => {
+  const conn = openProjectDatabase(':memory:', () => 1);
+  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('${lead}', 'Lead', 'claude', 'idle', 1, 1)`);
+  const insert = conn.db.prepare(`INSERT INTO items (id, session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (?, '${lead}', ?, ?, 'assistant_message', '{"text":"x"}', 1, 1)`);
+  for (let n = 1; n <= 2000; n += 1) insert.run(n, `k${n}`, n);
+  const allowScans = { json_each: 'walks only the revised ids' };
+  const reads = (db: typeof conn.db) => new ChatReads({ prepare: (sql) => db.prepare(sql) }, () => '');
+
+  const first = await withinBudget(conn.db, { maxQueries: 1 }, (db) => reads(db).itemsSince(lead, 0, [], 50));
+  const revised = await withinBudget(conn.db, { maxQueries: 1, allowScans }, (db) => reads(db).itemsSince(lead, 1000, [7, 1500], 50));
+  const byChat = await withinBudget(conn.db, { maxQueries: 1, allowScans }, (db) => reads(db).revisedByChat([7], [99]));
+
+  expect(first.items?.map((item) => item.ordinal)).toEqual(Array.from({ length: 50 }, (_, i) => i + 1));
+  expect(first.more).toBe(true);
+  expect(revised.items?.map((item) => item.ordinal)).toEqual([7, ...Array.from({ length: 49 }, (_, i) => 1001 + i)]);
+  expect(byChat).toEqual(new Map([[lead, [7]]]));
 });

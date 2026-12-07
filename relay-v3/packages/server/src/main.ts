@@ -110,8 +110,8 @@ function watchEngine(projectId: string, child: ChildProcess): void {
 }
 
 /**
- * Previews run in Compose by the `relay-updater` sidecar (the default) or as a plain local web process, on any of the
- * project's branches/worktrees, served on `<project>.preview.<RELAY_PREVIEW_DOMAIN>` or at `/preview/<project>/`.
+ * Previews run in Compose by the `relay-updater` sidecar when the project's run recipe uses Docker Compose, else as a
+ * plain local web process (which also runs any of the project's branches/worktrees), served on `<project>.preview.<RELAY_PREVIEW_DOMAIN>` or at `/preview/<project>/`.
  */
 const webProcesses = new WebProcessAdapter();
 const previews = new PreviewManager({

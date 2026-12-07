@@ -21,16 +21,20 @@ interface ServedAdapter extends PreviewAdapter {
   upstream(projectId: string): Promise<string | null>;
 }
 
-/** What a project's preview was last started with: the adapter that runs it and its branch/worktree (null: its own checkout). */
+/**
+ * What a project's preview was last started with: the adapter that runs it, its branch/worktree (null: its own
+ * checkout) and the recipe it ran, so a recipe saved since picks its adapter afresh.
+ */
 interface Shown {
   readonly adapter: ServedAdapter;
   readonly target: PreviewTarget | null;
+  readonly recipe: string;
 }
 
 interface PreviewManagerOptions {
   readonly store: GlobalStore;
-  /** One adapter per kind; the first is the one a project's preview starts with until another is asked for. */
-  readonly adapters: readonly [ServedAdapter, ...ServedAdapter[]];
+  /** One adapter per kind: `web-compose` and `web-process`, picked by a project's run recipe until another is asked for. */
+  readonly adapters: readonly ServedAdapter[];
   /** The branches/worktrees of a project's folder, its own checkout first. */
   readonly targets: (folder: string) => Promise<PreviewTarget[]>;
   /** The host's domain: previews are served on `<project>.preview.<domain>`. Null serves them only at `/preview/<project>/`. */
@@ -45,6 +49,15 @@ const TOUCH_EVERY_MS = 60_000;
 /** A project ID usable as one DNS label; any other is served only at its path. */
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const PATH_PREFIX = '/preview/';
+/** A run recipe that brings its product up with Docker Compose: a `docker compose` command or a Compose file. */
+const COMPOSE_RECIPE = /\bdocker[- ]compose\b|(?:^|[\s/])compose\.ya?ml\b/i;
+
+/**
+ * The adapter a recipe runs on: Compose recipes in `web-compose` (the sidecar), anything else (or no recipe yet) as a
+ * plain local `web-process`, so a project with no Compose preview never asks the sidecar.
+ */
+const adapterForRecipe = (recipe: string | null): PreviewAdapterKind =>
+  recipe !== null && COMPOSE_RECIPE.test(recipe) ? 'web-compose' : 'web-process';
 
 export class PreviewManager {
   private readonly hostSuffix: string | null;
@@ -205,10 +218,10 @@ export class PreviewManager {
   private async start(projectId: string, options: StartOptions, restart = false): Promise<void> {
     const recipe = this.row(projectId)?.recipe;
     if (!recipe) throw new PreviewError('invalid', 'No run recipe is saved for this project');
-    const { adapter, target } = await this.chosen(projectId, options);
+    const { adapter, target } = await this.chosen(projectId, options, recipe);
     const previous = this.shown.get(projectId)?.adapter;
-    if (restart || (previous !== undefined && previous !== adapter)) await this.stop(projectId);
-    this.shown.set(projectId, { adapter, target });
+    if (restart || (previous !== undefined && previous !== adapter)) await this.stop(projectId, previous ?? adapter);
+    this.shown.set(projectId, { adapter, target, recipe });
     this.starting.add(projectId);
     this.save(projectId, { state: 'starting', lastActiveAt: this.options.now() });
     let started: Pick<Status, 'state'>;
@@ -223,10 +236,14 @@ export class PreviewManager {
     this.record(projectId, started);
   }
 
-  /** The adapter and target a start asks for, else those last used; refused when that adapter cannot run that target. */
-  private async chosen(projectId: string, options: StartOptions): Promise<Shown> {
+  /**
+   * The adapter and target a start asks for, else those last used while the recipe is the one they ran, else the
+   * adapter `recipe` runs on; refused when that adapter cannot run that target.
+   */
+  private async chosen(projectId: string, options: StartOptions, recipe: string): Promise<Omit<Shown, 'recipe'>> {
     const previous = this.shown.get(projectId);
-    const adapter = options.adapter === undefined ? this.adapterOf(projectId) : this.adapterOfKind(options.adapter);
+    const carried = previous?.recipe === recipe ? previous.adapter : this.adapterOfKind(adapterForRecipe(recipe));
+    const adapter = options.adapter === undefined ? carried : this.adapterOfKind(options.adapter);
     const moving = previous !== undefined && previous.adapter !== adapter;
     const target = options.target === undefined ? (moving ? null : (previous?.target ?? null)) : await this.targetOf(projectId, options.target);
     if (target !== null && !adapter.worktrees) {
@@ -235,13 +252,22 @@ export class PreviewManager {
     return { adapter, target };
   }
 
-  private async stop(projectId: string): Promise<void> {
-    this.record(projectId, await this.adapterOf(projectId).stop(projectId));
+  /** Stops the preview on `adapter`, by default the one it runs on. */
+  private async stop(projectId: string, adapter = this.adapterOf(projectId)): Promise<void> {
+    this.record(projectId, await adapter.stop(projectId));
     this.visited.delete(projectId);
   }
 
+  /**
+   * The adapter the preview was last started with while it runs or its recipe is unchanged, else the one its saved
+   * recipe runs on, so a recipe saved after a stop is never sent to the adapter of the one before.
+   */
   private adapterOf(projectId: string): ServedAdapter {
-    return this.shown.get(projectId)?.adapter ?? this.options.adapters[0];
+    const shown = this.shown.get(projectId);
+    const row = this.options.store.previews.get(projectId);
+    const recipe = row?.recipe ?? null;
+    if (shown && (shown.recipe === recipe || isActive(row?.state ?? 'stopped'))) return shown.adapter;
+    return this.adapterOfKind(adapterForRecipe(recipe));
   }
 
   private adapterOfKind(kind: PreviewAdapterKind): ServedAdapter {

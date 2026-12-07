@@ -35,6 +35,11 @@ const QUEUED_MESSAGE = `SELECT t.id AS turnId, i.payload_json AS payload, b.hash
   FROM items AS i JOIN turns AS t ON t.id = i.turn_id LEFT JOIN item_blobs AS b ON b.item_id = i.id
   WHERE i.session_id = ? AND i.ordinal = ? AND i.kind = 'user_message' AND t.state = 'queued'`;
 
+/** The options a chat runs on, by the column each is kept in. */
+const RUN_OPTIONS: Readonly<Record<string, string>> = { model: 'model_id', effort: 'effort' };
+/** An open chat that already holds items: its conversation has begun on the model it runs on. */
+const UNDER_WAY = 'SELECT 1 AS yes FROM sessions AS s WHERE s.id = ? AND s.ended_at IS NULL AND EXISTS (SELECT 1 FROM items WHERE session_id = s.id)';
+
 /** The text an owner's message carries, with what it was sent as. */
 interface Message {
   readonly text: string;
@@ -108,10 +113,13 @@ export class ChatWrites {
           return this.setSession(input.sessionId, 'title = ?', [input.title]);
         case 'done':
           return this.setSession(input.sessionId, input.done ? 'ended_at = coalesce(ended_at, ?)' : 'ended_at = NULL', input.done ? [this.now()] : []);
-        case 'option':
-          if (input.key === 'model') return this.setSession(input.sessionId, 'model_id = ?', [input.value]);
-          if (input.key === 'effort') return this.setSession(input.sessionId, 'effort = ?', [input.value]);
-          throw new Error(`A chat has no option "${input.key}"`);
+        case 'option': {
+          const column = Object.hasOwn(RUN_OPTIONS, input.key) ? RUN_OPTIONS[input.key] : undefined;
+          if (column === undefined) throw new Error(`A chat has no option "${input.key}"`);
+          // The model a conversation runs on is fixed once it has begun: it carries on elsewhere by `move`, or anew.
+          if (this.conn.prepare(UNDER_WAY).get(input.sessionId)) throw new Error(`A chat under way keeps its ${input.key}; move it or start a fresh chat`);
+          return this.setSession(input.sessionId, `${column} = ?`, [input.value]);
+        }
         case 'move':
           return this.setSession(input.sessionId, 'runner_kind = ?, model_id = ?', [input.runner, input.model ?? null]);
       }

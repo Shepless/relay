@@ -70,8 +70,18 @@ export class WebComposeAdapter implements PreviewAdapter {
     return this.shown(projectId, await this.call('POST', projectId, '/stop'));
   }
 
+  /**
+   * The preview as the sidecar reports it. A sidecar with no preview routes (v2's `relay-updater` answers them 404) has
+   * no preview of this project running: it is `stopped`, with no services.
+   */
   async status(projectId: string): Promise<Status> {
-    return this.shown(projectId, await this.call('GET', projectId, ''));
+    try {
+      return this.shown(projectId, await this.call('GET', projectId, ''));
+    } catch (error) {
+      if (!(error instanceof PreviewError && error.code === 'notFound')) throw error;
+      this.upstreams.delete(projectId);
+      return { state: 'stopped', services: [] };
+    }
   }
 
   async refresh(projectId: string): Promise<Status> {

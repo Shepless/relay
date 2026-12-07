@@ -12,7 +12,7 @@ const logLines = object({ lines: array(string()) });
 
 const pipelineEvent = object({ sliceId, at: timestamp, kind: name, detail: string() });
 
-/** Which stream a subscription follows. `after` resumes past the last turn or event already shown. */
+/** Which stream a subscription follows. `after` resumes past the last item (its ordinal) or event already shown. */
 const streamRef = discriminated(
   'name',
   object({ name: literal('chat'), projectId: name, sessionId, after: optional(count) }),
@@ -21,7 +21,10 @@ const streamRef = discriminated(
   object({ name: literal('previewLog'), projectId: name, service: optional(name) }),
 );
 
-/** What a delta adds. A chat delta has the transcript's shape: `more` is true while catch-up turns are still to come. */
+/**
+ * What a delta adds. A chat delta has the transcript's shape: the items written or revised since the last delta (a revised
+ * one again whole, by its `id`), and `more` true while catch-up items are still to come.
+ */
 const streamChunk = discriminated(
   'name',
   object({ name: literal('chat'), chunk: RPC_CATALOG['chat.transcript'].output }),

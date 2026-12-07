@@ -33,6 +33,8 @@ interface Sidecar {
   readonly containers: Map<string, Container[]>;
   /** Where each project's web service answers once started. */
   readonly upstreams: Map<string, string>;
+  /** False plays v2's `relay-updater`, which has no preview routes and answers every one 404. */
+  serves: boolean;
 }
 
 async function listen(server: Server, opened: Server[]): Promise<string> {
@@ -49,7 +51,7 @@ async function bodyOf(req: IncomingMessage): Promise<Record<string, unknown>> {
 
 async function mockSidecar(opened: Server[]): Promise<Sidecar> {
   const running = new Set<string>();
-  const sidecar: Omit<Sidecar, 'url'> = { calls: [], containers: new Map(), upstreams: new Map() };
+  const sidecar: Omit<Sidecar, 'url'> = { calls: [], containers: new Map(), upstreams: new Map(), serves: true };
   const preview = (projectId: string) => {
     const up = running.has(projectId);
     const containers = sidecar.containers.get(projectId) ?? [{ id: 'aaaaaaaaaaaa', service: 'web', project: projectId, preview: true, state: 'running' }];
@@ -64,13 +66,14 @@ async function mockSidecar(opened: Server[]): Promise<Sidecar> {
       const body = await bodyOf(req);
       sidecar.calls.push({ method: req.method ?? 'GET', path: url.pathname, token, body });
       if (token !== TOKEN) return json(res, 401, { error: 'Bad token' });
+      if (!sidecar.serves) return json(res, 404, { error: 'Not found' });
       if (action === 'start') running.add(projectId);
       if (action === 'stop') running.delete(projectId);
       if (action === 'exec') return json(res, 200, { exitCode: 0, output: `ran ${String(body['command'])} in ${String(body['containerId'])}` });
       json(res, 200, preview(projectId));
     })();
   });
-  return { ...sidecar, url: await listen(server, opened) };
+  return Object.assign(sidecar, { url: await listen(server, opened) });
 }
 
 /** A stand-in preview web app: it answers with its name, the path it was asked for and the host it was asked as. */

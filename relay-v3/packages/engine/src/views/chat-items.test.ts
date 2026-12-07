@@ -1,0 +1,80 @@
+import { RPC_CATALOG, type EngineToServer, type SessionId } from '@relay-v3/contract';
+import { afterEach, expect, test } from 'vitest';
+import { LEAD_CHAT, rpc, seedMigratedChat, testEngine } from './fixture';
+
+const made: { remove: () => void }[] = [];
+afterEach(() => made.splice(0).forEach((engine) => engine.remove()));
+
+const lead = LEAD_CHAT as SessionId;
+const ended = { turnId: 1, streaming: false } as const;
+
+/** The migrated Lead chat with one item of each further kind v2 kept: a tool call, edits, a question and a notice. */
+function everyKind() {
+  const engine = testEngine();
+  made.push(engine);
+  seedMigratedChat(engine.conn, engine.blobs, 'Planned.');
+  const payloads = [
+    ['tool_call', { callId: 'c1', title: 'Read a.ts', toolKind: 'read', state: 'completed', rawInput: { path: 'a.ts' } }],
+    ['edits', { files: [{ path: 'a.ts', status: 'modified', added: 3, removed: 1 }, { path: 'logo.png', added: null, removed: null }] }],
+    ['question', { questionKind: 'choice', title: 'Ship it?', options: [{ id: 'y', label: 'Yes', description: 'now' }], state: 'answered', answer: 'y' }],
+    ['notice', { noticeKind: 'settled', text: 'Settled the plan.' }],
+  ] as const;
+  const insert = engine.conn.prepare(`INSERT INTO items (id, session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (?, ?, 1, ?, ?, ?, ?, 13, 13)`);
+  payloads.forEach(([kind, payload], index) => insert.run(4 + index, lead, `k${index}`, 4 + index, kind, JSON.stringify(payload)));
+  return engine;
+}
+
+test('a transcript gives every item kind of a migrated chat as structured items, payloads read from blobs/', async () => {
+  const engine = everyKind();
+  const transcript = await rpc(engine, 'chat.transcript', { sessionId: lead });
+
+  expect(RPC_CATALOG['chat.transcript'].output.parse(JSON.parse(JSON.stringify(transcript)))).toEqual(transcript);
+  expect(transcript.items).toEqual([
+    { kind: 'user_message', id: 1, ordinal: 1, ...ended, at: 10, text: 'Plan the views', source: 'owner', attachments: [] },
+    { kind: 'reasoning', id: 2, ordinal: 2, ...ended, at: 11, text: 'thinking' },
+    { kind: 'assistant_message', id: 3, ordinal: 3, ...ended, at: 12, text: 'Planned.' },
+    { kind: 'tool_call', id: 4, ordinal: 4, ...ended, at: 13, callId: 'c1', title: 'Read a.ts', toolKind: 'read', state: 'completed' },
+    { kind: 'edits', id: 5, ordinal: 5, ...ended, at: 13, files: [{ path: 'a.ts', added: 3, removed: 1 }, { path: 'logo.png', added: null, removed: null }] },
+    { kind: 'question', id: 6, ordinal: 6, ...ended, at: 13, title: 'Ship it?', questionKind: 'choice', state: 'answered', options: [{ id: 'y', label: 'Yes' }], answer: 'y' },
+    { kind: 'notice', id: 7, ordinal: 7, ...ended, at: 13, noticeKind: 'settled', text: 'Settled the plan.', state: null },
+  ]);
+  expect(transcript.turns.map((turn) => turn.id)).toEqual([1, 3]);
+});
+
+test('each commit that writes or revises an item reaches the chat stream at once, a revised item again whole', async () => {
+  const engine = everyKind();
+  const { conn, session, sent } = engine;
+  await session.receive({ type: 'stream.sub', subId: 's1', stream: { name: 'chat', projectId: 'p1', sessionId: lead, after: 7 } });
+  const items = () => sent.flatMap((message: EngineToServer) =>
+    (message.type === 'stream.delta' && message.stream.name === 'chat' ? [message.stream.chunk.items ?? []] : []));
+  /** Commits `sql` (with `params`) as the runtime does, announcing item `id`, and waits no timer: only the commit's own microtasks. */
+  const commit = async (id: number, sql: string, ...params: (string | number)[]) => {
+    conn.transaction(() => {
+      conn.prepare(sql).run(...params);
+      conn.changed('items', id);
+    });
+    await Promise.resolve();
+  };
+  conn.db.exec(`INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (2, '${lead}', 2, 'owner', 'running', 20)`);
+  const add = `INSERT INTO items (id, session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES (?, '${lead}', 2, ?, ?, ?, ?, 20, 20)`;
+  const revise = 'UPDATE items SET payload_json = ?, revision = revision + 1, updated_at = 21 WHERE id = ?';
+
+  await commit(8, add, 8, 'think', 8, 'reasoning', '{"text":"Hm"}');
+  await commit(9, add, 9, 'say', 9, 'assistant_message', '{"text":"Sh"}');
+  await commit(9, revise, '{"text":"Shipping."}', 9);
+  await commit(10, add, 10, 'tool', 10, 'tool_call', '{"callId":"c2","title":"Run tests","status":"in_progress"}');
+  await commit(10, revise, '{"callId":"c2","title":"Run tests","status":"completed"}', 10);
+  await commit(11, add, 11, 'ask', 11, 'question', '{"title":"Release?","state":"open","options":[{"id":"go","label":"Go"}]}');
+
+  const live = { turnId: 2, streaming: true, at: 20 };
+  expect(items()).toEqual([
+    [],
+    [{ kind: 'reasoning', id: 8, ordinal: 8, ...live, text: 'Hm' }],
+    [{ kind: 'assistant_message', id: 9, ordinal: 9, ...live, text: 'Sh' }],
+    [{ kind: 'assistant_message', id: 9, ordinal: 9, ...live, at: 21, text: 'Shipping.' }],
+    [{ kind: 'tool_call', id: 10, ordinal: 10, ...live, callId: 'c2', title: 'Run tests', toolKind: null, state: 'in_progress' }],
+    [{ kind: 'tool_call', id: 10, ordinal: 10, ...live, at: 21, callId: 'c2', title: 'Run tests', toolKind: null, state: 'completed' }],
+    [{ kind: 'question', id: 11, ordinal: 11, ...live, title: 'Release?', questionKind: 'choice', state: 'open', options: [{ id: 'go', label: 'Go' }], answer: null }],
+  ]);
+});
