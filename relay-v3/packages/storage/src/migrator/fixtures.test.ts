@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync }
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { isId } from '@relay-v3/contract';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrateV2ToV3 } from './index';
 import type { MigrationReport } from './report';
@@ -92,6 +93,19 @@ describe.skipIf(!existsSync(MANIFEST))('v2 → v3 migration of the real Relay an
     for (const store of stores) {
       expect(pragmaRows(store, 'integrity_check')).toEqual([{ integrity_check: 'ok' }]);
       expect(pragmaRows(store, 'foreign_key_check')).toEqual([]);
+    }
+  });
+
+  it('gives every migrated milestone and slice a canonical id, keeping each milestone\'s v2 code', () => {
+    for (const project of first.projects) {
+      const db = new DatabaseSync(join(root, 'first', 'projects', project.id, 'project.db'), { readOnly: true });
+      try {
+        const ids = db.prepare(`SELECT 'milestone' AS kind, id, code FROM milestones UNION ALL SELECT 'slice', id, NULL FROM slices`).all() as
+          { kind: 'milestone' | 'slice'; id: string; code: string | null }[];
+        expect(ids.filter((row) => !isId(row.kind, row.id) || (row.kind === 'milestone' && !row.code))).toEqual([]);
+      } finally {
+        db.close();
+      }
     }
   });
 

@@ -2,6 +2,7 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { isId } from '@relay-v3/contract';
 import { afterEach, describe, expect, it } from 'vitest';
 import { migrateV2ToV3 } from '../index';
 import { snapshot, writeV2Home } from './fixture';
@@ -24,6 +25,13 @@ function open(path: string): DatabaseSync {
 }
 
 const rows = (db: DatabaseSync, sql: string): unknown[] => db.prepare(sql).all().map((row) => ({ ...row }));
+
+/** Every milestone and slice id with its v2 milestone code, and every row that names one. */
+const ROADMAP_IDS = `SELECT 'milestone' AS kind, id, code FROM milestones UNION ALL
+  SELECT 'slice', s.id, m.code FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id ORDER BY kind, code, id`;
+const MILESTONE_LINKS = `SELECT 'release' AS kind, r.id, m.code FROM releases AS r JOIN milestones AS m ON m.id = r.milestone_id UNION ALL
+  SELECT 'investigation', i.id, m.code FROM investigations AS i JOIN milestones AS m ON m.id = i.milestone_id UNION ALL
+  SELECT 'decision', d.id, m.code FROM decisions AS d JOIN milestones AS m ON m.id = d.milestone_id ORDER BY kind`;
 
 /** The host's workflows as slug, step and ordered models: what the tier translation decides. */
 const WORKFLOW_SLOTS = `SELECT w.slug, w.kind, w.on_failure AS onFailure, s.step_name AS step, s.enabled,
@@ -79,15 +87,27 @@ describe('v2 → v3 migrator core', () => {
       { id: 'agy:Gemini · 5-hour limit', used_percent: 12 }, { id: 'claude:Weekly limit', used_percent: 60 },
     ]);
 
-    // One id per slice (the UUID once built, else the plan's hex id), linked by folder to its milestone and released.
-    expect(rows(project, 'SELECT id, milestone_id, slice_kind, state, release_id FROM slices ORDER BY milestone_id, position')).toEqual([
-      { id: '5dd9ae54-baa8-4e04-b8fa-b8c4316f2c49', milestone_id: 'M1', slice_kind: 'bugfix', state: 'released', release_id: 'rel-1' },
-      { id: '7b96e5ff9fc05f98', milestone_id: 'M1', slice_kind: 'feature', state: 'planned', release_id: null },
-      { id: '2e775a9d-82eb-41d8-8d56-a393fb6b9afa', milestone_id: 'M19', slice_kind: 'feature', state: 'completed', release_id: null },
+    // One canonical id per milestone (its v2 code kept) and slice (the UUID once built, else one derived from the plan's
+    // hex id), each slice linked by folder to its milestone and released; every milestone link joins by that id.
+    const ids = rows(project, ROADMAP_IDS) as { kind: 'milestone' | 'slice'; id: string; code: string }[];
+    expect(ids.every((row) => isId(row.kind, row.id))).toBe(true);
+    expect(ids.map((row) => row.code)).toEqual(['M1', 'M19', 'M1', 'M1', 'M19']);
+    expect(rows(project, MILESTONE_LINKS)).toEqual([
+      { kind: 'decision', id: 'M19/d1', code: 'M19' }, { kind: 'investigation', id: 'M19/i1', code: 'M19' }, { kind: 'release', id: 'rel-1', code: 'M1' },
+    ]);
+    const planned = ids.find((row) => row.kind === 'slice' && row.code === 'M1' && row.id !== '5dd9ae54-baa8-4e04-b8fa-b8c4316f2c49')?.id;
+    expect(rows(project, `SELECT s.id, m.code, s.slice_kind, s.state, s.release_id FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id
+      ORDER BY m.position, s.position`)).toEqual([
+      { id: '5dd9ae54-baa8-4e04-b8fa-b8c4316f2c49', code: 'M1', slice_kind: 'bugfix', state: 'released', release_id: 'rel-1' },
+      { id: planned, code: 'M1', slice_kind: 'feature', state: 'planned', release_id: null },
+      { id: '2e775a9d-82eb-41d8-8d56-a393fb6b9afa', code: 'M19', slice_kind: 'feature', state: 'completed', release_id: null },
     ]);
     expect(rows(project, 'SELECT slice_id, depends_on_id FROM slice_dependencies')).toEqual([
-      { slice_id: '7b96e5ff9fc05f98', depends_on_id: '5dd9ae54-baa8-4e04-b8fa-b8c4316f2c49' },
+      { slice_id: planned, depends_on_id: '5dd9ae54-baa8-4e04-b8fa-b8c4316f2c49' },
     ]);
+    expect(rows(project, 'SELECT DISTINCT slice_id FROM slice_checklist UNION SELECT DISTINCT slice_id FROM acceptance_checks ORDER BY 1'))
+      .toEqual([{ slice_id: '2e775a9d-82eb-41d8-8d56-a393fb6b9afa' }, { slice_id: '5dd9ae54-baa8-4e04-b8fa-b8c4316f2c49' }, { slice_id: planned }]
+        .sort((a, b) => String(a.slice_id).localeCompare(String(b.slice_id))));
 
     // Provenance, verdict and heartbeat backfilled (the verdict on the review attempt that succeeded only); each turn's
     // dispatch matched once by time.
@@ -141,7 +161,7 @@ describe('v2 → v3 migrator core', () => {
     project.close();
   });
 
-  it('migrates the same v2 home to the same workflows and counts every time', async () => {
+  it('migrates the same v2 home to the same workflows, counts and roadmap ids every time', async () => {
     const root = tempRoot();
     const v2 = writeV2Home(root);
 
@@ -160,6 +180,15 @@ describe('v2 → v3 migrator core', () => {
       }
     };
     expect(slotsOf('second')).toEqual(slotsOf('first'));
+    const idsOf = (dir: string): unknown[] => {
+      const db = open(join(root, dir, 'projects', 'p1', 'project.db'));
+      try {
+        return rows(db, ROADMAP_IDS);
+      } finally {
+        db.close();
+      }
+    };
+    expect(idsOf('second')).toEqual(idsOf('first'));
     await expect(migrateV2ToV3(v2, join(root, 'first'), NOW)).rejects.toThrow(/not empty/);
   });
 });

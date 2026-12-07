@@ -102,12 +102,12 @@ const TASK_DISPATCH = (column: string): string => `(SELECT d.id FROM v2.dispatch
 
 const RECORDS = `
   INSERT INTO investigations (id, milestone_id, n, question, mode, dispatch_id, agent, answer, short_answer, report_path, created_at, answered_at)
-    SELECT i.id, i.milestone, i.n, i.question, i.mode, ${TASK_DISPATCH('i.task_id')}, i.agent, i.answer, i.short_answer, i.report_path,
+    SELECT i.id, ms.id, i.n, i.question, i.mode, ${TASK_DISPATCH('i.task_id')}, i.agent, i.answer, i.short_answer, i.report_path,
       i.created_at, i.answered_at
-    FROM v2.investigations AS i JOIN main.milestones AS ms ON ms.id = i.milestone WHERE i.n >= 1 AND i.question <> '' ORDER BY i.created_at, i.id;
+    FROM v2.investigations AS i JOIN main.milestones AS ms ON ms.code = i.milestone WHERE i.n >= 1 AND i.question <> '' ORDER BY i.created_at, i.id;
   INSERT INTO decisions (id, milestone_id, n, sentence, reason, investigation_id, created_at)
-    SELECT d.id, d.milestone, d.n, d.sentence, d.reason, inv.id, d.created_at
-    FROM v2.decisions AS d JOIN main.milestones AS ms ON ms.id = d.milestone LEFT JOIN main.investigations AS inv ON inv.id = d.investigation_id
+    SELECT d.id, ms.id, d.n, d.sentence, d.reason, inv.id, d.created_at
+    FROM v2.decisions AS d JOIN main.milestones AS ms ON ms.code = d.milestone LEFT JOIN main.investigations AS inv ON inv.id = d.investigation_id
     WHERE d.n >= 1 AND d.sentence <> '' ORDER BY d.created_at, d.id;
   INSERT INTO proposals (id, kind, agent, session_id, payload_json, state, created_at, resolved_at)
     SELECT p.id, p.kind, p.agent, s.id, p.payload_json, p.state, p.created_at, p.resolved_at

@@ -1,7 +1,8 @@
 // A v2 project's roadmap (plan_milestones, plan_slices + slices, plan_specs, plan_tasks, plan_checks, releases) written
 // into v3's milestones, slices, slice_dependencies, slice_checklist, acceptance_checks and releases. Runs on the v3
 // connection with the v2 store attached as `v2`, inside the project's migration transaction.
-import { SLICE_KINDS } from '@relay-v3/contract';
+import { isId, SLICE_KINDS } from '@relay-v3/contract';
+import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { MigrationReport } from './report';
 
@@ -55,6 +56,17 @@ const SELECT_PLAN = `SELECT p.list_path, p.position, p.slice_id AS hex_id, p.spe
   FROM v2.plan_slices AS p LEFT JOIN v2.slices AS s ON s.spec_path = p.spec_path LEFT JOIN v2.plan_specs AS sp ON sp.path = p.spec_path
   ORDER BY p.list_path, p.position`;
 
+/**
+ * v3 ids are canonical lowercase UUIDs; v2 named milestones by code (`M27`) and unbuilt slices by a hex id. A canonical
+ * id is kept; any other is hashed with its kind into a UUID (version 8), so every re-run derives the same one.
+ */
+function canonicalId(kind: 'milestone' | 'slice', value: string): string {
+  if (isId(kind, value)) return value;
+  const hex = createHash('sha256').update(`relay-v2:${kind}:${value}`).digest('hex');
+  const variant = ((parseInt(hex[16] ?? '0', 16) & 0x3) | 0x8).toString(16);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
 /** Writes the roadmap; returns nothing, but leaves `temp.slice_map` for the rest of the project's migration. */
 export function migrateRoadmap(db: DatabaseSync, now: number, report: MigrationReport): void {
   db.exec(SLICE_MAP);
@@ -68,16 +80,22 @@ export function migrateRoadmap(db: DatabaseSync, now: number, report: MigrationR
   reportUnplannedSlices(db, report);
 }
 
-/** Every v2 milestone, its code as its id; the goal is the `- Purpose:` line of its roadmap section. */
-function migrateMilestones(db: DatabaseSync, now: number): Set<string> {
+/**
+ * Every v2 milestone under a canonical id, its v2 code kept as `code`; the goal is the `- Purpose:` line of its roadmap
+ * section. Returns each milestone's id by its code.
+ */
+function migrateMilestones(db: DatabaseSync, now: number): Map<string, string> {
   const rows = db.prepare('SELECT id, title, section, position FROM v2.plan_milestones ORDER BY position').all();
   const insert = db.prepare('INSERT INTO milestones (id, code, title, goal, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  const ids = new Map<string, string>();
   for (const row of rows) {
-    const id = String(row['id']);
+    const code = String(row['id']);
+    const id = canonicalId('milestone', code);
     const goal = PURPOSE.exec(String(row['section']))?.[1]?.trim() ?? '';
-    insert.run(id, id, String(row['title']) || id, goal, Number(row['position']), now, now);
+    insert.run(id, code, String(row['title']) || code, goal, Number(row['position']), now, now);
+    ids.set(code, id);
   }
-  return new Set(rows.map((row) => String(row['id'])));
+  return ids;
 }
 
 const milestoneOf = (slice: PlanSlice): string | undefined =>
@@ -89,17 +107,19 @@ const sliceKind = (front: string | null): string => {
 };
 
 /**
- * Writes one slice under one id: the v2 execution record's UUID when it was ever built, else the plan's hex id. A
+ * Writes one slice under one canonical id: the v2 execution record's UUID when it was ever built, else one derived from
+ * the plan's hex id. A
  * slice v2 merged is `completed` (or `released`, once its release is read); any other is `planned`.
  */
-function sliceWriter(db: DatabaseSync, milestones: ReadonlySet<string>, now: number, report: MigrationReport): (slice: PlanSlice) => void {
+function sliceWriter(db: DatabaseSync, milestones: ReadonlyMap<string, string>, now: number, report: MigrationReport): (slice: PlanSlice) => void {
   const seen = new Set<string>();
   const map = db.prepare('INSERT INTO temp.slice_map (spec_path, id, list_path, spec_file) VALUES (?, ?, ?, ?)');
   const insert = db.prepare(`INSERT INTO slices (id, milestone_id, title, position, slice_kind, state, created_at, updated_at, spec_markdown,
     lanes_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   return (slice) => {
-    const milestone = milestoneOf(slice);
-    if (milestone === undefined || !milestones.has(milestone)) {
+    const code = milestoneOf(slice);
+    const milestone = code === undefined ? undefined : milestones.get(code);
+    if (milestone === undefined) {
       report.anomalies.push(`slice ${slice.spec_path} is in no known milestone folder, skipped`);
       return;
     }
@@ -108,7 +128,7 @@ function sliceWriter(db: DatabaseSync, milestones: ReadonlySet<string>, now: num
       return;
     }
     seen.add(slice.spec_path);
-    const id = slice.uuid ?? slice.hex_id;
+    const id = canonicalId('slice', slice.uuid ?? slice.hex_id);
     map.run(slice.spec_path, id, slice.list_path, slice.spec_file);
     insert.run(id, milestone, slice.title || slice.spec_file, slice.position, sliceKind(slice.front), ...sliceState(slice, now));
   };
@@ -163,7 +183,7 @@ function migratePlanLists(db: DatabaseSync, report: MigrationReport): void {
  * Each v2 release of a known milestone, resumable by its own idempotency key; the slices it lists link to it, and a
  * released one's completed slices are `released`.
  */
-function migrateReleases(db: DatabaseSync, milestones: ReadonlySet<string>, now: number, report: MigrationReport): void {
+function migrateReleases(db: DatabaseSync, milestones: ReadonlyMap<string, string>, now: number, report: MigrationReport): void {
   const rows = db.prepare(`SELECT id, milestone, title, state, version, notes, runs, slices_json, commit_id, created_at, updated_at, released_at
     FROM v2.releases ORDER BY created_at, id`).all() as unknown as ReleaseRow[];
   const insert = db.prepare(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, version, notes, commit_id, data_json,
@@ -171,11 +191,12 @@ function migrateReleases(db: DatabaseSync, milestones: ReadonlySet<string>, now:
   const link = db.prepare(`UPDATE slices SET release_id = ?1, state = CASE WHEN ?2 AND state = 'completed' THEN 'released' ELSE state END,
     updated_at = max(updated_at, ?3) WHERE id IN (SELECT m.id FROM json_each(?4) AS j JOIN temp.slice_map AS m ON m.spec_path = j.value)`);
   for (const row of rows) {
-    if (!milestones.has(row.milestone)) {
+    const milestone = milestones.get(row.milestone);
+    if (milestone === undefined) {
       report.anomalies.push(`release ${row.id} of unknown milestone ${row.milestone} skipped`);
       continue;
     }
-    insert.run(row.id, row.milestone, `v2-release:${row.id}`, row.title, row.state, row.version, row.notes, row.commit_id,
+    insert.run(row.id, milestone, `v2-release:${row.id}`, row.title, row.state, row.version, row.notes, row.commit_id,
       JSON.stringify({ runs: row.runs }), row.created_at ?? now, row.updated_at ?? now, row.released_at);
     link.run(row.id, row.state === 'released' ? 1 : 0, row.released_at ?? 0, row.slices_json);
   }
