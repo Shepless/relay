@@ -16,7 +16,8 @@ import { fileRoute } from './http/files';
 import { handoverRoutes, recoverImports } from './http/handover';
 import { projectDataDir } from './http/layout';
 import { loadVapidKeys, pushRoutes, WebPush } from './http/push';
-import { json, router } from './http/router';
+import { router } from './http/router';
+import { spaFallback, spaRoutes } from './http/spa';
 import { uploadRoutes } from './http/uploads';
 import { guardedHandler, guardedUpgrade } from './index';
 import { PreviewManager } from './previews/manager';
@@ -36,6 +37,8 @@ const PREVIEW_SWEEP_MS = 60_000;
 const globalDbPath = process.env['RELAY_GLOBAL_DB'] ?? join(homedir(), '.relay-v3', 'global.db');
 const home = dirname(globalDbPath);
 const port = Number(process.env['PORT'] ?? 8080);
+/** The built web app, beside this bundle in `dist/`. */
+const webDir = process.env['RELAY_WEB_DIR'] || join(dirname(fileURLToPath(import.meta.url)), 'web');
 
 let opened;
 try {
@@ -145,8 +148,9 @@ const routes = router(
     }),
     ...pushRoutes(store, new WebPush(store, vapid), vapid.publicKey),
     '/preview/:id/*': previews.pathRoute,
+    ...spaRoutes(webDir),
   },
-  (_req, res) => json(res, 404, { error: 'Not found' }),
+  spaFallback(webDir),
 );
 
 const server = createServer(guardedHandler({ db: conn.db, auth, version: VERSION, serve: previews.serve(routes) }));

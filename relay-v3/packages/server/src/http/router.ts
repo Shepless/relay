@@ -66,25 +66,30 @@ export function router(handlers: RouteHandlers, fallback: Fallback) {
   };
 }
 
-type Fallback = (req: IncomingMessage, res: ServerResponse) => void;
+type Fallback = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>;
+
+/** Whether the route takes the method; a static file's GET takes HEAD too (its headers, no body). */
+const takes = (spec: Routes[Path], method = 'GET'): boolean => {
+  const methods = spec.methods as readonly string[];
+  return methods.includes(method) || (method === 'HEAD' && spec.kind === 'static' && methods.includes('GET'));
+};
 
 async function route(handlers: RouteHandlers, fallback: Fallback, req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://relay');
-  const method = (req.method ?? 'GET') as 'GET';
   let known = false;
   for (const { path, pattern } of COMPILED) {
     const match = pattern.exec(url.pathname);
     if (!match) continue;
     known = true;
     const spec = HTTP_ROUTES[path];
-    if (!(spec.methods as readonly string[]).includes(method)) continue;
+    if (!takes(spec, req.method)) continue;
     const handler = handlers[path] as ((...args: never[]) => Promise<unknown>) | undefined;
     if (!handler) return json(res, 404, { error: `${path} is not served yet` });
     const ctx = { req, res, id: decode(match.groups?.['id']), rest: decode(match.groups?.['rest']), query: url.searchParams };
     return serve(spec, handler as never, ctx);
   }
   if (known) return json(res, 405, { error: `${req.method} is not allowed here` });
-  fallback(req, res);
+  return fallback(req, res);
 }
 
 async function serve(route: Routes[Path], handler: JsonHandler<JsonPath> & RawHandler, ctx: RouteContext): Promise<void> {
