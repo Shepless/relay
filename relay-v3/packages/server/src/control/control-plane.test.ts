@@ -24,7 +24,7 @@ const sentTypes = (engines: ReturnType<typeof fakeEngines>) => engines.sent.map(
 const customTool = { command: 'opencode', args: ['acp'], env: {} };
 
 test('subscription RPCs add, edit, probe, refresh, carry on and remove any tool, pushing quota, workflows and carryOn to active engines only', async () => {
-  const tools = fakeTools({ run: vi.fn(async () => ({ code: 0, stdout: 'Current week (all models)\n 40% used\n' })) });
+  const tools = fakeTools({ run: vi.fn(async () => ({ code: 0, stdout: 'Gemini Models\tWeekly Limit Remaining\t60%\t2026-12-11T17:00:00Z\n' })) });
   const { store, engines, rpc } = plane(['p-a'], tools);
 
   await rpc['global.subscriptions.change']({ op: 'add', providerKey: 'agy', label: 'Antigravity' });
@@ -51,7 +51,7 @@ test('subscription RPCs add, edit, probe, refresh, carry on and remove any tool,
   // agy reads its usage with its own program; the generic tool reads none, and keeps what it had
   await rpc['global.subscriptions.change']({ op: 'carryOn', id: 'agy' });
   expect(tools.run).toHaveBeenCalledWith('agy', ['-p', '/usage'], expect.any(Number));
-  expect(store.subscriptions.get('agy')!.quotaWindows).toMatchObject([{ label: 'Current week (all models)', scope: null, usedPercent: 40 }]);
+  expect(store.subscriptions.get('agy')!.quotaWindows).toMatchObject([{ label: 'Gemini · Weekly limit', scope: 'Gemini', usedPercent: 40 }]);
   expect(engines.sent.map(([target, message]) => [target, serverToEngine.parse(message)])).toEqual([
     ['p-a', expect.objectContaining({ type: 'snapshot.quota' })],
     ['p-a', { type: 'quota.carryOn', subscriptionId: 'agy' }],

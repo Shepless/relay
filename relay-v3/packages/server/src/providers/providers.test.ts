@@ -6,6 +6,7 @@ import { afterAll, expect, test } from 'vitest';
 import { fakeTools, probeAnswer } from '../control/fixture';
 import { probeAcp } from './acp-probe';
 import { ProviderRegistry } from './registry';
+import { parseAntigravityUsage, parseClaudeUsage } from './usage-parsers';
 
 // A fake ACP tool: writes what it was started with to its first argument, then answers as its second says: `ok`,
 // `auth` (session/new needs sign-in) or `hang` (never answers). Stray log lines and its own requests come first.
@@ -108,7 +109,7 @@ test('the registry serves the built-in plugins, reading usage with no model call
 
   await expect(registry.get('claude').readUsage(subscription('claude', npx('@agentclientprotocol/claude-agent-acp')))).resolves.toEqual({
     supported: true, signedIn: true, windows: [
-      { id: 'current-session', label: 'Current session', scope: null, usedPercent: 7, resetsAt: null, status: 'Resets 3pm (Europe/London)' },
+      { id: 'current-session', label: 'Current session', scope: null, usedPercent: 7, resetsAt: expect.any(Number), status: 'Resets 3pm (Europe/London)' },
       { id: 'current-week-opus', label: 'Current week (Opus)', scope: 'Opus', usedPercent: 100, resetsAt: null, status: null },
     ],
   });
@@ -120,4 +121,38 @@ test('the registry serves the built-in plugins, reading usage with no model call
   await expect(registry.get('opencode').readUsage(custom)).resolves.toEqual({ supported: false, windows: [] });
   expect(registry.get('opencode').signInCommand(custom)).toBe('opencode');
   expect(registry.get('opencode').cliUpdateCommand).toBeUndefined();
+});
+
+test('Claude Code /usage is read in each shape it prints, with scope, percent used and the next reset as a moment', () => {
+  const now = Date.parse('2026-12-07T12:00:00Z');
+  const transcript = [
+    '**Current session** — **12%** · Resets 3pm (Europe/London)',
+    '**Weekly · all models** — **71%** · Resets Dec 11, 5:00 PM UTC',
+    '**Weekly · Fable** — **84%** · Resets Jan 2, 9:30 AM GMT+7',
+    'Current week (all models): 63% used · resets Nov 20 at 4:59pm (Europe/London)',
+    '',
+    'Current week (Opus)',
+    '███▌ 100% used',
+    'Resets Dec 8, 1am (America/New_York)',
+  ].join('\n');
+  expect(parseClaudeUsage(transcript, now)).toEqual([
+    { id: 'current-session', label: 'Current session', scope: null, usedPercent: 12, resetsAt: Date.parse('2026-12-07T15:00:00Z'), status: 'Resets 3pm (Europe/London)' },
+    { id: 'weekly-all-models', label: 'Weekly · all models', scope: null, usedPercent: 71, resetsAt: Date.parse('2026-12-11T17:00:00Z'), status: 'Resets Dec 11, 5:00 PM UTC' },
+    // a date that looks past is next year's
+    { id: 'weekly-fable', label: 'Weekly · Fable', scope: 'Fable', usedPercent: 84, resetsAt: Date.parse('2027-01-02T02:30:00Z'), status: 'Resets Jan 2, 9:30 AM GMT+7' },
+    { id: 'current-week-all-models', label: 'Current week (all models)', scope: null, usedPercent: 63, resetsAt: Date.parse('2027-11-20T16:59:00Z'), status: 'resets Nov 20 at 4:59pm (Europe/London)' },
+    { id: 'current-week-opus', label: 'Current week (Opus)', scope: 'Opus', usedPercent: 100, resetsAt: Date.parse('2026-12-08T06:00:00Z'), status: 'Resets Dec 8, 1am (America/New_York)' },
+  ]);
+});
+
+test('Antigravity /usage rows, tab- or space-aligned, give what is used from what remains, and an unset reset as none', () => {
+  const output = [
+    'Model Group       Limit                       Remaining   Resets',
+    'Gemini Models     Weekly Limit Remaining      95%         2026-12-11 17:00 UTC',
+    'Claude and GPT models\tFive Hour Limit Remaining\t40.5%\t1970-01-01 00:00 UTC',
+  ].join('\n');
+  expect(parseAntigravityUsage(output)).toEqual([
+    { id: 'gemini-weekly-limit', label: 'Gemini · Weekly limit', scope: 'Gemini', usedPercent: 5, resetsAt: Date.parse('2026-12-11T17:00:00Z'), status: null },
+    { id: 'claude-gpt-5-hour-limit', label: 'Claude & GPT · 5-hour limit', scope: 'Claude & GPT', usedPercent: 59.5, resetsAt: null, status: null },
+  ]);
 });

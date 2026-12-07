@@ -7,12 +7,20 @@ type Window = UsageReadResult['windows'][number];
 
 const PERCENT_USED = /(\d+(?:\.\d+)?)\s*%\s*used/i;
 const RESETS = /^resets?\b/i;
+/** `**Weekly · all models** — **71%** · Resets Dec 11, 5:00 PM UTC` */
+const BOLD_WINDOW = /^\*\*(.+?)\*\*\s*[—–-]\s*\*\*(\d+(?:\.\d+)?)%\*\*(?:\s*·\s*(resets?\b.*))?$/i;
+/** `Current week (all models): 63% used · resets Nov 20 at 4:59pm (Europe/London)` */
+const INLINE_WINDOW = /^(current [^:]+):\s*(\d+(?:\.\d+)?)%\s*used(?:\s*·\s*(resets?\b.*))?$/i;
+/** `Dec 11, 5:00 PM UTC`, `Nov 20 at 4:59pm (Europe/London)`, `3pm (Europe/London)`: an optional date, a time, a zone. */
+const RESET_TIME = /^(?:([a-z]{3})[a-z]*\.?\s+(\d{1,2})(?:,|\s+at)?\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(?([^()]+?)\)?$/i;
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const DAY_MS = 86_400_000;
 
 const slug = (text: string): string => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'usage';
 
-/** The models a heading such as `Current week (Opus)` limits; null for all models. */
+/** The models a heading limits, `Current week (Opus)` or `Weekly · Fable`; null for all models. */
 function scopeOf(heading: string): string | null {
-  const scope = /\(([^)]+)\)\s*$/.exec(heading)?.[1]?.trim() ?? null;
+  const scope = (/\(([^)]+)\)\s*$/.exec(heading) ?? /·\s*([^·]+)$/.exec(heading))?.[1]?.trim() ?? null;
   return scope === null || /^all\b/i.test(scope) ? null : scope;
 }
 
@@ -23,28 +31,119 @@ function freeId(base: string, windows: readonly Window[]): string {
   return id;
 }
 
+/** Minutes `zone` (`UTC`, `GMT+7`, `UTC-05:30` or an IANA name) is ahead of UTC at `at`; null when it is not a zone. */
+function zoneOffset(zone: string, at: number): number | null {
+  const fixed = /^(?:utc|gmt|z)(?:([+-])(\d{1,2})(?::?(\d{2}))?)?$/i.exec(zone.trim());
+  if (fixed) return fixed[1] === undefined ? 0 : (fixed[1] === '-' ? -1 : 1) * (Number(fixed[2]) * 60 + Number(fixed[3] ?? 0));
+  try {
+    const name = new Intl.DateTimeFormat('en-US', { timeZone: zone.trim(), timeZoneName: 'longOffset' }).formatToParts(at).find((part) => part.type === 'timeZoneName')?.value;
+    return name === undefined ? null : zoneOffset(name, at);
+  } catch {
+    return null; // not an IANA zone Node knows
+  }
+}
+
+/** The epoch ms of `hour:minute` in a zone `offset` minutes ahead of UTC, on `month`/`day` (else today), next after `now`. */
+function nextMoment(month: number | null, day: number, hour: number, minute: number, offset: number, now: number): number {
+  const local = new Date(now + offset * 60_000);
+  const year = local.getUTCFullYear();
+  const at = (inYear: number, dayShift = 0): number =>
+    Date.UTC(inYear, month ?? local.getUTCMonth(), (month === null ? local.getUTCDate() : day) + dayShift, hour, minute) - offset * 60_000;
+  if (month === null) return at(year) > now ? at(year) : at(year, 1);
+  // a reset is in the future: a date that looks past belongs to next year
+  return at(year) < now - DAY_MS ? at(year + 1) : at(year);
+}
+
+/**
+ * The moment a `Resets …` phrase names, in epoch ms: the next such moment after `now`, since Claude writes no year
+ * (and no date at all for a reset later today). Null when it names no zone, as a wall-clock time alone is no moment.
+ */
+function parseReset(phrase: string, now: number): number | null {
+  const match = RESET_TIME.exec(phrase.replace(RESETS, '').trim());
+  if (!match) return null;
+  const [, monthName, day, hour, minute = '0', half, zone] = match;
+  const offset = zoneOffset(zone!, now);
+  const month = monthName === undefined ? null : MONTHS.indexOf(monthName.toLowerCase());
+  if (offset === null || month === -1 || Number(hour) < 1 || Number(hour) > 12 || Number(minute) > 59) return null;
+  const hour24 = (Number(hour) % 12) + (half!.toLowerCase() === 'pm' ? 12 : 0);
+  const guess = nextMoment(month, Number(day), hour24, Number(minute), offset, now);
+  // the zone's offset at the reset itself, which a daylight-saving change between now and then moves
+  const offsetThen = zoneOffset(zone!, guess) ?? offset;
+  return offsetThen === offset ? guess : nextMoment(month, Number(day), hour24, Number(minute), offsetThen, now);
+}
+
+/** A one-line window, bold or `Current …:`, as its label, percent used and reset phrase; null for any other line. */
+function inlineWindow(line: string): [label: string, usedPercent: number, reset: string | null] | null {
+  const match = BOLD_WINDOW.exec(line) ?? INLINE_WINDOW.exec(line);
+  return match ? [match[1]!.replace(/\\(.)/g, '$1').trim(), Number(match[2]), match[3]?.trim() ?? null] : null;
+}
+
 /** A line that only draws the meter (`███▌`) or is blank says nothing of its own. */
 const isHeading = (line: string): boolean => /[A-Za-z]/.test(line) && !PERCENT_USED.test(line) && !RESETS.test(line);
 
 /**
- * The windows a `/usage` answer lists: each heading, then a `N% used` line, then an optional `Resets …` line. The
- * reset is kept as the window's status text: it is written for people (`Resets 3pm (Europe/London)`), not as a time.
+ * The windows Claude Code's `/usage` answer lists, in any of the shapes it has printed: one line each
+ * (`**Weekly · Fable** — **84%** · Resets …` or `Current week (Opus): 63% used · resets …`), or a heading, a `N% used`
+ * line and an optional `Resets …` line. The reset phrase is kept as the window's status and read as a time when it can be.
  */
-export function parseUsageText(text: string): Window[] {
+export function parseClaudeUsage(text: string, now: number): Window[] {
   const windows: Window[] = [];
+  const add = (label: string, usedPercent: number, reset: string | null): void => {
+    windows.push({ id: freeId(slug(label), windows), label, scope: scopeOf(label), usedPercent, resetsAt: reset === null ? null : parseReset(reset, now), status: reset });
+  };
   let heading: string | null = null;
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.replace(/[█▉▊▋▌▍▎▏░▒▓]/g, '').trim();
+    const inline = inlineWindow(line);
     const used = PERCENT_USED.exec(line);
     const last = windows.at(-1);
-    if (used && heading !== null) {
-      windows.push({ id: freeId(slug(heading), windows), label: heading, scope: scopeOf(heading), usedPercent: Number(used[1]), resetsAt: null, status: null });
+    if (inline) {
+      add(...inline);
+      heading = null;
+    } else if (used && heading !== null) {
+      add(heading, Number(used[1]), null);
       heading = null;
     } else if (RESETS.test(line) && last && last.status === null && heading === null) {
-      windows[windows.length - 1] = { ...last, status: line };
+      windows[windows.length - 1] = { ...last, resetsAt: parseReset(line, now), status: line };
     } else if (isHeading(line)) {
-      heading = line;
+      heading = line.replace(/\*\*/g, '').trim();
     }
+  }
+  return windows;
+}
+
+/** `Gemini Models` → `Gemini`, `Claude and GPT models` → `Claude & GPT`. */
+const groupScope = (group: string): string => group.replace(/\s+models?$/i, '').replace(/\s+and\s+/i, ' & ').trim();
+
+/** `Weekly Limit Remaining` → `Weekly limit`, `Five Hour Limit Remaining` → `5-hour limit`. */
+function agyLimitLabel(limit: string): string {
+  const plain = limit.replace(/\s*remaining$/i, '').trim().toLowerCase();
+  const named = plain.replace(/^five[\s-]hour\b/, '5-hour');
+  return named.charAt(0).toUpperCase() + named.slice(1);
+}
+
+/** `2026-12-11 17:00 UTC` or ISO → epoch ms; null when unreadable or at/before the epoch (Antigravity's "no reset set"). */
+function agyReset(text: string | undefined): number | null {
+  const iso = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\s*(?:z|utc)?$/i.exec(text?.trim() ?? '');
+  const at = iso ? Date.parse(`${iso[1]}T${iso[2]}Z`) : NaN;
+  return Number.isFinite(at) && at > 0 ? at : null;
+}
+
+/**
+ * The windows `agy -p /usage` prints: rows of model group, limit, percentage and reset, its columns split by tabs or
+ * aligned with two or more spaces. A `… Remaining` limit gives what is left, so what is used is the rest of 100.
+ */
+export function parseAntigravityUsage(text: string): Window[] {
+  const windows: Window[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const [group, limit, percent, reset] = line.trim().split(/\s*\t\s*|\s{2,}/).map((cell) => cell.trim());
+    const value = /^(\d+(?:\.\d+)?)%$/.exec(percent ?? '');
+    if (!value || !group || !limit) continue;
+    const scope = groupScope(group);
+    const label = `${scope} · ${agyLimitLabel(limit)}`;
+    const shown = Number(value[1]);
+    const usedPercent = /remaining$/i.test(limit) ? Math.max(0, Math.round((100 - shown) * 10) / 10) : shown;
+    windows.push({ id: freeId(slug(label), windows), label, scope, usedPercent, resetsAt: agyReset(reset), status: null });
   }
   return windows;
 }
