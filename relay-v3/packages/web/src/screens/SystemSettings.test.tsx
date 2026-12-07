@@ -1,0 +1,247 @@
+// @vitest-environment jsdom
+import { DEFAULT_VERSION, EMPTY_CAPABILITIES } from '@relay-v3/contract';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, expect, test, vi } from 'vitest';
+import { ThemePreference } from '../components/theme-preference';
+import { TransportProvider } from '../transport/react';
+import { RelaySocket } from '../transport/ws';
+import { TooltipProvider } from '../ui/tooltip';
+import { SystemSettings } from './SystemSettings';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+type Sent = { readonly type: string; readonly subId?: string; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown }; readonly view?: { readonly name: string } };
+
+const SETTINGS = {
+  theme: 'original', highlight: 'tint', notify: true, leadDefault: null, spillWatermarkPercent: 80,
+  notifyEvents: { questions: true, failures: true, usageLimit: true, releaseReady: true, milestoneReleased: true, sliceCompleted: false, updateAvailable: true, previewFailed: true, leadReplied: false },
+};
+
+const roots: Root[] = [];
+
+/**
+ * The screen on a socket over a fake wire: `calls` reads a call's inputs, `answer`/`fail` settle one of them (by
+ * default the latest; `nth` counts from the first), `show` pushes a view.
+ */
+function renderSettings() {
+  const sent: Sent[] = [];
+  let events: { opened(): void; message(text: string): void } | undefined;
+  const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
+    frames: { request: () => 1, cancel: () => undefined },
+    timer: () => () => undefined,
+  });
+  act(() => events?.opened());
+  localStorage.clear();
+  const preference = new ThemePreference({ root: document.documentElement, storage: localStorage, rpc: socket });
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  roots.push(root);
+  act(() =>
+    root.render(
+      <TransportProvider socket={socket}>
+        <TooltipProvider>
+          <SystemSettings themePreference={preference} />
+        </TooltipProvider>
+      </TransportProvider>,
+    ),
+  );
+  const say = (message: object) => act(async () => events?.message(JSON.stringify(message)));
+  const named = (name: string) => sent.filter((message) => message.call?.name === name);
+  const callId = (name: string, nth: number) => named(name).at(nth)?.callId;
+  return {
+    calls: (name: string) => named(name).map((message) => message.call?.input),
+    answer: (name: string, output: object, nth = -1) => say({ type: 'rpc.answer', callId: callId(name, nth), answer: { name, output } }),
+    fail: (name: string, message: string, nth = -1) => say({ type: 'rpc.error', callId: callId(name, nth), error: { code: 'failed', message } }),
+    show: (name: string, value: object) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === name)?.subId, rev: 1, view: { name, value } }),
+  };
+}
+
+const button = (text: string, scope: ParentNode = document) => {
+  const found = Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.trim() === text || each.getAttribute('aria-label') === text);
+  if (found === undefined) throw new Error(`no button ${text}`);
+  return found;
+};
+/** The checkbox its `<label>` names. */
+const checkbox = (text: string) => Array.from(document.querySelectorAll('label')).find((label) => label.textContent === text)?.querySelector<HTMLButtonElement>('[role="checkbox"]') as HTMLButtonElement;
+const click = (text: string, scope?: ParentNode) => act(() => button(text, scope).click());
+const radios = (group: string) => Array.from(document.querySelectorAll(`[role="radiogroup"][aria-label="${group}"] [role="radio"]`)).map((radio) => `${radio.textContent}${radio.getAttribute('aria-checked') === 'true' ? '*' : ''}`);
+const region = (title: string) => document.querySelector(`[role="region"][aria-label="${title}"]`);
+const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+
+const setValue = (input: HTMLInputElement, text: string) => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, text);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+};
+const alerts = (scope: Element | null) => Array.from(scope?.querySelectorAll('[role="alert"]') ?? []).map((alert) => alert.textContent);
+
+afterEach(() => {
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
+  document.body.innerHTML = '';
+  vi.unstubAllGlobals();
+  Reflect.deleteProperty(navigator, 'serviceWorker');
+});
+
+test('the three tabs show one group of panels at a time, and Highlight offers five colours with none chosen for a stored tint', async () => {
+  const screen = renderSettings();
+  await screen.answer('global.settings.get', { settings: SETTINGS });
+  expect(radios('Settings section')).toEqual(['General*', 'Notifications', 'Server']);
+  expect(radios('Highlight colour')).toEqual(['Indigo', 'Teal', 'Amber', 'Emerald', 'Rose']);
+  expect(radios('Surface tint')).toEqual(['Original*', 'Graphite', 'Midnight', 'Carbon']);
+  expect([region('Appearance'), region('Lead'), region('Notifications')].map(Boolean)).toEqual([true, true, false]);
+
+  // the unmatched group stays reachable by Tab on its first colour; the arrows start from its ends and wrap
+  const highlight = document.querySelector<HTMLElement>('[role="radiogroup"][aria-label="Highlight colour"]') as HTMLElement;
+  const tabbable = () => Array.from(highlight.querySelectorAll<HTMLElement>('[role="radio"]')).filter((radio) => radio.tabIndex === 0).map((radio) => radio.textContent);
+  expect(tabbable()).toEqual(['Indigo']);
+  const press = (key: string) => act(() => void highlight.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
+  press('ArrowLeft');
+  expect(radios('Highlight colour')).toContain('Rose*');
+  press('ArrowRight');
+  expect(radios('Highlight colour')).toContain('Indigo*');
+  expect(tabbable()).toEqual(['Indigo']);
+
+  click('Teal');
+  expect(radios('Highlight colour')).toContain('Teal*');
+  expect(screen.calls('global.settings.set')).toEqual([
+    { changes: { theme: 'original', highlight: 'rose' } },
+    { changes: { theme: 'original', highlight: 'indigo' } },
+    { changes: { theme: 'original', highlight: 'teal' } },
+  ]);
+
+  click('Notifications');
+  expect([region('Appearance'), region('Notifications'), region('Server')].map(Boolean)).toEqual([false, true, false]);
+  click('Server');
+  expect([region('Notifications'), region('Server')].map(Boolean)).toEqual([false, true]);
+});
+
+test('settings save what was chosen: Lead default, spill watermark, push and each event; each refused save puts back its own confirmed value', async () => {
+  const screen = renderSettings();
+  await screen.answer('global.settings.get', { settings: SETTINGS });
+  await screen.show('subscriptions', {
+    subscriptions: [{
+      id: 'work', label: 'Claude Work', providerKey: 'claude', launch: { command: 'claude', args: [], env: {} }, status: 'ready', lastError: null, lastProbedAt: null,
+      auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] }, capabilities: EMPTY_CAPABILITIES, options: [],
+      models: [{ id: 'opus', label: 'Opus' }], version: DEFAULT_VERSION, quotaWindows: [],
+    }],
+  });
+
+  const pill = button('Model and effort');
+  act(() => void pill.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  const menu = document.querySelector('[role="menu"]') as HTMLElement;
+  act(() => (menu.querySelector('[role="radiogroup"][aria-label="Effort"] [role="radio"]:last-child') as HTMLButtonElement).click());
+  expect(screen.calls('global.settings.set')).toEqual([]); // an effort without a model is not a route
+  click('Opus', menu);
+
+  const slider = document.querySelector<HTMLInputElement>('input[type="range"][aria-label="Spill watermark"]') as HTMLInputElement;
+  const percent = document.querySelector<HTMLInputElement>('input[aria-label="Spill watermark percent"]') as HTMLInputElement;
+  act(() => setValue(slider, '40'));
+  expect(percent.value).toBe('40'); // the field follows the drag; nothing is saved until it is let go
+  act(() => void slider.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowLeft', bubbles: true })));
+  act(() => setValue(percent, '150'));
+  act(() => void percent.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  expect(percent.value).toBe('100');
+
+  // the 40 is confirmed; the 100 and the earlier Lead default are refused, each rolling back and saying so on its own row
+  await screen.answer('global.settings.set', { ok: true }, 1);
+  await screen.fail('global.settings.set', 'too high', 2);
+  await screen.fail('global.settings.set', 'no runner', 0);
+  expect(percent.value).toBe('40');
+  expect(alerts(region('Lead'))).toEqual(['Not saved: no runner', 'Not saved: too high']);
+
+  click('Notifications');
+  act(() => checkbox('Slice completed').click());
+  click('Push notifications');
+  expect(screen.calls('global.settings.set').slice(3)).toEqual([
+    { changes: { notifyEvents: { ...SETTINGS.notifyEvents, sliceCompleted: true } } },
+    { changes: { notify: false } },
+  ]);
+  expect(screen.calls('global.settings.set').slice(0, 3)).toEqual([
+    { changes: { leadDefault: { runner: 'work', model: 'opus', effort: 'medium' } } },
+    { changes: { spillWatermarkPercent: 40 } },
+    { changes: { spillWatermarkPercent: 100 } },
+  ]);
+  expect(checkbox('Questions for you').disabled).toBe(true); // push off: the events wait
+
+  await screen.fail('global.settings.set', 'disk full');
+  expect(button('Push notifications').getAttribute('aria-checked')).toBe('true');
+  expect(alerts(region('Notifications'))).toEqual(['Not saved: disk full']);
+});
+
+/** A browser that can take push messages: its permission answer, its subscription, and the server's push routes. */
+function stubPush(permission: NotificationPermission) {
+  const subscription = { endpoint: 'https://push.example/abc', toJSON: () => ({ endpoint: 'https://push.example/abc', keys: { p256dh: 'p', auth: 'a' } }), unsubscribe: vi.fn(async () => true) };
+  let current: typeof subscription | null = null;
+  const pushManager = { getSubscription: async () => current, subscribe: vi.fn(async () => (current = subscription)) };
+  Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { getRegistration: async () => ({ pushManager }) } });
+  vi.stubGlobal('PushManager', class {});
+  vi.stubGlobal('Notification', { permission: 'default', requestPermission: async () => permission });
+  const fetched: [string, unknown][] = [];
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    fetched.push([url, init.body === undefined ? undefined : JSON.parse(String(init.body))]);
+    return new Response(JSON.stringify(url.endsWith('/key') ? { publicKey: 'AQID' } : { ok: true }));
+  });
+  return { fetched, pushManager, subscription };
+}
+
+const pushBadge = () => region('Notifications')?.querySelector('[data-slot="badge"]')?.textContent;
+
+test('this browser subscribes to push with the server key and unsubscribes; a dismissed prompt can be asked again, a denied one is blocked', async () => {
+  const push = stubPush('default');
+  const screen = renderSettings();
+  await screen.answer('global.settings.get', { settings: SETTINGS });
+  click('Notifications');
+  await act(async () => undefined);
+  expect(pushBadge()).toBe('Not subscribed');
+
+  await act(async () => button('Subscribe').click());
+  expect(pushBadge()).toBe('Not subscribed'); // dismissed: Subscribe stays
+  vi.stubGlobal('Notification', { permission: 'default', requestPermission: async () => 'granted' });
+  await act(async () => button('Subscribe').click());
+  expect(pushBadge()).toBe('Subscribed');
+  expect(push.pushManager.subscribe).toHaveBeenCalledWith({ userVisibleOnly: true, applicationServerKey: new Uint8Array([1, 2, 3]) });
+  await act(async () => button('Unsubscribe').click());
+  expect(pushBadge()).toBe('Not subscribed');
+  expect(push.subscription.unsubscribe).toHaveBeenCalled();
+  expect(push.fetched).toEqual([
+    ['/api/push/key', undefined],
+    ['/api/push/subscribe', { endpoint: 'https://push.example/abc', keys: { p256dh: 'p', auth: 'a' } }],
+    ['/api/push/unsubscribe', { endpoint: 'https://push.example/abc' }],
+  ]);
+
+  vi.stubGlobal('Notification', { permission: 'default', requestPermission: async () => 'denied' });
+  await act(async () => button('Subscribe').click());
+  expect(pushBadge()).toBe('Blocked in browser');
+});
+
+test('the Server tab shows status, takes a backup at once, and asks before an update, a Docker prune or a restart', async () => {
+  const screen = renderSettings();
+  click('Server');
+  await screen.answer('global.server.status', { version: '3.0.1', uptimeMs: 90_000_000, updateAvailable: '3.1.0', diskFreeBytes: 42_000_000_000 });
+  expect(Array.from(document.querySelectorAll('dd')).map((cell) => cell.textContent)).toEqual(['3.0.1', '1d 1h', '42.0 GB']);
+  expect(region('Server')?.textContent).toContain('Update available · 3.1.0');
+
+  click('Take backup');
+  expect(screen.calls('global.server.act')).toEqual([{ action: 'backup' }]);
+  await screen.answer('global.server.act', { ok: true });
+  expect(document.querySelector('[role="status"]')?.textContent).toBe('Backup taken');
+
+  click('Apply update');
+  expect(dialog()?.textContent).toContain('A failed health check rolls it back');
+  click('Cancel', dialog() as HTMLElement);
+  expect(dialog()).toBeNull();
+  expect(screen.calls('global.server.act')).toHaveLength(1);
+
+  click('Apply update');
+  click('Apply update', dialog() as HTMLElement);
+  await screen.answer('global.server.act', { ok: true });
+  click('Prune Docker');
+  click('Prune', dialog() as HTMLElement);
+  await screen.answer('global.server.act', { ok: true });
+  expect(document.querySelector('[role="status"]')?.textContent).toBe('Docker pruned');
+
+  click('Restart server');
+  click('Restart server', dialog() as HTMLElement);
+  expect(screen.calls('global.server.act')).toEqual([{ action: 'backup' }, { action: 'update' }, { action: 'dockerPrune' }, { action: 'restart' }]);
+  await screen.fail('global.server.act', 'updater offline');
+  expect(region('Server')?.querySelector('[role="alert"]')?.textContent).toBe('Restart failed: updater offline');
+});

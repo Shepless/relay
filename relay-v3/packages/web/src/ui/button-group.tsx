@@ -23,7 +23,7 @@ const STEP: Readonly<Record<string, number>> = { ArrowRight: 1, ArrowDown: 1, Ar
 /**
  * shadcn/ui's ButtonGroup as a single choice: joined kit `Button`s sharing their inner borders, only the outer ends
  * rounded. The chosen one is filled with the theme highlight (`primary`); the arrow keys move the choice, and only
- * the chosen one is in the tab order.
+ * the chosen one (the first, while none is) is in the tab order.
  */
 export function ButtonGroup<T extends string>({ label, options, value, onChange, size = 'sm', className }: ButtonGroupProps<T>) {
   const move = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -31,15 +31,18 @@ export function ButtonGroup<T extends string>({ label, options, value, onChange,
     if (step === undefined || options.length === 0) return;
     event.preventDefault();
     const at = options.findIndex((option) => option.value === value);
-    const next = (at + step + options.length) % options.length;
+    // from no choice, the arrows start at the end they point from
+    const next = at === -1 ? (step > 0 ? 0 : options.length - 1) : (at + step + options.length) % options.length;
     const option = options[next];
     if (option === undefined) return;
     onChange(option.value);
     (event.currentTarget.children[next] as HTMLElement | undefined)?.focus();
   };
+  // with no choice made, the first option keeps the group in the tab order
+  const focusable = Math.max(0, options.findIndex((option) => option.value === value));
   return (
     <div role="radiogroup" aria-label={label} data-slot="button-group" onKeyDown={move} className={cn('flex w-fit items-stretch', className)}>
-      {options.map((option) => {
+      {options.map((option, index) => {
         const chosen = option.value === value;
         return (
           <Button
@@ -47,7 +50,7 @@ export function ButtonGroup<T extends string>({ label, options, value, onChange,
             type="button"
             role="radio"
             aria-checked={chosen}
-            tabIndex={chosen ? 0 : -1}
+            tabIndex={index === focusable ? 0 : -1}
             variant={chosen ? 'default' : 'outline'}
             size={size}
             onClick={() => onChange(option.value)}

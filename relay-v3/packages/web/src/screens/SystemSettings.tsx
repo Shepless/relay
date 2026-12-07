@@ -1,0 +1,400 @@
+import { EFFORTS, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { CircleCheck } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { DEFAULT_ROUTE, useProviders } from '../components/lead-chat-state';
+import { ModelPicker, type LeadRoute } from '../components/ModelPicker';
+import { SettingRow, ThemeControls } from '../components/ThemeControls';
+import type { ThemePreference } from '../components/theme-preference';
+import { optimistic } from '../transport/rpc';
+import { useTransport } from '../transport/react';
+import { Badge } from '../ui/badge';
+import { Button } from '../ui/button';
+import { ButtonGroup } from '../ui/button-group';
+import { Card } from '../ui/card';
+import { Checkbox } from '../ui/checkbox';
+import { cn } from '../ui/cn';
+import { Input } from '../ui/input';
+import { Modal } from '../ui/modal';
+import { Slider } from '../ui/slider';
+import { Switch } from '../ui/switch';
+
+type Settings = RpcOutput<'global.settings.get'>['settings'];
+type Changes = RpcInput<'global.settings.set'>['changes'];
+type ServerStatus = RpcOutput<'global.server.status'>;
+type ServerAction = RpcInput<'global.server.act'>['action'];
+type EventKey = keyof NonNullable<Settings['notifyEvents']>;
+type Tab = 'general' | 'notifications' | 'server';
+
+const TABS: readonly { readonly value: Tab; readonly label: string }[] = [{ value: 'general', label: 'General' }, { value: 'notifications', label: 'Notifications' }, { value: 'server', label: 'Server' }];
+/** Every event in `notifyEvents`, in its order; the `Record` keeps the list complete. */
+const EVENT_LABELS: Readonly<Record<EventKey, string>> = {
+  questions: 'Questions for you', failures: 'Failures', usageLimit: 'Usage limit reached', releaseReady: 'Release ready', milestoneReleased: 'Milestone released',
+  sliceCompleted: 'Slice completed', updateAvailable: 'Update available', previewFailed: 'Preview failed', leadReplied: 'Lead replied',
+};
+/** The actions that ask first: what the dialog says and the button that goes ahead. */
+const CONFIRM: Readonly<Record<Exclude<ServerAction, 'backup'>, { readonly title: string; readonly body: string; readonly go: string; readonly destructive: boolean }>> = {
+  update: { title: 'Apply update?', body: 'Relay takes a backup, installs the update and restarts. A failed health check rolls it back.', go: 'Apply update', destructive: false },
+  dockerPrune: { title: 'Prune Docker?', body: 'Stopped containers, unused images and build cache are removed to free disk.', go: 'Prune', destructive: false },
+  restart: { title: 'Restart server?', body: 'Relay goes offline for a moment; running work resumes after the restart.', go: 'Restart server', destructive: true },
+};
+/** What each action says once the server took it, and what it is called when it failed. */
+const OUTCOME: Readonly<Record<ServerAction, { readonly done: string; readonly name: string }>> = {
+  backup: { done: 'Backup taken', name: 'Backup' }, dockerPrune: { done: 'Docker pruned', name: 'Prune' }, restart: { done: 'Restarting…', name: 'Restart' }, update: { done: 'Updating…', name: 'Update' },
+};
+
+const messageOf = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
+const clampPercent = (value: number): number => Math.min(100, Math.max(1, Math.round(Number.isFinite(value) ? value : 1)));
+
+/** Relay's host-wide settings in three tabs: General (theme, Lead), Notifications (push, events) and Server (status, updates, upkeep). */
+export function SystemSettings({ themePreference }: { readonly themePreference: ThemePreference }) {
+  const [tab, setTab] = useState<Tab>('general');
+  const settings = useSettings();
+  return (
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-3 py-4 md:p-6">
+      <h1 className="sr-only">System settings</h1>
+      <ButtonGroup label="Settings section" options={TABS} value={tab} onChange={setTab} size="lg" />
+      {settings.loadError !== null && <p role="alert" className="text-sm text-destructive">Settings could not be read: {settings.loadError}</p>}
+      {tab === 'general' && <General themePreference={themePreference} settings={settings} />}
+      {tab === 'notifications' && <Notifications settings={settings} />}
+      {tab === 'server' && <Server />}
+    </div>
+  );
+}
+
+/** A card of rows. A section that is its tab's only one keeps its title for screen readers alone: the tab already says it. */
+function Section({ title, titled = true, children }: { readonly title: string; readonly titled?: boolean; readonly children: ReactNode }) {
+  return (
+    <Card role="region" aria-label={title} className={cn('gap-0 overflow-hidden py-0', !titled && '[&>:nth-child(2)]:border-t-0')}>
+      <h2 className={titled ? 'px-3.5 py-3.5 text-sm font-semibold sm:px-5' : 'sr-only'}>{title}</h2>
+      {children}
+    </Card>
+  );
+}
+
+/** A grey bar where a control will be once its value is read. */
+const Skeleton = () => <div className="h-6 w-32 animate-pulse rounded bg-muted" />;
+
+interface SettingsState {
+  readonly settings: Settings | null;
+  readonly loadError: string | null;
+  /** Each field whose last save failed, and why; its row says so. */
+  readonly failures: Readonly<Partial<Record<keyof Changes, string | undefined>>>;
+  readonly save: (changes: Changes) => void;
+}
+
+/**
+ * Relay's settings, read once; a save shows at once. Each field keeps its own count of saves: only its latest save
+ * may roll it back or report a failure, and a rollback restores what the server last confirmed for that field.
+ */
+function useSettings(): SettingsState {
+  const socket = useTransport();
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [failures, setFailures] = useState<SettingsState['failures']>({});
+  /** What the server is known to hold: its answer to `get`, then each field's newest confirmed save. */
+  const confirmed = useRef<Settings | null>(null);
+  const chosenSeq = useRef<Partial<Record<keyof Changes, number>>>({});
+  const confirmedSeq = useRef<Partial<Record<keyof Changes, number>>>({});
+  useEffect(() => {
+    let live = true;
+    const loaded = (answer: Settings) => live && setSettings((confirmed.current = answer));
+    socket.call('global.settings.get', {}).then((answer) => loaded(answer.settings), (error: unknown) => live && setLoadError(messageOf(error)));
+    return () => void (live = false);
+  }, [socket]);
+  const save = useCallback(
+    (changes: Changes) => {
+      const field = Object.keys(changes)[0] as keyof Changes;
+      const seq = (chosenSeq.current[field] ?? 0) + 1;
+      chosenSeq.current[field] = seq;
+      const latest = () => chosenSeq.current[field] === seq;
+      setFailures((current) => ({ ...current, [field]: undefined }));
+      optimistic({
+        apply: () => setSettings((current) => current && { ...current, ...changes }),
+        rollback: () => latest() && setSettings((current) => current && confirmed.current && { ...current, [field]: confirmed.current[field] }),
+        commit: () => socket.call('global.settings.set', { changes }),
+      }).then(() => {
+        if (seq <= (confirmedSeq.current[field] ?? 0) || confirmed.current === null) return;
+        [confirmedSeq.current[field], confirmed.current] = [seq, { ...confirmed.current, ...changes }];
+      }, (error: unknown) => latest() && setFailures((current) => ({ ...current, [field]: `Not saved: ${messageOf(error)}` })));
+    },
+    [socket],
+  );
+  return { settings, loadError, failures, save };
+}
+
+const errorFor = (state: SettingsState, field: keyof Changes) => state.failures[field] ?? null;
+
+function General({ themePreference, settings: state }: { readonly themePreference: ThemePreference; readonly settings: SettingsState }) {
+  const socket = useTransport();
+  const { providers, onOpenChange } = useProviders(socket);
+  const slot = state.settings?.leadDefault;
+  const route: LeadRoute = slot == null ? DEFAULT_ROUTE : { runner: slot.runner, model: slot.model, effort: slot.effort ?? DEFAULT_ROUTE.effort };
+  const chooseLead = (next: LeadRoute) => {
+    // an effort picked before any model is not a route yet: nothing is saved until a model is chosen
+    if (next.runner === '' || next.model === '') return;
+    const effort = EFFORTS.find((each) => each === next.effort);
+    state.save({ leadDefault: { runner: next.runner, model: next.model, ...(effort === undefined ? {} : { effort }) } });
+  };
+  const watermark = state.settings?.spillWatermarkPercent;
+  return (
+    <>
+      <Section title="Appearance">
+        <ThemeControls preference={themePreference} />
+      </Section>
+      <Section title="Lead">
+        <SettingRow label="Default model" error={errorFor(state, 'leadDefault')}>
+          {state.settings === null ? <Skeleton /> : <ModelPicker providers={providers} route={route} onChange={chooseLead} onOpenChange={onOpenChange} />}
+        </SettingRow>
+        <SettingRow label="Spill watermark" hint="Usage percent at which work moves to another subscription" error={errorFor(state, 'spillWatermarkPercent')}>
+          {watermark === undefined ? <Skeleton /> : <Watermark saved={watermark} onCommit={(percent) => state.save({ spillWatermarkPercent: percent })} />}
+        </SettingRow>
+      </Section>
+    </>
+  );
+}
+
+/** A slider and a percent field kept in step; the value is saved when the owner lets go, leaves the field or presses Enter. */
+function Watermark({ saved, onCommit }: { readonly saved: number; readonly onCommit: (percent: number) => void }) {
+  const [draft, setDraft] = useState(saved);
+  const [shown, setShown] = useState(saved);
+  // a save or its rollback moves the field too, without remounting it (which would take its focus)
+  if (shown !== saved) {
+    setShown(saved);
+    setDraft(saved);
+  }
+  const commit = () => {
+    const percent = clampPercent(draft);
+    setDraft(percent);
+    if (percent !== saved) onCommit(percent);
+  };
+  return (
+    <div className="flex w-full items-center gap-3 sm:w-64">
+      <Slider aria-label="Spill watermark" min={1} max={100} value={draft} onValueChange={setDraft} onPointerUp={commit} onKeyUp={commit} onBlur={commit} />
+      <div className="flex shrink-0 items-center gap-1">
+        <Input
+          aria-label="Spill watermark percent"
+          inputMode="numeric"
+          className="h-8 w-16 text-right font-mono tabular-nums"
+          value={String(draft)}
+          onChange={(event) => setDraft(Number(event.currentTarget.value.replace(/\D/g, '')))}
+          onBlur={commit}
+          onKeyDown={(event) => event.key === 'Enter' && commit()}
+        />
+        <span className="text-sm text-muted-foreground">%</span>
+      </div>
+    </div>
+  );
+}
+
+function Notifications({ settings: state }: { readonly settings: SettingsState }) {
+  const notify = state.settings?.notify ?? false;
+  const events = state.settings?.notifyEvents ?? {};
+  const eventsError = errorFor(state, 'notifyEvents');
+  return (
+    <Section title="Notifications" titled={false}>
+      <SettingRow label="Push notifications" error={errorFor(state, 'notify')}>
+        {state.settings === null ? <Skeleton /> : <Switch aria-label="Push notifications" checked={notify} onCheckedChange={(on) => state.save({ notify: on })} />}
+      </SettingRow>
+      <SettingRow label="This browser">
+        <BrowserPush />
+      </SettingRow>
+      <div className={cn('grid gap-x-4 gap-y-3 border-t px-3.5 py-3 sm:grid-cols-2 sm:px-5', !notify && 'opacity-50')}>
+        {(Object.entries(EVENT_LABELS) as [EventKey, string][]).map(([key, label]) => (
+          <label key={key} className="flex items-center gap-2 text-sm">
+            <Checkbox disabled={!notify} checked={events[key] ?? false} onCheckedChange={(on) => state.save({ notifyEvents: { ...events, [key]: on } })} />
+            {label}
+          </label>
+        ))}
+        {eventsError !== null && <p role="alert" className="text-sm text-destructive sm:col-span-2">{eventsError}</p>}
+      </div>
+    </Section>
+  );
+}
+
+type PushState = { readonly kind: 'checking' | 'unavailable' | 'blocked' | 'off' } | { readonly kind: 'on'; readonly subscription: PushSubscription };
+
+/** One of the server's `/api/push/*` routes: a GET without a body, else a JSON POST. */
+async function pushApi<T>(path: string, body?: object): Promise<T> {
+  const response = await fetch(`/api/push/${path}`, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  if (!response.ok) throw new Error((await response.text()) || response.statusText);
+  return (await response.json()) as T;
+}
+
+/** The VAPID key the server sends (base64url) as the bytes `pushManager.subscribe` takes. */
+const keyBytes = (base64url: string): Uint8Array<ArrayBuffer> =>
+  Uint8Array.from(atob(base64url.replace(/-/g, '+').replace(/_/g, '/')), (char) => char.charCodeAt(0));
+
+/** The page's service worker registration, or null where this browser cannot take push messages. */
+async function pushRegistration(): Promise<ServiceWorkerRegistration | null> {
+  if (!('serviceWorker' in navigator) || typeof PushManager === 'undefined' || typeof Notification === 'undefined') return null;
+  return (await navigator.serviceWorker.getRegistration()) ?? null;
+}
+
+/** This browser's Web Push subscription: its badge, Subscribe or Unsubscribe, and Send test while subscribed. */
+function BrowserPush() {
+  const [state, setState] = useState<PushState>({ kind: 'checking' });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      const registration = await pushRegistration();
+      const subscription = await registration?.pushManager.getSubscription();
+      const next: PushState = registration === null ? { kind: 'unavailable' } : Notification.permission === 'denied' ? { kind: 'blocked' } : subscription ? { kind: 'on', subscription } : { kind: 'off' };
+      if (live) setState(next);
+    })().catch((failure: unknown) => {
+      if (!live) return;
+      setState({ kind: 'unavailable' });
+      setError(messageOf(failure));
+    });
+    return () => void (live = false);
+  }, []);
+  const run = (work: () => Promise<PushState | null>) => {
+    setBusy(true);
+    setError(null);
+    work()
+      .then((next) => next !== null && setState(next), (failure: unknown) => setError(messageOf(failure)))
+      .finally(() => setBusy(false));
+  };
+  const subscribe = () =>
+    run(async () => {
+      const registration = await pushRegistration();
+      if (registration === null) return { kind: 'unavailable' };
+      const permission = await Notification.requestPermission();
+      // a dismissed prompt ('default') leaves Subscribe offered, so the owner can ask again
+      if (permission !== 'granted') return { kind: permission === 'denied' ? 'blocked' : 'off' };
+      const { publicKey } = await pushApi<{ publicKey: string }>('key');
+      const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) });
+      const { endpoint, keys } = subscription.toJSON();
+      try {
+        await pushApi('subscribe', { endpoint, keys });
+      } catch (failure) {
+        // the server never saved it: drop the browser's too, so a reload does not show "Subscribed" for nothing
+        await subscription.unsubscribe().catch(() => undefined);
+        throw failure;
+      }
+      return { kind: 'on', subscription };
+    });
+  const unsubscribe = (subscription: PushSubscription) =>
+    run(async () => {
+      await pushApi('unsubscribe', { endpoint: subscription.endpoint });
+      await subscription.unsubscribe();
+      return { kind: 'off' };
+    });
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {state.kind === 'checking' && <Skeleton />}
+      {state.kind === 'unavailable' && <Badge variant="outline">Not available in this browser</Badge>}
+      {state.kind === 'blocked' && <Badge variant="warning">Blocked in browser</Badge>}
+      {state.kind === 'off' && (
+        <>
+          <Badge variant="outline">Not subscribed</Badge>
+          <Button size="sm" disabled={busy} onClick={subscribe}>Subscribe</Button>
+        </>
+      )}
+      {state.kind === 'on' && (
+        <>
+          <Badge variant="success">Subscribed</Badge>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => unsubscribe(state.subscription)}>Unsubscribe</Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => run(() => pushApi('test', {}).then(() => null))}>Send test</Button>
+        </>
+      )}
+      {error !== null && (
+        <p role="alert" className="basis-full text-sm text-destructive">{error}</p>
+      )}
+    </div>
+  );
+}
+
+function uptime(ms: number): string {
+  const [days, hours, minutes] = [Math.floor(ms / 86_400_000), Math.floor(ms / 3_600_000) % 24, Math.floor(ms / 60_000) % 60];
+  return days > 0 ? `${days}d ${hours}h` : hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
+}
+
+/** The server's version, uptime and free disk, its update, and upkeep through `relay-updater`; risky actions ask first. */
+function Server() {
+  const socket = useTransport();
+  const [status, setStatus] = useState<ServerStatus | 'loading' | 'unreachable'>('loading');
+  const [confirming, setConfirming] = useState<keyof typeof CONFIRM | null>(null);
+  const [busy, setBusy] = useState<ServerAction | null>(null);
+  const [outcome, setOutcome] = useState<{ readonly ok: boolean; readonly text: string } | null>(null);
+  useEffect(() => {
+    let live = true;
+    socket.call('global.server.status', {}).then((answer) => live && setStatus(answer), () => live && setStatus('unreachable'));
+    return () => void (live = false);
+  }, [socket]);
+  const act = (action: ServerAction) => {
+    setConfirming(null);
+    setBusy(action);
+    setOutcome(null);
+    socket
+      .call('global.server.act', { action })
+      .then(
+        () => setOutcome({ ok: true, text: OUTCOME[action].done }),
+        (error: unknown) => setOutcome({ ok: false, text: `${OUTCOME[action].name} failed: ${messageOf(error)}` }),
+      )
+      .finally(() => setBusy(null));
+  };
+  const known = typeof status === 'object' ? status : null;
+  const idle = known !== null && busy === null;
+  return (
+    <Section title="Server" titled={false}>
+      <StatusStrip status={status} />
+      {known !== null && <UpdateRow version={known.updateAvailable} disabled={!idle} onApply={() => setConfirming('update')} />}
+      <div className="flex flex-wrap gap-2 border-t px-3.5 py-3 sm:px-5">
+        <Button size="sm" variant="outline" disabled={!idle} onClick={() => act('backup')}>{busy === 'backup' ? 'Taking backup…' : 'Take backup'}</Button>
+        <Button size="sm" variant="outline" disabled={!idle} onClick={() => setConfirming('dockerPrune')}>Prune Docker</Button>
+        <Button size="sm" variant="destructive" disabled={!idle} onClick={() => setConfirming('restart')}>Restart server</Button>
+        {outcome !== null && (
+          <p role={outcome.ok ? 'status' : 'alert'} aria-live="polite" className={cn('basis-full text-sm', outcome.ok ? 'text-muted-foreground' : 'text-destructive')}>
+            {outcome.text}
+          </p>
+        )}
+      </div>
+      <Confirm action={confirming} onCancel={() => setConfirming(null)} onConfirm={act} />
+    </Section>
+  );
+}
+
+/** Version, uptime and free disk in three equal cells; a grey bar while asked, a dash when the server could not say. */
+function StatusStrip({ status }: { readonly status: ServerStatus | 'loading' | 'unreachable' }) {
+  const known = typeof status === 'object' ? status : null;
+  const cells = [['Version', known?.version], ['Uptime', known && uptime(known.uptimeMs)], ['Free disk', known && `${(known.diskFreeBytes / 1e9).toFixed(1)} GB`]];
+  return (
+    <dl className="grid grid-cols-3 border-t">
+      {cells.map(([label, value]) => (
+        <div key={label} className="min-w-0 border-l px-3.5 py-3 first:border-l-0 sm:px-5">
+          <dt className="text-xs text-muted-foreground">{label}</dt>
+          <dd className="truncate font-mono text-sm tabular-nums">{status === 'loading' ? <Skeleton /> : (value ?? '—')}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function UpdateRow({ version, disabled, onApply }: { readonly version: string | null; readonly disabled: boolean; readonly onApply: () => void }) {
+  return version === null ? (
+    <p className="flex items-center gap-2 border-t px-3.5 py-3 text-sm sm:px-5">
+      <CircleCheck className="size-4 text-success" aria-hidden /> Up to date
+    </p>
+  ) : (
+    <div className="flex flex-wrap items-center gap-3 border-t bg-primary/8 px-3.5 py-3 shadow-[inset_2px_0_0_var(--primary)] sm:px-5">
+      <span className="min-w-[200px] flex-1 text-sm font-medium">Update available · {version}</span>
+      <Button size="sm" disabled={disabled} onClick={onApply}>Apply update</Button>
+    </div>
+  );
+}
+
+/** The question before a risky action: Cancel (focused first) or go ahead. */
+function Confirm({ action, onCancel, onConfirm }: { readonly action: keyof typeof CONFIRM | null; readonly onCancel: () => void; readonly onConfirm: (action: keyof typeof CONFIRM) => void }) {
+  const asked = action === null ? null : CONFIRM[action];
+  return (
+    <Modal size="dialog" open={asked !== null} onOpenChange={(open) => !open && onCancel()} title={asked?.title ?? ''} description={asked?.body ?? ''}>
+      <p className="px-4 py-3 text-sm">{asked?.body}</p>
+      <div className="flex justify-end gap-2 border-t px-4 py-3">
+        <Button size="sm" variant="outline" autoFocus onClick={onCancel}>Cancel</Button>
+        <Button size="sm" variant={asked?.destructive === true ? 'destructive' : 'default'} onClick={() => action !== null && onConfirm(action)}>{asked?.go}</Button>
+      </div>
+    </Modal>
+  );
+}
