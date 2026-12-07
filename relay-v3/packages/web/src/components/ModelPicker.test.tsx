@@ -27,7 +27,7 @@ function renderPicker(start: LeadRoute = { runner: 'claude', model: 'opus', effo
   function Host() {
     const [route, setRoute] = useState(start);
     const change = (next: LeadRoute) => (routes.push(next), setRoute(next));
-    return <ModelPicker providers={PROVIDERS} route={route} staged={false} onChange={change} onOpenChange={(open) => opened.push(open)} />;
+    return <ModelPicker providers={PROVIDERS} route={route} onChange={change} onOpenChange={(open) => opened.push(open)} />;
   }
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   act(() =>

@@ -19,8 +19,6 @@ interface ComposerProps {
   readonly upload: Upload;
   /** The model and effort pill, in the toolbar. */
   readonly picker: ReactNode;
-  /** A notice above the toolbar: a model or effort picked mid-thread, waiting for Start fresh. */
-  readonly notice: ReactNode;
   /** Above the box: the messages queued while Lead replies. */
   readonly queued: ReactNode;
   /** In the toolbar: how full the chat's context is. */
@@ -49,7 +47,7 @@ export interface EditingMessage {
  * The message box pinned under the feed: Enter sends (queues, while Lead replies), Shift + Enter adds a line; files
  * picked or dropped on it upload as chips.
  */
-export function Composer({ running, onSend, onStop, upload, picker, notice, queued, meter, chat, savedDraft, onDraft, history, editing = null, onCancelEdit }: ComposerProps) {
+export function Composer({ running, onSend, onStop, upload, picker, queued, meter, chat, savedDraft, onDraft, history, editing = null, onCancelEdit }: ComposerProps) {
   const [text, setText] = useState('');
   const attachments = useAttachments(upload);
   const recall = useRecall(history, text, setText);
@@ -119,7 +117,6 @@ export function Composer({ running, onSend, onStop, upload, picker, notice, queu
             }}
             className="max-h-48 min-h-12 resize-none border-0 bg-transparent px-3.5 pt-3 shadow-none focus-visible:ring-0"
           />
-          {notice}
           <div className="flex flex-wrap items-center gap-1 p-2">
             {files.element}
             <Tooltip>

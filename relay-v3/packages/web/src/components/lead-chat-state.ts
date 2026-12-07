@@ -4,7 +4,7 @@ import { useLastReady, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { mergeItems, type ChatItem, type TurnMeta } from './chat-exchanges';
 import type { ContextUse } from './ContextMeter';
-import { STANDARD_EFFORTS, type LeadRoute, type Provider } from './ModelPicker';
+import { sameRoute, STANDARD_EFFORTS, type LeadRoute, type Provider } from './ModelPicker';
 
 /** An owner message waiting while Lead replies, out of the feed until it is taken. */
 export type QueuedMessage = RpcOutput<'chat.queue'>['queued'][number];
@@ -157,13 +157,13 @@ export function useNeeds(projectId: string) {
 }
 
 /**
- * The route Lead runs on in the open chat, read from its saved options, and a route the owner has picked but not yet
- * applied. A chat that has started never changes model or effort under its own thread: a pick is only staged, and
- * applied by `startFresh`, which the screen pairs with opening a new chat. On a chat with nothing in it yet (or one not
- * yet opened) a pick applies at once and is saved; if a save fails the saved route is read back. Such a chat with no
- * model yet shows the fallback route (the Lead default, else the first model found), so a message can go at once.
+ * The route Lead runs on in the open chat, read from its saved options. `change` saves a route on the open chat in place
+ * (a new model moves it, keeping its thread; the screen only calls it on a started chat once the owner presses Switch),
+ * or, before a chat is opened, keeps it for the one the first message opens; if a save fails the saved route is read
+ * back. A chat with nothing in it yet and no model shows the fallback route (the Lead default, else the first model
+ * found), so a message can go at once.
  * The saved route is kept with the chat it was read for: until an opened chat's own route is read, it is not known,
- * so nothing is filled in, applied or saved on it.
+ * so nothing is filled in or saved on it.
  */
 export function useLeadRoute(
   socket: RelaySocket,
@@ -178,7 +178,6 @@ export function useLeadRoute(
   const saved = known ? kept.route : DEFAULT_ROUTE;
   const fallback = useFallbackRoute(socket, providers);
   const route = known && !started && saved.model === '' && fallback !== null ? { ...saved, ...fallback } : saved;
-  const [staged, setStaged] = useState<LeadRoute | null>(null);
   // the open chat's kept draft and context use, as `chat.item` read them on this visit to it: forgotten the moment the
   // chat changes, so coming back never shows what an earlier visit read
   const [opening, setOpening] = useState<{ readonly chat: SessionId | null; readonly read: ChatOpening | null }>({ chat: opened, read: null });
@@ -203,15 +202,14 @@ export function useLeadRoute(
   );
   // A chat opened is read; a new chat keeps the route it was started on.
   useEffect(() => {
-    setStaged(null);
     ++visit.current;
     if (opened === null) return undefined;
     read(opened);
     return () => void ++latest.current;
   }, [opened, read]);
   const change = (next: LeadRoute) => {
-    if (opened !== null && (started || !known)) {
-      setStaged(sameRoute(next, route) ? null : next);
+    if (!known) {
+      fail(new Error("This chat's model has not loaded yet: pick again in a moment"));
       return;
     }
     const request = ++latest.current;
@@ -228,9 +226,6 @@ export function useLeadRoute(
     route,
     /** The open chat's saved draft and context use; null until it is read. */
     item: opening.chat === opened ? opening.read : null,
-    /** What the picker shows: the staged route, else the chat's own. */
-    shown: staged ?? route,
-    staged,
     update,
     change,
     /** Saves a filled-in route on the open chat before its first message, so it runs on what the picker showed. */
@@ -242,17 +237,10 @@ export function useLeadRoute(
     },
     /** Takes a chat just opened on `chosen` as already read, so its route shows while it is read back. */
     adopt: (sessionId: SessionId, chosen: LeadRoute) => keep({ chat: sessionId, route: chosen }),
-    discard: () => setStaged(null),
-    /** Makes the staged route the one a fresh chat starts on. */
-    startFresh: () => {
-      if (staged !== null) keep({ chat: null, route: staged });
-      setStaged(null);
-    },
     /** Forgets the open chat's route, so a new chat starts on the fallback route. */
     reset: () => {
       ++latest.current;
       keep({ chat: null, route: DEFAULT_ROUTE });
-      setStaged(null);
     },
   };
 }
@@ -262,8 +250,6 @@ interface ChatOpening {
   readonly draftText: string;
   readonly context: ContextUse | null;
 }
-
-const sameRoute = (a: LeadRoute, b: LeadRoute): boolean => a.runner === b.runner && a.model === b.model && a.effort === b.effort;
 
 const SUBSCRIPTIONS = { name: 'subscriptions' } as const;
 
@@ -341,10 +327,15 @@ function routeOf(options: Readonly<Record<string, string>>): LeadRoute {
   };
 }
 
-/** Saves a route change on a chat: a new runner or model moves the chat (the owner's click, never by itself); a new effort is its option. */
+/**
+ * Saves a route change on a chat (the owner's click, never by itself) as one move of its runner, model and effort, so a
+ * chat under way switches in place all at once. With no runner chosen yet there is nothing to move to: only its effort is kept.
+ */
 export async function saveRoute(socket: RelaySocket, projectId: string, sessionId: SessionId, from: LeadRoute, to: LeadRoute): Promise<void> {
-  if (from.runner !== to.runner || from.model !== to.model) {
-    await socket.call('chat.update', { set: 'move', sessionId, runner: to.runner, ...(to.model === '' ? {} : { model: to.model }) }, projectId);
+  if (sameRoute(from, to)) return;
+  if (to.runner === '') {
+    await socket.call('chat.update', { set: 'option', sessionId, key: 'effort', value: to.effort }, projectId);
+    return;
   }
-  if (from.effort !== to.effort) await socket.call('chat.update', { set: 'option', sessionId, key: 'effort', value: to.effort }, projectId);
+  await socket.call('chat.update', { set: 'move', sessionId, runner: to.runner, ...(to.model === '' ? {} : { model: to.model }), effort: to.effort }, projectId);
 }

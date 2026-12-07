@@ -1,5 +1,5 @@
 import { EFFORTS, type AcpOptionValue, type RunnerKind } from '@relay-v3/contract';
-import { Check, ChevronDown, RotateCcw, Search, X } from 'lucide-react';
+import { Check, ChevronDown, Search, X } from 'lucide-react';
 import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -33,12 +33,15 @@ export interface Provider {
 
 interface ModelPickerProps {
   readonly providers: readonly Provider[];
-  /** The route shown: a staged one when the owner has picked one not yet applied. */
+  /** The chat's own route, the one the pill shows. */
   readonly route: LeadRoute;
-  /** The shown route is staged, waiting for Start fresh. */
-  readonly staged: boolean;
   /** Called only with a whole route: a provider is committed together with one of its models, never on its own. */
   readonly onChange: (route: LeadRoute) => void;
+  /**
+   * Given on a started chat: a pick is only held in the menu, and its footer's Switch (shown once the pick differs from
+   * `route`) passes it on with `onChange`, switching that chat in place.
+   */
+  readonly switching?: boolean;
   /** The menu opened or closed: while open, the screen reads the models it does not have yet. */
   readonly onOpenChange: (open: boolean) => void;
 }
@@ -90,16 +93,28 @@ const DEFAULT_EFFORT: AcpOptionValue = { id: 'default', label: 'Default' };
 
 /**
  * One compact `Model · Effort` pill over the shared `ModelPickerPanel`. It opens on the route's subscription, else the
- * first. What a pick does is the screen's to decide.
+ * first. On a fresh chat a pick is passed on at once; on a started one (`switching`) it waits for Switch.
  */
-export function ModelPicker({ providers, route, staged, onChange, onOpenChange }: ModelPickerProps) {
+export function ModelPicker({ providers, route, onChange, onOpenChange, switching = false }: ModelPickerProps) {
+  const [open, setOpen] = useState(false);
+  const [held, setHeld] = useState<LeadRoute | null>(null);
   const current = providers.find((provider) => provider.runner === route.runner);
   const labels = routeLabels(providers, route);
+  // a pick is held only while the chat is started: one held as it turns out empty is dropped, never left showing
+  const pending = switching ? held : null;
+  const toggle = (next: boolean) => {
+    setOpen(next);
+    setHeld(null);
+    onOpenChange(next);
+  };
+  const switchTo = (next: LeadRoute) => {
+    toggle(false);
+    onChange(next);
+  };
   return (
-    <DropdownMenu onOpenChange={onOpenChange}>
+    <DropdownMenu open={open} onOpenChange={toggle}>
       <DropdownMenuTrigger asChild>
         <Button variant="outline" size="sm" className="h-7 max-w-[60vw] gap-1 rounded-full px-2.5 text-xs font-normal" aria-label="Model and effort">
-          {staged && <span aria-label="Not applied yet" className="size-1.5 shrink-0 rounded-full bg-warning" />}
           <PillLogo current={current} runner={route.runner} />
           <span className="truncate font-medium">{labels.model}</span>
           <span className="text-muted-foreground">·</span>
@@ -108,9 +123,30 @@ export function ModelPicker({ providers, route, staged, onChange, onOpenChange }
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top" className="flex max-h-[min(80vh,var(--radix-dropdown-menu-content-available-height))] w-[34rem] max-w-[calc(100vw-1rem)] flex-col overflow-y-auto p-0 sm:overflow-hidden">
-        <ModelPickerPanel providers={providers} route={route} onChange={onChange} />
+        <ModelPickerPanel providers={providers} route={pending ?? route} onChange={switching ? setHeld : onChange} />
+        {switching && <SwitchFooter held={pending !== null && !sameRoute(pending, route) ? pending : null} onDone={() => toggle(false)} onSwitch={switchTo} />}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+/** Two routes name the same runner, model and effort. */
+export const sameRoute = (a: LeadRoute, b: LeadRoute): boolean => a.runner === b.runner && a.model === b.model && a.effort === b.effort;
+
+/** A started chat's picker footer: the quiet cache cue, Done, and Switch while a pick differs from the chat's route. */
+function SwitchFooter({ held, onDone, onSwitch }: { readonly held: LeadRoute | null; readonly onDone: () => void; readonly onSwitch: (route: LeadRoute) => void }) {
+  return (
+    <div className="flex shrink-0 items-center gap-2 border-t px-3 py-1.5">
+      <span className="min-w-0 flex-1 text-[11px] text-muted-foreground">Switching mid-chat rebuilds the prompt cache</span>
+      <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={onDone}>
+        Done
+      </Button>
+      {held !== null && (
+        <Button size="sm" className="h-6 px-2 text-xs" onClick={() => onSwitch(held)}>
+          Switch
+        </Button>
+      )}
+    </div>
   );
 }
 
@@ -316,27 +352,6 @@ function QuotaFooter({ provider }: { readonly provider: Provider }) {
         <UsageMeter label={`${provider.label} quota used`} percent={used} />
       </span>
       <span className="shrink-0 tabular-nums">{used}% used</span>
-    </div>
-  );
-}
-
-/** A model or effort picked mid-thread: it waits for a fresh chat, so this thread's model never changes under it. */
-export function StartFreshNotice({ providers, route, onStartFresh, onDiscard }: { readonly providers: readonly Provider[]; readonly route: LeadRoute; readonly onStartFresh: () => void; readonly onDiscard: () => void }) {
-  const labels = routeLabels(providers, route);
-  return (
-    <div role="status" className="mx-2 flex flex-wrap items-center gap-2 rounded-md bg-muted/60 px-2.5 py-1.5 text-xs">
-      <span className="min-w-0 flex-1 text-muted-foreground">
-        <span className="font-medium text-foreground">
-          {labels.model} · <span className="capitalize">{labels.effort}</span>
-        </span>{' '}
-        applies to a fresh chat; this one keeps its model.
-      </span>
-      <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" onClick={onDiscard}>
-        Keep current
-      </Button>
-      <Button size="sm" className="h-6 px-2 text-xs" onClick={onStartFresh}>
-        <RotateCcw /> Start fresh
-      </Button>
     </div>
   );
 }

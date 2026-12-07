@@ -8,7 +8,7 @@ import { Composer, QueuedBar, useDraftSaver, useSentHistory, type EditingMessage
 import { ContextMeter, latestContext } from '../components/ContextMeter';
 import { DEFAULT_ROUTE, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders } from '../components/lead-chat-state';
 import { LeadRail, useLeadRail } from '../components/LeadRail';
-import { ModelPicker, StartFreshNotice, type LeadRoute } from '../components/ModelPicker';
+import { ModelPicker, type LeadRoute } from '../components/ModelPicker';
 import { useTransport } from '../transport/react';
 import { useStore } from '../transport/store';
 import { uploadFile } from '../transport/uploads';
@@ -51,7 +51,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const clearError = useCallback(() => setError(null), []);
   const fail = useCallback((failure: unknown) => setError(messageOf(failure)), []);
   // A chat counts as started unless it is known to be empty: until its catch-up arrives (or after its stream ended
-  // before it did) a pick is only staged, never applied to a chat that may have history.
+  // before it did) a pick waits for Switch, never applied by itself to a chat that may have history.
   const started = opened !== null && (!stream.caughtUp || stream.items.length > 0);
   const picked = useLeadRoute(socket, projectId, opened, started, providers, fail);
   const sessionFor = useNewChat(socket, projectId, thread, picked);
@@ -83,11 +83,6 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
     if (opened !== null) socket.call('chat.end', { how: 'stop', sessionId: opened }, projectId).catch(fail);
   };
 
-  const startFresh = () => {
-    picked.startFresh();
-    thread.startNew();
-  };
-
   const newChat = () => {
     picked.reset();
     thread.startNew();
@@ -114,8 +109,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
           onSend={send}
           onStop={stop}
           upload={actions.upload}
-          picker={<ModelPicker providers={providers} route={picked.shown} staged={picked.staged !== null} onChange={picked.change} onOpenChange={onOpenChange} />}
-          notice={picked.staged === null ? null : <StartFreshNotice providers={providers} route={picked.staged} onStartFresh={startFresh} onDiscard={picked.discard} />}
+          picker={<ModelPicker providers={providers} route={picked.route} switching={started} onChange={picked.change} onOpenChange={onOpenChange} />}
           queued={<QueuedBar key={opened} queued={stream.queued} onEdit={queue.edit} onRemove={queue.remove} onSteerNow={queue.steerNow} />}
           meter={<ContextMeter key={opened} context={context} running={running} onCompact={compact} />}
           chat={opened}

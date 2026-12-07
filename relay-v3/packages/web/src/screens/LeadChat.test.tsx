@@ -107,6 +107,8 @@ const menuItem = (label: string) => {
   if (found === undefined) throw new Error(`no menu item ${label}`);
   return found;
 };
+const menuText = () => document.querySelector('[role="menu"]')?.textContent ?? '';
+const maybeButton = (text: string) => Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.trim() === text);
 const effortRadio = (effort: string) => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="radio"]')).find((radio) => radio.textContent === effort);
 const textButton = (text: string) => {
   const found = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.trim() === text);
@@ -151,7 +153,7 @@ afterEach(() => {
   tab = undefined;
 });
 
-test("Lead Chat follows the newest Lead chat's stream, sends, steers and stops it, and a model or effort picked mid-thread never changes the chat until Start fresh opens a new one on it", async () => {
+test("Lead Chat follows the newest Lead chat's stream, sends, steers and stops it, and a pick mid-thread waits in the picker for Switch, with no notice over the composer", async () => {
   const screen = renderLeadChat();
   const { root, sent, callOf, chats } = screen;
   const input = (name: string) => callOf(name)?.call?.input;
@@ -160,13 +162,21 @@ test("Lead Chat follows the newest Lead chat's stream, sends, steers and stops i
   expect(button('Model and effort').textContent).toContain('opus');
   expect(feedText()).toContain('Planned.');
 
-  // Effort picked mid-thread: shown as staged, nothing is saved on this chat, and messages still go to it.
+  // Effort picked mid-thread: the picker footer says what a switch costs and offers Switch; nothing is saved, the pill
+  // keeps the chat's own route, and no notice or warning dot shows. Done drops the pick.
   openPicker();
+  expect(menuText()).toContain('Switching mid-chat rebuilds the prompt cache');
+  expect(maybeButton('Switch')).toBeUndefined(); // nothing differs yet
   act(() => effortRadio('high')?.click());
-  closeMenu();
+  expect(maybeButton('Switch')).toBeDefined();
+  act(() => effortRadio('medium')?.click());
+  expect(maybeButton('Switch')).toBeUndefined(); // back on the chat's own route
+  act(() => effortRadio('high')?.click());
+  act(() => textButton('Done').click());
   expect(callOf('chat.update')).toBeUndefined();
-  expect(button('Model and effort').textContent).toContain('high');
-  expect(statusText()).toContain('applies to a fresh chat');
+  expect(button('Model and effort').textContent).toContain('medium');
+  expect(statusText()).toBeNull();
+  expect(document.querySelector('[aria-label="Not applied yet"]')).toBeNull();
   await press(type('Add a fourth check'));
   expect(input('chat.send')).toEqual({ kind: 'message', sessionId: CHAT, text: 'Add a fourth check' });
   await screen.answer('chat.send', { ok: true });
@@ -184,33 +194,46 @@ test("Lead Chat follows the newest Lead chat's stream, sends, steers and stops i
   act(() => textButton('Steer').click());
   await act(async () => undefined);
   expect(input('chat.send')).toEqual({ kind: 'steer', sessionId: CHAT, text: 'Only the composer' });
-  await screen.answer('chat.send', { ok: true });
-  chats('idle', 3);
-
-  // Start fresh: a new chat, opened on the staged route by the next message.
-  act(() => textButton('Start fresh').click());
-  expect(statusText()).toBeNull();
-  expect(feedText()).toBe('');
-  await press(type('Begin again'));
-  expect(input('chat.open')).toEqual({ kind: 'agent', agent: 'Lead' }); // a fresh Lead session, not the primary chat under way
-  await screen.answer('chat.open', { sessionId: FRESH });
-  expect(input('chat.update')).toEqual({ set: 'move', sessionId: FRESH, runner: 'claude', model: 'opus' });
-  await screen.answer('chat.update', { ok: true });
-  expect(input('chat.update')).toEqual({ set: 'option', sessionId: FRESH, key: 'effort', value: 'high' });
-  await screen.answer('chat.update', { ok: true });
-  expect(input('chat.send')).toEqual({ kind: 'message', sessionId: FRESH, text: 'Begin again' });
   act(() => root.unmount());
 });
 
-test('a pick made before the open chat has caught up is only staged, since the chat may have history', async () => {
+test('Switch moves the open chat in place: the same session, one model-switch divider, and the next turn on the new route, never a new chat', async () => {
+  const screen = renderLeadChat();
+  await openChat(screen);
+  sendSubscriptions(screen, [signedIn('codex', 'ChatGPT Pro', [model('gpt-5.5', 'GPT-5.5')])]);
+  const updates = () => reads(screen.sent);
+  openPicker();
+  act(() => menuItem('GPT-5.5').click());
+  expect(updates()).toEqual([]); // a pick on a started chat waits for Switch
+  act(() => textButton('Switch').click());
+  expect(updates()).toEqual([{ set: 'move', sessionId: CHAT, runner: 'codex', model: 'gpt-5.5', effort: 'medium' }]);
+  await screen.answer('chat.update', { ok: true });
+  expect(button('Model and effort').textContent).toContain('GPT-5.5');
+
+  // the server writes the switch into this chat's own stream, so its divider shows once in the same feed
+  const moved = { kind: 'model_switch', id: 3, ordinal: 3, turnId: null, at: 0, streaming: false, fromRunner: 'claude', fromModel: 'opus', toRunner: 'codex', toModel: 'gpt-5.5', reason: 'you_chose', status: 'switched' };
+  screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 3, stream: { name: 'chat', chunk: { items: [moved], turns: [], more: false } } });
+  screen.flush();
+  expect(document.querySelectorAll('[data-model-switch]')).toHaveLength(1);
+  expect(feedText()).toContain('Planned.');
+
+  await press(type('Carry on'));
+  expect(screen.callOf('chat.send')?.call?.input).toEqual({ kind: 'message', sessionId: CHAT, text: 'Carry on' });
+  expect(updates()).toHaveLength(1); // the route is already the chat's: nothing more is saved before the turn
+  expect(screen.callOf('chat.open')).toBeUndefined();
+  expect(screen.sent.filter((message) => message.type === 'stream.sub')).toHaveLength(1);
+  act(() => screen.root.unmount());
+});
+
+test('a pick made before the open chat has caught up waits for Switch, since the chat may have history', async () => {
   const screen = renderLeadChat();
   screen.chats('idle', 1);
   await screen.answer('chat.item', { chat: summary('idle'), options: { runner: 'claude', model: 'opus', effort: 'medium' } });
   openPicker();
   act(() => effortRadio('high')?.click());
-  closeMenu();
   expect(screen.callOf('chat.update')).toBeUndefined();
-  expect(statusText()).toContain('applies to a fresh chat');
+  act(() => textButton('Switch').click());
+  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: CHAT, runner: 'claude', model: 'opus', effort: 'high' });
   act(() => screen.root.unmount());
 });
 
@@ -322,14 +345,12 @@ test("the picker lists every signed-in subscription, a custom ACP tool too, by i
   expect(logoIn(menuItem('OpenCode Large'))).toBe('agy');
 
   act(() => menuItem('OpenCode Large').click());
-  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: CHAT, runner: 'work', model: 'oc-large' });
-  await screen.answer('chat.update', { ok: true });
   // medium is not one of its efforts, so the move lands on one it offers rather than keeping one it does not
-  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'option', sessionId: CHAT, key: 'effort', value: 'minimal' });
+  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: CHAT, runner: 'work', model: 'oc-large', effort: 'minimal' });
   await screen.answer('chat.update', { ok: true });
   expect(efforts()).toEqual(['Minimal', 'Max']);
   act(() => effortRadio('Max')?.click());
-  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'option', sessionId: CHAT, key: 'effort', value: 'max' });
+  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: CHAT, runner: 'work', model: 'oc-large', effort: 'max' });
   await screen.answer('chat.update', { ok: true });
   expect(button('Model and effort').textContent).toBe('OpenCode Large·Max');
   expect(logoIn(button('Model and effort'))).toBe('agy');
@@ -366,9 +387,7 @@ test("a new chat starts on the first model found, then on the owner's Lead defau
   await press(type('Hello'));
   expect(screen.callOf('chat.open')?.call?.input).toEqual({ kind: 'lead' });
   await screen.answer('chat.open', { sessionId: FRESH });
-  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: FRESH, runner: 'claude', model: 'opus' });
-  await screen.answer('chat.update', { ok: true });
-  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'option', sessionId: FRESH, key: 'effort', value: 'high' });
+  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: FRESH, runner: 'claude', model: 'opus', effort: 'high' });
   act(() => screen.root.unmount());
 });
 
@@ -385,7 +404,7 @@ test('an opened empty chat with no model, its settings unreadable, starts on the
   expect(statusText()).toBeNull();
 
   await press(type('Hello'));
-  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: CHAT, runner: 'codex', model: 'gpt-5.5' });
+  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: CHAT, runner: 'codex', model: 'gpt-5.5', effort: 'medium' });
   expect(screen.callOf('chat.send')).toBeUndefined();
   await screen.answer('chat.update', { ok: true });
   expect(screen.callOf('chat.send')?.call?.input).toEqual({ kind: 'message', sessionId: CHAT, text: 'Hello' });
@@ -403,7 +422,7 @@ test("New chat from a chat already on a model starts on the owner's Lead default
   expect(button('Model and effort').textContent).toContain('high');
   await press(type('Hello'));
   await screen.answer('chat.open', { sessionId: FRESH });
-  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: FRESH, runner: 'claude', model: 'sonnet' });
+  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: FRESH, runner: 'claude', model: 'sonnet', effort: 'high' });
   act(() => screen.root.unmount());
 });
 
@@ -486,7 +505,8 @@ test("live: a reply's footer shows its streamed turnMeta, unchanged by a later m
   sendSubscriptions(screen, [signedIn('codex', 'ChatGPT Pro', [model('gpt-5.5', 'GPT-5.5')])]);
   openPicker();
   act(() => menuItem('GPT-5.5').click());
-  closeMenu();
+  act(() => textButton('Switch').click());
+  await screen.answer('chat.update', { ok: true });
   expect(button('Model and effort').textContent).toContain('GPT-5.5');
   expect(footer()).toBe(shown);
 

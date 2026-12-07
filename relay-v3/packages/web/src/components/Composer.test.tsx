@@ -48,7 +48,7 @@ function drag(target: Element, type: string, files: File[], relatedTarget: Eleme
 const upload = vi.fn(async (file: File) => `uploads/${file.name}`);
 
 /** A composer with nothing kept: a new chat with no draft, history or meter. */
-const BARE = { running: false, onStop: () => {}, upload, picker: null, notice: null, queued: null, meter: null, chat: null, savedDraft: null, onDraft: () => {}, history: [] } as const;
+const BARE = { running: false, onStop: () => {}, upload, picker: null, queued: null, meter: null, chat: null, savedDraft: null, onDraft: () => {}, history: [] } as const;
 
 /** Types `text` into `box` as the owner would. */
 function type(box: HTMLTextAreaElement, text: string) {

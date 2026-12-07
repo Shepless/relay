@@ -1,5 +1,5 @@
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, record, string } from '../schema';
-import { count, done, effort, fileChange, limit, milestoneId, name, page, procedure, runner, sessionId, sliceId, timestamp } from './common';
+import { count, done, fileChange, limit, milestoneId, name, page, procedure, runner, sessionId, sliceId, timestamp } from './common';
 
 const chatSummary = object({
   sessionId,
@@ -202,7 +202,7 @@ export const CHAT_PROCEDURES = {
       object({ set: literal('done'), sessionId, done: boolean() }),
       object({ set: literal('option'), sessionId, key: name, value: string() }),
       object({
-        set: literal('move'), sessionId, runner, model: optional(name), effort: optional(effort),
+        set: literal('move'), sessionId, runner, model: optional(name), effort: optional(name),
         reason: optional(oneOf(['rate_limit', 'you_chose'])),
       }),
       object({ set: literal('draft'), sessionId, text: string() }),
