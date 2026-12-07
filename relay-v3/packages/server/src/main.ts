@@ -19,6 +19,8 @@ import { loadVapidKeys, pushRoutes, WebPush } from './http/push';
 import { json, router } from './http/router';
 import { uploadRoutes } from './http/uploads';
 import { guardedHandler, guardedUpgrade } from './index';
+import { PreviewManager } from './previews/manager';
+import { WebComposeAdapter } from './previews/web-compose';
 import { EngineSupervisor } from './supervisor/supervisor';
 import { Multiplexer } from './ws/multiplexer';
 import { acceptWebSocket } from './ws/socket';
@@ -26,6 +28,10 @@ import { systemViews, viewOfTable } from './ws/system-views';
 
 const VERSION = '3.0.0';
 const GB = 1024 ** 3;
+/** `value` when it is a positive finite number (an unset or invalid setting is NaN), else `fallback`. */
+const positiveOr = (value: number, fallback: number): number => (Number.isFinite(value) && value > 0 ? value : fallback);
+/** How often idle previews are looked for. */
+const PREVIEW_SWEEP_MS = 60_000;
 
 const globalDbPath = process.env['RELAY_GLOBAL_DB'] ?? join(homedir(), '.relay-v3', 'global.db');
 const home = dirname(globalDbPath);
@@ -80,7 +86,8 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
     return child;
   },
   route: (projectId, message) => {
-    if (!mux.fromEngine(projectId, message)) console.error(`relay-server: ${message.type} from an engine is not served yet`);
+    if (message.type === 'preview.command') void previews.answer(projectId, message).then((reply) => supervisor.send(projectId, reply));
+    else if (!mux.fromEngine(projectId, message)) console.error(`relay-server: ${message.type} from an engine is not served yet`);
   },
 });
 /**
@@ -95,6 +102,20 @@ function watchEngine(projectId: string, child: ChildProcess): void {
   });
   child.on('exit', () => mux.engineStopped(projectId));
 }
+
+/** Previews run in Compose by the `relay-updater` sidecar, on `<project>.preview.<RELAY_PREVIEW_DOMAIN>` or at `/preview/<project>/`. */
+const previews = new PreviewManager({
+  store,
+  adapter: new WebComposeAdapter({
+    baseUrl: process.env['RELAY_UPDATER_URL'] ?? 'http://127.0.0.1:4179',
+    token: process.env['RELAY_UPDATER_TOKEN'] ?? '',
+  }),
+  domain: process.env['RELAY_PREVIEW_DOMAIN']?.trim() || null,
+  idleMs: positiveOr(Number(process.env['RELAY_PREVIEW_IDLE_MS']), 30 * 60_000),
+  now: Date.now,
+});
+const previewSweep = setInterval(() => void previews.stopIdle(), PREVIEW_SWEEP_MS);
+previewSweep.unref();
 
 const quota = new QuotaPoller(store, unreadQuota, supervisor);
 const handlers = globalHandlers({ store, engines: supervisor, quota });
@@ -123,11 +144,12 @@ const routes = router(
       unregister: (projectId) => store.projects.remove(projectId),
     }),
     ...pushRoutes(store, new WebPush(store, vapid), vapid.publicKey),
+    '/preview/:id/*': previews.pathRoute,
   },
   (_req, res) => json(res, 404, { error: 'Not found' }),
 );
 
-const server = createServer(guardedHandler({ db: conn.db, auth, version: VERSION, serve: routes }));
+const server = createServer(guardedHandler({ db: conn.db, auth, version: VERSION, serve: previews.serve(routes) }));
 const upgrade = guardedUpgrade(auth, (req, socket, head) => acceptWebSocket(req, socket, head, (peer) => mux.connect(peer)));
 server.on('upgrade', (req, socket, head) => void upgrade(req, socket, head));
 server.listen(port, () => process.stdout.write(`relay-server listening on ${port}\n`));
@@ -136,6 +158,7 @@ let stopping = false;
 const stop = async (): Promise<void> => {
   if (stopping) return;
   stopping = true;
+  clearInterval(previewSweep);
   server.close();
   await supervisor.shutdown();
   conn.db.close();
