@@ -1,0 +1,102 @@
+// Lead wakes, coalesced and only when idle: mail to a session never interrupts a turn; once the session is idle, all
+// its unread `agent_mail` is delivered in one turn, however many notes arrived. A chat the owner stopped is never woken
+// by itself, and one whose wakes keep failing is parked after WAKE_FAILURE_LIMIT in a row. A failed wake is counted and
+// not retried at once: the next mail or turn end tries again. Every wake waits for idle, so `agent_mail.only_if_idle`
+// decides nothing here: it is the sender's record only. The mail and both flags live in `project.db`; only which wakes
+// are queued or delivering right now is kept in memory.
+import type { SqlConnection } from '@relay-v3/storage';
+
+/** How the scheduler reaches a session: whether a turn is running, and running one turn with the mail as its prompt. */
+interface WakeTarget {
+  busy(sessionId: string): boolean;
+  /** Runs one turn; rejects when the session could not be woken or its turn failed. */
+  deliver(sessionId: string, prompt: string): Promise<void>;
+}
+
+/** Consecutive failed wakes after which a session is parked until the owner writes to it. */
+const WAKE_FAILURE_LIMIT = 3;
+/** The most notes one wake delivers; any left over are delivered by the next. */
+const MAIL_PER_WAKE = 50;
+
+const WAKEABLE = 'SELECT stopped_by_owner AS stopped, wake_failures AS failures, ended_at AS endedAt FROM sessions WHERE id = ?';
+const UNREAD = `SELECT m.id, m.kind, m.body, s.agent_name AS sender
+  FROM agent_mail AS m LEFT JOIN sessions AS s ON s.id = m.sender_session_id
+  WHERE m.recipient_session_id = ? AND m.read_at IS NULL ORDER BY m.id LIMIT ${MAIL_PER_WAKE}`;
+const MARK_READ = 'UPDATE agent_mail SET read_at = ? WHERE id IN (SELECT value FROM json_each(?)) AND read_at IS NULL';
+const WOKE = 'UPDATE sessions SET wake_failures = 0 WHERE id = ?';
+const WAKE_FAILED = 'UPDATE sessions SET wake_failures = wake_failures + 1 WHERE id = ?';
+const OWNER_STOPPED = 'UPDATE sessions SET stopped_by_owner = 1, updated_at = ? WHERE id = ?';
+const OWNER_SENT = 'UPDATE sessions SET stopped_by_owner = 0, wake_failures = 0, updated_at = ? WHERE id = ?';
+
+interface Note {
+  readonly id: number;
+  readonly kind: string;
+  readonly body: string;
+  readonly sender: string | null;
+}
+
+/** The one prompt a wake delivers: every note, oldest first, with who sent it. */
+function compose(notes: readonly Note[]): string {
+  const lines = notes.map((note) => `[${note.kind} from ${note.sender ?? 'Relay'}] ${note.body}`);
+  return `You have ${notes.length} new message${notes.length === 1 ? '' : 's'}:\n\n${lines.join('\n\n')}`;
+}
+
+export class WakeScheduler {
+  private readonly queued = new Set<string>();
+  private readonly delivering = new Set<string>();
+
+  constructor(
+    private readonly conn: SqlConnection,
+    private readonly target: WakeTarget,
+    /** Runs a queued wake later, after the current work: one wake then serves every note that arrived meanwhile. */
+    private readonly defer: (run: () => void) => void = (run) => setImmediate(run),
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  /** Mail arrived for `sessionId`, or its turn ended: queues one wake, unless one is queued already. */
+  notify(sessionId: string): void {
+    // A delivery under way wakes again itself if it succeeds; this covers the end of its own turn too.
+    if (this.queued.has(sessionId) || this.delivering.has(sessionId)) return;
+    this.queued.add(sessionId);
+    this.defer(() => void this.wake(sessionId));
+  }
+
+  /** The owner stopped the chat: nothing wakes it until they write to it again. */
+  ownerStopped(sessionId: string): void {
+    this.conn.prepare(OWNER_STOPPED).run(this.now(), sessionId);
+  }
+
+  /** The owner wrote to the chat: it may be woken again, and a parked one is unparked. */
+  ownerSent(sessionId: string): void {
+    this.conn.prepare(OWNER_SENT).run(this.now(), sessionId);
+  }
+
+  private async wake(sessionId: string): Promise<void> {
+    this.queued.delete(sessionId);
+    // A running turn (or delivery) notifies again when it ends, so this wake is simply dropped.
+    if (this.delivering.has(sessionId) || this.target.busy(sessionId) || !this.wakeable(sessionId)) return;
+    const notes = this.conn.prepare(UNREAD).all(sessionId) as unknown as Note[];
+    if (notes.length === 0) return;
+    this.delivering.add(sessionId);
+    try {
+      await this.target.deliver(sessionId, compose(notes));
+      this.conn.transaction(() => {
+        this.conn.prepare(MARK_READ).run(this.now(), JSON.stringify(notes.map((note) => note.id)));
+        this.conn.prepare(WOKE).run(sessionId);
+      });
+    } catch {
+      // Counted, not retried now: the next mail or turn end tries again, until the limit parks the session.
+      this.conn.prepare(WAKE_FAILED).run(sessionId);
+      return;
+    } finally {
+      this.delivering.delete(sessionId);
+    }
+    // Mail that came during the delivery is served by one more wake.
+    this.notify(sessionId);
+  }
+
+  private wakeable(sessionId: string): boolean {
+    const row = this.conn.prepare(WAKEABLE).get(sessionId) as { stopped: number; failures: number; endedAt: number | null } | undefined;
+    return row !== undefined && row.stopped === 0 && row.failures < WAKE_FAILURE_LIMIT && row.endedAt === null;
+  }
+}

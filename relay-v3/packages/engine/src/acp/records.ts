@@ -1,0 +1,131 @@
+// What an ACP session writes to `project.db`: its session row, the runner process it is alive in, its turns (each
+// stamped with the dispatch it ran for, so cost is attributed by a real FK), the raw items it streamed (large payloads
+// in blobs/) and the files each turn changed. Each write runs in its own transaction and announces the row it wrote on
+// the change bus. An item is two: its upsert (revision), then its payload (ItemPayloads' own transaction); a crash
+// between them leaves the bumped revision with the payload before it, which the item's next revision merges onto.
+import type { DispatchId, RunnerDialect } from '@relay-v3/contract';
+import { ItemPayloads, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import type { SQLInputValue } from 'node:sqlite';
+
+const OPEN_SESSION = `INSERT INTO sessions (id, agent_name, runner_kind, model_id, effort, speed, dispatch_id, state, created_at, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)
+  ON CONFLICT (id) DO UPDATE SET runner_kind = excluded.runner_kind, model_id = excluded.model_id, effort = excluded.effort,
+    speed = excluded.speed, dispatch_id = excluded.dispatch_id, updated_at = excluded.updated_at`;
+const SET_THREAD = 'UPDATE sessions SET external_thread_id = ?, updated_at = ? WHERE id = ?';
+const SLICE_OF = 'SELECT r.slice_id AS sliceId FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id WHERE d.id = ?';
+
+/** A pid left by a process that died with the engine is reused by the new one. */
+const ADD_PROCESS = `INSERT INTO active_processes (pid, kind, dispatch_id, session_id, command, started_at) VALUES (?, 'runner', ?, ?, ?, ?)
+  ON CONFLICT (pid) DO UPDATE SET kind = excluded.kind, dispatch_id = excluded.dispatch_id, session_id = excluded.session_id,
+    command = excluded.command, started_at = excluded.started_at`;
+const DROP_PROCESS = 'DELETE FROM active_processes WHERE pid = ? AND session_id = ?';
+
+const START_TURN = `INSERT INTO turns (session_id, dispatch_id, ordinal, source, state, created_at, started_at)
+  VALUES (?, ?, (SELECT coalesce(max(ordinal), 0) + 1 FROM turns WHERE session_id = ?), ?, 'running', ?, ?) RETURNING id`;
+const FINISH_TURN = `UPDATE turns SET state = ?, stop_reason = ?, input_tokens = ?, output_tokens = ?, cache_read_tokens = ?,
+    cache_write_tokens = ?, telemetry_quality = ?, ended_at = ?
+  WHERE id = ?`;
+
+/** A new item takes the session's next ordinal; one seen before (by key) is revised in place. */
+const UPSERT_ITEM = `INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, created_at, updated_at)
+  VALUES (?, ?, ?, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?), ?, ?, ?)
+  ON CONFLICT (session_id, item_key) DO UPDATE SET revision = revision + 1, updated_at = excluded.updated_at
+  RETURNING id, revision`;
+
+const ADD_FILE_CHANGE = `INSERT INTO file_changes (turn_id, dispatch_id, slice_id, path, added, removed, at) VALUES (?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT (turn_id, path) DO UPDATE SET added = added + excluded.added, removed = removed + excluded.removed, at = excluded.at
+  RETURNING id`;
+
+type NormalizedUsage = ReturnType<RunnerDialect['normalizeUsage']>;
+
+/** Who a session is, as its row records it. */
+export interface SessionIdentity {
+  readonly sessionId: string;
+  readonly agentName: string;
+  readonly runner: string;
+  readonly model: string;
+  readonly effort: string | null;
+  readonly speed: string | null;
+  readonly dispatchId: DispatchId | null;
+}
+
+/** How a turn ended. */
+export interface TurnEnd {
+  readonly state: 'done' | 'failed';
+  readonly stopReason: string | null;
+  readonly usage: NormalizedUsage | null;
+}
+
+export class SessionRecords {
+  private readonly payloads: ItemPayloads;
+  /** The slice the session's dispatch belongs to, read once: every file change carries it. */
+  private readonly sliceId: string | null;
+
+  constructor(private readonly conn: SqlConnection, blobs: BlobStore, private readonly who: SessionIdentity, private readonly now: () => number) {
+    this.payloads = new ItemPayloads(conn, blobs, now);
+    const at = now();
+    this.writeSession(OPEN_SESSION, who.sessionId, who.agentName, who.runner, who.model, who.effort, who.speed, who.dispatchId, at, at);
+    this.sliceId = who.dispatchId === null ? null
+      : ((conn.prepare(SLICE_OF).get(who.dispatchId) as { sliceId: string | null } | undefined)?.sliceId ?? null);
+  }
+
+  threadStarted(externalThreadId: string): void {
+    this.writeSession(SET_THREAD, externalThreadId, this.now(), this.who.sessionId);
+  }
+
+  processStarted(pid: number, command: string): void {
+    this.write('active_processes', pid, ADD_PROCESS, pid, this.who.dispatchId, this.who.sessionId, command, this.now());
+  }
+
+  processExited(pid: number): void {
+    this.write('active_processes', pid, DROP_PROCESS, pid, this.who.sessionId);
+  }
+
+  /** Opens the session's next turn, stamped with its dispatch; returns its id. */
+  startTurn(source: string): number {
+    const at = this.now();
+    const { sessionId, dispatchId } = this.who;
+    return this.conn.transaction(() => {
+      const id = Number((this.conn.prepare(START_TURN).get(sessionId, dispatchId, sessionId, source, at, at) as { id: number }).id);
+      this.conn.changed('turns', id);
+      return id;
+    });
+  }
+
+  finishTurn(turnId: number, end: TurnEnd): void {
+    const usage = end.usage;
+    this.write('turns', turnId, FINISH_TURN,
+      end.state, end.stopReason, usage?.inputTokens ?? 0, usage?.outputTokens ?? 0, usage?.cacheReadTokens ?? 0,
+      usage?.cacheWriteTokens ?? 0, usage?.quality ?? 'partial', this.now(), turnId,
+    );
+  }
+
+  /** Writes item `key` of `turnId`; a revision of an item seen before merges onto what it held. */
+  item(turnId: number, key: string, kind: string, payload: Readonly<Record<string, unknown>>): void {
+    const at = this.now();
+    const { id, revision } = this.conn.transaction(() =>
+      this.conn.prepare(UPSERT_ITEM).get(this.who.sessionId, turnId, key, this.who.sessionId, kind, at, at) as { id: number; revision: number });
+    const before = revision > 1 ? this.payloads.read(id) : null;
+    const merged = before === null ? payload : { ...(JSON.parse(before) as Record<string, unknown>), ...payload };
+    // Announces the item once its payload is in, so a reader never sees the new revision without it.
+    this.payloads.write(id, JSON.stringify(merged));
+  }
+
+  fileChanged(turnId: number, path: string, added: number, removed: number): void {
+    this.conn.transaction(() => {
+      const { id } = this.conn.prepare(ADD_FILE_CHANGE).get(turnId, this.who.dispatchId, this.sliceId, path, added, removed, this.now()) as { id: number };
+      this.conn.changed('file_changes', id);
+    });
+  }
+
+  private writeSession(sql: string, ...params: SQLInputValue[]): void {
+    this.write('sessions', this.who.sessionId, sql, ...params);
+  }
+
+  /** One statement in its own transaction, announcing `table`'s `entityId` when it changed a row. */
+  private write(table: string, entityId: string | number, sql: string, ...params: SQLInputValue[]): void {
+    this.conn.transaction(() => {
+      if (Number(this.conn.prepare(sql).run(...params).changes) > 0) this.conn.changed(table, entityId);
+    });
+  }
+}

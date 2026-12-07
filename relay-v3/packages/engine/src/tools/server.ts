@@ -1,0 +1,89 @@
+// The engine's ToolServer: every agent tool call arrives here (through relay-mcp) and is refused unless the contract's
+// default-deny registry gives that tool to the calling session. Sessions are told apart by a token minted for each one
+// when it starts; tokens live only in this process, so a restart invalidates every token an old runner holds.
+import { authorizeTool, TOOL_REGISTRY, type DispatchId, type ToolSession } from '@relay-v3/contract';
+import { createHash, randomBytes } from 'node:crypto';
+
+/** The session a token was minted for: its role, whether it may only look, and the dispatch it runs for. */
+export interface ToolCaller extends ToolSession {
+  readonly sessionId: string;
+  readonly dispatchId: DispatchId | null;
+}
+
+/** Runs one tool for `caller`; throws to refuse with a reason the agent is shown. */
+export type ToolHandler = (args: Readonly<Record<string, unknown>>, caller: ToolCaller) => unknown;
+
+/** What a tool call answers: its value, or why it was refused. */
+export type ToolOutcome = { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: string };
+
+/** One tool as a session is shown it: only the tools it may call are listed. */
+export interface ToolListing {
+  readonly name: string;
+  readonly annotations: { readonly readOnlyHint: boolean; readonly destructiveHint?: boolean };
+}
+
+const TOKEN_BYTES = 32;
+
+export class ToolServer {
+  /** Callers by the SHA-256 of their token, so a lookup neither keeps raw tokens nor leaks them through timing. */
+  private readonly callers = new Map<string, ToolCaller>();
+
+  /** `handlers` may only serve tools the registry names; a registry tool with no handler is neither listed nor callable. */
+  constructor(private readonly handlers: Readonly<Record<string, ToolHandler>>) {
+    const unknown = Object.keys(handlers).filter((name) => !Object.hasOwn(TOOL_REGISTRY, name));
+    if (unknown.length > 0) throw new Error(`Handlers for tools the registry does not name: ${unknown.join(', ')}`);
+  }
+
+  /** Mints the token `caller`'s relay-mcp authenticates with. */
+  grant(caller: ToolCaller): string {
+    const token = randomBytes(TOKEN_BYTES).toString('hex');
+    this.callers.set(digest(token), caller);
+    return token;
+  }
+
+  /** Ends a token when its session ends; calls made with it are refused from now on. */
+  revoke(token: string): void {
+    this.callers.delete(digest(token));
+  }
+
+  /** Whether `token` is one this server minted and has not revoked. */
+  has(token: string): boolean {
+    return this.caller(token) !== undefined;
+  }
+
+  /** The tools the token's session may call (only those this engine serves), or null when the token is not one this server minted. */
+  list(token: string): ToolListing[] | null {
+    const caller = this.caller(token);
+    if (!caller) return null;
+    return Object.keys(this.handlers).flatMap((name) => {
+      const allowed = authorizeTool(name, caller);
+      return allowed.ok ? [{ name, annotations: allowed.tool.annotations }] : [];
+    });
+  }
+
+  /** Calls tool `name` for the token's session, after the registry's default-deny check. */
+  async call(token: string, name: string, args: unknown): Promise<ToolOutcome> {
+    const caller = this.caller(token);
+    if (!caller) return { ok: false, error: 'this session is not known to the ToolServer' };
+    const allowed = authorizeTool(name, caller);
+    if (!allowed.ok) return { ok: false, error: allowed.reason };
+    const handler = Object.hasOwn(this.handlers, name) ? this.handlers[name] : undefined;
+    if (!handler) return { ok: false, error: `${name} is not available in this engine` };
+    if (args !== undefined && (typeof args !== 'object' || args === null || Array.isArray(args))) {
+      return { ok: false, error: `${name} takes an object of arguments` };
+    }
+    try {
+      return { ok: true, value: await handler((args ?? {}) as Record<string, unknown>, caller) };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  private caller(token: string): ToolCaller | undefined {
+    return this.callers.get(digest(token));
+  }
+}
+
+function digest(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}

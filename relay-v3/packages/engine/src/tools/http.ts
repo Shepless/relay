@@ -1,0 +1,65 @@
+// The ToolServer's loopback HTTP face, which each relay-mcp bridge calls: bound to 127.0.0.1 on a port chosen at
+// start, every request carrying its session's bearer token. `POST /list` lists the session's tools; `POST /call`
+// with `{ name, arguments }` calls one.
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { ToolServer } from './server';
+
+const MAX_BODY_BYTES = 1024 * 1024;
+
+/** A running listener: the URL relay-mcp is given, and how to stop it. */
+interface Listening {
+  readonly url: string;
+  close(): Promise<void>;
+}
+
+function reply(response: ServerResponse, status: number, body: unknown): void {
+  response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+}
+
+async function readJson(request: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) throw new Error('request too large');
+    chunks.push(chunk);
+  }
+  return chunks.length === 0 ? {} : JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+/** The tool and arguments a `/call` body names, or null when it is not an object naming a tool. */
+function callOf(body: unknown): { name: string; args: unknown } | null {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return null;
+  const { name, arguments: args } = body as { name?: unknown; arguments?: unknown };
+  return typeof name === 'string' ? { name, args } : null;
+}
+
+async function route(tools: ToolServer, request: IncomingMessage, response: ServerResponse): Promise<void> {
+  const token = /^Bearer (\S+)$/.exec(request.headers.authorization ?? '')?.[1] ?? '';
+  if (request.method !== 'POST') return reply(response, 405, { error: 'POST only' });
+  // Checked before any body is read, so an unknown caller costs one hash and is refused the same way on every route.
+  if (!tools.has(token)) return reply(response, 401, { error: 'unknown session' });
+  if (request.url === '/list') return reply(response, 200, { tools: tools.list(token) ?? [] });
+  if (request.url !== '/call') return reply(response, 404, { error: 'no such route' });
+  const call = callOf(await readJson(request));
+  if (!call) return reply(response, 400, { error: 'a call is a JSON object naming its tool' });
+  return reply(response, 200, await tools.call(token, call.name, call.args));
+}
+
+/** Starts the loopback listener for `tools`. */
+export function serveLoopback(tools: ToolServer): Promise<Listening> {
+  const server = createServer((request, response) => {
+    route(tools, request, response).catch((error: unknown) => reply(response, 400, { error: error instanceof Error ? error.message : String(error) }));
+  });
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address() as AddressInfo;
+      resolve({
+        url: `http://127.0.0.1:${port}`,
+        close: () => new Promise((done, fail) => server.close((error) => (error ? fail(error) : done()))),
+      });
+    });
+  });
+}

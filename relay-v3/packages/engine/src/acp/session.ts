@@ -1,0 +1,205 @@
+// One agent session over ACP stdio: one runner process, spoken to through its dialect, its turns and items recorded as
+// they stream. While it runs for a dispatch it beats that dispatch's heartbeat (throttled) and renews its lease; its
+// `active_processes` row lives exactly as long as the runner, and its ToolServer token as long as the session.
+import type { EngineToServer, RunnerDialect, StepSlotConfig } from '@relay-v3/contract';
+import type { BlobStore, SqlConnection } from '@relay-v3/storage';
+import type { Readable, Writable } from 'node:stream';
+import { RuntimeStore } from '../pipeline/runtime';
+import type { ToolCaller, ToolServer } from '../tools/server';
+import { JsonRpcPeer, methodNotFound } from './rpc';
+import { SessionRecords, type TurnEnd } from './records';
+import { TurnStream } from './stream';
+
+/** The runner child process, as much of it as a session uses (a `ChildProcess` is one). */
+export interface RunnerProcess {
+  readonly pid?: number | undefined;
+  readonly stdin: Writable;
+  readonly stdout: Readable;
+  once(event: 'exit', listener: () => void): unknown;
+  once(event: 'error', listener: (error: Error) => void): unknown;
+  kill(): boolean;
+}
+
+/** Starts a runner; Option B runs it as the agent user, which is the caller's to arrange. */
+type SpawnRunner = (command: string, args: readonly string[], cwd: string) => RunnerProcess;
+
+interface AcpSessionOptions {
+  readonly conn: SqlConnection;
+  readonly blobs: BlobStore;
+  readonly spawn: SpawnRunner;
+  readonly dialect: RunnerDialect;
+  /** The model, effort and speed the session runs with: locked for its life. */
+  readonly route: StepSlotConfig;
+  readonly agentName: string;
+  /** Who the session is to the ToolServer; `dispatchId` stamps every turn it runs. */
+  readonly caller: ToolCaller;
+  readonly cwd: string;
+  /** The runner's command line, first the program. */
+  readonly command: readonly string[];
+  /** The ToolServer the session's relay-mcp reaches, at `url`, started as `mcpCommand`. */
+  readonly tools: { readonly server: ToolServer; readonly url: string; readonly mcpCommand: readonly string[] };
+  /** The global lease the session's work holds, renewed over IPC while it streams. */
+  readonly lease?: { readonly leaseId: string; readonly kind: 'agent' | 'test'; readonly send: (message: EngineToServer) => void };
+  /** Told when a turn ends, so a waiting wake can be delivered. */
+  readonly onIdle?: (sessionId: string) => void;
+  readonly now?: () => number;
+}
+
+/** At most one heartbeat write per dispatch in this time, however fast the runner streams. */
+const HEARTBEAT_EVERY_MS = 5_000;
+/** How often a streaming session renews its lease: well inside any lease's life. */
+const RENEW_EVERY_MS = 30_000;
+const ACP_PROTOCOL_VERSION = 1;
+/** The only tool kinds a look-only session's runner is given permission for; any other kind, or none, is refused. */
+const LOOKING_KINDS: readonly unknown[] = ['read', 'search', 'think', 'fetch'];
+
+export class AcpSession {
+  /** Resolves once the runner has exited and its process row is gone. */
+  readonly exited: Promise<void>;
+  private readonly peer: JsonRpcPeer;
+  private readonly records: SessionRecords;
+  private readonly runtime: RuntimeStore;
+  private readonly now: () => number;
+  private readonly token: string;
+  /** Stops the runner; `exited` resolves once it is gone. */
+  readonly kill: () => void;
+  private threadId: string | null = null;
+  private stream: TurnStream | null = null;
+  private lastBeat = -Infinity;
+  private lastRenew: number;
+  private renewals = 0;
+
+  private constructor(private readonly options: AcpSessionOptions) {
+    const { conn, blobs, caller, route, command, cwd } = options;
+    this.now = options.now ?? Date.now;
+    this.lastRenew = this.now();
+    this.runtime = new RuntimeStore(conn);
+    this.records = new SessionRecords(conn, blobs, {
+      sessionId: caller.sessionId, agentName: options.agentName, runner: route.runner, model: route.model,
+      effort: route.effort ?? null, speed: route.speed ?? null, dispatchId: caller.dispatchId,
+    }, this.now);
+    const [program = '', ...args] = command;
+    const child = options.spawn(program, args, cwd);
+    this.kill = () => child.kill();
+    const pid = child.pid;
+    try {
+      if (pid !== undefined) this.records.processStarted(pid, command.join(' '));
+    } catch (error) {
+      child.kill();
+      throw error;
+    }
+    // Minted only once the runner is up and recorded, so a session that never started holds no token.
+    this.token = options.tools.server.grant(caller);
+    this.peer = new JsonRpcPeer(child.stdout, child.stdin, {
+      request: (method, params) => this.answer(method, params),
+      notification: (method, params) => this.notified(method, params),
+    });
+    this.exited = new Promise((resolve) => {
+      let done = false;
+      const end = (reason: Error): void => {
+        if (done) return;
+        done = true;
+        this.peer.close(reason);
+        options.tools.server.revoke(this.token);
+        if (pid !== undefined) this.records.processExited(pid);
+        resolve();
+      };
+      child.once('exit', () => end(new Error('the runner exited')));
+      child.once('error', (error) => end(error));
+      // A write to a runner that has died fails on its stdin (EPIPE): it ends the session, never the engine.
+      child.stdin.on('error', (error) => end(error));
+    });
+  }
+
+  /** Starts the runner and opens its ACP session with the route's model config. */
+  static async start(options: AcpSessionOptions): Promise<AcpSession> {
+    const session = new AcpSession(options);
+    try {
+      await session.open();
+    } catch (error) {
+      session.kill();
+      await session.exited;
+      throw error;
+    }
+    return session;
+  }
+
+  get busy(): boolean {
+    return this.stream !== null;
+  }
+
+  /** Runs one turn: `text` as the prompt, from `source` (the owner, mail, a step). */
+  async prompt(text: string, source: string): Promise<TurnEnd> {
+    if (this.stream) throw new Error('a turn is already running in this session');
+    const turnId = this.records.startTurn(source);
+    const stream = new TurnStream(this.records, turnId);
+    this.stream = stream;
+    let end: TurnEnd = { state: 'failed', stopReason: null, usage: null };
+    try {
+      const result = (await this.peer.request('session/prompt', { sessionId: this.threadId, prompt: [{ type: 'text', text }] })) as
+        { stopReason?: unknown; usage?: unknown } | null;
+      const raw = result?.usage;
+      end = { state: 'done', stopReason: String(result?.stopReason ?? 'end_turn'), usage: raw === undefined ? null : this.options.dialect.normalizeUsage(raw) };
+    } catch (error) {
+      end = { state: 'failed', stopReason: error instanceof Error ? error.message : String(error), usage: null };
+    } finally {
+      try {
+        stream.flush();
+        this.records.finishTurn(turnId, end);
+      } finally {
+        this.stream = null;
+        this.options.onIdle?.(this.options.caller.sessionId);
+      }
+    }
+    return end;
+  }
+
+  private async open(): Promise<void> {
+    const { tools, cwd, route, dialect } = this.options;
+    await this.peer.request('initialize', {
+      protocolVersion: ACP_PROTOCOL_VERSION,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+    });
+    const [mcpProgram = '', ...mcpArgs] = tools.mcpCommand;
+    const env = [{ name: 'RELAY_TOOL_URL', value: tools.url }, { name: 'RELAY_TOOL_TOKEN', value: this.token }];
+    const opened = (await this.peer.request('session/new', { cwd, mcpServers: [{ name: 'relay', command: mcpProgram, args: mcpArgs, env }] })) as
+      { sessionId?: unknown } | null;
+    if (typeof opened?.sessionId !== 'string') throw new Error('the runner opened no session');
+    this.threadId = opened.sessionId;
+    this.records.threadStarted(opened.sessionId);
+    for (const { configId, value } of dialect.modelConfig(route)) {
+      await this.peer.request('session/set_config_option', { sessionId: this.threadId, configId, value });
+    }
+  }
+
+  private notified(method: string, params: unknown): void {
+    if (method !== 'session/update') return;
+    this.alive();
+    const update = (params as { update?: Record<string, unknown> } | null)?.update;
+    if (update && this.stream) this.stream.update(update);
+  }
+
+  private answer(method: string, params: unknown): unknown {
+    this.alive();
+    if (method !== 'session/request_permission') throw methodNotFound(method);
+    const { toolCall, options } = (params ?? {}) as { toolCall?: { kind?: unknown } | null; options?: { optionId: string; kind: string }[] };
+    const refuse = this.options.caller.readOnly && !LOOKING_KINDS.includes(toolCall?.kind);
+    const chosen = (options ?? []).find((option) => option.kind === (refuse ? 'reject_once' : 'allow_once'));
+    return { outcome: chosen ? { outcome: 'selected', optionId: chosen.optionId } : { outcome: 'cancelled' } };
+  }
+
+  /** A sign of life from the runner: beats the dispatch's heartbeat and renews the lease, each at most so often. */
+  private alive(): void {
+    const at = this.now();
+    const dispatchId = this.options.caller.dispatchId;
+    if (dispatchId !== null && at - this.lastBeat >= HEARTBEAT_EVERY_MS) {
+      this.lastBeat = at;
+      this.runtime.heartbeat(dispatchId, at);
+    }
+    const lease = this.options.lease;
+    if (lease && at - this.lastRenew >= RENEW_EVERY_MS) {
+      this.lastRenew = at;
+      lease.send({ type: 'lease.renew', requestId: `${this.options.caller.sessionId}:renew:${++this.renewals}`, leaseId: lease.leaseId, kind: lease.kind });
+    }
+  }
+}
