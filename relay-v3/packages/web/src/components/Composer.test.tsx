@@ -4,7 +4,7 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { RelaySocket } from '../transport/ws';
-import { TooltipProvider } from '../ui/tooltip';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
 import { ApprovalCard } from './ApprovalCard';
 import type { TurnMeta } from './chat-exchanges';
 import { Composer, useDraftSaver } from './Composer';
@@ -137,6 +137,72 @@ test('the context meter follows the latest turn that reported its context, warns
   const busy = meter({ used: 1, size: 2, quality: 'full' }, true);
   act(() => (busy.querySelector('[data-context-meter]') as HTMLButtonElement).click());
   expect(Array.from(document.querySelectorAll('button')).filter((button) => button.textContent?.includes('Compact')).at(-1)!.disabled).toBe(true);
+});
+
+/** A mouse moving onto (`pointerover`) or off (`pointerout`) `target`; jsdom has no PointerEvent. */
+function mouse(target: Element, type: 'pointerover' | 'pointerout') {
+  const event = new MouseEvent(type, { bubbles: true, relatedTarget: type === 'pointerover' ? document.body : null });
+  Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+  act(() => target.dispatchEvent(event));
+}
+
+test("the context meter's details open on a resting mouse and close when it leaves, never taking focus; a tap pins them with Compact focused until Escape or a press elsewhere", async () => {
+  vi.useFakeTimers();
+  const host = render(
+    <>
+      <textarea />
+      <ContextMeter context={{ used: 42_000, size: 200_000, quality: 'full' }} running={false} onCompact={async () => undefined} />
+    </>,
+  );
+  const box = host.querySelector('textarea')!;
+  const trigger = host.querySelector<HTMLButtonElement>('[data-context-meter]')!;
+  const details = () => document.querySelector('[data-slot="popover-content"]');
+  const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+  box.focus();
+
+  mouse(trigger, 'pointerover');
+  expect(details()).toBeNull(); // a mouse passing over opens nothing
+  wait(150);
+  expect(details()?.querySelector('[data-context-summary]')?.textContent).toBe('42k of 200k tokens (21%)');
+  // the neutral popover surface, never the highlight colour
+  expect(details()!.className).toMatch(/\bbg-popover\b.*\btext-popover-foreground\b/);
+  expect(details()!.className).not.toContain('bg-primary');
+  expect(document.activeElement).toBe(box);
+  mouse(trigger, 'pointerout');
+  wait(150);
+  expect(details()).toBeNull();
+  wait(0); // Radix gives focus back a tick after closing
+  expect(document.activeElement).toBe(box); // closing gives focus back to nobody: the owner keeps typing
+
+  const compact = () => Array.from(details()?.querySelectorAll('button') ?? []).find((button) => button.textContent?.includes('Compact'));
+  act(() => trigger.click());
+  expect(document.activeElement).toBe(compact());
+  act(() => void document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  expect(details()).toBeNull();
+  wait(0);
+  expect(document.activeElement).toBe(trigger);
+
+  act(() => trigger.click());
+  wait(0); // Radix listens for a press outside only from the next tick
+  // a press elsewhere is a pointerdown then its click
+  await act(async () => {
+    document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    document.body.click();
+  });
+  expect(details()).toBeNull();
+});
+
+test('a tooltip and its arrow use the neutral popover surface, never the highlight colour', () => {
+  render(
+    <Tooltip open>
+      <TooltipTrigger>Help</TooltipTrigger>
+      <TooltipContent>Says why</TooltipContent>
+    </Tooltip>,
+  );
+  const content = document.querySelector('[data-slot="tooltip-content"]')!;
+  expect(content.className).toMatch(/\bbg-popover\b.*\btext-popover-foreground\b/);
+  expect(content.querySelector('svg')?.getAttribute('class')).toContain('fill-popover');
+  expect(document.body.innerHTML).not.toContain('bg-primary');
 });
 
 test("Up and Down in an empty box step through this chat's earlier messages; typing, or an arrow with Shift, is never replaced", () => {

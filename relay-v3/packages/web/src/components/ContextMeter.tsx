@@ -1,9 +1,9 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { Minimize2 } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
-import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
+import { Popover, PopoverContent, PopoverTrigger, useHoverPopover } from '../ui/popover';
 import type { TurnMeta } from './chat-exchanges';
 
 /** How full a chat's context window is, as its runtime last reported it. */
@@ -44,14 +44,12 @@ interface ContextMeterProps {
 
 /**
  * A small ring in the composer's toolbar filling as the chat's context window does: quiet below 70%, warning from 70%,
- * destructive from 90%. Hovering shows the exact tokens and a Compact action; a tap pins them open until tapped again,
- * Escape or a tap elsewhere. Nothing shows when the runtime reported no context window: it is never guessed.
+ * destructive from 90%. Hovering shows the exact tokens and a Compact action; a tap pins them open (Compact focused)
+ * until tapped again, Escape or a tap elsewhere. Nothing shows when the runtime reported no context window: it is never guessed.
  */
 export function ContextMeter({ context, running, onCompact }: ContextMeterProps) {
-  const [hovered, setHovered] = useState(false);
-  const [pinned, setPinned] = useState(false);
+  const popover = useHoverPopover();
   const [compacting, setCompacting] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
   if (context === null || context.size <= 0) return null;
   const percent = Math.min(100, Math.round((context.used / context.size) * 100));
   const shown = level(percent);
@@ -65,40 +63,32 @@ export function ContextMeter({ context, running, onCompact }: ContextMeterProps)
     );
   };
   return (
-    <Tooltip open={hovered || pinned} onOpenChange={setHovered}>
-      <TooltipTrigger asChild>
+    <Popover {...popover.root}>
+      <PopoverTrigger asChild {...popover.trigger}>
         <Button
-          ref={trigger}
           variant="ghost"
           size="icon"
           className={cn('size-8', TONE[shown])}
           aria-label={`Context ${percent}% used`}
-          aria-expanded={pinned}
           data-context-meter={shown}
-          onClick={() => setPinned(!pinned)}
         >
           <svg viewBox="0 0 18 18" className="size-4 -rotate-90" aria-hidden="true">
             <circle cx="9" cy="9" r={RADIUS} fill="none" stroke="currentColor" strokeOpacity={0.25} strokeWidth="2" />
             <circle cx="9" cy="9" r={RADIUS} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeDasharray={CIRCUMFERENCE} strokeDashoffset={CIRCUMFERENCE * (1 - percent / 100)} />
           </svg>
         </Button>
-      </TooltipTrigger>
-      <TooltipContent
-        side="top"
-        onEscapeKeyDown={() => setPinned(false)}
-        onPointerDownOutside={(event) => !trigger.current?.contains(event.target as Node) && setPinned(false)}
-        className="flex flex-col items-start gap-1.5"
-      >
+      </PopoverTrigger>
+      <PopoverContent side="top" className="flex flex-col items-start gap-1.5" {...popover.content}>
         <span data-context-summary>
           {COMPACT.format(context.used).toLowerCase()} of {COMPACT.format(context.size).toLowerCase()} tokens ({percent}%){approx}
         </span>
-        <span className="tabular-nums opacity-80">
+        <span className="tabular-nums text-muted-foreground">
           {EXACT.format(context.used)} of {EXACT.format(context.size)}
         </span>
         <Button size="sm" variant="secondary" className="h-7" disabled={running || compacting} onClick={compact}>
           <Minimize2 /> {compacting ? 'Compacting…' : 'Compact'}
         </Button>
-      </TooltipContent>
-    </Tooltip>
+      </PopoverContent>
+    </Popover>
   );
 }

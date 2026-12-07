@@ -1,5 +1,4 @@
-import { useRef, useState } from 'react';
-import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
+import { Popover, PopoverContent, PopoverTrigger, useHoverPopover } from '../ui/popover';
 import type { TurnMeta } from './chat-exchanges';
 import { ProviderLogo } from './ProviderLogo';
 
@@ -40,9 +39,7 @@ const finished = (meta: TurnMeta): boolean => meta.state === 'done' || meta.stat
  * tap elsewhere. Nothing shows for a turn still running or one with no `turnMeta` yet.
  */
 export function ReplyFooter({ meta }: { readonly meta: TurnMeta | undefined }) {
-  const [hovered, setHovered] = useState(false);
-  const [pinned, setPinned] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
+  const popover = useHoverPopover();
   if (meta === undefined || !finished(meta)) return null;
   const approx = meta.telemetryQuality === 'partial';
   const cache = cacheReadPercent(meta);
@@ -54,15 +51,12 @@ export function ReplyFooter({ meta }: { readonly meta: TurnMeta | undefined }) {
     approx ? 'approx.' : null,
   ].filter((part): part is string => part !== null);
   return (
-    <Tooltip open={hovered || pinned} onOpenChange={setHovered}>
-      <TooltipTrigger asChild>
+    <Popover {...popover.root}>
+      <PopoverTrigger asChild {...popover.trigger}>
         <button
-          ref={trigger}
           type="button"
           data-reply-footer
           aria-label="Reply details"
-          aria-expanded={pinned}
-          onClick={() => setPinned(!pinned)}
           className="flex w-fit max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded text-left text-[11px] text-muted-foreground hover:text-foreground"
         >
           {meta.runner !== null && <ProviderLogo provider={meta.runner} className="size-3" />}
@@ -73,16 +67,11 @@ export function ReplyFooter({ meta }: { readonly meta: TurnMeta | undefined }) {
             </span>
           ))}
         </button>
-      </TooltipTrigger>
-      <TooltipContent
-        side="top"
-        align="start"
-        onEscapeKeyDown={() => setPinned(false)}
-        onPointerDownOutside={(event) => !trigger.current?.contains(event.target as Node) && setPinned(false)}
-      >
+      </PopoverTrigger>
+      <PopoverContent side="top" align="start" {...popover.content}>
         <Breakdown meta={meta} />
-      </TooltipContent>
-    </Tooltip>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -104,7 +93,7 @@ function Breakdown({ meta }: { readonly meta: TurnMeta }) {
     <dl data-reply-breakdown className="grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5">
       {rows.map(([label, value]) => (
         <div key={label} className="contents">
-          <dt className="opacity-80">{label}</dt>
+          <dt className="text-muted-foreground">{label}</dt>
           <dd className="text-right tabular-nums">{value}</dd>
         </div>
       ))}

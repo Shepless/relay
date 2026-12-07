@@ -1,0 +1,81 @@
+import * as PopoverPrimitive from '@radix-ui/react-popover';
+import { useEffect, useRef, useState, type ComponentProps, type PointerEvent, type MouseEvent } from 'react';
+import { cn } from './cn';
+
+/** How long a mouse rests on (or leaves) a hover popover before it opens (or closes). */
+const HOVER_DELAY_MS = 150;
+
+export function Popover(props: ComponentProps<typeof PopoverPrimitive.Root>) {
+  return <PopoverPrimitive.Root data-slot="popover" {...props} />;
+}
+
+export function PopoverTrigger(props: ComponentProps<typeof PopoverPrimitive.Trigger>) {
+  return <PopoverPrimitive.Trigger data-slot="popover-trigger" {...props} />;
+}
+
+export function PopoverContent({ className, align = 'center', sideOffset = 4, ...props }: ComponentProps<typeof PopoverPrimitive.Content>) {
+  return (
+    <PopoverPrimitive.Portal>
+      <PopoverPrimitive.Content
+        data-slot="popover-content"
+        align={align}
+        sideOffset={sideOffset}
+        className={cn(
+          'z-50 w-fit rounded-md border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md outline-hidden animate-in fade-in-0 zoom-in-95',
+          className,
+        )}
+        {...props}
+      />
+    </PopoverPrimitive.Portal>
+  );
+}
+
+/**
+ * A popover that opens while a mouse rests on its trigger or content (after a short delay) and pins open on a click or
+ * tap until clicked again, Escape or a click elsewhere. Spread `root` on `Popover`, `trigger` on `PopoverTrigger` and
+ * `content` on `PopoverContent`. Only a pinned popover takes focus, so hovering never steals it from the composer.
+ */
+export function useHoverPopover() {
+  const [hovered, setHovered] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // whether the closing popover was pinned: Radix re-renders the content once with `pinned` already false before it
+  // unmounts, so the state alone would lose the trigger's focus after an Escape
+  const wasPinned = useRef(false);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const hoverTo = (next: boolean) => (event: PointerEvent) => {
+    if (event.pointerType !== 'mouse') return; // a touch is a tap: the click pins it
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setHovered(next), HOVER_DELAY_MS);
+  };
+  const hover = { onPointerEnter: hoverTo(true), onPointerLeave: hoverTo(false) };
+  return {
+    root: {
+      open: hovered || pinned,
+      onOpenChange: (open: boolean) => {
+        if (open) return;
+        clearTimeout(timer.current);
+        setHovered(false);
+        setPinned(false);
+      },
+    },
+    trigger: {
+      ...hover,
+      onClick: (event: MouseEvent) => {
+        event.preventDefault(); // the pin decides, not Radix's own toggle
+        clearTimeout(timer.current);
+        setHovered(false);
+        wasPinned.current = !pinned;
+        setPinned(!pinned);
+      },
+    },
+    content: {
+      ...hover,
+      onOpenAutoFocus: (event: Event) => !pinned && event.preventDefault(),
+      onCloseAutoFocus: (event: Event) => {
+        if (!wasPinned.current) event.preventDefault(); // a hover leaves focus where it was
+        wasPinned.current = false;
+      },
+    },
+  };
+}
