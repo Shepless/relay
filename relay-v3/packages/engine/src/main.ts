@@ -1,10 +1,30 @@
-// The `relay-engine` program: opens its project's store and tells the server it is ready.
-import { LIFECYCLE_STATES } from '@relay-v3/contract';
-import { openDatabase } from '@relay-v3/storage';
+// The `relay-engine` program: owns its project's `project.db`, answers the server over IPC through one
+// `EngineSession`, and exits once the session has drained and closed the database.
+import { openProjectDatabase, RoadmapExporter } from '@relay-v3/storage';
 import { join } from 'node:path';
-import { parseEngineArgs } from './index';
+import { EngineSession, parseEngineArgs } from './index';
+
+const ENGINE_VERSION = '3.0.0';
+
+const fail = (what: string) => (error: unknown): void => {
+  console.error(`relay-engine: ${what}:`, error);
+};
 
 const { projectDir } = parseEngineArgs(process.argv.slice(2));
-const db = openDatabase(join(projectDir, 'project.db'));
-process.send?.({ type: 'ready', states: LIFECYCLE_STATES.length });
-process.on('disconnect', () => db.close());
+const conn = openProjectDatabase(join(projectDir, 'project.db'));
+const session = new EngineSession({
+  conn,
+  exporter: new RoadmapExporter(conn, join(projectDir, 'records'), fail('exporting the records')),
+  // Once the server has gone, `process.send` throws: what it would have been told is dropped, and the drain still closes.
+  send: (message) => {
+    if (process.connected) process.send?.(message);
+  },
+  version: ENGINE_VERSION,
+  onClosed: () => {
+    if (process.connected) process.disconnect();
+  },
+});
+
+process.on('message', (message) => void session.receive(message).catch(fail('handling a server message')));
+// The server went away without a drain: still leave the database and records complete.
+process.on('disconnect', () => void session.drain().catch(fail('draining')));

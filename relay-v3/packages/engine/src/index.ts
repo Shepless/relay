@@ -32,3 +32,7 @@ export { checkPacks, planRefresh } from './knowledge/upkeep';
 export { KnowledgeProposals } from './knowledge/proposals';
 export { readEfficiency } from './efficiency/rollups';
 export { adviseEfficiency } from './efficiency/advisor';
+export { ReleaseRunner, type ReleaseAdapters } from './release/runner';
+export { ReleaseStore } from './release/store';
+export { gitTagPublisher, registryPublisher, commandPublisher } from './release/publish';
+export { EngineSession } from './views/session';

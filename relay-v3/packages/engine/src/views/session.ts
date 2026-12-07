@@ -1,0 +1,184 @@
+// The engine's side of the server IPC: every message the server sends is checked against the contract and answered
+// here, and the idle drain that leaves `project.db` and the Markdown records complete before the process exits.
+import { serverToEngine, type EngineToServer, type RpcHandlerMap, type ServerToEngine } from '@relay-v3/contract';
+import type { openProjectDatabase } from '@relay-v3/storage';
+import { randomUUID } from 'node:crypto';
+import { ViewHub, type ViewSources } from './hub';
+import { planSource } from './plan';
+
+type ProjectConnection = ReturnType<typeof openProjectDatabase>;
+type Snapshot<T extends ServerToEngine['type']> = Omit<Extract<ServerToEngine, { type: T }>, 'type'>;
+type RpcCall = Extract<ServerToEngine, { type: 'rpc.call' }>;
+type RpcAnswer = Extract<EngineToServer, { type: 'rpc.answer' }>['answer'];
+type LeaseKind = Extract<EngineToServer, { type: 'lease.renew' }>['kind'];
+type LeaseDenial = Extract<ServerToEngine, { type: 'lease.deny' }>['reason'];
+type Handlers = { readonly [T in ServerToEngine['type']]: (message: Extract<ServerToEngine, { type: T }>) => void | Promise<void> };
+
+/** The host's latest pushes: null until the server has sent each one. */
+export interface Snapshots {
+  workflows: Snapshot<'snapshot.workflows'> | null;
+  agents: Snapshot<'snapshot.agents'>['agents'] | null;
+  quota: Snapshot<'snapshot.quota'>['quota'] | null;
+  config: Snapshot<'snapshot.config'>['config'] | null;
+}
+
+/** The Markdown export the drain flushes: `RoadmapExporter`. */
+interface Exporter {
+  readonly noteChange: Parameters<ProjectConnection['onChange']>[0];
+  flush(): Promise<void>;
+}
+
+export interface EngineSessionOptions {
+  readonly conn: ProjectConnection;
+  readonly exporter: Exporter;
+  readonly send: (message: EngineToServer) => void;
+  /** The procedures this engine answers beyond `roadmap.get`, which the `plan` view serves. */
+  readonly handlers?: Partial<RpcHandlerMap>;
+  /** The views this engine serves beyond `plan`. */
+  readonly views?: ViewSources;
+  readonly version: string;
+  /** Called once the drain has closed the database: the process may exit. */
+  readonly onClosed: () => void;
+  readonly now?: () => number;
+}
+
+/** Counts `/all` shows for the project, each read through an index. */
+const SUMMARY = `SELECT
+  (SELECT count(*) FROM slices WHERE state IN ('active', 'awaiting_gate')) AS active,
+  (SELECT count(*) FROM slices WHERE state = 'queued') AS queued,
+  (SELECT count(*) FROM slices WHERE hold_kind = 'owner') AS needs,
+  (SELECT count(*) FROM releases WHERE released_at IS NULL) AS releaseReady`;
+
+export class EngineSession {
+  readonly snapshots: Snapshots = { workflows: null, agents: null, quota: null, config: null };
+  private readonly hub: ViewHub;
+  private readonly handlers: Partial<RpcHandlerMap>;
+  private readonly leases = new Map<string, (answer: 'granted' | LeaseDenial) => void>();
+  /** RPC calls still being answered: the drain waits for them before it closes the database. */
+  private readonly calls = new Set<Promise<void>>();
+  private readonly stopExport: () => void;
+  private draining: Promise<void> | null = null;
+  private readonly now: () => number;
+
+  constructor(private readonly options: EngineSessionOptions) {
+    const { conn, send } = options;
+    this.now = options.now ?? Date.now;
+    this.hub = new ViewHub(conn, { plan: () => planSource(conn), ...options.views }, send);
+    this.handlers = { 'roadmap.get': () => Promise.resolve(this.hub.value({ name: 'plan' })), ...options.handlers };
+    this.stopExport = conn.onChange(options.exporter.noteChange);
+    send({ type: 'lifecycle.ready', version: options.version });
+  }
+
+  /** What each message from the server does; the compiler holds it to every message the contract names. */
+  private readonly on: Handlers = {
+    'snapshot.workflows': ({ workflows, catalog }) => void (this.snapshots.workflows = { workflows, catalog }),
+    'snapshot.agents': ({ agents }) => void (this.snapshots.agents = agents),
+    'snapshot.quota': ({ quota }) => void (this.snapshots.quota = quota),
+    'snapshot.config': ({ config }) => void (this.snapshots.config = config),
+    'lease.grant': ({ requestId }) => this.answerLease(requestId, 'granted'),
+    'lease.deny': ({ requestId, reason }) => this.answerLease(requestId, reason),
+    'rpc.call': (message) => this.track(this.call(message)),
+    'view.sub': ({ subId, view }) => this.subscribe(subId, view),
+    'view.unsub': ({ subId }) => this.hub.unsubscribe(subId),
+    'lifecycle.drain': () => this.drain(),
+    'lifecycle.shutdown': () => this.drain(),
+    'lifecycle.wake': () => undefined, // already awake
+    // Streams and preview tool calls have no caller in this engine yet, so nothing waits on these.
+    'stream.sub': () => undefined,
+    'stream.unsub': () => undefined,
+    'preview.answer': () => undefined,
+    'preview.error': () => undefined,
+  };
+
+  /** Handles one message from the server; one that is not in the contract is refused with the reason. */
+  async receive(raw: unknown): Promise<void> {
+    const message = serverToEngine.parse(raw);
+    if (this.draining && message.type !== 'lifecycle.shutdown') return; // the database is closing: nothing new starts
+    await (this.on[message.type] as (message: ServerToEngine) => void | Promise<void>)(message);
+  }
+
+  /**
+   * Asks the server to keep a lease alive; answers `granted`, or why it was refused (`expired` once it lapsed). Once
+   * the engine drains no answer can arrive, so the lease is `expired`.
+   */
+  renewLease(leaseId: string, kind: LeaseKind): Promise<'granted' | LeaseDenial> {
+    if (this.draining) return Promise.resolve('expired');
+    const requestId = randomUUID();
+    return new Promise((resolve) => {
+      this.leases.set(requestId, resolve);
+      this.options.send({ type: 'lease.renew', requestId, leaseId, kind });
+    });
+  }
+
+  /**
+   * Leaves the project complete and closes it: pending view changes and dirty Markdown records are flushed, a bounded
+   * `incremental_vacuum` and `optimize` run, the final `sync.summary` is sent, and SQLite is closed. Runs once.
+   */
+  drain(): Promise<void> {
+    this.draining ??= this.close();
+    return this.draining;
+  }
+
+  /**
+   * Waits for calls still being answered, then leaves the project complete. The database is closed and `onClosed`
+   * called even when a step fails (a closed IPC channel, a failed flush); `lifecycle.drained` is sent only on success.
+   */
+  private async close(): Promise<void> {
+    const { conn, exporter, send } = this.options;
+    for (const answer of this.leases.values()) answer('expired'); // their grants are no longer received
+    this.leases.clear();
+    try {
+      try {
+        await Promise.allSettled(this.calls);
+        this.hub.flush();
+        await exporter.flush();
+        conn.maintain();
+        send({ type: 'sync.summary', summary: this.summary() });
+      } finally {
+        this.hub.close();
+        this.stopExport();
+        conn.db.close();
+      }
+      send({ type: 'lifecycle.drained' });
+    } finally {
+      this.options.onClosed();
+    }
+  }
+
+  /** Keeps `call` among the calls the drain waits for until it settles. */
+  private track(call: Promise<void>): Promise<void> {
+    this.calls.add(call);
+    return call.finally(() => this.calls.delete(call));
+  }
+
+  private answerLease(requestId: string, answer: 'granted' | LeaseDenial): void {
+    this.leases.get(requestId)?.(answer);
+    this.leases.delete(requestId);
+  }
+
+  private summary(): Extract<EngineToServer, { type: 'sync.summary' }>['summary'] {
+    const counts = this.options.conn.prepare(SUMMARY).get() as { active: number; queued: number; needs: number; releaseReady: number };
+    // The project's title is the server's to keep (in `global.db`); the engine reports only what `project.db` holds.
+    return { title: '', ...counts, updatedAt: this.now() };
+  }
+
+  private subscribe(subId: string, view: Extract<ServerToEngine, { type: 'view.sub' }>['view']): void {
+    // The contract has no view error to send: a view this engine does not serve is the server's to route elsewhere.
+    if (this.hub.serves(view)) this.hub.subscribe(subId, view);
+  }
+
+  private async call({ callId, call }: RpcCall): Promise<void> {
+    const handler = this.handlers[call.name] as ((input: unknown) => Promise<unknown>) | undefined;
+    if (!handler) {
+      this.options.send({ type: 'rpc.error', callId, error: { code: 'notFound', message: `This engine does not answer ${call.name}` } });
+      return;
+    }
+    try {
+      const output = await handler(call.input);
+      this.options.send({ type: 'rpc.answer', callId, answer: { name: call.name, output } as RpcAnswer });
+    } catch (error) {
+      this.options.send({ type: 'rpc.error', callId, error: { code: 'failed', message: error instanceof Error ? error.message : String(error) } });
+    }
+  }
+}
+

@@ -1,0 +1,98 @@
+import type { ViewPatch } from '@relay-v3/contract';
+import { openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
+import { withinBudget } from '@relay-v3/storage/testing';
+import type { DatabaseSync } from 'node:sqlite';
+import { expect, test } from 'vitest';
+import { writeMove } from '../pipeline/fsm';
+import { plainConnection } from '../pipeline/fixture';
+import { ViewHub } from './hub';
+import { planSource } from './plan';
+
+const MILESTONES = 10;
+const SLICES_EACH = 30;
+
+/** The 300-slice benchmark project: milestones `m01`..`m10`, each with slices `mNN-s01`..`mNN-s30`, all planned. */
+function benchmarkProject(): ReturnType<typeof openProjectDatabase> {
+  const conn = openProjectDatabase(':memory:', () => 1);
+  const milestone = conn.db.prepare('INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES (?, ?, ?, 1, 1)');
+  const slice = conn.db.prepare('INSERT INTO slices (id, milestone_id, title, position, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1)');
+  conn.db.exec('BEGIN');
+  for (let m = 1; m <= MILESTONES; m += 1) {
+    const id = `m${String(m).padStart(2, '0')}`;
+    milestone.run(id, `Milestone ${m}`, m);
+    for (let s = 1; s <= SLICES_EACH; s += 1) slice.run(`${id}-s${String(s).padStart(2, '0')}`, id, `Slice ${s}`, s);
+  }
+  conn.db.exec('COMMIT');
+  return conn;
+}
+
+/** Queues slice `id` the way the pipeline does: one lifecycle move, announced on commit. */
+const queue = (conn: SqlConnection, id: string): void =>
+  void conn.transaction(() => writeMove(conn, { sliceId: id, event: 'queue', from: 'planned', to: 'queued', at: 2 }));
+
+const PLAN_SCAN = { m: 'the plan view shows every milestone, in order through milestones_position' };
+
+test('the plan view rebuilds the 300-slice project in 1 query under 15 ms, and a slice change re-reads only that slice', async () => {
+  const conn = benchmarkProject();
+  let db: DatabaseSync = conn.db;
+  const source = planSource({ prepare: (sql) => db.prepare(sql) });
+  const counted = <T>(maxQueries: number, allowScans: Record<string, string>, work: () => T): Promise<T> =>
+    withinBudget(conn.db, { maxQueries, allowScans }, (counting) => {
+      db = counting;
+      return work();
+    });
+
+  const started = performance.now();
+  const before = await counted(1, PLAN_SCAN, () => source.load());
+  expect(performance.now() - started).toBeLessThan(15);
+  expect(before.milestones.map((m) => m.slices.length)).toEqual(Array(MILESTONES).fill(SLICES_EACH));
+
+  queue(plainConnection(conn.db), 'm03-s07');
+  const changes = new Map([['slices', new Set(['m03-s07'])]]);
+  const after = await counted(1, { json_each: 'walks only the changed slice ids' }, () => source.update(before, changes));
+
+  const [changed, ...others] = [after.milestones[2], ...after.milestones.filter((_, i) => i !== 2)];
+  expect(changed?.slices[6]).toEqual({ sliceId: 'm03-s07', title: 'Slice 7', state: 'queued', holdKind: null });
+  expect(others.every((milestone) => before.milestones.includes(milestone))).toBe(true);
+  expect(changed?.slices.filter((slice, i) => slice === before.milestones[2]?.slices[i])).toHaveLength(SLICES_EACH - 1);
+});
+
+test('a milestone change re-reads only that milestone: added, renamed, removed and moved-to keep plan order', () => {
+  const conn = benchmarkProject();
+  const source = planSource(conn);
+  const before = source.load();
+  conn.db.exec(`INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('M5', 'Tied', 5, 1, 1);
+    UPDATE milestones SET title = 'Renamed' WHERE id = 'm02';
+    DELETE FROM slices WHERE milestone_id = 'm10'; DELETE FROM milestones WHERE id = 'm10';
+    UPDATE slices SET milestone_id = 'm04', position = 0 WHERE id = 'm03-s01';`);
+  const gone = Array.from({ length: SLICES_EACH }, (_, i) => `m10-s${String(i + 1).padStart(2, '0')}`);
+
+  const after = source.update(before, new Map([['milestones', new Set(['M5', 'm02', 'm10'])], ['slices', new Set(['m03-s01', ...gone])]]));
+
+  expect(after).toEqual(planSource(conn).load()); // `M5` sorts before `m05`, as SQLite's BINARY collation does
+  const untouched = ['m01', 'm05', 'm06', 'm07', 'm08', 'm09'];
+  expect(after.milestones.filter((m) => untouched.includes(m.milestoneId)).every((m) => before.milestones.includes(m))).toBe(true);
+
+  // The moved slice now lives in `m04`; a removed slice is no longer anywhere.
+  queue(plainConnection(conn.db), 'm03-s01');
+  const moved = source.update(after, new Map([['slices', new Set(['m03-s01', 'm10-s01'])]]));
+  expect(moved.milestones.filter((m, i) => m !== after.milestones[i]).map((m) => m.milestoneId)).toEqual(['m04']);
+});
+
+test('the hub pushes a view only when a commit touched what it shows, at the next rev', async () => {
+  const conn = benchmarkProject();
+  const sent: ViewPatch[] = [];
+  const hub = new ViewHub(conn, { plan: () => planSource(conn) }, (patch) => sent.push(patch));
+  hub.subscribe('sub-1', { name: 'plan', projectId: 'p1' });
+
+  conn.transaction(() => conn.changed('chats', 'c1'));
+  hub.flush();
+  queue(conn, 'm01-s01');
+  queue(conn, 'm01-s02');
+  hub.flush();
+
+  expect(sent.map(({ subId, rev }) => ({ subId, rev }))).toEqual([{ subId: 'sub-1', rev: 1 }, { subId: 'sub-1', rev: 2 }]);
+  const plan = hub.value({ name: 'plan' });
+  expect(plan.milestones[0]?.slices.slice(0, 3).map((slice) => slice.state)).toEqual(['queued', 'queued', 'planned']);
+  hub.close();
+});
