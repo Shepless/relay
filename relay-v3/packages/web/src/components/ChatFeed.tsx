@@ -1,7 +1,9 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
-import { ArrowDown, Loader2, Paperclip, Sparkles } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, Loader2, Paperclip, Pencil, RotateCcw, Sparkles } from 'lucide-react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { cn } from '../ui/cn';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
 import { ApprovalCard, type WizardQuestion } from './ApprovalCard';
 import type { Upload } from './attachments';
@@ -30,6 +32,19 @@ export interface ChatActions {
   readonly filesExist: (paths: readonly string[]) => Promise<readonly string[]>;
 }
 
+/** What the newest exchange's Retry and Edit do, given by the screen that can send and edit. */
+export interface TurnActions {
+  /** Runs turn `turnId` again as a new turn (`chat.retry`); the old reply stays, marked "Retried". */
+  readonly retry: (turnId: number) => void;
+  /** Puts the owner's message of turn `turnId` in the composer, to be sent edited (`chat.edit`). */
+  readonly edit: (turnId: number, prompt: { readonly text: string; readonly attachments: readonly string[] }) => void;
+}
+
+/** A search's jump to one message: a new object for each jump, so the same message can be gone to again. */
+export interface FeedJump {
+  readonly itemId: number;
+}
+
 interface ChatFeedProps {
   readonly items: readonly ChatItem[];
   /** Each turn's `turnMeta` by turn id: a reply's footer shows the turn it ran on, never the route picked now. */
@@ -39,6 +54,10 @@ interface ChatFeedProps {
   /** The decisions the server still treats as open (the `needs` view); null until read. Any other decision card is answered. */
   readonly openNeeds: ReadonlySet<string> | null;
   readonly actions: ChatActions;
+  /** Retry and Edit on the newest exchange; without them, neither is offered. */
+  readonly turnActions?: TurnActions | null;
+  /** The message a search last went to: scrolled to the middle of the feed and ringed. */
+  readonly jump?: FeedJump | null;
 }
 
 /**
@@ -69,7 +88,7 @@ interface OpenedFile {
  * The chat as one row per exchange, virtualized: a 10,000-item thread draws only the exchanges in view, and follows the
  * end. Scrolled up, a "Scroll to latest" button floats above the composer, marked once anything new arrives.
  */
-export function ChatFeed({ items, turns, running, openNeeds, actions }: ChatFeedProps) {
+export function ChatFeed({ items, turns, running, openNeeds, actions, turnActions = null, jump = null }: ChatFeedProps) {
   const [resolved, setResolved] = useState<Resolved>({});
   const onResolve = useCallback((key: string, choice: string) => setResolved((all) => ({ ...all, [key]: choice })), []);
   const grouped = useRef<readonly Exchange[]>([]);
@@ -82,8 +101,16 @@ export function ChatFeed({ items, turns, running, openNeeds, actions }: ChatFeed
     () => ({ newestAnswer, openNeeds, resolved, onResolve, actions, files, checkFiles }),
     [newestAnswer, openNeeds, resolved, onResolve, actions, files, checkFiles],
   );
-  const lastKey = exchanges.at(-1)?.key;
+  const last = exchanges.at(-1);
+  const offers = useMemo(() => (turnActions === null ? null : offersFor(last, turns, running, turnActions)), [last, turns, running, turnActions]);
   const list = useRef<VirtualListHandle>(null);
+  const jumped = useMemo(() => (jump === null ? -1 : exchanges.findIndex((exchange) => exchange.items.some((item) => item.id === jump.itemId))), [jump, exchanges]);
+  const jumpedAt = useRef(jumped);
+  jumpedAt.current = jumped;
+  // only a new jump scrolls: the feed growing afterwards leaves the reader where the jump put them
+  useEffect(() => {
+    if (jumpedAt.current !== -1) list.current?.scrollToIndex(jumpedAt.current, 'center');
+  }, [jump]);
   // The items as they were when the reader scrolled up (null at the end): any newer items are unread.
   const [leftAt, setLeftAt] = useState<readonly ChatItem[] | null>(null);
   return (
@@ -101,8 +128,10 @@ export function ChatFeed({ items, turns, running, openNeeds, actions }: ChatFeed
           <div className="mx-auto w-full max-w-3xl px-4 py-4 md:px-6">
             <ExchangeView
               exchange={exchange}
-              meta={exchange.turnId === null ? undefined : turns.get(exchange.turnId)}
-              live={exchange.streaming || (running && exchange.key === lastKey)}
+              turns={turns}
+              live={exchange.streaming || (running && exchange === last)}
+              offers={exchange === last ? offers : null}
+              highlight={jump !== null && exchange === exchanges[jumped] ? jump.itemId : null}
               context={context}
             />
           </div>
@@ -164,64 +193,206 @@ function ScrollToLatest({ unread, onClick }: { readonly unread: boolean; readonl
   );
 }
 
+/** What the newest exchange offers, on its current turn: Retry on its finished reply and Edit on its message. */
+interface Offers {
+  readonly retry: (() => void) | null;
+  readonly edit: (() => void) | null;
+}
+
+const finished = (meta: TurnMeta | undefined): boolean => meta !== undefined && meta.state !== 'queued' && meta.state !== 'running';
+
+/**
+ * Retry and Edit for the newest exchange while Lead is idle, on its current turn (a retry's, once retried) unless that
+ * turn was replaced: Retry once its turn is finished, Edit when it has the owner's message. The engine still checks
+ * that the turn is the latest asked.
+ */
+function offersFor(exchange: Exchange | undefined, turns: ReadonlyMap<number, TurnMeta>, running: boolean, actions: TurnActions): Offers | null {
+  const prompt = exchange?.prompt ?? null;
+  if (exchange === undefined || running || exchange.streaming || prompt === null || prompt.turnId === null) return null;
+  const turnId = currentTurn(exchange.items, prompt.turnId, turns);
+  const meta = turns.get(turnId);
+  if (meta?.replacedKind != null) return null;
+  return { retry: finished(meta) ? () => actions.retry(turnId) : null, edit: () => actions.edit(turnId, prompt) };
+}
+
+/**
+ * The turn an exchange's message stands on now: its own, or the newest retry chained back to it. A turn of another kind
+ * in the exchange (a compaction run after the reply) is not the message's, so it is never offered.
+ */
+function currentTurn(items: readonly ChatItem[], promptTurn: number, turns: ReadonlyMap<number, TurnMeta>): number {
+  let current = promptTurn;
+  for (const item of items) {
+    if (item.turnId !== null && item.turnId !== current && turns.get(item.turnId)?.supersedesTurnId === current) current = item.turnId;
+  }
+  return current;
+}
+
+/** One reply in an exchange: its turn (whose `replacedKind` mutes it) and the turn of its last answer (whose footer it shows). */
+interface Reply {
+  turn: number | null;
+  answerTurn: number | null;
+  readonly entries: ExchangeEntry[];
+}
+
+const entryTurn = (entry: ExchangeEntry): number | null => ('item' in entry ? entry.item.turnId : (entry.items[0]?.turnId ?? null));
+
+/**
+ * A run of work or questions split where its turn changes: a turn stopped mid-work and then retried leaves the retry's
+ * first steps in the same run, and they belong to the retry's reply.
+ */
+function byTurn(entry: ExchangeEntry): readonly ExchangeEntry[] {
+  if (entry.type !== 'work' && entry.type !== 'questions') return [entry];
+  const at = entry.items.findIndex((item) => item.turnId !== entry.items[0]?.turnId);
+  const next = entry.items[at];
+  if (next === undefined) return [entry];
+  const head = { ...entry, items: entry.items.slice(0, at) } as ExchangeEntry;
+  const rest = { ...entry, key: next.id, items: entry.items.slice(at) } as ExchangeEntry;
+  return [head, ...byTurn(rest)];
+}
+
+/** An exchange's entries as replies: a retry's turn starts a reply of its own below the one it replaced. */
+function repliesOf(entries: readonly ExchangeEntry[], turns: ReadonlyMap<number, TurnMeta>): readonly Reply[] {
+  const replies: Reply[] = [];
+  for (const entry of entries) {
+    const turn = entryTurn(entry);
+    let reply = replies.at(-1);
+    if (reply === undefined || (turn !== null && turn !== reply.turn && turns.get(turn)?.supersedesTurnId != null)) {
+      reply = { turn, answerTurn: null, entries: [] };
+      replies.push(reply);
+    }
+    reply.entries.push(entry);
+    reply.turn ??= turn;
+    if (entry.type === 'answer' && turn !== null) reply.answerTurn = turn;
+  }
+  return replies;
+}
+
 interface ExchangeViewProps {
   readonly exchange: Exchange;
-  /** The `turnMeta` of the turn its reply ran on, when the stream has carried it. */
-  readonly meta: TurnMeta | undefined;
+  /** Each turn's `turnMeta`: a reply's footer, and whether its turn was retried or edited. */
+  readonly turns: ReadonlyMap<number, TurnMeta>;
   readonly live: boolean;
+  /** The newest exchange's Retry and Edit, when offered; null on every other. */
+  readonly offers: Offers | null;
+  /** The message a search went to, when it is in this exchange. */
+  readonly highlight: number | null;
   readonly context: FeedContext;
 }
 
-const ExchangeView = memo(function ExchangeView({ exchange, meta, live, context }: ExchangeViewProps) {
+const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers, highlight, context }: ExchangeViewProps) {
   // Once a reply is finished, the paths its answers name are checked in one batched call (none while its text changes)
   const paths = useMemo(() => (live ? [] : replyFilePaths(exchange.entries.flatMap((entry) => (entry.type === 'answer' ? [entry.item.text] : [])))), [live, exchange.entries]);
   const { checkFiles } = context;
   useEffect(() => checkFiles(paths), [checkFiles, paths]);
   // a switch after the reply (the chat moving on once it is done) is drawn below the reply's footer, where it happened
-  const replyEnd = exchange.entries.findLastIndex((entry) => entry.type !== 'switch') + 1;
+  const entries = useMemo(() => exchange.entries.flatMap(byTurn), [exchange.entries]);
+  const replyEnd = entries.findLastIndex((entry) => entry.type !== 'switch') + 1;
+  const replies = useMemo(() => repliesOf(entries.slice(0, replyEnd), turns), [entries, replyEnd, turns]);
   // an exchange holding only a switch (a turn stopped before it replied) draws no empty Lead header above it
-  const replied = replyEnd > 0 || live;
-  const entryView = (entry: ExchangeEntry, index: number) => (
-    <Entry key={`${entry.type}:${entry.key}`} entry={entry} live={live && index === exchange.entries.length - 1} context={context} />
+  // so does a retry not yet heard from: its reply is drawn live below the one it replaced
+  const waiting = live && (replies.length === 0 || turns.get(replies.at(-1)?.turn ?? -1)?.replacedKind != null);
+  const shown = waiting ? [...replies, { turn: null, answerTurn: null, entries: [] }] : replies;
+  const lastEntry = entries.at(-1);
+  const entryView = (entry: ExchangeEntry) => (
+    <Entry key={`${entry.type}:${entry.key}`} entry={entry} live={live && entry === lastEntry} highlight={highlight} context={context} />
   );
+  const { prompt } = exchange;
+  // the message is edited when its turn was, or the retry of it that ran last
+  const edited = [prompt?.turnId ?? null, ...replies.map((reply) => reply.turn)].some((turn) => turn !== null && turns.get(turn)?.replacedKind === 'edited');
   return (
     <article className="flex flex-col gap-4">
-      {exchange.prompt !== null && <Prompt text={exchange.prompt.text} attachments={exchange.prompt.attachments} />}
-      {replied && (
-        <div className="flex flex-col gap-2.5">
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <span className="flex size-5 items-center justify-center rounded-md bg-primary/15 text-primary">
-              <Sparkles className="size-3" />
-            </span>
-            <span className="font-medium text-foreground">Lead</span>
-            {live && <Loader2 aria-label="Replying" className="size-3 animate-spin" />}
-          </div>
-          {exchange.entries.slice(0, replyEnd).map(entryView)}
-          {!live && <CopyReply entries={exchange.entries} />}
-          {!live && <ReplyFooter meta={meta} />}
-        </div>
+      {prompt !== null && (
+        <Prompt
+          text={prompt.text}
+          attachments={prompt.attachments}
+          edited={edited}
+          highlighted={highlight === prompt.id}
+          onEdit={offers?.edit ?? null}
+        />
       )}
-      {exchange.entries.slice(replyEnd).map((entry, index) => entryView(entry, replyEnd + index))}
+      {shown.map((reply, index) => {
+        const newest = index === shown.length - 1;
+        const replaced = reply.turn === null ? null : (turns.get(reply.turn)?.replacedKind ?? null);
+        return (
+          <ReplyView
+            key={reply.entries[0]?.key ?? 'live'}
+            replaced={replaced}
+            live={live && newest}
+            meta={reply.answerTurn === null ? undefined : turns.get(reply.answerTurn)}
+            entries={reply.entries}
+            entryView={entryView}
+            onRetry={(newest && offers?.retry) || null}
+          />
+        );
+      })}
+      {entries.slice(replyEnd).map(entryView)}
     </article>
   );
 });
 
-/** Copy under a finished reply: the Markdown of its answers exactly as Lead wrote them, one after another. */
-function CopyReply({ entries }: { readonly entries: readonly ExchangeEntry[] }) {
-  const markdown = entries.flatMap((entry) => (entry.type === 'answer' ? [entry.item.text] : [])).join('\n\n');
-  if (markdown === '') return null;
+interface ReplyViewProps {
+  /** How its turn was replaced: a retried reply says so; an edited one is muted under its "Edited" message. */
+  readonly replaced: 'retried' | 'edited' | null;
+  readonly live: boolean;
+  readonly meta: TurnMeta | undefined;
+  readonly entries: readonly ExchangeEntry[];
+  readonly entryView: (entry: ExchangeEntry) => ReactNode;
+  readonly onRetry: (() => void) | null;
+}
+
+/** Lead's reply under its header, then, once finished, Copy (and Retry, on the newest) and its footer. */
+function ReplyView({ replaced, live, meta, entries, entryView, onRetry }: ReplyViewProps) {
   return (
-    <div className="flex text-xs text-muted-foreground">
-      <CopyButton text={markdown} label="Copy reply" />
+    <div className={cn('flex flex-col gap-2.5', replaced !== null && 'opacity-75')}>
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <span className="flex size-5 items-center justify-center rounded-md bg-primary/15 text-primary">
+          <Sparkles className="size-3" />
+        </span>
+        <span className="font-medium text-foreground">Lead</span>
+        {live && <Loader2 aria-label="Replying" className="size-3 animate-spin" />}
+        {replaced === 'retried' && <Badge variant="secondary">Retried</Badge>}
+      </div>
+      {entries.map(entryView)}
+      {!live && <ReplyTools entries={entries} onRetry={onRetry} />}
+      {!live && <ReplyFooter meta={meta} />}
     </div>
   );
 }
 
-/** The owner's message: right-aligned, with the files it carried. */
-function Prompt({ text, attachments }: { readonly text: string; readonly attachments: readonly string[] }) {
+/** Under a finished reply: Copy, the Markdown of its answers exactly as Lead wrote them, and Retry when offered. */
+function ReplyTools({ entries, onRetry }: { readonly entries: readonly ExchangeEntry[]; readonly onRetry: (() => void) | null }) {
+  const markdown = entries.flatMap((entry) => (entry.type === 'answer' ? [entry.item.text] : [])).join('\n\n');
+  if (markdown === '' && onRetry === null) return null;
   return (
-    <div className="flex flex-col items-end gap-1.5">
-      <div className="max-w-[85%] rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap">{text}</div>
+    <div className="flex items-center gap-1 text-xs text-muted-foreground">
+      {markdown !== '' && <CopyButton text={markdown} label="Copy reply" />}
+      {onRetry !== null && <QuietAction label="Retry" icon={<RotateCcw />} onClick={onRetry} />}
+    </div>
+  );
+}
+
+function QuietAction({ label, icon, onClick }: { readonly label: string; readonly icon: ReactNode; readonly onClick: () => void }) {
+  return (
+    <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-xs text-muted-foreground" onClick={onClick}>
+      {icon} {label}
+    </Button>
+  );
+}
+
+interface PromptProps {
+  readonly text: string;
+  readonly attachments: readonly string[];
+  /** Replaced by an edited message: kept, muted and marked. */
+  readonly edited: boolean;
+  readonly highlighted: boolean;
+  readonly onEdit: (() => void) | null;
+}
+
+/** The owner's message: right-aligned, with the files it carried, and Edit while it is the newest. */
+function Prompt({ text, attachments, edited, highlighted, onEdit }: PromptProps) {
+  return (
+    <div className={cn('flex flex-col items-end gap-1.5', edited && 'opacity-75')}>
+      <div className={cn('max-w-[85%] rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap', highlighted && HIGHLIGHT)}>{text}</div>
       {attachments.length > 0 && (
         <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
           {attachments.map((path) => (
@@ -231,12 +402,17 @@ function Prompt({ text, attachments }: { readonly text: string; readonly attachm
           ))}
         </div>
       )}
+      {edited && <Badge variant="secondary">Edited</Badge>}
+      {onEdit !== null && <QuietAction label="Edit" icon={<Pencil />} onClick={onEdit} />}
     </div>
   );
 }
 
+/** The ring on the message a search went to. */
+const HIGHLIGHT = 'ring-2 ring-primary/60';
+
 /** One entry of an exchange; `live` only for the last entry of a live exchange, as the turn has moved past the others. */
-function Entry({ entry, live, context }: { readonly entry: ExchangeEntry; readonly live: boolean; readonly context: FeedContext }) {
+function Entry({ entry, live, highlight, context }: { readonly entry: ExchangeEntry; readonly live: boolean; readonly highlight: number | null; readonly context: FeedContext }) {
   switch (entry.type) {
     case 'work':
       return <WorkGroup items={entry.items} live={live} />;
@@ -248,12 +424,14 @@ function Entry({ entry, live, context }: { readonly entry: ExchangeEntry; readon
       return <Questions items={entry.items} context={context} resolveKey={`q:${entry.key}`} />;
     case 'answer':
       return (
-        <ChatMarkdown
-          text={entry.item.text}
-          streaming={live}
-          files={context.files}
-          renderCard={(card, index) => <InlineChatCard card={card} newest={entry.item.id === context.newestAnswer} resolveKey={`${entry.item.id}:${index}`} context={context} />}
-        />
+        <div className={cn('rounded-md', entry.item.id === highlight && HIGHLIGHT)}>
+          <ChatMarkdown
+            text={entry.item.text}
+            streaming={live}
+            files={context.files}
+            renderCard={(card, index) => <InlineChatCard card={card} newest={entry.item.id === context.newestAnswer} resolveKey={`${entry.item.id}:${index}`} context={context} />}
+          />
+        </div>
       );
   }
 }

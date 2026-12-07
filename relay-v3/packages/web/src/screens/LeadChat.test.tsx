@@ -545,3 +545,118 @@ test("live: the composer keeps each chat's context meter, Compact, sent history 
   expect(box().value).toBe('last words');
   act(() => again.unmount());
 });
+
+/** The open chat's next stream chunk: its items and the `turnMeta` of their turns, drawn on the next frame. */
+function streamChunk(screen: ReturnType<typeof renderLeadChat>, seq: number, items: object[], turnMeta: object[] = []) {
+  const subId = screen.sent.findLast((message) => message.type === 'stream.sub')?.subId;
+  screen.say({ type: 'stream.delta', subId, seq, stream: { name: 'chat', chunk: { items, turns: [], more: false, turnMeta } } });
+  screen.flush();
+}
+
+const turnMeta = (turnId: number, replacedKind: string | null = null, supersedesTurnId: number | null = null) => ({
+  turnId, runner: 'claude', model: 'opus', effort: 'medium', state: 'done', startedAt: 0, endedAt: 0, activeMs: 0, waitMs: 0, inputTokens: 0, outputTokens: 0,
+  cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, contextUsed: null, contextSize: null, telemetryQuality: 'full', replacedKind, supersedesTurnId,
+});
+const inTurn = (turnId: number, entry: ReturnType<typeof item>) => ({ ...entry, turnId });
+
+test('Ctrl+F searches this chat once typing pauses, counts and lists its matches newest first, and Enter jumps the feed to each, ringed, without snapping back to the end', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  // the feed scrolls as a browser's would: to where it is told, its scroll event a frame later; a snap to the end is recorded
+  const snaps: number[] = [];
+  let scrolled: () => void = () => undefined;
+  const scrollHeight = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(6_000);
+  (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo = function scrollTo(this: HTMLElement, { top }: { top: number }) {
+    Object.defineProperty(this, 'scrollTop', { configurable: true, get: () => top, set: (value: number) => void snaps.push(value) });
+    scrolled = () => void this.dispatchEvent(new Event('scroll'));
+  };
+  const screen = renderLeadChat();
+  await openChat(screen);
+  const exchanges = Array.from({ length: 30 }, (_, index) => [item(10 + 2 * index, 'user_message', `Ask ${index}`), item(11 + 2 * index, 'assistant_message', `Reply ${index}`)]).flat();
+  streamChunk(screen, 3, exchanges);
+
+  act(() => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true })));
+  const box = document.querySelector('input[aria-label="Search messages"]') as HTMLInputElement;
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+  act(() => (setValue?.call(box, 'Reply'), box.dispatchEvent(new Event('input', { bubbles: true }))));
+  expect(screen.callOf('chat.search')).toBeUndefined(); // nothing is asked until typing pauses
+  act(() => void vi.advanceTimersByTime(150));
+  expect(screen.callOf('chat.search')?.call?.input).toEqual({ sessionId: CHAT, query: 'Reply' });
+  const match = (itemId: number, snippet: string) => ({ itemId, ordinal: itemId, turnId: 1, kind: 'assistant_message', at: 0, snippet });
+  await screen.answer('chat.search', { matches: [match(51, 'Reply 20'), match(13, 'Reply 1')], total: 2 });
+  const count = () => document.querySelector('section[aria-label="Search this chat"] [role="status"]')?.textContent;
+  expect(count()).toBe('2 matches');
+  expect(Array.from(document.querySelectorAll('ul[aria-label="Matches"] li')).map((each) => each.textContent)).toEqual(['LeadReply 20', 'LeadReply 1']);
+
+  // Enter goes to the newest match: its exchange is scrolled to the middle of the feed and the message is ringed
+  snaps.length = 0;
+  act(() => void box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  expect(count()).toBe('1 / 2');
+  // a reply arriving before the scroll lands leaves the reader on the match rather than following the end
+  streamChunk(screen, 4, [item(70, 'assistant_message', 'Later')]);
+  expect(snaps).toEqual([]);
+  act(() => scrolled());
+  expect(document.querySelector('.ring-2')?.textContent).toBe('Reply 20');
+
+  // Shift + Enter cycles back round; Escape closes the bar
+  act(() => void box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true })));
+  expect(count()).toBe('2 / 2');
+  act(() => scrolled());
+  expect(document.querySelector('.ring-2')?.textContent).toBe('Reply 1');
+  // after a click on a match, Ctrl+F puts the cursor back in the box, and Escape on the list closes the bar
+  const picked = document.querySelector<HTMLButtonElement>('ul[aria-label="Matches"] button')!;
+  act(() => (picked.focus(), picked.click()));
+  act(() => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true })));
+  expect(document.activeElement).toBe(box);
+  act(() => void picked.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  expect(document.querySelector('input[aria-label="Search messages"]')).toBeNull();
+  delete (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo;
+  scrollHeight.mockRestore();
+  vi.useRealTimers();
+  act(() => screen.root.unmount());
+});
+
+test('Retry re-runs the latest reply and Edit sends the latest message edited; the replaced turns stay in the feed, muted and marked', async () => {
+  const screen = renderLeadChat();
+  await openChat(screen);
+  const input = (name: string) => screen.callOf(name)?.call?.input;
+  streamChunk(screen, 3, [], [turnMeta(1)]);
+
+  // Retry while editing leaves the edit, whose turn it replaces
+  act(() => textButton('Edit').click());
+  act(() => textButton('Retry').click());
+  expect(input('chat.retry')).toEqual({ sessionId: CHAT, turnId: 1 });
+  expect(document.body.textContent).not.toContain('Editing last message');
+  // the retry's reply comes in its own block below the one it replaced, which is muted and marked
+  streamChunk(screen, 4, [inTurn(2, item(3, 'assistant_message', 'Planned again.'))], [turnMeta(1, 'retried'), turnMeta(2, null, 1)]);
+  expect(feedText()).toContain('Planned.');
+  expect(feedText()).toContain('Planned again.');
+  const retried = Array.from(document.querySelectorAll('.opacity-75'));
+  expect(retried.map((each) => each.textContent)).toEqual([expect.stringContaining('RetriedPlanned.')]);
+  expect(Array.from(document.querySelectorAll('button')).filter((each) => each.textContent?.trim() === 'Retry')).toHaveLength(1);
+
+  // Edit puts the message in the box under a banner; Cancel leaves it, and Send replaces the retried turn
+  const box = () => document.querySelector('textarea[aria-label="Message Lead"]') as HTMLTextAreaElement;
+  act(() => textButton('Edit').click());
+  expect(box().value).toBe('Plan it');
+  expect(document.body.textContent).toContain('Editing last message');
+  act(() => textButton('Cancel').click());
+  expect(box().value).toBe('');
+  expect(document.body.textContent).not.toContain('Editing last message');
+  act(() => textButton('Edit').click());
+  await press(type('Plan it in two parts'));
+  expect(input('chat.edit')).toEqual({ sessionId: CHAT, turnId: 2, text: 'Plan it in two parts', attachments: [] });
+  expect(screen.callOf('chat.send')).toBeUndefined();
+  await screen.answer('chat.edit', { turnId: 3 });
+  expect(document.body.textContent).not.toContain('Editing last message');
+
+  // the edited message and its replies stay, muted, marked once; the new message and reply follow
+  streamChunk(screen, 5, [inTurn(3, item(4, 'user_message', 'Plan it in two parts')), inTurn(3, item(5, 'assistant_message', 'Two parts.'))], [turnMeta(2, 'edited', 1), turnMeta(3, null, 2)]);
+  for (const text of ['Plan it', 'Planned.', 'Planned again.', 'Plan it in two parts', 'Two parts.']) expect(feedText()).toContain(text);
+  expect(feedText().match(/Edited/g)).toHaveLength(1);
+  expect(textButton('Edit').closest('.opacity-75')).toBeNull(); // Edit and Retry now offered on the new turn only
+  // a compaction after the reply is not the message's turn: Retry still runs the message's
+  streamChunk(screen, 6, [inTurn(4, item(6, 'assistant_message', 'Compacted.'))], [turnMeta(4)]);
+  act(() => textButton('Retry').click());
+  expect(input('chat.retry')).toEqual({ sessionId: CHAT, turnId: 3 });
+  act(() => screen.root.unmount());
+});

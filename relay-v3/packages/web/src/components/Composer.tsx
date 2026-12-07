@@ -33,13 +33,23 @@ interface ComposerProps {
   readonly onDraft: (text: string) => void;
   /** This chat's earlier messages, newest first, which Up and Down step through in an empty box. */
   readonly history: readonly string[];
+  /** The owner's last message, being edited: its text is put in the box once, and a banner offers Cancel. */
+  readonly editing?: EditingMessage | null;
+  readonly onCancelEdit?: () => void;
+}
+
+/** The owner's last message put back in the box to be sent edited; a new object for each Edit. */
+export interface EditingMessage {
+  readonly text: string;
+  /** The files it carried, sent again with the edited text. */
+  readonly attachments: readonly string[];
 }
 
 /**
  * The message box pinned under the feed: Enter sends (queues, while Lead replies), Shift + Enter adds a line; files
  * picked or dropped on it upload as chips.
  */
-export function Composer({ running, onSend, onStop, upload, picker, notice, queued, meter, chat, savedDraft, onDraft, history }: ComposerProps) {
+export function Composer({ running, onSend, onStop, upload, picker, notice, queued, meter, chat, savedDraft, onDraft, history, editing = null, onCancelEdit }: ComposerProps) {
   const [text, setText] = useState('');
   const attachments = useAttachments(upload);
   const recall = useRecall(history, text, setText);
@@ -48,6 +58,16 @@ export function Composer({ running, onSend, onStop, upload, picker, notice, queu
     attachments.clear();
     recall.reset();
   });
+  // Edit puts its message in the box (as typed, so it is kept as the draft too)
+  const change = (next: string) => {
+    setText(next);
+    recall.reset();
+    onDraft(next);
+  };
+  useEffect(() => {
+    if (editing !== null) change(editing.text);
+    // only a new Edit puts its message in the box
+  }, [editing]);
   const files = useFilePicker(attachments.add);
   const drop = useFileDrop(attachments.add);
   const typed = text.trim() !== '';
@@ -76,17 +96,22 @@ export function Composer({ running, onSend, onStop, upload, picker, notice, queu
             drop.highlight,
           )}
         >
+          {editing !== null && (
+            <EditingBanner
+              files={editing.attachments.length}
+              onCancel={() => {
+                change('');
+                onCancelEdit?.();
+              }}
+            />
+          )}
           <AttachmentChips attachments={attachments} className="px-3 pt-3" />
           <Textarea
             aria-label="Message Lead"
             placeholder={running ? 'Queue a message for Lead…' : 'Message Lead…'}
             rows={1}
             value={text}
-            onChange={(event) => {
-              setText(event.target.value);
-              recall.reset();
-              onDraft(event.target.value);
-            }}
+            onChange={(event) => change(event.target.value)}
             onKeyDown={(event) => {
               if (recall.onKey(event) || event.key !== 'Enter' || event.shiftKey) return;
               event.preventDefault();
@@ -128,6 +153,21 @@ export function Composer({ running, onSend, onStop, upload, picker, notice, queu
           {running ? 'Enter to queue · Steer to interrupt Lead now · Shift + Enter for a new line' : 'Enter to send · Shift + Enter for a new line'}
         </p>
       </div>
+    </div>
+  );
+}
+
+/** Above the box while the last message is edited: what Send will do, and Cancel to leave the message as it was. */
+function EditingBanner({ files, onCancel }: { readonly files: number; readonly onCancel: () => void }) {
+  return (
+    <div role="status" className="flex items-center gap-2 border-b px-3.5 py-1.5 text-xs text-muted-foreground">
+      <Pencil className="size-3 shrink-0" />
+      <span className="min-w-0 flex-1 truncate">
+        Editing last message{files > 0 && ` · keeps ${files} ${files === 1 ? 'file' : 'files'}`}
+      </span>
+      <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" onClick={onCancel}>
+        Cancel
+      </Button>
     </div>
   );
 }

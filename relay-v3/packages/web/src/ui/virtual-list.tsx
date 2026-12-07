@@ -2,9 +2,11 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { useImperativeHandle, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
 import { cn } from './cn';
 
-/** What a following list lets its owner do: return to the last row and follow the end again. */
+/** What a following list lets its owner do: return to the last row and follow the end again, or show one row and stay there. */
 export interface VirtualListHandle {
   readonly scrollToEnd: () => void;
+  /** Brings row `index` into view, aligned as asked, and stops following the end so the list stays on it. */
+  readonly scrollToIndex: (index: number, align: 'start' | 'center' | 'end') => void;
 }
 
 interface VirtualListProps<T> {
@@ -69,6 +71,12 @@ export function VirtualList<T>({ items, estimateSize, getKey, renderItem, classN
       gliding.current = element.scrollHeight - element.scrollTop - element.clientHeight > AT_END;
       setAtEnd(true);
       virtualizer.scrollToIndex(items.length - 1, { align: 'end', behavior: 'smooth' });
+    },
+    scrollToIndex: (index, align) => {
+      if (index < 0 || index >= items.length) return;
+      gliding.current = false;
+      setAtEnd(false);
+      virtualizer.scrollToIndex(index, { align });
     },
   }));
   // Only the reader scrolling up stops the following: a programmatic scroll that lands short of a row still being

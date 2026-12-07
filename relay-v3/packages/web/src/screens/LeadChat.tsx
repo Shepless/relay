@@ -1,9 +1,10 @@
 import type { SessionId } from '@relay-v3/contract';
-import { PanelRight, Plus, Sparkles } from 'lucide-react';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { PanelRight, Plus, Search, Sparkles } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TurnMeta } from '../components/chat-exchanges';
-import { ChatFeed, type ChatActions } from '../components/ChatFeed';
-import { Composer, QueuedBar, useDraftSaver, useSentHistory } from '../components/Composer';
+import { ChatFeed, type ChatActions, type FeedJump, type TurnActions } from '../components/ChatFeed';
+import { ChatSearchBar } from '../components/ChatSearchBar';
+import { Composer, QueuedBar, useDraftSaver, useSentHistory, type EditingMessage } from '../components/Composer';
 import { ContextMeter, latestContext } from '../components/ContextMeter';
 import { DEFAULT_ROUTE, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders } from '../components/lead-chat-state';
 import { LeadRail, useLeadRail } from '../components/LeadRail';
@@ -55,8 +56,10 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const picked = useLeadRoute(socket, projectId, opened, started, providers, fail);
   const sessionFor = useNewChat(socket, projectId, thread, picked);
   const { draft, savedDraft, history, context, compact } = useComposerChat(socket, projectId, opened, picked.item, stream.turns, fail, clearError);
+  const editing = useEditing(opened, stream.turns);
+  const search = useChatSearch(socket, projectId, opened);
 
-  // while Lead replies a message is queued, and taken once it is done; a steer interrupts the reply
+  // while Lead replies a message is queued, and taken once it is done; a steer interrupts the reply; an edit replaces the last message
   const send = async (text: string, attachments: readonly string[], steer: boolean) => {
     setError(null);
     const withFiles = attachments.length > 0 ? { attachments: [...attachments] } : {};
@@ -64,7 +67,10 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
     draft.drop();
     try {
       const sessionId = await sessionFor();
-      await socket.call('chat.send', { kind: steer ? 'steer' : 'message', sessionId, text, ...withFiles }, projectId);
+      const edit = editing.shown;
+      if (edit === null) await socket.call('chat.send', { kind: steer ? 'steer' : 'message', sessionId, text, ...withFiles }, projectId);
+      else await socket.call('chat.edit', { sessionId, turnId: edit.turnId, text, attachments: [...edit.attachments, ...attachments] }, projectId);
+      editing.cancel();
       history.add(sessionId, text);
     } catch (failure) {
       fail(failure);
@@ -88,16 +94,18 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
 
   const ready = stream.caughtUp || stream.ended !== null;
   const actions = useChatActions(socket, projectId, opened, picked.update);
+  const turnActions = useTurnActions(socket, projectId, opened, editing, fail, clearError);
   const queue = useQueueActions(socket, projectId, opened, fail, clearError);
   return (
     <div className="flex h-full min-h-0">
       <div className="flex min-w-0 flex-1 flex-col">
-        <ChatHeader title={thread.title} railOpen={rail.open} onToggleRail={rail.toggle} onNewChat={newChat} />
+        <ChatHeader title={thread.title} railOpen={rail.open} onToggleRail={rail.toggle} onNewChat={newChat} onSearch={search.open} />
+        <SearchBar search={search} />
         {/* catch-up pages are held until the last arrives, so the feed opens once, at the bottom, never walking down */}
         {!ready || stream.items.length === 0 ? (
           <EmptyState loading={!thread.known || (opened !== null && !ready)} />
         ) : (
-          <ChatFeed key={opened} items={stream.items} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} />
+          <ChatFeed key={opened} items={stream.items} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} jump={search.jump} />
         )}
         <ChatAlert message={error ?? stream.ended} onReconnect={stream.ended === null ? null : stream.retry} />
         <Composer
@@ -113,6 +121,8 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
           savedDraft={savedDraft}
           onDraft={draft.change}
           history={history.messages}
+          editing={editing.shown}
+          onCancelEdit={editing.cancel}
         />
       </div>
       <LeadRail
@@ -152,6 +162,63 @@ function useComposerChat(
     await socket.call('chat.compact', { sessionId: opened }, projectId).catch(fail);
   };
   return { draft, savedDraft: item === null ? null : item.draftText, history, context, compact };
+}
+
+/**
+ * The owner's last message of chat `opened` being edited in the composer, until it is sent or cancelled, the chat changes
+ * or its turn is replaced (retried), so a send never edits a turn the engine no longer takes.
+ */
+function useEditing(opened: SessionId | null, turns: ReadonlyMap<number, TurnMeta>) {
+  const [editing, setEditing] = useState<(EditingMessage & { readonly chat: SessionId; readonly turnId: number }) | null>(null);
+  if (editing !== null && (editing.chat !== opened || turns.get(editing.turnId)?.replacedKind != null)) setEditing(null);
+  const start = useCallback(
+    (turnId: number, prompt: { readonly text: string; readonly attachments: readonly string[] }) => {
+      if (opened !== null) setEditing({ chat: opened, turnId, text: prompt.text, attachments: prompt.attachments });
+    },
+    [opened],
+  );
+  const cancel = useCallback(() => setEditing(null), []);
+  return { shown: editing?.chat === opened ? editing : null, start, cancel };
+}
+
+/**
+ * Search in the open chat: Ctrl/Cmd + F (or the header's Search) opens it, or puts the cursor back in its box when open;
+ * each query is one `chat.search`, and a match picked is the feed's jump. Leaving the chat closes it.
+ */
+function useChatSearch(socket: RelaySocket, projectId: string, opened: SessionId | null) {
+  const [state, setState] = useState<{ readonly chat: SessionId; readonly jump: FeedJump | null; readonly focus: number } | null>(null);
+  if (state !== null && state.chat !== opened) setState(null);
+  const open = useMemo(
+    () => (opened === null ? null : () => setState((now) => (now?.chat === opened ? { ...now, focus: now.focus + 1 } : { chat: opened, jump: null, focus: 0 }))),
+    [opened],
+  );
+  useEffect(() => {
+    if (open === null) return undefined;
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'f') return;
+      event.preventDefault();
+      open();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]);
+  const run = useCallback(
+    (query: string) => {
+      if (opened === null) return Promise.reject(new Error('This chat has not started yet'));
+      return socket.call('chat.search', { sessionId: opened, query }, projectId);
+    },
+    [socket, projectId, opened],
+  );
+  const shown = state !== null && state.chat === opened ? state : null;
+  return {
+    shown: shown !== null,
+    jump: shown?.jump ?? null,
+    focus: shown?.focus ?? 0,
+    open,
+    run,
+    jumpTo: (itemId: number) => setState((now) => (now === null ? now : { ...now, jump: { itemId } })),
+    close: () => setState(null),
+  };
 }
 
 /**
@@ -227,6 +294,35 @@ function useChatActions(socket: RelaySocket, projectId: string, sessionId: Sessi
 }
 
 /**
+ * Retry and Edit on the open chat's newest exchange: Retry runs its turn again (leaving any edit, whose turn it replaces);
+ * Edit puts its message in the composer.
+ */
+function useTurnActions(
+  socket: RelaySocket,
+  projectId: string,
+  sessionId: SessionId | null,
+  editing: Pick<ReturnType<typeof useEditing>, 'start' | 'cancel'>,
+  fail: (failure: unknown) => void,
+  clearError: () => void,
+): TurnActions | null {
+  const { start, cancel } = editing;
+  return useMemo(() => {
+    if (sessionId === null) return null;
+    const retry = (turnId: number) => {
+      clearError();
+      cancel();
+      socket.call('chat.retry', { sessionId, turnId }, projectId).catch(fail);
+    };
+    return { retry, edit: start };
+  }, [socket, projectId, sessionId, start, cancel, fail, clearError]);
+}
+
+/** The open chat's search bar, while search is open. */
+function SearchBar({ search }: { readonly search: ReturnType<typeof useChatSearch> }) {
+  return search.shown ? <ChatSearchBar search={search.run} focus={search.focus} onJump={search.jumpTo} onClose={search.close} /> : null;
+}
+
+/**
  * What the Queued bar's rows do in this chat. Each change is answered by the `chat` stream carrying the new queue, so
  * the bar is drawn from the stream alone; a failure is shown, and an edit's failure keeps its editor open.
  */
@@ -263,9 +359,11 @@ interface ChatHeaderProps {
   readonly railOpen: boolean;
   readonly onToggleRail: () => void;
   readonly onNewChat: () => void;
+  /** Opens search in the open chat; null while no chat is open. */
+  readonly onSearch: (() => void) | null;
 }
 
-function ChatHeader({ title, railOpen, onToggleRail, onNewChat }: ChatHeaderProps) {
+function ChatHeader({ title, railOpen, onToggleRail, onNewChat, onSearch }: ChatHeaderProps) {
   const socket = useTransport();
   const connection = useStore(socket.connection, whole);
   const online = connection === 'open';
@@ -278,6 +376,16 @@ function ChatHeader({ title, railOpen, onToggleRail, onNewChat }: ChatHeaderProp
         </Badge>
         <span className={online ? 'size-2 shrink-0 rounded-full bg-success sm:hidden' : 'size-2 shrink-0 rounded-full bg-warning sm:hidden'} aria-label={online ? 'Connected' : 'Reconnecting'} />
       </div>
+      {onSearch !== null && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button variant="ghost" size="icon" aria-label="Search this chat" onClick={onSearch}>
+              <Search />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>Search this chat (Ctrl/⌘ + F)</TooltipContent>
+        </Tooltip>
+      )}
       <Button variant="outline" size="sm" onClick={onNewChat} aria-label="New chat">
         <Plus /> <span className="hidden sm:inline">New chat</span>
       </Button>
