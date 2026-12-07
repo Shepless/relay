@@ -42,7 +42,7 @@ const upload = vi.fn(async (file: File) => `uploads/${file.name}`);
 
 test('files dropped anywhere on the composer light it up while dragged, upload as chips, and go with the message', async () => {
   const onSend = vi.fn(async () => undefined);
-  const host = render(<Composer running={false} onSend={onSend} onStop={() => {}} upload={upload} picker={null} notice={null} />);
+  const host = render(<Composer running={false} onSend={onSend} onStop={() => {}} upload={upload} picker={null} notice={null} queued={null} />);
   const box = host.querySelector('textarea')!;
   const card = box.parentElement!;
   const attach = host.querySelector('[aria-label="Attach files"]')!;
@@ -63,7 +63,7 @@ test('files dropped anywhere on the composer light it up while dragged, upload a
     box.dispatchEvent(new Event('input', { bubbles: true }));
   });
   await act(async () => (host.querySelector('[aria-label="Send"]') as HTMLButtonElement).click());
-  expect(onSend).toHaveBeenCalledWith('Read this', ['uploads/notes.md']);
+  expect(onSend).toHaveBeenCalledWith('Read this', ['uploads/notes.md'], false);
 });
 
 test("a question's written answer takes dropped files the same way, and text dragged into it is left to the browser", async () => {

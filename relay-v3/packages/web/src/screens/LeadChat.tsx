@@ -2,7 +2,7 @@ import type { SessionId } from '@relay-v3/contract';
 import { PanelRight, Plus, Sparkles } from 'lucide-react';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { ChatFeed, type ChatActions } from '../components/ChatFeed';
-import { Composer } from '../components/Composer';
+import { Composer, QueuedBar } from '../components/Composer';
 import { DEFAULT_ROUTE, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders } from '../components/lead-chat-state';
 import { LeadRail, useLeadRail } from '../components/LeadRail';
 import { ModelPicker, StartFreshNotice, type LeadRoute } from '../components/ModelPicker';
@@ -45,6 +45,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const rail = useLeadRail();
   const { providers, onOpenChange } = useProviders(socket);
   const [error, setError] = useState<string | null>(null);
+  const clearError = useCallback(() => setError(null), []);
   const fail = useCallback((failure: unknown) => setError(messageOf(failure)), []);
   // A chat counts as started unless it is known to be empty: until its catch-up arrives (or after its stream ended
   // before it did) a pick is only staged, never applied to a chat that may have history.
@@ -52,12 +53,13 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const picked = useLeadRoute(socket, projectId, opened, started, providers, fail);
   const sessionFor = useNewChat(socket, projectId, thread, picked);
 
-  const send = async (text: string, attachments: readonly string[]) => {
+  // while Lead replies a message is queued, and taken once it is done; a steer interrupts the reply
+  const send = async (text: string, attachments: readonly string[], steer: boolean) => {
     setError(null);
     const withFiles = attachments.length > 0 ? { attachments: [...attachments] } : {};
     try {
       const sessionId = await sessionFor();
-      await socket.call('chat.send', { kind: running ? 'steer' : 'message', sessionId, text, ...withFiles }, projectId);
+      await socket.call('chat.send', { kind: steer ? 'steer' : 'message', sessionId, text, ...withFiles }, projectId);
     } catch (failure) {
       fail(failure);
       throw failure;
@@ -79,6 +81,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   };
 
   const actions = useChatActions(socket, projectId, opened, picked.update);
+  const queue = useQueueActions(socket, projectId, opened, fail, clearError);
   return (
     <div className="flex h-full min-h-0">
       <div className="flex min-w-0 flex-1 flex-col">
@@ -96,6 +99,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
           upload={actions.upload}
           picker={<ModelPicker providers={providers} route={picked.shown} staged={picked.staged !== null} onChange={picked.change} onOpenChange={onOpenChange} />}
           notice={picked.staged === null ? null : <StartFreshNotice providers={providers} route={picked.staged} onStartFresh={startFresh} onDiscard={picked.discard} />}
+          queued={<QueuedBar key={opened} queued={stream.queued} onEdit={queue.edit} onRemove={queue.remove} onSteerNow={queue.steerNow} />}
         />
       </div>
       <LeadRail
@@ -180,6 +184,38 @@ function useChatActions(socket: RelaySocket, projectId: string, sessionId: Sessi
       },
     };
   }, [socket, projectId, sessionId, upload, setRoute]);
+}
+
+/**
+ * What the Queued bar's rows do in this chat. Each change is answered by the `chat` stream carrying the new queue, so
+ * the bar is drawn from the stream alone; a failure is shown, and an edit's failure keeps its editor open.
+ */
+function useQueueActions(socket: RelaySocket, projectId: string, sessionId: SessionId | null, fail: (failure: unknown) => void, clear: () => void) {
+  return useMemo(
+    () => ({
+      edit: async (turnId: number, text: string) => {
+        if (sessionId === null) return;
+        clear();
+        try {
+          await socket.call('chat.queue', { op: 'edit', sessionId, turnId, text }, projectId);
+        } catch (failure) {
+          fail(failure);
+          throw failure;
+        }
+      },
+      remove: (turnId: number) => {
+        if (sessionId === null) return;
+        clear();
+        socket.call('chat.queue', { op: 'remove', sessionId, turnId }, projectId).catch(fail);
+      },
+      steerNow: (turnId: number) => {
+        if (sessionId === null) return;
+        clear();
+        socket.call('chat.queue', { op: 'steerNow', sessionId, turnId }, projectId).catch(fail);
+      },
+    }),
+    [socket, projectId, sessionId, fail, clear],
+  );
 }
 
 interface ChatHeaderProps {

@@ -147,12 +147,16 @@ test("Lead Chat follows the newest Lead chat's stream, sends, steers and stops i
   await screen.answer('chat.send', { ok: true });
   expect(callOf('chat.update')).toBeUndefined();
 
-  // While Lead replies, a typed message steers it and an empty box offers Stop.
+  // While Lead replies, an empty box offers Stop and a disabled Steer; Enter queues what is typed, and Steer interrupts with it.
   chats('running', 2);
+  expect(textButton('Steer').disabled).toBe(true);
   act(() => button('Stop').click());
   expect(input('chat.end')).toEqual({ how: 'stop', sessionId: CHAT });
+  await press(type('Then the docs'));
+  expect(input('chat.send')).toEqual({ kind: 'message', sessionId: CHAT, text: 'Then the docs' });
+  await screen.answer('chat.send', { ok: true });
   type('Only the composer');
-  act(() => button('Steer').click());
+  act(() => textButton('Steer').click());
   await act(async () => undefined);
   expect(input('chat.send')).toEqual({ kind: 'steer', sessionId: CHAT, text: 'Only the composer' });
   await screen.answer('chat.send', { ok: true });
@@ -206,6 +210,49 @@ test('a dropped connection keeps the open chat and its feed, resumes its stream 
   await screen.answer('chat.send', { ok: true });
   expect(box.value).toBe('');
   expect(screen.callOf('chat.open')).toBeUndefined();
+  act(() => screen.root.unmount());
+});
+
+test('messages queued while Lead replies wait in the Queued bar above the composer, not the feed, and each can be edited, made a steer or removed', async () => {
+  const screen = renderLeadChat();
+  await openChat(screen);
+  screen.chats('running', 2);
+  const queued = (seq: number, messages: object[]) => {
+    screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq, stream: { name: 'chat', chunk: { items: [], turns: [], more: false, queued: messages } } });
+    screen.flush();
+  };
+  const bar = () => document.querySelector('section[aria-label="Queued"]');
+  const input = () => screen.callOf('chat.queue')?.call?.input;
+  const row = (turnId: number, text: string, steer = false) => ({ turnId, text, attachments: [], at: 0, steer });
+  expect(bar()).toBeNull();
+
+  queued(3, [row(7, 'Then the docs'), row(8, 'And the tests')]);
+  expect(bar()?.textContent).toContain('Then the docs');
+  expect(bar()?.textContent).toContain('And the tests');
+  expect(feedText()).not.toContain('Then the docs');
+
+  act(() => bar()!.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit"]')[0]!.click());
+  const editor = document.querySelector('textarea[aria-label="Edit queued message"]') as HTMLTextAreaElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(editor, 'Then the README');
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await press(editor);
+  expect(input()).toEqual({ op: 'edit', sessionId: CHAT, turnId: 7, text: 'Then the README' });
+  await screen.answer('chat.queue', { queued: [row(7, 'Then the README'), row(8, 'And the tests')] });
+  queued(4, [row(7, 'Then the README'), row(8, 'And the tests')]);
+  expect(document.querySelector('textarea[aria-label="Edit queued message"]')).toBeNull();
+  expect(bar()?.textContent).toContain('Then the README');
+
+  act(() => bar()!.querySelectorAll<HTMLButtonElement>('button[aria-label="Steer now"]')[1]!.click());
+  expect(input()).toEqual({ op: 'steerNow', sessionId: CHAT, turnId: 8 });
+  queued(5, [row(8, 'And the tests', true), row(7, 'Then the README')]);
+  expect(bar()?.querySelectorAll('button[aria-label="Steer now"]')).toHaveLength(1); // a steer is already taken next
+
+  act(() => bar()!.querySelectorAll<HTMLButtonElement>('button[aria-label="Remove"]')[1]!.click());
+  expect(input()).toEqual({ op: 'remove', sessionId: CHAT, turnId: 7 });
+  queued(6, []);
+  expect(bar()).toBeNull();
   act(() => screen.root.unmount());
 });
 

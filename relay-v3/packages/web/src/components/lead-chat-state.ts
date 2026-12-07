@@ -1,23 +1,28 @@
-import { effectiveUsagePercent, isValidRunnerId, type SessionId, type Subscription } from '@relay-v3/contract';
+import { effectiveUsagePercent, isValidRunnerId, type RpcOutput, type SessionId, type Subscription } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { mergeItems, type ChatItem } from './chat-exchanges';
 import { STANDARD_EFFORTS, type LeadRoute, type Provider } from './ModelPicker';
 
+/** An owner message waiting while Lead replies, out of the feed until it is taken. */
+export type QueuedMessage = RpcOutput<'chat.queue'>['queued'][number];
+
 interface ChatStream {
   readonly items: readonly ChatItem[];
+  /** The chat's whole queue as the stream last carried it: steers first, then the rest oldest first. */
+  readonly queued: readonly QueuedMessage[];
   /** The catch-up items have all arrived, so an empty chat is empty, not loading. */
   readonly caughtUp: boolean;
   /** Why the stream ended (the server ended it), until `retry`. */
   readonly ended: string | null;
 }
 
-const START: ChatStream = { items: [], caughtUp: false, ended: null };
+const START: ChatStream = { items: [], queued: [], caughtUp: false, ended: null };
 
 /**
  * One chat's structured items from its scoped `chat` stream, once a frame: catch-up first, then each item as it is
- * written or revised. They are kept with the chat they belong to, so a newly opened chat never shows the last one's.
+ * written or revised, and its queue whenever a chunk carries it. They are kept with the chat they belong to, so a newly opened chat never shows the last one's.
  */
 export function useChatItems(socket: RelaySocket, projectId: string, sessionId: SessionId | null): ChatStream & { readonly retry: () => void } {
   const [attempt, setAttempt] = useState(0);
@@ -34,7 +39,9 @@ export function useChatItems(socket: RelaySocket, projectId: string, sessionId: 
           const deltas = chunks.flatMap((chunk) => (chunk.stream.name === 'chat' ? [chunk.stream.chunk] : []));
           const incoming = deltas.flatMap((delta) => delta.items ?? []);
           const caughtUp = deltas.some((delta) => !delta.more);
-          update((now) => ({ ...now, items: mergeItems(now.items, incoming), caughtUp: now.caughtUp || caughtUp }));
+          // each chunk that carries the queue carries all of it, so the last one is the queue as it now is
+          const queued = deltas.findLast((delta) => delta.queued !== undefined)?.queued;
+          update((now) => ({ ...now, items: mergeItems(now.items, incoming), queued: queued ?? now.queued, caughtUp: now.caughtUp || caughtUp }));
         },
         onEnd: (message) => update((now) => ({ ...now, ended: message })),
       },
