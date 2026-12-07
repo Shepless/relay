@@ -1,4 +1,4 @@
-import { isId, RUNNERS, type MilestoneId, type RunnerKind, type SliceId } from '@relay-v3/contract';
+import { isId, isValidRunnerId, type MilestoneId, type RunnerKind, type SliceId } from '@relay-v3/contract';
 
 /**
  * What one agent turn's text shows, read from its fenced blocks (a fence of three or more backticks, closed by at least
@@ -120,8 +120,8 @@ const all = <T extends object>(fields: { readonly [K in keyof T]: T[K] | null })
 
 function routeOf(value: unknown): ModelRoute | null {
   if (!isFields(value)) return null;
-  const runner = RUNNERS.find((known) => known === value['runner']);
-  return runner === undefined ? null : all<ModelRoute>({ runner, model: text(value['model']) });
+  const runner = value['runner'];
+  return isValidRunnerId(runner) ? all<ModelRoute>({ runner, model: text(value['model']) }) : null;
 }
 
 const changeOf = (value: unknown): ReplanChange | null => {

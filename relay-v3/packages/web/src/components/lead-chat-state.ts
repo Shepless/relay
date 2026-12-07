@@ -1,9 +1,9 @@
-import { EFFORTS, effectiveUsagePercent, RUNNERS, type RunnerKind, type SessionId, type Subscription } from '@relay-v3/contract';
+import { effectiveUsagePercent, isValidRunnerId, type SessionId, type Subscription } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { mergeItems, type ChatItem } from './chat-exchanges';
-import type { LeadRoute, Provider } from './ModelPicker';
+import { STANDARD_EFFORTS, type LeadRoute, type Provider } from './ModelPicker';
 
 interface ChatStream {
   readonly items: readonly ChatItem[];
@@ -167,65 +167,39 @@ const sameRoute = (a: LeadRoute, b: LeadRoute): boolean => a.runner === b.runner
 
 const SUBSCRIPTIONS = { name: 'subscriptions' } as const;
 
-/** The name the owner knows each built-in runner by, whatever its subscriptions are called; any other goes by its subscription's. */
-const RUNNER_LABELS: Readonly<Partial<Record<RunnerKind, string>>> = { claude: 'Claude Code', agy: 'Antigravity', codex: 'Codex' };
+/** What Lead can run on as `subscription` offers it: its models and efforts as its tool advertised them, and its quota in force. */
+function providerOf(subscription: Subscription, now: number): Provider {
+  const efforts = subscription.options.find((option) => option.category === 'thought_level')?.values ?? [];
+  return {
+    runner: subscription.id,
+    label: subscription.label,
+    models: subscription.models,
+    reading: subscription.status === 'probing',
+    usedPercent: effectiveUsagePercent(subscription.quotaWindows, now),
+    efforts: efforts.length > 0 ? efforts : STANDARD_EFFORTS,
+  };
+}
 
 /**
- * The AI tools Lead can run on: one per runner with a signed-in subscription, named for the runner, since a chat moves
- * by runner and model (a second account adds no choice). Each runner's models are read once, as soon as it signs in;
- * opening the picker reads again any runner whose read failed or found none, unless one is under way.
+ * The subscriptions Lead can run on: every signed-in one, from the `subscriptions` view, so a probe, sign-in or usage
+ * read anywhere shows at once. The server asks each tool what it offers; opening the picker asks again any that found
+ * no models and is not being asked already.
  */
 export function useProviders(socket: RelaySocket): { readonly providers: readonly Provider[]; readonly onOpenChange: (open: boolean) => void } {
-  const view = useView(SUBSCRIPTIONS);
-  const [models, setModels] = useState<Partial<Record<RunnerKind, readonly string[] | null>>>({});
-  const seen = useRef(new Set<RunnerKind>());
-  const reading = useRef(new Set<RunnerKind>());
-  const subscriptions = view.status === 'ready' ? view.value.subscriptions : null;
-  const runners = useMemo(() => {
-    const byRunner = new Map<RunnerKind, Subscription[]>();
-    for (const subscription of subscriptions ?? []) {
-      if (subscription.auth.signedIn) byRunner.set(subscription.providerKey, [...(byRunner.get(subscription.providerKey) ?? []), subscription]);
-    }
+  const subscriptions = useLastReady(useView(SUBSCRIPTIONS))?.subscriptions ?? null;
+  const providers = useMemo(() => {
     const now = Date.now();
-    return [...byRunner].map(([runner, rows]) => ({
-      runner,
-      label: (Object.hasOwn(RUNNER_LABELS, runner) ? RUNNER_LABELS[runner] : undefined) ?? rows[0]?.label ?? runner,
-      probeId: rows[0]?.id ?? '',
-      usedPercent: effectiveUsagePercent(rows.flatMap((row) => row.quotaWindows), now),
-    }));
+    return (subscriptions ?? []).filter((subscription) => subscription.auth.signedIn).map((subscription) => providerOf(subscription, now));
   }, [subscriptions]);
-  const probe = useCallback(
-    (runner: RunnerKind, probeId: string) => {
-      reading.current.add(runner);
-      setModels((all) => ({ ...all, [runner]: null }));
-      const found = (list: readonly string[]) => {
-        reading.current.delete(runner);
-        setModels((all) => ({ ...all, [runner]: list }));
-      };
-      socket.call('global.subscriptions.probe', { id: probeId }).then((answer) => found(answer.models), () => found([]));
-    },
-    [socket],
-  );
-  // A runner is read when it first signs in; one that signs out is forgotten, so signing in again reads it afresh.
-  useEffect(() => {
-    const present = new Set(runners.map(({ runner }) => runner));
-    for (const runner of seen.current) if (!present.has(runner)) seen.current.delete(runner);
-    for (const { runner, probeId } of runners) {
-      if (seen.current.has(runner)) continue;
-      seen.current.add(runner);
-      probe(runner, probeId);
-    }
-  }, [runners, probe]);
   const onOpenChange = useCallback(
     (open: boolean) => {
       if (!open) return;
-      for (const { runner, probeId } of runners) if (!reading.current.has(runner) && (models[runner]?.length ?? 0) === 0) probe(runner, probeId);
+      for (const provider of providers) {
+        // what a probe finds, or why it failed, comes back on the subscription itself through the view
+        if (!provider.reading && provider.models.length === 0) socket.call('global.subscriptions.probe', { id: provider.runner }).catch(() => undefined);
+      }
     },
-    [runners, models, probe],
-  );
-  const providers = useMemo(
-    () => runners.map(({ runner, label, usedPercent }) => ({ runner, label, models: models[runner] ?? null, usedPercent })),
-    [runners, models],
+    [socket, providers],
   );
   return { providers, onOpenChange };
 }
@@ -249,17 +223,21 @@ function useFallbackRoute(socket: RelaySocket, providers: readonly Provider[]): 
     return () => void (live = false);
   }, [socket]);
   if (leadDefault !== null) return leadDefault;
-  const first = providers.find((provider) => (provider.models?.length ?? 0) > 0);
-  return first === undefined ? null : { runner: first.runner, model: first.models?.[0] ?? '' };
+  const first = providers.find((provider) => provider.models.length > 0);
+  return first === undefined ? null : { runner: first.runner, model: first.models[0]?.id ?? '' };
 }
 
-export const DEFAULT_ROUTE: LeadRoute = { runner: 'claude', model: '', effort: 'medium' };
+/** No subscription, model or effort chosen yet: the chat runs on what the engine picks until one is. */
+export const DEFAULT_ROUTE: LeadRoute = { runner: '', model: '', effort: 'medium' };
 
 /** The route a chat's saved options name (`runner`, `model`, `effort`), with the default for what they leave out. */
 function routeOf(options: Readonly<Record<string, string>>): LeadRoute {
-  const effort = EFFORTS.find((known) => known === options['effort']) ?? DEFAULT_ROUTE.effort;
-  const runner = RUNNERS.find((known) => known === options['runner']) ?? DEFAULT_ROUTE.runner;
-  return { runner, model: options['model'] ?? DEFAULT_ROUTE.model, effort };
+  const runner = options['runner'];
+  return {
+    runner: isValidRunnerId(runner) ? runner : DEFAULT_ROUTE.runner,
+    model: options['model'] ?? DEFAULT_ROUTE.model,
+    effort: options['effort'] || DEFAULT_ROUTE.effort,
+  };
 }
 
 /** Saves a route change on a chat: a new runner or model moves the chat (the owner's click, never by itself); a new effort is its option. */

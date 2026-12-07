@@ -209,44 +209,50 @@ test('a dropped connection keeps the open chat and its feed, resumes its stream 
   act(() => screen.root.unmount());
 });
 
-const signedIn = (id: string, runner: string, label: string, usedPercent: number, resetsAt: number | null = null) => ({
-  id, label, providerKey: runner, launch: { command: runner, args: [], env: {} }, status: 'ready', lastError: null, lastProbedAt: null,
-  auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] }, capabilities: EMPTY_CAPABILITIES, options: [], models: [],
-  version: DEFAULT_VERSION, quotaWindows: [{ id: `${id}/usage`, label, scope: null, usedPercent, resetsAt, status: null, polledAt: 0 }],
+const usage = (id: string, usedPercent: number, resetsAt: number | null = null) => ({ id, label: id, scope: null, usedPercent, resetsAt, status: null, polledAt: 0 });
+const model = (id: string, label = id) => ({ id, label });
+/** A signed-in subscription whose tool found `models`; `extra` overrides any field, such as its options or status. */
+const signedIn = (id: string, label: string, models: object[], extra: object = {}) => ({
+  id, label, providerKey: 'acp', launch: { command: id, args: [], env: {} }, status: 'ready', lastError: null, lastProbedAt: null,
+  auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] }, capabilities: EMPTY_CAPABILITIES, options: [], models,
+  version: DEFAULT_VERSION, quotaWindows: [], ...extra,
 });
-const sendSubscriptions = (screen: ReturnType<typeof renderLeadChat>, subscriptions: object[]) =>
-  screen.say({ type: 'view.patch', subId: screen.subOf('subscriptions'), rev: 1, view: { name: 'subscriptions', value: { subscriptions } } });
+const sendSubscriptions = (screen: ReturnType<typeof renderLeadChat>, subscriptions: object[], rev = 1) =>
+  screen.say({ type: 'view.patch', subId: screen.subOf('subscriptions'), rev, view: { name: 'subscriptions', value: { subscriptions } } });
 const probesSent = (screen: ReturnType<typeof renderLeadChat>) => screen.sent.filter((message) => message.call?.name === 'global.subscriptions.probe');
+const efforts = () => Array.from(document.querySelectorAll('[role="radio"]')).map((radio) => radio.textContent);
 
-test("the picker groups each runner's models under its runner's name with the highest quota still in force, and on a chat with nothing in it a pick applies at once; attached files upload and go with the message", async () => {
+test("the picker lists every signed-in subscription, a custom ACP tool too, by its own name with its models' names, its quota in force and its own efforts, and on a chat with nothing in it a pick applies at once; attached files upload and go with the message", async () => {
   const uploads: string[] = [];
   const reply = (body: object) => ({ ok: true, json: () => Promise.resolve(body), text: () => Promise.resolve('') }) as Response;
   vi.stubGlobal('fetch', (url: string) => (uploads.push(url), Promise.resolve(reply(url.endsWith('/init') ? { uploadId: 'u1' } : { path: 'uploads/u1/notes.md' }))));
   const screen = renderLeadChat();
   await openChat(screen, true);
-  const past = Date.now() - 60_000;
+  const thinking = { id: 'think', category: 'thought_level', label: 'Thinking', current: null, values: [model('minimal', 'Minimal'), model('max', 'Max')] };
   sendSubscriptions(screen, [
-    signedIn('s1', 'claude', 'Claude & GPT · 5-hour limit', 35),
-    signedIn('s4', 'claude', 'Weekly Fable limit', 97, past),
-    signedIn('s2', 'codex', 'ChatGPT Pro', 40),
-    signedIn('s3', 'codex', 'ChatGPT Team', 90, Date.now() + 60_000),
-    signedIn('s5', 'agy', 'Google AI Ultra', 5),
+    signedIn('work', 'OpenCode Work', [model('oc-large', 'OpenCode Large')], { options: [thinking], quotaWindows: [usage('5h', 35), usage('week', 97, Date.now() - 60_000)] }),
+    signedIn('codex', 'ChatGPT Pro', [model('gpt-5.5', 'GPT-5.5')], { quotaWindows: [usage('5h', 40), usage('week', 90, Date.now() + 60_000)] }),
+    signedIn('gemini', 'Gemini', [model('gemini-3-pro')], { auth: { signedIn: false, account: null, signInCommand: null, authMethods: [] } }),
+    signedIn('agy', 'Antigravity', []),
   ]);
 
   openPicker();
-  const probes = probesSent(screen);
-  expect(probes.map((probe) => probe.call?.input)).toEqual([{ id: 's1' }, { id: 's2' }, { id: 's5' }]);
-  await screen.answerCall(probes[0], { subscriptions: [], models: ['opus', 'sonnet'] });
-  await screen.answerCall(probes[1], { subscriptions: [], models: ['gpt-5.5'] });
-  await screen.answerCall(probes[2], { subscriptions: [], models: ['gemini-3-pro'] });
+  expect(probesSent(screen).map((probe) => probe.call?.input)).toEqual([{ id: 'agy' }]); // only the one with no models is asked again
   const meters = Array.from(document.querySelectorAll('[role="meter"]')).map((meter) => [meter.getAttribute('aria-label'), meter.getAttribute('aria-valuenow')]);
-  expect(meters).toEqual([['Claude Code quota used', '35'], ['Codex quota used', '90'], ['Antigravity quota used', '5']]);
-  const menu = document.querySelector('[role="menu"]')?.textContent ?? '';
-  for (const title of ['Claude & GPT · 5-hour limit', 'Weekly Fable limit', 'ChatGPT Pro', 'Google AI Ultra']) expect(menu).not.toContain(title);
+  expect(meters).toEqual([['OpenCode Work quota used', '35'], ['ChatGPT Pro quota used', '90']]);
+  expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('Gemini');
 
-  act(() => menuItem('gpt-5.5').click());
-  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: CHAT, runner: 'codex', model: 'gpt-5.5' });
+  act(() => menuItem('OpenCode Large').click());
+  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'move', sessionId: CHAT, runner: 'work', model: 'oc-large' });
   await screen.answer('chat.update', { ok: true });
+  // medium is not one of its efforts, so the move lands on one it offers rather than keeping one it does not
+  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'option', sessionId: CHAT, key: 'effort', value: 'minimal' });
+  await screen.answer('chat.update', { ok: true });
+  expect(efforts()).toEqual(['Minimal', 'Max']);
+  act(() => effortRadio('Max')?.click());
+  expect(screen.callOf('chat.update')?.call?.input).toEqual({ set: 'option', sessionId: CHAT, key: 'effort', value: 'max' });
+  await screen.answer('chat.update', { ok: true });
+  expect(button('Model and effort').textContent).toBe('OpenCode Large·Max');
   expect(document.querySelector('[role="status"]')).toBeNull();
   closeMenu();
 
@@ -259,21 +265,22 @@ test("the picker groups each runner's models under its runner's name with the hi
   act(() => screen.root.unmount());
 });
 
-test("a new chat reads models before the picker opens, retries a failed one when it does, and starts on the owner's Lead default so a message can go at once", async () => {
+test("a new chat starts on the first model found, then on the owner's Lead default once read, and opening the picker asks again only a tool that found no models and is not being asked", async () => {
   const screen = renderLeadChat();
   screen.say({ type: 'view.patch', subId: screen.subOf('chats'), rev: 1, view: { name: 'chats', value: { chats: [], folders: [], more: false } } });
-  sendSubscriptions(screen, [signedIn('s1', 'claude', 'Claude Max', 10), signedIn('s2', 'codex', 'ChatGPT Pro', 20)]);
-  const [claude, codex] = probesSent(screen);
-  expect([claude?.call?.input, codex?.call?.input]).toEqual([{ id: 's1' }, { id: 's2' }]);
-  await act(async () => void screen.say({ type: 'rpc.error', callId: claude?.callId, error: { code: 'failed', message: 'probe failed' } }));
-  await screen.answerCall(codex, { subscriptions: [], models: ['gpt-5.5'] });
-  expect(button('Model and effort').textContent).toContain('gpt-5.5');
+  sendSubscriptions(screen, [signedIn('claude', 'Claude Max', [], { status: 'probing' }), signedIn('codex', 'ChatGPT Pro', [model('gpt-5.5', 'GPT-5.5')])]);
+  expect(button('Model and effort').textContent).toContain('GPT-5.5');
 
   await screen.answer('global.settings.get', { settings: { leadDefault: { runner: 'claude', model: 'opus', effort: 'high' } } });
   expect(button('Model and effort').textContent).toContain('opus');
   expect(button('Model and effort').textContent).toContain('high');
   openPicker();
-  expect(probesSent(screen).map((probe) => probe.call?.input)).toEqual([{ id: 's1' }, { id: 's2' }, { id: 's1' }]);
+  expect(document.querySelector('[role="menu"]')?.textContent).toContain('Reading its models…');
+  expect(probesSent(screen)).toEqual([]);
+  closeMenu();
+  sendSubscriptions(screen, [signedIn('claude', 'Claude Max', [], { status: 'error' }), signedIn('codex', 'ChatGPT Pro', [model('gpt-5.5')])], 2);
+  openPicker();
+  expect(probesSent(screen).map((probe) => probe.call?.input)).toEqual([{ id: 'claude' }]);
   closeMenu();
 
   await press(type('Hello'));
@@ -293,8 +300,7 @@ test('an opened empty chat with no model, its settings unreadable, starts on the
   screen.flush();
   const settings = screen.callOf('global.settings.get');
   await act(async () => void screen.say({ type: 'rpc.error', callId: settings?.callId, error: { code: 'failed', message: 'unreadable' } }));
-  sendSubscriptions(screen, [signedIn('s2', 'codex', 'ChatGPT Pro', 20)]);
-  await screen.answerCall(probesSent(screen)[0], { subscriptions: [], models: ['gpt-5.5'] });
+  sendSubscriptions(screen, [signedIn('codex', 'ChatGPT Pro', [model('gpt-5.5')])]);
   expect(button('Model and effort').textContent).toContain('gpt-5.5');
   expect(statusText()).toBeNull();
 

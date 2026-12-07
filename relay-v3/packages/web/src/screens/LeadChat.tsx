@@ -95,7 +95,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
           onStop={stop}
           upload={actions.upload}
           picker={<ModelPicker providers={providers} route={picked.shown} staged={picked.staged !== null} onChange={picked.change} onOpenChange={onOpenChange} />}
-          notice={picked.staged === null ? null : <StartFreshNotice route={picked.staged} onStartFresh={startFresh} onDiscard={picked.discard} />}
+          notice={picked.staged === null ? null : <StartFreshNotice providers={providers} route={picked.staged} onStartFresh={startFresh} onDiscard={picked.discard} />}
         />
       </div>
       <LeadRail

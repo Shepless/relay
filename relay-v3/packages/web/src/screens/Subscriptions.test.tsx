@@ -1,0 +1,180 @@
+// @vitest-environment jsdom
+import { DEFAULT_VERSION, EMPTY_CAPABILITIES } from '@relay-v3/contract';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, expect, test } from 'vitest';
+import { SlideOverProvider } from '../layouts/slide-over';
+import { TransportProvider } from '../transport/react';
+import { RelaySocket } from '../transport/ws';
+import { TooltipProvider } from '../ui/tooltip';
+import { Subscriptions } from './Subscriptions';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+type Sent = { readonly type: string; readonly subId?: string; readonly callId?: number; readonly call?: { readonly name: string; readonly input: unknown }; readonly view?: { readonly name: string } };
+
+/** The Subscriptions page on a socket over a fake wire: `show` pushes the view, `input` reads a call's input, `answer` answers it. */
+function renderSubscriptions() {
+  const sent: Sent[] = [];
+  let events: { opened(): void; message(text: string): void } | undefined;
+  const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), {
+    frames: { request: () => 1, cancel: () => undefined },
+    timer: () => () => undefined,
+  });
+  act(() => events?.opened());
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  act(() =>
+    root.render(
+      <TransportProvider socket={socket}>
+        <TooltipProvider>
+          <SlideOverProvider>
+            <Subscriptions />
+          </SlideOverProvider>
+        </TooltipProvider>
+      </TransportProvider>,
+    ),
+  );
+  const subId = sent.find((message) => message.view?.name === 'subscriptions')?.subId;
+  let rev = 0;
+  const show = (subscriptions: object[]) => act(() => events?.message(JSON.stringify({ type: 'view.patch', subId, rev: ++rev, view: { name: 'subscriptions', value: { subscriptions } } })));
+  const calls = (name: string) => sent.filter((message) => message.call?.name === name).map((message) => message.call?.input);
+  const answer = async (name: string, output: object) => {
+    const call = sent.findLast((message) => message.call?.name === name);
+    await act(async () => events?.message(JSON.stringify({ type: 'rpc.answer', callId: call?.callId, answer: { name, output } })));
+  };
+  return { root, show, calls, answer };
+}
+
+const subscription = (id: string, label: string, extra: object = {}) => ({
+  id, label, providerKey: 'acp', launch: { command: 'npx', args: ['-y', `${id}-acp`], env: {} }, status: 'ready', lastError: null, lastProbedAt: null,
+  auth: { signedIn: true, account: { label: null, email: 'owner@example.test', plan: 'Max' }, signInCommand: null, authMethods: [] },
+  capabilities: EMPTY_CAPABILITIES, options: [], models: [], version: DEFAULT_VERSION, quotaWindows: [], ...extra,
+});
+const window5h = { id: '5h', label: '5-hour limit', scope: null, usedPercent: 100, resetsAt: Date.now() + 3_600_000, status: null, polledAt: 0 };
+
+const card = (label: string) => document.querySelector<HTMLElement>(`[aria-label="${label}"]`) ?? (() => { throw new Error(`no card ${label}`); })();
+const buttonIn = (scope: ParentNode, text: string) => {
+  const found = Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.trim() === text || each.getAttribute('aria-label') === text);
+  if (found === undefined) throw new Error(`no button ${text}`);
+  return found;
+};
+const click = (scope: ParentNode, text: string) => act(() => buttonIn(scope, text).click());
+const fill = (label: string, value: string) => {
+  const field = Array.from(document.querySelectorAll('label')).find((each) => each.textContent?.startsWith(label))?.querySelector('input, textarea') as HTMLInputElement;
+  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')?.set;
+  act(() => {
+    setter?.call(field, value);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+};
+const drawer = () => document.querySelector<HTMLElement>('[role="dialog"]') ?? (() => { throw new Error('no drawer open'); })();
+
+afterEach(() => {
+  document.body.innerHTML = '';
+});
+
+test('each subscription is a card with its usage, state, sign-in, capabilities, models and connector, and its actions call the server', async () => {
+  const screen = renderSubscriptions();
+  screen.show([
+    subscription('work', 'OpenCode Work', {
+      quotaWindows: [window5h],
+      capabilities: { ...EMPTY_CAPABILITIES, images: true, loadSession: true },
+      models: [{ id: 'oc-large', label: 'OpenCode Large' }],
+      version: { ...DEFAULT_VERSION, current: '1.0.0', available: '1.1.0', updateKind: 'npm', note: { text: 'Updated from 0.9.0', bad: false, undo: '0.9.0' } },
+    }),
+    subscription('codex', 'ChatGPT Pro', { status: 'auth_required', auth: { signedIn: false, account: null, signInCommand: null, authMethods: [] } }),
+    subscription('claude', 'Claude Code', {
+      quotaWindows: [
+        { ...window5h, usedPercent: 100, resetsAt: Date.now() - 60_000 },
+        { ...window5h, id: 'week', label: 'Weekly limit', usedPercent: 40, resetsAt: null, status: 'Resets Mon 9am' },
+      ],
+    }),
+  ]);
+  // a window whose reset has passed reads as empty, as the router counts it, so nothing waits on Carry on
+  const claude = card('Claude Code');
+  expect(Array.from(claude.querySelectorAll('[role="meter"]')).map((meter) => meter.getAttribute('aria-valuenow'))).toEqual(['0', '40']);
+  expect(claude.textContent).not.toContain('resets');
+  expect(claude.textContent).toContain('Resets Mon 9am'); // a tool that reports its reset only as text still shows it
+  expect(() => buttonIn(claude, 'Carry on')).toThrow();
+  const work = card('OpenCode Work');
+  expect(work.textContent).toContain('owner@example.test · Max');
+  expect(work.querySelector('[role="meter"]')?.getAttribute('aria-valuenow')).toBe('100');
+  expect(Array.from(work.querySelectorAll('[aria-label="Capabilities"] li')).map((chip) => chip.textContent)).toEqual(['Load session', 'Images']);
+  expect(work.textContent).toContain('OpenCode Large');
+  expect(card('ChatGPT Pro').textContent).toContain('Sign-in needed');
+
+  click(work, 'Probe');
+  await screen.answer('global.subscriptions.probe', { models: [], subscriptions: [] });
+  click(work, 'Carry on');
+  await screen.answer('global.subscriptions.change', { ok: true });
+  click(work, 'Update to v1.1.0');
+  await screen.answer('global.subscriptions.change', { ok: true });
+  click(work, 'Undo to v0.9.0');
+  await screen.answer('global.subscriptions.change', { ok: true });
+  click(work, 'Remove');
+  click(work, 'Confirm remove');
+  expect(screen.calls('global.subscriptions.probe')).toEqual([{ id: 'work', force: true }]);
+  expect(screen.calls('global.subscriptions.change')).toEqual([
+    { op: 'carryOn', id: 'work' },
+    { op: 'update', id: 'work', targetVersion: '1.1.0' },
+    { op: 'update', id: 'work', targetVersion: '0.9.0' },
+    { op: 'remove', id: 'work' },
+  ]);
+
+  click(card('ChatGPT Pro'), 'Sign in');
+  expect(screen.calls('global.subscriptions.signIn')).toEqual([{ id: 'codex' }]);
+  await screen.answer('global.subscriptions.signIn', { status: 'command_required', command: 'codex login', message: 'Run codex login in a terminal on this host, then probe ChatGPT Pro again.' });
+  expect(card('ChatGPT Pro').querySelector('[role="status"]')?.textContent).toContain('Run codex login');
+  click(card('ChatGPT Pro'), 'Probe');
+  expect(card('ChatGPT Pro').querySelector('[role="status"]')).toBeNull(); // a new action clears what the last sign-in said
+  act(() => screen.root.unmount());
+});
+
+test('a tool is added from a preset, the ACP Registry or a command of the owner’s own, and edited, from slide-overs; with none the page says how to add one', async () => {
+  const screen = renderSubscriptions();
+  screen.show([]);
+  expect(document.body.textContent).toContain('No AI tools yet');
+
+  click(document, 'Add subscription');
+  await screen.answer('global.subscriptions.registry', {
+    presets: [{ id: 'claude', label: 'Claude Code', providerKey: 'claude', description: 'Anthropic', launch: { command: 'claude-acp', args: [], env: {} }, signInCommand: null, installed: true }],
+    registry: [
+      { id: 'opencode', name: 'OpenCode', description: 'Open agent', website: null, launch: { command: 'npx', args: ['-y', 'opencode-ai', 'acp'], env: {} }, version: '2.0.0', packageName: 'opencode-ai', updateKind: 'npm' },
+      { id: 'webonly', name: 'Web Only', description: 'Hosted', website: null, launch: null, version: null, packageName: null, updateKind: 'own' },
+    ],
+    fetchedAt: 0,
+  });
+  click(drawer(), 'Add Claude Code');
+  await screen.answer('global.subscriptions.change', { ok: true });
+  expect(document.querySelector('[role="dialog"]')).toBeNull(); // a change that went through closes the slide-over
+
+  click(document, 'Add subscription');
+  await screen.answer('global.subscriptions.registry', { presets: [], registry: [{ id: 'opencode', name: 'OpenCode', description: 'Open agent', website: null, launch: { command: 'npx', args: ['-y', 'opencode-ai', 'acp'], env: {} }, version: '2.0.0', packageName: 'opencode-ai', updateKind: 'npm' }], fetchedAt: 0 });
+  click(drawer(), 'ACP Registry');
+  click(drawer(), 'Add OpenCode');
+  await screen.answer('global.subscriptions.change', { ok: true });
+
+  click(document, 'Add subscription');
+  click(drawer(), 'Custom command');
+  fill('Name', 'My Agent');
+  fill('Command', 'my-agent');
+  fill('Arguments', '--acp\n--quiet');
+  fill('Environment', 'MY_MODE=fast');
+  click(drawer(), 'Add subscription');
+  expect(screen.calls('global.subscriptions.change')).toEqual([
+    { op: 'add', label: 'Claude Code', providerKey: 'claude', launch: { command: 'claude-acp', args: [], env: {} } },
+    { op: 'add', id: 'opencode', label: 'OpenCode', providerKey: 'acp', launch: { command: 'npx', args: ['-y', 'opencode-ai', 'acp'], env: {} } },
+    { op: 'add', label: 'My Agent', providerKey: 'acp', launch: { command: 'my-agent', args: ['--acp', '--quiet'], env: { MY_MODE: 'fast' } } },
+  ]);
+  await screen.answer('global.subscriptions.change', { ok: true });
+
+  screen.show([subscription('work', 'OpenCode Work')]);
+  click(card('OpenCode Work'), 'Edit');
+  fill('Name', 'OpenCode Team');
+  fill('Command', 'bad;command');
+  expect(buttonIn(drawer(), 'Save').disabled).toBe(true); // a launch Relay would refuse is never sent
+  fill('Command', 'opencode');
+  click(drawer(), 'Save');
+  expect(screen.calls('global.subscriptions.change').at(-1)).toEqual({ op: 'edit', id: 'work', label: 'OpenCode Team', launch: { command: 'opencode', args: ['-y', 'work-acp'], env: {} } });
+  act(() => screen.root.unmount());
+});

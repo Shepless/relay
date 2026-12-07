@@ -12,6 +12,7 @@ import { TooltipProvider } from './ui/tooltip';
 // Each screen is its own chunk, fetched the first time it is shown: the shell paints without any screen's code.
 const LeadChat = lazy(() => import('./screens/LeadChat').then((module) => ({ default: module.LeadChat })));
 const Preview = lazy(() => import('./screens/Preview').then((module) => ({ default: module.Preview })));
+const Subscriptions = lazy(() => import('./screens/Subscriptions').then((module) => ({ default: module.Subscriptions })));
 const ThemeSandbox = lazy(() => import('./screens/ThemeSandbox').then((module) => ({ default: module.ThemeSandbox })));
 
 interface AppProps {
@@ -44,6 +45,7 @@ export function App({ socket, themePreference }: AppProps) {
 function Page({ route, projectId, themePreference }: { readonly route: RouteId; readonly projectId: string | null; readonly themePreference: ThemePreference }) {
   if (route === 'lead' || (route === 'home' && projectId !== null)) return <LeadChat projectId={projectId} />;
   if (route === 'preview') return <Preview projectId={projectId} />;
+  if (route === 'subscriptions') return <Subscriptions />;
   if (route === 'home' || route === 'system-settings') return <ThemeSandbox themePreference={themePreference} />;
   return <RoutePlaceholder route={route} />;
 }
