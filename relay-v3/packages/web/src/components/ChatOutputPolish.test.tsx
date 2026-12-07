@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { ChatItem } from './chat-exchanges';
 import { ChatFeed, type ChatActions } from './ChatFeed';
+import { ChatMarkdown } from './ChatMarkdown';
 import { ToolDetailRow } from './ChatWork';
 import { CodeBlock } from './CodeBlock';
 
@@ -52,7 +53,7 @@ const actions = (filesExist: ChatActions['filesExist']): ChatActions => ({
   filesExist,
 });
 
-test('terminal output in a code block and a tool row shows colours and bold with no escape codes, folding past 40 lines to its tail', async () => {
+test('terminal output in a code block and a tool row shows colours and bold with no escape codes', async () => {
   // nF and two-byte escapes, and extended colours (colon and semicolon forms) whose last argument is a `1`, never read as bold
   const escapes = '\x1b]0;title\x07\x1b[2K\x1b(B\x1b=\x1b7\x1b[38:2::255:0:1m\x1b[58;2;255;0;1m';
   const output = [`\x1b[31mfailed\x1b[0m \x1b[1mbold\x1b[22m ${escapes}plain`, ...Array.from({ length: 59 }, (_, index) => `row ${index + 2}`)].join('\n');
@@ -67,15 +68,34 @@ test('terminal output in a code block and a tool row shows colours and bold with
   expect(blocks).toHaveLength(2);
   for (const block of blocks) {
     expect(block.textContent).not.toContain('\x1b');
-    expect(block.textContent).not.toContain('row 20\n'); // folded to the last 40 lines
-    expect(block.textContent?.startsWith('row 21')).toBe(true);
   }
+  // The colours sit on the first line, so unfold to see it (folding itself is covered in CodeBlock.test).
   for (const toggle of Array.from(document.querySelectorAll<HTMLElement>('button')).filter((each) => each.textContent === 'Show all 60 lines')) await click(toggle);
   for (const block of Array.from(document.querySelectorAll('pre'))) {
     expect(block.textContent?.split('\n')[0]).toBe('failed bold plain');
     expect(block.querySelector('.text-destructive')?.textContent).toBe('failed');
     expect(Array.from(block.querySelectorAll('.font-bold'), (each) => each.textContent)).toEqual(['bold']);
   }
+});
+
+test.each([
+  ['a trailing code fence', (lines: string) => `Intro\n\n\`\`\`ts\n${lines}`],
+  ['a trailing tool fence', (lines: string) => `Intro\n\n\`\`\`tool Bash\n${lines}`],
+  ['a code block in a list item', (lines: string) => `- step\n\n  \`\`\`ts\n${lines.replace(/^/gm, '  ')}\n  \`\`\``],
+])('%s never folds while the reply streams, and folds to 24 lines once it ends', async (_, reply) => {
+  const text = reply(Array.from({ length: 30 }, (_, index) => `row ${index + 1}`).join('\n'));
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  const render = (streaming: boolean) => act(async () => root.render(<ChatMarkdown text={text} streaming={streaming} renderCard={() => null} />));
+  const shown = () => document.querySelector('pre')?.textContent.match(/row \d+/g)?.length;
+
+  await render(true);
+  await click(button('Bash'));
+  expect(shown()).toBe(30);
+  expect(button('Show all 30 lines')).toBeUndefined();
+
+  await render(false);
+  expect(shown()).toBe(24);
+  expect(button('Show all 30 lines')).toBeDefined();
 });
 
 test('a finished reply’s prose file references are checked in one batched call, and only an existing file opens the viewer at its line', async () => {

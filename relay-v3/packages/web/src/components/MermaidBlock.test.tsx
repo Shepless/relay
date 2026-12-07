@@ -42,7 +42,7 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-test('mermaid loads only once a diagram fence closes, draws it strictly with Relay tokens, and toggles to code with Copy of the source', async () => {
+test('mermaid loads only once a diagram fence closes, draws it strictly with Relay tokens, and toggles to code, and expands full screen with no Copy', async () => {
   document.documentElement.style.setProperty('--card', '#262626');
   const { host, show } = draw();
 
@@ -66,13 +66,38 @@ test('mermaid loads only once a diagram fence closes, draws it strictly with Rel
   act(() => button(host, 'Diagram')?.click());
   expect(host.querySelector('[aria-label="Diagram"] svg')).not.toBeNull();
 
-  const writeText = vi.fn(() => Promise.resolve());
-  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-  await act(async () => {
-    host.querySelector<HTMLButtonElement>('button[aria-label="Copy code"]')?.click();
-    await Promise.resolve();
-  });
-  expect(writeText).toHaveBeenCalledWith(DIAGRAM);
+  // There is no Copy on a diagram; Expand opens it full screen, where zoom changes its scale.
+  expect(host.querySelector('button[aria-label="Copy code"]')).toBeNull();
+  act(() => button(host, 'Expand')?.click());
+  const expanded = document.querySelector<HTMLElement>('[role="dialog"] [aria-label="Expanded diagram"]');
+  expect(expanded?.querySelector('svg')).not.toBeNull();
+  act(() => document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Zoom in"]')?.click());
+  expect(expanded?.style.transform).toContain('scale(1.25)');
+
+  // A left-button drag pans; a right-button press never starts one.
+  const pointer = (type: string, x: number, button = 0) => {
+    const surface = document.querySelector('[role="dialog"] [aria-label="Expanded diagram"]')?.parentElement;
+    act(() => void surface?.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: x, button })));
+  };
+  const fitted = /^translate\(0px(, 0px)?\) scale\(1\)$/;
+  pointer('pointerdown', 10);
+  pointer('pointermove', 40);
+  pointer('pointerup', 40);
+  expect(expanded?.style.transform).toBe('translate(30px, 30px) scale(1.25)');
+  pointer('pointerdown', 40, 2);
+  pointer('pointermove', 90);
+  expect(expanded?.style.transform).toBe('translate(30px, 30px) scale(1.25)');
+
+  // Reset zoom puts it back to fit; so does closing, whatever was left mid-drag.
+  act(() => document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Reset zoom"]')?.click());
+  expect(expanded?.style.transform).toMatch(fitted);
+  act(() => document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Zoom in"]')?.click());
+  pointer('pointerdown', 0);
+  act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  act(() => button(host, 'Expand')?.click());
+  const reopened = document.querySelector<HTMLElement>('[role="dialog"] [aria-label="Expanded diagram"]');
+  pointer('pointermove', 50);
+  expect(reopened?.style.transform).toMatch(fitted);
 });
 
 test('a syntax error falls back to code with a note', async () => {
@@ -83,4 +108,5 @@ test('a syntax error falls back to code with a note', async () => {
   expect(host.querySelector('pre code')?.textContent).toBe('graph TD\n  oops');
   expect(host.textContent).toContain('Diagram could not be drawn');
   expect(button(host, 'Diagram')).toBeUndefined();
+  expect(button(host, 'Expand')).toBeUndefined();
 });

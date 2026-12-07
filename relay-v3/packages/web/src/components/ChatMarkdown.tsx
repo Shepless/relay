@@ -36,11 +36,13 @@ export function ChatMarkdown({ text, streaming, renderCard, files }: ChatMarkdow
     <FileRefs.Provider value={files ?? null}>
       <div className="flex min-w-0 flex-col gap-3 text-sm leading-relaxed break-words">
         {blocks.map((block, index) => {
+          // Only the last block can still be growing: it never folds, so text being written is never hidden.
+          const growing = streaming && index === blocks.length - 1;
           switch (block.kind) {
             case 'text':
-              return <Prose key={index} text={block.text} />;
+              return <Prose key={index} text={block.text} streaming={growing} />;
             case 'code':
-              return <CodeBlock key={index} lang={block.lang} text={block.text} />;
+              return <CodeBlock key={index} lang={block.lang} text={block.text} streaming={growing} />;
             case 'html':
               return <InlineHtmlPreview key={index} html={block.text} />;
             case 'mermaid':
@@ -48,7 +50,7 @@ export function ChatMarkdown({ text, streaming, renderCard, files }: ChatMarkdow
             case 'thinking':
               return <ThinkingRow key={index} text={block.text} />;
             case 'tool':
-              return <ToolDetailRow key={index} name={block.name} summary={block.summary} detail={block.detail} />;
+              return <ToolDetailRow key={index} name={block.name} summary={block.summary} detail={block.detail} streaming={growing} />;
             case 'card':
               return <div key={index}>{renderCard(block.card, index)}</div>;
           }
@@ -197,14 +199,18 @@ function ProseLink({ href, children }: { readonly href: string; readonly childre
   );
 }
 
+/** Whether the prose block is still being written, so a code block inside it may still grow. Set by `Prose`. */
+const ProseStreaming = createContext(false);
+
 /** A code block written inside prose (indented, or fenced inside a list item): drawn as a `CodeBlock` like any other. */
 function ProseCode({ node }: ExtraProps) {
+  const streaming = useContext(ProseStreaming);
   const code = node?.children.find((child) => child.type === 'element' && child.tagName === 'code');
   if (code?.type !== 'element') return null;
   const className = code.properties.className;
   const language = Array.isArray(className) ? className.map(String).find((name) => name.startsWith('language-')) : undefined;
   const text = code.children.map((child) => (child.type === 'text' ? child.value : '')).join('');
-  return <CodeBlock lang={language?.slice('language-'.length) ?? ''} text={text.replace(/\n$/, '')} />;
+  return <CodeBlock lang={language?.slice('language-'.length) ?? ''} text={text.replace(/\n$/, '')} streaming={streaming} />;
 }
 
 /** A quote framed with a Copy button that copies its source lines without their `>` markers. */
@@ -267,15 +273,20 @@ const COMPONENTS: Components = {
   blockquote: Quote,
 };
 
-/** Prose between fences as GitHub-flavoured Markdown. Memoised on its text, so a block above a streaming one never redraws. */
-const Prose = memo(function Prose({ text }: { readonly text: string }) {
+/**
+ * Prose between fences as GitHub-flavoured Markdown. Memoised on its text and `streaming`, so a block above a streaming
+ * one never redraws; while `streaming`, code blocks inside it never fold.
+ */
+const Prose = memo(function Prose({ text, streaming }: { readonly text: string; readonly streaming: boolean }) {
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <SourceText.Provider value={text}>
-        <Markdown remarkPlugins={PLUGINS} rehypePlugins={REHYPE} components={COMPONENTS}>
-          {text}
-        </Markdown>
-      </SourceText.Provider>
+      <ProseStreaming.Provider value={streaming}>
+        <SourceText.Provider value={text}>
+          <Markdown remarkPlugins={PLUGINS} rehypePlugins={REHYPE} components={COMPONENTS}>
+            {text}
+          </Markdown>
+        </SourceText.Provider>
+      </ProseStreaming.Provider>
     </div>
   );
 });

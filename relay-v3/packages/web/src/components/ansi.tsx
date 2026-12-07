@@ -1,8 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 
-/** Terminal output past this many lines is folded to its last ones, as a tail is what a reader of a command looks at. */
-const FOLD_LINES = 40;
+/**
+ * Every code, diff, JSON, terminal and tool-output block past this many lines folds: source to its first lines (where a
+ * reader starts), terminal output to its last (what a reader of a command looks at).
+ */
+export const FOLD_LINES = 24;
 
 /** The 8 ANSI colours (normal and bright alike) as dark theme tokens: never a raw terminal palette. */
 const COLOURS = ['text-muted-foreground', 'text-destructive', 'text-success', 'text-warning', 'text-info', 'text-primary', 'text-info', 'text-foreground'] as const;
@@ -104,33 +107,82 @@ const lineCount = (segments: readonly Segment[]): number => {
 };
 
 /**
- * Terminal or tool output: ANSI colours as theme tokens, no raw escape codes, and past `FOLD_LINES` lines folded to its
- * tail with a Show all toggle. `className` styles the `pre`.
+ * A block folded past `FOLD_LINES` of its `lines`, keeping its `head` or tail: `children(folded)` draws it, with a short
+ * fade at the cut edge and a Show all / Show less toggle below it. Show less brings the block's top back into view. A
+ * block still `streaming` never folds, so text being written is never hidden.
  */
-export function TerminalOutput({ text, className }: { readonly text: string; readonly className?: string }) {
-  const segments = useMemo(() => parseAnsi(text), [text]);
-  const lines = useMemo(() => lineCount(segments), [segments]);
+export function Fold({
+  lines,
+  keep,
+  streaming = false,
+  toggleClassName,
+  children,
+}: {
+  readonly lines: number;
+  readonly keep: 'head' | 'tail';
+  readonly streaming?: boolean | undefined;
+  /** Extra classes for the toggle, e.g. an inset inside a padding-free frame. */
+  readonly toggleClassName?: string | undefined;
+  readonly children: (folded: boolean) => ReactNode;
+}) {
   const [all, setAll] = useState(false);
-  const hidden = all ? 0 : Math.max(0, lines - FOLD_LINES);
-  const shown = hidden === 0 ? segments : dropLines(segments, hidden);
+  const top = useRef<HTMLDivElement>(null);
+  const scrollBack = useRef(false);
+  useLayoutEffect(() => {
+    if (all || !scrollBack.current) return;
+    scrollBack.current = false;
+    top.current?.scrollIntoView({ block: 'nearest' });
+  }, [all]);
+  const foldable = !streaming && lines > FOLD_LINES;
+  const folded = foldable && !all;
+  const toggle = () => {
+    scrollBack.current = all;
+    setAll(!all);
+  };
   return (
-    <div className="flex min-w-0 flex-col gap-1">
-      {lines > FOLD_LINES && (
-        <button type="button" aria-expanded={all} onClick={() => setAll(!all)} className="self-start rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground">
+    <div ref={top} className="flex min-w-0 flex-col">
+      <div className="relative min-w-0">
+        {children(folded)}
+        {folded && (
+          <div aria-hidden data-fade={keep === 'head' ? 'bottom' : 'top'} className={cn('pointer-events-none absolute inset-x-0 h-8 from-muted to-transparent', keep === 'head' ? 'bottom-0 bg-linear-to-t' : 'top-0 bg-linear-to-b')} />
+        )}
+      </div>
+      {foldable && (
+        <button
+          type="button"
+          aria-expanded={all}
+          onClick={toggle}
+          className={cn('mt-1 self-start rounded px-1.5 py-0.5 text-[11px] text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50', toggleClassName)}
+        >
           {all ? 'Show less' : `Show all ${lines} lines`}
         </button>
       )}
-      <pre className={className}>
-        {shown.map((segment, index) =>
-          segment.colour === null && !segment.bold ? (
-            segment.text
-          ) : (
-            <span key={index} className={cn(segment.colour, segment.bold && 'font-bold')}>
-              {segment.text}
-            </span>
-          ),
-        )}
-      </pre>
     </div>
+  );
+}
+
+/**
+ * Terminal or tool output: ANSI colours as theme tokens, no raw escape codes, and past `FOLD_LINES` lines folded to its
+ * tail. `className` styles the `pre`, `toggleClassName` the fold toggle.
+ */
+export function TerminalOutput({ text, className, streaming, toggleClassName }: { readonly text: string; readonly className?: string; readonly streaming?: boolean | undefined; readonly toggleClassName?: string | undefined }) {
+  const segments = useMemo(() => parseAnsi(text), [text]);
+  const lines = useMemo(() => lineCount(segments), [segments]);
+  return (
+    <Fold lines={lines} keep="tail" streaming={streaming} toggleClassName={toggleClassName}>
+      {(folded) => (
+        <pre className={className}>
+          {(folded ? dropLines(segments, lines - FOLD_LINES) : segments).map((segment, index) =>
+            segment.colour === null && !segment.bold ? (
+              segment.text
+            ) : (
+              <span key={index} className={cn(segment.colour, segment.bold && 'font-bold')}>
+                {segment.text}
+              </span>
+            ),
+          )}
+        </pre>
+      )}
+    </Fold>
   );
 }

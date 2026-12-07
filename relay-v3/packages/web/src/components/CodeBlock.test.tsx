@@ -17,16 +17,24 @@ const PATCH = [
   ' }',
 ].join('\n');
 
-function draw(lang: string, text: string) {
+function draw(lang: string, text: string, streaming = false) {
   const host = document.body.appendChild(document.createElement('div'));
-  act(() => {
-    createRoot(host).render(<CodeBlock lang={lang} text={text} />);
-  });
-  return host;
+  const root = createRoot(host);
+  const render = (next: boolean) => act(() => root.render(<CodeBlock lang={lang} text={text} streaming={next} />));
+  render(streaming);
+  return Object.assign(host, { render });
 }
+
+const copyButton = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('button[aria-label="Copy code"]');
+const toggle = (host: HTMLElement) => Array.from(host.querySelectorAll('button')).find((each) => /^Show (all|less)/.test(each.textContent));
+
+/** jsdom's own `scrollIntoView` (if any), put back after each test so a mock never leaks into the next. */
+const scrollIntoViewDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
 
 afterEach(() => {
   document.body.innerHTML = '';
+  if (scrollIntoViewDescriptor === undefined) Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+  else Object.defineProperty(Element.prototype, 'scrollIntoView', scrollIntoViewDescriptor);
 });
 
 test.each(['diff', 'patch'])('a %s block draws GitHub-style rows, never syntax tokens, scrolling sideways inside the block', (lang) => {
@@ -58,9 +66,50 @@ test('Copy on a diff block copies the raw diff verbatim', async () => {
   const host = draw('diff', `${PATCH}\n`);
 
   await act(async () => {
-    host.querySelector<HTMLButtonElement>('button[aria-label="Copy code"]')?.click();
+    copyButton(host)?.click();
     await Promise.resolve();
   });
 
   expect(writeText).toHaveBeenCalledWith(`${PATCH}\n`);
+});
+
+test.each([
+  ['ts', 'head', 'line 1', 'line 24'],
+  ['console', 'tail', 'line 37', 'line 60'],
+] as const)('a %s block past 24 lines keeps its %s, toggles from below, copies all, and never folds while streaming', async (lang, keep, first, last) => {
+  const writeText = vi.fn(() => Promise.resolve());
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+  const scrollIntoView = vi.fn();
+  Element.prototype.scrollIntoView = scrollIntoView;
+  const text = Array.from({ length: 60 }, (_, index) => `line ${index + 1}`).join('\n');
+  const shownLines = (host: HTMLElement) => host.querySelector('pre')?.textContent.replace(/\n$/, '').split('\n') ?? [];
+
+  // Given a block still being written, nothing is hidden and there is no toggle.
+  const host = draw(lang, text, true);
+  expect(shownLines(host)).toHaveLength(60);
+  expect(toggle(host)).toBeUndefined();
+
+  // When it is finished, it folds to 24 lines with a fade at the cut edge and the toggle after the pre.
+  host.render(false);
+  expect(shownLines(host)).toEqual(Array.from({ length: 24 }, (_, index) => `line ${index + (keep === 'head' ? 1 : 37)}`));
+  expect([shownLines(host)[0], shownLines(host).at(-1)]).toEqual([first, last]);
+  expect(host.querySelector('[data-fade]')?.getAttribute('data-fade')).toBe(keep === 'head' ? 'bottom' : 'top');
+  const button = toggle(host);
+  expect(button?.textContent).toBe('Show all 60 lines');
+  expect(host.querySelector('pre')?.compareDocumentPosition(button as Node)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+
+  // Copy takes the whole text while folded.
+  await act(async () => {
+    copyButton(host)?.click();
+    await Promise.resolve();
+  });
+  expect(writeText).toHaveBeenCalledWith(text);
+
+  act(() => toggle(host)?.click());
+  expect(shownLines(host)).toHaveLength(60);
+  expect(host.querySelector('[data-fade]')).toBeNull();
+  expect(scrollIntoView).not.toHaveBeenCalled();
+  act(() => toggle(host)?.click());
+  expect(shownLines(host)).toHaveLength(24);
+  expect(scrollIntoView).toHaveBeenCalledTimes(1);
 });

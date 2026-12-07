@@ -75,7 +75,7 @@ export function ThinkingRow({ text }: { readonly text: string }) {
 }
 
 /** A tool call written into a reply as a fence: its name and summary, opening to what it returned. */
-export function ToolDetailRow({ name, summary, detail }: { readonly name: string; readonly summary: string; readonly detail: string }) {
+export function ToolDetailRow({ name, summary, detail, streaming }: { readonly name: string; readonly summary: string; readonly detail: string; readonly streaming?: boolean | undefined }) {
   return (
     <Expandable
       icon={<Wrench className="size-3.5 shrink-0" />}
@@ -86,7 +86,7 @@ export function ToolDetailRow({ name, summary, detail }: { readonly name: string
         </>
       }
     >
-      <TerminalOutput text={detail} className={DETAIL} />
+      <TerminalOutput text={detail} className={DETAIL} streaming={streaming} />
     </Expandable>
   );
 }
@@ -142,13 +142,16 @@ function WorkRow({ item }: { readonly item: WorkItem }) {
         </>
       }
     >
-      <TerminalOutput text={item.title} className={DETAIL} />
+      <TerminalOutput text={item.title} className={DETAIL} streaming={isRunning(item.state)} />
     </Expandable>
   );
 }
 
+/** Whether a tool call is still going, so its output is still arriving. */
+const isRunning = (state: string): boolean => state === 'pending' || state === 'running' || state === 'in_progress';
+
 function ToolState({ state }: { readonly state: string }) {
-  if (state === 'pending' || state === 'running' || state === 'in_progress') return <Loader2 aria-label="Running" className="size-3 shrink-0 animate-spin" />;
+  if (isRunning(state)) return <Loader2 aria-label="Running" className="size-3 shrink-0 animate-spin" />;
   if (state === 'failed' || state === 'error') return <X aria-label="Failed" className="size-3 shrink-0 text-destructive" />;
   return null;
 }

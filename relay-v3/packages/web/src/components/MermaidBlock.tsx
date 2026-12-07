@@ -1,6 +1,9 @@
-import { memo, useEffect, useState } from 'react';
+import { Maximize2, Minus, Plus, RotateCcw } from 'lucide-react';
+import { memo, useEffect, useRef, useState, type PointerEvent } from 'react';
+import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
-import { CopyFrame } from './CodeBlock';
+import { Modal } from '../ui/modal';
+import { BlockFrame } from './CodeBlock';
 
 type Mermaid = (typeof import('mermaid'))['default'];
 
@@ -62,12 +65,13 @@ type View = 'diagram' | 'code';
 
 /**
  * A closed ```` ```mermaid ```` fence in the code frame (an open one is still a code block): drawn as a diagram, with a
- * Diagram/Code toggle and Copy, which copies the source. While loading, or when Mermaid cannot read it, the
+ * Diagram/Code toggle and Expand, which opens it full screen to zoom and pan. While loading, or when Mermaid cannot read it, the
  * source shows as code; a syntax error says "Diagram could not be drawn". Memoised, so a reply streaming below never redraws it.
  */
 export const MermaidBlock = memo(function MermaidBlock({ text }: { readonly text: string }) {
   const [drawing, setDrawing] = useState<Drawing | null>(null);
   const [view, setView] = useState<View>('diagram');
+  const [expanded, setExpanded] = useState(false);
   useEffect(() => {
     let current = true;
     drawDiagram(text).then(
@@ -89,7 +93,16 @@ export const MermaidBlock = memo(function MermaidBlock({ text }: { readonly text
     </span>
   );
   return (
-    <CopyFrame title={title} text={text} label="Copy code">
+    <BlockFrame
+      title={title}
+      actions={
+        svg !== null && (
+          <Button variant="ghost" onClick={() => setExpanded(true)} className="h-6 gap-1 px-1.5 text-[11px] font-normal text-muted-foreground [&_svg]:size-3">
+            <Maximize2 /> Expand
+          </Button>
+        )
+      }
+    >
       {showDiagram ? (
         <div role="img" aria-label="Diagram" className="overflow-x-auto p-3 [&_svg]:mx-auto" dangerouslySetInnerHTML={{ __html: svg }} />
       ) : (
@@ -97,9 +110,82 @@ export const MermaidBlock = memo(function MermaidBlock({ text }: { readonly text
           <code>{text}</code>
         </pre>
       )}
-    </CopyFrame>
+      {svg !== null && <DiagramModal svg={svg} open={expanded} onOpenChange={setExpanded} />}
+    </BlockFrame>
   );
 });
+
+const ZOOM_STEP = 1.25;
+const ZOOM_MIN = 0.25;
+const ZOOM_MAX = 8;
+const clampZoom = (zoom: number) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom));
+
+/** A drawn diagram full screen: zoom in, out or back to fit from the header, and drag to pan. */
+function DiagramModal({ svg, open, onOpenChange }: { readonly svg: string; readonly open: boolean; readonly onOpenChange: (open: boolean) => void }) {
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const drag = useRef<{ readonly x: number; readonly y: number } | null>(null);
+  const reset = () => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
+  // Closing forgets the view and any drag, so the diagram always reopens fitted and still.
+  const close = (next: boolean) => {
+    if (!next) {
+      reset();
+      drag.current = null;
+    }
+    onOpenChange(next);
+  };
+  const grab = (event: PointerEvent) => {
+    if (event.button !== 0) return;
+    drag.current = { x: event.clientX, y: event.clientY };
+  };
+  const release = () => {
+    drag.current = null;
+  };
+  const move = (event: PointerEvent) => {
+    if (drag.current === null) return;
+    const from = drag.current;
+    drag.current = { x: event.clientX, y: event.clientY };
+    setPan((at) => ({ x: at.x + event.clientX - from.x, y: at.y + event.clientY - from.y }));
+  };
+  const control = 'size-7 text-muted-foreground';
+  const actions = (
+    <>
+      <Button variant="ghost" size="icon" aria-label="Zoom out" onClick={() => setZoom((at) => clampZoom(at / ZOOM_STEP))} className={control}>
+        <Minus />
+      </Button>
+      <span className="w-12 text-center text-xs text-muted-foreground tabular-nums">{Math.round(zoom * 100)}%</span>
+      <Button variant="ghost" size="icon" aria-label="Zoom in" onClick={() => setZoom((at) => clampZoom(at * ZOOM_STEP))} className={control}>
+        <Plus />
+      </Button>
+      <Button variant="ghost" size="icon" aria-label="Reset zoom" onClick={reset} className={control}>
+        <RotateCcw />
+      </Button>
+    </>
+  );
+  return (
+    <Modal open={open} onOpenChange={close} title="Diagram" description="A diagram from this chat; drag to pan" actions={actions}>
+      <div
+        className="flex min-h-0 flex-1 cursor-grab touch-none items-center justify-center overflow-hidden select-none active:cursor-grabbing"
+        onPointerDown={grab}
+        onPointerMove={move}
+        onPointerUp={release}
+        onPointerCancel={release}
+        onPointerLeave={release}
+      >
+        <div
+          role="img"
+          aria-label="Expanded diagram"
+          className="w-full shrink-0 origin-center p-4 [&_svg]:mx-auto [&_svg]:max-h-[calc(100vh-5rem)]"
+          style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}
+          dangerouslySetInnerHTML={{ __html: svg }}
+        />
+      </div>
+    </Modal>
+  );
+}
 
 const VIEWS: readonly { readonly view: View; readonly label: string }[] = [
   { view: 'diagram', label: 'Diagram' },

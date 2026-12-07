@@ -1,7 +1,7 @@
 import { Check, Copy } from 'lucide-react';
-import { memo, useState, type ReactNode } from 'react';
+import { memo, useMemo, useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
-import { hasAnsi, stripAnsi, TerminalOutput } from './ansi';
+import { FOLD_LINES, Fold, hasAnsi, stripAnsi, TerminalOutput } from './ansi';
 
 /**
  * One token class per match, in order: comments, strings, numbers, keywords. Deliberately small: it colours what most
@@ -46,12 +46,14 @@ function diffRowKind(line: string): DiffRowKind {
   return 'context';
 }
 
+/** A block's lines, without the newline that ends its last. */
+const splitLines = (text: string): string[] => text.replace(/\r?\n$/, '').split(/\r?\n/);
+
 /**
  * A patch drawn row by row, never through `highlight`: a quoted string on a removed line must stay red, not turn green.
  * Rows are full-width blocks inside one `min-w-full w-max` column, so their tint spans the block while it scrolls sideways.
  */
-function DiffLines({ text }: { readonly text: string }) {
-  const lines = text.replace(/\r?\n$/, '').split(/\r?\n/);
+function DiffLines({ lines }: { readonly lines: readonly string[] }) {
   return (
     <code className="inline-block min-w-full">
       {lines.map((line, index) => {
@@ -100,16 +102,25 @@ export function CopyButton({ text, label }: { readonly text: string; readonly la
   );
 }
 
-/** A framed box with a header bar (a title on the left, Copy on the right): the one frame code blocks and quotes share. */
-export function CopyFrame({ title, text, label, className, children }: { readonly title: ReactNode; readonly text: string; readonly label: string; readonly className?: string | undefined; readonly children: ReactNode }) {
+/** A framed box with a header bar (a title on the left, the caller's actions on the right): the one frame blocks share. */
+export function BlockFrame({ title, actions, className, children }: { readonly title: ReactNode; readonly actions: ReactNode; readonly className?: string | undefined; readonly children: ReactNode }) {
   return (
     <div className={cn('min-w-0 overflow-hidden rounded-lg border bg-muted/60', className)}>
       <div className="flex h-8 items-center justify-between border-b px-3 text-[11px] text-muted-foreground">
         {title}
-        <CopyButton text={text} label={label} />
+        {actions}
       </div>
       {children}
     </div>
+  );
+}
+
+/** A `BlockFrame` whose action is Copy: what code blocks and quotes share. */
+export function CopyFrame({ title, text, label, className, children }: { readonly title: ReactNode; readonly text: string; readonly label: string; readonly className?: string | undefined; readonly children: ReactNode }) {
+  return (
+    <BlockFrame title={title} actions={<CopyButton text={text} label={label} />} className={className}>
+      {children}
+    </BlockFrame>
   );
 }
 
@@ -118,19 +129,35 @@ const TERMINAL_LANGS = new Set(['ansi', 'console', 'terminal', 'output', 'shell-
 
 /**
  * A fenced code block: its language, syntax colours (or diff rows for `diff`/`patch`) and a Copy button that copies the
- * raw text. Memoised, so a reply streaming below it never redraws it.
+ * whole raw text. Past `FOLD_LINES` lines source keeps its head and terminal output its tail, unless still `streaming`.
+ * Memoised, so a reply streaming below it never redraws it.
  */
-export const CodeBlock = memo(function CodeBlock({ lang, text, className }: { readonly lang: string; readonly text: string; readonly className?: string }) {
+export const CodeBlock = memo(function CodeBlock({ lang, text, className, streaming }: { readonly lang: string; readonly text: string; readonly className?: string; readonly streaming?: boolean }) {
   const diff = lang === 'diff' || lang === 'patch';
   const terminal = TERMINAL_LANGS.has(lang) || hasAnsi(text);
   const pre = 'overflow-x-auto py-2.5 font-mono text-xs leading-relaxed';
+  // Inside the frame (which has no padding of its own) the fold toggle lines up with the text and keeps off the border.
+  const toggleClassName = 'mx-1.5 mb-1.5';
   return (
     <CopyFrame title={<span className="font-mono">{lang || 'text'}</span>} text={terminal ? stripAnsi(text) : text} label="Copy code" className={className}>
       {terminal ? (
-        <TerminalOutput text={text} className={cn(pre, 'px-3')} />
+        <TerminalOutput text={text} className={cn(pre, 'px-3')} streaming={streaming} toggleClassName={toggleClassName} />
       ) : (
-        <pre className={cn(pre, !diff && 'px-3')}>{diff ? <DiffLines text={text} /> : <code>{highlight(text)}</code>}</pre>
+        <SourceLines text={text} diff={diff} className={cn(pre, !diff && 'px-3')} streaming={streaming} toggleClassName={toggleClassName} />
       )}
     </CopyFrame>
   );
 });
+
+/** Source, JSON or a patch, folded to its first `FOLD_LINES` lines. */
+function SourceLines({ text, diff, className, streaming, toggleClassName }: { readonly text: string; readonly diff: boolean; readonly className: string; readonly streaming: boolean | undefined; readonly toggleClassName: string }) {
+  const lines = useMemo(() => splitLines(text), [text]);
+  return (
+    <Fold lines={lines.length} keep="head" streaming={streaming} toggleClassName={toggleClassName}>
+      {(folded) => {
+        const shown = folded ? lines.slice(0, FOLD_LINES) : lines;
+        return <pre className={className}>{diff ? <DiffLines lines={shown} /> : <code>{highlight(folded ? shown.join('\n') : text)}</code>}</pre>;
+      }}
+    </Fold>
+  );
+}
