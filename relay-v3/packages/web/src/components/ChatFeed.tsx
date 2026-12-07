@@ -5,10 +5,11 @@ import { Button } from '../ui/button';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
 import { ApprovalCard, type WizardQuestion } from './ApprovalCard';
 import type { Upload } from './attachments';
-import { groupExchanges, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem } from './chat-exchanges';
+import { groupExchanges, type ActivityItem, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem } from './chat-exchanges';
 import type { ChatCard, ModelRoute } from './chat-text';
 import { ChatMarkdown } from './ChatMarkdown';
 import { ActivityDivider, WorkGroup } from './ChatWork';
+import { FileCard } from './FileCard';
 import { HandoffCard, ReleaseCard, ReplanCard } from './InlineCard';
 import { SliceCard } from './SliceCard';
 
@@ -19,6 +20,8 @@ export interface ChatActions {
   readonly release: (milestoneId: MilestoneId) => Promise<unknown>;
   readonly move: (route: ModelRoute) => Promise<unknown>;
   readonly upload: Upload;
+  /** The file route's URL for a project file, by its path from the project's root. */
+  readonly fileUrl: (path: string) => string;
 }
 
 interface ChatFeedProps {
@@ -139,7 +142,7 @@ function Entry({ entry, live, context }: { readonly entry: ExchangeEntry; readon
     case 'work':
       return <WorkGroup items={entry.items} live={live} />;
     case 'activity':
-      return <ActivityDivider item={entry.item} />;
+      return isShownFile(entry.item) ? <FileCard shown={entry.item.text} fileUrl={context.actions.fileUrl} /> : <ActivityDivider item={entry.item} />;
     case 'questions':
       return <Questions items={entry.items} context={context} resolveKey={`q:${entry.key}`} />;
     case 'answer':
@@ -152,6 +155,9 @@ function Entry({ entry, live, context }: { readonly entry: ExchangeEntry; readon
       );
   }
 }
+
+/** A file Lead showed the owner (`show_file`): a notice naming its path, drawn as a card that opens it. */
+const isShownFile = (item: ActivityItem): item is Extract<ActivityItem, { kind: 'notice' }> => item.kind === 'notice' && item.noticeKind === 'show_file';
 
 /**
  * Questions Lead asked through its tools: open until each is answered in the chat. Each answer is sent under its

@@ -62,6 +62,7 @@ function fakeActions() {
     release: vi.fn(() => Promise.resolve()),
     move: vi.fn(() => Promise.resolve()),
     upload: vi.fn(() => Promise.resolve('uploads/notes.md')),
+    fileUrl: (path: string) => `/api/file/p-a/${path}`,
   } satisfies ChatActions;
 }
 
