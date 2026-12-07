@@ -4,7 +4,7 @@ import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
-import { AttachmentChips, useAttachments, useFilePicker, type Attachments, type Upload } from './attachments';
+import { AttachmentChips, useAttachments, useFileDrop, useFilePicker, type Attachments, type Upload } from './attachments';
 import type { DecisionOption } from './chat-text';
 import { CardError, InlineCard, useCardAction } from './InlineCard';
 
@@ -238,23 +238,11 @@ function Answered({ questions, summary }: { readonly questions: readonly WizardQ
 /** A written answer, with files dropped or picked beside it; files alone are an answer too. */
 function AnswerBox({ attachments, blocked, last, onSend }: { readonly attachments: Attachments; readonly blocked: boolean; readonly last: boolean; readonly onSend: (text: string) => void }) {
   const [text, setText] = useState('');
-  const [dragging, setDragging] = useState(false);
+  const drop = useFileDrop(attachments.add);
   const picker = useFilePicker(attachments.add);
   const written = text.trim();
   return (
-    <div
-      onDragOver={(event) => {
-        event.preventDefault();
-        setDragging(true);
-      }}
-      onDragLeave={() => setDragging(false)}
-      onDrop={(event) => {
-        event.preventDefault();
-        setDragging(false);
-        attachments.add(Array.from(event.dataTransfer.files));
-      }}
-      className={cn('flex flex-col gap-2 rounded-lg border border-dashed p-2', dragging && 'border-primary bg-primary/5')}
-    >
+    <div {...drop.handlers} className={cn('flex flex-col gap-2 rounded-lg border border-dashed p-2', drop.highlight)}>
       <Textarea aria-label="Your answer" placeholder="Write your answer…" value={text} onChange={(event) => setText(event.target.value)} className="min-h-12 resize-none" />
       <AttachmentChips attachments={attachments} />
       <div className="flex flex-wrap items-center gap-2">

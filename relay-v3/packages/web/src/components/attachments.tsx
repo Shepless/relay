@@ -1,5 +1,5 @@
 import { FileText, Loader2, X } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useRef, useState, type DragEvent } from 'react';
 import { Badge } from '../ui/badge';
 import { cn } from '../ui/cn';
 
@@ -57,6 +57,34 @@ export function AttachmentChips({ attachments, className }: { readonly attachmen
       ))}
     </div>
   );
+}
+
+/**
+ * Files dragged onto an area: spread `handlers` on it, and add `highlight` to whatever should light up while files
+ * hover. Moving between the area's own children does not end the highlight. Anything but files (text dragged within
+ * a box) is left to the browser.
+ */
+export function useFileDrop(onDrop: (files: File[]) => void) {
+  const [dragging, setDragging] = useState(false);
+  const over = (event: DragEvent) => {
+    if (!Array.from(event.dataTransfer.types).includes('Files')) return;
+    event.preventDefault();
+    setDragging(true);
+  };
+  const handlers = {
+    onDragEnter: over,
+    onDragOver: over,
+    onDragLeave: (event: DragEvent) => {
+      if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setDragging(false);
+    },
+    onDrop: (event: DragEvent) => {
+      setDragging(false);
+      if (event.dataTransfer.files.length === 0) return;
+      event.preventDefault();
+      onDrop(Array.from(event.dataTransfer.files));
+    },
+  };
+  return { handlers, highlight: dragging ? 'border-primary bg-primary/5' : undefined };
 }
 
 /** A hidden file input and the function that opens it. */

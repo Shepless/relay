@@ -1,9 +1,10 @@
 import { ArrowUp, Paperclip, Square } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Button } from '../ui/button';
+import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
-import { AttachmentChips, useAttachments, useFilePicker, type Upload } from './attachments';
+import { AttachmentChips, useAttachments, useFileDrop, useFilePicker, type Upload } from './attachments';
 
 interface ComposerProps {
   /** Lead is replying: with nothing typed, Stop takes Send's place; a typed message steers the reply. */
@@ -18,11 +19,12 @@ interface ComposerProps {
   readonly notice: ReactNode;
 }
 
-/** The message box pinned under the feed: Enter sends, Shift + Enter adds a line; files upload as chips. */
+/** The message box pinned under the feed: Enter sends, Shift + Enter adds a line; files picked or dropped on it upload as chips. */
 export function Composer({ running, onSend, onStop, upload, picker, notice }: ComposerProps) {
   const [text, setText] = useState('');
   const attachments = useAttachments(upload);
   const files = useFilePicker(attachments.add);
+  const drop = useFileDrop(attachments.add);
   const [sending, setSending] = useState(false);
   const typed = text.trim() !== '';
   const canSend = typed && !attachments.uploading && !sending;
@@ -40,9 +42,14 @@ export function Composer({ running, onSend, onStop, upload, picker, notice }: Co
     );
   };
   return (
-    <div className="shrink-0 px-3 pb-3 md:px-6 md:pb-5">
+    <div {...drop.handlers} className="shrink-0 px-3 pb-3 md:px-6 md:pb-5">
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-1.5">
-        <div className="flex flex-col rounded-xl border bg-card shadow-sm transition-[color,box-shadow] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50">
+        <div
+          className={cn(
+            'flex flex-col rounded-xl border bg-card shadow-sm transition-[color,box-shadow] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50',
+            drop.highlight,
+          )}
+        >
           <AttachmentChips attachments={attachments} className="px-3 pt-3" />
           <Textarea
             aria-label="Message Lead"
