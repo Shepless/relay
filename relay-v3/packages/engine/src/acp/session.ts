@@ -1,7 +1,7 @@
 // One agent session over ACP stdio: one runner process, spoken to through its dialect, its turns and items recorded as
 // they stream. While it runs for a dispatch it beats that dispatch's heartbeat (throttled) and renews its lease; its
 // `active_processes` row lives exactly as long as the runner, and its ToolServer token as long as the session.
-import { parseAcpOptions, resolveAcpConfigValues, type AcpConfigOption, type EngineToServer, type RunnerDialect, type StepSlotConfig } from '@relay-v3/contract';
+import { parseAcpCapabilities, parseAcpOptions, resolveAcpConfigValues, type AcpConfigOption, type EngineToServer, type RunnerDialect, type StepSlotConfig } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import type { Readable, Writable } from 'node:stream';
 import { RuntimeStore } from '../pipeline/runtime';
@@ -60,6 +60,9 @@ const ACP_PROTOCOL_VERSION = 1;
 /** The only tool kinds a look-only session's runner is given permission for; any other kind, or none, is refused. */
 const LOOKING_KINDS: readonly unknown[] = ['read', 'search', 'think', 'fetch'];
 
+/** The ACP steering extension's request: a message taken into the turn that is running (claude-agent-acp, codex-acp). */
+const STEER_METHOD = '_session/steering';
+
 /** The params each ACP config call takes its value as. */
 const VALUE_KEY = { 'session/set_config_option': 'value', 'session/set_model': 'modelId', 'session/set_mode': 'modeId' } as const;
 
@@ -74,6 +77,7 @@ export class AcpSession {
   /** Stops the runner; `exited` resolves once it is gone. */
   readonly kill: () => void;
   private threadId: string | null = null;
+  private steerable = false;
   private stream: TurnStream | null = null;
   private lastBeat = -Infinity;
   private lastRenew: number;
@@ -176,6 +180,20 @@ export class AcpSession {
     return end;
   }
 
+  /**
+   * Gives `text` to the turn in flight without stopping it, when the runner offers steering; true when the runner took
+   * it in. False when it cannot (no steering, no turn running, the runner answered that its turn had just ended, or
+   * refused or exited): the caller then interrupts the turn instead. The reply streamed so far is cut first, as v2's
+   * `AcpAdapter.steer` cuts its timeline, so the answer to the steer is a new item, read after the steer.
+   */
+  async steer(text: string): Promise<boolean> {
+    if (!this.steerable || !this.stream || this.threadId === null) return false;
+    this.stream.flush();
+    const params = { sessionId: this.threadId, prompt: [{ type: 'text', text }], _meta: { steering: { idleBehavior: 'promptRequired' } } };
+    const answer = await this.peer.request(STEER_METHOD, params).catch(() => null);
+    return (answer as { outcome?: unknown } | null)?.outcome === 'injected';
+  }
+
   /** Asks the runner to end the turn in flight; its `session/prompt` then answers, stopped. */
   cancel(): void {
     if (this.threadId !== null) this.peer.notify('session/cancel', { sessionId: this.threadId });
@@ -187,6 +205,7 @@ export class AcpSession {
       protocolVersion: ACP_PROTOCOL_VERSION,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
     })) as { agentCapabilities?: { loadSession?: unknown } } | null;
+    this.steerable = parseAcpCapabilities(init).steer;
     const [mcpProgram = '', ...mcpArgs] = tools.mcpCommand;
     const env = [{ name: 'RELAY_TOOL_URL', value: tools.url }, { name: 'RELAY_TOOL_TOKEN', value: this.token }];
     const mcpServers = [{ name: 'relay', command: mcpProgram, args: mcpArgs, env }];

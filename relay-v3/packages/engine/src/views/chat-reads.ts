@@ -1,9 +1,11 @@
 // Chats as `project.db` holds them, read for the `chat.*` procedures, the `chats` and `needs` views and the `chat`
 // stream. A chat is a top-level session (not a worker's, not a helper's); its transcript is its visible items, numbered
-// by ordinal within the session so a page or a stream resumes through `(session_id, ordinal)`.
+// by ordinal within the session so a page or a stream resumes through `(session_id, ordinal)`. A message still queued
+// is not in it yet: it is given in the chat's queue instead (`ChatQueue`).
 import type { RpcInput, RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { chatItem, chunkOf, ITEM_COLUMNS, SHOWN_KINDS, type ItemRow, type ReadBlob } from './chat-items';
+import { queuedMessages } from './chat-queue';
 
 type Conn = Pick<SqlConnection, 'prepare'>;
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
@@ -43,8 +45,9 @@ const LIST_ALL = paged(`SELECT ${SUMMARY_COLUMNS} FROM sessions`, TOP, 'updated_
 const ONE = `SELECT ${SUMMARY_COLUMNS}, runner_kind AS runner, model_id AS model, effort FROM sessions WHERE id = ?`;
 
 const ITEM_SELECT = `SELECT ${ITEM_COLUMNS}`;
-/** The items of chat `session` (an SQL parameter) a transcript shows. */
-const visible = (session: string): string => `i.session_id = ${session} AND i.kind IN ${SHOWN_KINDS} AND i.hidden = 0`;
+/** The items of chat `session` (an SQL parameter) a transcript shows: none of a message still queued. */
+const visible = (session: string): string =>
+  `i.session_id = ${session} AND i.kind IN ${SHOWN_KINDS} AND i.hidden = 0 AND t.state IS NOT 'queued'`;
 const VISIBLE = visible('?');
 /** The newest items before an ordinal, newest first; the caller turns them back into reading order. */
 const ITEMS_BEFORE = paged(ITEM_SELECT, VISIBLE, 'i.ordinal', 'ORDER BY i.ordinal DESC LIMIT ?');
@@ -114,10 +117,16 @@ export class ChatReads {
     return { chat: summary(chat), options };
   }
 
-  /** The newest items before `before` (an ordinal), in reading order, and whether older ones remain. */
+  /** The newest items before `before` (an ordinal), in reading order, and whether older ones remain; the first page has the queue. */
   transcript(sessionId: string, before: number | undefined, limit = PAGE): RpcOutput<'chat.transcript'> {
     const rows = page(this.conn, ITEMS_BEFORE, [sessionId], before, limit) as unknown as ItemRow[];
-    return chunkOf(rows.slice(0, limit).reverse(), this.readBlob, rows.length > limit);
+    const chunk = chunkOf(rows.slice(0, limit).reverse(), this.readBlob, rows.length > limit);
+    return before === undefined ? { ...chunk, queued: this.queue(sessionId) } : chunk;
+  }
+
+  /** Chat `sessionId`'s queued messages, in the order they are taken. */
+  queue(sessionId: string): NonNullable<RpcOutput<'chat.transcript'>['queued']> {
+    return queuedMessages(this.conn, this.readBlob, sessionId);
   }
 
   /** The items past ordinal `after` and those of `revised` (item ids), oldest first, at most `limit`, and whether more follow. */

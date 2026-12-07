@@ -1,0 +1,283 @@
+// A chat's durable queue in `project.db`: each message the owner sends is a `queued` turn holding its `user_message`
+// item, kept out of the transcript until it is taken. A steer is a queued turn of source `steer`, taken before the rest;
+// the rest are taken together, in order, as one turn. The owner lists, edits, removes or promotes queued messages here,
+// and the chat runner takes them, folds a steer into the turn in flight or ends a turn it interrupted. Each write is one
+// `BEGIN IMMEDIATE` transaction announcing what it changed and the chat itself, so the `chat` stream sends the queue.
+import type { RpcOutput } from '@relay-v3/contract';
+import type { BlobStore, SqlConnection } from '@relay-v3/storage';
+import { randomUUID } from 'node:crypto';
+import { messageOf, type ReadBlob } from './chat-items';
+
+type Conn = Pick<SqlConnection, 'prepare' | 'transaction' | 'changed'>;
+type Blobs = Pick<BlobStore, 'put' | 'read'>;
+type QueuedMessage = RpcOutput<'chat.queue'>['queued'][number];
+
+/** A message ready to queue: its payload, and the blob holding it when it is too large to keep inline. */
+export interface Stored {
+  readonly payload: string;
+  readonly blob: { readonly hash: string; readonly sizeBytes: number } | null;
+}
+
+/** How a turn the runner ends is marked, and the notice that says so in the chat. */
+interface Ending {
+  readonly state: 'failed' | 'stopped';
+  readonly reason: string;
+  readonly noticeKind: string;
+  readonly text: string;
+}
+
+/** A turn cut short by a steer or by the engine stopping: its partial reply stays, marked so. */
+export const INTERRUPTED = { state: 'stopped', noticeKind: 'interrupted', text: 'Interrupted' } as const;
+
+interface Row {
+  readonly turnId: number;
+  readonly itemId: number | null;
+  readonly steer: number;
+  readonly at: number;
+  readonly payload: string | null;
+  readonly hash: string | null;
+}
+
+const ROW = `SELECT t.id AS turnId, i.id AS itemId, t.source = 'steer' AS steer, t.created_at AS at, i.payload_json AS payload, b.hash AS hash
+  FROM turns AS t LEFT JOIN items AS i ON i.turn_id = t.id AND i.kind = 'user_message' LEFT JOIN item_blobs AS b ON b.item_id = i.id`;
+/** A chat's queue in the order it is taken: steers first, then the rest, each oldest first. */
+const QUEUE = `${ROW} WHERE t.session_id = ? AND t.state = 'queued' ORDER BY t.source = 'steer' DESC, t.ordinal`;
+const QUEUED_ONE = `${ROW} WHERE t.id = ? AND t.session_id = ? AND t.state = 'queued'`;
+/** The owner's messages in turn `?`, in the order they read. */
+const TURN_MESSAGES = `${ROW} WHERE t.id = ? ORDER BY i.ordinal`;
+/** A chat the owner stopped: its queue waits until they write to it again. */
+const STOPPED = 'SELECT 1 AS yes FROM sessions WHERE id = ? AND stopped_by_owner = 1';
+
+const NEXT_ORDINALS = `SELECT (SELECT coalesce(max(ordinal), 0) + 1 FROM turns WHERE session_id = ?1) AS turn,
+  (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1) AS item`;
+const INSERT_TURN = `INSERT INTO turns (session_id, ordinal, source, state, created_at) VALUES (?, ?, ?, 'queued', ?) RETURNING id`;
+const INSERT_ITEM = `INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+  VALUES (?, ?, ?, ?, 'user_message', ?, ?, ?) RETURNING id`;
+const INSERT_BLOB = 'INSERT INTO item_blobs (item_id, hash, size_bytes) VALUES (?, ?, ?)';
+const DROP_BLOB = 'DELETE FROM item_blobs WHERE item_id = ?';
+const SET_PAYLOAD = 'UPDATE items SET payload_json = ?, revision = revision + 1, updated_at = ? WHERE id = ?';
+const INLINE_LIMIT = 'SELECT inline_payload_max_bytes AS limitBytes FROM project_settings WHERE id = 1';
+const TOUCH = 'UPDATE sessions SET updated_at = ? WHERE id = ?';
+
+const TAKE = "UPDATE turns SET state = 'running', started_at = ? WHERE id = ?";
+const TO_RUNNING = "UPDATE sessions SET state = 'running' WHERE id = ?";
+const MOVE_ITEMS = 'UPDATE items SET turn_id = ? WHERE turn_id IN (SELECT value FROM json_each(?))';
+const DROP_TURNS = 'DELETE FROM turns WHERE id IN (SELECT value FROM json_each(?))';
+/** Moves items `?2` (ids) past every other item of chat `?1`, in their order: a message taken reads after what came before. */
+const TO_END = `UPDATE items SET ordinal = top.n + ranked.r
+  FROM (SELECT max(ordinal) AS n FROM items WHERE session_id = ?1) AS top,
+    (SELECT id, row_number() OVER (ORDER BY ordinal) AS r FROM items WHERE id IN (SELECT value FROM json_each(?2))) AS ranked
+  WHERE items.id = ranked.id`;
+
+const END_TURN = `UPDATE turns SET state = ?1, stop_reason = coalesce(stop_reason, ?2), ended_at = coalesce(ended_at, ?3)
+  WHERE id = ?4 AND (state = 'running' OR (?1 = 'failed' AND state = 'failed')) RETURNING id`;
+const ADD_NOTICE = `INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+  VALUES (?1, ?2, ?3, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1), 'notice', ?4, ?5, ?5)
+  ON CONFLICT (session_id, item_key) DO NOTHING RETURNING id`;
+/** An open chat nobody dispatched (a chat, not a step's session). */
+const OPEN_CHAT = 'ended_at IS NULL AND parent_session_id IS NULL AND dispatch_id IS NULL';
+/** The turns a chat was running when the engine last stopped: through the chats left `running`, never every turn. */
+const ORPHANS = `SELECT t.id AS turnId, t.session_id AS sessionId FROM sessions AS s JOIN turns AS t ON t.session_id = s.id
+  WHERE s.state = 'running' AND s.ended_at IS NULL AND s.parent_session_id IS NULL AND s.dispatch_id IS NULL AND t.state = 'running'`;
+const UNSTICK = `UPDATE sessions SET state = 'idle', updated_at = ? WHERE state = 'running' AND ${OPEN_CHAT} RETURNING id`;
+const WAITING = `SELECT id FROM sessions AS s WHERE ${OPEN_CHAT} AND s.stopped_by_owner = 0
+  AND EXISTS (SELECT 1 FROM turns AS t WHERE t.session_id = s.id AND t.state = 'queued')`;
+
+const raw = (blobs: ReadBlob, row: Row): string | null => (row.hash === null ? row.payload : blobs(row.hash));
+
+/** The prompt messages make together: each one's text, and the files attached to it. */
+function promptOf(rows: readonly Row[], blobs: ReadBlob): string {
+  return rows.map((row) => {
+    const { text, attachments } = messageOf(raw(blobs, row));
+    return attachments.length === 0 ? text : `${text}\n\nAttached files:\n${attachments.join('\n')}`;
+  }).join('\n\n');
+}
+
+/** Chat `sessionId`'s queue in the order it is taken. */
+export function queuedMessages(conn: Pick<SqlConnection, 'prepare'>, blobs: ReadBlob, sessionId: string): QueuedMessage[] {
+  const rows = conn.prepare(QUEUE).all(sessionId) as unknown as Row[];
+  return rows.map((row) => ({ turnId: row.turnId, ...messageOf(raw(blobs, row)), at: row.at, steer: row.steer === 1 }));
+}
+
+export class ChatQueue {
+  private readonly readBlob: ReadBlob;
+
+  constructor(
+    private readonly conn: Conn,
+    private readonly blobs: Blobs,
+    private readonly now: () => number,
+  ) {
+    this.readBlob = (hash) => blobs.read(hash);
+  }
+
+  list(sessionId: string): QueuedMessage[] {
+    return queuedMessages(this.conn, this.readBlob, sessionId);
+  }
+
+  /**
+   * The payload of `message`, put in `blobs/` when too large to keep inline. Called before the transaction that keeps
+   * it, as `ItemPayloads.write` does, so the write lock is not held across the file write; a blob whose transaction
+   * fails stays unreferenced until the orphan sweep removes it.
+   */
+  store(message: Readonly<Record<string, unknown>>): Stored {
+    const payload = JSON.stringify({ ...message, source: 'owner' });
+    const { limitBytes } = this.conn.prepare(INLINE_LIMIT).get() as { limitBytes: number };
+    return { payload, blob: Buffer.byteLength(payload, 'utf8') > limitBytes ? this.blobs.put(payload) : null };
+  }
+
+  /** Queues a stored message as a turn with its item, inside the caller's transaction. */
+  append(sessionId: string, { payload, blob }: Stored, steer: boolean): void {
+    const now = this.now();
+    const next = this.conn.prepare(NEXT_ORDINALS).get(sessionId) as { turn: number; item: number };
+    const turnId = Number((this.conn.prepare(INSERT_TURN).get(sessionId, next.turn, steer ? 'steer' : 'owner', now) as { id: number }).id);
+    const item = this.conn.prepare(INSERT_ITEM).get(sessionId, turnId, randomUUID(), next.item, blob ? null : payload, now, now) as { id: number };
+    if (blob) this.conn.prepare(INSERT_BLOB).run(item.id, blob.hash, blob.sizeBytes);
+    this.conn.changed('turns', turnId);
+    this.conn.changed('items', Number(item.id));
+  }
+
+  /** Rewrites queued message `turnId` before it is taken; its attachments stay as they were unless new ones are given. */
+  edit(sessionId: string, turnId: number, { text, attachments }: { text: string; attachments?: readonly string[] | undefined }): void {
+    const kept = attachments ?? messageOf(raw(this.readBlob, this.queued(sessionId, turnId))).attachments;
+    const stored = this.store(kept.length === 0 ? { text } : { text, attachments: kept });
+    this.conn.transaction(() => {
+      const itemId = this.queued(sessionId, turnId).itemId;
+      if (itemId === null) throw new Error('That message has no text to edit');
+      this.conn.prepare(SET_PAYLOAD).run(stored.blob ? null : stored.payload, this.now(), itemId);
+      this.conn.prepare(DROP_BLOB).run(itemId);
+      if (stored.blob) this.conn.prepare(INSERT_BLOB).run(itemId, stored.blob.hash, stored.blob.sizeBytes);
+      this.announce(sessionId, turnId);
+    });
+  }
+
+  /** Takes queued message `turnId` out of the queue, giving its text back. */
+  remove(sessionId: string, turnId: number): { text: string } {
+    return this.conn.transaction(() => {
+      const row = this.queued(sessionId, turnId);
+      this.conn.prepare(DROP_TURNS).run(JSON.stringify([turnId])); // its item goes with it
+      this.announce(sessionId, turnId);
+      return { text: messageOf(raw(this.readBlob, row)).text };
+    });
+  }
+
+  /** Makes queued message `turnId` a steer: it is taken next, ahead of the rest. */
+  steerNow(sessionId: string, turnId: number): void {
+    this.conn.transaction(() => {
+      this.queued(sessionId, turnId);
+      this.conn.prepare("UPDATE turns SET source = 'steer' WHERE id = ?").run(turnId);
+      this.announce(sessionId, turnId);
+    });
+  }
+
+  /**
+   * Takes the next batch, marking it and its chat running: every steer together if there is one, else every other queued
+   * message, in order, as one turn (the first's), its messages moved to the end of the chat. Null when the queue is empty
+   * or the owner stopped the chat, whose queue waits until they write to it again.
+   */
+  take(sessionId: string): number | null {
+    return this.conn.transaction(() => {
+      if (this.conn.prepare(STOPPED).get(sessionId)) return null;
+      const rows = this.conn.prepare(QUEUE).all(sessionId) as unknown as Row[];
+      const first = rows[0];
+      if (!first) return null;
+      this.conn.prepare(TAKE).run(this.now(), first.turnId);
+      this.conn.prepare(TO_RUNNING).run(sessionId);
+      const batch = rows.filter((row) => row.steer === first.steer);
+      this.fold(sessionId, first.turnId, batch);
+      return first.turnId;
+    });
+  }
+
+  /** The prompt turn `turnId`'s messages make together, read as it is sent, so steers folded in while it started go too. */
+  prompt(turnId: number): string {
+    return promptOf(this.conn.prepare(TURN_MESSAGES).all(turnId) as unknown as Row[], this.readBlob);
+  }
+
+  /**
+   * The steers waiting in chat `sessionId`, as one prompt, or null when there is none. Their messages are moved to the
+   * end of the chat (still queued, so still unseen) before they are given to the turn in flight, so what the runner
+   * answers them with reads after them.
+   */
+  steers(sessionId: string): { turnIds: number[]; prompt: string } | null {
+    return this.conn.transaction(() => {
+      const rows = (this.conn.prepare(QUEUE).all(sessionId) as unknown as Row[]).filter((row) => row.steer === 1);
+      if (rows.length === 0) return null;
+      this.toEnd(sessionId, rows);
+      return { turnIds: rows.map((row) => row.turnId), prompt: promptOf(rows, this.readBlob) };
+    });
+  }
+
+  /** Steers `turnIds`, which turn `into` takes in (while it runs, or with its prompt), become part of it, where they stand. */
+  steered(sessionId: string, into: number, turnIds: readonly number[]): void {
+    this.conn.transaction(() => {
+      const rows = (this.conn.prepare(QUEUE).all(sessionId) as unknown as Row[]).filter((row) => turnIds.includes(row.turnId));
+      if (rows.length > 0) this.fold(sessionId, into, rows, false);
+    });
+  }
+
+  /** Ends turn `turnId` as `ending` says, unless the owner already ended it, and says so in a notice. */
+  end(sessionId: string, turnId: number, ending: Ending): void {
+    this.conn.transaction(() => this.endTurn(sessionId, turnId, ending, this.now()));
+  }
+
+  /**
+   * After a restart: the turns chats were running when the engine stopped are marked interrupted (their partial reply
+   * stays) and their chats idle again, so their queues can run. Call before any turn runs.
+   */
+  recover(): void {
+    this.conn.transaction(() => {
+      const at = this.now();
+      const orphans = this.conn.prepare(ORPHANS).all() as unknown as { turnId: number; sessionId: string }[];
+      for (const { turnId, sessionId } of orphans) this.endTurn(sessionId, turnId, { ...INTERRUPTED, reason: 'the engine stopped' }, at);
+      const unstuck = this.conn.prepare(UNSTICK).all(at) as unknown as { id: string }[];
+      for (const { id } of unstuck) this.conn.changed('sessions', id);
+    });
+  }
+
+  /** The open chats with messages still queued. */
+  waiting(): string[] {
+    return (this.conn.prepare(WAITING).all() as unknown as { id: string }[]).map(({ id }) => id);
+  }
+
+  /** Folds `batch` into turn `into`: the other turns' items move into it and those turns go; `last`, the messages move to the end. */
+  private fold(sessionId: string, into: number, batch: readonly Row[], last = true): void {
+    const others = batch.filter((row) => row.turnId !== into).map((row) => row.turnId);
+    if (others.length > 0) {
+      this.conn.prepare(MOVE_ITEMS).run(into, JSON.stringify(others));
+      this.conn.prepare(DROP_TURNS).run(JSON.stringify(others));
+      for (const turnId of others) this.conn.changed('turns', turnId);
+    }
+    if (last) this.toEnd(sessionId, batch);
+    else for (const row of batch) if (row.itemId !== null) this.conn.changed('items', row.itemId);
+    this.announce(sessionId, into);
+  }
+
+  /** Moves the messages of `rows` past every other item of the chat, in their order. */
+  private toEnd(sessionId: string, rows: readonly Row[]): void {
+    const items = rows.flatMap((row) => (row.itemId === null ? [] : [row.itemId]));
+    this.conn.prepare(TO_END).run(sessionId, JSON.stringify(items));
+    for (const id of items) this.conn.changed('items', id);
+  }
+
+  private endTurn(sessionId: string, turnId: number, ending: Ending, at: number): void {
+    if (!this.conn.prepare(END_TURN).get(ending.state, ending.reason, at, turnId)) return;
+    this.conn.changed('turns', turnId);
+    const payload = JSON.stringify({ noticeKind: ending.noticeKind, text: ending.text });
+    const added = this.conn.prepare(ADD_NOTICE).get(sessionId, turnId, `${ending.noticeKind}:${turnId}`, payload, at) as { id: number } | undefined;
+    if (added) this.conn.changed('items', Number(added.id));
+  }
+
+  /** Queued message `turnId` of chat `sessionId`; one already taken (or never sent) throws. */
+  private queued(sessionId: string, turnId: number): Row {
+    const row = this.conn.prepare(QUEUED_ONE).get(turnId, sessionId) as Row | undefined;
+    if (!row) throw new Error('That message has already been sent');
+    return row;
+  }
+
+  /** Announces turn `turnId` and its chat, marked updated, so the queue and the chat list follow. */
+  private announce(sessionId: string, turnId: number): void {
+    this.conn.changed('turns', turnId);
+    this.conn.prepare(TOUCH).run(this.now(), sessionId);
+    this.conn.changed('sessions', sessionId);
+  }
+}

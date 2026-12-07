@@ -1,13 +1,17 @@
-// Runs the owner's chats live: each message `ChatWrites` kept as a queued turn is taken, oldest first, and answered in
-// one ACP session per chat, started (or carried on from `external_thread_id`) on the chat's own runner, model and
+// Runs the owner's chats live: the messages queued in a chat (`ChatQueue`) are taken, steers first and the rest together
+// as one turn, and answered in one ACP session per chat, started (or carried on from `external_thread_id`) on the chat's own runner, model and
 // effort, with the read-only relay-mcp tools. A runner is any configured subscription, started with its own launch.
 // While a turn runs its chat is `running`; what the runner streams is written as it comes (`TurnStream`), so the
 // `chat` stream sends it at once. Stop, close, delete and drain cancel the turn and end the runner, even one still
 // starting, so its process row goes; the next message starts it again on the same conversation. A turn that could not run, or failed, says why in a notice item. Which chats have a turn under
-// way, and their runners, live only here: what a restart needs (the queued turns, the thread ids) is in `project.db`.
+// way, and their runners, live only here: what a restart needs (the queued turns, the thread ids) is in `project.db`, and
+// a turn a restart cut short is marked interrupted before any runs. A steer joins the turn in flight: sent with its prompt
+// while its runner is still starting, given to it when its runner offers steering, else that turn is cancelled, its
+// partial reply kept and marked "Interrupted", and the steer runs next. A chat the owner stopped keeps its queue until they write again.
 import { EFFORTS, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { dialectFor } from '../dialects/registry';
+import { ChatQueue, INTERRUPTED } from '../views/chat-queue';
 import { AcpSession, type AcpSessionOptions } from './session';
 import { runnerLaunch } from './spawn';
 
@@ -28,11 +32,8 @@ interface ChatRunnerOptions {
   readonly now?: () => number;
 }
 
-/** The oldest owner message still queued in a chat, with the chat's route and conversation. */
-interface Queued {
-  readonly turnId: number;
-  readonly payload: string | null;
-  readonly hash: string | null;
+/** The chat a taken turn runs in: its agent, route and conversation. */
+interface ChatRoute {
   readonly agent: string;
   readonly primaryLead: number;
   readonly runner: string;
@@ -47,30 +48,26 @@ interface Live {
   readonly route: string;
 }
 
+/** A chat's one turn in flight, when it settles, and whether its prompt has been sent yet. */
+interface InFlight {
+  readonly turnId: number;
+  readonly done: Promise<void>;
+  prompted: boolean;
+}
+
 /** How long a cancelled turn may take to answer before its runner is ended anyway. */
 const STOP_GRACE_MS = 5_000;
 
-const NEXT_QUEUED = `SELECT t.id AS turnId, i.payload_json AS payload, b.hash AS hash, s.agent_name AS agent, s.is_primary_lead AS primaryLead,
-    s.runner_kind AS runner,
-    s.model_id AS model, s.effort AS effort, s.external_thread_id AS thread
-  FROM turns AS t JOIN sessions AS s ON s.id = t.session_id
-  LEFT JOIN items AS i ON i.turn_id = t.id AND i.kind = 'user_message' LEFT JOIN item_blobs AS b ON b.item_id = i.id
-  WHERE t.session_id = ? AND t.state = 'queued' ORDER BY t.ordinal LIMIT 1`;
-const TAKE_TURN = "UPDATE turns SET state = 'running', started_at = ? WHERE id = ?";
-const TO_RUNNING = "UPDATE sessions SET state = 'running', updated_at = ? WHERE id = ? AND state <> 'running'";
+const CHAT = `SELECT agent_name AS agent, is_primary_lead AS primaryLead, runner_kind AS runner, model_id AS model, effort,
+  external_thread_id AS thread FROM sessions WHERE id = ?`;
 const TO_IDLE = "UPDATE sessions SET state = 'idle', updated_at = ? WHERE id = ? AND state = 'running'";
 const SET_ROUTE = 'UPDATE sessions SET runner_kind = ?, model_id = ?, effort = ?, updated_at = ? WHERE id = ? AND model_id IS NULL';
 const STILL_RUNNING = "SELECT 1 AS yes FROM turns WHERE id = ? AND state = 'running'";
-const FAIL_TURN = `UPDATE turns SET state = 'failed', stop_reason = coalesce(stop_reason, ?), ended_at = coalesce(ended_at, ?)
-  WHERE id = ? AND state IN ('running', 'failed') RETURNING id`;
-const ADD_NOTICE = `INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
-  VALUES (?1, ?2, ?3, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1), 'notice', ?4, ?5, ?5)
-  ON CONFLICT (session_id, item_key) DO NOTHING RETURNING id`;
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-/** The route chat `queued` runs on, exactly as the owner picked it, or why it cannot run. */
-function routeOf({ runner, model, effort }: Queued): StepSlotConfig | string {
+/** The route `chat` runs on, exactly as the owner picked it, or why it cannot run. */
+function routeOf({ runner, model, effort }: ChatRoute): StepSlotConfig | string {
   if (!model) return 'This chat has no model yet: pick one, then send again';
   const route: StepSlotConfig = { runner, model };
   return effort !== null && (EFFORTS as readonly string[]).includes(effort) ? { ...route, effort: effort as NonNullable<StepSlotConfig['effort']> } : route;
@@ -83,14 +80,47 @@ export class ChatRunner {
   /** Each chat taking its queued turns now: settles once none is left. */
   private readonly pumps = new Map<string, Promise<void>>();
   /** Each chat's one turn in flight. */
-  private readonly inFlight = new Map<string, Promise<void>>();
+  private readonly inFlight = new Map<string, InFlight>();
   /** Each chat being stopped: its next turn is taken only once the stopped turn's runner has ended. */
   private readonly retiring = new Map<string, Promise<void>>();
+  /** Each chat whose steers are being given to its turn in flight: its next turn is taken only once they are settled. */
+  private readonly steering = new Map<string, Promise<void>>();
   private readonly now: () => number;
+  private readonly queue: ChatQueue;
   private closed = false;
+  private resumed = false;
 
+  /** Starts with no turn in flight: any a chat was running when the engine last stopped is marked interrupted. */
   constructor(private readonly options: ChatRunnerOptions) {
     this.now = options.now ?? Date.now;
+    this.queue = new ChatQueue(options.conn, options.blobs, this.now);
+    this.queue.recover();
+  }
+
+  /** Once, when the host's tools are first known: each chat left with queued messages by a restart runs them. */
+  resume(): void {
+    if (this.resumed || this.closed) return;
+    this.resumed = true;
+    for (const sessionId of this.queue.waiting()) {
+      this.sent(sessionId).catch((error: unknown) => console.error(`relay-engine: resuming chat ${sessionId}:`, error));
+    }
+  }
+
+  /**
+   * The owner steered chat `sessionId` (its steer is queued ahead of the rest). With a reply in flight, the steer is
+   * given to it when its runner offers steering; otherwise that turn is cancelled and marked interrupted, and the steer
+   * is taken next. Settles once the chat's queue is empty.
+   */
+  async steer(sessionId: string): Promise<void> {
+    // Steers are settled one at a time, and no turn is taken while one is: a steer the runner took in is never run again.
+    const barrier = (this.steering.get(sessionId) ?? Promise.resolve()).catch(() => undefined).then(() => this.steerInto(sessionId));
+    this.steering.set(sessionId, barrier);
+    try {
+      await barrier;
+    } finally {
+      if (this.steering.get(sessionId) === barrier) this.steering.delete(sessionId);
+    }
+    await this.sent(sessionId);
   }
 
   /** The owner wrote to chat `sessionId`: its queued turns are run in order. Settles once none is left. */
@@ -123,6 +153,8 @@ export class ChatRunner {
   async close(): Promise<void> {
     this.closed = true;
     for (const starting of this.starting.values()) starting.abort();
+    // A turn cut short by a graceful stop reads as one a restart cut short: interrupted, its partial reply kept.
+    for (const [sessionId, { turnId }] of this.inFlight) this.queue.end(sessionId, turnId, { ...INTERRUPTED, reason: 'the engine stopped' });
     await Promise.all([...this.live].map(([sessionId, { acp }]) => {
       acp.cancel();
       return this.retire(sessionId, acp);
@@ -130,11 +162,51 @@ export class ChatRunner {
     await Promise.allSettled(this.pumps.values());
   }
 
+  /**
+   * Gives the steers waiting in chat `sessionId` to its turn in flight: folded into it while its runner still starts, so
+   * they are sent with its prompt; else to its runner when it takes them in; otherwise, while that turn still runs, it is
+   * ended as interrupted and cancelled, so the steers are taken next.
+   */
+  private async steerInto(sessionId: string): Promise<void> {
+    const turn = this.inFlight.get(sessionId);
+    const steers = turn ? this.queue.steers(sessionId) : null;
+    if (!turn || !steers) return;
+    if (!turn.prompted) {
+      // A turn stopped (or failed) while starting sends nothing: its steers wait in the queue instead.
+      if (this.options.conn.prepare(STILL_RUNNING).get(turn.turnId)) this.queue.steered(sessionId, turn.turnId, steers.turnIds);
+      return;
+    }
+    const acp = this.live.get(sessionId)?.acp;
+    if (acp?.busy && (await acp.steer(steers.prompt))) {
+      this.queue.steered(sessionId, turn.turnId, steers.turnIds);
+      return;
+    }
+    if (this.inFlight.get(sessionId) === turn) await this.interrupt(sessionId, turn); // else it ended meanwhile
+  }
+
+  /** Ends turn `turn`, whose prompt was sent, as interrupted by a steer, so the steer is taken next. */
+  private async interrupt(sessionId: string, turn: InFlight): Promise<void> {
+    this.queue.end(sessionId, turn.turnId, { ...INTERRUPTED, reason: 'steered' });
+    const running = this.live.get(sessionId)?.acp;
+    if (running?.busy) running.cancel();
+    // A runner that will not stop its turn is ended, so the steer is not held behind it.
+    if (!(await within(turn.done, STOP_GRACE_MS)) && running) await this.retire(sessionId, running);
+  }
+
+  /** Waits until chat `sessionId` is neither being stopped nor steered, so its next turn can be taken. */
+  private async settled(sessionId: string): Promise<void> {
+    for (let barrier = this.held(sessionId); barrier; barrier = this.held(sessionId)) await barrier.catch(() => undefined);
+  }
+
+  private held(sessionId: string): Promise<void> | undefined {
+    return this.retiring.get(sessionId) ?? this.steering.get(sessionId);
+  }
+
   private async halt(sessionId: string): Promise<void> {
     this.starting.get(sessionId)?.abort();
     const live = this.live.get(sessionId);
     live?.acp.cancel();
-    await within(this.inFlight.get(sessionId) ?? Promise.resolve(), STOP_GRACE_MS);
+    await within(this.inFlight.get(sessionId)?.done ?? Promise.resolve(), STOP_GRACE_MS);
     if (live) await this.retire(sessionId, live.acp);
   }
 
@@ -142,13 +214,13 @@ export class ChatRunner {
     try {
       await Promise.resolve(); // `sent` records this pump before it can find the queue empty and forget itself
       for (;;) {
-        await this.retiring.get(sessionId);
-        const queued = this.closed ? null : this.take(sessionId);
-        if (!queued) return;
-        const turn = this.run(sessionId, queued);
-        this.inFlight.set(sessionId, turn);
+        await this.settled(sessionId);
+        const turnId = this.closed ? null : this.queue.take(sessionId);
+        if (turnId === null) return;
+        const done = this.run(sessionId, turnId);
+        this.inFlight.set(sessionId, { turnId, done, prompted: false });
         try {
-          await turn;
+          await done;
         } finally {
           this.inFlight.delete(sessionId);
         }
@@ -158,53 +230,44 @@ export class ChatRunner {
     }
   }
 
-  /** Takes the chat's oldest queued turn, in the transaction that marks it and its chat running. */
-  private take(sessionId: string): Queued | null {
-    const { conn } = this.options;
-    return conn.transaction(() => {
-      const queued = conn.prepare(NEXT_QUEUED).get(sessionId) as Queued | undefined;
-      if (!queued) return null;
-      const at = this.now();
-      conn.prepare(TAKE_TURN).run(at, queued.turnId);
-      conn.changed('turns', queued.turnId);
-      this.setState(TO_RUNNING, sessionId, at);
-      return queued;
-    });
-  }
-
-  private async run(sessionId: string, queued: Queued): Promise<void> {
+  private async run(sessionId: string, turnId: number): Promise<void> {
     try {
-      const route = routeOf(this.withDefaultRoute(sessionId, queued));
+      const chat = this.options.conn.prepare(CHAT).get(sessionId) as ChatRoute | undefined;
+      if (!chat) throw new Error(`No chat ${sessionId}`);
+      const route = routeOf(this.withDefaultRoute(sessionId, chat));
       if (typeof route === 'string') throw new Error(route);
-      const acp = await this.sessionFor(sessionId, queued, route);
-      // Stopped as it was taken: nothing is sent, and its runner is ended as the stop would have.
-      if (!this.options.conn.prepare(STILL_RUNNING).get(queued.turnId)) {
-        await this.retire(sessionId, acp);
+      const acp = await this.sessionFor(sessionId, chat, route);
+      // Stopped as it was taken: nothing is sent; its runner is ended as the stop would have.
+      if (!this.options.conn.prepare(STILL_RUNNING).get(turnId)) {
+        if (this.closed || this.retiring.has(sessionId)) await this.retire(sessionId, acp);
         return;
       }
-      const end = await acp.prompt(this.promptOf(queued), 'owner', queued.turnId);
-      if (end.state === 'failed') this.fail(sessionId, queued.turnId, end.stopReason ?? 'the turn failed');
+      // From here a steer is given to the runner, not folded into the prompt, which is read now with every steer folded so far.
+      const flight = this.inFlight.get(sessionId);
+      if (flight?.turnId === turnId) flight.prompted = true;
+      const end = await acp.prompt(this.queue.prompt(turnId), 'owner', turnId);
+      if (end.state === 'failed') this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed');
     } catch (error) {
-      this.fail(sessionId, queued.turnId, reasonOf(error));
+      this.fail(sessionId, turnId, reasonOf(error));
     } finally {
       this.options.conn.transaction(() => this.setState(TO_IDLE, sessionId, this.now()));
     }
   }
 
   /**
-   * `queued` as it runs: a chat with no model yet is given the default route, kept on the chat so it shows and stays
+   * `chat` as it runs: a chat with no model yet is given the default route, kept on the chat so it shows and stays
    * the chat's own route; with no default to give, it stays as it is.
    */
-  private withDefaultRoute(sessionId: string, queued: Queued): Queued {
-    if (queued.model) return queued;
+  private withDefaultRoute(sessionId: string, chat: ChatRoute): ChatRoute {
+    if (chat.model) return chat;
     const route = this.options.defaultRoute?.() ?? null;
-    if (!route) return queued;
+    if (!route) return chat;
     const { conn } = this.options;
     const effort = route.effort ?? null;
     conn.transaction(() => {
       if (Number(conn.prepare(SET_ROUTE).run(route.runner, route.model, effort, this.now(), sessionId).changes) > 0) conn.changed('sessions', sessionId);
     });
-    return { ...queued, runner: route.runner, model: route.model, effort };
+    return { ...chat, runner: route.runner, model: route.model, effort };
   }
 
   /**
@@ -212,7 +275,7 @@ export class ChatRunner {
    * launch; a chat whose tool can no longer be started has its runner ended, and this fails. A stop or drain while it
    * starts ends it, and this fails too.
    */
-  private async sessionFor(sessionId: string, queued: Queued, route: StepSlotConfig): Promise<AcpSession> {
+  private async sessionFor(sessionId: string, chat: ChatRoute, route: StepSlotConfig): Promise<AcpSession> {
     const runner = runnerLaunch(route.runner, this.options.subscriptions());
     const live = this.live.get(sessionId);
     if (typeof runner === 'string') {
@@ -228,10 +291,10 @@ export class ChatRunner {
     try {
       if (live) await this.retire(sessionId, live.acp);
       const { conn, blobs, spawn, cwd, tools } = this.options;
-      const lead = queued.primaryLead === 1 || queued.agent.toLowerCase() === 'lead';
+      const lead = chat.primaryLead === 1 || chat.agent.toLowerCase() === 'lead';
       const acp = await AcpSession.start({
-        conn, blobs, spawn, cwd, tools, route, now: this.now, resume: queued.thread, env: launch.env,
-        dialect: dialectFor(providerKey), agentName: queued.agent, command: [launch.command, ...launch.args],
+        conn, blobs, spawn, cwd, tools, route, now: this.now, resume: chat.thread, env: launch.env,
+        dialect: dialectFor(providerKey), agentName: chat.agent, command: [launch.command, ...launch.args],
         caller: { role: lead ? 'lead' : 'chat', readOnly: true, sessionId, dispatchId: null },
       }, starting.signal);
       this.live.set(sessionId, { acp, route: key });
@@ -252,27 +315,9 @@ export class ChatRunner {
     await acp.exited;
   }
 
-  /** The text the runner is given: what the owner wrote (or their answers), and the files they attached. */
-  private promptOf({ payload, hash }: Queued): string {
-    const raw = hash === null ? payload : this.options.blobs.read(hash);
-    const message = (raw === null ? {} : JSON.parse(raw)) as { text?: unknown; attachments?: unknown };
-    const text = typeof message.text === 'string' ? message.text : '';
-    const files = Array.isArray(message.attachments) ? message.attachments.filter((path) => typeof path === 'string') : [];
-    return files.length === 0 ? text : `${text}\n\nAttached files:\n${files.join('\n')}`;
-  }
-
-  /** Marks the turn failed (unless the owner stopped it) and says why in a notice the chat shows. */
+  /** Marks the turn failed (unless the owner stopped it, or a steer interrupted it) and says why in a notice. */
   private fail(sessionId: string, turnId: number, reason: string): void {
-    const { conn } = this.options;
-    conn.transaction(() => {
-      const at = this.now();
-      if (!conn.prepare(FAIL_TURN).get(reason, at, turnId)) return;
-      conn.changed('turns', turnId);
-      const text = `This turn could not finish: ${reason}`;
-      const added = conn.prepare(ADD_NOTICE).get(sessionId, turnId, `notice:${turnId}`, JSON.stringify({ noticeKind: 'error', text }), at) as
-        { id: number } | undefined;
-      if (added) conn.changed('items', Number(added.id));
-    });
+    this.queue.end(sessionId, turnId, { state: 'failed', reason, noticeKind: 'error', text: `This turn could not finish: ${reason}` });
   }
 
   /** Moves the chat's state by `sql` (taking the time, then the id), announcing it when it moved. */
@@ -282,11 +327,11 @@ export class ChatRunner {
   }
 }
 
-/** Waits for `work`, but no longer than `ms`. */
-async function within(work: Promise<void>, ms: number): Promise<void> {
+/** Waits for `work`, but no longer than `ms`: true when it settled in time. */
+async function within(work: Promise<void>, ms: number): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;
   try {
-    await Promise.race([work, new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)))]);
+    return await Promise.race([work.then(() => true), new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), ms)))]);
   } finally {
     clearTimeout(timer);
   }

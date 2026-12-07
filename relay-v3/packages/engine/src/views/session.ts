@@ -4,6 +4,7 @@ import { serverToEngine, type EngineToServer, type RpcHandlerMap, type ServerToE
 import type { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { chatHandlers, chatViews, type ChatTurns } from './chat-handlers';
+import { ChatQueue } from './chat-queue';
 import { ChatReads } from './chat-reads';
 import { ChatStreams } from './chat-stream';
 import { ChatWrites } from './chat-writes';
@@ -78,11 +79,12 @@ export class EngineSession {
     const { conn, send } = options;
     this.now = options.now ?? Date.now;
     const reads = new ChatReads(conn, (hash) => options.blobs.read(hash));
+    const queue = new ChatQueue(conn, options.blobs, this.now);
     this.hub = new ViewHub(conn, { plan: () => planSource(conn), ...chatViews(reads), ...options.views }, send);
     this.streams = new ChatStreams(conn, reads, send);
     this.handlers = {
       'roadmap.get': () => Promise.resolve(this.hub.value({ name: 'plan' })),
-      ...chatHandlers(reads, new ChatWrites(conn, options.blobs, this.now), options.runner),
+      ...chatHandlers(reads, new ChatWrites(conn, queue, this.now), queue, options.runner),
       ...projectHandlers(conn, this.now),
       ...knowledgeHandlers(conn, options.knowledge, this.now),
       ...options.handlers,
@@ -95,7 +97,11 @@ export class EngineSession {
   private readonly on: Handlers = {
     'snapshot.workflows': ({ workflows, catalog }) => void (this.snapshots.workflows = { workflows, catalog }),
     'snapshot.agents': ({ agents }) => void (this.snapshots.agents = agents),
-    'snapshot.quota': ({ quota }) => void (this.snapshots.quota = quota),
+    // Once the host's tools are known, chats a restart left with queued messages run them.
+    'snapshot.quota': ({ quota }) => {
+      this.snapshots.quota = quota;
+      this.options.runner?.resume();
+    },
     'snapshot.config': ({ config }) => void (this.snapshots.config = config),
     'quota.carryOn': ({ subscriptionId }) => this.options.onCarryOn?.(subscriptionId),
     'lease.grant': ({ requestId }) => this.answerLease(requestId, 'granted'),

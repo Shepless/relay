@@ -55,7 +55,7 @@ test('every active rpc and http entry in the parity matrix maps to a declared pr
   expect(unmappedRpc).toEqual([]);
   expect(unmappedHttp).toEqual([]);
   expect(names.length).toBeGreaterThanOrEqual(65);
-  expect(names.length).toBeLessThanOrEqual(81);
+  expect(names.length).toBeLessThanOrEqual(82);
   expect(new Set(names.map((rpc) => rpc.split('.')[0]))).toEqual(new Set(NAMESPACES));
 });
 
@@ -71,6 +71,9 @@ const CHAT_ITEMS = [
   { kind: 'assistant_message', ...item(7), text: 'Done.', streaming: true },
 ];
 
+/** An owner message waiting in a chat's queue. */
+const QUEUED = { turnId: 9, text: 'then the needs view', attachments: ['uploads/b.png'], at: 3, steer: false };
+
 /** For each namespace: one procedure, a valid input and output, and a malformed input with the path it fails at. */
 const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; bad: unknown; badPath: string }[] = [
   { name: 'global.projects.add', input: { op: 'init', path: '/w/new', name: 'New' }, output: { projectId: 'p1', said: null }, bad: { op: 'init', name: 'New' }, badPath: '$.path' },
@@ -82,7 +85,14 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     bad: { scope: 'all' },
     badPath: '$.scope',
   },
-  { name: 'chat.transcript', input: { sessionId: SESSION, limit: 50 }, output: { items: CHAT_ITEMS, turns: [{ id: 1, author: 'owner', text: 'hi', at: 2 }], more: false }, bad: { sessionId: SESSION, limit: 0 }, badPath: '$.limit' },
+  {
+    name: 'chat.transcript',
+    input: { sessionId: SESSION, limit: 50 },
+    output: { items: CHAT_ITEMS, turns: [{ id: 1, author: 'owner', text: 'hi', at: 2 }], more: false, queued: [QUEUED] },
+    bad: { sessionId: SESSION, limit: 0 },
+    badPath: '$.limit',
+  },
+  { name: 'chat.queue', input: { op: 'steerNow', sessionId: SESSION, turnId: 9 }, output: { queued: [QUEUED] }, bad: { op: 'steerNow', sessionId: SESSION }, badPath: '$.turnId' },
   { name: 'git.changes', input: { of: 'stash', stash: 'stash@{0}' }, output: { files: [{ path: 'a.ts', status: 'added', additions: 3, deletions: 0 }], patch: null }, bad: { of: 'stash', stash: '' }, badPath: '$.stash' },
   {
     name: 'preview.control',

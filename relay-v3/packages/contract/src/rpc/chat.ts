@@ -45,6 +45,12 @@ const need = object({ id: name, sessionId: nullable(sessionId), sliceId: nullabl
 /** Files attached to a message, by their uploaded path. */
 const attachments = optional(array(name));
 
+/**
+ * An owner message waiting while the chat's agent replies: kept in `project.db`, out of the transcript's `items` until
+ * it is taken. `steer` ones are taken first; the rest are taken together, in order, as one next turn.
+ */
+const queuedMessage = object({ turnId: count, text: string(), attachments: array(name), at: timestamp, steer: boolean() });
+
 /** Chats: Lead and agent sessions, their transcripts, the owner's inbox of needs, and files read from a chat. */
 export const CHAT_PROCEDURES = {
   /** The latest chats, newest first (`before` an update time), and the folders they are filed in. */
@@ -55,9 +61,13 @@ export const CHAT_PROCEDURES = {
   'chat.item': procedure(object({ sessionId }), object({ chat: chatSummary, options: record(string()) })),
   /**
    * A page of a chat's `items`, newest first before `before` (an item's ordinal), given in reading order. `turns` are its
-   * messages in the older flat shape, and `items` optional, only until M6/05b moves the web client onto `items`.
+   * messages in the older flat shape, and `items` optional, only until M6/05b moves the web client onto `items`. `queued`
+   * is the chat's whole queue, oldest first after any steer; a `chat` stream chunk carries it whenever it changed.
    */
-  'chat.transcript': procedure(object({ sessionId, ...page }), object({ items: optional(array(chatItem)), turns: array(turn), more: boolean() })),
+  'chat.transcript': procedure(
+    object({ sessionId, ...page }),
+    object({ items: optional(array(chatItem)), turns: array(turn), more: boolean(), queued: optional(array(queuedMessage)) }),
+  ),
   /** The files a chat changed since its base: listed, kept (one, or all without a path) or one undone back to the base. */
   'chat.changes': procedure(
     discriminated(
@@ -121,6 +131,20 @@ export const CHAT_PROCEDURES = {
       object({ set: literal('move'), sessionId, runner, model: optional(name) }),
     ),
     done,
+  ),
+  /**
+   * A chat's queue of messages waiting while its agent replies: listed, one edited or removed before it is taken, or one
+   * made a steer (`steerNow`), which interrupts the reply in flight and is taken next. Answers the queue as it now is.
+   */
+  'chat.queue': procedure(
+    discriminated(
+      'op',
+      object({ op: literal('list'), sessionId }),
+      object({ op: literal('edit'), sessionId, turnId: count, text: string(), attachments }),
+      object({ op: literal('remove'), sessionId, turnId: count }),
+      object({ op: literal('steerNow'), sessionId, turnId: count }),
+    ),
+    object({ queued: array(queuedMessage) }),
   ),
   /** Takes back an owner's message still waiting to be sent: it leaves the chat and its text is given back. */
   'chat.rewind': procedure(object({ sessionId, turnId: count }), object({ text: string() })),

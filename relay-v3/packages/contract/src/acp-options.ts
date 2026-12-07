@@ -24,16 +24,24 @@ const asList = (value: unknown): readonly unknown[] => (Array.isArray(value) ? v
 /** A capability is on when the tool says `true` or describes it with an object. */
 const isOn = (value: unknown): boolean => value === true || asObject(value) !== null;
 
+/** Whether the ACP steering extension is advertised, in the answer's top-level `_meta`. */
+const extensionSteers = (answer: Json): boolean => asObject(asObject(answer['_meta'])?.['steering'])?.['supported'] === true;
+
+/**
+ * What a tool's `initialize` answer says it can do. Steering is offered either as `sessionCapabilities.steer` or, by the
+ * ACP steering extension (claude-agent-acp, codex-acp), as a top-level `_meta.steering.supported`.
+ */
 export function parseAcpCapabilities(initializeResponse: unknown): AcpCapabilities {
-  const agent = asObject(asObject(initializeResponse)?.['agentCapabilities']);
-  if (!agent) return EMPTY_CAPABILITIES;
-  const session = asObject(agent['sessionCapabilities']);
+  const answer = asObject(initializeResponse);
+  if (!answer) return EMPTY_CAPABILITIES;
+  const agent = asObject(answer['agentCapabilities']);
+  const session = asObject(agent?.['sessionCapabilities']);
   return {
-    loadSession: agent['loadSession'] === true,
+    loadSession: agent?.['loadSession'] === true,
     resumeSession: isOn(session?.['resume']),
     closeSession: isOn(session?.['close']),
-    images: asObject(agent['promptCapabilities'])?.['image'] === true,
-    steer: isOn(session?.['steer']),
+    images: asObject(agent?.['promptCapabilities'])?.['image'] === true,
+    steer: isOn(session?.['steer']) || extensionSteers(answer),
     additionalDirectories: isOn(session?.['additionalDirectories']),
   };
 }

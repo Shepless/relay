@@ -161,7 +161,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, ToolDefinition>> = {
   agent_save: change(LEAD, ['global.agents.change']),
   agent_remove: card(LEAD, ['global.agents.change'], true),
   agent_reset: card(LEAD, ['global.agents.change'], true),
-  chat_manage: destroy(LEAD, ['chat.list', 'chat.item', 'chat.transcript', 'chat.changes', 'chat.open', 'chat.send', 'chat.end', 'chat.update']),
+  chat_manage: destroy(LEAD, ['chat.list', 'chat.item', 'chat.transcript', 'chat.changes', 'chat.open', 'chat.send', 'chat.end', 'chat.update', 'chat.queue']),
   needs_dismiss: change(LEAD, ['chat.inbox']),
 };
 

@@ -1,29 +1,36 @@
 // The `chat.*` procedures and the `chats` and `needs` views, answered from `project.db`; a message the owner sends is
-// handed to the chat runner once it is kept, and a stop, close or delete ends the chat's runner. `chat.changes` and
+// handed to the chat runner once it is queued, a steer interrupts the reply in flight, and a stop, close or delete ends
+// the chat's runner. `chat.changes` and
 // `chat.files` read a chat's worktree and the project's files, which this engine does not hold yet: they stay unanswered.
 import type { RpcHandlerMap } from '@relay-v3/contract';
+import type { ChatQueue } from './chat-queue';
 import type { ChatReads } from './chat-reads';
 import type { ChatWrites } from './chat-writes';
 import type { ViewSource, ViewSources } from './hub';
 
 type ChatProcedures = Pick<RpcHandlerMap,
   'chat.list' | 'chat.item' | 'chat.transcript' | 'chat.inbox' | 'chat.open' | 'chat.send' | 'chat.end' | 'chat.update' | 'chat.rewind'
-  | 'chat.sentHistory'>;
+  | 'chat.sentHistory' | 'chat.queue'>;
 
 const DONE = { ok: true } as const;
 
-/** What runs a chat's turns live (`ChatRunner`): told when the owner wrote to a chat, or stopped it. */
+/**
+ * What runs a chat's turns live (`ChatRunner`): told when the owner wrote to a chat, steered it or stopped it, and when
+ * the host's tools are known, so queues left by a restart run.
+ */
 export interface ChatTurns {
   sent(sessionId: string): Promise<void>;
+  steer(sessionId: string): Promise<void>;
   stopped(sessionId: string): Promise<void>;
+  resume(): void;
   close(): Promise<void>;
 }
 
-export function chatHandlers(reads: ChatReads, writes: ChatWrites, turns?: ChatTurns): ChatProcedures {
-  /** Runs the chat's queued turns in the background: the call answers once the message is kept, not answered. */
-  const run = (sessionId: string): void => {
+export function chatHandlers(reads: ChatReads, writes: ChatWrites, queue: ChatQueue, turns?: ChatTurns): ChatProcedures {
+  /** Runs (or steers) the chat's queue in the background: the call answers once the message is kept, not answered. */
+  const run = (sessionId: string, steer = false): void => {
     // A chat's failure is its own: it is logged, never left to end the engine.
-    turns?.sent(sessionId).catch((error: unknown) => console.error(`relay-engine: running chat ${sessionId}:`, error));
+    (steer ? turns?.steer(sessionId) : turns?.sent(sessionId))?.catch((error: unknown) => console.error(`relay-engine: running chat ${sessionId}:`, error));
   };
   return {
     'chat.list': (input) => Promise.resolve(reads.list(input)),
@@ -41,12 +48,12 @@ export function chatHandlers(reads: ChatReads, writes: ChatWrites, turns?: ChatT
     },
     'chat.send': (input) => {
       writes.send(input);
-      run(input.sessionId);
+      run(input.sessionId, input.kind === 'steer');
       return Promise.resolve(DONE);
     },
     'chat.end': async (input) => {
-      // A chat stopped or closed has no turn left to take; a deleted one's runners end before its rows go, so their
-      // process rows go with them.
+      // A chat stopped keeps its queue until the owner writes again; a closed one has none left; a deleted one's runners
+      // end before its rows go, so their process rows go with them.
       const ids = input.how === 'delete' ? input.sessionIds : [input.sessionId];
       if (input.how === 'delete') writes.halt(ids);
       else writes.end(input);
@@ -55,7 +62,16 @@ export function chatHandlers(reads: ChatReads, writes: ChatWrites, turns?: ChatT
       return DONE;
     },
     'chat.update': (input) => Promise.resolve(writes.update(input)).then(() => DONE),
-    'chat.rewind': (input) => Promise.resolve(writes.rewind(input)),
+    'chat.queue': (input) => {
+      if (input.op === 'edit') queue.edit(input.sessionId, input.turnId, { text: input.text, attachments: input.attachments });
+      else if (input.op === 'remove') queue.remove(input.sessionId, input.turnId);
+      else if (input.op === 'steerNow') {
+        queue.steerNow(input.sessionId, input.turnId);
+        run(input.sessionId, true);
+      }
+      return Promise.resolve({ queued: queue.list(input.sessionId) });
+    },
+    'chat.rewind': ({ sessionId, turnId }) => Promise.resolve(queue.remove(sessionId, turnId)),
   };
 }
 

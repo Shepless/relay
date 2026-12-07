@@ -2,6 +2,7 @@ import type { EngineToServer, SessionId } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
+import { queuedMessages } from './chat-queue';
 import { ChatReads } from './chat-reads';
 import { LEAD_CHAT, rpc, seedMigratedChat, testEngine } from './fixture';
 
@@ -38,16 +39,19 @@ test('chats and needs views patch from project.db, and chat RPCs answer and chan
   expect(transcript.turns).toEqual([{ id: 1, author: 'owner', text: 'Plan the views', at: 10 }, { id: 3, author: 'agent', text: answer, at: 12 }]);
   expect(transcript.items?.map((item) => item.kind)).toEqual(['user_message', 'reasoning', 'assistant_message']);
 
-  // The owner's message is kept as a queued turn: it shows at once, and may be taken back until it is sent.
+  // The owner's message waits in the chat's queue, out of the transcript, and may be taken back until it is sent.
+  const queued = async (): Promise<number> => (await rpc(engine, 'chat.queue', { op: 'list', sessionId: lead })).queued[0]?.turnId ?? 0;
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Add a needs view' });
-  expect((await rpc(engine, 'chat.transcript', { sessionId: lead, limit: 1 }))).toMatchObject({ turns: [{ id: 4, author: 'owner', text: 'Add a needs view', at: 42 }], more: true });
+  expect(await rpc(engine, 'chat.transcript', { sessionId: lead, limit: 1 })).toMatchObject({
+    turns: [{ id: 3, author: 'agent' }], more: true, queued: [{ turnId: 2, text: 'Add a needs view', attachments: [], at: 42, steer: false }],
+  });
   expect(await rpc(engine, 'chat.sentHistory', {})).toEqual({ messages: ['Add a needs view', 'Plan the views'], more: false });
-  expect(await rpc(engine, 'chat.rewind', { sessionId: lead, turnId: 4 })).toEqual({ text: 'Add a needs view' });
+  expect(await rpc(engine, 'chat.rewind', { sessionId: lead, turnId: 2 })).toEqual({ text: 'Add a needs view' });
   await expect(rpc(engine, 'chat.rewind', { sessionId: lead, turnId: 1 })).rejects.toThrow('already been sent');
   // One too large to keep inline is kept in `blobs/`, and still given back whole.
   const long = `Long ${'y'.repeat(5000)}`;
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: long });
-  expect(await rpc(engine, 'chat.rewind', { sessionId: lead, turnId: 4 })).toEqual({ text: long });
+  expect(await rpc(engine, 'chat.rewind', { sessionId: lead, turnId: await queued() })).toEqual({ text: long });
 
   // Stopping keeps the chat from being woken until the owner writes to it again.
   const wakeable = () => engine.conn.prepare('SELECT stopped_by_owner AS stopped FROM sessions WHERE id = ?').get(lead);
@@ -55,7 +59,7 @@ test('chats and needs views patch from project.db, and chat RPCs answer and chan
   expect(wakeable()).toEqual({ stopped: 1 });
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Go on' });
   expect(wakeable()).toEqual({ stopped: 0 });
-  await rpc(engine, 'chat.rewind', { sessionId: lead, turnId: 4 });
+  await rpc(engine, 'chat.rewind', { sessionId: lead, turnId: await queued() });
 
   await rpc(engine, 'chat.update', { set: 'title', sessionId: lead, title: 'Views' });
   // A chat under way keeps the model and effort it began on; an empty one may still change them.
@@ -107,19 +111,20 @@ test('a chat stream catches up (from the start without `after`), follows new ite
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Not streamed' });
   await settle();
 
-  // Each commit is its own delta, sent as soon as it is committed; `turns` keep their flat shape beside `items`.
+  // Each commit is its own delta, sent as soon as it is committed; `turns` keep their flat shape beside `items`. The
+  // queue comes with the first delta and again once it changed: the steer waits there, out of the items, until taken.
   const shown = deltas(sent).map(({ subId, seq, stream }) => {
     const chunk = stream.name === 'chat' ? stream.chunk : null;
-    return { subId, seq, ordinals: chunk?.items?.map((item) => item.ordinal), turns: chunk?.turns, more: chunk?.more };
+    return { subId, seq, ordinals: chunk?.items?.map((item) => item.ordinal), turns: chunk?.turns, more: chunk?.more, queued: chunk?.queued?.map((q) => q.text) };
   });
   const asked = { id: 1, author: 'owner', text: 'Plan the views', at: 10 };
   const answered = { id: 3, author: 'agent', text: answer, at: 12 };
   expect(shown).toEqual([
-    { subId: 'all', seq: 0, ordinals: [1, 2, 3], turns: [asked, answered], more: false },
-    { subId: 'none', seq: 0, ordinals: [], turns: [], more: false },
-    { subId: 's1', seq: 0, ordinals: [2, 3], turns: [answered], more: false },
-    { subId: 's1', seq: 1, ordinals: [4], turns: [{ id: 4, author: 'owner', text: 'Shorter, please', at: 42 }], more: false },
-    { subId: 's1', seq: 2, ordinals: [5, 6], turns: [
+    { subId: 'all', seq: 0, ordinals: [1, 2, 3], turns: [asked, answered], more: false, queued: [] },
+    { subId: 'none', seq: 0, ordinals: [], turns: [], more: false, queued: [] },
+    { subId: 's1', seq: 0, ordinals: [2, 3], turns: [answered], more: false, queued: [] },
+    { subId: 's1', seq: 1, ordinals: [], turns: [], more: false, queued: ['Shorter, please'] },
+    { subId: 's1', seq: 2, ordinals: [5, 6], queued: undefined, turns: [
       { id: 5, author: 'agent', text: 'Done.', at: 43 },
       { id: 6, author: 'system', text: `Relay ${'z'.repeat(5000)}`, at: 44 },
     ], more: false },
@@ -166,4 +171,27 @@ test('a chat page reads one bounded seek whatever the chat holds, and the revise
   expect(first.more).toBe(true);
   expect(revised.items?.map((item) => item.ordinal)).toEqual([7, ...Array.from({ length: 49 }, (_, i) => 1001 + i)]);
   expect(byChat).toEqual(new Map([[lead, [7]]]));
+});
+
+test('a chat\'s queue reads in one indexed query, steer first, however many turns the chat finished', async () => {
+  const conn = openProjectDatabase(':memory:', () => 1);
+  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('${lead}', 'Lead', 'claude', 'running', 1, 1)`);
+  const turn = conn.db.prepare(`INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (?, '${lead}', ?, ?, ?, 1)`);
+  for (let n = 1; n <= 2000; n += 1) turn.run(n, n, 'owner', 'completed');
+  turn.run(2001, 2001, 'owner', 'running');
+  turn.run(2002, 2002, 'owner', 'queued');
+  turn.run(2003, 2003, 'steer', 'queued');
+  const item = conn.db.prepare(`INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES ('${lead}', ?, ?, ?, 'user_message', ?, 1, 1)`);
+  item.run(2002, 'q1', 1, JSON.stringify({ text: 'then the needs view' }));
+  item.run(2003, 'q2', 2, JSON.stringify({ text: 'stop, fix the build' }));
+
+  const queue = await withinBudget(conn.db, { maxQueries: 1 }, (db) => queuedMessages(db, () => '', lead));
+
+  expect(queue.map(({ turnId, text, steer }) => ({ turnId, text, steer }))).toEqual([
+    { turnId: 2003, text: 'stop, fix the build', steer: true },
+    { turnId: 2002, text: 'then the needs view', steer: false },
+  ]);
+  const plan = conn.db.prepare(`EXPLAIN QUERY PLAN SELECT id FROM turns WHERE session_id = ? AND state = 'queued'`).all() as { detail: string }[];
+  expect(plan.map((row) => row.detail).join()).toMatch(/INDEX turns_active\b/);
 });

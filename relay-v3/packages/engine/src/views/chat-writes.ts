@@ -1,12 +1,12 @@
 // Chat changes the owner makes, each in one `BEGIN IMMEDIATE` transaction that announces the sessions, turns and items
-// it wrote so the `chats` and `needs` views and the `chat` stream follow. A message the owner sends is kept as a queued
-// turn with its `user_message` item: the agent runtime takes it from there, and until then `rewind` can take it back.
+// it wrote so the `chats` and `needs` views and the `chat` stream follow. A message the owner sends is kept in the chat's
+// queue (`ChatQueue`): the agent runtime takes it from there, and until then it can be edited, removed or taken back.
 import { RUNNERS, type RpcInput, type SessionId } from '@relay-v3/contract';
-import type { BlobStore, SqlConnection } from '@relay-v3/storage';
+import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
+import type { ChatQueue, Stored } from './chat-queue';
 
 type Conn = Pick<SqlConnection, 'prepare' | 'transaction' | 'changed'>;
-type Blobs = Pick<BlobStore, 'put' | 'read'>;
 type Open = RpcInput<'chat.open'>;
 type Send = RpcInput<'chat.send'>;
 type End = RpcInput<'chat.end'>;
@@ -20,42 +20,18 @@ const FIRST_RUNNER = RUNNERS[0];
 
 const INSERT_SESSION = `INSERT INTO sessions (id, agent_name, runner_kind, model_id, effort, title, state, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?, ?, 'idle', ?, ?)`;
-const NEXT_ORDINALS = `SELECT (SELECT coalesce(max(ordinal), 0) + 1 FROM turns WHERE session_id = ?1) AS turn,
-  (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1) AS item`;
-const INSERT_TURN = `INSERT INTO turns (session_id, ordinal, source, state, created_at) VALUES (?, ?, 'owner', 'queued', ?) RETURNING id`;
-const INSERT_ITEM = `INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
-  VALUES (?, ?, ?, ?, 'user_message', ?, ?, ?) RETURNING id`;
-const INSERT_BLOB = 'INSERT INTO item_blobs (item_id, hash, size_bytes) VALUES (?, ?, ?)';
-const INLINE_LIMIT = 'SELECT inline_payload_max_bytes AS limitBytes FROM project_settings WHERE id = 1';
-const TOUCH = 'UPDATE sessions SET updated_at = ? WHERE id = ?';
 /** The owner wrote to the chat: it may be woken again, and a parked one is unparked (as `WakeScheduler.ownerSent`). */
 const OWNER_SENT = 'UPDATE sessions SET stopped_by_owner = 0, wake_failures = 0, updated_at = ? WHERE id = ?';
-/** The owner's message at `ordinal` while its turn is still queued: the only one `rewind` may take back. */
-const QUEUED_MESSAGE = `SELECT t.id AS turnId, i.payload_json AS payload, b.hash AS hash
-  FROM items AS i JOIN turns AS t ON t.id = i.turn_id LEFT JOIN item_blobs AS b ON b.item_id = i.id
-  WHERE i.session_id = ? AND i.ordinal = ? AND i.kind = 'user_message' AND t.state = 'queued'`;
 
 /** The options a chat runs on, by the column each is kept in. */
 const RUN_OPTIONS: Readonly<Record<string, string>> = { model: 'model_id', effort: 'effort' };
 /** An open chat that already holds items: its conversation has begun on the model it runs on. */
 const UNDER_WAY = 'SELECT 1 AS yes FROM sessions AS s WHERE s.id = ? AND s.ended_at IS NULL AND EXISTS (SELECT 1 FROM items WHERE session_id = s.id)';
 
-/** The text an owner's message carries, with what it was sent as. */
-interface Message {
-  readonly text: string;
-  readonly [key: string]: unknown;
-}
-
-/** A message ready to append: its payload, and the blob holding it when it is too large to keep inline. */
-interface Stored {
-  readonly payload: string;
-  readonly blob: { readonly hash: string; readonly sizeBytes: number } | null;
-}
-
 export class ChatWrites {
   constructor(
     private readonly conn: Conn,
-    private readonly blobs: Blobs,
+    private readonly queue: ChatQueue,
     private readonly now: () => number,
   ) {}
 
@@ -76,12 +52,13 @@ export class ChatWrites {
     }
   }
 
+  /** Queues the owner's message, answers or steer; a steer is taken ahead of every other queued message. */
   send(input: Send): void {
-    const message: Message = input.kind === 'answer'
+    const message = input.kind === 'answer'
       ? { text: Object.entries(input.answers).map(([question, answer]) => `${question}\n${answer}`).join('\n\n'), answers: input.answers }
-      : { text: input.text, steer: input.kind === 'steer' || undefined, attachments: input.attachments };
-    const stored = this.store(message);
-    this.conn.transaction(() => this.append(input.sessionId, stored));
+      : { text: input.text, attachments: input.attachments };
+    const stored = this.queue.store(message);
+    this.conn.transaction(() => this.append(input.sessionId, stored, input.kind === 'steer'));
   }
 
   end(input: End): void {
@@ -93,9 +70,10 @@ export class ChatWrites {
         return;
       }
       const now = this.now();
-      this.stopTurns([input.sessionId], now);
+      // A stopped chat keeps its queue, still editable, taken once the owner writes again; a closed one drops it.
+      this.stopTurns([input.sessionId], now, input.how === 'close');
       if (input.how === 'stop') {
-        // Nothing wakes a chat the owner stopped until they write to it again (`WakeScheduler`).
+        // Nothing wakes a chat the owner stopped, nor takes its queue, until they write to it again (`WakeScheduler`, `ChatQueue.take`).
         this.setSession(input.sessionId, "state = 'idle', stopped_by_owner = 1", []);
       } else {
         this.setSession(input.sessionId, "state = 'closed', ended_at = coalesce(ended_at, ?)", [now]);
@@ -103,16 +81,26 @@ export class ChatWrites {
     });
   }
 
-  /** Stops the turns of chats `sessionIds` not yet answered, so none is taken: the runner ends the one in flight. */
+  /**
+   * Ends the turns of chats `sessionIds`, about to be deleted, not yet answered, so none is taken.
+   */
   halt(sessionIds: readonly string[]): void {
-    this.conn.transaction(() => this.stopTurns(sessionIds, this.now()));
+    this.conn.transaction(() => this.stopTurns(sessionIds, this.now(), true));
   }
 
-  private stopTurns(sessionIds: readonly string[], now: number): void {
+  /**
+   * Marks the turn in flight of chats `sessionIds` stopped (the runner ends it); with `drop`, messages still queued go
+   * too, items and all: they were never sent, so they never reach the transcript.
+   */
+  private stopTurns(sessionIds: readonly string[], now: number, drop: boolean): void {
+    const ids = JSON.stringify(sessionIds);
+    const dropped = drop
+      ? this.conn.prepare(`DELETE FROM turns WHERE session_id IN (SELECT value FROM json_each(?)) AND state = 'queued' RETURNING id`).all(ids) as { id: number }[]
+      : [];
     const stopped = this.conn.prepare(`UPDATE turns SET state = 'stopped', ended_at = ?
-      WHERE session_id IN (SELECT value FROM json_each(?)) AND state IN ('queued', 'running') RETURNING id`)
-      .all(now, JSON.stringify(sessionIds)) as { id: number }[];
-    for (const { id } of stopped) this.conn.changed('turns', id);
+      WHERE session_id IN (SELECT value FROM json_each(?)) AND state = 'running' RETURNING id`)
+      .all(now, ids) as { id: number }[];
+    for (const { id } of [...dropped, ...stopped]) this.conn.changed('turns', id);
   }
 
   update(input: Update): void {
@@ -142,20 +130,6 @@ export class ChatWrites {
     this.conn.transaction(() => this.setSession(needId.slice(CHAT_NEED.length), "state = CASE WHEN state = 'needs_user' THEN 'idle' ELSE state END", []));
   }
 
-  /** Takes back the owner's message at turn `turnId` while it is still queued, and gives its text back. */
-  rewind({ sessionId, turnId }: RpcInput<'chat.rewind'>): { text: string } {
-    return this.conn.transaction(() => {
-      const row = this.conn.prepare(QUEUED_MESSAGE).get(sessionId, turnId) as { turnId: number; payload: string | null; hash: string | null } | undefined;
-      if (!row) throw new Error('That message has already been sent');
-      const payload = row.hash === null ? row.payload : this.blobs.read(row.hash);
-      this.conn.prepare('DELETE FROM turns WHERE id = ?').run(row.turnId); // its item goes with it
-      this.conn.changed('turns', row.turnId);
-      this.touch(sessionId, TOUCH);
-      const text = payload === null ? '' : (JSON.parse(payload) as Partial<Message>).text;
-      return { text: typeof text === 'string' ? text : '' };
-    });
-  }
-
   private primaryLead(): SessionId {
     return this.conn.transaction(() => {
       const found = this.conn.prepare('SELECT id FROM sessions WHERE is_primary_lead = 1').get() as { id: SessionId } | undefined;
@@ -168,10 +142,10 @@ export class ChatWrites {
 
   /** A new chat with `agent`, its first message `prompt` when one is given. */
   private start(agent: string, prompt: string | undefined, title = prompt?.split('\n')[0]?.trim() ?? ''): SessionId {
-    const stored = prompt ? this.store({ text: prompt }) : null;
+    const stored = prompt ? this.queue.store({ text: prompt }) : null;
     return this.conn.transaction(() => {
       const id = this.insert(agent, title);
-      if (stored) this.append(id, stored);
+      if (stored) this.append(id, stored, false);
       return id;
     });
   }
@@ -199,27 +173,10 @@ export class ChatWrites {
     return id;
   }
 
-  /**
-   * The payload of the owner's `message`, put in `blobs/` when too large to keep inline. Called before the transaction
-   * that appends it, as `ItemPayloads.write` does, so the write lock is not held across the file write; a blob whose
-   * transaction fails stays unreferenced until the orphan sweep removes it.
-   */
-  private store(message: Message): Stored {
-    const payload = JSON.stringify({ ...message, source: 'owner' });
-    const { limitBytes } = this.conn.prepare(INLINE_LIMIT).get() as { limitBytes: number };
-    return { payload, blob: Buffer.byteLength(payload, 'utf8') > limitBytes ? this.blobs.put(payload) : null };
-  }
-
-  /** Appends a stored owner message as a queued turn with its item; the owner writing lets the chat be woken again. */
-  private append(sessionId: string, { payload, blob }: Stored): void {
-    const now = this.now();
+  /** Queues a stored owner message; the owner writing lets the chat be woken again. */
+  private append(sessionId: string, stored: Stored, steer: boolean): void {
     this.touch(sessionId, OWNER_SENT); // an unknown chat throws here, before anything is written for it
-    const next = this.conn.prepare(NEXT_ORDINALS).get(sessionId) as { turn: number; item: number };
-    const turnId = Number((this.conn.prepare(INSERT_TURN).get(sessionId, next.turn, now) as { id: number }).id);
-    const item = this.conn.prepare(INSERT_ITEM).get(sessionId, turnId, randomUUID(), next.item, blob ? null : payload, now, now) as { id: number };
-    if (blob) this.conn.prepare(INSERT_BLOB).run(item.id, blob.hash, blob.sizeBytes);
-    this.conn.changed('turns', turnId);
-    this.conn.changed('items', Number(item.id));
+    this.queue.append(sessionId, stored, steer);
   }
 
   /** Sets `assignments` on chat `sessionId` and marks it updated; an unknown chat throws. */

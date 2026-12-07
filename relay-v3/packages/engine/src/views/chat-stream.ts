@@ -2,16 +2,22 @@
 // while catch-up is still to come), then as soon as a commit writes or revises items: new ones, and revised ones again
 // whole (text streaming in, a tool call finishing, a question answered, its turn ending). The commits of one synchronous
 // run are read once, for the followers of the chats they touched, in the microtask right after them: no timer or poll.
+// A chat's queue is sent with the first delta and again, whole, in the next delta after it changed.
 import type { ServerToEngine, StreamDelta } from '@relay-v3/contract';
 import type { ChatReads } from './chat-reads';
 
 type StreamRef = Extract<ServerToEngine, { type: 'stream.sub' }>['stream'];
+type Queue = ReturnType<ChatReads['queue']>;
 
-/** One subscriber: its chat, the ordinal of the last item it has been sent, and the `seq` of its next delta. */
+/**
+ * One subscriber: its chat, the ordinal of the last item it has been sent, the `seq` of its next delta, and the queue it
+ * was last sent (as JSON; null before the first).
+ */
 interface Follower {
   readonly sessionId: string;
   last: number;
   seq: number;
+  queue: string | null;
 }
 
 /** No item is numbered below this, so a subscriber past it is sent every item of the chat. */
@@ -23,17 +29,20 @@ export class ChatStreams {
   /** The chat each subscription follows. */
   private readonly chatOf = new Map<string, string>();
   private readonly stop: () => void;
-  /** The items committed and turns changed since the last flush, by id; null when no flush is due. */
-  private pending: { readonly items: Set<number>; readonly turns: Set<number> } | null = null;
+  /** The items committed, turns changed and chats touched since the last flush, by id; null when no flush is due. */
+  private pending: { readonly items: Set<number>; readonly turns: Set<number>; readonly sessions: Set<string> } | null = null;
 
   constructor(
     bus: { onChange(listener: (change: { readonly table: string; readonly entityId: string | number }) => void): () => void },
-    private readonly reads: Pick<ChatReads, 'itemsSince' | 'revisedByChat'>,
+    private readonly reads: Pick<ChatReads, 'itemsSince' | 'revisedByChat' | 'queue'>,
     private readonly send: (delta: StreamDelta) => void,
   ) {
-    // A turn's change is its items' too: whether they are still `streaming` is read from their turn.
+    // A turn's change is its items' too: whether they are still `streaming` is read from their turn. Every change to a
+    // chat's queue touches the chat, so its followers are sent the queue again when it differs.
     this.stop = bus.onChange(({ table, entityId }) => {
-      if ((table === 'items' || table === 'turns') && this.chats.size > 0) this.note(table, Number(entityId));
+      if (this.chats.size === 0) return;
+      if (table === 'items' || table === 'turns') this.booked()[table].add(Number(entityId));
+      else if (table === 'sessions') this.booked().sessions.add(String(entityId));
     });
   }
 
@@ -48,12 +57,12 @@ export class ChatStreams {
    */
   subscribe(subId: string, ref: Extract<StreamRef, { name: 'chat' }>): void {
     this.unsubscribe(subId);
-    const follower: Follower = { sessionId: ref.sessionId, last: ref.after ?? BEFORE_FIRST, seq: 0 };
+    const follower: Follower = { sessionId: ref.sessionId, last: ref.after ?? BEFORE_FIRST, seq: 0, queue: null };
     const followers = this.chats.get(ref.sessionId) ?? new Map<string, Follower>();
     followers.set(subId, follower);
     this.chats.set(ref.sessionId, followers);
     this.chatOf.set(subId, ref.sessionId);
-    this.catchUp(subId, follower, [], true);
+    this.catchUp(subId, follower, [], this.reads.queue(ref.sessionId), true);
   }
 
   unsubscribe(subId: string): void {
@@ -71,40 +80,53 @@ export class ChatStreams {
     this.chatOf.clear();
   }
 
-  /** Notes a committed item or turn and, for the first of a run of commits, books the flush right after them. */
-  private note(table: 'items' | 'turns', id: number): void {
+  /** What the next flush sends: for the first of a run of commits, a flush is booked right after them. */
+  private booked(): NonNullable<ChatStreams['pending']> {
     if (this.pending === null) {
-      this.pending = { items: new Set(), turns: new Set() };
+      this.pending = { items: new Set(), turns: new Set(), sessions: new Set() };
       queueMicrotask(() => this.flush());
     }
-    this.pending[table].add(id);
+    return this.pending;
   }
 
-  /** Finds the chats the commits touched in one read, and catches up only the followers of those chats. */
+  /**
+   * Finds the chats the commits touched in one read, and catches up only the followers of those chats; a chat itself
+   * touched has its queue read once, for all its followers.
+   */
   private flush(): void {
     const pending = this.pending;
     this.pending = null;
     if (pending === null || this.chats.size === 0) return;
     const revised = this.reads.revisedByChat([...pending.items], [...pending.turns]);
+    for (const sessionId of pending.sessions) if (!revised.has(sessionId)) revised.set(sessionId, []);
     for (const [sessionId, ids] of revised) {
-      for (const [subId, follower] of this.chats.get(sessionId) ?? []) this.catchUp(subId, follower, ids, false);
+      const followers = this.chats.get(sessionId);
+      if (!followers) continue;
+      const queue = pending.sessions.has(sessionId) ? this.reads.queue(sessionId) : null;
+      for (const [subId, follower] of followers) this.catchUp(subId, follower, ids, queue, false);
     }
   }
 
   /**
-   * Sends `follower` every item past its last and each of `revised` in its chat, a page per delta; `always` sends one
-   * even when there is nothing new. Each page drops the revised items it sent, so the next page asks only for the rest.
+   * Sends `follower` every item past its last and each of `revised` in its chat, a page per delta, the first carrying
+   * `queue` when it differs from the queue the follower was last sent; `always` sends one even when there is nothing new.
+   * Each page drops the revised items it sent, so the next page asks only for the rest.
    */
-  private catchUp(subId: string, follower: Follower, revised: readonly number[], always: boolean): void {
+  private catchUp(subId: string, follower: Follower, revised: readonly number[], queue: Queue | null, always: boolean): void {
+    const json = queue === null ? follower.queue : JSON.stringify(queue);
+    let queued = json === follower.queue ? null : queue;
+    follower.queue = json;
     let pending = revised;
     for (;;) {
       const chunk = this.reads.itemsSince(follower.sessionId, follower.last, pending);
       const items = chunk.items ?? [];
-      if (items.length === 0 && !always) return;
+      if (items.length === 0 && !always && queued === null) return;
       const sent = new Set(items.map((item) => item.id));
       pending = pending.filter((id) => !sent.has(id));
       follower.last = Math.max(follower.last, ...items.map((item) => item.ordinal));
-      this.send({ type: 'stream.delta', subId, seq: follower.seq++, stream: { name: 'chat', chunk } });
+      const withQueue = queued === null ? chunk : { ...chunk, queued };
+      queued = null;
+      this.send({ type: 'stream.delta', subId, seq: follower.seq++, stream: { name: 'chat', chunk: withQueue } });
       if (!chunk.more) return;
     }
   }

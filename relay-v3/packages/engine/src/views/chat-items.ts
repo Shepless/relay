@@ -40,15 +40,24 @@ type Fields = ChatItem extends infer I ? (I extends ChatItem ? Omit<I, Base> : n
 
 const message = (kind: 'assistant_message' | 'reasoning') => (p: Payload): Fields => ({ kind, text: text(p.text) });
 
+/** What a message payload says: its text and the files attached to it. */
+const messageFields = (p: Payload): { text: string; attachments: string[] } => ({
+  text: text(p.text),
+  attachments: Array.isArray(p.attachments) ? p.attachments.filter((path): path is string => typeof path === 'string' && path !== '') : [],
+});
+
+/** The text and attachments of a `user_message` payload as stored (inline JSON, or null for none). */
+export function messageOf(raw: string | null): { text: string; attachments: string[] } {
+  const parsed: unknown = raw === null ? {} : JSON.parse(raw);
+  return messageFields(typeof parsed === 'object' && parsed !== null ? parsed as Payload : {});
+}
+
 /**
  * How each stored kind a chat shows is picked from its payload: v2's own kinds, and the ACP text runs the engine writes
  * (`agent_message_chunk`, `agent_thought_chunk`) shown as the messages and reasoning they are.
  */
 const SHOWN_AS: Readonly<Record<string, (p: Payload) => Fields>> = {
-  user_message: (p) => ({
-    kind: 'user_message', text: text(p.text), source: p.source === 'system' ? 'system' : 'owner',
-    attachments: Array.isArray(p.attachments) ? p.attachments.filter((path): path is string => typeof path === 'string' && path !== '') : [],
-  }),
+  user_message: (p) => ({ kind: 'user_message', ...messageFields(p), source: p.source === 'system' ? 'system' : 'owner' }),
   assistant_message: message('assistant_message'),
   agent_message_chunk: message('assistant_message'),
   reasoning: message('reasoning'),

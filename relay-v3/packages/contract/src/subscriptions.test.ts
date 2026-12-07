@@ -55,6 +55,10 @@ test('ACP answers are read by category first, legacy model and mode lists stand 
   };
   expect(parseAcpCapabilities(init)).toEqual({ ...EMPTY_CAPABILITIES, loadSession: true, images: true, resumeSession: true });
   expect(parseAcpCapabilities('garbage')).toEqual(EMPTY_CAPABILITIES);
+  // Steering, as `sessionCapabilities.steer` or as the steering extension's `_meta` (v2 `acp/session/options.ts`), even alone.
+  expect(parseAcpCapabilities({ agentCapabilities: { sessionCapabilities: { steer: {} } } }).steer).toBe(true);
+  expect(parseAcpCapabilities({ _meta: { steering: { supported: true } } })).toEqual({ ...EMPTY_CAPABILITIES, steer: true });
+  expect(parseAcpCapabilities({ _meta: { steering: { supported: 'yes' } } }).steer).toBe(false);
   expect(parseAcpAuthMethods(init)).toEqual([{ id: 'login', name: 'Log in', description: 'Browser' }]);
   expect(parseAcpAgentVersion(init)).toBe('0.9.1');
 

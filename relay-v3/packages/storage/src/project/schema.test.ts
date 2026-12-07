@@ -31,6 +31,7 @@ test('project.db migrates once, idempotently, into 26 strict tables that pass th
   expect(db.prepare('SELECT version, name FROM schema_migrations').all()).toEqual([
     { version: 1, name: 'initial' },
     { version: 2, name: 'workflow_runtime' },
+    { version: 3, name: 'turns_active_index' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -103,7 +104,7 @@ test('002 carries a 001 project over: the tier goes, workflow, verdict, heartbea
   seedProject(db);
   db.exec("UPDATE step_dispatches SET tier = 'deep' WHERE id = 'd1'");
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(1);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(2); // 002, then 003
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const columns = (table: string): string[] => (db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[]).map((c) => c.name);
@@ -147,6 +148,9 @@ const HOT_LOOKUPS: readonly (readonly [sql: string, index: string])[] = [
   ['SELECT id FROM step_dispatches WHERE run_id = ? AND ended_at IS NULL ORDER BY updated_at', 'step_dispatches_active'],
   ['SELECT id FROM turns WHERE session_id = ? ORDER BY ordinal', 'sqlite_autoindex_turns_1'],
   ['SELECT id FROM turns WHERE dispatch_id = ? ORDER BY ordinal', 'turns_dispatch'],
+  // A chat's queue and its turn in flight, whatever turns it finished.
+  ["SELECT id FROM turns WHERE session_id = ? AND state = 'queued' ORDER BY ordinal", 'turns_active'],
+  ["SELECT id FROM turns WHERE session_id = ? AND state = 'running'", 'turns_active'],
   ['SELECT id FROM items WHERE session_id = ? AND ordinal > ? ORDER BY ordinal', 'sqlite_autoindex_items_1'],
   ['SELECT i.id FROM turns AS t JOIN items AS i ON i.turn_id = t.id WHERE t.dispatch_id = ?', 'items_turn'],
   ['SELECT 1 FROM item_blobs WHERE hash = ? LIMIT 1', 'item_blobs_hash'],

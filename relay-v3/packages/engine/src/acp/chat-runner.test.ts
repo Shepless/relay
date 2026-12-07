@@ -14,14 +14,23 @@ async function until(ready: () => boolean): Promise<void> {
   expect(ready()).toBe(true);
 }
 
+interface PromptTurn {
+  text: string;
+  update: (body: Record<string, unknown>) => void;
+  cancelled: Promise<void>;
+  steered: Promise<string>;
+}
+
 /**
  * Runners in memory, one per start: each records the methods it is asked, answers `session/new` with `thread-1`, and
- * runs every prompt through `onPrompt` with a way to stream updates and to wait for a `session/cancel`; `initialize`
- * answers once `initialized` does. `ended` holds the runners killed.
+ * runs every prompt through `onPrompt` with a way to stream updates and to wait for a `session/cancel` (or, when it
+ * offers `steering` as the steering extension advertises it, a `_session/steering` it takes in); `initialize` answers
+ * once `initialized` does. `ended` holds the runners killed.
  */
 function runners(
-  onPrompt: (turn: { text: string; update: (body: Record<string, unknown>) => void; cancelled: Promise<void> }) => Promise<unknown>,
+  onPrompt: (turn: PromptTurn) => Promise<unknown>,
   initialized: () => Promise<unknown> = () => Promise.resolve(),
+  steering = false,
 ) {
   const calls: string[][] = [];
   const prompts: string[] = [];
@@ -32,19 +41,24 @@ function runners(
     const asked: string[] = [];
     calls.push(asked);
     let cancel = (): void => undefined;
+    let steer: (text: string) => void = () => undefined;
+    const offered = steering ? { _meta: { steering: { supported: true } } } : {};
+    const textOf = (params: unknown): string => (params as { prompt: { text: string }[] }).prompt[0]?.text ?? '';
     const runner = mockRunner(5000 + calls.length, {
-      notification: (method) => (method === 'session/cancel' ? cancel() : undefined),
+      notification: (method) => (method === 'session/cancel' ? (asked.push(method), cancel()) : undefined),
       request: (method, params) => {
         asked.push(method);
-        if (method === 'initialize') return initialized().then(() => ({ agentCapabilities: { loadSession: true } }));
+        if (method === 'initialize') return initialized().then(() => ({ agentCapabilities: { loadSession: true }, ...offered }));
+        if (method === '_session/steering') return (steer(textOf(params)), { outcome: 'injected' });
         const configOptions = [{ id: 'model', category: 'model' }];
         if (method === 'session/new') return { sessionId: 'thread-1', configOptions };
         if (method === 'session/load') return { configOptions };
         if (method !== 'session/prompt') return {};
-        const text = (params as { prompt: { text: string }[] }).prompt[0]?.text ?? '';
+        const text = textOf(params);
         prompts.push(text);
         const update = (body: Record<string, unknown>): void => runner.peer.notify('session/update', { sessionId: 'thread-1', update: body });
-        return onPrompt({ text, update, cancelled: new Promise((resolve) => (cancel = resolve)) });
+        const cancelled = new Promise<void>((resolve) => (cancel = resolve));
+        return onPrompt({ text, update, cancelled, steered: new Promise((resolve) => (steer = resolve)) });
       },
     });
     const kill = runner.child.kill;
@@ -54,14 +68,21 @@ function runners(
   return { calls, prompts, spawn, ended, launched };
 }
 
+type Engine = ReturnType<typeof testEngine>;
+
+/** A chat runner on `spawn` over an engine's database, as `main.ts` starts one; `engine` is read once it runs. */
+function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn']): ChatRunner {
+  return new ChatRunner({
+    conn, blobs, spawn, cwd: '/project', now: () => 42, subscriptions: () => engine().session.snapshots.quota?.subscriptions ?? null,
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    defaultRoute: () => defaultLeadRoute(engine().session.snapshots),
+  });
+}
+
 /** An engine whose chats run on `spawn`, with its primary Lead chat open on `model` (none: the host's default). */
 async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus') {
   let runner: ChatRunner | null = null;
-  const engine = testEngine({}, undefined, (conn, blobs) => (runner = new ChatRunner({
-    conn, blobs, spawn, cwd: '/project', now: () => 42, subscriptions: () => engine.session.snapshots.quota?.subscriptions ?? null,
-    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-    defaultRoute: () => defaultLeadRoute(engine.session.snapshots),
-  })));
+  const engine = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => engine, spawn)));
   made.push(engine);
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
   if (model !== null) await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: model });
@@ -108,10 +129,10 @@ test('an owner message runs live in the chat\'s ACP session, streaming each item
   expect(live.calls).toHaveLength(1); // the same runner answered both
 });
 
-test('Stop cancels the turn and ends its runner; the next message carries on the conversation; a drain ends the rest', async () => {
+test('Stop cancels the turn and ends its runner, keeping what was queued until the next message, which runs with it; a drain interrupts the rest', async () => {
   const live = runners(async ({ text, update, cancelled }) => {
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `On ${text}` } });
-    if (text === 'Quick') return { stopReason: 'end_turn' };
+    if (text.endsWith('Quick')) return { stopReason: 'end_turn' };
     await cancelled;
     return { stopReason: 'cancelled' };
   });
@@ -121,18 +142,25 @@ test('Stop cancels the turn and ends its runner; the next message carries on the
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Long' });
   await until(() => live.prompts.length === 1);
   expect(read('SELECT count(*) AS n FROM active_processes WHERE session_id = ?')).toEqual({ n: 1 });
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Unsent' });
   await rpc(engine, 'chat.end', { how: 'stop', sessionId: lead });
   expect(read('SELECT state, stopped_by_owner AS stopped FROM sessions WHERE id = ?')).toEqual({ state: 'idle', stopped: 1 });
   expect(read('SELECT count(*) AS n FROM active_processes WHERE session_id = ?')).toEqual({ n: 0 });
-  expect(engine.conn.prepare('SELECT state FROM turns WHERE session_id = ?').all(lead)).toEqual([{ state: 'stopped' }]);
+  await engine.runner.sent(lead); // the stopped chat takes nothing from its queue
+  expect(engine.conn.prepare('SELECT state FROM turns WHERE session_id = ? ORDER BY ordinal').all(lead)).toEqual([{ state: 'stopped' }, { state: 'queued' }]);
+  expect(await kinds(engine, lead)).toEqual(['user_message:Long', 'assistant_message:On Long']);
+  expect((await rpc(engine, 'chat.queue', { op: 'list', sessionId: lead })).queued.map((q) => q.text)).toEqual(['Unsent']);
 
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Quick' });
   await engine.runner.sent(lead);
+  expect(live.prompts[1]).toBe('Unsent\n\nQuick');
   expect(live.calls[1]).toEqual(['initialize', 'session/load', 'session/set_config_option', 'session/prompt']);
   expect(read('SELECT state, stopped_by_owner AS stopped FROM sessions WHERE id = ?')).toEqual({ state: 'idle', stopped: 0 });
 
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Slow' });
   await until(() => live.prompts.length === 3);
+  await engine.runner.close(); // as a drain does, before it closes the database
+  expect(turnsOf(engine, lead).at(-1)).toEqual({ state: 'stopped', reason: 'the engine stopped' });
   await engine.session.drain();
   expect(engine.closed()).toBe(true);
   expect(sent.at(-1)).toEqual({ type: 'lifecycle.drained' });
@@ -210,4 +238,158 @@ test('a chat on any configured ACP tool starts it with its subscription\'s launc
   expect(live.launched).toHaveLength(2);
   expect(engine.conn.prepare("SELECT payload_json AS payload FROM items WHERE session_id = ? AND kind = 'notice'").all(lead))
     .toEqual([{ payload: expect.stringContaining('The AI tool \\"opencode\\" is not set up') }]);
+});
+
+/** The chat's turns, oldest first: their state and why they stopped. */
+const turnsOf = (engine: Pick<Engine, 'conn'>, lead: string) =>
+  engine.conn.prepare('SELECT state, stop_reason AS reason FROM turns WHERE session_id = ? ORDER BY ordinal').all(lead);
+const kinds = async (engine: Pick<Engine, 'session' | 'sent'>, lead: SessionId) =>
+  ((await rpc(engine, 'chat.transcript', { sessionId: lead })).items ?? []).map((item) => (item.kind === 'notice' || item.kind === 'user_message' || item.kind === 'assistant_message' ? `${item.kind}:${item.text}` : item.kind));
+
+/** The kinds of the chat's items as stored, in order. */
+const kindsNow = (engine: Pick<Engine, 'conn'>, lead: string) =>
+  (engine.conn.prepare('SELECT kind FROM items WHERE session_id = ? ORDER BY ordinal').all(lead) as { kind: string }[]).map((item) => item.kind);
+
+/** Runs the first prompt until cancelled (streaming a partial reply), every other at once. */
+const longFirst = ({ text, update, cancelled }: PromptTurn): Promise<unknown> => {
+  update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `On ${text}` } });
+  return text === 'Long' ? cancelled.then(() => ({ stopReason: 'cancelled' })) : Promise.resolve({ stopReason: 'end_turn' });
+};
+
+test('a steer cancels the reply in flight, keeps it marked Interrupted, and runs next, ahead of every queued message', async () => {
+  const live = runners(longFirst);
+  const engine = await liveEngine(live.spawn);
+  const { lead } = engine;
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Long' });
+  await until(() => live.prompts.length === 1);
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Later' });
+  const { queued } = await rpc(engine, 'chat.queue', { op: 'list', sessionId: lead });
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Instead' });
+  const instead = (await rpc(engine, 'chat.queue', { op: 'list', sessionId: lead })).queued[1]?.turnId ?? 0;
+  expect((await rpc(engine, 'chat.queue', { op: 'steerNow', sessionId: lead, turnId: instead })).queued.map((q) => [q.text, q.steer]))
+    .toEqual([['Instead', true], ['Later', false]]);
+
+  await until(() => live.prompts.length === 3);
+  await engine.runner.sent(lead);
+  expect(live.calls[0]).toContain('session/cancel');
+  expect(live.prompts).toEqual(['Long', 'Instead', 'Later']);
+  expect(queued.map((q) => q.text)).toEqual(['Later']);
+  expect(turnsOf(engine, lead)).toEqual([{ state: 'stopped', reason: 'steered' }, { state: 'done', reason: 'end_turn' }, { state: 'done', reason: 'end_turn' }]);
+  expect(await kinds(engine, lead)).toEqual([
+    'user_message:Long', 'assistant_message:On Long', 'notice:Interrupted',
+    'user_message:Instead', 'assistant_message:On Instead', 'user_message:Later', 'assistant_message:On Later',
+  ]);
+});
+
+test('a steer is given to the reply in flight over `_session/steering` when the runner offers steering, its answer read after it', async () => {
+  const live = runners(async ({ text, update, steered }) => {
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Before' } });
+    const steer = await steered;
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'After' } });
+    return { stopReason: `${text} then ${steer}` };
+  }, undefined, true);
+  const engine = await liveEngine(live.spawn);
+  const { lead } = engine;
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Long' });
+  await until(() => live.prompts.length === 1 && turnsOf(engine, lead).length === 1);
+  await until(() => kindsNow(engine, lead).includes('agent_message_chunk'));
+  await rpc(engine, 'chat.send', { kind: 'steer', sessionId: lead, text: 'Shorter' });
+  await until(() => turnsOf(engine, lead).length === 1 && (turnsOf(engine, lead)[0] as { state: string }).state === 'done');
+  await engine.runner.sent(lead);
+
+  expect(live.calls[0]).toEqual(['initialize', 'session/new', 'session/set_config_option', 'session/prompt', '_session/steering']);
+  expect(turnsOf(engine, lead)).toEqual([{ state: 'done', reason: 'Long then Shorter' }]);
+  expect(await kinds(engine, lead)).toEqual(['user_message:Long', 'assistant_message:Before', 'user_message:Shorter', 'assistant_message:After']);
+  expect((await rpc(engine, 'chat.queue', { op: 'list', sessionId: lead })).queued).toEqual([]);
+});
+
+test('a steer while the chat\'s runner is still starting joins the turn being taken, sent with its prompt', async () => {
+  let up = (): void => undefined;
+  const ready = new Promise<void>((resolve) => (up = resolve));
+  const live = runners(() => Promise.resolve({ stopReason: 'end_turn' }), () => ready, true);
+  const engine = await liveEngine(live.spawn);
+  const { lead } = engine;
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Long' });
+  await until(() => live.calls[0]?.includes('initialize') === true);
+  await rpc(engine, 'chat.send', { kind: 'steer', sessionId: lead, text: 'Instead' });
+  up();
+  await until(() => live.prompts.length === 1);
+  await engine.runner.sent(lead);
+
+  expect(live.prompts).toEqual(['Long\n\nInstead']);
+  expect(live.calls).toHaveLength(1); // the runner that was starting answers both
+  expect(turnsOf(engine, lead)).toEqual([{ state: 'done', reason: 'end_turn' }]);
+  expect(await kinds(engine, lead)).toEqual(['user_message:Long', 'user_message:Instead']);
+});
+
+test('messages queued during a reply stay out of the transcript and run together, in order, as one next turn', async () => {
+  let release = (): void => undefined;
+  const live = runners(({ text }) => (text === 'First' ? new Promise((resolve) => (release = () => resolve({ stopReason: 'end_turn' }))) : Promise.resolve({ stopReason: 'end_turn' })));
+  const engine = await liveEngine(live.spawn);
+  const { lead } = engine;
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'First' });
+  await until(() => live.prompts.length === 1);
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'A' });
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'B', attachments: ['uploads/b.png'] });
+  expect(await kinds(engine, lead)).toEqual(['user_message:First']);
+  expect((await rpc(engine, 'chat.transcript', { sessionId: lead })).queued?.map((q) => [q.text, q.attachments])).toEqual([['A', []], ['B', ['uploads/b.png']]]);
+
+  release();
+  await engine.runner.sent(lead);
+  expect(live.prompts).toEqual(['First', 'A\n\nB\n\nAttached files:\nuploads/b.png']);
+  expect(turnsOf(engine, lead)).toHaveLength(2);
+  expect(await kinds(engine, lead)).toEqual(['user_message:First', 'user_message:A', 'user_message:B']);
+});
+
+test('a queued message edited or removed before it is taken changes what runs', async () => {
+  let release = (): void => undefined;
+  const live = runners(({ text }) => (text === 'First' ? new Promise((resolve) => (release = () => resolve({ stopReason: 'end_turn' }))) : Promise.resolve({ stopReason: 'end_turn' })));
+  const engine = await liveEngine(live.spawn);
+  const { lead } = engine;
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'First' });
+  await until(() => live.prompts.length === 1);
+  for (const text of ['A', 'B', 'C']) await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text, attachments: text === 'C' ? ['c.png'] : [] });
+  const [a, b, c] = (await rpc(engine, 'chat.queue', { op: 'list', sessionId: lead })).queued.map((q) => q.turnId);
+  await rpc(engine, 'chat.queue', { op: 'edit', sessionId: lead, turnId: b ?? 0, text: `B2 ${'b'.repeat(5000)}` });
+  await rpc(engine, 'chat.queue', { op: 'edit', sessionId: lead, turnId: c ?? 0, text: 'C2' }); // its attachment stays
+  const { queued } = await rpc(engine, 'chat.queue', { op: 'remove', sessionId: lead, turnId: a ?? 0 });
+  expect(queued.map((q) => [q.text.slice(0, 2), q.attachments])).toEqual([['B2', []], ['C2', ['c.png']]]);
+  // only the message is kept, never the call that edited it
+  expect(engine.conn.prepare("SELECT count(*) AS n FROM items WHERE session_id = ? AND json_extract(payload_json, '$.op') IS NOT NULL").get(lead)).toEqual({ n: 0 });
+
+  release();
+  await engine.runner.sent(lead);
+  expect(live.prompts).toEqual(['First', `B2 ${'b'.repeat(5000)}\n\nC2\n\nAttached files:\nc.png`]);
+  await expect(rpc(engine, 'chat.queue', { op: 'remove', sessionId: lead, turnId: b ?? 0 })).rejects.toThrow('already been sent');
+});
+
+test('a restart mid-reply marks the cut reply interrupted and runs the queue it left, steer first, losing no message', async () => {
+  const before = testEngine();
+  made.push(before);
+  const { sessionId: lead } = await rpc(before, 'chat.open', { kind: 'lead' });
+  await rpc(before, 'chat.update', { set: 'option', sessionId: lead, key: 'model', value: 'opus' });
+  await rpc(before, 'chat.send', { kind: 'message', sessionId: lead, text: 'Long' });
+  // The engine had taken it and was streaming its reply when it stopped; two more messages were waiting.
+  before.conn.db.exec(`UPDATE turns SET state = 'running' WHERE session_id = '${lead}'; UPDATE sessions SET state = 'running' WHERE id = '${lead}';
+    INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+      SELECT session_id, id, 'part', 2, 'agent_message_chunk', '{"text":"Half"}', 1, 1 FROM turns WHERE session_id = '${lead}';`);
+  await rpc(before, 'chat.send', { kind: 'message', sessionId: lead, text: 'Later' });
+  await rpc(before, 'chat.send', { kind: 'steer', sessionId: lead, text: 'Instead' });
+
+  // The engine starts again on the same project and runs the queue once the host's tools are known.
+  const live = runners(() => Promise.resolve({ stopReason: 'end_turn' }));
+  let runner: ChatRunner | null = null;
+  const after = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => after, live.spawn)), undefined, before.dir);
+  const claude: Subscription = {
+    id: 'claude', label: 'Claude', providerKey: 'claude', launch: { command: 'claude-code-acp', args: [], env: {} }, status: 'ready',
+    lastError: null, lastProbedAt: null, auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] },
+    capabilities: EMPTY_CAPABILITIES, options: [], models: [], version: DEFAULT_VERSION, quotaWindows: [],
+  };
+  await after.session.receive({ type: 'snapshot.quota', quota: { subscriptions: [claude] } });
+  await until(() => live.prompts.length === 2);
+  await (runner as unknown as ChatRunner).close();
+  expect(live.prompts).toEqual(['Instead', 'Later']);
+  expect(turnsOf(before, lead)).toEqual([{ state: 'stopped', reason: 'the engine stopped' }, { state: 'done', reason: 'end_turn' }, { state: 'done', reason: 'end_turn' }]);
+  expect(await kinds(before, lead)).toEqual(['user_message:Long', 'assistant_message:Half', 'notice:Interrupted', 'user_message:Instead', 'user_message:Later']);
+  expect(before.conn.prepare('SELECT state FROM sessions WHERE id = ?').get(lead)).toEqual({ state: 'idle' });
 });
