@@ -1,5 +1,7 @@
-import { memo, useMemo, type ReactNode } from 'react';
-import { CodeBlock } from './CodeBlock';
+import { createContext, memo, useContext, useMemo, type ReactNode } from 'react';
+import Markdown, { type Components, type ExtraProps } from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { CodeBlock, CopyFrame } from './CodeBlock';
 import { ThinkingRow, ToolDetailRow } from './ChatWork';
 import { parseTurn, type ChatCard } from './chat-text';
 import { InlineHtmlPreview } from './InlineHtmlPreview';
@@ -41,123 +43,107 @@ export function ChatMarkdown({ text, streaming, renderCard }: ChatMarkdownProps)
   );
 }
 
-type ProseBlock =
-  | { readonly kind: 'heading'; readonly level: number; readonly text: string }
-  | { readonly kind: 'list'; readonly ordered: boolean; readonly items: readonly string[] }
-  | { readonly kind: 'quote'; readonly text: string }
-  | { readonly kind: 'paragraph'; readonly text: string };
+const PLUGINS = [remarkGfm];
+const HEADING_CLASS = {
+  h1: 'text-lg font-semibold tracking-tight',
+  h2: 'text-base font-semibold tracking-tight',
+  h3: 'text-sm font-semibold',
+  h4: 'text-sm font-medium',
+  h5: 'text-sm font-medium text-muted-foreground',
+  h6: 'text-xs font-medium uppercase tracking-wide text-muted-foreground',
+} as const;
+const LIST = 'ml-5 space-y-1 marker:text-muted-foreground [&_ol]:mt-1 [&_ul]:mt-1';
+const SAFE_LINK = /^https?:\/\//i;
 
-const HEADING = /^(#{1,4})\s+(.*)$/;
-const BULLET = /^\s*[-*+]\s+(.*)$/;
-const NUMBERED = /^\s*\d+[.)]\s+(.*)$/;
-
-/** What one line of prose is on its own; a blank line is an empty paragraph, which ends the one before it. */
-function lineBlock(line: string): ProseBlock {
-  const heading = HEADING.exec(line);
-  if (heading !== null) return { kind: 'heading', level: heading[1]?.length ?? 1, text: heading[2] ?? '' };
-  const numbered = NUMBERED.exec(line);
-  const bullet = numbered ?? BULLET.exec(line);
-  if (bullet !== null) return { kind: 'list', ordered: numbered !== null, items: [bullet[1] ?? ''] };
-  if (line.startsWith('>')) return { kind: 'quote', text: line.replace(/^>\s?/, '') };
-  return { kind: 'paragraph', text: line.trim() === '' ? '' : line };
+/** One heading level, as a real `h1`–`h6` (role spelt out for readers that look for it by role). */
+function heading(level: keyof typeof HEADING_CLASS) {
+  const Tag = level;
+  return function Heading({ children }: { readonly children?: ReactNode }) {
+    return (
+      <Tag role="heading" className={HEADING_CLASS[level]}>
+        {children}
+      </Tag>
+    );
+  };
 }
 
-/** A line's block joined onto the block before it, when they continue one another; null when it starts a new one. */
-function joined(last: ProseBlock | undefined, next: ProseBlock): ProseBlock | null {
-  if (last === undefined || last.kind !== next.kind) return null;
-  if (last.kind === 'list' && next.kind === 'list') return last.ordered === next.ordered ? { ...last, items: [...last.items, ...next.items] } : null;
-  if (last.kind === 'quote' && next.kind === 'quote') return { kind: 'quote', text: `${last.text}\n${next.text}` };
-  const paragraphs = last.kind === 'paragraph' && next.kind === 'paragraph' && last.text !== '' && next.text !== '';
-  return paragraphs ? { kind: 'paragraph', text: `${last.text}\n${next.text}` } : null;
-}
+/** What a quote's source lines say without their `>` markers: what its Copy button copies. */
+const unquoted = (source: string) => source.replace(/^[ \t]*>[ \t]?/gm, '');
 
-/** Splits prose into headings, lists, quotes and paragraphs, line by line. */
-function proseBlocks(text: string): ProseBlock[] {
-  const blocks: ProseBlock[] = [];
-  for (const line of text.split('\n')) {
-    const next = lineBlock(line);
-    const merged = joined(blocks.at(-1), next);
-    if (merged === null) blocks.push(next);
-    else blocks[blocks.length - 1] = merged;
-  }
-  return blocks.filter((block) => block.kind !== 'paragraph' || block.text !== '');
-}
+/** The prose block's own source text, so a quote can copy what it says. Read by `blockquote`, set by `Prose`. */
+const SourceText = createContext('');
 
-const HEADING_CLASS = ['', 'text-lg font-semibold tracking-tight', 'text-base font-semibold tracking-tight', 'text-sm font-semibold', 'text-sm font-medium'];
+/** A list's class: GFM marks a task list (tight or loose) with `contains-task-list`, which drops markers and indent. */
+const listClass = (marker: string, className: string | undefined) =>
+  className?.includes('contains-task-list') === true ? 'list-none space-y-1 [&_ol]:mt-1 [&_ul]:mt-1' : `${marker} ${LIST}`;
 
-const Prose = memo(function Prose({ text }: { readonly text: string }) {
-  const blocks = useMemo(() => proseBlocks(text), [text]);
+/** A quote framed with a Copy button that copies its source lines without their `>` markers. */
+function Quote({ node, children }: ExtraProps & { readonly children?: ReactNode }) {
+  const source = useContext(SourceText);
+  const start = node?.position?.start.offset;
+  const end = node?.position?.end.offset;
+  const quoted = start === undefined || end === undefined ? '' : unquoted(source.slice(start, end));
   return (
-    <>
-      {blocks.map((block, index) => {
-        switch (block.kind) {
-          case 'heading':
-            return (
-              <p key={index} role="heading" aria-level={block.level + 1} className={HEADING_CLASS[block.level]}>
-                <Inline text={block.text} />
-              </p>
-            );
-          case 'list': {
-            const List = block.ordered ? 'ol' : 'ul';
-            return (
-              <List key={index} className={block.ordered ? 'ml-5 list-decimal space-y-1' : 'ml-5 list-disc space-y-1 marker:text-muted-foreground'}>
-                {block.items.map((item, at) => (
-                  <li key={at}>
-                    <Inline text={item} />
-                  </li>
-                ))}
-              </List>
-            );
-          }
-          case 'quote':
-            return (
-              <blockquote key={index} className="border-l-2 pl-3 whitespace-pre-wrap text-muted-foreground">
-                <Inline text={block.text} />
-              </blockquote>
-            );
-          case 'paragraph':
-            return (
-              <p key={index} className="whitespace-pre-wrap">
-                <Inline text={block.text} />
-              </p>
-            );
-        }
-      })}
-    </>
+    <CopyFrame title={<span>Quote</span>} text={quoted} label="Copy quote">
+      <blockquote className="flex flex-col gap-2 px-3 py-2.5 font-sans text-sm text-foreground/90">{children}</blockquote>
+    </CopyFrame>
+  );
+}
+
+/**
+ * How each Markdown element is drawn: dark theme tokens only, tables scroll sideways inside their own box, task boxes
+ * are read only, and a link is a link only when it is http(s), opening in a new tab. Raw HTML is shown as its text,
+ * never drawn. Defined once, so a streaming block keeps its elements and only their contents change.
+ */
+const COMPONENTS: Components = {
+  h1: heading('h1'),
+  h2: heading('h2'),
+  h3: heading('h3'),
+  h4: heading('h4'),
+  h5: heading('h5'),
+  h6: heading('h6'),
+  p: ({ children }) => <p className="whitespace-pre-wrap">{children}</p>,
+  ul: ({ className, children }) => <ul className={listClass('list-disc', className)}>{children}</ul>,
+  ol: ({ className, start, children }) => (
+    <ol start={start} className={listClass('list-decimal', className)}>
+      {children}
+    </ol>
+  ),
+  input: ({ checked }) => <input type="checkbox" checked={checked === true} disabled readOnly className="mr-1.5 translate-y-px accent-primary" />,
+  hr: () => <hr className="border-border" />,
+  del: ({ children }) => <del className="text-muted-foreground">{children}</del>,
+  a: ({ href, children }) =>
+    href !== undefined && SAFE_LINK.test(href) ? (
+      <a href={href} target="_blank" rel="noopener noreferrer" className="text-primary underline-offset-4 hover:underline">
+        {children}
+      </a>
+    ) : (
+      <span>{children}</span>
+    ),
+  code: ({ children }) => <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.85em]">{children}</code>,
+  pre: ({ children }) => (
+    <pre className="overflow-x-auto rounded-lg border bg-muted/60 px-3 py-2.5 font-mono text-xs [&_code]:bg-transparent [&_code]:p-0 [&_code]:text-[inherit]">{children}</pre>
+  ),
+  table: ({ children }) => (
+    <div className="max-w-full overflow-x-auto rounded-lg border">
+      <table className="w-full border-collapse text-left text-xs">{children}</table>
+    </div>
+  ),
+  thead: ({ children }) => <thead className="bg-muted/60">{children}</thead>,
+  th: ({ children, style }) => <th style={style} className="border-b px-3 py-1.5 font-medium whitespace-nowrap">{children}</th>,
+  td: ({ children, style }) => <td style={style} className="border-t px-3 py-1.5 align-top">{children}</td>,
+  blockquote: Quote,
+};
+
+/** Prose between fences as GitHub-flavoured Markdown. Memoised on its text, so a block above a streaming one never redraws. */
+const Prose = memo(function Prose({ text }: { readonly text: string }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-3">
+      <SourceText.Provider value={text}>
+        <Markdown remarkPlugins={PLUGINS} components={COMPONENTS}>
+          {text}
+        </Markdown>
+      </SourceText.Provider>
+    </div>
   );
 });
-
-/** Inline Markdown: `code`, **bold**, *italic* and [links](https://…); a link opens in a new tab, and only http(s) links are links. */
-const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)|(\[[^\]\n]+\]\(https?:\/\/[^)\s]+\))/g;
-
-function Inline({ text }: { readonly text: string }) {
-  const parts: ReactNode[] = [];
-  let last = 0;
-  for (const match of text.matchAll(INLINE)) {
-    const at = match.index;
-    if (at > last) parts.push(text.slice(last, at));
-    parts.push(inlinePart(match, at));
-    last = at + match[0].length;
-  }
-  if (last < text.length) parts.push(text.slice(last));
-  return <>{parts}</>;
-}
-
-function inlinePart(match: RegExpMatchArray, key: number): ReactNode {
-  const [whole, code, bold, italic] = match;
-  if (code !== undefined) {
-    return (
-      <code key={key} className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.85em]">
-        {whole.slice(1, -1)}
-      </code>
-    );
-  }
-  if (bold !== undefined) return <strong key={key}>{whole.slice(2, -2)}</strong>;
-  if (italic !== undefined) return <em key={key}>{whole.slice(1, -1)}</em>;
-  const split = whole.indexOf('](');
-  return (
-    <a key={key} href={whole.slice(split + 2, -1)} target="_blank" rel="noreferrer noopener" className="text-primary underline-offset-4 hover:underline">
-      {whole.slice(1, split)}
-    </a>
-  );
-}

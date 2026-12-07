@@ -27,10 +27,12 @@ function highlight(text: string): ReactNode[] {
   return parts;
 }
 
-/** A fenced code block: its language, syntax colours and a Copy button. Memoised, so a reply streaming below it never redraws it. */
-export const CodeBlock = memo(function CodeBlock({ lang, text, className }: { readonly lang: string; readonly text: string; readonly className?: string }) {
+/**
+ * Copies `text` to the clipboard and says so. The clipboard is missing outside a secure context (plain http on a host
+ * other than localhost): Copy then says it failed. Shared by code blocks and quotes, so copying is written once.
+ */
+function CopyButton({ text, label }: { readonly text: string; readonly label: string }) {
   const [copied, setCopied] = useState<boolean | 'failed'>(false);
-  /** The clipboard is missing outside a secure context (plain http on a host other than localhost): Copy says it failed. */
   const copy = () => {
     const clipboard = navigator.clipboard as Clipboard | undefined;
     if (clipboard === undefined) {
@@ -44,22 +46,38 @@ export const CodeBlock = memo(function CodeBlock({ lang, text, className }: { re
   };
   const said = copied === 'failed' ? 'Copy failed' : copied ? 'Copied' : 'Copy';
   return (
-    <div className={cn('group/code min-w-0 overflow-hidden rounded-lg border bg-muted/60', className)}>
+    <button
+      type="button"
+      aria-label={copied === false ? label : said}
+      onClick={copy}
+      onBlur={() => setCopied(false)}
+      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 [&_svg]:size-3"
+    >
+      {copied === true ? <Check /> : <Copy />} {said}
+    </button>
+  );
+}
+
+/** A framed box with a header bar (a title on the left, Copy on the right): the one frame code blocks and quotes share. */
+export function CopyFrame({ title, text, label, className, children }: { readonly title: ReactNode; readonly text: string; readonly label: string; readonly className?: string | undefined; readonly children: ReactNode }) {
+  return (
+    <div className={cn('min-w-0 overflow-hidden rounded-lg border bg-muted/60', className)}>
       <div className="flex h-8 items-center justify-between border-b px-3 text-[11px] text-muted-foreground">
-        <span className="font-mono">{lang || 'text'}</span>
-        <button
-          type="button"
-          aria-label={copied === false ? 'Copy code' : said}
-          onClick={copy}
-          onBlur={() => setCopied(false)}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 [&_svg]:size-3"
-        >
-          {copied === true ? <Check /> : <Copy />} {said}
-        </button>
+        {title}
+        <CopyButton text={text} label={label} />
       </div>
+      {children}
+    </div>
+  );
+}
+
+/** A fenced code block: its language, syntax colours and a Copy button. Memoised, so a reply streaming below it never redraws it. */
+export const CodeBlock = memo(function CodeBlock({ lang, text, className }: { readonly lang: string; readonly text: string; readonly className?: string }) {
+  return (
+    <CopyFrame title={<span className="font-mono">{lang || 'text'}</span>} text={text} label="Copy code" className={className}>
       <pre className="overflow-x-auto px-3 py-2.5 font-mono text-xs leading-relaxed">
         <code>{highlight(text)}</code>
       </pre>
-    </div>
+    </CopyFrame>
   );
 });
