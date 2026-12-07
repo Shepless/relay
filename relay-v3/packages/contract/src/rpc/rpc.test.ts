@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, expectTypeOf, test } from 'vitest';
 import { clientWatching, engineToServer, HTTP_ROUTES, RPC_CATALOG, SchemaError, TOOL_REGISTRY, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from '../index';
+import { HOLD_REASON_CODES, holdReasonCode } from './common';
 
 const CONTRACT = join(import.meta.dirname, '..');
 const MATRIX = join(CONTRACT, '..', '..', '..', 'parity-matrix.json');
@@ -167,6 +168,22 @@ test('a held slice carries a typed hold reason and its workflow, and a review ma
   expect(output.safeParse({ ...slice, holdReason: { code: 'tired' } })).toMatchObject({ ok: false, issues: [{ path: '$.holdReason.code' }] });
   const noModel = { code: 'no_available_model', workflowSlug: 'feature', stepName: 'build', stepType: 'agent', missingSlots: [{ runner: 'codex', model: 'gpt-5', reason: 'over_quota' }] };
   expect(output.parse({ ...slice, holdReason: noModel }).holdReason).toEqual(noModel);
+});
+
+test('the roadmap carries milestone code, purpose and status, and each slice its hold code, step, workflow and dependencies', () => {
+  const DEP = '33333333-4444-4555-8666-777777777777';
+  const slice = { sliceId: SLICE, title: 'Plan view', state: 'active', holdKind: 'owner', holdCode: null, currentStep: 'review', workflowSlug: 'feature', deps: [DEP] };
+  const milestone = { milestoneId: '44444444-5555-4666-8777-888888888888', code: 'M6', title: 'Screens', purpose: 'Build the screens', status: 'active', slices: [slice] };
+  const output = RPC_CATALOG['roadmap.get'].output;
+  for (const holdCode of [...HOLD_REASON_CODES, null]) {
+    const roadmap = { milestones: [{ ...milestone, slices: [{ ...slice, holdCode }] }] };
+    expect(output.parse(JSON.parse(JSON.stringify(roadmap))), String(holdCode)).toEqual(roadmap);
+  }
+  expect(holdReasonCode.safeParse('tired')).toMatchObject({ ok: false });
+  expect(output.safeParse({ milestones: [{ ...milestone, status: 'paused' }] })).toMatchObject({ ok: false, issues: [{ path: '$.milestones[0].status' }] });
+  expect(output.safeParse({ milestones: [{ ...milestone, slices: [{ ...slice, holdCode: 'tired' }] }] })).toMatchObject({
+    ok: false, issues: [{ path: '$.milestones[0].slices[0].holdCode' }],
+  });
 });
 
 test('settings and agents carry no model tier, effort or background knowledge upkeep', () => {

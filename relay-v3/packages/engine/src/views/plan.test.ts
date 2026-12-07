@@ -11,16 +11,24 @@ import { planSource } from './plan';
 const MILESTONES = 10;
 const SLICES_EACH = 30;
 
-/** The 300-slice benchmark project: milestones `m01`..`m10`, each with slices `mNN-s01`..`mNN-s30`, all planned. */
+/**
+ * The 300-slice benchmark project: milestones `m01`..`m10` (codes `M1`..`M10`), each with slices `mNN-s01`..`mNN-s30`,
+ * all planned, each slice after the first depending on the one before it.
+ */
 function benchmarkProject(): ReturnType<typeof openProjectDatabase> {
   const conn = openProjectDatabase(':memory:', () => 1);
-  const milestone = conn.db.prepare('INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES (?, ?, ?, 1, 1)');
+  const milestone = conn.db.prepare('INSERT INTO milestones (id, code, title, goal, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, 1)');
   const slice = conn.db.prepare('INSERT INTO slices (id, milestone_id, title, position, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1)');
+  const dependency = conn.db.prepare('INSERT INTO slice_dependencies (slice_id, depends_on_id) VALUES (?, ?)');
+  const sliceId = (id: string, s: number): string => `${id}-s${String(s).padStart(2, '0')}`;
   conn.db.exec('BEGIN');
   for (let m = 1; m <= MILESTONES; m += 1) {
     const id = `m${String(m).padStart(2, '0')}`;
-    milestone.run(id, `Milestone ${m}`, m);
-    for (let s = 1; s <= SLICES_EACH; s += 1) slice.run(`${id}-s${String(s).padStart(2, '0')}`, id, `Slice ${s}`, s);
+    milestone.run(id, `M${m}`, `Milestone ${m}`, `Goal ${m}`, m);
+    for (let s = 1; s <= SLICES_EACH; s += 1) {
+      slice.run(sliceId(id, s), id, `Slice ${s}`, s);
+      if (s > 1) dependency.run(sliceId(id, s), sliceId(id, s - 1));
+    }
   }
   conn.db.exec('COMMIT');
   return conn;
@@ -46,13 +54,17 @@ test('the plan view rebuilds the 300-slice project in 1 query under 15 ms, and a
   const before = await counted(1, PLAN_SCAN, () => source.load());
   expect(performance.now() - started).toBeLessThan(15);
   expect(before.milestones.map((m) => m.slices.length)).toEqual(Array(MILESTONES).fill(SLICES_EACH));
+  expect(before.milestones[2]).toMatchObject({ milestoneId: 'm03', code: 'M3', title: 'Milestone 3', purpose: 'Goal 3', status: 'scoped' });
 
   queue(plainConnection(conn.db), 'm03-s07');
   const changes = new Map([['slices', new Set(['m03-s07'])]]);
   const after = await counted(1, { json_each: 'walks only the changed slice ids' }, () => source.update(before, changes));
 
   const [changed, ...others] = [after.milestones[2], ...after.milestones.filter((_, i) => i !== 2)];
-  expect(changed?.slices[6]).toEqual({ sliceId: 'm03-s07', title: 'Slice 7', state: 'queued', holdKind: null });
+  expect(changed?.slices[6]).toEqual({
+    sliceId: 'm03-s07', title: 'Slice 7', state: 'queued', holdKind: null, holdCode: null, currentStep: null, workflowSlug: 'feature', deps: ['m03-s06'],
+  });
+  expect(changed?.status).toBe('active');
   expect(others.every((milestone) => before.milestones.includes(milestone))).toBe(true);
   expect(changed?.slices.filter((slice, i) => slice === before.milestones[2]?.slices[i])).toHaveLength(SLICES_EACH - 1);
 });
@@ -95,4 +107,26 @@ test('the hub pushes a view only when a commit touched what it shows, at the nex
   const plan = hub.value({ name: 'plan' });
   expect(plan.milestones[0]?.slices.slice(0, 3).map((slice) => slice.state)).toEqual(['queued', 'queued', 'planned']);
   hub.close();
+});
+
+test('a milestone shows shipped once every slice is released, and a slice shows its hold code, step, workflow and dependencies', () => {
+  const conn = benchmarkProject();
+  const source = planSource(conn);
+  const before = source.load();
+  const m01 = Array.from({ length: SLICES_EACH }, (_, i) => `m01-s${String(i + 1).padStart(2, '0')}`);
+  conn.db.exec(`UPDATE slices SET state = 'released' WHERE milestone_id = 'm01';
+    UPDATE slices SET state = 'active', current_step = 'review', workflow_slug = 'ui', hold_kind = 'owner',
+      hold_reason = '{"code":"needs_decision"}' WHERE id = 'm02-s03';
+    INSERT INTO slice_dependencies (slice_id, depends_on_id) VALUES ('m02-s03', 'm01-s01');
+    DELETE FROM slice_dependencies WHERE slice_id = 'm02-s05';`);
+
+  const after = source.update(before, new Map([['slices', new Set([...m01, 'm02-s03', 'm02-s05'])]]));
+
+  expect(after).toEqual(planSource(conn).load());
+  expect(after.milestones.slice(0, 3).map((m) => m.status)).toEqual(['shipped', 'active', 'scoped']);
+  expect(after.milestones[1]?.slices[2]).toMatchObject({ holdCode: 'needs_decision', currentStep: 'review', workflowSlug: 'ui', deps: ['m01-s01', 'm02-s02'] });
+  expect(after.milestones[1]?.slices[4]?.deps).toEqual([]);
+  const untouched = after.milestones[1]?.slices.filter((slice, i) => slice === before.milestones[1]?.slices[i]);
+  expect(untouched).toHaveLength(SLICES_EACH - 2);
+  expect(after.milestones.slice(2).every((m, i) => m === before.milestones[i + 2])).toBe(true);
 });

@@ -413,8 +413,10 @@ const railSections = () => Array.from(rail()?.querySelectorAll('section') ?? [])
 /** What the rail lists: one need, and an active slice beside a completed one. */
 function feedRail(screen: ReturnType<typeof renderLeadChat>) {
   screen.say({ type: 'view.patch', subId: screen.subOf('needs'), rev: 1, view: { name: 'needs', value: { needs: [{ id: 'n1', sessionId: CHAT, sliceId: null, title: 'Pick a theme', at: 0 }] } } });
-  const slices = [{ sliceId: SLICE, title: 'Composer', state: 'active', holdKind: null }, { sliceId: OTHER_SLICE, title: 'Done one', state: 'completed', holdKind: null }];
-  screen.say({ type: 'view.patch', subId: screen.subOf('plan'), rev: 1, view: { name: 'plan', value: { milestones: [{ milestoneId: MILESTONE, title: 'M6', slices }] } } });
+  const stands = { holdKind: null, holdCode: null, currentStep: null, workflowSlug: 'feature', deps: [] };
+  const slices = [{ sliceId: SLICE, title: 'Composer', state: 'active', ...stands }, { sliceId: OTHER_SLICE, title: 'Done one', state: 'completed', ...stands }];
+  const milestone = { milestoneId: MILESTONE, code: 'M6', title: 'M6', purpose: '', status: 'active', slices };
+  screen.say({ type: 'view.patch', subId: screen.subOf('plan'), rev: 1, view: { name: 'plan', value: { milestones: [milestone] } } });
 }
 
 test('on a wide screen the Lead rail is docked open beside the chat, lists what needs the owner, active slices, side chats and earlier chats, and folds with one click', async () => {

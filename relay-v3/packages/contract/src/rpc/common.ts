@@ -116,20 +116,34 @@ export const modelAvailability = shared(object({ runner, model: name, available:
 /** An agent's role behaviour: what it is told, whether it may only look, its tools and knowledge packs. No model, tier or effort. */
 export const agentBehavior = { role: name, instructions: string(), readOnly: boolean(), tools: array(name), knowledgePacks: array(name) };
 
+/** Every code a held slice's reason can carry: the one list `holdReason` and the plan's `holdCode` share. */
+export const HOLD_REASON_CODES = [
+  'no_available_model',
+  'no_cross_family_reviewer',
+  'needs_decision',
+  'escalation_exhausted',
+  'quota_exhausted',
+  'baseline_failing',
+  'owner_requested',
+] as const;
+type HoldReasonCode = (typeof HOLD_REASON_CODES)[number];
+export const holdReasonCode = oneOf(HOLD_REASON_CODES);
+const reasonCode = <C extends HoldReasonCode>(code: C) => literal(code);
+
 /** Why a held slice waits, in a form a screen can act on (pick a model and resume, decide, or read the failure). */
 export const holdReason = discriminated(
   'code',
   object({
-    code: literal('no_available_model'),
+    code: reasonCode('no_available_model'),
     workflowSlug: name,
     stepName: name,
     stepType,
     missingSlots: array(object({ runner, model: name, reason: oneOf(['unconfigured', 'signed_out', 'unavailable', 'over_quota']) })),
   }),
-  object({ code: literal('no_cross_family_reviewer'), workflowSlug: name, stepName: name, builderFamily: name, configuredCount: count }),
-  object({ code: literal('needs_decision'), dispatchId, summary: string(), findings: array(string()) }),
-  object({ code: literal('escalation_exhausted'), stepName: name, attempts: count, lastError: string() }),
-  object({ code: literal('quota_exhausted'), runners: array(runner), earliestResetAt: nullable(timestamp) }),
-  object({ code: literal('baseline_failing'), commitId: name, summary: string() }),
-  object({ code: literal('owner_requested'), message: string() }),
+  object({ code: reasonCode('no_cross_family_reviewer'), workflowSlug: name, stepName: name, builderFamily: name, configuredCount: count }),
+  object({ code: reasonCode('needs_decision'), dispatchId, summary: string(), findings: array(string()) }),
+  object({ code: reasonCode('escalation_exhausted'), stepName: name, attempts: count, lastError: string() }),
+  object({ code: reasonCode('quota_exhausted'), runners: array(runner), earliestResetAt: nullable(timestamp) }),
+  object({ code: reasonCode('baseline_failing'), commitId: name, summary: string() }),
+  object({ code: reasonCode('owner_requested'), message: string() }),
 );

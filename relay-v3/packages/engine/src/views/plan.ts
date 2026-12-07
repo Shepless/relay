@@ -1,6 +1,7 @@
 // The `plan` view (what `roadmap.get` answers): every milestone in order with its slices and where each stands. A
 // commit that touched slices re-reads only those slices; one that touched a milestone's row or index re-reads only that
-// milestone. Untouched milestones and slices keep their objects, so an update copies nothing it did not change.
+// milestone. Untouched milestones and slices keep their objects, so an update copies nothing it did not change. A
+// milestone's status is derived from its slices, never stored.
 import type { HoldKind, LifecycleState, MilestoneId, RpcOutput, SliceId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
@@ -8,42 +9,69 @@ import type { Changes, ViewSource } from './hub';
 type Plan = RpcOutput<'roadmap.get'>;
 type MilestoneView = Plan['milestones'][number];
 type SliceView = MilestoneView['slices'][number];
+type HoldCode = SliceView['holdCode'];
 
-/** One milestone with one of its slices (all slice columns null for a milestone with none), in plan order. */
-interface PlanRow {
-  readonly milestoneId: string;
-  readonly milestoneTitle: string;
-  readonly position: number;
-  readonly sliceId: string | null;
-  readonly title: string | null;
-  readonly state: LifecycleState | null;
-  readonly holdKind: HoldKind | null;
-}
-
+/** A slice as stored: its view's columns, with its dependencies still as the JSON array SQLite built. */
 interface SliceRow {
   readonly sliceId: string;
   readonly milestoneId: string;
   readonly title: string;
   readonly state: LifecycleState;
   readonly holdKind: HoldKind | null;
+  readonly holdCode: HoldCode;
+  readonly currentStep: string | null;
+  readonly workflowSlug: string;
+  readonly depsJson: string;
 }
 
-const PLAN_COLUMNS = `SELECT m.id AS milestoneId, m.title AS milestoneTitle, m.position, s.id AS sliceId, s.title, s.state,
-    s.hold_kind AS holdKind
+/** One milestone with one of its slices (all slice columns null for a milestone with none), in plan order. */
+type PlanRow = { readonly [K in Exclude<keyof SliceRow, 'milestoneId'>]: SliceRow[K] | null } & {
+  readonly milestoneId: string;
+  readonly code: string | null;
+  readonly milestoneTitle: string;
+  readonly purpose: string;
+  readonly position: number;
+};
+
+/** A slice's own columns (not its milestone's id, which the plan reads from `m`), its dependencies through their key. */
+const SLICE_COLUMNS = `s.id AS sliceId, s.title, s.state, s.hold_kind AS holdKind,
+    json_extract(s.hold_reason, '$.code') AS holdCode, s.current_step AS currentStep,
+    coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug,
+    (SELECT json_group_array(depends_on_id ORDER BY depends_on_id) FROM slice_dependencies WHERE slice_id = s.id) AS depsJson`;
+const PLAN_COLUMNS = `SELECT m.id AS milestoneId, m.code, m.title AS milestoneTitle, m.goal AS purpose, m.position, ${SLICE_COLUMNS}
   FROM milestones AS m LEFT JOIN slices AS s ON s.milestone_id = m.id`;
 const PLAN_ORDER = 'ORDER BY m.position, m.id, s.position, s.id';
 
 /** The whole plan in one statement: milestones in order through their index, each one's slices through theirs. */
 const LOAD = `${PLAN_COLUMNS} ${PLAN_ORDER}`;
 const MILESTONES = `${PLAN_COLUMNS} WHERE m.id IN (SELECT value FROM json_each(?)) ${PLAN_ORDER}`;
-const SLICES = `SELECT id AS sliceId, milestone_id AS milestoneId, title, state, hold_kind AS holdKind FROM slices
-  WHERE id IN (SELECT value FROM json_each(?))`;
+const SLICES = `SELECT s.milestone_id AS milestoneId, ${SLICE_COLUMNS} FROM slices AS s WHERE s.id IN (SELECT value FROM json_each(?))`;
 
-const sliceView = (row: Pick<SliceRow, 'sliceId' | 'title' | 'state' | 'holdKind'>): SliceView =>
-  ({ sliceId: row.sliceId as SliceId, title: row.title, state: row.state, holdKind: row.holdKind });
+const sliceView = (row: SliceRow): SliceView => ({
+  sliceId: row.sliceId as SliceId,
+  title: row.title,
+  state: row.state,
+  holdKind: row.holdKind,
+  holdCode: row.holdCode,
+  currentStep: row.currentStep,
+  workflowSlug: row.workflowSlug,
+  deps: JSON.parse(row.depsJson) as SliceId[],
+});
+
+/** The row's slice, or null for the empty slice side of a milestone with no slices. */
+const plannedSlice = (row: PlanRow): SliceRow | null =>
+  row.sliceId === null ? null : (row as SliceRow); // a slice's columns are all set whenever its id is
 
 const sameSlice = (a: SliceView, b: SliceView): boolean =>
-  a.title === b.title && a.state === b.state && a.holdKind === b.holdKind;
+  a.title === b.title && a.state === b.state && a.holdKind === b.holdKind && a.holdCode === b.holdCode
+  && a.currentStep === b.currentStep && a.workflowSlug === b.workflowSlug
+  && a.deps.length === b.deps.length && a.deps.every((dep, i) => dep === b.deps[i]);
+
+/** None started is `scoped`, every one released is `shipped`, anything between is `active`. */
+function milestoneStatus(slices: readonly SliceView[]): MilestoneView['status'] {
+  if (slices.length > 0 && slices.every((slice) => slice.state === 'released')) return 'shipped';
+  return slices.every((slice) => slice.state === 'planned') ? 'scoped' : 'active';
+}
 
 /** `next`, or `old` when it shows the same, so an unchanged part keeps its identity. */
 function keepSlice(old: SliceView | undefined, next: SliceView): SliceView {
@@ -51,7 +79,8 @@ function keepSlice(old: SliceView | undefined, next: SliceView): SliceView {
 }
 
 function keepMilestone(old: MilestoneView | undefined, next: MilestoneView): MilestoneView {
-  const same = old !== undefined && old.title === next.title && old.slices.length === next.slices.length
+  const same = old !== undefined && old.code === next.code && old.title === next.title && old.purpose === next.purpose
+    && old.status === next.status && old.slices.length === next.slices.length
     && old.slices.every((slice, i) => slice === next.slices[i]);
   return same ? old : next;
 }
@@ -123,30 +152,31 @@ class PlanSource implements ViewSource<Plan> {
       if (slice === milestone.slices[at]) continue;
       const slices = [...milestone.slices]; // a new list of the same slice objects, one replaced
       slices[at] = slice;
-      replaced.set(milestone.milestoneId, { ...milestone, slices });
+      replaced.set(milestone.milestoneId, { ...milestone, status: milestoneStatus(slices), slices });
     }
     return replaced;
   }
 
   /** The milestones `rows` hold, in their order, reusing each slice and milestone of `old` that shows the same. */
   private build(rows: readonly PlanRow[], old: ReadonlyMap<string, MilestoneView>): Map<string, MilestoneView> {
-    const groups = new Map<string, { title: string; slices: SliceView[]; before: Map<string, SliceView> }>();
+    const groups = new Map<string, { row: PlanRow; slices: SliceView[]; before: Map<string, SliceView> }>();
     for (const row of rows) {
       let group = groups.get(row.milestoneId);
       if (!group) {
         const before = new Map((old.get(row.milestoneId)?.slices ?? []).map((slice) => [slice.sliceId as string, slice]));
-        group = { title: row.milestoneTitle, slices: [], before };
+        group = { row, slices: [], before };
         groups.set(row.milestoneId, group);
         this.positions.set(row.milestoneId, row.position);
       }
-      if (row.sliceId === null || row.title === null || row.state === null) continue;
-      const next = sliceView({ sliceId: row.sliceId, title: row.title, state: row.state, holdKind: row.holdKind });
-      group.slices.push(keepSlice(group.before.get(row.sliceId), next));
-      this.home.set(row.sliceId, row.milestoneId);
+      const slice = plannedSlice(row);
+      if (slice === null) continue;
+      group.slices.push(keepSlice(group.before.get(slice.sliceId), sliceView(slice)));
+      this.home.set(slice.sliceId, row.milestoneId);
     }
     const built = new Map<string, MilestoneView>();
-    for (const [id, { title, slices }] of groups) {
-      built.set(id, keepMilestone(old.get(id), { milestoneId: id as MilestoneId, title, slices }));
+    for (const [id, { row, slices }] of groups) {
+      const next = { milestoneId: id as MilestoneId, code: row.code, title: row.milestoneTitle, purpose: row.purpose, status: milestoneStatus(slices), slices };
+      built.set(id, keepMilestone(old.get(id), next));
     }
     return built;
   }
