@@ -95,6 +95,8 @@ export class EngineSession {
     'snapshot.agents': ({ agents }) => void (this.snapshots.agents = agents),
     'snapshot.quota': ({ quota }) => void (this.snapshots.quota = quota),
     'snapshot.config': ({ config }) => void (this.snapshots.config = config),
+    // Waking work held on usage is the router's (M6/06d); the server sends no carry-on before then.
+    'quota.carryOn': () => undefined,
     'lease.grant': ({ requestId }) => this.answerLease(requestId, 'granted'),
     'lease.deny': ({ requestId, reason }) => this.answerLease(requestId, reason),
     'rpc.call': (message) => this.track(this.call(message)),

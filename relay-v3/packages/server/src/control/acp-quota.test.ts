@@ -1,3 +1,4 @@
+import { DEFAULT_VERSION, EMPTY_CAPABILITIES, type Subscription } from '@relay-v3/contract';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -28,7 +29,11 @@ const script = join(dir, 'fake-acp.cjs');
 writeFileSync(script, FAKE_ACP);
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-const subscription = { id: 's-1', runner: 'claude', label: 'Claude', signedIn: true, usage: { usedPercent: 42, resetsAt: 9_000 } } as const;
+const subscription: Subscription = {
+  id: 's-1', label: 'Claude', providerKey: 'claude', launch: { command: 'claude', args: [], env: {} }, status: 'ready', lastError: null, lastProbedAt: null,
+  auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] }, capabilities: EMPTY_CAPABILITIES, options: [], models: [],
+  version: DEFAULT_VERSION, quotaWindows: [{ id: 's-1/usage', label: 'Claude', scope: null, usedPercent: 42, resetsAt: 9_000, status: null, polledAt: 0 }],
+};
 
 async function probe(session: unknown): Promise<{ models: string[]; cwd: string }> {
   const cwdFile = join(dir, `cwd-${Math.random()}`);

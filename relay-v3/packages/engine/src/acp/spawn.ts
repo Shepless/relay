@@ -9,7 +9,7 @@ import { delimiter, dirname, join } from 'node:path';
 import type { RunnerProcess } from './session';
 
 /** Each runner kind's ACP command when installed, and the package `npx -y` fetches when it is not (none for agy). */
-const RUNNER_COMMANDS: Readonly<Record<RunnerKind, { readonly installed: readonly string[]; readonly npx: string | null }>> = {
+const RUNNER_COMMANDS: Readonly<Partial<Record<RunnerKind, { readonly installed: readonly string[]; readonly npx: string | null }>>> = {
   claude: { installed: ['claude-agent-acp'], npx: '@agentclientprotocol/claude-agent-acp@0.113.0' },
   agy: { installed: ['agy', 'acp'], npx: null },
   codex: { installed: ['codex-acp'], npx: '@zed-industries/codex-acp' },
@@ -31,7 +31,9 @@ function onPath(program: string, path: string): boolean {
 
 /** The command line `runner` speaks ACP on, first the program: the installed one on `path`, else through `npx -y`. */
 export function runnerCommand(runner: RunnerKind, path = process.env.PATH ?? ''): readonly string[] {
-  const { installed, npx } = RUNNER_COMMANDS[runner];
+  const known = Object.hasOwn(RUNNER_COMMANDS, runner) ? RUNNER_COMMANDS[runner] : undefined;
+  if (!known) throw new Error(`Relay knows no ACP command for ${runner}`);
+  const { installed, npx } = known;
   const [program = ''] = installed;
   return npx === null || onPath(program, path) ? installed : ['npx', '-y', npx];
 }

@@ -86,7 +86,7 @@ test('concurrent wakes spawn one engine, which gets every snapshot on wake and a
   const feature = store.workflows.list().find(({ workflow }) => workflow.slug === 'feature')!.workflow;
   await rpc['global.workflows.change']({ op: 'save', projectId: 'p-a', workflow: { ...feature, title: 'A feature' } });
   await rpc['global.agents.change']({ op: 'save', name: 'helper', instructions: 'Help.' });
-  await rpc['global.subscriptions.change']({ op: 'add', runner: 'claude', label: 'Claude' });
+  await rpc['global.subscriptions.change']({ op: 'add', providerKey: 'claude', label: 'Claude' });
 
   expect(types().slice(4)).toEqual(['snapshot.workflows', 'snapshot.agents', 'snapshot.quota']);
   expect(supervisor.state('p-b')).toBe('cold');

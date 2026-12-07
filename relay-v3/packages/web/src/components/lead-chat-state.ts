@@ -1,4 +1,4 @@
-import { EFFORTS, RUNNERS, type RunnerKind, type SessionId } from '@relay-v3/contract';
+import { EFFORTS, effectiveUsagePercent, RUNNERS, type RunnerKind, type SessionId, type Subscription } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
@@ -167,16 +167,8 @@ const sameRoute = (a: LeadRoute, b: LeadRoute): boolean => a.runner === b.runner
 
 const SUBSCRIPTIONS = { name: 'subscriptions' } as const;
 
-/** The name the owner knows each runner by, whatever its subscriptions are called. */
-const RUNNER_LABELS: Readonly<Record<RunnerKind, string>> = { claude: 'Claude Code', agy: 'Antigravity', codex: 'Codex' };
-
-type Subscription = { readonly id: string; readonly runner: RunnerKind; readonly signedIn: boolean; readonly usage: { readonly usedPercent: number; readonly resetsAt: number | null } | null };
-
-/** The most of a quota used across a runner's windows still running; a window already reset says nothing about now. */
-function highestActive(rows: readonly Subscription[], now: number): number | null {
-  const active = rows.flatMap(({ usage }) => (usage === null || (usage.resetsAt !== null && usage.resetsAt <= now) ? [] : [usage.usedPercent]));
-  return active.length === 0 ? null : Math.max(...active);
-}
+/** The name the owner knows each built-in runner by, whatever its subscriptions are called; any other goes by its subscription's. */
+const RUNNER_LABELS: Readonly<Partial<Record<RunnerKind, string>>> = { claude: 'Claude Code', agy: 'Antigravity', codex: 'Codex' };
 
 /**
  * The AI tools Lead can run on: one per runner with a signed-in subscription, named for the runner, since a chat moves
@@ -191,9 +183,16 @@ export function useProviders(socket: RelaySocket): { readonly providers: readonl
   const subscriptions = view.status === 'ready' ? view.value.subscriptions : null;
   const runners = useMemo(() => {
     const byRunner = new Map<RunnerKind, Subscription[]>();
-    for (const subscription of subscriptions ?? []) if (subscription.signedIn) byRunner.set(subscription.runner, [...(byRunner.get(subscription.runner) ?? []), subscription]);
+    for (const subscription of subscriptions ?? []) {
+      if (subscription.auth.signedIn) byRunner.set(subscription.providerKey, [...(byRunner.get(subscription.providerKey) ?? []), subscription]);
+    }
     const now = Date.now();
-    return [...byRunner].map(([runner, rows]) => ({ runner, probeId: rows[0]?.id ?? '', usedPercent: highestActive(rows, now) }));
+    return [...byRunner].map(([runner, rows]) => ({
+      runner,
+      label: (Object.hasOwn(RUNNER_LABELS, runner) ? RUNNER_LABELS[runner] : undefined) ?? rows[0]?.label ?? runner,
+      probeId: rows[0]?.id ?? '',
+      usedPercent: effectiveUsagePercent(rows.flatMap((row) => row.quotaWindows), now),
+    }));
   }, [subscriptions]);
   const probe = useCallback(
     (runner: RunnerKind, probeId: string) => {
@@ -225,7 +224,7 @@ export function useProviders(socket: RelaySocket): { readonly providers: readonl
     [runners, models, probe],
   );
   const providers = useMemo(
-    () => runners.map(({ runner, usedPercent }) => ({ runner, label: RUNNER_LABELS[runner], models: models[runner] ?? null, usedPercent })),
+    () => runners.map(({ runner, label, usedPercent }) => ({ runner, label, models: models[runner] ?? null, usedPercent })),
     [runners, models],
   );
   return { providers, onOpenChange };

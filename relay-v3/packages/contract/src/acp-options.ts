@@ -1,0 +1,161 @@
+// The one reader of what any ACP tool says about itself (its `initialize` and `session/new` answers) and the one rule
+// for turning a chosen model and effort into the config calls that select them. Pure: the server's probe and the
+// engine's live sessions both use it, so no tool needs its option ids written down anywhere.
+import type { AcpConfigValue, ModelChoice } from './dialect';
+import {
+  ACP_OPTION_CATEGORIES,
+  EMPTY_CAPABILITIES,
+  type AcpAuthMethod,
+  type AcpCapabilities,
+  type AcpConfigOption,
+  type AcpOptionValue,
+} from './subscriptions';
+
+/** The option standing for a tool's legacy `models.availableModels` list, set with `session/set_model`. */
+export const LEGACY_MODEL_OPTION_ID = '__legacy_model';
+/** The option standing for a tool's legacy `modes.availableModes` list, set with `session/set_mode`. */
+const LEGACY_MODE_OPTION_ID = '__legacy_mode';
+
+type Json = Readonly<Record<string, unknown>>;
+
+const asObject = (value: unknown): Json | null => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Json) : null);
+const asText = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null);
+const asList = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);
+/** A capability is on when the tool says `true` or describes it with an object. */
+const isOn = (value: unknown): boolean => value === true || asObject(value) !== null;
+
+export function parseAcpCapabilities(initializeResponse: unknown): AcpCapabilities {
+  const agent = asObject(asObject(initializeResponse)?.['agentCapabilities']);
+  if (!agent) return EMPTY_CAPABILITIES;
+  const session = asObject(agent['sessionCapabilities']);
+  return {
+    loadSession: agent['loadSession'] === true,
+    resumeSession: isOn(session?.['resume']),
+    closeSession: isOn(session?.['close']),
+    images: asObject(agent['promptCapabilities'])?.['image'] === true,
+    steer: isOn(session?.['steer']),
+    additionalDirectories: isOn(session?.['additionalDirectories']),
+  };
+}
+
+export function parseAcpAuthMethods(initializeResponse: unknown): AcpAuthMethod[] {
+  return asList(asObject(initializeResponse)?.['authMethods']).flatMap((entry) => {
+    const method = asObject(entry);
+    const id = asText(method?.['id']);
+    return id === null ? [] : [{ id, name: asText(method?.['name']) ?? id, description: asText(method?.['description']) }];
+  });
+}
+
+export function parseAcpAgentVersion(initializeResponse: unknown): string | null {
+  return asText(asObject(asObject(initializeResponse)?.['agentInfo'])?.['version']);
+}
+
+/** An option's choices, flattening grouped ones (`{ group, options: [...] }`) into one list. */
+function optionValues(choices: unknown): AcpOptionValue[] {
+  return asList(choices).flatMap((entry): AcpOptionValue[] => {
+    const choice = asObject(entry);
+    const id = asText(choice?.['value']);
+    if (id === null) return optionValues(choice?.['options']);
+    return [{ id, label: asText(choice?.['name']) ?? id }];
+  });
+}
+
+const categoryOf = (value: unknown): AcpConfigOption['category'] =>
+  ACP_OPTION_CATEGORIES.find((category) => category === value) ?? 'other';
+
+function configOptions(answer: Json): AcpConfigOption[] {
+  return asList(answer['configOptions']).flatMap((entry) => {
+    const option = asObject(entry);
+    const id = asText(option?.['id']);
+    if (id === null) return [];
+    const current = option?.['currentValue'];
+    return [{ id, category: categoryOf(option?.['category']), label: asText(option?.['name']) ?? id, current: asText(current), values: optionValues(option?.['options']) }];
+  });
+}
+
+/** A legacy `{ currentXId, availableXs: [{ xId | id, name }] }` list as one option, or nothing when it lists none. */
+function legacyOption(list: Json | null, id: string, category: AcpConfigOption['category'], keys: { current: string; available: string; value: string }): AcpConfigOption[] {
+  const values = asList(list?.[keys.available]).flatMap((entry) => {
+    const item = asObject(entry);
+    const value = asText(item?.[keys.value]) ?? asText(item?.['id']);
+    return value === null ? [] : [{ id: value, label: asText(item?.['name']) ?? value }];
+  });
+  if (values.length === 0) return [];
+  return [{ id, category, label: category === 'model' ? 'Model' : 'Mode', current: asText(list?.[keys.current]), values }];
+}
+
+/**
+ * Every config option a `session/new` (or `session/load`, or `set_config_option`) answer advertises. When it has no
+ * option of the `model` or `mode` category, the legacy `models.availableModels` and `modes.availableModes` lists stand in.
+ */
+export function parseAcpOptions(sessionResponse: unknown): AcpConfigOption[] {
+  const answer = asObject(sessionResponse);
+  if (!answer) return [];
+  const options = configOptions(answer);
+  const has = (category: AcpConfigOption['category']): boolean => options.some((option) => option.category === category);
+  return [
+    ...options,
+    ...(has('model') ? [] : legacyOption(asObject(answer['models']), LEGACY_MODEL_OPTION_ID, 'model', { current: 'currentModelId', available: 'availableModels', value: 'modelId' })),
+    ...(has('mode') ? [] : legacyOption(asObject(answer['modes']), LEGACY_MODE_OPTION_ID, 'mode', { current: 'currentModeId', available: 'availableModes', value: 'id' })),
+  ];
+}
+
+/** The models a tool offers: the values of its first `model` option. */
+export function modelsFromOptions(options: readonly AcpConfigOption[]): AcpOptionValue[] {
+  return [...(options.find((option) => option.category === 'model')?.values ?? [])];
+}
+
+/** One config call that selects part of a choice. */
+interface ResolvedAcpConfig {
+  readonly method: 'session/set_config_option' | 'session/set_model' | 'session/set_mode';
+  readonly configId: string;
+  readonly value: string;
+}
+
+/** `wanted` as `option` lists it (exactly, else ignoring case), `wanted` itself when it lists no values, else null. */
+function matchValue(option: AcpConfigOption, wanted: string): string | null {
+  if (option.values.length === 0) return wanted;
+  const lower = wanted.toLowerCase();
+  return (option.values.find((value) => value.id === wanted) ?? option.values.find((value) => value.id.toLowerCase() === lower))?.id ?? null;
+}
+
+function methodFor(optionId: string): ResolvedAcpConfig['method'] {
+  if (optionId === LEGACY_MODEL_OPTION_ID) return 'session/set_model';
+  return optionId === LEGACY_MODE_OPTION_ID ? 'session/set_mode' : 'session/set_config_option';
+}
+
+/** The call that sets the first advertised option of `category` to `wanted`, or nothing when there is none or it lists no such value. */
+function standard(advertised: readonly AcpConfigOption[], category: AcpConfigOption['category'], wanted: string | undefined): ResolvedAcpConfig[] {
+  const option = advertised.find((candidate) => candidate.category === category);
+  if (!option || wanted === undefined || wanted === '') return [];
+  const value = matchValue(option, wanted);
+  return value === null ? [] : [{ method: methodFor(option.id), configId: option.id, value }];
+}
+
+/** Whether a provider's own value may be sent: never twice, and only as an advertised option and value when any are advertised. */
+function extraAllowed(extra: AcpConfigValue, advertised: readonly AcpConfigOption[], emitted: ReadonlySet<string>): boolean {
+  if (emitted.has(extra.configId)) return false;
+  if (advertised.length === 0) return true; // a legacy runner that advertises nothing still takes its provider's values
+  const option = advertised.find((candidate) => candidate.id === extra.configId);
+  return option !== undefined && (option.values.length === 0 || option.values.some((value) => value.id === extra.value));
+}
+
+/**
+ * The calls that put a session on `choice`: the advertised `model` and `thought_level` options first, by category so no
+ * option id is written down; then the provider's own `extra` values for anything non-standard (such as a speed),
+ * each only when the tool advertises that option and value. A value the tool does not offer is never sent.
+ */
+export function resolveAcpConfigValues(
+  choice: ModelChoice,
+  advertised: readonly AcpConfigOption[],
+  extra?: (choice: ModelChoice, advertised: readonly AcpConfigOption[]) => readonly AcpConfigValue[],
+): readonly ResolvedAcpConfig[] {
+  const resolved = [...standard(advertised, 'model', choice.model), ...standard(advertised, 'thought_level', choice.effort)];
+  const emitted = new Set(resolved.map((call) => call.configId));
+  for (const value of extra?.(choice, advertised) ?? []) {
+    if (!extraAllowed(value, advertised, emitted)) continue;
+    emitted.add(value.configId);
+    resolved.push({ method: 'session/set_config_option', ...value });
+  }
+  return resolved;
+}

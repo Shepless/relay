@@ -1,7 +1,7 @@
 // The host's real quota source: each runner's installed AI tool is asked over ACP stdio which models it runs. A
 // probe starts the tool in an empty temporary folder, sends `initialize` and `session/new`, reads the models the new
 // session offers, then stops the tool and removes the folder.
-import type { RunnerKind } from '@relay-v3/contract';
+import { modelsFromOptions, parseAcpOptions, type RunnerKind } from '@relay-v3/contract';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -15,7 +15,7 @@ const PROBE_TIMEOUT_MS = 90_000;
 const KILL_GRACE_MS = 5_000;
 
 /** Each runner's ACP program as installed on PATH, and the `npx -y` command used when it is not. */
-const RUNNER_PROGRAMS: Readonly<Record<RunnerKind, { program: readonly string[]; npx: string | null }>> = {
+const RUNNER_PROGRAMS: Readonly<Partial<Record<RunnerKind, { program: readonly string[]; npx: string | null }>>> = {
   claude: { program: ['claude-agent-acp'], npx: '@agentclientprotocol/claude-agent-acp@0.113.0' },
   agy: { program: ['agy', 'acp'], npx: null },
   codex: { program: ['codex-acp'], npx: '@zed-industries/codex-acp' },
@@ -37,37 +37,14 @@ function onPath(program: string, pathEnv: string): boolean {
 
 /** The command line `runner` speaks ACP on: its installed program, else `npx -y` of its package. */
 export function acpCommand(runner: RunnerKind, pathEnv = process.env['PATH'] ?? ''): readonly string[] {
-  const { program, npx } = RUNNER_PROGRAMS[runner];
+  const known = Object.hasOwn(RUNNER_PROGRAMS, runner) ? RUNNER_PROGRAMS[runner] : undefined;
+  if (!known) throw new Error(`Relay knows no ACP program for ${runner}`);
+  const { program, npx } = known;
   return npx === null || onPath(program[0]!, pathEnv) ? program : ['npx', '-y', npx];
 }
 
-interface ModelOption {
-  value?: unknown;
-  options?: unknown;
-}
-
-/** The values of a select option's choices, flattening grouped choices. */
-function optionValues(options: unknown): string[] {
-  if (!Array.isArray(options)) return [];
-  return (options as ModelOption[]).flatMap((option) =>
-    typeof option?.value === 'string' ? [option.value] : optionValues(option?.options),
-  );
-}
-
-/** The models a `session/new` answer offers: its `model` config option's choices, else `models.availableModels`. */
-function modelsOfSession(session: unknown): string[] {
-  const { configOptions, models } = (session ?? {}) as { configOptions?: unknown; models?: { availableModels?: unknown } };
-  const config = Array.isArray(configOptions)
-    ? (configOptions as { category?: unknown; options?: unknown }[]).find((option) => option?.category === 'model')
-    : undefined;
-  const fromConfig = optionValues(config?.options);
-  if (fromConfig.length > 0) return fromConfig;
-  const available = models?.availableModels;
-  if (!Array.isArray(available)) return [];
-  return (available as ({ modelId?: unknown } | null)[]).flatMap((entry) =>
-    typeof entry?.modelId === 'string' ? [entry.modelId] : [],
-  );
-}
+/** The model ids a `session/new` answer offers, as the contract's one ACP option reader finds them. */
+const modelsOfSession = (session: unknown): string[] => modelsFromOptions(parseAcpOptions(session)).map((model) => model.id);
 
 /** Starts `command` in a fresh temporary folder and returns the models its new ACP session offers. */
 async function probeModels(command: readonly string[], timeoutMs = PROBE_TIMEOUT_MS): Promise<string[]> {
@@ -171,7 +148,10 @@ function askModels(command: readonly string[], cwd: string, timeoutMs: number): 
 export class AcpQuotaSource implements QuotaSource {
   constructor(private readonly commandFor: (runner: RunnerKind) => readonly string[] = acpCommand) {}
 
-  usage: QuotaSource['usage'] = async ({ signedIn, usage }) => ({ signedIn, usage });
+  usage: QuotaSource['usage'] = async ({ auth, quotaWindows: [window] }) => ({
+    signedIn: auth.signedIn,
+    usage: window ? { usedPercent: window.usedPercent, resetsAt: window.resetsAt } : null,
+  });
 
-  models: QuotaSource['models'] = ({ runner }) => probeModels(this.commandFor(runner));
+  models: QuotaSource['models'] = ({ providerKey }) => probeModels(this.commandFor(providerKey));
 }

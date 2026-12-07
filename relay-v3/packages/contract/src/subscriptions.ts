@@ -1,0 +1,221 @@
+// One configured AI tool or account (a `Subscription`) and the usage windows its provider reports for it (its child
+// `QuotaWindow`s), with the pure rules every package shares: which launch commands are safe to run, and how full a
+// subscription is for a given model right now. Nothing here imports Node or the DOM.
+import type { RunnerKind } from './pipeline';
+
+export const SUBSCRIPTION_STATUSES = ['ready', 'probing', 'updating', 'auth_required', 'error'] as const;
+type SubscriptionStatus = (typeof SUBSCRIPTION_STATUSES)[number];
+
+/** The ACP config option categories Relay understands; any other category the runner reports is `other`. */
+export const ACP_OPTION_CATEGORIES = ['model', 'thought_level', 'mode', 'other'] as const;
+type AcpOptionCategory = (typeof ACP_OPTION_CATEGORIES)[number];
+
+/** How a connector is updated: an npm or uvx package, a CLI's own allowlisted self-update, or not by Relay at all. */
+export const UPDATE_KINDS = ['npm', 'uvx', 'cli', 'own'] as const;
+type UpdateKind = (typeof UPDATE_KINDS)[number];
+
+/** Which provider plugin serves a subscription: a built-in runner's, or `acp` for any other ACP tool. A runner slug. */
+type ProviderKey = RunnerKind;
+
+/** How an engine or a probe starts the tool: a program and its arguments, never a shell line. */
+export interface LaunchConfig {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly env: Readonly<Record<string, string>>;
+}
+
+interface SubscriptionAccount {
+  readonly label: string | null;
+  readonly email: string | null;
+  readonly plan: string | null;
+}
+
+/** One way of signing in that the tool advertised in its ACP `initialize` answer. */
+export interface AcpAuthMethod {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string | null;
+}
+
+interface SubscriptionAuth {
+  readonly signedIn: boolean;
+  readonly account: SubscriptionAccount | null;
+  /** The terminal command that signs in when the tool cannot sign in over ACP; null when none is known. */
+  readonly signInCommand: string | null;
+  readonly authMethods: readonly AcpAuthMethod[];
+}
+
+/** What the tool said it can do in its ACP `initialize` answer; anything it did not say is false. */
+export interface AcpCapabilities {
+  readonly loadSession: boolean;
+  readonly resumeSession: boolean;
+  readonly closeSession: boolean;
+  readonly images: boolean;
+  readonly steer: boolean;
+  readonly additionalDirectories: boolean;
+}
+
+export interface AcpOptionValue {
+  readonly id: string;
+  readonly label: string;
+}
+
+/** One session config option the tool advertised; an empty `values` list means it takes any value. */
+export interface AcpConfigOption {
+  readonly id: string;
+  readonly category: AcpOptionCategory;
+  readonly label: string;
+  readonly current: string | null;
+  readonly values: readonly AcpOptionValue[];
+}
+
+interface VersionNote {
+  readonly text: string;
+  readonly bad: boolean;
+  /** The version an update can be undone to; null when there is nothing to undo. */
+  readonly undo: string | null;
+}
+
+export interface SubscriptionVersion {
+  readonly current: string | null;
+  readonly available: string | null;
+  readonly packageName: string | null;
+  readonly updateKind: UpdateKind;
+  /** The version a probe-before-switch update is trying now; null when no update is under way. */
+  readonly trying: string | null;
+  readonly note: VersionNote | null;
+}
+
+/** One usage window a provider reports, such as a 5-hour or weekly limit; `scope` names the models it limits (null: all). */
+export interface QuotaWindow {
+  readonly id: string;
+  readonly label: string;
+  readonly scope: string | null;
+  readonly usedPercent: number;
+  readonly resetsAt: number | null;
+  readonly status: string | null;
+  readonly polledAt: number;
+}
+
+export interface Subscription {
+  readonly id: RunnerKind;
+  readonly label: string;
+  readonly providerKey: ProviderKey;
+  readonly launch: LaunchConfig;
+  readonly status: SubscriptionStatus;
+  readonly lastError: string | null;
+  readonly lastProbedAt: number | null;
+  readonly auth: SubscriptionAuth;
+  readonly capabilities: AcpCapabilities;
+  readonly options: readonly AcpConfigOption[];
+  /** Deterministic projection of the `category === 'model'` entry in `options` (`modelsFromOptions`). */
+  readonly models: readonly AcpOptionValue[];
+  readonly version: SubscriptionVersion;
+  readonly quotaWindows: readonly QuotaWindow[];
+}
+
+/** A built-in way to add a tool, with whether its program is installed on this host. */
+export interface SubscriptionPreset {
+  readonly id: string;
+  readonly label: string;
+  readonly providerKey: ProviderKey;
+  readonly description: string;
+  readonly launch: LaunchConfig;
+  readonly signInCommand: string | null;
+  readonly installed: boolean;
+}
+
+/** One agent listed by the ACP Registry; `launch` null when it gives no way Relay can start it. */
+export interface RegistryAgent {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly website: string | null;
+  readonly launch: LaunchConfig | null;
+  readonly version: string | null;
+  readonly packageName: string | null;
+  readonly updateKind: UpdateKind;
+}
+
+export const EMPTY_CAPABILITIES: AcpCapabilities = {
+  loadSession: false,
+  resumeSession: false,
+  closeSession: false,
+  images: false,
+  steer: false,
+  additionalDirectories: false,
+};
+
+export const DEFAULT_VERSION: SubscriptionVersion = { current: null, available: null, packageName: null, updateKind: 'own', trying: null, note: null };
+
+/** Environment variables that change how a program loads its code, so a launch config may never set them. */
+const BLOCKED_LAUNCH_ENV_KEYS: ReadonlySet<string> = new Set([
+  'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', 'NODE_OPTIONS', 'PYTHONPATH', 'BASH_ENV', 'ENV', 'IFS',
+]);
+
+const MAX_COMMAND = 256;
+const MAX_ARGS = 64;
+const MAX_ARG = 1024;
+const CONTROL_CHARS = /[\x00-\x1f\x7f]/;
+const SHELL_METACHARS = /[;&|`$<>\\'"()\r\n]/;
+const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function commandProblems(command: string): string[] {
+  if (command.trim() === '') return ['needs a command'];
+  return [
+    ...(command.length > MAX_COMMAND ? [`command is longer than ${MAX_COMMAND} characters`] : []),
+    ...(CONTROL_CHARS.test(command) ? ['command has a control character'] : []),
+    ...(SHELL_METACHARS.test(command) ? ['command has a shell metacharacter'] : []),
+  ];
+}
+
+function argProblems(args: readonly string[]): string[] {
+  return [
+    ...(args.length > MAX_ARGS ? [`more than ${MAX_ARGS} arguments`] : []),
+    ...args.flatMap((arg, index) => [
+      ...(arg.length > MAX_ARG ? [`argument ${index} is longer than ${MAX_ARG} characters`] : []),
+      ...(arg.includes('\0') ? [`argument ${index} has a NUL byte`] : []),
+    ]),
+  ];
+}
+
+function envProblems(env: Readonly<Record<string, string>>): string[] {
+  return Object.keys(env).flatMap((key) => {
+    if (!ENV_KEY.test(key)) return [`environment variable ${JSON.stringify(key)} is not a valid name`];
+    return BLOCKED_LAUNCH_ENV_KEYS.has(key) ? [`environment variable ${key} may not be set`] : [];
+  });
+}
+
+/** Why `launch` is unsafe to start, or `[]` when it is safe: it is run without a shell, but is refused shell syntax all the same. */
+export function launchConfigProblems(launch: LaunchConfig): string[] {
+  return [...commandProblems(launch.command), ...argProblems(launch.args), ...envProblems(launch.env)];
+}
+
+/**
+ * Whether a window limits `model`: always when it has no scope or no model is asked about; otherwise when one of the
+ * scope's words (split on `&`, `/` or `,`) appears in the model's name, so `Claude & GPT` limits `gpt-5`.
+ */
+function windowAppliesToModel(window: Pick<QuotaWindow, 'scope'>, model?: string): boolean {
+  if (window.scope === null || model === undefined) return true;
+  const name = model.toLowerCase();
+  return window.scope
+    .split(/[&/,]/)
+    .map((token) => token.trim().toLowerCase())
+    .some((token) => token !== '' && name.includes(token));
+}
+
+/** How full a subscription is for `model` now: its fullest applicable window, a reset one counting as empty; null when none applies. */
+export function effectiveUsagePercent(windows: readonly QuotaWindow[], now: number, model?: string): number | null {
+  const active = windows
+    .filter((window) => windowAppliesToModel(window, model))
+    .map((window) => (window.resetsAt !== null && window.resetsAt <= now ? 0 : window.usedPercent));
+  return active.length === 0 ? null : Math.max(...active);
+}
+
+/** The soonest future reset of an applicable window at or above `threshold` percent; null when none waits on one. */
+export function earliestQuotaReset(windows: readonly QuotaWindow[], now: number, model?: string, threshold = 100): number | null {
+  const resets = windows
+    .filter((window) => windowAppliesToModel(window, model) && window.usedPercent >= threshold)
+    .flatMap((window) => (window.resetsAt !== null && window.resetsAt > now ? [window.resetsAt] : []));
+  return resets.length === 0 ? null : Math.min(...resets);
+}

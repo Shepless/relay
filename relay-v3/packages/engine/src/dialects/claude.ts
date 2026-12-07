@@ -4,10 +4,10 @@ import type { RunnerDialect } from '@relay-v3/contract';
 import { option, reported } from './usage';
 
 export const claude: RunnerDialect = {
-  runner: 'claude',
+  providerKey: 'claude',
   telemetryQuality: 'full',
   preservesCache: true,
-  modelConfig: ({ model, effort, speed }) => [
+  extraConfig: ({ model, effort, speed }) => [
     { configId: 'model', value: model },
     ...option('effort', effort),
     ...option('fast_mode', speed === undefined ? undefined : speed === 'fast' ? 'on' : 'off'),

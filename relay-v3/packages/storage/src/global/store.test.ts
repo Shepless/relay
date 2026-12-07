@@ -65,8 +65,8 @@ test('the global store reads back what it writes in every table, finding single 
       const store = storeAt(counted, clock);
       expect(store.projects.list().map((project) => project.id)).toEqual(['p1', 'p2']);
       expect(store.agents.list()).toEqual([{ name: 'Coder', role: 'coder', readOnly: true, custom: true }]);
-      expect(store.usageLimits.list()).toEqual([
-        { id: 'u1', runner: 'claude', label: 'Work', signedIn: true, usage: { usedPercent: 42, resetsAt: 5_000 } },
+      expect(store.usageLimits.list()).toMatchObject([
+        { id: 'u1', providerKey: 'claude', label: 'Work', auth: { signedIn: true }, quotaWindows: [{ usedPercent: 42, resetsAt: 5_000 }] },
       ]);
       expect(store.pushSubscriptions.list()).toEqual([{ endpoint: 'https://push/a', p256dh: 'k2', auth: 'a2' }]);
       expect(store.settings.get()).toMatchObject({

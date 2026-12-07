@@ -73,6 +73,8 @@ export const serverToEngine = discriminated(
   object({ type: literal('lifecycle.shutdown') }),
   object({ type: literal('snapshot.config'), config: RPC_CATALOG['global.settings.get'].output }),
   object({ type: literal('snapshot.quota'), quota: RPC_CATALOG['global.subscriptions.list'].output }),
+  /** Wakes work held on usage for `subscriptionId` (or for every subscription) at once: the owner chose to carry on. */
+  object({ type: literal('quota.carryOn'), subscriptionId: optional(name) }),
   /** The project's effective workflows (its overrides over the host's), with the host's model catalog for preflight. */
   object({ type: literal('snapshot.workflows'), workflows: array(workflowSchema), catalog: array(modelAvailability) }),
   object({ type: literal('snapshot.agents'), agents: array(object({ name, ...agentBehavior })) }),

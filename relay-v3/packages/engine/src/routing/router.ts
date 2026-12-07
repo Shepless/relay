@@ -3,11 +3,12 @@
 // usable slot of its own ordered `StepSlotConfig[]`, as `snapshot.workflows` carries it, and holds with a typed reason
 // when none is usable. Nothing here substitutes a model the owner did not list.
 import {
+  effectiveUsagePercent,
   withoutRepeatedSlots,
-  type RpcOutput,
   type RunnerKind,
   type ServerToEngine,
   type StepSlotConfig,
+  type Subscription,
   type Workflow,
   type WorkflowStep,
 } from '@relay-v3/contract';
@@ -15,9 +16,6 @@ import type { Hold, HoldReason } from '../pipeline/fsm';
 
 /** A model as the host's catalog has it, from `snapshot.workflows`. */
 type CatalogEntry = Extract<ServerToEngine, { type: 'snapshot.workflows' }>['catalog'][number];
-/** A runner subscription and its usage, from `snapshot.quota`. */
-type Subscription = RpcOutput<'global.subscriptions.list'>['subscriptions'][number];
-
 /** What the router knows about the host: its model catalog, its subscriptions and the spill watermark. */
 export interface Availability {
   readonly catalog: readonly CatalogEntry[];
@@ -45,18 +43,24 @@ export const sameRoute = (a: StepSlotConfig, b: StepSlotConfig): boolean => with
 function standingOf(route: StepSlotConfig, availability: Availability): Standing {
   const entry = availability.catalog.find((model) => model.runner === route.runner && model.model === route.model);
   if (entry && !entry.available) return { usable: false, blocker: 'unavailable' };
-  const signedIn = availability.subscriptions.filter((sub) => sub.runner === route.runner && sub.signedIn);
+  const signedIn = availability.subscriptions.filter((sub) => sub.providerKey === route.runner && sub.auth.signedIn);
   if (signedIn.length === 0) return { usable: false, blocker: 'signed_out' };
   if (!entry) return { usable: false, blocker: 'unconfigured' };
-  const usedPercent = Math.min(...signedIn.map((sub) => sub.usage?.usedPercent ?? 0));
+  const usedPercent = Math.min(...signedIn.map((sub) => usedFor(sub, route.model)));
   return usedPercent >= FULL ? { usable: false, blocker: 'over_quota' } : { usable: true, usedPercent };
 }
+
+/**
+ * How full `sub` is for `model`: its fullest window that limits the model, 0 when none does. Until the router is told
+ * the time (M6/06d), a window past its reset still counts as full.
+ */
+const usedFor = (sub: Subscription, model: string): number => effectiveUsagePercent(sub.quotaWindows, 0, model) ?? 0;
 
 /** The earliest time one of `runners`' signed-in subscriptions resets, or null when none says. */
 function earliestReset(runners: readonly RunnerKind[], subscriptions: readonly Subscription[]): number | null {
   const resets = subscriptions
-    .filter((sub) => sub.signedIn && runners.includes(sub.runner))
-    .flatMap((sub) => (sub.usage?.resetsAt == null ? [] : [sub.usage.resetsAt]));
+    .filter((sub) => sub.auth.signedIn && runners.includes(sub.providerKey))
+    .flatMap((sub) => sub.quotaWindows.flatMap((window) => (window.resetsAt === null ? [] : [window.resetsAt])));
   return resets.length === 0 ? null : Math.min(...resets);
 }
 
@@ -79,18 +83,18 @@ export type StepRoute =
   | { readonly kind: 'dispatch'; readonly route: StepSlotConfig; readonly spilled: boolean }
   | { readonly kind: 'hold'; readonly hold: Hold };
 
-/** A model family, from the words in a model's name, else from the runner's own makers. */
-type Family = 'anthropic' | 'google' | 'openai';
+/** A model family, from the words in a model's name, else from the runner's own makers, else the runner itself. */
+type Family = string;
 
 const FAMILY_WORDS: readonly (readonly [Family, RegExp])[] = [
   ['anthropic', /claude|opus|sonnet|haiku|fable/i],
   ['google', /gemini/i],
   ['openai', /gpt|codex|\bo[134]\b|\bo[134]-/i],
 ];
-const RUNNER_FAMILY: Readonly<Record<RunnerKind, Family>> = { claude: 'anthropic', agy: 'google', codex: 'openai' };
+const RUNNER_FAMILY: Readonly<Partial<Record<RunnerKind, Family>>> = { claude: 'anthropic', agy: 'google', codex: 'openai' };
 
 function familyOf(route: StepSlotConfig): Family {
-  return FAMILY_WORDS.find(([, words]) => words.test(route.model))?.[0] ?? RUNNER_FAMILY[route.runner];
+  return FAMILY_WORDS.find(([, words]) => words.test(route.model))?.[0] ?? (Object.hasOwn(RUNNER_FAMILY, route.runner) ? RUNNER_FAMILY[route.runner] : undefined) ?? route.runner;
 }
 
 type Candidate = { readonly slot: StepSlotConfig; readonly usedPercent: number };

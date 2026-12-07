@@ -1,5 +1,6 @@
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, string } from '../schema';
 import { agentBehavior, count, done, name, none, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
+import { launchConfigSchema, registryAgentSchema, subscriptionPresetSchema, subscriptionSchema } from './subscriptions';
 
 const notify = optional(boolean());
 
@@ -34,14 +35,6 @@ const addingAction = oneOf(['run-ok', 'run-save', 'test-save', 'plan-in', 'plan-
 const addingText = optional(string());
 
 const progress = nullable(object({ projectId: name, step: string(), error: nullable(string()) }));
-
-const subscription = object({
-  id: name,
-  runner,
-  label: string(),
-  signedIn: boolean(),
-  usage: nullable(object({ usedPercent: number({ min: 0 }), resetsAt: nullable(timestamp) })),
-});
 
 /** Where a workflow is defined: `global` for the host's own, `project` for one project's override of it. */
 const scope = { projectId: optional(name) };
@@ -125,19 +118,34 @@ export const GLOBAL_PROCEDURES = {
   'global.server.act': procedure(object({ action: oneOf(['backup', 'dockerPrune', 'restart', 'update']) }), done),
   'global.settings.get': procedure(none, object({ settings })),
   'global.settings.set': procedure(object({ changes: settings }), done),
-  'global.subscriptions.list': procedure(none, object({ subscriptions: array(subscription) })),
+  'global.subscriptions.list': procedure(none, object({ subscriptions: array(subscriptionSchema) })),
+  /** The built-in presets and the ACP Registry's agents (cached; `refresh` fetches it again) a subscription can be added from. */
+  'global.subscriptions.registry': procedure(
+    object({ refresh: optional(boolean()) }),
+    object({ presets: array(subscriptionPresetSchema), registry: array(registryAgentSchema), fetchedAt: nullable(timestamp) }),
+  ),
+  /** Changes a subscription; what changes reaches screens through the `subscriptions` view and engines through `snapshot.quota`. */
   'global.subscriptions.change': procedure(
     discriminated(
       'op',
-      object({ op: literal('add'), runner, label: string() }),
-      object({ op: literal('edit'), id: name, label: string() }),
+      object({ op: literal('add'), id: optional(runner), label: name, providerKey: runner, launch: optional(launchConfigSchema) }),
+      object({ op: literal('edit'), id: name, label: optional(name), providerKey: optional(runner), launch: optional(launchConfigSchema) }),
       object({ op: literal('remove'), id: name }),
-      object({ op: literal('update'), id: name }),
-      object({ op: literal('signIn'), id: name }),
-      object({ op: literal('carryOn'), id: name }),
-      object({ op: literal('refreshUsage') }),
+      object({ op: literal('refreshUsage'), id: optional(name), force: optional(boolean()) }),
+      object({ op: literal('checkUpdates'), id: optional(name) }),
+      object({ op: literal('update'), id: name, targetVersion: optional(name) }),
+      object({ op: literal('carryOn'), id: optional(name) }),
     ),
     done,
   ),
-  'global.subscriptions.probe': procedure(object({ id: name }), object({ models: array(name) })),
+  /** Asks one subscription's tool (or every one's, with no `id`) what it offers now; `models` are the model ids found. */
+  'global.subscriptions.probe': procedure(
+    object({ id: optional(name), force: optional(boolean()) }),
+    object({ models: array(name), subscriptions: array(subscriptionSchema) }),
+  ),
+  /** Signs in over ACP when the tool can, else answers the terminal command that signs it in. */
+  'global.subscriptions.signIn': procedure(
+    object({ id: name, methodId: optional(name) }),
+    object({ status: oneOf(['signed_in', 'command_required', 'failed']), command: nullable(string()), message: string() }),
+  ),
 } as const;

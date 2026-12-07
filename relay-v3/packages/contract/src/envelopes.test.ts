@@ -100,7 +100,9 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
     { type: 'lifecycle.drain', reason: 'idle' },
     { type: 'lifecycle.shutdown' },
     { type: 'snapshot.config', config: { settings: { notify: true, leadDefault: { runner: 'claude', model: 'opus', effort: 'high' }, spillWatermarkPercent: 80 } } },
-    { type: 'snapshot.quota', quota: { subscriptions: [{ id: 'a', runner: 'codex', label: 'Work', signedIn: true, usage: null }] } },
+    { type: 'snapshot.quota', quota: { subscriptions: [] } },
+    { type: 'quota.carryOn', subscriptionId: 'claude-work' },
+    { type: 'quota.carryOn' },
     { type: 'snapshot.workflows', workflows: [{ ...feature, id: 'w1' }], catalog: [{ runner: 'agy', model: 'gemini', available: false }] },
     { type: 'snapshot.agents', agents: [{ name: 'Coder', role: 'coder', instructions: 'Build it.', readOnly: false, tools: ['ask'], knowledgePacks: [] }] },
     { type: 'lease.grant', requestId: 'r1', leaseId: 'l1' },
@@ -147,7 +149,7 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
     [{ type: 'lease.renew', requestId: 'r2', kind: 'agent' }, '$.leaseId'],
     [{ type: 'preview.command', callId: 5, command: { tool: 'control', input: { action: 'explode' } } }, '$.command.input.action'],
     [{ type: 'preview.command', command: { tool: 'status', input: {} } }, '$.callId'],
-    [{ type: 'sync.models', models: [{ runner: 'gpt', model: 'x', available: true }] }, '$.models[0].runner'],
+    [{ type: 'sync.models', models: [{ runner: 'Bad Runner!', model: 'x', available: true }] }, '$.models[0].runner'],
   ]);
 
   // What a tab is sent: the relayed answers, patches and deltas, and the server's own `sub.error`, and nothing engine-only.

@@ -5,10 +5,10 @@ import type { RunnerDialect } from '@relay-v3/contract';
 import { option, reported } from './usage';
 
 export const agy: RunnerDialect = {
-  runner: 'agy',
+  providerKey: 'agy',
   telemetryQuality: 'partial',
   preservesCache: false,
-  modelConfig: ({ model, effort }) => [{ configId: 'model', value: model }, ...option('thought_level', effort)],
+  extraConfig: ({ model, effort }) => [{ configId: 'model', value: model }, ...option('thought_level', effort)],
   normalizeUsage: (raw) => ({
     inputTokens: reported(raw, 'inputTokens') ?? 0,
     outputTokens: reported(raw, 'outputTokens') ?? 0,

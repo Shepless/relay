@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { SessionId } from '@relay-v3/contract';
+import { DEFAULT_VERSION, EMPTY_CAPABILITIES, type SessionId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -209,7 +209,11 @@ test('a dropped connection keeps the open chat and its feed, resumes its stream 
   act(() => screen.root.unmount());
 });
 
-const signedIn = (id: string, runner: string, label: string, usedPercent: number, resetsAt: number | null = null) => ({ id, runner, label, signedIn: true, usage: { usedPercent, resetsAt } });
+const signedIn = (id: string, runner: string, label: string, usedPercent: number, resetsAt: number | null = null) => ({
+  id, label, providerKey: runner, launch: { command: runner, args: [], env: {} }, status: 'ready', lastError: null, lastProbedAt: null,
+  auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] }, capabilities: EMPTY_CAPABILITIES, options: [], models: [],
+  version: DEFAULT_VERSION, quotaWindows: [{ id: `${id}/usage`, label, scope: null, usedPercent, resetsAt, status: null, polledAt: 0 }],
+});
 const sendSubscriptions = (screen: ReturnType<typeof renderLeadChat>, subscriptions: object[]) =>
   screen.say({ type: 'view.patch', subId: screen.subOf('subscriptions'), rev: 1, view: { name: 'subscriptions', value: { subscriptions } } });
 const probesSent = (screen: ReturnType<typeof renderLeadChat>) => screen.sent.filter((message) => message.call?.name === 'global.subscriptions.probe');
@@ -232,9 +236,9 @@ test("the picker groups each runner's models under its runner's name with the hi
   openPicker();
   const probes = probesSent(screen);
   expect(probes.map((probe) => probe.call?.input)).toEqual([{ id: 's1' }, { id: 's2' }, { id: 's5' }]);
-  await screen.answerCall(probes[0], { models: ['opus', 'sonnet'] });
-  await screen.answerCall(probes[1], { models: ['gpt-5.5'] });
-  await screen.answerCall(probes[2], { models: ['gemini-3-pro'] });
+  await screen.answerCall(probes[0], { subscriptions: [], models: ['opus', 'sonnet'] });
+  await screen.answerCall(probes[1], { subscriptions: [], models: ['gpt-5.5'] });
+  await screen.answerCall(probes[2], { subscriptions: [], models: ['gemini-3-pro'] });
   const meters = Array.from(document.querySelectorAll('[role="meter"]')).map((meter) => [meter.getAttribute('aria-label'), meter.getAttribute('aria-valuenow')]);
   expect(meters).toEqual([['Claude Code quota used', '35'], ['Codex quota used', '90'], ['Antigravity quota used', '5']]);
   const menu = document.querySelector('[role="menu"]')?.textContent ?? '';
@@ -262,7 +266,7 @@ test("a new chat reads models before the picker opens, retries a failed one when
   const [claude, codex] = probesSent(screen);
   expect([claude?.call?.input, codex?.call?.input]).toEqual([{ id: 's1' }, { id: 's2' }]);
   await act(async () => void screen.say({ type: 'rpc.error', callId: claude?.callId, error: { code: 'failed', message: 'probe failed' } }));
-  await screen.answerCall(codex, { models: ['gpt-5.5'] });
+  await screen.answerCall(codex, { subscriptions: [], models: ['gpt-5.5'] });
   expect(button('Model and effort').textContent).toContain('gpt-5.5');
 
   await screen.answer('global.settings.get', { settings: { leadDefault: { runner: 'claude', model: 'opus', effort: 'high' } } });
@@ -290,7 +294,7 @@ test('an opened empty chat with no model, its settings unreadable, starts on the
   const settings = screen.callOf('global.settings.get');
   await act(async () => void screen.say({ type: 'rpc.error', callId: settings?.callId, error: { code: 'failed', message: 'unreadable' } }));
   sendSubscriptions(screen, [signedIn('s2', 'codex', 'ChatGPT Pro', 20)]);
-  await screen.answerCall(probesSent(screen)[0], { models: ['gpt-5.5'] });
+  await screen.answerCall(probesSent(screen)[0], { subscriptions: [], models: ['gpt-5.5'] });
   expect(button('Model and effort').textContent).toContain('gpt-5.5');
   expect(statusText()).toBeNull();
 

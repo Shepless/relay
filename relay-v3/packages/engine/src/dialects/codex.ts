@@ -4,10 +4,10 @@ import type { RunnerDialect } from '@relay-v3/contract';
 import { option, reported } from './usage';
 
 export const codex: RunnerDialect = {
-  runner: 'codex',
+  providerKey: 'codex',
   telemetryQuality: 'partial',
   preservesCache: true,
-  modelConfig: ({ model, effort }) => [{ configId: 'model', value: model }, ...option('reasoning_effort', effort)],
+  extraConfig: ({ model, effort }) => [{ configId: 'model', value: model }, ...option('reasoning_effort', effort)],
   normalizeUsage: (raw) => ({
     inputTokens: reported(raw, 'input_tokens') ?? 0,
     outputTokens: reported(raw, 'output_tokens') ?? 0,

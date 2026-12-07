@@ -27,7 +27,7 @@ test('the quota poller asks each provider once however many engines run, and pus
 
   expect(usage).toHaveBeenCalledTimes(2);
   expect(sentTypes(engines)).toEqual([['p-a', 'snapshot.quota'], ['p-b', 'snapshot.quota']]);
-  expect(store.usageLimits.list().map((s) => s.usage)).toEqual([{ usedPercent: 42, resetsAt: 9_000 }, { usedPercent: 42, resetsAt: 9_000 }]);
+  expect(store.usageLimits.list().map((s) => s.quotaWindows)).toMatchObject([[{ usedPercent: 42, resetsAt: 9_000 }], [{ usedPercent: 42, resetsAt: 9_000 }]]);
 });
 
 test('a poll rebuilds the model catalog with no probe, so it survives a restart, and pushes it to active engines', async () => {
@@ -52,17 +52,18 @@ test("a runner's tool is probed once however many ask at once; a recent non-empt
   store.usageLimits.save({ id: 's-work', runner: 'claude', label: 'Work' });
   store.usageLimits.save({ id: 's-home', runner: 'claude', label: 'Home' });
 
+  const probe = (id: string): Promise<string[]> => quota.probe([store.usageLimits.get(id)!]);
   const polled = quota.poll();
-  const probed = Promise.all([quota.probe('s-work'), quota.probe('s-home')]);
+  const probed = Promise.all([probe('s-work'), probe('s-home')]);
   release(['claude-opus']);
   await polled;
   expect(await probed).toEqual([['claude-opus'], ['claude-opus']]);
-  expect(await quota.probe('s-home')).toEqual(['claude-opus']);
+  expect(await probe('s-home')).toEqual(['claude-opus']);
   expect(models).toHaveBeenCalledTimes(1);
 
   clock = 5 * 60_000; // past MODELS_FRESH_MS: the tool is asked again, and an empty answer is not reused
-  expect(await quota.probe('s-home')).toEqual([]);
-  expect(await quota.probe('s-home')).toEqual(['claude-sonnet']);
+  expect(await probe('s-home')).toEqual([]);
+  expect(await probe('s-home')).toEqual(['claude-sonnet']);
   expect(models).toHaveBeenCalledTimes(3);
 });
 
@@ -74,15 +75,18 @@ test('agent and subscription changes push snapshot.agents and snapshot.quota to 
   const { engines, rpc } = plane(['p-a']);
 
   await rpc['global.agents.change']({ op: 'save', name: 'Scout', instructions: 'Look around.' });
-  await rpc['global.subscriptions.change']({ op: 'add', runner: 'claude', label: 'Claude' });
+  await rpc['global.subscriptions.change']({ op: 'add', providerKey: 'claude', label: 'Claude' });
   await expect(rpc['global.agents.change']({ op: 'reset', name: 'Scout' })).rejects.toThrow('cannot be reset');
 
   expect(engines.sent.map(([projectId, message]) => [projectId, serverToEngine.parse(message)])).toEqual([
     ['p-a', { type: 'snapshot.agents', agents: [{ name: 'Scout', role: 'Scout', instructions: 'Look around.', readOnly: false, tools: [], knowledgePacks: [] }] }],
-    ['p-a', { type: 'snapshot.quota', quota: { subscriptions: [expect.objectContaining({ runner: 'claude', label: 'Claude' })] } }],
+    ['p-a', { type: 'snapshot.quota', quota: { subscriptions: [expect.objectContaining({ providerKey: 'claude', label: 'Claude' })] } }],
   ]);
   // a refused reset leaves the agent as it was
   await expect(rpc['global.agents.read']({ name: 'Scout' })).resolves.toMatchObject({ instructions: 'Look around.' });
+  // an add never overwrites a subscription that already has its id
+  await rpc['global.subscriptions.change']({ op: 'add', id: 'work', providerKey: 'claude', label: 'Work' });
+  await expect(rpc['global.subscriptions.change']({ op: 'add', id: 'work', providerKey: 'codex', label: 'Other' })).rejects.toThrow('already exists');
 });
 
 test('the first successful probe fills every empty built-in model step, never one the owner filled', async () => {
@@ -90,11 +94,11 @@ test('the first successful probe fills every empty built-in model step, never on
   store.workflows.seedDefaults();
   const research = store.workflows.list().find(({ workflow }) => workflow.slug === 'research')!.workflow;
   store.workflows.save({ ...research, steps: research.steps.map((step) => ({ ...step, models: [{ runner: 'codex', model: 'gpt-x' }] })) });
-  await rpc['global.subscriptions.change']({ op: 'add', runner: 'claude', label: 'Claude' });
+  await rpc['global.subscriptions.change']({ op: 'add', providerKey: 'claude', label: 'Claude' });
   const id = store.usageLimits.list()[0]!.id;
   engines.sent.length = 0;
 
-  expect(await rpc['global.subscriptions.probe']({ id })).toEqual({ models: ['claude-opus', 'claude-sonnet'] });
+  expect(await rpc['global.subscriptions.probe']({ id })).toMatchObject({ models: ['claude-opus', 'claude-sonnet'], subscriptions: [{ id }] });
 
   const steps = Object.fromEntries(store.workflows.list().map(({ workflow }) => [workflow.slug, workflow.steps]));
   expect(steps['feature']!.find((step) => step.step_name === 'build')!.models).toEqual([{ runner: 'claude', model: 'claude-opus' }]);

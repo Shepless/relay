@@ -1,8 +1,7 @@
 // The two small rules every dialect shares: reading a token count out of a runner's raw usage payload, and writing an
 // ACP config value only when the choice names one.
+import type { AcpConfigValue } from '@relay-v3/contract';
 
-/** One ACP `session/set_config_option` value, as `RunnerDialect.modelConfig` returns them. */
-type AcpConfigValue = { readonly configId: string; readonly value: string };
 
 /**
  * The count `key` in `raw`, or null when the runner did not report it (a missing field, a non-object payload, or a

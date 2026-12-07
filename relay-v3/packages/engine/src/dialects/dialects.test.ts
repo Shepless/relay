@@ -1,15 +1,15 @@
 import { expect, test } from 'vitest';
 import { dialectFor } from '../index';
 
-test('each dialect maps model, effort and speed to its own ACP options, leaving out what it has no option for', () => {
+test('each dialect maps model, effort and speed to its own ACP option values, leaving out what it has no option for', () => {
   const choice = { model: 'm', effort: 'high', speed: 'fast' } as const;
-  expect(dialectFor('claude').modelConfig(choice)).toEqual([
+  expect(dialectFor('claude').extraConfig?.(choice, [])).toEqual([
     { configId: 'model', value: 'm' }, { configId: 'effort', value: 'high' }, { configId: 'fast_mode', value: 'on' },
   ]);
-  expect(dialectFor('claude').modelConfig({ model: 'm', speed: 'standard' })).toEqual([{ configId: 'model', value: 'm' }, { configId: 'fast_mode', value: 'off' }]);
-  expect(dialectFor('codex').modelConfig(choice)).toEqual([{ configId: 'model', value: 'm' }, { configId: 'reasoning_effort', value: 'high' }]);
-  expect(dialectFor('agy').modelConfig(choice)).toEqual([{ configId: 'model', value: 'm' }, { configId: 'thought_level', value: 'high' }]);
-  expect(dialectFor('agy').modelConfig({ model: 'm' })).toEqual([{ configId: 'model', value: 'm' }]);
+  expect(dialectFor('claude').extraConfig?.({ model: 'm', speed: 'standard' }, [])).toEqual([{ configId: 'model', value: 'm' }, { configId: 'fast_mode', value: 'off' }]);
+  expect(dialectFor('codex').extraConfig?.(choice, [])).toEqual([{ configId: 'model', value: 'm' }, { configId: 'reasoning_effort', value: 'high' }]);
+  expect(dialectFor('agy').extraConfig?.(choice, [])).toEqual([{ configId: 'model', value: 'm' }, { configId: 'thought_level', value: 'high' }]);
+  expect(dialectFor('agy').extraConfig?.({ model: 'm' }, [])).toEqual([{ configId: 'model', value: 'm' }]);
 });
 
 test('usage normalizes to one shape: full runners report every count, partial ones leave unreported cache counts null', () => {

@@ -1,5 +1,5 @@
 // Test-only: never imported by a program.
-import { DEFAULT_WORKFLOW_TEMPLATES, type RunnerKind, type StepSlotConfig, type WorkflowStep } from '@relay-v3/contract';
+import { DEFAULT_VERSION, DEFAULT_WORKFLOW_TEMPLATES, EMPTY_CAPABILITIES, type RunnerKind, type StepSlotConfig, type Subscription, type WorkflowStep } from '@relay-v3/contract';
 import type { Availability } from '../index';
 
 export const OPUS: StepSlotConfig = { runner: 'claude', model: 'opus', effort: 'high' };
@@ -14,6 +14,16 @@ export function step(name: string, models: readonly StepSlotConfig[]): WorkflowS
   const found = DEFAULT_WORKFLOW_TEMPLATES.feature.steps.find((s) => s.step_name === name);
   if (!found) throw new Error(`no feature step ${name}`);
   return { ...found, models };
+}
+
+/** A signed-in `runner` subscription with one window `usedPercent` full, resetting at 5 000 when it is full. */
+function subscription(runner: RunnerKind, usedPercent: number): Subscription {
+  const window = { id: `${runner}/5h`, label: '5-hour limit', scope: null, usedPercent, resetsAt: usedPercent === 100 ? 5_000 : null, status: null, polledAt: 0 };
+  return {
+    id: runner, label: runner, providerKey: runner, launch: { command: runner, args: [], env: {} }, status: 'ready', lastError: null, lastProbedAt: null,
+    auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] },
+    capabilities: EMPTY_CAPABILITIES, options: [], models: [], version: DEFAULT_VERSION, quotaWindows: [window],
+  };
 }
 
 /**
@@ -31,8 +41,6 @@ export function host(
       ...slots.map((slot) => ({ runner: slot.runner, model: slot.model, available: true })),
       ...retired.map((slot) => ({ runner: slot.runner, model: slot.model, available: false })),
     ],
-    subscriptions: runners.map((runner) => ({
-      id: `sub-${runner}`, runner, label: runner, signedIn: true, usage: { usedPercent: used[runner] ?? 0, resetsAt: used[runner] === 100 ? 5_000 : null },
-    })),
+    subscriptions: runners.map((runner) => subscription(runner, used[runner] ?? 0)),
   };
 }

@@ -1,21 +1,22 @@
-import type { RpcOutput, RunnerKind, StepSlotConfig } from '@relay-v3/contract';
+import type { RunnerKind, StepSlotConfig, Subscription } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { pushQuota, pushWorkflows, type ActiveEngines, type Catalog } from './engines';
 
-type Subscription = RpcOutput<'global.subscriptions.list'>['subscriptions'][number];
+/** One usage reading, as the store records it. */
+type Usage = Parameters<GlobalStore['usageLimits']['recordUsage']>[2];
 
 /** How long a runner's probed models are served to `probe()` before its tool is asked again. */
 const MODELS_FRESH_MS = 5 * 60_000;
 
 /** What a runner's provider tells about one subscription: its usage now, and the models it may run. */
 export interface QuotaSource {
-  usage(subscription: Subscription): Promise<{ signedIn: boolean; usage: Subscription['usage'] }>;
+  usage(subscription: Subscription): Promise<{ signedIn: boolean; usage: Usage }>;
   models(subscription: Subscription): Promise<string[]>;
 }
 
 /** The subscription `id`; throws when there is none. */
 export function subscriptionOf(store: GlobalStore, id: string): Subscription {
-  const subscription = store.usageLimits.list().find((candidate) => candidate.id === id);
+  const subscription = store.usageLimits.get(id);
   if (!subscription) throw new Error(`No subscription ${id}`);
   return subscription;
 }
@@ -48,14 +49,23 @@ export class QuotaPoller {
     return this.polling;
   }
 
-  /** The subscription's runner's models: a recent non-empty probe's, else asked of its provider at once. */
-  async probe(subscriptionId: string): Promise<string[]> {
-    const subscription = subscriptionOf(this.store, subscriptionId);
-    const recent = this.probed.get(subscription.runner);
-    if (recent && recent.models.length > 0 && this.now() - recent.at < MODELS_FRESH_MS) return recent.models;
-    const models = await this.modelsOf(subscription);
-    pushWorkflows(this.store, this.engines, this.catalog());
-    return models;
+  /**
+   * The models of `subscriptions`' runners, each runner asked once: a recent non-empty probe's, else asked of its
+   * provider at once. Active engines get the updated workflows once, however many runners were asked.
+   */
+  async probe(subscriptions: readonly Subscription[]): Promise<string[]> {
+    const perRunner = [...new Map(subscriptions.map((subscription) => [subscription.providerKey, subscription])).values()];
+    let asked = false;
+    const models = await Promise.all(
+      perRunner.map((subscription) => {
+        const recent = this.probed.get(subscription.providerKey);
+        if (recent && recent.models.length > 0 && this.now() - recent.at < MODELS_FRESH_MS) return recent.models;
+        asked = true;
+        return this.modelsOf(subscription);
+      }),
+    );
+    if (asked) pushWorkflows(this.store, this.engines, this.catalog());
+    return [...new Set(models.flat())];
   }
 
   /** Every model a probe has found, and whether the latest probe of its runner still lists it. */
@@ -67,7 +77,7 @@ export class QuotaPoller {
     const subscriptions = this.store.usageLimits.list();
     const before = JSON.stringify(this.catalog());
     // one subscription stands for its runner: the models are the tool's, not the subscription's
-    const perRunner = [...new Map(subscriptions.map((subscription) => [subscription.runner, subscription])).values()];
+    const perRunner = [...new Map(subscriptions.map((subscription) => [subscription.providerKey, subscription])).values()];
     const [usages, models] = await Promise.all([
       Promise.allSettled(subscriptions.map((subscription) => this.source.usage(subscription))),
       Promise.allSettled(perRunner.map((subscription) => this.modelsOf(subscription))),
@@ -86,7 +96,7 @@ export class QuotaPoller {
 
   /** Asks `subscription`'s provider its runner's models, joining a probe of that runner already under way. */
   private modelsOf(subscription: Subscription): Promise<string[]> {
-    const { runner } = subscription;
+    const runner = subscription.providerKey;
     let pending = this.probing.get(runner);
     if (!pending) {
       pending = this.source
@@ -103,7 +113,7 @@ export class QuotaPoller {
   }
 
   /** Records what `runner` runs now; the first model it reports seeds every empty built-in step. */
-  private found(runner: Subscription['runner'], models: readonly string[]): void {
+  private found(runner: RunnerKind, models: readonly string[]): void {
     for (const entry of this.known.values()) if (entry.runner === runner) this.known.set(`${runner}/${entry.model}`, { ...entry, available: false });
     for (const model of models) this.known.set(`${runner}/${model}`, { runner, model, available: true });
     if (models[0] !== undefined) seedEmptySlots(this.store, { runner, model: models[0] });

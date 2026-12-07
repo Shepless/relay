@@ -3,7 +3,7 @@ import { HOLD_KINDS, LIFECYCLE_STATES } from '../lifecycle';
 import {
   EFFORTS,
   FAILURE_POLICIES,
-  RUNNERS,
+  isValidRunnerId,
   SLICE_KINDS,
   SPEEDS,
   STEP_TYPES,
@@ -51,8 +51,8 @@ export const none = shared(object({}));
 /** An action that succeeded and has nothing to report beyond that. */
 export const done = shared(object({ ok: literal(true) }));
 
-/** The AI tools a chat, subscription or workflow step runs on. */
-export const runner = oneOf(RUNNERS);
+/** The subscription a chat or workflow step runs on: a built-in runner or any valid custom slug. */
+export const runner = branded('runner id', isValidRunnerId);
 export const effort = oneOf(EFFORTS);
 export const speed = oneOf(SPEEDS);
 export const workflowKind = oneOf(WORKFLOW_KINDS);

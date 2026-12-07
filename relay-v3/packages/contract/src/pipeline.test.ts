@@ -37,12 +37,12 @@ test('the four review verdicts are stated once, and repeated model slots are tol
 test('a step is refused when routed the wrong way, with bad models or with bad limits', () => {
   const agent: WorkflowStep = {
     step_name: 'investigate', step_type: 'agent', role: ' ', adapter: 'merge-queue', enabled: true,
-    models: [{ runner: 'claude', model: 'opus' }, { runner: 'claude', model: 'opus' }, { runner: 'gpt' as 'codex', model: '' }],
+    models: [{ runner: 'claude', model: 'opus' }, { runner: 'claude', model: 'opus' }, { runner: 'Bad Runner!', model: '' }],
     max_retries: -1, timeout_ms: 0, idle_timeout_ms: 1.5, token_or_cost_cap: Infinity,
   };
   const gate: WorkflowStep = { ...agent, step_name: 'gate', step_type: 'gate', role: 'reviewer', adapter: '', models: [{ runner: 'codex', model: 'x' }], max_retries: 0, timeout_ms: 1, idle_timeout_ms: null, token_or_cost_cap: 1 };
   expect(workflowProblems({ ...research, steps: [agent, gate] })).toEqual([
-    'investigate: needs a role', 'investigate: must not name an adapter', 'investigate: model 2: unknown runner gpt', 'investigate: model 2: needs a model',
+    'investigate: needs a role', 'investigate: must not name an adapter', 'investigate: model 2: invalid runner Bad Runner!', 'investigate: model 2: needs a model',
     'investigate: models must not repeat', 'investigate: max_retries must be a whole number of 0 or more', 'investigate: timeout_ms must be a whole number above 0',
     'investigate: idle_timeout_ms must be null or a whole number above 0', 'investigate: token_or_cost_cap must be a finite number above 0',
     'gate: must not name a role', 'gate: needs an adapter', 'gate: must not list models',

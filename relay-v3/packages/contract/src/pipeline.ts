@@ -1,6 +1,16 @@
-/** The AI tools a session runs on: `claude`, `agy` (Antigravity) or `codex`. */
+/** The built-in AI tools, each also the id of its built-in subscription: `claude`, `agy` (Antigravity) or `codex`. */
 export const RUNNERS = ['claude', 'agy', 'codex'] as const;
-export type RunnerKind = (typeof RUNNERS)[number];
+export type BuiltInRunner = (typeof RUNNERS)[number];
+
+/** A subscription id, which is the runner a session runs on: lowercase letters, digits, `_` or `-`, 1–64 characters. */
+const RUNNER_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+/** Any configured subscription's id: a built-in runner or a custom ACP tool such as `opencode` or `claude-work`. */
+export type RunnerKind = string;
+
+export function isValidRunnerId(value: unknown): value is RunnerKind {
+  return typeof value === 'string' && RUNNER_ID_PATTERN.test(value);
+}
 
 export const EFFORTS = ['low', 'medium', 'high'] as const;
 export const SPEEDS = ['standard', 'fast'] as const;
@@ -155,7 +165,7 @@ export function withoutRepeatedSlots(slots: readonly StepSlotConfig[]): StepSlot
 
 function slotProblems(models: readonly StepSlotConfig[]): string[] {
   const problems = models.flatMap((slot, index) => [
-    ...(includes(RUNNERS, slot.runner) ? [] : [`model ${index}: unknown runner ${slot.runner}`]),
+    ...(isValidRunnerId(slot.runner) ? [] : [`model ${index}: invalid runner ${slot.runner}`]),
     ...(slot.model.trim() === '' ? [`model ${index}: needs a model`] : []),
     ...(slot.effort === undefined || includes(EFFORTS, slot.effort) ? [] : [`model ${index}: unknown effort ${slot.effort}`]),
     ...(slot.speed === undefined || includes(SPEEDS, slot.speed) ? [] : [`model ${index}: unknown speed ${slot.speed}`]),

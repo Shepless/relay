@@ -1,4 +1,5 @@
 import type { RunnerKind, StepSlotConfig } from './pipeline';
+import type { AcpConfigOption } from './subscriptions';
 
 /** `full`: the runner reports input, output and cache tokens. `partial`: it leaves some of them out. */
 type TelemetryQuality = 'full' | 'partial';
@@ -7,10 +8,10 @@ type TelemetryQuality = 'full' | 'partial';
  * The model, effort and speed a session is asked to run with, as Relay's `ModelRouter` chose them from a step's slots.
  * An omitted effort or speed means the runner's default.
  */
-type ModelChoice = Pick<StepSlotConfig, 'model' | 'effort' | 'speed'>;
+export type ModelChoice = Pick<StepSlotConfig, 'model' | 'effort' | 'speed'>;
 
 /** One ACP `session/set_config_option` value: the runner's own option id and the value it takes. */
-interface AcpConfigValue {
+export interface AcpConfigValue {
   readonly configId: string;
   readonly value: string;
 }
@@ -32,13 +33,17 @@ interface NormalizedUsage {
  * its dialect only for these. Adding a runner adds a dialect; nothing else branches on the runner.
  */
 export interface RunnerDialect {
-  readonly runner: RunnerKind;
+  /** The provider this dialect speaks for: a built-in runner, or `acp` for any other ACP tool. */
+  readonly providerKey: RunnerKind;
   /** How complete the usage this runner reports is. */
   readonly telemetryQuality: TelemetryQuality;
   /** True when resuming a session keeps the runner's prompt cache, so a resume is cheaper than a fresh start. */
   readonly preservesCache: boolean;
-  /** The ACP `model_config` values that select `choice`; an effort or speed the runner has no option for is left out. */
-  modelConfig(choice: ModelChoice): readonly AcpConfigValue[];
+  /**
+   * Config values not covered by the standard ACP `model` and `thought_level` categories (such as Claude's
+   * `fast_mode`); `resolveAcpConfigValues` sends one only when the runner advertises that option and value.
+   */
+  extraConfig?(choice: ModelChoice, advertised: readonly AcpConfigOption[]): readonly AcpConfigValue[];
   /** The runner's raw ACP usage payload, in Relay's one shape. */
   normalizeUsage(raw: unknown): NormalizedUsage;
 }

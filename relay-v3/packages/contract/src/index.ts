@@ -1,6 +1,8 @@
 export * from './ids';
 export * from './lifecycle';
 export * from './pipeline';
+export * from './subscriptions';
+export * from './acp-options';
 export { SchemaError } from './schema';
 export { RPC_CATALOG, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
 export { HTTP_ROUTES, type HttpRoute } from './rpc/http';
@@ -8,5 +10,5 @@ export { viewPatch, viewSub, viewUnsub, type ViewPatch, type ViewSub } from './v
 export { streamDelta, streamSub, streamUnsub, type StreamDelta } from './streams';
 export { authorizeTool, LEAD_PARITY_EXCEPTIONS, TOOL_REGISTRY, type ToolSession } from './tools';
 export { engineToServer, serverToClient, serverToEngine, type EngineToServer, type ServerToClient, type ServerToEngine } from './ipc';
-export type { RunnerDialect } from './dialect';
+export type { AcpConfigValue, RunnerDialect } from './dialect';
 export type { PreviewAdapter, PreviewAdapterKind, PreviewStart, PreviewTarget } from './preview';

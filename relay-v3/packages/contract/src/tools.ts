@@ -137,7 +137,8 @@ export const TOOL_REGISTRY: Readonly<Record<string, ToolDefinition>> = {
   release_recipe_save: change(LEAD, ['release.recipe']),
   project_setup: change(LEAD, ['roadmap.setup']),
   ai_tools: change(LEAD, [
-    'global.subscriptions.list', 'global.subscriptions.change', 'global.subscriptions.probe', 'global.workflows.list', 'global.workflows.change',
+    'global.subscriptions.list', 'global.subscriptions.registry', 'global.subscriptions.change', 'global.subscriptions.probe',
+    'global.subscriptions.signIn', 'global.workflows.list', 'global.workflows.change',
   ]),
   house_rules: destroy(LEAD),
   project_remove: card(LEAD, ['global.projects.remove'], true),

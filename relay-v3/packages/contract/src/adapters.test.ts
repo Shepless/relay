@@ -5,16 +5,12 @@ import type { PreviewAdapter, RunnerDialect } from './index';
 
 const SRC = import.meta.dirname;
 
-/** A runner that reports every count, Anthropic-style, and offers effort and speed options. */
+/** A runner that reports every count, Anthropic-style, and has a non-standard speed option. */
 const fullDialect = {
-  runner: 'claude',
+  providerKey: 'claude',
   telemetryQuality: 'full',
   preservesCache: true,
-  modelConfig: ({ model, effort, speed }) => [
-    { configId: 'model', value: model },
-    ...(effort === undefined ? [] : [{ configId: 'effort', value: effort }]),
-    ...(speed === undefined ? [] : [{ configId: 'speed', value: speed }]),
-  ],
+  extraConfig: ({ speed }) => (speed === undefined ? [] : [{ configId: 'fast_mode', value: speed === 'fast' ? 'on' : 'off' }]),
   normalizeUsage: (raw) => {
     const usage = raw as Record<string, number>;
     return {
@@ -27,12 +23,11 @@ const fullDialect = {
   },
 } satisfies RunnerDialect;
 
-/** A runner that reports no cache counts and has no effort or speed option. */
+/** A runner that reports no cache counts and needs nothing beyond the standard ACP options. */
 const partialDialect = {
-  runner: 'codex',
+  providerKey: 'opencode',
   telemetryQuality: 'partial',
   preservesCache: false,
-  modelConfig: ({ model }) => [{ configId: 'model', value: model }],
   normalizeUsage: (raw) => {
     const usage = raw as Record<string, number>;
     return { inputTokens: usage.input_tokens ?? 0, outputTokens: usage.output_tokens ?? 0, cacheReadTokens: null, cacheWriteTokens: null, quality: 'partial' };
@@ -56,7 +51,7 @@ const mockPreview = {
 
 test('mock RunnerDialect and PreviewAdapter implementations satisfy the contracts, and a missing member does not', async () => {
   const dialects: readonly RunnerDialect[] = [fullDialect, partialDialect];
-  expect(dialects.map((dialect) => dialect.modelConfig({ model: 'm', effort: 'high', speed: 'fast' }).length)).toEqual([3, 1]);
+  expect(dialects.map((dialect) => dialect.extraConfig?.({ model: 'm', effort: 'high', speed: 'fast' }, []).length ?? 0)).toEqual([1, 0]);
   expect(partialDialect.normalizeUsage({ input_tokens: 5, output_tokens: 3 })).toMatchObject({ cacheReadTokens: null, quality: 'partial' });
 
   const adapter: PreviewAdapter = mockPreview;
@@ -65,14 +60,14 @@ test('mock RunnerDialect and PreviewAdapter implementations satisfy the contract
 
   // the contracts are complete: an adapter without one of their members is a compile error
   // @ts-expect-error a dialect must say whether it preserves the cache
-  const noCacheFlag: RunnerDialect = { runner: 'agy', telemetryQuality: 'full', modelConfig: () => [], normalizeUsage: fullDialect.normalizeUsage };
-  // @ts-expect-error a runner kind outside claude, agy and codex is refused
-  const unknownRunner: RunnerDialect = { ...partialDialect, runner: 'gemini' };
+  const noCacheFlag: RunnerDialect = { providerKey: 'agy', telemetryQuality: 'full', normalizeUsage: fullDialect.normalizeUsage };
+  // @ts-expect-error a dialect must normalize usage
+  const noUsage: RunnerDialect = { providerKey: 'acp', telemetryQuality: 'full', preservesCache: false };
   // @ts-expect-error a preview adapter must exec
   const noExec: PreviewAdapter = { ...mockPreview, exec: undefined };
   // @ts-expect-error a preview adapter registers only under a known kind
   const unknownKind: PreviewAdapter = { ...mockPreview, kind: 'android' };
-  expect([noCacheFlag, unknownRunner, noExec, unknownKind]).toHaveLength(4);
+  expect([noCacheFlag, noUsage, noExec, unknownKind]).toHaveLength(4);
 });
 
 test('the contract package declares no runtime dependencies and imports only its own modules', () => {
@@ -87,6 +82,6 @@ test('the contract package declares no runtime dependencies and imports only its
     .map((match) => match[2] ?? '')
     .filter((module) => !/^\.{1,2}\//.test(module))
     .map((module) => `${file}: ${module}`));
-  expect(sources).toEqual(expect.arrayContaining(['dialect.ts', 'preview.ts']));
+  expect(sources).toEqual(expect.arrayContaining(['dialect.ts', 'preview.ts', 'subscriptions.ts', 'acp-options.ts']));
   expect(foreign).toEqual([]);
 });

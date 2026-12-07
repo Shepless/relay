@@ -213,7 +213,7 @@ export class AcpSession {
   private async configure(initial: ReadonlySet<string> | null): Promise<void> {
     const { route, dialect } = this.options;
     let offered = initial;
-    for (const { configId, value } of dialect.modelConfig(route)) {
+    for (const { configId, value } of dialect.extraConfig?.(route, []) ?? []) {
       if (offered && !offered.has(configId)) {
         if (configId === 'model') throw new Error(`${route.runner} offers no model option to set ${route.model} with`);
         continue; // an optional setting (effort, speed) this runner does not offer: it runs on its own default
