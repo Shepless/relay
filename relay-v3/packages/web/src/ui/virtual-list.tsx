@@ -95,15 +95,15 @@ export function VirtualList<T>({ items, estimateSize, getKey, renderItem, classN
     lastTop.current = top;
   };
   return (
-    <div ref={scroller} role="list" aria-label={label} onScroll={followEnd ? onScroll : undefined} className={cn('relative overflow-y-auto contain-strict', className)}>
-      <div className="relative w-full" style={{ height: totalSize }}>
+    <div ref={scroller} role="list" aria-label={label} onScroll={followEnd ? onScroll : undefined} className={cn('relative overflow-x-hidden overflow-y-auto contain-strict', className)}>
+      <div className="relative w-full min-w-0" style={{ height: totalSize }}>
         {virtualizer.getVirtualItems().map((row) => (
           <div
             key={row.key}
             role="listitem"
             data-index={row.index}
             ref={virtualizer.measureElement}
-            className="absolute top-0 left-0 w-full"
+            className="absolute top-0 left-0 w-full min-w-0"
             style={{ transform: `translateY(${row.start}px)` }}
           >
             {renderItem(items[row.index] as T)}

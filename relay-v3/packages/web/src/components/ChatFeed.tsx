@@ -125,7 +125,7 @@ export function ChatFeed({ items, turns, running, openNeeds, actions, turnAction
         estimateSize={160}
         getKey={(exchange) => exchange.key}
         renderItem={(exchange) => (
-          <div className="mx-auto w-full max-w-3xl px-4 py-4 md:px-6">
+          <div className="mx-auto w-full max-w-3xl min-w-0 px-4 py-4 md:px-6">
             <ExchangeView
               exchange={exchange}
               turns={turns}
@@ -300,7 +300,7 @@ const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers,
   // the message is edited when its turn was, or the retry of it that ran last
   const edited = [prompt?.turnId ?? null, ...replies.map((reply) => reply.turn)].some((turn) => turn !== null && turns.get(turn)?.replacedKind === 'edited');
   return (
-    <article className="flex flex-col gap-4">
+    <article className="flex min-w-0 flex-col gap-4">
       {prompt !== null && (
         <Prompt
           text={prompt.text}
@@ -343,7 +343,7 @@ interface ReplyViewProps {
 /** Lead's reply under its header, then, once finished, Copy (and Retry, on the newest) and its footer. */
 function ReplyView({ replaced, live, meta, entries, entryView, onRetry }: ReplyViewProps) {
   return (
-    <div className={cn('flex flex-col gap-2.5', replaced !== null && 'opacity-75')}>
+    <div className={cn('flex min-w-0 flex-col gap-2.5', replaced !== null && 'opacity-75')}>
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
         <span className="flex size-5 items-center justify-center rounded-md bg-primary/15 text-primary">
           <Sparkles className="size-3" />
@@ -364,7 +364,7 @@ function ReplyTools({ entries, onRetry }: { readonly entries: readonly ExchangeE
   const markdown = entries.flatMap((entry) => (entry.type === 'answer' ? [entry.item.text] : [])).join('\n\n');
   if (markdown === '' && onRetry === null) return null;
   return (
-    <div className="flex items-center gap-1 text-xs text-muted-foreground">
+    <div className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
       {markdown !== '' && <CopyButton text={markdown} label="Copy reply" />}
       {onRetry !== null && <QuietAction label="Retry" icon={<RotateCcw />} onClick={onRetry} />}
     </div>
@@ -373,7 +373,7 @@ function ReplyTools({ entries, onRetry }: { readonly entries: readonly ExchangeE
 
 function QuietAction({ label, icon, onClick }: { readonly label: string; readonly icon: ReactNode; readonly onClick: () => void }) {
   return (
-    <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-xs text-muted-foreground" onClick={onClick}>
+    <Button variant="ghost" size="sm" className="h-7 min-w-0 gap-1 px-2 text-xs text-muted-foreground" onClick={onClick}>
       {icon} {label}
     </Button>
   );
@@ -391,12 +391,12 @@ interface PromptProps {
 /** The owner's message: right-aligned, with the files it carried, and Edit while it is the newest. */
 function Prompt({ text, attachments, edited, highlighted, onEdit }: PromptProps) {
   return (
-    <div className={cn('flex flex-col items-end gap-1.5', edited && 'opacity-75')}>
-      <div className={cn('max-w-[85%] rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap', highlighted && HIGHLIGHT)}>{text}</div>
+    <div className={cn('flex min-w-0 flex-col items-end gap-1.5', edited && 'opacity-75')}>
+      <div className={cn('max-w-[85%] min-w-0 rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap', WRAP, highlighted && HIGHLIGHT)}>{text}</div>
       {attachments.length > 0 && (
-        <div className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
+        <div className="flex max-w-[85%] min-w-0 flex-wrap justify-end gap-1.5">
           {attachments.map((path) => (
-            <span key={path} className="inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-0.5 text-xs text-muted-foreground">
+            <span key={path} className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border px-2 py-0.5 text-xs text-muted-foreground">
               <Paperclip className="size-3 shrink-0" /> <span className="truncate">{path.split('/').at(-1)}</span>
             </span>
           ))}
@@ -411,6 +411,17 @@ function Prompt({ text, attachments, edited, highlighted, onEdit }: PromptProps)
 /** The ring on the message a search went to. */
 const HIGHLIGHT = 'ring-2 ring-primary/60';
 
+/**
+ * Breaks a long word (a URL, a path) anywhere rather than widening the feed. Only for plain text and cards: Markdown
+ * answers use `break-words`, which keeps a table's or code block's natural width so it scrolls inside its own box.
+ */
+const WRAP = '[overflow-wrap:anywhere]';
+
+/** A card's frame in the feed: never wider than the column, its long words wrapped. */
+function CardFrame({ children }: { readonly children: ReactNode }) {
+  return <div className={cn('max-w-full min-w-0', WRAP)}>{children}</div>;
+}
+
 /** One entry of an exchange; `live` only for the last entry of a live exchange, as the turn has moved past the others. */
 function Entry({ entry, live, highlight, context }: { readonly entry: ExchangeEntry; readonly live: boolean; readonly highlight: number | null; readonly context: FeedContext }) {
   switch (entry.type) {
@@ -419,17 +430,25 @@ function Entry({ entry, live, highlight, context }: { readonly entry: ExchangeEn
     case 'switch':
       return <ModelSwitchDivider item={entry.item} />;
     case 'activity':
-      return isShownFile(entry.item) ? <FileCard shown={entry.item.text} fileUrl={context.actions.fileUrl} /> : <ActivityDivider item={entry.item} />;
+      return isShownFile(entry.item) ? <CardFrame><FileCard shown={entry.item.text} fileUrl={context.actions.fileUrl} /></CardFrame> : <ActivityDivider item={entry.item} />;
     case 'questions':
-      return <Questions items={entry.items} context={context} resolveKey={`q:${entry.key}`} />;
+      return (
+        <CardFrame>
+          <Questions items={entry.items} context={context} resolveKey={`q:${entry.key}`} />
+        </CardFrame>
+      );
     case 'answer':
       return (
-        <div className={cn('rounded-md', entry.item.id === highlight && HIGHLIGHT)}>
+        <div className={cn('min-w-0 rounded-md break-words', entry.item.id === highlight && HIGHLIGHT)}>
           <ChatMarkdown
             text={entry.item.text}
             streaming={live}
             files={context.files}
-            renderCard={(card, index) => <InlineChatCard card={card} newest={entry.item.id === context.newestAnswer} resolveKey={`${entry.item.id}:${index}`} context={context} />}
+            renderCard={(card, index) => (
+              <CardFrame>
+                <InlineChatCard card={card} newest={entry.item.id === context.newestAnswer} resolveKey={`${entry.item.id}:${index}`} context={context} />
+              </CardFrame>
+            )}
           />
         </div>
       );

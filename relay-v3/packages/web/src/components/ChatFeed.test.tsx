@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import type { SessionId } from '@relay-v3/contract';
-import { act, createRef } from 'react';
+import { act, createRef, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { SlideOverProvider } from '../layouts/slide-over';
 import type { RelaySocket } from '../transport/ws';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
 import { ChatFeed, type ChatActions } from './ChatFeed';
-import type { ChatItem } from './chat-exchanges';
+import type { ChatItem, TurnMeta } from './chat-exchanges';
 import { useChatItems } from './lead-chat-state';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -67,11 +67,16 @@ function fakeActions() {
   } satisfies ChatActions;
 }
 
-function render(items: readonly ChatItem[], actions: ChatActions = fakeActions(), root: Root = createRoot(document.body.appendChild(document.createElement('div')))) {
+function render(
+  items: readonly ChatItem[],
+  actions: ChatActions = fakeActions(),
+  root: Root = createRoot(document.body.appendChild(document.createElement('div'))),
+  extra: Partial<ComponentProps<typeof ChatFeed>> = {},
+) {
   act(() =>
     root.render(
       <SlideOverProvider>
-        <ChatFeed items={items} turns={new Map()} running={false} openNeeds={new Set(['send-key'])} actions={actions} />
+        <ChatFeed items={items} turns={new Map()} running={false} openNeeds={new Set(['send-key'])} actions={actions} {...extra} />
       </SlideOverProvider>,
     ),
   );
@@ -365,5 +370,50 @@ test('questions asked together are one wizard stepped by number keys, Back and S
   expect(document.querySelector('pre code')?.textContent).toBe(page);
   await click(document.querySelector('button[aria-label="Expand"]'));
   expect(document.querySelector('[role="dialog"] iframe')?.getAttribute('sandbox')).toBe('allow-scripts');
+  act(() => root.unmount());
+});
+
+test('the feed clips sideways overflow at its one scroller: rows, bubbles, cards and buttons shrink and wrap long words, while tables and code keep their own horizontal scroll', () => {
+  const url = `https://example.com/${'a'.repeat(300)}`;
+  const table = ['| slice | outcome | notes |', '| --- | --- | --- |', `| 06g | ${'wide '.repeat(60)} | ${url} |`].join('\n');
+  const meta = { turnId: 1, runner: null, model: null, effort: null, state: 'done', startedAt: null, endedAt: null, activeMs: 0, waitMs: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, contextUsed: null, contextSize: null, telemetryQuality: null, replacedKind: null, supersedesTurnId: null } as TurnMeta;
+  const blocks = [url, table, fence('sh', `npm run ${'x'.repeat(300)}`), fence('mermaid', 'graph TD; A-->B'), fence('html', '<p>hi</p>'), CARDS];
+  const root = render([owner(1, `see ${url}`), answer(2, blocks.join('\n\n')), question(3, 'Which key?', ['Enter'])], undefined, undefined, {
+    turns: new Map([[1, meta]]),
+    turnActions: { retry: vi.fn(), edit: vi.fn() },
+  });
+  const classes = (element: Element | null | undefined) => (element?.className ?? '').split(/\s+/);
+  const between = (inner: Element) => {
+    const out: Element[] = [];
+    for (let at = inner.parentElement; at !== null && at !== scroller(); at = at.parentElement) out.push(at);
+    return out;
+  };
+
+  expect(classes(scroller())).toEqual(expect.arrayContaining(['overflow-x-hidden', 'overflow-y-auto']));
+  const row = document.querySelector('[role="listitem"]');
+  expect(classes(row)).toContain('min-w-0');
+  expect(classes(row?.firstElementChild)).toContain('min-w-0'); // the centred column
+  expect(classes(document.querySelector('article'))).toContain('min-w-0');
+  const bubble = byText(`see ${url}`, 'div.rounded-2xl');
+  expect(classes(bubble)).toEqual(expect.arrayContaining(['min-w-0', '[overflow-wrap:anywhere]']));
+  const reply = document.querySelector('table')?.closest('.rounded-md:not(.border)');
+  expect(classes(reply)).toEqual(expect.arrayContaining(['min-w-0', 'break-words']));
+  const release = byText('M6 · Web shell', '[data-slot="card"]');
+  expect(classes(release.closest('.max-w-full.min-w-0'))).toContain('[overflow-wrap:anywhere]');
+  expect(classes(document.querySelector('button[aria-label="Copy reply"]')?.parentElement)).toEqual(expect.arrayContaining(['min-w-0', 'flex-wrap']));
+  expect(classes(byText('Retry'))).toContain('min-w-0'); // the quiet actions shrink too
+  expect(classes(byText('Edit'))).toContain('min-w-0');
+  expect(classes(byText('Which key?', '[data-slot="card"]').closest('.max-w-full.min-w-0'))).toContain('[overflow-wrap:anywhere]'); // a question card
+
+  // wide blocks scroll inside their own box: no feed layer above them clips them or squeezes their words
+  for (const layer of [reply as Element, ...between(reply as Element)]) {
+    expect(classes(layer)).not.toEqual(expect.arrayContaining([expect.stringMatching(/^(overflow-(x-)?hidden|\[overflow-wrap:anywhere\])$/)]));
+  }
+  const diagram = document.querySelector('[role="img"][aria-label="Diagram"], pre:has(code)')?.closest('.overflow-x-auto, pre');
+  for (const wide of [document.querySelector('table')?.parentElement, document.querySelector('pre'), diagram]) {
+    expect(classes(wide)).toContain('overflow-x-auto');
+    expect(reply?.contains(wide as Element)).toBe(true);
+  }
+  expect(reply?.querySelector('iframe')?.getAttribute('sandbox')).toBe('allow-scripts'); // the HTML preview stays inside the reply
   act(() => root.unmount());
 });
