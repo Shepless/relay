@@ -16,6 +16,7 @@ import { SubscriptionService } from './control/subscriptions';
 import { fileRoute } from './http/files';
 import { handoverRoutes, recoverImports } from './http/handover';
 import { projectDataDir } from './http/layout';
+import { NotificationService } from './http/notifications';
 import { loadVapidKeys, pushRoutes, WebPush } from './http/push';
 import { router } from './http/router';
 import { spaFallback, spaRoutes } from './http/spa';
@@ -89,6 +90,7 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
   },
   route: (projectId, message) => {
     if (message.type === 'preview.command') void previews.answer(projectId, message).then((reply) => supervisor.send(projectId, reply));
+    else if (message.type === 'notify.event') notifications.notify(projectId, message).catch((error: unknown) => console.error('relay-server: a notification could not be sent:', error));
     else if (!mux.fromEngine(projectId, message)) console.error(`relay-server: ${message.type} from an engine is not served yet`);
   },
 });
@@ -153,6 +155,8 @@ conn.onChange(({ table, entityId }) => {
 });
 
 const vapid = await loadVapidKeys(home);
+const push = new WebPush(store, vapid);
+const notifications = new NotificationService({ settings: () => store.settings.get(), isWatched: (projectId, sessionId) => mux.isWatched(projectId, sessionId), push });
 await recoverImports(home);
 const routes = router(
   {
@@ -169,7 +173,7 @@ const routes = router(
       },
       unregister: (projectId) => store.projects.remove(projectId),
     }),
-    ...pushRoutes(store, new WebPush(store, vapid), vapid.publicKey),
+    ...pushRoutes(store, push, vapid.publicKey),
     '/preview/:id/*': previews.pathRoute,
     ...spaRoutes(webDir),
   },

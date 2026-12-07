@@ -1,6 +1,6 @@
 import { SchemaError, type EngineToServer, type RpcHandlerMap, type ServerToClient, type ServerToEngine, type StreamDelta, type ViewPatch } from '@relay-v3/contract';
 import { CodedError, ProjectScope, type ProjectServices } from './project-served';
-import { parseClient, safeJson, type ClientMessage } from './client';
+import { parseClient, safeJson, WatchPresence, type ClientMessage } from './client';
 import type { Peer } from './socket';
 import { isSystemView, type SystemViewName } from './system-views';
 
@@ -76,6 +76,7 @@ export class Multiplexer {
   /** Each served view's last value sent and its revision, read once per change however many sockets follow it. */
   private readonly served = new Map<SystemViewName, Served>();
   private readonly dirty = new Set<SystemViewName>();
+  private readonly presence = new WatchPresence();
   private readonly scope: ProjectScope;
 
   constructor(private readonly options: MultiplexerOptions) {
@@ -97,6 +98,11 @@ export class Multiplexer {
   /** A committed change to what a server-served project view shows: its followers are sent the new value, if it changed. */
   projectChanged(view: Parameters<ProjectScope['changed']>[0], projectId: string): void {
     this.scope.changed(view, projectId);
+  }
+
+  /** Whether a socket's visible tab is viewing this chat now: a notification for it is held back. */
+  isWatched(projectId: string, sessionId: string): boolean {
+    return this.presence.isWatched(projectId, sessionId);
   }
 
   /** An engine's answer or update; false when it is not one the multiplexer delivers. */
@@ -147,6 +153,7 @@ export class Multiplexer {
     if (message.type === 'rpc.call') void this.call(conn, message.callId, message.call, projectId);
     else if (message.type === 'view.sub') this.subscribeView(conn, message);
     else if (message.type === 'stream.sub') this.subscribeStream(conn, message);
+    else if (message.type === 'client.watching') this.presence.set(conn.id, message);
     else this.unsubscribe(conn, message.subId);
   }
 
@@ -323,6 +330,7 @@ export class Multiplexer {
 
   private disconnect(conn: Connection): void {
     conn.open = false;
+    this.presence.set(conn.id, { projectId: null, sessionId: null });
     for (const subId of [...conn.subs.keys()]) this.unsubscribe(conn, subId);
     for (const engineCallId of conn.calls) this.settle(engineCallId)?.release();
   }

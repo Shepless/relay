@@ -1,0 +1,112 @@
+import type { ViewPatch } from '@relay-v3/contract';
+import { createDecipheriv, createECDH, hkdfSync, randomBytes } from 'node:crypto';
+import { expect, test } from 'vitest';
+import { controlStore } from '../control/fixture';
+import { EngineLink, type EngineChild } from '../supervisor/ipc-bridge';
+import { Multiplexer } from '../ws/multiplexer';
+import { scratch } from './fixture';
+import { NotificationService } from './notifications';
+import { loadVapidKeys, WebPush } from './push';
+
+const CHAT = '1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9';
+const OTHER_CHAT = '2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d';
+
+/**
+ * The assembled path, routed as `main.ts` routes it: an engine's raw IPC message through a real `EngineLink`, the
+ * real multiplexer's watch presence and `NotificationService` to `WebPush`, whose decrypted push requests land in `posted`.
+ */
+async function host() {
+  const store = controlStore({ now: 1_000 });
+  const browser = createECDH('prime256v1');
+  const publicKey = browser.generateKeys();
+  const auth = randomBytes(16);
+  store.pushSubscriptions.save({ endpoint: 'https://push.example/a', p256dh: publicKey.toString('base64url'), auth: auth.toString('base64url') });
+  const posted: Record<string, string>[] = [];
+  const push = new WebPush(store, await loadVapidKeys(scratch()), async (_endpoint, { body }) => {
+    posted.push(JSON.parse(decrypt(browser, publicKey, auth, body)) as Record<string, string>);
+    return 201;
+  });
+  const mux = new Multiplexer({
+    global: {},
+    engines: { hold: async () => () => undefined, send: () => undefined },
+    readView: (name) => ({ name, value: {} }) as ViewPatch['view'],
+    project: { rpcs: {}, views: {}, streams: {} },
+  });
+  const notifications = new NotificationService({ settings: () => store.settings.get(), isWatched: (p, s) => mux.isWatched(p, s), push });
+  let sending: Promise<boolean> = Promise.resolve(false);
+  let toLink: (raw: unknown) => void = () => undefined;
+  const child = { connected: true, send: () => true, kill: () => true, on: (_event: string, listener: (raw: unknown) => void) => void (toLink = listener) } as unknown as EngineChild;
+  new EngineLink('p-a', child, {
+    store,
+    leases: { receive: () => undefined, drop: () => undefined },
+    route: (projectId, message) => {
+      if (message.type === 'notify.event') sending = notifications.notify(projectId, message);
+      else if (!mux.fromEngine(projectId, message)) throw new Error(`${message.type} from an engine is not served yet`);
+    },
+  }, { ready: () => undefined, leasesChanged: () => undefined });
+  /** The engine says one event; answers whether a push went out for it. */
+  const engine = async (eventId: string, event: 'leadReplied' | 'questions' = 'leadReplied', sessionId = CHAT): Promise<boolean> => {
+    sending = Promise.resolve(false);
+    toLink({ type: 'notify.event', event, eventId, sessionId, title: 'Lead', body: 'Replied' });
+    return sending;
+  };
+  const tab = () => {
+    const socket = mux.connect({ send: () => undefined, close: () => undefined });
+    return { watch: (projectId: string | null, sessionId: string | null) => socket.message(JSON.stringify({ type: 'client.watching', projectId, sessionId })), close: socket.closed };
+  };
+  return { store, posted, engine, tab };
+}
+
+/** What a browser would read of an `aes128gcm` push body (RFC 8291). */
+function decrypt(browser: ReturnType<typeof createECDH>, publicKey: Buffer, auth: Buffer, body: Buffer): string {
+  const salt = body.subarray(0, 16);
+  const senderKey = body.subarray(21, 21 + (body[20] as number));
+  const sealed = body.subarray(21 + senderKey.length);
+  const info = Buffer.concat([Buffer.from('WebPush: info\0'), publicKey, senderKey]);
+  const ikm = Buffer.from(hkdfSync('sha256', browser.computeSecret(senderKey), auth, info, 32));
+  const key = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: aes128gcm\0'), 16));
+  const nonce = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: nonce\0'), 12));
+  const decipher = createDecipheriv('aes-128-gcm', key, nonce).setAuthTag(sealed.subarray(-16));
+  return Buffer.concat([decipher.update(sealed.subarray(0, -16)), decipher.final()]).subarray(0, -1).toString();
+}
+
+test('a chat watched in a visible tab is not pushed; an unwatched one is pushed strictly once per event id', async () => {
+  const { posted, engine, tab } = await host();
+  const a = tab();
+  const b = tab();
+  a.watch('p-a', CHAT);
+  b.watch('p-a', CHAT);
+
+  expect(await engine('e1')).toBe(false);
+  // one tab hiding leaves the chat watched by the other
+  b.watch(null, null);
+  expect(await engine('e2')).toBe(false);
+  // the same chat id in another project is not this chat; a tab on another chat does not watch it
+  a.watch('p-b', CHAT);
+  b.watch('p-a', OTHER_CHAT);
+  expect(await engine('e3')).toBe(true);
+  expect(await engine('e3')).toBe(false);
+  expect(posted).toEqual([{ title: 'Lead', body: 'Replied', tag: 'e3', url: '/#/lead' }]);
+
+  // closing the socket ends its watch
+  a.watch('p-a', CHAT);
+  expect(await engine('e4')).toBe(false);
+  a.close();
+  expect(await engine('e5')).toBe(true);
+  expect(posted).toHaveLength(2);
+});
+
+test('the owner turning notifications off, or one event kind off, holds back its pushes', async () => {
+  const { store, posted, engine } = await host();
+  store.settings.set({ notify: false });
+  expect(await engine('e1', 'questions')).toBe(false);
+
+  store.settings.set({ notify: true, notifyEvents: { leadReplied: false, questions: true } });
+  expect(await engine('e2', 'leadReplied')).toBe(false);
+  expect(await engine('e3', 'questions')).toBe(true);
+
+  store.settings.set({ notifyEvents: { leadReplied: true, questions: false } });
+  expect(await engine('e4', 'leadReplied')).toBe(true);
+  expect(await engine('e5', 'questions')).toBe(false);
+  expect(posted).toHaveLength(2);
+});

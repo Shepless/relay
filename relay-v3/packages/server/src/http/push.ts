@@ -49,7 +49,8 @@ export class WebPush {
     private readonly now: () => number = Date.now,
   ) {}
 
-  async dispatch(message: { title: string; body: string }): Promise<{ sent: number; removed: number; failed: number }> {
+  /** `tag` lets a browser replace an earlier notification for the same thing; `url` is the page a click opens. */
+  async dispatch(message: { title: string; body: string; tag?: string; url?: string }): Promise<{ sent: number; removed: number; failed: number }> {
     const payload = Buffer.from(JSON.stringify(message));
     const tally = { sent: 0, removed: 0, failed: 0 };
     await Promise.all(this.store.pushSubscriptions.list().map(async (subscription) => {

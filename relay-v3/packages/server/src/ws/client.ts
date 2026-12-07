@@ -1,7 +1,10 @@
-import { serverToEngine, type ServerToEngine } from '@relay-v3/contract';
+import { clientWatching, serverToEngine, type ServerToEngine } from '@relay-v3/contract';
 
-/** What a browser may send on `/ws`: the subset of the engine-bound union that a client starts. */
-export type ClientMessage = Extract<ServerToEngine, { type: 'rpc.call' | 'view.sub' | 'view.unsub' | 'stream.sub' | 'stream.unsub' }>;
+/** The chat a socket's visible tab is viewing now: the server's own, never forwarded to an engine. */
+type ClientWatching = ReturnType<typeof clientWatching.parse>;
+
+/** What a browser may send on `/ws`: the subset of the engine-bound union that a client starts, and its watch presence. */
+export type ClientMessage = Extract<ServerToEngine, { type: 'rpc.call' | 'view.sub' | 'view.unsub' | 'stream.sub' | 'stream.unsub' }> | ClientWatching;
 
 const CLIENT_TYPES = new Set<string>(['rpc.call', 'view.sub', 'view.unsub', 'stream.sub', 'stream.unsub']);
 
@@ -11,6 +14,7 @@ const CLIENT_TYPES = new Set<string>(['rpc.call', 'view.sub', 'view.unsub', 'str
  */
 export function parseClient(text: string): { message: ClientMessage; projectId: string | undefined } {
   const raw: unknown = JSON.parse(text);
+  if ((raw as { type?: unknown } | null)?.type === 'client.watching') return { message: clientWatching.parse(raw), projectId: undefined };
   let projectId: unknown;
   let rest = raw;
   if (typeof raw === 'object' && raw !== null && 'projectId' in raw && (raw as { type?: unknown }).type === 'rpc.call') {
@@ -30,3 +34,33 @@ export function safeJson(text: string): Record<string, unknown> | undefined {
     return undefined;
   }
 }
+
+/**
+ * Which chats the sockets' visible tabs are viewing: each socket watches at most one, and how many watch each chat is
+ * counted, so `isWatched` is one lookup however many sockets are open.
+ */
+export class WatchPresence {
+  private readonly bySocket = new Map<number, string>();
+  private readonly count = new Map<string, number>();
+
+  /** Socket `socketId` now watches the chat `message` names; one naming none (or a socket closing) ends its watch. */
+  set(socketId: number, message: Pick<ClientWatching, 'projectId' | 'sessionId'>): void {
+    const before = this.bySocket.get(socketId);
+    if (before !== undefined) {
+      const left = (this.count.get(before) ?? 1) - 1;
+      if (left > 0) this.count.set(before, left);
+      else this.count.delete(before);
+      this.bySocket.delete(socketId);
+    }
+    if (message.projectId === null || message.sessionId === null) return;
+    const key = chatKey(message.projectId, message.sessionId);
+    this.bySocket.set(socketId, key);
+    this.count.set(key, (this.count.get(key) ?? 0) + 1);
+  }
+
+  isWatched(projectId: string, sessionId: string): boolean {
+    return this.count.has(chatKey(projectId, sessionId));
+  }
+}
+
+const chatKey = (projectId: string, sessionId: string): string => `${projectId}\0${sessionId}`;
