@@ -13,6 +13,7 @@ import { TooltipProvider } from './ui/tooltip';
 const LeadChat = lazy(() => import('./screens/LeadChat').then((module) => ({ default: module.LeadChat })));
 const Preview = lazy(() => import('./screens/Preview').then((module) => ({ default: module.Preview })));
 const Subscriptions = lazy(() => import('./screens/Subscriptions').then((module) => ({ default: module.Subscriptions })));
+const Workflows = lazy(() => import('./screens/Workflows').then((module) => ({ default: module.Workflows })));
 const ThemeSandbox = lazy(() => import('./screens/ThemeSandbox').then((module) => ({ default: module.ThemeSandbox })));
 
 interface AppProps {
@@ -60,6 +61,7 @@ function Page({ route, projectId, themePreference }: { readonly route: RouteId; 
   if (route === 'lead' || (route === 'home' && projectId !== null)) return <LeadChat projectId={projectId} />;
   if (route === 'preview') return <Preview projectId={projectId} />;
   if (route === 'subscriptions') return <Subscriptions />;
+  if (route === 'workflows') return <Workflows />;
   if (route === 'home' || route === 'system-settings') return <ThemeSandbox themePreference={themePreference} />;
   return <RoutePlaceholder route={route} />;
 }
