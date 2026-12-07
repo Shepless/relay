@@ -25,6 +25,8 @@ interface NormalizedUsage {
   readonly outputTokens: number;
   readonly cacheReadTokens: number | null;
   readonly cacheWriteTokens: number | null;
+  /** Reasoning tokens, for a runner that reports them apart from output; omitted or `null` when it does not. */
+  readonly thoughtTokens?: number | null;
   readonly quality: TelemetryQuality;
 }
 

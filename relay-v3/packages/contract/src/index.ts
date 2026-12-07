@@ -9,6 +9,6 @@ export { HTTP_ROUTES, type HttpRoute } from './rpc/http';
 export { viewPatch, viewSub, viewUnsub, type ViewPatch, type ViewSub } from './views';
 export { streamDelta, streamSub, streamUnsub, type StreamDelta } from './streams';
 export { authorizeTool, LEAD_PARITY_EXCEPTIONS, TOOL_REGISTRY, type ToolSession } from './tools';
-export { engineToServer, serverToClient, serverToEngine, type EngineToServer, type ServerToClient, type ServerToEngine } from './ipc';
+export { clientWatching, engineToServer, serverToClient, serverToEngine, type EngineToServer, type ServerToClient, type ServerToEngine } from './ipc';
 export type { AcpConfigValue, RunnerDialect } from './dialect';
 export type { PreviewAdapter, PreviewAdapterKind, PreviewStart, PreviewTarget } from './preview';

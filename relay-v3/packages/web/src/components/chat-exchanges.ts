@@ -8,7 +8,7 @@ type Of<K extends ChatItem['kind']> = Extract<ChatItem, { kind: K }>;
 
 export type WorkItem = Of<'reasoning'> | Of<'tool_call'> | Of<'edits'>;
 export type QuestionItem = Of<'question'>;
-export type ActivityItem = Of<'notice'> | Of<'user_message'>;
+export type ActivityItem = Of<'notice'> | Of<'user_message'> | Of<'model_switch'>;
 
 /** What one exchange shows below its prompt, in the order it happened. */
 export type ExchangeEntry =
@@ -178,6 +178,7 @@ export function workSummary(items: readonly WorkItem[]): string {
 
 /** An activity's one-line summary, and the rest of it when it says more than that line. */
 export function activityOf(item: ActivityItem): { readonly summary: string; readonly details: string | null } {
+  if (item.kind === 'model_switch') return { summary: `Switched to ${item.toModel ?? item.toRunner}`, details: item.reason };
   const summary = firstLine(item.text) || (item.kind === 'notice' ? (item.noticeKind ?? 'Notice') : 'Relay');
   const full = item.text.trim();
   return { summary, details: full !== summary ? full : null };

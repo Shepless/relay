@@ -1,5 +1,5 @@
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, record, string } from '../schema';
-import { count, done, fileChange, milestoneId, name, page, procedure, runner, sessionId, sliceId, timestamp } from './common';
+import { count, done, effort, fileChange, limit, milestoneId, name, page, procedure, runner, sessionId, sliceId, timestamp } from './common';
 
 const chatSummary = object({
   sessionId,
@@ -9,6 +9,8 @@ const chatSummary = object({
   done: boolean(),
   folder: nullable(name),
   updatedAt: timestamp,
+  /** True when the chat has news the owner has not read; optional until every reader fills it. */
+  unread: optional(boolean()),
 });
 
 const turn = object({ id: count, author: oneOf(['owner', 'agent', 'system']), text: string(), at: timestamp });
@@ -38,7 +40,49 @@ const chatItem = discriminated(
     options: array(object({ id: string(), label: text })), answer: nullable(string()),
   }),
   object({ kind: literal('notice'), ...itemBase, noticeKind: nullable(string()), text, state: nullable(state) }),
+  /** The chat moved to another AI tool or model: kept in the timeline, so it survives a reload. */
+  object({
+    kind: literal('model_switch'), ...itemBase,
+    fromRunner: nullable(runner), fromModel: nullable(string()), toRunner: runner, toModel: nullable(string()),
+    reason: oneOf(['rate_limit', 'you_chose', 'compacted']), status: oneOf(['pending', 'switched']),
+  }),
 );
+
+/**
+ * One turn's model, effort, state and telemetry, sent once per turn rather than on each of its items. A retried or edited
+ * turn names the turn it `supersedes`, which stays visible marked by `replacedKind`.
+ */
+const turnMeta = object({
+  turnId: count,
+  runner: nullable(runner),
+  model: nullable(string()),
+  effort: nullable(string()),
+  state: oneOf(['queued', 'running', 'done', 'failed', 'stopped']),
+  startedAt: nullable(timestamp),
+  endedAt: nullable(timestamp),
+  activeMs: count,
+  waitMs: count,
+  inputTokens: count,
+  outputTokens: count,
+  cacheReadTokens: count,
+  cacheWriteTokens: count,
+  thoughtTokens: count,
+  contextUsed: nullable(count),
+  contextSize: nullable(count),
+  telemetryQuality: nullable(oneOf(['full', 'partial'])),
+  replacedKind: nullable(oneOf(['retried', 'edited'])),
+  supersedesTurnId: nullable(count),
+});
+
+/** One message whose text matched a chat search, with a short snippet around the match. */
+const searchMatch = object({
+  itemId: count,
+  ordinal: count,
+  turnId: nullable(count),
+  kind: oneOf(['user_message', 'assistant_message']),
+  at: timestamp,
+  snippet: string(),
+});
 
 /**
  * Text added to a streaming message or reasoning item the subscriber was already sent: its text from character `from`
@@ -64,18 +108,26 @@ export const CHAT_PROCEDURES = {
     object({ folder: optional(name), includeDone: optional(boolean()), ...page }),
     object({ chats: array(chatSummary), folders: array(name), more: boolean() }),
   ),
-  'chat.item': procedure(object({ sessionId }), object({ chat: chatSummary, options: record(string()) })),
+  /** One chat: its summary, picker options, the owner's unsent draft, and how full its context window is when known. */
+  'chat.item': procedure(
+    object({ sessionId }),
+    object({
+      chat: chatSummary, options: record(string()), draftText: optional(string()),
+      context: optional(nullable(object({ used: count, size: count, quality: oneOf(['full', 'partial']) }))),
+    }),
+  ),
   /**
    * A page of a chat's `items`, newest first before `before` (an item's ordinal), given in reading order. `turns` are its
    * messages in the older flat shape, and `items` optional, only until M6/05b moves the web client onto `items`; a `chat`
    * stream chunk leaves `turns` empty, and gives text added to an item it already sent as `appends`. `queued` is the
-   * chat's whole queue, oldest first after any steer; a `chat` stream chunk carries it whenever it changed.
+   * chat's whole queue, oldest first after any steer; a `chat` stream chunk carries it whenever it changed. `turnMeta`
+   * holds each turn of the page (or chunk) once.
    */
   'chat.transcript': procedure(
     object({ sessionId, ...page }),
     object({
       items: optional(array(chatItem)), appends: optional(array(textAppend)), turns: array(turn), more: boolean(),
-      queued: optional(array(queuedMessage)),
+      queued: optional(array(queuedMessage)), turnMeta: optional(array(turnMeta)),
     }),
   ),
   /** The files a chat changed since its base: listed, kept (one, or all without a path) or one undone back to the base. */
@@ -102,8 +154,11 @@ export const CHAT_PROCEDURES = {
     ),
     object({ files: array(object({ path: name, content: nullable(string()) })) }),
   ),
-  /** What the owner typed and sent, newest first (`before` a message's position): for a message box to go back through. */
-  'chat.sentHistory': procedure(object(page), object({ messages: array(string()), more: boolean() })),
+  /**
+   * What the owner typed and sent, newest first (`before` a message's position): for a message box to go back through.
+   * Given a `sessionId`, only what was sent in that chat.
+   */
+  'chat.sentHistory': procedure(object({ sessionId: optional(sessionId), ...page }), object({ messages: array(string()), more: boolean() })),
   'chat.inbox': procedure(
     discriminated('op', object({ op: literal('list') }), object({ op: literal('dismiss'), needId: name })),
     object({ needs: array(need) }),
@@ -136,14 +191,22 @@ export const CHAT_PROCEDURES = {
     ),
     done,
   ),
-  /** Changes a chat: its title, done, a picker option, or moves it to another AI tool (and model) where it carries on. */
+  /**
+   * Changes a chat: its title, done, a picker option, moves it to another AI tool (and model and effort) where it carries
+   * on, keeps the owner's unsent `draft`, or marks it `read` (up to an item's ordinal, or all of it).
+   */
   'chat.update': procedure(
     discriminated(
       'set',
       object({ set: literal('title'), sessionId, title: name }),
       object({ set: literal('done'), sessionId, done: boolean() }),
       object({ set: literal('option'), sessionId, key: name, value: string() }),
-      object({ set: literal('move'), sessionId, runner, model: optional(name) }),
+      object({
+        set: literal('move'), sessionId, runner, model: optional(name), effort: optional(effort),
+        reason: optional(oneOf(['rate_limit', 'you_chose'])),
+      }),
+      object({ set: literal('draft'), sessionId, text: string() }),
+      object({ set: literal('read'), sessionId, upToOrdinal: optional(count) }),
     ),
     done,
   ),
@@ -163,4 +226,18 @@ export const CHAT_PROCEDURES = {
   ),
   /** Takes back an owner's message still waiting to be sent: it leaves the chat and its text is given back. */
   'chat.rewind': procedure(object({ sessionId, turnId: count }), object({ text: string() })),
+  /** Compacts the chat's context window: by the runner's own `/compact` when it offers one, else a fresh-start handoff. */
+  'chat.compact': procedure(
+    object({ sessionId, instructions: optional(string()) }),
+    object({ mode: oneOf(['native', 'handoff']), turnId: count }),
+  ),
+  /** Searches the message text of one chat, newest first. */
+  'chat.search': procedure(
+    object({ sessionId, query: string(), limit: optional(limit) }),
+    object({ matches: array(searchMatch), total: count }),
+  ),
+  /** Runs the latest owner turn again as a new turn; the old reply stays, marked retried. */
+  'chat.retry': procedure(object({ sessionId, turnId: count }), object({ turnId: count })),
+  /** Replaces the latest owner message with edited text and runs it as a new turn; the old one stays, marked edited. */
+  'chat.edit': procedure(object({ sessionId, turnId: count, text: string(), attachments }), object({ turnId: count })),
 } as const;

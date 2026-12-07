@@ -1,6 +1,6 @@
 import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
-import { agentBehavior, count, modelAvailability, name, runId, workflowSchema } from './rpc/common';
-import { array, discriminated, literal, number, object, oneOf, optional, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
+import { agentBehavior, count, modelAvailability, name, runId, sessionId, workflowSchema } from './rpc/common';
+import { array, discriminated, literal, nullable, number, object, oneOf, optional, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
 import { streamDelta, streamSub, streamUnsub } from './streams';
 import { projectSummary, viewPatch, viewSub, viewUnsub } from './views';
 
@@ -102,6 +102,18 @@ export const engineToServer = discriminated(
   object({ type: literal('lease.renew'), requestId: name, leaseId: name, kind: leaseKind }),
   object({ type: literal('lease.release'), leaseId: name }),
   object({ type: literal('preview.command'), callId, command: previewCommand }),
+  /**
+   * A project notification for the server to weigh against the owner's `notifyEvents` setting and send by Web Push, so
+   * the engine never opens `global.db`.
+   */
+  object({
+    type: literal('notify.event'),
+    event: oneOf(['leadReplied', 'questions']),
+    eventId: name,
+    sessionId,
+    title: string(),
+    body: string(),
+  }),
   rpcAnswered,
   rpcRefused,
   viewPatch,
@@ -121,6 +133,16 @@ export const serverToClient = discriminated(
   object({ type: literal('sub.error'), subId: name, error: rpcError }),
 );
 
-export type ServerToEngine = Infer<typeof serverToEngine>;
+/**
+ * Sent by a browser on `/ws`: the chat its visible tab is viewing now, or `null` on another screen or when hidden. The
+ * server keeps it to hold back notifications for a chat being watched; it is never forwarded to an engine.
+ */
+export const clientWatching = object({
+  type: literal('client.watching'),
+  projectId: nullable(name),
+  sessionId: nullable(sessionId),
+});
+
+export type ServerToEngine =Infer<typeof serverToEngine>;
 export type EngineToServer = Infer<typeof engineToServer>;
 export type ServerToClient = Infer<typeof serverToClient>;

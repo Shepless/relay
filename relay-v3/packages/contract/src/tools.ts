@@ -86,7 +86,7 @@ export const TOOL_REGISTRY: Readonly<Record<string, ToolDefinition>> = {
   status: change(WORKER),
   task_done: change(WORKER),
   ask_user: change(ANY),
-  chat_history: look(ANY, ['chat.transcript']),
+  chat_history: look(ANY, ['chat.transcript', 'chat.search']),
   propose_note: change(ANY),
   propose_knowledge: change(ANY),
   knowledge_get: look(ANY, ['knowledge.read']),
@@ -161,7 +161,10 @@ export const TOOL_REGISTRY: Readonly<Record<string, ToolDefinition>> = {
   agent_save: change(LEAD, ['global.agents.change']),
   agent_remove: card(LEAD, ['global.agents.change'], true),
   agent_reset: card(LEAD, ['global.agents.change'], true),
-  chat_manage: destroy(LEAD, ['chat.list', 'chat.item', 'chat.transcript', 'chat.changes', 'chat.open', 'chat.send', 'chat.end', 'chat.update', 'chat.queue']),
+  chat_manage: destroy(LEAD, [
+    'chat.list', 'chat.item', 'chat.transcript', 'chat.changes', 'chat.open', 'chat.send', 'chat.end', 'chat.update', 'chat.queue',
+    'chat.compact', 'chat.retry', 'chat.edit',
+  ]),
   needs_dismiss: change(LEAD, ['chat.inbox']),
 };
 

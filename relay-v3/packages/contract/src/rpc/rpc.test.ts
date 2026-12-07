@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, expectTypeOf, test } from 'vitest';
-import { HTTP_ROUTES, RPC_CATALOG, SchemaError, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from '../index';
+import { clientWatching, engineToServer, HTTP_ROUTES, RPC_CATALOG, SchemaError, TOOL_REGISTRY, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from '../index';
 
 const CONTRACT = join(import.meta.dirname, '..');
 const MATRIX = join(CONTRACT, '..', '..', '..', 'parity-matrix.json');
@@ -55,7 +55,7 @@ test('every active rpc and http entry in the parity matrix maps to a declared pr
   expect(unmappedRpc).toEqual([]);
   expect(unmappedHttp).toEqual([]);
   expect(names.length).toBeGreaterThanOrEqual(65);
-  expect(names.length).toBeLessThanOrEqual(82);
+  expect(names.length).toBeLessThanOrEqual(86);
   expect(new Set(names.map((rpc) => rpc.split('.')[0]))).toEqual(new Set(NAMESPACES));
 });
 
@@ -69,7 +69,15 @@ const CHAT_ITEMS = [
   { kind: 'question', ...item(5), title: 'Go?', questionKind: 'choice', state: 'open', options: [{ id: 'y', label: 'Yes' }], answer: null },
   { kind: 'notice', ...item(6), noticeKind: 'settled', text: 'Settled.', state: null },
   { kind: 'assistant_message', ...item(7), text: 'Done.', streaming: true },
+  { kind: 'model_switch', ...item(8), fromRunner: 'claude', fromModel: 'opus', toRunner: 'codex', toModel: null, reason: 'rate_limit', status: 'switched' },
 ];
+
+/** One turn's model, effort and telemetry, as a transcript page carries it once per turn. */
+const TURN_META = {
+  turnId: 1, runner: 'claude', model: 'opus', effort: 'high', state: 'done', startedAt: 1, endedAt: 2, activeMs: 900, waitMs: 100,
+  inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 3, contextUsed: 15, contextSize: 200_000,
+  telemetryQuality: 'full', replacedKind: 'retried', supersedesTurnId: 0,
+};
 
 /** An owner message waiting in a chat's queue. */
 const QUEUED = { turnId: 9, text: 'then the needs view', attachments: ['uploads/b.png'], at: 3, steer: false };
@@ -88,7 +96,7 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
   {
     name: 'chat.transcript',
     input: { sessionId: SESSION, limit: 50 },
-    output: { items: CHAT_ITEMS, turns: [{ id: 1, author: 'owner', text: 'hi', at: 2 }], more: false, queued: [QUEUED] },
+    output: { items: CHAT_ITEMS, turns: [{ id: 1, author: 'owner', text: 'hi', at: 2 }], more: false, queued: [QUEUED], turnMeta: [TURN_META] },
     bad: { sessionId: SESSION, limit: 0 },
     badPath: '$.limit',
   },
@@ -190,4 +198,37 @@ test('a preview reports its adapter, shown branch/worktree and targets, and star
     expect(control.parse(input)).toEqual(input);
   }
   expect(control.safeParse({ action: 'restart', target: { path: '/w/p' } })).toMatchObject({ ok: false, issues: [{ path: '$.target.branch' }] });
+});
+
+test('a chat keeps drafts, unread state, scoped history and moves with effort, and compacts, searches, retries and edits turns', () => {
+  const summary = { sessionId: SESSION, title: 'Lead', role: 'lead', state: 'idle', done: false, folder: null, updatedAt: 1, unread: true };
+  const chatItem = { chat: summary, options: {}, draftText: 'half typed', context: { used: 15, size: 200_000, quality: 'partial' } };
+  expect(RPC_CATALOG['chat.item'].output.parse(chatItem)).toEqual(chatItem);
+  expect(RPC_CATALOG['chat.item'].output.safeParse({ ...chatItem, context: { used: 1, size: 2, quality: 'guess' } })).toMatchObject({ ok: false, issues: [{ path: '$.context.quality' }] });
+  expect(RPC_CATALOG['chat.sentHistory'].input.parse({ sessionId: SESSION, limit: 20 })).toEqual({ sessionId: SESSION, limit: 20 });
+
+  const update = RPC_CATALOG['chat.update'].input;
+  for (const input of [
+    { set: 'move', sessionId: SESSION, runner: 'codex', model: 'gpt-5', effort: 'high', reason: 'rate_limit' },
+    { set: 'draft', sessionId: SESSION, text: '' },
+    { set: 'read', sessionId: SESSION, upToOrdinal: 8 },
+  ] as const) expect(update.parse(input)).toEqual(input);
+  expect(update.safeParse({ set: 'move', sessionId: SESSION, runner: 'codex', reason: 'compacted' })).toMatchObject({ ok: false, issues: [{ path: '$.reason' }] });
+
+  expect(RPC_CATALOG['chat.compact'].output.parse({ mode: 'handoff', turnId: 4 })).toEqual({ mode: 'handoff', turnId: 4 });
+  const found = { matches: [{ itemId: 7, ordinal: 7, turnId: 1, kind: 'assistant_message', at: 2, snippet: '…Done…' }], total: 1 };
+  expect(RPC_CATALOG['chat.search'].output.parse(found)).toEqual(found);
+  expect(RPC_CATALOG['chat.search'].input.safeParse({ sessionId: SESSION, query: 'x', limit: 0 })).toMatchObject({ ok: false, issues: [{ path: '$.limit' }] });
+  expect(RPC_CATALOG['chat.retry'].input.safeParse({ sessionId: SESSION })).toMatchObject({ ok: false, issues: [{ path: '$.turnId' }] });
+  expect(RPC_CATALOG['chat.edit'].input.parse({ sessionId: SESSION, turnId: 3, text: 'fixed', attachments: [] })).toMatchObject({ text: 'fixed' });
+});
+
+test('the engine sends notify events to the server, a browser says which chat it watches, and Lead reaches the new chat procedures', () => {
+  const event = { type: 'notify.event', event: 'leadReplied', eventId: 'e1', sessionId: SESSION, title: 'Lead replied', body: 'Done.' };
+  expect(engineToServer.parse(event)).toEqual(event);
+  expect(engineToServer.safeParse({ ...event, event: 'sliceMerged' })).toMatchObject({ ok: false, issues: [{ path: '$.event' }] });
+  expect(clientWatching.parse({ type: 'client.watching', projectId: null, sessionId: null })).toEqual({ type: 'client.watching', projectId: null, sessionId: null });
+  expect(clientWatching.safeParse({ type: 'client.watching', projectId: 'p1', sessionId: 'S-1' })).toMatchObject({ ok: false, issues: [{ path: '$.sessionId' }] });
+  expect(TOOL_REGISTRY.chat_history?.rpc).toContain('chat.search');
+  expect(TOOL_REGISTRY.chat_manage?.rpc).toEqual(expect.arrayContaining(['chat.compact', 'chat.retry', 'chat.edit']));
 });
