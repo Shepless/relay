@@ -479,3 +479,69 @@ test("live: a reply's footer shows its streamed turnMeta, unchanged by a later m
   expect(footer()).toBe(shown);
   act(() => again.unmount());
 });
+
+test("live: the composer keeps each chat's context meter, Compact, sent history and unsent draft through switching chats and reopening the screen", async () => {
+  screenWidth(true);
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); // the meter's tooltip measures its arrow
+  const screen = renderLeadChat();
+  const calls = (name: string) => screen.sent.filter((message) => message.call?.name === name).map((message) => message.call?.input);
+  const box = () => document.querySelector('textarea[aria-label="Message Lead"]') as HTMLTextAreaElement;
+  const key = (name: string) => act(() => void box().dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })));
+  const meter = () => document.querySelector('[data-context-meter]');
+  const read = (rev: number, draftText: string) => {
+    const subId = screen.sent.findLast((message) => message.view?.name === 'chats')?.subId;
+    screen.say({ type: 'view.patch', subId, rev, view: { name: 'chats', value: { chats: [summary('idle')], folders: [], more: false } } });
+    return screen.answer('chat.item', { chat: summary('idle'), options: { runner: 'claude', model: 'opus', effort: 'medium' }, draftText, context: { used: 150_000, size: 200_000, quality: 'full' } });
+  };
+  const caughtUp = (turnMeta: object[] = []) => {
+    const subId = screen.sent.findLast((message) => message.type === 'stream.sub')?.subId;
+    screen.say({ type: 'stream.delta', subId, seq: 1, stream: { name: 'chat', chunk: { items: [item(1, 'user_message', 'Plan it')], turns: [], more: false, turnMeta } } });
+    screen.flush();
+  };
+
+  // opened: its saved draft back in the box, its context as read, its sent history asked for once
+  await read(1, 'half a thought');
+  caughtUp();
+  expect(box().value).toBe('half a thought');
+  expect(meter()?.getAttribute('aria-label')).toBe('Context 75% used');
+  expect(calls('chat.sentHistory')).toEqual([{ sessionId: CHAT, limit: 50 }]);
+
+  // a turn reporting its context moves the meter; Compact compacts this chat
+  caughtUp([{ turnId: 1, runner: 'claude', model: 'opus', effort: 'medium', state: 'done', startedAt: 0, endedAt: 0, activeMs: 0, waitMs: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, contextUsed: 190_000, contextSize: 200_000, telemetryQuality: 'full', replacedKind: null, supersedesTurnId: null }]);
+  expect(meter()?.getAttribute('data-context-meter')).toBe('destructive');
+  act(() => (meter() as HTMLButtonElement).click());
+  act(() => Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.includes('Compact'))!.click());
+  expect(calls('chat.compact')).toEqual([{ sessionId: CHAT }]);
+
+  // a message sent while the history is still read is not lost when it arrives: Up steps back through both
+  await press(type('Ship it'));
+  await screen.answer('chat.send', { ok: true });
+  await screen.answer('chat.sentHistory', { messages: ['Earlier'], more: false });
+  key('ArrowUp');
+  expect(box().value).toBe('Ship it');
+  key('ArrowUp');
+  expect(box().value).toBe('Earlier');
+  key('ArrowDown');
+  key('ArrowDown');
+  expect(box().value).toBe('');
+
+  // New chat saves the unsent draft at once and starts empty; back on the chat, only this visit's read puts it back
+  type('unsent');
+  act(() => button('New chat').click());
+  expect(calls('chat.update').at(-1)).toEqual({ set: 'draft', sessionId: CHAT, text: 'unsent' });
+  expect(box().value).toBe('');
+  act(() => Array.from(document.querySelectorAll('button')).find((each) => each.textContent?.includes('Plan M6/03'))!.click());
+  expect(box().value).toBe('');
+  await read(2, 'unsent');
+  expect(box().value).toBe('unsent');
+  expect(calls('chat.sentHistory')).toHaveLength(2);
+
+  // closing the screen saves the draft; reopening it reads it back
+  type('last words');
+  act(() => screen.root.unmount());
+  expect(calls('chat.update').at(-1)).toEqual({ set: 'draft', sessionId: CHAT, text: 'last words' });
+  const again = screen.mount();
+  await read(3, 'last words');
+  expect(box().value).toBe('last words');
+  act(() => again.unmount());
+});

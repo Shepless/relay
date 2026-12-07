@@ -1,8 +1,10 @@
 import type { SessionId } from '@relay-v3/contract';
 import { PanelRight, Plus, Sparkles } from 'lucide-react';
 import { useCallback, useMemo, useRef, useState } from 'react';
+import type { TurnMeta } from '../components/chat-exchanges';
 import { ChatFeed, type ChatActions } from '../components/ChatFeed';
-import { Composer, QueuedBar } from '../components/Composer';
+import { Composer, QueuedBar, useDraftSaver, useSentHistory } from '../components/Composer';
+import { ContextMeter, latestContext } from '../components/ContextMeter';
 import { DEFAULT_ROUTE, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders } from '../components/lead-chat-state';
 import { LeadRail, useLeadRail } from '../components/LeadRail';
 import { ModelPicker, StartFreshNotice, type LeadRoute } from '../components/ModelPicker';
@@ -52,14 +54,18 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const started = opened !== null && (!stream.caughtUp || stream.items.length > 0);
   const picked = useLeadRoute(socket, projectId, opened, started, providers, fail);
   const sessionFor = useNewChat(socket, projectId, thread, picked);
+  const { draft, savedDraft, history, context, compact } = useComposerChat(socket, projectId, opened, picked.item, stream.turns, fail, clearError);
 
   // while Lead replies a message is queued, and taken once it is done; a steer interrupts the reply
   const send = async (text: string, attachments: readonly string[], steer: boolean) => {
     setError(null);
     const withFiles = attachments.length > 0 ? { attachments: [...attachments] } : {};
+    // sending clears the chat's draft on the server, so one still waiting to be saved is dropped first
+    draft.drop();
     try {
       const sessionId = await sessionFor();
       await socket.call('chat.send', { kind: steer ? 'steer' : 'message', sessionId, text, ...withFiles }, projectId);
+      history.add(sessionId, text);
     } catch (failure) {
       fail(failure);
       throw failure;
@@ -102,6 +108,11 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
           picker={<ModelPicker providers={providers} route={picked.shown} staged={picked.staged !== null} onChange={picked.change} onOpenChange={onOpenChange} />}
           notice={picked.staged === null ? null : <StartFreshNotice providers={providers} route={picked.staged} onStartFresh={startFresh} onDiscard={picked.discard} />}
           queued={<QueuedBar key={opened} queued={stream.queued} onEdit={queue.edit} onRemove={queue.remove} onSteerNow={queue.steerNow} />}
+          meter={<ContextMeter key={opened} context={context} running={running} onCompact={compact} />}
+          chat={opened}
+          savedDraft={savedDraft}
+          onDraft={draft.change}
+          history={history.messages}
         />
       </div>
       <LeadRail
@@ -116,6 +127,31 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
       />
     </div>
   );
+}
+
+/**
+ * What the composer keeps of the open chat: its draft, saved as the owner types and given back once read; the messages they sent, for Up and
+ * Down; its context use, from the latest turn that reported one (else as the chat was read); and Compact on it.
+ */
+function useComposerChat(
+  socket: RelaySocket,
+  projectId: string,
+  opened: SessionId | null,
+  item: ReturnType<typeof useLeadRoute>['item'],
+  turns: ReadonlyMap<number, TurnMeta>,
+  fail: (failure: unknown) => void,
+  clearError: () => void,
+) {
+  const draft = useDraftSaver(socket, projectId, opened, fail);
+  const history = useSentHistory(socket, projectId, opened, fail);
+  const read = item === null ? null : item.context;
+  const context = useMemo(() => latestContext(turns, read), [turns, read]);
+  const compact = async () => {
+    if (opened === null) return;
+    clearError();
+    await socket.call('chat.compact', { sessionId: opened }, projectId).catch(fail);
+  };
+  return { draft, savedDraft: item === null ? null : item.draftText, history, context, compact };
 }
 
 /**

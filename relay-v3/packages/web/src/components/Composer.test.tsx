@@ -1,15 +1,22 @@
 // @vitest-environment jsdom
+import type { SessionId } from '@relay-v3/contract';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
+import type { RelaySocket } from '../transport/ws';
 import { TooltipProvider } from '../ui/tooltip';
 import { ApprovalCard } from './ApprovalCard';
-import { Composer } from './Composer';
+import type { TurnMeta } from './chat-exchanges';
+import { Composer, useDraftSaver } from './Composer';
+import { ContextMeter, latestContext, type ContextUse } from './ContextMeter';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+// the tooltip measures its arrow; jsdom has no ResizeObserver
+vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
 
 const mounted: { root: Root; host: HTMLElement }[] = [];
 afterEach(() => {
+  vi.useRealTimers();
   for (const { root, host } of mounted.splice(0)) {
     act(() => root.unmount());
     host.remove();
@@ -40,9 +47,23 @@ function drag(target: Element, type: string, files: File[], relatedTarget: Eleme
 
 const upload = vi.fn(async (file: File) => `uploads/${file.name}`);
 
+/** A composer with nothing kept: a new chat with no draft, history or meter. */
+const BARE = { running: false, onStop: () => {}, upload, picker: null, notice: null, queued: null, meter: null, chat: null, savedDraft: null, onDraft: () => {}, history: [] } as const;
+
+/** Types `text` into `box` as the owner would. */
+function type(box: HTMLTextAreaElement, text: string) {
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, text);
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+const press = (box: HTMLTextAreaElement, key: string, shiftKey = false) =>
+  act(() => void box.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true })));
+
 test('files dropped anywhere on the composer light it up while dragged, upload as chips, and go with the message', async () => {
   const onSend = vi.fn(async () => undefined);
-  const host = render(<Composer running={false} onSend={onSend} onStop={() => {}} upload={upload} picker={null} notice={null} queued={null} />);
+  const host = render(<Composer {...BARE} onSend={onSend} />);
   const box = host.querySelector('textarea')!;
   const card = box.parentElement!;
   const attach = host.querySelector('[aria-label="Attach files"]')!;
@@ -58,10 +79,7 @@ test('files dropped anywhere on the composer light it up while dragged, upload a
   expect(upload).toHaveBeenCalledWith(file);
   expect(host.querySelector('[aria-label="Remove notes.md"]')).not.toBeNull();
 
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, 'Read this');
-    box.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  type(box, 'Read this');
   await act(async () => (host.querySelector('[aria-label="Send"]') as HTMLButtonElement).click());
   expect(onSend).toHaveBeenCalledWith('Read this', ['uploads/notes.md'], false);
 });
@@ -86,4 +104,104 @@ test("a question's written answer takes dropped files the same way, and text dra
   expect(area.className).not.toContain('border-primary');
   expect(upload).toHaveBeenCalledWith(file);
   expect(host.querySelector('[aria-label="Remove plan.md"]')).not.toBeNull();
+});
+
+const meta = (turnId: number, contextUsed: number | null, contextSize: number | null): TurnMeta => ({
+  turnId, runner: null, model: null, effort: null, state: 'done', startedAt: null, endedAt: null, activeMs: 0, waitMs: 0, inputTokens: 0, outputTokens: 0,
+  cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, contextUsed, contextSize, telemetryQuality: 'full', replacedKind: null, supersedesTurnId: null,
+});
+
+test('the context meter follows the latest turn that reported its context, warns at 70% and 90%, hides with none, and compacts on tap', async () => {
+  const read: ContextUse = { used: 1_000, size: 200_000, quality: 'full' };
+  expect(latestContext(new Map(), read)).toEqual(read);
+  expect(latestContext(new Map([[2, meta(2, 42_000, 200_000)], [3, meta(3, null, null)], [1, meta(1, 9, 10)]]), read)).toEqual({ used: 42_000, size: 200_000, quality: 'full' });
+
+  const meter = (context: ContextUse | null, running = false, onCompact: () => Promise<unknown> = async () => undefined) => render(<ContextMeter context={context} running={running} onCompact={onCompact} />);
+  expect(meter(null).querySelector('[data-context-meter]')).toBeNull();
+  expect(meter({ used: 0, size: 0, quality: 'full' }).querySelector('[data-context-meter]')).toBeNull();
+  const level = (used: number) => meter({ used, size: 100, quality: 'full' }).querySelector('[data-context-meter]')!.getAttribute('data-context-meter');
+  expect([level(69), level(70), level(89), level(90)]).toEqual(['neutral', 'warning', 'warning', 'destructive']);
+
+  let finish = () => {};
+  const onCompact = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
+  const host = meter({ used: 42_000, size: 200_000, quality: 'partial' }, false, onCompact);
+  act(() => (host.querySelector('[data-context-meter]') as HTMLButtonElement).click());
+  expect(document.querySelector('[data-context-summary]')!.textContent).toBe('42k of 200k tokens (21%) · approx.');
+  const compact = () => Array.from(document.querySelectorAll('button')).find((button) => button.textContent?.includes('Compact'))!;
+  act(() => compact().click());
+  expect(onCompact).toHaveBeenCalledTimes(1);
+  expect(compact().disabled).toBe(true); // once, until it is done
+  await act(async () => finish());
+  expect(compact().disabled).toBe(false);
+
+  const busy = meter({ used: 1, size: 2, quality: 'full' }, true);
+  act(() => (busy.querySelector('[data-context-meter]') as HTMLButtonElement).click());
+  expect(Array.from(document.querySelectorAll('button')).filter((button) => button.textContent?.includes('Compact')).at(-1)!.disabled).toBe(true);
+});
+
+test("Up and Down in an empty box step through this chat's earlier messages; typing, or an arrow with Shift, is never replaced", () => {
+  const host = render(<Composer {...BARE} onSend={async () => undefined} history={['newest', 'older', 'oldest']} />);
+  const box = host.querySelector('textarea')!;
+  const steps = ['ArrowUp', 'ArrowUp', 'ArrowDown', 'ArrowDown'].map((key) => (press(box, key), box.value));
+  expect(steps).toEqual(['newest', 'older', 'newest', '']);
+  press(box, 'ArrowUp');
+  press(box, 'ArrowUp');
+  press(box, 'ArrowUp');
+  press(box, 'ArrowUp'); // past the oldest stays on it
+  expect(box.value).toBe('oldest');
+  press(box, 'ArrowDown');
+  press(box, 'ArrowUp', true); // selecting text in a recalled message
+  expect(box.value).toBe('older');
+
+  type(box, 'my own words');
+  press(box, 'ArrowUp');
+  expect(box.value).toBe('my own words');
+});
+
+/** The screen's draft keeping: a composer on `chat`, saving through `useDraftSaver`, given `saved` as the chat's read draft. */
+function DraftedComposer({ socket, chat, saved }: { readonly socket: RelaySocket; readonly chat: SessionId | null; readonly saved: string | null }) {
+  const draft = useDraftSaver(socket, 'p', chat, () => {});
+  return <Composer {...BARE} onSend={async () => undefined} chat={chat} savedDraft={saved} onDraft={draft.change} />;
+}
+
+test("a chat's unsent text is saved once typing pauses and at once when the chat is left; changing chat empties the box and its files, and shows that chat's own draft", async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const call = vi.fn(async () => ({ done: true }));
+  const socket = { call } as unknown as RelaySocket;
+  const [a, b] = ['chat-a', 'chat-b'] as SessionId[];
+  const host = render(null);
+  const show = (chat: SessionId | null, saved: string | null) => act(() => mounted.at(-1)!.root.render(<TooltipProvider><DraftedComposer socket={socket} chat={chat} saved={saved} /></TooltipProvider>));
+  const box = () => host.querySelector('textarea')!;
+  const saves = () => call.mock.calls as unknown[][];
+  const attach = async () => {
+    drag(box(), 'drop', [new File(['x'], 'notes.md')]);
+    await act(async () => {});
+    expect(host.querySelector('[aria-label="Remove notes.md"]')).not.toBeNull();
+  };
+
+  show(null, null); // a new chat, abandoned for an existing one: nothing typed or attached in it follows
+  type(box(), 'never sent');
+  await attach();
+  show(a!, null);
+  expect(box().value).toBe('');
+  expect(host.querySelector('[aria-label="Remove notes.md"]')).toBeNull();
+  show(a!, "a's draft");
+  expect(box().value).toBe("a's draft");
+
+  type(box(), 'half a');
+  type(box(), 'half a thought');
+  act(() => vi.advanceTimersByTime(399));
+  expect(saves()).toEqual([]);
+  act(() => vi.advanceTimersByTime(1));
+  expect(saves()).toEqual([['chat.update', { set: 'draft', sessionId: a, text: 'half a thought' }, 'p']]);
+
+  type(box(), 'half a thought, more');
+  await attach();
+  show(b!, null); // left before the pause: saved at once, and the box and its files emptied
+  expect(saves().at(-1)).toEqual(['chat.update', { set: 'draft', sessionId: a, text: 'half a thought, more' }, 'p']);
+  expect(box().value).toBe('');
+  expect(host.querySelector('[aria-label="Remove notes.md"]')).toBeNull();
+  show(b!, "b's draft");
+  expect(box().value).toBe("b's draft");
+  expect(saves()).toHaveLength(2); // restoring a draft never saves it again
 });

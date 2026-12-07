@@ -1,5 +1,7 @@
 import { ArrowUp, Paperclip, Pencil, Square, X, Zap } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import type { SessionId } from '@relay-v3/contract';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import type { RelaySocket } from '../transport/ws';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
@@ -21,23 +23,39 @@ interface ComposerProps {
   readonly notice: ReactNode;
   /** Above the box: the messages queued while Lead replies. */
   readonly queued: ReactNode;
+  /** In the toolbar: how full the chat's context is. */
+  readonly meter: ReactNode;
+  /** The open chat (null for a new one): leaving it empties the box and its files, unless the message being sent opened it. */
+  readonly chat: SessionId | null;
+  /** The open chat's saved draft, null until read: put back in the box once, if nothing is typed there yet. */
+  readonly savedDraft: string | null;
+  /** What the owner typed, each time they change it, to be kept as the chat's draft. */
+  readonly onDraft: (text: string) => void;
+  /** This chat's earlier messages, newest first, which Up and Down step through in an empty box. */
+  readonly history: readonly string[];
 }
 
 /**
  * The message box pinned under the feed: Enter sends (queues, while Lead replies), Shift + Enter adds a line; files
  * picked or dropped on it upload as chips.
  */
-export function Composer({ running, onSend, onStop, upload, picker, notice, queued }: ComposerProps) {
+export function Composer({ running, onSend, onStop, upload, picker, notice, queued, meter, chat, savedDraft, onDraft, history }: ComposerProps) {
   const [text, setText] = useState('');
   const attachments = useAttachments(upload);
+  const recall = useRecall(history, text, setText);
+  const [sending, setSending] = useState(false);
+  useKeptDraft(chat, savedDraft, sending, setText, () => {
+    attachments.clear();
+    recall.reset();
+  });
   const files = useFilePicker(attachments.add);
   const drop = useFileDrop(attachments.add);
-  const [sending, setSending] = useState(false);
   const typed = text.trim() !== '';
   const canSend = typed && !attachments.uploading && !sending;
   const submit = (steer: boolean) => {
     if (!canSend) return;
     const message = text.trim();
+    recall.reset();
     setSending(true);
     onSend(message, attachments.paths, steer).then(
       () => {
@@ -64,9 +82,13 @@ export function Composer({ running, onSend, onStop, upload, picker, notice, queu
             placeholder={running ? 'Queue a message for Lead…' : 'Message Lead…'}
             rows={1}
             value={text}
-            onChange={(event) => setText(event.target.value)}
+            onChange={(event) => {
+              setText(event.target.value);
+              recall.reset();
+              onDraft(event.target.value);
+            }}
             onKeyDown={(event) => {
-              if (event.key !== 'Enter' || event.shiftKey) return;
+              if (recall.onKey(event) || event.key !== 'Enter' || event.shiftKey) return;
               event.preventDefault();
               submit(false);
             }}
@@ -85,6 +107,7 @@ export function Composer({ running, onSend, onStop, upload, picker, notice, queu
             </Tooltip>
             {picker}
             <div className="flex-1" />
+            {meter}
             {running && (
               <Button size="sm" variant="outline" className="h-8 rounded-full" disabled={!canSend} onClick={() => submit(true)}>
                 <Zap /> Steer
@@ -107,6 +130,138 @@ export function Composer({ running, onSend, onStop, upload, picker, notice, queu
       </div>
     </div>
   );
+}
+
+const DRAFT_SAVE_MS = 400;
+
+/**
+ * Saves what the owner types into chat `sessionId` as its draft (`chat.update` `draft`) once typing pauses, and at once
+ * when the chat is left or the screen closes. A new chat not opened yet keeps no draft; files are never kept. `drop`
+ * forgets a draft still waiting, before a send clears it on the server.
+ */
+export function useDraftSaver(socket: RelaySocket, projectId: string, sessionId: SessionId | null, fail: (failure: unknown) => void) {
+  const pending = useRef<{ readonly sessionId: SessionId; readonly text: string } | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const flush = useCallback(() => {
+    clearTimeout(timer.current);
+    const draft = pending.current;
+    pending.current = null;
+    if (draft !== null) socket.call('chat.update', { set: 'draft', ...draft }, projectId).catch(fail);
+  }, [socket, projectId, fail]);
+  // leaving the chat (or the screen) saves its waiting draft at once
+  useEffect(() => flush, [sessionId, flush]);
+  const change = useCallback(
+    (text: string) => {
+      clearTimeout(timer.current);
+      pending.current = sessionId === null ? null : { sessionId, text };
+      if (pending.current !== null) timer.current = setTimeout(flush, DRAFT_SAVE_MS);
+    },
+    [sessionId, flush],
+  );
+  const drop = useCallback(() => {
+    clearTimeout(timer.current);
+    pending.current = null;
+  }, []);
+  return { change, drop };
+}
+
+const SENT_HISTORY = 50;
+/**
+ * What the owner sent into chat `sessionId`, newest first: read once as it opens (`chat.sentHistory`), then added to as
+ * they send. A message sent while the read is under way is kept over what it reads.
+ */
+export function useSentHistory(socket: RelaySocket, projectId: string, sessionId: SessionId | null, fail: (failure: unknown) => void) {
+  const [kept, setKept] = useState<{ readonly chat: SessionId | null; readonly messages: readonly string[] }>({ chat: null, messages: [] });
+  // what was sent into a chat since its history was last read, newest first
+  const sent = useRef<{ chat: SessionId | null; messages: readonly string[] }>({ chat: null, messages: [] });
+  useEffect(() => {
+    if (sessionId === null) return undefined;
+    // a new chat's first message may be added before this runs, so only another chat's is forgotten
+    if (sent.current.chat !== sessionId) sent.current = { chat: sessionId, messages: [] };
+    let live = true;
+    socket.call('chat.sentHistory', { sessionId, limit: SENT_HISTORY }, projectId).then(
+      ({ messages }) => {
+        if (!live) return;
+        const since = sent.current.messages;
+        sent.current = { chat: sessionId, messages: [] };
+        setKept({ chat: sessionId, messages: withSent(since, messages) });
+      },
+      (failure: unknown) => live && fail(failure),
+    );
+    return () => void (live = false);
+  }, [socket, projectId, sessionId, fail]);
+  const add = useCallback((chat: SessionId, text: string) => {
+    const now = sent.current;
+    sent.current = { chat, messages: [text, ...(now.chat === chat ? now.messages : [])].slice(0, SENT_HISTORY) };
+    setKept((shown) => ({ chat, messages: [text, ...(shown.chat === chat ? shown.messages : [])].slice(0, SENT_HISTORY) }));
+  }, []);
+  return { messages: kept.chat === sessionId && sessionId !== null ? kept.messages : NO_MESSAGES, add };
+}
+
+/** `since` (sent while `read` was being read, newest first) over `read`, unless `read` already starts with them. */
+const withSent = (since: readonly string[], read: readonly string[]): readonly string[] =>
+  (since.every((text, index) => read[index] === text) ? read : [...since, ...read]).slice(0, SENT_HISTORY);
+
+const NO_MESSAGES: readonly string[] = [];
+
+/**
+ * Puts chat `chat`'s saved draft in the box once it is read, unless something is typed there already. Changing chat
+ * empties the box (its draft is already being saved) and calls `onLeave`, except when a new chat opens on the message
+ * being sent (`sending`): that keeps the box until the send clears it, and puts no draft back.
+ */
+function useKeptDraft(chat: SessionId | null, savedDraft: string | null, sending: boolean, setText: (change: (now: string) => string) => void, onLeave: () => void) {
+  const shown = useRef<{ chat: SessionId | null; restored: boolean }>({ chat, restored: false });
+  const sendingNow = useRef(sending);
+  sendingNow.current = sending;
+  useEffect(() => {
+    if (shown.current.chat === chat) return;
+    const openedBySend = shown.current.chat === null && sendingNow.current;
+    if (!openedBySend) {
+      setText(() => '');
+      onLeave();
+    }
+    shown.current = { chat, restored: openedBySend };
+    // only the chat changing empties the box; `onLeave` is read as it is then
+  }, [chat]);
+  useEffect(() => {
+    if (shown.current.restored || savedDraft === null) return;
+    shown.current.restored = true;
+    setText((now) => (now === '' ? savedDraft : now));
+  }, [chat, savedDraft, setText]);
+}
+
+/**
+ * Up in an empty box steps back through `history` (newest first), and on through it from the message's first line;
+ * Down, from its last line, steps forward, and past the newest empties the box again. Typing stops stepping; an arrow
+ * with a modifier key is left to the box.
+ * `onKey` answers whether it took the key.
+ */
+function useRecall(history: readonly string[], text: string, setText: (text: string) => void) {
+  const [at, setAt] = useState<number | null>(null);
+  const onKey = (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
+    // a modified arrow selects text or moves by word or line: never the recall's
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+    const box = event.currentTarget;
+    const onFirstLine = !box.value.slice(0, box.selectionStart).includes('\n');
+    const onLastLine = !box.value.slice(box.selectionEnd).includes('\n');
+    const next = recallStep(event.key, at, at === null ? text === '' : onFirstLine, onLastLine);
+    if (next === undefined || (next !== null && next >= history.length)) return false;
+    event.preventDefault();
+    setAt(next);
+    setText(next === null ? '' : (history[next] ?? ''));
+    return true;
+  };
+  return { onKey, reset: () => setAt(null) };
+}
+
+/**
+ * Where a key moves the recall (`at`, null when not stepping): an index into the history, null for the empty box, or
+ * undefined when the key is not the recall's. `canGoBack` is an empty box, or the caret on the first line while stepping.
+ */
+function recallStep(key: string, at: number | null, canGoBack: boolean, onLastLine: boolean): number | null | undefined {
+  if (key === 'ArrowUp' && canGoBack) return (at ?? -1) + 1;
+  if (key === 'ArrowDown' && at !== null && onLastLine) return at === 0 ? null : at - 1;
+  return undefined;
 }
 
 interface QueuedBarProps {

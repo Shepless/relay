@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { mergeItems, type ChatItem, type TurnMeta } from './chat-exchanges';
+import type { ContextUse } from './ContextMeter';
 import { STANDARD_EFFORTS, type LeadRoute, type Provider } from './ModelPicker';
 
 /** An owner message waiting while Lead replies, out of the feed until it is taken. */
@@ -178,13 +179,23 @@ export function useLeadRoute(
   const fallback = useFallbackRoute(socket, providers);
   const route = known && !started && saved.model === '' && fallback !== null ? { ...saved, ...fallback } : saved;
   const [staged, setStaged] = useState<LeadRoute | null>(null);
+  // the open chat's kept draft and context use, as `chat.item` read them on this visit to it: forgotten the moment the
+  // chat changes, so coming back never shows what an earlier visit read
+  const [opening, setOpening] = useState<{ readonly chat: SessionId | null; readonly read: ChatOpening | null }>({ chat: opened, read: null });
+  if (opening.chat !== opened) setOpening({ chat: opened, read: null });
+  // each visit to a chat: a read answered after its visit ended is not this visit's
+  const visit = useRef(0);
   // Only the latest change, read or save may set the route: an earlier one's late answer describes a route no longer chosen.
   const latest = useRef(0);
   const read = useCallback(
     (sessionId: SessionId) => {
       const request = ++latest.current;
+      const during = visit.current;
       socket.call('chat.item', { sessionId }, projectId).then(
-        (item) => request === latest.current && keep({ chat: sessionId, route: routeOf(item.options) }),
+        (item) => {
+          if (during === visit.current) setOpening({ chat: sessionId, read: { draftText: item.draftText ?? '', context: item.context ?? null } });
+          if (request === latest.current) keep({ chat: sessionId, route: routeOf(item.options) });
+        },
         (failure: unknown) => request === latest.current && fail(failure),
       );
     },
@@ -193,6 +204,7 @@ export function useLeadRoute(
   // A chat opened is read; a new chat keeps the route it was started on.
   useEffect(() => {
     setStaged(null);
+    ++visit.current;
     if (opened === null) return undefined;
     read(opened);
     return () => void ++latest.current;
@@ -214,6 +226,8 @@ export function useLeadRoute(
   const update = useCallback((change: (route: LeadRoute) => LeadRoute) => keep((now) => ({ ...now, route: change(now.route) })), []);
   return {
     route,
+    /** The open chat's saved draft and context use; null until it is read. */
+    item: opening.chat === opened ? opening.read : null,
     /** What the picker shows: the staged route, else the chat's own. */
     shown: staged ?? route,
     staged,
@@ -241,6 +255,12 @@ export function useLeadRoute(
       setStaged(null);
     },
   };
+}
+
+/** What `chat.item` says of an opened chat besides its route: the owner's unsent draft and how full its context is. */
+interface ChatOpening {
+  readonly draftText: string;
+  readonly context: ContextUse | null;
 }
 
 const sameRoute = (a: LeadRoute, b: LeadRoute): boolean => a.runner === b.runner && a.model === b.model && a.effort === b.effort;
