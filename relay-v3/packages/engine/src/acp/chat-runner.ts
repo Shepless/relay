@@ -19,6 +19,8 @@ interface ChatRunnerOptions {
   /** The folder every chat's runner works in: the project's own. */
   readonly cwd: string;
   readonly tools: AcpSessionOptions['tools'];
+  /** The route a chat with no model yet runs on (and keeps), or null when there is none to give it. */
+  readonly defaultRoute?: () => StepSlotConfig | null;
   readonly now?: () => number;
 }
 
@@ -53,6 +55,7 @@ const NEXT_QUEUED = `SELECT t.id AS turnId, i.payload_json AS payload, b.hash AS
 const TAKE_TURN = "UPDATE turns SET state = 'running', started_at = ? WHERE id = ?";
 const TO_RUNNING = "UPDATE sessions SET state = 'running', updated_at = ? WHERE id = ? AND state <> 'running'";
 const TO_IDLE = "UPDATE sessions SET state = 'idle', updated_at = ? WHERE id = ? AND state = 'running'";
+const SET_ROUTE = 'UPDATE sessions SET runner_kind = ?, model_id = ?, effort = ?, updated_at = ? WHERE id = ? AND model_id IS NULL';
 const STILL_RUNNING = "SELECT 1 AS yes FROM turns WHERE id = ? AND state = 'running'";
 const FAIL_TURN = `UPDATE turns SET state = 'failed', stop_reason = coalesce(stop_reason, ?), ended_at = coalesce(ended_at, ?)
   WHERE id = ? AND state IN ('running', 'failed') RETURNING id`;
@@ -168,7 +171,7 @@ export class ChatRunner {
 
   private async run(sessionId: string, queued: Queued): Promise<void> {
     try {
-      const route = routeOf(queued);
+      const route = routeOf(this.withDefaultRoute(sessionId, queued));
       if (typeof route === 'string') throw new Error(route);
       const acp = await this.sessionFor(sessionId, queued, route);
       // Stopped as it was taken: nothing is sent, and its runner is ended as the stop would have.
@@ -183,6 +186,22 @@ export class ChatRunner {
     } finally {
       this.options.conn.transaction(() => this.setState(TO_IDLE, sessionId, this.now()));
     }
+  }
+
+  /**
+   * `queued` as it runs: a chat with no model yet is given the default route, kept on the chat so it shows and stays
+   * the chat's own route; with no default to give, it stays as it is.
+   */
+  private withDefaultRoute(sessionId: string, queued: Queued): Queued {
+    if (queued.model) return queued;
+    const route = this.options.defaultRoute?.() ?? null;
+    if (!route) return queued;
+    const { conn } = this.options;
+    const effort = route.effort ?? null;
+    conn.transaction(() => {
+      if (Number(conn.prepare(SET_ROUTE).run(route.runner, route.model, effort, this.now(), sessionId).changes) > 0) conn.changed('sessions', sessionId);
+    });
+    return { ...queued, runner: route.runner, model: route.model, effort };
   }
 
   /**

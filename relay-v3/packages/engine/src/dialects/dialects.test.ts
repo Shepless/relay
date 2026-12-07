@@ -8,7 +8,7 @@ test('each dialect maps model, effort and speed to its own ACP options, leaving 
   ]);
   expect(dialectFor('claude').modelConfig({ model: 'm', speed: 'standard' })).toEqual([{ configId: 'model', value: 'm' }, { configId: 'fast_mode', value: 'off' }]);
   expect(dialectFor('codex').modelConfig(choice)).toEqual([{ configId: 'model', value: 'm' }, { configId: 'reasoning_effort', value: 'high' }]);
-  expect(dialectFor('agy').modelConfig(choice)).toEqual([{ configId: 'model', value: 'm' }, { configId: 'thinking_level', value: 'high' }]);
+  expect(dialectFor('agy').modelConfig(choice)).toEqual([{ configId: 'model', value: 'm' }, { configId: 'thought_level', value: 'high' }]);
   expect(dialectFor('agy').modelConfig({ model: 'm' })).toEqual([{ configId: 'model', value: 'm' }]);
 });
 

@@ -1,12 +1,12 @@
 import type { EngineToServer } from '@relay-v3/contract';
 import { BlobStore } from '@relay-v3/storage';
-import { mkdtempSync } from 'node:fs';
+import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { dialectFor } from '../dialects/registry';
 import { testClock } from '../pipeline/fixture';
-import { AcpSession, ToolServer } from '../index';
+import { AcpSession, runnerCommand, ToolServer } from '../index';
 import { DISPATCH, dispatchProject, mockRunner } from './fixture';
 
 const PID = 4242;
@@ -17,15 +17,20 @@ test('a session stamps its turns and file changes with its dispatch, beats and r
   const sent: EngineToServer[] = [];
   const tools = new ToolServer({});
   const calls: string[] = [];
+  const configured: unknown[] = [];
   const update = (body: Record<string, unknown>): void => runner.peer.notify('session/update', { sessionId: 'thread-1', update: body });
   const runner = mockRunner(PID, {
     notification: () => undefined,
     request: async (method, params) => {
       calls.push(method);
-      if (method === 'session/new') return { sessionId: 'thread-1', mcp: params };
+      // It offers no fast mode: that optional setting is left out, never sent to fail.
+      if (method === 'session/new') return { sessionId: 'thread-1', mcp: params, configOptions: [{ id: 'model' }, { id: 'effort' }] };
+      if (method === 'session/set_config_option') configured.push((params as { configId: unknown }).configId);
       if (method !== 'session/prompt') return {};
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Editing ' } });
-      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'a.ts' } });
+      clock.add(50); // a run still streaming is rewritten every 50ms
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'a' } });
+      update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '.ts' } });
       clock.add(31_000);
       const diff = { type: 'diff', path: 'src/a.ts', oldText: 'one\ntwo', newText: 'one\nTWO\nthree' };
       update({ sessionUpdate: 'tool_call', toolCallId: 't1', kind: 'edit', title: 'Edit a.ts', content: [diff] });
@@ -37,12 +42,13 @@ test('a session stamps its turns and file changes with its dispatch, beats and r
 
   const session = await AcpSession.start({
     conn, blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), spawn: () => runner.child, dialect: dialectFor('claude'),
-    route: { runner: 'claude', model: 'opus', effort: 'high' }, agentName: 'Coder',
+    route: { runner: 'claude', model: 'opus', effort: 'high', speed: 'fast' }, agentName: 'Coder',
     caller: { role: 'worker', readOnly: false, sessionId: 'w1', dispatchId: DISPATCH }, cwd: '/wt/1', command: ['claude-acp', '--stdio'],
     tools: { server: tools, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     lease: { leaseId: 'lease-1', kind: 'agent', send: (message) => sent.push(message) }, now: clock.now,
   });
   expect(calls).toEqual(['initialize', 'session/new', 'session/set_config_option', 'session/set_config_option']);
+  expect(configured).toEqual(['model', 'effort']);
   expect(conn.prepare('SELECT pid, dispatch_id AS dispatch, session_id AS session FROM active_processes').all())
     .toEqual([{ pid: PID, dispatch: DISPATCH, session: 'w1' }]);
 
@@ -53,7 +59,7 @@ test('a session stamps its turns and file changes with its dispatch, beats and r
   expect(conn.prepare('SELECT dispatch_id AS dispatch, slice_id AS slice, path, added, removed FROM file_changes').all())
     .toEqual([{ dispatch: DISPATCH, slice: 's1', path: 'src/a.ts', added: 2, removed: 1 }]);
   expect(conn.prepare('SELECT kind, revision FROM items WHERE session_id = ? ORDER BY ordinal').all('w1'))
-    .toEqual([{ kind: 'agent_message_chunk', revision: 2 }, { kind: 'tool_call', revision: 2 }]);
+    .toEqual([{ kind: 'agent_message_chunk', revision: 3 }, { kind: 'tool_call', revision: 2 }]);
   expect(conn.prepare('SELECT count(*) AS n FROM item_blobs').get()).toEqual({ n: 1 });
   expect(conn.prepare('SELECT last_heartbeat_at AS beat FROM step_dispatches WHERE id = ?').get(DISPATCH)).toEqual({ beat: clock.now() });
   expect(sent).toEqual([{ type: 'lease.renew', requestId: 'w1:renew:1', leaseId: 'lease-1', kind: 'agent' }]);
@@ -98,4 +104,13 @@ test('a look-only session is refused every permission but looking, and a refused
   expect(conn.prepare('SELECT count(*) AS n FROM file_changes').get()).toEqual({ n: 0 });
   session.kill();
   await session.exited;
+});
+
+test('a runner installed on PATH is started directly, and one that is not is fetched with npx -y', () => {
+  const bin = mkdtempSync(join(tmpdir(), 'bin-'));
+  writeFileSync(join(bin, 'claude-agent-acp'), '');
+  chmodSync(join(bin, 'claude-agent-acp'), 0o755);
+  expect(runnerCommand('claude', bin)).toEqual(['claude-agent-acp']);
+  expect(runnerCommand('codex', bin)).toEqual(['npx', '-y', '@zed-industries/codex-acp']);
+  expect(runnerCommand('agy', bin)).toEqual(['agy', 'acp']);
 });

@@ -199,6 +199,23 @@ export type LeadRoute =
   | { readonly kind: 'run'; readonly route: StepSlotConfig; readonly rebuildsCache: boolean }
   | { readonly kind: 'handoff'; readonly route: StepSlotConfig; readonly blocker: Blocker; readonly resetsAt: number | null };
 
+/** What the host last pushed that names a default Lead route: `snapshot.config` and `snapshot.workflows`. */
+interface DefaultSources {
+  readonly config: { readonly settings: { readonly leadDefault?: StepSlotConfig | null | undefined } } | null;
+  readonly workflows: { readonly catalog: readonly CatalogEntry[] } | null;
+}
+
+/**
+ * The route a chat with no model yet runs on: the owner's default Lead route, else the host's first available model,
+ * else none (the chat then asks the owner to pick one).
+ */
+export function defaultLeadRoute({ config, workflows }: DefaultSources): StepSlotConfig | null {
+  const picked = config?.settings.leadDefault;
+  if (picked) return picked;
+  const first = workflows?.catalog.find((entry) => entry.available);
+  return first ? { runner: first.runner, model: first.model } : null;
+}
+
 export function routeLead(request: LeadRequest, availability: Availability): LeadRoute {
   const { picked, sessionRoute } = request;
   const standing = standingOf(picked, availability);

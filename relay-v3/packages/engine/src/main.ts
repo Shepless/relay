@@ -5,7 +5,7 @@
 import { BlobStore, openProjectDatabase, RoadmapExporter } from '@relay-v3/storage';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ChatRunner, EngineSession, parseEngineArgs, relayMcpCommand, runnerCommand, serveLoopback, spawnRunner, ToolServer } from './index';
+import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpCommand, runnerCommand, serveLoopback, spawnRunner, ToolServer } from './index';
 
 const ENGINE_VERSION = '3.0.0';
 
@@ -13,22 +13,24 @@ const fail = (what: string) => (error: unknown): void => {
   console.error(`relay-engine: ${what}:`, error);
 };
 
-const { projectDir } = parseEngineArgs(process.argv.slice(2));
+const { projectDir, repoDir } = parseEngineArgs(process.argv.slice(2));
 const conn = openProjectDatabase(join(projectDir, 'project.db'));
 const blobs = new BlobStore(join(projectDir, 'blobs'));
 // Chat sessions only look and answer: they are given no tool that changes the project.
 const tools = new ToolServer({});
 const loopback = await serveLoopback(tools);
 const runner = new ChatRunner({
-  conn, blobs, spawn: spawnRunner, commandFor: runnerCommand, cwd: projectDir,
+  conn, blobs, spawn: spawnRunner, commandFor: runnerCommand, cwd: repoDir,
   tools: { server: tools, url: loopback.url, mcpCommand: relayMcpCommand(fileURLToPath(import.meta.url)) },
+  // A chat with no model yet runs on the owner's default Lead route, else the host's first available model.
+  defaultRoute: () => defaultLeadRoute(session.snapshots),
 });
-const session = new EngineSession({
+const session: EngineSession = new EngineSession({
   conn,
   blobs,
   runner,
-  // The engine is given only the project folder: its knowledge packs are kept in it, checked against it.
-  knowledge: { dir: join(projectDir, 'knowledge'), repoDir: projectDir },
+  // Knowledge packs are kept in the project folder and checked against the repository.
+  knowledge: { dir: join(projectDir, 'knowledge'), repoDir },
   exporter: new RoadmapExporter(conn, join(projectDir, 'records'), fail('exporting the records')),
   // Once the server has gone, `process.send` throws: what it would have been told is dropped, and the drain still closes.
   send: (message) => {

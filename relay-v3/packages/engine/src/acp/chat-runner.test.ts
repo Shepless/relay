@@ -1,6 +1,6 @@
 import type { EngineToServer, SessionId } from '@relay-v3/contract';
 import { afterEach, expect, test } from 'vitest';
-import { ChatRunner, ToolServer } from '../index';
+import { ChatRunner, defaultLeadRoute, ToolServer } from '../index';
 import { rpc, testEngine } from '../views/fixture';
 import { mockRunner } from './fixture';
 import type { RunnerProcess } from './session';
@@ -50,16 +50,17 @@ function runners(
   return { calls, prompts, spawn, ended };
 }
 
-/** An engine whose chats run on `spawn`, with its primary Lead chat open on Opus. */
-async function liveEngine(spawn: () => RunnerProcess) {
+/** An engine whose chats run on `spawn`, with its primary Lead chat open on `model` (none: the host's default). */
+async function liveEngine(spawn: () => RunnerProcess, model: string | null = 'opus') {
   let runner: ChatRunner | null = null;
   const engine = testEngine({}, undefined, (conn, blobs) => (runner = new ChatRunner({
     conn, blobs, spawn, commandFor: () => ['claude-acp'], cwd: '/project', now: () => 42,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    defaultRoute: () => defaultLeadRoute(engine.session.snapshots),
   })));
   made.push(engine);
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
-  await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: 'opus' });
+  if (model !== null) await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: model });
   const read = <T>(sql: string): T => engine.conn.prepare(sql).get(sessionId) as T;
   return { ...engine, lead: sessionId as SessionId, runner: runner as unknown as ChatRunner, read };
 }
@@ -152,4 +153,20 @@ test('a stop or a drain while the chat\'s runner is starting ends that runner at
   expect(engine.closed()).toBe(true);
   expect(live.ended.size).toBe(2);
   expect(live.prompts).toEqual([]);
+});
+
+test('a chat with no model runs on the host\'s default route and keeps it, the owner\'s default Lead route coming first', async () => {
+  const live = runners(() => Promise.resolve({ stopReason: 'end_turn' }));
+  const engine = await liveEngine(live.spawn, null);
+  const { lead, read } = engine;
+  const catalog = [{ runner: 'codex', model: 'gpt-5', available: false }, { runner: 'agy', model: 'gemini', available: true }] as const;
+  await engine.session.receive({ type: 'snapshot.workflows', workflows: [], catalog });
+
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Hello' });
+  await engine.runner.sent(lead);
+  expect(read('SELECT runner_kind AS runner, model_id AS model FROM sessions WHERE id = ?')).toEqual({ runner: 'agy', model: 'gemini' });
+  expect(engine.conn.prepare('SELECT state FROM turns WHERE session_id = ?').all(lead)).toEqual([{ state: 'done' }]);
+
+  const leadDefault = { runner: 'claude', model: 'opus', effort: 'high' } as const;
+  expect(defaultLeadRoute({ config: { settings: { leadDefault } }, workflows: { catalog } })).toEqual(leadDefault);
 });

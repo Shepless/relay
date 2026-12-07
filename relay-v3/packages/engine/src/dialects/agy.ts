@@ -8,7 +8,7 @@ export const agy: RunnerDialect = {
   runner: 'agy',
   telemetryQuality: 'partial',
   preservesCache: false,
-  modelConfig: ({ model, effort }) => [{ configId: 'model', value: model }, ...option('thinking_level', effort)],
+  modelConfig: ({ model, effort }) => [{ configId: 'model', value: model }, ...option('thought_level', effort)],
   normalizeUsage: (raw) => ({
     inputTokens: reported(raw, 'inputTokens') ?? 0,
     outputTokens: reported(raw, 'outputTokens') ?? 0,

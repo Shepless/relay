@@ -55,6 +55,19 @@ const ACP_PROTOCOL_VERSION = 1;
 /** The only tool kinds a look-only session's runner is given permission for; any other kind, or none, is refused. */
 const LOOKING_KINDS: readonly unknown[] = ['read', 'search', 'think', 'fetch'];
 
+/**
+ * The config option ids a runner advertised (`configOptions`) when it opened or loaded a session, or null when it
+ * advertised none, so every option is sent as before.
+ */
+function advertisedOptions(answer: unknown): ReadonlySet<string> | null {
+  const options = (answer as { configOptions?: unknown } | null)?.configOptions;
+  if (!Array.isArray(options)) return null;
+  return new Set(options.flatMap((option: unknown) => {
+    const id = (option as { id?: unknown } | null)?.id;
+    return typeof id === 'string' ? [id] : [];
+  }));
+}
+
 export class AcpSession {
   /** Resolves once the runner has exited and its process row is gone. */
   readonly exited: Promise<void>;
@@ -174,7 +187,7 @@ export class AcpSession {
   }
 
   private async open(): Promise<void> {
-    const { tools, cwd, route, dialect, resume } = this.options;
+    const { tools, cwd, resume } = this.options;
     const init = (await this.peer.request('initialize', {
       protocolVersion: ACP_PROTOCOL_VERSION,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
@@ -182,29 +195,45 @@ export class AcpSession {
     const [mcpProgram = '', ...mcpArgs] = tools.mcpCommand;
     const env = [{ name: 'RELAY_TOOL_URL', value: tools.url }, { name: 'RELAY_TOOL_TOKEN', value: this.token }];
     const mcpServers = [{ name: 'relay', command: mcpProgram, args: mcpArgs, env }];
-    if (resume && init?.agentCapabilities?.loadSession === true && (await this.load(resume, cwd, mcpServers))) {
+    const loaded = resume && init?.agentCapabilities?.loadSession === true ? await this.load(resume, cwd, mcpServers) : null;
+    let opened = loaded?.answer;
+    if (resume && loaded) {
       this.threadId = resume;
     } else {
-      const opened = (await this.peer.request('session/new', { cwd, mcpServers })) as { sessionId?: unknown } | null;
-      if (typeof opened?.sessionId !== 'string') throw new Error('the runner opened no session');
-      this.threadId = opened.sessionId;
-      this.records.threadStarted(opened.sessionId);
+      opened = await this.peer.request('session/new', { cwd, mcpServers });
+      const sessionId = (opened as { sessionId?: unknown } | null)?.sessionId;
+      if (typeof sessionId !== 'string') throw new Error('the runner opened no session');
+      this.threadId = sessionId;
+      this.records.threadStarted(sessionId);
     }
+    await this.configure(advertisedOptions(opened));
+  }
+
+  /** Sets the route's model config, leaving out an optional setting the runner did not advertise. */
+  private async configure(initial: ReadonlySet<string> | null): Promise<void> {
+    const { route, dialect } = this.options;
+    let offered = initial;
     for (const { configId, value } of dialect.modelConfig(route)) {
-      await this.peer.request('session/set_config_option', { sessionId: this.threadId, configId, value });
+      if (offered && !offered.has(configId)) {
+        if (configId === 'model') throw new Error(`${route.runner} offers no model option to set ${route.model} with`);
+        continue; // an optional setting (effort, speed) this runner does not offer: it runs on its own default
+      }
+      const updated = await this.peer.request('session/set_config_option', { sessionId: this.threadId, configId, value });
+      // Choosing a model can change which options the runner offers: later ones are judged against the new list.
+      offered = advertisedOptions(updated) ?? offered;
     }
   }
 
   /**
-   * Carries on conversation `threadId`; false when the runner no longer has it (its own store was cleared, or the chat
-   * moved to another AI tool), which the runner answers with an error: the conversation then starts anew.
+   * Carries on conversation `threadId`, answering what the runner said; null when the runner no longer has it (its
+   * own store was cleared, or the chat moved to another AI tool), which it answers with an error: the conversation
+   * then starts anew.
    */
-  private async load(threadId: string, cwd: string, mcpServers: readonly unknown[]): Promise<boolean> {
+  private async load(threadId: string, cwd: string, mcpServers: readonly unknown[]): Promise<{ answer: unknown } | null> {
     try {
-      await this.peer.request('session/load', { sessionId: threadId, cwd, mcpServers });
-      return true;
+      return { answer: await this.peer.request('session/load', { sessionId: threadId, cwd, mcpServers }) };
     } catch (error) {
-      if (error instanceof RpcError) return false;
+      if (error instanceof RpcError) return null;
       throw error;
     }
   }
