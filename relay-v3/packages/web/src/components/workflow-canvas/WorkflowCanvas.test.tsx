@@ -1,0 +1,164 @@
+// @vitest-environment jsdom
+import { DEFAULT_WORKFLOW_TEMPLATES, type WorkflowDefinition } from '@relay-v3/contract';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeAll, expect, test, vi } from 'vitest';
+import { TooltipProvider } from '../../ui/tooltip';
+import { STEP_DRAG_TYPE, WorkflowCanvas } from './WorkflowCanvas';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+beforeAll(() => {
+  // jsdom has no layout: React Flow only needs these to exist; every size it draws with comes from the layout.
+  globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+  globalThis.DOMMatrixReadOnly ??= class { m22 = 1; constructor() {} } as unknown as typeof DOMMatrixReadOnly;
+});
+
+const FEATURE: WorkflowDefinition = {
+  ...DEFAULT_WORKFLOW_TEMPLATES.feature,
+  steps: DEFAULT_WORKFLOW_TEMPLATES.feature.steps.map((step) =>
+    step.step_name === 'build' ? { ...step, models: [{ runner: 'claude', model: 'opus' }, { runner: 'codex', model: 'gpt-5.5' }] } : step),
+};
+const triggerOnly = (workflow: WorkflowDefinition): WorkflowDefinition => ({ ...workflow, steps: [] });
+
+const mounted: Root[] = [];
+/** Unmount every canvas (cancelling its pending fit) and clear the page. */
+function reset() {
+  act(() => mounted.splice(0).forEach((root) => root.unmount()));
+  document.body.innerHTML = '';
+}
+
+function renderCanvas(workflow: WorkflowDefinition, selectedId: string | null = null) {
+  const calls = { select: vi.fn(), remove: vi.fn(), toggle: vi.fn(), insert: vi.fn() };
+  const host = document.body.appendChild(document.createElement('div'));
+  host.style.cssText = 'width:1200px;height:700px';
+  const root: Root = createRoot(host);
+  mounted.push(root);
+  const draw = (selected: string | null) =>
+    act(() =>
+      root.render(
+        <TooltipProvider>
+          <WorkflowCanvas workflow={workflow} selectedId={selected} onSelect={calls.select} onRemove={calls.remove} onToggleStep={calls.toggle} onInsert={calls.insert} />
+        </TooltipProvider>,
+      ),
+    );
+  draw(selectedId);
+  return { calls, draw };
+}
+
+const all = (selector: string) => Array.from(document.querySelectorAll<HTMLElement>(selector));
+const count = (selector: string) => all(selector).length;
+const button = (label: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`) as HTMLButtonElement;
+const popups = () => count('[role="menu"], [role="dialog"], [data-radix-popper-content-wrapper]');
+
+function drop(target: Element, id: string) {
+  const event = new Event('drop', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'dataTransfer', { value: { types: [STEP_DRAG_TYPE], getData: (type: string) => (type === STEP_DRAG_TYPE ? id : '') } });
+  act(() => target.dispatchEvent(event));
+}
+
+afterEach(reset);
+
+const edgePath = (id: string) => document.querySelector(`[data-id="${id}"] path.react-flow__edge-path`)?.getAttribute('d');
+const label = (text: string) => all('.react-flow__edgelabel-renderer span').find((each) => each.textContent === text)?.parentElement?.style.transform;
+
+test('each kind draws its custom nodes and edges, never connectable, with the + popout on a Trigger-only canvas and selection that shifts nothing', () => {
+  const feature = renderCanvas(FEATURE);
+  expect(count('.react-flow__background pattern circle')).toBe(1); // the dotted grid
+  expect(['Fit', 'Zoom in', 'Zoom out', 'Tidy'].map((each) => button(each)?.closest('.react-flow__panel.bottom.left') !== null)).toEqual([true, true, true, true]);
+  // Repair's loop: `fails` and `re-test` run on separate paths with separate labels.
+  expect(edgePath('fails')).toBeTruthy();
+  expect(edgePath('fails')).not.toBe(edgePath('re-test'));
+  expect(label('fails')).not.toBe(label('re-test'));
+  expect(count('.react-flow__node-trigger')).toBe(1);
+  expect(count('.react-flow__node-agentStep')).toBe(4); // build, review, knowledge on the spine; repair below it
+  expect(count('.react-flow__node-adapterStep')).toBe(3); // test, human gate, merge
+  expect(count('.react-flow__node-subNode')).toBe(2 + 1 + 3 * 2); // build's 2 models + agent; one pick + agent for each other AI step
+  expect(count('.react-flow__node-escalation')).toBe(1);
+  expect(count('.react-flow__edge-spine')).toBe(6);
+  expect(count('.react-flow__edge-sub')).toBe(9);
+  expect(all('.react-flow__edge-repair').length).toBe(4);
+  expect(document.body.textContent).toContain('changes needed');
+  expect(count('.react-flow__handle.connectable, .react-flow__handle.connectionindicator')).toBe(0);
+  expect(button('Add a step at the end')).toBeNull(); // Delivery ending in Merge has no trailing stub
+  expect(count('button[aria-label="Add a step here"]')).toBe(6);
+  expect(button('Model 2: gpt-5.5')).not.toBeNull();
+
+  const review = button('Step Review');
+  const wrapper = review.closest('.react-flow__node') as HTMLElement;
+  const placed = [wrapper.style.transform, wrapper.style.width, wrapper.style.height, review.className.includes('border-[1.5px]')];
+  feature.draw('step:review');
+  expect(review.getAttribute('aria-pressed')).toBe('true');
+  expect(review.className).toContain('ring-primary/22');
+  expect([wrapper.style.transform, wrapper.style.width, wrapper.style.height, review.className.includes('border-[1.5px]')]).toEqual(placed);
+
+  reset();
+  renderCanvas(DEFAULT_WORKFLOW_TEMPLATES.research);
+  expect([count('.react-flow__node-agentStep'), count('.react-flow__node-escalation'), count('.react-flow__edge-repair')]).toEqual([1, 0, 0]);
+  expect(button('Add a step at the end')).not.toBeNull();
+  const anchor = document.querySelector('.react-flow__node-anchor') as HTMLElement; // inert: never over the stub's `+`
+  expect([anchor.style.pointerEvents, anchor.hasAttribute('tabindex'), count('.react-flow__node-anchor .react-flow__handle span')]).toEqual(['none', false, 0]);
+
+  reset();
+  renderCanvas(DEFAULT_WORKFLOW_TEMPLATES.release);
+  expect([count('.react-flow__node-agentStep'), count('.react-flow__node-adapterStep')]).toEqual([1, 4]);
+  expect(button('Trigger: Release prepared')).not.toBeNull();
+
+  for (const template of [DEFAULT_WORKFLOW_TEMPLATES.feature, DEFAULT_WORKFLOW_TEMPLATES.research, DEFAULT_WORKFLOW_TEMPLATES.release]) {
+    reset();
+    const { calls } = renderCanvas(triggerOnly(template));
+    expect(count('.react-flow__node-trigger')).toBe(1);
+    expect(document.body.textContent).toContain('Click + or drag a step from the left panel');
+    act(() => button('Add first step').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    const agent = all('[role="menuitemradio"]').find((item) => item.textContent === 'Agent step') as HTMLElement;
+    act(() => agent.click());
+    expect(calls.insert).toHaveBeenCalledWith('agent', 0);
+  }
+});
+
+test('steps and model circles carry a trash, the Trigger, Agent and Pick circles never; a click names its entity and opens nothing on the canvas', () => {
+  const { calls } = renderCanvas(FEATURE);
+  const trash = all('button[aria-label^="Delete "], button[aria-label^="Remove "]').map((each) => each.getAttribute('aria-label'));
+  expect(trash).toEqual([
+    'Delete Build', 'Remove opus from build', 'Remove gpt-5.5 from build',
+    'Delete Test', 'Delete Review', 'Delete Knowledge', 'Delete Human gate', 'Delete Merge', 'Delete Repair',
+  ]);
+  act(() => button('Remove gpt-5.5 from build').click());
+  expect(calls.remove).toHaveBeenCalledWith({ id: 'model:build:1', kind: 'model', step: 'build', slot: 1 });
+
+  for (const label of ['Trigger: Slice ready', 'Step Build', 'Model 1: opus', 'Agent: coder', 'Pick a model for review', 'On failure: Replan with Lead']) {
+    act(() => button(label).click());
+  }
+  act(() => button('Add a model to build').click());
+  expect(calls.select.mock.calls.map(([entity]) => entity)).toEqual([
+    { id: 'trigger', kind: 'trigger' },
+    { id: 'step:build', kind: 'step', step: 'build' },
+    { id: 'model:build:0', kind: 'model', step: 'build', slot: 0 },
+    { id: 'agent:build', kind: 'agent', step: 'build' },
+    { id: 'pick:review', kind: 'pick', step: 'review' },
+    { id: 'escalation', kind: 'escalation' },
+    { id: 'pick:build', kind: 'pick', step: 'build' },
+  ]);
+  expect(popups()).toBe(0);
+
+  reset();
+  const off = renderCanvas({ ...FEATURE, steps: FEATURE.steps.map((step) => (step.step_name === 'knowledge' ? { ...step, enabled: false } : step)) });
+  act(() => button('Enable Knowledge').click());
+  expect(off.calls.toggle).toHaveBeenCalledWith('knowledge', true);
+});
+
+test('a step dropped on the canvas is inserted where it lands, and a card the workflow cannot take is refused', () => {
+  const { calls } = renderCanvas(FEATURE);
+  const pane = document.querySelector('.react-flow') as HTMLElement;
+  drop(pane, 'agent');
+  drop(document.querySelectorAll('button[aria-label="Add a step here"]')[2] as HTMLElement, 'review');
+  drop(button('Step Test'), 'agent');
+  drop(pane, 'repair'); // Feature already has one
+  drop(pane, 'publish'); // not a Delivery card
+  expect(calls.insert.mock.calls).toEqual([['agent', undefined], ['review', 2], ['agent', 2]]);
+
+  reset();
+  const empty = renderCanvas(triggerOnly(DEFAULT_WORKFLOW_TEMPLATES.research));
+  drop(document.querySelector('.react-flow') as HTMLElement, 'check');
+  expect(empty.calls.insert).toHaveBeenCalledWith('check', 0);
+});

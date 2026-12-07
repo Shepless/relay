@@ -1,0 +1,226 @@
+import { DEFAULT_WORKFLOW_TEMPLATES, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
+import {
+  Background, BackgroundVariant, Panel, ReactFlow, useReactFlow, useViewport, type Edge, type EdgeTypes, type Node, type NodeTypes, type OnNodesChange,
+} from '@xyflow/react';
+import '@xyflow/react/dist/base.css';
+import { LayoutGrid, Maximize, ZoomIn, ZoomOut, type LucideIcon } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type CSSProperties, type DragEvent } from 'react';
+import { Button } from '../../ui/button';
+import { layoutWorkflow, stepPalette } from './workflow-model';
+import { EdgeMarkers, RepairLoopEdge, SpineEdge, SubNodeDashedEdge, type CanvasEdgeData } from './WorkflowEdges';
+import {
+  AdapterStepNode, AgentStepNode, AnchorNode, CanvasActionsContext, declaredHandles, EscalationPillNode, SubNodeCircle, TriggerNode,
+  type CanvasEntity, type CanvasNodeData, type CanvasNodeType, type PaletteId,
+} from './WorkflowNodes';
+
+/**
+ * The Workflows canvas: one workflow laid out by `layoutWorkflow()` and drawn with `@xyflow/react` on a dotted grid.
+ * It pans, zooms and lets nodes be moved for this view only; it never wires steps by drag. Every click, trash,
+ * switch, `+` or drop is handed to the screen as a callback naming the entity or the palette card and where it goes.
+ */
+
+/** The drag payload a palette card carries: its palette id. */
+export const STEP_DRAG_TYPE = 'application/x-relay-workflow-step';
+
+interface WorkflowCanvasProps {
+  readonly workflow: WorkflowDefinition;
+  /** The laid-out node id the screen has open, or null. */
+  readonly selectedId: string | null;
+  readonly onSelect: (entity: CanvasEntity) => void;
+  readonly onRemove: (entity: CanvasEntity) => void;
+  readonly onToggleStep: (step: string, enabled: boolean) => void;
+  /** Insert palette card `id` at index `at` of `steps`, or, when `at` is undefined, where a one-click add lands. */
+  readonly onInsert: (id: PaletteId, at: number | undefined) => void;
+}
+
+type LayoutNode = ReturnType<typeof layoutWorkflow>['nodes'][number];
+type LayoutEdge = ReturnType<typeof layoutWorkflow>['edges'][number];
+type CanvasNode = Node<CanvasNodeData, CanvasNodeType>;
+type CanvasEdge = Edge<CanvasEdgeData>;
+
+const NODE_TYPES: NodeTypes = {
+  trigger: TriggerNode, agentStep: AgentStepNode, adapterStep: AdapterStepNode, subNode: SubNodeCircle, escalation: EscalationPillNode, anchor: AnchorNode,
+};
+const EDGE_TYPES: EdgeTypes = { spine: SpineEdge, sub: SubNodeDashedEdge, repair: RepairLoopEdge };
+
+const AI_STEPS: ReadonlySet<WorkflowStep['step_type']> = new Set(['agent', 'review', 'repair']);
+
+const NODE_TYPE: Readonly<Record<Exclude<LayoutNode['kind'], 'step'>, CanvasNodeType>> = {
+  trigger: 'trigger', model: 'subNode', pick: 'subNode', agent: 'subNode', escalation: 'escalation', add: 'anchor',
+};
+const nodeType = (node: LayoutNode, step: WorkflowStep | undefined): CanvasNodeType =>
+  node.kind !== 'step' ? NODE_TYPE[node.kind] : step !== undefined && AI_STEPS.has(step.step_type) ? 'agentStep' : 'adapterStep';
+
+/** What the nodes of one workflow look up: its steps by name with their index, and which may be switched from the canvas. */
+interface StepIndex {
+  readonly kind: WorkflowDefinition['kind'];
+  readonly steps: ReadonlyMap<string, { readonly step: WorkflowStep; readonly index: number }>;
+  /** Optional: disabled now, or shipped disabled by the built-in of the same slug. */
+  readonly optional: ReadonlySet<string>;
+}
+
+function stepIndex(workflow: WorkflowDefinition): StepIndex {
+  const builtIn = (DEFAULT_WORKFLOW_TEMPLATES as Readonly<Record<string, WorkflowDefinition | undefined>>)[workflow.slug];
+  const optional = [...workflow.steps, ...(builtIn?.steps ?? [])].filter((step) => !step.enabled).map((step) => step.step_name);
+  return { kind: workflow.kind, steps: new Map(workflow.steps.map((step, index) => [step.step_name, { step, index }])), optional: new Set(optional) };
+}
+
+/** Where a step dropped onto this node goes: first after the Trigger, right after a step card; nowhere for a sub-node. */
+const insertAfter = (node: LayoutNode, index: number | undefined): number | undefined =>
+  node.kind === 'trigger' ? 0 : node.kind === 'step' && index !== undefined ? index + 1 : undefined;
+
+function toFlowNode(node: LayoutNode, index: StepIndex): CanvasNode {
+  const own = node.step === undefined ? undefined : index.steps.get(node.step);
+  const type = nodeType(node, own?.step);
+  const isStep = node.kind === 'step';
+  const data: CanvasNodeData = {
+    entity: { id: node.id, kind: node.kind, step: node.step, slot: node.slot },
+    workflowKind: index.kind,
+    step: own?.step,
+    label: node.label,
+    dashed: node.dashed === true || (!isStep && own?.step.enabled === false),
+    optional: isStep && index.optional.has(node.step ?? ''),
+    insertAfter: insertAfter(node, own?.index),
+  };
+  // The trailing anchor is only where the stub's `+` sits: inert, so it never covers that button or takes a drop or focus.
+  const inert = type === 'anchor' ? { draggable: false, selectable: false, focusable: false } : {};
+  return {
+    id: node.id, type, position: { x: node.x, y: node.y }, width: node.width, height: node.height,
+    handles: declaredHandles(type, node.width, node.height), deletable: false, connectable: false, data, ...inert,
+  };
+}
+
+/** Which handle each kind of edge leaves from and arrives at. */
+const EDGE_HANDLES: Readonly<Record<LayoutEdge['kind'], readonly [string, string]>> = {
+  spine: ['out', 'in'], stub: ['out', 'in'], sub: ['model', 'top-in'], fails: ['loop-out', 'top-in'], 'changes-needed': ['loop-out', 'top-in'],
+  're-test': ['top-out', 'loop-in'], 'still-failing': ['out', 'in'],
+};
+const EDGE_TYPE = (kind: LayoutEdge['kind']): string => (kind === 'spine' || kind === 'stub' ? 'spine' : kind === 'sub' ? 'sub' : 'repair');
+
+/** The last of its step's model circles: the connector that carries the small add-model `+`. */
+const isLastModel = (node: LayoutNode, index: StepIndex): boolean =>
+  node.kind === 'model' && node.slot === (index.steps.get(node.step ?? '')?.step.models.length ?? 0) - 1;
+
+function toFlowEdge(edge: LayoutEdge, workflow: WorkflowDefinition, index: StepIndex, targets: ReadonlyMap<string, LayoutNode>): CanvasEdge {
+  const target = targets.get(edge.target);
+  const [source, into] = EDGE_HANDLES[edge.kind];
+  const data: CanvasEdgeData = {
+    kind: edge.kind, label: edge.label, dashed: edge.dashed === true, insertAt: edge.insertAt, step: target?.step,
+    addModel: target !== undefined && isLastModel(target, index), first: edge.kind === 'stub' && workflow.steps.length === 0,
+  };
+  return {
+    id: edge.id, type: EDGE_TYPE(edge.kind), source: edge.source, target: edge.target, deletable: false, selectable: false, data,
+    sourceHandle: edge.kind === 'sub' && target?.kind === 'agent' ? 'agent' : source, targetHandle: into,
+  };
+}
+
+/** The flow graph of one workflow: positions, sizes and handles all from the layout, so nothing shifts once measured. */
+function flowGraph(workflow: WorkflowDefinition): { readonly nodes: CanvasNode[]; readonly edges: CanvasEdge[] } {
+  const layout = layoutWorkflow(workflow);
+  const index = stepIndex(workflow);
+  const byId = new Map(layout.nodes.map((node) => [node.id, node]));
+  return { nodes: layout.nodes.map((node) => toFlowNode(node, index)), edges: layout.edges.map((edge) => toFlowEdge(edge, workflow, index, byId)) };
+}
+
+/** Where a palette card dropped on `target` goes: the `+` or node it landed on, the first step on a Trigger-only canvas, else a one-click add. */
+function dropIndex(target: EventTarget, workflow: WorkflowDefinition): number | undefined {
+  const at = target instanceof Element ? target.closest('[data-insert-at]')?.getAttribute('data-insert-at') : undefined;
+  if (at !== undefined && at !== null) return Number(at);
+  return workflow.steps.length === 0 ? 0 : undefined;
+}
+
+const CONTROL = 'size-8 bg-card';
+
+/** Fit after the next paint: by then React Flow holds the nodes just committed (a new workflow, or a Tidy). */
+const fitSoon = (fitView: () => unknown): number => requestAnimationFrame(() => void fitView());
+
+function ControlButton({ label, icon: Icon, onClick }: { readonly label: string; readonly icon: LucideIcon; readonly onClick: () => void }) {
+  return (
+    <Button type="button" variant="outline" size="icon" aria-label={label} title={label} onClick={onClick} className={CONTROL}>
+      <Icon />
+    </Button>
+  );
+}
+
+/** Bottom-left: Fit, Zoom in, Zoom out, Tidy and the zoom level. Fits again whenever another workflow is shown. */
+function CanvasControls({ slug, onTidy }: { readonly slug: string; readonly onTidy: () => void }) {
+  const { fitView, zoomIn, zoomOut } = useReactFlow();
+  const { zoom } = useViewport();
+  useEffect(() => {
+    const frame = fitSoon(fitView);
+    return () => cancelAnimationFrame(frame);
+  }, [slug, fitView]);
+  return (
+    <Panel position="bottom-left" className="flex items-center gap-1">
+      <ControlButton label="Fit" icon={Maximize} onClick={() => void fitView()} />
+      <ControlButton label="Zoom in" icon={ZoomIn} onClick={() => void zoomIn()} />
+      <ControlButton label="Zoom out" icon={ZoomOut} onClick={() => void zoomOut()} />
+      <ControlButton label="Tidy" icon={LayoutGrid} onClick={() => (onTidy(), fitSoon(fitView))} />
+      <span className="ml-1 w-10 font-mono text-xs text-muted-foreground tabular-nums">{Math.round(zoom * 100)}%</span>
+    </Panel>
+  );
+}
+
+/** React Flow's theme variables set to ours: its `@layer xyflow` follows Tailwind's layers, so utility classes cannot override it. */
+const THEME = { '--xy-background-color': 'var(--background)', '--xy-handle-background-color': 'transparent' } as CSSProperties;
+
+export function WorkflowCanvas({ workflow, selectedId, onSelect, onRemove, onToggleStep, onInsert }: WorkflowCanvasProps) {
+  const graph = useMemo(() => flowGraph(workflow), [workflow]);
+  const palette = useMemo(() => stepPalette(workflow), [workflow]);
+  // Positions are the layout's; a node moved by hand keeps its place for this view only, until Tidy or the next edit.
+  // Moves are kept against the graph they were made on, so a new graph is drawn whole on its first render.
+  const [moved, setMoved] = useState({ graph, nodes: graph.nodes });
+  const nodes = moved.graph === graph ? moved.nodes : graph.nodes;
+  const onNodesChange = useCallback<OnNodesChange<CanvasNode>>(
+    (changes) => setMoved((prev) => ({ graph, nodes: changes.applyTo(prev.graph === graph ? prev.nodes : graph.nodes) })),
+    [graph],
+  );
+  const shown = useMemo(() => nodes.map((node) => (node.selected === (node.id === selectedId) ? node : { ...node, selected: node.id === selectedId })), [nodes, selectedId]);
+  const actions = useMemo(
+    () => ({ select: onSelect, remove: onRemove, toggle: onToggleStep, insert: onInsert, palette }),
+    [onSelect, onRemove, onToggleStep, onInsert, palette],
+  );
+
+  const onDragOver = useCallback((event: DragEvent) => {
+    if (!event.dataTransfer.types.includes(STEP_DRAG_TYPE)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  }, []);
+  const onDrop = useCallback(
+    (event: DragEvent) => {
+      const id = event.dataTransfer.getData(STEP_DRAG_TYPE);
+      const card = palette.find((each) => each.id === id && each.disabledReason === null);
+      if (card === undefined) return;
+      event.preventDefault();
+      onInsert(card.id, dropIndex(event.target, workflow));
+    },
+    [palette, workflow, onInsert],
+  );
+
+  return (
+    <CanvasActionsContext.Provider value={actions}>
+      <ReactFlow<CanvasNode, CanvasEdge>
+        nodes={shown}
+        edges={graph.edges}
+        nodeTypes={NODE_TYPES}
+        edgeTypes={EDGE_TYPES}
+        onNodesChange={onNodesChange}
+        nodesConnectable={false}
+        elementsSelectable={false}
+        selectNodesOnDrag={false}
+        deleteKeyCode={null}
+        minZoom={0.25}
+        maxZoom={2}
+        fitView
+        onDragOver={onDragOver}
+        onDrop={onDrop}
+        className="dark"
+        style={THEME}
+      >
+        <Background variant={BackgroundVariant.Dots} gap={20} bgColor="var(--background)" color="color-mix(in oklab, var(--foreground) 16%, transparent)" />
+        <EdgeMarkers />
+        <CanvasControls slug={workflow.slug} onTidy={() => setMoved({ graph, nodes: graph.nodes })} />
+      </ReactFlow>
+    </CanvasActionsContext.Provider>
+  );
+}
