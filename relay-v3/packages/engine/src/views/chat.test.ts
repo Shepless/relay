@@ -2,8 +2,10 @@ import type { EngineToServer, SessionId } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
+import { CAPTURED } from '../acp/fixture';
 import { SessionRecords } from '../acp/records';
 import { TurnStream } from '../acp/stream';
+import { dialectFor } from '../dialects/registry';
 import { queuedMessages } from './chat-queue';
 import { ChatReads } from './chat-reads';
 import { LEAD_CHAT, rpc, seedMigratedChat, testEngine } from './fixture';
@@ -35,7 +37,7 @@ test('chats and needs views patch from project.db, and chat RPCs answer and chan
   const summary = { sessionId: lead, title: 'Plan the views', role: 'lead', state: 'idle', done: false, folder: null, updatedAt: 20 };
   expect(patches(sent, 'chats')).toEqual([{ type: 'view.patch', subId: 'chats', rev: 1, view: { name: 'chats', value: { chats: [summary], folders: [], more: false } } }]);
   expect(patches(sent, 'needs')[0]?.view).toEqual({ name: 'needs', value: { needs: [] } });
-  expect(await rpc(engine, 'chat.item', { sessionId: lead })).toEqual({ chat: summary, options: { runner: 'claude' } });
+  expect(await rpc(engine, 'chat.item', { sessionId: lead })).toEqual({ chat: summary, options: { runner: 'claude' }, context: null });
   expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: lead });
   const transcript = await rpc(engine, 'chat.transcript', { sessionId: lead });
   expect(transcript.turns).toEqual([{ id: 1, author: 'owner', text: 'Plan the views', at: 10 }, { id: 3, author: 'agent', text: answer, at: 12 }]);
@@ -177,7 +179,7 @@ test('a long reply streams as text appends, >30x fewer bytes than resending it w
     await settle();
   }
   stream.flush();
-  records.finishTurn(turnId, { state: 'done', stopReason: 'end_turn', usage: null });
+  records.finishTurn(turnId, { state: 'done', stopReason: 'end_turn', usage: null }, { promptStartedAt: 0, context: null });
   await settle();
 
   // What the subscriber rebuilds from the deltas, and what each delta would have cost as the item and its turn whole.
@@ -208,21 +210,58 @@ test('a long reply streams as text appends, >30x fewer bytes than resending it w
   expect(wholeBytes / sentBytes).toBeGreaterThan(30);
 });
 
-test('a chat page reads one bounded seek whatever the chat holds, and the revised items by rowid', async () => {
+test('each turn\'s route, timing, tokens and context reach the transcript and every stream chunk, and the chat its latest context', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const chat = '00000000-0000-4000-8000-000000000003' as SessionId;
+  let clock = 1000;
+  const now = () => clock;
+  const records = new SessionRecords(engine.conn, engine.blobs, { sessionId: chat, agentName: 'Lead', runner: 'claude', model: 'opus', effort: 'high', speed: null, dispatchId: null }, now);
+  await engine.session.receive({ type: 'stream.sub', subId: 'live', stream: { name: 'chat', projectId: 'p1', sessionId: chat } });
+  expect((await rpc(engine, 'chat.item', { sessionId: chat })).context).toBeNull();
+
+  const turnId = records.startTurn('owner');
+  clock = 1200; // its runner started, then its prompt was sent
+  new TurnStream(records, turnId, now).update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Hi' } });
+  await settle();
+  clock = 1500;
+  const usage = dialectFor('claude').normalizeUsage(CAPTURED.claude.promptResult.usage);
+  records.finishTurn(turnId, { state: 'done', stopReason: 'end_turn', usage }, { promptStartedAt: 1200, context: { used: 26830, size: 1000000, costUsd: 0.77 } });
+  await settle();
+
+  const meta = {
+    turnId, runner: 'claude', model: 'opus', effort: 'high', state: 'done', startedAt: 1000, endedAt: 1500, activeMs: 300, waitMs: 200,
+    inputTokens: 4, outputTokens: 17, cacheReadTokens: 23696, cacheWriteTokens: 29926, thoughtTokens: 0, contextUsed: 26830, contextSize: 1000000,
+    telemetryQuality: 'full', replacedKind: null, supersedesTurnId: null,
+  };
+  expect((await rpc(engine, 'chat.transcript', { sessionId: chat })).turnMeta).toEqual([meta]);
+  const streamed = deltas(engine.sent).flatMap(({ stream }) => (stream.name === 'chat' ? [stream.chunk.turnMeta] : []));
+  expect(streamed).toEqual([undefined, [{ ...meta, state: 'running', endedAt: null, activeMs: 0, waitMs: 0, inputTokens: 0, outputTokens: 0,
+    cacheReadTokens: 0, cacheWriteTokens: 0, contextUsed: null, contextSize: null, telemetryQuality: null }], [meta]]);
+  expect((await rpc(engine, 'chat.item', { sessionId: chat })).context).toEqual({ used: 26830, size: 1000000, quality: 'full' });
+});
+
+test('a chat page reads one bounded seek whatever the chat holds, its turns\' meta by key, and the revised items by rowid', async () => {
   const conn = openProjectDatabase(':memory:', () => 1);
   conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, state, created_at, updated_at) VALUES ('${lead}', 'Lead', 'claude', 'idle', 1, 1)`);
-  const insert = conn.db.prepare(`INSERT INTO items (id, session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
-    VALUES (?, '${lead}', ?, ?, 'assistant_message', '{"text":"x"}', 1, 1)`);
-  for (let n = 1; n <= 2000; n += 1) insert.run(n, `k${n}`, n);
+  const turn = conn.db.prepare(`INSERT INTO turns (id, session_id, ordinal, source, state, context_used, context_size, created_at)
+    VALUES (?, '${lead}', ?, 'owner', 'done', ?, 1000, 1)`);
+  for (let n = 1; n <= 1000; n += 1) turn.run(n, n, n === 1 ? 10 : null);
+  const insert = conn.db.prepare(`INSERT INTO items (id, session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (?, '${lead}', ?, ?, ?, 'assistant_message', '{"text":"x"}', 1, 1)`);
+  for (let n = 1; n <= 2000; n += 1) insert.run(n, Math.ceil(n / 2), `k${n}`, n);
   const allowScans = { json_each: 'walks only the revised ids' };
   const reads = (db: typeof conn.db) => new ChatReads({ prepare: (sql) => db.prepare(sql) }, () => '');
 
-  const first = await withinBudget(conn.db, { maxQueries: 1 }, (db) => reads(db).itemsSince(lead, 0, [], 50));
-  const revised = await withinBudget(conn.db, { maxQueries: 1, allowScans }, (db) => reads(db).itemsSince(lead, 1000, [7, 1500], 50));
-  const byChat = await withinBudget(conn.db, { maxQueries: 1, allowScans }, (db) => reads(db).revisedByChat([7], [99]));
+  const first = await withinBudget(conn.db, { maxQueries: 2, allowScans }, (db) => reads(db).itemsSince(lead, 0, [], 50));
+  const revised = await withinBudget(conn.db, { maxQueries: 2, allowScans }, (db) => reads(db).itemsSince(lead, 1000, [7, 1500], 50));
+  const item = await withinBudget(conn.db, { maxQueries: 2 }, (db) => reads(db).item(lead));
+  const byChat = await withinBudget(conn.db, { maxQueries: 1, allowScans }, (db) => reads(db).revisedByChat([7], [5000]));
 
   expect(first.items?.map((item) => item.ordinal)).toEqual(Array.from({ length: 50 }, (_, i) => i + 1));
   expect(first.more).toBe(true);
+  expect(first.turnMeta?.map((meta) => meta.turnId)).toEqual(Array.from({ length: 25 }, (_, i) => i + 1));
+  expect(item.context).toEqual({ used: 10, size: 1000, quality: 'partial' });
   expect(revised.items?.map((item) => item.ordinal)).toEqual([7, ...Array.from({ length: 49 }, (_, i) => 1001 + i)]);
   expect(byChat).toEqual(new Map([[lead, [7]]]));
 });

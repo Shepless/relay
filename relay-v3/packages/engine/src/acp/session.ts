@@ -7,7 +7,7 @@ import type { Readable, Writable } from 'node:stream';
 import { RuntimeStore } from '../pipeline/runtime';
 import type { ToolCaller, ToolServer } from '../tools/server';
 import { JsonRpcPeer, methodNotFound, RpcError } from './rpc';
-import { SessionRecords, type TurnEnd } from './records';
+import { SessionRecords, type TurnContext, type TurnEnd } from './records';
 import { TurnStream } from './stream';
 
 /** The runner child process, as much of it as a session uses (a `ChildProcess` is one). */
@@ -63,6 +63,27 @@ const LOOKING_KINDS: readonly unknown[] = ['read', 'search', 'think', 'fetch'];
 /** The ACP steering extension's request: a message taken into the turn that is running (claude-agent-acp, codex-acp). */
 const STEER_METHOD = '_session/steering';
 
+/** `value` when it is a whole number of at least `least`, else null. */
+const wholeAtLeast = (value: unknown, least: number): number | null =>
+  (Number.isInteger(value) && (value as number) >= least ? (value as number) : null);
+
+/** The amount of an ACP `cost` in US dollars, or null when it gives none (or another currency). */
+function dollars(cost: unknown): number | null {
+  const { amount, currency } = (typeof cost === 'object' && cost !== null ? cost : {}) as { amount?: unknown; currency?: unknown };
+  return typeof amount === 'number' && Number.isFinite(amount) && amount >= 0 && (currency ?? 'USD') === 'USD' ? amount : null;
+}
+
+/**
+ * How full the runner's context window is, from ACP `usage_update` `update`: its `used` and `size`, and its cost in US
+ * dollars when it says one (else the cost said `before`); `before` when it gives no usable window.
+ */
+function contextOf(update: Readonly<Record<string, unknown>>, before: TurnContext | null): TurnContext | null {
+  const used = wholeAtLeast(update.used, 0);
+  const size = wholeAtLeast(update.size, 1);
+  if (used === null || size === null) return before;
+  return { used, size, costUsd: dollars(update.cost) ?? before?.costUsd ?? null };
+}
+
 /** The params each ACP config call takes its value as. */
 const VALUE_KEY = { 'session/set_config_option': 'value', 'session/set_model': 'modelId', 'session/set_mode': 'modeId' } as const;
 
@@ -79,6 +100,10 @@ export class AcpSession {
   private threadId: string | null = null;
   private steerable = false;
   private stream: TurnStream | null = null;
+  /** The latest context window the turn in flight was said to fill (`usage_update`); null until it says. */
+  private context: TurnContext | null = null;
+  /** The slash commands the runner advertises now (`available_commands_update`), by name. */
+  private commands: ReadonlySet<string> = new Set();
   private lastBeat = -Infinity;
   private lastRenew: number;
   private renewals = 0;
@@ -151,6 +176,11 @@ export class AcpSession {
     return this.stream !== null;
   }
 
+  /** Whether the runner advertises slash command `name` (as `compact`), as it last said, before or during a turn. */
+  supportsCommand(name: string): boolean {
+    return this.commands.has(name);
+  }
+
   /**
    * Runs one turn: `text` as the prompt, from `source` (the owner, mail, a step), in a new turn, or in `turnId` when
    * the caller has already opened it (an owner's message, kept as its queued turn until it is taken).
@@ -158,9 +188,12 @@ export class AcpSession {
   async prompt(text: string, source: string, opened?: number): Promise<TurnEnd> {
     if (this.stream) throw new Error('a turn is already running in this session');
     const turnId = opened ?? this.records.startTurn(source);
+    if (opened !== undefined) this.records.runTurn(opened);
     const stream = new TurnStream(this.records, turnId, this.now);
     this.stream = stream;
+    this.context = null;
     let end: TurnEnd = { state: 'failed', stopReason: null, usage: null };
+    const promptStartedAt = this.now();
     try {
       const result = (await this.peer.request('session/prompt', { sessionId: this.threadId, prompt: [{ type: 'text', text }] })) as
         { stopReason?: unknown; usage?: unknown } | null;
@@ -171,7 +204,7 @@ export class AcpSession {
     } finally {
       try {
         stream.flush();
-        this.records.finishTurn(turnId, end);
+        this.records.finishTurn(turnId, end, { promptStartedAt, context: this.context });
       } finally {
         this.stream = null;
         this.options.onIdle?.(this.options.caller.sessionId);
@@ -261,11 +294,27 @@ export class AcpSession {
     }
   }
 
+  /**
+   * A `session/update`: the runner's advertised commands and its context window are kept here, never as chat items
+   * (commands come right after the session opens, before any turn; a window said outside a turn belongs to none). Every
+   * other update is the turn in flight's.
+   */
   private notified(method: string, params: unknown): void {
     if (method !== 'session/update') return;
     this.alive();
     const update = (params as { update?: Record<string, unknown> } | null)?.update;
-    if (update && this.stream) this.stream.update(update);
+    if (!update) return;
+    if (update.sessionUpdate === 'available_commands_update') {
+      const advertised = Array.isArray(update.availableCommands) ? (update.availableCommands as unknown[]) : [];
+      this.commands = new Set(advertised.flatMap((command) => {
+        const name = (command as { name?: unknown } | null)?.name;
+        return typeof name === 'string' ? [name] : [];
+      }));
+    } else if (update.sessionUpdate === 'usage_update') {
+      if (this.stream) this.context = contextOf(update, this.context);
+    } else {
+      this.stream?.update(update);
+    }
   }
 
   private answer(method: string, params: unknown): unknown {

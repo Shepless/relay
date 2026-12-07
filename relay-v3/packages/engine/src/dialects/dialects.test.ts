@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest';
+import { CAPTURED } from '../acp/fixture';
 import { dialectFor } from '../index';
 
 test('only Claude adds a value beyond the standard ACP categories: fast mode, and only when a speed is chosen', () => {
@@ -9,26 +10,28 @@ test('only Claude adds a value beyond the standard ACP categories: fast mode, an
   expect(['codex', 'agy', 'opencode'].map((provider) => dialectFor(provider).extraConfig)).toEqual([undefined, undefined, undefined]);
 });
 
-test('usage normalizes to one shape: full runners report every count, partial ones leave unreported cache counts null', () => {
-  expect(dialectFor('claude').normalizeUsage({ input_tokens: 10, output_tokens: 4, cache_read_input_tokens: 900, cache_creation_input_tokens: 30 }))
-    .toEqual({ inputTokens: 10, outputTokens: 4, cacheReadTokens: 900, cacheWriteTokens: 30, quality: 'full' });
-  expect(dialectFor('codex').normalizeUsage({ input_tokens: 10, output_tokens: 4, cached_input_tokens: 800 }))
-    .toEqual({ inputTokens: 10, outputTokens: 4, cacheReadTokens: 800, cacheWriteTokens: null, quality: 'partial' });
-  expect(dialectFor('agy').normalizeUsage({ inputTokens: 10, outputTokens: 4 }))
-    .toEqual({ inputTokens: 10, outputTokens: 4, cacheReadTokens: null, cacheWriteTokens: null, quality: 'partial' });
+test('usage normalizes the live ACP answers to one shape: full runners report every count, partial ones leave unreported ones null', () => {
+  // claude-agent-acp 0.113 and agy 1.5.25, verbatim: camelCase ACP usage, agy with its thought tokens
+  expect(dialectFor('claude').normalizeUsage(CAPTURED.claude.promptResult.usage))
+    .toEqual({ inputTokens: 4, outputTokens: 17, cacheReadTokens: 23696, cacheWriteTokens: 29926, thoughtTokens: null, quality: 'full' });
+  expect(dialectFor('agy').normalizeUsage(CAPTURED.agy.promptResult.usage))
+    .toEqual({ inputTokens: 9204, outputTokens: 27, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 17, quality: 'partial' });
+  // codex-acp sends no usage over ACP; were it to, it never claims a cache-write count
+  expect(dialectFor('codex').normalizeUsage(CAPTURED.agy.promptResult.usage)).toMatchObject({ inputTokens: 9204, cacheWriteTokens: null, quality: 'partial' });
+  // the snake_case shape v2's own golden test reads (src/runtime/sessions/sessionTokens.test.ts) is the fallback
+  expect(dialectFor('claude').normalizeUsage({ input_tokens: 7, cache_read_input_tokens: 70, output_tokens: 2 }))
+    .toEqual({ inputTokens: 7, outputTokens: 2, cacheReadTokens: 70, cacheWriteTokens: 0, thoughtTokens: null, quality: 'full' });
   // a malformed count is unreported, never read as a number
-  expect(dialectFor('codex').normalizeUsage({ input_tokens: 10, output_tokens: 4, cached_input_tokens: '800' })).toMatchObject({ cacheReadTokens: null });
+  expect(dialectFor('agy').normalizeUsage({ ...CAPTURED.agy.promptResult.usage, cachedReadTokens: '800' })).toMatchObject({ cacheReadTokens: null });
 
   // which runners resume with their prompt cache, as the same-thread repair rule reads it
   expect((['claude', 'codex', 'agy'] as const).map((runner) => [runner, dialectFor(runner).telemetryQuality, dialectFor(runner).preservesCache]))
     .toEqual([['claude', 'full', true], ['codex', 'partial', true], ['agy', 'partial', false]]);
 });
 
-test('a custom ACP tool gets the generic dialect, reading camelCase ACP usage and the snake_case shapes some tools send', () => {
+test('a custom ACP tool gets the generic dialect, reading live ACP usage', () => {
   const custom = dialectFor('opencode');
   expect([custom.providerKey, custom.telemetryQuality, custom.preservesCache]).toEqual(['opencode', 'partial', false]);
-  expect(custom.normalizeUsage({ inputTokens: 10, outputTokens: 4, cachedReadTokens: 7, cachedWriteTokens: 2 }))
-    .toEqual({ inputTokens: 10, outputTokens: 4, cacheReadTokens: 7, cacheWriteTokens: 2, quality: 'partial' });
-  expect(custom.normalizeUsage({ input_tokens: 10, output_tokens: 4, cached_input_tokens: 3 }))
-    .toEqual({ inputTokens: 10, outputTokens: 4, cacheReadTokens: 3, cacheWriteTokens: null, quality: 'partial' });
+  expect(custom.normalizeUsage(CAPTURED.claude.promptResult.usage))
+    .toEqual({ inputTokens: 4, outputTokens: 17, cacheReadTokens: 23696, cacheWriteTokens: 29926, thoughtTokens: null, quality: 'partial' });
 });

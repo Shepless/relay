@@ -7,11 +7,11 @@ import { expect, test } from 'vitest';
 import { dialectFor } from '../dialects/registry';
 import { testClock } from '../pipeline/fixture';
 import { AcpSession, runnerLaunch, spawnRunner, ToolServer } from '../index';
-import { DISPATCH, dispatchProject, mockRunner } from './fixture';
+import { CAPTURED, DISPATCH, dispatchProject, mockRunner } from './fixture';
 
 const PID = 4242;
 
-test('a session stamps its turns and file changes with its dispatch, beats and renews, and leaves no process row on exit', async () => {
+test('a session stamps its turns with their dispatch, route, timing, usage and context, its file changes too, beats and renews, and leaves no process row', async () => {
   const conn = dispatchProject();
   const clock = testClock();
   const sent: EngineToServer[] = [];
@@ -25,10 +25,15 @@ test('a session stamps its turns and file changes with its dispatch, beats and r
       calls.push(method);
       // It offers no fast mode: that optional setting is left out, never sent to fail.
       if (method === 'session/new') {
+        // Commands come before any turn: kept by the session, never a chat item.
+        update({ sessionUpdate: 'available_commands_update', availableCommands: [CAPTURED.claude.compactCommand] });
         return { sessionId: 'thread-1', mcp: params, configOptions: [{ id: 'model', category: 'model' }, { id: 'effort', category: 'thought_level' }] };
       }
       if (method === 'session/set_config_option') configured.push((params as { configId: unknown }).configId);
       if (method !== 'session/prompt') return {};
+      // Commands re-advertised mid-turn replace the set, and are never a chat item.
+      update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'context', description: 'Show context' }] });
+      update(CAPTURED.agy.usageUpdates[1]); // an earlier window of the turn, with no cost
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Editing ' } });
       clock.add(50); // a run still streaming is rewritten every 50ms
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'a' } });
@@ -37,8 +42,9 @@ test('a session stamps its turns and file changes with its dispatch, beats and r
       const diff = { type: 'diff', path: 'src/a.ts', oldText: 'one\ntwo', newText: 'one\nTWO\nthree' };
       update({ sessionUpdate: 'tool_call', toolCallId: 't1', kind: 'edit', title: 'Edit a.ts', content: [diff] });
       update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed', content: [diff], rawOutput: 'x'.repeat(5000) });
+      update(CAPTURED.claude.usageUpdate); // the turn's latest window is the one kept
       await new Promise((resolve) => setImmediate(resolve));
-      return { stopReason: 'end_turn', usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 5 } };
+      return CAPTURED.claude.promptResult;
     },
   });
 
@@ -51,13 +57,20 @@ test('a session stamps its turns and file changes with its dispatch, beats and r
   });
   expect(calls).toEqual(['initialize', 'session/new', 'session/set_config_option', 'session/set_config_option']);
   expect(configured).toEqual(['model', 'effort']);
+  expect([session.supportsCommand('compact'), session.supportsCommand('autocompact')]).toEqual([true, false]);
   expect(conn.prepare('SELECT pid, dispatch_id AS dispatch, session_id AS session FROM active_processes').all())
     .toEqual([{ pid: PID, dispatch: DISPATCH, session: 'w1' }]);
 
   const end = await session.prompt('Build it', 'step');
+  expect([session.supportsCommand('compact'), session.supportsCommand('context')]).toEqual([false, true]);
   expect(end).toMatchObject({ state: 'done', stopReason: 'end_turn' });
-  expect(conn.prepare('SELECT dispatch_id AS dispatch, state, input_tokens AS input, cache_read_tokens AS cacheRead FROM turns WHERE session_id = ?').all('w1'))
-    .toEqual([{ dispatch: DISPATCH, state: 'done', input: 100, cacheRead: 5 }]);
+  expect(conn.prepare(`SELECT dispatch_id AS dispatch, state, runner_kind AS runner, model_id AS model, effort, input_tokens AS input,
+      output_tokens AS output, cache_read_tokens AS cacheRead, cache_write_tokens AS cacheWrite, thought_tokens AS thought, cost_usd AS cost,
+      context_used AS used, context_size AS size, active_ms AS active, wait_ms AS wait, telemetry_quality AS quality FROM turns WHERE session_id = ?`).all('w1'))
+    .toEqual([{
+      dispatch: DISPATCH, state: 'done', runner: 'claude', model: 'opus', effort: 'high', input: 4, output: 17, cacheRead: 23696, cacheWrite: 29926,
+      thought: 0, cost: 0.7782450000000001, used: 26830, size: 1000000, active: 31_050, wait: 0, quality: 'full',
+    }]);
   expect(conn.prepare('SELECT dispatch_id AS dispatch, slice_id AS slice, path, added, removed FROM file_changes').all())
     .toEqual([{ dispatch: DISPATCH, slice: 's1', path: 'src/a.ts', added: 2, removed: 1 }]);
   expect(conn.prepare('SELECT kind, revision FROM items WHERE session_id = ? ORDER BY ordinal').all('w1'))

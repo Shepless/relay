@@ -20,12 +20,18 @@ const ADD_PROCESS = `INSERT INTO active_processes (pid, kind, dispatch_id, sessi
     command = excluded.command, started_at = excluded.started_at`;
 const DROP_PROCESS = 'DELETE FROM active_processes WHERE pid = ? AND session_id = ?';
 
-const START_TURN = `INSERT INTO turns (session_id, dispatch_id, ordinal, source, state, created_at, started_at)
-  VALUES (?, ?, (SELECT coalesce(max(ordinal), 0) + 1 FROM turns WHERE session_id = ?), ?, 'running', ?, ?) RETURNING id`;
-/** A turn the owner stopped (or a steer interrupted) stays stopped, and keeps why, however its runner then answered. */
+const START_TURN = `INSERT INTO turns (session_id, dispatch_id, ordinal, source, state, runner_kind, model_id, effort, created_at, started_at)
+  VALUES (?, ?, (SELECT coalesce(max(ordinal), 0) + 1 FROM turns WHERE session_id = ?), ?, 'running', ?, ?, ?, ?, ?) RETURNING id`;
+/** A turn opened before it ran (a queued owner message) is stamped with what it runs on once it does. */
+const STAMP_TURN = 'UPDATE turns SET runner_kind = ?, model_id = ?, effort = ? WHERE id = ?';
+/**
+ * A turn the owner stopped (or a steer interrupted) stays stopped, and keeps why, however its runner then answered. It
+ * waited from when it was opened until its prompt was sent.
+ */
 const FINISH_TURN = `UPDATE turns SET state = CASE WHEN state = 'stopped' THEN state ELSE ? END,
     stop_reason = coalesce(CASE WHEN state = 'stopped' THEN stop_reason END, ?), input_tokens = ?, output_tokens = ?, cache_read_tokens = ?,
-    cache_write_tokens = ?, telemetry_quality = ?, ended_at = ?
+    cache_write_tokens = ?, thought_tokens = ?, cost_usd = ?, context_used = ?, context_size = ?, active_ms = ?,
+    wait_ms = max(0, ? - created_at), telemetry_quality = ?, ended_at = ?
   WHERE id = ?`;
 
 /** A new item takes the session's next ordinal; one seen before (by key) is revised in place. */
@@ -58,6 +64,25 @@ export interface TurnEnd {
   readonly usage: NormalizedUsage | null;
 }
 
+/** How full the runner's context window was after a turn (its latest ACP `usage_update`), and what it cost when said. */
+export interface TurnContext {
+  readonly used: number;
+  readonly size: number;
+  readonly costUsd: number | null;
+}
+
+/** What a turn measured as it ran: when its prompt was sent, and the context it ended on, when the runner said. */
+export interface TurnMeasures {
+  readonly promptStartedAt: number;
+  readonly context: TurnContext | null;
+}
+
+/** A turn's input, output, cache-read, cache-write and thought tokens as `turns` stores them: one not reported is 0. */
+function usageColumns(usage: NormalizedUsage | null): number[] {
+  if (usage === null) return [0, 0, 0, 0, 0];
+  return [usage.inputTokens, usage.outputTokens, usage.cacheReadTokens ?? 0, usage.cacheWriteTokens ?? 0, usage.thoughtTokens ?? 0];
+}
+
 export class SessionRecords {
   private readonly payloads: ItemPayloads;
   /** The slice the session's dispatch belongs to, read once: every file change carries it. */
@@ -83,22 +108,29 @@ export class SessionRecords {
     this.write('active_processes', pid, DROP_PROCESS, pid, this.who.sessionId);
   }
 
-  /** Opens the session's next turn, stamped with its dispatch; returns its id. */
+  /** Opens the session's next turn, stamped with its dispatch and the runner, model and effort it runs on; returns its id. */
   startTurn(source: string): number {
     const at = this.now();
-    const { sessionId, dispatchId } = this.who;
+    const { sessionId, dispatchId, runner, model, effort } = this.who;
     return this.conn.transaction(() => {
-      const id = Number((this.conn.prepare(START_TURN).get(sessionId, dispatchId, sessionId, source, at, at) as { id: number }).id);
+      const id = Number((this.conn.prepare(START_TURN).get(sessionId, dispatchId, sessionId, source, runner, model, effort, at, at) as { id: number }).id);
       this.conn.changed('turns', id);
       return id;
     });
   }
 
-  finishTurn(turnId: number, end: TurnEnd): void {
-    const usage = end.usage;
-    this.write('turns', turnId, FINISH_TURN,
-      end.state, end.stopReason, usage?.inputTokens ?? 0, usage?.outputTokens ?? 0, usage?.cacheReadTokens ?? 0,
-      usage?.cacheWriteTokens ?? 0, usage?.quality ?? 'partial', this.now(), turnId,
+  /** Stamps turn `turnId`, opened before it ran, with the runner, model and effort it runs on. */
+  runTurn(turnId: number): void {
+    const { runner, model, effort } = this.who;
+    this.write('turns', turnId, STAMP_TURN, runner, model, effort, turnId);
+  }
+
+  finishTurn(turnId: number, end: TurnEnd, measures: TurnMeasures): void {
+    const { promptStartedAt, context } = measures;
+    const at = this.now();
+    this.write('turns', turnId, FINISH_TURN, end.state, end.stopReason, ...usageColumns(end.usage),
+      context?.costUsd ?? 0, context?.used ?? null, context?.size ?? null, Math.max(0, at - promptStartedAt), promptStartedAt,
+      end.usage?.quality ?? 'partial', at, turnId,
     );
   }
 

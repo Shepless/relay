@@ -43,3 +43,20 @@ export function mockRunner(pid: number, handlers: RpcHandlers): { child: RunnerP
   };
   return { child, peer: new JsonRpcPeer(stdin, stdout, handlers), exit };
 }
+
+/**
+ * ACP payloads captured verbatim from live runners (M33/i2, 2026-12-07; account details removed): claude-agent-acp
+ * 0.113.0 and agy 1.5.25 answering one "Say hi" turn.
+ */
+export const CAPTURED = {
+  claude: {
+    usageUpdate: {"sessionUpdate":"usage_update","used":26830,"size":1000000,"cost":{"amount":0.7782450000000001,"currency":"USD"},"_meta":{"_claude/origin":{"kind":"human"},"_claude/model":"claude-opus-4-8"}},
+    promptResult: {"stopReason":"end_turn","usage":{"inputTokens":4,"outputTokens":17,"cachedReadTokens":23696,"cachedWriteTokens":29926,"totalTokens":53643},"_meta":{"quota":{"token_count":{"totalTokens":53643,"inputTokens":4,"cachedInputTokens":23696,"cachedWriteTokens":29926,"outputTokens":17,"reasoningOutputTokens":0},"model_usage":[{"model":"claude-fable-5","token_count":{"totalTokens":53626,"inputTokens":4,"cachedInputTokens":23696,"cachedWriteTokens":29926,"outputTokens":0,"reasoningOutputTokens":0}},{"model":"claude-opus-4-8","token_count":{"totalTokens":26830,"inputTokens":2,"cachedInputTokens":11848,"cachedWriteTokens":14963,"outputTokens":17,"reasoningOutputTokens":0}}]}}},
+    /** One entry of the 74 commands claude-agent-acp advertises, in ACP's `available_commands_update` envelope. */
+  compactCommand: {"name":"compact","description":"Free up context by summarizing the conversation so far","input":{"hint":"<optional custom summarization instructions>"}},
+  },
+  agy: {
+    usageUpdates: [{"sessionUpdate":"usage_update","used":0,"size":1048576}, {"sessionUpdate":"usage_update","used":9231,"size":1048576}],
+    promptResult: {"stopReason":"end_turn","usage":{"inputTokens":9204,"outputTokens":27,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":17,"totalTokens":9231}},
+  },
+} as const;

@@ -3,7 +3,8 @@
 // whole (a tool call finishing, a question answered, its turn ending), except text streaming into an item it was sent,
 // which goes as just the text added. The commits of one synchronous run are read once, for the followers of the chats
 // they touched, in the microtask right after them: no timer or poll. A chat's queue is sent with the first delta and
-// again, whole, in the next delta after it changed. A stream chunk never carries the flat `turns`.
+// again, whole, in the next delta after it changed. Each chunk carries the `turnMeta` of the turns its items belong to
+// (a turn's change resends its items, so its telemetry follows). A stream chunk never carries the flat `turns`.
 import type { ServerToEngine, StreamDelta } from '@relay-v3/contract';
 import type { ChatReads } from './chat-reads';
 
@@ -155,7 +156,10 @@ export class ChatStreams {
       pending = pending.filter((id) => !sent.has(id));
       follower.last = Math.max(follower.last, ...items.map((item) => item.ordinal));
       const { items: whole, appends } = compact(follower, items);
-      const sending: Chunk = { items: whole, ...(appends.length > 0 ? { appends } : {}), turns: [], more: chunk.more, ...(queued === null ? {} : { queued }) };
+      const sending: Chunk = {
+        items: whole, ...(appends.length > 0 ? { appends } : {}), turns: [], more: chunk.more,
+        ...(queued === null ? {} : { queued }), ...(chunk.turnMeta ? { turnMeta: chunk.turnMeta } : {}),
+      };
       queued = null;
       this.send({ type: 'stream.delta', subId, seq: follower.seq++, stream: { name: 'chat', chunk: sending } });
       if (!chunk.more) return;

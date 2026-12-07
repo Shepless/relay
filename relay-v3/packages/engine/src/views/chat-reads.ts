@@ -10,6 +10,9 @@ import { queuedMessages } from './chat-queue';
 type Conn = Pick<SqlConnection, 'prepare'>;
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
 type Need = RpcOutput<'chat.inbox'>['needs'][number];
+type Transcript = RpcOutput<'chat.transcript'>;
+type TurnMeta = NonNullable<Transcript['turnMeta']>[number];
+type ChatContext = RpcOutput<'chat.item'>['context'];
 
 /** How many rows a page holds when the caller names no `limit`. */
 const PAGE = 50;
@@ -65,6 +68,22 @@ const ITEMS_SINCE = `SELECT * FROM (${ITEM_SELECT} WHERE ${visible('?1')} AND i.
 const REVISED = `SELECT id, session_id AS sessionId FROM items WHERE id IN (SELECT value FROM json_each(?1))
   UNION SELECT id, session_id FROM items WHERE turn_id IN (SELECT value FROM json_each(?2))`;
 
+/**
+ * Each turn of ids `?` (a JSON array) as `turnMeta`, by primary key. A v2 turn's own state words read as the nearest
+ * the contract knows; a turn that ran before its quality was recorded has none.
+ */
+const TURN_META = `SELECT id AS turnId, runner_kind AS runner, model_id AS model, effort,
+    CASE WHEN state IN ('queued', 'running', 'done', 'failed', 'stopped') THEN state
+      WHEN state IN ('cancelled', 'interrupted') THEN 'stopped' ELSE 'done' END AS state,
+    started_at AS startedAt, ended_at AS endedAt, active_ms AS activeMs, wait_ms AS waitMs, input_tokens AS inputTokens,
+    output_tokens AS outputTokens, cache_read_tokens AS cacheReadTokens, cache_write_tokens AS cacheWriteTokens,
+    thought_tokens AS thoughtTokens, context_used AS contextUsed, context_size AS contextSize, telemetry_quality AS telemetryQuality,
+    replaced_kind AS replacedKind, supersedes_turn_id AS supersedesTurnId
+  FROM turns WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id`;
+/** How full the chat's context window was after its latest turn that said: one reverse seek of its turns by ordinal. */
+const CONTEXT = `SELECT context_used AS used, context_size AS size, coalesce(telemetry_quality, 'partial') AS quality FROM turns
+  WHERE session_id = ? AND context_used IS NOT NULL AND context_size IS NOT NULL ORDER BY ordinal DESC LIMIT 1`;
+
 /** What was typed into chats, newest first, numbered by item id; Relay's own messages are left out once read. */
 const SENT = paged(ITEM_SELECT,
   `i.kind = 'user_message' AND coalesce(json_extract(i.payload_json, '$.source'), 'owner') <> 'system'`, 'i.id', 'ORDER BY i.id DESC LIMIT ?');
@@ -114,13 +133,14 @@ export class ChatReads {
     const options: Record<string, string> = { runner };
     if (model !== null) options['model'] = model;
     if (effort !== null) options['effort'] = effort;
-    return { chat: summary(chat), options };
+    const context = (this.conn.prepare(CONTEXT).get(sessionId) as NonNullable<ChatContext> | undefined) ?? null;
+    return { chat: summary(chat), options, context };
   }
 
   /** The newest items before `before` (an ordinal), in reading order, and whether older ones remain; the first page has the queue. */
   transcript(sessionId: string, before: number | undefined, limit = PAGE): RpcOutput<'chat.transcript'> {
     const rows = page(this.conn, ITEMS_BEFORE, [sessionId], before, limit) as unknown as ItemRow[];
-    const chunk = chunkOf(rows.slice(0, limit).reverse(), this.readBlob, rows.length > limit);
+    const chunk = this.withTurnMeta(chunkOf(rows.slice(0, limit).reverse(), this.readBlob, rows.length > limit));
     return before === undefined ? { ...chunk, queued: this.queue(sessionId) } : chunk;
   }
 
@@ -134,7 +154,14 @@ export class ChatReads {
     const rows = (revised.length === 0
       ? this.conn.prepare(ITEMS_AFTER).all(sessionId, after, limit + 1)
       : this.conn.prepare(ITEMS_SINCE).all(sessionId, after, JSON.stringify(revised), limit + 1)) as unknown as ItemRow[];
-    return chunkOf(rows.slice(0, limit), this.readBlob, rows.length > limit);
+    return this.withTurnMeta(chunkOf(rows.slice(0, limit), this.readBlob, rows.length > limit));
+  }
+
+  /** `chunk` with the `turnMeta` of each turn its items belong to, read in one query; none when its items have no turn. */
+  private withTurnMeta(chunk: Transcript): Transcript {
+    const turnIds = [...new Set((chunk.items ?? []).flatMap((item) => (item.turnId === null ? [] : [item.turnId])))];
+    if (turnIds.length === 0) return chunk;
+    return { ...chunk, turnMeta: this.conn.prepare(TURN_META).all(JSON.stringify(turnIds)) as unknown as TurnMeta[] };
   }
 
   /** The items committed (`itemIds`) or whose turn changed (`turnIds`), by the chat they are in, in one read. */

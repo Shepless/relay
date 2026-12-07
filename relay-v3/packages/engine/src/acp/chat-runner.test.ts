@@ -118,7 +118,9 @@ test('an owner message runs live in the chat\'s ACP session, streaming each item
   release();
   await engine.runner.sent(lead);
   expect(read('SELECT state, external_thread_id AS thread FROM sessions WHERE id = ?')).toEqual({ state: 'idle', thread: 'thread-1' });
-  expect(engine.conn.prepare('SELECT state FROM turns WHERE session_id = ?').all(lead)).toEqual([{ state: 'done' }]);
+  // The queued owner turn is stamped with what it ran on once it ran.
+  expect(engine.conn.prepare('SELECT state, runner_kind AS runner, model_id AS model FROM turns WHERE session_id = ?').all(lead))
+    .toEqual([{ state: 'done', runner: 'claude', model: 'opus' }]);
 
   const answered = rpc(engine, 'chat.send', { kind: 'answer', sessionId: lead, answers: { 'Which view?': 'Needs' } });
   await until(() => live.prompts.length === 2);
