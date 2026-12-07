@@ -1,11 +1,10 @@
-import { createHash } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { migrateV2ToV3 } from '../index';
-import { writeV2Home } from './fixture';
+import { snapshot, writeV2Home } from './fixture';
 
 const NOW = () => 1_000_000;
 const roots: string[] = [];
@@ -19,15 +18,6 @@ function tempRoot(): string {
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
-
-/** Every file under `dir` with the SHA-256 of its bytes, so any write, new file or removal shows. */
-function snapshot(dir: string): Record<string, string> {
-  const files = readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
-  return Object.fromEntries(files.map((entry) => {
-    const path = join(entry.parentPath, entry.name);
-    return [path, createHash('sha256').update(readFileSync(path)).digest('hex')];
-  }));
-}
 
 function open(path: string): DatabaseSync {
   return new DatabaseSync(path, { readOnly: true });

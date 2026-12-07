@@ -1,8 +1,9 @@
 // One v2 project store (`relay.db`, read-only) migrated into a fresh v3 project folder: `project.db`, `blobs/` for
 // payloads too large to keep inline, and `records/` exported from the migrated roadmap.
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, statSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
+import { pruneWorkerItems } from '../blobs/retention';
 import { BlobStore } from '../blobs/store';
 import type { SqlConnection } from '../migrations/runner';
 import { openProjectDatabase } from '../project/database';
@@ -47,12 +48,16 @@ export async function migrateProject(
       reportRetiredRows(conn.db, tables, report);
     });
     const blobs = new BlobStore(join(dir, 'blobs'));
+    const pruned = pruneWorkerItems(conn, blobs, at);
     externalizePayloads(conn, blobs);
     const notCarried = uncarriedTables(conn.db, tables);
     conn.db.exec('DETACH DATABASE v2');
+    conn.db.exec('VACUUM; PRAGMA wal_checkpoint(TRUNCATE)');
     assertIntegrity(conn.db, `project ${projectId}`);
     await exportRecords(conn, join(dir, 'records'), report);
-    return { id: projectId, v2SchemaVersion, counts: { ...countRows(conn.db), blobs: blobs.list().length }, notCarried };
+    const counts = { ...countRows(conn.db), blobs: blobs.list().length };
+    const sizes = { v2Bytes: statSync(v2Store).size, dbBytes: statSync(join(dir, 'project.db')).size, blobBytes: blobBytes(conn.db) };
+    return { id: projectId, v2SchemaVersion, counts, pruned: { sessions: pruned.sessions, items: pruned.items }, sizes, notCarried };
   } finally {
     conn.db.close();
   }
@@ -98,6 +103,11 @@ async function exportRecords(conn: SqlConnection, recordsDir: string, report: Mi
   }
   await new Promise<void>((resolve) => setImmediate(resolve));
   await exporter.flush();
+}
+
+/** The bytes held in blobs/, each stored payload counted once however many items share it. */
+function blobBytes(db: DatabaseSync): number {
+  return Number(db.prepare('SELECT coalesce(sum(size_bytes), 0) AS bytes FROM (SELECT DISTINCT hash, size_bytes FROM item_blobs)').get()?.['bytes']);
 }
 
 function countRows(db: DatabaseSync): Omit<ProjectReport['counts'], 'blobs'> {

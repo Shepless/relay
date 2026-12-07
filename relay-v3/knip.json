@@ -10,6 +10,9 @@
     "packages/engine": {
       "entry": ["src/main.ts", "src/mcp.ts"]
     },
+    "packages/storage": {
+      "entry": ["src/migrator/cli.ts"]
+    },
     "packages/server": {
       "entry": ["src/main.ts"]
     }

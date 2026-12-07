@@ -15,6 +15,10 @@ export interface ProjectReport {
   readonly id: string;
   readonly v2SchemaVersion: number;
   readonly counts: ProjectCounts;
+  /** Raw items of worker sessions past the retention window, dropped after migration (their sessions and turns stay). */
+  readonly pruned: { readonly sessions: number; readonly items: number };
+  /** The v2 store's size against the migrated `project.db` (vacuumed) and the payloads moved to blobs/. */
+  readonly sizes: { readonly v2Bytes: number; readonly dbBytes: number; readonly blobBytes: number };
   /** v2 tables with rows that this core does not carry (each is named so nothing is dropped unseen). */
   readonly notCarried: string[];
 }

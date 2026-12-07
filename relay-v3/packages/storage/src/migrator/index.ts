@@ -1,5 +1,5 @@
 // The v2 → v3 migrator core: reads a v2 home (`~/.relay/`) strictly read-only and writes a fresh v3 home beside it.
-import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { EMPTY_TABLES, SHADOW_TABLES } from './anomalies';
 import { migrateGlobal, v2ProjectStore } from './global';
@@ -14,6 +14,7 @@ import { emptyReport, type MigrationReport } from './report';
  * home migrates to the same rows and counts, given the same clock (only workflows' generated ids differ). Returns the migration report.
  */
 export async function migrateV2ToV3(v2Home: string, v3Home: string, now: () => number = Date.now): Promise<MigrationReport> {
+  if (!statSync(v2Home, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${v2Home} is not a folder: give the v2 home (e.g. ~/.relay)`);
   if (existsSync(v3Home) && readdirSync(v3Home).length > 0) throw new Error(`${v3Home} is not empty: the migrator writes a fresh v3 home`);
   mkdirSync(v3Home, { recursive: true });
   const report = emptyReport();

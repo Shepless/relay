@@ -1,0 +1,65 @@
+// The built `relay-migrate-v2-to-v3` program (`dist/`, made by `npm run build` before the tests in `npm run check`),
+// run as the owner runs it: its exit codes, its JSON report on stdout and its errors on stderr.
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { MigrationReport } from './report';
+import { snapshot, writeV2Home } from './fixture';
+
+const PROGRAM = join(dirname(fileURLToPath(import.meta.url)), '../../../../dist/relay-migrate-v2-to-v3.mjs');
+const roots: string[] = [];
+
+function tempRoot(): string {
+  const root = mkdtempSync(join(tmpdir(), 'relay-migrate-cli-'));
+  roots.push(root);
+  return root;
+}
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+const run = (...args: string[]) => spawnSync(process.execPath, [PROGRAM, ...args], { encoding: 'utf8' });
+
+describe('relay-migrate-v2-to-v3', () => {
+  it('exits 2 with its usage when not given exactly a v2 home and a v3 home', () => {
+    for (const args of [[], ['only-one'], ['a', 'b', 'c']]) {
+      const result = run(...args);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toMatch(/^usage: relay-migrate-v2-to-v3 /);
+    }
+  });
+
+  it('migrates a v2 home, printing the report as JSON and leaving the v2 home untouched', () => {
+    const root = tempRoot();
+    const v2 = writeV2Home(root);
+    const before = snapshot(v2);
+    const result = run(v2, join(root, 'v3'));
+    expect(result.status).toBe(0);
+    const report = JSON.parse(result.stdout) as MigrationReport;
+    expect(report.projects.map((project) => project.id)).toEqual(['p1']);
+    expect(snapshot(v2)).toEqual(before);
+  });
+
+  it('exits 1 and writes nothing when the v2 home is missing or not a folder, or the v3 home is not empty', () => {
+    const root = tempRoot();
+    const v2 = writeV2Home(root);
+    const file = join(root, 'file');
+    writeFileSync(file, '');
+    const full = join(root, 'full');
+    mkdirSync(full);
+    writeFileSync(join(full, 'keep'), '');
+    for (const [from, to, error] of [[join(root, 'typo'), join(root, 'a'), /is not a folder/], [file, join(root, 'b'), /is not a folder/],
+      [v2, full, /is not empty/]] as const) {
+      const result = run(from, to);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toMatch(error);
+      expect(result.stdout).toBe('');
+    }
+    expect(existsSync(join(root, 'a')) || existsSync(join(root, 'b'))).toBe(false);
+    expect(readdirSync(full)).toEqual(['keep']);
+  });
+});

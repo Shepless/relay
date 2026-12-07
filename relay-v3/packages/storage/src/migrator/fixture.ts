@@ -3,7 +3,8 @@
 // UUID slice ids, a New Core slice whose `state` lags its `core_state`, a retried review, folder-linked milestones,
 // dispatch sessions, `'relay'` mail and mail to no session, a dangling `runs.spec_path`, the
 // unclosed M19/06 put-back event, the 8 empty and 4 shadow tables, and a table this core leaves uncarried.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 
@@ -178,4 +179,13 @@ export function writeV2Home(root: string): string {
   project.exec(`BEGIN; ${SCHEMA} ${DATA} COMMIT;`);
   project.close();
   return home;
+}
+
+/** Every file under `dir` with the SHA-256 of its bytes, so any write, new file or removal shows. */
+export function snapshot(dir: string): Record<string, string> {
+  const files = readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+  return Object.fromEntries(files.map((entry) => {
+    const path = join(entry.parentPath, entry.name);
+    return [path, createHash('sha256').update(readFileSync(path)).digest('hex')];
+  }));
 }

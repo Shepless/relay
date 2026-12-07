@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// One command builds Relay v3: esbuild bundles the three Node programs and Vite builds the web app, into dist/.
+// One command builds Relay v3: esbuild bundles the Node programs and Vite builds the web app, into dist/.
 import { build as esbuild } from 'esbuild';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,7 @@ const NODE_PROGRAMS = {
   'relay-server': 'packages/server/src/main.ts',
   'relay-engine': 'packages/engine/src/main.ts',
   'relay-mcp': 'packages/engine/src/mcp.ts',
+  'relay-migrate-v2-to-v3': 'packages/storage/src/migrator/cli.ts',
 };
 
 const started = performance.now();
