@@ -9,16 +9,18 @@ import { ConfirmModal, NewAgentModal } from '../AgentEditor';
 import { STANDARD_EFFORTS, type Provider } from '../ModelPicker';
 import { WorkflowCanvas } from './WorkflowCanvas';
 import { ConfirmWorkflowDialog, NewWorkflowDialog, ReplaceModelDialog } from './WorkflowDialogs';
-import { WorkflowDrawer } from './WorkflowDrawer';
+import { agentRoles, WorkflowDrawer } from './WorkflowDrawer';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); // the Switch measures its thumb
 
+const CODEX_EFFORTS = [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }, { id: 'xhigh', label: 'Extra high' }]; // xhigh: no slot stores it
 const PROVIDERS: readonly Provider[] = [
-  { runner: 'claude', label: 'Claude Max', providerKey: 'claude', models: [{ id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet' }], reading: false, usedPercent: null, efforts: STANDARD_EFFORTS },
-  { runner: 'codex', label: 'ChatGPT Pro', providerKey: 'codex', models: [{ id: 'gpt-5', label: 'GPT-5' }], reading: false, usedPercent: null, efforts: STANDARD_EFFORTS },
+  { runner: 'claude', label: 'Claude Max', providerKey: 'claude', models: [{ id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet' }], reading: false, usedPercent: null, efforts: STANDARD_EFFORTS, fast: true },
+  { runner: 'codex', label: 'ChatGPT Pro', providerKey: 'codex', models: [{ id: 'gpt-5', label: 'GPT-5' }], reading: false, usedPercent: null, efforts: CODEX_EFFORTS },
 ];
-const ROLES = [{ id: 'coder', label: 'Coder' }, { id: 'reviewer', label: 'Reviewer' }];
+/** What an unseeded host's empty `global.agents.list` gives the drawer. */
+const ROLES = agentRoles([]);
 
 const step = (step_name: string, models: WorkflowStep['models']): WorkflowStep =>
   ({ step_name, step_type: 'agent', role: 'coder', adapter: null, enabled: true, models, max_retries: 1, timeout_ms: 1_800_000, idle_timeout_ms: 600_000 });
@@ -42,13 +44,13 @@ function mount(node: React.ReactNode) {
 type Entity = ComponentProps<typeof WorkflowDrawer>['entity'];
 
 /** The drawer over a draft it keeps, as the screen does: `drafts` is every edit it sent. */
-function renderDrawer(entity: Entity) {
+function renderDrawer(entity: Entity, providers: readonly Provider[] = PROVIDERS) {
   const drafts: WorkflowDefinition[] = [];
   const onRemove = vi.fn();
   function Host() {
     const [draft, setDraft] = useState(FEATURE);
     const change = (next: WorkflowDefinition) => (drafts.push(next), setDraft(next));
-    return <WorkflowDrawer workflow={draft} entity={entity} providers={PROVIDERS} roles={ROLES} onChange={change} onRemove={onRemove} onClose={() => undefined} />;
+    return <WorkflowDrawer workflow={draft} entity={entity} providers={providers} roles={ROLES} onChange={change} onRemove={onRemove} onClose={() => undefined} />;
   }
   mount(<Host />);
   return { drafts, onRemove, models: () => drafts.at(-1)?.steps[0]?.models };
@@ -63,6 +65,13 @@ const choice = (group: string, name: string) =>
 const pickModel = (name: string) => click(Array.from(document.querySelectorAll('[role="menuitemradio"]')).find((item) => item.textContent?.includes(name)));
 const labels = () => Array.from(sheet()?.querySelectorAll('label') ?? []).map((label) => label.textContent);
 const buttonNamed = (text: string) => Array.from(document.querySelectorAll('button')).find((button) => button.textContent?.trim() === text);
+const options = (group: string) => Array.from(document.querySelectorAll(`[data-slot="button-group"][aria-label="${group}"] [role="radio"]`)).map((item) => item.textContent);
+/** Types `text` into `input` as a person would, so React sees the change. */
+const type = (input: HTMLInputElement | undefined, text: string) => act(() => {
+  if (input === undefined) return;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, text);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+});
 const click = (element: Element | null | undefined) => act(() => void element?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
 
 test('a step shows only its models, limits, Enabled and Remove', () => {
@@ -70,10 +79,23 @@ test('a step shows only its models, limits, Enabled and Remove', () => {
   expect(sheet()?.querySelector('h2')?.textContent).toBe('Build');
   expect(byLabel('Models')?.querySelectorAll('li')).toHaveLength(3);
   expect(labels()).toEqual(['Max retries', 'Time limit (min)', 'Idle limit (min)', 'Enabled']);
+  const limits = Array.from(sheet()?.querySelectorAll('input') ?? []).map((input) => [input.type, input.min, input.step]);
+  expect(limits).toEqual([['number', '0', '1'], ['number', '1', '1'], ['number', '1', '1']]);
   expect(buttonNamed('Remove step')).toBeDefined();
   expect(sheet()?.textContent).not.toContain('Role');
   click(buttonNamed('Remove step'));
   expect(asStep.onRemove).toHaveBeenCalledWith({ kind: 'step', step: 'build', label: 'Build' });
+});
+
+test('a step limit saves each valid number as it changes, and blur puts back one it refuses', () => {
+  const drawer = renderDrawer({ kind: 'step', step: 'build', label: 'Build' });
+  const timeLimit = Array.from(sheet()?.querySelectorAll('input') ?? [])[1];
+  type(timeLimit, '45'); // as typed, or stepped by the arrows
+  expect(drawer.drafts.at(-1)?.steps[0]?.timeout_ms).toBe(2_700_000);
+  type(timeLimit, '0');
+  expect(drawer.drafts).toHaveLength(1);
+  act(() => void timeLimit?.dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+  expect(timeLimit?.value).toBe('45');
 });
 
 test('a model slot shows only its picker, Effort and Speed groups and Remove: no step limits, models list or agent', () => {
@@ -88,13 +110,17 @@ test('a model slot shows only its picker, Effort and Speed groups and Remove: no
   expect(buttonNamed('Remove step')).toBeUndefined();
 });
 
-test('an agent shows only its role and summary', () => {
+test('an agent shows only its role and summary, choosing from the built-in roles when no agent is listed', () => {
+  Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its chosen option into view
   renderDrawer({ kind: 'agent', step: 'build' });
   expect(labels()).toEqual(['Role']);
   expect(sheet()?.querySelector('[role="combobox"]')?.textContent).toContain('Coder');
   expect(sheet()?.textContent).toContain('Runs as Coder, trying its 3 models in order.');
   expect(groups()).toEqual([]);
   expect(sheet()?.querySelectorAll('button')).toHaveLength(2); // the role Select and Close
+  expect(openSelect('Role').map((option) => option.textContent)).toEqual(['Coder', 'Reviewer', 'Knowledge', 'Researcher', 'Architect', 'Ui designer', 'Security', 'Writer']);
+  const listed = agentRoles([{ role: 'reviewer', name: 'Rita' }, { role: 'scribe', name: 'Scribe' }]); // an agent's name labels its role
+  expect([listed[1], listed.at(-1)]).toEqual([{ id: 'reviewer', label: 'Rita' }, { id: 'scribe', label: 'Scribe' }]);
 });
 
 test('the trigger shows only its summary', () => {
@@ -104,8 +130,17 @@ test('the trigger shows only its summary', () => {
   expect(sheet()?.querySelectorAll('button')).toHaveLength(1); // Close only
 });
 
+test('Effort and Speed show only what the slot\'s subscription advertises', () => {
+  renderDrawer({ kind: 'step', step: 'build', label: 'Build' });
+  const tuning = Array.from(byLabel('Models')?.querySelectorAll('li') ?? []).map((row) =>
+    Array.from(row.querySelectorAll('[data-slot="button-group"]')).map((group) => group.getAttribute('aria-label')));
+  expect(tuning).toEqual([['Effort', 'Speed'], ['Effort', 'Speed'], ['Effort']]); // ChatGPT Pro advertises no fast mode
+  expect(options('Effort').slice(-3)).toEqual(['Default', 'Low', 'High']); // its advertised efforts a slot can store
+});
+
 test('Effort and Speed are button groups whose chosen item carries the primary highlight', () => {
   const drawer = renderDrawer({ kind: 'model', step: 'build', slot: 0 });
+  expect(options('Effort')).toEqual(['Default', 'Low', 'Medium', 'High']);
   expect(choice('Speed', 'Standard')?.getAttribute('aria-checked')).toBe('true');
   click(choice('Speed', 'Fast'));
   click(choice('Effort', 'High'));
@@ -147,13 +182,39 @@ test('a model slot drags by its grip, with a ghost and a drop line, and lands wh
   expect(document.querySelector('[data-slot="drag-ghost"]')).toBeNull();
 });
 
-test('+ Add model picks inline in the drawer and appends the slot', () => {
+test('+ Add model and Change pick inline in the drawer, and a pick closes the picker and gives + Add model back', () => {
   const drawer = renderDrawer({ kind: 'step', step: 'build', label: 'Build' });
   click(buttonNamed('Add model'));
   click(byLabel('ChatGPT Pro'));
   pickModel('GPT-5');
   expect(drawer.models()?.at(-1)).toEqual({ runner: 'codex', model: 'gpt-5' });
-  expect(buttonNamed('Done')).toBeDefined();
+  expect([byLabel('Providers'), buttonNamed('Add model')?.textContent]).toEqual([null, ' Add model']);
+  click(Array.from(document.querySelectorAll('button')).filter((button) => button.textContent === 'Change')[0]);
+  pickModel('Sonnet');
+  expect(drawer.models()?.[0]).toEqual({ runner: 'claude', model: 'sonnet' });
+  expect([byLabel('Providers'), buttonNamed('Add model')?.textContent]).toEqual([null, ' Add model']);
+});
+
+test('changing a slot to another subscription drops the effort and speed it does not offer', () => {
+  const drawer = renderDrawer({ kind: 'model', step: 'build', slot: 0 });
+  click(choice('Speed', 'Fast'));
+  click(choice('Effort', 'Medium'));
+  click(byLabel('ChatGPT Pro'));
+  pickModel('GPT-5');
+  expect(drawer.models()?.[0]).toEqual({ runner: 'codex', model: 'gpt-5' }); // no fast mode, no Medium
+  expect(choice('Effort', 'Default')?.getAttribute('aria-checked')).toBe('true');
+});
+
+test('each model row wears its own family\'s logo, even under a subscription hosting other families', () => {
+  const agy: Provider = {
+    runner: 'agy', label: 'Antigravity', providerKey: 'agy', reading: false, usedPercent: null, efforts: STANDARD_EFFORTS,
+    models: [{ id: 'claude-opus-5-5', label: 'Claude Opus 5.5' }, { id: 'gemini-3-pro', label: 'Gemini 3 Pro' }, { id: 'gpt-oss', label: 'GPT-OSS' }, { id: 'mystery', label: 'Mystery' }],
+  };
+  renderDrawer({ kind: 'model', step: 'build', slot: 0 }, [agy, ...PROVIDERS]);
+  click(byLabel('Antigravity'));
+  const logos = Array.from(document.querySelectorAll('[role="menuitemradio"] [data-provider-logo]')).map((logo) => logo.getAttribute('data-provider-logo'));
+  expect(logos).toEqual(['claude', 'agy', 'codex', 'agy']);
+  expect(byLabel('Antigravity')?.querySelector('[data-provider-logo]')?.getAttribute('data-provider-logo')).toBe('agy'); // the rail keeps its subscription's
 });
 
 /** Opens the Select labelled `label` and returns its options. */
@@ -192,11 +253,6 @@ test('New workflow slugs the name, keeps a typed slug as typed, chooses its kind
   mount(<NewWorkflowDialog open onOpenChange={() => undefined} workflows={[FEATURE]} onCreate={onCreate} />);
   expect(modalSize()).toBe('dialog');
   const [name, slug] = Array.from(document.querySelectorAll('input'));
-  const type = (input: HTMLInputElement | undefined, text: string) => act(() => {
-    if (input === undefined) return;
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, text);
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
   type(name, 'Feature');
   expect(slug?.value).toBe('feature');
   expect(buttonNamed('Create')?.disabled).toBe(true);

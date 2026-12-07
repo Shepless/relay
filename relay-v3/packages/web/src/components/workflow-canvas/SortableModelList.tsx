@@ -4,15 +4,13 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerE
 import { Button } from '../../ui/button';
 import { ButtonGroup } from '../../ui/button-group';
 import { cn } from '../../ui/cn';
-import { ModelPickerPanel, type LeadRoute, type Provider } from '../ModelPicker';
-import { ProviderLogo } from '../ProviderLogo';
+import { ModelPickerPanel, STANDARD_EFFORTS, type LeadRoute, type Provider } from '../ModelPicker';
+import { modelBrandOf, ProviderLogo } from '../ProviderLogo';
 
 type Effort = 'default' | (typeof EFFORTS)[number];
 type Speed = 'standard' | 'fast';
 
-const EFFORT_OPTIONS: readonly { readonly value: Effort; readonly label: string }[] = [
-  { value: 'default', label: 'Default' }, { value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' },
-];
+const DEFAULT_EFFORT = { value: 'default', label: 'Default' } as const;
 const SPEED_OPTIONS: readonly { readonly value: Speed; readonly label: string }[] = [{ value: 'standard', label: 'Standard' }, { value: 'fast', label: 'Fast' }];
 
 const isEffort = (value: string): value is (typeof EFFORTS)[number] => (EFFORTS as readonly string[]).includes(value);
@@ -27,12 +25,20 @@ const withEffort = (slot: StepSlotConfig, effort: string): StepSlotConfig => ({ 
 /** `slot` with a speed; Standard is the runner's default, so it is left out. */
 export const withSpeed = (slot: StepSlotConfig, speed: Speed): StepSlotConfig => ({ ...pickOf(slot), ...effortOf(slot), ...(speed === 'fast' ? { speed } : {}) });
 
+/** `slot` on `provider`: an effort it does not advertise, or a fast mode it does not offer, is dropped. */
+const fittedTo = (provider: Provider | undefined, slot: StepSlotConfig): StepSlotConfig => ({
+  ...pickOf(slot),
+  ...(effortOptions(provider).some((option) => option.value === slot.effort) ? effortOf(slot) : {}),
+  ...(provider?.fast === true ? speedOf(slot) : {}),
+});
+
 /** A slot as the model picker reads it: an omitted effort is `default`. */
 const routeOfSlot = (slot: StepSlotConfig): LeadRoute => ({ runner: slot.runner, model: slot.model, effort: slot.effort ?? 'default' });
 
 /**
  * The model picker for a workflow slot: providers and models only. Effort lives in `SlotTuning` alone, so the panel is
- * given no efforts (its Reasoning column then shows nothing) and a pick keeps the slot's own effort and speed.
+ * given no efforts (its Reasoning column then shows nothing) and a pick keeps the slot's own effort and speed where the
+ * picked subscription offers them.
  */
 export function SlotModelPicker({ providers, slot, inStack, onPick }: {
   readonly providers: readonly Provider[];
@@ -46,7 +52,7 @@ export function SlotModelPicker({ providers, slot, inStack, onPick }: {
   return (
     <ModelPickerPanel
       providers={modelsOnly} route={route} inStack={inStack}
-      onChange={(picked) => onPick({ ...(slot ?? {}), runner: picked.runner, model: picked.model })}
+      onChange={(picked) => onPick(fittedTo(providers.find((each) => each.runner === picked.runner), { ...(slot ?? {}), runner: picked.runner, model: picked.model }))}
     />
   );
 }
@@ -57,11 +63,8 @@ export const slotOfRoute = (route: LeadRoute): StepSlotConfig => withEffort({ ru
 /** What a slot reads as: its model's label and its subscription's, as the subscription advertised them. */
 export function slotLabels(providers: readonly Provider[], slot: Pick<StepSlotConfig, 'runner' | 'model'>): { readonly model: string; readonly provider: string; readonly logo: string } {
   const provider = providers.find((each) => each.runner === slot.runner);
-  return {
-    model: provider?.models.find((model) => model.id === slot.model)?.label ?? slot.model,
-    provider: provider?.label ?? slot.runner,
-    logo: provider?.providerKey ?? slot.runner,
-  };
+  const model = provider?.models.find((each) => each.id === slot.model)?.label ?? slot.model;
+  return { model, provider: provider?.label ?? slot.runner, logo: modelBrandOf(`${model} ${slot.model}`, provider?.providerKey ?? slot.runner) };
 }
 
 /** A slot's Speed group alone: Replace model offers it beside its picker. */
@@ -69,14 +72,30 @@ export function SpeedGroup({ value, onChange }: { readonly value: Speed; readonl
   return <ButtonGroup label="Speed" options={SPEED_OPTIONS} value={value} onChange={onChange} />;
 }
 
-/** A slot's Effort and Speed, each label beside its own group on its own row. */
-export function SlotTuning({ slot, onChange }: { readonly slot: StepSlotConfig; readonly onChange: (slot: StepSlotConfig) => void }) {
+const capitalised = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** `Default`, then the efforts the slot's subscription advertises (else Relay's own) that a slot can store. */
+function effortOptions(provider: Provider | undefined): readonly { readonly value: Effort; readonly label: string }[] {
+  const advertised = (provider?.efforts ?? STANDARD_EFFORTS).flatMap((effort) => (isEffort(effort.id) ? [{ value: effort.id, label: capitalised(effort.label) }] : []));
+  return [DEFAULT_EFFORT, ...advertised];
+}
+
+/** A slot's Effort and, only when its subscription advertises a fast mode, Speed: each label beside its own group on its own row. */
+export function SlotTuning({ slot, providers, onChange }: { readonly slot: StepSlotConfig; readonly providers: readonly Provider[]; readonly onChange: (slot: StepSlotConfig) => void }) {
+  const provider = providers.find((each) => each.runner === slot.runner);
+  const efforts = effortOptions(provider);
+  // a saved effort the subscription does not advertise runs as its default, so Default reads as chosen
+  const effort = efforts.find((option) => option.value === slot.effort)?.value ?? 'default';
   return (
     <div className="grid grid-cols-[44px_auto] items-center gap-x-2 gap-y-1.5 text-xs text-muted-foreground">
       <span>Effort</span>
-      <ButtonGroup label="Effort" options={EFFORT_OPTIONS} value={slot.effort ?? 'default'} onChange={(effort) => onChange(withEffort(slot, effort))} />
-      <span>Speed</span>
-      <SpeedGroup value={slot.speed ?? 'standard'} onChange={(speed) => onChange(withSpeed(slot, speed))} />
+      <ButtonGroup label="Effort" options={efforts} value={effort} onChange={(effort) => onChange(withEffort(slot, effort))} />
+      {provider?.fast === true && (
+        <>
+          <span>Speed</span>
+          <SpeedGroup value={slot.speed ?? 'standard'} onChange={(speed) => onChange(withSpeed(slot, speed))} />
+        </>
+      )}
     </div>
   );
 }
@@ -157,8 +176,8 @@ interface SortableModelListProps {
 
 /**
  * A step's fallback models in rank order. Each row drags by its grip (Arrow Up/Down on the grip move it too) with a
- * ghost and a drop line; Change and `+ Add model` open one inline `ModelPickerPanel`, and a model picked in add mode
- * is appended and then edited in place until Done.
+ * ghost and a drop line; Change and `+ Add model` open one inline `ModelPickerPanel`, which closes on a pick (the
+ * model replaced, or appended) and gives `+ Add model` back.
  */
 export function SortableModelList({ slots, providers, onMove, onChange }: SortableModelListProps) {
   const rows = useRef<(HTMLElement | null)[]>([]);
@@ -173,9 +192,9 @@ export function SortableModelList({ slots, providers, onMove, onChange }: Sortab
   const editedSlot = typeof editing === 'number' ? slots[editing] : undefined;
   const replaceAt = (index: number, slot: StepSlotConfig) => onChange(slots.map((each, at) => (at === index ? slot : each)));
   const pick = (slot: StepSlotConfig) => {
-    if (typeof editing === 'number') return replaceAt(editing, slot);
-    onChange([...slots, slot]);
-    setEditing(slots.length); // the slot just added stays in the same picker until Done
+    setEditing(null);
+    if (typeof editing === 'number') replaceAt(editing, slot);
+    else onChange([...slots, slot]);
   };
   const remove = (index: number) => {
     setEditing(null);
@@ -211,7 +230,7 @@ export function SortableModelList({ slots, providers, onMove, onChange }: Sortab
       ) : (
         <div className="flex flex-col overflow-hidden rounded-md border">
           <SlotModelPicker key={session} providers={providers} slot={editedSlot} inStack={slots} onPick={pick} />
-          <Button type="button" size="sm" className="m-2 self-end" onClick={() => setEditing(null)}>Done</Button>
+          <Button type="button" size="sm" className="m-2 self-end" variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
         </div>
       )}
       {drag !== null && ghost !== undefined && (
@@ -272,7 +291,7 @@ function SlotRow({ slot, rank, providers, dragged, editing, onGrip, onGripKey, o
         </Button>
       </div>
       <div className="pl-12">
-        <SlotTuning slot={slot} onChange={onTune} />
+        <SlotTuning slot={slot} providers={providers} onChange={onTune} />
       </div>
     </div>
   );

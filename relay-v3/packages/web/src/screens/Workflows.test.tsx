@@ -29,7 +29,8 @@ const SPIKE = { ...RESEARCH, id: 'wf-spike', slug: 'spike', title: 'Spike', buil
 const row = (workflow: object) => ({ workflow, scope: 'global', overridden: false });
 const CLAUDE = {
   id: 'claude', label: 'Claude', providerKey: 'acp', launch: { command: 'npx', args: [], env: {} }, status: 'ready', lastError: null, lastProbedAt: null,
-  auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] }, capabilities: EMPTY_CAPABILITIES, options: [],
+  auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] }, capabilities: EMPTY_CAPABILITIES,
+  options: [{ id: 'fast_mode', category: 'other', label: 'Fast mode', current: 'off', values: [{ id: 'on', label: 'on' }, { id: 'off', label: 'off' }] }],
   models: [{ id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet' }], version: DEFAULT_VERSION, quotaWindows: [],
 };
 

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState, type ComponentProps } from '
 import { useProviders } from '../components/lead-chat-state';
 import { WorkflowCanvas } from '../components/workflow-canvas/WorkflowCanvas';
 import { ConfirmWorkflowDialog, NewWorkflowDialog, ReplaceModelDialog } from '../components/workflow-canvas/WorkflowDialogs';
-import { WorkflowDrawer } from '../components/workflow-canvas/WorkflowDrawer';
+import { agentRoles, WorkflowDrawer } from '../components/workflow-canvas/WorkflowDrawer';
 import type { CanvasEntity } from '../components/workflow-canvas/WorkflowNodes';
 import { KindBadge, WorkflowPalette } from '../components/workflow-canvas/WorkflowPalette';
 import {
@@ -142,7 +142,7 @@ export function Workflows() {
   const rows = useLastReady(useView(WORKFLOWS))?.workflows ?? null;
   const globalRows = useMemo(() => (rows ?? []).filter((row) => row.scope === 'global').map((row) => row.workflow), [rows]);
   const agents = useLastReady(useView(AGENTS))?.agents;
-  const roles = useMemo(() => [...new Map((agents ?? []).map((agent) => [agent.role, { id: agent.role, label: agent.name }])).values()], [agents]);
+  const roles = useMemo(() => agentRoles(agents ?? []), [agents]);
   const drafts = useDrafts(globalRows);
   const providers = useProviders(useTransport());
   const calls = useCalls();

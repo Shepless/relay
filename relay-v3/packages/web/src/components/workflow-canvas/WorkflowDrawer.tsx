@@ -1,6 +1,6 @@
-import type { StepSlotConfig, WorkflowDefinition, WorkflowStep } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, type StepSlotConfig, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
 import { Trash2 } from 'lucide-react';
-import { useId, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { Button } from '../../ui/button';
 import { Input } from '../../ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../ui/select';
@@ -22,7 +22,7 @@ interface WorkflowDrawerProps {
   /** What was clicked on the canvas; null keeps the drawer closed. */
   readonly entity: WorkflowEntity | null;
   readonly providers: readonly Provider[];
-  /** The agent roles a model step can run as (`global.agents.list`). */
+  /** The agent roles a model step can run as: `agentRoles` of `global.agents.list`. */
   readonly roles: readonly { readonly id: string; readonly label: string }[];
   /** Every edit is the whole draft: the screen keeps dirty tracking and Undo. */
   readonly onChange: (workflow: WorkflowDefinition) => void;
@@ -36,6 +36,21 @@ const TRIGGER: Readonly<Record<WorkflowDefinition['kind'], { readonly title: str
   thinking: { title: 'Task requested', summary: 'Runs each time an agent or the owner asks for this task.' },
   release: { title: 'Release prepared', summary: 'Runs when a milestone’s last slice is merged and its release is prepared.' },
 };
+
+type Role = WorkflowDrawerProps['roles'][number];
+
+/** A role id as it reads before an agent names it: `ui-designer` → `Ui designer`. */
+const roleLabel = (id: string): string => (id.charAt(0).toUpperCase() + id.slice(1)).replaceAll('-', ' ');
+
+/** The roles the built-in workflows' model steps run as, read once from their templates. */
+const BUILT_IN_ROLES: readonly string[] = [...new Set(Object.values(DEFAULT_WORKFLOW_TEMPLATES).flatMap((template) => template.steps.flatMap((step) => (step.role === null ? [] : [step.role]))))];
+
+/** The roles a step can run as: the built-in ones, then each agent's (an agent's name labels its role), never empty. */
+export function agentRoles(agents: readonly { readonly role: string; readonly name: string }[]): readonly Role[] {
+  const roles = new Map(BUILT_IN_ROLES.map((id) => [id, { id, label: roleLabel(id) }]));
+  for (const agent of agents) roles.set(agent.role, { id: agent.role, label: agent.name });
+  return [...roles.values()];
+}
 
 const MINUTE = 60_000;
 const editStep = (workflow: WorkflowDefinition, name: string, edit: Partial<WorkflowStep>): WorkflowDefinition =>
@@ -126,9 +141,9 @@ function StepBody({ workflow, step, providers, onChange, onRemove }: StepBodyPro
       )}
       <Section title="Limits">
         <div className="grid grid-cols-3 gap-2">
-          <Field label="Max retries" value={String(step.max_retries)} parse={(text) => wholeAtLeast(text, 0)} onCommit={(value) => edit({ max_retries: value ?? 0 })} />
-          <Field label="Time limit (min)" value={minutesOf(step.timeout_ms)} parse={(text) => wholeAtLeast(text, 1)} onCommit={(value) => edit({ timeout_ms: (value ?? 1) * MINUTE })} />
-          <Field label="Idle limit (min)" value={minutesOf(step.idle_timeout_ms)} parse={(text) => (text === '' ? null : wholeAtLeast(text, 1))} onCommit={(value) => edit({ idle_timeout_ms: value === null ? null : value * MINUTE })} />
+          <Field label="Max retries" min={0} value={String(step.max_retries)} parse={(text) => wholeAtLeast(text, 0)} onCommit={(value) => edit({ max_retries: value ?? 0 })} />
+          <Field label="Time limit (min)" min={1} value={minutesOf(step.timeout_ms)} parse={(text) => wholeAtLeast(text, 1)} onCommit={(value) => edit({ timeout_ms: (value ?? 1) * MINUTE })} />
+          <Field label="Idle limit (min)" min={1} value={minutesOf(step.idle_timeout_ms)} parse={(text) => (text === '' ? null : wholeAtLeast(text, 1))} onCommit={(value) => edit({ idle_timeout_ms: value === null ? null : value * MINUTE })} />
         </div>
       </Section>
       <EnabledRow enabled={step.enabled} onChange={(enabled) => edit({ enabled })} />
@@ -155,7 +170,7 @@ function ModelBody({ step, slot, providers, onChange, onRemove }: ModelBodyProps
       <div className="flex flex-col overflow-hidden rounded-md border">
         <SlotModelPicker providers={providers} slot={current} inStack={step.models} onPick={replace} />
       </div>
-      <SlotTuning slot={current} onChange={replace} />
+      <SlotTuning slot={current} providers={providers} onChange={replace} />
       <RemoveButton label="Remove model" onClick={onRemove} />
     </>
   );
@@ -164,7 +179,10 @@ function ModelBody({ step, slot, providers, onChange, onRemove }: ModelBodyProps
 /** An agent circle: the role its step runs as, and how it is tried. */
 function AgentBody({ step, roles, onRole }: { readonly step: WorkflowStep; readonly roles: WorkflowDrawerProps['roles']; readonly onRole: (role: string) => void }) {
   const id = useId();
-  const role = roles.find((each) => each.id === step.role)?.label ?? step.role ?? 'no role';
+  const known = roles.find((each) => each.id === step.role);
+  // a step's own role is always offered, even one no agent or built-in workflow names
+  const options = known !== undefined || step.role === null ? roles : [...roles, { id: step.role, label: roleLabel(step.role) }];
+  const role = known?.label ?? step.role ?? 'no role';
   const count = step.models.length;
   return (
     <>
@@ -173,7 +191,7 @@ function AgentBody({ step, roles, onRole }: { readonly step: WorkflowStep; reado
         <Select value={step.role ?? undefined} onValueChange={onRole}>
           <SelectTrigger id={id} className="w-full"><SelectValue placeholder="Choose a role" /></SelectTrigger>
           <SelectContent>
-            {roles.map((each) => <SelectItem key={each.id} value={each.id}>{each.label}</SelectItem>)}
+            {options.map((each) => <SelectItem key={each.id} value={each.id}>{each.label}</SelectItem>)}
           </SelectContent>
         </Select>
       </div>
@@ -191,18 +209,45 @@ const Section = ({ title, children }: { readonly title: string; readonly childre
   </section>
 );
 
-/** A number field that commits on blur: a value `parse` refuses puts the saved one back. */
-function Field({ label, value, parse, onCommit }: { readonly label: string; readonly value: string; readonly parse: (text: string) => number | null | undefined; readonly onCommit: (value: number | null) => void }) {
+interface FieldProps {
+  readonly label: string;
+  /** The least whole number the field takes; its arrows stop there. */
+  readonly min: number;
+  readonly value: string;
+  readonly parse: (text: string) => number | null | undefined;
+  readonly onCommit: (value: number | null) => void;
+}
+
+/**
+ * A whole-number picker that commits each valid value as it is typed or stepped by its arrows; on blur, text `parse`
+ * refuses (or the browser cannot read as a number) puts the saved value back.
+ */
+function Field({ label, min, value, parse, onCommit }: FieldProps) {
   const id = useId();
-  const commit = (input: HTMLInputElement) => {
-    const parsed = parse(input.value.trim());
-    if (parsed === undefined) input.value = value;
-    else if (input.value.trim() !== value) onCommit(parsed);
+  const [text, setText] = useState(value);
+  const [shown, setShown] = useState(value);
+  if (shown !== value) {
+    // the saved value changed (a commit, or another edit): show it
+    setShown(value);
+    setText(value);
+  }
+  /** What `input` holds as a value to save, or undefined when it holds none. */
+  const read = (input: HTMLInputElement) => (input.validity.badInput ? undefined : parse(input.value.trim()));
+  const change = (input: HTMLInputElement) => {
+    setText(input.value);
+    const parsed = read(input);
+    if (parsed !== undefined && input.value.trim() !== value) onCommit(parsed);
+  };
+  const blur = (input: HTMLInputElement) => {
+    if (read(input) === undefined) setText(value);
   };
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <label htmlFor={id} className="truncate text-[11px] text-muted-foreground">{label}</label>
-      <Input key={value} id={id} inputMode="numeric" defaultValue={value} onBlur={(event) => commit(event.currentTarget)} className="h-8" />
+      <Input
+        id={id} type="number" min={min} step={1} inputMode="numeric" value={text} className="h-8"
+        onChange={(event) => change(event.currentTarget)} onBlur={(event) => blur(event.currentTarget)}
+      />
     </div>
   );
 }

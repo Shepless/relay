@@ -12,7 +12,23 @@ function brandOf(provider: string): Brand {
   return 'acp';
 }
 
-const RAYS = Array.from({ length: 12 }, (_, index) => (index * 360) / 12);
+/** The model families a model's name or id gives away, each with the provider key whose logo it wears. */
+const MODEL_FAMILIES: readonly (readonly [RegExp, string])[] = [
+  [/claude/, 'claude'],
+  [/\b(gpt|codex|o[13]\b)/, 'codex'],
+  [/gemini|\bagy\b|antigravity/, 'agy'],
+];
+
+/**
+ * The logo a model row wears: its own family's, read from its name or id (`Claude Opus 5.5` hosted by Antigravity still
+ * wears Claude's), else its subscription's `fallbackProviderKey`.
+ */
+export function modelBrandOf(modelLabelOrId: string, fallbackProviderKey: string): string {
+  const name = modelLabelOrId.toLowerCase();
+  return MODEL_FAMILIES.find(([pattern]) => pattern.test(name))?.[1] ?? fallbackProviderKey;
+}
+
+const RAYS =Array.from({ length: 12 }, (_, index) => (index * 360) / 12);
 
 const AGY_PATH = 'M19.94 20.59c1.09.82 2.73.27 1.23-1.23C16.67 15 17.62 3 12.03 3S7.39 15 2.89 19.36c-1.64 1.64.14 2.05 1.23 1.23c4.23-2.86 3.95-7.91 7.91-7.91s3.68 5.05 7.91 7.91';
 

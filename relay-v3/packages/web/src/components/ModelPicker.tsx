@@ -8,7 +8,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../ui/dr
 import { Input } from '../ui/input';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import type { ModelRoute } from './chat-text';
-import { ProviderLogo } from './ProviderLogo';
+import { modelBrandOf, ProviderLogo } from './ProviderLogo';
 import { UsageMeter } from './UsageMeter';
 
 /** What Lead runs on: a subscription (its id is the runner), one of its models, and how hard it thinks (an effort value's id). */
@@ -29,6 +29,8 @@ export interface Provider {
   readonly usedPercent: number | null;
   /** The effort values it advertised, else `STANDARD_EFFORTS`. */
   readonly efforts: readonly AcpOptionValue[];
+  /** Its tool advertises a fast mode (a speed option), so a workflow slot may ask for `fast`. */
+  readonly fast?: boolean;
 }
 
 interface ModelPickerProps {
@@ -297,7 +299,7 @@ function ModelList({ provider, models, query, route, inStack, onPick }: ModelLis
             onClick={() => onPick(model.id)}
             className={cn('flex min-w-0 items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs hover:bg-accent', chosen && 'bg-accent font-medium')}
           >
-            <ProviderLogo provider={provider.providerKey} className="size-3.5" />
+            <ProviderLogo provider={modelBrandOf(`${model.label} ${model.id}`, provider.providerKey)} className="size-3.5" />
             <span className="min-w-0 flex-1 truncate">{model.label}</span>
             {rank > 0 && (
               <Badge variant="outline" aria-label={`Model ${rank} in the stack`} className="px-1 py-0 text-[10px] tabular-nums">

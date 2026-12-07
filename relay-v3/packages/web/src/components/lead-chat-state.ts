@@ -253,7 +253,7 @@ interface ChatOpening {
 
 const SUBSCRIPTIONS = { name: 'subscriptions' } as const;
 
-/** What Lead can run on as `subscription` offers it: its models and efforts as its tool advertised them, and its quota in force. */
+/** What Lead can run on as `subscription` offers it: its models, efforts and fast mode as its tool advertised them, and its quota in force. */
 function providerOf(subscription: Subscription, now: number): Provider {
   const efforts = subscription.options.find((option) => option.category === 'thought_level')?.values ?? [];
   return {
@@ -264,6 +264,7 @@ function providerOf(subscription: Subscription, now: number): Provider {
     reading: subscription.status === 'probing',
     usedPercent: effectiveUsagePercent(subscription.quotaWindows, now),
     efforts: efforts.length > 0 ? efforts : STANDARD_EFFORTS,
+    fast: subscription.options.some((option) => /fast|speed/i.test(option.id)),
   };
 }
 
