@@ -1,0 +1,210 @@
+// Isolated build worktrees and the rows that track them in `worktrees`. A row is written before git makes the folder
+// and marked removed after git drops it, so a crash between the two is found and cleaned up by `recover`.
+import type { SqlConnection } from '@relay-v3/storage';
+import { randomUUID } from 'node:crypto';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { changedPaths, gitTest, revParse, runGit, type GitProject } from './git';
+
+/**
+ * `creating` until git has the folder; a build is then `ready`, a look clone `busy` or `idle`. A build whose commits
+ * reached main is `merged` (kept so a restart knows it landed); an idle clone being pruned is `removing`.
+ */
+type WorktreeState = 'creating' | 'ready' | 'busy' | 'idle' | 'removing' | 'merged' | 'removed';
+
+export interface Worktree {
+  readonly id: string;
+  readonly runId: string | null;
+  readonly kind: 'build' | 'look';
+  readonly path: string;
+  /** The branch a build commits to; null for a look clone, which stays on a detached HEAD. */
+  readonly branch: string | null;
+  /** The commit the worktree was made or last reset at. */
+  readonly baseCommit: string;
+  readonly state: WorktreeState;
+}
+
+const COLUMNS = 'id, run_id AS runId, kind, path, branch, base_commit AS baseCommit, state';
+
+const INSERT = `INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at)
+  VALUES (?, ?, ?, ?, ?, ?, 'creating', ?)`;
+const SET_STATE = 'UPDATE worktrees SET state = ? WHERE id = ? AND removed_at IS NULL';
+const SET_BASE = 'UPDATE worktrees SET base_commit = ? WHERE id = ? AND removed_at IS NULL';
+const MARK_REMOVED = 'UPDATE worktrees SET state = ?, removed_at = ? WHERE id = ? AND removed_at IS NULL';
+const TAKE = `UPDATE worktrees SET state = ? WHERE kind = ? AND state = ? AND removed_at IS NULL RETURNING ${COLUMNS}`;
+const MERGED_BUILD = "SELECT 1 FROM worktrees WHERE run_id = ? AND kind = 'build' AND state = 'merged' LIMIT 1";
+const LIVE_BUILD = `SELECT ${COLUMNS} FROM worktrees WHERE run_id = ? AND kind = 'build' AND removed_at IS NULL LIMIT 1`;
+const LIVE_OF_RUN = `SELECT ${COLUMNS} FROM worktrees WHERE run_id = ? AND removed_at IS NULL`;
+const LIVE_IN_STATE = `SELECT ${COLUMNS} FROM worktrees WHERE kind = ? AND state = ? AND removed_at IS NULL`;
+const FIRST_IN_STATE = `${LIVE_IN_STATE} LIMIT 1`;
+const COUNT_LIVE = 'SELECT count(*) AS n FROM worktrees WHERE kind = ? AND removed_at IS NULL';
+const FREE_LOOKS = "UPDATE worktrees SET state = 'idle' WHERE kind = 'look' AND state = 'busy' AND removed_at IS NULL";
+
+/** What a new worktree is: its kind, the run it serves, and the branch a build commits to. */
+interface WorktreeSpec {
+  readonly kind: Worktree['kind'];
+  readonly runId: string | null;
+  readonly branch: string | null;
+}
+
+/** The project's git service: its main branch, and the worktrees made from it. */
+export class Worktrees {
+  constructor(
+    private readonly conn: SqlConnection,
+    readonly project: GitProject,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  /** The commit `main` is on now. */
+  mainHead(): Promise<string> {
+    return revParse(this.project.repoDir, `refs/heads/${this.project.mainBranch}`);
+  }
+
+  /** A fresh build worktree for `runId` on a new `branch` made from `main`, ready to build in. */
+  async createBuild(runId: string, branch: string): Promise<Worktree> {
+    const worktree = this.reserve({ kind: 'build', runId, branch }, await this.mainHead());
+    return this.add(worktree, 'ready');
+  }
+
+  /** The run's live build worktree, if it has one. */
+  buildFor(runId: string): Worktree | undefined {
+    return this.conn.prepare(LIVE_BUILD).get(runId) as Worktree | undefined;
+  }
+
+  /** Whether the run's build already landed on main and was removed. */
+  mergedBuildOf(runId: string): boolean {
+    return this.conn.prepare(MERGED_BUILD).get(runId) !== undefined;
+  }
+
+  /** Writes the row of a new worktree at `base`, in state `creating`; synchronous, so a caller can count and claim at once. */
+  reserve(spec: WorktreeSpec, base: string): Worktree {
+    const id = randomUUID();
+    const worktree: Worktree = { id, ...spec, path: join(this.project.worktreeRoot, spec.kind, id), baseCommit: base, state: 'creating' };
+    this.conn.transaction(() => {
+      this.conn.prepare(INSERT).run(id, spec.runId, spec.kind, worktree.path, spec.branch, base, this.now());
+      this.conn.changed('worktrees', id);
+    });
+    return worktree;
+  }
+
+  /**
+   * Makes a reserved worktree's folder in git and moves it to `state`; on failure its row is removed and the error
+   * thrown. A branch that already exists is never taken over (or deleted): only the reserved row is dropped.
+   */
+  async add(worktree: Worktree, state: 'ready' | 'busy'): Promise<Worktree> {
+    const repo = this.project.repoDir;
+    if (worktree.branch && (await gitTest(repo, ['show-ref', '--verify', '--quiet', `refs/heads/${worktree.branch}`]))) {
+      this.markRemoved(worktree, 'removed');
+      throw new Error(`Branch ${worktree.branch} already exists: not making a worktree on it`);
+    }
+    const target = worktree.branch ? ['-b', worktree.branch] : ['--detach'];
+    try {
+      await runGit(this.project.repoDir, ['worktree', 'add', ...target, worktree.path, worktree.baseCommit]);
+    } catch (error) {
+      await this.remove(worktree);
+      throw error;
+    }
+    this.setState(worktree, state);
+    return { ...worktree, state };
+  }
+
+  setState(worktree: Worktree, state: 'ready' | 'busy' | 'idle' | 'merged'): void {
+    this.conn.transaction(() => {
+      this.conn.prepare(SET_STATE).run(state, worktree.id);
+      this.conn.changed('worktrees', worktree.id);
+    });
+  }
+
+  /** Puts the worktree back exactly at `commit`: tracked changes reset, untracked and ignored files removed. */
+  async resetTo(worktree: Worktree, commit: string = worktree.baseCommit): Promise<Worktree> {
+    await runGit(worktree.path, ['reset', '--hard', '--quiet', commit]);
+    await runGit(worktree.path, ['clean', '-fdx', '--quiet']);
+    this.conn.transaction(() => {
+      this.conn.prepare(SET_BASE).run(commit, worktree.id);
+      this.conn.changed('worktrees', worktree.id);
+    });
+    return { ...worktree, baseCommit: commit };
+  }
+
+  /** Commits whatever is left uncommitted in the worktree, so its branch tip is exactly what was built and tested. */
+  async commitPending(worktree: Worktree, message: string): Promise<void> {
+    if ((await runGit(worktree.path, ['status', '--porcelain'])).trim() === '') return;
+    await runGit(worktree.path, ['add', '-A']);
+    await runGit(worktree.path, ['commit', '--quiet', '--no-verify', '-m', message]);
+  }
+
+  /** The paths the worktree has changed since its base: committed, staged, unstaged and untracked. */
+  async changedFiles(worktree: Worktree): Promise<string[]> {
+    const tracked = await changedPaths(worktree.path, worktree.baseCommit);
+    const untracked = (await runGit(worktree.path, ['ls-files', '--others', '--exclude-standard', '-z'])).split('\0').filter(Boolean);
+    return [...new Set([...tracked, ...untracked])].sort();
+  }
+
+  /** The tracked changes since the worktree's base, committed or not, as a unified diff. */
+  diff(worktree: Worktree): Promise<string> {
+    return runGit(worktree.path, ['diff', worktree.baseCommit, '--']);
+  }
+
+  /**
+   * Deletes the worktree's folder and branch, forgets it in git, and closes its row as `final` (kept for history). The
+   * branch is left alone while any other worktree, or the repository itself, has it checked out. Safe to run again.
+   */
+  async remove(worktree: Worktree, final: 'removed' | 'merged' = 'removed'): Promise<void> {
+    const repo = this.project.repoDir;
+    await rm(worktree.path, { recursive: true, force: true });
+    await runGit(repo, ['worktree', 'prune']);
+    const ref = worktree.branch && `refs/heads/${worktree.branch}`;
+    if (ref && !(await runGit(repo, ['worktree', 'list', '--porcelain'])).split('\n').includes(`branch ${ref}`)) {
+      await runGit(repo, ['update-ref', '-d', ref]);
+    }
+    this.markRemoved(worktree, final);
+  }
+
+  /** Moves every live worktree of `kind` in state `from` to `to` at once, so no other caller can claim them; returns them. */
+  take(kind: Worktree['kind'], from: WorktreeState, to: 'removing'): Worktree[] {
+    return this.conn.transaction(() => {
+      const taken = this.conn.prepare(TAKE).all(to, kind, from) as unknown as Worktree[];
+      for (const worktree of taken) this.conn.changed('worktrees', worktree.id);
+      return taken;
+    });
+  }
+
+  /** Removes every live worktree of the run: what a finished, held or abandoned run leaves behind. */
+  async removeForRun(runId: string): Promise<void> {
+    for (const worktree of this.conn.prepare(LIVE_OF_RUN).all(runId) as unknown as Worktree[]) await this.remove(worktree);
+  }
+
+  /** Live worktrees of `kind` in `state`. */
+  live(kind: Worktree['kind'], state: WorktreeState): Worktree[] {
+    return this.conn.prepare(LIVE_IN_STATE).all(kind, state) as unknown as Worktree[];
+  }
+
+  /** One live worktree of `kind` in `state`, if any. */
+  firstLive(kind: Worktree['kind'], state: WorktreeState): Worktree | undefined {
+    return this.conn.prepare(FIRST_IN_STATE).get(kind, state) as Worktree | undefined;
+  }
+
+  /** How many worktrees of `kind` are live, in any state. */
+  countLive(kind: Worktree['kind']): number {
+    return (this.conn.prepare(COUNT_LIVE).get(kind) as { n: number }).n;
+  }
+
+  /**
+   * Run once when the engine starts: a worktree a crash left half made, or a clone left half pruned, is removed, and a
+   * look clone the dead engine had lent out is idle again (it is reset before anyone reads it).
+   */
+  async recover(): Promise<void> {
+    for (const kind of ['build', 'look'] as const) {
+      for (const worktree of this.live(kind, 'creating')) await this.remove(worktree);
+    }
+    for (const clone of this.live('look', 'removing')) await this.remove(clone);
+    this.conn.transaction(() => this.conn.prepare(FREE_LOOKS).run());
+  }
+
+  private markRemoved(worktree: Worktree, final: 'removed' | 'merged'): void {
+    this.conn.transaction(() => {
+      this.conn.prepare(MARK_REMOVED).run(final, this.now(), worktree.id);
+      this.conn.changed('worktrees', worktree.id);
+    });
+  }
+}
