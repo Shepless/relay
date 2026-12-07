@@ -15,6 +15,8 @@ const Preview = lazy(() => import('./screens/Preview').then((module) => ({ defau
 const Subscriptions = lazy(() => import('./screens/Subscriptions').then((module) => ({ default: module.Subscriptions })));
 const Agents = lazy(() => import('./screens/Agents').then((module) => ({ default: module.Agents })));
 const Workflows = lazy(() => import('./screens/Workflows').then((module) => ({ default: module.Workflows })));
+const SystemSettings = lazy(() => import('./screens/SystemSettings').then((module) => ({ default: module.SystemSettings })));
+const ProjectSettings = lazy(() => import('./screens/ProjectSettings').then((module) => ({ default: module.ProjectSettings })));
 const ThemeSandbox = lazy(() => import('./screens/ThemeSandbox').then((module) => ({ default: module.ThemeSandbox })));
 
 interface AppProps {
@@ -24,7 +26,7 @@ interface AppProps {
 
 /**
  * The web app: the shell around the page the location names. Home is the chosen project's Lead chat; with no project
- * chosen it is the Theme & Component page, which System settings always shows.
+ * chosen it is the Theme & Component page.
  */
 export function App({ socket, themePreference }: AppProps) {
   const route = useRoute();
@@ -37,7 +39,7 @@ export function App({ socket, themePreference }: AppProps) {
         <SlideOverProvider>
           <AppShell route={route} projectSelector={<ProjectSelector selected={projectId} onSelect={setProjectId} />} unreadRoutes={leadUnread ? LEAD_UNREAD : NONE_UNREAD}>
             <Suspense fallback={null}>
-              <Page route={route} projectId={projectId} themePreference={themePreference} />
+              <Page route={route} projectId={projectId} themePreference={themePreference} onProjectRemoved={() => setProjectId(null)} />
             </Suspense>
           </AppShell>
         </SlideOverProvider>
@@ -58,12 +60,14 @@ function LeadUnread({ projectId, onChange }: { readonly projectId: string; reado
   return null;
 }
 
-function Page({ route, projectId, themePreference }: { readonly route: RouteId; readonly projectId: string | null; readonly themePreference: ThemePreference }) {
+function Page({ route, projectId, themePreference, onProjectRemoved }: { readonly route: RouteId; readonly projectId: string | null; readonly themePreference: ThemePreference; readonly onProjectRemoved: () => void }) {
   if (route === 'lead' || (route === 'home' && projectId !== null)) return <LeadChat projectId={projectId} />;
   if (route === 'preview') return <Preview projectId={projectId} />;
   if (route === 'subscriptions') return <Subscriptions />;
   if (route === 'workflows') return <Workflows />;
   if (route === 'agents') return <Agents projectId={projectId} />;
-  if (route === 'home' || route === 'system-settings') return <ThemeSandbox themePreference={themePreference} />;
+  if (route === 'system-settings') return <SystemSettings themePreference={themePreference} />;
+  if (route === 'project-settings') return <ProjectSettings projectId={projectId} onRemoved={onProjectRemoved} />;
+  if (route === 'home') return <ThemeSandbox themePreference={themePreference} />;
   return <RoutePlaceholder route={route} />;
 }
