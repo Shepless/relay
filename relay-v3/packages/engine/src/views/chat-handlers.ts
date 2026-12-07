@@ -1,7 +1,7 @@
 // The `chat.*` procedures and the `chats` and `needs` views, answered from `project.db`; a message the owner sends is
 // handed to the chat runner once it is queued, a steer interrupts the reply in flight, and a stop, close or delete ends
-// the chat's runner. `chat.changes` and
-// `chat.files` read a chat's worktree and the project's files, which this engine does not hold yet: they stay unanswered.
+// the chat's runner. `chat.changes` reads a chat's worktree, which this engine does not hold yet: it stays unanswered;
+// `chat.files` is answered from the repository folder (`chat-files.ts`).
 import type { RpcHandlerMap } from '@relay-v3/contract';
 import type { ChatQueue } from './chat-queue';
 import type { ChatReads } from './chat-reads';

@@ -3,6 +3,7 @@
 import { serverToEngine, type EngineToServer, type RpcHandlerMap, type ServerToEngine } from '@relay-v3/contract';
 import type { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
+import { chatFileHandlers } from './chat-files';
 import { chatHandlers, chatViews, type ChatTurns } from './chat-handlers';
 import { ChatQueue } from './chat-queue';
 import { ChatReads } from './chat-reads';
@@ -40,7 +41,10 @@ export interface EngineSessionOptions {
   /** The project's `blobs/`: chat payloads too large to keep inline in `items`. */
   readonly blobs: Pick<BlobStore, 'put' | 'read'>;
   readonly send: (message: EngineToServer) => void;
-  /** Where the project's knowledge packs are: without it, `knowledge.list` and `knowledge.read` stay unanswered. */
+  /**
+   * Where the project's knowledge packs and repository are: without it, `knowledge.list`, `knowledge.read` and
+   * `chat.files` stay unanswered.
+   */
   readonly knowledge?: KnowledgePlaces;
   /** Procedures this engine answers beyond its chat, roadmap, pipeline, efficiency and knowledge ones. */
   readonly handlers?: Partial<RpcHandlerMap>;
@@ -87,6 +91,7 @@ export class EngineSession {
       ...chatHandlers(reads, new ChatWrites(conn, queue, this.now), queue, options.runner),
       ...projectHandlers(conn, this.now),
       ...knowledgeHandlers(conn, options.knowledge, this.now),
+      ...(options.knowledge ? chatFileHandlers(options.knowledge.repoDir) : {}),
       ...options.handlers,
     };
     this.stopExport = conn.onChange(options.exporter.noteChange);

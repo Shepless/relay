@@ -42,6 +42,32 @@ test('file search and range serving skip .git, node_modules and build output, an
   expect((await fetch(`${base}/api/file/p-a/src%2F..%2F..%2Fsecret`)).status).toBe(403);
 });
 
+test('project files are sent as their type, by range without being read whole, and saved under their name with ?download=1, and HEAD answers their headers alone', async () => {
+  const { root } = project();
+  const kinds = {
+    'notes.md': 'text/markdown; charset=utf-8', 'main.py': 'text/plain; charset=utf-8', 'logo.PNG': 'image/png', 'spec.pdf': 'application/pdf',
+    'page.html': 'text/html; charset=utf-8', 'clip.mp3': 'audio/mpeg', 'film.mp4': 'video/mp4', 'blob.bin': 'application/octet-stream',
+  };
+  for (const file of Object.keys(kinds)) writeFileSync(join(root, file), '0123456789');
+  const base = await serve({ '/api/file/*': fileRoute(() => root) });
+
+  for (const [file, type] of Object.entries(kinds)) {
+    const sent = await fetch(`${base}/api/file/p-a/${file}`, { headers: { range: 'bytes=0-3' } });
+    expect([file, sent.status, sent.headers.get('content-type'), sent.headers.get('content-disposition'), await sent.text()]).toEqual([file, 206, type, null, '0123']);
+  }
+  // A page in the project never runs as the app itself.
+  expect((await fetch(`${base}/api/file/p-a/page.html`)).headers.get('content-security-policy')).toBe('sandbox');
+  writeFileSync(join(root, "naïve 'plan'.md"), 'x');
+  const saved = await fetch(`${base}/api/file/p-a/${encodeURIComponent("naïve 'plan'.md")}?download=1`);
+  expect(saved.headers.get('content-disposition')).toBe(`attachment; filename="na_ve 'plan'.md"; filename*=UTF-8''na%C3%AFve%20%27plan%27.md`);
+  expect(saved.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
+
+  // HEAD answers the same headers with no body, and the file is not read.
+  const head = await fetch(`${base}/api/file/p-a/notes.md?download=1`, { method: 'HEAD' });
+  expect([head.status, head.headers.get('content-type'), head.headers.get('content-length'), head.headers.get('accept-ranges'), head.headers.get('content-disposition'), await head.text()])
+    .toEqual([200, 'text/markdown; charset=utf-8', '10', 'bytes', `attachment; filename="notes.md"; filename*=UTF-8''notes.md`, '']);
+});
+
 test('an upload arrives in chunks, refuses a chunk past its size, and lands under its own name in the project', async () => {
   const home = scratch();
   const base = await serve(uploadRoutes(home, (id) => id === 'p-a'));

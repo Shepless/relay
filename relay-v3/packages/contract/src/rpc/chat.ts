@@ -88,9 +88,14 @@ export const CHAT_PROCEDURES = {
     ),
     object({ files: array(fileChange) }),
   ),
+  /**
+   * The project's files, by path from its root: which of `paths` exist (each answered with no content), one file read,
+   * or the paths whose name holds `query`. Version control, dependencies and build output are never read.
+   */
   'chat.files': procedure(
     discriminated(
       'op',
+      object({ op: literal('exists'), paths: array(name) }),
       object({ op: literal('read'), path: name }),
       object({ op: literal('atBase'), sessionId, path: name }),
       object({ op: literal('search'), query: string() }),

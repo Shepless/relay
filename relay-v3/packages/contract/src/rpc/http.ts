@@ -1,7 +1,7 @@
 import { array, boolean, nullable, object, oneOf, optional, string, type Schema } from '../schema';
 import { count, done, name, none } from './common';
 
-type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
+type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'HEAD';
 
 interface JsonRoute<B, R> {
   readonly kind: 'json';
@@ -45,7 +45,7 @@ export const HTTP_ROUTES = {
   '/api/push/unsubscribe': json('POST', object({ endpoint: name }), done),
   '/api/push/test': json('POST', none, done),
   '/api/page/*': raw('bytes', 'GET'),
-  '/api/file/*': raw('bytes', 'GET'),
+  '/api/file/*': raw('bytes', 'GET', 'HEAD'),
   '/preview/:id/*': raw('proxy', 'GET', 'POST', 'PUT', 'DELETE'),
   '/terminal': raw('proxy', 'GET'),
   '/terminal/health': raw('proxy', 'GET'),

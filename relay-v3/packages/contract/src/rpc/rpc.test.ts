@@ -93,6 +93,13 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     badPath: '$.limit',
   },
   { name: 'chat.queue', input: { op: 'steerNow', sessionId: SESSION, turnId: 9 }, output: { queued: [QUEUED] }, bad: { op: 'steerNow', sessionId: SESSION }, badPath: '$.turnId' },
+  {
+    name: 'chat.files',
+    input: { op: 'exists', paths: ['src/a.ts', 'docs/b.md'] },
+    output: { files: [{ path: 'src/a.ts', content: null }] },
+    bad: { op: 'exists', paths: ['src/a.ts', ''] },
+    badPath: '$.paths[1]',
+  },
   { name: 'git.changes', input: { of: 'stash', stash: 'stash@{0}' }, output: { files: [{ path: 'a.ts', status: 'added', additions: 3, deletions: 0 }], patch: null }, bad: { of: 'stash', stash: '' }, badPath: '$.stash' },
   {
     name: 'preview.control',

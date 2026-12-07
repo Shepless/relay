@@ -1,8 +1,9 @@
 // `GET /api/file/<projectId>/<path>`: a project's file, served by byte range, or a folder's entries or a name search.
+// `HEAD` answers the same headers (type, length, ranges, download name) without reading the file or the folder.
 // Never a full-tree crawl: version control, dependencies and build caches are skipped, and a search stops at its cap.
 import { createReadStream } from 'node:fs';
 import { opendir, realpath, stat } from 'node:fs/promises';
-import { join, relative, sep } from 'node:path';
+import { basename, extname, join, relative, sep } from 'node:path';
 import { pipeline } from 'node:stream';
 import { HttpError, json, type RouteContext } from './router';
 
@@ -23,11 +24,15 @@ export function fileRoute(rootOf: ProjectRoot) {
     const { realRoot, path } = await resolveInside(root, parts.filter((part) => part !== ''));
     const found = await stat(path);
     if (found.isDirectory()) {
+      if (req.method === 'HEAD') return void res.writeHead(200, { 'content-type': 'application/json' }).end();
       const q = query.get('q');
       return json(res, 200, q ? { matches: await search(realRoot, path, q.toLowerCase()) } : { entries: await list(path) });
     }
     if (!found.isFile()) throw new HttpError(404, 'Not a file');
-    serveRange(res, path, found.size, req.headers.range);
+    serveRange(res, path, found.size, req.headers.range, req.method === 'HEAD', {
+      'content-type': mimeOf(path),
+      ...(query.get('download') === '1' ? { 'content-disposition': attachment(path) } : {}),
+    });
   };
 }
 
@@ -80,9 +85,35 @@ async function search(realRoot: string, from: string, q: string): Promise<string
   return matches;
 }
 
-/** The whole file, or the one `bytes=` range asked for (206); a range past the end is 416. */
-function serveRange(res: RouteContext['res'], path: string, size: number, range: string | undefined): void {
-  const headers = { 'accept-ranges': 'bytes', 'content-type': 'application/octet-stream' };
+const TEXT = 'text/plain; charset=utf-8';
+/** What a file is, by its extension: shown inline by the browser for the kinds it can show; anything else is bytes. */
+const MIME_TYPES: Readonly<Record<string, string>> = {
+  '.md': 'text/markdown; charset=utf-8', '.markdown': 'text/markdown; charset=utf-8',
+  '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.avif': 'image/avif', '.ico': 'image/x-icon',
+  '.pdf': 'application/pdf',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.flac': 'audio/flac',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime',
+  ...Object.fromEntries(['.txt', '.log', '.csv', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.rb', '.go', '.rs', '.java', '.kt', '.c', '.h', '.cpp',
+    '.cs', '.php', '.sh', '.sql', '.yml', '.yaml', '.toml', '.ini', '.xml'].map((ext) => [ext, TEXT])),
+};
+
+const mimeOf = (path: string): string => MIME_TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream';
+
+/** Saves the file under its own name rather than showing it; a name outside plain ASCII goes as RFC 5987 UTF-8. */
+function attachment(path: string): string {
+  const name = basename(path);
+  const encoded = encodeURIComponent(name).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `attachment; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, '_')}"; filename*=UTF-8''${encoded}`;
+}
+
+/**
+ * The whole file, or the one `bytes=` range asked for (206); a range past the end is 416. A project file is never let
+ * run as the app (`sandbox`: an HTML or SVG file gets an origin of its own) nor read as another type than it is sent as.
+ */
+function serveRange(res: RouteContext['res'], path: string, size: number, range: string | undefined, headOnly: boolean, kind: Record<string, string>): void {
+  const headers = { 'accept-ranges': 'bytes', 'content-security-policy': 'sandbox', 'x-content-type-options': 'nosniff', ...kind };
   const asked = range === undefined ? null : parseRange(range, size);
   if (asked === 'invalid') {
     res.writeHead(416, { 'content-range': `bytes */${size}` }).end();
@@ -94,7 +125,7 @@ function serveRange(res: RouteContext['res'], path: string, size: number, range:
     'content-length': String(Math.max(0, end - start + 1)),
     ...(asked ? { 'content-range': `bytes ${start}-${end}/${size}` } : {}),
   });
-  if (size === 0) {
+  if (size === 0 || headOnly) {
     res.end();
     return;
   }
