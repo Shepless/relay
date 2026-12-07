@@ -105,19 +105,26 @@ export class ReleaseRunner {
     return { status: 'progressed' };
   }
 
-  /** The owner's answer at the gate of the milestone's open release: `go` passes it, `notYet` leaves it waiting. */
-  decide(milestoneId: string, decision: 'go' | 'notYet'): void {
-    if (decision === 'notYet') return;
+  /**
+   * The owner's answer at the gate of the milestone's open release: `go` passes it (and forgets any "Not yet");
+   * `notYet` leaves it waiting, recording the answer and the owner's optional note.
+   */
+  decide(milestoneId: string, decision: 'go' | 'notYet', note?: string): void {
     this.conn.transaction(() => {
       const releaseId = this.store.openFor(milestoneId);
       const release = releaseId === null ? undefined : this.store.load(releaseId);
       if (!release || release.state !== 'awaiting_gate' || release.runId === null || release.workflow === null) {
         throw new Error(`Milestone ${milestoneId} has no release waiting at its gate`);
       }
+      const at = this.now();
+      if (decision === 'notYet') {
+        this.store.markNotYet(release.id, note ?? null, at);
+        return;
+      }
       const gate = nextStep(release.workflow, this.store.attempts(release.runId));
       if (gate?.step_type !== 'gate') throw new Error(`Release ${release.id} is not at a gate`);
-      const at = this.now();
-      this.store.finishDispatch(this.store.openDispatch(release.runId, gate, 1, at), 'succeeded', null, at);
+      this.store.finishDispatch(release.id, this.store.openDispatch(release.id, release.runId, gate, 1, at), 'succeeded', null, at);
+      this.store.clearNotYet(release.id, at);
       this.store.setState(release.id, 'running', at);
     });
   }
@@ -153,7 +160,7 @@ export class ReleaseRunner {
   private async dispatch(release: ReleaseRow, runId: string, step: WorkflowStep, latest: StepAttempt | undefined): Promise<void> {
     const resumed = latest?.outcome === null ? latest : undefined;
     const attempt = resumed?.attempt ?? (latest?.attempt ?? 0) + 1;
-    const dispatchId = resumed?.id ?? this.conn.transaction(() => this.store.openDispatch(runId, step, attempt, this.now()));
+    const dispatchId = resumed?.id ?? this.conn.transaction(() => this.store.openDispatch(release.id, runId, step, attempt, this.now()));
     this.busy.add(release.id);
     try {
       const heartbeat = (): void => this.runtime.heartbeat(dispatchId, this.now());
@@ -198,8 +205,8 @@ export class ReleaseRunner {
   private settle(releaseId: string, step: WorkflowStep, dispatchId: string, failures: number, result: { done: ReleasePatch } | { error: string }): void {
     const at = this.now();
     const recorded = 'done' in result
-      ? this.store.finishDispatch(dispatchId, 'succeeded', null, at)
-      : this.store.finishDispatch(dispatchId, 'failed', result.error, at);
+      ? this.store.finishDispatch(releaseId, dispatchId, 'succeeded', null, at)
+      : this.store.finishDispatch(releaseId, dispatchId, 'failed', result.error, at);
     if (recorded && 'done' in result) {
       this.store.setState(releaseId, 'running', at, result.done);
       return;

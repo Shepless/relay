@@ -74,6 +74,17 @@ const INSERT_DISPATCH = `INSERT INTO step_dispatches (id, run_id, step_name, ste
 const FINISH_DISPATCH = `UPDATE step_dispatches SET state = 'ended', outcome = ?1, last_error = ?2, updated_at = ?3, ended_at = ?3
   WHERE id = ?4 AND ended_at IS NULL`;
 
+/** The release's extra data as JSON, starting afresh when a migrated row holds something else. */
+const DATA = "CASE WHEN json_valid(data_json) THEN data_json ELSE '{}' END";
+
+/** The owner's "Not yet" at the gate, with their optional note. */
+const MARK_NOT_YET = `UPDATE releases SET data_json = json_set(${DATA}, '$.notYet', json('true'), '$.notYetNote', ?1), updated_at = ?2
+  WHERE id = ?3`;
+
+/** Clears a "Not yet" once the owner says go; a row without one is left as it is. */
+const CLEAR_NOT_YET = `UPDATE releases SET data_json = json_remove(data_json, '$.notYet', '$.notYetNote'), updated_at = ?1
+  WHERE id = ?2 AND json_valid(data_json)`;
+
 const RELEASE_SLICES = `UPDATE slices SET state = 'released', release_id = ?1, updated_at = ?2
   WHERE milestone_id = ?3 AND state = 'completed' RETURNING id`;
 
@@ -116,19 +127,24 @@ export class ReleaseStore {
     return new Map(rows.map(({ step, ...attempt }) => [step, attempt]));
   }
 
-  /** Opens attempt `attempt` of `step`, with the deadlines the watchdog judges it by. */
-  openDispatch(runId: string, step: WorkflowStep, attempt: number, at: number): string {
+  /**
+   * Opens attempt `attempt` of `step` of release `releaseId`'s run, with the deadlines the watchdog judges it by. The
+   * release's steps are shown from its dispatches, so the release is marked changed too.
+   */
+  openDispatch(releaseId: string, runId: string, step: WorkflowStep, attempt: number, at: number): string {
     const id = randomUUID();
     const deadlines = JSON.stringify({ timeoutMs: step.timeout_ms, idleTimeoutMs: step.idle_timeout_ms });
     this.conn.prepare(INSERT_DISPATCH).run(id, step.step_name, step.step_type, step.role, attempt, deadlines, at, at, runId);
     this.conn.changed('step_dispatches', id);
+    this.conn.changed('releases', releaseId);
     return id;
   }
 
   /** Records how a dispatch ended. False when it had already ended (the watchdog reaped it first): nothing is written. */
-  finishDispatch(id: string, outcome: 'succeeded' | 'failed', error: string | null, at: number): boolean {
+  finishDispatch(releaseId: string, id: string, outcome: 'succeeded' | 'failed', error: string | null, at: number): boolean {
     if (this.conn.prepare(FINISH_DISPATCH).run(outcome, error, at, id).changes === 0) return false;
     this.conn.changed('step_dispatches', id);
+    this.conn.changed('releases', releaseId);
     return true;
   }
 
@@ -136,6 +152,18 @@ export class ReleaseStore {
     this.conn.prepare(`UPDATE releases SET state = ?, notes = coalesce(?, notes), version = coalesce(?, version),
       commit_id = coalesce(?, commit_id), updated_at = ? WHERE id = ?`)
       .run(state, patch.notes ?? null, patch.version ?? null, patch.commitId ?? null, at, releaseId);
+    this.conn.changed('releases', releaseId);
+  }
+
+  /** Records the owner's "Not yet" at the gate, with their note (null for none); the release keeps waiting. */
+  markNotYet(releaseId: string, note: string | null, at: number): void {
+    this.conn.prepare(MARK_NOT_YET).run(note, at, releaseId);
+    this.conn.changed('releases', releaseId);
+  }
+
+  /** Forgets a "Not yet" once the owner says go. */
+  clearNotYet(releaseId: string, at: number): void {
+    this.conn.prepare(CLEAR_NOT_YET).run(at, releaseId);
     this.conn.changed('releases', releaseId);
   }
 

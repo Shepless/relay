@@ -28,6 +28,33 @@ test('Releases.sync opens one release, in one indexed query, only when the merge
   expect(conn.prepare('SELECT id, idempotency_key AS key, state FROM releases').all()).toEqual([{ id: releaseId, key: 'm1:1', state: 'pending' }]);
 });
 
+test('"Not yet" with a note is kept and announced; a later go forgets it, passes the gate and publishes', async () => {
+  const conn = milestone('completed');
+  const releaseId = conn.transaction(() => new ReleaseStore(conn).sync('s2', 'git-tag', 1));
+  if (releaseId === null) throw new Error('the milestone should be ready to release');
+  const published: string[] = [];
+  const runner = new ReleaseRunner({ conn, now: testClock().now, adapters: {
+    notes: () => Promise.resolve({ notes: 'Engine release', version: 'v1.0.0' }),
+    check: () => Promise.resolve(),
+    publish: { publish: ({ idempotencyKey, version }) => (published.push(idempotencyKey), Promise.resolve({ version, commitId: null })) },
+  } });
+  runner.start(releaseId, workflow('release'));
+  expect(await runner.run(releaseId)).toEqual({ status: 'waiting' });
+  const changes: unknown[] = [];
+  conn.onChange((change) => changes.push(change));
+  const notYet = (): unknown => conn.prepare("SELECT state, data_json ->> '$.notYet' AS notYet, data_json ->> '$.notYetNote' AS note FROM releases").get();
+
+  runner.decide('m1', 'notYet', 'After lunch');
+  expect(notYet()).toEqual({ state: 'awaiting_gate', notYet: 1, note: 'After lunch' });
+  expect(changes).toContainEqual({ table: 'releases', entityId: releaseId });
+  expect(await runner.run(releaseId)).toEqual({ status: 'waiting' });
+
+  runner.decide('m1', 'go');
+  expect(await runner.run(releaseId)).toEqual({ status: 'done' });
+  expect(notYet()).toEqual({ state: 'released', notYet: null, note: null });
+  expect(published).toEqual(['m1:1']);
+});
+
 /**
  * Releases milestone `m1` through `target`: the first engine publishes, then dies before it can record the publish;
  * a restarted engine reconciles and resumes the release to the end. The publish step has no retries, so the release
