@@ -119,7 +119,7 @@ export function ReleaseCard({ card, live, resolved, onResolved, release }: Resol
   return (
     <InlineCard
       icon={<Rocket className={offered ? 'text-primary' : undefined} />}
-      badge={released ? <Badge variant="success">Released</Badge> : <Badge variant={offered ? 'default' : 'secondary'}>Release ready</Badge>}
+      badge={released ? <Badge variant="success">Released</Badge> : <Badge variant="info">Release ready</Badge>}
       settled={settled}
     >
       <span className="font-semibold">{card.title}</span>
@@ -161,7 +161,7 @@ export function HandoffCard({ card, live, resolved, onResolved, move }: Resolvab
   return (
     <InlineCard
       icon={<Timer />}
-      badge={<Badge variant={settled === undefined ? 'destructive' : 'secondary'}>Rate limit</Badge>}
+      badge={<Badge variant="destructive">Rate limit</Badge>}
       settled={settled === undefined ? undefined : pastOutcome(settled)}
     >
       <p className="text-sm">

@@ -144,7 +144,17 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
   const neutralFrames = () => {
     for (const frame of Array.from(document.querySelectorAll('[data-slot="card"]'))) expect(frame.className).not.toMatch(/border-(primary|destructive|warning)/);
   };
+  // Every card badge is tinted, live or settled; returns each badge's tint by text.
+  const tints = () => {
+    const out: Record<string, (string | undefined)[]> = {};
+    for (const badge of Array.from(document.querySelectorAll('[data-slot="card"] [data-slot="badge"]'))) {
+      expect(badge.className).toMatch(/bg-(info|success|warning|destructive)\/15/);
+      (out[badge.textContent ?? ''] ??= []).push(badge.className.match(/bg-(\w+)\/15/)?.[1]);
+    }
+    return out;
+  };
   neutralFrames(); // live cards too
+  expect(tints()['Release ready']).toEqual(['info', 'info']); // the live offer and the older one
   await click(byText('Open slice'));
   expect(actions.loadSlicePlan).toHaveBeenCalledWith(SLICE);
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Outcome: the owner talks to Lead.');
@@ -185,6 +195,10 @@ test("inline cards open the slice slide-over, answer a decision, and release or 
   expect(byText('Answered.', '[data-slot="card"]').textContent).toContain('Which theme first?');
   expect(Array.from(document.querySelectorAll('[data-slot="card"]')).filter((each) => each.textContent?.includes('Rate limit'))).toHaveLength(2);
   neutralFrames();
+  const settledTints = tints();
+  expect(settledTints['Release ready']).toEqual(['info']); // only the older one is left
+  expect(settledTints['Released']).toEqual(['success']);
+  expect(settledTints['Auto-replan']).toEqual(['info']);
   act(() => root.unmount());
 });
 
