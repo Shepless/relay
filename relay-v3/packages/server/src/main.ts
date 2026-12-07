@@ -9,11 +9,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloudflareAccessProvider } from './auth/cloudflare';
 import { localProvider } from './auth/provider';
-import { AcpQuotaSource } from './control/acp-quota';
 import { engineArgs } from './control/engines';
 import { LeaseArbiter } from './control/leases';
-import { QuotaPoller } from './control/quota';
 import { globalHandlers } from './control/rpcs';
+import { SubscriptionService } from './control/subscriptions';
 import { fileRoute } from './http/files';
 import { handoverRoutes, recoverImports } from './http/handover';
 import { projectDataDir } from './http/layout';
@@ -23,6 +22,7 @@ import { spaFallback, spaRoutes } from './http/spa';
 import { uploadRoutes } from './http/uploads';
 import { guardedHandler, guardedUpgrade } from './index';
 import { PreviewManager } from './previews/manager';
+import { nodeProviderTools } from './providers/registry';
 import { previewServices } from './previews/served';
 import { gitWorktrees } from './previews/targets';
 import { WebComposeAdapter } from './previews/web-compose';
@@ -54,8 +54,6 @@ try {
   process.exit(1);
 }
 const { conn, store } = opened;
-// a probe or update the last run was in the middle of when it stopped will never finish: settle it before anyone reads it
-store.subscriptions.resetTransientStates();
 
 const teamDomain = process.env['RELAY_CF_TEAM_DOMAIN'];
 const audience = process.env['RELAY_CF_AUDIENCE'];
@@ -81,7 +79,7 @@ const enginePath = join(dirname(fileURLToPath(import.meta.url)), 'relay-engine.m
 const supervisor: EngineSupervisor = new EngineSupervisor({
   store,
   leases,
-  catalog: () => quota.catalog(),
+  catalog: () => subscriptions.catalog(),
   spawn: (project) => {
     const dataDir = projectDataDir(home, project.id);
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -129,10 +127,10 @@ const previews = new PreviewManager({
 const previewSweep = setInterval(() => void previews.stopIdle(), PREVIEW_SWEEP_MS);
 previewSweep.unref();
 
-const quota = new QuotaPoller(store, new AcpQuotaSource(), supervisor);
-const handlers = globalHandlers({ store, engines: supervisor, quota });
-// the model catalog is warmed in the background: the server listens at once, and a tool that cannot be asked is logged
-void quota.poll().catch((error: unknown) => console.error(`relay-server: startup quota poll: ${error instanceof Error ? error.message : String(error)}`));
+const subscriptions = new SubscriptionService(store, supervisor, nodeProviderTools());
+const handlers = globalHandlers({ store, engines: supervisor, subscriptions });
+// every tool is probed and its usage read in the background: the server listens at once, and a tool that cannot be asked is logged
+subscriptions.warmUp();
 
 /** Repeats `run` every `ms` without keeping the process alive. */
 const repeat = (ms: number, run: () => void): (() => void) => {

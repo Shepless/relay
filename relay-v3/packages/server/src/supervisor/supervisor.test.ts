@@ -1,8 +1,8 @@
 import { serverToEngine, type EngineToServer, type RunId, type ServerToEngine } from '@relay-v3/contract';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { controlStore } from '../control/fixture';
-import { EngineSupervisor, globalHandlers, LeaseArbiter, QuotaPoller, type EngineChild } from '../index';
+import { controlStore, fakeTools } from '../control/fixture';
+import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild } from '../index';
 
 const IDLE_MS = 60_000;
 const RUN = '9e8d7c6b-5a49-4382-8170-6f5e4d3c2b1a' as RunId;
@@ -80,8 +80,8 @@ test('concurrent wakes spawn one engine, which gets every snapshot on wake and a
   const types = () => engine('p-a').sent.map((message) => serverToEngine.parse(message).type);
   expect(types()).toEqual(['snapshot.config', 'snapshot.workflows', 'snapshot.agents', 'snapshot.quota']);
 
-  const quota = new QuotaPoller(store, { usage: async () => ({ signedIn: true, usage: null }), models: async () => [] }, supervisor);
-  const rpc = globalHandlers({ store, engines: supervisor, quota });
+  const subscriptions = new SubscriptionService(store, supervisor, fakeTools());
+  const rpc = globalHandlers({ store, engines: supervisor, subscriptions });
   store.workflows.seedDefaults();
   const feature = store.workflows.list().find(({ workflow }) => workflow.slug === 'feature')!.workflow;
   await rpc['global.workflows.change']({ op: 'save', projectId: 'p-a', workflow: { ...feature, title: 'A feature' } });

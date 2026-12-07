@@ -1,0 +1,123 @@
+import { DEFAULT_VERSION, EMPTY_CAPABILITIES, type LaunchConfig, type Subscription } from '@relay-v3/contract';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, expect, test } from 'vitest';
+import { fakeTools, probeAnswer } from '../control/fixture';
+import { probeAcp } from './acp-probe';
+import { ProviderRegistry } from './registry';
+
+// A fake ACP tool: writes what it was started with to its first argument, then answers as its second says: `ok`,
+// `auth` (session/new needs sign-in) or `hang` (never answers). Stray log lines and its own requests come first.
+const FAKE_ACP = `
+const [report, mode, ...rest] = process.argv.slice(2);
+require('node:fs').writeFileSync(report, JSON.stringify({ cwd: process.cwd(), rest, fake: process.env.RELAY_FAKE ?? null, nodeOptions: process.env.NODE_OPTIONS ?? null }));
+const say = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+let buffered = '';
+process.stdin.setEncoding('utf8').on('data', (chunk) => {
+  buffered += chunk;
+  for (let end; (end = buffered.indexOf('\\n')) !== -1; buffered = buffered.slice(end + 1)) {
+    const { id, method } = JSON.parse(buffered.slice(0, end));
+    if (mode === 'hang' || method === undefined) continue;
+    process.stdout.write('starting up\\nnull\\n');
+    say({ id: 99, method: 'fs/read_text_file', params: { path: '/etc/passwd' } });
+    if (method === 'initialize') say({ id, result: {
+      protocolVersion: 1, agentInfo: { name: 'fake', version: '1.2.3' },
+      agentCapabilities: { loadSession: true, promptCapabilities: { image: true } },
+      authMethods: [{ id: 'login', name: 'Log in' }],
+    } });
+    else if (mode === 'auth') say({ id, error: { code: -32000, message: 'Authentication required' } });
+    else say({ id, result: { sessionId: 's', configOptions: [{ id: 'model', category: 'model', name: 'Model', currentValue: 'a', options: [{ value: 'a', name: 'Model A' }, { value: 'b' }] }] } });
+  }
+});
+`;
+
+const dir = mkdtempSync(join(tmpdir(), 'relay-acp-fake-'));
+const script = join(dir, 'fake-acp.cjs');
+writeFileSync(script, FAKE_ACP);
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+function fakeLaunch(mode: string, ...rest: string[]): { launch: LaunchConfig; report: () => { cwd: string; rest: string[]; fake: string | null; nodeOptions: string | null } } {
+  const file = join(dir, `report-${Math.random()}`);
+  return {
+    launch: { command: process.execPath, args: [script, file, mode, ...rest], env: { RELAY_FAKE: 'yes' } },
+    report: () => JSON.parse(readFileSync(file, 'utf8')) as ReturnType<ReturnType<typeof fakeLaunch>['report']>,
+  };
+}
+
+test('a probe starts any ACP tool without a shell in an empty folder it removes, and reads its capabilities, auth methods, options and version', async () => {
+  const { launch, report } = fakeLaunch('ok', '$(touch pwned); echo');
+  const before = process.env['NODE_OPTIONS'];
+  process.env['NODE_OPTIONS'] = '--no-warnings';
+  try {
+    const probe = await probeAcp(launch);
+    expect(probe).toEqual({
+      signedIn: true,
+      authMethods: [{ id: 'login', name: 'Log in', description: null }],
+      capabilities: { ...EMPTY_CAPABILITIES, loadSession: true, images: true },
+      options: [{ id: 'model', category: 'model', label: 'Model', current: 'a', values: [{ id: 'a', label: 'Model A' }, { id: 'b', label: 'b' }] }],
+      agentVersion: '1.2.3',
+      transcript: null,
+    });
+  } finally {
+    if (before === undefined) delete process.env['NODE_OPTIONS'];
+    else process.env['NODE_OPTIONS'] = before;
+  }
+  const started = report();
+  // the argument reached the tool as written: no shell read it
+  expect(started.rest).toEqual(['$(touch pwned); echo']);
+  expect([started.fake, started.nodeOptions]).toEqual(['yes', null]);
+  expect(existsSync(started.cwd)).toBe(false);
+  await expect(probeAcp({ ...launch, env: { LD_PRELOAD: '/tmp/x.so' } })).rejects.toThrow('LD_PRELOAD');
+});
+
+test('a tool that needs sign-in probes as signed out with its methods; one that never answers is stopped at the timeout and its folder removed', async () => {
+  const auth = await probeAcp(fakeLaunch('auth').launch);
+  expect(auth).toMatchObject({ signedIn: false, authMethods: [{ id: 'login' }], options: [], agentVersion: '1.2.3' });
+
+  const { launch, report } = fakeLaunch('hang');
+  await expect(probeAcp(launch, { timeoutMs: 300 })).rejects.toThrow('no ACP answer within 300 ms');
+  expect(existsSync(report().cwd)).toBe(false);
+  await expect(probeAcp({ command: join(dir, 'no-such-tool'), args: [], env: {} })).rejects.toThrow('ENOENT');
+});
+
+const subscription = (providerKey: string, launch: LaunchConfig): Subscription => ({
+  id: providerKey, label: providerKey, providerKey, launch, status: 'ready', lastError: null, lastProbedAt: null,
+  auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] }, capabilities: EMPTY_CAPABILITIES, options: [], models: [],
+  version: DEFAULT_VERSION, quotaWindows: [],
+});
+
+test('the registry serves the built-in plugins, reading usage with no model call, and the generic acp plugin for any other tool', async () => {
+  const home = join(dir, 'home');
+  const day = join(home, '.codex', 'sessions', '2026', '12', '07');
+  mkdirSync(day, { recursive: true });
+  writeFileSync(join(day, 'rollout-1.jsonl'), `${JSON.stringify({ timestamp: '2026-12-07T10:00:00Z', type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 12.5, window_minutes: 300, resets_in_seconds: 60 } } } })}\n`);
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'claude-agent-acp'), '', { mode: 0o755 });
+  const transcript = 'Current session\n███▌ 7% used\nResets 3pm (Europe/London)\n\nCurrent week (Opus)\n 100% used\n';
+  const tools = fakeTools({ homeDir: home, pathEnv: bin });
+  tools.probe.mockResolvedValue(probeAnswer([], { transcript }));
+  const registry = new ProviderRegistry(tools);
+  const npx = (pkg: string): LaunchConfig => ({ command: 'npx', args: ['-y', pkg, '--flag'], env: {} });
+
+  expect(['claude', 'agy', 'codex', 'opencode'].map((key) => registry.get(key).key)).toEqual(['claude', 'agy', 'codex', 'acp']);
+  // an unpinned adapter runs from PATH when installed; a pinned one runs the version chosen
+  expect(registry.get('claude').resolveLaunch(subscription('claude', npx('@agentclientprotocol/claude-agent-acp')))).toEqual({ command: 'claude-agent-acp', args: ['--flag'], env: {} });
+  expect(registry.get('claude').resolveLaunch(subscription('claude', npx('@agentclientprotocol/claude-agent-acp@1.0.0'))).command).toBe('npx');
+
+  await expect(registry.get('claude').readUsage(subscription('claude', npx('@agentclientprotocol/claude-agent-acp')))).resolves.toEqual({
+    supported: true, signedIn: true, windows: [
+      { id: 'current-session', label: 'Current session', scope: null, usedPercent: 7, resetsAt: null, status: 'Resets 3pm (Europe/London)' },
+      { id: 'current-week-opus', label: 'Current week (Opus)', scope: 'Opus', usedPercent: 100, resetsAt: null, status: null },
+    ],
+  });
+  expect(tools.probe).toHaveBeenCalledWith(expect.objectContaining({ command: 'claude-agent-acp' }), { prompt: '/usage' });
+  await expect(registry.get('codex').readUsage(subscription('codex', npx('@zed-industries/codex-acp')))).resolves.toEqual({
+    supported: true, windows: [{ id: 'primary', label: '5-hour limit', scope: null, usedPercent: 12.5, resetsAt: Date.parse('2026-12-07T10:01:00Z'), status: null }],
+  });
+  const custom = subscription('opencode', { command: 'opencode', args: ['acp'], env: {} });
+  await expect(registry.get('opencode').readUsage(custom)).resolves.toEqual({ supported: false, windows: [] });
+  expect(registry.get('opencode').signInCommand(custom)).toBe('opencode');
+  expect(registry.get('opencode').cliUpdateCommand).toBeUndefined();
+});

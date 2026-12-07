@@ -1,0 +1,68 @@
+// The built-in `codex` plugin: Codex's ACP adapter, preferred from PATH, and its usage read from the rate-limit events
+// Codex itself writes to its newest session file (no process is started to read it).
+import type { Subscription } from '@relay-v3/contract';
+import { open, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { cliUpdateCheck, packageUpdateCheck, preferInstalled, runsProgram } from './acp';
+import type { ProviderPlugin, ProviderTools, UsageReadResult } from './types';
+import { parseCodexRateLimits } from './usage-parsers';
+
+const ADAPTER_PACKAGE = '@zed-industries/codex-acp';
+/** How much of a session file's end is read first: its last rate-limit event is near the end. */
+const TAIL_BYTES = 64 * 1024;
+
+/** The entry of `dir` that sorts last (Codex names its day folders and session files by time); null when empty or missing. */
+async function newest(dir: string): Promise<string | null> {
+  try {
+    const names = (await readdir(dir)).filter((name) => !name.startsWith('.')).sort();
+    return names.length === 0 ? null : join(dir, names.at(-1)!);
+  } catch {
+    return null;
+  }
+}
+
+/** The newest session file under `sessions/YYYY/MM/DD/`; null when Codex has written none. */
+async function newestSession(sessions: string): Promise<string | null> {
+  let path: string | null = sessions;
+  for (let depth = 0; depth < 4 && path !== null; depth += 1) path = await newest(path);
+  return path;
+}
+
+/**
+ * The windows of the last rate-limit event in `file`, reading only its end: 64 KB, then four times more each time
+ * none is found, up to the whole file. A line cut at the start of the read part is not JSON, so it is skipped.
+ */
+async function lastRateLimits(file: string): Promise<UsageReadResult['windows']> {
+  const handle = await open(file, 'r');
+  try {
+    const { size } = await handle.stat();
+    for (let length = Math.min(TAIL_BYTES, size); ; length = Math.min(length * 4, size)) {
+      const buffer = Buffer.alloc(length);
+      await handle.read(buffer, 0, length, size - length);
+      const windows = parseCodexRateLimits(buffer.toString('utf8'));
+      if (windows.length > 0 || length === size) return windows;
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+/** The Codex home a subscription runs with: its launch's `CODEX_HOME`, else `~/.codex`, so each account reads its own. */
+const codexHome = (tools: ProviderTools, subscription: Subscription): string => subscription.launch.env['CODEX_HOME'] ?? join(tools.homeDir, '.codex');
+
+export function codexPlugin(tools: ProviderTools): ProviderPlugin {
+  return {
+    key: 'codex',
+    description: "OpenAI's Codex, through its ACP adapter.",
+    resolveLaunch: (subscription) => preferInstalled(tools, subscription, ADAPTER_PACKAGE, 'codex-acp'),
+    signInCommand: ({ auth }) => auth.signInCommand ?? 'codex login',
+    readUsage: async (subscription) => {
+      const file = await newestSession(join(codexHome(tools, subscription), 'sessions'));
+      const windows = file === null ? [] : await lastRateLimits(file);
+      // no session, or a new one with no rate-limit event yet, says nothing: the windows recorded are kept
+      return windows.length === 0 ? { supported: false, windows: [] } : { supported: true, windows };
+    },
+    checkUpdate: (subscription, listed) =>
+      runsProgram(subscription, 'codex') ? cliUpdateCheck(tools, subscription.launch.command, '@openai/codex') : packageUpdateCheck(tools, subscription, listed),
+  };
+}

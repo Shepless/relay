@@ -1,0 +1,362 @@
+// The host's one subscription service: it serves every `global.subscriptions.*` procedure, probes tools and reads their
+// usage (one run per subscription at a time, at most 4 tool processes at once), updates connectors safely, and pushes
+// what changed to the engines that are running. `global.db` holds every fact, so a restart loses nothing.
+import { launchConfigProblems, type LaunchConfig, type RpcInput, type RpcOutput, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
+import type { GlobalStore } from '@relay-v3/storage';
+import { messageOf } from '../providers/json';
+import { validateLaunch } from '../providers/launch';
+import { ProviderRegistry } from '../providers/registry';
+import { RegistryClient } from '../providers/registry-client';
+import type { AcpProbe, ProviderTools } from '../providers/types';
+import { ConnectorUpdater, probeRecord } from '../providers/updater';
+import { parsePackageSpec } from '../providers/version';
+import { pushQuota, pushTo, pushWorkflows, type ActiveEngines, type Catalog } from './engines';
+
+/** How long a probe's models are served before the tool is asked again (unless forced). */
+const PROBE_FRESH_MS = 5 * 60_000;
+/** A full subscription's usage is read again this long before its window resets. */
+const RESET_APPROACH_MS = 2 * 60_000;
+/** The most tool processes (probes, usage reads, updates) running at once, however many subscriptions there are. */
+const MAX_TOOL_PROCESSES = 4;
+
+type Change<Op extends string> = Extract<RpcInput<'global.subscriptions.change'>, { op: Op }>;
+type BuiltIn = ReturnType<GlobalStore['subscriptions']['builtIn']>;
+
+/** `tools` with its processes run at most `max` at a time; the rest wait their turn in order. */
+function limitTools(tools: ProviderTools, max: number): ProviderTools {
+  let running = 0;
+  const waiting: (() => void)[] = [];
+  const gated = async <T>(work: () => Promise<T>): Promise<T> => {
+    if (running >= max) await new Promise<void>((resolve) => waiting.push(resolve));
+    else running += 1;
+    try {
+      return await work();
+    } finally {
+      const next = waiting.shift();
+      if (next) next(); // the slot passes straight on
+      else running -= 1;
+    }
+  };
+  return { ...tools, probe: (launch, options) => gated(() => tools.probe(launch, options)), run: (command, args, timeoutMs) => gated(() => tools.run(command, args, timeoutMs)) };
+}
+
+/** The version facts a launch implies: its package's, else the built-in's when it runs the built-in's program, else the owner's. */
+function versionFor(launch: LaunchConfig, builtIn: BuiltIn): { packageName: string | null; updateKind: Subscription['version']['updateKind'] } {
+  const spec = parsePackageSpec(launch);
+  if (spec) return { packageName: spec.packageName, updateKind: spec.kind };
+  if (builtIn?.version && builtIn.launch.command === launch.command) return builtIn.version;
+  return { packageName: null, updateKind: 'own' };
+}
+
+/**
+ * Whether the subscription can do nothing until well after `now`: a window over all models, or every window, is full
+ * and resets later than that. Reading its usage again would only say so again. A full window of one model is not enough.
+ */
+function exhausted(subscription: Subscription, now: number): boolean {
+  const windows = subscription.quotaWindows;
+  const blocked = windows.filter((window) => window.usedPercent >= 100 && window.resetsAt !== null && window.resetsAt - RESET_APPROACH_MS > now);
+  return blocked.some((window) => window.scope === null) || (windows.length > 0 && blocked.length === windows.length);
+}
+
+/** Whether `latest` still runs the tool `probed` was: the same provider and launch. */
+const sameTool = (probed: Subscription, latest: Subscription): boolean =>
+  probed.providerKey === latest.providerKey && JSON.stringify(probed.launch) === JSON.stringify(latest.launch);
+
+/** A sign-in command that can be shown to run: a plain program and arguments, with nothing a shell would read. */
+const safeCommand = (command: string): boolean => {
+  const [program = '', ...args] = command.trim().split(/\s+/);
+  return launchConfigProblems({ command: program, args, env: {} }).length === 0;
+};
+
+/** Settles every task, then throws what failed (one error as itself, several together). */
+async function settleAll(tasks: readonly Promise<unknown>[], what: string): Promise<void> {
+  const failures = (await Promise.allSettled(tasks)).flatMap((result) => (result.status === 'rejected' ? [result.reason as unknown] : []));
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, `${failures.length} ${what} failed`);
+}
+
+export class SubscriptionService {
+  private readonly tools: ProviderTools;
+  private readonly providers: ProviderRegistry;
+  private readonly registryClient: RegistryClient;
+  private readonly updater: ConnectorUpdater;
+  private readonly probing = new Map<string, Promise<void>>();
+  private readonly reading = new Map<string, Promise<void>>();
+  private readonly updating = new Map<string, Promise<void>>();
+  /** The catalog engines were last given, so workflows are pushed again only when it changed. */
+  private publishedCatalog: string;
+
+  constructor(
+    private readonly store: GlobalStore,
+    private readonly engines: ActiveEngines,
+    tools: ProviderTools,
+    private readonly now: () => number = Date.now,
+  ) {
+    // a probe or update the last run was in the middle of when it stopped will never finish: settle it before anyone reads it
+    store.subscriptions.resetTransientStates();
+    this.tools = limitTools(tools, MAX_TOOL_PROCESSES);
+    this.providers = new ProviderRegistry(this.tools);
+    this.registryClient = new RegistryClient(this.tools, now);
+    this.updater = new ConnectorUpdater(store.subscriptions, this.providers, this.tools);
+    this.publishedCatalog = JSON.stringify(this.catalog());
+  }
+
+  /** Asks every tool what it offers and reads every usage, in the background: a failure is logged, never thrown. */
+  warmUp(): void {
+    const log = (what: string) => (error: unknown) => console.error(`relay-server: startup ${what}: ${messageOf(error)}`);
+    void this.probe().catch(log('probe'));
+    void this.refreshUsage().catch(log('usage read'));
+  }
+
+  list(): Subscription[] {
+    return this.store.subscriptions.list();
+  }
+
+  /** Every model each subscription offers, available while it is signed in and not failing. Read from `global.db`, so it survives a restart. */
+  catalog(): Catalog {
+    return this.store.subscriptions.list().flatMap((subscription) => {
+      const available = subscription.auth.signedIn && subscription.status !== 'error';
+      return subscription.models.map((model) => ({ runner: subscription.id, model: model.id, available }));
+    });
+  }
+
+  async registry(refresh = false): Promise<RpcOutput<'global.subscriptions.registry'>> {
+    const { agents, fetchedAt } = await this.registryClient.agents(refresh);
+    return { presets: this.providers.presets((key) => this.store.subscriptions.builtIn(key)), registry: agents, fetchedAt };
+  }
+
+  /** Adds a subscription under the id asked for, else its provider's key (suffixed while taken); a non-built-in provider needs a launch. */
+  add(input: Change<'add'>): void {
+    const builtIn = this.store.subscriptions.builtIn(input.providerKey);
+    const launch = input.launch ?? builtIn?.launch;
+    if (!launch) throw new Error(`${input.label} needs a launch command: ${input.providerKey} is not a built-in provider`);
+    validateLaunch(launch);
+    if (input.id !== undefined && this.store.subscriptions.get(input.id)) throw new Error(`A subscription ${input.id} already exists`);
+    const id = input.id ?? this.freeId(input.providerKey);
+    const signInCommand = builtIn?.signInCommand;
+    this.store.subscriptions.save({ id, label: input.label, providerKey: input.providerKey, launch, version: versionFor(launch, builtIn), ...(signInCommand ? { signInCommand } : {}) });
+    this.publish();
+  }
+
+  edit(input: Change<'edit'>): void {
+    const existing = this.require(input.id);
+    if (input.launch) validateLaunch(input.launch);
+    const providerKey = input.providerKey ?? existing.providerKey;
+    const launch = input.launch ?? existing.launch;
+    const newTool = !sameTool(existing, { ...existing, providerKey, launch });
+    const version = newTool ? { version: versionFor(launch, this.store.subscriptions.builtIn(providerKey)) } : {};
+    this.store.subscriptions.save({ id: existing.id, label: input.label ?? existing.label, providerKey, launch, ...version });
+    this.publish();
+    // what the old tool offered says nothing of the new one: it is asked at once, after any probe of the old one
+    if (!newTool) return;
+    void this.serialised(existing.id, () => this.probeNow(existing.id))
+      .then(() => this.publish())
+      .catch((error: unknown) => console.error(`relay-server: probe of edited ${existing.id}: ${messageOf(error)}`));
+  }
+
+  remove(id: string): void {
+    if (!this.store.subscriptions.remove(id)) throw new Error(`No subscription ${id}`);
+    this.publish();
+  }
+
+  /** Asks the tool of `id` (or of every subscription) what it offers; a recent probe that found models is reused unless forced. */
+  async probe(id?: string, force = false): Promise<RpcOutput<'global.subscriptions.probe'>> {
+    const targets = id === undefined ? this.store.subscriptions.list() : [this.require(id)];
+    await Promise.all(targets.map((subscription) => this.probeOne(subscription, force)));
+    this.publish();
+    const subscriptions = id === undefined ? this.store.subscriptions.list() : [this.require(id)];
+    return { models: [...new Set(subscriptions.flatMap((subscription) => subscription.models.map((model) => model.id)))], subscriptions };
+  }
+
+  /** Reads the usage of `id` (or every subscription); one whose full windows reset well later is skipped unless forced. */
+  async refreshUsage(id?: string, force = false): Promise<void> {
+    const now = this.now();
+    const targets = (id === undefined ? this.store.subscriptions.list() : [this.require(id)]).filter((subscription) => force || !exhausted(subscription, now));
+    try {
+      await settleAll(targets.map((subscription) => this.readUsage(subscription)), 'usage reads');
+    } finally {
+      this.publish();
+    }
+  }
+
+  async checkUpdates(id?: string): Promise<void> {
+    const targets = id === undefined ? this.store.subscriptions.list() : [this.require(id)];
+    const listed = await this.registryClient.listedVersions();
+    try {
+      await settleAll(targets.map((subscription) => this.checkOne(subscription.id, listed)), 'update checks');
+    } finally {
+      this.publish();
+    }
+  }
+
+  /**
+   * Updates the connector of `id` once any probe of it has finished; a second update while one runs (or waits) is
+   * refused. The update is claimed before anything is awaited, so two calls can never both pass the check.
+   */
+  async update(id: string, targetVersion?: string): Promise<void> {
+    if (this.updating.has(id)) throw new Error(`${id} is already updating`);
+    this.require(id);
+    const priorProbe = this.probing.get(id); // taken now: a probe asked for later waits for this update instead
+    const running = (async () => {
+      await priorProbe;
+      await this.updater.update(this.require(id), targetVersion);
+    })().finally(() => this.updating.delete(id));
+    this.updating.set(id, running);
+    await running;
+    this.publish();
+  }
+
+  /** Reads usage again at once, then tells every running engine to carry on with work held for `id` (or any subscription). */
+  async carryOn(id?: string): Promise<void> {
+    try {
+      await this.refreshUsage(id, true);
+    } finally {
+      pushTo(this.engines, undefined, () => ({ type: 'quota.carryOn', ...(id === undefined ? {} : { subscriptionId: id }) }));
+    }
+  }
+
+  /** Signs in over ACP when a method applies (the one asked for, else the only one advertised), else answers the terminal command. */
+  async signIn(id: string, methodId?: string): Promise<RpcOutput<'global.subscriptions.signIn'>> {
+    const subscription = this.require(id);
+    const methods = subscription.auth.authMethods;
+    const method = methodId ?? (methods.length === 1 ? methods[0]!.id : undefined);
+    const failure = method === undefined ? null : await this.authenticate(subscription, method);
+    if (failure === undefined) return { status: 'signed_in', command: null, message: `${subscription.label} is signed in.` };
+    const command = this.providers.get(subscription.providerKey).signInCommand(subscription);
+    if (command !== null && safeCommand(command)) {
+      return { status: 'command_required', command, message: `Run ${command} in a terminal on this host, then probe ${subscription.label} again.` };
+    }
+    return { status: 'failed', command: null, message: failure ?? `${subscription.label} gives no way to sign in from Relay.` };
+  }
+
+  /** Authenticates with `method` as a probe of the tool (in turn with its other probes and updates); undefined when signed in, else why not. */
+  private async authenticate(subscription: Subscription, method: string): Promise<string | undefined> {
+    const failure = await this.serialised(subscription.id, async () => {
+      const current = this.store.subscriptions.get(subscription.id);
+      if (!current) return `${subscription.label} was removed.`;
+      try {
+        const probe = await this.tools.probe(this.providers.get(current.providerKey).resolveLaunch(current), { methodId: method });
+        this.recordProbe(current, probe);
+        return probe.signedIn ? undefined : `${current.label} is still not signed in.`;
+      } catch (error) {
+        return `Signing in failed: ${messageOf(error)}`;
+      }
+    });
+    this.publish();
+    return failure;
+  }
+
+  /** Checks the connector of `id` for updates once any update of it has finished. */
+  private async checkOne(id: string, listed: ReadonlyMap<string, string>): Promise<void> {
+    await this.updating.get(id)?.catch(() => undefined);
+    const subscription = this.store.subscriptions.get(id);
+    if (subscription) await this.updater.check(subscription, listed);
+  }
+
+  private probeOne(subscription: Subscription, force: boolean): Promise<void> {
+    // a probe or sign-in under way asks the tool now (after an edit, the new tool): it is joined, not repeated
+    const pending = this.probing.get(subscription.id);
+    if (pending) return pending;
+    const fresh = subscription.lastProbedAt !== null && this.now() - subscription.lastProbedAt < PROBE_FRESH_MS && subscription.models.length > 0;
+    return fresh && !force ? Promise.resolve() : this.serialised(subscription.id, () => this.probeNow(subscription.id));
+  }
+
+  /**
+   * Runs `work` (a probe or sign-in of `id`) after the one before it and any update of `id`; probes asked for meanwhile
+   * join it. Probes, sign-ins and updates of one subscription so never write over each other.
+   */
+  private serialised<T>(id: string, work: () => Promise<T>): Promise<T> {
+    // both taken now: an update claimed later waits for this run, so this run must not wait for it
+    const prior = this.probing.get(id);
+    const update = this.updating.get(id);
+    const run = (async () => {
+      await prior;
+      await update?.catch(() => undefined);
+      return work();
+    })();
+    const settled: Promise<void> = run.then(
+      () => undefined,
+      () => undefined,
+    ).finally(() => {
+      if (this.probing.get(id) === settled) this.probing.delete(id);
+    });
+    this.probing.set(id, settled);
+    return run;
+  }
+
+  /** Probes the tool; a failure is recorded on the subscription, its options and windows kept. An answer for a launch edited meanwhile is dropped. */
+  private async probeNow(id: string): Promise<void> {
+    const subscription = this.store.subscriptions.get(id);
+    if (!subscription) return; // removed meanwhile
+    const plugin = this.providers.get(subscription.providerKey);
+    this.store.subscriptions.setStatus(id, 'probing', subscription.lastError);
+    let outcome: { probe: AcpProbe } | { error: unknown };
+    try {
+      outcome = { probe: await this.tools.probe(plugin.resolveLaunch(subscription)) };
+    } catch (error) {
+      outcome = { error };
+    }
+    const latest = this.store.subscriptions.get(id);
+    if (!latest || !sameTool(subscription, latest)) return; // the edit's own probe, queued behind this one, records the new tool
+    if ('probe' in outcome) this.recordProbe(latest, outcome.probe);
+    else this.store.subscriptions.setStatus(id, 'error', messageOf(outcome.error));
+  }
+
+  /** Records what a probe found, then gives the built-in workflows' empty model steps its first model. */
+  private recordProbe(subscription: Subscription, probe: AcpProbe): void {
+    this.store.subscriptions.recordProbe(subscription.id, probeRecord(subscription, this.providers.get(subscription.providerKey), probe));
+    const first = this.store.subscriptions.get(subscription.id)?.models[0];
+    if (first) seedEmptySlots(this.store, { runner: subscription.id, model: first.id });
+  }
+
+  private readUsage(subscription: Subscription): Promise<void> {
+    let pending = this.reading.get(subscription.id);
+    if (!pending) {
+      pending = this.readUsageNow(subscription).finally(() => this.reading.delete(subscription.id));
+      this.reading.set(subscription.id, pending);
+    }
+    return pending;
+  }
+
+  private async readUsageNow(subscription: Subscription): Promise<void> {
+    const usage = await this.providers.get(subscription.providerKey).readUsage(subscription);
+    if (usage.supported) this.store.subscriptions.replaceQuotaWindows(subscription.id, usage.windows, this.now(), usage.signedIn);
+  }
+
+  /** Pushes running engines the subscriptions, and their workflows when the model catalog changed. */
+  private publish(): void {
+    pushQuota(this.store, this.engines);
+    const catalog = this.catalog();
+    const key = JSON.stringify(catalog);
+    if (key === this.publishedCatalog) return;
+    this.publishedCatalog = key;
+    pushWorkflows(this.store, this.engines, catalog);
+  }
+
+  private require(id: string): Subscription {
+    const subscription = this.store.subscriptions.get(id);
+    if (!subscription) throw new Error(`No subscription ${id}`);
+    return subscription;
+  }
+
+  /** `base`, else `base-2`, `base-3`…: the first id no subscription has. */
+  private freeId(base: string): string {
+    for (let n = 1; ; n += 1) {
+      const id = n === 1 ? base : `${base.slice(0, 60)}-${n}`;
+      if (!this.store.subscriptions.get(id)) return id;
+    }
+  }
+}
+
+/**
+ * Gives every model step of a built-in host workflow that lists no model yet `slot`, so a fresh host can work as
+ * soon as one provider is signed in. A step the owner has filled is never touched, so this is safe on every probe.
+ */
+function seedEmptySlots(store: GlobalStore, slot: StepSlotConfig): void {
+  for (const { workflow } of store.workflows.list()) {
+    // model steps are the ones without an adapter
+    const empty = (step: (typeof workflow.steps)[number]): boolean => step.adapter === null && step.models.length === 0;
+    if (!workflow.builtIn || !workflow.steps.some(empty)) continue;
+    store.workflows.save({ ...workflow, steps: workflow.steps.map((step) => (empty(step) ? { ...step, models: [slot] } : step)) });
+  }
+}

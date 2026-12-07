@@ -3,9 +3,9 @@ import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { basename } from 'node:path';
-import { pushAgents, pushQuota, pushTo, pushWorkflows, type ActiveEngines } from './engines';
+import { pushAgents, pushTo, pushWorkflows, type ActiveEngines } from './engines';
 import { checkRepository, initRepository, listFolder, makeFolder } from './projects';
-import { subscriptionOf, type QuotaPoller } from './quota';
+import type { SubscriptionService } from './subscriptions';
 
 /** The `global.*` procedures this server answers straight from `global.db`, without waking an engine. */
 type GlobalName =
@@ -21,15 +21,17 @@ type GlobalName =
   | 'global.settings.get'
   | 'global.settings.set'
   | 'global.subscriptions.list'
+  | 'global.subscriptions.registry'
   | 'global.subscriptions.change'
-  | 'global.subscriptions.probe';
+  | 'global.subscriptions.probe'
+  | 'global.subscriptions.signIn';
 
 type GlobalHandlers = { readonly [N in GlobalName]: RpcHandler<N> };
 
 interface ControlPlane {
   readonly store: GlobalStore;
   readonly engines: ActiveEngines;
-  readonly quota: QuotaPoller;
+  readonly subscriptions: SubscriptionService;
 }
 
 const DONE = { ok: true } as const;
@@ -39,8 +41,8 @@ export function globalHandlers(plane: ControlPlane): GlobalHandlers {
   return { ...workflowHandlers(plane), ...projectHandlers(plane), ...agentHandlers(plane), ...settingsHandlers(plane), ...subscriptionHandlers(plane) };
 }
 
-function workflowHandlers({ store, engines, quota }: ControlPlane) {
-  const push = (projectId?: string): void => pushWorkflows(store, engines, quota.catalog(), projectId);
+function workflowHandlers({ store, engines, subscriptions }: ControlPlane) {
+  const push = (projectId?: string): void => pushWorkflows(store, engines, subscriptions.catalog(), projectId);
   return {
     'global.workflows.list': async ({ projectId }: RpcInput<'global.workflows.list'>) => ({ workflows: store.workflows.list(projectId) }),
     'global.workflows.change': async (input: RpcInput<'global.workflows.change'>) => {
@@ -160,44 +162,26 @@ function settingsHandlers({ store, engines }: ControlPlane) {
   };
 }
 
-/** Renames a subscription; changing its provider or launch is served with the subscription service. */
-function editSubscription(store: GlobalStore, input: Extract<RpcInput<'global.subscriptions.change'>, { op: 'edit' }>): void {
-  const existing = subscriptionOf(store, input.id);
-  if ((input.providerKey !== undefined && input.providerKey !== existing.providerKey) || input.launch !== undefined) {
-    throw new Error('Changing a subscription\'s provider or launch command is not served yet');
-  }
-  store.subscriptions.save({ ...existing, label: input.label ?? existing.label });
-}
-
-/** Adds a subscription under a fresh id, or the one asked for when it is free: a built-in provider's as storage defines it, any other launched by its provider's own program. */
-function addSubscription(store: GlobalStore, input: Extract<RpcInput<'global.subscriptions.change'>, { op: 'add' }>): void {
-  if (input.launch !== undefined) throw new Error('Choosing a subscription\'s launch command is not served yet');
-  if (input.id !== undefined && store.subscriptions.get(input.id)) throw new Error(`A subscription ${input.id} already exists`);
-  const { providerKey, label } = input;
-  const builtIn = store.subscriptions.builtIn(providerKey);
-  const id = input.id ?? randomUUID();
-  store.subscriptions.save(builtIn ? { ...builtIn, id, label } : { id, providerKey, label, launch: { command: providerKey, args: [], env: {} } });
-}
-
-function subscriptionHandlers({ store, engines, quota }: ControlPlane) {
+function subscriptionHandlers({ subscriptions }: ControlPlane) {
+  const change = async (input: RpcInput<'global.subscriptions.change'>): Promise<void> => {
+    switch (input.op) {
+      case 'add': return subscriptions.add(input);
+      case 'edit': return subscriptions.edit(input);
+      case 'remove': return subscriptions.remove(input.id);
+      case 'refreshUsage': return subscriptions.refreshUsage(input.id, input.force ?? false);
+      case 'checkUpdates': return subscriptions.checkUpdates(input.id);
+      case 'update': return subscriptions.update(input.id, input.targetVersion);
+      case 'carryOn': return subscriptions.carryOn(input.id);
+    }
+  };
   return {
-    'global.subscriptions.list': async () => ({ subscriptions: store.subscriptions.list() }),
+    'global.subscriptions.list': async () => ({ subscriptions: subscriptions.list() }),
+    'global.subscriptions.registry': ({ refresh }: RpcInput<'global.subscriptions.registry'>) => subscriptions.registry(refresh ?? false),
     'global.subscriptions.change': async (input: RpcInput<'global.subscriptions.change'>) => {
-      if (input.op === 'refreshUsage') {
-        await quota.poll();
-        return DONE;
-      }
-      if (input.op === 'add') addSubscription(store, input);
-      else if (input.op === 'edit') editSubscription(store, input);
-      else if (input.op === 'remove') store.subscriptions.remove(input.id);
-      else throw new Error(`${input.op} on a subscription is not served yet`);
-      pushQuota(store, engines);
+      await change(input);
       return DONE;
     },
-    'global.subscriptions.probe': async ({ id }: RpcInput<'global.subscriptions.probe'>) => {
-      // probing reads models only, so the subscriptions it answers are the rows already read
-      const subscriptions = id === undefined ? store.subscriptions.list() : [subscriptionOf(store, id)];
-      return { models: await quota.probe(subscriptions), subscriptions };
-    },
+    'global.subscriptions.probe': ({ id, force }: RpcInput<'global.subscriptions.probe'>) => subscriptions.probe(id, force ?? false),
+    'global.subscriptions.signIn': ({ id, methodId }: RpcInput<'global.subscriptions.signIn'>) => subscriptions.signIn(id, methodId),
   };
 }

@@ -2,114 +2,200 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { serverToEngine } from '@relay-v3/contract';
+import { serverToEngine, type Subscription } from '@relay-v3/contract';
 import { expect, test, vi } from 'vitest';
-import { globalHandlers, QuotaPoller, type QuotaSource } from '../index';
+import { globalHandlers, SubscriptionService } from '../index';
 import { engineArgs } from './engines';
-import { controlStore, fakeEngines } from './fixture';
+import { controlStore, fakeEngines, fakeTools, probeAnswer } from './fixture';
 
-function plane(active: string[], source: Partial<QuotaSource> = {}, now: () => number = Date.now) {
+/** What a probe recorded for `subscription`, to change one part of. */
+const probeRecordOf = (subscription: Subscription) => ({
+  status: subscription.status, lastError: null, auth: subscription.auth, capabilities: subscription.capabilities, options: subscription.options, versionCurrent: null,
+});
+
+function plane(active: string[], tools = fakeTools(), now: () => number = () => 1_000) {
   const store = controlStore({ now: 1_000 });
   const engines = fakeEngines(active);
-  const usage = vi.fn<QuotaSource['usage']>(async () => ({ signedIn: true, usage: { usedPercent: 42, resetsAt: 9_000 } }));
-  const quota = new QuotaPoller(store, { usage, models: async () => [], ...source }, engines, now);
-  return { store, engines, usage, quota, rpc: globalHandlers({ store, engines, quota }) };
+  const subscriptions = new SubscriptionService(store, engines, tools, now);
+  return { store, engines, tools, subscriptions, rpc: globalHandlers({ store, engines, subscriptions }) };
 }
 
 const sentTypes = (engines: ReturnType<typeof fakeEngines>) => engines.sent.map(([projectId, message]) => [projectId, message.type]);
+const customTool = { command: 'opencode', args: ['acp'], env: {} };
 
-test('the quota poller asks each provider once however many engines run, and pushes snapshot.quota to the active ones', async () => {
-  const { store, engines, usage, quota } = plane(['p-a', 'p-b'], { models: async () => [] });
-  store.subscriptions.save({ id: 's-claude', providerKey: 'claude', label: 'Claude', launch: { command: 'claude', args: [], env: {} } });
-  store.subscriptions.save({ id: 's-codex', providerKey: 'codex', label: 'Codex', launch: { command: 'codex', args: [], env: {} } });
+test('subscription RPCs add, edit, probe, refresh, carry on and remove any tool, pushing quota, workflows and carryOn to active engines only', async () => {
+  const tools = fakeTools({ run: vi.fn(async () => ({ code: 0, stdout: 'Current week (all models)\n 40% used\n' })) });
+  const { store, engines, rpc } = plane(['p-a'], tools);
 
-  await Promise.all([quota.poll(), quota.poll()]);
+  await rpc['global.subscriptions.change']({ op: 'add', providerKey: 'agy', label: 'Antigravity' });
+  await rpc['global.subscriptions.change']({ op: 'add', id: 'open-code', providerKey: 'acp', label: 'OpenCode', launch: customTool });
+  await expect(rpc['global.subscriptions.change']({ op: 'add', providerKey: 'acp', label: 'Bad', launch: { ...customTool, env: { NODE_OPTIONS: '-r x' } } })).rejects.toThrow('NODE_OPTIONS');
+  await expect(rpc['global.subscriptions.change']({ op: 'add', id: 'open-code', providerKey: 'acp', label: 'Again', launch: customTool })).rejects.toThrow('already exists');
+  await expect(rpc['global.subscriptions.change']({ op: 'add', providerKey: 'acp', label: 'No launch' })).rejects.toThrow('needs a launch command');
+  expect(sentTypes(engines)).toEqual([['p-a', 'snapshot.quota'], ['p-a', 'snapshot.quota']]);
+  engines.sent.length = 0;
 
-  expect(usage).toHaveBeenCalledTimes(2);
-  expect(sentTypes(engines)).toEqual([['p-a', 'snapshot.quota'], ['p-b', 'snapshot.quota']]);
-  expect(store.subscriptions.list().map((s) => s.quotaWindows)).toMatchObject([[{ usedPercent: 42, resetsAt: 9_000 }], [{ usedPercent: 42, resetsAt: 9_000 }]]);
-});
-
-test('a poll rebuilds the model catalog with no probe, so it survives a restart, and pushes it to active engines', async () => {
-  const { store, engines, quota } = plane(['p-a'], { models: async () => ['claude-opus'] });
-  store.subscriptions.save({ id: 's-claude', providerKey: 'claude', label: 'Claude', launch: { command: 'claude', args: [], env: {} } });
-
-  await quota.poll();
-
-  expect(quota.catalog()).toEqual([{ runner: 'claude', model: 'claude-opus', available: true }]);
+  const probed = await rpc['global.subscriptions.probe']({});
+  expect(probed.models).toEqual(['opus']);
+  expect(probed.subscriptions.map((s) => [s.id, s.status, s.auth.signedIn])).toEqual([['agy', 'ready', true], ['open-code', 'ready', true]]);
   expect(sentTypes(engines)).toEqual([['p-a', 'snapshot.quota'], ['p-a', 'snapshot.workflows']]);
+
+  // a new launch is a new tool: what the old one offered is not served as fresh, and it is asked again at once
+  tools.probe.mockResolvedValueOnce(probeAnswer(['big-pickle']));
+  await rpc['global.subscriptions.change']({ op: 'edit', id: 'open-code', label: 'Open Code', launch: { command: 'npx', args: ['-y', 'opencode-ai@1.0.0', 'acp'], env: {} } });
+  expect(store.subscriptions.get('open-code')).toMatchObject({ label: 'Open Code', version: { packageName: 'opencode-ai', updateKind: 'npm' } });
+  expect((await rpc['global.subscriptions.probe']({ id: 'open-code' })).models).toEqual(['big-pickle']);
+  expect(tools.probe.mock.lastCall?.[0]).toEqual({ command: 'npx', args: ['-y', 'opencode-ai@1.0.0', 'acp'], env: {} });
+  engines.sent.length = 0;
+
+  // agy reads its usage with its own program; the generic tool reads none, and keeps what it had
+  await rpc['global.subscriptions.change']({ op: 'carryOn', id: 'agy' });
+  expect(tools.run).toHaveBeenCalledWith('agy', ['-p', '/usage'], expect.any(Number));
+  expect(store.subscriptions.get('agy')!.quotaWindows).toMatchObject([{ label: 'Current week (all models)', scope: null, usedPercent: 40 }]);
+  expect(engines.sent.map(([target, message]) => [target, serverToEngine.parse(message)])).toEqual([
+    ['p-a', expect.objectContaining({ type: 'snapshot.quota' })],
+    ['p-a', { type: 'quota.carryOn', subscriptionId: 'agy' }],
+  ]);
+  engines.sent.length = 0;
+
+  await rpc['global.subscriptions.change']({ op: 'remove', id: 'open-code' });
+  expect((await rpc['global.subscriptions.list']({})).subscriptions.map((s) => s.id)).toEqual(['agy']);
+  expect(sentTypes(engines)).toEqual([['p-a', 'snapshot.quota'], ['p-a', 'snapshot.workflows']]);
+  expect(engines.sent.every(([target]) => target === 'p-a')).toBe(true);
 });
 
-test("a runner's tool is probed once however many ask at once; a recent non-empty probe is reused, an empty or old one is not", async () => {
-  let release: (models: string[]) => void = () => undefined;
-  const answers: string[][] = [[], ['claude-sonnet']];
-  let calls = 0;
-  const models = vi.fn<QuotaSource['models']>(() =>
-    ++calls === 1 ? new Promise<string[]>((resolve) => (release = resolve)) : Promise.resolve(answers.shift()!),
-  );
-  let clock = 0;
-  const { store, quota } = plane([], { models }, () => clock);
-  store.subscriptions.save({ id: 's-work', providerKey: 'claude', label: 'Work', launch: { command: 'claude', args: [], env: {} } });
-  store.subscriptions.save({ id: 's-home', providerKey: 'claude', label: 'Home', launch: { command: 'claude', args: [], env: {} } });
+test('registry answers the presets and the listed agents, asks again only after 5 minutes, and serves the last list when unreachable', async () => {
+  const clock = { now: 1_000 };
+  let online = true;
+  const fetchJson = vi.fn(async () => {
+    if (!online) throw new Error('offline');
+    return { agents: [{ id: 'oc', name: 'OpenCode', version: '1.4.0', distribution: { npx: { package: 'opencode-ai@1.4.0' } } }, { id: 'bin-only' }] };
+  });
+  const { rpc } = plane([], fakeTools({ fetchJson }), () => clock.now);
 
-  const probe = (id: string): Promise<string[]> => quota.probe([store.subscriptions.get(id)!]);
-  const polled = quota.poll();
-  const probed = Promise.all([probe('s-work'), probe('s-home')]);
-  release(['claude-opus']);
-  await polled;
-  expect(await probed).toEqual([['claude-opus'], ['claude-opus']]);
-  expect(await probe('s-home')).toEqual(['claude-opus']);
-  expect(models).toHaveBeenCalledTimes(1);
+  const first = await rpc['global.subscriptions.registry']({});
+  expect(first.presets.map((preset) => [preset.id, preset.installed])).toEqual([['claude', false], ['agy', false], ['codex', false]]);
+  expect(first.registry).toMatchObject([{ id: 'oc', launch: { command: 'npx', args: ['-y', 'opencode-ai@1.4.0'] }, version: '1.4.0', packageName: 'opencode-ai', updateKind: 'npm' }, { id: 'bin-only', launch: null, updateKind: 'own' }]);
 
-  clock = 5 * 60_000; // past MODELS_FRESH_MS: the tool is asked again, and an empty answer is not reused
-  expect(await probe('s-home')).toEqual([]);
-  expect(await probe('s-home')).toEqual(['claude-sonnet']);
-  expect(models).toHaveBeenCalledTimes(3);
+  clock.now += 4 * 60_000;
+  await rpc['global.subscriptions.registry']({});
+  expect(fetchJson).toHaveBeenCalledTimes(1);
+
+  online = false;
+  clock.now += 2 * 60_000;
+  expect(await rpc['global.subscriptions.registry']({})).toEqual({ ...first, fetchedAt: 1_000 });
+  expect(fetchJson).toHaveBeenCalledTimes(2);
+});
+
+test('a usage read is skipped while a window over all models is full well before it resets, never for a full window of one model', async () => {
+  const tools = fakeTools({ run: vi.fn(async () => ({ code: 0, stdout: '' })) });
+  const { store, subscriptions } = plane([], tools);
+  subscriptions.add({ op: 'add', providerKey: 'agy', label: 'Antigravity' });
+  const full = (scope: string | null) => ({ id: scope ?? 'all', label: 'Week', scope, usedPercent: 100, resetsAt: 1_000 + 86_400_000, status: null });
+
+  store.subscriptions.replaceQuotaWindows('agy', [full('Opus'), { ...full(null), usedPercent: 7 }], 1_000);
+  await subscriptions.refreshUsage();
+  expect(tools.run).toHaveBeenCalledTimes(1);
+
+  store.subscriptions.replaceQuotaWindows('agy', [full(null)], 1_000);
+  await subscriptions.refreshUsage();
+  expect(tools.run).toHaveBeenCalledTimes(1);
+  await subscriptions.refreshUsage('agy', true);
+  expect(tools.run).toHaveBeenCalledTimes(2);
+});
+
+test('concurrent probes of one subscription join one run, at most 4 tool processes run at once, and a fresh probe is reused', async () => {
+  const releases: (() => void)[] = [];
+  let running = 0;
+  let most = 0;
+  const tools = fakeTools({
+    probe: vi.fn(async () => {
+      most = Math.max(most, ++running);
+      await new Promise<void>((resolve) => releases.push(resolve));
+      running -= 1;
+      return probeAnswer(['opus']);
+    }),
+  });
+  const { store, subscriptions } = plane([], tools);
+  for (let n = 0; n < 6; n += 1) store.subscriptions.save({ id: `t${n}`, label: `T${n}`, providerKey: 'acp', launch: customTool });
+
+  const all = Promise.all([subscriptions.probe(), subscriptions.probe('t0'), subscriptions.probe('t0')]);
+  await vi.waitFor(() => expect(releases).toHaveLength(4));
+  while (releases.length > 0) {
+    releases.shift()!();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  await all;
+
+  expect(tools.probe).toHaveBeenCalledTimes(6);
+  expect(most).toBe(4);
+  expect(store.subscriptions.get('t0')!.status).toBe('ready');
+  await subscriptions.probe('t0'); // probed moments ago and found models: not asked again
+  expect(tools.probe).toHaveBeenCalledTimes(6);
+});
+
+test('boot settles crashed probes; the catalog is read from global.db; a failed probe keeps its models but makes them unavailable', async () => {
+  const { store, subscriptions, tools } = plane([]);
+  subscriptions.add({ op: 'add', providerKey: 'claude', label: 'Claude' });
+  await subscriptions.probe('claude');
+  store.subscriptions.setStatus('claude', 'probing');
+
+  const restarted = new SubscriptionService(store, fakeEngines([]), fakeTools());
+  expect(store.subscriptions.get('claude')!.status).toBe('ready');
+  expect(restarted.catalog()).toEqual([{ runner: 'claude', model: 'opus', available: true }]);
+
+  tools.probe.mockRejectedValueOnce(new Error('claude-agent-acp: no ACP answer within 30000 ms'));
+  await subscriptions.probe('claude', true);
+  expect(store.subscriptions.get('claude')).toMatchObject({ status: 'error', lastError: expect.stringContaining('no ACP answer'), models: [{ id: 'opus' }] });
+  expect(subscriptions.catalog()).toEqual([{ runner: 'claude', model: 'opus', available: false }]);
+});
+
+test('sign-in authenticates over ACP when the tool advertises a method, else answers its terminal command', async () => {
+  const tools = fakeTools();
+  const { store, rpc } = plane([], tools);
+  await rpc['global.subscriptions.change']({ op: 'add', providerKey: 'codex', label: 'Codex' });
+  expect(await rpc['global.subscriptions.signIn']({ id: 'codex' })).toEqual({ status: 'command_required', command: 'codex login', message: expect.any(String) });
+
+  store.subscriptions.recordProbe('codex', { ...probeRecordOf(store.subscriptions.get('codex')!), auth: { signedIn: false, account: null, signInCommand: 'codex login', authMethods: [{ id: 'chatgpt', name: 'ChatGPT', description: null }] } });
+  expect(await rpc['global.subscriptions.signIn']({ id: 'codex' })).toMatchObject({ status: 'signed_in' });
+  expect(tools.probe).toHaveBeenLastCalledWith(expect.anything(), { methodId: 'chatgpt' });
+  expect(store.subscriptions.get('codex')!.auth.signedIn).toBe(true);
 });
 
 test('each engine is started with its data folder and its git repository', () => {
   expect(engineArgs('/data/p-a', '/projects/a')).toEqual(['--project-dir', '/data/p-a', '--repo-dir', '/projects/a']);
 });
 
-test('agent and subscription changes push snapshot.agents and snapshot.quota to active engines only', async () => {
+test('agent changes push snapshot.agents to active engines only, and a refused reset changes nothing', async () => {
   const { engines, rpc } = plane(['p-a']);
 
   await rpc['global.agents.change']({ op: 'save', name: 'Scout', instructions: 'Look around.' });
-  await rpc['global.subscriptions.change']({ op: 'add', providerKey: 'claude', label: 'Claude' });
   await expect(rpc['global.agents.change']({ op: 'reset', name: 'Scout' })).rejects.toThrow('cannot be reset');
 
   expect(engines.sent.map(([projectId, message]) => [projectId, serverToEngine.parse(message)])).toEqual([
     ['p-a', { type: 'snapshot.agents', agents: [{ name: 'Scout', role: 'Scout', instructions: 'Look around.', readOnly: false, tools: [], knowledgePacks: [] }] }],
-    ['p-a', { type: 'snapshot.quota', quota: { subscriptions: [expect.objectContaining({ providerKey: 'claude', label: 'Claude' })] } }],
   ]);
-  // a refused reset leaves the agent as it was
   await expect(rpc['global.agents.read']({ name: 'Scout' })).resolves.toMatchObject({ instructions: 'Look around.' });
-  // an add never overwrites a subscription that already has its id
-  await rpc['global.subscriptions.change']({ op: 'add', id: 'work', providerKey: 'claude', label: 'Work' });
-  await expect(rpc['global.subscriptions.change']({ op: 'add', id: 'work', providerKey: 'codex', label: 'Other' })).rejects.toThrow('already exists');
 });
 
 test('the first successful probe fills every empty built-in model step, never one the owner filled', async () => {
-  const { store, engines, rpc } = plane(['p-a'], { models: async () => ['claude-opus', 'claude-sonnet'] });
+  const tools = fakeTools();
+  tools.probe.mockResolvedValue(probeAnswer(['claude-opus', 'claude-sonnet']));
+  const { store, engines, rpc } = plane(['p-a'], tools);
   store.workflows.seedDefaults();
   const research = store.workflows.list().find(({ workflow }) => workflow.slug === 'research')!.workflow;
   store.workflows.save({ ...research, steps: research.steps.map((step) => ({ ...step, models: [{ runner: 'codex', model: 'gpt-x' }] })) });
   await rpc['global.subscriptions.change']({ op: 'add', providerKey: 'claude', label: 'Claude' });
-  const id = store.subscriptions.list()[0]!.id;
   engines.sent.length = 0;
 
-  expect(await rpc['global.subscriptions.probe']({ id })).toMatchObject({ models: ['claude-opus', 'claude-sonnet'], subscriptions: [{ id }] });
+  expect(await rpc['global.subscriptions.probe']({ id: 'claude' })).toMatchObject({ models: ['claude-opus', 'claude-sonnet'], subscriptions: [{ id: 'claude' }] });
 
   const steps = Object.fromEntries(store.workflows.list().map(({ workflow }) => [workflow.slug, workflow.steps]));
   expect(steps['feature']!.find((step) => step.step_name === 'build')!.models).toEqual([{ runner: 'claude', model: 'claude-opus' }]);
   expect(steps['feature']!.find((step) => step.step_name === 'merge')!.models).toEqual([]);
   expect(steps['research']![0]!.models).toEqual([{ runner: 'codex', model: 'gpt-x' }]);
-  const [[target, snapshot]] = engines.sent as [[string, { type: string; catalog: unknown }]];
-  expect([target, snapshot.type, snapshot.catalog]).toEqual([
-    'p-a',
-    'snapshot.workflows',
-    [{ runner: 'claude', model: 'claude-opus', available: true }, { runner: 'claude', model: 'claude-sonnet', available: true }],
-  ]);
+  const workflows = engines.sent.find(([, message]) => message.type === 'snapshot.workflows') as [string, { catalog: unknown }];
+  expect(workflows[1].catalog).toEqual([{ runner: 'claude', model: 'claude-opus', available: true }, { runner: 'claude', model: 'claude-sonnet', available: true }]);
 });
 
 test('replaceModel swaps a model in host workflows and every override in one call, pushing only to active engines', async () => {

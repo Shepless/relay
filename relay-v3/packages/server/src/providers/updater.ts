@@ -1,0 +1,118 @@
+// Connector versions and safe updates. An `npx`/`uvx` connector is updated by probe-before-switch: the candidate
+// version is started over ACP in a temporary folder first, and the launch is switched only when it answered, with the
+// version it came from kept for undo. A CLI runs only its plugin's static self-update, then is probed. Anything else is
+// the owner's own binary, which Relay does not update.
+import type { Subscription } from '@relay-v3/contract';
+import type { GlobalStore } from '@relay-v3/storage';
+import { messageOf } from './json';
+import { validateLaunch } from './launch';
+import type { ProviderRegistry } from './registry';
+import type { AcpProbe, ProviderPlugin, ProviderTools, StaticCommand } from './types';
+import { isLaterVersion, isValidVersion, parsePackageSpec, readCliVersion, withPackageVersion, type PackageSpec } from './version';
+
+const CANDIDATE_PROBE_TIMEOUT_MS = 30_000;
+const CLI_UPDATE_TIMEOUT_MS = 120_000;
+
+type Subscriptions = GlobalStore['subscriptions'];
+type ProbeRecord = Parameters<Subscriptions['recordProbe']>[1];
+
+/** What a probe found, as the subscription records it: signed in or waiting for sign-in, with its plugin's sign-in command. */
+export function probeRecord(subscription: Subscription, plugin: ProviderPlugin, probe: AcpProbe): ProbeRecord {
+  return {
+    status: probe.signedIn ? 'ready' : 'auth_required',
+    lastError: null,
+    auth: { signedIn: probe.signedIn, account: subscription.auth.account, signInCommand: plugin.signInCommand(subscription), authMethods: probe.authMethods },
+    capabilities: probe.capabilities,
+    options: probe.options,
+    versionCurrent: probe.agentVersion,
+  };
+}
+
+export class ConnectorUpdater {
+  constructor(
+    private readonly store: Subscriptions,
+    private readonly providers: ProviderRegistry,
+    private readonly tools: ProviderTools,
+  ) {}
+
+  /**
+   * Records the connector's current and newest versions (`available` only when later than the current one), given the
+   * versions the ACP Registry lists. Nothing is written when the connector changed while it was asked (an update began or
+   * finished, or it was edited or removed): what was read then no longer describes it.
+   */
+  async check(subscription: Subscription, listed: ReadonlyMap<string, string>): Promise<void> {
+    const checked = await this.providers.get(subscription.providerKey).checkUpdate(subscription, listed);
+    const latest = this.store.get(subscription.id);
+    if (!latest || changedSince(subscription, latest)) return;
+    const available = checked.available !== null && isLaterVersion(checked.available, checked.current) ? checked.available : null;
+    const { current, packageName, updateKind } = checked;
+    this.store.recordVersion(subscription.id, { ...latest.version, current, available, packageName, updateKind });
+  }
+
+  /**
+   * Updates the connector to `targetVersion` (else the newest known): a package by probe-before-switch, a CLI by its
+   * static self-update. Throws, changing nothing, for an invalid version or a connector Relay does not update.
+   */
+  async update(subscription: Subscription, targetVersion?: string): Promise<void> {
+    const target = targetVersion ?? subscription.version.available ?? 'latest';
+    if (!isValidVersion(target)) throw new Error(`${JSON.stringify(target)} is not a version`);
+    const spec = parsePackageSpec(subscription.launch);
+    if (spec) return this.switchPackage(subscription, spec, target);
+    const plugin = this.providers.get(subscription.providerKey);
+    const command = plugin.cliUpdateCommand?.(subscription) ?? null;
+    if (command) return this.selfUpdate(subscription, plugin, command, target);
+    throw new Error(`${subscription.label} runs its own program (${subscription.launch.command}): update it yourself, then probe it`);
+  }
+
+  private async switchPackage(subscription: Subscription, spec: PackageSpec, target: string): Promise<void> {
+    const before = [spec.version, subscription.version.current].find((version) => typeof version === 'string' && isValidVersion(version)) ?? 'latest';
+    const candidate = withPackageVersion(subscription.launch, target);
+    validateLaunch(candidate);
+    this.begin(subscription, target);
+    let probe: AcpProbe;
+    try {
+      probe = await this.tools.probe(candidate, { timeoutMs: CANDIDATE_PROBE_TIMEOUT_MS });
+    } catch (error) {
+      return this.fail(subscription, `${spec.packageName}@${target} did not start: ${messageOf(error)}. Nothing was changed.`);
+    }
+    const current = probe.agentVersion ?? target;
+    const note = { text: `Now on ${spec.packageName} ${current}.`, bad: false, undo: before === target ? null : before };
+    // the launch switches in the same write as the version: an engine never sees one without the other
+    this.store.recordVersion(subscription.id, { current, available: null, packageName: spec.packageName, updateKind: spec.kind, trying: null, note }, candidate);
+    const switched = { ...subscription, launch: candidate };
+    this.store.recordProbe(subscription.id, probeRecord(switched, this.providers.get(subscription.providerKey), probe));
+  }
+
+  private async selfUpdate(subscription: Subscription, plugin: ProviderPlugin, command: StaticCommand, target: string): Promise<void> {
+    this.begin(subscription, target);
+    let probe: AcpProbe;
+    try {
+      const { code } = await this.tools.run(command.command, command.args, CLI_UPDATE_TIMEOUT_MS);
+      if (code !== 0) throw new Error(`${command.command} ${command.args.join(' ')} exited ${code}`);
+      probe = await this.tools.probe(plugin.resolveLaunch(subscription), { timeoutMs: CANDIDATE_PROBE_TIMEOUT_MS });
+    } catch (error) {
+      return this.fail(subscription, `The ${subscription.label} update did not finish: ${messageOf(error)}. Its launch was not changed.`);
+    }
+    const current = probe.agentVersion ?? (await readCliVersion(this.tools, command.command)) ?? subscription.version.current;
+    const note = { text: `${subscription.label} updated${current === null ? '' : ` to ${current}`}.`, bad: false, undo: null };
+    this.store.recordVersion(subscription.id, { ...subscription.version, current, available: null, updateKind: 'cli', trying: null, note });
+    this.store.recordProbe(subscription.id, probeRecord(subscription, plugin, probe));
+  }
+
+  private begin(subscription: Subscription, target: string): void {
+    this.store.recordVersion(subscription.id, { ...subscription.version, trying: target, note: null });
+    this.store.setStatus(subscription.id, 'updating', subscription.lastError, target);
+  }
+
+  /** Puts the subscription back as it was before the update, with a note saying why it did not happen. */
+  private fail(subscription: Subscription, text: string): void {
+    this.store.recordVersion(subscription.id, { ...subscription.version, trying: null, note: { text, bad: true, undo: null } });
+    this.store.setStatus(subscription.id, subscription.status, subscription.lastError);
+  }
+}
+
+/** Whether the connector's launch or version facts moved on from `before` (an update began or ended, or it was edited). */
+function changedSince(before: Subscription, latest: Subscription): boolean {
+  const facts = ({ launch, providerKey, version }: Subscription) => JSON.stringify([launch, providerKey, version.current, version.trying, version.note]);
+  return latest.version.trying !== null || facts(before) !== facts(latest);
+}
