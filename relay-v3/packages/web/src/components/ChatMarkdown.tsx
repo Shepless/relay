@@ -8,6 +8,7 @@ import { CodeBlock, CopyFrame } from './CodeBlock';
 import { ThinkingRow, ToolDetailRow } from './ChatWork';
 import { parseTurn, type ChatCard } from './chat-text';
 import { InlineHtmlPreview } from './InlineHtmlPreview';
+import { MermaidBlock } from './MermaidBlock';
 
 interface ChatMarkdownProps {
   readonly text: string;
@@ -33,6 +34,8 @@ export function ChatMarkdown({ text, streaming, renderCard }: ChatMarkdownProps)
             return <CodeBlock key={index} lang={block.lang} text={block.text} />;
           case 'html':
             return <InlineHtmlPreview key={index} html={block.text} />;
+          case 'mermaid':
+            return <MermaidBlock key={index} text={block.text} />;
           case 'thinking':
             return <ThinkingRow key={index} text={block.text} />;
           case 'tool':
