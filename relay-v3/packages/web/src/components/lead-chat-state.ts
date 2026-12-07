@@ -265,6 +265,7 @@ function providerOf(subscription: Subscription, now: number): Provider {
     usedPercent: effectiveUsagePercent(subscription.quotaWindows, now),
     efforts: efforts.length > 0 ? efforts : STANDARD_EFFORTS,
     fast: subscription.options.some((option) => /fast|speed/i.test(option.id)),
+    steer: subscription.capabilities.steer,
   };
 }
 

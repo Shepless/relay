@@ -31,6 +31,8 @@ export interface Provider {
   readonly efforts: readonly AcpOptionValue[];
   /** Its tool advertises a fast mode (a speed option), so a workflow slot may ask for `fast`. */
   readonly fast?: boolean;
+  /** Its tool advertises steering (`AcpCapabilities.steer`): a steer joins the running reply rather than interrupting it. */
+  readonly steer?: boolean;
 }
 
 interface ModelPickerProps {

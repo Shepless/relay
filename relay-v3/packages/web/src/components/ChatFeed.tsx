@@ -1,5 +1,5 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
-import { ArrowDown, Loader2, Pencil, RotateCcw, Sparkles } from 'lucide-react';
+import { ArrowDown, Loader2, Pencil, RotateCcw, Sparkles, Zap } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -313,6 +313,7 @@ const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers,
           fileUrl={context.actions.fileUrl}
           onOpenAttachment={context.openAttachment}
           edited={edited}
+          steered={prompt.steered === true}
           highlighted={highlight === prompt.id}
           onEdit={offers?.edit ?? null}
         />
@@ -393,17 +394,24 @@ interface PromptProps {
   readonly onOpenAttachment: (path: string) => void;
   /** Replaced by an edited message: kept, muted and marked. */
   readonly edited: boolean;
+  /** Sent as a steer, or promoted with Steer now: marked quietly under the bubble. */
+  readonly steered: boolean;
   readonly highlighted: boolean;
   readonly onEdit: (() => void) | null;
 }
 
 /** The owner's message: right-aligned, with the files it carried, and Edit while it is the newest. */
-function Prompt({ text, attachments, fileUrl, onOpenAttachment, edited, highlighted, onEdit }: PromptProps) {
+function Prompt({ text, attachments, fileUrl, onOpenAttachment, edited, steered, highlighted, onEdit }: PromptProps) {
   return (
     <div className={cn('flex min-w-0 flex-col items-end gap-1.5', edited && 'opacity-75')}>
       <div className={cn('max-w-[85%] min-w-0 rounded-2xl rounded-br-md bg-secondary px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap', WRAP, highlighted && HIGHLIGHT)}>{text}</div>
       {attachments.length > 0 && <SentAttachments paths={attachments} fileUrl={fileUrl} onOpen={onOpenAttachment} className="max-w-[85%] justify-end" />}
       {edited && <Badge variant="secondary">Edited</Badge>}
+      {steered && (
+        <span className="flex items-center gap-1 px-1 text-xs text-muted-foreground">
+          <Zap className="size-3" /> steered
+        </span>
+      )}
       {onEdit !== null && <QuietAction label="Edit" icon={<Pencil />} onClick={onEdit} />}
     </div>
   );

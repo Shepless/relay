@@ -34,6 +34,10 @@ interface ComposerProps {
   /** The owner's last message, being edited: its text is put in the box once, and a banner offers Cancel. */
   readonly editing?: EditingMessage | null;
   readonly onCancelEdit?: () => void;
+  /** The chosen model's subscription, as the owner knows it; undefined until the subscriptions are read. */
+  readonly provider?: string;
+  /** Its tool advertises steering: Steer joins the running reply rather than interrupting it. */
+  readonly canSteer?: boolean;
 }
 
 /** The owner's last message put back in the box to be sent edited; a new object for each Edit. */
@@ -47,7 +51,7 @@ export interface EditingMessage {
  * The message box pinned under the feed: Enter sends (queues, while Lead replies), Shift + Enter adds a line; files
  * picked or dropped on it upload as chips.
  */
-export function Composer({ running, onSend, onStop, upload, picker, queued, meter, chat, savedDraft, onDraft, history, editing = null, onCancelEdit }: ComposerProps) {
+export function Composer({ running, onSend, onStop, upload, picker, queued, meter, chat, savedDraft, onDraft, history, editing = null, onCancelEdit, provider, canSteer = false }: ComposerProps) {
   const [text, setText] = useState('');
   const attachments = useAttachments(upload);
   const recall = useRecall(history, text, setText);
@@ -146,11 +150,25 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
             )}
           </div>
         </div>
-        <p className="hidden px-1 text-xs text-muted-foreground sm:block">
-          {running ? 'Enter to queue · Steer to interrupt Lead now · Shift + Enter for a new line' : 'Enter to send · Shift + Enter for a new line'}
-        </p>
+        <ComposerHint running={running} provider={provider} canSteer={canSteer} />
       </div>
     </div>
+  );
+}
+
+/**
+ * Under the box: the keys, and while Lead replies what Steer does to the chat's subscription, as its tool advertised
+ * (shown at every width, the keys only on wider screens).
+ */
+function ComposerHint({ running, provider = 'Lead', canSteer }: { readonly running: boolean; readonly provider: string | undefined; readonly canSteer: boolean }) {
+  if (!running) return <p className="hidden px-1 text-xs text-muted-foreground sm:block">Enter to send · Shift + Enter for a new line</p>;
+  return (
+    <p className="flex items-center gap-1 px-1 text-xs text-muted-foreground">
+      <span className="hidden sm:inline">Enter to queue ·</span>
+      <Zap className="size-3 shrink-0" />
+      <span>{`${canSteer ? 'Steers' : 'Interrupts'} ${provider}`}</span>
+      <span className="hidden sm:inline">· Shift + Enter for a new line</span>
+    </p>
   );
 }
 

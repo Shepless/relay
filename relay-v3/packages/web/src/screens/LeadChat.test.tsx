@@ -314,6 +314,28 @@ const signedIn = (id: string, label: string, models: object[], extra: object = {
 });
 const sendSubscriptions = (screen: ReturnType<typeof renderLeadChat>, subscriptions: object[], rev = 1) =>
   screen.say({ type: 'view.patch', subId: screen.subOf('subscriptions'), rev, view: { name: 'subscriptions', value: { subscriptions } } });
+const composerHint = () => document.body.textContent ?? '';
+
+test("while Lead replies the composer says whether Steer steers or interrupts the chat's subscription, from its advertised capability, and a steered message is marked in the feed", async () => {
+  const screen = renderLeadChat();
+  await openChat(screen);
+  sendSubscriptions(screen, [signedIn('claude', 'Claude Max', [model('opus')], { capabilities: { ...EMPTY_CAPABILITIES, steer: true } })]);
+  expect(composerHint()).not.toContain('Steers'); // only while a turn runs
+  screen.chats('running', 2);
+  expect(composerHint()).toContain('Steers Claude Max');
+  sendSubscriptions(screen, [signedIn('claude', 'Claude Max', [model('opus')])], 2);
+  expect(composerHint()).toContain('Interrupts Claude Max');
+  expect(composerHint()).not.toContain('Steers');
+
+  const steered = (id: number, text: string) => ({ ...item(id, 'user_message', text), turnId: id, steered: true });
+  screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 3, stream: { name: 'chat', chunk: { items: [steered(3, 'Use the docs')], turns: [], more: false } } });
+  screen.flush();
+  const bubble = (text: string) => Array.from(document.querySelectorAll('article')).find((article) => article.textContent?.includes(text))?.textContent ?? '';
+  expect(bubble('Use the docs')).toContain('steered');
+  expect(bubble('Plan it')).not.toContain('steered');
+  act(() => screen.root.unmount());
+});
+
 const probesSent = (screen: ReturnType<typeof renderLeadChat>) => screen.sent.filter((message) => message.call?.name === 'global.subscriptions.probe');
 const logoIn = (element: Element) => element.querySelector('[data-provider-logo]')?.getAttribute('data-provider-logo');
 const efforts = () => Array.from(document.querySelectorAll('[role="radio"]')).map((radio) => radio.textContent);

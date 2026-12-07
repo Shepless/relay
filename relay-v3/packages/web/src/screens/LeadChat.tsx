@@ -8,7 +8,7 @@ import { Composer, QueuedBar, useDraftSaver, useSentHistory, type EditingMessage
 import { ContextMeter, latestContext } from '../components/ContextMeter';
 import { DEFAULT_ROUTE, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders } from '../components/lead-chat-state';
 import { LeadRail, useLeadRail } from '../components/LeadRail';
-import { ModelPicker, type LeadRoute } from '../components/ModelPicker';
+import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
 import { useTransport } from '../transport/react';
 import { useStore } from '../transport/store';
 import { uploadFile } from '../transport/uploads';
@@ -118,6 +118,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
           history={history.messages}
           editing={editing.shown}
           onCancelEdit={editing.cancel}
+          {...steeringOf(providers, picked.route.runner)}
         />
       </div>
       <LeadRail
@@ -138,6 +139,12 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
  * What the composer keeps of the open chat: its draft, saved as the owner types and given back once read; the messages they sent, for Up and
  * Down; its context use, from the latest turn that reported one (else as the chat was read); and Compact on it.
  */
+/** Whose tool a steer goes to (the chat's own route's), and whether it joins the reply rather than interrupting it. */
+function steeringOf(providers: readonly Provider[], runner: string): { readonly provider?: string; readonly canSteer: boolean } {
+  const active = providers.find((provider) => provider.runner === runner);
+  return active === undefined ? { canSteer: false } : { provider: active.label, canSteer: active.steer === true };
+}
+
 function useComposerChat(
   socket: RelaySocket,
   projectId: string,
