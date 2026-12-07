@@ -71,7 +71,7 @@ function render(items: readonly ChatItem[], actions: ChatActions = fakeActions()
   act(() =>
     root.render(
       <SlideOverProvider>
-        <ChatFeed items={items} running={false} openNeeds={new Set(['send-key'])} actions={actions} />
+        <ChatFeed items={items} turns={new Map()} running={false} openNeeds={new Set(['send-key'])} actions={actions} />
       </SlideOverProvider>,
     ),
   );

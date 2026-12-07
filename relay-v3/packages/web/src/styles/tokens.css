@@ -15,6 +15,10 @@
   /* Every slide-over and modal opens and closes this fast, linearly (the `overlay-motion` utility below). */
   --overlay-open: 200ms;
   --overlay-close: 150ms;
+  /* Each built-in provider's brand colour, the same on every tint: drawn by its logo and its name beside a model switch. */
+  --provider-claude: #d97757;
+  --provider-agy: #4c8df6;
+  --provider-codex: #10a37f;
 }
 
 /* Reduced motion: overlays appear and go at once, with no slide or fade. */
@@ -186,6 +190,9 @@
   --color-warning: var(--warning);
   --color-success: var(--success);
   --color-info: var(--info);
+  --color-provider-claude: var(--provider-claude);
+  --color-provider-agy: var(--provider-agy);
+  --color-provider-codex: var(--provider-codex);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);

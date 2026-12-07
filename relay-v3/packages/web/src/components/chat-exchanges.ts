@@ -4,11 +4,15 @@ import type { RpcOutput } from '@relay-v3/contract';
 export type ChatItem = NonNullable<RpcOutput<'chat.transcript'>['items']>[number];
 /** Text the `chat` stream adds to a message or reasoning item it already sent. */
 type TextAppend = NonNullable<RpcOutput<'chat.transcript'>['appends']>[number];
+/** One turn's model, effort, state and telemetry, sent once per turn beside its items. */
+export type TurnMeta = NonNullable<RpcOutput<'chat.transcript'>['turnMeta']>[number];
 type Of<K extends ChatItem['kind']> = Extract<ChatItem, { kind: K }>;
 
 export type WorkItem = Of<'reasoning'> | Of<'tool_call'> | Of<'edits'>;
 export type QuestionItem = Of<'question'>;
-export type ActivityItem = Of<'notice'> | Of<'user_message'> | Of<'model_switch'>;
+export type ActivityItem = Of<'notice'> | Of<'user_message'>;
+/** A switch to another AI tool or model, or a compaction. */
+export type ModelSwitchItem = Of<'model_switch'>;
 
 /** What one exchange shows below its prompt, in the order it happened. */
 export type ExchangeEntry =
@@ -17,6 +21,8 @@ export type ExchangeEntry =
   | { readonly type: 'answer'; readonly key: number; readonly item: Of<'assistant_message'> }
   /** A quiet divider: a notice, or a message Relay itself sent into the chat. */
   | { readonly type: 'activity'; readonly key: number; readonly item: ActivityItem }
+  /** The chat moved to another AI tool or model, or was compacted: a timeline divider in place. */
+  | { readonly type: 'switch'; readonly key: number; readonly item: ModelSwitchItem }
   /** Questions asked together, answered in one wizard. */
   | { readonly type: 'questions'; readonly key: number; readonly items: readonly QuestionItem[] };
 
@@ -29,6 +35,8 @@ export interface Exchange {
   readonly items: readonly ChatItem[];
   /** Some item in it is still being written (the engine marks every item of a running turn). */
   readonly streaming: boolean;
+  /** The turn Lead's reply ran on (its last answer's), whose `turnMeta` its footer shows; null before any reply. */
+  readonly turnId: number | null;
 }
 
 /** What one `chat` stream delta changes of the items shown: items new or revised whole, and text streaming in. */
@@ -73,13 +81,14 @@ const isWork = (item: ChatItem): item is WorkItem => item.kind === 'reasoning' |
 
 type Entry<T extends ExchangeEntry['type']> = Extract<ExchangeEntry, { type: T }>;
 /** An entry while it is built: a run's items are pushed in place, so a long run costs its length, not its square. */
-type Building = Entry<'answer'> | Entry<'activity'> | (Entry<'work'> & { readonly items: WorkItem[] }) | (Entry<'questions'> & { readonly items: QuestionItem[] });
+type Building = Entry<'answer'> | Entry<'activity'> | Entry<'switch'> | (Entry<'work'> & { readonly items: WorkItem[] }) | (Entry<'questions'> & { readonly items: QuestionItem[] });
 interface Grouping {
   readonly key: number;
   readonly prompt: Of<'user_message'> | null;
   readonly entries: Building[];
   readonly items: ChatItem[];
   streaming: boolean;
+  turnId: number | null;
 }
 
 /**
@@ -92,22 +101,23 @@ export function groupExchanges(items: readonly ChatItem[], previous: readonly Ex
   let current: Grouping | null = null;
   for (const item of items) {
     if (item.kind === 'user_message' && item.source === 'owner') {
-      current = { key: item.id, prompt: item, entries: [], items: [item], streaming: item.streaming };
+      current = { key: item.id, prompt: item, entries: [], items: [item], streaming: item.streaming, turnId: null };
       groups.push(current);
       continue;
     }
     if (current === null) {
-      current = { key: item.id, prompt: null, entries: [], items: [], streaming: false };
+      current = { key: item.id, prompt: null, entries: [], items: [], streaming: false, turnId: null };
       groups.push(current);
     }
     current.items.push(item);
     current.streaming ||= item.streaming;
+    if (item.kind === 'assistant_message') current.turnId = item.turnId ?? current.turnId;
     append(current.entries, item);
   }
   return groups.map((group, index) => {
     const before = previous[index];
     if (before !== undefined && before.key === group.key && sameItems(before.items, group.items)) return before;
-    return { key: group.key, prompt: group.prompt, entries: group.entries, items: group.items, streaming: group.streaming };
+    return { key: group.key, prompt: group.prompt, entries: group.entries, items: group.items, streaming: group.streaming, turnId: group.turnId };
   });
 }
 
@@ -123,6 +133,8 @@ function append(entries: Building[], item: Exclude<ChatItem, Of<'user_message'> 
     else entries.push({ type: 'questions', key: item.id, items: [item] });
   } else if (item.kind === 'assistant_message') {
     entries.push({ type: 'answer', key: item.id, item });
+  } else if (item.kind === 'model_switch') {
+    entries.push({ type: 'switch', key: item.id, item });
   } else {
     entries.push({ type: 'activity', key: item.id, item });
   }
@@ -178,7 +190,6 @@ export function workSummary(items: readonly WorkItem[]): string {
 
 /** An activity's one-line summary, and the rest of it when it says more than that line. */
 export function activityOf(item: ActivityItem): { readonly summary: string; readonly details: string | null } {
-  if (item.kind === 'model_switch') return { summary: `Switched to ${item.toModel ?? item.toRunner}`, details: item.reason };
   const summary = firstLine(item.text) || (item.kind === 'notice' ? (item.noticeKind ?? 'Notice') : 'Relay');
   const full = item.text.trim();
   return { summary, details: full !== summary ? full : null };

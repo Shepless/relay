@@ -86,7 +86,7 @@ test('a finished reply’s prose file references are checked in one batched call
     tool,
     answer(3, 'Also `.github/workflows/ci.yml`, `./../x.ts` and again `src/app.ts`.'),
   ];
-  await draw(<ChatFeed items={items} running={false} openNeeds={null} actions={actions(filesExist)} />);
+  await draw(<ChatFeed turns={new Map()} items={items} running={false} openNeeds={null} actions={actions(filesExist)} />);
   await settle();
   expect(filesExist).toHaveBeenCalledTimes(1);
   expect(filesExist).toHaveBeenCalledWith(['.github/workflows/ci.yml', 'src/app.ts', 'src/gone.ts']);
@@ -102,7 +102,7 @@ test('a finished reply’s prose file references are checked in one batched call
 
 test('a finished Lead reply has Copy, which copies its whole Markdown verbatim', async () => {
   const markdown = '## Plan\n\nRun `npm test` **first**.\n\n```ts\nconst a = 1;\n```';
-  await draw(<ChatFeed items={[answer(1, markdown)]} running={false} openNeeds={null} actions={actions(() => Promise.resolve([]))} />);
+  await draw(<ChatFeed turns={new Map()} items={[answer(1, markdown)]} running={false} openNeeds={null} actions={actions(() => Promise.resolve([]))} />);
   await click(button('Copy reply'));
   expect(writeText).toHaveBeenCalledWith(markdown);
 });

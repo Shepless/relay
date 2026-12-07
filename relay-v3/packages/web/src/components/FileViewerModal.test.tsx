@@ -79,7 +79,7 @@ const actions: ChatActions = {
 
 test('a file Lead shows is an inline card (name, type, size, Open) that opens the full-screen viewer with Copy path, Download and Open raw', async () => {
   const root = mount();
-  act(() => root.render(<ChatFeed items={[notice('docs/notes.md')]} running={false} openNeeds={null} actions={actions} />));
+  act(() => root.render(<ChatFeed turns={new Map()} items={[notice('docs/notes.md')]} running={false} openNeeds={null} actions={actions} />));
   await settle();
   const card = document.querySelector<HTMLElement>('[data-slot="card"]') ?? document.body;
   expect(card.textContent).toContain('notes.md');

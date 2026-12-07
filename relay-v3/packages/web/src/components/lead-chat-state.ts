@@ -2,7 +2,7 @@ import { effectiveUsagePercent, isValidRunnerId, type RpcOutput, type SessionId,
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
-import { mergeItems, type ChatItem } from './chat-exchanges';
+import { mergeItems, type ChatItem, type TurnMeta } from './chat-exchanges';
 import { STANDARD_EFFORTS, type LeadRoute, type Provider } from './ModelPicker';
 
 /** An owner message waiting while Lead replies, out of the feed until it is taken. */
@@ -12,17 +12,19 @@ interface ChatStream {
   readonly items: readonly ChatItem[];
   /** The chat's whole queue as the stream last carried it: steers first, then the rest oldest first. */
   readonly queued: readonly QueuedMessage[];
+  /** Each turn's model, effort and telemetry, by turn id, as the stream last carried it: what that turn actually ran on. */
+  readonly turns: ReadonlyMap<number, TurnMeta>;
   /** The catch-up items have all arrived, so an empty chat is empty, not loading. */
   readonly caughtUp: boolean;
   /** Why the stream ended (the server ended it), until `retry`. */
   readonly ended: string | null;
 }
 
-const START: ChatStream = { items: [], queued: [], caughtUp: false, ended: null };
+const START: ChatStream = { items: [], queued: [], turns: new Map(), caughtUp: false, ended: null };
 
 /** How many chats' items are kept after their screen closes. */
 const CACHED_CHATS = 8;
-type Kept = Pick<ChatStream, 'items' | 'queued'>;
+type Kept = Pick<ChatStream, 'items' | 'queued' | 'turns'>;
 /**
  * The last caught-up items of the chats each connection read lately, newest last, so a chat opened again shows at once
  * where it was while its stream catches up behind it (catch-up items replace the kept ones by id, so nothing doubles).
@@ -34,26 +36,39 @@ function cached(socket: RelaySocket, chat: string): ChatStream {
   return kept === undefined ? START : { ...START, ...kept, caughtUp: true };
 }
 
-function remember(socket: RelaySocket, chat: string, { items, queued }: ChatStream): void {
+function remember(socket: RelaySocket, chat: string, { items, queued, turns }: ChatStream): void {
   let cache = caches.get(socket);
   if (cache === undefined) caches.set(socket, (cache = new Map()));
   cache.delete(chat);
-  cache.set(chat, { items, queued });
+  cache.set(chat, { items, queued, turns });
   if (cache.size > CACHED_CHATS) cache.delete(cache.keys().next().value as string);
 }
 
 type ChatDelta = Extract<StreamDelta['stream'], { name: 'chat' }>['chunk'];
 
+/** The turns shown with each delta's `turnMeta` laid over them, by turn id; unchanged (the same map) when none carries any. */
+function mergeTurns(shown: ReadonlyMap<number, TurnMeta>, deltas: readonly ChatDelta[]): ReadonlyMap<number, TurnMeta> {
+  if (deltas.every((delta) => !delta.turnMeta?.length)) return shown;
+  const merged = new Map(shown);
+  for (const delta of deltas) for (const meta of delta.turnMeta ?? []) merged.set(meta.turnId, meta);
+  return merged;
+}
+
 /**
  * Where a kept chat's stream resumes: past its furthest item, but just before the earliest one that may still change
- * (being written, a question still open, a tool call still running), since the server resends only items past `after`.
+ * (being written, a question still open, a tool call still running, a model switch whose context is not handed over
+ * yet), since the server resends only items past `after`.
  * Nothing kept, or the very first item still changing, reads the whole chat.
  */
 function resumeAfter(items: readonly ChatItem[]): number | undefined {
   let after = items.at(-1)?.ordinal;
   if (after === undefined) return undefined;
   for (const item of items) {
-    const changing = item.streaming || (item.kind === 'question' && item.state === 'open') || (item.kind === 'tool_call' && item.state === 'running');
+    const changing =
+      item.streaming ||
+      (item.kind === 'question' && item.state === 'open') ||
+      (item.kind === 'tool_call' && item.state === 'running') ||
+      (item.kind === 'model_switch' && item.status === 'pending');
     if (changing) after = Math.min(after, item.ordinal - 1);
   }
   return after < 0 ? undefined : after;
@@ -61,7 +76,7 @@ function resumeAfter(items: readonly ChatItem[]): number | undefined {
 
 /**
  * One chat's structured items from its scoped `chat` stream, once a frame: catch-up first, then each item as it is
- * written or revised (text streaming in added as it comes), and its queue whenever a chunk carries it. They are kept with the chat they belong to, so a newly opened chat never shows the last one's.
+ * written or revised (text streaming in added as it comes), each turn's `turnMeta` as it changes, and its queue whenever a chunk carries it. They are kept with the chat they belong to, so a newly opened chat never shows the last one's.
  * A chat read before starts from its kept items, already caught up.
  */
 export function useChatItems(socket: RelaySocket, projectId: string, sessionId: SessionId | null): ChatStream & { readonly retry: () => void } {
@@ -77,7 +92,7 @@ export function useChatItems(socket: RelaySocket, projectId: string, sessionId: 
     const show = (deltas: readonly ChatDelta[], caughtUp: boolean, ended?: string) => {
       // each chunk that carries the queue carries all of it, so the last one is the queue as it now is
       const queued = deltas.findLast((delta) => delta.queued !== undefined)?.queued;
-      update((now) => ({ ...now, items: mergeItems(now.items, deltas), queued: queued ?? now.queued, caughtUp: now.caughtUp || caughtUp, ended: ended ?? now.ended }));
+      update((now) => ({ ...now, items: mergeItems(now.items, deltas), turns: mergeTurns(now.turns, deltas), queued: queued ?? now.queued, caughtUp: now.caughtUp || caughtUp, ended: ended ?? now.ended }));
     };
     // Catch-up pages are held until the last one arrives and shown in one render, never as a half-read chat.
     let held: ChatDelta[] | null = [];

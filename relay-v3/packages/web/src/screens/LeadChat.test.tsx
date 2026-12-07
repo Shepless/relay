@@ -31,7 +31,7 @@ type Sent = {
 
 /**
  * The Lead Chat on a socket over a fake wire: `sent` is what it sent, `say` answers as the server, `flush` runs the
- * batched stream frame, `lose` drops the wire and `reopen` opens the next one.
+ * batched stream frame, `lose` drops the wire and `reopen` opens the next one; `mount` draws the screen again on it.
  */
 function renderLeadChat() {
   const sent: Sent[] = [];
@@ -43,18 +43,23 @@ function renderLeadChat() {
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Sent), close: () => undefined }), { frames, timer });
   act(() => events?.opened());
   const say = (message: object) => act(() => events?.message(JSON.stringify(message)));
-  const root = createRoot(document.body.appendChild(document.createElement('div')));
-  act(() =>
-    root.render(
-      <TransportProvider socket={socket}>
-        <TooltipProvider>
-          <SlideOverProvider>
-            <LeadChat projectId="p-a" />
-          </SlideOverProvider>
-        </TooltipProvider>
-      </TransportProvider>,
-    ),
-  );
+  /** Draws the screen on the same socket, so a screen opened again starts from what the socket kept. */
+  const mount = () => {
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    act(() =>
+      root.render(
+        <TransportProvider socket={socket}>
+          <TooltipProvider>
+            <SlideOverProvider>
+              <LeadChat projectId="p-a" />
+            </SlideOverProvider>
+          </TooltipProvider>
+        </TransportProvider>,
+      ),
+    );
+    return root;
+  };
+  const root = mount();
   const subOf = (name: string) => sent.find((message) => message.view?.name === name || (message.type === 'stream.sub' && name === 'chat'))?.subId;
   const callOf = (name: string) => sent.findLast((message) => message.call?.name === name);
   const answerCall = async (call: Sent | undefined, output: object) =>
@@ -65,7 +70,7 @@ function renderLeadChat() {
   const flush = () => act(() => frame?.());
   const lose = () => act(() => events?.closed());
   const reopen = () => act(() => (retry?.(), events?.opened()));
-  return { root, sent, say, subOf, callOf, answer, answerCall, chats, flush, lose, reopen };
+  return { root, mount, sent, say, subOf, callOf, answer, answerCall, chats, flush, lose, reopen };
 }
 
 const item = (id: number, kind: 'user_message' | 'assistant_message', text: string) => ({
@@ -418,4 +423,56 @@ test('at phone width the Lead rail reads nothing until opened, then slides over,
   act(() => textButton('Composer').click());
   expect(screen.callOf('roadmap.item')?.call?.input).toEqual({ target: 'slice', sliceId: SLICE });
   act(() => screen.root.unmount());
+});
+
+test("live: a reply's footer shows its streamed turnMeta, unchanged by a later model pick, and a switch pending when the chat was left resumes to switched", async () => {
+  const screen = renderLeadChat();
+  const latest = (match: (message: Sent) => boolean) => screen.sent.findLast(match);
+  /** The open chat's catch-up, its items and the `turnMeta` of the turns they ran on, drawn on the next frame. */
+  const chunk = (seq: number, items: object[], turnMeta: object[] = []) => {
+    const subId = latest((message) => message.type === 'stream.sub')?.subId;
+    screen.say({ type: 'stream.delta', subId, seq, stream: { name: 'chat', chunk: { items, turns: [], more: false, turnMeta } } });
+    screen.flush();
+  };
+  const open = async (rev: number) => {
+    const subId = latest((message) => message.view?.name === 'chats')?.subId;
+    screen.say({ type: 'view.patch', subId, rev, view: { name: 'chats', value: { chats: [summary('idle')], folders: [], more: false } } });
+    await screen.answer('chat.item', { chat: summary('idle'), options: { runner: 'claude', model: 'opus', effort: 'medium' } });
+  };
+  const moved = (status: string) => ({
+    kind: 'model_switch', id: 3, ordinal: 3, turnId: null, at: 0, streaming: false,
+    fromRunner: 'claude', fromModel: 'opus', toRunner: 'codex', toModel: 'gpt-5.5', reason: 'you_chose', status,
+  });
+  const ran = {
+    turnId: 1, runner: 'claude', model: 'opus', effort: 'medium', state: 'done', startedAt: 0, endedAt: 0, activeMs: 4_000, waitMs: 0,
+    inputTokens: 900, outputTokens: 120, cacheReadTokens: 100, cacheWriteTokens: 0, thoughtTokens: 0, contextUsed: null, contextSize: null,
+    telemetryQuality: 'full', replacedKind: null, supersedesTurnId: null,
+  };
+  const footer = () => document.querySelector('[data-reply-footer]')?.textContent;
+  const divider = () => document.querySelector('[data-model-switch]')?.textContent;
+  const shown = 'opus · medium· 4.0s· 900 in / 120 out· 10% cache';
+
+  await open(1);
+  chunk(1, [item(1, 'user_message', 'Plan it'), item(2, 'assistant_message', 'Planned.'), moved('pending')], [ran]);
+  expect(footer()).toBe(shown);
+  expect(divider()).toContain('Context handoff pending');
+
+  // the owner picks another model: the picker changes, the reply's footer still says what that turn ran on
+  sendSubscriptions(screen, [signedIn('codex', 'ChatGPT Pro', [model('gpt-5.5', 'GPT-5.5')])]);
+  openPicker();
+  act(() => menuItem('GPT-5.5').click());
+  closeMenu();
+  expect(button('Model and effort').textContent).toContain('GPT-5.5');
+  expect(footer()).toBe(shown);
+
+  // left while the switch was pending and opened again: the stream resumes just before it, so its update arrives
+  act(() => screen.root.unmount());
+  const again = screen.mount();
+  await open(2);
+  expect(divider()).toContain('Context handoff pending');
+  expect(latest((message) => message.type === 'stream.sub')?.stream?.after).toBe(2);
+  chunk(1, [moved('switched')]);
+  expect(divider()).toContain('Switched to gpt-5.5');
+  expect(footer()).toBe(shown);
+  act(() => again.unmount());
 });

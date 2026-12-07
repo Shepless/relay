@@ -91,7 +91,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         {!ready || stream.items.length === 0 ? (
           <EmptyState loading={!thread.known || (opened !== null && !ready)} />
         ) : (
-          <ChatFeed key={opened} items={stream.items} running={running} openNeeds={needs.ids} actions={actions} />
+          <ChatFeed key={opened} items={stream.items} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} />
         )}
         <ChatAlert message={error ?? stream.ended} onReconnect={stream.ended === null ? null : stream.retry} />
         <Composer

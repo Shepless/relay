@@ -5,7 +5,7 @@ import { Button } from '../ui/button';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
 import { ApprovalCard, type WizardQuestion } from './ApprovalCard';
 import type { Upload } from './attachments';
-import { groupExchanges, type ActivityItem, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem } from './chat-exchanges';
+import { groupExchanges, type ActivityItem, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem, type TurnMeta } from './chat-exchanges';
 import type { ChatCard, ModelRoute } from './chat-text';
 import { ChatMarkdown, replyFilePaths, type FileLinks } from './ChatMarkdown';
 import { ActivityDivider, WorkGroup } from './ChatWork';
@@ -13,6 +13,8 @@ import { CopyButton } from './CodeBlock';
 import { FileCard, useFileMeta } from './FileCard';
 import { FileViewerModal } from './FileViewerModal';
 import { HandoffCard, ReleaseCard, ReplanCard } from './InlineCard';
+import { ModelSwitchDivider } from './ModelSwitchDivider';
+import { ReplyFooter } from './ReplyFooter';
 import { SliceCard } from './SliceCard';
 
 /** What the feed's cards do, given by the screen that knows the chat and the project. */
@@ -30,6 +32,8 @@ export interface ChatActions {
 
 interface ChatFeedProps {
   readonly items: readonly ChatItem[];
+  /** Each turn's `turnMeta` by turn id: a reply's footer shows the turn it ran on, never the route picked now. */
+  readonly turns: ReadonlyMap<number, TurnMeta>;
   /** Lead is replying: the newest exchange shows it even before its first item arrives. */
   readonly running: boolean;
   /** The decisions the server still treats as open (the `needs` view); null until read. Any other decision card is answered. */
@@ -65,7 +69,7 @@ interface OpenedFile {
  * The chat as one row per exchange, virtualized: a 10,000-item thread draws only the exchanges in view, and follows the
  * end. Scrolled up, a "Scroll to latest" button floats above the composer, marked once anything new arrives.
  */
-export function ChatFeed({ items, running, openNeeds, actions }: ChatFeedProps) {
+export function ChatFeed({ items, turns, running, openNeeds, actions }: ChatFeedProps) {
   const [resolved, setResolved] = useState<Resolved>({});
   const onResolve = useCallback((key: string, choice: string) => setResolved((all) => ({ ...all, [key]: choice })), []);
   const grouped = useRef<readonly Exchange[]>([]);
@@ -95,7 +99,12 @@ export function ChatFeed({ items, running, openNeeds, actions }: ChatFeedProps) 
         getKey={(exchange) => exchange.key}
         renderItem={(exchange) => (
           <div className="mx-auto w-full max-w-3xl px-4 py-4 md:px-6">
-            <ExchangeView exchange={exchange} live={exchange.streaming || (running && exchange.key === lastKey)} context={context} />
+            <ExchangeView
+              exchange={exchange}
+              meta={exchange.turnId === null ? undefined : turns.get(exchange.turnId)}
+              live={exchange.streaming || (running && exchange.key === lastKey)}
+              context={context}
+            />
           </div>
         )}
       />
@@ -155,12 +164,26 @@ function ScrollToLatest({ unread, onClick }: { readonly unread: boolean; readonl
   );
 }
 
-const ExchangeView = memo(function ExchangeView({ exchange, live, context }: { readonly exchange: Exchange; readonly live: boolean; readonly context: FeedContext }) {
-  const replied = exchange.entries.length > 0 || live;
+interface ExchangeViewProps {
+  readonly exchange: Exchange;
+  /** The `turnMeta` of the turn its reply ran on, when the stream has carried it. */
+  readonly meta: TurnMeta | undefined;
+  readonly live: boolean;
+  readonly context: FeedContext;
+}
+
+const ExchangeView = memo(function ExchangeView({ exchange, meta, live, context }: ExchangeViewProps) {
   // Once a reply is finished, the paths its answers name are checked in one batched call (none while its text changes)
   const paths = useMemo(() => (live ? [] : replyFilePaths(exchange.entries.flatMap((entry) => (entry.type === 'answer' ? [entry.item.text] : [])))), [live, exchange.entries]);
   const { checkFiles } = context;
   useEffect(() => checkFiles(paths), [checkFiles, paths]);
+  // a switch after the reply (the chat moving on once it is done) is drawn below the reply's footer, where it happened
+  const replyEnd = exchange.entries.findLastIndex((entry) => entry.type !== 'switch') + 1;
+  // an exchange holding only a switch (a turn stopped before it replied) draws no empty Lead header above it
+  const replied = replyEnd > 0 || live;
+  const entryView = (entry: ExchangeEntry, index: number) => (
+    <Entry key={`${entry.type}:${entry.key}`} entry={entry} live={live && index === exchange.entries.length - 1} context={context} />
+  );
   return (
     <article className="flex flex-col gap-4">
       {exchange.prompt !== null && <Prompt text={exchange.prompt.text} attachments={exchange.prompt.attachments} />}
@@ -173,12 +196,12 @@ const ExchangeView = memo(function ExchangeView({ exchange, live, context }: { r
             <span className="font-medium text-foreground">Lead</span>
             {live && <Loader2 aria-label="Replying" className="size-3 animate-spin" />}
           </div>
-          {exchange.entries.map((entry, index) => (
-            <Entry key={`${entry.type}:${entry.key}`} entry={entry} live={live && index === exchange.entries.length - 1} context={context} />
-          ))}
+          {exchange.entries.slice(0, replyEnd).map(entryView)}
           {!live && <CopyReply entries={exchange.entries} />}
+          {!live && <ReplyFooter meta={meta} />}
         </div>
       )}
+      {exchange.entries.slice(replyEnd).map((entry, index) => entryView(entry, replyEnd + index))}
     </article>
   );
 });
@@ -217,6 +240,8 @@ function Entry({ entry, live, context }: { readonly entry: ExchangeEntry; readon
   switch (entry.type) {
     case 'work':
       return <WorkGroup items={entry.items} live={live} />;
+    case 'switch':
+      return <ModelSwitchDivider item={entry.item} />;
     case 'activity':
       return isShownFile(entry.item) ? <FileCard shown={entry.item.text} fileUrl={context.actions.fileUrl} /> : <ActivityDivider item={entry.item} />;
     case 'questions':
