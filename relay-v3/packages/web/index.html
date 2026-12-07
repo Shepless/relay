@@ -4,6 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Relay</title>
+    <script>
+      // This device's last theme goes on <html> before the first paint (src/styles/theme.ts validates it later).
+      try {
+        const theme = JSON.parse(localStorage.getItem('relay.theme') ?? '{}');
+        if (typeof theme?.tint === 'string') document.documentElement.dataset.tint = theme.tint;
+        if (typeof theme?.highlight === 'string') document.documentElement.dataset.highlight = theme.highlight;
+      } catch {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

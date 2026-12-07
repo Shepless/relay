@@ -1,0 +1,74 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, expect, test } from 'vitest';
+import { Button } from '../ui/button';
+import { AppShell } from './AppShell';
+import { SlideOverProvider, useSlideOver } from './slide-over';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function OpensSlideOver() {
+  const slideOver = useSlideOver();
+  return <Button onClick={() => slideOver.open({ title: 'Slice detail', description: 'One slice', body: 'Its plan' })}>Details</Button>;
+}
+
+/** The shell on the Work page, with a page that opens the slide-over. */
+function renderShell() {
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  act(() =>
+    root.render(
+      <SlideOverProvider>
+        <AppShell route="work" projectSelector={<div>Project selector</div>}>
+          <OpensSlideOver />
+        </AppShell>
+      </SlideOverProvider>,
+    ),
+  );
+  return root;
+}
+
+/** The one element matching `selector` inside `within`; the test fails if there is none. */
+function find(selector: string, within: ParentNode = document): HTMLElement {
+  const element = within.querySelector<HTMLElement>(selector);
+  if (element === null) throw new Error(`nothing matches ${selector}`);
+  return element;
+}
+
+function byText(text: string): HTMLElement {
+  const match = Array.from(document.querySelectorAll<HTMLElement>('button, a')).find((element) => element.textContent?.trim() === text);
+  if (match === undefined) throw new Error(`nothing reads ${text}`);
+  return match;
+}
+
+const links = (within: ParentNode): HTMLAnchorElement[] => Array.from(within.querySelectorAll('a'));
+const labels = (nav: HTMLElement) => links(nav).map((link) => link.textContent);
+const click = (element: HTMLElement) => act(() => element.click());
+
+afterEach(() => {
+  document.body.innerHTML = '';
+});
+
+test('the shell has one left sidebar with the project and system nav, a drawer behind the menu button, and a contextual slide-over instead of a right panel', () => {
+  const root = renderShell();
+  const sidebar = find('aside[aria-label="Sidebar"]');
+  expect(document.querySelectorAll('aside')).toHaveLength(1);
+  expect(sidebar.textContent).toContain('Project selector');
+  expect(labels(find('nav[aria-label="Project"]', sidebar))).toEqual(['Lead', 'Work', 'Preview', 'Knowledge', 'Efficiency', 'Project settings']);
+  expect(labels(find('nav[aria-label="System"]', sidebar))).toEqual(['Workflows', 'Agents', 'Subscriptions', 'Health', 'System settings']);
+  expect(find('[aria-current="page"]', sidebar).textContent).toBe('Work');
+
+  click(find('button[aria-label="Open navigation"]'));
+  const lead = links(find('nav[aria-label="Project"]', find('[role="dialog"]'))).find((link) => link.textContent === 'Lead');
+  expect(lead?.getAttribute('href')).toBe('#/lead');
+  click(lead ?? find('[role="dialog"]'));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+  click(byText('Details'));
+  expect(find('[role="dialog"]').textContent).toContain('Slice detail');
+  expect(find('[role="dialog"]').textContent).toContain('Its plan');
+  click(byText('Close'));
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  act(() => root.unmount());
+});

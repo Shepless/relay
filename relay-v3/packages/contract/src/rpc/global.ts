@@ -10,6 +10,7 @@ const notify = optional(boolean());
  */
 const settings = object({
   theme: optional(oneOf(['original', 'graphite', 'midnight', 'carbon'])),
+  highlight: optional(oneOf(['tint', 'indigo', 'teal', 'amber', 'emerald', 'rose'])),
   notify,
   notifyEvents: optional(
     object({

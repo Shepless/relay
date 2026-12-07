@@ -36,7 +36,7 @@ test('the global store reads back what it writes in every table, finding single 
     store.pushSubscriptions.save({ endpoint: 'https://push/a', p256dh: 'k1', auth: 'a1' });
     store.pushSubscriptions.save({ endpoint: 'https://push/a', p256dh: 'k2', auth: 'a2' });
 
-    store.settings.set({ theme: 'carbon', notifyEvents: { failures: false }, leadDefault: { runner: 'codex', model: 'gpt-5', speed: 'fast' } });
+    store.settings.set({ theme: 'carbon', highlight: 'rose', notifyEvents: { failures: false }, leadDefault: { runner: 'codex', model: 'gpt-5', speed: 'fast' } });
     store.settings.set({ notify: false, spillWatermarkPercent: 60 }); // a field left out is kept
   });
 
@@ -70,7 +70,7 @@ test('the global store reads back what it writes in every table, finding single 
       ]);
       expect(store.pushSubscriptions.list()).toEqual([{ endpoint: 'https://push/a', p256dh: 'k2', auth: 'a2' }]);
       expect(store.settings.get()).toMatchObject({
-        theme: 'carbon', notify: false, notifyEvents: { failures: false, questions: true },
+        theme: 'carbon', highlight: 'rose', notify: false, notifyEvents: { failures: false, questions: true },
         leadDefault: { runner: 'codex', model: 'gpt-5', speed: 'fast' }, spillWatermarkPercent: 60,
       });
     },

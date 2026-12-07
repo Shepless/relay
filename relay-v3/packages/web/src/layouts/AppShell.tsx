@@ -1,0 +1,98 @@
+import { Menu } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { Button } from '../ui/button';
+import { cn } from '../ui/cn';
+import { Separator } from '../ui/separator';
+import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '../ui/sheet';
+import { hrefOf, PROJECT_NAV, SYSTEM_NAV, type RouteId } from './nav';
+
+interface AppShellProps {
+  readonly route: RouteId;
+  /** The Project Selector, given by the app so the shell stays free of data. */
+  readonly projectSelector: ReactNode;
+  readonly children: ReactNode;
+}
+
+/**
+ * Relay's frame: one left sidebar (on a phone, a drawer behind the menu button) and the page beside it. The page
+ * column never sets a width of its own, so at 390 px nothing scrolls sideways.
+ */
+export function AppShell({ route, projectSelector, children }: AppShellProps) {
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  return (
+    <div className="flex h-full min-w-0">
+      <aside aria-label="Sidebar" className="hidden w-64 shrink-0 border-r bg-sidebar text-sidebar-foreground md:flex">
+        <SidebarBody route={route} projectSelector={projectSelector} />
+      </aside>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-14 shrink-0 items-center gap-2 border-b px-3 md:hidden">
+          <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
+            <SheetTrigger asChild>
+              <Button variant="ghost" size="icon" aria-label="Open navigation">
+                <Menu />
+              </Button>
+            </SheetTrigger>
+            <SheetContent side="left" className="w-72 gap-0 bg-sidebar p-0 text-sidebar-foreground">
+              <SheetTitle className="sr-only">Navigation</SheetTitle>
+              <SheetDescription className="sr-only">Projects, their pages and Relay's system pages</SheetDescription>
+              <SidebarBody route={route} projectSelector={projectSelector} onNavigate={() => setDrawerOpen(false)} />
+            </SheetContent>
+          </Sheet>
+          <a href={hrefOf('home')} className="font-semibold">
+            Relay
+          </a>
+        </header>
+        <main className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto">{children}</main>
+      </div>
+    </div>
+  );
+}
+
+function SidebarBody({ route, projectSelector, onNavigate }: { readonly route: RouteId; readonly projectSelector: ReactNode; readonly onNavigate?: () => void }) {
+  return (
+    <div className="flex h-full w-full flex-col gap-2 overflow-y-auto p-3">
+      <a href={hrefOf('home')} onClick={onNavigate} className="px-2 py-1 text-base font-semibold tracking-tight">
+        Relay
+      </a>
+      {projectSelector}
+      <nav aria-label="Project" className="flex flex-col gap-0.5">
+        {PROJECT_NAV.map((item) => (
+          <NavLink key={item.id} item={item} active={route === item.id} onNavigate={onNavigate} />
+        ))}
+      </nav>
+      <div className="flex-1" />
+      <Separator />
+      <nav aria-label="System" className="flex flex-col gap-0.5 text-muted-foreground">
+        {SYSTEM_NAV.map((item) => (
+          <NavLink key={item.id} item={item} active={route === item.id} onNavigate={onNavigate} quiet />
+        ))}
+      </nav>
+    </div>
+  );
+}
+
+interface NavLinkProps {
+  readonly item: (typeof PROJECT_NAV)[number] | (typeof SYSTEM_NAV)[number];
+  readonly active: boolean;
+  readonly onNavigate: (() => void) | undefined;
+  readonly quiet?: boolean;
+}
+
+function NavLink({ item, active, onNavigate, quiet = false }: NavLinkProps) {
+  const Icon = item.icon;
+  return (
+    <a
+      href={hrefOf(item.id)}
+      onClick={onNavigate}
+      aria-current={active ? 'page' : undefined}
+      className={cn(
+        'flex items-center gap-2 rounded-md px-2 font-medium outline-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring',
+        quiet ? 'h-7 text-xs' : 'h-8 text-sm',
+        active && 'bg-sidebar-accent text-sidebar-primary',
+      )}
+    >
+      <Icon className={quiet ? 'size-3.5' : 'size-4'} />
+      {item.label}
+    </a>
+  );
+}

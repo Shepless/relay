@@ -1,0 +1,199 @@
+/*
+ * Relay's design tokens: shadcn/ui's semantic variables, dark only. A surface tint (`<html data-tint>`) sets the
+ * surfaces, text, lines and the tint's own font; a highlight preset (`<html data-highlight>`) sets `--primary` and
+ * `--ring`, the one brand colour. `tint` (the default) keeps the tint's own highlight. In shadcn/ui `--accent` is the
+ * hover surface, not the brand colour.
+ */
+@import 'tailwindcss';
+@import 'tw-animate-css';
+
+:root {
+  color-scheme: dark;
+  --radius: 0.625rem;
+  --font-mono-face: 'JetBrains Mono Variable', ui-monospace, Menlo, monospace;
+  --destructive-foreground: #ffffff;
+}
+
+/* ── Surface tints ─────────────────────────────────────────────────────────────── */
+
+:root,
+:root[data-tint='original'] {
+  --background: #1f1f1f;
+  --foreground: #cccccc;
+  --card: #262626;
+  --popover: #262626;
+  --secondary: #2a2a2a;
+  --muted: #262626;
+  --muted-foreground: #9d9d9d;
+  --accent: #2a2a2a;
+  --border: #2b2b2b;
+  --input: #3c3c3c;
+  --sidebar: #181818;
+  --tint-highlight: #8f8fff;
+  --tint-on-highlight: #141424;
+  --destructive: #f85149;
+  --warning: #cca700;
+  --success: #89d185;
+  --info: #3794ff;
+  --font-sans-face: 'Inter Variable', system-ui, sans-serif;
+}
+
+:root[data-tint='graphite'] {
+  --background: #1b1a19;
+  --foreground: #ebe6e0;
+  --card: #242220;
+  --popover: #242220;
+  --secondary: #2a2826;
+  --muted: #242220;
+  --muted-foreground: #a39c93;
+  --accent: #2a2826;
+  --border: #2f2c29;
+  --input: #433f3b;
+  --sidebar: #141312;
+  --tint-highlight: #ef8fb4;
+  --tint-on-highlight: #1b1a19;
+  --destructive: #f2776c;
+  --warning: #e3b450;
+  --success: #93d18c;
+  --info: #72a9ff;
+  --font-sans-face: 'Inter Variable', system-ui, sans-serif;
+}
+
+:root[data-tint='midnight'] {
+  --background: #0f1521;
+  --foreground: #d8e0ec;
+  --card: #162033;
+  --popover: #162033;
+  --secondary: #1a2539;
+  --muted: #162033;
+  --muted-foreground: #8b98ad;
+  --accent: #1a2539;
+  --border: #1e2a3e;
+  --input: #2c3b55;
+  --sidebar: #0a0f18;
+  --tint-highlight: #3fd0c9;
+  --tint-on-highlight: #05211f;
+  --destructive: #ff6f6f;
+  --warning: #f2c14e;
+  --success: #7fd690;
+  --info: #6e9dff;
+  --font-sans-face: 'IBM Plex Sans', system-ui, sans-serif;
+}
+
+:root[data-tint='carbon'] {
+  --background: #0b0b0c;
+  --foreground: #f3f3f4;
+  --card: #141416;
+  --popover: #141416;
+  --secondary: #18181b;
+  --muted: #141416;
+  --muted-foreground: #8f8f98;
+  --accent: #18181b;
+  --border: #212125;
+  --input: #33333a;
+  --sidebar: #000000;
+  --tint-highlight: #b9a6ff;
+  --tint-on-highlight: #120d24;
+  --destructive: #ff5d5d;
+  --warning: #ffcc4d;
+  --success: #6fdc8c;
+  --info: #5ca2ff;
+  --font-sans-face: 'Geist Variable', system-ui, sans-serif;
+}
+
+/* ── Highlight presets ─────────────────────────────────────────────────────────── */
+
+:root {
+  --primary: var(--tint-highlight);
+  --primary-foreground: var(--tint-on-highlight);
+}
+:root[data-highlight='indigo'] {
+  --primary: #7c7cff;
+  --primary-foreground: #10102a;
+}
+:root[data-highlight='teal'] {
+  --primary: #2dd4bf;
+  --primary-foreground: #042f2e;
+}
+:root[data-highlight='amber'] {
+  --primary: #f5b83d;
+  --primary-foreground: #2b1d02;
+}
+:root[data-highlight='emerald'] {
+  --primary: #34d399;
+  --primary-foreground: #022c22;
+}
+:root[data-highlight='rose'] {
+  --primary: #fb7185;
+  --primary-foreground: #2c0710;
+}
+
+/* Derived from the tint and the highlight above, so every preset works on every tint. */
+:root {
+  --ring: var(--primary);
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --secondary-foreground: var(--foreground);
+  --accent-foreground: var(--foreground);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-warning: var(--warning);
+  --color-success: var(--success);
+  --color-info: var(--info);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --font-sans: var(--font-sans-face);
+  --font-mono: var(--font-mono-face);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html,
+  body,
+  #root {
+    @apply h-full;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    overflow-x: hidden;
+  }
+}

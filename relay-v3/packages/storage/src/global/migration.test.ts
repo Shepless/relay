@@ -20,6 +20,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
   expect(db.prepare('SELECT version, name FROM schema_migrations').all()).toEqual([
     { version: 1, name: 'initial' },
     { version: 2, name: 'unified_workflows' },
+    { version: 3, name: 'theme_highlight' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -54,18 +55,18 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
   expect(() => openGlobalStore(path)).toThrow(/002_unified_workflows/);
 });
 
-test('002 carries a 001 database over: agents keep their definitions, settings gain the defaults, the tier pools go', () => {
+test('002 and 003 carry a 001 database over: agents keep their definitions, settings gain the defaults, the tier pools go', () => {
   const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 1));
   db.exec(`INSERT INTO agents (name, role, instructions, updated_at) VALUES ('Coder', 'coder', 'Build it.', 1);
     INSERT INTO model_pools (tier, position, entry) VALUES ('fast', 0, 'claude/haiku');
     UPDATE settings SET effort_deep = 'high', theme = 'carbon'`);
 
-  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(2);
   const store = storeAt(db, { now: 2 });
   expect(store.agents.read('Coder')).toEqual({
     name: 'Coder', role: 'coder', instructions: 'Build it.', readOnly: false, tools: [], knowledgePacks: [], custom: false,
   });
-  expect(store.settings.get()).toMatchObject({ theme: 'carbon', leadDefault: null, spillWatermarkPercent: 80 });
+  expect(store.settings.get()).toMatchObject({ theme: 'carbon', highlight: 'tint', leadDefault: null, spillWatermarkPercent: 80 });
   expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'model_pools'").all()).toEqual([]);
 
   // the kind, policy and watermark are kept to what the contract allows

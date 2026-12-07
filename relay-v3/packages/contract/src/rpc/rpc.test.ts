@@ -128,6 +128,8 @@ test('a held slice carries a typed hold reason and its workflow, and a review ma
 
 test('settings and agents carry no model tier, effort or background knowledge upkeep', () => {
   const settings = RPC_CATALOG['global.settings.set'].input;
+  expect(settings.parse({ changes: { theme: 'midnight', highlight: 'teal' } })).toEqual({ changes: { theme: 'midnight', highlight: 'teal' } });
+  expect(settings.safeParse({ changes: { highlight: 'purple' } })).toMatchObject({ ok: false, issues: [{ path: '$.changes.highlight' }] });
   expect(settings.parse({ changes: { leadDefault: null, spillWatermarkPercent: 100 } })).toEqual({ changes: { leadDefault: null, spillWatermarkPercent: 100 } });
   for (const [field, value] of [['modelTiers', {}], ['checkSources', true], ['deepPerDay', 1], ['spillWatermarkPercent', 0]] as const) {
     expect(settings.safeParse({ changes: { [field]: value } }), field).toMatchObject({ ok: false, issues: [{ path: `$.changes.${field}` }] });
