@@ -4,6 +4,7 @@ import { mkdirSync, statSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { pruneWorkerItems } from '../blobs/retention';
+import { indexInlineMessages, markBlobSearchIndexed, upsertItemSearch, type SearchableItem } from '../blobs/search';
 import { BlobStore } from '../blobs/store';
 import type { SqlConnection } from '../migrations/runner';
 import { openProjectDatabase } from '../project/database';
@@ -64,21 +65,26 @@ export async function migrateProject(
 }
 
 /** Each item left without its payload by `migrateWork` (too large to keep inline), with that payload from the v2 store. */
-const OVERSIZED = `SELECT n.id, v.payload_json AS payload FROM items AS n
+const OVERSIZED = `SELECT n.id, n.session_id AS sessionId, n.kind, n.hidden, v.payload_json AS payload FROM items AS n
   JOIN v2.items AS v ON v.session_id = n.session_id AND v.item_id = n.item_key WHERE n.payload_json IS NULL ORDER BY n.id`;
 const REFERENCE = 'INSERT INTO item_blobs (item_id, hash, size_bytes) VALUES (?, ?, ?)';
 
 /**
- * Moves each payload too large to keep inline to blobs/, streamed one row at a time and referenced in one
- * transaction; the item keeps the times v2 gave it.
+ * Indexes the retained inline messages for chat search, then moves each payload too large to keep inline to blobs/,
+ * streamed one row at a time and referenced (and indexed, while it is in memory), all in one transaction; the item
+ * keeps the times v2 gave it.
  */
 function externalizePayloads(conn: SqlConnection, blobs: BlobStore): void {
   conn.transaction(() => {
+    indexInlineMessages(conn); // after pruning, so no pruned worker's messages are indexed only to be deleted
     const reference = conn.prepare(REFERENCE);
     for (const row of conn.prepare(OVERSIZED).iterate()) {
-      const blob = blobs.put(String(row['payload']));
-      reference.run(Number(row['id']), blob.hash, blob.sizeBytes);
+      const { payload, ...item } = row as unknown as SearchableItem & { payload: string | null };
+      const blob = blobs.put(String(payload));
+      reference.run(item.id, blob.hash, blob.sizeBytes);
+      upsertItemSearch(conn, item, payload);
     }
+    markBlobSearchIndexed(conn);
   });
 }
 

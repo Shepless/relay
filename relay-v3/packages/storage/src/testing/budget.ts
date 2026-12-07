@@ -122,13 +122,18 @@ interface Scan {
   how: string;
 }
 
-/** Whole-table reads in the plan of one statement; statements with no plan (DDL, pragmas, transaction control) have none. */
+/**
+ * Whole-table reads in the plan of one statement; statements with no plan (DDL, pragmas, transaction control) have none.
+ * An FTS5 table read by `MATCH` (`INDEX 0:M2`) or by rowid (`INDEX 0:=`) is an index lookup; one read by neither
+ * (`INDEX 0:`) is a scan.
+ */
 function planScans(db: DatabaseSync, sql: string): Scan[] {
   if (!/^(WITH|SELECT|INSERT|UPDATE|DELETE|REPLACE)\b/i.test(withoutLeadingComments(sql))) return [];
   const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[];
   return plan.flatMap(({ detail }): Scan[] => {
     const automatic = /^SEARCH (\w+) USING AUTOMATIC/.exec(detail);
     if (automatic?.[1]) return [{ name: automatic[1], how: ' (to build an automatic index)' }];
+    if (/^SCAN \w+ VIRTUAL TABLE INDEX \d+:\S*[M=]/.test(detail)) return []; // an FTS5 MATCH or rowid lookup: by its index
     const scan = /^SCAN (\w+)/.exec(detail);
     return scan?.[1] && scan[1] !== 'CONSTANT' ? [{ name: scan[1], how: '' }] : [];
   });

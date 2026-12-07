@@ -18,7 +18,7 @@ const TABLES = [
 let dir = '';
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-test('project.db migrates once, idempotently, into 26 strict tables that pass the integrity and foreign-key checks', () => {
+test('project.db migrates once, idempotently, into 26 strict tables and one FTS5 index that pass the integrity and foreign-key checks', () => {
   dir = mkdtempSync(join(tmpdir(), 'relay-project-'));
   const path = join(dir, 'project.db');
 
@@ -32,11 +32,14 @@ test('project.db migrates once, idempotently, into 26 strict tables that pass th
     { version: 1, name: 'initial' },
     { version: 2, name: 'workflow_runtime' },
     { version: 3, name: 'turns_active_index' },
+    { version: 4, name: 'lead_chat_features' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-  const tables = db.prepare("SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
+  // Every regular table is STRICT; the search index is a virtual table (its FTS5 shadow tables cannot be STRICT).
+  const tables = db.prepare("SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
   expect(tables).toEqual([...TABLES, 'schema_migrations'].sort().map((name) => ({ name, strict: 1 })));
+  expect(db.prepare("SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'virtual'").all()).toEqual([{ name: 'items_fts' }]);
   expect(db.prepare('SELECT id, worker_retention_days FROM project_settings').all()).toEqual([{ id: 1, worker_retention_days: 14 }]);
   expect(() => db.prepare('INSERT INTO project_settings (id) VALUES (2)').run()).toThrow(/CHECK/);
 
@@ -104,7 +107,7 @@ test('002 carries a 001 project over: the tier goes, workflow, verdict, heartbea
   seedProject(db);
   db.exec("UPDATE step_dispatches SET tier = 'deep' WHERE id = 'd1'");
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(2); // 002, then 003
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(3); // 002, then 003 and 004
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const columns = (table: string): string[] => (db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[]).map((c) => c.name);
@@ -135,6 +138,40 @@ test('002 carries a 001 project over: the tier goes, workflow, verdict, heartbea
   db.close();
 });
 
+test('004 carries a 003 project over: cursors, turn provenance and lineage arrive, and visible inline messages are indexed', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 3));
+  seedProject(db);
+  db.exec(`INSERT INTO items (id, session_id, turn_id, item_key, ordinal, kind, payload_json, hidden, created_at, updated_at) VALUES
+    (2, 'w', 1, 'i2', 2, 'user_message', '{"text":"merge the queue"}', 0, 1, 1),
+    (3, 'w', 1, 'i3', 3, 'agent_message_chunk', '{"text":"queue merged"}', 0, 1, 1),
+    (4, 'w', 1, 'i4', 4, 'assistant_message', '{"text":"hidden queue"}', 1, 1, 1),
+    (5, 'w', 1, 'i5', 5, 'tool', '{"text":"queue tool"}', 0, 1, 1),
+    (6, 'w', 1, 'i6', 6, 'user_message', 'not json', 0, 1, 1)`);
+
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(1);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  const indexed = (): number[] => (db.prepare("SELECT rowid FROM items_fts WHERE items_fts MATCH 'queue' ORDER BY rowid").all() as { rowid: number }[]).map((r) => r.rowid);
+  expect(indexed()).toEqual([2, 3]); // visible messages with text; not the hidden one, the tool call or the unparseable payload
+  expect(db.prepare("SELECT last_read_ordinal, last_notify_ordinal FROM sessions WHERE id = 'w'").get()).toEqual({ last_read_ordinal: 0, last_notify_ordinal: 0 });
+  expect(db.prepare('SELECT active_ms, wait_ms, supersedes_turn_id FROM turns WHERE id = 1').get()).toEqual({ active_ms: 0, wait_ms: 0, supersedes_turn_id: null });
+  expect(db.prepare('SELECT fts_blobs_backfilled FROM project_settings').get()).toEqual({ fts_blobs_backfilled: 0 });
+
+  // A retry links the turn it replaces, and loses the link (not itself) when that turn goes.
+  db.exec("INSERT INTO turns (id, session_id, ordinal, source, state, created_at, supersedes_turn_id, replaced_kind) VALUES (2, 'w', 2, 'owner', 'done', 2, 1, 'retried')");
+  expect(() => db.exec("UPDATE turns SET replaced_kind = 'undone' WHERE id = 2")).toThrow(/CHECK/);
+  expect(() => db.exec("UPDATE sessions SET last_read_ordinal = -1 WHERE id = 'w'")).toThrow(/CHECK/);
+  db.exec('DELETE FROM turns WHERE id = 1');
+  expect(count(db, 'turns', 'id = 2 AND supersedes_turn_id IS NULL')).toBe(1);
+
+  // Hiding or deleting a message takes it out of the index.
+  db.exec("INSERT INTO items_fts (rowid, session_id, body) VALUES (7, 'w', 'queue again')");
+  db.exec("INSERT INTO items (id, session_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES (7, 'w', 'i7', 7, 'user_message', '{\"text\":\"queue again\"}', 2, 2)");
+  db.exec('UPDATE items SET hidden = 1 WHERE id = 7');
+  expect(indexed()).toEqual([]); // items 2 and 3 went with turn 1's cascade, item 7 when it was hidden
+  db.close();
+});
+
 /** The rankings' predicate, as `EfficiencyStore` writes it, so the planner may use the efficiency indexes. */
 const RANKED_WINDOW = `ended_at IS NOT NULL AND runner_kind IS NOT NULL AND workflow_slug IS NOT NULL AND workflow_kind IS NOT NULL
   AND model_id IS NOT NULL AND created_at >= ? AND created_at < ?`;
@@ -154,6 +191,8 @@ const HOT_LOOKUPS: readonly (readonly [sql: string, index: string])[] = [
   ['SELECT id FROM items WHERE session_id = ? AND ordinal > ? ORDER BY ordinal', 'sqlite_autoindex_items_1'],
   ['SELECT i.id FROM turns AS t JOIN items AS i ON i.turn_id = t.id WHERE t.dispatch_id = ?', 'items_turn'],
   ['SELECT 1 FROM item_blobs WHERE hash = ? LIMIT 1', 'item_blobs_hash'],
+  // The owner's sent history in one chat (across chats it walks items_all_user_messages, which holds only those).
+  ["SELECT id FROM items WHERE session_id = ? AND kind = 'user_message' AND hidden = 0 ORDER BY id DESC LIMIT ?", 'items_chat_user_messages'],
   ['SELECT id FROM agent_mail WHERE recipient_session_id = ? AND read_at IS NULL ORDER BY id', 'agent_mail_unread'],
   ["SELECT id, path FROM worktrees WHERE kind = 'look' AND state = ? AND removed_at IS NULL", 'worktrees_live'],
   ['SELECT id FROM worktrees WHERE path = ? AND removed_at IS NULL', 'worktrees_live_path'],
