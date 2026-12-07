@@ -41,3 +41,8 @@ export function pushAgents(store: GlobalStore, engines: ActiveEngines): void {
   });
   pushTo(engines, undefined, () => ({ type: 'snapshot.agents', agents }));
 }
+
+/** The command line a project's engine is started with: its data folder, and the git repository it works in. */
+export function engineArgs(dataDir: string, repoDir: string): string[] {
+  return ['--project-dir', dataDir, '--repo-dir', repoDir];
+}

@@ -5,13 +5,14 @@ import { join } from 'node:path';
 import { serverToEngine } from '@relay-v3/contract';
 import { expect, test, vi } from 'vitest';
 import { globalHandlers, QuotaPoller, type QuotaSource } from '../index';
+import { engineArgs } from './engines';
 import { controlStore, fakeEngines } from './fixture';
 
-function plane(active: string[], source: Partial<QuotaSource> = {}) {
+function plane(active: string[], source: Partial<QuotaSource> = {}, now: () => number = Date.now) {
   const store = controlStore({ now: 1_000 });
   const engines = fakeEngines(active);
   const usage = vi.fn<QuotaSource['usage']>(async () => ({ signedIn: true, usage: { usedPercent: 42, resetsAt: 9_000 } }));
-  const quota = new QuotaPoller(store, { usage, models: async () => [], ...source }, engines);
+  const quota = new QuotaPoller(store, { usage, models: async () => [], ...source }, engines, now);
   return { store, engines, usage, quota, rpc: globalHandlers({ store, engines, quota }) };
 }
 
@@ -37,6 +38,36 @@ test('a poll rebuilds the model catalog with no probe, so it survives a restart,
 
   expect(quota.catalog()).toEqual([{ runner: 'claude', model: 'claude-opus', available: true }]);
   expect(sentTypes(engines)).toEqual([['p-a', 'snapshot.quota'], ['p-a', 'snapshot.workflows']]);
+});
+
+test("a runner's tool is probed once however many ask at once; a recent non-empty probe is reused, an empty or old one is not", async () => {
+  let release: (models: string[]) => void = () => undefined;
+  const answers: string[][] = [[], ['claude-sonnet']];
+  let calls = 0;
+  const models = vi.fn<QuotaSource['models']>(() =>
+    ++calls === 1 ? new Promise<string[]>((resolve) => (release = resolve)) : Promise.resolve(answers.shift()!),
+  );
+  let clock = 0;
+  const { store, quota } = plane([], { models }, () => clock);
+  store.usageLimits.save({ id: 's-work', runner: 'claude', label: 'Work' });
+  store.usageLimits.save({ id: 's-home', runner: 'claude', label: 'Home' });
+
+  const polled = quota.poll();
+  const probed = Promise.all([quota.probe('s-work'), quota.probe('s-home')]);
+  release(['claude-opus']);
+  await polled;
+  expect(await probed).toEqual([['claude-opus'], ['claude-opus']]);
+  expect(await quota.probe('s-home')).toEqual(['claude-opus']);
+  expect(models).toHaveBeenCalledTimes(1);
+
+  clock = 5 * 60_000; // past MODELS_FRESH_MS: the tool is asked again, and an empty answer is not reused
+  expect(await quota.probe('s-home')).toEqual([]);
+  expect(await quota.probe('s-home')).toEqual(['claude-sonnet']);
+  expect(models).toHaveBeenCalledTimes(3);
+});
+
+test('each engine is started with its data folder and its git repository', () => {
+  expect(engineArgs('/data/p-a', '/projects/a')).toEqual(['--project-dir', '/data/p-a', '--repo-dir', '/projects/a']);
 });
 
 test('agent and subscription changes push snapshot.agents and snapshot.quota to active engines only', async () => {

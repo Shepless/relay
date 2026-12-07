@@ -9,8 +9,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloudflareAccessProvider } from './auth/cloudflare';
 import { localProvider } from './auth/provider';
+import { AcpQuotaSource } from './control/acp-quota';
+import { engineArgs } from './control/engines';
 import { LeaseArbiter } from './control/leases';
-import { QuotaPoller, type QuotaSource } from './control/quota';
+import { QuotaPoller } from './control/quota';
 import { globalHandlers } from './control/rpcs';
 import { fileRoute } from './http/files';
 import { handoverRoutes, recoverImports } from './http/handover';
@@ -57,12 +59,6 @@ const teamDomain = process.env['RELAY_CF_TEAM_DOMAIN'];
 const audience = process.env['RELAY_CF_AUDIENCE'];
 const auth = teamDomain && audience ? cloudflareAccessProvider({ teamDomain, audience }) : localProvider();
 
-/** No provider reader is served yet: a poll or probe says so rather than reporting made-up usage. */
-const unreadQuota: QuotaSource = {
-  usage: async ({ runner }) => Promise.reject(new Error(`Reading ${runner} usage is not served yet`)),
-  models: async ({ runner }) => Promise.reject(new Error(`Listing ${runner} models is not served yet`)),
-};
-
 const leases = new LeaseArbiter(store, {
   caps: { agent: Number(process.env['RELAY_AGENT_CAP'] ?? 4), test: Number(process.env['RELAY_TEST_CAP'] ?? 2) },
   ttlMs: 120_000,
@@ -87,7 +83,7 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
   spawn: (project) => {
     const dataDir = projectDataDir(home, project.id);
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-    const child = fork(enginePath, ['--project-dir', dataDir], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+    const child = fork(enginePath, engineArgs(dataDir, project.path), { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
     watchEngine(project.id, child);
     return child;
   },
@@ -131,8 +127,10 @@ const previews = new PreviewManager({
 const previewSweep = setInterval(() => void previews.stopIdle(), PREVIEW_SWEEP_MS);
 previewSweep.unref();
 
-const quota = new QuotaPoller(store, unreadQuota, supervisor);
+const quota = new QuotaPoller(store, new AcpQuotaSource(), supervisor);
 const handlers = globalHandlers({ store, engines: supervisor, quota });
+// the model catalog is warmed in the background: the server listens at once, and a tool that cannot be asked is logged
+void quota.poll().catch((error: unknown) => console.error(`relay-server: startup quota poll: ${error instanceof Error ? error.message : String(error)}`));
 
 /** Repeats `run` every `ms` without keeping the process alive. */
 const repeat = (ms: number, run: () => void): (() => void) => {
