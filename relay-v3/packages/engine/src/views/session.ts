@@ -1,12 +1,12 @@
 // The engine's side of the server IPC: every message the server sends is checked against the contract and answered
 // here, and the idle drain that leaves `project.db` and the Markdown records complete before the process exits.
 import { serverToEngine, type EngineToServer, type RpcHandlerMap, type ServerToEngine } from '@relay-v3/contract';
-import type { BlobStore, openProjectDatabase } from '@relay-v3/storage';
+import { backfillBlobSearch, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { chatFileHandlers } from './chat-files';
 import { chatHandlers, chatViews, type ChatTurns } from './chat-handlers';
 import { ChatQueue } from './chat-queue';
-import { ChatReads } from './chat-reads';
+import { ChatReads, searchChat } from './chat-reads';
 import { ChatStreams } from './chat-stream';
 import { ChatWrites } from './chat-writes';
 import { ViewHub, type ViewSources } from './hub';
@@ -39,7 +39,7 @@ export interface EngineSessionOptions {
   readonly conn: ProjectConnection;
   readonly exporter: Exporter;
   /** The project's `blobs/`: chat payloads too large to keep inline in `items`. */
-  readonly blobs: Pick<BlobStore, 'put' | 'read'>;
+  readonly blobs: BlobStore;
   readonly send: (message: EngineToServer) => void;
   /**
    * Where the project's knowledge packs and repository are: without it, `knowledge.list`, `knowledge.read` and
@@ -82,6 +82,7 @@ export class EngineSession {
   constructor(private readonly options: EngineSessionOptions) {
     const { conn, send } = options;
     this.now = options.now ?? Date.now;
+    backfillBlobSearch(conn, options.blobs); // once per project; afterwards one lookup by key
     const reads = new ChatReads(conn, (hash) => options.blobs.read(hash));
     const queue = new ChatQueue(conn, options.blobs, this.now);
     this.hub = new ViewHub(conn, { plan: () => planSource(conn), ...chatViews(reads), ...options.views }, send);
@@ -89,12 +90,14 @@ export class EngineSession {
     this.handlers = {
       'roadmap.get': () => Promise.resolve(this.hub.value({ name: 'plan' })),
       ...chatHandlers(reads, new ChatWrites(conn, queue, this.now), queue, options.runner),
+      'chat.search': (input) => Promise.resolve(searchChat(conn, input)),
       ...projectHandlers(conn, this.now),
       ...knowledgeHandlers(conn, options.knowledge, this.now),
       ...(options.knowledge ? chatFileHandlers(options.knowledge.repoDir) : {}),
       ...options.handlers,
     };
     this.stopExport = conn.onChange(options.exporter.noteChange);
+    options.runner?.onNotify((event) => send({ type: 'notify.event', ...event }));
     send({ type: 'lifecycle.ready', version: options.version });
   }
 

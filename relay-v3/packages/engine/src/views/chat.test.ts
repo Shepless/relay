@@ -2,10 +2,11 @@ import type { EngineToServer, SessionId } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
-import { CAPTURED } from '../acp/fixture';
+import { CAPTURED, mockRunner } from '../acp/fixture';
 import { SessionRecords } from '../acp/records';
 import { TurnStream } from '../acp/stream';
 import { dialectFor } from '../dialects/registry';
+import { ChatRunner, ToolServer } from '../index';
 import { queuedMessages } from './chat-queue';
 import { ChatReads } from './chat-reads';
 import { LEAD_CHAT, rpc, seedMigratedChat, testEngine } from './fixture';
@@ -34,10 +35,10 @@ test('chats and needs views patch from project.db, and chat RPCs answer and chan
   await session.receive({ type: 'view.sub', subId: 'chats', view: { name: 'chats', projectId: 'p1' } });
   await session.receive({ type: 'view.sub', subId: 'needs', view: { name: 'needs', projectId: 'p1' } });
 
-  const summary = { sessionId: lead, title: 'Plan the views', role: 'lead', state: 'idle', done: false, folder: null, updatedAt: 20 };
+  const summary = { sessionId: lead, title: 'Plan the views', role: 'lead', state: 'idle', done: false, folder: null, updatedAt: 20, unread: false };
   expect(patches(sent, 'chats')).toEqual([{ type: 'view.patch', subId: 'chats', rev: 1, view: { name: 'chats', value: { chats: [summary], folders: [], more: false } } }]);
   expect(patches(sent, 'needs')[0]?.view).toEqual({ name: 'needs', value: { needs: [] } });
-  expect(await rpc(engine, 'chat.item', { sessionId: lead })).toEqual({ chat: summary, options: { runner: 'claude' }, context: null });
+  expect(await rpc(engine, 'chat.item', { sessionId: lead })).toEqual({ chat: summary, options: { runner: 'claude' }, draftText: '', context: null });
   expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: lead });
   const transcript = await rpc(engine, 'chat.transcript', { sessionId: lead });
   expect(transcript.turns).toEqual([{ id: 1, author: 'owner', text: 'Plan the views', at: 10 }, { id: 3, author: 'agent', text: answer, at: 12 }]);
@@ -320,3 +321,96 @@ test('Retry and Edit replace only the latest asked turn, once nothing is queued 
   expect(conn.prepare('SELECT draft_text AS draft, (SELECT count(*) FROM turns WHERE session_id = s.id) AS turns FROM sessions AS s WHERE id = ?').get(sessionId))
     .toEqual({ draft: '', turns: 4 });
 });
+
+test('a draft is kept quietly until the owner sends, and sent history reads one chat in one indexed query', async () => {
+  const engine = migrated();
+  const { session, sent, conn } = engine;
+  await session.receive({ type: 'view.sub', subId: 'chats', view: { name: 'chats', projectId: 'p1' } });
+  await rpc(engine, 'chat.update', { set: 'draft', sessionId: lead, text: 'half-typed' });
+  await settle();
+  expect(patches(sent, 'chats')).toHaveLength(1); // no rebroadcast, and the chat keeps its place
+  expect(await rpc(engine, 'chat.item', { sessionId: lead })).toMatchObject({ draftText: 'half-typed', chat: { updatedAt: 20 } });
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Add a needs view' });
+  expect((await rpc(engine, 'chat.item', { sessionId: lead })).draftText).toBe('');
+
+  const { sessionId: other } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder', prompt: 'Fix the stream' });
+  const reads = (db: typeof conn.db) => new ChatReads({ prepare: (sql) => db.prepare(sql) }, () => '');
+  const mine = await withinBudget(conn.db, { maxQueries: 1 }, (db) => reads(db).sent({ sessionId: lead }));
+  expect(mine).toEqual({ messages: ['Add a needs view', 'Plan the views'], more: false });
+  expect((await rpc(engine, 'chat.sentHistory', { sessionId: other })).messages).toEqual(['Fix the stream']);
+  const plan = conn.db.prepare(`EXPLAIN QUERY PLAN SELECT i.id FROM items AS i WHERE i.session_id = ? AND i.kind = 'user_message' AND i.hidden = 0
+    ORDER BY i.id DESC LIMIT 1`).all() as { detail: string }[];
+  expect(plan.map((row) => row.detail).join()).toMatch(/items_chat_user_messages/);
+});
+
+test('chat search finds inline and blob-held messages newest first, the migrated ones once the engine has opened', async () => {
+  const first = migrated(); // its answer is in blobs/, written by SQL as the migrator does: not yet searchable
+  first.conn.prepare('UPDATE project_settings SET fts_blobs_backfilled = 0 WHERE id = 1').run();
+  await first.session.drain();
+  const engine = testEngine({}, undefined, undefined, undefined, first.dir);
+  made.push(engine);
+  const long = `Needs view ${'w '.repeat(3000)}`; // past the inline limit, so in blobs/
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Plan the needs view' });
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: long });
+  const { sessionId: other } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder', prompt: 'the plan elsewhere' });
+
+  const found = await rpc(engine, 'chat.search', { sessionId: lead, query: 'plan' });
+  expect(found.total).toBe(2);
+  expect(found.matches.map(({ itemId, kind }) => ({ itemId, kind }))).toEqual([{ itemId: 4, kind: 'user_message' }, { itemId: 3, kind: 'assistant_message' }]);
+  expect((await rpc(engine, 'chat.search', { sessionId: lead, query: 'needs vie' })).matches.map((match) => match.itemId)).toEqual([5, 4]);
+  expect((await rpc(engine, 'chat.search', { sessionId: other, query: 'plan' })).total).toBe(1);
+  expect(await rpc(engine, 'chat.search', { sessionId: lead, query: '"*' })).toEqual({ matches: [], total: 0 });
+});
+
+test('a Lead reply or question marks its chat unread and is told to the server once; reading moves forward only', async () => {
+  const replies = [
+    [{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Here is the plan.' } }],
+    [{ sessionUpdate: 'question', title: 'Which view first?', options: [{ id: 'a', label: 'Needs' }] },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Tell me.' } }],
+  ];
+  const spawn = (): ReturnType<typeof mockRunner>['child'] => {
+    const runner = mockRunner(7000, {
+      notification: () => undefined,
+      request: (method) => {
+        if (method === 'initialize') return { agentCapabilities: { loadSession: true } };
+        if (method === 'session/new') return { sessionId: 'thread-1', configOptions: [{ id: 'model', category: 'model' }] };
+        if (method !== 'session/prompt') return {};
+        for (const update of replies.shift() ?? []) runner.peer.notify('session/update', { sessionId: 'thread-1', update });
+        return { stopReason: 'end_turn' };
+      },
+    });
+    return runner.child;
+  };
+  const engine = testEngine({}, undefined, (conn, blobs) => new ChatRunner({
+    conn, blobs, spawn, cwd: '/project', now: () => 42, subscriptions: () => null,
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+  }));
+  made.push(engine);
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: 'opus' });
+  const told = () => engine.sent.flatMap((message) => (message.type === 'notify.event' ? [message] : []));
+  const unread = async () => (await rpc(engine, 'chat.item', { sessionId })).chat.unread;
+  const answered = async (count: number) => {
+    for (let round = 0; round < 200 && told().length < count; round += 1) await settle();
+  };
+
+  expect(await unread()).toBe(false);
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Plan it' });
+  await answered(1);
+  expect(told()).toEqual([{ type: 'notify.event', event: 'leadReplied', eventId: `${sessionId}:3`, sessionId, title: 'Lead', body: 'Here is the plan.' }]);
+  expect(await unread()).toBe(true);
+  await rpc(engine, 'chat.update', { set: 'read', sessionId });
+  expect(await unread()).toBe(false);
+
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Go on' });
+  await answered(2);
+  expect(told()[1]).toMatchObject({ event: 'questions', eventId: `${sessionId}:7`, body: 'Which view first?' });
+  // A read receipt from before the question arrived cannot hide it; a later one clears it, and an older one never undoes that.
+  await rpc(engine, 'chat.update', { set: 'read', sessionId, upToOrdinal: 3 });
+  expect(await unread()).toBe(true);
+  await rpc(engine, 'chat.update', { set: 'read', sessionId, upToOrdinal: 7 });
+  await rpc(engine, 'chat.update', { set: 'read', sessionId, upToOrdinal: 1 });
+  expect(await unread()).toBe(false);
+  expect(told()).toHaveLength(2);
+});
+

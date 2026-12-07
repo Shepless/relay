@@ -5,7 +5,7 @@
 import type { RpcHandlerMap, RpcOutput } from '@relay-v3/contract';
 import type { ChatQueue } from './chat-queue';
 import type { ChatReads } from './chat-reads';
-import type { ChatWrites } from './chat-writes';
+import type { ChatWrites, NotifyEvent } from './chat-writes';
 import type { ViewSource, ViewSources } from './hub';
 
 type ChatProcedures = Pick<RpcHandlerMap,
@@ -25,6 +25,8 @@ export interface ChatTurns {
   /** Compacts the chat's context; answers once its compacting turn is open. */
   compact(sessionId: string, instructions?: string): Promise<RpcOutput<'chat.compact'>>;
   resume(): void;
+  /** Tells `notify` each notification a chat's turn raises for the owner (a Lead reply or question). */
+  onNotify(notify: (event: NotifyEvent) => void): void;
   close(): Promise<void>;
 }
 

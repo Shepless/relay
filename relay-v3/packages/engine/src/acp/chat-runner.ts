@@ -13,6 +13,7 @@ import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { dialectFor } from '../dialects/registry';
 import { addCompacted, compactPrompt, markSwitched, withHandOver } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED } from '../views/chat-queue';
+import { recordReply, replyEvent, type NotifyEvent } from '../views/chat-writes';
 import { AcpSession, type AcpSessionOptions } from './session';
 import { runnerLaunch } from './spawn';
 
@@ -20,10 +21,7 @@ interface ChatRunnerOptions {
   readonly conn: SqlConnection;
   readonly blobs: BlobStore;
   readonly spawn: AcpSessionOptions['spawn'];
-  /**
-   * The host's subscriptions (`snapshot.quota`), whose launch each chat's runner is started with; null until the host
-   * has sent them, when only a built-in tool can start, on its default launch.
-   */
+  /** The host's subscriptions (`snapshot.quota`), each chat's runner started on its launch; null until sent, when only a built-in tool starts, on its default launch. */
   readonly subscriptions: () => readonly Subscription[] | null;
   /** The folder every chat's runner works in: the project's own. */
   readonly cwd: string;
@@ -97,8 +95,9 @@ export class ChatRunner {
   private readonly readBlob = (hash: string): string => this.options.blobs.read(hash);
   private closed = false;
   private resumed = false;
+  private notify: (event: NotifyEvent) => void = () => undefined;
 
-  /** Starts with no turn in flight: any a chat was running when the engine last stopped is marked interrupted. */
+  /** Starts with no turn in flight: any a chat was running at the last stop is marked interrupted. */
   constructor(private readonly options: ChatRunnerOptions) {
     this.now = options.now ?? Date.now;
     this.queue = new ChatQueue(options.conn, options.blobs, this.now);
@@ -114,11 +113,7 @@ export class ChatRunner {
     }
   }
 
-  /**
-   * The owner steered chat `sessionId` (its steer is queued ahead of the rest). With a reply in flight, the steer is
-   * given to it when its runner offers steering; otherwise that turn is cancelled and marked interrupted, and the steer
-   * is taken next. Settles once the chat's queue is empty.
-   */
+  /** The owner steered chat `sessionId` (queued ahead of the rest): given to the reply in flight when its runner offers steering, else that turn is cancelled and marked interrupted and the steer taken next. Settles once the queue is empty. */
   async steer(sessionId: string): Promise<void> {
     // Steers are settled one at a time, and no turn is taken while one is: a steer the runner took in is never run again.
     const barrier = (this.steering.get(sessionId) ?? Promise.resolve()).catch(() => undefined).then(() => this.steerInto(sessionId));
@@ -142,11 +137,7 @@ export class ChatRunner {
     return pump;
   }
 
-  /**
-   * Chat `sessionId` was stopped, closed or deleted (its turns already marked stopped): a runner still starting is
-   * ended at once; the turn in flight is cancelled and, once it has answered (or after STOP_GRACE_MS), the runner it
-   * ran on is ended. A message sent meanwhile waits for that, then starts the runner again.
-   */
+  /** Chat `sessionId` was stopped, closed or deleted (its turns already marked stopped): a runner still starting is ended at once; the turn in flight is cancelled and, once answered (or after STOP_GRACE_MS), its runner is ended. A message sent meanwhile waits, then starts it again. */
   async stopped(sessionId: string): Promise<void> {
     const barrier = this.halt(sessionId);
     this.retiring.set(sessionId, barrier);
@@ -157,9 +148,7 @@ export class ChatRunner {
     }
   }
 
-  /**
-   * Compacts chat `sessionId`'s context on its route (`compactPrompt`). Answers once that turn is open (a message sent meanwhile waits); a busy chat is refused.
-   */
+  /** Compacts chat `sessionId`'s context on its route (`compactPrompt`). Answers once that turn is open (a message sent meanwhile waits); a busy chat is refused. */
   compact(sessionId: string, instructions?: string): Promise<Compacted> {
     if (this.closed || this.pumps.has(sessionId) || this.held(sessionId) || this.options.conn.prepare(BUSY).get(sessionId)) {
       return Promise.reject(new Error('Wait until this chat has finished replying and its queue is empty'));
@@ -169,6 +158,8 @@ export class ChatRunner {
       this.pumps.set(sessionId, this.pump(sessionId, work));
     });
   }
+
+  onNotify(notify: (event: NotifyEvent) => void): void { this.notify = notify; }
 
   /** Ends every runner, starting or running, cancelling turns in flight, and waits for each chat's turns to settle. */
   async close(): Promise<void> {
@@ -183,11 +174,7 @@ export class ChatRunner {
     await Promise.allSettled(this.pumps.values());
   }
 
-  /**
-   * Gives the steers waiting in chat `sessionId` to its turn in flight: folded into it while its runner still starts, so
-   * they are sent with its prompt; else to its runner when it takes them in; otherwise, while that turn still runs, it is
-   * ended as interrupted and cancelled, so the steers are taken next.
-   */
+  /** Gives chat `sessionId`'s waiting steers to its turn in flight: folded into its prompt while its runner starts; else to its runner when it takes them in; else that turn is ended as interrupted and cancelled, so the steers are taken next. */
   private async steerInto(sessionId: string): Promise<void> {
     const turn = this.inFlight.get(sessionId);
     const steers = turn ? this.queue.steers(sessionId) : null;
@@ -274,8 +261,20 @@ export class ChatRunner {
     } catch (error) {
       this.fail(sessionId, turnId, reasonOf(error));
     } finally {
-      conn.transaction(() => this.setState(TO_IDLE, sessionId, this.now()));
+      this.idle(sessionId, turnId);
     }
+  }
+
+  /** The turn is over: the chat is idle, and a Lead reply or question marks it unread and is told to the owner, worded after the commit. */
+  private idle(sessionId: string, turnId: number): void {
+    const { conn } = this.options;
+    const replied = conn.transaction(() => {
+      this.setState(TO_IDLE, sessionId, this.now());
+      return recordReply(conn, sessionId, turnId);
+    });
+    try {
+      if (replied) this.notify(replyEvent(this.readBlob, replied));
+    } catch (error) { console.error(`relay-engine: notifying of chat ${sessionId}:`, error); } // costs the notification, never the turn's end
   }
 
   /** Opens and runs chat `sessionId`'s compacting turn, telling `opened` how once it is open; a stop, close or delete meanwhile leaves none (a new runner would write a deleted chat back). */
@@ -316,10 +315,7 @@ export class ChatRunner {
     });
   }
 
-  /**
-   * `chat` as it runs: a chat with no model yet is given the default route, kept on the chat so it shows and stays
-   * the chat's own route; with no default to give, it stays as it is.
-   */
+  /** `chat` as it runs: one with no model yet is given the default route, kept on the chat as its own; with no default to give, it stays as it is. */
   private withDefaultRoute(sessionId: string, chat: ChatRoute): ChatRoute {
     if (chat.model) return chat;
     const route = this.options.defaultRoute?.() ?? null;
@@ -333,9 +329,8 @@ export class ChatRunner {
   }
 
   /**
-   * The chat's runner on `route`, started (carrying on its conversation) when it has none or one on another route or
-   * launch; a chat whose tool can no longer be started has its runner ended, and this fails. A stop or drain while it
-   * starts ends it, and this fails too.
+   * The chat's runner on `route`, started (carrying on its conversation) when it has none or one on another route or launch; a chat whose
+   * tool can no longer be started has its runner ended, and this fails. A stop or drain while it starts ends it, and this fails too.
    */
   private async sessionFor(sessionId: string, chat: ChatRoute, route: StepSlotConfig): Promise<AcpSession> {
     const runner = runnerLaunch(route.runner, this.options.subscriptions());

@@ -11,7 +11,7 @@ export { RevisionConflict, RoadmapStore } from './roadmap/store';
 export { RoadmapExporter } from './roadmap/export';
 export { BlobStore } from './blobs/store';
 export { ItemPayloads } from './blobs/payloads';
-export { backfillBlobSearch, searchChatItems } from './blobs/search';
+export { backfillBlobSearch, searchChatItems, upsertItemSearch } from './blobs/search';
 export { sweepOrphanBlobs } from './blobs/sweep';
 export { pruneWorkerItems } from './blobs/retention';
 export { migrateV2ToV3 } from './migrator';

@@ -4,11 +4,10 @@
 // and the chat runner takes them, folds a steer into the turn in flight or ends a turn it interrupted. Each write is one
 // `BEGIN IMMEDIATE` transaction announcing what it changed and the chat itself, so the `chat` stream sends the queue.
 import type { RpcOutput } from '@relay-v3/contract';
-import type { BlobStore, SqlConnection } from '@relay-v3/storage';
+import { upsertItemSearch, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { messageOf, type ReadBlob } from './chat-items';
 
-type Conn = Pick<SqlConnection, 'prepare' | 'transaction' | 'changed'>;
 type Blobs = Pick<BlobStore, 'put' | 'read'>;
 type QueuedMessage = RpcOutput<'chat.queue'>['queued'][number];
 
@@ -103,7 +102,7 @@ export class ChatQueue {
   private readonly readBlob: ReadBlob;
 
   constructor(
-    private readonly conn: Conn,
+    private readonly conn: SqlConnection,
     private readonly blobs: Blobs,
     private readonly now: () => number,
   ) {
@@ -132,6 +131,8 @@ export class ChatQueue {
     const turnId = Number((this.conn.prepare(INSERT_TURN).get(sessionId, next.turn, steer ? 'steer' : 'owner', now) as { id: number }).id);
     const item = this.conn.prepare(INSERT_ITEM).get(sessionId, turnId, randomUUID(), next.item, blob ? null : payload, now, now) as { id: number };
     if (blob) this.conn.prepare(INSERT_BLOB).run(item.id, blob.hash, blob.sizeBytes);
+    // Searchable however it is kept: the payload is still in memory, so a blob-held one is not read back.
+    upsertItemSearch(this.conn, { id: Number(item.id), sessionId, kind: 'user_message', hidden: 0 }, payload);
     this.conn.changed('turns', turnId);
     this.conn.changed('items', Number(item.id));
   }
@@ -146,6 +147,7 @@ export class ChatQueue {
       this.conn.prepare(SET_PAYLOAD).run(stored.blob ? null : stored.payload, this.now(), itemId);
       this.conn.prepare(DROP_BLOB).run(itemId);
       if (stored.blob) this.conn.prepare(INSERT_BLOB).run(itemId, stored.blob.hash, stored.blob.sizeBytes);
+      upsertItemSearch(this.conn, { id: itemId, sessionId, kind: 'user_message', hidden: 0 }, stored.payload);
       this.announce(sessionId, turnId);
     });
   }

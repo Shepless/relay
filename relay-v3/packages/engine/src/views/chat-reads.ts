@@ -3,7 +3,7 @@
 // by ordinal within the session so a page or a stream resumes through `(session_id, ordinal)`. A message still queued
 // is not in it yet: it is given in the chat's queue instead (`ChatQueue`).
 import type { RpcInput, RpcOutput } from '@relay-v3/contract';
-import type { SqlConnection } from '@relay-v3/storage';
+import { searchChatItems, type SqlConnection } from '@relay-v3/storage';
 import { chatItem, chunkOf, ITEM_COLUMNS, SHOWN_KINDS, type ItemRow, type ReadBlob } from './chat-items';
 import { queuedMessages } from './chat-queue';
 
@@ -37,7 +37,7 @@ const SUMMARY_COLUMNS = `id AS sessionId, coalesce(nullif(title, ''), agent_name
   CASE WHEN is_primary_lead = 1 OR lower(agent_name) = 'lead' THEN 'lead' ELSE agent_name END AS role,
   CASE WHEN state = 'closed' THEN 'closed' WHEN state = 'running' THEN 'running' WHEN state = 'needs_user' THEN 'waiting'
     ELSE 'idle' END AS state,
-  ended_at IS NOT NULL AS done, NULL AS folder, updated_at AS updatedAt`;
+  ended_at IS NOT NULL AS done, NULL AS folder, updated_at AS updatedAt, last_notify_ordinal > last_read_ordinal AS unread`;
 
 /** A chat is a session nobody dispatched and no other chat started. */
 const TOP = 'parent_session_id IS NULL AND dispatch_id IS NULL';
@@ -45,7 +45,7 @@ const TOP = 'parent_session_id IS NULL AND dispatch_id IS NULL';
 /** Open chats come newest first through the open-sessions index; with done ones too the table is read in that order. */
 const LIST_OPEN = paged(`SELECT ${SUMMARY_COLUMNS} FROM sessions`, `ended_at IS NULL AND ${TOP}`, 'updated_at', 'ORDER BY updated_at DESC LIMIT ?');
 const LIST_ALL = paged(`SELECT ${SUMMARY_COLUMNS} FROM sessions`, TOP, 'updated_at', 'ORDER BY updated_at DESC LIMIT ?');
-const ONE = `SELECT ${SUMMARY_COLUMNS}, runner_kind AS runner, model_id AS model, effort FROM sessions WHERE id = ?`;
+const ONE = `SELECT ${SUMMARY_COLUMNS}, runner_kind AS runner, model_id AS model, effort, draft_text AS draftText FROM sessions WHERE id = ?`;
 
 const ITEM_SELECT = `SELECT ${ITEM_COLUMNS}`;
 /** The items of chat `session` (an SQL parameter) a transcript shows: none of a message still queued. */
@@ -84,9 +84,13 @@ const TURN_META = `SELECT id AS turnId, runner_kind AS runner, model_id AS model
 const CONTEXT = `SELECT context_used AS used, context_size AS size, coalesce(telemetry_quality, 'partial') AS quality FROM turns
   WHERE session_id = ? AND context_used IS NOT NULL AND context_size IS NOT NULL ORDER BY ordinal DESC LIMIT 1`;
 
-/** What was typed into chats, newest first, numbered by item id; Relay's own messages are left out once read. */
-const SENT = paged(ITEM_SELECT,
-  `i.kind = 'user_message' AND i.hidden = 0 AND coalesce(json_extract(i.payload_json, '$.source'), 'owner') <> 'system'`, 'i.id', 'ORDER BY i.id DESC LIMIT ?');
+/**
+ * What was typed into chats (`SENT_ALL`) or into one chat (`SENT_IN`, through its user-message index), newest first,
+ * numbered by item id; Relay's own messages are left out once read.
+ */
+const TYPED = `i.kind = 'user_message' AND i.hidden = 0 AND coalesce(json_extract(i.payload_json, '$.source'), 'owner') <> 'system'`;
+const SENT_ALL = paged(ITEM_SELECT, TYPED, 'i.id', 'ORDER BY i.id DESC LIMIT ?');
+const SENT_IN = paged(ITEM_SELECT, `i.session_id = ? AND ${TYPED}`, 'i.id', 'ORDER BY i.id DESC LIMIT ?');
 
 /**
  * What needs the owner: an open chat waiting on them (through the open-sessions index) and a slice held for them
@@ -98,11 +102,12 @@ const NEEDS = `SELECT 'chat:' || id AS id, id AS sessionId, NULL AS sliceId, coa
   SELECT 'slice:' || id, NULL, id, title, updated_at FROM slices WHERE hold_kind = 'owner'
   ORDER BY at DESC, id`;
 
-interface SummaryRow extends Omit<ChatSummary, 'done'> {
+interface SummaryRow extends Omit<ChatSummary, 'done' | 'unread'> {
   readonly done: number;
+  readonly unread: number;
 }
 
-const summary = ({ done, ...row }: SummaryRow): ChatSummary => ({ ...row, done: done === 1 });
+const summary = ({ done, unread, ...row }: SummaryRow): ChatSummary => ({ ...row, done: done === 1, unread: unread === 1 });
 
 /** Up to `limit + 1` rows of `query` (the extra one says more remain), before cursor `before` when one is given. */
 function page(conn: Conn, query: Paged, args: readonly (string | number)[], before: number | undefined, limit: number): unknown[] {
@@ -127,14 +132,14 @@ export class ChatReads {
 
   /** One chat with the options it runs on; an unknown chat throws. */
   item(sessionId: string): RpcOutput<'chat.item'> {
-    const row = this.conn.prepare(ONE).get(sessionId) as (SummaryRow & { runner: string; model: string | null; effort: string | null }) | undefined;
+    const row = this.conn.prepare(ONE).get(sessionId) as (SummaryRow & { runner: string; model: string | null; effort: string | null; draftText: string }) | undefined;
     if (!row) throw new Error(`No chat ${sessionId}`);
-    const { runner, model, effort, ...chat } = row;
+    const { runner, model, effort, draftText, ...chat } = row;
     const options: Record<string, string> = { runner };
     if (model !== null) options['model'] = model;
     if (effort !== null) options['effort'] = effort;
     const context = (this.conn.prepare(CONTEXT).get(sessionId) as NonNullable<ChatContext> | undefined) ?? null;
-    return { chat: summary(chat), options, context };
+    return { chat: summary(chat), options, draftText, context };
   }
 
   /** The newest items before `before` (an ordinal), in reading order, and whether older ones remain; the first page has the queue. */
@@ -176,9 +181,11 @@ export class ChatReads {
     return byChat;
   }
 
+  /** What the owner typed, newest first: into chat `sessionId` when one is named, else into every chat. */
   sent(input: RpcInput<'chat.sentHistory'>): RpcOutput<'chat.sentHistory'> {
     const limit = input.limit ?? PAGE;
-    const rows = page(this.conn, SENT, [], input.before, limit) as unknown as ItemRow[];
+    const scoped = input.sessionId === undefined ? page(this.conn, SENT_ALL, [], input.before, limit) : page(this.conn, SENT_IN, [input.sessionId], input.before, limit);
+    const rows = scoped as unknown as ItemRow[];
     const typed = rows.slice(0, limit).flatMap((row) => {
       const item = chatItem(row, this.readBlob)?.item;
       return item?.kind === 'user_message' && item.source === 'owner' ? [item.text] : [];
@@ -189,4 +196,13 @@ export class ChatReads {
   needs(): RpcOutput<'chat.inbox'> {
     return { needs: this.conn.prepare(NEEDS).all() as unknown as Need[] };
   }
+}
+
+/**
+ * Chat `sessionId`'s messages matching `query`, newest first, through the search index (`searchChatItems`): an ACP
+ * text run is the assistant message it shows as.
+ */
+export function searchChat(conn: SqlConnection, { sessionId, query, limit }: RpcInput<'chat.search'>): RpcOutput<'chat.search'> {
+  const { matches, total } = searchChatItems(conn, sessionId, query, limit ?? PAGE);
+  return { total, matches: matches.map((match) => ({ ...match, kind: match.kind === 'user_message' ? 'user_message' : 'assistant_message' })) };
 }

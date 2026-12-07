@@ -1,10 +1,10 @@
 // Chat changes the owner makes, each in one `BEGIN IMMEDIATE` transaction that announces the sessions, turns and items
 // it wrote so the `chats` and `needs` views and the `chat` stream follow. A message the owner sends is kept in the chat's
 // queue (`ChatQueue`): the agent runtime takes it from there, and until then it can be edited, removed or taken back.
-import { RUNNERS, type RpcInput, type SessionId } from '@relay-v3/contract';
+import { RUNNERS, type EngineToServer, type RpcInput, type SessionId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { addModelSwitch } from './chat-items';
+import { addModelSwitch, messageOf, type ReadBlob } from './chat-items';
 import type { ChatQueue, Stored } from './chat-queue';
 
 type Conn = Pick<SqlConnection, 'prepare' | 'transaction' | 'changed'>;
@@ -15,6 +15,8 @@ type Update = RpcInput<'chat.update'>;
 type Move = Extract<Update, { set: 'move' }>;
 type Retry = RpcInput<'chat.retry'>;
 type Edit = RpcInput<'chat.edit'>;
+/** A notification for the owner, sent to the server as `notify.event`. */
+export type NotifyEvent = Omit<Extract<EngineToServer, { type: 'notify.event' }>, 'type'>;
 
 const LEAD = 'Lead';
 /** How `chat.inbox` names a need that is a chat waiting on the owner (`ChatReads.needs`). */
@@ -44,6 +46,60 @@ const REPLACE = 'UPDATE turns SET replaced_kind = ? WHERE id = ?';
 const SUPERSEDE = "UPDATE turns SET source = ?, supersedes_turn_id = ? WHERE session_id = ? AND state = 'queued' RETURNING id";
 const HIDE_MESSAGES = "UPDATE items SET hidden = 1 WHERE turn_id = ? AND kind = 'user_message'";
 const CLEAR_DRAFT = "UPDATE sessions SET draft_text = '' WHERE id = ?";
+/** The owner's unsent draft: kept quietly, with no `updated_at` (which orders the chats) and nothing announced. */
+const SET_DRAFT = 'UPDATE sessions SET draft_text = ? WHERE id = ?';
+/** Read up to ordinal `?2`, or up to what was last notified: never back, so an old receipt cannot hide a newer reply. */
+const MARK_READ = `UPDATE sessions SET last_read_ordinal = max(last_read_ordinal, coalesce(?2, last_notify_ordinal)) WHERE id = ?1
+  RETURNING last_read_ordinal`;
+
+/**
+ * What turn `?2` of Lead chat `?1` said, when it was asked (not a compaction) and answered: the open question it asks,
+ * else its newest message, and the ordinal it ended at. Read through the turn's items by `items_turn`.
+ */
+const REPLIED = `SELECT coalesce(nullif(s.title, ''), s.agent_name) AS title, i.kind = 'question' AS question, i.payload_json AS payload,
+    b.hash AS hash, (SELECT max(ordinal) FROM items WHERE turn_id = t.id) AS upTo
+  FROM sessions AS s JOIN turns AS t ON t.id = ?2 AND t.session_id = s.id AND t.state = 'done' AND t.source <> 'compact'
+    JOIN items AS i ON i.turn_id = t.id LEFT JOIN item_blobs AS b ON b.item_id = i.id
+  WHERE s.id = ?1 AND (s.is_primary_lead = 1 OR lower(s.agent_name) = 'lead') AND i.hidden = 0
+    AND (i.kind IN ('assistant_message', 'agent_message_chunk')
+      OR (i.kind = 'question' AND coalesce(json_extract(i.payload_json, '$.state'), 'open') = 'open'))
+  ORDER BY (i.kind = 'question' AND coalesce(json_extract(i.payload_json, '$.state'), 'open') = 'open') DESC, i.ordinal DESC LIMIT 1`;
+const NOTIFIED = 'UPDATE sessions SET last_notify_ordinal = ?2 WHERE id = ?1 AND last_notify_ordinal < ?2';
+/** How much of a reply a notification carries. */
+const BODY_CHARS = 200;
+
+/** What a Lead turn said, as `recordReply` found it: read after the transaction, so no blob is read under the write lock. */
+export interface Reply {
+  readonly sessionId: string;
+  readonly title: string;
+  readonly question: boolean;
+  readonly payload: string | null;
+  readonly hash: string | null;
+  readonly upTo: number;
+}
+
+/**
+ * Inside the transaction that ends turn `turnId` of chat `sessionId`: when it was a Lead reply or question past what the
+ * owner was last notified of, moves the chat's notify cursor to its last item (so the chat reads unread) and gives what
+ * it said; null otherwise. Only SQLite is touched: `replyEvent` words the notification once the transaction has committed.
+ */
+export function recordReply(conn: Pick<SqlConnection, 'prepare' | 'changed'>, sessionId: string, turnId: number): Reply | null {
+  const row = conn.prepare(REPLIED).get(sessionId, turnId) as
+    { title: string; question: number; payload: string | null; hash: string | null; upTo: number } | undefined;
+  if (!row || Number(conn.prepare(NOTIFIED).run(sessionId, row.upTo).changes) === 0) return null;
+  conn.changed('sessions', sessionId);
+  return { sessionId, title: row.title, question: row.question === 1, payload: row.payload, hash: row.hash, upTo: row.upTo };
+}
+
+/** The notification for `reply`, reading its blob when it is held in `blobs/`. */
+export function replyEvent(readBlob: ReadBlob, reply: Reply): NotifyEvent {
+  const raw = reply.hash === null ? reply.payload : readBlob(reply.hash);
+  const said = reply.question ? String((JSON.parse(raw ?? '{}') as { title?: unknown }).title ?? '') : messageOf(raw).text;
+  return {
+    event: reply.question ? 'questions' : 'leadReplied', eventId: `${reply.sessionId}:${reply.upTo}`,
+    sessionId: reply.sessionId as SessionId, title: reply.title, body: said.trim().slice(0, BODY_CHARS),
+  };
+}
 
 export class ChatWrites {
   constructor(
@@ -75,7 +131,11 @@ export class ChatWrites {
       ? { text: Object.entries(input.answers).map(([question, answer]) => `${question}\n${answer}`).join('\n\n'), answers: input.answers }
       : { text: input.text, attachments: input.attachments };
     const stored = this.queue.store(message);
-    this.conn.transaction(() => this.append(input.sessionId, stored, input.kind === 'steer'));
+    this.conn.transaction(() => {
+      this.append(input.sessionId, stored, input.kind === 'steer');
+      // Answers are given in the question, not the message box: its draft stays.
+      if (input.kind !== 'answer') this.conn.prepare(CLEAR_DRAFT).run(input.sessionId);
+    });
   }
 
   end(input: End): void {
@@ -136,6 +196,10 @@ export class ChatWrites {
         }
         case 'move':
           return this.move(input);
+        case 'draft':
+          return this.known(input.sessionId, this.conn.prepare(SET_DRAFT).run(input.text, input.sessionId).changes);
+        case 'read':
+          return this.read(input.sessionId, input.upToOrdinal);
       }
     });
   }
@@ -192,6 +256,19 @@ export class ChatWrites {
     addModelSwitch(this.conn, input.sessionId, {
       fromRunner: from.runner, fromModel: from.model, toRunner: to.runner, toModel: to.model, reason: input.reason ?? 'you_chose', status: 'pending',
     }, this.now());
+  }
+
+  /** Marks chat `sessionId` read up to `upTo` (all of it when absent), announcing it only when that moved its cursor. */
+  private read(sessionId: string, upTo: number | undefined): void {
+    const before = this.conn.prepare('SELECT last_read_ordinal AS at FROM sessions WHERE id = ?').get(sessionId) as { at: number } | undefined;
+    if (!before) throw new Error(`No chat ${sessionId}`);
+    const after = this.conn.prepare(MARK_READ).get(sessionId, upTo ?? null) as { last_read_ordinal: number };
+    if (after.last_read_ordinal !== before.at) this.conn.changed('sessions', sessionId);
+  }
+
+  /** Throws for an unknown chat: one whose update changed no row. */
+  private known(sessionId: string, changes: number | bigint): void {
+    if (Number(changes) === 0) throw new Error(`No chat ${sessionId}`);
   }
 
   /** Dismisses a need `chat.inbox` listed: a chat waiting on the owner goes back to idle. */
