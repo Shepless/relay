@@ -53,7 +53,7 @@ test('a session stamps its turns and file changes with its dispatch, beats and r
   expect(conn.prepare('SELECT dispatch_id AS dispatch, slice_id AS slice, path, added, removed FROM file_changes').all())
     .toEqual([{ dispatch: DISPATCH, slice: 's1', path: 'src/a.ts', added: 2, removed: 1 }]);
   expect(conn.prepare('SELECT kind, revision FROM items WHERE session_id = ? ORDER BY ordinal').all('w1'))
-    .toEqual([{ kind: 'agent_message_chunk', revision: 1 }, { kind: 'tool_call', revision: 2 }]);
+    .toEqual([{ kind: 'agent_message_chunk', revision: 2 }, { kind: 'tool_call', revision: 2 }]);
   expect(conn.prepare('SELECT count(*) AS n FROM item_blobs').get()).toEqual({ n: 1 });
   expect(conn.prepare('SELECT last_heartbeat_at AS beat FROM step_dispatches WHERE id = ?').get(DISPATCH)).toEqual({ beat: clock.now() });
   expect(sent).toEqual([{ type: 'lease.renew', requestId: 'w1:renew:1', leaseId: 'lease-1', kind: 'agent' }]);

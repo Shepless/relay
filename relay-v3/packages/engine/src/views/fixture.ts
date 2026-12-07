@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EngineSession } from '../index';
+import type { ChatTurns } from './chat-handlers';
 
 /** A session in the canonical id form, as migrated chats carry. */
 export const LEAD_CHAT = '00000000-0000-4000-8000-000000000001';
@@ -22,9 +23,13 @@ interface TestEngine {
 
 /**
  * An engine session on a fresh project folder, with every message it sends and whether it has closed. `goneBy`: the
- * message the IPC channel has closed by, which then throws like `process.send` does.
+ * message the IPC channel has closed by, which then throws like `process.send` does. `runner`: what runs its chats.
  */
-export function testEngine(handlers: Partial<RpcHandlerMap> = {}, goneBy?: EngineToServer['type']): TestEngine {
+export function testEngine(
+  handlers: Partial<RpcHandlerMap> = {},
+  goneBy?: EngineToServer['type'],
+  runner?: (conn: ReturnType<typeof openProjectDatabase>, blobs: BlobStore) => ChatTurns,
+): TestEngine {
   const dir = mkdtempSync(join(tmpdir(), 'relay-engine-'));
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
   const blobs = new BlobStore(join(dir, 'blobs'));
@@ -36,7 +41,10 @@ export function testEngine(handlers: Partial<RpcHandlerMap> = {}, goneBy?: Engin
     sent.push(message);
   };
   const knowledge = { dir: join(dir, 'knowledge'), repoDir: dir };
-  const session = new EngineSession({ conn, exporter, blobs, knowledge, send, handlers, version: '3.0.0', onClosed: () => (closed = true), now: () => 42 });
+  const session = new EngineSession({
+    conn, exporter, blobs, knowledge, send, handlers, ...(runner ? { runner: runner(conn, blobs) } : {}),
+    version: '3.0.0', onClosed: () => (closed = true), now: () => 42,
+  });
   return { session, conn, blobs, dir, sent, closed: () => closed, remove: () => rmSync(dir, { recursive: true, force: true }) };
 }
 

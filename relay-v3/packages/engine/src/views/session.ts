@@ -3,7 +3,7 @@
 import { serverToEngine, type EngineToServer, type RpcHandlerMap, type ServerToEngine } from '@relay-v3/contract';
 import type { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { chatHandlers, chatViews } from './chat-handlers';
+import { chatHandlers, chatViews, type ChatTurns } from './chat-handlers';
 import { ChatReads } from './chat-reads';
 import { ChatStreams } from './chat-stream';
 import { ChatWrites } from './chat-writes';
@@ -43,6 +43,8 @@ export interface EngineSessionOptions {
   readonly knowledge?: KnowledgePlaces;
   /** Procedures this engine answers beyond its chat, roadmap, pipeline, efficiency and knowledge ones. */
   readonly handlers?: Partial<RpcHandlerMap>;
+  /** Runs chats' turns live; without it, an owner's message stays a queued turn. Closed by the drain. */
+  readonly runner?: ChatTurns;
   /** Views this engine serves beyond `plan`, `chats` and `needs`. */
   readonly views?: ViewSources;
   readonly version: string;
@@ -78,7 +80,7 @@ export class EngineSession {
     this.streams = new ChatStreams(conn, reads, send);
     this.handlers = {
       'roadmap.get': () => Promise.resolve(this.hub.value({ name: 'plan' })),
-      ...chatHandlers(reads, new ChatWrites(conn, options.blobs, this.now)),
+      ...chatHandlers(reads, new ChatWrites(conn, options.blobs, this.now), options.runner),
       ...projectHandlers(conn, this.now),
       ...knowledgeHandlers(conn, options.knowledge, this.now),
       ...options.handlers,
@@ -131,7 +133,8 @@ export class EngineSession {
 
   /**
    * Leaves the project complete and closes it: pending view changes and dirty Markdown records are flushed, a bounded
-   * `incremental_vacuum` and `optimize` run, the final `sync.summary` is sent, and SQLite is closed. Runs once.
+   * `incremental_vacuum` and `optimize` run, the final `sync.summary` is sent, and SQLite is closed. Running chat turns
+   * are cancelled and their runners ended first, so their last writes land. Runs once.
    */
   drain(): Promise<void> {
     this.draining ??= this.close();
@@ -148,6 +151,7 @@ export class EngineSession {
     this.leases.clear();
     try {
       try {
+        await this.options.runner?.close();
         await Promise.allSettled(this.calls);
         this.hub.flush();
         await exporter.flush();

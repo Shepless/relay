@@ -1,4 +1,5 @@
-// The `chat.*` procedures and the `chats` and `needs` views, answered from `project.db`. `chat.changes` and
+// The `chat.*` procedures and the `chats` and `needs` views, answered from `project.db`; a message the owner sends is
+// handed to the chat runner once it is kept, and a stop, close or delete ends the chat's runner. `chat.changes` and
 // `chat.files` read a chat's worktree and the project's files, which this engine does not hold yet: they stay unanswered.
 import type { RpcHandlerMap } from '@relay-v3/contract';
 import type { ChatReads } from './chat-reads';
@@ -11,7 +12,19 @@ type ChatProcedures = Pick<RpcHandlerMap,
 
 const DONE = { ok: true } as const;
 
-export function chatHandlers(reads: ChatReads, writes: ChatWrites): ChatProcedures {
+/** What runs a chat's turns live (`ChatRunner`): told when the owner wrote to a chat, or stopped it. */
+export interface ChatTurns {
+  sent(sessionId: string): Promise<void>;
+  stopped(sessionId: string): Promise<void>;
+  close(): Promise<void>;
+}
+
+export function chatHandlers(reads: ChatReads, writes: ChatWrites, turns?: ChatTurns): ChatProcedures {
+  /** Runs the chat's queued turns in the background: the call answers once the message is kept, not answered. */
+  const run = (sessionId: string): void => {
+    // A chat's failure is its own: it is logged, never left to end the engine.
+    turns?.sent(sessionId).catch((error: unknown) => console.error(`relay-engine: running chat ${sessionId}:`, error));
+  };
   return {
     'chat.list': (input) => Promise.resolve(reads.list(input)),
     'chat.item': ({ sessionId }) => Promise.resolve(reads.item(sessionId)),
@@ -21,9 +34,26 @@ export function chatHandlers(reads: ChatReads, writes: ChatWrites): ChatProcedur
       if (input.op === 'dismiss') writes.dismiss(input.needId);
       return Promise.resolve(reads.needs());
     },
-    'chat.open': (input) => Promise.resolve(writes.open(input)),
-    'chat.send': (input) => Promise.resolve(writes.send(input)).then(() => DONE),
-    'chat.end': (input) => Promise.resolve(writes.end(input)).then(() => DONE),
+    'chat.open': (input) => {
+      const opened = writes.open(input);
+      run(opened.sessionId); // a chat opened with a first message
+      return Promise.resolve(opened);
+    },
+    'chat.send': (input) => {
+      writes.send(input);
+      run(input.sessionId);
+      return Promise.resolve(DONE);
+    },
+    'chat.end': async (input) => {
+      // A chat stopped or closed has no turn left to take; a deleted one's runners end before its rows go, so their
+      // process rows go with them.
+      const ids = input.how === 'delete' ? input.sessionIds : [input.sessionId];
+      if (input.how === 'delete') writes.halt(ids);
+      else writes.end(input);
+      await Promise.all(ids.map((sessionId) => turns?.stopped(sessionId)));
+      if (input.how === 'delete') writes.end(input);
+      return DONE;
+    },
     'chat.update': (input) => Promise.resolve(writes.update(input)).then(() => DONE),
     'chat.rewind': (input) => Promise.resolve(writes.rewind(input)),
   };

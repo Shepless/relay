@@ -1,10 +1,23 @@
 // One turn's ACP `session/update` stream turned into rows: streamed text chunks are joined into one item per run of
-// like chunks (written when the run ends, not per chunk), tool calls are one item each revised as they progress, and
-// each file a tool call's diff touches is counted once as a file change of the turn, when the call completes: a call
-// announced but then refused, failed or never finished changed nothing.
+// like chunks, written as the run starts and revised with the text so far at most every LIVE_EVERY_MS (and once more
+// when the run ends), so the chat shows it as it streams without a write per chunk. Tool calls are one item each,
+// revised as they progress, and each file a tool call's diff touches is counted once as a file change of the turn,
+// when the call completes: a call announced but then refused, failed or never finished changed nothing.
 import type { SessionRecords } from './records';
 
 type Update = Readonly<Record<string, unknown>>;
+
+/** The most often a text run still streaming is rewritten: each rewrite stores the whole run so far. */
+const LIVE_EVERY_MS = 250;
+
+/** A run of like text chunks: its item key, the text so far, and how much of it was last written, when. */
+interface TextRun {
+  readonly kind: string;
+  readonly key: string;
+  text: string;
+  written: number;
+  writtenAt: number;
+}
 
 interface Diff {
   readonly path: string;
@@ -43,14 +56,14 @@ function diffsOf(update: Update): Diff[] {
 }
 
 export class TurnStream {
-  private buffered: { kind: string; text: string } | null = null;
+  private buffered: TextRun | null = null;
   private segments = 0;
   /** The latest diff per path of each tool call not yet ended, written as file changes only if it completes. */
   private readonly pending = new Map<string, Map<string, Diff>>();
   /** Tool calls that have ended, so a diff repeated in a later update is neither held nor counted again. */
   private readonly ended = new Set<string>();
 
-  constructor(private readonly records: SessionRecords, private readonly turnId: number) {}
+  constructor(private readonly records: SessionRecords, private readonly turnId: number, private readonly now: () => number) {}
 
   update(update: Update): void {
     const kind = String(update.sessionUpdate);
@@ -61,22 +74,29 @@ export class TurnStream {
     this.records.item(this.turnId, key, kind, update);
   }
 
-  /** Writes the text run still being joined; called when the turn ends. */
+  /** Writes what the text run being joined holds beyond its last write, and ends it; called when the turn ends. */
   flush(): void {
-    if (!this.buffered) return;
-    const { kind, text } = this.buffered;
+    const run = this.buffered;
     this.buffered = null;
-    this.records.item(this.turnId, `${kind}:${this.turnId}:${++this.segments}`, kind, { sessionUpdate: kind, text });
+    if (run && run.written !== run.text.length) this.write(run);
   }
 
   private chunk(kind: string, update: Update): void {
     const content = update.content as { text?: unknown } | undefined;
     const text = typeof content?.text === 'string' ? content.text : '';
-    if (this.buffered?.kind === kind) this.buffered.text += text;
-    else {
+    if (this.buffered?.kind !== kind) {
       this.flush();
-      this.buffered = { kind, text };
+      this.buffered = { kind, key: `${kind}:${this.turnId}:${++this.segments}`, text: '', written: -1, writtenAt: -Infinity };
     }
+    const run = this.buffered;
+    run.text += text;
+    if (this.now() - run.writtenAt >= LIVE_EVERY_MS) this.write(run);
+  }
+
+  private write(run: TextRun): void {
+    run.written = run.text.length;
+    run.writtenAt = this.now();
+    this.records.item(this.turnId, run.key, run.kind, { sessionUpdate: run.kind, text: run.text });
   }
 
   private toolCall(update: Update): void {

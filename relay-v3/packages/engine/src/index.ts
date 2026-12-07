@@ -21,6 +21,8 @@ export { preflight, routeLead, routeStep, type Availability } from './routing/ro
 export { routeEscalation, type BuildThread } from './routing/escalation';
 export { AcpSession } from './acp/session';
 export { WakeScheduler } from './acp/wakes';
+export { ChatRunner } from './acp/chat-runner';
+export { relayMcpCommand, runnerCommand, spawnRunner } from './acp/spawn';
 export { ToolServer, type ToolCaller } from './tools/server';
 export { serveLoopback } from './tools/http';
 export { PreviewForwarder } from './tools/preview';

@@ -93,17 +93,26 @@ export class ChatWrites {
         return;
       }
       const now = this.now();
+      this.stopTurns([input.sessionId], now);
       if (input.how === 'stop') {
-        // Turns not yet answered are stopped; the runtime ends the one in flight when it sees its turn stopped.
-        const stopped = this.conn.prepare(`UPDATE turns SET state = 'stopped', ended_at = ? WHERE session_id = ? AND state IN ('queued', 'running')
-          RETURNING id`).all(now, input.sessionId) as { id: number }[];
-        for (const { id } of stopped) this.conn.changed('turns', id);
         // Nothing wakes a chat the owner stopped until they write to it again (`WakeScheduler`).
         this.setSession(input.sessionId, "state = 'idle', stopped_by_owner = 1", []);
       } else {
         this.setSession(input.sessionId, "state = 'closed', ended_at = coalesce(ended_at, ?)", [now]);
       }
     });
+  }
+
+  /** Stops the turns of chats `sessionIds` not yet answered, so none is taken: the runner ends the one in flight. */
+  halt(sessionIds: readonly string[]): void {
+    this.conn.transaction(() => this.stopTurns(sessionIds, this.now()));
+  }
+
+  private stopTurns(sessionIds: readonly string[], now: number): void {
+    const stopped = this.conn.prepare(`UPDATE turns SET state = 'stopped', ended_at = ?
+      WHERE session_id IN (SELECT value FROM json_each(?)) AND state IN ('queued', 'running') RETURNING id`)
+      .all(now, JSON.stringify(sessionIds)) as { id: number }[];
+    for (const { id } of stopped) this.conn.changed('turns', id);
   }
 
   update(input: Update): void {

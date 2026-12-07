@@ -1,0 +1,155 @@
+import type { EngineToServer, SessionId } from '@relay-v3/contract';
+import { afterEach, expect, test } from 'vitest';
+import { ChatRunner, ToolServer } from '../index';
+import { rpc, testEngine } from '../views/fixture';
+import { mockRunner } from './fixture';
+import type { RunnerProcess } from './session';
+
+const made: { remove: () => void }[] = [];
+afterEach(() => made.splice(0).forEach((engine) => engine.remove()));
+
+/** Lets the in-memory pipes, the change bus and the chat stream run until `ready` holds (no timers). */
+async function until(ready: () => boolean): Promise<void> {
+  for (let round = 0; round < 200 && !ready(); round += 1) await new Promise(setImmediate);
+  expect(ready()).toBe(true);
+}
+
+/**
+ * Runners in memory, one per start: each records the methods it is asked, answers `session/new` with `thread-1`, and
+ * runs every prompt through `onPrompt` with a way to stream updates and to wait for a `session/cancel`; `initialize`
+ * answers once `initialized` does. `ended` holds the runners killed.
+ */
+function runners(
+  onPrompt: (turn: { text: string; update: (body: Record<string, unknown>) => void; cancelled: Promise<void> }) => Promise<unknown>,
+  initialized: () => Promise<unknown> = () => Promise.resolve(),
+) {
+  const calls: string[][] = [];
+  const prompts: string[] = [];
+  const ended = new Set<number>();
+  const spawn = (): RunnerProcess => {
+    const asked: string[] = [];
+    calls.push(asked);
+    let cancel = (): void => undefined;
+    const runner = mockRunner(5000 + calls.length, {
+      notification: (method) => (method === 'session/cancel' ? cancel() : undefined),
+      request: (method, params) => {
+        asked.push(method);
+        if (method === 'initialize') return initialized().then(() => ({ agentCapabilities: { loadSession: true } }));
+        if (method === 'session/new') return { sessionId: 'thread-1' };
+        if (method !== 'session/prompt') return {};
+        const text = (params as { prompt: { text: string }[] }).prompt[0]?.text ?? '';
+        prompts.push(text);
+        const update = (body: Record<string, unknown>): void => runner.peer.notify('session/update', { sessionId: 'thread-1', update: body });
+        return onPrompt({ text, update, cancelled: new Promise((resolve) => (cancel = resolve)) });
+      },
+    });
+    const kill = runner.child.kill;
+    const which = calls.length;
+    return { ...runner.child, kill: () => (ended.add(which), kill()) };
+  };
+  return { calls, prompts, spawn, ended };
+}
+
+/** An engine whose chats run on `spawn`, with its primary Lead chat open on Opus. */
+async function liveEngine(spawn: () => RunnerProcess) {
+  let runner: ChatRunner | null = null;
+  const engine = testEngine({}, undefined, (conn, blobs) => (runner = new ChatRunner({
+    conn, blobs, spawn, commandFor: () => ['claude-acp'], cwd: '/project', now: () => 42,
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+  })));
+  made.push(engine);
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: 'opus' });
+  const read = <T>(sql: string): T => engine.conn.prepare(sql).get(sessionId) as T;
+  return { ...engine, lead: sessionId as SessionId, runner: runner as unknown as ChatRunner, read };
+}
+
+const streamed = (sent: EngineToServer[]) =>
+  sent.flatMap((message) => (message.type === 'stream.delta' && message.stream.name === 'chat' ? message.stream.chunk.items ?? [] : []));
+
+test('an owner message runs live in the chat\'s ACP session, streaming each item as it comes, and answers reuse it', async () => {
+  let release = (): void => undefined;
+  const live = runners(async ({ update }) => {
+    update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Thinking' } });
+    update({ sessionUpdate: 'tool_call', toolCallId: 't1', kind: 'read', title: 'Read plan.ts', status: 'completed' });
+    update({ sessionUpdate: 'question', title: 'Which view?', options: [{ id: 'a', label: 'Needs' }] });
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Here is ' } });
+    await new Promise<void>((resolve) => (release = resolve));
+    return { stopReason: 'end_turn' };
+  });
+  const engine = await liveEngine(live.spawn);
+  const { session, sent, lead, read } = engine;
+  await session.receive({ type: 'stream.sub', subId: 'c', stream: { name: 'chat', projectId: 'p1', sessionId: lead } });
+
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Plan the views' });
+  await until(() => streamed(sent).some((item) => item.kind === 'assistant_message'));
+  // Every item reached the browser while the turn was still running.
+  expect(read('SELECT state FROM sessions WHERE id = ?')).toEqual({ state: 'running' });
+  expect(new Set(streamed(sent).filter((item) => item.streaming).map((item) => item.kind)))
+    .toEqual(new Set(['user_message', 'reasoning', 'tool_call', 'question', 'assistant_message']));
+  expect(live.calls[0]).toEqual(['initialize', 'session/new', 'session/set_config_option', 'session/prompt']);
+
+  release();
+  await engine.runner.sent(lead);
+  expect(read('SELECT state, external_thread_id AS thread FROM sessions WHERE id = ?')).toEqual({ state: 'idle', thread: 'thread-1' });
+  expect(engine.conn.prepare('SELECT state FROM turns WHERE session_id = ?').all(lead)).toEqual([{ state: 'done' }]);
+
+  const answered = rpc(engine, 'chat.send', { kind: 'answer', sessionId: lead, answers: { 'Which view?': 'Needs' } });
+  await until(() => live.prompts.length === 2);
+  release();
+  await answered;
+  await engine.runner.sent(lead);
+  expect(live.prompts).toEqual(['Plan the views', 'Which view?\nNeeds']);
+  expect(live.calls).toHaveLength(1); // the same runner answered both
+});
+
+test('Stop cancels the turn and ends its runner; the next message carries on the conversation; a drain ends the rest', async () => {
+  const live = runners(async ({ text, update, cancelled }) => {
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `On ${text}` } });
+    if (text === 'Quick') return { stopReason: 'end_turn' };
+    await cancelled;
+    return { stopReason: 'cancelled' };
+  });
+  const engine = await liveEngine(live.spawn);
+  const { lead, read, sent } = engine;
+
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Long' });
+  await until(() => live.prompts.length === 1);
+  expect(read('SELECT count(*) AS n FROM active_processes WHERE session_id = ?')).toEqual({ n: 1 });
+  await rpc(engine, 'chat.end', { how: 'stop', sessionId: lead });
+  expect(read('SELECT state, stopped_by_owner AS stopped FROM sessions WHERE id = ?')).toEqual({ state: 'idle', stopped: 1 });
+  expect(read('SELECT count(*) AS n FROM active_processes WHERE session_id = ?')).toEqual({ n: 0 });
+  expect(engine.conn.prepare('SELECT state FROM turns WHERE session_id = ?').all(lead)).toEqual([{ state: 'stopped' }]);
+
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Quick' });
+  await engine.runner.sent(lead);
+  expect(live.calls[1]).toEqual(['initialize', 'session/load', 'session/set_config_option', 'session/prompt']);
+  expect(read('SELECT state, stopped_by_owner AS stopped FROM sessions WHERE id = ?')).toEqual({ state: 'idle', stopped: 0 });
+
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Slow' });
+  await until(() => live.prompts.length === 3);
+  await engine.session.drain();
+  expect(engine.closed()).toBe(true);
+  expect(sent.at(-1)).toEqual({ type: 'lifecycle.drained' });
+});
+
+test('a stop or a drain while the chat\'s runner is starting ends that runner at once, and nothing is sent', async () => {
+  const live = runners(() => Promise.resolve({ stopReason: 'end_turn' }), () => new Promise(() => undefined));
+  const engine = await liveEngine(live.spawn);
+  const { lead, read } = engine;
+
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Hello' });
+  await until(() => live.calls[0]?.includes('initialize') === true);
+  expect(read('SELECT count(*) AS n FROM active_processes WHERE session_id = ?')).toEqual({ n: 1 });
+  await rpc(engine, 'chat.end', { how: 'stop', sessionId: lead });
+  await engine.runner.sent(lead);
+  expect(read('SELECT count(*) AS n FROM active_processes WHERE session_id = ?')).toEqual({ n: 0 });
+  expect(engine.conn.prepare('SELECT state FROM turns WHERE session_id = ?').all(lead)).toEqual([{ state: 'stopped' }]);
+
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Again' });
+  await until(() => live.calls[1]?.includes('initialize') === true);
+  await engine.session.drain();
+  expect(engine.closed()).toBe(true);
+  expect(live.ended.size).toBe(2);
+  expect(live.prompts).toEqual([]);
+});

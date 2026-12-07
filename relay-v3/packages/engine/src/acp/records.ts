@@ -22,7 +22,8 @@ const DROP_PROCESS = 'DELETE FROM active_processes WHERE pid = ? AND session_id 
 
 const START_TURN = `INSERT INTO turns (session_id, dispatch_id, ordinal, source, state, created_at, started_at)
   VALUES (?, ?, (SELECT coalesce(max(ordinal), 0) + 1 FROM turns WHERE session_id = ?), ?, 'running', ?, ?) RETURNING id`;
-const FINISH_TURN = `UPDATE turns SET state = ?, stop_reason = ?, input_tokens = ?, output_tokens = ?, cache_read_tokens = ?,
+/** A turn the owner stopped stays stopped, however its runner then answered. */
+const FINISH_TURN = `UPDATE turns SET state = CASE WHEN state = 'stopped' THEN state ELSE ? END, stop_reason = ?, input_tokens = ?, output_tokens = ?, cache_read_tokens = ?,
     cache_write_tokens = ?, telemetry_quality = ?, ended_at = ?
   WHERE id = ?`;
 

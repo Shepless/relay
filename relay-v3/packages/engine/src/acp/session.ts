@@ -6,7 +6,7 @@ import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import type { Readable, Writable } from 'node:stream';
 import { RuntimeStore } from '../pipeline/runtime';
 import type { ToolCaller, ToolServer } from '../tools/server';
-import { JsonRpcPeer, methodNotFound } from './rpc';
+import { JsonRpcPeer, methodNotFound, RpcError } from './rpc';
 import { SessionRecords, type TurnEnd } from './records';
 import { TurnStream } from './stream';
 
@@ -23,7 +23,7 @@ export interface RunnerProcess {
 /** Starts a runner; Option B runs it as the agent user, which is the caller's to arrange. */
 type SpawnRunner = (command: string, args: readonly string[], cwd: string) => RunnerProcess;
 
-interface AcpSessionOptions {
+export interface AcpSessionOptions {
   readonly conn: SqlConnection;
   readonly blobs: BlobStore;
   readonly spawn: SpawnRunner;
@@ -38,6 +38,8 @@ interface AcpSessionOptions {
   readonly command: readonly string[];
   /** The ToolServer the session's relay-mcp reaches, at `url`, started as `mcpCommand`. */
   readonly tools: { readonly server: ToolServer; readonly url: string; readonly mcpCommand: readonly string[] };
+  /** The runner's own id of a conversation to carry on (`sessions.external_thread_id`), loaded when the runner can. */
+  readonly resume?: string | null;
   /** The global lease the session's work holds, renewed over IPC while it streams. */
   readonly lease?: { readonly leaseId: string; readonly kind: 'agent' | 'test'; readonly send: (message: EngineToServer) => void };
   /** Told when a turn ends, so a waiting wake can be delivered. */
@@ -111,15 +113,24 @@ export class AcpSession {
     });
   }
 
-  /** Starts the runner and opens its ACP session with the route's model config. */
-  static async start(options: AcpSessionOptions): Promise<AcpSession> {
+  /**
+   * Starts the runner and opens its ACP session with the route's model config. Aborting `signal` while it starts
+   * ends the runner at once and the start fails: no runner outlives a start nobody wants any more.
+   */
+  static async start(options: AcpSessionOptions, signal?: AbortSignal): Promise<AcpSession> {
+    signal?.throwIfAborted();
     const session = new AcpSession(options);
+    const abort = (): void => session.kill();
+    signal?.addEventListener('abort', abort, { once: true });
     try {
       await session.open();
+      signal?.throwIfAborted();
     } catch (error) {
       session.kill();
       await session.exited;
       throw error;
+    } finally {
+      signal?.removeEventListener('abort', abort);
     }
     return session;
   }
@@ -128,11 +139,14 @@ export class AcpSession {
     return this.stream !== null;
   }
 
-  /** Runs one turn: `text` as the prompt, from `source` (the owner, mail, a step). */
-  async prompt(text: string, source: string): Promise<TurnEnd> {
+  /**
+   * Runs one turn: `text` as the prompt, from `source` (the owner, mail, a step), in a new turn, or in `turnId` when
+   * the caller has already opened it (an owner's message, kept as its queued turn until it is taken).
+   */
+  async prompt(text: string, source: string, opened?: number): Promise<TurnEnd> {
     if (this.stream) throw new Error('a turn is already running in this session');
-    const turnId = this.records.startTurn(source);
-    const stream = new TurnStream(this.records, turnId);
+    const turnId = opened ?? this.records.startTurn(source);
+    const stream = new TurnStream(this.records, turnId, this.now);
     this.stream = stream;
     let end: TurnEnd = { state: 'failed', stopReason: null, usage: null };
     try {
@@ -154,21 +168,44 @@ export class AcpSession {
     return end;
   }
 
+  /** Asks the runner to end the turn in flight; its `session/prompt` then answers, stopped. */
+  cancel(): void {
+    if (this.threadId !== null) this.peer.notify('session/cancel', { sessionId: this.threadId });
+  }
+
   private async open(): Promise<void> {
-    const { tools, cwd, route, dialect } = this.options;
-    await this.peer.request('initialize', {
+    const { tools, cwd, route, dialect, resume } = this.options;
+    const init = (await this.peer.request('initialize', {
       protocolVersion: ACP_PROTOCOL_VERSION,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-    });
+    })) as { agentCapabilities?: { loadSession?: unknown } } | null;
     const [mcpProgram = '', ...mcpArgs] = tools.mcpCommand;
     const env = [{ name: 'RELAY_TOOL_URL', value: tools.url }, { name: 'RELAY_TOOL_TOKEN', value: this.token }];
-    const opened = (await this.peer.request('session/new', { cwd, mcpServers: [{ name: 'relay', command: mcpProgram, args: mcpArgs, env }] })) as
-      { sessionId?: unknown } | null;
-    if (typeof opened?.sessionId !== 'string') throw new Error('the runner opened no session');
-    this.threadId = opened.sessionId;
-    this.records.threadStarted(opened.sessionId);
+    const mcpServers = [{ name: 'relay', command: mcpProgram, args: mcpArgs, env }];
+    if (resume && init?.agentCapabilities?.loadSession === true && (await this.load(resume, cwd, mcpServers))) {
+      this.threadId = resume;
+    } else {
+      const opened = (await this.peer.request('session/new', { cwd, mcpServers })) as { sessionId?: unknown } | null;
+      if (typeof opened?.sessionId !== 'string') throw new Error('the runner opened no session');
+      this.threadId = opened.sessionId;
+      this.records.threadStarted(opened.sessionId);
+    }
     for (const { configId, value } of dialect.modelConfig(route)) {
       await this.peer.request('session/set_config_option', { sessionId: this.threadId, configId, value });
+    }
+  }
+
+  /**
+   * Carries on conversation `threadId`; false when the runner no longer has it (its own store was cleared, or the chat
+   * moved to another AI tool), which the runner answers with an error: the conversation then starts anew.
+   */
+  private async load(threadId: string, cwd: string, mcpServers: readonly unknown[]): Promise<boolean> {
+    try {
+      await this.peer.request('session/load', { sessionId: threadId, cwd, mcpServers });
+      return true;
+    } catch (error) {
+      if (error instanceof RpcError) return false;
+      throw error;
     }
   }
 

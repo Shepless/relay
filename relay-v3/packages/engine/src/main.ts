@@ -1,8 +1,11 @@
 // The `relay-engine` program: owns its project's `project.db`, answers the server over IPC through one
-// `EngineSession`, and exits once the session has drained and closed the database.
+// `EngineSession`, runs its chats live through the installed AI tools (each given relay-mcp, which reaches this
+// engine's read-only ToolServer on loopback), and exits once the session has drained, ended every runner, closed the
+// database and stopped listening.
 import { BlobStore, openProjectDatabase, RoadmapExporter } from '@relay-v3/storage';
 import { join } from 'node:path';
-import { EngineSession, parseEngineArgs } from './index';
+import { fileURLToPath } from 'node:url';
+import { ChatRunner, EngineSession, parseEngineArgs, relayMcpCommand, runnerCommand, serveLoopback, spawnRunner, ToolServer } from './index';
 
 const ENGINE_VERSION = '3.0.0';
 
@@ -12,9 +15,18 @@ const fail = (what: string) => (error: unknown): void => {
 
 const { projectDir } = parseEngineArgs(process.argv.slice(2));
 const conn = openProjectDatabase(join(projectDir, 'project.db'));
+const blobs = new BlobStore(join(projectDir, 'blobs'));
+// Chat sessions only look and answer: they are given no tool that changes the project.
+const tools = new ToolServer({});
+const loopback = await serveLoopback(tools);
+const runner = new ChatRunner({
+  conn, blobs, spawn: spawnRunner, commandFor: runnerCommand, cwd: projectDir,
+  tools: { server: tools, url: loopback.url, mcpCommand: relayMcpCommand(fileURLToPath(import.meta.url)) },
+});
 const session = new EngineSession({
   conn,
-  blobs: new BlobStore(join(projectDir, 'blobs')),
+  blobs,
+  runner,
   // The engine is given only the project folder: its knowledge packs are kept in it, checked against it.
   knowledge: { dir: join(projectDir, 'knowledge'), repoDir: projectDir },
   exporter: new RoadmapExporter(conn, join(projectDir, 'records'), fail('exporting the records')),
@@ -24,6 +36,7 @@ const session = new EngineSession({
   },
   version: ENGINE_VERSION,
   onClosed: () => {
+    loopback.close().catch(fail('closing the tool listener'));
     if (process.connected) process.disconnect();
   },
 });
