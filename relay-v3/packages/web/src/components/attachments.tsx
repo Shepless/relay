@@ -1,0 +1,78 @@
+import { FileText, Loader2, X } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Badge } from '../ui/badge';
+import { cn } from '../ui/cn';
+
+/** Uploads one file and answers the path it was stored under. */
+export type Upload = (file: File) => Promise<string>;
+
+interface Attachment {
+  readonly key: number;
+  readonly name: string;
+  /** Its uploaded path once stored; null while it uploads. */
+  readonly path: string | null;
+  readonly error: string | null;
+}
+
+/** Files the owner attaches: each uploads as soon as it is picked, and only uploaded ones are sent. */
+export function useAttachments(upload: Upload) {
+  const [files, setFiles] = useState<readonly Attachment[]>([]);
+  const nextKey = useRef(1);
+  const change = (key: number, update: Partial<Attachment>) => setFiles((all) => all.map((file) => (file.key === key ? { ...file, ...update } : file)));
+  const add = (picked: Iterable<File>) => {
+    for (const file of picked) {
+      const key = nextKey.current++;
+      setFiles((all) => [...all, { key, name: file.name, path: null, error: null }]);
+      upload(file).then(
+        (path) => change(key, { path }),
+        (error: unknown) => change(key, { error: error instanceof Error ? error.message : String(error) }),
+      );
+    }
+  };
+  const paths = files.flatMap((file) => (file.path === null ? [] : [file.path]));
+  return {
+    files,
+    paths,
+    uploading: files.some((file) => file.path === null && file.error === null),
+    add,
+    remove: (key: number) => setFiles((all) => all.filter((file) => file.key !== key)),
+    clear: () => setFiles([]),
+  };
+}
+
+export type Attachments = ReturnType<typeof useAttachments>;
+
+export function AttachmentChips({ attachments, className }: { readonly attachments: Attachments; readonly className?: string }) {
+  if (attachments.files.length === 0) return null;
+  return (
+    <div className={cn('flex flex-wrap gap-1.5', className)}>
+      {attachments.files.map((file) => (
+        <Badge key={file.key} variant={file.error === null ? 'secondary' : 'destructive'} title={file.error ?? undefined} className="max-w-full gap-1.5 py-1 pr-1 font-normal">
+          {file.path === null && file.error === null ? <Loader2 className="animate-spin" /> : <FileText className="text-muted-foreground" />}
+          <span className="truncate">{file.name}</span>
+          <button type="button" aria-label={`Remove ${file.name}`} onClick={() => attachments.remove(file.key)} className="rounded-sm p-0.5 hover:bg-accent">
+            <X className="size-3" />
+          </button>
+        </Badge>
+      ))}
+    </div>
+  );
+}
+
+/** A hidden file input and the function that opens it. */
+export function useFilePicker(onPick: (files: File[]) => void) {
+  const input = useRef<HTMLInputElement>(null);
+  const element = (
+    <input
+      ref={input}
+      type="file"
+      multiple
+      hidden
+      onChange={(event) => {
+        onPick(Array.from(event.target.files ?? []));
+        event.target.value = '';
+      }}
+    />
+  );
+  return { element, open: () => input.current?.click() };
+}

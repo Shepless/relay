@@ -8,7 +8,8 @@ export function TransportProvider({ socket, children }: { readonly socket: Relay
   return <TransportContext.Provider value={socket}>{children}</TransportContext.Provider>;
 }
 
-function useTransport(): RelaySocket {
+/** The app's one socket, for a screen that calls RPCs or follows a stream. */
+export function useTransport(): RelaySocket {
   const socket = useContext(TransportContext);
   if (socket === null) throw new Error('useTransport needs a TransportProvider above it');
   return socket;
