@@ -1,0 +1,86 @@
+// @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, expect, test } from 'vitest';
+import { Sheet, SheetContent, SheetTitle } from '../ui/sheet';
+import { InlineHtmlPreview } from './InlineHtmlPreview';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const PAGE = '<h1>Hello</h1>';
+// jsdom gives `import.meta.url` an http scheme, so the stylesheet is found by directory.
+const css = readFileSync(join(import.meta.dirname, '../styles/tokens.css'), 'utf8');
+
+const mount = (): Root => createRoot(document.body.appendChild(document.createElement('div')));
+const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+/** The one element `selector` finds inside the open modal. */
+function inModal(selector: string): HTMLElement {
+  const found = dialog()?.querySelector<HTMLElement>(selector);
+  if (found == null) throw new Error(`the modal has no ${selector}`);
+  return found;
+}
+const click = (element: Element | null | undefined) => act(() => (element as HTMLElement).click());
+const inDialog = (text: string) =>
+  Array.from(dialog()?.querySelectorAll('button') ?? []).find((each) => each.textContent?.trim().includes(text));
+
+afterEach(() => {
+  document.body.innerHTML = '';
+});
+
+test('slide-overs and the modal share one linear motion: 200 ms open, 150 ms close, none under reduced motion', () => {
+  expect(css).toMatch(/--overlay-open:\s*200ms/);
+  expect(css).toMatch(/--overlay-close:\s*150ms/);
+  const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));
+  expect(reduced).toMatch(/^@media[^{]*\{\s*:root\s*\{\s*--overlay-open:\s*0ms;\s*--overlay-close:\s*0ms;/);
+  expect(css).toMatch(/@utility overlay-motion\s*\{\s*--tw-ease:\s*linear;/);
+
+  const root = mount();
+  act(() =>
+    root.render(
+      <Sheet open>
+        <SheetContent aria-describedby={undefined}>
+          <SheetTitle>Panel</SheetTitle>
+        </SheetContent>
+      </Sheet>,
+    ),
+  );
+  const sheet = [document.querySelector('[data-slot="sheet-overlay"]'), document.querySelector('[data-slot="sheet-content"]')];
+  for (const part of sheet) {
+    expect(part?.classList).toContain('overlay-motion');
+    expect(part?.className).not.toMatch(/duration-|ease-in-out/);
+  }
+  act(() => root.render(<InlineHtmlPreview html={PAGE} />));
+  click(document.querySelector('button[aria-label="Expand"]'));
+  for (const slot of ['modal', 'modal-overlay']) expect(document.querySelector(`[data-slot="${slot}"]`)?.classList).toContain('overlay-motion');
+  act(() => root.unmount());
+});
+
+test('Expand opens a full-viewport modal with its own Preview/Code and Desktop/Mobile toggles, closed by Esc or Close', () => {
+  const root = mount();
+  act(() => root.render(<InlineHtmlPreview html={PAGE} />));
+  click(document.querySelector('button[aria-label="Expand"]'));
+  expect(dialog()?.className).toMatch(/\bfixed\b.*\binset-0\b/);
+  expect(inModal('h2').textContent).toBe('Preview');
+  const frame = inModal('iframe');
+  expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+  expect(frame.getAttribute('srcdoc')).toBe(PAGE);
+  expect(frame.parentElement?.className).toContain('flex-1');
+
+  expect(inModal('header').contains(inDialog('Mobile') ?? null)).toBe(true); // one header: title, toggles, Close
+  click(inDialog('Mobile'));
+  expect(inModal('iframe').className).toContain('w-[390px]');
+  expect(document.querySelector('iframe')?.className).not.toContain('w-[390px]'); // the card keeps its own width
+  click(inDialog('Code'));
+  expect(dialog()?.querySelector('iframe')).toBeNull();
+  expect(inModal('pre code').textContent).toBe(PAGE);
+
+  act(() => void document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  expect(dialog()).toBeNull();
+  click(document.querySelector('button[aria-label="Expand"]'));
+  expect(inModal('iframe')).toBeTruthy(); // each Expand opens on the preview
+  click(inDialog('Close'));
+  expect(dialog()).toBeNull();
+  act(() => root.unmount());
+});

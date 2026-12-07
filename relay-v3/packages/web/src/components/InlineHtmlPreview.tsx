@@ -2,7 +2,7 @@ import { Code2, Eye, Maximize2, Monitor, Smartphone } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Card } from '../ui/card';
 import { cn } from '../ui/cn';
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../ui/sheet';
+import { Modal } from '../ui/modal';
 import { CodeBlock } from './CodeBlock';
 
 type View = 'preview' | 'code';
@@ -10,35 +10,71 @@ type Device = 'desktop' | 'mobile';
 
 /**
  * A page Lead wrote, live in the chat: run in an `<iframe sandbox="allow-scripts">`, so its scripts run with an opaque
- * origin and can reach neither Relay nor its cookies. Preview or its code, at desktop or phone width, or expanded.
+ * origin and can reach neither Relay nor its cookies. Preview or its code, at desktop or phone width, or expanded to a
+ * full-screen modal with its own toggles in the header, opening on the preview at the card's width.
  */
 export function InlineHtmlPreview({ html }: { readonly html: string }) {
   const [view, setView] = useState<View>('preview');
   const [device, setDevice] = useState<Device>('desktop');
   const [expanded, setExpanded] = useState(false);
+  const [modalView, setModalView] = useState<View>('preview');
+  const [modalDevice, setModalDevice] = useState<Device>('desktop');
+  const expand = () => {
+    setModalView('preview');
+    setModalDevice(device);
+    setExpanded(true);
+  };
   return (
     <Card className="gap-0 overflow-hidden py-0">
       <div className="flex flex-wrap items-center gap-1 border-b bg-muted/40 px-2 py-1.5">
-        <Segmented label="View" value={view} onChange={setView} options={[['preview', <Eye key="i" />, 'Preview'], ['code', <Code2 key="i" />, 'Code']]} />
-        {view === 'preview' && (
-          <Segmented label="Width" value={device} onChange={setDevice} options={[['desktop', <Monitor key="i" />, 'Desktop'], ['mobile', <Smartphone key="i" />, 'Mobile']]} />
-        )}
+        <Toggles view={view} onView={setView} device={device} onDevice={setDevice} />
         <div className="flex-1" />
-        <button type="button" aria-label="Expand" onClick={() => setExpanded(true)} className={TOGGLE}>
+        <button type="button" aria-label="Expand" onClick={expand} className={TOGGLE}>
           <Maximize2 /> <span className="hidden sm:inline">Expand</span>
         </button>
       </div>
-      {view === 'preview' ? <Frame html={html} device={device} className="h-80" /> : <CodeBlock lang="html" text={html} className="rounded-none border-0" />}
-      <Sheet open={expanded} onOpenChange={setExpanded}>
-        <SheetContent side="right" className="w-full gap-0 sm:max-w-5xl">
-          <SheetHeader>
-            <SheetTitle>Preview</SheetTitle>
-            <SheetDescription>A page from this chat, run sandboxed</SheetDescription>
-          </SheetHeader>
-          <Frame html={html} device={device} className="min-h-0 flex-1" />
-        </SheetContent>
-      </Sheet>
+      <Body html={html} view={view} device={device} fill={false} />
+      <Modal
+        open={expanded}
+        onOpenChange={setExpanded}
+        title="Preview"
+        description="A page from this chat, run sandboxed"
+        actions={<Toggles view={modalView} onView={setModalView} device={modalDevice} onDevice={setModalDevice} />}
+      >
+        <Body html={html} view={modalView} device={modalDevice} fill />
+      </Modal>
     </Card>
+  );
+}
+
+function Toggles({
+  view,
+  onView,
+  device,
+  onDevice,
+}: {
+  readonly view: View;
+  readonly onView: (view: View) => void;
+  readonly device: Device;
+  readonly onDevice: (device: Device) => void;
+}) {
+  return (
+    <>
+      <Segmented label="View" value={view} onChange={onView} options={[['preview', <Eye key="i" />, 'Preview'], ['code', <Code2 key="i" />, 'Code']]} />
+      {view === 'preview' && (
+        <Segmented label="Width" value={device} onChange={onDevice} options={[['desktop', <Monitor key="i" />, 'Desktop'], ['mobile', <Smartphone key="i" />, 'Mobile']]} />
+      )}
+    </>
+  );
+}
+
+/** The page or its code: a 20 rem preview (code at its own height) in the card, or filling the modal when `fill`. */
+function Body({ html, view, device, fill }: { readonly html: string; readonly view: View; readonly device: Device; readonly fill: boolean }) {
+  const fills = 'min-h-0 flex-1';
+  return view === 'preview' ? (
+    <Frame html={html} device={device} className={fill ? fills : 'h-80'} />
+  ) : (
+    <CodeBlock lang="html" text={html} className={cn('rounded-none border-0', fill && `${fills} overflow-auto`)} />
   );
 }
 

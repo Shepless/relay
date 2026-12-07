@@ -12,6 +12,28 @@
   --radius: 0.625rem;
   --font-mono-face: 'JetBrains Mono Variable', ui-monospace, Menlo, monospace;
   --destructive-foreground: #ffffff;
+  /* Every slide-over and modal opens and closes this fast, linearly (the `overlay-motion` utility below). */
+  --overlay-open: 200ms;
+  --overlay-close: 150ms;
+}
+
+/* Reduced motion: overlays appear and go at once, with no slide or fade. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --overlay-open: 0ms;
+    --overlay-close: 0ms;
+  }
+}
+
+/* The one overlay motion: tw-animate-css's enter/exit animations, timed by the tokens above, linear. */
+@utility overlay-motion {
+  --tw-ease: linear;
+  &[data-state='open'] {
+    --tw-animation-duration: var(--overlay-open);
+  }
+  &[data-state='closed'] {
+    --tw-animation-duration: var(--overlay-close);
+  }
 }
 
 /* ── Surface tints ─────────────────────────────────────────────────────────────── */
