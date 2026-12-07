@@ -1,23 +1,26 @@
-// The project's roadmap, pipeline, efficiency and knowledge procedures, answered from `project.db` (and the knowledge
-// folder) through the stores that already own each table. Procedures whose data or runtime this engine does not hold
-// yet (`roadmap.answers`, `roadmap.setup`, `roadmap.sliceFollowUp`, building, gates, knowledge edits) stay unanswered.
-import type { RpcHandlerMap, RpcInput, RpcOutput } from '@relay-v3/contract';
+// The project's roadmap, pipeline, efficiency and knowledge procedures and its `slice` and `releases` views, answered
+// from `project.db` (and the knowledge folder) through indexed, bounded reads. Procedures whose runtime this engine does
+// not hold yet (`roadmap.answers`, `roadmap.setup`, `roadmap.sliceFollowUp`, building, gates, knowledge edits) stay unanswered.
+import type { RpcHandlerMap, RpcInput, RpcOutput, SliceId, Workflow } from '@relay-v3/contract';
 import { EfficiencyStore, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadPacks } from '../knowledge/packs';
 import { KnowledgeProposals } from '../knowledge/proposals';
 import { checkPacks } from '../knowledge/upkeep';
+import type { Changes, ViewSource } from './hub';
 
 type Target = RpcInput<'roadmap.item'>;
 type SliceDetail = RpcOutput<'pipeline.slice'>;
 
 const DONE = { ok: true } as const;
-/** How many events a `pipeline.slice` page holds when the caller names no `limit`. */
+/** How many events a `pipeline.slice` page (and runs a `pipeline.runs` page) holds when the caller names no `limit`. */
 const EVENT_PAGE = 50;
-/** A pack's opening file, first in its file list as `loadPacks` reads it. */
+/** How many evidence items and revisions a slice's detail shows. */
+const [EVIDENCE_PAGE, REVISION_PAGE] = [50, 20];
+/** How many shipped releases the release list shows beside the open ones; a pack's opening file. */
+const SHIPPED_PAGE = 50;
 const PACK_FILE = 'pack.md';
-
 const ITEM = {
   slice: 'SELECT title, spec_markdown AS plan, revision FROM slices WHERE id = ?',
   milestone: 'SELECT title, goal AS plan, revision FROM milestones WHERE id = ?',
@@ -34,8 +37,8 @@ const EVENTS_SELECT = `SELECT at, kind, coalesce(json_extract(data_json, '$.text
 const EVENTS = `${EVENTS_SELECT} WHERE slice_id = ? ORDER BY id DESC LIMIT ?`;
 const EVENTS_BEFORE = `${EVENTS_SELECT} WHERE slice_id = ? AND at < ? ORDER BY id DESC LIMIT ?`;
 
-type ProjectProcedures = Pick<RpcHandlerMap,
-  'roadmap.item' | 'roadmap.remove' | 'roadmap.tick' | 'pipeline.slice' | 'efficiency.stepRankings' | 'efficiency.runMeasures'>;
+type ProjectProcedures = Pick<RpcHandlerMap, 'roadmap.item' | 'roadmap.remove' | 'roadmap.tick' | 'pipeline.slice' | 'pipeline.runs'
+  | 'efficiency.stepRankings' | 'efficiency.runMeasures'>;
 
 export function projectHandlers(conn: SqlConnection, now: () => number): ProjectProcedures {
   const roadmap = new RoadmapStore(conn, now);
@@ -63,23 +66,85 @@ export function projectHandlers(conn: SqlConnection, now: () => number): Project
       roadmap.updateChecklistItem(sliceId, row.revision, row.id, { done });
       return Promise.resolve(DONE);
     },
-    'pipeline.slice': (input) => Promise.resolve(sliceDetail(conn, input)),
+    'pipeline.slice': (input) => {
+      const detail = sliceDetail(conn, input);
+      if (detail === null) throw new Error(`No slice ${input.sliceId}`);
+      return Promise.resolve(detail);
+    },
+    'pipeline.runs': (input) => Promise.resolve(listRuns(conn, input)),
     'efficiency.stepRankings': (filter) => Promise.resolve({ rows: efficiency.stepRankings(filter) }),
     'efficiency.runMeasures': ({ runId }) => Promise.resolve(efficiency.runMeasures(runId)),
   };
 }
 
+type Result = SliceDetail['evidence'][number]['result'];
+/** How a check run or baseline ended, spelled as the pipeline records it; anything else is unknown. */
+const PASSED = 'passed';
+const FAILED = 'failed';
+export const resultOf = (outcome: string | null): Result => (outcome === PASSED || outcome === FAILED ? outcome : 'unknown');
+
+/** The slice's latest run, through `runs_slice`. */
+const LATEST_RUN = 'SELECT id FROM runs WHERE slice_id = ? ORDER BY created_at DESC, id DESC LIMIT 1';
+/** A dispatch's standing: running until it ends, then how it ended. */
+const DISPATCH_STATUS = "CASE WHEN ended_at IS NULL THEN 'running' ELSE coalesce(outcome, state) END";
 /**
- * Where one slice stands, its ticked tasks and a page of its events. Its steps, checks, evidence and revisions are
- * written by the pipeline runtime once it runs in this engine; until then they are empty.
+ * The latest attempt at each step of one run, in the order the steps first ran: each attempt is a seek on the unique
+ * `(run_id, step_name, attempt)` key.
  */
-function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, before, limit = EVENT_PAGE }: RpcInput<'pipeline.slice'>): SliceDetail {
+const STEPS = `SELECT d.step_name AS name, d.step_type AS type, ${DISPATCH_STATUS} AS status FROM step_dispatches AS d
+  WHERE d.run_id = ?1 AND d.attempt = (SELECT max(attempt) FROM step_dispatches WHERE run_id = ?1 AND step_name = d.step_name)
+  ORDER BY (SELECT created_at FROM step_dispatches WHERE run_id = ?1 AND step_name = d.step_name ORDER BY attempt LIMIT 1), d.step_name`;
+/** Each acceptance check in order, with its latest ruling (`check_runs_acceptance`) and the step that ruled it. */
+const CHECKS = `SELECT a.check_key AS checkId, a.position AS n, a.met, a.proof, c.outcome, c.command, c.created_at AS ruledAt,
+    d.step_name AS step
+  FROM acceptance_checks AS a
+  LEFT JOIN check_runs AS c ON c.id = (SELECT max(id) FROM check_runs WHERE acceptance_check_id = a.id)
+  LEFT JOIN step_dispatches AS d ON d.id = c.dispatch_id
+  WHERE a.slice_id = ? ORDER BY a.position`;
+/** The slice's newest check runs (`check_runs_slice`), each with its check and the run it was part of. */
+const TESTS = `SELECT c.id * 2 AS id, a.check_key AS checkId, c.outcome, c.command, c.passed, c.failed, c.created_at AS at,
+    d.step_name AS step, d.run_id AS runId
+  FROM check_runs AS c LEFT JOIN acceptance_checks AS a ON a.id = c.acceptance_check_id
+  LEFT JOIN step_dispatches AS d ON d.id = c.dispatch_id WHERE c.slice_id = ? ORDER BY c.id DESC LIMIT ${EVIDENCE_PAGE}`;
+/**
+ * The slice's newest finished or ruled reviews: its runs through `runs_slice`, each run's dispatches through the
+ * `(run_id, step_name, attempt)` key. Odd ids, so they never collide with the check runs' even ones.
+ */
+const REVIEWS = `SELECT d.rowid * 2 + 1 AS id, d.verdict, d.outcome, d.step_name AS step,
+    coalesce(d.ended_at, d.updated_at) AS at, d.run_id AS runId
+  FROM runs AS r JOIN step_dispatches AS d ON d.run_id = r.id
+  WHERE r.slice_id = ? AND d.step_type = 'review' AND (d.ended_at IS NOT NULL OR d.verdict IS NOT NULL)
+  ORDER BY at DESC, d.rowid DESC LIMIT ${EVIDENCE_PAGE}`;
+/** The slice's newest runs (`runs_slice`), each with the checks it met and its latest review verdict. */
+const REVISIONS = `SELECT r.id, r.created_at AS at,
+    (SELECT count(DISTINCT c.acceptance_check_id) FROM step_dispatches AS d JOIN check_runs AS c ON c.dispatch_id = d.id
+      WHERE d.run_id = r.id AND c.outcome = '${PASSED}') AS met,
+    (SELECT verdict FROM step_dispatches WHERE run_id = r.id AND verdict IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1) AS verdict
+  FROM runs AS r WHERE r.slice_id = ? ORDER BY r.created_at DESC, r.id DESC LIMIT ${REVISION_PAGE}`;
+const RUN_COUNT = 'SELECT count(*) AS n FROM runs WHERE slice_id = ?';
+
+type Check = SliceDetail['checks'][number];
+type Evidence = SliceDetail['evidence'][number];
+type Revision = SliceDetail['revisions'][number];
+
+const CHECK_STATUS = { passed: 'met', failed: 'not-met', unknown: 'unknown' } as const;
+const REVIEW_OUTCOME: Record<string, Revision['outcome']> = {
+  approve: 'approved', approve_with_fixes: 'approved_with_fixes', changes_needed: 'changes', needs_decision: 'needs_decision',
+};
+
+/**
+ * Where one slice stands: its latest run's steps, its checks with their rulings, its newest evidence and revisions,
+ * its ticked tasks and a page of its events. A fixed number of statements, each through an index, each bounded.
+ */
+function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, before, limit = EVENT_PAGE }: RpcInput<'pipeline.slice'>): SliceDetail | null {
   const row = conn.prepare(SLICE).get(sliceId) as (Omit<SliceDetail, 'holdReason'> & { holdReason: string | null }) | undefined;
-  if (!row) throw new Error(`No slice ${sliceId}`);
+  if (!row) return null;
+  const latest = (conn.prepare(LATEST_RUN).get(sliceId) as { id: string } | undefined)?.id ?? null;
   const tasks = conn.prepare(TASKS_DONE).all(sliceId) as { position: number }[];
   const events = (before === undefined
     ? conn.prepare(EVENTS).all(sliceId, limit + 1)
     : conn.prepare(EVENTS_BEFORE).all(sliceId, before, limit + 1)) as unknown as SliceDetail['events'];
+  const checks = sliceChecks(conn, sliceId);
   return {
     sliceId: row.sliceId,
     state: row.state,
@@ -87,15 +152,200 @@ function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, before, li
     holdReason: row.holdReason === null ? null : JSON.parse(row.holdReason) as SliceDetail['holdReason'],
     workflowSlug: row.workflowSlug,
     currentStep: row.currentStep,
-    steps: [],
-    checks: [],
-    evidence: [],
-    revisions: [],
+    steps: latest === null ? [] : (conn.prepare(STEPS).all(latest) as { name: string; type: string; status: string }[])
+      .map(({ name, type, status }) => ({ name, type, status })),
+    checks,
+    evidence: sliceEvidence(conn, sliceId, latest),
+    revisions: sliceRevisions(conn, sliceId, checks.length),
     tasksDone: tasks.map((task) => task.position),
     events: events.slice(0, limit),
     more: events.length > limit,
   };
 }
+
+/** Each check as last ruled by a check run; one never run stands as its stored `met` flag, ruled by its proof. */
+function sliceChecks(conn: Pick<SqlConnection, 'prepare'>, sliceId: string): Check[] {
+  type Row = { checkId: string; n: number; met: number; proof: string; outcome: string | null; command: string | null; ruledAt: number | null; step: string | null };
+  return (conn.prepare(CHECKS).all(sliceId) as Row[]).map((row) => ({
+    checkId: row.checkId,
+    n: row.n,
+    status: row.outcome === null ? (row.met === 1 ? 'met' : 'unknown') : CHECK_STATUS[resultOf(row.outcome)],
+    reason: null,
+    evidence: row.command === null ? [] : [row.command],
+    ruledBy: row.step ?? row.proof,
+    ruledAt: row.ruledAt ?? 0,
+  }));
+}
+
+/** A review's verdict as a result: approvals pass, the rest fail; one with no verdict stands as it ended. */
+const VERDICT_RESULT: Readonly<Record<string, Result>> = {
+  approve: 'passed', approve_with_fixes: 'passed', changes_needed: 'failed', needs_decision: 'failed',
+};
+
+/** The slice's newest check runs and reviews, newest first; those of its latest run are current. */
+function sliceEvidence(conn: Pick<SqlConnection, 'prepare'>, sliceId: string, latest: string | null): Evidence[] {
+  type Test = { id: number; checkId: string | null; outcome: string; command: string; passed: number; failed: number; at: number; step: string | null; runId: string | null };
+  type Review = { id: number; verdict: string | null; outcome: string | null; step: string; at: number; runId: string };
+  const tests = (conn.prepare(TESTS).all(sliceId) as Test[]).map((row): Evidence => ({
+    id: row.id, checkId: row.checkId, kind: 'tests', result: resultOf(row.outcome),
+    text: `${row.command}: ${row.passed} passed, ${row.failed} failed`, files: [], by: row.step ?? 'tests', at: row.at,
+    current: row.runId !== null && row.runId === latest,
+  }));
+  const reviews = (conn.prepare(REVIEWS).all(sliceId) as Review[]).map((row): Evidence => ({
+    id: row.id, checkId: null, kind: 'review',
+    result: row.verdict === null ? resultOf(row.outcome) : VERDICT_RESULT[row.verdict] ?? 'unknown',
+    text: `${row.step}: ${row.verdict === null ? row.outcome ?? 'ended' : REVIEW_OUTCOME[row.verdict] ?? row.verdict}`,
+    files: [], by: row.step, at: row.at, current: row.runId === latest,
+  }));
+  return [...tests, ...reviews].sort((a, b) => b.at - a.at || b.id - a.id).slice(0, EVIDENCE_PAGE);
+}
+
+/** The slice's newest runs as revisions, numbered from its first run; the newest is current. */
+function sliceRevisions(conn: Pick<SqlConnection, 'prepare'>, sliceId: string, total: number): Revision[] {
+  const rows = conn.prepare(REVISIONS).all(sliceId) as { id: string; at: number; met: number; verdict: string | null }[];
+  if (rows.length === 0) return [];
+  const { n } = conn.prepare(RUN_COUNT).get(sliceId) as { n: number };
+  return rows.map((row, index) => ({
+    n: n - index,
+    commit: null,
+    at: row.at,
+    met: row.met,
+    total,
+    current: index === 0,
+    outcome: row.verdict === null ? null : REVIEW_OUTCOME[row.verdict] ?? null,
+    outcomeText: null,
+  }));
+}
+
+/**
+ * Which of a slice's rows a batch of changes touched, by table: its own row, its runs, its runs' dispatches and its
+ * check runs. Each a single indexed probe; changes to other slices never reload it.
+ */
+const TOUCHES: Readonly<Record<string, string>> = {
+  runs: 'SELECT 1 FROM runs WHERE id IN (SELECT value FROM json_each(?1)) AND slice_id = ?2 LIMIT 1',
+  step_dispatches: `SELECT 1 FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id
+    WHERE d.id IN (SELECT value FROM json_each(?1)) AND r.slice_id = ?2 LIMIT 1`,
+  check_runs: 'SELECT 1 FROM check_runs WHERE id IN (SELECT value FROM json_each(?1)) AND slice_id = ?2 LIMIT 1',
+};
+
+/**
+ * The `slice` view: the slice's detail with its first page of events, re-read only when a change touched it. Once the
+ * slice is removed it stands as last read, until its watcher lets it go.
+ */
+export function sliceSource(conn: Pick<SqlConnection, 'prepare'>, sliceId: SliceId): ViewSource<SliceDetail> {
+  const touched = (changes: Changes): boolean => [...changes].some(([table, ids]) => {
+    if (table === 'slices') return ids.has(sliceId);
+    const sql = TOUCHES[table];
+    return sql !== undefined && conn.prepare(sql).get(JSON.stringify([...ids]), sliceId) !== undefined;
+  });
+  return {
+    tables: new Set(['slices', ...Object.keys(TOUCHES)]),
+    load: () => {
+      const detail = sliceDetail(conn, { sliceId });
+      if (detail === null) throw new Error(`No slice ${sliceId}`);
+      return detail;
+    },
+    update: (current, changes) => {
+      const next = touched(changes) ? sliceDetail(conn, { sliceId }) : null;
+      return next === null ? current : same(current, next);
+    },
+  };
+}
+
+/** `next`, or `current` when it shows the same, so an unchanged view is not pushed. Both are bounded in size. */
+const same = <V>(current: V, next: V): V => (JSON.stringify(current) === JSON.stringify(next) ? current : next);
+
+type Runs = RpcOutput<'pipeline.runs'>;
+type Run = Runs['runs'][number];
+
+/** A run as the owner sees it: the step it is on (its newest dispatch, through the run's dispatch key) and how it stands. */
+const RUN_COLUMNS = `SELECT r.id AS runId, r.slice_id AS sliceId, r.lead_session_id AS sessionId,
+    (SELECT step_name FROM step_dispatches WHERE run_id = r.id ORDER BY created_at DESC, rowid DESC LIMIT 1) AS step,
+    CASE WHEN r.ended_at IS NULL THEN 'running' WHEN r.state = 'completed' THEN 'succeeded' WHEN r.state = 'failed' THEN 'failed' ELSE 'stopped' END AS status,
+    r.created_at AS startedAt, r.ended_at AS endedAt FROM runs AS r`;
+const NEWEST = 'ORDER BY r.created_at DESC, r.id DESC LIMIT ?';
+/** One statement per scope, each seeking its index (`runs_slice`, `runs_session`, `runs_created`) before a run's start time. */
+export const RUNS = {
+  one: `${RUN_COLUMNS} WHERE r.id = ?`,
+  slice: `${RUN_COLUMNS} WHERE r.slice_id = ? AND r.created_at < ? ${NEWEST}`,
+  session: `${RUN_COLUMNS} WHERE r.lead_session_id = ? AND r.created_at < ? ${NEWEST}`,
+  all: `${RUN_COLUMNS} WHERE r.created_at < ? ${NEWEST}`,
+} as const;
+
+/** One run, or a page of a slice's (named first), a chat's or the project's runs, newest first. */
+function listRuns(conn: Pick<SqlConnection, 'prepare'>, input: RpcInput<'pipeline.runs'>): Runs {
+  if (input.scope === 'one') return { runs: conn.prepare(RUNS.one).all(input.runId) as unknown as Run[], more: false };
+  const { sliceId, sessionId, before = Number.MAX_SAFE_INTEGER, limit = EVENT_PAGE } = input;
+  const page = [before, limit + 1] as const;
+  const rows = (sliceId !== undefined ? conn.prepare(RUNS.slice).all(sliceId, ...page)
+    : sessionId !== undefined ? conn.prepare(RUNS.session).all(sessionId, ...page)
+    : conn.prepare(RUNS.all).all(...page)) as unknown as Run[];
+  return { runs: rows.slice(0, limit), more: rows.length > limit };
+}
+
+type Releases = RpcOutput<'release.list'>;
+type Release = Releases['releases'][number];
+type ReleaseStep = Release['steps'][number];
+
+/** A release's extra data, read only when it is JSON (migrated rows may hold anything). */
+const releaseData = (path: string): string => `CASE WHEN json_valid(r.data_json) THEN json_extract(r.data_json, '${path}') END`;
+const RELEASE_COLUMNS = `SELECT r.id AS releaseId, r.milestone_id AS milestoneId, nullif(m.code, '') AS milestoneCode,
+    m.title AS milestoneTitle, nullif(r.version, '') AS version, r.state, r.notes, coalesce(${releaseData('$.notYet')}, 0) AS notYet,
+    ${releaseData('$.notYetNote')} AS notYetNote, r.released_at AS releasedAt, u.id AS runId, u.pipeline_json AS workflow
+  FROM releases AS r JOIN milestones AS m ON m.id = r.milestone_id
+  LEFT JOIN runs AS u ON u.release_id = r.id AND u.ended_at IS NULL`;
+/** Open releases through `releases_open`, then the newest shipped ones through `releases_recent`. */
+export const RELEASES = {
+  open: `${RELEASE_COLUMNS} WHERE r.released_at IS NULL ORDER BY r.updated_at DESC`,
+  shipped: `${RELEASE_COLUMNS} WHERE r.released_at IS NOT NULL ORDER BY r.released_at DESC, r.id DESC LIMIT ${SHIPPED_PAGE}`,
+} as const;
+/** The latest attempt at each step of the open release runs, in one batch. */
+const RELEASE_ATTEMPTS = `SELECT run_id AS runId, step_name AS name, ${DISPATCH_STATUS} AS status, max(attempt) AS attempt
+  FROM step_dispatches WHERE run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id, step_name`;
+
+/** A release state as v2 kept it (`ready`, `releasing`, `failed`) or v3 does; any other is held until shipped. */
+const RELEASE_STATE: Readonly<Record<string, Release['state']>> = {
+  pending: 'pending', running: 'running', awaiting_gate: 'awaiting_gate', held: 'held', released: 'released',
+  ready: 'awaiting_gate', releasing: 'running', failed: 'held',
+};
+
+type ReleaseRow = Omit<Release, 'state' | 'notYet' | 'steps'> & { state: string; notYet: number; runId: string | null; workflow: string | null };
+
+/** The `releases` view (what `release.list` answers): open releases, then the newest shipped ones, at most three reads. */
+export function releasesSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource<Releases> {
+  const load = (): Releases => {
+    const rows = [...conn.prepare(RELEASES.open).all(), ...conn.prepare(RELEASES.shipped).all()] as unknown as ReleaseRow[];
+    const runIds = rows.flatMap((row) => (row.runId === null ? [] : [row.runId]));
+    const attempts = runIds.length === 0 ? [] : conn.prepare(RELEASE_ATTEMPTS).all(JSON.stringify(runIds)) as { runId: string; name: string; status: string }[];
+    const byRun = new Map<string, Map<string, string>>();
+    for (const { runId, name, status } of attempts) byRun.set(runId, (byRun.get(runId) ?? new Map<string, string>()).set(name, status));
+    return { releases: rows.map(({ runId, workflow, ...row }) => {
+      const state = RELEASE_STATE[row.state] ?? (row.releasedAt === null ? 'held' : 'released');
+      const steps = workflow === null ? [] : releaseSteps(JSON.parse(workflow) as Workflow, byRun.get(runId ?? '') ?? new Map(), state);
+      return { ...row, state, notYet: row.notYet === 1, steps };
+    }) };
+  };
+  // A new release arrives as a `releases` change; a milestone change matters only to a release shown.
+  const shown = ({ releases }: Releases, changes: Changes): boolean => changes.has('releases')
+    || [...(changes.get('milestones') ?? [])].some((id) => releases.some((release) => release.milestoneId === id));
+  return { tables: new Set(['releases', 'milestones']), load, update: (current, changes) => (shown(current, changes) ? same(current, load()) : current) };
+}
+
+/** Each enabled step of the release's workflow: as its latest attempt stands, the gate it waits at, or still to come. */
+function releaseSteps(workflow: Workflow, attempts: ReadonlyMap<string, string>, state: Release['state']): ReleaseStep[] {
+  let waiting = state === 'awaiting_gate';
+  return workflow.steps.filter((step) => step.enabled).map((step) => {
+    const status = attempts.get(step.step_name);
+    if (status !== undefined) return { name: step.step_name, type: step.step_type, status: dispatchStatus(status) };
+    const atGate = waiting && step.step_type === 'gate';
+    if (atGate) waiting = false;
+    return { name: step.step_name, type: step.step_type, status: atGate ? 'waiting' : 'pending' };
+  });
+}
+
+/** An attempt's standing; one a restart interrupted is to be run again. */
+const dispatchStatus = (status: string): ReleaseStep['status'] =>
+  status === 'running' || status === 'succeeded' ? status : status === 'interrupted' ? 'pending' : 'failed';
 
 /** Where the knowledge packs are, and the repository their standing is checked against. */
 export interface KnowledgePlaces {

@@ -3,6 +3,7 @@ import initial from './001_initial';
 import workflowRuntime from './002_workflow_runtime';
 import turnsActiveIndex from './003_turns_active_index';
 import leadChatFeatures from './004_lead_chat_features';
+import projectSettingsAndReleases from './005_project_settings_and_releases';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -10,4 +11,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 2, name: 'workflow_runtime', sql: workflowRuntime },
   { version: 3, name: 'turns_active_index', sql: turnsActiveIndex },
   { version: 4, name: 'lead_chat_features', sql: leadChatFeatures },
+  { version: 5, name: 'project_settings_and_releases', sql: projectSettingsAndReleases },
 ];

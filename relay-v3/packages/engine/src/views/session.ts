@@ -11,7 +11,8 @@ import { ChatStreams } from './chat-stream';
 import { ChatWrites } from './chat-writes';
 import { ViewHub, type ViewSources } from './hub';
 import { planSource } from './plan';
-import { knowledgeHandlers, projectHandlers, type KnowledgePlaces } from './project-handlers';
+import { knowledgeHandlers, projectHandlers, releasesSource, sliceSource, type KnowledgePlaces } from './project-handlers';
+import { baselineSource, settingsHandlers } from './settings-handlers';
 
 type ProjectConnection = ReturnType<typeof openProjectDatabase>;
 type Snapshot<T extends ServerToEngine['type']> = Omit<Extract<ServerToEngine, { type: T }>, 'type'>;
@@ -43,14 +44,14 @@ export interface EngineSessionOptions {
   readonly send: (message: EngineToServer) => void;
   /**
    * Where the project's knowledge packs and repository are: without it, `knowledge.list`, `knowledge.read` and
-   * `chat.files` stay unanswered.
+   * `chat.files` stay unanswered, and the repository's own rules file, Dockerfiles and pull requests are not found.
    */
   readonly knowledge?: KnowledgePlaces;
   /** Procedures this engine answers beyond its chat, roadmap, pipeline, efficiency and knowledge ones. */
   readonly handlers?: Partial<RpcHandlerMap>;
   /** Runs chats' turns live; without it, an owner's message stays a queued turn. Closed by the drain. */
   readonly runner?: ChatTurns;
-  /** Views this engine serves beyond `plan`, `chats` and `needs`. */
+  /** Views this engine serves beyond `plan`, `slice`, `baseline`, `releases`, `chats` and `needs`. */
   readonly views?: ViewSources;
   readonly version: string;
   /** Told when the owner carries on past a quota limit: for `subscriptionId`, or for every subscription when absent. */
@@ -85,13 +86,23 @@ export class EngineSession {
     backfillBlobSearch(conn, options.blobs); // once per project; afterwards one lookup by key
     const reads = new ChatReads(conn, (hash) => options.blobs.read(hash));
     const queue = new ChatQueue(conn, options.blobs, this.now);
-    this.hub = new ViewHub(conn, { plan: () => planSource(conn), ...chatViews(reads), ...options.views }, send);
+    this.hub = new ViewHub(conn, {
+      plan: () => planSource(conn),
+      slice: ({ sliceId }) => sliceSource(conn, sliceId),
+      baseline: () => baselineSource(conn),
+      releases: () => releasesSource(conn),
+      ...chatViews(reads),
+      ...options.views,
+    }, send);
     this.streams = new ChatStreams(conn, reads, send);
     this.handlers = {
       'roadmap.get': () => Promise.resolve(this.hub.value({ name: 'plan' })),
+      'pipeline.baseline': () => Promise.resolve(this.hub.value({ name: 'baseline' })),
+      'release.list': () => Promise.resolve(this.hub.value({ name: 'releases' })),
       ...chatHandlers(reads, new ChatWrites(conn, queue, this.now), queue, options.runner),
       'chat.search': (input) => Promise.resolve(searchChat(conn, input)),
       ...projectHandlers(conn, this.now),
+      ...settingsHandlers(conn, options.knowledge?.repoDir),
       ...knowledgeHandlers(conn, options.knowledge, this.now),
       ...(options.knowledge ? chatFileHandlers(options.knowledge.repoDir) : {}),
       ...options.handlers,

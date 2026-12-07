@@ -1,0 +1,135 @@
+// The project's settings procedures (house rules, the project check, the release recipe and release settings, pull
+// requests, probed through `git/github`) and the `baseline` view, each answered from the one `project_settings` row or the newest `baselines` row:
+// every read is one primary-key lookup, whatever the project's size.
+import { RPC_CATALOG, type RpcHandlerMap, type RpcOutput } from '@relay-v3/contract';
+import type { SqlConnection } from '@relay-v3/storage';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { probeGitHub, refused, runCommand, type RunCommand } from '../git/github';
+import type { ViewSource } from './hub';
+import { resultOf } from './project-handlers';
+
+type Baseline = RpcOutput<'pipeline.baseline'>;
+type Recipe = RpcOutput<'release.recipe'>['recipe'];
+type ReleaseSettings = RpcOutput<'release.settings'>['settings'];
+
+/** The house rules a repository carries itself, read (never written) while the owner has set none. */
+const RULES_FILE = join('.relay', 'rules.md');
+
+const SETTING = {
+  rules: 'SELECT house_rules AS value FROM project_settings WHERE id = 1',
+  check: 'SELECT check_command AS value FROM project_settings WHERE id = 1',
+  recipe: 'SELECT release_target AS value FROM project_settings WHERE id = 1',
+  release: 'SELECT release_by_itself AS byItself, merge_pull_requests AS pullRequests FROM project_settings WHERE id = 1',
+} as const;
+/** Both release settings in one statement; a setting left out keeps its value. */
+const SET_RELEASE = `UPDATE project_settings SET release_by_itself = coalesce(?, release_by_itself),
+  merge_pull_requests = coalesce(?, merge_pull_requests) WHERE id = 1`;
+/** The newest baseline, through the primary key read backwards. */
+const BASELINE = 'SELECT outcome, created_at AS checkedAt FROM baselines ORDER BY id DESC LIMIT 1';
+
+type SettingsProcedures = Pick<RpcHandlerMap,
+  'roadmap.rules' | 'pipeline.tests' | 'release.recipe' | 'release.settings' | 'release.pullRequests'>;
+
+/**
+ * The settings procedures. `repoDir`: the project's repository, where its own rules file, a release's Dockerfile and
+ * its GitHub remote are; without it, none of those can be found.
+ */
+export function settingsHandlers(conn: SqlConnection, repoDir: string | undefined, run: RunCommand = runCommand): SettingsProcedures {
+  const read = (sql: string): string | null => (conn.prepare(sql).get() as { value: string | null }).value;
+  const write = (column: 'house_rules' | 'check_command' | 'release_target', value: string | null): void => {
+    conn.prepare(`UPDATE project_settings SET ${column} = ? WHERE id = 1`).run(value);
+  };
+  const pullRequests = (): Promise<RpcOutput<'release.pullRequests'>> =>
+    repoDir === undefined ? Promise.resolve(refused('This engine was not told where the repository is')) : probeGitHub(repoDir, run);
+  const releaseSettings = (): ReleaseSettings => {
+    const row = conn.prepare(SETTING.release).get() as { byItself: number; pullRequests: number };
+    return { byItself: row.byItself === 1, pullRequests: row.pullRequests === 1 };
+  };
+  return {
+    'roadmap.rules': (input) => {
+      if (input.op === 'set') write('house_rules', input.content);
+      return Promise.resolve({ content: read(SETTING.rules) ?? repositoryRules(repoDir) });
+    },
+    'pipeline.tests': (input) => {
+      if (input.op === 'set') write('check_command', input.command);
+      return Promise.resolve({ command: read(SETTING.check), standing: readBaseline(conn).standing });
+    },
+    'release.recipe': (input) => {
+      if (input.op === 'save') {
+        checkDockerfile(input.recipe, repoDir);
+        write('release_target', input.recipe.kind === 'none' ? null : JSON.stringify(input.recipe));
+      }
+      return Promise.resolve({ recipe: parseRecipe(read(SETTING.recipe)) });
+    },
+    'release.settings': async (input) => {
+      if (input.op === 'set') {
+        const { byItself, pullRequests: viaPullRequests } = input.changes;
+        if (viaPullRequests === true) {
+          const standing = await pullRequests();
+          if (!standing.canOpen) throw new Error(standing.reason ?? 'Pull requests cannot be opened');
+        }
+        const flag = (value: boolean | undefined): number | null => (value === undefined ? null : Number(value));
+        conn.prepare(SET_RELEASE).run(flag(byItself), flag(viaPullRequests));
+      }
+      return { settings: releaseSettings() };
+    },
+    'release.pullRequests': () => pullRequests(),
+  };
+}
+
+/** The `baseline` view (what `pipeline.baseline` answers): the newest baseline's standing, re-read when one is written. */
+export function baselineSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource<Baseline> {
+  return {
+    tables: new Set(['baselines']),
+    load: () => readBaseline(conn),
+    update: (current) => {
+      const next = readBaseline(conn);
+      return next.standing === current.standing && next.checkedAt === current.checkedAt ? current : next;
+    },
+  };
+}
+
+function readBaseline(conn: Pick<SqlConnection, 'prepare'>): Baseline {
+  const row = conn.prepare(BASELINE).get() as { outcome: string; checkedAt: number } | undefined;
+  if (!row) return { standing: 'unknown', checkedAt: null };
+  return { standing: standingOf(row.outcome), checkedAt: row.checkedAt };
+}
+
+/** A baseline's recorded outcome as the standing the owner sees. */
+const STANDING = { passed: 'passing', failed: 'failing', unknown: 'unknown' } as const;
+const standingOf = (outcome: string): Baseline['standing'] => STANDING[resultOf(outcome)];
+
+/** The repository's own `.relay/rules.md`, or nothing when it has none. */
+function repositoryRules(repoDir: string | undefined): string {
+  if (repoDir === undefined) return '';
+  const file = join(repoDir, RULES_FILE);
+  return existsSync(file) ? readFileSync(file, 'utf8') : '';
+}
+
+const recipeSchema = RPC_CATALOG['release.recipe'].output;
+
+/**
+ * The stored recipe: a typed recipe as JSON, a bare kind (`none`, `tag`) or a plain command as an earlier setting kept
+ * it. Nothing set releases by the merge alone; stored JSON that is not a recipe is refused rather than run as a command.
+ */
+function parseRecipe(stored: string | null): Recipe {
+  if (stored === null || stored === '' || stored === 'none') return { kind: 'none' };
+  if (stored === 'tag') return { kind: 'tag' };
+  if (!stored.startsWith('{')) return { kind: 'command', command: stored };
+  try {
+    return recipeSchema.parse({ recipe: JSON.parse(stored) }).recipe;
+  } catch {
+    throw new Error(`The stored release recipe is not one Relay can read: ${stored}`);
+  }
+}
+
+/** A registry recipe's Dockerfile must be a file inside the repository, wherever its links lead. */
+function checkDockerfile(recipe: Recipe, repoDir: string | undefined): void {
+  if (recipe.kind !== 'registry' || recipe.dockerfile === undefined) return;
+  if (repoDir === undefined) throw new Error('This engine was not told where the repository is, so the Dockerfile cannot be checked');
+  const path = resolve(repoDir, recipe.dockerfile);
+  if (statSync(path, { throwIfNoEntry: false })?.isFile() !== true) throw new Error(`The repository has no file ${recipe.dockerfile}`);
+  const inside = relative(realpathSync(repoDir), realpathSync(path));
+  if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) throw new Error(`The Dockerfile ${recipe.dockerfile} is not inside the repository`);
+}

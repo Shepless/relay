@@ -1,9 +1,14 @@
-import type { SliceId } from '@relay-v3/contract';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import type { EngineToServer, RpcOutput, SliceId } from '@relay-v3/contract';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { KnowledgeProposals } from '../knowledge/proposals';
 import { rpc, testEngine } from './fixture';
+import { withinBudget } from '@relay-v3/storage/testing';
+import type { Changes } from './hub';
+import { RELEASES, RUNS, releasesSource, sliceSource } from './project-handlers';
+import { settingsHandlers } from './settings-handlers';
 
 const made: { remove: () => void }[] = [];
 afterEach(() => made.splice(0).forEach((engine) => engine.remove()));
@@ -11,28 +16,70 @@ afterEach(() => made.splice(0).forEach((engine) => engine.remove()));
 const SLICE = '00000000-0000-4000-8000-0000000000a1' as SliceId;
 const SPARE = '00000000-0000-4000-8000-0000000000a2' as SliceId;
 const RUN = '00000000-0000-4000-8000-0000000000b1';
+const RELEASE_RUN = '00000000-0000-4000-8000-0000000000b2';
 
-test('roadmap, pipeline.slice and efficiency procedures answer from project.db through the stores that own it', async () => {
+function engineOf(): ReturnType<typeof testEngine> {
   const engine = testEngine();
   made.push(engine);
-  const hold = { code: 'owner_requested', message: 'Check the copy' };
-  engine.conn.db.exec(`INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'Views', 1, 1, 1);
-    INSERT INTO slices (id, milestone_id, title, position, state, hold_kind, hold_reason, spec_markdown, created_at, updated_at)
-      VALUES ('${SLICE}', 'm1', 'Chats', 1, 'active', 'owner', '${JSON.stringify(hold)}', '# Chats', 1, 1),
-        ('${SPARE}', 'm1', 'Spare', 2, 'planned', NULL, NULL, '', 1, 1);
-    INSERT INTO slice_checklist (slice_id, position, text) VALUES ('${SLICE}', 1, 'Read'), ('${SLICE}', 2, 'Write');
-    INSERT INTO pipeline_events (slice_id, kind, to_state, at) VALUES ('${SLICE}', 'move', 'queued', 5), ('${SLICE}', 'move', 'active', 6);
-    INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('${RUN}', '${SLICE}', 'Chats', '{}', 'running', 1, 1);
-    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, runner_kind, model_id, workflow_slug, workflow_kind, outcome,
-        cost_usd, active_ms, state, created_at, updated_at, ended_at)
-      VALUES ('d1', '${RUN}', 'build', 'agent', 1, 'claude', 'opus', 'feature', 'delivery', 'succeeded', 0.5, 1000, 'done', 10, 20, 20);`);
+  return engine;
+}
+
+/** The values pushed to subscription `subId`. */
+const patches = (sent: EngineToServer[], subId: string) =>
+  sent.flatMap((message) => (message.type === 'view.patch' && message.subId === subId ? [message.view.value] : []));
+const settle = (): Promise<void> => new Promise(setImmediate);
+
+/**
+ * A slice with two checks, one run whose build ran the tests that met the first check and whose review, passed once
+ * and now run again, approved it.
+ */
+const SEED = `INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'Views', 1, 1, 1);
+  INSERT INTO slices (id, milestone_id, title, position, state, hold_kind, hold_reason, spec_markdown, created_at, updated_at)
+    VALUES ('${SLICE}', 'm1', 'Chats', 1, 'active', 'owner', '{"code":"owner_requested","message":"Check the copy"}', '# Chats', 1, 1),
+      ('${SPARE}', 'm1', 'Spare', 2, 'planned', NULL, NULL, '', 1, 1);
+  INSERT INTO slice_checklist (slice_id, position, text) VALUES ('${SLICE}', 1, 'Read'), ('${SLICE}', 2, 'Write');
+  INSERT INTO acceptance_checks (id, slice_id, check_key, position, text) VALUES (1, '${SLICE}', 'c1', 1, 'Reads'), (2, '${SLICE}', 'c2', 2, 'Writes');
+  INSERT INTO pipeline_events (slice_id, kind, to_state, at) VALUES ('${SLICE}', 'move', 'queued', 5), ('${SLICE}', 'move', 'active', 6);
+  INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('${RUN}', '${SLICE}', 'Chats', '{}', 'running', 1, 1);
+  INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, runner_kind, model_id, workflow_slug, workflow_kind, outcome,
+      cost_usd, active_ms, state, verdict, created_at, updated_at, ended_at)
+    VALUES ('d1', '${RUN}', 'build', 'agent', 1, 'claude', 'opus', 'feature', 'delivery', 'succeeded', 0.5, 1000, 'done', NULL, 10, 20, 20),
+      ('d0', '${RUN}', 'review', 'review', 1, NULL, NULL, 'feature', 'delivery', 'succeeded', 0, 0, 'done', NULL, 22, 24, 24),
+      ('d2', '${RUN}', 'review', 'review', 2, NULL, NULL, 'feature', 'delivery', NULL, 0, 0, 'running', 'approve', 25, 25, NULL);
+  INSERT INTO check_runs (id, slice_id, dispatch_id, acceptance_check_id, command, outcome, passed, failed, created_at)
+    VALUES (1, '${SLICE}', 'd1', 1, 'npm test', 'passed', 3, 0, 15);`;
+
+test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer from project.db', async () => {
+  const engine = engineOf();
+  engine.conn.db.exec(SEED);
 
   expect(await rpc(engine, 'roadmap.item', { target: 'slice', sliceId: SLICE })).toEqual({ title: 'Chats', plan: '# Chats' });
   await rpc(engine, 'roadmap.tick', { sliceId: SLICE, task: 2, done: true });
   expect(await rpc(engine, 'pipeline.slice', { sliceId: SLICE, limit: 1 })).toEqual({
-    sliceId: SLICE, state: 'active', holdKind: 'owner', holdReason: hold, workflowSlug: 'feature', currentStep: null,
-    steps: [], checks: [], evidence: [], revisions: [], tasksDone: [2], events: [{ at: 6, kind: 'move', detail: 'active' }], more: true,
+    sliceId: SLICE, state: 'active', holdKind: 'owner', holdReason: { code: 'owner_requested', message: 'Check the copy' },
+    workflowSlug: 'feature', currentStep: null,
+    steps: [{ name: 'build', type: 'agent', status: 'succeeded' }, { name: 'review', type: 'review', status: 'running' }],
+    checks: [
+      { checkId: 'c1', n: 1, status: 'met', reason: null, evidence: ['npm test'], ruledBy: 'build', ruledAt: 15 },
+      { checkId: 'c2', n: 2, status: 'unknown', reason: null, evidence: [], ruledBy: 'tests', ruledAt: 0 },
+    ],
+    // Reviews and check runs, newest first, with odd and even ids that never collide.
+    evidence: [
+      { id: 7, checkId: null, kind: 'review', result: 'passed', text: 'review: approved', files: [], by: 'review', at: 25, current: true },
+      { id: 5, checkId: null, kind: 'review', result: 'unknown', text: 'review: succeeded', files: [], by: 'review', at: 24, current: true },
+      { id: 2, checkId: 'c1', kind: 'tests', result: 'passed', text: 'npm test: 3 passed, 0 failed', files: [], by: 'build', at: 15, current: true },
+    ],
+    revisions: [{ n: 1, commit: null, at: 1, met: 1, total: 2, current: true, outcome: 'approved', outcomeText: null }],
+    tasksDone: [2], events: [{ at: 6, kind: 'move', detail: 'active' }], more: true,
   });
+  const run = { runId: RUN, sliceId: SLICE, sessionId: null, step: 'review', status: 'running', startedAt: 1, endedAt: null };
+  expect(await rpc(engine, 'pipeline.runs', { scope: 'list', sliceId: SLICE })).toEqual({ runs: [run], more: false });
+  expect(await rpc(engine, 'pipeline.runs', { scope: 'list', limit: 1 })).toEqual({ runs: [run], more: false });
+  expect(await rpc(engine, 'pipeline.runs', { scope: 'list', sliceId: SLICE, before: 1 })).toEqual({ runs: [], more: false });
+  expect(await rpc(engine, 'pipeline.runs', { scope: 'one', runId: RUN as never })).toEqual({ runs: [run], more: false });
+  engine.conn.db.exec("UPDATE runs SET state = 'failed', ended_at = 30");
+  expect(await rpc(engine, 'pipeline.runs', { scope: 'one', runId: RUN as never })).toEqual({ runs: [{ ...run, status: 'failed', endedAt: 30 }], more: false });
+  engine.conn.db.exec("UPDATE runs SET state = 'running', ended_at = NULL");
   const { rows } = await rpc(engine, 'efficiency.stepRankings', { since: 0, until: 100 });
   expect(rows).toMatchObject([{ workflowSlug: 'feature', stepName: 'build', model: 'opus', dispatches: 1, firstPassRate: 1, totalCostUsd: 0.5 }]);
   expect(await rpc(engine, 'efficiency.runMeasures', { runId: RUN as never })).toMatchObject({ activeMs: 1000, costUsd: 0.5 });
@@ -41,9 +88,169 @@ test('roadmap, pipeline.slice and efficiency procedures answer from project.db t
   await expect(rpc(engine, 'roadmap.item', { target: 'slice', sliceId: SPARE })).rejects.toThrow(`No slice ${SPARE}`);
 });
 
+test('migration 005 adds the settings columns and the release and run indexes, with no orphans and no table scans', () => {
+  const { conn } = engineOf();
+  const columns = (conn.db.prepare("SELECT name FROM pragma_table_info('project_settings')").all() as { name: string }[]).map((row) => row.name);
+  expect(columns).toEqual(expect.arrayContaining(['house_rules', 'release_by_itself', 'merge_pull_requests']));
+  expect(conn.db.prepare("SELECT strict FROM pragma_table_list WHERE name = 'project_settings'").get()).toEqual({ strict: 1 });
+  expect(() => conn.db.exec('UPDATE project_settings SET release_by_itself = 2')).toThrow(/CHECK/);
+  expect(conn.db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  // The index each list reads its rows through; every other statement is proved by the budget test below.
+  const plan = (sql: string): string => (conn.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { parent: number; detail: string }[])
+    .flatMap((row) => (row.parent === 0 ? [row.detail] : [])).join('\n');
+  for (const [sql, index] of [[RELEASES.open, 'releases_open'], [RELEASES.shipped, 'releases_recent'], [RUNS.all, 'runs_created'],
+    [RUNS.session, 'runs_session'], [RUNS.slice, 'runs_slice'], [RUNS.one, 'sqlite_autoindex_runs_1']] as const) {
+    expect(plan(sql), index).toContain(index);
+    expect(plan(sql), index).not.toMatch(/^SCAN \w+$|TEMP B-TREE FOR ORDER BY/m);
+  }
+  expect(plan('SELECT 1 FROM runs WHERE lead_session_id = ?')).toContain('runs_session');
+  expect((conn.db.prepare("SELECT name FROM pragma_index_list('runs')").all() as { name: string }[]).map((row) => row.name)).not.toContain('runs_lead_session');
+});
+
+test('settings procedures keep house rules, the check, the release recipe and release settings on project_settings', async () => {
+  const engine = engineOf();
+  mkdirSync(join(engine.dir, '.relay'));
+  writeFileSync(join(engine.dir, '.relay', 'rules.md'), 'Repository rules.');
+  writeFileSync(join(engine.dir, 'Dockerfile'), 'FROM node');
+
+  expect(await rpc(engine, 'roadmap.rules', { op: 'get' })).toEqual({ content: 'Repository rules.' });
+  expect(await rpc(engine, 'roadmap.rules', { op: 'set', content: 'Be brief.' })).toEqual({ content: 'Be brief.' });
+  expect(await rpc(engine, 'roadmap.rules', { op: 'set', content: '' })).toEqual({ content: '' });
+
+  engine.conn.db.exec("INSERT INTO baselines (commit_id, outcome, created_at) VALUES ('c1', 'failed', 7)");
+  expect(await rpc(engine, 'pipeline.tests', { op: 'set', command: 'npm test' })).toEqual({ command: 'npm test', standing: 'failing' });
+  expect(await rpc(engine, 'pipeline.baseline', {})).toEqual({ standing: 'failing', checkedAt: 7 });
+
+  expect(await rpc(engine, 'release.recipe', { op: 'get' })).toEqual({ recipe: { kind: 'none' } });
+  const registry = { kind: 'registry', registry: 'localhost:5000', image: 'relay', dockerfile: 'Dockerfile' } as const;
+  expect(await rpc(engine, 'release.recipe', { op: 'save', recipe: registry })).toEqual({ recipe: registry });
+  // A Dockerfile linked from outside the repository is not inside it, nor is a folder a Dockerfile.
+  const outside = mkdtempSync(join(tmpdir(), 'relay-outside-'));
+  made.push({ remove: () => rmSync(outside, { recursive: true, force: true }) });
+  writeFileSync(join(outside, 'Dockerfile'), 'FROM node');
+  symlinkSync(join(outside, 'Dockerfile'), join(engine.dir, 'Linked'));
+  await expect(rpc(engine, 'release.recipe', { op: 'save', recipe: { ...registry, dockerfile: 'Linked' } })).rejects.toThrow('not inside the repository');
+  await expect(rpc(engine, 'release.recipe', { op: 'save', recipe: { ...registry, dockerfile: '.relay' } })).rejects.toThrow('has no file');
+  expect(await rpc(engine, 'release.recipe', { op: 'save', recipe: { kind: 'none' } })).toEqual({ recipe: { kind: 'none' } });
+  expect(engine.conn.db.prepare('SELECT release_target FROM project_settings').get()).toEqual({ release_target: null });
+  // Recipes as earlier settings kept them: a bare kind, nothing, or a plain command.
+  for (const [stored, recipe] of [['tag', { kind: 'tag' }], ['', { kind: 'none' }], ['npm run release', { kind: 'command', command: 'npm run release' }]] as const) {
+    engine.conn.db.prepare('UPDATE project_settings SET release_target = ?').run(stored);
+    expect(await rpc(engine, 'release.recipe', { op: 'get' }), stored).toEqual({ recipe });
+  }
+  engine.conn.db.exec(`UPDATE project_settings SET release_target = '{"kind":'`);
+  await expect(rpc(engine, 'release.recipe', { op: 'get' })).rejects.toThrow('not one Relay can read');
+
+  expect(await rpc(engine, 'release.settings', { op: 'set', changes: { byItself: true } })).toEqual({ settings: { byItself: true, pullRequests: false } });
+  expect(await rpc(engine, 'release.settings', { op: 'get' })).toEqual({ settings: { byItself: true, pullRequests: false } });
+});
+
+/** What `git` and `gh` printed, captured verbatim from a repository on GitHub (signed out, then signed in). */
+const CAPTURED = {
+  'git remote get-url origin': 'https://github.com/Shepless/relay.git\n',
+  'gh auth status': 'You are not logged into any GitHub hosts. To log in, run: gh auth login\n',
+  'gh pr list --state open --json number,title,url --limit 50': '[{"number":14,"title":"Relay 0.6.0: the new engine and the redesigned panel","url":"https://github.com/Shepless/relay/pull/14"},{"number":13,"title":"feat(team): add Reset Agent to Default and retire stale-runner processes","url":"https://github.com/Shepless/relay/pull/13"}]\n',
+} as const;
+
+test('pull requests can be opened only once the GitHub CLI is signed in, and then list the open ones', async () => {
+  const { conn, dir } = engineOf();
+  let signedIn = false;
+  const handlers = settingsHandlers(conn, dir, (command, args) => {
+    const line = `${command} ${args.join(' ')}` as keyof typeof CAPTURED;
+    const failed = line === 'gh auth status' && !signedIn; // gh prints its refusal on stderr and exits 1
+    return Promise.resolve(failed ? { ok: false, reason: CAPTURED[line].trim() } : { ok: true, stdout: CAPTURED[line] });
+  });
+  const signedOut = 'You are not logged into any GitHub hosts. To log in, run: gh auth login';
+  expect(await handlers['release.pullRequests']({})).toEqual({ canOpen: false, reason: signedOut, open: [] });
+  await expect(handlers['release.settings']({ op: 'set', changes: { pullRequests: true } })).rejects.toThrow(signedOut);
+
+  signedIn = true;
+  expect(await handlers['release.pullRequests']({})).toEqual({ canOpen: true, reason: null, open: [
+    { number: 14, title: 'Relay 0.6.0: the new engine and the redesigned panel', url: 'https://github.com/Shepless/relay/pull/14' },
+    { number: 13, title: 'feat(team): add Reset Agent to Default and retire stale-runner processes', url: 'https://github.com/Shepless/relay/pull/13' },
+  ] });
+  expect(await handlers['release.settings']({ op: 'set', changes: { pullRequests: true } })).toEqual({ settings: { byItself: false, pullRequests: true } });
+});
+
+test('the slice and releases views read within a fixed number of indexed statements', async () => {
+  const { conn } = engineOf();
+  conn.db.exec(`${SEED}
+    INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, notes, data_json, created_at, updated_at, released_at)
+      VALUES ('r1', 'm1', 'm1:1', 'Views', 'tag', 'awaiting_gate', '', '{}', 1, 3, NULL), ('r0', 'm1', 'm1:0', 'Old', 'tag', 'released', '', '{}', 1, 2, 2);
+    INSERT INTO runs (id, objective, pipeline_json, state, release_id, created_at, updated_at)
+      VALUES ('${RELEASE_RUN}', 'Release', '{"steps":[{"step_name":"release_gate","step_type":"gate","enabled":true}]}', 'active', 'r1', 3, 3);`);
+  const allowScans = { json_each: 'walks only the changed ids' };
+  const source = (db: typeof conn.db) => sliceSource({ prepare: (sql) => db.prepare(sql) }, SLICE);
+  const current = await withinBudget(conn.db, { maxQueries: 10 }, (db) => source(db).load());
+  // A change that touches the slice: up to three probes, then the one reload.
+  const touching: Changes = new Map<string, ReadonlySet<string | number>>([['runs', new Set([RUN])], ['step_dispatches', new Set(['d1'])], ['check_runs', new Set([1])]]);
+  await withinBudget(conn.db, { maxQueries: 13, allowScans }, (db) => source(db).update(current, touching));
+  const releaseScans = { ...allowScans, r: 'the partial releases_open index holds only the open releases, all of which the list shows' };
+  await withinBudget(conn.db, { maxQueries: 3, allowScans: releaseScans }, (db) => releasesSource({ prepare: (sql) => db.prepare(sql) }).load());
+});
+
+test('baseline, slice and releases views push their changes live, and migrated v2 release states read as v3 ones', async () => {
+  const engine = engineOf();
+  const { conn, session, sent } = engine;
+  const workflow = { steps: [
+    { step_name: 'release_notes', step_type: 'agent', enabled: true },
+    { step_name: 'release_gate', step_type: 'gate', enabled: true },
+    { step_name: 'release_publish', step_type: 'adapter', enabled: true },
+  ] };
+  conn.db.exec(`${SEED}
+    INSERT INTO milestones (id, code, title, position, created_at, updated_at) VALUES ('m2', 'M2', 'Ship', 2, 1, 1), ('m0', NULL, 'Old', 0, 1, 1);
+    INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, notes, data_json, created_at, updated_at, released_at) VALUES
+      ('rel-1', 'm1', 'v2-release:rel-1', 'Views', 'v2', 'ready', 'Notes', '{"runs":[]}', 1, 3, NULL),
+      ('rel-0', 'm0', 'v2-release:rel-0', 'Old', 'v2', 'released', '', '{"runs":[]}', 1, 2, 2),
+      ('r2', 'm2', 'm2:1', 'Ship', 'tag', 'awaiting_gate', '', '{"notYet":true,"notYetNote":"After lunch"}', 1, 4, NULL);
+    INSERT INTO runs (id, objective, pipeline_json, state, release_id, created_at, updated_at)
+      VALUES ('${RELEASE_RUN}', 'Release m2:1', '${JSON.stringify(workflow)}', 'active', 'r2', 3, 3);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, created_at, updated_at, ended_at)
+      VALUES ('n1', '${RELEASE_RUN}', 'release_notes', 'agent', 1, 'ended', 'succeeded', 3, 3, 3);`);
+  for (const view of [{ name: 'baseline' }, { name: 'slice', sliceId: SLICE }, { name: 'releases' }] as const) {
+    await session.receive({ type: 'view.sub', subId: view.name, view: { ...view, projectId: 'p1' } });
+  }
+  await session.receive({ type: 'view.sub', subId: 'spare', view: { name: 'slice', sliceId: SPARE, projectId: 'p1' } });
+
+  const releases = (await rpc(engine, 'release.list', {})).releases;
+  expect(releases.map(({ releaseId, state, notYet, notYetNote, steps }) => ({ releaseId, state, notYet, notYetNote, steps }))).toEqual([
+    { releaseId: 'r2', state: 'awaiting_gate', notYet: true, notYetNote: 'After lunch', steps: [
+      { name: 'release_notes', type: 'agent', status: 'succeeded' },
+      { name: 'release_gate', type: 'gate', status: 'waiting' },
+      { name: 'release_publish', type: 'adapter', status: 'pending' },
+    ] },
+    { releaseId: 'rel-1', state: 'awaiting_gate', notYet: false, notYetNote: null, steps: [] },
+    { releaseId: 'rel-0', state: 'released', notYet: false, notYetNote: null, steps: [] },
+  ]);
+  expect(releases[0]).toMatchObject({ milestoneCode: 'M2', milestoneTitle: 'Ship', releasedAt: null });
+
+  conn.transaction(() => {
+    const { id } = conn.prepare("INSERT INTO baselines (commit_id, outcome, created_at) VALUES ('c2', 'passed', 9) RETURNING id").get() as { id: number };
+    conn.changed('baselines', id);
+    conn.prepare("INSERT INTO check_runs (id, slice_id, acceptance_check_id, command, outcome, created_at) VALUES (2, ?, 2, 'npm test', 'failed', 16)").run(SLICE);
+    conn.changed('check_runs', 2);
+    conn.prepare("UPDATE releases SET state = 'releasing', updated_at = 5 WHERE id = 'rel-1'").run();
+    conn.changed('releases', 'rel-1');
+  });
+  await settle();
+
+  expect(patches(sent, 'baseline')).toEqual([{ standing: 'unknown', checkedAt: null }, { standing: 'passing', checkedAt: 9 }]);
+  const slices = patches(sent, 'slice') as RpcOutput<'pipeline.slice'>[];
+  expect(slices.map((slice) => slice.checks.map((check) => check.status))).toEqual([['met', 'unknown'], ['met', 'not-met']]);
+  const lists = patches(sent, 'releases') as RpcOutput<'release.list'>[];
+  expect(lists.at(-1)?.releases.slice(0, 2)).toEqual([
+    expect.objectContaining({ releaseId: 'rel-1', state: 'running' }), expect.objectContaining({ releaseId: 'r2' }),
+  ]);
+
+  // Removing a watched slice leaves its view as last read, and never reloads another slice: nothing more is pushed.
+  await rpc(engine, 'roadmap.remove', { target: 'slice', sliceId: SPARE });
+  await settle();
+  expect(patches(sent, 'spare')).toHaveLength(1);
+  expect(patches(sent, 'slice')).toHaveLength(2);
+});
+
 test('knowledge procedures list and read the project\'s packs and its pending proposals', async () => {
-  const engine = testEngine();
-  made.push(engine);
+  const engine = engineOf();
   const pack = join(engine.dir, 'knowledge', 'engine');
   mkdirSync(pack, { recursive: true });
   writeFileSync(join(pack, 'pack.md'), '---\ntitle: Engine\npaths: [src/**]\n---\nEngine notes.\n');
