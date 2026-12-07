@@ -1,6 +1,6 @@
 // The `relay-engine` program: owns its project's `project.db`, answers the server over IPC through one
 // `EngineSession`, and exits once the session has drained and closed the database.
-import { openProjectDatabase, RoadmapExporter } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase, RoadmapExporter } from '@relay-v3/storage';
 import { join } from 'node:path';
 import { EngineSession, parseEngineArgs } from './index';
 
@@ -14,6 +14,9 @@ const { projectDir } = parseEngineArgs(process.argv.slice(2));
 const conn = openProjectDatabase(join(projectDir, 'project.db'));
 const session = new EngineSession({
   conn,
+  blobs: new BlobStore(join(projectDir, 'blobs')),
+  // The engine is given only the project folder: its knowledge packs are kept in it, checked against it.
+  knowledge: { dir: join(projectDir, 'knowledge'), repoDir: projectDir },
   exporter: new RoadmapExporter(conn, join(projectDir, 'records'), fail('exporting the records')),
   // Once the server has gone, `process.send` throws: what it would have been told is dropped, and the drain still closes.
   send: (message) => {

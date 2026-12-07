@@ -1,10 +1,15 @@
 // The engine's side of the server IPC: every message the server sends is checked against the contract and answered
 // here, and the idle drain that leaves `project.db` and the Markdown records complete before the process exits.
 import { serverToEngine, type EngineToServer, type RpcHandlerMap, type ServerToEngine } from '@relay-v3/contract';
-import type { openProjectDatabase } from '@relay-v3/storage';
+import type { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
+import { chatHandlers, chatViews } from './chat-handlers';
+import { ChatReads } from './chat-reads';
+import { ChatStreams } from './chat-stream';
+import { ChatWrites } from './chat-writes';
 import { ViewHub, type ViewSources } from './hub';
 import { planSource } from './plan';
+import { knowledgeHandlers, projectHandlers, type KnowledgePlaces } from './project-handlers';
 
 type ProjectConnection = ReturnType<typeof openProjectDatabase>;
 type Snapshot<T extends ServerToEngine['type']> = Omit<Extract<ServerToEngine, { type: T }>, 'type'>;
@@ -31,10 +36,14 @@ interface Exporter {
 export interface EngineSessionOptions {
   readonly conn: ProjectConnection;
   readonly exporter: Exporter;
+  /** The project's `blobs/`: chat payloads too large to keep inline in `items`. */
+  readonly blobs: Pick<BlobStore, 'put' | 'read'>;
   readonly send: (message: EngineToServer) => void;
-  /** The procedures this engine answers beyond `roadmap.get`, which the `plan` view serves. */
+  /** Where the project's knowledge packs are: without it, `knowledge.list` and `knowledge.read` stay unanswered. */
+  readonly knowledge?: KnowledgePlaces;
+  /** Procedures this engine answers beyond its chat, roadmap, pipeline, efficiency and knowledge ones. */
   readonly handlers?: Partial<RpcHandlerMap>;
-  /** The views this engine serves beyond `plan`. */
+  /** Views this engine serves beyond `plan`, `chats` and `needs`. */
   readonly views?: ViewSources;
   readonly version: string;
   /** Called once the drain has closed the database: the process may exit. */
@@ -52,6 +61,7 @@ const SUMMARY = `SELECT
 export class EngineSession {
   readonly snapshots: Snapshots = { workflows: null, agents: null, quota: null, config: null };
   private readonly hub: ViewHub;
+  private readonly streams: ChatStreams;
   private readonly handlers: Partial<RpcHandlerMap>;
   private readonly leases = new Map<string, (answer: 'granted' | LeaseDenial) => void>();
   /** RPC calls still being answered: the drain waits for them before it closes the database. */
@@ -63,8 +73,16 @@ export class EngineSession {
   constructor(private readonly options: EngineSessionOptions) {
     const { conn, send } = options;
     this.now = options.now ?? Date.now;
-    this.hub = new ViewHub(conn, { plan: () => planSource(conn), ...options.views }, send);
-    this.handlers = { 'roadmap.get': () => Promise.resolve(this.hub.value({ name: 'plan' })), ...options.handlers };
+    const reads = new ChatReads(conn, (hash) => options.blobs.read(hash));
+    this.hub = new ViewHub(conn, { plan: () => planSource(conn), ...chatViews(reads), ...options.views }, send);
+    this.streams = new ChatStreams(conn, reads, send);
+    this.handlers = {
+      'roadmap.get': () => Promise.resolve(this.hub.value({ name: 'plan' })),
+      ...chatHandlers(reads, new ChatWrites(conn, options.blobs, this.now)),
+      ...projectHandlers(conn, this.now),
+      ...knowledgeHandlers(conn, options.knowledge, this.now),
+      ...options.handlers,
+    };
     this.stopExport = conn.onChange(options.exporter.noteChange);
     send({ type: 'lifecycle.ready', version: options.version });
   }
@@ -83,9 +101,10 @@ export class EngineSession {
     'lifecycle.drain': () => this.drain(),
     'lifecycle.shutdown': () => this.drain(),
     'lifecycle.wake': () => undefined, // already awake
-    // Streams and preview tool calls have no caller in this engine yet, so nothing waits on these.
-    'stream.sub': () => undefined,
-    'stream.unsub': () => undefined,
+    // The contract has no stream error to send: a stream this engine does not serve is the server's to route elsewhere.
+    'stream.sub': ({ subId, stream }) => (this.streams.serves(stream) ? this.streams.subscribe(subId, stream) : undefined),
+    'stream.unsub': ({ subId }) => this.streams.unsubscribe(subId),
+    // Preview tool calls have no caller in this engine yet, so nothing waits on these.
     'preview.answer': () => undefined,
     'preview.error': () => undefined,
   };
@@ -136,6 +155,7 @@ export class EngineSession {
         send({ type: 'sync.summary', summary: this.summary() });
       } finally {
         this.hub.close();
+        this.streams.close();
         this.stopExport();
         conn.db.close();
       }

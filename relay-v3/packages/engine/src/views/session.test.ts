@@ -1,32 +1,17 @@
-import type { EngineToServer, RpcHandlerMap } from '@relay-v3/contract';
-import { openProjectDatabase, RoadmapExporter, RoadmapStore } from '@relay-v3/storage';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { RoadmapStore } from '@relay-v3/storage';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { EngineSession } from '../index';
+import { testEngine } from './fixture';
 
-const dirs: string[] = [];
-afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+const made: { remove: () => void }[] = [];
+afterEach(() => made.splice(0).forEach((engine) => engine.remove()));
 
-/**
- * An engine session on a fresh project folder, with every message it sends and whether it has closed. `goneBy`: the
- * message the IPC channel has closed by, which then throws like `process.send` does.
- */
-function engine(handlers: Partial<RpcHandlerMap> = {}, goneBy?: EngineToServer['type']): { session: EngineSession; conn: ReturnType<typeof openProjectDatabase>; dir: string; sent: EngineToServer[]; closed: () => boolean } {
-  const dir = mkdtempSync(join(tmpdir(), 'relay-engine-'));
-  dirs.push(dir);
-  const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
-  const sent: EngineToServer[] = [];
-  let closed = false;
-  const exporter = new RoadmapExporter(conn, join(dir, 'records'), (error) => { throw error; });
-  const send = (message: EngineToServer): void => {
-    if (message.type === goneBy) throw new Error('Channel closed');
-    sent.push(message);
-  };
-  const session = new EngineSession({ conn, exporter, send, handlers, version: '3.0.0', onClosed: () => (closed = true), now: () => 42 });
-  return { session, conn, dir, sent, closed: () => closed };
-}
+const engine: typeof testEngine = (...args) => {
+  const built = testEngine(...args);
+  made.push(built);
+  return built;
+};
 
 test('the engine keeps the host snapshots, answers views and RPC, and renews leases over IPC', async () => {
   const { session, sent } = engine();
