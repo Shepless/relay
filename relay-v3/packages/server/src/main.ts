@@ -11,7 +11,8 @@ import { cloudflareAccessProvider } from './auth/cloudflare';
 import { localProvider } from './auth/provider';
 import { engineArgs } from './control/engines';
 import { LeaseArbiter } from './control/leases';
-import { globalHandlers } from './control/rpcs';
+import { globalHandlers, serverHandlers } from './control/rpcs';
+import { ProjectBackups, UpdaterClient } from './control/server-ops';
 import { SubscriptionService } from './control/subscriptions';
 import { fileRoute } from './http/files';
 import { handoverRoutes, recoverImports } from './http/handover';
@@ -60,15 +61,20 @@ const teamDomain = process.env['RELAY_CF_TEAM_DOMAIN'];
 const audience = process.env['RELAY_CF_AUDIENCE'];
 const auth = teamDomain && audience ? cloudflareAccessProvider({ teamDomain, audience }) : localProvider();
 
+const freeDiskBytes = (): number => {
+  const disk = statfsSync(home);
+  return disk.bavail * disk.bsize;
+};
+const updaterUrl = process.env['RELAY_UPDATER_URL'] ?? 'http://127.0.0.1:4179';
+const updaterToken = process.env['RELAY_UPDATER_TOKEN'] ?? '';
+const updater = new UpdaterClient({ baseUrl: updaterUrl, token: updaterToken, now: Date.now });
+
 const leases = new LeaseArbiter(store, {
   caps: { agent: Number(process.env['RELAY_AGENT_CAP'] ?? 4), test: Number(process.env['RELAY_TEST_CAP'] ?? 2) },
   ttlMs: 120_000,
   room: {
     freeMemoryBytes: freemem,
-    freeDiskBytes: () => {
-      const disk = statfsSync(home);
-      return disk.bavail * disk.bsize;
-    },
+    freeDiskBytes,
   },
   minFreeMemoryBytes: 0.5 * GB,
   minFreeDiskBytes: 1 * GB,
@@ -115,10 +121,7 @@ const webProcesses = new WebProcessAdapter();
 const previews = new PreviewManager({
   store,
   adapters: [
-    new WebComposeAdapter({
-      baseUrl: process.env['RELAY_UPDATER_URL'] ?? 'http://127.0.0.1:4179',
-      token: process.env['RELAY_UPDATER_TOKEN'] ?? '',
-    }),
+    new WebComposeAdapter({ baseUrl: updaterUrl, token: updaterToken }),
     webProcesses,
   ],
   targets: gitWorktrees,
@@ -130,7 +133,21 @@ const previewSweep = setInterval(() => void previews.stopIdle(), PREVIEW_SWEEP_M
 previewSweep.unref();
 
 const subscriptions = new SubscriptionService(store, supervisor, nodeProviderTools());
-const handlers = globalHandlers({ store, engines: supervisor, subscriptions });
+const handlers = {
+  ...globalHandlers({ store, engines: supervisor, subscriptions }),
+  ...serverHandlers({
+    store,
+    engines: supervisor,
+    updater,
+    backups: new ProjectBackups({ home, now: Date.now }),
+    home,
+    version: process.env['RELAY_VERSION'] || VERSION,
+    uptimeMs: () => Math.floor(process.uptime() * 1000),
+    diskFreeBytes: freeDiskBytes,
+    // without the sidecar, the server stops once this answer is sent, and whatever runs it starts it again
+    restart: async () => (updaterToken === '' ? void setImmediate(() => void stop()) : updater.restart()),
+  }),
+};
 // every tool is probed and its usage read in the background: the server listens at once, and a tool that cannot be asked is logged
 subscriptions.warmUp();
 

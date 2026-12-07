@@ -2,9 +2,12 @@ import { DEFAULT_WORKFLOW_TEMPLATES, type RpcHandler, type RpcInput, type RpcOut
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
+import { projectDataDir } from '../http/layout';
+import { CodedError } from '../ws/project-served';
 import { pushAgents, pushTo, pushWorkflows, type ActiveEngines } from './engines';
 import { checkRepository, initRepository, listFolder, makeFolder } from './projects';
+import type { ProjectBackups, UpdaterClient } from './server-ops';
 import type { SubscriptionService } from './subscriptions';
 
 /** The `global.*` procedures this server answers straight from `global.db`, without waking an engine. */
@@ -14,7 +17,6 @@ type GlobalName =
   | 'global.workflows.replaceModel'
   | 'global.projects.add'
   | 'global.projects.browse'
-  | 'global.projects.remove'
   | 'global.agents.list'
   | 'global.agents.read'
   | 'global.agents.change'
@@ -35,6 +37,29 @@ interface ControlPlane {
 }
 
 const DONE = { ok: true } as const;
+
+/** The `global.*` procedures that run the host itself: its sidecar, its engines' processes and their files. */
+type ServerName = 'global.server.status' | 'global.server.act' | 'global.projects.remove' | 'global.projects.restartEngine' | 'global.projects.backups';
+
+/** What `serverHandlers` needs of the engine supervisor. */
+interface EngineControl {
+  restart(projectId: string): Promise<void>;
+  whileStopped<T>(projectId: string, work: () => Promise<T>): Promise<T>;
+}
+
+interface ServerPlane {
+  readonly store: GlobalStore;
+  readonly engines: EngineControl;
+  readonly updater: Pick<UpdaterClient, 'status' | 'backup' | 'dockerPrune' | 'apply'>;
+  readonly backups: ProjectBackups;
+  /** Relay's home: each project's data under `projects/<id>/`, its snapshots under `project-backups/<id>/`. */
+  readonly home: string;
+  readonly version: string;
+  readonly uptimeMs: () => number;
+  readonly diskFreeBytes: () => number;
+  /** Restarts this server: through the sidecar when there is one, else by stopping (its supervisor starts it again). */
+  readonly restart: () => Promise<void>;
+}
 
 /** Every `global.*` handler over one control plane. A change pushes the matching snapshot to the engines it affects. */
 export function globalHandlers(plane: ControlPlane): GlobalHandlers {
@@ -72,7 +97,7 @@ function resetWorkflow(store: GlobalStore, slug: string, projectId: string | und
   store.workflows.save(template);
 }
 
-function projectHandlers({ store, engines }: ControlPlane) {
+function projectHandlers({ store }: ControlPlane) {
   const register = (path: string, name: string): RpcOutput<'global.projects.add'> => {
     const projectId = randomUUID();
     // TODO(storage): the store picks MAX(position) + 1 in the INSERT once the storage lane allows it
@@ -96,13 +121,55 @@ function projectHandlers({ store, engines }: ControlPlane) {
       if (input.op === 'mkdir') await makeFolder(input.path);
       return { path: input.path, entries: await listFolder(input.path) };
     },
-    'global.projects.remove': async ({ projectId, deleteFiles }: RpcInput<'global.projects.remove'>) => {
-      const project = store.projects.get(projectId);
-      if (!project) throw new Error(`No project ${projectId}`);
-      if (engines.active().includes(projectId)) throw new Error(`${project.name} is running: stop its engine before removing it`);
-      store.projects.remove(projectId);
-      if (deleteFiles) await rm(project.path, { recursive: true, force: true });
+  };
+}
+
+/** The host's own operations; nothing here reads more than the one project it names. */
+export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]: RpcHandler<N> } {
+  const { store, engines, updater, backups, home } = plane;
+  const projectOf = (projectId: string) => {
+    const project = store.projects.get(projectId);
+    if (!project) throw new CodedError('notFound', `No project ${projectId}`);
+    return project;
+  };
+  return {
+    'global.server.status': async () => {
+      const sidecar = await updater.status();
+      return {
+        version: plane.version,
+        uptimeMs: plane.uptimeMs(),
+        diskFreeBytes: plane.diskFreeBytes(),
+        updateAvailable: sidecar?.updateAvailable ? sidecar.latestDigest?.slice(0, 19) || sidecar.image || null : null,
+      };
+    },
+    'global.server.act': async ({ action }: RpcInput<'global.server.act'>) => {
+      if (action === 'backup') await updater.backup();
+      else if (action === 'dockerPrune') await updater.dockerPrune();
+      else if (action === 'update') await updater.apply();
+      else await plane.restart();
       return DONE;
+    },
+    /** The engine is stopped and kept stopped while the project is unregistered, so nothing wakes it half-removed. */
+    'global.projects.remove': async ({ projectId, deleteFiles }: RpcInput<'global.projects.remove'>) => {
+      const project = projectOf(projectId);
+      await engines.whileStopped(projectId, async () => store.projects.remove(projectId));
+      await Promise.all([
+        rm(projectDataDir(home, projectId), { recursive: true, force: true }),
+        rm(join(home, 'project-backups', projectId), { recursive: true, force: true }),
+        deleteFiles ? rm(project.path, { recursive: true, force: true }) : undefined,
+      ]);
+      return DONE;
+    },
+    'global.projects.restartEngine': async ({ projectId }: RpcInput<'global.projects.restartEngine'>) => {
+      projectOf(projectId);
+      await engines.restart(projectId);
+      return DONE;
+    },
+    'global.projects.backups': async (input: RpcInput<'global.projects.backups'>) => {
+      projectOf(input.projectId);
+      if (input.op === 'list') return { backups: await backups.list(input.projectId) };
+      if (input.op === 'create') return { backups: await backups.create(input.projectId) };
+      return { backups: await backups.restore(input.projectId, input.backupId, (install) => engines.whileStopped(input.projectId, install)) };
     },
   };
 }

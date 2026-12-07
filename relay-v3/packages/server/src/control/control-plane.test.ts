@@ -1,12 +1,17 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { serverToEngine, type Subscription } from '@relay-v3/contract';
-import { expect, test, vi } from 'vitest';
-import { globalHandlers, SubscriptionService } from '../index';
+import { DatabaseSync } from 'node:sqlite';
+import { serverToEngine, viewPatch, type ServerToEngine, type Subscription } from '@relay-v3/contract';
+import { expect, onTestFinished, test, vi } from 'vitest';
+import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild } from '../index';
+import { systemViews } from '../ws/system-views';
 import { engineArgs } from './engines';
 import { controlStore, fakeEngines, fakeTools, probeAnswer } from './fixture';
+import { serverHandlers } from './rpcs';
+import { ProjectBackups } from './server-ops';
 
 /** What a probe recorded for `subscription`, to change one part of. */
 const probeRecordOf = (subscription: Subscription) => ({
@@ -237,4 +242,126 @@ test("projects.add 'init' makes a new repository on main with an initial commit 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+/**
+ * The host's own operations over a real supervisor whose engines are stand-ins: each spawn is recorded, says it is
+ * ready at once, and exits when it is sent `lifecycle.drain`. `p-a`'s data lives in a scratch Relay home, and each of its
+ * engines records the notes its database held when it started.
+ */
+function host() {
+  const store = controlStore({ now: 1_000 });
+  const home = mkdtempSync(join(tmpdir(), 'relay-host-'));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  const hooks = { exited: (): void => undefined };
+  const spawned: { projectId: string; sent: ServerToEngine[]; saw: unknown[] }[] = [];
+  const spawn = (project: { id: string }): EngineChild => {
+    const engine = { projectId: project.id, sent: [] as ServerToEngine[], saw: project.id === 'p-a' ? notes() : [] };
+    spawned.push(engine);
+    const child = Object.assign(new EventEmitter(), {
+      connected: true,
+      kill: () => child.emit('exit', 1, null),
+      send: (message: ServerToEngine) => {
+        engine.sent.push(message);
+        if (message.type === 'lifecycle.drain') queueMicrotask(() => (child.emit('exit', 0, null), hooks.exited()));
+        return true;
+      },
+    });
+    queueMicrotask(() => child.emit('message', { type: 'lifecycle.ready', version: '3.0.0' }));
+    return child as unknown as EngineChild;
+  };
+  const leases = new LeaseArbiter(store, {
+    caps: { agent: 1, test: 1 }, ttlMs: 60_000, room: { freeMemoryBytes: () => 1e12, freeDiskBytes: () => 1e12 },
+    minFreeMemoryBytes: 0, minFreeDiskBytes: 0, send: () => undefined, schedule: () => undefined,
+  });
+  const supervisor = new EngineSupervisor({ store, leases, spawn, route: () => undefined, catalog: () => [] });
+  const updater = { status: vi.fn(async () => null), backup: vi.fn(async () => undefined), dockerPrune: vi.fn(async () => undefined), apply: vi.fn(async () => undefined) };
+  const restart = vi.fn(async () => undefined);
+  const rpc = serverHandlers({
+    store, engines: supervisor, updater, backups: new ProjectBackups({ home, now: () => Date.UTC(2026, 11, 7) }), home,
+    version: '3.0.0', uptimeMs: () => 42, diskFreeBytes: () => 7, restart,
+  });
+  const dataDir = join(home, 'projects', 'p-a');
+  mkdirSync(dataDir, { recursive: true });
+  const db = new DatabaseSync(join(dataDir, 'project.db'));
+  db.exec("CREATE TABLE notes (text TEXT) STRICT; INSERT INTO notes VALUES ('before')");
+  db.close();
+  const notes = () => {
+    const live = new DatabaseSync(join(dataDir, 'project.db'), { readOnly: true });
+    try {
+      return live.prepare('SELECT text FROM notes').all().map((row) => row['text']);
+    } finally {
+      live.close();
+    }
+  };
+  return { store, home, dataDir, hooks, spawned, supervisor, updater, restart, rpc, notes };
+}
+
+test('restartEngine drains the running engine and resolves once a fresh one is active; the projects view carries each path', async () => {
+  const h = host();
+  await h.supervisor.hold('p-a');
+
+  await h.rpc['global.projects.restartEngine']({ projectId: 'p-a' });
+
+  expect(h.spawned.map(({ projectId }) => projectId)).toEqual(['p-a', 'p-a']);
+  expect(h.spawned[0]!.sent.at(-1)).toEqual({ type: 'lifecycle.drain', reason: 'restart' });
+  expect(h.supervisor.state('p-a')).toBe('active');
+  await expect(h.rpc['global.projects.restartEngine']({ projectId: 'nope' })).rejects.toMatchObject({ code: 'notFound' });
+
+  const projects = systemViews(h.store, (projectId) => h.supervisor.state(projectId))('projects');
+  expect(viewPatch.parse({ type: 'view.patch', subId: 's', rev: 1, view: projects }).view).toEqual({
+    name: 'projects',
+    value: { projects: [expect.objectContaining({ projectId: 'p-a', path: '/projects/a', engine: 'active' }), expect.objectContaining({ projectId: 'p-b', path: '/projects/b', engine: 'cold' })] },
+  });
+});
+
+test('removing a project whose engine is active stops the engine first, then unregisters it and clears its data and backups', async () => {
+  const h = host();
+  const files = mkdtempSync(join(tmpdir(), 'relay-repo-'));
+  onTestFinished(() => rmSync(files, { recursive: true, force: true }));
+  h.store.projects.add({ id: 'p-c', name: 'C', path: files, position: 2 });
+  await h.supervisor.hold('p-a');
+  await h.rpc['global.projects.backups']({ op: 'create', projectId: 'p-a' });
+
+  await h.rpc['global.projects.remove']({ projectId: 'p-a', deleteFiles: false });
+  await h.rpc['global.projects.remove']({ projectId: 'p-c', deleteFiles: true });
+
+  expect(h.spawned[0]!.sent.at(-1)).toEqual({ type: 'lifecycle.drain', reason: 'restart' });
+  expect(h.supervisor.state('p-a')).toBe('cold');
+  expect(h.store.projects.list().map(({ id }) => id)).toEqual(['p-b']);
+  expect([existsSync(h.dataDir), existsSync(join(h.home, 'project-backups', 'p-a')), existsSync(files)]).toEqual([false, false, false]);
+  // a tab still holding it cannot bring a removed project back
+  await expect(h.supervisor.wake('p-a')).rejects.toThrow('No project p-a');
+});
+
+test('backups are listed, taken and restored with the engine kept stopped during the swap, and it wakes again after', async () => {
+  const h = host();
+  expect(await h.rpc['global.projects.backups']({ op: 'list', projectId: 'p-a' })).toEqual({ backups: [] });
+  const { backups: [taken] } = await h.rpc['global.projects.backups']({ op: 'create', projectId: 'p-a' });
+  const db = new DatabaseSync(join(h.dataDir, 'project.db'));
+  db.exec("UPDATE notes SET text = 'after'");
+  db.close();
+  await h.supervisor.hold('p-a');
+
+  const restored = h.rpc['global.projects.backups']({ op: 'restore', projectId: 'p-a', backupId: taken!.id });
+  // a tab wakes the engine the moment the restore has stopped it: the new engine waits for the swap to finish
+  let woken: Promise<void> | undefined;
+  h.hooks.exited = () => void (woken = h.supervisor.wake('p-a'));
+  const { backups } = await restored;
+  await woken;
+
+  expect(backups).toHaveLength(2); // the one restored and the safety snapshot taken before it
+  expect(h.spawned.map(({ saw }) => saw)).toEqual([['after'], ['before']]);
+  expect(h.supervisor.state('p-a')).toBe('active');
+});
+
+test('server status answers without the sidecar, and each maintenance action reaches its own operation', async () => {
+  const h = host();
+  expect(await h.rpc['global.server.status']({})).toEqual({ version: '3.0.0', uptimeMs: 42, diskFreeBytes: 7, updateAvailable: null });
+  h.updater.status.mockResolvedValueOnce({ image: 'relay:latest', latestDigest: 'sha256:0123456789abcdef0123', updateAvailable: true, busy: false } as never);
+  expect((await h.rpc['global.server.status']({})).updateAvailable).toBe('sha256:0123456789ab');
+
+  for (const action of ['backup', 'dockerPrune', 'update', 'restart'] as const) await h.rpc['global.server.act']({ action });
+
+  expect([h.updater.backup, h.updater.dockerPrune, h.updater.apply, h.restart].map((called) => called.mock.calls.length)).toEqual([1, 1, 1, 1]);
 });

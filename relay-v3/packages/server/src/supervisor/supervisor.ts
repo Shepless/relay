@@ -35,6 +35,8 @@ export class EngineSupervisor implements ActiveEngines {
   private readonly lifecycle = new EngineLifecycles();
   private readonly running = new Map<string, Running>();
   private readonly holds = new Map<string, number>();
+  /** Projects whose engine is kept stopped while work on its files runs (`whileStopped`); a wake waits for it. */
+  private readonly barriers = new Map<string, Promise<void>>();
   /** Set by `shutdown`: no engine starts after it. */
   private stopping = false;
 
@@ -80,14 +82,48 @@ export class EngineSupervisor implements ActiveEngines {
     return release;
   }
 
+  /** Stops the project's engine, draining an active one; resolves once it has exited. Something holding it wakes it again. */
+  stop(projectId: string): Promise<void> {
+    return this.drain(projectId, { type: 'lifecycle.drain', reason: 'restart' });
+  }
+
+  /** Stops the project's engine and resolves once a fresh one is active. Concurrent restarts share one wake. */
+  async restart(projectId: string): Promise<void> {
+    await this.stop(projectId);
+    await this.wake(projectId);
+  }
+
+  /**
+   * Stops the project's engine and keeps it stopped while `work` runs (a wake meanwhile waits), so the engine never
+   * sees its files half-changed. One barrier per project at a time: a second waits for the first.
+   */
+  async whileStopped<T>(projectId: string, work: () => Promise<T>): Promise<T> {
+    await this.untilUnbarred(projectId);
+    let lift = (): void => undefined;
+    this.barriers.set(projectId, new Promise<void>((done) => (lift = done)));
+    try {
+      await this.stop(projectId);
+      return await work();
+    } finally {
+      this.barriers.delete(projectId);
+      lift();
+    }
+  }
+
   /** The server is stopping: every engine is asked to shut down, and this resolves once all have exited. */
   async shutdown(): Promise<void> {
     this.stopping = true;
     await Promise.all([...this.running.keys()].map((projectId) => this.drain(projectId, { type: 'lifecycle.shutdown' })));
   }
 
+  private async untilUnbarred(projectId: string): Promise<void> {
+    for (let barrier = this.barriers.get(projectId); barrier; barrier = this.barriers.get(projectId)) await barrier;
+  }
+
   private start(projectId: string): Promise<void> {
-    // a wake that waited out a drain can reach here after `shutdown` began
+    const barrier = this.barriers.get(projectId);
+    if (barrier) return barrier.then(() => this.start(projectId));
+    // a wake that waited out a drain or a barrier can reach here after `shutdown` began
     if (this.stopping) return Promise.reject(new Error('The server is shutting down'));
     const project = this.options.store.projects.get(projectId);
     if (!project) return Promise.reject(new Error(`No project ${projectId}`));

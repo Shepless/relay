@@ -29,7 +29,7 @@ export function systemViews(store: GlobalStore, engineState: (projectId: string)
       case 'projects':
         return {
           name,
-          value: { projects: store.projects.list().map(({ id, summary }) => ({ projectId: id, engine: engineState(id), summary })) },
+          value: { projects: store.projects.list().map(({ id, path, summary }) => ({ projectId: id, path, engine: engineState(id), summary })) },
         };
       case 'agents':
         return { name, value: { agents: store.agents.list() } };
