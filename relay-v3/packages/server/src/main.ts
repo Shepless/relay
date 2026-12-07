@@ -21,6 +21,7 @@ import { spaFallback, spaRoutes } from './http/spa';
 import { uploadRoutes } from './http/uploads';
 import { guardedHandler, guardedUpgrade } from './index';
 import { PreviewManager } from './previews/manager';
+import { previewServices } from './previews/served';
 import { gitWorktrees } from './previews/targets';
 import { WebComposeAdapter } from './previews/web-compose';
 import { WebProcessAdapter } from './previews/web-process';
@@ -133,8 +134,22 @@ previewSweep.unref();
 const quota = new QuotaPoller(store, unreadQuota, supervisor);
 const handlers = globalHandlers({ store, engines: supervisor, quota });
 
-const mux = new Multiplexer({ global: handlers, engines: supervisor, readView: systemViews(store, (projectId) => supervisor.state(projectId)) });
-conn.onChange(({ table }) => {
+/** Repeats `run` every `ms` without keeping the process alive. */
+const repeat = (ms: number, run: () => void): (() => void) => {
+  const timer = setInterval(run, ms);
+  timer.unref();
+  return () => clearInterval(timer);
+};
+
+const mux = new Multiplexer({
+  global: handlers,
+  engines: supervisor,
+  readView: systemViews(store, (projectId) => supervisor.state(projectId)),
+  project: previewServices(previews, repeat),
+});
+conn.onChange(({ table, entityId }) => {
+  // a preview's row is keyed by its project
+  if (table === 'previews') return mux.projectChanged('preview', String(entityId));
   const view = viewOfTable(table);
   if (view) mux.changed(view);
 });

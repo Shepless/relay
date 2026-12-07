@@ -1,11 +1,15 @@
 import type { EngineToServer, ServerToEngine, SessionId, ViewPatch } from '@relay-v3/contract';
+import { openGlobalStore } from '@relay-v3/storage';
 import { expect, test } from 'vitest';
+import { PreviewManager } from '../previews/manager';
+import { previewServices } from '../previews/served';
 import { Multiplexer } from './multiplexer';
+import type { ProjectServices } from './project-served';
 
 const SESSION = '1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9' as SessionId;
 
 /** A host whose engines are always awake: what the server sends them lands in `sent`; `held` counts live holds. */
-function host() {
+function host(project: ProjectServices = { rpcs: {}, views: {}, streams: {} }) {
   const sent: [string, ServerToEngine][] = [];
   const holds = { held: 0 };
   const workflows = { value: [] as unknown[] };
@@ -20,6 +24,7 @@ function host() {
       send: (projectId, message) => void sent.push([projectId, message]),
     },
     readView: (name) => (name === 'projects' ? { name, value: { projects: projects.value } } : { name, value: { workflows: workflows.value } }) as ViewPatch['view'],
+    project,
   });
   /** One browser tab: what it receives lands in `got`. */
   const tab = () => {
@@ -132,4 +137,130 @@ test('when an engine stops, its pending call is answered, its subscription ended
   const [, chatSub] = sent.find(([, message]) => message.type === 'stream.sub') ?? [];
   engine('p-a', chatDelta((chatSub as { subId: string }).subId, 1));
   expect(a.got).toHaveLength(4);
+});
+
+/**
+ * A real `PreviewManager` on an in-memory `global.db` (projects `p-a`, `p-b`) with a fake in-process adapter, behind
+ * the multiplexer as main wires it: `previews` row changes re-read the `preview` view. Log polls tick only when told;
+ * an adapter start finishes only when released, as a real launch takes time.
+ */
+function previewHost() {
+  const { conn, store } = openGlobalStore(':memory:', () => 1_000);
+  store.projects.add({ id: 'p-a', name: 'A', path: '/projects/a', position: 0 });
+  store.projects.add({ id: 'p-b', name: 'B', path: '/projects/b', position: 1 });
+  const states = new Map<string, 'stopped' | 'running'>();
+  const logs: string[] = [];
+  const launches: (() => void)[] = [];
+  const release = () => launches.splice(0).forEach((launched) => launched());
+  const shown = async (projectId: string) => ({ state: states.get(projectId) ?? ('stopped' as const), services: [] });
+  const adapter = {
+    kind: 'web-process' as const,
+    worktrees: true,
+    start: async (projectId: string) => {
+      await new Promise<void>((launched) => launches.push(launched));
+      states.set(projectId, 'running');
+      return shown(projectId);
+    },
+    stop: async (projectId: string) => (states.set(projectId, 'stopped'), shown(projectId)),
+    status: shown,
+    refresh: shown,
+    logs: async () => ({ lines: [...logs] }),
+    snapshot: async () => ({ url: '/', snapshot: '' }),
+    exec: async () => ({ exitCode: 0, output: '' }),
+    upstream: async () => null,
+  };
+  const feature = { branch: 'feature', path: '/projects/a-feature' };
+  const manager = new PreviewManager({
+    store,
+    adapters: [adapter],
+    targets: async (folder) => [{ branch: 'main', path: folder }, feature],
+    domain: null,
+    idleMs: 60_000,
+    now: () => 1_000,
+  });
+  const ticks = new Set<() => void>();
+  const served = host(previewServices(manager, (_ms, run) => (ticks.add(run), () => void ticks.delete(run))));
+  conn.onChange(({ table, entityId }) => {
+    if (table === 'previews') served.mux.projectChanged('preview', String(entityId));
+  });
+  const tick = () => ticks.forEach((run) => run());
+  return { ...served, logs, feature, ticks, tick, release };
+}
+
+const answerOf = (got: Record<string, unknown>[], callId: number) => got.find((message) => message['callId'] === callId);
+
+test('the preview view is served by the server with every engine cold, and re-sent as its state, target and pin change', async () => {
+  const { sent, holds, tab, feature, settle, release } = previewHost();
+  const a = tab();
+  a.say({ type: 'view.sub', subId: 'pv', view: { name: 'preview', projectId: 'p-a' } });
+  await settle();
+  expect(a.got).toEqual([{ type: 'view.patch', subId: 'pv', rev: 0, view: { name: 'preview', value: expect.objectContaining({ state: 'stopped', pinned: false, target: null }) } }]);
+
+  a.say({ type: 'rpc.call', callId: 1, projectId: 'p-a', call: { name: 'preview.saveRecipe', input: { recipe: 'npm run dev', startNew: false } } });
+  a.say({ type: 'rpc.call', callId: 2, projectId: 'p-a', call: { name: 'preview.control', input: { action: 'pin', pinned: true } } });
+  await settle();
+  a.say({ type: 'rpc.call', callId: 3, projectId: 'p-a', call: { name: 'preview.control', input: { action: 'start', target: feature } } });
+  await settle();
+  await settle();
+  const patches = () => a.got.filter((message) => message['type'] === 'view.patch') as ViewPatch[];
+  const states = () => patches().map((patch) => (patch.view.value as { state: string }).state);
+  // the adapter has not answered yet: the preview stays starting however often it is read
+  expect(states().at(-1)).toBe('starting');
+
+  release();
+  await settle();
+  await settle();
+  expect(patches().map((patch) => patch.rev)).toEqual(patches().map((_, index) => index));
+  expect(states()).toEqual(['stopped', 'stopped', 'starting', 'running']);
+  expect(patches().at(-1)?.view).toEqual({ name: 'preview', value: expect.objectContaining({ state: 'running', pinned: true, target: feature, url: '/preview/p-a/' }) });
+  expect(answerOf(a.got, 3)).toEqual({ type: 'rpc.answer', callId: 3, answer: { name: 'preview.control', output: { ok: true } } });
+  // nothing woke or reached an engine
+  expect(sent).toEqual([]);
+  expect(holds.held).toBe(0);
+
+  // unsubscribed: a later change reaches nobody
+  a.say({ type: 'view.unsub', subId: 'pv' });
+  a.say({ type: 'rpc.call', callId: 4, projectId: 'p-a', call: { name: 'preview.control', input: { action: 'stop' } } });
+  await settle();
+  expect(patches()).toHaveLength(4);
+});
+
+test('preview calls are answered by the server, and the previewLog stream sends only new lines until unsubscribed', async () => {
+  const { sent, holds, tab, logs, ticks, tick, settle } = previewHost();
+  const a = tab();
+  logs.push('one', 'two');
+  a.say({ type: 'rpc.call', callId: 1, projectId: 'p-a', call: { name: 'preview.logs', input: {} } });
+  a.say({ type: 'rpc.call', callId: 2, projectId: 'p-a', call: { name: 'preview.status', input: {} } });
+  a.say({ type: 'rpc.call', callId: 3, projectId: 'p-a', call: { name: 'preview.backup', input: { op: 'backup' } } });
+  a.say({ type: 'rpc.call', callId: 4, projectId: 'nope', call: { name: 'preview.status', input: {} } });
+  a.say({ type: 'rpc.call', callId: 5, projectId: 'p-a', call: { name: 'preview.saveRecipe', input: { recipe: 'npm run dev', startNew: false } } });
+  a.say({ type: 'rpc.call', callId: 6, projectId: 'p-a', call: { name: 'preview.select', input: { projectId: 'p-a' } } });
+  a.say({ type: 'stream.sub', subId: 'log', stream: { name: 'previewLog', projectId: 'p-a' } });
+  await settle();
+
+  expect(answerOf(a.got, 1)).toEqual({ type: 'rpc.answer', callId: 1, answer: { name: 'preview.logs', output: { lines: ['one', 'two'] } } });
+  expect(answerOf(a.got, 2)).toMatchObject({ type: 'rpc.answer', answer: { name: 'preview.status', output: { state: 'stopped' } } });
+  expect(answerOf(a.got, 3)).toMatchObject({ type: 'rpc.error', error: { code: 'failed' } });
+  expect(answerOf(a.got, 4)).toMatchObject({ type: 'rpc.error', error: { code: 'notFound' } });
+  expect(answerOf(a.got, 5)).toEqual({ type: 'rpc.answer', callId: 5, answer: { name: 'preview.saveRecipe', output: { ok: true } } });
+  expect(answerOf(a.got, 6)).toEqual({ type: 'rpc.answer', callId: 6, answer: { name: 'preview.select', output: { ok: true } } });
+  expect(sent).toEqual([]);
+  expect(holds.held).toBe(0);
+
+  const deltas = () => a.got.filter((message) => message['type'] === 'stream.delta');
+  const delta = (seq: number, lines: string[]) => ({ type: 'stream.delta', subId: 'log', seq, stream: { name: 'previewLog', chunk: { lines } } });
+  expect(deltas()).toEqual([delta(1, ['one', 'two'])]);
+
+  tick();
+  await settle();
+  expect(deltas()).toHaveLength(1); // nothing new: nothing sent
+
+  logs.push('three', 'four');
+  logs.shift(); // the tail window moved on
+  tick();
+  await settle();
+  expect(deltas()).toEqual([delta(1, ['one', 'two']), delta(2, ['three', 'four'])]);
+
+  a.say({ type: 'stream.unsub', subId: 'log' });
+  expect(ticks.size).toBe(0);
 });

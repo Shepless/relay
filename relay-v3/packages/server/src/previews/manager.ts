@@ -54,6 +54,10 @@ export class PreviewManager {
   /** Each preview's latest visit, kept in memory between the throttled writes of `last_active_at`. */
   private readonly visited = new Map<string, number>();
   private readonly touchEveryMs: number;
+  /** Projects whose adapter start is under way: their preview is `starting` until the adapter answers. */
+  private readonly starting = new Set<string>();
+  /** How many state writes each preview has had, so a status read begun before one never records over it. */
+  private readonly stateWrites = new Map<string, number>();
   /** The idle sweep under way, so sweeps never overlap. */
   private sweeping: Promise<string[]> | null = null;
 
@@ -68,22 +72,33 @@ export class PreviewManager {
 
   /**
    * The preview's state from its adapter, with its public URL, pin, adapter and branch/worktree, and the targets it
-   * can be started on; a state the adapter changed is recorded.
+   * can be started on; a state the adapter changed is recorded. While a start is under way the preview is `starting`
+   * whatever the adapter says, and a read that a start, stop or refresh overtook is made again rather than recorded.
    */
   async status(projectId: string): Promise<Status> {
-    const row = this.row(projectId);
+    this.row(projectId);
+    const writes = this.stateWrites.get(projectId) ?? 0;
     const adapter = this.adapterOf(projectId);
     const [status, targets] = await Promise.all([adapter.status(projectId), this.options.targets(this.folderOf(projectId))]);
-    if ((row?.state ?? 'stopped') !== status.state) this.save(projectId, { state: status.state });
-    const running = isActive(status.state);
+    if ((this.stateWrites.get(projectId) ?? 0) !== writes) return this.status(projectId);
+    const { state, pinned } = this.settle(projectId, status.state);
     return {
       ...status,
-      url: running ? this.urlOf(projectId) : null,
-      pinned: row?.pinned ?? false,
+      state,
+      url: isActive(state) ? this.urlOf(projectId) : null,
+      pinned,
       adapter: adapter.kind,
       target: this.shown.get(projectId)?.target ?? null,
       targets,
     };
+  }
+
+  /** The preview's state now (`starting` while a start is under way, else what the adapter read), recorded when it changed. */
+  private settle(projectId: string, read: Status['state']): { state: Status['state']; pinned: boolean } {
+    const row = this.options.store.previews.get(projectId);
+    const state = this.starting.has(projectId) ? 'starting' : read;
+    if ((row?.state ?? 'stopped') !== state) this.save(projectId, { state });
+    return { state, pinned: row?.pinned ?? false };
   }
 
   async control(projectId: string, input: Control): Promise<void> {
@@ -94,6 +109,12 @@ export class PreviewManager {
     else if (input.action === 'refresh') this.record(projectId, await this.adapterOf(projectId).refresh(projectId));
     else if (input.action === 'pin') this.save(projectId, { pinned: input.pinned });
     else throw new PreviewError('invalid', 'A preview restarts as a whole, not one service at a time');
+  }
+
+  /** The latest lines of the preview's logs, from the adapter it runs with. */
+  logs(projectId: string, query: RpcInput<'preview.logs'>): Promise<RpcOutput<'preview.logs'>> {
+    this.row(projectId);
+    return this.adapterOf(projectId).logs(projectId, query);
   }
 
   /** Saves the run recipe the preview starts with. */
@@ -163,7 +184,7 @@ export class PreviewManager {
       case 'status':
         return { tool: 'status', output: await this.status(projectId) };
       case 'logs':
-        return { tool: 'logs', output: await adapter.logs(projectId, command.input) };
+        return { tool: 'logs', output: await this.logs(projectId, command.input) };
       case 'snapshot': {
         const page = await adapter.snapshot(projectId, command.input);
         return { tool: 'snapshot', output: { ...page, url: this.urlOf(projectId).replace(/\/$/, '') + page.url } };
@@ -188,13 +209,18 @@ export class PreviewManager {
     const previous = this.shown.get(projectId)?.adapter;
     if (restart || (previous !== undefined && previous !== adapter)) await this.stop(projectId);
     this.shown.set(projectId, { adapter, target });
+    this.starting.add(projectId);
     this.save(projectId, { state: 'starting', lastActiveAt: this.options.now() });
+    let started: Pick<Status, 'state'>;
     try {
-      this.record(projectId, await adapter.start(projectId, { recipe, folder: target?.path ?? this.folderOf(projectId), target }));
+      started = await adapter.start(projectId, { recipe, folder: target?.path ?? this.folderOf(projectId), target });
     } catch (error) {
+      this.starting.delete(projectId);
       this.save(projectId, { state: 'failed' });
       throw error;
     }
+    this.starting.delete(projectId);
+    this.record(projectId, started);
   }
 
   /** The adapter and target a start asks for, else those last used; refused when that adapter cannot run that target. */
@@ -291,6 +317,7 @@ export class PreviewManager {
     const running = isActive(next.state);
     // a started preview always has an activity time, or idle auto-stop could never match it
     const lastActiveAt = next.lastActiveAt ?? (running ? this.options.now() : null);
+    if (change.state !== undefined) this.stateWrites.set(projectId, (this.stateWrites.get(projectId) ?? 0) + 1);
     this.options.store.previews.save({ ...next, projectId, lastActiveAt, url: running ? this.urlOf(projectId) : null });
   }
 }
