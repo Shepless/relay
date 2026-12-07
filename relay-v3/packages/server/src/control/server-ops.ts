@@ -1,0 +1,308 @@
+// The server's own operations for System and Project Settings. `UpdaterClient` asks the `relay-updater` sidecar (the
+// only holder of the Docker socket) to back up, prune, update or restart, over its token-authenticated HTTP API.
+// `ProjectBackups` keeps up to 20 single-file snapshots of each project's `project.db` under
+// `<home>/project-backups/<projectId>/`, taken and checked by SQLite on a worker thread so the server's loop never blocks.
+import { copyFile, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { CodedError } from '../ws/project-served';
+
+/** What the server needs of the sidecar's `/status`. */
+export interface UpdaterStatus {
+  readonly image: string;
+  readonly latestDigest: string | null;
+  readonly updateAvailable: boolean;
+  readonly busy: boolean;
+}
+
+export interface UpdaterOptions {
+  /** The sidecar's base URL (`RELAY_UPDATER_URL`). */
+  readonly baseUrl: string;
+  /** Its `X-Updater-Token` (`RELAY_UPDATER_TOKEN`); empty when Relay runs without the sidecar. */
+  readonly token: string;
+  readonly now: () => number;
+}
+
+const STATUS_TTL_MS = 10_000;
+const STATUS_MS = 5_000;
+const BACKUP_MS = 60_000;
+const PRUNE_MS = 120_000;
+const START_MS = 10_000;
+
+const describe = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** The `relay-updater` sidecar, asked over HTTP. Its status is read at most once per 10 s, however many ask. */
+export class UpdaterClient {
+  private readonly baseUrl: string;
+  private cached: { readonly at: number; readonly value: UpdaterStatus | null } | null = null;
+  private pending: Promise<UpdaterStatus | null> | null = null;
+
+  constructor(private readonly options: UpdaterOptions) {
+    this.baseUrl = options.baseUrl.replace(/\/+$/, '');
+  }
+
+  /** The sidecar's status, or null when it is not configured, cannot be reached or refuses: Relay runs without it. */
+  status(): Promise<UpdaterStatus | null> {
+    if (this.cached && this.options.now() - this.cached.at < STATUS_TTL_MS) return Promise.resolve(this.cached.value);
+    this.pending ??= this.readStatus()
+      .then((value) => {
+        this.cached = { at: this.options.now(), value };
+        return value;
+      })
+      .finally(() => {
+        this.pending = null;
+      });
+    return this.pending;
+  }
+
+  async backup(): Promise<void> {
+    await this.call('POST', '/backup', BACKUP_MS);
+  }
+
+  async dockerPrune(): Promise<void> {
+    await this.call('POST', '/docker-prune', PRUNE_MS);
+  }
+
+  /** Starts an update; the sidecar answers 202 at once and replaces this container shortly after. */
+  async apply(): Promise<void> {
+    await this.call('POST', '/apply', START_MS);
+  }
+
+  async restart(): Promise<void> {
+    await this.call('POST', '/restart', START_MS);
+  }
+
+  private async readStatus(): Promise<UpdaterStatus | null> {
+    if (this.options.token === '') return null;
+    try {
+      const body = (await this.call('GET', '/status', STATUS_MS)) as Record<string, unknown>;
+      return {
+        image: typeof body['image'] === 'string' ? body['image'] : '',
+        latestDigest: typeof body['latestDigest'] === 'string' ? body['latestDigest'] : null,
+        updateAvailable: body['updateAvailable'] === true,
+        busy: body['busy'] === true,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** One request; throws the sidecar's own message for any answer but 2xx, and a plain one when it cannot be reached. */
+  private async call(method: 'GET' | 'POST', path: string, timeoutMs: number): Promise<unknown> {
+    if (this.options.token === '') throw new CodedError('failed', 'relay-updater is not configured: RELAY_UPDATER_TOKEN is not set.');
+    let answer: Response;
+    try {
+      answer = await fetch(`${this.baseUrl}${path}`, { method, headers: { 'x-updater-token': this.options.token }, signal: AbortSignal.timeout(timeoutMs) });
+    } catch (error) {
+      throw new CodedError('failed', `relay-updater could not be reached: ${describe(error)}`);
+    }
+    const body = (await answer.json().catch(() => null)) as { message?: unknown } | null;
+    if (answer.ok) return body ?? {};
+    const message = typeof body?.message === 'string' ? body.message : `relay-updater answered ${answer.status}`;
+    throw new CodedError(answer.status === 409 ? 'conflict' : 'failed', message);
+  }
+}
+
+/** One snapshot of a project's `project.db`. */
+export interface ProjectBackup {
+  readonly id: string;
+  readonly at: number;
+  readonly bytes: number;
+}
+
+export interface ProjectBackupsOptions {
+  /** Relay's home: `projects/<id>/project.db` live, `project-backups/<id>/` the snapshots. */
+  readonly home: string;
+  readonly now: () => number;
+}
+
+/**
+ * Swaps the restored database in: stops the project's engine (and keeps it from waking) while `install` runs, then lets
+ * it wake again. The engine never opens a half-swapped database.
+ */
+export type SwapBarrier = (install: () => Promise<void>) => Promise<void>;
+
+const KEEP = 20;
+const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+const STAMP = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})$/;
+const SUFFIX = '.sqlite';
+const PARTIAL = '.partial-';
+
+const stampOf = (at: number): string => new Date(at).toISOString().replace(/[-:]/g, '').replace('T', '-').replace(/\.(\d{3})Z$/, '-$1');
+
+function atOf(id: string): number {
+  const [, y, mo, d, h, mi, s, ms] = (STAMP.exec(id) ?? []).map(Number);
+  return Date.UTC(y ?? 0, (mo ?? 1) - 1, d, h, mi, s, ms);
+}
+
+type SqliteJob = { readonly op: 'snapshot'; readonly source: string; readonly target: string } | { readonly op: 'check'; readonly path: string };
+
+/**
+ * The SQLite work, on a worker thread. A snapshot opens the live database read-write (a read-only open cannot recover a
+ * WAL), and `VACUUM INTO` copies it in one read transaction, so an active engine's commits are whole in it. A check
+ * answers what is wrong with a database: `integrity_check` not `ok`, or any `foreign_key_check` row; null when sound.
+ */
+const SQLITE_WORKER = `
+const { parentPort, workerData: job } = require('node:worker_threads');
+const { DatabaseSync } = require('node:sqlite');
+let problem = null;
+try {
+  const db = job.op === 'snapshot' ? new DatabaseSync(job.source) : new DatabaseSync(job.path, { readOnly: true });
+  try {
+    db.exec('PRAGMA busy_timeout = 5000');
+    if (job.op === 'snapshot') db.prepare('VACUUM INTO ?').run(job.target);
+    else {
+      const integrity = db.prepare('PRAGMA integrity_check').all().map((row) => String(Object.values(row)[0]));
+      if (integrity.length !== 1 || integrity[0] !== 'ok') problem = 'integrity_check: ' + integrity.join('; ');
+      else {
+        const orphans = db.prepare('PRAGMA foreign_key_check').all().length;
+        if (orphans > 0) problem = 'foreign_key_check: ' + orphans + ' rows';
+      }
+    }
+  } finally {
+    db.close();
+  }
+} catch (error) {
+  problem = String(error && error.message || error);
+}
+parentPort.postMessage(problem);
+`;
+
+function onWorker(job: SqliteJob): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(SQLITE_WORKER, { eval: true, workerData: job });
+    worker.once('message', resolve);
+    worker.once('error', reject);
+    worker.once('exit', (code) => reject(new Error(`SQLite worker exited with code ${code}`)));
+  });
+}
+
+/** Snapshots of each project's `project.db`: newest 20 kept, one operation per project at a time. */
+export class ProjectBackups {
+  private readonly locks = new Map<string, Promise<unknown>>();
+
+  constructor(private readonly options: ProjectBackupsOptions) {}
+
+  /** The project's snapshots, newest first. */
+  async list(projectId: string): Promise<ProjectBackup[]> {
+    return this.listIn(this.dirOf(projectId));
+  }
+
+  /** Takes a checked snapshot now; answers the list. */
+  async create(projectId: string): Promise<ProjectBackup[]> {
+    const dir = this.dirOf(projectId);
+    return this.locked(projectId, async () => {
+      await this.snapshot(projectId, dir);
+      await this.prune(dir);
+      return this.listIn(dir);
+    });
+  }
+
+  /**
+   * Puts snapshot `backupId` back as the project's database. A snapshot that fails its checks is refused before the
+   * engine is touched; the database as it was is snapshotted first, so a restore can itself be undone.
+   */
+  async restore(projectId: string, backupId: string, swap: SwapBarrier): Promise<ProjectBackup[]> {
+    const dir = this.dirOf(projectId);
+    if (!STAMP.test(backupId)) throw new CodedError('invalid', `"${backupId}" is not a backup of this project.`);
+    const source = join(dir, `${backupId}${SUFFIX}`);
+    return this.locked(projectId, async () => {
+      if (!(await stat(source).catch(() => null))?.isFile()) throw new CodedError('notFound', `Backup ${backupId} was not found.`);
+      const problem = await onWorker({ op: 'check', path: source });
+      if (problem !== null) throw new CodedError('invalid', `Backup ${backupId} is damaged (${problem}); nothing was restored.`);
+      await this.snapshot(projectId, dir);
+      const live = this.dbOf(projectId);
+      const staged = `${live}.restore.tmp`;
+      await swap(async () => {
+        try {
+          await copyFile(source, staged);
+          // the live WAL goes only once the replacement is fully copied, so a failed copy loses nothing
+          await Promise.all([rm(`${live}-wal`, { force: true }), rm(`${live}-shm`, { force: true })]);
+          await rename(staged, live);
+        } finally {
+          await rm(staged, { force: true });
+        }
+      });
+      // pruned only once the restore is in, so the safety snapshot never pushes out the backup being restored
+      await this.prune(dir);
+      return this.listIn(dir);
+    });
+  }
+
+  private dirOf(projectId: string): string {
+    if (!PROJECT_ID.test(projectId)) throw new CodedError('invalid', `"${projectId}" is not a project id.`);
+    return join(this.options.home, 'project-backups', projectId);
+  }
+
+  private dbOf(projectId: string): string {
+    return join(this.options.home, 'projects', projectId, 'project.db');
+  }
+
+  /** Writes a checked snapshot under a partial name and renames it into place whole; a stale partial is cleared first. */
+  private async snapshot(projectId: string, dir: string): Promise<void> {
+    // a missing database is refused, never created empty by opening it
+    if (!(await stat(this.dbOf(projectId)).catch(() => null))?.isFile()) throw new CodedError('notFound', `Project ${projectId} has no database to back up.`);
+    await mkdir(dir, { recursive: true });
+    const names = await readdir(dir);
+    await Promise.all(names.filter((name) => name.startsWith(PARTIAL)).map((name) => rm(join(dir, name), { force: true })));
+    let at = this.options.now();
+    while (names.includes(`${stampOf(at)}${SUFFIX}`)) at += 1;
+    const id = stampOf(at);
+    const partial = join(dir, `${PARTIAL}${id}${SUFFIX}`);
+    try {
+      const problem = (await onWorker({ op: 'snapshot', source: this.dbOf(projectId), target: partial })) ?? (await onWorker({ op: 'check', path: partial }));
+      if (problem !== null) throw new CodedError('failed', `The backup could not be taken: ${problem}`);
+      await rename(partial, join(dir, `${id}${SUFFIX}`));
+    } finally {
+      await rm(partial, { force: true });
+    }
+  }
+
+  private async prune(dir: string): Promise<void> {
+    const stale = (await this.idsIn(dir)).slice(KEEP);
+    await Promise.all(stale.map((id) => rm(join(dir, `${id}${SUFFIX}`), { force: true })));
+  }
+
+  /** The snapshot ids in `dir`, newest first (stamps sort as text). */
+  private async idsIn(dir: string): Promise<string[]> {
+    const names = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    return names
+      .filter((name) => name.endsWith(SUFFIX))
+      .map((name) => name.slice(0, -SUFFIX.length))
+      .filter((id) => STAMP.test(id))
+      .sort()
+      .reverse();
+  }
+
+  private async listIn(dir: string): Promise<ProjectBackup[]> {
+    const ids = await this.idsIn(dir);
+    // a snapshot a concurrent create or restore has just pruned is skipped, not an error
+    const found = await Promise.all(
+      ids.map(async (id) => {
+        const size = await stat(join(dir, `${id}${SUFFIX}`)).then(
+          (file) => file.size,
+          (error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENOENT') return null;
+            throw error;
+          },
+        );
+        return size === null ? null : { id, at: atOf(id), bytes: size };
+      }),
+    );
+    return found.filter((backup): backup is ProjectBackup => backup !== null);
+  }
+
+  /** Runs `job` once every earlier operation on the project has finished. */
+  private locked<T>(projectId: string, job: () => Promise<T>): Promise<T> {
+    const done = (this.locks.get(projectId) ?? Promise.resolve()).then(job);
+    const tail = done.catch(() => undefined);
+    this.locks.set(projectId, tail);
+    void tail.then(() => {
+      if (this.locks.get(projectId) === tail) this.locks.delete(projectId);
+    });
+    return done;
+  }
+}

@@ -1,0 +1,147 @@
+import { copyFileSync, existsSync, writeFileSync } from 'node:fs';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, expect, test } from 'vitest';
+import { Updater } from '../updater/apply';
+import { fakeClock, relayHome, scriptedDocker, testConfig, TOKEN } from '../updater/fixture';
+import { listenApi } from '../updater/http';
+import { Previews } from '../updater/previews';
+import { ProjectBackups, UpdaterClient } from './server-ops';
+
+let server: Server | undefined;
+afterEach(() => new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve())));
+
+/**
+ * The real sidecar API on a free port over a scripted Docker, counting how often it asks the registry. Each
+ * `compose stop` waits for `stopping`, so a job can be held running.
+ */
+async function sidecar(stopping: Promise<void> = Promise.resolve()) {
+  const docker = scriptedDocker();
+  const registry = { asked: 0 };
+  const updater = new Updater({
+    config: testConfig(relayHome()),
+    run: async (cmd, args, ms) => (args.includes('stop') && (await stopping), docker.run(cmd, args, ms)),
+    clock: fakeClock(),
+    healthy: async () => true,
+    latestDigest: async () => (registry.asked++, 'sha256:new'),
+  });
+  const previews = new Previews({ run: docker.run, projectPath: () => '/work/p-a', host: '127.0.0.1' });
+  server = await listenApi({ token: TOKEN, updater, previews, run: docker.run, projectPath: () => '/work/p-a' }, '127.0.0.1', 0);
+  return { baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, docker, registry, updater };
+}
+
+test('the updater status is read once per 10 s however many ask, and is null whenever the sidecar cannot answer', async () => {
+  const { baseUrl, registry } = await sidecar();
+  const clock = { now: 0 };
+  const client = new UpdaterClient({ baseUrl, token: TOKEN, now: () => clock.now });
+
+  const [first, second] = await Promise.all([client.status(), client.status()]);
+  expect(first).toEqual({ image: expect.any(String), latestDigest: 'sha256:new', updateAvailable: true, busy: false });
+  expect(second).toBe(first);
+  clock.now = 9_999;
+  await client.status();
+  expect(registry.asked).toBe(1);
+  clock.now = 10_000;
+  await client.status();
+  expect(registry.asked).toBe(2);
+
+  const closed = `http://127.0.0.1:${(server!.address() as AddressInfo).port}`;
+  await new Promise<void>((resolve) => server!.close(() => resolve()));
+  server = undefined;
+  for (const token of ['', TOKEN]) expect(await new UpdaterClient({ baseUrl: closed, token, now: () => 0 }).status()).toBeNull();
+  await expect(new UpdaterClient({ baseUrl: closed, token: TOKEN, now: () => 0 }).backup()).rejects.toThrow(/could not be reached/);
+});
+
+test('backup, docker prune, update and restart reach the sidecar, and a job already running is refused as a conflict', async () => {
+  let release = () => {};
+  const { baseUrl, docker, updater } = await sidecar(new Promise((resolve) => (release = resolve)));
+  const client = new UpdaterClient({ baseUrl, token: TOKEN, now: () => 0 });
+  await expect(new UpdaterClient({ baseUrl, token: 'wrong', now: () => 0 }).dockerPrune()).rejects.toThrow(/X-Updater-Token/);
+
+  await client.backup();
+  await client.dockerPrune();
+  expect(docker.calls).toContain('docker system prune -f');
+
+  await client.restart();
+  await expect(client.apply()).rejects.toMatchObject({ code: 'conflict' });
+  release();
+  expect(await updater.settled()).toMatchObject({ ok: true });
+  await client.apply();
+  expect(await updater.settled()).toMatchObject({ ok: true });
+});
+
+function backups() {
+  const home = relayHome();
+  const clock = { now: Date.UTC(2026, 11, 7, 9, 30, 0, 0) };
+  const live = join(home, 'projects', 'p-a', 'project.db');
+  const parents = () => {
+    const db = new DatabaseSync(live, { readOnly: true });
+    const ids = db.prepare('SELECT id FROM parent ORDER BY id').all().map((row) => row['id']);
+    db.close();
+    return ids;
+  };
+  return { home, clock, live, parents, store: new ProjectBackups({ home, now: () => clock.now }) };
+}
+
+test('a restore puts the snapshot back inside the swap barrier, after a safety snapshot of the database as it was', async () => {
+  const { clock, live, parents, store } = backups();
+  expect(await store.list('p-a')).toEqual([]);
+  const [taken] = await store.create('p-a');
+  expect(taken).toMatchObject({ id: '20261207-093000-000', at: clock.now });
+  expect(taken!.bytes).toBeGreaterThan(0);
+
+  const db = new DatabaseSync(live);
+  db.exec('PRAGMA journal_mode = WAL; INSERT INTO parent (id) VALUES (2);');
+  clock.now += 1_000;
+  const swapped: string[] = [];
+  const after = await store.restore('p-a', taken!.id, async (install) => {
+    db.close(); // the engine stops inside the barrier
+    swapped.push('stopped');
+    await install();
+    swapped.push('installed');
+  });
+
+  expect(swapped).toEqual(['stopped', 'installed']);
+  expect(parents()).toEqual([1]);
+  expect(existsSync(`${live}-wal`)).toBe(false);
+  expect(after.map((backup) => backup.id)).toEqual(['20261207-093001-000', taken!.id]);
+  // the safety snapshot holds the row the restore replaced
+  await store.restore('p-a', '20261207-093001-000', (install) => install());
+  expect(parents()).toEqual([1, 2]);
+});
+
+test('only the newest 20 snapshots are kept', async () => {
+  const { home, store } = backups();
+  const [one] = await store.create('p-a');
+  const dir = join(home, 'project-backups', 'p-a');
+  for (let n = 0; n < 20; n++) copyFileSync(join(dir, `${one!.id}.sqlite`), join(dir, `20250101-000000-${String(n).padStart(3, '0')}.sqlite`));
+
+  const kept = await store.create('p-a');
+  expect(kept).toHaveLength(20);
+  expect(kept[0]!.id).toBe('20261207-093000-001');
+  expect(kept.at(-1)!.id).toBe('20250101-000000-002');
+});
+
+test('a damaged backup or a path outside the backups is refused before the engine is touched', async () => {
+  const { home, parents, store } = backups();
+  const dir = join(home, 'project-backups', 'p-a');
+  await store.create('p-a');
+  writeFileSync(join(dir, '20250101-000000-000.sqlite'), 'not a database');
+  // sound as a file, but a child row points at a parent that is not there
+  const orphaned = new DatabaseSync(join(dir, '20250202-000000-000.sqlite'));
+  orphaned.exec('PRAGMA foreign_keys = OFF; CREATE TABLE parent (id INTEGER PRIMARY KEY) STRICT; CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL REFERENCES parent(id)) STRICT; INSERT INTO child VALUES (1, 99);');
+  orphaned.close();
+  let swaps = 0;
+  const swap = async () => void swaps++;
+
+  await expect(store.restore('p-a', '20250101-000000-000', swap)).rejects.toMatchObject({ code: 'invalid', message: /damaged/ });
+  await expect(store.restore('p-a', '20250202-000000-000', swap)).rejects.toMatchObject({ code: 'invalid', message: /foreign_key_check/ });
+  await expect(store.restore('p-a', '../../projects/p-b/project', swap)).rejects.toMatchObject({ code: 'invalid' });
+  await expect(store.restore('p-a', '20240101-000000-000', swap)).rejects.toMatchObject({ code: 'notFound' });
+  await expect(store.list('../projects')).rejects.toMatchObject({ code: 'invalid' });
+  await expect(store.create('p-missing')).rejects.toMatchObject({ code: 'notFound' });
+  expect(swaps).toBe(0);
+  expect(parents()).toEqual([1]);
+});

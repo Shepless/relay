@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { Updater } from './apply';
 import { tokenMatches } from './auth';
 import { buildImage } from './builds';
-import type { RunCommand } from './commands';
+import { must, type RunCommand } from './commands';
 import type { Previews } from './previews';
 import { Refusal, type ProjectPath } from './workspace';
 
@@ -28,6 +28,7 @@ type Answer = readonly [number, unknown];
 type Handler = (call: Call) => Promise<Answer> | Answer;
 
 const MAX_BODY = 64 * 1024;
+const PRUNE_MS = 120_000;
 
 const ok = (body: unknown): Answer => [200, body];
 
@@ -41,6 +42,7 @@ function routes({ updater, previews, run, projectPath }: ApiDeps): Record<string
     },
     'POST /apply': () => started(updater.startApply()),
     'POST /restart': () => started(updater.startRestart()),
+    'POST /docker-prune': async () => ok({ ok: true, output: await must(run, 'docker', ['system', 'prune', '-f'], PRUNE_MS) }),
     'POST /builds/:id': async ({ id, body }) => ok(await buildImage(run, projectPath, id, body)),
     'GET /previews/:id': async ({ id }) => ok(await previews.status(id)),
     'POST /previews/:id/start': async ({ id, body }) => ok(await previews.start(id, body['recipe'])),
