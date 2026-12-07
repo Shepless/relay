@@ -1,0 +1,143 @@
+import { engineToServer, type EngineToServer, type ServerToEngine } from '@relay-v3/contract';
+import type { GlobalStore } from '@relay-v3/storage';
+import type { ChildProcess } from 'node:child_process';
+import { pushAgents, pushQuota, pushTo, pushWorkflows, type ActiveEngines, type Catalog } from '../control/engines';
+import type { LeaseArbiter } from '../control/leases';
+
+/** What the supervisor needs of an engine process: a forked `relay-engine` with its IPC channel. */
+export type EngineChild = Pick<ChildProcess, 'send' | 'on' | 'kill' | 'connected'>;
+
+type LeaseMessage = Extract<EngineToServer, { type: 'lease.request' | 'lease.renew' | 'lease.release' }>;
+type Handled = LeaseMessage | Extract<EngineToServer, { type: 'lifecycle.ready' | 'lifecycle.drained' | 'sync.summary' }>;
+/** What the bridge does not answer itself: RPC, view and stream answers, models and preview calls, for the server's router. */
+type Routed = Exclude<EngineToServer, Handled>;
+
+export interface BridgeOptions {
+  readonly store: GlobalStore;
+  readonly leases: Pick<LeaseArbiter, 'receive' | 'drop'>;
+  readonly route: (projectId: string, message: Routed) => void;
+}
+
+interface LinkEvents {
+  /** The engine said `lifecycle.ready`. */
+  ready(): void;
+  /** The engine took or gave back a concurrency lease. */
+  leasesChanged(): void;
+}
+
+type Handlers = { readonly [T in Handled['type']]: (message: Extract<Handled, { type: T }>) => void };
+
+/**
+ * One running engine's side of the IPC: every message it sends is checked against the contract, its summary is
+ * written to `global.db`, and its lease traffic goes to the host's arbiter. The link counts the concurrency leases
+ * the engine holds (work under way keeps it awake), and gives them all back when the engine stops.
+ */
+export class EngineLink {
+  private readonly held = new Set<string>();
+  /** Renewals awaiting an answer, by request: a refused one means that lease has lapsed. */
+  private readonly renewals = new Map<string, string>();
+
+  constructor(
+    private readonly projectId: string,
+    private readonly child: EngineChild,
+    private readonly options: BridgeOptions,
+    private readonly events: LinkEvents,
+  ) {
+    child.on('message', (raw) => this.receive(raw));
+  }
+
+  holdsLeases(): boolean {
+    return this.held.size > 0;
+  }
+
+  /** Sends `message` to the engine; false when it could not go, because the channel is closed or the send failed. */
+  send(message: ServerToEngine): boolean {
+    if (message.type === 'lease.grant') this.track(() => this.granted(message.requestId, message.leaseId));
+    else if (message.type === 'lease.deny') this.track(() => this.lapsed(message.requestId));
+    if (!this.child.connected) return false;
+    try {
+      this.child.send(message);
+      return true;
+    } catch (error) {
+      console.error(`relay-server: could not send ${message.type} to the engine of ${this.projectId}:`, error);
+      return false;
+    }
+  }
+
+  /** The engine stopped: its waiting requests are forgotten and the slots it held go to whoever waits. */
+  close(): void {
+    this.options.leases.drop(this.projectId);
+    for (const leaseId of this.held) this.options.leases.receive(this.projectId, { type: 'lease.release', leaseId });
+    this.held.clear();
+    this.renewals.clear();
+  }
+
+  private readonly on: Handlers = {
+    'lifecycle.ready': () => this.events.ready(),
+    // The drain's end is the process exiting, which the supervisor watches: a failed drain sends no `drained` but still exits.
+    'lifecycle.drained': () => undefined,
+    'sync.summary': ({ summary }) => writeSummary(this.options.store, this.projectId, summary),
+    'lease.request': (message) => this.options.leases.receive(this.projectId, message),
+    'lease.renew': (message) => {
+      this.renewals.set(message.requestId, message.leaseId);
+      this.options.leases.receive(this.projectId, message);
+    },
+    'lease.release': (message) => {
+      this.track(() => this.held.delete(message.leaseId));
+      this.options.leases.receive(this.projectId, message);
+    },
+  };
+
+  private receive(raw: unknown): void {
+    let message: EngineToServer;
+    try {
+      message = engineToServer.parse(raw);
+    } catch (error) {
+      console.error(`relay-server: refused a message from the engine of ${this.projectId}:`, error);
+      return;
+    }
+    const handle = this.on[message.type as Handled['type']] as ((message: EngineToServer) => void) | undefined;
+    try {
+      if (handle) handle(message);
+      else this.options.route(this.projectId, message as Routed);
+    } catch (error) {
+      // one bad message (a lease this server never granted, say) is refused; it never takes the server down
+      console.error(`relay-server: could not handle ${message.type} from the engine of ${this.projectId}:`, error);
+    }
+  }
+
+  private granted(requestId: string, leaseId: string): void {
+    this.renewals.delete(requestId);
+    this.held.add(leaseId);
+  }
+
+  private lapsed(requestId: string): void {
+    const leaseId = this.renewals.get(requestId);
+    if (leaseId === undefined) return;
+    this.renewals.delete(requestId);
+    this.held.delete(leaseId);
+  }
+
+  /** Runs `change` and tells the supervisor when it changed whether the engine holds any lease. */
+  private track(change: () => void): void {
+    const before = this.holdsLeases();
+    change();
+    if (this.holdsLeases() !== before) this.events.leasesChanged();
+  }
+}
+
+/** The engine reports only what `project.db` holds; the project's title is the server's, so an empty one keeps it. */
+function writeSummary(store: GlobalStore, projectId: string, summary: Extract<EngineToServer, { type: 'sync.summary' }>['summary']): void {
+  const title = summary.title || store.projects.get(projectId)?.summary.title || '';
+  store.projects.setSummary(projectId, { ...summary, title });
+}
+
+/** Sends one engine the host's snapshots it needs before work: config, its effective workflows, agents and quota. */
+export function pushSnapshots(store: GlobalStore, catalog: Catalog, projectId: string, send: (message: ServerToEngine) => void): void {
+  const only: ActiveEngines = { active: () => [projectId], send: (_, message) => send(message) };
+  const config = { settings: store.settings.get() };
+  pushTo(only, projectId, () => ({ type: 'snapshot.config', config }));
+  pushWorkflows(store, only, catalog, projectId);
+  pushAgents(store, only);
+  pushQuota(store, only);
+}

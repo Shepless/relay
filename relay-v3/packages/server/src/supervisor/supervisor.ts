@@ -1,0 +1,171 @@
+import type { ServerToEngine } from '@relay-v3/contract';
+import type { ActiveEngines, Catalog } from '../control/engines';
+import { EngineLink, pushSnapshots, type BridgeOptions, type EngineChild } from './ipc-bridge';
+import { EngineLifecycles, type EngineState } from './lifecycle';
+
+/** How long an engine with nothing holding it stays up before it hibernates. */
+const DEFAULT_IDLE_MS = 15 * 60_000;
+/** How long a draining engine may take to exit before it is killed. */
+const DRAIN_GRACE_MS = 30_000;
+
+interface SupervisorOptions extends BridgeOptions {
+  /** Starts `project`'s engine: `relay-engine` forked with an IPC channel. */
+  readonly spawn: (project: { id: string; path: string }) => EngineChild;
+  /** The host's model catalog, sent with the workflows on wake. */
+  readonly catalog: () => Catalog;
+  readonly idleMs?: number;
+}
+
+interface Running {
+  readonly child: EngineChild;
+  readonly link: EngineLink;
+  readonly exited: Promise<void>;
+  readonly markExited: () => void;
+  idleTimer?: ReturnType<typeof setTimeout> | undefined;
+  drainTimer?: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * Runs each project's engine only while something needs it. A caller `hold`s a project (waking its engine, one
+ * spawn however many ask at once) and releases it when done; the engine's own concurrency leases hold it too. Once
+ * nothing has held it for the idle window, it drains (the engine flushes its records, runs its bounded maintenance
+ * and sends a final summary) and exits. An engine that dies gives back its leases and is `cold` again, ready to wake.
+ */
+export class EngineSupervisor implements ActiveEngines {
+  private readonly lifecycle = new EngineLifecycles();
+  private readonly running = new Map<string, Running>();
+  private readonly holds = new Map<string, number>();
+  /** Set by `shutdown`: no engine starts after it. */
+  private stopping = false;
+
+  constructor(private readonly options: SupervisorOptions) {}
+
+  state(projectId: string): EngineState {
+    return this.lifecycle.state(projectId);
+  }
+
+  active(): readonly string[] {
+    return this.lifecycle.inState('active');
+  }
+
+  send(projectId: string, message: ServerToEngine): void {
+    this.running.get(projectId)?.link.send(message);
+  }
+
+  /** Resolves once the project's engine is active. */
+  wake(projectId: string): Promise<void> {
+    if (this.stopping) return Promise.reject(new Error('The server is shutting down'));
+    return this.lifecycle.wake(projectId, () => this.start(projectId));
+  }
+
+  /** Keeps the project's engine awake, waking it, until the returned release is called (once is enough). */
+  async hold(projectId: string): Promise<() => void> {
+    let released = false;
+    const release = (): void => {
+      if (released) return;
+      released = true;
+      const left = (this.holds.get(projectId) ?? 1) - 1;
+      if (left > 0) this.holds.set(projectId, left);
+      else this.holds.delete(projectId);
+      this.checkIdle(projectId);
+    };
+    this.holds.set(projectId, (this.holds.get(projectId) ?? 0) + 1);
+    this.checkIdle(projectId);
+    try {
+      await this.wake(projectId);
+    } catch (error) {
+      release();
+      throw error;
+    }
+    return release;
+  }
+
+  /** The server is stopping: every engine is asked to shut down, and this resolves once all have exited. */
+  async shutdown(): Promise<void> {
+    this.stopping = true;
+    await Promise.all([...this.running.keys()].map((projectId) => this.drain(projectId, { type: 'lifecycle.shutdown' })));
+  }
+
+  private start(projectId: string): Promise<void> {
+    // a wake that waited out a drain can reach here after `shutdown` began
+    if (this.stopping) return Promise.reject(new Error('The server is shutting down'));
+    const project = this.options.store.projects.get(projectId);
+    if (!project) return Promise.reject(new Error(`No project ${projectId}`));
+    const child = this.options.spawn(project);
+    return new Promise((resolve, reject) => {
+      let markExited = (): void => undefined;
+      const exited = new Promise<void>((done) => (markExited = done));
+      const link = new EngineLink(projectId, child, this.options, {
+        ready: () => {
+          if (this.running.get(projectId) !== run || this.state(projectId) !== 'starting') return;
+          // pushed and made active in one step, so no mutation between them goes unsent
+          try {
+            pushSnapshots(this.options.store, this.options.catalog(), projectId, (message) => void link.send(message));
+          } catch (error) {
+            this.stopped(projectId, run);
+            child.kill();
+            reject(error instanceof Error ? error : new Error(String(error)));
+            return;
+          }
+          this.lifecycle.move(projectId, 'active');
+          this.checkIdle(projectId);
+          resolve();
+        },
+        leasesChanged: () => this.checkIdle(projectId),
+      });
+      const run: Running = { child, link, exited, markExited };
+      this.running.set(projectId, run);
+      child.on('exit', () => {
+        this.stopped(projectId, run);
+        reject(new Error(`The engine of ${project.name} exited before it was ready`));
+      });
+      child.on('error', (error) => {
+        console.error(`relay-server: the engine of ${project.name} failed:`, error);
+        if (this.state(projectId) !== 'starting') return;
+        this.stopped(projectId, run);
+        child.kill();
+        reject(error);
+      });
+    });
+  }
+
+  /** Starts the idle window when nothing holds an active engine, and stops it the moment something does. */
+  private checkIdle(projectId: string): void {
+    const run = this.running.get(projectId);
+    if (!run) return;
+    const idle = this.state(projectId) === 'active' && !this.holds.has(projectId) && !run.link.holdsLeases();
+    if (!idle) {
+      clearTimeout(run.idleTimer);
+      run.idleTimer = undefined;
+      return;
+    }
+    run.idleTimer ??= setTimeout(() => void this.drain(projectId, { type: 'lifecycle.drain', reason: 'idle' }), this.options.idleMs ?? DEFAULT_IDLE_MS);
+  }
+
+  /** Asks an active engine to finish and exit (killing it past the grace), or stops one still starting; resolves at exit. */
+  private drain(projectId: string, message: ServerToEngine): Promise<void> {
+    const run = this.running.get(projectId);
+    if (!run) return Promise.resolve();
+    const state = this.state(projectId);
+    if (state === 'starting') run.child.kill();
+    if (state !== 'active') return run.exited;
+    clearTimeout(run.idleTimer);
+    this.lifecycle.move(projectId, 'draining');
+    // a draining engine takes no new slot: its waiting requests go, and those behind it move up
+    this.options.leases.drop(projectId);
+    run.drainTimer = setTimeout(() => run.child.kill(), DRAIN_GRACE_MS);
+    if (!run.link.send(message)) run.child.kill();
+    return run.exited;
+  }
+
+  /** The process is gone, drained or not: its leases go back and the project is `cold`. Runs once per process. */
+  private stopped(projectId: string, run: Running): void {
+    if (this.running.get(projectId) !== run) return;
+    this.running.delete(projectId);
+    clearTimeout(run.idleTimer);
+    clearTimeout(run.drainTimer);
+    run.link.close();
+    this.lifecycle.move(projectId, 'cold');
+    run.markExited();
+  }
+}

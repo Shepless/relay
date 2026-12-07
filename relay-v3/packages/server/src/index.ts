@@ -8,6 +8,8 @@ export { LeaseArbiter } from './control/leases';
 export { QuotaPoller, type QuotaSource } from './control/quota';
 export { globalHandlers } from './control/rpcs';
 export type { ActiveEngines } from './control/engines';
+export { EngineSupervisor } from './supervisor/supervisor';
+export type { EngineChild } from './supervisor/ipc-bridge';
 
 interface Health {
   ok: boolean;

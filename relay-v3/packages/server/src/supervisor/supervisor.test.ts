@@ -1,0 +1,127 @@
+import { serverToEngine, type EngineToServer, type RunId, type ServerToEngine } from '@relay-v3/contract';
+import { EventEmitter } from 'node:events';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { controlStore } from '../control/fixture';
+import { EngineSupervisor, globalHandlers, LeaseArbiter, QuotaPoller, type EngineChild } from '../index';
+
+const IDLE_MS = 60_000;
+const RUN = '9e8d7c6b-5a49-4382-8170-6f5e4d3c2b1a' as RunId;
+
+/** A forked engine stand-in: what the server sends lands in `sent`; `say` is the engine speaking; `exit` is it dying. */
+function fakeChild() {
+  const emitter = new EventEmitter();
+  const sent: ServerToEngine[] = [];
+  const exit = (): void => void emitter.emit('exit', 1, null);
+  const child = Object.assign(emitter, { connected: true, send: (message: ServerToEngine) => sent.push(message) > 0, kill: () => (exit(), true) });
+  return { child: child as unknown as EngineChild, sent, exit, say: (message: EngineToServer) => void emitter.emit('message', message) };
+}
+
+function host() {
+  const clock = { now: 1_000 };
+  const store = controlStore(clock);
+  const children = new Map<string, ReturnType<typeof fakeChild>[]>();
+  const spawn = vi.fn((project: { id: string }) => {
+    const engine = fakeChild();
+    children.set(project.id, [...(children.get(project.id) ?? []), engine]);
+    return engine.child;
+  });
+  const leases = new LeaseArbiter(store, {
+    caps: { agent: 1, test: 1 },
+    ttlMs: 60_000,
+    room: { freeMemoryBytes: () => 1e12, freeDiskBytes: () => 1e12 },
+    minFreeMemoryBytes: 0,
+    minFreeDiskBytes: 0,
+    send: (projectId, answer) => supervisor.send(projectId, answer),
+    schedule: () => undefined,
+  });
+  const supervisor = new EngineSupervisor({ store, leases, spawn, route: vi.fn(), catalog: () => [], idleMs: IDLE_MS });
+  /** The latest engine spawned for `projectId`. */
+  const engine = (projectId: string) => children.get(projectId)!.at(-1)!;
+  /** Holds `projectId` and lets its newest engine say it is ready. */
+  const holdReady = async (projectId: string) => {
+    const held = supervisor.hold(projectId);
+    engine(projectId).say({ type: 'lifecycle.ready', version: '3.0.0' });
+    return held;
+  };
+  return { store, spawn, supervisor, engine, holdReady };
+}
+
+beforeEach(() => void vi.useFakeTimers());
+afterEach(() => void vi.useRealTimers());
+
+const summary = { title: '', active: 2, queued: 3, needs: 1, releaseReady: 0, updatedAt: 5_000 };
+
+test('a hibernated project serves its last synced summary from global.db with no engine running', async () => {
+  const { store, spawn, supervisor, engine, holdReady } = host();
+  const release = await holdReady('p-a');
+  engine('p-a').say({ type: 'sync.summary', summary });
+
+  release();
+  await vi.advanceTimersByTimeAsync(IDLE_MS);
+  engine('p-a').exit();
+
+  expect(supervisor.active()).toEqual([]);
+  expect(['p-a', 'p-b'].map((id) => supervisor.state(id))).toEqual(['cold', 'cold']);
+  expect(store.projects.list().map((project) => project.summary)).toEqual([
+    { ...summary, title: 'A' },
+    { title: 'B', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1_000 },
+  ]);
+  expect(spawn).toHaveBeenCalledTimes(1);
+});
+
+test('concurrent wakes spawn one engine, which gets every snapshot on wake and again on a mutation', async () => {
+  const { store, spawn, supervisor, engine } = host();
+  const holds = [supervisor.hold('p-a'), supervisor.hold('p-a'), supervisor.wake('p-a')];
+  expect(supervisor.state('p-a')).toBe('starting');
+  engine('p-a').say({ type: 'lifecycle.ready', version: '3.0.0' });
+  await Promise.all(holds);
+
+  expect(spawn).toHaveBeenCalledTimes(1);
+  const types = () => engine('p-a').sent.map((message) => serverToEngine.parse(message).type);
+  expect(types()).toEqual(['snapshot.config', 'snapshot.workflows', 'snapshot.agents', 'snapshot.quota']);
+
+  const quota = new QuotaPoller(store, { usage: async () => ({ signedIn: true, usage: null }), models: async () => [] }, supervisor);
+  const rpc = globalHandlers({ store, engines: supervisor, quota });
+  store.workflows.seedDefaults();
+  const feature = store.workflows.list().find(({ workflow }) => workflow.slug === 'feature')!.workflow;
+  await rpc['global.workflows.change']({ op: 'save', projectId: 'p-a', workflow: { ...feature, title: 'A feature' } });
+  await rpc['global.agents.change']({ op: 'save', name: 'helper', instructions: 'Help.' });
+  await rpc['global.subscriptions.change']({ op: 'add', runner: 'claude', label: 'Claude' });
+
+  expect(types().slice(4)).toEqual(['snapshot.workflows', 'snapshot.agents', 'snapshot.quota']);
+  expect(supervisor.state('p-b')).toBe('cold');
+});
+
+test('an engine drains once idle, held off by its leases; one that crashes gives its leases to the next waiter', async () => {
+  const { store, supervisor, engine, holdReady } = host();
+  const release = await holdReady('p-a');
+  engine('p-a').say({ type: 'lease.request', requestId: 'r1', kind: 'agent', runId: RUN });
+  release();
+  await vi.advanceTimersByTimeAsync(IDLE_MS);
+  expect(supervisor.state('p-a')).toBe('active'); // its agent lease keeps it up
+
+  const leaseId = engine('p-a').sent.find((message) => message.type === 'lease.grant')!.leaseId;
+  engine('p-a').say({ type: 'lease.release', leaseId });
+  await vi.advanceTimersByTimeAsync(IDLE_MS - 1);
+  expect(supervisor.state('p-a')).toBe('active');
+  await vi.advanceTimersByTimeAsync(1);
+  expect(supervisor.state('p-a')).toBe('draining');
+  expect(engine('p-a').sent.at(-1)).toEqual({ type: 'lifecycle.drain', reason: 'idle' });
+  engine('p-a').say({ type: 'sync.summary', summary });
+  engine('p-a').say({ type: 'lifecycle.drained' });
+  engine('p-a').exit();
+  expect(supervisor.state('p-a')).toBe('cold');
+  expect(store.projects.get('p-a')?.summary).toEqual({ ...summary, title: 'A' });
+
+  // p-a wakes again and takes the one agent slot; p-b waits for it; p-a crashes
+  await holdReady('p-a');
+  engine('p-a').say({ type: 'lease.request', requestId: 'r2', kind: 'agent', runId: RUN });
+  await holdReady('p-b');
+  engine('p-b').say({ type: 'lease.request', requestId: 'r3', kind: 'agent', runId: RUN });
+  expect(engine('p-b').sent.some((message) => message.type === 'lease.grant')).toBe(false);
+  engine('p-a').exit();
+
+  expect(supervisor.state('p-a')).toBe('cold');
+  expect(supervisor.active()).toEqual(['p-b']);
+  expect(engine('p-b').sent.at(-1)).toMatchObject({ type: 'lease.grant', requestId: 'r3' });
+});
