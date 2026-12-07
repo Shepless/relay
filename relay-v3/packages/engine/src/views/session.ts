@@ -54,6 +54,11 @@ export interface EngineSessionOptions {
   /** Views this engine serves beyond `plan`, `slice`, `baseline`, `releases`, `chats` and `needs`. */
   readonly views?: ViewSources;
   readonly version: string;
+  /**
+   * The live pipeline: told to carry on whenever the host's workflows or quota arrive, and closed by the drain (after
+   * the chats' runners, before the database). Its procedures come in through `handlers`.
+   */
+  readonly pipeline?: { resume(): void; close(): Promise<void> };
   /** Told when the owner carries on past a quota limit: for `subscriptionId`, or for every subscription when absent. */
   readonly onCarryOn?: (subscriptionId?: string) => void;
   /** Called once the drain has closed the database: the process may exit. */
@@ -114,12 +119,16 @@ export class EngineSession {
 
   /** What each message from the server does; the compiler holds it to every message the contract names. */
   private readonly on: Handlers = {
-    'snapshot.workflows': ({ workflows, catalog }) => void (this.snapshots.workflows = { workflows, catalog }),
+    'snapshot.workflows': ({ workflows, catalog }) => {
+      this.snapshots.workflows = { workflows, catalog };
+      this.options.pipeline?.resume();
+    },
     'snapshot.agents': ({ agents }) => void (this.snapshots.agents = agents),
     // Once the host's tools are known, chats a restart left with queued messages run them.
     'snapshot.quota': ({ quota }) => {
       this.snapshots.quota = quota;
       this.options.runner?.resume();
+      this.options.pipeline?.resume();
     },
     'snapshot.config': ({ config }) => void (this.snapshots.config = config),
     'quota.carryOn': ({ subscriptionId }) => this.options.onCarryOn?.(subscriptionId),
@@ -180,6 +189,7 @@ export class EngineSession {
     try {
       try {
         await this.options.runner?.close();
+        await this.options.pipeline?.close();
         await Promise.allSettled(this.calls);
         this.hub.flush();
         await exporter.flush();

@@ -60,6 +60,8 @@ export class ReleaseRunner {
   private readonly inflight = new Map<string, AbortController>();
   /** Releases with a dispatch awaiting its adapter: a second `advance` waits rather than dispatching twice. */
   private readonly busy = new Set<string>();
+  /** Dispatches being interrupted (the engine drains), with why: they end `interrupted`, never failed. */
+  private readonly interrupting = new Map<string, string>();
 
   constructor(private readonly options: ReleaseRunnerOptions) {
     this.conn = options.conn;
@@ -101,8 +103,7 @@ export class ReleaseRunner {
       return { status: 'done' };
     }
     if (step.step_type === 'gate') return this.enterGate(release);
-    await this.dispatch(release, runId, step, attempts.get(step.step_name));
-    return { status: 'progressed' };
+    return (await this.dispatch(release, runId, step, attempts.get(step.step_name))) ? { status: 'progressed' } : { status: 'waiting' };
   }
 
   /**
@@ -142,6 +143,17 @@ export class ReleaseRunner {
     this.inflight.get(dispatchId)?.abort(new Error(reason));
   }
 
+  /**
+   * Ends a dispatch in flight as `interrupted`, as a restart does: not charged to the step's retries and never holding
+   * the release, so it runs again as a new attempt once the release is driven again. Its `advance` then waits.
+   */
+  interrupt(dispatchId: string, reason: string): void {
+    const controller = this.inflight.get(dispatchId);
+    if (!controller) return;
+    this.interrupting.set(dispatchId, reason);
+    controller.abort(new Error(reason));
+  }
+
   private load(releaseId: string): ReleaseRow {
     const release = this.store.load(releaseId);
     if (!release) throw new Error(`No release ${releaseId}`);
@@ -157,7 +169,7 @@ export class ReleaseRunner {
    * Runs one attempt of `step`: one still open (never reconciled after a restart) again under its own id, else a new
    * one after `latest`.
    */
-  private async dispatch(release: ReleaseRow, runId: string, step: WorkflowStep, latest: StepAttempt | undefined): Promise<void> {
+  private async dispatch(release: ReleaseRow, runId: string, step: WorkflowStep, latest: StepAttempt | undefined): Promise<boolean> {
     const resumed = latest?.outcome === null ? latest : undefined;
     const attempt = resumed?.attempt ?? (latest?.attempt ?? 0) + 1;
     const dispatchId = resumed?.id ?? this.conn.transaction(() => this.store.openDispatch(release.id, runId, step, attempt, this.now()));
@@ -165,8 +177,19 @@ export class ReleaseRunner {
     try {
       const heartbeat = (): void => this.runtime.heartbeat(dispatchId, this.now());
       const result = await this.execute(release, { releaseId: release.id, runId, dispatchId, step, attempt, heartbeat });
+      const interrupted = this.interrupting.get(dispatchId);
+      if (interrupted !== undefined) {
+        this.conn.transaction(() => {
+          if (this.runtime.endDispatches([dispatchId], 'interrupted', interrupted, this.now()) === 0) return;
+          this.conn.changed('step_dispatches', dispatchId);
+          this.conn.changed('releases', release.id);
+        });
+        return false;
+      }
       this.conn.transaction(() => this.settle(release.id, step, dispatchId, latest?.failures ?? 0, result));
+      return true;
     } finally {
+      this.interrupting.delete(dispatchId);
       this.busy.delete(release.id);
     }
   }

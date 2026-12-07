@@ -36,6 +36,11 @@ export interface AcpSessionOptions {
   readonly agentName: string;
   /** Who the session is to the ToolServer; `dispatchId` stamps every turn it runs. */
   readonly caller: ToolCaller;
+  /**
+   * The runner may only look (read, search): every edit or command it asks permission for is refused. By default a
+   * Lead's or a read-only caller's; a reviewer looks only, yet may still give its verdict through the ToolServer.
+   */
+  readonly looksOnly?: boolean;
   readonly cwd: string;
   /** The runner's command line, first the program. */
   readonly command: readonly string[];
@@ -366,7 +371,7 @@ export class AcpSession {
     const { toolCall, options } = (params ?? {}) as { toolCall?: AskedTool | null; options?: { optionId: string; kind: string }[] };
     // Lead plans and delegates: its runner only looks at the project, though its Relay tools may change Relay's records.
     const { role, readOnly } = this.options.caller;
-    const refuse = (role === 'lead' || readOnly) && !mayLook(toolCall);
+    const refuse = (this.options.looksOnly ?? (role === 'lead' || readOnly)) && !mayLook(toolCall);
     const chosen = (options ?? []).find((option) => option.kind === (refuse ? 'reject_once' : 'allow_once'));
     return { outcome: chosen ? { outcome: 'selected', optionId: chosen.optionId } : { outcome: 'cancelled' } };
   }

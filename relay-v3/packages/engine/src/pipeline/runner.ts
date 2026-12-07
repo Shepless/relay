@@ -102,6 +102,8 @@ export class WorkflowRunner {
   private readonly inflight = new Map<string, AbortController>();
   /** Slices with a dispatch awaiting its adapter: a second `advance` waits rather than dispatching the step twice. */
   private readonly busy = new Set<string>();
+  /** Dispatches being interrupted (the engine drains, the owner stops), with why: they end `interrupted`, never failed. */
+  private readonly interrupting = new Map<string, string>();
 
   constructor(private readonly options: RunnerOptions) {
     this.conn = options.conn;
@@ -140,8 +142,7 @@ export class WorkflowRunner {
     if (!rt) return { status: 'waiting', until: null };
     const breach = this.budgetBreach(rt, step);
     if (breach) return this.hold(rt, breach);
-    await this.dispatch(rt, step);
-    return { status: 'progressed' };
+    return (await this.dispatch(rt, step)) ? { status: 'progressed' } : { status: 'waiting', until: null };
   }
 
   /** The owner's answer at a gate: approve moves on (or completes); refuse holds the slice for the owner. */
@@ -158,6 +159,17 @@ export class WorkflowRunner {
   /** Aborts a dispatch in flight (the watchdog reaped it); its step settles as a failure. */
   abort(dispatchId: string, reason: string): void {
     this.inflight.get(dispatchId)?.abort(new Error(reason));
+  }
+
+  /**
+   * Ends a dispatch in flight as `interrupted`, as a restart does: no failure is counted and no failure policy runs, so
+   * the step runs again as a new attempt once the slice is driven again. Its `advance` then waits.
+   */
+  interrupt(dispatchId: string, reason: string): void {
+    const controller = this.inflight.get(dispatchId);
+    if (!controller) return;
+    this.interrupting.set(dispatchId, reason);
+    controller.abort(new Error(reason));
   }
 
   private load(sliceId: string): SliceRuntime {
@@ -219,7 +231,8 @@ export class WorkflowRunner {
     return { status: 'held' };
   }
 
-  private async dispatch(rt: SliceRuntime, step: WorkflowStep): Promise<void> {
+  /** Runs one dispatch and settles it; false when it was interrupted, ended as such without settling. */
+  private async dispatch(rt: SliceRuntime, step: WorkflowStep): Promise<boolean> {
     const at = this.now();
     const { id, attempt } = this.conn.transaction(() => {
       const opened = this.store.openDispatch(rt.runId, step, at);
@@ -230,9 +243,19 @@ export class WorkflowRunner {
     this.busy.add(rt.sliceId);
     try {
       const result = await this.execute(rt, step, id, attempt);
+      const interrupted = this.interrupting.get(id);
+      if (interrupted !== undefined) {
+        this.conn.transaction(() => {
+          this.store.endDispatches([id], 'interrupted', interrupted, this.now());
+          this.conn.changed('step_dispatches', id);
+        });
+        return false;
+      }
       // Settles on the runtime as stored now, not as it was before the await.
       this.conn.transaction(() => this.settle(this.load(rt.sliceId), step, id, attempt, result));
+      return true;
     } finally {
+      this.interrupting.delete(id);
       this.busy.delete(rt.sliceId);
     }
   }

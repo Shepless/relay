@@ -85,7 +85,7 @@ test('a session stamps its turns with their dispatch, route, timing, usage and c
   expect(await session.prompt('Again', 'step')).toMatchObject({ state: 'failed' });
 });
 
-test('a look-only session is refused every permission but looking, and a refused or failed edit leaves no file change', async () => {
+test('a look-only session (a reviewer, whose Relay tools may still record its verdict) is refused every permission but looking, and a refused or failed edit leaves no file change', async () => {
   const conn = dispatchProject();
   const answers: unknown[] = [];
   const options = [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }];
@@ -109,7 +109,7 @@ test('a look-only session is refused every permission but looking, and a refused
   const session = await AcpSession.start({
     conn, blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), spawn: () => runner.child, dialect: dialectFor('claude'),
     route: { runner: 'claude', model: 'opus' }, agentName: 'Reviewer',
-    caller: { role: 'worker', readOnly: true, sessionId: 'r', dispatchId: DISPATCH }, cwd: '/wt/1', command: ['claude-acp'],
+    caller: { role: 'worker', readOnly: false, sessionId: 'r', dispatchId: DISPATCH }, looksOnly: true, cwd: '/wt/1', command: ['claude-acp'],
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
   });
 

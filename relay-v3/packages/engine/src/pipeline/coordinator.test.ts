@@ -1,0 +1,399 @@
+import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type RpcOutput, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { BlobStore, openProjectDatabase, RoadmapExporter } from '@relay-v3/storage';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, test } from 'vitest';
+import { mockRunner } from '../acp/fixture';
+import { commit, read, sh } from '../git/fixture';
+import { EngineSession, MergeQueue, ToolServer, verdictTool, Worktrees } from '../index';
+import { subscription } from '../routing/fixture';
+import { rpc } from '../views/fixture';
+import { liveAdapters } from './adapters';
+import { PipelineCoordinator, type CoordinatorOptions } from './coordinator';
+import { scriptedAdapters, sliceRow, workflow } from './fixture';
+import type { StepAdapter } from './runner';
+
+const M1 = '00000000-0000-4000-8000-0000000000a1';
+const ids = { s1: '00000000-0000-4000-8000-000000000001', s2: '00000000-0000-4000-8000-000000000002', s3: '00000000-0000-4000-8000-000000000003' } as const;
+type Name = keyof typeof ids;
+
+const docs = workflow('docs');
+const HUMAN_GATE = DEFAULT_WORKFLOW_TEMPLATES.feature.steps.find((step) => step.step_name === 'human_gate') as WorkflowStep;
+/** Docs with an owner gate before its merge. */
+const gated: Workflow = { ...docs, id: 'wf-gated', slug: 'gated', steps: [...docs.steps.slice(0, 3), { ...HUMAN_GATE, enabled: true }, ...docs.steps.slice(3)] };
+/** Bug fix, reviewed on another family than its build's. */
+const reviewed = workflow('bugfix', {}, { review: { models: [{ runner: 'codex', model: 'gpt-5' }] } });
+const WORKFLOWS = [docs, gated, reviewed, workflow('research'), workflow('release')];
+
+const dirs: string[] = [];
+const sessions: EngineSession[] = [];
+afterEach(async () => {
+  for (const session of sessions.splice(0)) await session.drain();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+/** A project folder holding milestone M1 with `slices` (planned, on `docs` unless another workflow is named). */
+function project(slices: Partial<Record<Name, string>>, dependsOn: [Name, Name][] = []): string {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-pipeline-'));
+  dirs.push(dir);
+  const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
+  conn.db.exec(`INSERT INTO milestones (id, code, title, position, created_at, updated_at) VALUES ('${M1}', 'M1', 'Engine', 1, 1, 1)`);
+  for (const [name, slug] of Object.entries(slices)) {
+    conn.prepare(`INSERT INTO slices (id, milestone_id, title, position, slice_kind, workflow_slug, created_at, updated_at)
+      VALUES (?, ?, ?, (SELECT count(*) FROM slices) + 1, 'docs', ?, 1, 1)`).run(ids[name as Name], M1, `Slice ${name}`, slug);
+  }
+  for (const [slice, on] of dependsOn) conn.prepare('INSERT INTO slice_dependencies (slice_id, depends_on_id) VALUES (?, ?)').run(ids[slice], ids[on]);
+  conn.db.close();
+  return dir;
+}
+
+type Recipe = RpcOutput<'release.recipe'>['recipe'];
+
+/** A build step that writes `feature.txt` (uncommitted, as an agent leaves it) in the run's build worktree. */
+const writer = (worktrees: Worktrees): StepAdapter => ({
+  async run({ runId, sliceId }) {
+    const build = worktrees.buildFor(runId) ?? await worktrees.createBuild(runId, `relay/${sliceId}`);
+    writeFileSync(join(build.path, 'feature.txt'), `built by ${sliceId}\n`);
+    return { outcome: 'succeeded', route: { runner: 'claude', model: 'opus' } };
+  },
+});
+
+type Spawn = Parameters<typeof liveAdapters>[0]['spawn'];
+const OPENED = { sessionId: 'thread-1', configOptions: [{ id: 'model', category: 'model' }] };
+
+/**
+ * A runner that, asked for its turn, asks to edit a file and then gives `verdict` through the relay tools its session
+ * was handed (as relay-mcp would), and says in `heard` what it was answered.
+ */
+function reviewer(tools: ToolServer, verdict: string, heard: unknown[]): Spawn {
+  return () => {
+    let token = '';
+    const runner = mockRunner(7, {
+      notification: () => undefined,
+      request: async (method, params) => {
+        if (method === 'session/new') {
+          const { mcpServers } = params as { mcpServers: { env: { name: string; value: string }[] }[] };
+          token = mcpServers[0]?.env.find(({ name }) => name === 'RELAY_TOOL_TOKEN')?.value ?? '';
+          return OPENED;
+        }
+        if (method !== 'session/prompt') return {};
+        const options = [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }];
+        heard.push(await runner.peer.request('session/request_permission', { sessionId: 'thread-1', toolCall: { toolCallId: 'e1', kind: 'edit' }, options }));
+        heard.push(await tools.call(token, 'verdict', { verdict }));
+        return { stopReason: 'end_turn' };
+      },
+    });
+    return runner.child;
+  };
+}
+
+/**
+ * A runner whose turn (said in `events`) never ends and that, killed, exits a moment later as a real process does: it says in `events`
+ * whether the database was still open then.
+ */
+function hanging(conn: ReturnType<typeof openProjectDatabase>, events: string[]): Spawn {
+  return () => {
+    const runner = mockRunner(8, {
+      notification: () => undefined,
+      request: (method) => {
+        if (method === 'session/prompt') events.push('prompted');
+        return method === 'session/new' ? Promise.resolve(OPENED) : method === 'session/prompt' ? new Promise(() => {}) : Promise.resolve({});
+      },
+    });
+    let killed = false;
+    const kill = (): boolean => {
+      if (!killed) setImmediate(() => (events.push(conn.db.isOpen ? 'exited' : 'exited after close'), runner.exit()));
+      killed = true;
+      return true;
+    };
+    return { ...runner.child, kill };
+  };
+}
+
+/**
+ * Over `dir/repo` (a git repository on `main`, made the first time), the live adapters with `recipe`; builds write a
+ * file, or, given `events`, run on a `hanging` runner, the worktrees' removal said in `events` too.
+ */
+function live(conn: ReturnType<typeof openProjectDatabase>, blobs: BlobStore, dir: string, recipe: Recipe, snapshots: CoordinatorOptions['snapshots'], events?: string[]) {
+  const repo = join(dir, 'repo');
+  mkdirSync(repo, { recursive: true });
+  if (read(repo, '.git/HEAD') === null) {
+    sh(repo, 'init', '--quiet', '-b', 'main');
+    for (const [key, value] of [['user.name', 'Relay Test'], ['user.email', 'test@relay.invalid'], ['commit.gpgsign', 'false']] as const) sh(repo, 'config', key, value);
+    commit(repo, { 'README.md': 'project\n' }, 'initial');
+  }
+  const worktrees = new Worktrees(conn, { repoDir: repo, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
+  const server = new ToolServer({ verdict: verdictTool(conn) });
+  const heard: unknown[] = [];
+  const adapters = liveAdapters({
+    conn, blobs, worktrees, snapshots, now: Date.now, recipe: () => Promise.resolve(recipe),
+    spawn: events ? hanging(conn, events) : reviewer(server, 'approve', heard), tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+  });
+  if (!events) return { worktrees, repo, heard, ...adapters, steps: { ...adapters.steps, agent: writer(worktrees) } };
+  const removeForRun = worktrees.removeForRun.bind(worktrees);
+  worktrees.removeForRun = (runId) => (events.push('worktree removed'), removeForRun(runId));
+  return { worktrees, repo, heard, ...adapters };
+}
+
+/**
+ * The engine as `main.ts` assembles it over `dir`, its steps answering from `script` and its releases publishing in
+ * memory (or, given `recipe`, on the live adapters): an `EngineSession` given the coordinator's procedures, its
+ * snapshots, carry-ons and drain.
+ */
+async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0] = {}, recipe?: Recipe, events?: string[]) {
+  const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
+  const blobs = new BlobStore(join(dir, 'blobs'));
+  const { adapters, calls } = scriptedAdapters(script);
+  const published: string[] = [];
+  const snapshots = (): EngineSession['snapshots'] => session.snapshots;
+  const worktrees = new Worktrees(conn, { repoDir: dir, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
+  const wired = recipe ? live(conn, blobs, dir, recipe, snapshots, events) : {
+    worktrees, steps: adapters, repo: dir, heard: [] as unknown[], settled: () => Promise.resolve(),
+    mergeQueue: new MergeQueue({ conn, worktrees, retest: () => Promise.resolve(true) }),
+    release: {
+      notes: () => Promise.resolve({ notes: 'Engine ships', version: '1.0.0' }),
+      check: () => Promise.resolve(),
+      publish: { publish: ({ version }: { version: string }) => (published.push(version), Promise.resolve({ version, commitId: null })) },
+    },
+  };
+  const pipeline = new PipelineCoordinator({ conn, snapshots, ...wired });
+  await pipeline.recover();
+  const sent: EngineToServer[] = [];
+  const session: EngineSession = new EngineSession({
+    conn, blobs, send: (message) => sent.push(message), handlers: pipeline.handlers, pipeline,
+    onCarryOn: (subscriptionId) => pipeline.carryOn(subscriptionId),
+    exporter: new RoadmapExporter(conn, join(dir, 'records'), (error) => { throw error; }), version: '3.0.0', onClosed: () => undefined,
+  });
+  sessions.push(session);
+  /** The host's catalog and claude subscription (`used` percent full until an hour from now), as the server pushes them. */
+  const connect = async (used = 0): Promise<void> => {
+    const claude = subscription('claude', used);
+    const codex = subscription('codex', 0);
+    const windows = claude.quotaWindows.map((window) => ({ ...window, resetsAt: Date.now() + 3_600_000 }));
+    await session.receive({ type: 'snapshot.quota', quota: { subscriptions: [{ ...claude, quotaWindows: windows }, codex] } });
+    await session.receive({ type: 'snapshot.workflows', workflows: WORKFLOWS, catalog: [{ runner: 'claude', model: 'opus', available: true }, { runner: 'codex', model: 'gpt-5', available: true }] });
+  };
+  /** The latest value pushed to view subscription `subId`. */
+  const view = (subId: string): unknown => {
+    const patch = sent.findLast((m) => m.type === 'view.patch' && m.subId === subId);
+    return patch?.type === 'view.patch' ? patch.view.value : undefined;
+  };
+  /** The engine dies where it stands: its step never answers, and it is never drained. */
+  const crash = (): void => void sessions.splice(sessions.indexOf(session), 1);
+  return { conn, session, sent, calls, published, connect, view, crash, repo: wired.repo, heard: wired.heard };
+}
+
+/**
+ * Lets the engine's work run until `done` holds; fails when it never does. No clock moves. `slow`: the work runs real
+ * git and shell processes, so it is waited on by the event loop's poll phase as well, for up to 10 s.
+ */
+async function until(done: () => boolean, slow = false): Promise<void> {
+  for (let turn = 0; turn < (slow ? 2_000 : 500); turn += 1) {
+    if (done()) return;
+    await new Promise((resolve) => (slow ? setTimeout(resolve, 5) : setImmediate(resolve)));
+  }
+  throw new Error('The pipeline never got there');
+}
+
+type Engine = Awaited<ReturnType<typeof engine>>;
+const state = (e: Engine, name: Name): string => sliceRow(e.conn, ids[name]).state;
+const releaseState = (e: Engine): string | undefined => (e.conn.prepare('SELECT state FROM releases').get() as { state: string } | undefined)?.state;
+const running = (e: Engine, step: string): boolean =>
+  e.conn.prepare("SELECT 1 FROM step_dispatches WHERE step_name = ? AND ended_at IS NULL").get(step) !== undefined;
+
+describe('Work mutations run live through relay-engine', () => {
+  test('a built slice runs its workflow, prepares its milestone release, and ships on go, with plan, slice and releases views following', async () => {
+    const e = await engine(project({ s1: 'docs' }));
+    await e.connect();
+    for (const view of [{ name: 'plan' }, { name: 'slice', sliceId: ids.s1 }, { name: 'releases' }] as const) {
+      await e.session.receive({ type: 'view.sub', subId: view.name, view: { ...view, projectId: 'p1' } });
+    }
+
+    expect(await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never })).toEqual({ queued: [ids.s1] });
+    await until(() => releaseState(e) === 'awaiting_gate');
+
+    expect(e.calls).toEqual(['build', 'test', 'merge']);
+    await until(() => (e.view('releases') as { releases: { state: string }[] } | undefined)?.releases[0]?.state === 'awaiting_gate');
+    expect(e.view('slice')).toMatchObject({ state: 'completed' });
+
+    await rpc(e, 'release.decide', { milestoneId: M1 as never, decision: 'go' });
+    await until(() => releaseState(e) === 'released');
+
+    expect(e.published).toEqual(['1.0.0']);
+    expect(state(e, 's1')).toBe('released');
+    await until(() => (e.view('releases') as { releases: { state: string }[] }).releases[0]?.state === 'released');
+    expect(e.view('plan')).toMatchObject({ milestones: [{ status: 'shipped', slices: [{ sliceId: ids.s1, state: 'released' }] }] });
+  });
+
+  test('a project that releases by itself passes the release gate without the owner', async () => {
+    const e = await engine(project({ s1: 'docs' }));
+    e.conn.prepare('UPDATE project_settings SET release_by_itself = 1 WHERE id = 1').run();
+    await e.connect();
+
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => releaseState(e) === 'released');
+
+    expect(e.published).toEqual(['1.0.0']);
+  });
+
+  test('build waits on unfinished dependencies: refused alone, queued when ready, and ready builds only what can start', async () => {
+    const e = await engine(project({ s1: 'docs', s2: 'docs', s3: 'research' }, [['s2', 's1']]));
+
+    await expect(rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never })).rejects.toThrow(/waits on/);
+    expect(await rpc(e, 'pipeline.build', { target: 'ready', milestoneId: M1 as never })).toEqual({ queued: [ids.s1, ids.s3] });
+    expect(await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never, whenReady: true })).toEqual({ queued: [ids.s2] });
+    await e.connect();
+    await until(() => releaseState(e) === 'awaiting_gate');
+
+    expect([state(e, 's1'), state(e, 's2'), state(e, 's3')]).toEqual(['completed', 'completed', 'completed']);
+  });
+
+  test('stop holds a building slice and retry carries it on; unqueue and put back return slices to planned', async () => {
+    const e = await engine(project({ s1: 'docs', s2: 'docs', s3: 'docs' }, [['s2', 's1']]), { build: ['hang', 'ok', 'hang'] });
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => running(e, 'build'));
+
+    await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s1 as never });
+    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ state: 'active', step: 'build', holdKind: 'stopped' });
+    expect(e.conn.prepare("SELECT d.outcome, p.failure_count AS failures FROM step_dispatches AS d JOIN pipeline_runtime AS p ON p.run_id = d.run_id").get())
+      .toEqual({ outcome: 'interrupted', failures: 0 });
+    await expect(rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s3 as never })).rejects.toThrow(/not being built/);
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never, whenReady: true });
+    await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s2 as never, unqueue: true });
+    expect(state(e, 's2')).toBe('planned');
+
+    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => state(e, 's1') === 'completed');
+
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s3 as never });
+    await until(() => running(e, 'build'));
+    await rpc(e, 'pipeline.putBack', { sliceId: ids.s3 as never, reason: 'Wrong plan' });
+    expect(sliceRow(e.conn, ids.s3)).toMatchObject({ state: 'planned', step: null, holdKind: null });
+    expect(e.conn.prepare('SELECT count(*) AS n FROM pipeline_runtime WHERE slice_id = ?').get(ids.s3)).toEqual({ n: 0 });
+    expect(e.conn.prepare('SELECT state FROM runs WHERE slice_id = ?').get(ids.s3)).toEqual({ state: 'stopped' });
+  });
+
+  test("the owner's answers at a gate and at a held failure move the slice on", async () => {
+    const e = await engine(project({ s1: 'gated', s2: 'docs' }), { test: ['ok', 'fail', 'fail', 'fail'] });
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => state(e, 's1') === 'awaiting_gate');
+
+    await rpc(e, 'pipeline.resolve', { of: 'gate', sliceId: ids.s1 as never, approve: true });
+    await until(() => state(e, 's1') === 'completed');
+
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never });
+    await until(() => sliceRow(e.conn, ids.s2).holdKind === 'owner');
+    expect(sliceRow(e.conn, ids.s2)).toMatchObject({ step: 'test', holdReason: { code: 'escalation_exhausted' } });
+    await rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s2 as never, settle: 'accept' });
+    await until(() => state(e, 's2') === 'completed');
+
+    expect(e.calls.slice(-2)).toEqual(['test', 'merge']);
+  });
+
+  test('revert adds a revert slice for a finished slice only', async () => {
+    const e = await engine(project({ s1: 'docs', s2: 'docs' }));
+    e.conn.prepare("UPDATE slices SET state = 'completed' WHERE id = ?").run(ids.s1);
+
+    const { sliceId } = await rpc(e, 'pipeline.revert', { sliceId: ids.s1 as never });
+
+    expect(e.conn.prepare('SELECT title, slice_kind AS kind, state FROM slices WHERE id = ?').get(sliceId))
+      .toEqual({ title: 'Revert: Slice s1', kind: 'revert', state: 'planned' });
+    await expect(rpc(e, 'pipeline.revert', { sliceId: ids.s2 as never })).rejects.toThrow(/only a finished slice/);
+  });
+
+  test('slices waiting on usage start when the owner carries on', async () => {
+    const e = await engine(project({ s1: 'docs' }));
+    await e.connect(100);
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ state: 'queued', holdKind: 'usage', holdReason: { code: 'quota_exhausted' } });
+
+    await e.connect(0);
+    await e.session.receive({ type: 'quota.carryOn', subscriptionId: 'claude' });
+    await until(() => state(e, 's1') === 'completed');
+  });
+
+  test('a restarted engine ends the step the old one left running and builds the slice to the end', async () => {
+    const dir = project({ s1: 'docs' });
+    const before = await engine(dir, { build: ['hang'] });
+    await before.connect();
+    await rpc(before, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => running(before, 'build'));
+
+    before.crash();
+    const after = await engine(dir);
+    await after.connect();
+    await until(() => state(after, 's1') === 'completed');
+
+    expect(after.conn.prepare("SELECT attempt, outcome FROM step_dispatches WHERE step_name = 'build' ORDER BY attempt").all())
+      .toEqual([{ attempt: 1, outcome: 'interrupted' }, { attempt: 2, outcome: 'succeeded' }]);
+    expect(after.calls).toEqual(['build', 'test', 'merge']);
+  });
+
+  test('drain ends the step in flight as interrupted, counting no failure, and the next engine builds the slice to the end', async () => {
+    const dir = project({ s1: 'docs' });
+    const before = await engine(dir, { build: ['hang'] });
+    await before.connect();
+    await rpc(before, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => running(before, 'build'));
+
+    await before.session.drain();
+    expect(before.conn.db.isOpen).toBe(false);
+    expect(before.sent.at(-1)).toEqual({ type: 'lifecycle.drained' });
+
+    const after = await engine(dir);
+    await after.connect();
+    await until(() => state(after, 's1') === 'completed');
+
+    expect(after.conn.prepare("SELECT attempt, outcome FROM step_dispatches WHERE step_name = 'build' ORDER BY attempt").all())
+      .toEqual([{ attempt: 1, outcome: 'interrupted' }, { attempt: 2, outcome: 'succeeded' }]);
+    expect(after.conn.prepare('SELECT retry_count AS retries, failure_count AS failures FROM pipeline_runtime').get()).toEqual({ retries: 0, failures: 0 });
+  });
+});
+
+describe('liveAdapters', () => {
+  test('a bugfix slice is built in its worktree, its check recorded in check_runs, approved by a look-only reviewer on another family, and landed on main', async () => {
+    const e = await engine(project({ s1: 'bugfix' }), {}, { kind: 'none' });
+    e.conn.prepare("UPDATE project_settings SET check_command = 'test -f feature.txt' WHERE id = 1").run();
+    await e.connect();
+
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => releaseState(e) === 'awaiting_gate', true);
+
+    expect(read(e.repo, 'feature.txt')).toBe(`built by ${ids.s1}\n`);
+    expect(e.conn.prepare("SELECT c.command, c.outcome, d.step_name AS step FROM check_runs AS c JOIN step_dispatches AS d ON d.id = c.dispatch_id").all())
+      .toEqual([{ command: 'test -f feature.txt', outcome: 'passed', step: 'test' }]);
+    expect(e.heard).toEqual([{ outcome: { outcome: 'selected', optionId: 'no' } }, { ok: true, value: { verdict: 'approve' } }]);
+    expect(e.conn.prepare("SELECT runner_kind AS runner, verdict FROM step_dispatches WHERE step_name = 'review'").all())
+      .toEqual([{ runner: 'codex', verdict: 'approve' }]);
+    expect(state(e, 's1')).toBe('completed');
+  });
+
+  test('put back and drain end a live step\'s runner before its worktree is removed or the database closed', async () => {
+    const events: string[] = [];
+    const e = await engine(project({ s1: 'bugfix', s2: 'bugfix' }), {}, { kind: 'none' }, events);
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => events.at(-1) === 'prompted', true);
+
+    await rpc(e, 'pipeline.putBack', { sliceId: ids.s1 as never, reason: 'Wrong plan' });
+    expect(events).toEqual(['prompted', 'exited', 'worktree removed']);
+
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never });
+    await until(() => events.at(-1) === 'prompted', true);
+    await e.session.drain();
+    expect(events).toEqual(['prompted', 'exited', 'worktree removed', 'prompted', 'exited']);
+  });
+
+  test('a registry release is refused, left for relay-updater to build on the server', async () => {
+    const dir = project({});
+    const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
+    const { release } = live(conn, new BlobStore(join(dir, 'blobs')), dir, { kind: 'registry', registry: 'ghcr.io', image: 'relay' },
+      () => ({ workflows: null, agents: null, quota: null, config: null }));
+    await expect(release.publish.publish({ idempotencyKey: 'k', version: '1.0.0', notes: '', signal: new AbortController().signal }))
+      .rejects.toThrow(/built by relay-updater/);
+    conn.db.close();
+  });
+});
