@@ -63,7 +63,8 @@ test('each provider wears its providerKey’s logo, not its id’s, in the trigg
   expect(logos(trigger())).toEqual(['claude']);
   expect(logos(menu().querySelector('[aria-label="Providers"]') as HTMLElement)).toEqual(['claude', 'codex', 'acp', 'agy', 'acp']);
   expect(logos(rows()[0] as HTMLElement)).toEqual(['claude']);
-  expect(rows().slice(-3).map((row) => logos(row)[0])).toEqual(['codex', 'agy', 'acp']);
+  act(() => railTab('Antigravity').click());
+  expect(logos(rows()[0] as HTMLElement)).toEqual(['agy']);
   expect(trigger().textContent).toBe('Opus·medium'); // the logo adds no words to what the pill reads
   act(() => picker.root.unmount());
   const unchosen = renderPicker({ runner: '', model: '', effort: 'medium' });
@@ -71,38 +72,44 @@ test('each provider wears its providerKey’s logo, not its id’s, in the trigg
   act(() => unchosen.root.unmount());
 });
 
-test('the popover has a provider rail, a folded model list with Show more, the chosen model’s reasoning column and a quota footer', () => {
-  const picker = renderPicker();
-  expect(railTab('All providers').getAttribute('aria-pressed')).toBe('true');
-  expect(search().placeholder).toBe('Search models...');
-  // six Claude models fold to five until Show more; a provider with none says why
-  expect(rowLabels()).toEqual(['Opus', 'Sonnet', 'Haiku', 'Opus Plan', 'Sonnet Long', 'GPT-5.5', 'Gemini Pro', 'Tool Model']);
-  expect(menu().textContent).toContain('No models found: open the menu again to retry');
+test('the popover opens on the route’s provider alone, with no All tab, a folded list, a reasoning column without the model’s name and that provider’s quota', () => {
+  const picker = renderPicker({ runner: 'codex', model: 'gpt-5.5', effort: 'low' });
+  expect(railTab('All providers')).toBeNull();
+  expect(railTab('ChatGPT Pro').getAttribute('aria-pressed')).toBe('true');
+  expect(rowLabels()).toEqual(['GPT-5.5']);
+  expect(rows().map((row) => row.getAttribute('aria-checked'))).toEqual(['true']);
+  expect(menu().querySelector('[role="meter"]')).toBeNull(); // ChatGPT Pro's quota is not known; Claude Max's is not shown
+  const reasoning = menu().querySelector('[role="radiogroup"][aria-label="Effort"]')?.parentElement as HTMLElement;
+  expect(reasoning.firstElementChild?.textContent).toBe('Reasoning');
+  expect(reasoning.textContent).not.toContain('GPT-5.5');
+
+  // six Claude models fold to five until Show more, under Claude's own quota; a provider with none says why
+  act(() => railTab('Claude Max').click());
+  expect(rowLabels()).toEqual(['Opus', 'Sonnet', 'Haiku', 'Opus Plan', 'Sonnet Long']);
   act(() => textButton('Show more')?.click());
   expect(rowLabels()).toContain('Haiku Fast');
   act(() => textButton('Show less')?.click());
   expect(rowLabels()).not.toContain('Haiku Fast');
-
-  const reasoning = menu().querySelector('[role="radiogroup"][aria-label="Effort"]')?.parentElement as HTMLElement;
-  expect(reasoning.textContent).toContain('Reasoning');
-  expect(reasoning.textContent).toContain('Opus');
-  expect(Array.from(reasoning.querySelectorAll('[role="radio"][aria-checked="true"]')).map((radio) => radio.textContent)).toEqual(['medium']);
   expect(Array.from(menu().querySelectorAll('[role="meter"]')).map((meter) => meter.getAttribute('aria-label'))).toEqual(['Claude Max quota used']);
+  act(() => railTab('OpenCode Work').click());
+  expect(menu().textContent).toContain('No models found: open the menu again to retry');
   act(() => picker.root.unmount());
 });
 
-test('search filters without the menu taking focus, a rail icon filters to its provider, and a model or effort pick commits a whole route', () => {
+test('search filters the active provider’s rows without hover or typing taking focus from the box, and a model or effort pick commits a whole route', () => {
   const picker = renderPicker();
   expect(picker.opened).toEqual([true]);
   act(() => search().focus());
-  vi.useFakeTimers(); // the menu's type-to-jump moves focus on a timer
-  act(() => void search().dispatchEvent(new KeyboardEvent('keydown', { key: 'g', bubbles: true })));
+  vi.useFakeTimers(); // the menu's type-to-jump and pointer focus move focus on a timer
+  act(() => void search().dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true })));
+  act(() => void rows()[1]?.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' })));
   act(() => vi.runAllTimers());
   vi.useRealTimers();
-  expect(document.activeElement).toBe(search()); // the menu's type-to-jump never moves focus off the box
-  typeSearch('gpt');
-  expect(rowLabels()).toEqual(['GPT-5.5']);
-  typeSearch('nothing like it');
+  expect(document.activeElement).toBe(search());
+  typeSearch('son');
+  expect(rowLabels()).toEqual(['Sonnet', 'Sonnet Long']);
+  expect(document.activeElement).toBe(search());
+  typeSearch('gpt'); // another provider's model is found on its own tab, not here
   expect(menu().textContent).toContain('No models match');
   typeSearch('');
 

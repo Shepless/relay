@@ -1,9 +1,9 @@
 import { EFFORTS, type AcpOptionValue, type RunnerKind } from '@relay-v3/contract';
-import { Check, ChevronDown, RotateCcw, Search, Star } from 'lucide-react';
+import { Check, ChevronDown, RotateCcw, Search } from 'lucide-react';
 import { useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '../ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import type { ModelRoute } from './chat-text';
 import { ProviderLogo } from './ProviderLogo';
@@ -44,13 +44,9 @@ interface ModelPickerProps {
 /** Relay's own effort values, offered by a subscription that advertises none of its own. */
 export const STANDARD_EFFORTS: readonly AcpOptionValue[] = EFFORTS.map((effort) => ({ id: effort, label: effort }));
 
-/** The rail tab that shows every provider at once. */
-const ALL = '';
 /** How many of a provider's models show before "Show more", when not searching. */
 const FOLDED = 5;
 
-const keepOpen = (event: Event) => event.preventDefault();
-const routeValue = (runner: RunnerKind, model: string) => `${runner}\n${model}`;
 /** The pill's logo: the chosen subscription's, its runner id's while subscriptions load, or none while no provider is chosen yet. */
 const PillLogo = ({ current, runner }: { readonly current: Provider | undefined; readonly runner: string }) =>
   runner === '' ? null : <ProviderLogo provider={current === undefined ? runner : current.providerKey} className="size-3.5" />;
@@ -69,49 +65,28 @@ function routeLabels(providers: readonly Provider[], route: LeadRoute): { readon
   };
 }
 
-/** One provider's part of the middle column: the models that match the search, and whether "Show more" hides some. */
-interface Group {
-  readonly provider: Provider;
-  readonly models: readonly AcpOptionValue[];
-}
-
-/** The groups the middle column shows: the tab's providers, their models matching `words` (all of them when the provider's name does), folded unless `expanded`. */
-function groupsOf(providers: readonly Provider[], words: string, expanded: boolean): Group[] {
-  return providers.flatMap((provider) => {
-    if (words === '') {
-      return [{ provider, models: expanded ? provider.models : provider.models.slice(0, FOLDED) }];
-    }
-    const named = provider.label.toLowerCase().includes(words);
-    const models = named ? provider.models : provider.models.filter((model) => `${model.label} ${model.id}`.toLowerCase().includes(words));
-    return models.length === 0 ? [] : [{ provider, models }];
-  });
+/** The models the middle column shows: those matching `words`, folded unless `expanded` while not searching. */
+function modelsOf(provider: Provider, words: string, expanded: boolean): readonly AcpOptionValue[] {
+  if (words === '') return expanded ? provider.models : provider.models.slice(0, FOLDED);
+  return provider.models.filter((model) => `${model.label} ${model.id}`.toLowerCase().includes(words));
 }
 
 /**
- * One compact `Model · Effort` pill. It opens three columns: a rail of provider logos (All, then each signed-in
- * subscription), its models with a search box and "Show more", and the chosen subscription's reasoning efforts, over
- * a bar of quota used. On a phone the columns stack. What a pick does is the screen's to decide.
+ * One compact `Model · Effort` pill. It opens three columns: a rail of signed-in subscriptions' logos, the active one's
+ * models with a search box and "Show more", and the chosen subscription's reasoning efforts, over the active one's bar of
+ * quota used. It opens on the route's subscription, else the first. On a phone the columns stack. What a pick does is
+ * the screen's to decide.
  */
 export function ModelPicker({ providers, route, staged, onChange, onOpenChange }: ModelPickerProps) {
-  const [tab, setTab] = useState(ALL);
-  const [query, setQuery] = useState('');
-  const [expanded, setExpanded] = useState(false);
+  const [tab, setTab] = useState(route.runner);
   const current = providers.find((provider) => provider.runner === route.runner);
   const labels = routeLabels(providers, route);
-  const tabbed = providers.filter((provider) => provider.runner === tab);
-  const shown = tabbed.length > 0 ? tabbed : providers;
-  const words = query.trim().toLowerCase();
-  const groups = groupsOf(shown, words, expanded);
-  const foldable = words === '' && shown.some((provider) => provider.models.length > FOLDED);
+  const active = providers.find((provider) => provider.runner === tab) ?? current ?? providers[0];
   const openChange = (open: boolean) => {
-    if (open) setQuery('');
+    if (open) setTab(route.runner);
     onOpenChange(open);
   };
-  const pick = (value: string) => {
-    const [runner = '', model = ''] = value.split('\n');
-    const chosen = providers.find((provider) => provider.runner === runner)?.efforts ?? STANDARD_EFFORTS;
-    onChange({ runner, model, effort: effortFor(chosen, route.effort) });
-  };
+  const pick = (provider: Provider, model: string) => onChange({ runner: provider.runner, model, effort: effortFor(provider.efforts, route.effort) });
   return (
     <DropdownMenu onOpenChange={openChange}>
       <DropdownMenuTrigger asChild>
@@ -126,42 +101,22 @@ export function ModelPicker({ providers, route, staged, onChange, onOpenChange }
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top" className="flex max-h-[min(80vh,var(--radix-dropdown-menu-content-available-height))] w-[34rem] max-w-[calc(100vw-1rem)] flex-col overflow-y-auto p-0 sm:overflow-hidden">
         <div className="flex shrink-0 flex-col sm:min-h-0 sm:flex-1 sm:flex-row">
-          <ProviderRail providers={providers} tab={shown === providers ? ALL : tab} onTab={setTab} />
-          <div className="flex min-w-0 flex-col gap-1 p-1 sm:min-h-0 sm:flex-1">
-            <SearchBox query={query} onQuery={setQuery} />
-            <div className="max-h-[36vh] min-h-0 flex-1 overflow-y-auto sm:max-h-80">
-              {providers.length === 0 && <Note text="No signed-in subscriptions" />}
-              {providers.length > 0 && groups.length === 0 && <Note text="No models match" />}
-              <DropdownMenuRadioGroup value={routeValue(route.runner, route.model)} onValueChange={pick}>
-                {groups.map((group) => (
-                  <ModelGroup key={group.provider.runner} group={group} heading={shown.length > 1} />
-                ))}
-              </DropdownMenuRadioGroup>
-            </div>
-            {foldable && (
-              <button type="button" className="shrink-0 self-start rounded-sm px-2 py-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => setExpanded((now) => !now)}>
-                {expanded ? 'Show less' : 'Show more'}
-              </button>
-            )}
-          </div>
-          <ReasoningColumn model={labels.model} efforts={current?.efforts ?? STANDARD_EFFORTS} chosen={route.effort} onChoose={(effort) => onChange({ ...route, effort })} />
+          <ProviderRail providers={providers} active={active?.runner} onTab={setTab} />
+          <ModelColumn provider={active} route={route} onPick={pick} />
+          <ReasoningColumn efforts={current?.efforts ?? STANDARD_EFFORTS} chosen={route.effort} onChoose={(effort) => onChange({ ...route, effort })} />
         </div>
-        <QuotaFooter providers={shown} />
+        {active !== undefined && <QuotaFooter provider={active} />}
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
-/** All, then one logo per subscription; the active one carries a highlight bar (left on desktop, under it on a phone). */
-function ProviderRail({ providers, tab, onTab }: { readonly providers: readonly Provider[]; readonly tab: string; readonly onTab: (tab: string) => void }) {
+/** One logo per signed-in subscription; the active one carries a highlight bar (left on desktop, under it on a phone). */
+function ProviderRail({ providers, active, onTab }: { readonly providers: readonly Provider[]; readonly active: string | undefined; readonly onTab: (tab: string) => void }) {
   return (
     <div aria-label="Providers" className="flex shrink-0 gap-1 overflow-x-auto border-b p-1 sm:flex-col sm:overflow-x-visible sm:overflow-y-auto sm:border-r sm:border-b-0">
-      <RailTab label="All providers" active={tab === ALL} onClick={() => onTab(ALL)}>
-        <Star className="size-4" />
-      </RailTab>
-      {providers.length > 0 && <span aria-hidden="true" className="mx-0.5 w-px self-stretch bg-border sm:mx-1.5 sm:my-0.5 sm:h-px sm:w-auto" />}
       {providers.map((provider) => (
-        <RailTab key={provider.runner} label={provider.label} active={tab === provider.runner} onClick={() => onTab(provider.runner)}>
+        <RailTab key={provider.runner} label={provider.label} active={active === provider.runner} onClick={() => onTab(provider.runner)}>
           <ProviderLogo provider={provider.providerKey} />
         </RailTab>
       ))}
@@ -209,40 +164,70 @@ function SearchBox({ query, onQuery }: { readonly query: string; readonly onQuer
   );
 }
 
-/** One subscription's matching models, under its name when several are shown, or why it lists none. */
-function ModelGroup({ group, heading }: { readonly group: Group; readonly heading: boolean }) {
-  const { provider } = group;
+/** The search box over the active subscription's models, folded behind "Show more" while not searching. Both reset as the menu closes. */
+function ModelColumn({ provider, route, onPick }: { readonly provider: Provider | undefined; readonly route: LeadRoute; readonly onPick: (provider: Provider, model: string) => void }) {
+  const [query, setQuery] = useState('');
+  const [expanded, setExpanded] = useState(false);
+  const words = query.trim().toLowerCase();
   return (
-    <div role="group" aria-label={provider.label}>
-      {heading && <p className="truncate px-2 pt-1.5 pb-0.5 text-[11px] font-medium text-muted-foreground">{provider.label}</p>}
-      <ModelsNote provider={provider} />
-      {group.models.map((model) => (
-        <DropdownMenuRadioItem key={model.id} value={routeValue(provider.runner, model.id)} onSelect={keepOpen} className="text-xs">
-          <ProviderLogo provider={provider.providerKey} className="size-3.5" />
-          <span className="min-w-0 truncate">{model.label}</span>
-        </DropdownMenuRadioItem>
-      ))}
+    <div className="flex min-w-0 flex-col gap-1 p-1 sm:min-h-0 sm:flex-1">
+      <SearchBox query={query} onQuery={setQuery} />
+      <div className="max-h-[36vh] min-h-0 flex-1 overflow-y-auto sm:max-h-80">
+        {provider === undefined ? (
+          <Note text="No signed-in subscriptions" />
+        ) : (
+          <ModelList provider={provider} models={modelsOf(provider, words, expanded)} searching={words !== ''} route={route} onPick={(model) => onPick(provider, model)} />
+        )}
+      </div>
+      {words === '' && provider !== undefined && provider.models.length > FOLDED && (
+        <button type="button" className="shrink-0 self-start rounded-sm px-2 py-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => setExpanded((now) => !now)}>
+          {expanded ? 'Show less' : 'Show more'}
+        </button>
+      )}
     </div>
   );
 }
 
-/** Why a subscription lists no models: its tool is being asked, or none were found. */
-function ModelsNote({ provider }: { readonly provider: Provider }) {
-  if (provider.models.length > 0) return null;
-  return <Note text={provider.reading ? 'Reading its models…' : 'No models found: open the menu again to retry'} />;
+/**
+ * The active subscription's models as plain radio buttons, not menu items: the menu never moves focus to a row on hover
+ * or type-to-jump, so the search box keeps it. Or why it lists none.
+ */
+function ModelList({ provider, models, searching, route, onPick }: { readonly provider: Provider; readonly models: readonly AcpOptionValue[]; readonly searching: boolean; readonly route: LeadRoute; readonly onPick: (model: string) => void }) {
+  if (provider.models.length === 0) return <Note text={provider.reading ? 'Reading its models…' : 'No models found: open the menu again to retry'} />;
+  if (searching && models.length === 0) return <Note text="No models match" />;
+  return (
+    <div role="radiogroup" aria-label={provider.label} className="flex flex-col">
+      {models.map((model) => {
+        const chosen = provider.runner === route.runner && model.id === route.model;
+        return (
+          <button
+            key={model.id}
+            type="button"
+            role="menuitemradio"
+            aria-checked={chosen}
+            onClick={() => onPick(model.id)}
+            className={cn('flex min-w-0 items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs hover:bg-accent', chosen && 'bg-accent font-medium')}
+          >
+            <ProviderLogo provider={provider.providerKey} className="size-3.5" />
+            <span className="min-w-0 flex-1 truncate">{model.label}</span>
+            {chosen && <Check aria-hidden="true" className="size-3.5 shrink-0 text-primary" />}
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 function Note({ text }: { readonly text: string }) {
   return <p className="px-2 py-1 text-xs text-muted-foreground">{text}</p>;
 }
 
-/** The chosen model's name over the efforts its subscription advertises, one per line, the chosen one checked. */
-function ReasoningColumn({ model, efforts, chosen, onChoose }: { readonly model: string; readonly efforts: readonly AcpOptionValue[]; readonly chosen: string; readonly onChoose: (effort: string) => void }) {
+/** The efforts the chosen model's subscription advertises, one per line, the chosen one checked. */
+function ReasoningColumn({ efforts, chosen, onChoose }: { readonly efforts: readonly AcpOptionValue[]; readonly chosen: string; readonly onChoose: (effort: string) => void }) {
   if (efforts.length === 0) return null;
   return (
     <div className="flex shrink-0 flex-col gap-0.5 border-t p-1 sm:w-40 sm:overflow-y-auto sm:border-t-0 sm:border-l">
-      <p className="px-2 pt-1 text-[11px] font-medium text-muted-foreground">Reasoning</p>
-      <p className="truncate px-2 pb-1 text-xs font-medium">{model}</p>
+      <p className="px-2 py-1 text-[11px] font-medium text-muted-foreground">Reasoning</p>
       <div className="flex flex-wrap gap-0.5 sm:flex-col" role="radiogroup" aria-label="Effort">
         {efforts.map((effort) => (
           <button
@@ -262,23 +247,18 @@ function ReasoningColumn({ model, efforts, chosen, onChoose }: { readonly model:
   );
 }
 
-/** A thin bar of quota used for each shown subscription whose usage is known. */
-function QuotaFooter({ providers }: { readonly providers: readonly Provider[] }) {
-  const known = providers.flatMap((provider) => (provider.usedPercent === null ? [] : [{ provider, used: Math.min(100, Math.round(provider.usedPercent)) }]));
-  if (known.length === 0) return null;
+/** A thin bar of the active subscription's quota used, when it is known. */
+function QuotaFooter({ provider }: { readonly provider: Provider }) {
+  if (provider.usedPercent === null) return null;
+  const used = Math.min(100, Math.round(provider.usedPercent));
   return (
-    <ul aria-label="Quota used" className="flex shrink-0 flex-col gap-1 border-t px-3 py-1.5">
-      {known.map(({ provider, used }) => (
-        <li key={provider.runner} className="flex items-center gap-2 text-[11px] text-muted-foreground">
-          <ProviderLogo provider={provider.providerKey} className="size-3" />
-          <span className="w-20 shrink-0 truncate">{provider.label}</span>
-          <span className="min-w-0 flex-1">
-            <UsageMeter label={`${provider.label} quota used`} percent={used} />
-          </span>
-          <span className="shrink-0 tabular-nums">{used}% used</span>
-        </li>
-      ))}
-    </ul>
+    <div className="flex shrink-0 items-center gap-2 border-t px-3 py-1.5 text-[11px] text-muted-foreground">
+      <span className="shrink-0">Quota</span>
+      <span className="min-w-0 flex-1">
+        <UsageMeter label={`${provider.label} quota used`} percent={used} />
+      </span>
+      <span className="shrink-0 tabular-nums">{used}% used</span>
+    </div>
   );
 }
 

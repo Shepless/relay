@@ -292,7 +292,10 @@ test("the picker lists every signed-in subscription, a custom ACP tool too, by i
   openPicker();
   expect(probesSent(screen).map((probe) => probe.call?.input)).toEqual([{ id: 'agy' }]); // only the one with no models is asked again
   const meters = Array.from(document.querySelectorAll('[role="meter"]')).map((meter) => [meter.getAttribute('aria-label'), meter.getAttribute('aria-valuenow')]);
-  expect(meters).toEqual([['OpenCode Work quota used', '35'], ['ChatGPT Pro quota used', '90']]);
+  expect(meters).toEqual([['OpenCode Work quota used', '35']]); // the first subscription's tab opens: the chat's claude is not signed in
+  act(() => button('ChatGPT Pro').click());
+  expect(Array.from(document.querySelectorAll('[role="meter"]')).map((meter) => meter.getAttribute('aria-valuenow'))).toEqual(['90']);
+  act(() => button('OpenCode Work').click());
   expect(document.querySelector('[role="menu"]')?.textContent).not.toContain('Gemini');
   // its logo is its provider key's (agy), never its id's (work would draw the plain ACP glyph)
   expect(logoIn(button('OpenCode Work'))).toBe('agy');
