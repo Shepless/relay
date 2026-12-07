@@ -80,14 +80,16 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
     thread.startNew();
   };
 
+  const ready = stream.caughtUp || stream.ended !== null;
   const actions = useChatActions(socket, projectId, opened, picked.update);
   const queue = useQueueActions(socket, projectId, opened, fail, clearError);
   return (
     <div className="flex h-full min-h-0">
       <div className="flex min-w-0 flex-1 flex-col">
         <ChatHeader title={thread.title} railOpen={rail.open} onToggleRail={rail.toggle} onNewChat={newChat} />
-        {stream.items.length === 0 ? (
-          <EmptyState loading={!thread.known || (opened !== null && !stream.caughtUp && stream.ended === null)} />
+        {/* catch-up pages are held until the last arrives, so the feed opens once, at the bottom, never walking down */}
+        {!ready || stream.items.length === 0 ? (
+          <EmptyState loading={!thread.known || (opened !== null && !ready)} />
         ) : (
           <ChatFeed key={opened} items={stream.items} running={running} openNeeds={needs.ids} actions={actions} />
         )}

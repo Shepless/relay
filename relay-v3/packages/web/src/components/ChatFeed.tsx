@@ -1,7 +1,8 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
-import { Loader2, Paperclip, Sparkles } from 'lucide-react';
+import { ArrowDown, Loader2, Paperclip, Sparkles } from 'lucide-react';
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
-import { VirtualList } from '../ui/virtual-list';
+import { Button } from '../ui/button';
+import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
 import { ApprovalCard, type WizardQuestion } from './ApprovalCard';
 import type { Upload } from './attachments';
 import { groupExchanges, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem } from './chat-exchanges';
@@ -44,7 +45,10 @@ interface FeedContext {
   readonly actions: ChatActions;
 }
 
-/** The chat as one row per exchange, virtualized: a 10,000-item thread draws only the exchanges in view, and follows the end. */
+/**
+ * The chat as one row per exchange, virtualized: a 10,000-item thread draws only the exchanges in view, and follows the
+ * end. Scrolled up, a "Scroll to latest" button floats above the composer, marked once anything new arrives.
+ */
 export function ChatFeed({ items, running, openNeeds, actions }: ChatFeedProps) {
   const [resolved, setResolved] = useState<Resolved>({});
   const onResolve = useCallback((key: string, choice: string) => setResolved((all) => ({ ...all, [key]: choice })), []);
@@ -53,20 +57,38 @@ export function ChatFeed({ items, running, openNeeds, actions }: ChatFeedProps) 
   const newestAnswer = useMemo(() => items.findLast((item) => item.kind === 'assistant_message')?.id, [items]);
   const context = useMemo<FeedContext>(() => ({ newestAnswer, openNeeds, resolved, onResolve, actions }), [newestAnswer, openNeeds, resolved, onResolve, actions]);
   const lastKey = exchanges.at(-1)?.key;
+  const list = useRef<VirtualListHandle>(null);
+  // The items as they were when the reader scrolled up (null at the end): any newer items are unread.
+  const [leftAt, setLeftAt] = useState<readonly ChatItem[] | null>(null);
   return (
-    <VirtualList
-      label="Chat"
-      className="min-h-0 flex-1"
-      followEnd
-      items={exchanges}
-      estimateSize={160}
-      getKey={(exchange) => exchange.key}
-      renderItem={(exchange) => (
-        <div className="mx-auto w-full max-w-3xl px-4 py-4 md:px-6">
-          <ExchangeView exchange={exchange} live={exchange.streaming || (running && exchange.key === lastKey)} context={context} />
-        </div>
-      )}
-    />
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <VirtualList
+        ref={list}
+        label="Chat"
+        className="min-h-0 flex-1"
+        followEnd
+        onAtEndChange={(atEnd) => setLeftAt(atEnd ? null : items)}
+        items={exchanges}
+        estimateSize={160}
+        getKey={(exchange) => exchange.key}
+        renderItem={(exchange) => (
+          <div className="mx-auto w-full max-w-3xl px-4 py-4 md:px-6">
+            <ExchangeView exchange={exchange} live={exchange.streaming || (running && exchange.key === lastKey)} context={context} />
+          </div>
+        )}
+      />
+      {leftAt !== null && <ScrollToLatest unread={leftAt !== items} onClick={() => list.current?.scrollToEnd()} />}
+    </div>
+  );
+}
+
+/** A round down-arrow centred at the foot of the feed, just above the composer; a dot marks what arrived while scrolled up. */
+function ScrollToLatest({ unread, onClick }: { readonly unread: boolean; readonly onClick: () => void }) {
+  return (
+    <Button variant="outline" size="icon" aria-label="Scroll to latest" title="Scroll to latest" onClick={onClick} className="absolute bottom-3 left-1/2 size-9 -translate-x-1/2 rounded-full bg-background shadow-md">
+      <ArrowDown />
+      {unread && <span aria-label="New messages" role="status" className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-primary ring-2 ring-background" />}
+    </Button>
   );
 }
 

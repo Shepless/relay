@@ -1,4 +1,4 @@
-import { effectiveUsagePercent, isValidRunnerId, type RpcOutput, type SessionId, type Subscription } from '@relay-v3/contract';
+import { effectiveUsagePercent, isValidRunnerId, type RpcOutput, type SessionId, type StreamDelta, type Subscription } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
@@ -20,34 +20,93 @@ interface ChatStream {
 
 const START: ChatStream = { items: [], queued: [], caughtUp: false, ended: null };
 
+/** How many chats' items are kept after their screen closes. */
+const CACHED_CHATS = 8;
+type Kept = Pick<ChatStream, 'items' | 'queued'>;
+/**
+ * The last caught-up items of the chats each connection read lately, newest last, so a chat opened again shows at once
+ * where it was while its stream catches up behind it (catch-up items replace the kept ones by id, so nothing doubles).
+ */
+const caches = new WeakMap<RelaySocket, Map<string, Kept>>();
+
+function cached(socket: RelaySocket, chat: string): ChatStream {
+  const kept = caches.get(socket)?.get(chat);
+  return kept === undefined ? START : { ...START, ...kept, caughtUp: true };
+}
+
+function remember(socket: RelaySocket, chat: string, { items, queued }: ChatStream): void {
+  let cache = caches.get(socket);
+  if (cache === undefined) caches.set(socket, (cache = new Map()));
+  cache.delete(chat);
+  cache.set(chat, { items, queued });
+  if (cache.size > CACHED_CHATS) cache.delete(cache.keys().next().value as string);
+}
+
+type ChatDelta = Extract<StreamDelta['stream'], { name: 'chat' }>['chunk'];
+
+/**
+ * Where a kept chat's stream resumes: past its furthest item, but just before the earliest one that may still change
+ * (being written, a question still open, a tool call still running), since the server resends only items past `after`.
+ * Nothing kept, or the very first item still changing, reads the whole chat.
+ */
+function resumeAfter(items: readonly ChatItem[]): number | undefined {
+  let after = items.at(-1)?.ordinal;
+  if (after === undefined) return undefined;
+  for (const item of items) {
+    const changing = item.streaming || (item.kind === 'question' && item.state === 'open') || (item.kind === 'tool_call' && item.state === 'running');
+    if (changing) after = Math.min(after, item.ordinal - 1);
+  }
+  return after < 0 ? undefined : after;
+}
+
 /**
  * One chat's structured items from its scoped `chat` stream, once a frame: catch-up first, then each item as it is
  * written or revised (text streaming in added as it comes), and its queue whenever a chunk carries it. They are kept with the chat they belong to, so a newly opened chat never shows the last one's.
+ * A chat read before starts from its kept items, already caught up.
  */
 export function useChatItems(socket: RelaySocket, projectId: string, sessionId: SessionId | null): ChatStream & { readonly retry: () => void } {
   const [attempt, setAttempt] = useState(0);
-  const scope = `${projectId}/${sessionId}/${attempt}`;
-  const [state, setState] = useState<ChatStream & { readonly scope: string }>({ ...START, scope });
+  const chat = `${projectId}/${sessionId}`;
+  const scope = `${chat}/${attempt}`;
+  const [state, setState] = useState<ChatStream & { readonly scope: string }>(() => ({ ...cached(socket, chat), scope }));
   useEffect(() => {
-    setState({ ...START, scope });
+    const start = cached(socket, chat);
+    setState((now) => (now.scope === scope ? now : { ...start, scope }));
     if (sessionId === null) return undefined;
     const update = (change: (now: ChatStream) => ChatStream) => setState((now) => (now.scope === scope ? { ...change(now), scope } : now));
+    const show = (deltas: readonly ChatDelta[], caughtUp: boolean, ended?: string) => {
+      // each chunk that carries the queue carries all of it, so the last one is the queue as it now is
+      const queued = deltas.findLast((delta) => delta.queued !== undefined)?.queued;
+      update((now) => ({ ...now, items: mergeItems(now.items, deltas), queued: queued ?? now.queued, caughtUp: now.caughtUp || caughtUp, ended: ended ?? now.ended }));
+    };
+    // Catch-up pages are held until the last one arrives and shown in one render, never as a half-read chat.
+    let held: ChatDelta[] | null = [];
+    const after = resumeAfter(start.items);
     return socket.subscribeStream(
-      { name: 'chat', projectId, sessionId },
+      { name: 'chat', projectId, sessionId, ...(after === undefined ? {} : { after }) },
       {
         onChunks: (chunks) => {
           const deltas = chunks.flatMap((chunk) => (chunk.stream.name === 'chat' ? [chunk.stream.chunk] : []));
-          const caughtUp = deltas.some((delta) => !delta.more);
-          // each chunk that carries the queue carries all of it, so the last one is the queue as it now is
-          const queued = deltas.findLast((delta) => delta.queued !== undefined)?.queued;
-          update((now) => ({ ...now, items: mergeItems(now.items, deltas), queued: queued ?? now.queued, caughtUp: now.caughtUp || caughtUp }));
+          if (held === null) return show(deltas, true);
+          held.push(...deltas);
+          if (deltas.every((delta) => delta.more)) return undefined;
+          const caughtUp = held;
+          held = null;
+          return show(caughtUp, true);
         },
-        onEnd: (message) => update((now) => ({ ...now, ended: message })),
+        onEnd: (message) => {
+          const unshown = held ?? [];
+          held = null;
+          show(unshown, false, message);
+        },
       },
     );
-  }, [socket, projectId, sessionId, scope]);
+  }, [socket, projectId, sessionId, chat, scope]);
+  useEffect(() => {
+    if (sessionId !== null && state.scope === scope && state.caughtUp) remember(socket, chat, state);
+  }, [socket, sessionId, chat, scope, state]);
   const retry = useCallback(() => setAttempt((count) => count + 1), []);
-  return { ...(state.scope === scope ? state : START), retry };
+  return { ...(state.scope === scope ? state : cached(socket, chat)), retry };
 }
 
 /** Which Lead chat is open: chosen from history, a new one not started yet (`new`), or, before the list is read, `latest`. */

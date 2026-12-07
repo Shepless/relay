@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import type { SessionId } from '@relay-v3/contract';
+import { act, createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { SlideOverProvider } from '../layouts/slide-over';
+import type { RelaySocket } from '../transport/ws';
+import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
 import { ChatFeed, type ChatActions } from './ChatFeed';
 import type { ChatItem } from './chat-exchanges';
+import { useChatItems } from './lead-chat-state';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -84,17 +88,123 @@ const press = (key: string) => act(() => void document.activeElement?.dispatchEv
 // jsdom lays nothing out: the list gets a 600 px viewport and each row measures 100 px, as a browser would draw them.
 vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
 vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(100);
+// a scroller is as tall as the rows it holds; jsdom has no smooth scroll, so a call is only recorded
+vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+  return Number.parseFloat((this.firstElementChild as HTMLElement | null)?.style.height ?? '') || 0;
+});
+const scrollTo = vi.fn();
+HTMLElement.prototype.scrollTo = scrollTo;
+
+const scroller = () => document.querySelector<HTMLElement>('[role="list"]') as HTMLElement;
+const atBottom = () => scroller().scrollTop === scroller().scrollHeight;
+/** The reader drags the list to `top`, as a browser reports it. */
+const scrollTop = (top: number) => act(() => void ((scroller().scrollTop = top), scroller().dispatchEvent(new Event('scroll'))));
+const chat = (length: number) => Array.from({ length }, (_, index) => (index % 2 === 0 ? owner(index + 1, `ask ${index}`) : answer(index + 1, `reply ${index}`)));
 
 afterEach(() => {
   document.body.innerHTML = '';
 });
 
-test('a 10,000-item chat draws only the exchanges in view, not one element per item', () => {
-  const items = Array.from({ length: 10_000 }, (_, index) => (index % 2 === 0 ? owner(index + 1, `ask ${index}`) : answer(index + 1, `reply ${index}`)));
-  const root = render(items);
+test('a 10,000-item chat draws only the exchanges in view, opening already at its last exchange rather than walking down from the top', () => {
+  const root = render(chat(10_000));
   const rows = document.querySelectorAll('[role="listitem"]');
   expect(rows.length).toBeGreaterThan(0);
   expect(rows.length).toBeLessThan(40);
+  expect(scroller().textContent).toContain('reply 9999'); // the first draw is the end, not the top
+  expect(scroller().textContent).not.toContain('ask 0');
+  expect(atBottom()).toBe(true);
+  act(() => root.unmount());
+});
+
+test("a chat's catch-up is held until its last page, and opening it again on the same connection shows its items at once and resumes past them", () => {
+  let deliver: (more: boolean, items: readonly ChatItem[]) => void = () => undefined;
+  const subscribed: object[] = [];
+  const socket = {
+    subscribeStream: (stream: object, handlers: { onChunks: (chunks: object[]) => void }) => {
+      subscribed.push(stream);
+      deliver = (more, items) => act(() => handlers.onChunks([{ stream: { name: 'chat', chunk: { items, turns: [], more } } }]));
+      return () => undefined;
+    },
+  } as unknown as RelaySocket;
+  let shown: ReturnType<typeof useChatItems> | null = null;
+  const Probe = () => {
+    shown = useChatItems(socket, 'p-a', 'c1' as SessionId);
+    return null;
+  };
+  const mount = () => {
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    act(() => root.render(<Probe />));
+    return root;
+  };
+  const first = mount();
+  expect(subscribed.at(-1)).not.toHaveProperty('after'); // nothing kept: the whole chat is read
+  deliver(true, chat(2));
+  expect(shown).toMatchObject({ caughtUp: false, items: [] }); // a part-delivered chat is never shown
+  deliver(false, chat(4).slice(2));
+  expect(shown).toMatchObject({ caughtUp: true, items: chat(4) });
+  act(() => first.unmount());
+
+  const again = mount();
+  const kept = shown!.items;
+  expect(shown).toMatchObject({ caughtUp: true, items: chat(4) }); // before any catch-up arrives
+  expect(subscribed.at(-1)).toMatchObject({ after: 4 }); // resumes past the kept items, not from the first
+  deliver(false, []); // nothing new while away: the items shown are left as they were
+  expect(shown!.items).toBe(kept);
+  deliver(false, chat(5).slice(4));
+  expect(shown).toMatchObject({ items: chat(5) });
+  act(() => again.unmount());
+});
+
+test('a following list reports leaving and reaching the end only when that flips, and scrollToEnd glides to the last row, never cut short by rows arriving', () => {
+  const onAtEndChange = vi.fn();
+  const handle = createRef<VirtualListHandle>();
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  const draw = (rows: readonly number[]) =>
+    act(() => root.render(<VirtualList ref={handle} label="Rows" followEnd items={rows} estimateSize={100} getKey={(row) => row} renderItem={(row) => `row ${row}`} onAtEndChange={onAtEndChange} />));
+  const rows = (length: number) => Array.from({ length }, (_, index) => index);
+  const reachEnd = () => scrollTop(scroller().scrollHeight - 600);
+  draw(rows(50));
+  expect(atBottom()).toBe(true);
+  scrollTop(3000);
+  scrollTop(2000);
+  expect(onAtEndChange.mock.calls).toEqual([[false]]); // one flip, however far the reader goes
+  draw(rows(51));
+  expect(scroller().scrollTop).toBe(2000); // scrolled up: new rows do not pull the reader down
+
+  scrollTo.mockClear();
+  act(() => handle.current?.scrollToEnd());
+  expect(onAtEndChange.mock.calls).toEqual([[false], [true]]);
+  expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: 'smooth' }));
+  scrollTo.mockClear();
+  draw(rows(52)); // Lead streams while the glide is under way
+  expect(scroller().scrollTop).toBe(2000); // no snap cuts the glide short
+  expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: 'smooth' })); // it glides on to the new end
+  reachEnd();
+  draw(rows(53));
+  expect(atBottom()).toBe(true); // landed: following again
+
+  scrollTop(2000);
+  reachEnd(); // the reader drags back down to the end
+  reachEnd();
+  expect(onAtEndChange.mock.calls).toEqual([[false], [true], [false], [true]]);
+  act(() => root.unmount());
+});
+
+test('scrolled up, a round "Scroll to latest" button shows, marked once anything new arrives, and a click returns to the end and hides it', async () => {
+  const button = () => document.querySelector<HTMLButtonElement>('button[aria-label="Scroll to latest"]');
+  const marked = () => document.querySelector('[aria-label="New messages"]') !== null;
+  const root = render(chat(40));
+  expect(button()).toBeNull();
+  scrollTop(1000);
+  expect(button()?.className).toContain('rounded-full');
+  expect(marked()).toBe(false);
+  render(chat(41), undefined, root); // Lead writes while the reader is up the thread
+  expect(marked()).toBe(true);
+  await click(button());
+  expect(button()).toBeNull();
+  scrollTop(scroller().scrollHeight - 600); // the glide lands
+  render(chat(42), undefined, root);
+  expect(atBottom()).toBe(true);
   act(() => root.unmount());
 });
 
