@@ -23,12 +23,13 @@ interface TestEngine {
 
 /**
  * An engine session on a fresh project folder, with every message it sends and whether it has closed. `goneBy`: the
- * message the IPC channel has closed by, which then throws like `process.send` does. `runner`: what runs its chats.
+ * message the IPC channel has closed by, which then throws like `process.send` does. `runner`: what runs its chats. `onCarryOn`: told of the owner's carry-ons.
  */
 export function testEngine(
   handlers: Partial<RpcHandlerMap> = {},
   goneBy?: EngineToServer['type'],
   runner?: (conn: ReturnType<typeof openProjectDatabase>, blobs: BlobStore) => ChatTurns,
+  onCarryOn?: (subscriptionId?: string) => void,
 ): TestEngine {
   const dir = mkdtempSync(join(tmpdir(), 'relay-engine-'));
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
@@ -42,7 +43,7 @@ export function testEngine(
   };
   const knowledge = { dir: join(dir, 'knowledge'), repoDir: dir };
   const session = new EngineSession({
-    conn, exporter, blobs, knowledge, send, handlers, ...(runner ? { runner: runner(conn, blobs) } : {}),
+    conn, exporter, blobs, knowledge, send, handlers, ...(onCarryOn ? { onCarryOn } : {}), ...(runner ? { runner: runner(conn, blobs) } : {}),
     version: '3.0.0', onClosed: () => (closed = true), now: () => 42,
   });
   return { session, conn, blobs, dir, sent, closed: () => closed, remove: () => rmSync(dir, { recursive: true, force: true }) };

@@ -5,7 +5,7 @@
 import type { StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
 import { dialectFor } from '../dialects/registry';
 import type { Hold } from '../pipeline/fsm';
-import { routeStep, sameRoute, type Availability } from './router';
+import { providerOf, routeStep, sameRoute, type Availability } from './router';
 
 /** The build session a failure came from: its route, how full its context is, and whether it crashed. */
 export interface BuildThread {
@@ -39,10 +39,10 @@ export type EscalationRoute =
  * and speed), the runner keeps its prompt cache on resume, the thread did not crash, and less than 65% of its context
  * is used. A family switch is a different route, so it never resumes.
  */
-function resumesThread(thread: BuildThread, route: StepSlotConfig): boolean {
+function resumesThread(thread: BuildThread, route: StepSlotConfig, availability: Availability): boolean {
   return (
     sameRoute(thread.route, route) &&
-    dialectFor(route.runner).preservesCache &&
+    dialectFor(providerOf(route.runner, availability.subscriptions)).preservesCache &&
     !thread.crashed &&
     thread.contextSize > 0 &&
     thread.contextUsed / thread.contextSize < RESUME_CONTEXT_LIMIT
@@ -54,6 +54,6 @@ export function routeEscalation(request: EscalationRequest, availability: Availa
   const { step, thread } = request;
   const routed = routeStep({ workflowSlug: request.workflowSlug, step, tried: request.tried, builtOn: null }, availability);
   if (routed.kind === 'hold') return routed;
-  const resume = !request.escalated && step.step_type === 'repair' && thread !== null && resumesThread(thread, routed.route);
+  const resume = !request.escalated && step.step_type === 'repair' && thread !== null && resumesThread(thread, routed.route, availability);
   return { kind: 'dispatch', route: routed.route, session: resume ? 'resume' : 'fresh' };
 }

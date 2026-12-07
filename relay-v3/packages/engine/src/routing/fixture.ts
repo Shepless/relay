@@ -16,18 +16,18 @@ export function step(name: string, models: readonly StepSlotConfig[]): WorkflowS
   return { ...found, models };
 }
 
-/** A signed-in `runner` subscription with one window `usedPercent` full, resetting at 5 000 when it is full. */
-function subscription(runner: RunnerKind, usedPercent: number): Subscription {
+/** A signed-in `runner` subscription of `providerKey` with one window `usedPercent` full, resetting at 5 000 when it is full. */
+export function subscription(runner: RunnerKind, usedPercent: number, providerKey: RunnerKind = runner): Subscription {
   const window = { id: `${runner}/5h`, label: '5-hour limit', scope: null, usedPercent, resetsAt: usedPercent === 100 ? 5_000 : null, status: null, polledAt: 0 };
   return {
-    id: runner, label: runner, providerKey: runner, launch: { command: runner, args: [], env: {} }, status: 'ready', lastError: null, lastProbedAt: null,
+    id: runner, label: runner, providerKey, launch: { command: runner, args: [], env: {} }, status: 'ready', lastError: null, lastProbedAt: null,
     auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] },
     capabilities: EMPTY_CAPABILITIES, options: [], models: [], version: DEFAULT_VERSION, quotaWindows: [window],
   };
 }
 
 /**
- * A host where every model in `slots` is in the catalog and available, and each runner has one signed-in
+ * A host at time 0 where every model in `slots` is in the catalog and available, and each runner has one signed-in
  * subscription at `used[runner]` percent (0 when not given). `retired` models are listed as unavailable.
  */
 export function host(
@@ -42,5 +42,6 @@ export function host(
       ...retired.map((slot) => ({ runner: slot.runner, model: slot.model, available: false })),
     ],
     subscriptions: runners.map((runner) => subscription(runner, used[runner] ?? 0)),
+    now: 0,
   };
 }

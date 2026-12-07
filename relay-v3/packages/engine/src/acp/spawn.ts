@@ -1,19 +1,26 @@
-// How the engine starts the installed AI tools: each runner kind's ACP stdio command, the one installed on PATH when
-// there is one, else fetched with `npx -y` (v2's own defaults), started in
-// the chat's folder with its stdout and stdin piped to the session and its stderr left on the engine's own, and the
-// relay-mcp bridge every runner is given, the program built beside the engine's own.
-import type { RunnerKind } from '@relay-v3/contract';
+// How the engine starts an AI tool: the launch its subscription was configured with (from `snapshot.quota`), or,
+// before the host has sent its subscriptions, a built-in tool's default (the one installed on PATH when there is one,
+// else fetched with `npx -y`). Always a program and its arguments, never through a shell, in the chat's folder with
+// stdout and stdin piped to the session and stderr left on the engine's own; and the relay-mcp bridge every runner
+// is given, the program built beside the engine's own.
+import { isValidRunnerId, launchConfigProblems, type LaunchConfig, type RunnerKind, type Subscription } from '@relay-v3/contract';
 import { spawn } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import type { RunnerProcess } from './session';
 
-/** Each runner kind's ACP command when installed, and the package `npx -y` fetches when it is not (none for agy). */
-const RUNNER_COMMANDS: Readonly<Partial<Record<RunnerKind, { readonly installed: readonly string[]; readonly npx: string | null }>>> = {
+/** A built-in tool's ACP command when installed, and the package `npx -y` fetches when it is not (none for agy). */
+const BUILT_IN_LAUNCHES: Readonly<Partial<Record<RunnerKind, { readonly installed: readonly string[]; readonly npx: string | null }>>> = {
   claude: { installed: ['claude-agent-acp'], npx: '@agentclientprotocol/claude-agent-acp@0.113.0' },
   agy: { installed: ['agy', 'acp'], npx: null },
   codex: { installed: ['codex-acp'], npx: '@zed-industries/codex-acp' },
 };
+
+/** How a runner is started, and the provider whose dialect it is spoken to with. */
+export interface RunnerLaunch {
+  readonly launch: LaunchConfig;
+  readonly providerKey: RunnerKind;
+}
 
 /** Whether `program` is an executable file in one of `path`'s folders. */
 function onPath(program: string, path: string): boolean {
@@ -29,17 +36,37 @@ function onPath(program: string, path: string): boolean {
   });
 }
 
-/** The command line `runner` speaks ACP on, first the program: the installed one on `path`, else through `npx -y`. */
-export function runnerCommand(runner: RunnerKind, path = process.env.PATH ?? ''): readonly string[] {
-  const known = Object.hasOwn(RUNNER_COMMANDS, runner) ? RUNNER_COMMANDS[runner] : undefined;
-  if (!known) throw new Error(`Relay knows no ACP command for ${runner}`);
+/** Built-in tool `runner`'s default launch: the installed one on `path`, else through `npx -y`; null for any other tool. */
+function defaultLaunchFor(runner: RunnerKind, path = process.env.PATH ?? ''): LaunchConfig | null {
+  const known = Object.hasOwn(BUILT_IN_LAUNCHES, runner) ? BUILT_IN_LAUNCHES[runner] : undefined;
+  if (!known) return null;
   const { installed, npx } = known;
-  const [program = ''] = installed;
-  return npx === null || onPath(program, path) ? installed : ['npx', '-y', npx];
+  const [command = '', ...args] = npx === null || onPath(installed[0] ?? '', path) ? installed : ['npx', '-y', npx];
+  return { command, args, env: {} };
 }
 
-export function spawnRunner(command: string, args: readonly string[], cwd: string): RunnerProcess {
-  return spawn(command, args, { cwd, stdio: ['pipe', 'pipe', 'inherit'] });
+/**
+ * How `runner` is started: its subscription's launch and provider when the host has sent its subscriptions, else its
+ * built-in default. A string says why it cannot be: an invalid id, no such subscription, or an unsafe launch.
+ */
+export function runnerLaunch(runner: string, subscriptions: readonly Subscription[] | null, path?: string): RunnerLaunch | string {
+  if (!isValidRunnerId(runner)) return `This chat's AI tool "${runner}" is not one Relay runs`;
+  const subscription = subscriptions?.find((candidate) => candidate.id === runner);
+  const launch = subscriptions ? subscription?.launch : defaultLaunchFor(runner, path);
+  if (!launch) return `The AI tool "${runner}" is not set up: add it under Subscriptions`;
+  const problems = launchConfigProblems(launch);
+  if (problems.length > 0) return `The AI tool "${runner}" cannot be started safely: ${problems.join('; ')}`;
+  return { launch, providerKey: subscription?.providerKey ?? runner };
+}
+
+/**
+ * Starts `command` with `args` in `cwd`, never through a shell, with `env` over the engine's own environment; refuses
+ * an unsafe launch (`launchConfigProblems`) whoever asks for it.
+ */
+export function spawnRunner(command: string, args: readonly string[], cwd: string, env: Readonly<Record<string, string>> = {}): RunnerProcess {
+  const problems = launchConfigProblems({ command, args, env });
+  if (problems.length > 0) throw new Error(`"${command}" cannot be started safely: ${problems.join('; ')}`);
+  return spawn(command, args, { cwd, env: { ...process.env, ...env }, shell: false, stdio: ['pipe', 'pipe', 'inherit'] });
 }
 
 /** relay-mcp as a runner starts it: this Node running `relay-mcp.mjs`, built into the same folder as `engineFile`. */

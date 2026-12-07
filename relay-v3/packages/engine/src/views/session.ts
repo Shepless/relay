@@ -48,6 +48,8 @@ export interface EngineSessionOptions {
   /** Views this engine serves beyond `plan`, `chats` and `needs`. */
   readonly views?: ViewSources;
   readonly version: string;
+  /** Told when the owner carries on past a quota limit: for `subscriptionId`, or for every subscription when absent. */
+  readonly onCarryOn?: (subscriptionId?: string) => void;
   /** Called once the drain has closed the database: the process may exit. */
   readonly onClosed: () => void;
   readonly now?: () => number;
@@ -95,8 +97,7 @@ export class EngineSession {
     'snapshot.agents': ({ agents }) => void (this.snapshots.agents = agents),
     'snapshot.quota': ({ quota }) => void (this.snapshots.quota = quota),
     'snapshot.config': ({ config }) => void (this.snapshots.config = config),
-    // Waking work held on usage is the router's (M6/06d); the server sends no carry-on before then.
-    'quota.carryOn': () => undefined,
+    'quota.carryOn': ({ subscriptionId }) => this.options.onCarryOn?.(subscriptionId),
     'lease.grant': ({ requestId }) => this.answerLease(requestId, 'granted'),
     'lease.deny': ({ requestId, reason }) => this.answerLease(requestId, reason),
     'rpc.call': (message) => this.track(this.call(message)),

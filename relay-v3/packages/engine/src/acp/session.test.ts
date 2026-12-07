@@ -1,4 +1,4 @@
-import type { EngineToServer } from '@relay-v3/contract';
+import type { EngineToServer, Subscription } from '@relay-v3/contract';
 import { BlobStore } from '@relay-v3/storage';
 import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { dialectFor } from '../dialects/registry';
 import { testClock } from '../pipeline/fixture';
-import { AcpSession, runnerCommand, ToolServer } from '../index';
+import { AcpSession, runnerLaunch, spawnRunner, ToolServer } from '../index';
 import { DISPATCH, dispatchProject, mockRunner } from './fixture';
 
 const PID = 4242;
@@ -24,7 +24,9 @@ test('a session stamps its turns and file changes with its dispatch, beats and r
     request: async (method, params) => {
       calls.push(method);
       // It offers no fast mode: that optional setting is left out, never sent to fail.
-      if (method === 'session/new') return { sessionId: 'thread-1', mcp: params, configOptions: [{ id: 'model' }, { id: 'effort' }] };
+      if (method === 'session/new') {
+        return { sessionId: 'thread-1', mcp: params, configOptions: [{ id: 'model', category: 'model' }, { id: 'effort', category: 'thought_level' }] };
+      }
       if (method === 'session/set_config_option') configured.push((params as { configId: unknown }).configId);
       if (method !== 'session/prompt') return {};
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Editing ' } });
@@ -77,7 +79,7 @@ test('a look-only session is refused every permission but looking, and a refused
   const runner = mockRunner(PID, {
     notification: () => undefined,
     request: async (method) => {
-      if (method === 'session/new') return { sessionId: 'thread-1' };
+      if (method === 'session/new') return { sessionId: 'thread-1', configOptions: [{ id: 'model', category: 'model' }] };
       if (method !== 'session/prompt') return {};
       const update = (body: Record<string, unknown>): void => runner.peer.notify('session/update', { sessionId: 'thread-1', update: body });
       const diff = { type: 'diff', path: 'src/a.ts', oldText: 'one', newText: 'two' };
@@ -106,11 +108,81 @@ test('a look-only session is refused every permission but looking, and a refused
   await session.exited;
 });
 
-test('a runner installed on PATH is started directly, and one that is not is fetched with npx -y', () => {
+/** Opens a session on a runner whose `session/new` answers `opened`, and gives back each config call it was sent. */
+async function configured(opened: Record<string, unknown>, route: Parameters<typeof AcpSession.start>[0]['route'], provider = route.runner) {
+  const calls: unknown[][] = [];
+  const runner = mockRunner(PID, {
+    notification: () => undefined,
+    request: (method, params) => {
+      if (method === 'session/new') return { sessionId: 'thread-1', ...opened };
+      const { sessionId, ...rest } = params as Record<string, unknown>;
+      if (method.startsWith('session/set_') && sessionId === 'thread-1') calls.push([method, rest]);
+      return {};
+    },
+  });
+  const session = await AcpSession.start({
+    conn: dispatchProject(), blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), spawn: () => runner.child, dialect: dialectFor(provider),
+    route, agentName: 'Coder', caller: { role: 'worker', readOnly: false, sessionId: 'w', dispatchId: null }, cwd: '/wt', command: ['tool'],
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+  });
+  session.kill();
+  await session.exited;
+  return calls;
+}
+
+test('a session finds model and effort by ACP category, falls back to legacy set_model, and adds only advertised extras', async () => {
+  const choices = (...ids: string[]) => ids.map((value) => ({ value, name: value }));
+  // any tool: option ids it chose itself, found by category; an unadvertised speed is skipped
+  expect(await configured({ configOptions: [
+    { id: 'llm', category: 'model', options: choices('kimi-k2', 'qwen') },
+    { id: 'reasoning', category: 'thought_level', options: [{ group: 'all', options: choices('low', 'HIGH') }] },
+  ] }, { runner: 'opencode', model: 'qwen', effort: 'high', speed: 'fast' })).toEqual([
+    ['session/set_config_option', { configId: 'llm', value: 'qwen' }],
+    ['session/set_config_option', { configId: 'reasoning', value: 'HIGH' }],
+  ]);
+  // Claude's fast mode is sent as its own option, only because it advertises it
+  expect(await configured({ configOptions: [{ id: 'model', category: 'model' }, { id: 'fast_mode', category: 'other', options: choices('on', 'off') }] },
+    { runner: 'claude-work', model: 'opus', speed: 'fast' }, 'claude')).toEqual([
+    ['session/set_config_option', { configId: 'model', value: 'opus' }],
+    ['session/set_config_option', { configId: 'fast_mode', value: 'on' }],
+  ]);
+  // a tool that lists only legacy models is set with session/set_model
+  expect(await configured({ models: { currentModelId: 'a', availableModels: [{ modelId: 'a' }, { modelId: 'b' }] } }, { runner: 'agy', model: 'b', effort: 'low' }))
+    .toEqual([['session/set_model', { modelId: 'b' }]]);
+  // a model the tool does not list is refused, never silently swapped
+  await expect(configured({ configOptions: [{ id: 'm', category: 'model', options: choices('a') }] }, { runner: 'opencode', model: 'z' }))
+    .rejects.toThrow('opencode does not offer the model z');
+  // nor is a session run on a tool's own default when it offers no way to set the model at all
+  await expect(configured({ configOptions: [{ id: 'effort', category: 'thought_level' }] }, { runner: 'opencode', model: 'z', effort: 'high' }))
+    .rejects.toThrow('opencode offers no model option to set z with');
+});
+
+/** A subscription `id` of `providerKey`, started by `launch`. */
+const subscription = (id: string, providerKey: string, launch: Subscription['launch']) => ({ id, providerKey, launch }) as Subscription;
+
+test('a runner starts on its subscription launch, or before the host sends any, on its built-in default; never an unsafe one', () => {
   const bin = mkdtempSync(join(tmpdir(), 'bin-'));
   writeFileSync(join(bin, 'claude-agent-acp'), '');
   chmodSync(join(bin, 'claude-agent-acp'), 0o755);
-  expect(runnerCommand('claude', bin)).toEqual(['claude-agent-acp']);
-  expect(runnerCommand('codex', bin)).toEqual(['npx', '-y', '@zed-industries/codex-acp']);
-  expect(runnerCommand('agy', bin)).toEqual(['agy', 'acp']);
+  expect(runnerLaunch('claude', null, bin)).toEqual({ launch: { command: 'claude-agent-acp', args: [], env: {} }, providerKey: 'claude' });
+  expect(runnerLaunch('codex', null, bin)).toMatchObject({ launch: { command: 'npx', args: ['-y', '@zed-industries/codex-acp'] } });
+  expect(runnerLaunch('opencode', null, bin)).toMatch(/not set up/);
+
+  const launch = { command: 'opencode', args: ['acp'], env: { OPENCODE_PROFILE: 'work' } };
+  const subscriptions = [subscription('opencode', 'acp', launch), subscription('evil', 'acp', { ...launch, env: { LD_PRELOAD: '/x.so' } })];
+  expect(runnerLaunch('opencode', subscriptions)).toEqual({ launch, providerKey: 'acp' });
+  expect(runnerLaunch('claude', subscriptions)).toMatch(/not set up/);
+  expect(runnerLaunch('evil', subscriptions)).toMatch(/cannot be started safely: environment variable LD_PRELOAD/);
+  expect(runnerLaunch('Bad Id', subscriptions)).toMatch(/not one Relay runs/);
+});
+
+test('a runner is spawned without a shell, its launch env over the engine\'s own', async () => {
+  const script = 'process.stdout.write([process.argv[1], process.env.RELAY_LAUNCH_TEST, typeof process.env.PATH].join("|"))';
+  const child = spawnRunner(process.execPath, ['-e', script, 'a;b $(c)'], tmpdir(), { RELAY_LAUNCH_TEST: 'set' });
+  child.stdin.end();
+  let out = '';
+  child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
+  await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  expect(out).toBe('a;b $(c)|set|string');
+  expect(() => spawnRunner(process.execPath, [], tmpdir(), { NODE_OPTIONS: '--require /x.js' })).toThrow(/NODE_OPTIONS may not be set/);
 });

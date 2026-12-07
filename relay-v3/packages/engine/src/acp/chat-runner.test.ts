@@ -1,9 +1,9 @@
-import type { EngineToServer, SessionId } from '@relay-v3/contract';
+import { DEFAULT_VERSION, EMPTY_CAPABILITIES, type EngineToServer, type SessionId, type Subscription } from '@relay-v3/contract';
 import { afterEach, expect, test } from 'vitest';
 import { ChatRunner, defaultLeadRoute, ToolServer } from '../index';
 import { rpc, testEngine } from '../views/fixture';
 import { mockRunner } from './fixture';
-import type { RunnerProcess } from './session';
+import type { AcpSessionOptions, RunnerProcess } from './session';
 
 const made: { remove: () => void }[] = [];
 afterEach(() => made.splice(0).forEach((engine) => engine.remove()));
@@ -26,7 +26,9 @@ function runners(
   const calls: string[][] = [];
   const prompts: string[] = [];
   const ended = new Set<number>();
-  const spawn = (): RunnerProcess => {
+  const launched: unknown[][] = [];
+  const spawn = (...launch: unknown[]): RunnerProcess => {
+    launched.push(launch);
     const asked: string[] = [];
     calls.push(asked);
     let cancel = (): void => undefined;
@@ -35,7 +37,9 @@ function runners(
       request: (method, params) => {
         asked.push(method);
         if (method === 'initialize') return initialized().then(() => ({ agentCapabilities: { loadSession: true } }));
-        if (method === 'session/new') return { sessionId: 'thread-1' };
+        const configOptions = [{ id: 'model', category: 'model' }];
+        if (method === 'session/new') return { sessionId: 'thread-1', configOptions };
+        if (method === 'session/load') return { configOptions };
         if (method !== 'session/prompt') return {};
         const text = (params as { prompt: { text: string }[] }).prompt[0]?.text ?? '';
         prompts.push(text);
@@ -47,14 +51,14 @@ function runners(
     const which = calls.length;
     return { ...runner.child, kill: () => (ended.add(which), kill()) };
   };
-  return { calls, prompts, spawn, ended };
+  return { calls, prompts, spawn, ended, launched };
 }
 
 /** An engine whose chats run on `spawn`, with its primary Lead chat open on `model` (none: the host's default). */
-async function liveEngine(spawn: () => RunnerProcess, model: string | null = 'opus') {
+async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus') {
   let runner: ChatRunner | null = null;
   const engine = testEngine({}, undefined, (conn, blobs) => (runner = new ChatRunner({
-    conn, blobs, spawn, commandFor: () => ['claude-acp'], cwd: '/project', now: () => 42,
+    conn, blobs, spawn, cwd: '/project', now: () => 42, subscriptions: () => engine.session.snapshots.quota?.subscriptions ?? null,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     defaultRoute: () => defaultLeadRoute(engine.session.snapshots),
   })));
@@ -169,4 +173,41 @@ test('a chat with no model runs on the host\'s default route and keeps it, the o
 
   const leadDefault = { runner: 'claude', model: 'opus', effort: 'high' } as const;
   expect(defaultLeadRoute({ config: { settings: { leadDefault } }, workflows: { catalog } })).toEqual(leadDefault);
+});
+
+test('a chat on any configured ACP tool starts it with its subscription\'s launch and env, as the host last pushed it', async () => {
+  const live = runners(() => Promise.resolve({ stopReason: 'end_turn' }));
+  const engine = await liveEngine(live.spawn, 'kimi-k2');
+  const { lead, read } = engine;
+  const launch = { command: 'opencode', args: ['acp', '--profile', 'work'], env: { OPENCODE_HOME: '/srv/oc' } };
+  const opencode: Subscription = {
+    id: 'opencode', label: 'OpenCode', providerKey: 'acp', launch, status: 'ready', lastError: null, lastProbedAt: null,
+    auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] },
+    capabilities: EMPTY_CAPABILITIES, options: [], models: [], version: DEFAULT_VERSION, quotaWindows: [],
+  };
+  await engine.session.receive({ type: 'snapshot.quota', quota: { subscriptions: [opencode] } });
+  await rpc(engine, 'chat.update', { set: 'move', sessionId: lead, runner: 'opencode', model: 'kimi-k2' });
+
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Hello' });
+  await engine.runner.sent(lead);
+  expect(live.launched).toEqual([['opencode', ['acp', '--profile', 'work'], '/project', { OPENCODE_HOME: '/srv/oc' }]]);
+  expect(read('SELECT state FROM sessions WHERE id = ?')).toEqual({ state: 'idle' });
+
+  // the host changes the tool's launch: the live runner is ended and the chat carries on in one started anew
+  const relaunched = { ...launch, env: { OPENCODE_HOME: '/srv/oc2' } };
+  await engine.session.receive({ type: 'snapshot.quota', quota: { subscriptions: [{ ...opencode, launch: relaunched }] } });
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Again' });
+  await engine.runner.sent(lead);
+  expect(live.launched[1]).toEqual(['opencode', ['acp', '--profile', 'work'], '/project', { OPENCODE_HOME: '/srv/oc2' }]);
+  expect(live.calls[1]).toEqual(['initialize', 'session/load', 'session/set_config_option', 'session/prompt']);
+  expect(live.ended).toEqual(new Set([1]));
+
+  // the host no longer lists the tool: its live runner is ended and the chat says why
+  await engine.session.receive({ type: 'snapshot.quota', quota: { subscriptions: [] } });
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Once more' });
+  await engine.runner.sent(lead);
+  expect(live.ended).toEqual(new Set([1, 2]));
+  expect(live.launched).toHaveLength(2);
+  expect(engine.conn.prepare("SELECT payload_json AS payload FROM items WHERE session_id = ? AND kind = 'notice'").all(lead))
+    .toEqual([{ payload: expect.stringContaining('The AI tool \\"opencode\\" is not set up') }]);
 });

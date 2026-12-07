@@ -5,7 +5,7 @@
 import { BlobStore, openProjectDatabase, RoadmapExporter } from '@relay-v3/storage';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpCommand, runnerCommand, serveLoopback, spawnRunner, ToolServer } from './index';
+import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpCommand, serveLoopback, spawnRunner, ToolServer } from './index';
 
 const ENGINE_VERSION = '3.0.0';
 
@@ -20,7 +20,9 @@ const blobs = new BlobStore(join(projectDir, 'blobs'));
 const tools = new ToolServer({});
 const loopback = await serveLoopback(tools);
 const runner = new ChatRunner({
-  conn, blobs, spawn: spawnRunner, commandFor: runnerCommand, cwd: repoDir,
+  conn, blobs, spawn: spawnRunner, cwd: repoDir,
+  // Each chat's runner starts on its subscription's launch, as the host last pushed them.
+  subscriptions: () => session.snapshots.quota?.subscriptions ?? null,
   tools: { server: tools, url: loopback.url, mcpCommand: relayMcpCommand(fileURLToPath(import.meta.url)) },
   // A chat with no model yet runs on the owner's default Lead route, else the host's first available model.
   defaultRoute: () => defaultLeadRoute(session.snapshots),

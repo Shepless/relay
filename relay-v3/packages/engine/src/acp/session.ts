@@ -1,7 +1,7 @@
 // One agent session over ACP stdio: one runner process, spoken to through its dialect, its turns and items recorded as
 // they stream. While it runs for a dispatch it beats that dispatch's heartbeat (throttled) and renews its lease; its
 // `active_processes` row lives exactly as long as the runner, and its ToolServer token as long as the session.
-import type { EngineToServer, RunnerDialect, StepSlotConfig } from '@relay-v3/contract';
+import { parseAcpOptions, resolveAcpConfigValues, type AcpConfigOption, type EngineToServer, type RunnerDialect, type StepSlotConfig } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import type { Readable, Writable } from 'node:stream';
 import { RuntimeStore } from '../pipeline/runtime';
@@ -20,8 +20,11 @@ export interface RunnerProcess {
   kill(): boolean;
 }
 
-/** Starts a runner; Option B runs it as the agent user, which is the caller's to arrange. */
-type SpawnRunner = (command: string, args: readonly string[], cwd: string) => RunnerProcess;
+/**
+ * Starts a runner, with `env` over the engine's own environment; Option B runs it as the agent user, which is the
+ * caller's to arrange.
+ */
+type SpawnRunner = (command: string, args: readonly string[], cwd: string, env?: Readonly<Record<string, string>>) => RunnerProcess;
 
 export interface AcpSessionOptions {
   readonly conn: SqlConnection;
@@ -36,6 +39,8 @@ export interface AcpSessionOptions {
   readonly cwd: string;
   /** The runner's command line, first the program. */
   readonly command: readonly string[];
+  /** Environment the runner's launch sets, already checked safe (`launchConfigProblems`). */
+  readonly env?: Readonly<Record<string, string>>;
   /** The ToolServer the session's relay-mcp reaches, at `url`, started as `mcpCommand`. */
   readonly tools: { readonly server: ToolServer; readonly url: string; readonly mcpCommand: readonly string[] };
   /** The runner's own id of a conversation to carry on (`sessions.external_thread_id`), loaded when the runner can. */
@@ -55,18 +60,8 @@ const ACP_PROTOCOL_VERSION = 1;
 /** The only tool kinds a look-only session's runner is given permission for; any other kind, or none, is refused. */
 const LOOKING_KINDS: readonly unknown[] = ['read', 'search', 'think', 'fetch'];
 
-/**
- * The config option ids a runner advertised (`configOptions`) when it opened or loaded a session, or null when it
- * advertised none, so every option is sent as before.
- */
-function advertisedOptions(answer: unknown): ReadonlySet<string> | null {
-  const options = (answer as { configOptions?: unknown } | null)?.configOptions;
-  if (!Array.isArray(options)) return null;
-  return new Set(options.flatMap((option: unknown) => {
-    const id = (option as { id?: unknown } | null)?.id;
-    return typeof id === 'string' ? [id] : [];
-  }));
-}
+/** The params each ACP config call takes its value as. */
+const VALUE_KEY = { 'session/set_config_option': 'value', 'session/set_model': 'modelId', 'session/set_mode': 'modeId' } as const;
 
 export class AcpSession {
   /** Resolves once the runner has exited and its process row is gone. */
@@ -94,7 +89,7 @@ export class AcpSession {
       effort: route.effort ?? null, speed: route.speed ?? null, dispatchId: caller.dispatchId,
     }, this.now);
     const [program = '', ...args] = command;
-    const child = options.spawn(program, args, cwd);
+    const child = options.spawn(program, args, cwd, options.env);
     this.kill = () => child.kill();
     const pid = child.pid;
     try {
@@ -206,21 +201,30 @@ export class AcpSession {
       this.threadId = sessionId;
       this.records.threadStarted(sessionId);
     }
-    await this.configure(advertisedOptions(opened));
+    await this.configure(parseAcpOptions(opened));
   }
 
-  /** Sets the route's model config, leaving out an optional setting the runner did not advertise. */
-  private async configure(initial: ReadonlySet<string> | null): Promise<void> {
+  /**
+   * Puts the session on the route's model, effort and speed through the options the runner advertised, found by ACP
+   * category (`resolveAcpConfigValues`): an optional setting it does not offer is left to its default, but the model
+   * must be set, so a runner that advertises no model option (or nothing at all, as a bare `session/load` answer) or
+   * lists models without the route's is refused rather than left on its own default. Choosing a model can change what the runner offers, so what is left is
+   * resolved again against each answer that advertises options.
+   */
+  private async configure(initial: readonly AcpConfigOption[]): Promise<void> {
     const { route, dialect } = this.options;
-    let offered = initial;
-    for (const { configId, value } of dialect.extraConfig?.(route, []) ?? []) {
-      if (offered && !offered.has(configId)) {
-        if (configId === 'model') throw new Error(`${route.runner} offers no model option to set ${route.model} with`);
-        continue; // an optional setting (effort, speed) this runner does not offer: it runs on its own default
-      }
-      const updated = await this.peer.request('session/set_config_option', { sessionId: this.threadId, configId, value });
-      // Choosing a model can change which options the runner offers: later ones are judged against the new list.
-      offered = advertisedOptions(updated) ?? offered;
+    const extra: Parameters<typeof resolveAcpConfigValues>[2] = (choice, advertised) => dialect.extraConfig?.(choice, advertised) ?? [];
+    let pending = resolveAcpConfigValues(route, initial, extra);
+    const models = initial.find((option) => option.category === 'model');
+    if (!models) throw new Error(`${route.runner} offers no model option to set ${route.model} with`);
+    if (!pending.some((call) => call.configId === models.id)) throw new Error(`${route.runner} does not offer the model ${route.model}`);
+    const sent = new Set<string>();
+    for (let call = pending[0]; call; call = pending[0]) {
+      const target = call.method === 'session/set_config_option' ? { configId: call.configId } : {};
+      const updated = await this.peer.request(call.method, { sessionId: this.threadId, ...target, [VALUE_KEY[call.method]]: call.value });
+      sent.add(call.configId);
+      const advertised = parseAcpOptions(updated);
+      pending = (advertised.length > 0 ? resolveAcpConfigValues(route, advertised, extra) : pending).filter((next) => !sent.has(next.configId));
     }
   }
 

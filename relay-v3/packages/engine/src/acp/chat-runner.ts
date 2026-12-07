@@ -1,21 +1,25 @@
 // Runs the owner's chats live: each message `ChatWrites` kept as a queued turn is taken, oldest first, and answered in
 // one ACP session per chat, started (or carried on from `external_thread_id`) on the chat's own runner, model and
-// effort, with the read-only relay-mcp tools. While a turn runs its chat is `running`; what the runner streams is
-// written as it comes (`TurnStream`), so the `chat` stream sends it at once. Stop, close, delete and drain cancel the
-// turn and end the runner, even one still starting, so its process row goes; the next message starts it again on the
-// same conversation. A turn that could not run, or failed, says why in a notice item. Which chats have a turn under
+// effort, with the read-only relay-mcp tools. A runner is any configured subscription, started with its own launch.
+// While a turn runs its chat is `running`; what the runner streams is written as it comes (`TurnStream`), so the
+// `chat` stream sends it at once. Stop, close, delete and drain cancel the turn and end the runner, even one still
+// starting, so its process row goes; the next message starts it again on the same conversation. A turn that could not run, or failed, says why in a notice item. Which chats have a turn under
 // way, and their runners, live only here: what a restart needs (the queued turns, the thread ids) is in `project.db`.
-import { EFFORTS, RUNNERS, type RunnerKind, type StepSlotConfig } from '@relay-v3/contract';
+import { EFFORTS, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { dialectFor } from '../dialects/registry';
 import { AcpSession, type AcpSessionOptions } from './session';
+import { runnerLaunch } from './spawn';
 
 interface ChatRunnerOptions {
   readonly conn: SqlConnection;
   readonly blobs: BlobStore;
   readonly spawn: AcpSessionOptions['spawn'];
-  /** The ACP command line each runner kind is started with. */
-  readonly commandFor: (runner: RunnerKind) => readonly string[];
+  /**
+   * The host's subscriptions (`snapshot.quota`), whose launch each chat's runner is started with; null until the host
+   * has sent them, when only a built-in tool can start, on its default launch.
+   */
+  readonly subscriptions: () => readonly Subscription[] | null;
   /** The folder every chat's runner works in: the project's own. */
   readonly cwd: string;
   readonly tools: AcpSessionOptions['tools'];
@@ -37,7 +41,7 @@ interface Queued {
   readonly thread: string | null;
 }
 
-/** A chat's runner, and the route it was started on: a chat moved to another route gets a new one. */
+/** A chat's runner, and the route and launch it was started on: a change to either gets a new one. */
 interface Live {
   readonly acp: AcpSession;
   readonly route: string;
@@ -67,9 +71,8 @@ const reasonOf = (error: unknown): string => (error instanceof Error ? error.mes
 
 /** The route chat `queued` runs on, exactly as the owner picked it, or why it cannot run. */
 function routeOf({ runner, model, effort }: Queued): StepSlotConfig | string {
-  if (!(RUNNERS as readonly string[]).includes(runner)) return `This chat's AI tool "${runner}" is not one Relay runs`;
   if (!model) return 'This chat has no model yet: pick one, then send again';
-  const route: StepSlotConfig = { runner: runner as RunnerKind, model };
+  const route: StepSlotConfig = { runner, model };
   return effort !== null && (EFFORTS as readonly string[]).includes(effort) ? { ...route, effort: effort as NonNullable<StepSlotConfig['effort']> } : route;
 }
 
@@ -205,22 +208,30 @@ export class ChatRunner {
   }
 
   /**
-   * The chat's runner on `route`, started (carrying on its conversation) when it has none or one on another route.
-   * A stop or drain while it starts ends it, and this fails.
+   * The chat's runner on `route`, started (carrying on its conversation) when it has none or one on another route or
+   * launch; a chat whose tool can no longer be started has its runner ended, and this fails. A stop or drain while it
+   * starts ends it, and this fails too.
    */
   private async sessionFor(sessionId: string, queued: Queued, route: StepSlotConfig): Promise<AcpSession> {
-    const key = JSON.stringify([route.runner, route.model, route.effort ?? null]);
+    const runner = runnerLaunch(route.runner, this.options.subscriptions());
     const live = this.live.get(sessionId);
+    if (typeof runner === 'string') {
+      if (live) await this.retire(sessionId, live.acp);
+      throw new Error(runner);
+    }
+    const { launch, providerKey } = runner;
+    const env = Object.entries(launch.env).sort(([a], [b]) => a.localeCompare(b));
+    const key = JSON.stringify([route.runner, route.model, route.effort ?? null, providerKey, launch.command, launch.args, env]);
     if (live?.route === key) return live.acp;
     const starting = new AbortController();
     this.starting.set(sessionId, starting);
     try {
       if (live) await this.retire(sessionId, live.acp);
-      const { conn, blobs, spawn, cwd, tools, commandFor } = this.options;
+      const { conn, blobs, spawn, cwd, tools } = this.options;
       const lead = queued.primaryLead === 1 || queued.agent.toLowerCase() === 'lead';
       const acp = await AcpSession.start({
-        conn, blobs, spawn, cwd, tools, route, now: this.now, resume: queued.thread,
-        dialect: dialectFor(route.runner), agentName: queued.agent, command: commandFor(route.runner),
+        conn, blobs, spawn, cwd, tools, route, now: this.now, resume: queued.thread, env: launch.env,
+        dialect: dialectFor(providerKey), agentName: queued.agent, command: [launch.command, ...launch.args],
         caller: { role: lead ? 'lead' : 'chat', readOnly: true, sessionId, dispatchId: null },
       }, starting.signal);
       this.live.set(sessionId, { acp, route: key });

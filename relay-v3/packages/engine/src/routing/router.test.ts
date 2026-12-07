@@ -1,7 +1,7 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, type StepSlotConfig, type Workflow } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, type QuotaWindow, type StepSlotConfig, type Workflow } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
-import { preflight, routeStep, type Availability } from '../index';
-import { AGY_SONNET, GEMINI, GPT, host, OPUS, SONNET, step } from './fixture';
+import { preflight, routeLead, routeStep, type Availability } from '../index';
+import { AGY_SONNET, GEMINI, GPT, host, OPUS, SONNET, step, subscription } from './fixture';
 
 /** Feature with the given build, review and repair slots; its disabled knowledge step lists a retired model. */
 function feature(build: StepSlotConfig[], review: StepSlotConfig[] = [GPT], repair: StepSlotConfig[] = [OPUS]): Workflow {
@@ -81,4 +81,49 @@ test('the routes a step already ran on, as kept across a restart, are tried last
   expect(build([OPUS, GPT], all, [{ ...OPUS, effort: 'low' }])).toMatchObject({ route: OPUS });
   // an untried slot above the watermark still comes before a tried one below it
   expect(build([OPUS, GPT], host([OPUS, GPT], { claude: 10, codex: 85 }), [OPUS])).toEqual({ kind: 'dispatch', route: GPT, spilled: false });
+});
+
+const window = (id: string, usedPercent: number, resetsAt: number | null, scope: string | null = null): QuotaWindow =>
+  ({ id, label: id, scope, usedPercent, resetsAt, status: null, polledAt: 0 });
+
+test('a step reads its own subscription by id: signed in and ready, its windows scoped to the model and empty once reset', () => {
+  const WORK_OPUS: StepSlotConfig = { runner: 'claude-work', model: 'opus' };
+  const catalog = [OPUS, WORK_OPUS, GPT].map((slot) => ({ runner: slot.runner, model: slot.model, available: true }));
+  const personal = { ...subscription('claude', 0), quotaWindows: [window('5h', 100, 9_000), window('week', 100, 7_000, 'Opus')] };
+  const work = { ...subscription('claude-work', 0, 'claude'), quotaWindows: [window('5h', 100, 2_000)] };
+  const at = (now: number, subs = [personal, work, subscription('codex', 0)]): Availability => ({ catalog, subscriptions: subs, now });
+
+  // both Claude accounts full for Opus: held on usage until the soonest applicable window resets
+  expect(build([OPUS, WORK_OPUS], at(1_000))).toEqual({
+    kind: 'hold', hold: { kind: 'usage', reason: { code: 'quota_exhausted', runners: ['claude', 'claude-work'], earliestResetAt: 2_000 } },
+  });
+  // the work account's window has reset, so the step spills onto that subscription
+  expect(build([OPUS, WORK_OPUS], at(3_000))).toEqual({ kind: 'dispatch', route: WORK_OPUS, spilled: false });
+  // a Lead route over quota reports the sooner of its full windows' resets, as earliestQuotaReset does today; Opus in fact
+  // stays full until 9 000 (the 5-hour window), a known gap in earliestQuotaReset left to its own slice
+  expect(routeLead({ picked: OPUS, sessionRoute: null }, at(3_000))).toEqual({ kind: 'handoff', route: OPUS, blocker: 'over_quota', resetsAt: 7_000 });
+
+  // signed in but waiting on sign-in again, or signed out: the step goes to the next slot
+  const needsAuth = { ...subscription('claude-work', 0, 'claude'), status: 'auth_required' as const };
+  expect(build([WORK_OPUS, GPT], at(0, [needsAuth, subscription('codex', 0)]))).toEqual({ kind: 'dispatch', route: GPT, spilled: false });
+  const signedOut = { ...needsAuth, status: 'ready' as const, auth: { ...needsAuth.auth, signedIn: false } };
+  expect(build([WORK_OPUS], at(0, [signedOut]))).toMatchObject({ hold: { reason: { missingSlots: [{ runner: 'claude-work', reason: 'signed_out' }] } } });
+});
+
+test("a custom ACP tool's family is its provider's: named makers first, else the provider's key", () => {
+  const KIMI: StepSlotConfig = { runner: 'opencode', model: 'kimi-k2' };
+  const WORK_KIMI: StepSlotConfig = { runner: 'opencode-work', model: 'kimi-k2' };
+  const WORK_MODEL: StepSlotConfig = { runner: 'claude-work', model: 'm-fast' };
+  const slots = [KIMI, WORK_KIMI, WORK_MODEL, OPUS];
+  const availability: Availability = {
+    catalog: slots.map((slot) => ({ runner: slot.runner, model: slot.model, available: true })),
+    subscriptions: [subscription('opencode', 0, 'acp'), subscription('opencode-work', 0, 'acp'), subscription('claude-work', 0, 'claude'), subscription('claude', 0)],
+    now: 0,
+  };
+  const review = (slotsToTry: StepSlotConfig[], builtOn: StepSlotConfig) =>
+    routeStep({ workflowSlug: 'feature', step: step('review', slotsToTry), tried: [], builtOn }, availability);
+  // a second account of the same provider is the same family: the review skips it for another maker
+  expect(review([WORK_KIMI, OPUS], KIMI)).toMatchObject({ kind: 'dispatch', route: OPUS });
+  // a Claude-provided subscription is Anthropic, whatever its model is called
+  expect(review([WORK_MODEL, KIMI], OPUS)).toMatchObject({ kind: 'dispatch', route: KIMI });
 });

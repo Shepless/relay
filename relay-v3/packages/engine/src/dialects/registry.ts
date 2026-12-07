@@ -1,15 +1,14 @@
-// The one place a runner kind meets its dialect: adding a runner adds a dialect file and a line here.
+// The one place a provider meets its dialect: a built-in provider's own, else the generic ACP dialect, so any ACP
+// tool runs without a dialect written for it. A provider that needs more adds a dialect file and a line here.
 import type { BuiltInRunner, RunnerDialect, RunnerKind } from '@relay-v3/contract';
+import { genericAcpDialect } from './acp';
 import { agy } from './agy';
 import { claude } from './claude';
 import { codex } from './codex';
 
-// every built-in runner has a dialect; any other runner has none yet
 const DIALECTS: Readonly<Partial<Record<RunnerKind, RunnerDialect>>> = { claude, agy, codex } satisfies Record<BuiltInRunner, RunnerDialect>;
 
-/** The dialect the engine speaks to `runner` with; throws for a runner Relay has no dialect for yet. */
-export function dialectFor(runner: RunnerKind): RunnerDialect {
-  const dialect = Object.hasOwn(DIALECTS, runner) ? DIALECTS[runner] : undefined;
-  if (!dialect) throw new Error(`Relay has no dialect for the AI tool ${runner}`);
-  return dialect;
+/** The dialect the engine speaks to a tool of `providerKey` with: its built-in one, else the generic ACP dialect. */
+export function dialectFor(providerKey: RunnerKind): RunnerDialect {
+  return (Object.hasOwn(DIALECTS, providerKey) ? DIALECTS[providerKey] : undefined) ?? genericAcpDialect(providerKey);
 }

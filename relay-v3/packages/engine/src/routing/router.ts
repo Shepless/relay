@@ -3,6 +3,7 @@
 // usable slot of its own ordered `StepSlotConfig[]`, as `snapshot.workflows` carries it, and holds with a typed reason
 // when none is usable. Nothing here substitutes a model the owner did not list.
 import {
+  earliestQuotaReset,
   effectiveUsagePercent,
   withoutRepeatedSlots,
   type RunnerKind,
@@ -16,10 +17,13 @@ import type { Hold, HoldReason } from '../pipeline/fsm';
 
 /** A model as the host's catalog has it, from `snapshot.workflows`. */
 type CatalogEntry = Extract<ServerToEngine, { type: 'snapshot.workflows' }>['catalog'][number];
-/** What the router knows about the host: its model catalog, its subscriptions and the spill watermark. */
+/** What the router knows about the host: its model catalog, its subscriptions, the time and the spill watermark. */
 export interface Availability {
   readonly catalog: readonly CatalogEntry[];
+  /** Each route's runner is one of these, by `id`. */
   readonly subscriptions: readonly Subscription[];
+  /** Now, in ms: a quota window past its reset counts as empty. */
+  readonly now: number;
   /** The usage percent at which work spills sideways to the next slot; 80 when the owner has not set it. */
   readonly spillWatermarkPercent?: number;
 }
@@ -35,32 +39,37 @@ type Standing = { readonly usable: true; readonly usedPercent: number } | { read
 /** The one rule for when two routes are the same: the contract's own, over runner, model, effort and speed. */
 export const sameRoute = (a: StepSlotConfig, b: StepSlotConfig): boolean => withoutRepeatedSlots([a, b]).length === 1;
 
+/** The subscription `runner` names, or undefined when the host has none by that id. */
+const subscriptionOf = (runner: RunnerKind, subscriptions: readonly Subscription[]): Subscription | undefined =>
+  subscriptions.find((sub) => sub.id === runner);
+
+/** The provider `runner` is spoken to as: its subscription's, else the runner id itself (a built-in runner). */
+export const providerOf = (runner: RunnerKind, subscriptions: readonly Subscription[]): RunnerKind =>
+  subscriptionOf(runner, subscriptions)?.providerKey ?? runner;
+
 /**
- * Whether `route` can run: its model must be in the catalog and available, and its runner must have a signed-in
- * subscription with usage left. A signed-out runner is reported as such even when its models were never probed into
- * the catalog. A subscription whose usage is unknown counts as unused.
+ * Whether `route` can run: its model must be in the catalog and available, and its runner's subscription must be
+ * signed in (and not waiting on sign-in) with usage left for the model, a window past its reset counting as empty. A
+ * signed-out runner is reported as such even when its models were never probed into the catalog. A subscription
+ * whose usage is unknown counts as unused.
  */
 function standingOf(route: StepSlotConfig, availability: Availability): Standing {
   const entry = availability.catalog.find((model) => model.runner === route.runner && model.model === route.model);
   if (entry && !entry.available) return { usable: false, blocker: 'unavailable' };
-  const signedIn = availability.subscriptions.filter((sub) => sub.providerKey === route.runner && sub.auth.signedIn);
-  if (signedIn.length === 0) return { usable: false, blocker: 'signed_out' };
+  const sub = subscriptionOf(route.runner, availability.subscriptions);
+  if (!sub || !sub.auth.signedIn || sub.status === 'auth_required') return { usable: false, blocker: 'signed_out' };
   if (!entry) return { usable: false, blocker: 'unconfigured' };
-  const usedPercent = Math.min(...signedIn.map((sub) => usedFor(sub, route.model)));
+  const usedPercent = effectiveUsagePercent(sub.quotaWindows, availability.now, route.model) ?? 0;
   return usedPercent >= FULL ? { usable: false, blocker: 'over_quota' } : { usable: true, usedPercent };
 }
 
-/**
- * How full `sub` is for `model`: its fullest window that limits the model, 0 when none does. Until the router is told
- * the time (M6/06d), a window past its reset still counts as full.
- */
-const usedFor = (sub: Subscription, model: string): number => effectiveUsagePercent(sub.quotaWindows, 0, model) ?? 0;
-
-/** The earliest time one of `runners`' signed-in subscriptions resets, or null when none says. */
-function earliestReset(runners: readonly RunnerKind[], subscriptions: readonly Subscription[]): number | null {
-  const resets = subscriptions
-    .filter((sub) => sub.auth.signedIn && runners.includes(sub.providerKey))
-    .flatMap((sub) => sub.quotaWindows.flatMap((window) => (window.resetsAt === null ? [] : [window.resetsAt])));
+/** The soonest a full window limiting one of `routes` resets, or null when none says. */
+function earliestReset(routes: readonly StepSlotConfig[], { subscriptions, now }: Availability): number | null {
+  const resets = routes.flatMap((route) => {
+    const windows = subscriptionOf(route.runner, subscriptions)?.quotaWindows ?? [];
+    const at = earliestQuotaReset(windows, now, route.model);
+    return at === null ? [] : [at];
+  });
   return resets.length === 0 ? null : Math.min(...resets);
 }
 
@@ -83,7 +92,7 @@ export type StepRoute =
   | { readonly kind: 'dispatch'; readonly route: StepSlotConfig; readonly spilled: boolean }
   | { readonly kind: 'hold'; readonly hold: Hold };
 
-/** A model family, from the words in a model's name, else from the runner's own makers, else the runner itself. */
+/** A model family, from the words in a model's name, else from its provider's makers, else the provider's key. */
 type Family = string;
 
 const FAMILY_WORDS: readonly (readonly [Family, RegExp])[] = [
@@ -91,10 +100,15 @@ const FAMILY_WORDS: readonly (readonly [Family, RegExp])[] = [
   ['google', /gemini/i],
   ['openai', /gpt|codex|\bo[134]\b|\bo[134]-/i],
 ];
-const RUNNER_FAMILY: Readonly<Partial<Record<RunnerKind, Family>>> = { claude: 'anthropic', agy: 'google', codex: 'openai' };
+const PROVIDER_FAMILY: Readonly<Partial<Record<RunnerKind, Family>>> = { claude: 'anthropic', agy: 'google', codex: 'openai' };
 
-function familyOf(route: StepSlotConfig): Family {
-  return FAMILY_WORDS.find(([, words]) => words.test(route.model))?.[0] ?? (Object.hasOwn(RUNNER_FAMILY, route.runner) ? RUNNER_FAMILY[route.runner] : undefined) ?? route.runner;
+/**
+ * `route`'s family. A custom ACP tool whose model's name says nothing takes its provider's key, so two accounts of the
+ * same provider are one family.
+ */
+function familyOf(route: StepSlotConfig, subscriptions: readonly Subscription[]): Family {
+  const provider = providerOf(route.runner, subscriptions);
+  return FAMILY_WORDS.find(([, words]) => words.test(route.model))?.[0] ?? (Object.hasOwn(PROVIDER_FAMILY, provider) ? PROVIDER_FAMILY[provider] : undefined) ?? provider;
 }
 
 type Candidate = { readonly slot: StepSlotConfig; readonly usedPercent: number };
@@ -112,10 +126,11 @@ function pickUnderWatermark(usable: readonly Candidate[], watermark: number): { 
 type Blocked = { readonly slot: StepSlotConfig; readonly blocker: Blocker };
 
 /** Why no slot can run: `usage` when one waits only on quota, else the owner, told what each slot lacks. */
-function holdFor(request: StepRequest, blocked: readonly Blocked[], subscriptions: readonly Subscription[]): Hold {
-  const overQuota = [...new Set(blocked.filter((b) => b.blocker === 'over_quota').map((b) => b.slot.runner))];
+function holdFor(request: StepRequest, blocked: readonly Blocked[], availability: Availability): Hold {
+  const overQuota = blocked.filter((b) => b.blocker === 'over_quota').map((b) => b.slot);
   if (overQuota.length > 0) {
-    return { kind: 'usage', reason: { code: 'quota_exhausted', runners: overQuota, earliestResetAt: earliestReset(overQuota, subscriptions) } };
+    const runners = [...new Set(overQuota.map((slot) => slot.runner))];
+    return { kind: 'usage', reason: { code: 'quota_exhausted', runners, earliestResetAt: earliestReset(overQuota, availability) } };
   }
   const { step } = request;
   return ownerHold({
@@ -150,8 +165,9 @@ function sortSlots(slots: readonly StepSlotConfig[], tried: readonly StepSlotCon
 export function routeStep(request: StepRequest, availability: Availability): StepRoute {
   const { step, builtOn } = request;
   const configured = withoutRepeatedSlots(step.models);
-  const builderFamily = step.step_type === 'review' && builtOn ? familyOf(builtOn) : null;
-  const slots = builderFamily ? configured.filter((slot) => familyOf(slot) !== builderFamily) : configured;
+  const { subscriptions } = availability;
+  const builderFamily = step.step_type === 'review' && builtOn ? familyOf(builtOn, subscriptions) : null;
+  const slots = builderFamily ? configured.filter((slot) => familyOf(slot, subscriptions) !== builderFamily) : configured;
   if (builderFamily && configured.length > 0 && slots.length === 0) {
     return {
       kind: 'hold',
@@ -162,7 +178,7 @@ export function routeStep(request: StepRequest, availability: Availability): Ste
   // Routes already run on are a last resort: the watermark only chooses among them when no untried slot can run.
   const watermark = availability.spillWatermarkPercent ?? DEFAULT_SPILL_WATERMARK;
   const pick = pickUnderWatermark(untried.length > 0 ? untried : retried, watermark);
-  if (!pick) return { kind: 'hold', hold: holdFor(request, blocked, availability.subscriptions) };
+  if (!pick) return { kind: 'hold', hold: holdFor(request, blocked, availability) };
   return { kind: 'dispatch', route: pick.slot, spilled: pick.spilled };
 }
 
@@ -224,7 +240,7 @@ export function routeLead(request: LeadRequest, availability: Availability): Lea
   const { picked, sessionRoute } = request;
   const standing = standingOf(picked, availability);
   if (!standing.usable) {
-    const resetsAt = standing.blocker === 'over_quota' ? earliestReset([picked.runner], availability.subscriptions) : null;
+    const resetsAt = standing.blocker === 'over_quota' ? earliestReset([picked], availability) : null;
     return { kind: 'handoff', route: picked, blocker: standing.blocker, resetsAt };
   }
   return { kind: 'run', route: picked, rebuildsCache: sessionRoute !== null && !sameRoute(sessionRoute, picked) };

@@ -75,3 +75,11 @@ test('a drain waits for an RPC still being answered and expires pending leases, 
   expect(conn.db.isOpen).toBe(false);
   expect(closed()).toBe(true);
 });
+
+test("the owner's carry-on reaches the engine, naming the subscription it is for", async () => {
+  const carried: (string | undefined)[] = [];
+  const { session } = engine({}, undefined, undefined, (id) => carried.push(id));
+  await session.receive({ type: 'quota.carryOn', subscriptionId: 'claude-work' });
+  await session.receive({ type: 'quota.carryOn' });
+  expect(carried).toEqual(['claude-work', undefined]);
+});
