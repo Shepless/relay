@@ -1,6 +1,6 @@
 // Runs the owner's chats live: the messages queued in a chat (`ChatQueue`) are taken, steers first and the rest together
 // as one turn, and answered in one ACP session per chat, started (or carried on from `external_thread_id`) on the chat's own runner, model and
-// effort, with the read-only relay-mcp tools. A runner is any configured subscription, started with its own launch.
+// effort, with relay-mcp's tools. A runner is any configured subscription, started with its own launch.
 // While a turn runs its chat is `running`; what the runner streams is written as it comes (`TurnStream`), so the
 // `chat` stream sends it at once. Stop, close, delete and drain cancel the turn and end the runner, even one still
 // starting, so its process row goes; the next message starts it again on the same conversation. A turn that could not run, or failed, says why in a notice item. Which chats have a turn under
@@ -13,6 +13,7 @@ import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { dialectFor } from '../dialects/registry';
 import { addCompacted, compactPrompt, markSwitched, withHandOver } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED } from '../views/chat-queue';
+import { settleQuestions } from '../tools/lead-tools';
 import { recordReply, replyEvent, type NotifyEvent } from '../views/chat-writes';
 import { AcpSession, type AcpSessionOptions } from './session';
 import { runnerLaunch } from './spawn';
@@ -255,6 +256,7 @@ export class ChatRunner {
       // From here a steer is given to the runner, not folded into the prompt, which is read now with every steer folded so far.
       const flight = this.inFlight.get(sessionId);
       if (flight?.turnId === turnId) flight.prompted = true;
+      settleQuestions(conn, this.options.blobs, sessionId, turnId, this.now); // the owner's message answers what was asked
       const prompt = withHandOver(conn, this.readBlob, { sessionId, turnId, fresh: chat.thread === null, at: this.now() }, this.queue.prompt(turnId));
       const end = await acp.prompt(prompt, 'owner', turnId);
       if (end.state === 'failed') this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed');
@@ -348,11 +350,11 @@ export class ChatRunner {
     try {
       if (live) await this.retire(sessionId, live.acp);
       const { conn, blobs, spawn, cwd, tools } = this.options;
-      const lead = chat.primaryLead === 1 || chat.agent.toLowerCase() === 'lead';
+      const lead = chat.primaryLead === 1 || chat.agent.toLowerCase() === 'lead'; // may use its Relay tools, though its runner only looks (`AcpSession`)
       const acp = await AcpSession.start({
         conn, blobs, spawn, cwd, tools, route, now: this.now, resume: chat.thread, env: launch.env,
         dialect: dialectFor(providerKey), agentName: chat.agent, command: [launch.command, ...launch.args],
-        caller: { role: lead ? 'lead' : 'chat', readOnly: true, sessionId, dispatchId: null },
+        caller: { role: lead ? 'lead' : 'chat', readOnly: !lead, sessionId, dispatchId: null },
       }, starting.signal);
       this.live.set(sessionId, { acp, route: key });
       // A runner that exits by itself is forgotten, so the next message starts it again.
@@ -364,6 +366,9 @@ export class ChatRunner {
       this.starting.delete(sessionId);
     }
   }
+
+  /** Writes `update` into chat `sessionId`'s turn in flight (`AcpSession.post`); false when it has none. */
+  post(sessionId: string, update: Readonly<Record<string, unknown>>): boolean { return this.live.get(sessionId)?.acp.post(update) ?? false; }
 
   /** Ends runner `acp` of chat `sessionId`, forgetting it if it is still the chat's own. */
   private async retire(sessionId: string, acp: AcpSession): Promise<void> {

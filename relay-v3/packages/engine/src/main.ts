@@ -1,11 +1,12 @@
 // The `relay-engine` program: owns its project's `project.db`, answers the server over IPC through one
 // `EngineSession`, runs its chats live through the installed AI tools (each given relay-mcp, which reaches this
-// engine's read-only ToolServer on loopback), and exits once the session has drained, ended every runner, closed the
+// engine's ToolServer on loopback), and exits once the session has drained, ended every runner, closed the
 // database and stopped listening.
 import { BlobStore, openProjectDatabase, RoadmapExporter } from '@relay-v3/storage';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpCommand, serveLoopback, spawnRunner, ToolServer } from './index';
+import { leadTools } from './tools/lead-tools';
 
 const ENGINE_VERSION = '3.0.0';
 
@@ -16,8 +17,12 @@ const fail = (what: string) => (error: unknown): void => {
 const { projectDir, repoDir } = parseEngineArgs(process.argv.slice(2));
 const conn = openProjectDatabase(join(projectDir, 'project.db'));
 const blobs = new BlobStore(join(projectDir, 'blobs'));
-// Chat sessions only look and answer: they are given no tool that changes the project.
-const tools = new ToolServer({});
+const knowledge = { dir: join(projectDir, 'knowledge'), repoDir };
+// Chats' Relay tools: the registry gives each session only those its role may call (Lead's change Relay's records).
+// A tool that writes into a chat's turn reaches it through the runner, read once a call comes.
+const tools = new ToolServer(leadTools({
+  conn, blobs, knowledge, recordsDir: join(projectDir, 'records'), post: (sessionId, update): boolean => runner.post(sessionId, update),
+}));
 const loopback = await serveLoopback(tools);
 const runner = new ChatRunner({
   conn, blobs, spawn: spawnRunner, cwd: repoDir,
@@ -32,7 +37,7 @@ const session: EngineSession = new EngineSession({
   blobs,
   runner,
   // Knowledge packs are kept in the project folder and checked against the repository.
-  knowledge: { dir: join(projectDir, 'knowledge'), repoDir },
+  knowledge,
   exporter: new RoadmapExporter(conn, join(projectDir, 'records'), fail('exporting the records')),
   // Once the server has gone, `process.send` throws: what it would have been told is dropped, and the drain still closes.
   send: (message) => {

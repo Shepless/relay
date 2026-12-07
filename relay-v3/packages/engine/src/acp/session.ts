@@ -1,7 +1,7 @@
 // One agent session over ACP stdio: one runner process, spoken to through its dialect, its turns and items recorded as
 // they stream. While it runs for a dispatch it beats that dispatch's heartbeat (throttled) and renews its lease; its
 // `active_processes` row lives exactly as long as the runner, and its ToolServer token as long as the session.
-import { parseAcpCapabilities, parseAcpOptions, resolveAcpConfigValues, type AcpConfigOption, type EngineToServer, type RunnerDialect, type StepSlotConfig } from '@relay-v3/contract';
+import { parseAcpCapabilities, parseAcpOptions, resolveAcpConfigValues, TOOL_REGISTRY, type AcpConfigOption, type EngineToServer, type RunnerDialect, type StepSlotConfig } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import type { Readable, Writable } from 'node:stream';
 import { RuntimeStore } from '../pipeline/runtime';
@@ -57,8 +57,40 @@ const HEARTBEAT_EVERY_MS = 5_000;
 /** How often a streaming session renews its lease: well inside any lease's life. */
 const RENEW_EVERY_MS = 30_000;
 const ACP_PROTOCOL_VERSION = 1;
-/** The only tool kinds a look-only session's runner is given permission for; any other kind, or none, is refused. */
+/** The only tool kinds a look-only (or Lead) session's runner is given permission for, beside Relay's own tools. */
 const LOOKING_KINDS: readonly unknown[] = ['read', 'search', 'think', 'fetch'];
+/** Kinds that run a command or change a file: never one of Relay's tools, whatever the title says. */
+const COMMAND_OR_CHANGE = /^(edit|delete|move|execute)$/i;
+// How runners name a tool of Relay's `relay` server, as v2 measured (`src/shared/relayToolName.ts`): "relay: ask_user",
+// "mcp__relay__ask_user" (Claude Code), "Run mcp_relay_ask_user" (Antigravity), "relay.ask_user", "relay/ask_user",
+// and "ask_user (relay MCP Server)" (Gemini). Never a bare space or hyphen after "relay": those are commands.
+const RELAY_NAMED = /^(?:(?:run|call|use|tool)[: ]\s*)?(?:mcp[_.:/ -]+)?relay(?::\s*|[_./]+)([a-z][a-z0-9_]*)(?=$|[\s(])/i;
+const RELAY_NAMED_AFTER = /^([a-z][a-z0-9_]*) \(relay mcp server\)/i;
+
+/** A permission request's tool call, as much of it as says what the tool is. */
+interface AskedTool {
+  readonly kind?: unknown;
+  readonly title?: unknown;
+  readonly _meta?: { readonly claudeCode?: { readonly toolName?: unknown } | null } | null;
+}
+
+/** The Relay tool `said` names, however the runner put it; undefined when it names none in the registry. */
+function relayToolNamed(said: unknown): string | undefined {
+  if (typeof said !== 'string') return undefined;
+  const line = (said.split('\n')[0] ?? '').trim();
+  const name = (RELAY_NAMED.exec(line) ?? RELAY_NAMED_AFTER.exec(line))?.[1];
+  return name !== undefined && Object.hasOwn(TOOL_REGISTRY, name) ? name : undefined;
+}
+
+/**
+ * True when a look-only (or Lead) session's runner may go ahead: a looking kind, or a call of one of Relay's own tools,
+ * whose ToolServer decides (default-deny) who may call it. Never a command or a change to a file.
+ */
+function mayLook(toolCall: AskedTool | null | undefined): boolean {
+  if (LOOKING_KINDS.includes(toolCall?.kind)) return true;
+  if (typeof toolCall?.kind === 'string' && COMMAND_OR_CHANGE.test(toolCall.kind)) return false;
+  return (relayToolNamed(toolCall?._meta?.claudeCode?.toolName) ?? relayToolNamed(toolCall?.title)) !== undefined;
+}
 
 /** The ACP steering extension's request: a message taken into the turn that is running (claude-agent-acp, codex-acp). */
 const STEER_METHOD = '_session/steering';
@@ -227,6 +259,13 @@ export class AcpSession {
     return (answer as { outcome?: unknown } | null)?.outcome === 'injected';
   }
 
+  /** Writes `update` (a question, a notice) into the turn in flight as one of its items; false when no turn is running. */
+  post(update: Readonly<Record<string, unknown>>): boolean {
+    if (!this.stream) return false;
+    this.stream.update(update);
+    return true;
+  }
+
   /** Asks the runner to end the turn in flight; its `session/prompt` then answers, stopped. */
   cancel(): void {
     if (this.threadId !== null) this.peer.notify('session/cancel', { sessionId: this.threadId });
@@ -320,8 +359,10 @@ export class AcpSession {
   private answer(method: string, params: unknown): unknown {
     this.alive();
     if (method !== 'session/request_permission') throw methodNotFound(method);
-    const { toolCall, options } = (params ?? {}) as { toolCall?: { kind?: unknown } | null; options?: { optionId: string; kind: string }[] };
-    const refuse = this.options.caller.readOnly && !LOOKING_KINDS.includes(toolCall?.kind);
+    const { toolCall, options } = (params ?? {}) as { toolCall?: AskedTool | null; options?: { optionId: string; kind: string }[] };
+    // Lead plans and delegates: its runner only looks at the project, though its Relay tools may change Relay's records.
+    const { role, readOnly } = this.options.caller;
+    const refuse = (role === 'lead' || readOnly) && !mayLook(toolCall);
     const chosen = (options ?? []).find((option) => option.kind === (refuse ? 'reject_once' : 'allow_once'));
     return { outcome: chosen ? { outcome: 'selected', optionId: chosen.optionId } : { outcome: 'cancelled' } };
   }
