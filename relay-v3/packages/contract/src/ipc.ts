@@ -30,6 +30,10 @@ const callId = count;
 
 const rpcError = object({ code: oneOf(['invalid', 'notFound', 'conflict', 'failed']), message: string() });
 
+/** An RPC's answer or refusal, as the engine sends it to the server and the server relays it to the tab that called. */
+const rpcAnswered = object({ type: literal('rpc.answer'), callId, answer: rpcAnswer });
+const rpcRefused = object({ type: literal('rpc.error'), callId, error: rpcError });
+
 /** Which cross-project cap a lease counts against. */
 const leaseKind = oneOf(['agent', 'test']);
 
@@ -96,11 +100,25 @@ export const engineToServer = discriminated(
   object({ type: literal('lease.renew'), requestId: name, leaseId: name, kind: leaseKind }),
   object({ type: literal('lease.release'), leaseId: name }),
   object({ type: literal('preview.command'), callId, command: previewCommand }),
-  object({ type: literal('rpc.answer'), callId, answer: rpcAnswer }),
-  object({ type: literal('rpc.error'), callId, error: rpcError }),
+  rpcAnswered,
+  rpcRefused,
   viewPatch,
   streamDelta,
 );
 
+/**
+ * Sent by the server to a browser on `/ws`: relayed RPC answers, view patches and stream deltas, and `sub.error`, the
+ * server's own word that a view or stream subscription has ended (it could not start, or its engine stopped).
+ */
+export const serverToClient = discriminated(
+  'type',
+  rpcAnswered,
+  rpcRefused,
+  viewPatch,
+  streamDelta,
+  object({ type: literal('sub.error'), subId: name, error: rpcError }),
+);
+
 export type ServerToEngine = Infer<typeof serverToEngine>;
 export type EngineToServer = Infer<typeof engineToServer>;
+export type ServerToClient = Infer<typeof serverToClient>;

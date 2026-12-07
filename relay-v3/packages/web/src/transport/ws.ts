@@ -1,4 +1,4 @@
-import { engineToServer, type EngineToServer, type RpcInput, type RpcName, type RpcOutput, type ServerToEngine, type StreamDelta, type ViewPatch, type ViewSub } from '@relay-v3/contract';
+import { serverToClient, type RpcInput, type RpcName, type RpcOutput, type ServerToClient, type ServerToEngine, type StreamDelta, type ViewPatch, type ViewSub } from '@relay-v3/contract';
 import { animationFrames, FrameBatcher, type FrameScheduler } from './raf-batcher';
 import { RpcClient, RpcFailure, type RpcCallMessage } from './rpc';
 import { Store } from './store';
@@ -16,16 +16,17 @@ export interface StreamListener {
   onEnd(message: string): void;
 }
 
-/** One server subscription to a view, shared by every reader of the same ref. */
+/** One server subscription to a view, shared by every reader of the same ref; kept until its last reader leaves. */
 interface SharedView {
   readonly subId: string;
+  readonly view: ViewRef;
   readonly key: string;
-  readonly name: ViewName;
   readers: number;
 }
 
 interface FollowedStream {
-  readonly name: StreamRef['name'];
+  /** What is sent to (re)subscribe: a resumable stream's `after` moves past each delta delivered. */
+  ref: StreamRef;
   readonly batcher: FrameBatcher<StreamChunk>;
   readonly onEnd: (message: string) => void;
 }
@@ -36,52 +37,79 @@ export type ViewEntry = { readonly status: 'loading' } | { readonly status: 'rea
 /** Every subscribed view's latest state, by subscription id (one per distinct view ref). */
 export type ViewState = Readonly<Record<string, ViewEntry>>;
 
+/** `waiting`: the connection was lost and the next attempt is booked; `closed`: closed on purpose, never reopened. */
+type ConnectionStatus = 'connecting' | 'open' | 'waiting' | 'closed';
+
 type ClientMessage = RpcCallMessage | Extract<ServerToEngine, { type: 'view.sub' | 'view.unsub' | 'stream.sub' | 'stream.unsub' }>;
-type ToClient = Extract<EngineToServer, { type: 'rpc.answer' | 'rpc.error' | 'view.patch' | 'stream.delta' }>;
 
 /** The connection under the socket: `/ws` in the browser, a fake in tests. */
 export interface Wire {
   send(text: string): void;
+  close(): void;
 }
 
-export type OpenWire = (events: { message(text: string): void; closed(): void }) => Wire;
+export type OpenWire = (events: { opened(): void; message(text: string): void; closed(): void }) => Wire;
+
+/** Books `callback` after `ms`; returns its cancel. */
+type Timer = (callback: () => void, ms: number) => () => void;
 
 interface SocketOptions {
   readonly frames?: FrameScheduler;
+  readonly timer?: Timer;
   /** Told about a message from the server that breaks the contract; it is dropped. */
   readonly onProtocolError?: (problem: string) => void;
 }
 
 const LOST = 'The connection to Relay was lost';
+/** The wait before the nth reconnect attempt in a row: doubling from half a second, never over ten; an opened connection starts it again. */
+const retryWait = (attempt: number): number => Math.min(500 * 2 ** attempt, 10_000);
+/** Streams that can pick up past what was shown (`after`); any other ends with the connection, for its subscriber to restart. */
+const RESUMABLE = new Set<StreamRef['name']>(['chat', 'pipeline']);
+
+const browserTimer: Timer = (callback, ms) => {
+  const handle = setTimeout(callback, ms);
+  return () => clearTimeout(handle);
+};
 
 /**
  * The one `/ws` client: typed RPC calls, scoped view subscriptions kept as normalized patch state in one store (by
- * subscription id, one subscription per distinct view ref however many read it), and scoped streams whose deltas reach their subscriber once a frame. Every message from the
- * server is checked against the contract before it touches any state.
+ * subscription id, one subscription per distinct view ref however many read it), and scoped streams whose deltas
+ * reach their subscriber once a frame. Every message from the server is checked against the contract before it
+ * touches any state. A lost connection is reopened with bounded backoff, and every view and resumable stream still
+ * followed is subscribed again on it, under the same id, until `close()`.
  */
 export class RelaySocket {
   readonly views = new Store<ViewState>({});
+  readonly connection = new Store<ConnectionStatus>('connecting');
   private readonly rpc: RpcClient;
-  private readonly wire: Wire;
   /** Each followed view by its ref's JSON, and the same by its subscription id. */
   private readonly viewsByRef = new Map<string, SharedView>();
   private readonly viewsById = new Map<string, SharedView>();
   private readonly streams = new Map<string, FollowedStream>();
   private readonly frames: FrameScheduler;
+  private readonly timer: Timer;
   private readonly onProtocolError: (problem: string) => void;
   private nextSubId = 1;
-  /** Set once the connection is gone: nothing is sent on a dead wire, and what is asked of it fails at once. */
-  private closed = false;
+  /** The live connection; none while waiting to reconnect or once closed, so nothing is sent on a dead wire. */
+  private wire: Wire | undefined;
+  /** Counts connections, so the events of one already replaced are ignored. */
+  private generation = 0;
+  private attempts = 0;
+  private cancelRetry: (() => void) | undefined;
 
-  constructor(open: OpenWire, options: SocketOptions = {}) {
+  constructor(
+    private readonly open: OpenWire,
+    options: SocketOptions = {},
+  ) {
     this.frames = options.frames ?? animationFrames;
+    this.timer = options.timer ?? browserTimer;
     this.onProtocolError = options.onProtocolError ?? ((problem) => console.error(`relay /ws: ${problem}`));
     this.rpc = new RpcClient((message) => this.send(message));
-    this.wire = open({ message: (text) => this.receive(text), closed: () => this.lost() });
+    this.connect();
   }
 
   call<N extends RpcName>(name: N, input: RpcInput<N>, projectId?: string): Promise<RpcOutput<N>> {
-    if (this.closed) return Promise.reject(new RpcFailure('failed', LOST));
+    if (this.wire === undefined) return Promise.reject(new RpcFailure('failed', LOST));
     return this.rpc.call(name, input, projectId);
   }
 
@@ -96,13 +124,18 @@ export class RelaySocket {
       shared.readers++;
       return shared.subId;
     }
-    const subId = `v${this.nextSubId++}`;
-    const added: SharedView = { subId, key, name: view.name, readers: 1 };
+    const added: SharedView = { subId: `v${this.nextSubId++}`, view, key, readers: 1 };
     this.viewsByRef.set(key, added);
-    this.viewsById.set(subId, added);
-    this.setView(subId, this.closed ? { status: 'error', message: LOST } : { status: 'loading' });
-    if (!this.closed) this.send({ type: 'view.sub', subId, view });
-    return subId;
+    this.viewsById.set(added.subId, added);
+    if (this.wire === undefined) this.setView(added.subId, { status: 'error', message: LOST });
+    else this.resubscribeView(added);
+    return added.subId;
+  }
+
+  /** Subscribes again to a view the server ended (`sub.error`); its next patch starts it afresh. */
+  retryView(subId: string): void {
+    const shared = this.viewsById.get(subId);
+    if (shared !== undefined && this.wire !== undefined && this.views.get()[subId]?.status === 'error') this.resubscribeView(shared);
   }
 
   /** One reader leaves; the subscription ends when the last one does. */
@@ -111,7 +144,7 @@ export class RelaySocket {
     if (shared === undefined || --shared.readers > 0) return;
     this.viewsById.delete(subId);
     this.viewsByRef.delete(shared.key);
-    if (!this.closed) this.send({ type: 'view.unsub', subId });
+    if (this.wire !== undefined) this.send({ type: 'view.unsub', subId });
     this.views.update((views) => {
       const rest = { ...views };
       delete rest[subId];
@@ -119,26 +152,116 @@ export class RelaySocket {
     });
   }
 
-  /** Follows a stream until it ends or the returned unsubscribe is called; on a closed connection it ends at once. */
+  /**
+   * Follows a stream until it ends or the returned unsubscribe is called; once closed it ends at once. While waiting to
+   * reconnect, it is subscribed when the connection is back.
+   */
   subscribeStream(stream: StreamRef, listener: StreamListener): () => void {
-    if (this.closed) {
+    if (this.connection.get() === 'closed') {
       listener.onEnd(LOST);
       return () => undefined;
     }
     const subId = `s${this.nextSubId++}`;
-    this.streams.set(subId, { name: stream.name, batcher: new FrameBatcher((chunks) => listener.onChunks(chunks), this.frames), onEnd: (message) => listener.onEnd(message) });
-    this.send({ type: 'stream.sub', subId, stream });
+    const followed: FollowedStream = { ref: stream, batcher: new FrameBatcher((chunks) => listener.onChunks(chunks), this.frames), onEnd: (message) => listener.onEnd(message) };
+    this.streams.set(subId, followed);
+    if (this.wire !== undefined) this.send({ type: 'stream.sub', subId, stream });
     return () => {
-      const followed = this.streams.get(subId);
-      if (followed === undefined) return;
+      if (this.streams.get(subId) !== followed) return;
       followed.batcher.cancel();
       this.streams.delete(subId);
-      if (!this.closed) this.send({ type: 'stream.unsub', subId });
+      if (this.wire !== undefined) this.send({ type: 'stream.unsub', subId });
     };
   }
 
+  /** Closes the connection for good: no reconnect; every call fails, every view shows why, every stream ends. */
+  close(): void {
+    if (this.connection.get() === 'closed') return;
+    this.cancelRetry?.();
+    this.cancelRetry = undefined;
+    const wire = this.wire;
+    this.generation++;
+    this.wire = undefined;
+    this.connection.update(() => 'closed');
+    this.endAll(() => true);
+    wire?.close();
+  }
+
+  /** Opens a connection and subscribes on it every view and stream still followed (the wire queues them until open). */
+  private connect(): void {
+    const generation = ++this.generation;
+    const current = () => generation === this.generation;
+    this.connection.update(() => 'connecting');
+    if (!current()) return; // a `connection` listener closed the socket
+    const wire = this.open({
+      opened: () => {
+        if (current()) this.opened();
+      },
+      message: (text) => {
+        if (current()) this.receive(text);
+      },
+      closed: () => {
+        if (current()) this.lost();
+      },
+    });
+    if (!current()) {
+      wire.close(); // closed (on purpose or by the wire) while it opened
+      return;
+    }
+    this.wire = wire;
+    this.resubscribeAll();
+  }
+
+  /** Every followed view waits for a first patch again (in one store update), then each view and stream is subscribed on the new wire. */
+  private resubscribeAll(): void {
+    const generation = this.generation;
+    if (this.viewsById.size > 0) {
+      const loading: ViewEntry = { status: 'loading' };
+      this.views.update((views) => ({ ...views, ...Object.fromEntries([...this.viewsById.keys()].map((subId) => [subId, loading])) }));
+    }
+    if (generation !== this.generation) return; // a `views` listener closed the socket
+    for (const shared of this.viewsById.values()) this.send({ type: 'view.sub', subId: shared.subId, view: shared.view });
+    for (const [subId, followed] of this.streams) this.send({ type: 'stream.sub', subId, stream: followed.ref });
+  }
+
+  private opened(): void {
+    this.attempts = 0;
+    this.connection.update(() => 'open');
+  }
+
+  /** The connection dropped: what cannot resume ends now, and the next attempt is booked after a bounded wait. */
+  private lost(): void {
+    this.wire = undefined;
+    const generation = ++this.generation;
+    this.connection.update(() => 'waiting');
+    if (generation !== this.generation) return; // a `connection` listener closed the socket, which ended everything
+    this.endAll((followed) => !RESUMABLE.has(followed.ref.name));
+    if (generation !== this.generation) return; // a view or stream listener closed the socket: nothing is booked
+    this.cancelRetry = this.timer(() => {
+      this.cancelRetry = undefined;
+      this.connect();
+    }, retryWait(this.attempts++));
+  }
+
+  /** Every call fails and every view shows why (in one store update); the streams `ending` picks end. */
+  private endAll(ending: (followed: FollowedStream) => boolean): void {
+    this.rpc.failAll(new RpcFailure('failed', LOST));
+    const failed: ViewEntry = { status: 'error', message: LOST };
+    this.views.update((views) => Object.fromEntries(Object.keys(views).map((subId) => [subId, failed])));
+    for (const [subId, followed] of [...this.streams]) {
+      if (!ending(followed)) continue;
+      this.streams.delete(subId);
+      endStream(followed, LOST);
+    }
+  }
+
+  /** Starts a view's subscription again: its old revisions mean nothing to the new one, so it waits for a first patch. */
+  private resubscribeView(shared: SharedView): void {
+    this.setView(shared.subId, { status: 'loading' });
+    this.send({ type: 'view.sub', subId: shared.subId, view: shared.view });
+  }
+
   private send(message: ClientMessage): void {
-    this.wire.send(JSON.stringify(message));
+    this.wire?.send(JSON.stringify(message));
   }
 
   private receive(text: string): void {
@@ -148,16 +271,15 @@ export class RelaySocket {
     } catch {
       return this.onProtocolError('a message that is not JSON');
     }
-    if (isSubError(said)) return this.subscriptionEnded(said.subId, said.error.message);
-    const checked = engineToServer.safeParse(said);
+    const checked = serverToClient.safeParse(said);
     if (!checked.ok) return this.refused(said, checked.issues.map((issue) => `${issue.path} ${issue.message}`).join('; '));
-    if (!isToClient(checked.value)) return this.onProtocolError(`an engine-only ${checked.value.type} message`);
     this.dispatch(checked.value);
   }
 
-  private dispatch(message: ToClient): void {
+  private dispatch(message: ServerToClient): void {
     if (message.type === 'view.patch') return this.patch(message);
     if (message.type === 'stream.delta') return this.delta(message);
+    if (message.type === 'sub.error') return this.subscriptionEnded(message.subId, message.error.message);
     this.rpc.settle(message);
   }
 
@@ -168,7 +290,7 @@ export class RelaySocket {
   private patch(message: ViewPatch): void {
     const shared = this.viewsById.get(message.subId);
     if (shared === undefined) return;
-    if (shared.name !== message.view.name) return this.onProtocolError(`${message.subId} follows ${shared.name} but was patched as ${message.view.name}`);
+    if (shared.view.name !== message.view.name) return this.onProtocolError(`${message.subId} follows ${shared.view.name} but was patched as ${message.view.name}`);
     const entry = this.views.get()[message.subId];
     if (entry === undefined || entry.status === 'error' || (entry.status === 'ready' && entry.rev >= message.rev)) return;
     this.setView(message.subId, { status: 'ready', rev: message.rev, value: message.view.value });
@@ -178,7 +300,8 @@ export class RelaySocket {
   private delta(message: StreamDelta): void {
     const followed = this.streams.get(message.subId);
     if (followed === undefined) return;
-    if (followed.name !== message.stream.name) return this.onProtocolError(`${message.subId} follows ${followed.name} but was sent ${message.stream.name}`);
+    if (followed.ref.name !== message.stream.name) return this.onProtocolError(`${message.subId} follows ${followed.ref.name} but was sent ${message.stream.name}`);
+    followed.ref = resumedPast(followed.ref, message.stream);
     followed.batcher.push({ seq: message.seq, stream: message.stream });
   }
 
@@ -189,6 +312,7 @@ export class RelaySocket {
     this.onProtocolError(issues);
   }
 
+  /** The server ended a subscription: a view keeps its readers and shows why until retried or reconnected; a stream ends. */
   private subscriptionEnded(subId: string, message: string): void {
     if (this.views.get()[subId] !== undefined) this.setView(subId, { status: 'error', message });
     const followed = this.streams.get(subId);
@@ -196,20 +320,22 @@ export class RelaySocket {
     if (followed !== undefined) endStream(followed, message);
   }
 
-  /** The connection is gone: every call fails, every view shows why (in one store update), every stream ends. */
-  private lost(): void {
-    this.closed = true;
-    this.rpc.failAll(new RpcFailure('failed', LOST));
-    const failed: ViewEntry = { status: 'error', message: LOST };
-    this.views.update((views) => Object.fromEntries(Object.keys(views).map((subId) => [subId, failed])));
-    const ended = [...this.streams.values()];
-    this.streams.clear();
-    for (const followed of ended) endStream(followed, LOST);
-  }
-
   private setView(subId: string, entry: ViewEntry): void {
     this.views.update((views) => ({ ...views, [subId]: entry }));
   }
+}
+
+/** A resumable stream's ref moved past the last chat turn or pipeline event a delta carried. */
+function resumedPast(ref: StreamRef, delta: StreamDelta['stream']): StreamRef {
+  if (ref.name === 'chat' && delta.name === 'chat') {
+    const last = delta.chunk.turns.at(-1);
+    return last === undefined ? ref : { ...ref, after: last.id };
+  }
+  if (ref.name === 'pipeline' && delta.name === 'pipeline') {
+    const last = delta.chunk.events.at(-1);
+    return last === undefined ? ref : { ...ref, after: last.at };
+  }
+  return ref;
 }
 
 /** A stream the server or the connection ended: the deltas already received are delivered first, then the reason. */
@@ -220,22 +346,15 @@ function endStream(followed: FollowedStream, message: string): void {
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === 'object' && value !== null;
 
-/** `sub.error` is the server's own (a subscription it could not serve), so it is not in the engine's union. */
-function isSubError(said: unknown): said is { subId: string; error: { message: string } } {
-  if (!isRecord(said) || said['type'] !== 'sub.error' || typeof said['subId'] !== 'string') return false;
-  const error = said['error'];
-  return isRecord(error) && typeof error['message'] === 'string';
-}
-
-const CLIENT_BOUND = new Set<string>(['rpc.answer', 'rpc.error', 'view.patch', 'stream.delta']);
-const isToClient = (message: EngineToServer): message is ToClient => CLIENT_BOUND.has(message.type);
-
 /** The browser's `/ws` on the page's own host; what is sent while it connects is queued and sent on open. */
 export function browserWire(url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`): OpenWire {
   return (events) => {
     const socket = new WebSocket(url);
     const queued: string[] = [];
-    socket.addEventListener('open', () => queued.splice(0).forEach((text) => socket.send(text)));
+    socket.addEventListener('open', () => {
+      queued.splice(0).forEach((text) => socket.send(text));
+      events.opened();
+    });
     socket.addEventListener('message', (event) => events.message(String(event.data)));
     socket.addEventListener('close', () => {
       queued.length = 0;
@@ -246,6 +365,7 @@ export function browserWire(url = `${location.protocol === 'https:' ? 'wss' : 'w
         if (socket.readyState === WebSocket.OPEN) socket.send(text);
         else if (socket.readyState === WebSocket.CONNECTING) queued.push(text);
       },
+      close: () => socket.close(),
     };
   };
 }

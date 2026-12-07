@@ -1,4 +1,4 @@
-import { SchemaError, serverToEngine, type EngineToServer, type RpcHandlerMap, type ServerToEngine, type ViewPatch } from '@relay-v3/contract';
+import { SchemaError, serverToEngine, type EngineToServer, type RpcHandlerMap, type ServerToClient, type ServerToEngine, type ViewPatch } from '@relay-v3/contract';
 import type { Peer } from './socket';
 import { isSystemView, type SystemViewName } from './system-views';
 
@@ -314,7 +314,7 @@ export class Multiplexer {
     return routes;
   }
 
-  private send(conn: Connection, message: ToClient): void {
+  private send(conn: Connection, message: ServerToClient): void {
     if (conn.open) conn.peer.send(JSON.stringify(message));
   }
 
@@ -323,13 +323,10 @@ export class Multiplexer {
     const said = safeJson(text);
     const invalid = { code: 'invalid' as const, message: error instanceof Error ? error.message : String(error) };
     if (typeof said?.['callId'] === 'number') this.send(conn, { type: 'rpc.error', callId: said['callId'], error: invalid });
-    else if (typeof said?.['subId'] === 'string') this.send(conn, { type: 'sub.error', subId: said['subId'], error: invalid });
+    else if (typeof said?.['subId'] === 'string' && said['subId'] !== '') this.send(conn, { type: 'sub.error', subId: said['subId'], error: invalid });
     else conn.peer.close();
   }
 }
-
-/** What the server sends a socket. `sub.error` says a subscription could not start; it is not yet in the contract. */
-type ToClient = EngineReply | { readonly type: 'sub.error'; readonly subId: string; readonly error: RpcError };
 
 function errorOf(error: unknown): RpcError {
   if (error instanceof SchemaError) return { code: 'invalid', message: error.message };

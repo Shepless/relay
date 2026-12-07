@@ -2,6 +2,7 @@ import { expect, expectTypeOf, test } from 'vitest';
 import {
   DEFAULT_WORKFLOW_TEMPLATES,
   engineToServer,
+  serverToClient,
   serverToEngine,
   streamDelta,
   streamSub,
@@ -11,6 +12,7 @@ import {
   viewUnsub,
   type EngineToServer,
   type RunId,
+  type ServerToClient,
   type ServerToEngine,
   type SessionId,
   type SliceId,
@@ -91,7 +93,7 @@ test('view and stream envelopes round-trip, refuse malformed payloads and type e
   expect([wrongValue, wrongChunk]).toHaveLength(2);
 });
 
-test('server-engine IPC envelopes round-trip each message kind, the workflow and agent snapshots and lease renewal, and type relayed RPC by procedure', () => {
+test('server-engine IPC and server-to-tab envelopes round-trip each message kind (sub.error included), the workflow and agent snapshots and lease renewal, and type relayed RPC by procedure', () => {
   const call: ServerToEngine = { type: 'rpc.call', callId: 7, call: { name: 'roadmap.tick', input: { sliceId: SLICE, task: 1, done: true } } };
   roundTrips(serverToEngine, [
     { type: 'lifecycle.wake', projectId: 'relay' },
@@ -148,6 +150,21 @@ test('server-engine IPC envelopes round-trip each message kind, the workflow and
     [{ type: 'sync.models', models: [{ runner: 'gpt', model: 'x', available: true }] }, '$.models[0].runner'],
   ]);
 
+  // What a tab is sent: the relayed answers, patches and deltas, and the server's own `sub.error`, and nothing engine-only.
+  roundTrips(serverToClient, [
+    answer,
+    { type: 'rpc.error', callId: 7, error: { code: 'failed', message: 'The project engine stopped' } },
+    { type: 'view.patch', subId: 'v1', rev: 0, view: { name: 'agents', value: { agents: [] } } },
+    { type: 'stream.delta', subId: 's1', seq: 0, stream: { name: 'checkLog', chunk: { lines: ['ok'] } } },
+    { type: 'sub.error', subId: 'v1', error: { code: 'notFound', message: 'The plan view is not served yet' } },
+  ], [
+    [{ type: 'sub.error', subId: '', error: { code: 'failed', message: 'x' } }, '$.subId'],
+    [{ type: 'sub.error', subId: 'v1', error: { code: 'gone', message: 'x' } }, '$.error.code'],
+    [{ type: 'sub.error', subId: 'v1', error: { code: 'failed' } }, '$.error.message'],
+    [{ type: 'sub.error', subId: 'v1' }, '$.error'],
+    [{ type: 'lifecycle.ready', version: '3.0.0' }, '$.type'],
+  ]);
+
   // @ts-expect-error a relayed call's input must be its procedure's input
   const wrongInput: ServerToEngine = { type: 'rpc.call', callId: 1, call: { name: 'roadmap.tick', input: { sliceId: SLICE } } };
   // @ts-expect-error a relayed answer's output must be its procedure's output
@@ -156,5 +173,5 @@ test('server-engine IPC envelopes round-trip each message kind, the workflow and
   const wrongPreview: ServerToEngine = { type: 'preview.answer', callId: 1, answer: { tool: 'exec', output: { lines: [] } } };
   expect([wrongInput, wrongOutput, wrongPreview]).toHaveLength(3);
 
-  expectTypeOf<HasAny<ViewSub> | HasAny<ViewPatch> | HasAny<StreamDelta> | HasAny<ServerToEngine> | HasAny<EngineToServer>>().toEqualTypeOf<false>();
+  expectTypeOf<HasAny<ViewSub> | HasAny<ViewPatch> | HasAny<StreamDelta> | HasAny<ServerToEngine> | HasAny<EngineToServer> | HasAny<ServerToClient>>().toEqualTypeOf<false>();
 });

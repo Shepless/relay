@@ -1,19 +1,29 @@
-import type { RunId } from '@relay-v3/contract';
+import type { RunId, SessionId } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import type { FrameScheduler } from './raf-batcher';
 import { RelaySocket, type StreamChunk } from './ws';
 
-/** A socket on a fake wire: what it sends lands in `sent`; `say` delivers a server message; `tick` runs one frame. */
+/**
+ * A socket on a fake wire: what it sends lands in `sent`; `say` delivers a server message on the latest connection;
+ * `tick` runs one frame; `lose` drops the connection and `wait` runs the reconnect the socket booked (its delay in `waits`).
+ */
 function connect() {
   const sent: Record<string, unknown>[] = [];
   const problems: string[] = [];
   const booked = new Map<number, () => void>();
   let nextFrame = 1;
   const frames: FrameScheduler = { request: (callback) => (booked.set(nextFrame, callback), nextFrame++), cancel: (handle) => void booked.delete(handle) };
-  let events: { message(text: string): void; closed(): void } | undefined;
+  let events: { opened(): void; message(text: string): void; closed(): void } | undefined;
+  let opens = 0;
+  const waits: number[] = [];
+  let retry: (() => void) | undefined;
   const socket = new RelaySocket(
-    (handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as Record<string, unknown>) }),
-    { frames, onProtocolError: (problem) => void problems.push(problem) },
+    (handlers) => ((events = handlers), opens++, { send: (text) => void sent.push(JSON.parse(text) as Record<string, unknown>), close: () => undefined }),
+    {
+      frames,
+      timer: (callback, ms) => (waits.push(ms), (retry = callback), () => (retry = undefined)),
+      onProtocolError: (problem) => void problems.push(problem),
+    },
   );
   const say = (message: object) => events?.message(JSON.stringify(message));
   const tick = () => {
@@ -21,10 +31,16 @@ function connect() {
     booked.clear();
     for (const callback of due) callback();
   };
-  return { socket, sent, problems, say, tick, lose: () => events?.closed() };
+  const wait = () => {
+    const due = retry;
+    retry = undefined;
+    due?.();
+  };
+  return { socket, sent, problems, say, tick, lose: () => events?.closed(), open: () => events?.opened(), wait, waits, opens: () => opens };
 }
 
 const CHECK_LOG = { name: 'checkLog', projectId: 'p-a', runId: '1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9' as RunId } as const;
+const CHAT = { name: 'chat', projectId: 'p-a', sessionId: '11111111-2222-4333-8444-555555555555' as SessionId } as const;
 const line = (subId: unknown, seq: number, text: string) => ({ type: 'stream.delta', subId, seq, stream: { name: 'checkLog', chunk: { lines: [text] } } });
 
 const project = (title: string) => ({ projectId: 'p-a', engine: 'cold', summary: { title, active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 0 } });
@@ -75,9 +91,14 @@ test('typed RPC checks input before sending and answers against the contract; vi
   expect(socket.views.get()[kept]).toMatchObject({ status: 'error' });
 });
 
-test('once the connection is lost, a call fails and a view or stream ends at once, and nothing is sent on the dead wire', async () => {
-  const { socket, sent, lose } = connect();
+test('once closed on purpose, nothing reconnects: a call fails, a view or stream ends at once, and nothing is sent', async () => {
+  const { socket, sent, lose, wait, waits, opens } = connect();
+  socket.close();
   lose();
+  wait();
+  expect(waits).toEqual([]);
+  expect(opens()).toBe(1);
+  expect(socket.connection.get()).toBe('closed');
   const before = sent.length;
   await expect(socket.call('health.get', {})).rejects.toMatchObject({ code: 'failed' });
   const subId = socket.subscribeView({ name: 'projects' });
@@ -87,6 +108,81 @@ test('once the connection is lost, a call fails and a view or stream ends at onc
   expect(ended).toHaveLength(1);
   socket.unsubscribeView(subId);
   expect(sent).toHaveLength(before);
+});
+
+test('closing from a listener while the connection drops or reopens books no reconnect and leaves no wire open', () => {
+  // A stream's subscriber closes the socket when the connection drops: nothing is booked.
+  const dropped = connect();
+  dropped.socket.subscribeStream(CHECK_LOG, { onChunks: () => undefined, onEnd: () => dropped.socket.close() });
+  dropped.lose();
+  dropped.wait();
+  expect(dropped.waits).toEqual([]);
+  expect(dropped.opens()).toBe(1);
+  expect(dropped.socket.connection.get()).toBe('closed');
+
+  // A view's reader closes the socket as it is resubscribed on the reopened wire: nothing is sent and no retry is booked.
+  const reopened = connect();
+  const subId = reopened.socket.subscribeView({ name: 'projects' });
+  reopened.lose();
+  const before = reopened.sent.length;
+  reopened.socket.views.subscribe(() => {
+    if (reopened.socket.views.get()[subId]?.status === 'loading') reopened.socket.close();
+  });
+  reopened.wait();
+  expect(reopened.sent).toHaveLength(before);
+  reopened.lose();
+  expect(reopened.waits).toEqual([500]);
+  expect(reopened.socket.connection.get()).toBe('closed');
+});
+
+test('a lost connection reopens with bounded backoff and resubscribes every followed view afresh and each resumable stream past what it showed', async () => {
+  const { socket, sent, say, tick, lose, open, wait, waits, opens } = connect();
+  open();
+  const subId = socket.subscribeView({ name: 'projects' });
+  say({ type: 'view.patch', subId, rev: 5, view: { name: 'projects', value: { projects: [project('before')] } } });
+  const chat: string[] = [];
+  socket.subscribeStream(CHAT, { onChunks: (chunks) => void chat.push(...chunks.map(({ seq }) => `delta ${seq}`)), onEnd: (message) => void chat.push(`end: ${message}`) });
+  const chatId = sent.at(-1)?.['subId'];
+  say({ type: 'stream.delta', subId: chatId, seq: 1, stream: { name: 'chat', chunk: { turns: [{ id: 41, author: 'agent', text: 'hi', at: 2 }], more: false } } });
+  const logEnds: string[] = [];
+  socket.subscribeStream(CHECK_LOG, { onChunks: () => undefined, onEnd: (message) => void logEnds.push(message) });
+  const call = socket.call('health.get', {});
+
+  lose();
+  await expect(call).rejects.toMatchObject({ code: 'failed' });
+  expect(socket.connection.get()).toBe('waiting');
+  expect(socket.views.get()[subId]).toMatchObject({ status: 'error' });
+  expect(logEnds).toHaveLength(1); // a log cannot resume, so its subscriber is told
+  tick();
+  expect(chat).toEqual(['delta 1']); // a resumable stream stays followed
+
+  const before = sent.length;
+  wait();
+  expect(opens()).toBe(2);
+  expect(sent.slice(before)).toEqual([
+    { type: 'view.sub', subId, view: { name: 'projects' } },
+    { type: 'stream.sub', subId: chatId, stream: { ...CHAT, after: 41 } },
+  ]);
+  // The new subscription's revisions start again: its first patch is taken, not refused as older than rev 5.
+  expect(socket.views.get()[subId]).toEqual({ status: 'loading' });
+  say({ type: 'view.patch', subId, rev: 0, view: { name: 'projects', value: { projects: [project('after')] } } });
+  expect(socket.views.get()[subId]).toEqual({ status: 'ready', rev: 0, value: { projects: [project('after')] } });
+
+  // Attempts that never open wait longer each time, up to a bound; one that opens starts the backoff again.
+  for (let attempt = 0; attempt < 8; attempt++) {
+    lose();
+    wait();
+  }
+  open();
+  expect(socket.connection.get()).toBe('open');
+  lose();
+  expect(waits).toEqual([500, 1000, 2000, 4000, 8000, 10_000, 10_000, 10_000, 10_000, 500]);
+
+  // Closing while waiting cancels the booked attempt.
+  socket.close();
+  wait();
+  expect(opens()).toBe(10);
+  expect(chat.at(-1)).toMatch(/^end: /);
 });
 
 test('a 1,000-chunk-per-second stream reaches its subscriber once a frame, every delta in order, and stops on unsubscribe', () => {
@@ -129,6 +225,29 @@ test('a stream the server ends delivers the deltas already received in that fram
   const subId = sent.at(-1)?.['subId'];
   say(line(subId, 1, 'compiling'));
   say(line(subId, 2, 'engine crashed: out of memory'));
-  say({ type: 'sub.error', subId, error: { message: 'the engine stopped' } });
+  say({ type: 'sub.error', subId, error: { code: 'failed', message: 'the engine stopped' } });
   expect(heard).toEqual(['delta 1', 'delta 2', 'end: the engine stopped']);
+});
+
+test('a view the server ended keeps its readers, refuses a malformed sub.error, and a retry subscribes it afresh without stale revisions', () => {
+  const { socket, sent, problems, say } = connect();
+  const subId = socket.subscribeView({ name: 'projects' });
+  say({ type: 'view.patch', subId, rev: 3, view: { name: 'projects', value: { projects: [project('old')] } } });
+  socket.retryView(subId); // a view that has not ended is not subscribed twice
+  expect(sent.filter((message) => message['type'] === 'view.sub')).toHaveLength(1);
+
+  say({ type: 'sub.error', subId, error: { code: 'failed' } });
+  expect(problems).toEqual([expect.stringMatching(/^\$\.error\.message /)]);
+  expect(socket.views.get()[subId]).toMatchObject({ status: 'ready', rev: 3 });
+
+  say({ type: 'sub.error', subId, error: { code: 'failed', message: 'The project engine stopped' } });
+  expect(socket.views.get()[subId]).toEqual({ status: 'error', message: 'The project engine stopped' });
+  say({ type: 'view.patch', subId, rev: 4, view: { name: 'projects', value: { projects: [project('late')] } } });
+  expect(socket.views.get()[subId]).toMatchObject({ status: 'error' });
+
+  socket.retryView(subId);
+  expect(sent.at(-1)).toEqual({ type: 'view.sub', subId, view: { name: 'projects' } });
+  expect(socket.views.get()[subId]).toEqual({ status: 'loading' });
+  say({ type: 'view.patch', subId, rev: 0, view: { name: 'projects', value: { projects: [project('new')] } } });
+  expect(socket.views.get()[subId]).toEqual({ status: 'ready', rev: 0, value: { projects: [project('new')] } });
 });
