@@ -1,0 +1,51 @@
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, expect, test } from 'vitest';
+import { Updater } from './apply';
+import { fakeClock, relayHome, scriptedDocker, testConfig, TOKEN } from './fixture';
+import { listenApi } from './http';
+import { Previews } from './previews';
+
+let server: Server | undefined;
+afterEach(() => new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve())));
+
+const ROUTES = [
+  ['GET', '/status'],
+  ['POST', '/backup'],
+  ['POST', '/apply'],
+  ['POST', '/restart'],
+  ['POST', '/builds/p-a'],
+  ['GET', '/previews/p-a'],
+  ['POST', '/previews/p-a/start'],
+  ['POST', '/previews/p-a/stop'],
+  ['POST', '/previews/p-a/refresh'],
+  ['GET', '/previews/p-a/logs'],
+  ['POST', '/previews/p-a/exec'],
+] as const;
+
+test('every relay-updater route refuses a missing or wrong X-Updater-Token before it touches Docker or the disk', async () => {
+  const docker = scriptedDocker();
+  const config = testConfig(relayHome());
+  const updater = new Updater({ config, run: docker.run, clock: fakeClock(), healthy: async () => true, latestDigest: async () => null });
+  const previews = new Previews({ run: docker.run, projectPath: () => '/work/p-a', host: '127.0.0.1' });
+  server = await listenApi({ token: TOKEN, updater, previews, run: docker.run, projectPath: () => '/work/p-a' }, '127.0.0.1', 0);
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  for (const [method, path] of ROUTES) {
+    for (const token of [undefined, '', 'updater-secreT', 'wrong']) {
+      const headers: Record<string, string> = token === undefined ? {} : { 'x-updater-token': token };
+      const answer = await fetch(`${base}${path}`, { method, headers, ...(method === 'POST' && { body: '{}' }) });
+      expect(answer.status, `${method} ${path} with ${String(token)}`).toBe(401);
+    }
+  }
+  expect(docker.calls).toEqual([]);
+
+  const status = await fetch(`${base}/status`, { headers: { 'x-updater-token': TOKEN } });
+  expect(status.status).toBe(200);
+  expect(await status.json()).toMatchObject({ ok: true, busy: false });
+
+  // a malformed path is answered, and the sidecar keeps serving
+  const malformed = await fetch(`${base}/previews/%E0%A4%A/exec`, { method: 'POST', headers: { 'x-updater-token': TOKEN }, body: '{}' });
+  expect(malformed.status).toBe(400);
+  expect((await fetch(`${base}/status`, { headers: { 'x-updater-token': TOKEN } })).status).toBe(200);
+});

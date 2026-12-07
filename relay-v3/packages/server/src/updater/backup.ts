@@ -1,0 +1,208 @@
+// Relay's backups: one folder per backup holding `global.db` and each project's `project.db`, `blobs/` and `records/`,
+// written under a partial name and renamed into place whole; restored into a fresh folder and proved by SQLite's own
+// integrity and foreign-key checks. Nothing here blocks the sidecar's one thread: files are copied with `fs/promises`
+// and SQLite runs on a worker thread. Only `node:*` modules may be imported here.
+import { constants, existsSync } from 'node:fs';
+import { access, copyFile, cp, link, mkdir, mkdtemp, readdir, rename, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative } from 'node:path';
+import { Worker } from 'node:worker_threads';
+
+const GLOBAL_DB = 'global.db';
+const PROJECT_DB = 'project.db';
+const PROJECTS = 'projects';
+const BLOBS = 'blobs';
+const RECORDS = 'records';
+const STAMP = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})$/;
+
+export interface BackupResult {
+  readonly path: string;
+  readonly projects: number;
+}
+
+/** One database that failed its checks, and what SQLite said about it. */
+interface Fault {
+  readonly db: string;
+  readonly problem: string;
+}
+
+export interface DrillResult {
+  readonly backup: string;
+  readonly databases: number;
+  readonly faults: readonly Fault[];
+}
+
+type SqliteJob = { readonly op: 'snapshot'; readonly source: string; readonly target: string } | { readonly op: 'check'; readonly path: string };
+
+/**
+ * The SQLite work, run as one worker thread per batch. A snapshot opens the live database read-write, since a read-only
+ * open cannot recover a WAL a crashed Relay left behind; `VACUUM INTO` then reads it in one transaction and writes a
+ * single file. A check answers what is wrong with a database: `integrity_check` not `ok`, or any `foreign_key_check` row.
+ */
+const SQLITE_WORKER = `
+const { parentPort, workerData } = require('node:worker_threads');
+const { DatabaseSync } = require('node:sqlite');
+parentPort.postMessage(workerData.map((job) => {
+  const db = job.op === 'snapshot' ? new DatabaseSync(job.source) : new DatabaseSync(job.path, { readOnly: true });
+  try {
+    db.exec('PRAGMA busy_timeout = 5000');
+    if (job.op === 'snapshot') {
+      db.prepare('VACUUM INTO ?').run(job.target);
+      return null;
+    }
+    const integrity = db.prepare('PRAGMA integrity_check').all().map((row) => String(Object.values(row)[0]));
+    if (integrity.length !== 1 || integrity[0] !== 'ok') return 'integrity_check: ' + integrity.join('; ');
+    const orphans = db.prepare('PRAGMA foreign_key_check').all().length;
+    return orphans === 0 ? null : 'foreign_key_check: ' + orphans + ' rows';
+  } finally {
+    db.close();
+  }
+}));
+`;
+
+function onWorker(jobs: readonly SqliteJob[]): Promise<(string | null)[]> {
+  if (jobs.length === 0) return Promise.resolve([]);
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(SQLITE_WORKER, { eval: true, workerData: jobs });
+    worker.once('message', resolve);
+    worker.once('error', reject);
+    worker.once('exit', (code) => reject(new Error(`SQLite worker exited with code ${code}`)));
+  });
+}
+
+const stampOf = (at: Date): string => at.toISOString().replace(/[-:]/g, '').replace('T', '-').replace(/\.(\d{3})Z$/, '-$1');
+
+async function isDir(path: string): Promise<boolean> {
+  return (await stat(path).catch(() => null))?.isDirectory() ?? false;
+}
+
+/** The ids of the projects under `home` that have a database. */
+async function projectIds(home: string): Promise<string[]> {
+  const root = join(home, PROJECTS);
+  if (!(await isDir(root))) return [];
+  const entries = await readdir(root, { withFileTypes: true });
+  return entries.filter((entry) => entry.isDirectory() && existsSync(join(root, entry.name, PROJECT_DB))).map((entry) => entry.name).sort();
+}
+
+/** Every database in a Relay home or backup, relative to it. */
+async function databasesIn(dir: string): Promise<string[]> {
+  const files = [GLOBAL_DB, ...(await projectIds(dir)).map((id) => join(PROJECTS, id, PROJECT_DB))];
+  return files.filter((file) => existsSync(join(dir, file)));
+}
+
+/** The finished backups in `backupDir`, newest first. */
+async function backupsIn(backupDir: string): Promise<string[]> {
+  const names = await readdir(backupDir).catch(() => []);
+  return names.filter((name) => STAMP.test(name)).sort().reverse();
+}
+
+/** When the newest finished backup in `backupDir` was taken, in epoch ms, or null when there is none. */
+export async function newestBackupAt(backupDir: string): Promise<number | null> {
+  const [newest] = await backupsIn(backupDir);
+  const parts = newest === undefined ? null : STAMP.exec(newest);
+  if (!parts) return null;
+  const [, y, mo, d, h, mi, s, ms] = parts.map(Number) as number[];
+  return Date.UTC(y ?? 0, (mo ?? 1) - 1, d, h, mi, s, ms);
+}
+
+/** Refuses a backup folder that cannot be created or written, before anything that costs downtime. */
+export async function checkBackupDir(backupDir: string): Promise<void> {
+  await mkdir(backupDir, { recursive: true, mode: 0o700 });
+  await access(backupDir, constants.W_OK);
+}
+
+/**
+ * Backs up Relay's `home` into a new `<backupDir>/<UTC stamp>/` and keeps the newest `keep` backups. Every database is
+ * snapshotted before any blob is copied, so every blob a snapshot names was already on disk. Blobs are content-addressed
+ * and never change, so one already in the previous backup is hard-linked rather than copied: a backup costs what was
+ * added since. A backup that fails part-way leaves only a `.partial-` folder, which is removed.
+ */
+export async function backupRelay(home: string, backupDir: string, keep: number, at: Date = new Date()): Promise<BackupResult> {
+  const stamp = stampOf(at);
+  const partial = join(backupDir, `.partial-${stamp}`);
+  const done = join(backupDir, stamp);
+  const [previous] = await backupsIn(backupDir);
+  await mkdir(partial, { recursive: true, mode: 0o700 });
+  try {
+    const ids = await projectIds(home);
+    for (const id of ids) await mkdir(join(partial, PROJECTS, id), { recursive: true, mode: 0o700 });
+    const databases = await databasesIn(home);
+    await onWorker(databases.map((db) => ({ op: 'snapshot', source: join(home, db), target: join(partial, db) })));
+    for (const id of ids) {
+      const from = join(home, PROJECTS, id);
+      const to = join(partial, PROJECTS, id);
+      if (await isDir(join(from, BLOBS))) await copyBlobs(join(from, BLOBS), join(to, BLOBS), previous && join(backupDir, previous, PROJECTS, id, BLOBS));
+      if (await isDir(join(from, RECORDS))) await cp(join(from, RECORDS), join(to, RECORDS), { recursive: true });
+    }
+    await rename(partial, done);
+    await prune(backupDir, keep);
+    return { path: done, projects: ids.length };
+  } catch (error) {
+    await rm(partial, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/** Copies a blobs folder, hard-linking each blob the previous backup already holds under the same name. */
+async function copyBlobs(from: string, to: string, previous: string | undefined): Promise<void> {
+  const made = new Set<string>();
+  for (const entry of await readdir(from, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const rel = relative(from, join(entry.parentPath, entry.name));
+    const target = join(to, rel);
+    if (!made.has(dirname(target))) {
+      await mkdir(dirname(target), { recursive: true, mode: 0o700 });
+      made.add(dirname(target));
+    }
+    if (previous === undefined || !(await linked(join(previous, rel), target))) await copyFile(join(from, rel), target);
+  }
+}
+
+async function linked(existing: string, target: string): Promise<boolean> {
+  try {
+    await link(existing, target);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+/** Keeps the newest `keep` finished backups, and drops any partial one a crash left behind. */
+async function prune(backupDir: string, keep: number): Promise<void> {
+  for (const old of (await backupsIn(backupDir)).slice(keep)) await rm(join(backupDir, old), { recursive: true, force: true });
+  for (const name of (await readdir(backupDir)).filter((name) => name.startsWith('.partial-'))) {
+    await rm(join(backupDir, name), { recursive: true, force: true });
+  }
+}
+
+/**
+ * Puts a backup's databases back over Relay's `home` after a failed update, dropping each live `-wal`/`-shm` first so
+ * SQLite never replays a newer log onto the older file. Blobs are content-addressed and only ever added, so the live
+ * ones are kept.
+ */
+export async function restoreDatabases(backup: string, home: string): Promise<number> {
+  const files = await databasesIn(backup);
+  for (const file of files) {
+    const live = join(home, file);
+    await rm(`${live}-wal`, { force: true });
+    await rm(`${live}-shm`, { force: true });
+    await copyFile(join(backup, file), live);
+  }
+  return files.length;
+}
+
+/** The drill: restores `backup` into a fresh scratch folder, checks every database there, and removes the scratch. */
+export async function drillBackup(backup: string, scratchRoot: string = tmpdir()): Promise<DrillResult> {
+  const scratch = await mkdtemp(join(scratchRoot, 'relay-drill-'));
+  try {
+    const target = join(scratch, 'restored');
+    await cp(backup, target, { recursive: true });
+    const dbs = await databasesIn(target);
+    const problems = await onWorker(dbs.map((db) => ({ op: 'check', path: join(target, db) })));
+    const faults = dbs.flatMap((db, at) => (problems[at] ? [{ db, problem: problems[at] }] : []));
+    return { backup, databases: dbs.length, faults };
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}

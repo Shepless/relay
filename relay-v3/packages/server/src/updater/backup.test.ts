@@ -1,0 +1,46 @@
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { expect, test } from 'vitest';
+import { backupRelay, drillBackup } from './backup';
+import { relayHome, scratch } from './fixture';
+
+test('a backup holds global.db and each project database, blobs and records, and its drill restores and checks clean', async () => {
+  const home = relayHome();
+  // a write still in the WAL must be in the backup too
+  const live = new DatabaseSync(join(home, 'projects', 'p-a', 'project.db'));
+  live.exec('INSERT INTO parent (id) VALUES (2)');
+  const backupDir = scratch();
+
+  const backup = await backupRelay(home, backupDir, 10, new Date('2026-12-07T10:00:00.000Z'));
+  live.close();
+
+  expect(backup).toEqual({ path: join(backupDir, '20261207-100000-000'), projects: 2 });
+  expect(readdirSync(backupDir)).toEqual(['20261207-100000-000']);
+  expect(readFileSync(join(backup.path, 'projects', 'p-b', 'blobs', 'ab', 'abcdef'), 'utf8')).toBe('blob of p-b');
+  expect(readFileSync(join(backup.path, 'projects', 'p-a', 'records', 'roadmap.md'), 'utf8')).toBe('# p-a');
+  expect(existsSync(join(backup.path, 'projects', 'p-a', 'uploads'))).toBe(false);
+  const copy = new DatabaseSync(join(backup.path, 'projects', 'p-a', 'project.db'), { readOnly: true });
+  expect(copy.prepare('SELECT count(*) AS n FROM parent').get()).toEqual({ n: 2 });
+  copy.close();
+
+  expect(await drillBackup(backup.path, scratch())).toEqual({ backup: backup.path, databases: 3, faults: [] });
+
+  // the next backup costs what was added: a blob already backed up is the same file, a new one is copied
+  writeFileSync(join(home, 'projects', 'p-a', 'blobs', 'ab', 'abc999'), 'new blob');
+  const next = await backupRelay(home, backupDir, 10, new Date('2026-12-08T10:00:00.000Z'));
+  const blob = (dir: string, name: string) => statSync(join(dir, 'projects', 'p-a', 'blobs', 'ab', name));
+  expect(blob(next.path, 'abcdef').ino).toBe(blob(backup.path, 'abcdef').ino);
+  expect(readFileSync(join(next.path, 'projects', 'p-a', 'blobs', 'ab', 'abc999'), 'utf8')).toBe('new blob');
+});
+
+test("the drill reports a backed-up database whose foreign keys do not hold", async () => {
+  const home = relayHome();
+  const db = new DatabaseSync(join(home, 'projects', 'p-b', 'project.db'));
+  db.exec('PRAGMA foreign_keys = OFF; INSERT INTO child (id, parent_id) VALUES (9, 404)');
+  db.close();
+
+  const backup = await backupRelay(home, scratch(), 10);
+
+  expect((await drillBackup(backup.path, scratch())).faults).toEqual([{ db: join('projects', 'p-b', 'project.db'), problem: 'foreign_key_check: 1 rows' }]);
+});

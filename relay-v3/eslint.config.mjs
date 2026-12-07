@@ -81,5 +81,17 @@ export default defineConfig(
     ignores: TESTS,
     rules: { 'import-x/no-nodejs-modules': 'error' },
   },
+  {
+    // relay-updater holds the Docker socket and runs where Relay's own code may be broken: it imports Node's built-ins
+    // and its own files only, so nothing outside this folder (no package, no other part of the server) is ever bundled in.
+    files: ['packages/server/src/updater/**/*.ts'],
+    ignores: TESTS,
+    rules: {
+      'no-restricted-imports': ['error', {
+        // anything not node:* or ./, and any `..` segment, so `./../x` cannot climb out of the folder
+        patterns: [{ regex: '^(?!node:|\\./)|(^|/)\\.\\.(/|$)', message: 'relay-updater has zero dependencies: import node:* modules and ./ files only.' }],
+      }],
+    },
+  },
   ...screensRule(),
 );
