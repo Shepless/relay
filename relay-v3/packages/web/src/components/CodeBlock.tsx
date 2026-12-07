@@ -1,6 +1,7 @@
 import { Check, Copy } from 'lucide-react';
 import { memo, useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
+import { hasAnsi, stripAnsi, TerminalOutput } from './ansi';
 
 /**
  * One token class per match, in order: comments, strings, numbers, keywords. Deliberately small: it colours what most
@@ -72,7 +73,7 @@ function DiffLines({ text }: { readonly text: string }) {
  * Copies `text` to the clipboard and says so. The clipboard is missing outside a secure context (plain http on a host
  * other than localhost): Copy then says it failed. Shared by code blocks and quotes, so copying is written once.
  */
-function CopyButton({ text, label }: { readonly text: string; readonly label: string }) {
+export function CopyButton({ text, label }: { readonly text: string; readonly label: string }) {
   const [copied, setCopied] = useState<boolean | 'failed'>(false);
   const copy = () => {
     const clipboard = navigator.clipboard as Clipboard | undefined;
@@ -112,17 +113,24 @@ export function CopyFrame({ title, text, label, className, children }: { readonl
   );
 }
 
+/** Fence languages that hold a terminal's output rather than source: drawn as `TerminalOutput`, folded when long. */
+const TERMINAL_LANGS = new Set(['ansi', 'console', 'terminal', 'output', 'shell-session', 'log']);
+
 /**
  * A fenced code block: its language, syntax colours (or diff rows for `diff`/`patch`) and a Copy button that copies the
  * raw text. Memoised, so a reply streaming below it never redraws it.
  */
 export const CodeBlock = memo(function CodeBlock({ lang, text, className }: { readonly lang: string; readonly text: string; readonly className?: string }) {
   const diff = lang === 'diff' || lang === 'patch';
+  const terminal = TERMINAL_LANGS.has(lang) || hasAnsi(text);
+  const pre = 'overflow-x-auto py-2.5 font-mono text-xs leading-relaxed';
   return (
-    <CopyFrame title={<span className="font-mono">{lang || 'text'}</span>} text={text} label="Copy code" className={className}>
-      <pre className={cn('overflow-x-auto py-2.5 font-mono text-xs leading-relaxed', !diff && 'px-3')}>
-        {diff ? <DiffLines text={text} /> : <code>{highlight(text)}</code>}
-      </pre>
+    <CopyFrame title={<span className="font-mono">{lang || 'text'}</span>} text={terminal ? stripAnsi(text) : text} label="Copy code" className={className}>
+      {terminal ? (
+        <TerminalOutput text={text} className={cn(pre, 'px-3')} />
+      ) : (
+        <pre className={cn(pre, !diff && 'px-3')}>{diff ? <DiffLines text={text} /> : <code>{highlight(text)}</code>}</pre>
+      )}
     </CopyFrame>
   );
 });

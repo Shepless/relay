@@ -178,6 +178,7 @@ function useChatActions(socket: RelaySocket, projectId: string, sessionId: Sessi
     return {
       upload,
       fileUrl: (path) => `/api/file/${encodeURIComponent(projectId)}/${path.split('/').filter(Boolean).map(encodeURIComponent).join('/')}`,
+      filesExist: async (paths) => (await socket.call('chat.files', { op: 'exists', paths: [...paths] }, projectId)).files.map((file) => file.path),
       answer: (answers) => socket.call('chat.send', { kind: 'answer', sessionId: open(), answers: { ...answers } }, projectId),
       loadSlicePlan: async (sliceId) => (await socket.call('roadmap.item', { target: 'slice', sliceId }, projectId)).plan,
       release: (milestoneId) => socket.call('release.decide', { milestoneId, decision: 'go' }, projectId),

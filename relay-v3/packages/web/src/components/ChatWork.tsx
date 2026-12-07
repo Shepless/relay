@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
+import { TerminalOutput } from './ansi';
 import { activityOf, toolSummary, workSummary, type ActivityItem, type WorkItem } from './chat-exchanges';
 
 /** Each ACP tool kind's icon; a kind not listed is a wrench. */
@@ -85,7 +86,7 @@ export function ToolDetailRow({ name, summary, detail }: { readonly name: string
         </>
       }
     >
-      <pre className={DETAIL}>{detail}</pre>
+      <TerminalOutput text={detail} className={DETAIL} />
     </Expandable>
   );
 }
@@ -141,7 +142,7 @@ function WorkRow({ item }: { readonly item: WorkItem }) {
         </>
       }
     >
-      <pre className={DETAIL}>{item.title}</pre>
+      <TerminalOutput text={item.title} className={DETAIL} />
     </Expandable>
   );
 }
@@ -171,7 +172,7 @@ export function ActivityDivider({ item }: { readonly item: ActivityItem }) {
         )}
         <span className="h-px flex-1 bg-border" />
       </div>
-      {open && details !== null && <pre className={cn(DETAIL, 'mx-auto w-full max-w-2xl')}>{details}</pre>}
+      {open && details !== null && <TerminalOutput text={details} className={cn(DETAIL, 'mx-auto w-full max-w-2xl')} />}
     </div>
   );
 }

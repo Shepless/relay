@@ -48,7 +48,7 @@ function splitTarget(shown: string): { readonly path: string; readonly line: num
 type MetaState = { readonly status: 'loading' } | { readonly status: 'ready'; readonly meta: FileMeta } | { readonly status: 'failed'; readonly error: string };
 
 /** The file's type and size, by one `HEAD` (no bytes read), asked again only when the file changes. */
-function useFileMeta(url: string): MetaState {
+export function useFileMeta(url: string): MetaState {
   const [state, setState] = useState<MetaState>({ status: 'loading' });
   useEffect(() => {
     const abort = new AbortController();

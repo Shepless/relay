@@ -1,15 +1,17 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
 import { ArrowDown, Loader2, Paperclip, Sparkles } from 'lucide-react';
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '../ui/button';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
 import { ApprovalCard, type WizardQuestion } from './ApprovalCard';
 import type { Upload } from './attachments';
 import { groupExchanges, type ActivityItem, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem } from './chat-exchanges';
 import type { ChatCard, ModelRoute } from './chat-text';
-import { ChatMarkdown } from './ChatMarkdown';
+import { ChatMarkdown, replyFilePaths, type FileLinks } from './ChatMarkdown';
 import { ActivityDivider, WorkGroup } from './ChatWork';
-import { FileCard } from './FileCard';
+import { CopyButton } from './CodeBlock';
+import { FileCard, useFileMeta } from './FileCard';
+import { FileViewerModal } from './FileViewerModal';
 import { HandoffCard, ReleaseCard, ReplanCard } from './InlineCard';
 import { SliceCard } from './SliceCard';
 
@@ -22,6 +24,8 @@ export interface ChatActions {
   readonly upload: Upload;
   /** The file route's URL for a project file, by its path from the project's root. */
   readonly fileUrl: (path: string) => string;
+  /** Which of `paths` (from the project's root) exist: one batched `chat.files { op: 'exists' }` call. */
+  readonly filesExist: (paths: readonly string[]) => Promise<readonly string[]>;
 }
 
 interface ChatFeedProps {
@@ -46,6 +50,15 @@ interface FeedContext {
   readonly resolved: Resolved;
   readonly onResolve: (key: string, choice: string) => void;
   readonly actions: ChatActions;
+  readonly files: FileLinks;
+  /** Asks once which of `paths` exist, skipping any already asked: the answer lands in `files.existing`. */
+  readonly checkFiles: (paths: readonly string[]) => void;
+}
+
+/** A project file a reply's reference opened, at its line. */
+interface OpenedFile {
+  readonly path: string;
+  readonly line: number | null;
 }
 
 /**
@@ -58,7 +71,13 @@ export function ChatFeed({ items, running, openNeeds, actions }: ChatFeedProps) 
   const grouped = useRef<readonly Exchange[]>([]);
   const exchanges = useMemo(() => (grouped.current = groupExchanges(items, grouped.current)), [items]);
   const newestAnswer = useMemo(() => items.findLast((item) => item.kind === 'assistant_message')?.id, [items]);
-  const context = useMemo<FeedContext>(() => ({ newestAnswer, openNeeds, resolved, onResolve, actions }), [newestAnswer, openNeeds, resolved, onResolve, actions]);
+  const [opened, setOpened] = useState<OpenedFile | null>(null);
+  const { existing, checkFiles } = useFileChecks(actions.filesExist);
+  const files = useMemo<FileLinks>(() => ({ existing, openFile: (path, line) => setOpened({ path, line }) }), [existing]);
+  const context = useMemo<FeedContext>(
+    () => ({ newestAnswer, openNeeds, resolved, onResolve, actions, files, checkFiles }),
+    [newestAnswer, openNeeds, resolved, onResolve, actions, files, checkFiles],
+  );
   const lastKey = exchanges.at(-1)?.key;
   const list = useRef<VirtualListHandle>(null);
   // The items as they were when the reader scrolled up (null at the end): any newer items are unread.
@@ -81,8 +100,49 @@ export function ChatFeed({ items, running, openNeeds, actions }: ChatFeedProps) 
         )}
       />
       {leftAt !== null && <ScrollToLatest unread={leftAt !== items} onClick={() => list.current?.scrollToEnd()} />}
+      {opened !== null && <OpenedFileViewer key={`${opened.path}:${opened.line ?? ''}`} file={opened} fileUrl={actions.fileUrl} onClose={() => setOpened(null)} />}
     </div>
   );
+}
+
+/**
+ * Which paths named in the feed's replies exist, kept for the feed's life: each path is asked about once (a failed
+ * call forgets its paths, to be asked again), so an exchange scrolled out of view and back asks nothing.
+ */
+function useFileChecks(filesExist: ChatActions['filesExist']) {
+  const [existing, setExisting] = useState<ReadonlySet<string>>(() => new Set());
+  const asked = useRef(new Set<string>());
+  const checkFiles = useCallback(
+    (paths: readonly string[]) => {
+      const fresh = paths.filter((path) => !asked.current.has(path));
+      if (fresh.length === 0) return;
+      for (const path of fresh) asked.current.add(path);
+      filesExist(fresh).then(
+        (found) => found.length > 0 && setExisting((known) => new Set([...known, ...found])),
+        () => fresh.forEach((path) => asked.current.delete(path)),
+      );
+    },
+    [filesExist],
+  );
+  return { existing, checkFiles };
+}
+
+/** The viewer for a file a reply referenced: its type read by one `HEAD`, then shown at its line; a failure is said. */
+function OpenedFileViewer({ file, fileUrl, onClose }: { readonly file: OpenedFile; readonly fileUrl: (path: string) => string; readonly onClose: () => void }) {
+  const url = fileUrl(file.path);
+  const state = useFileMeta(url);
+  if (state.status === 'failed') {
+    return (
+      <p role="alert" className="mx-auto w-full max-w-3xl px-4 pb-2 text-xs text-destructive md:px-6">
+        {file.path}: {state.error}{' '}
+        <button type="button" onClick={onClose} className="underline underline-offset-4">
+          Dismiss
+        </button>
+      </p>
+    );
+  }
+  if (state.status === 'loading') return null;
+  return <FileViewerModal open onOpenChange={(open) => !open && onClose()} path={file.path} url={url} meta={state.meta} line={file.line} />;
 }
 
 /** A round down-arrow centred at the foot of the feed, just above the composer; a dot marks what arrived while scrolled up. */
@@ -97,6 +157,10 @@ function ScrollToLatest({ unread, onClick }: { readonly unread: boolean; readonl
 
 const ExchangeView = memo(function ExchangeView({ exchange, live, context }: { readonly exchange: Exchange; readonly live: boolean; readonly context: FeedContext }) {
   const replied = exchange.entries.length > 0 || live;
+  // Once a reply is finished, the paths its answers name are checked in one batched call (none while its text changes)
+  const paths = useMemo(() => (live ? [] : replyFilePaths(exchange.entries.flatMap((entry) => (entry.type === 'answer' ? [entry.item.text] : [])))), [live, exchange.entries]);
+  const { checkFiles } = context;
+  useEffect(() => checkFiles(paths), [checkFiles, paths]);
   return (
     <article className="flex flex-col gap-4">
       {exchange.prompt !== null && <Prompt text={exchange.prompt.text} attachments={exchange.prompt.attachments} />}
@@ -112,11 +176,23 @@ const ExchangeView = memo(function ExchangeView({ exchange, live, context }: { r
           {exchange.entries.map((entry, index) => (
             <Entry key={`${entry.type}:${entry.key}`} entry={entry} live={live && index === exchange.entries.length - 1} context={context} />
           ))}
+          {!live && <CopyReply entries={exchange.entries} />}
         </div>
       )}
     </article>
   );
 });
+
+/** Copy under a finished reply: the Markdown of its answers exactly as Lead wrote them, one after another. */
+function CopyReply({ entries }: { readonly entries: readonly ExchangeEntry[] }) {
+  const markdown = entries.flatMap((entry) => (entry.type === 'answer' ? [entry.item.text] : [])).join('\n\n');
+  if (markdown === '') return null;
+  return (
+    <div className="flex text-xs text-muted-foreground">
+      <CopyButton text={markdown} label="Copy reply" />
+    </div>
+  );
+}
 
 /** The owner's message: right-aligned, with the files it carried. */
 function Prompt({ text, attachments }: { readonly text: string; readonly attachments: readonly string[] }) {
@@ -150,6 +226,7 @@ function Entry({ entry, live, context }: { readonly entry: ExchangeEntry; readon
         <ChatMarkdown
           text={entry.item.text}
           streaming={live}
+          files={context.files}
           renderCard={(card, index) => <InlineChatCard card={card} newest={entry.item.id === context.newestAnswer} resolveKey={`${entry.item.id}:${index}`} context={context} />}
         />
       );

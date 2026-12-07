@@ -16,36 +16,97 @@ interface ChatMarkdownProps {
   readonly streaming: boolean;
   /** Draws an inline card; `index` is its block's place in the text, stable as the text grows. */
   readonly renderCard: (card: ChatCard, index: number) => ReactNode;
+  /** The project's files, for inline code naming one to open it; without it, inline code is only code. */
+  readonly files?: FileLinks;
+}
+
+/** How a reply reaches the project's files: the paths known to exist (checked by the feed), and opening one at a line. */
+export interface FileLinks {
+  readonly existing: ReadonlySet<string>;
+  readonly openFile: (path: string, line: number | null) => void;
 }
 
 /**
  * Lead's answer as Markdown: prose, code blocks, live HTML previews, thinking and tool fences, and inline cards. Each
  * block is memoised on its own text, so as a reply streams in only its last block is redrawn.
  */
-export function ChatMarkdown({ text, streaming, renderCard }: ChatMarkdownProps) {
+export function ChatMarkdown({ text, streaming, renderCard, files }: ChatMarkdownProps) {
   const blocks = useMemo(() => parseTurn(text), [text]);
   return (
-    <div className="flex min-w-0 flex-col gap-3 text-sm leading-relaxed break-words">
-      {blocks.map((block, index) => {
-        switch (block.kind) {
-          case 'text':
-            return <Prose key={index} text={block.text} />;
-          case 'code':
-            return <CodeBlock key={index} lang={block.lang} text={block.text} />;
-          case 'html':
-            return <InlineHtmlPreview key={index} html={block.text} />;
-          case 'mermaid':
-            return <MermaidBlock key={index} text={block.text} />;
-          case 'thinking':
-            return <ThinkingRow key={index} text={block.text} />;
-          case 'tool':
-            return <ToolDetailRow key={index} name={block.name} summary={block.summary} detail={block.detail} />;
-          case 'card':
-            return <div key={index}>{renderCard(block.card, index)}</div>;
-        }
-      })}
-      {streaming && <span aria-label="Writing" className="-mt-2 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-primary/70" />}
-    </div>
+    <FileRefs.Provider value={files ?? null}>
+      <div className="flex min-w-0 flex-col gap-3 text-sm leading-relaxed break-words">
+        {blocks.map((block, index) => {
+          switch (block.kind) {
+            case 'text':
+              return <Prose key={index} text={block.text} />;
+            case 'code':
+              return <CodeBlock key={index} lang={block.lang} text={block.text} />;
+            case 'html':
+              return <InlineHtmlPreview key={index} html={block.text} />;
+            case 'mermaid':
+              return <MermaidBlock key={index} text={block.text} />;
+            case 'thinking':
+              return <ThinkingRow key={index} text={block.text} />;
+            case 'tool':
+              return <ToolDetailRow key={index} name={block.name} summary={block.summary} detail={block.detail} />;
+            case 'card':
+              return <div key={index}>{renderCard(block.card, index)}</div>;
+          }
+        })}
+        {streaming && <span aria-label="Writing" className="-mt-2 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-primary/70" />}
+      </div>
+    </FileRefs.Provider>
+  );
+}
+
+/**
+ * Inline code naming a project file: a path from the root, optionally `:line`. Segments may start with a dot
+ * (`.github/…`, `.gitignore`) but are never `.` or `..`. Only a name that looks like a file is a reference (one with an
+ * extension, a well-known extensionless file, or any with a `:line`), so a folder such as `src/components` never is.
+ */
+const FILE_REF = /^(?:\.\/)?((?:(?!\.\.?(?:\/|:|$))[\w.@+-]+\/)*(?!\.\.?(?::|$))[\w.@+-]+)(?::(\d+))?$/;
+const FILE_NAME = /[^.]\.[A-Za-z0-9]+$|^(?:Dockerfile|Makefile|LICENSE|README|Procfile|Gemfile|Jenkinsfile|CODEOWNERS|\.(?:gitignore|gitattributes|dockerignore|npmrc|nvmrc|editorconfig|prettierrc|eslintrc|env))$/;
+
+function fileRef(code: string): { readonly path: string; readonly line: number | null } | null {
+  const match = FILE_REF.exec(code.trim());
+  const path = match?.[1];
+  const line = match?.[2];
+  if (path === undefined || (line === undefined && !FILE_NAME.test(path.split('/').at(-1) ?? ''))) return null;
+  return { path, line: line === undefined ? null : Number(line) };
+}
+
+/**
+ * Every distinct path a reply's answers name in their prose's inline code (never inside a fenced block), sorted, so
+ * the same reply always asks the same one question.
+ */
+export function replyFilePaths(texts: readonly string[]): string[] {
+  const paths = new Set<string>();
+  for (const text of texts) {
+    for (const block of parseTurn(text)) {
+      if (block.kind !== 'text') continue;
+      for (const match of block.text.matchAll(/`([^`\n]+)`/g)) {
+        const ref = fileRef(match[1] ?? '');
+        if (ref !== null) paths.add(ref.path);
+      }
+    }
+  }
+  return [...paths].sort();
+}
+
+/** The files the feed knows exist, read by inline `code`; null where a reply has no way to reach the project's files. */
+const FileRefs = createContext<FileLinks | null>(null);
+
+const INLINE_CODE = 'rounded bg-muted px-1.5 py-0.5 font-mono text-[0.85em]';
+
+/** Inline code; one naming a file the reply's check found is a link that opens it in the viewer, at its line. */
+function InlineCode({ children }: { readonly children?: ReactNode }) {
+  const refs = useContext(FileRefs);
+  const ref = refs !== null && typeof children === 'string' ? fileRef(children) : null;
+  if (refs === null || ref === null || !refs.existing.has(ref.path)) return <code className={INLINE_CODE}>{children}</code>;
+  return (
+    <button type="button" title={`Open ${ref.path}`} onClick={() => refs.openFile(ref.path, ref.line)} className={`${INLINE_CODE} inline text-left break-all text-primary underline-offset-4 hover:underline`}>
+      {children}
+    </button>
   );
 }
 
@@ -183,7 +244,7 @@ const COMPONENTS: Components = {
   del: ({ children }) => <del className="text-muted-foreground">{children}</del>,
   a: ({ href, children }) => (href !== undefined && SAFE_LINK.test(href) ? <ProseLink href={href}>{children}</ProseLink> : <span>{children}</span>),
   img: ({ src, alt }) => <ProseImage src={typeof src === 'string' ? src : undefined} alt={alt} />,
-  code: ({ children }) => <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[0.85em]">{children}</code>,
+  code: InlineCode,
   pre: ProseCode,
   details: ({ open, children }) => (
     <details open={open} className="rounded-md border border-border/60 px-3 py-1.5 [&[open]>summary]:mb-1.5">
