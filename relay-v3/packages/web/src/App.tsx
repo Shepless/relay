@@ -6,6 +6,7 @@ import { useRoute, type RouteId } from './layouts/nav';
 import { SlideOverProvider } from './layouts/slide-over';
 import { RoutePlaceholder } from './components/RoutePlaceholder';
 import { LeadChat } from './screens/LeadChat';
+import { Preview } from './screens/Preview';
 import { ThemeSandbox } from './screens/ThemeSandbox';
 import { TransportProvider } from './transport/react';
 import type { RelaySocket } from './transport/ws';
@@ -38,6 +39,7 @@ export function App({ socket, themePreference }: AppProps) {
 
 function Page({ route, projectId, themePreference }: { readonly route: RouteId; readonly projectId: string | null; readonly themePreference: ThemePreference }) {
   if (route === 'lead' || (route === 'home' && projectId !== null)) return <LeadChat projectId={projectId} />;
+  if (route === 'preview') return <Preview projectId={projectId} />;
   if (route === 'home' || route === 'system-settings') return <ThemeSandbox themePreference={themePreference} />;
   return <RoutePlaceholder route={route} />;
 }

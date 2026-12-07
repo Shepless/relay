@@ -1,20 +1,9 @@
 import { EFFORTS, RUNNERS, type RunnerKind, type SessionId } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useView } from '../transport/react';
+import { useLastReady, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import type { ChatTurn } from './ChatFeed';
 import { cacheCueFor, type LeadRoute, type Provider } from './ModelPicker';
-
-/**
- * A view's last value read: a dropped connection marks every view `error`, then `loading` until its first patch, and
- * what the screen shows must not blank out meanwhile. Null until the view has been read once.
- */
-function useLastReady<V>(entry: { readonly status: string; readonly value?: V }): V | null {
-  const [last, setLast] = useState<V | null>(null);
-  const now = entry.status === 'ready' ? (entry.value ?? null) : null;
-  if (now !== null && now !== last) setLast(now);
-  return now ?? last;
-}
 
 /**
  * Adds a delta's turns to those shown: a new turn goes on the end, one already shown (revised while it streams) is

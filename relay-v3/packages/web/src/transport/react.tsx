@@ -39,3 +39,14 @@ export function useView<R extends ViewRef>(ref: R): TypedViewEntry<R['name']> {
   const select = useCallback((views: ViewState) => (subId === null ? LOADING : (views[subId] ?? LOADING)), [subId]);
   return useStore(socket.views, select) as TypedViewEntry<R['name']>;
 }
+
+/**
+ * A view's last value read: a dropped connection marks every view `error`, then `loading` until its first patch, and
+ * what the screen shows must not blank out meanwhile. Null until the view has been read once.
+ */
+export function useLastReady<V>(entry: { readonly status: string; readonly value?: V }): V | null {
+  const [last, setLast] = useState<V | null>(null);
+  const now = entry.status === 'ready' ? (entry.value ?? null) : null;
+  if (now !== null && now !== last) setLast(now);
+  return now ?? last;
+}
