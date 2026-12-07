@@ -27,6 +27,47 @@ function highlight(text: string): ReactNode[] {
   return parts;
 }
 
+/** How each diff row looks, keyed by its kind: GitHub's added, removed, hunk, file-header and context rows. */
+const DIFF_ROW = {
+  added: { row: 'bg-success/10', marker: 'text-success', glyph: '+' },
+  removed: { row: 'bg-destructive/10', marker: 'text-destructive', glyph: '\u2212' },
+  hunk: { row: 'bg-info/10 text-info', marker: '', glyph: '' },
+  file: { row: 'font-bold text-muted-foreground', marker: '', glyph: '' },
+  context: { row: '', marker: '', glyph: '' },
+} as const;
+type DiffRowKind = keyof typeof DIFF_ROW;
+
+function diffRowKind(line: string): DiffRowKind {
+  if (/^(?:\+\+\+|---)(?:\s|$)/.test(line)) return 'file';
+  if (line.startsWith('@@')) return 'hunk';
+  if (line.startsWith('+')) return 'added';
+  if (line.startsWith('-')) return 'removed';
+  return 'context';
+}
+
+/**
+ * A patch drawn row by row, never through `highlight`: a quoted string on a removed line must stay red, not turn green.
+ * Rows are full-width blocks inside one `min-w-full w-max` column, so their tint spans the block while it scrolls sideways.
+ */
+function DiffLines({ text }: { readonly text: string }) {
+  const lines = text.replace(/\r?\n$/, '').split(/\r?\n/);
+  return (
+    <code className="inline-block min-w-full">
+      {lines.map((line, index) => {
+        const kind = diffRowKind(line);
+        const look = DIFF_ROW[kind];
+        const body = look.glyph === '' ? line : line.slice(1);
+        return (
+          <span key={index} data-diff={kind} className={cn('block px-3', look.row)}>
+            {look.glyph !== '' && <span className={cn('inline-block w-[1ch] select-none', look.marker)}>{look.glyph}</span>}
+            {body === '' && look.glyph === '' ? ' ' : body}
+          </span>
+        );
+      })}
+    </code>
+  );
+}
+
 /**
  * Copies `text` to the clipboard and says so. The clipboard is missing outside a secure context (plain http on a host
  * other than localhost): Copy then says it failed. Shared by code blocks and quotes, so copying is written once.
@@ -71,12 +112,16 @@ export function CopyFrame({ title, text, label, className, children }: { readonl
   );
 }
 
-/** A fenced code block: its language, syntax colours and a Copy button. Memoised, so a reply streaming below it never redraws it. */
+/**
+ * A fenced code block: its language, syntax colours (or diff rows for `diff`/`patch`) and a Copy button that copies the
+ * raw text. Memoised, so a reply streaming below it never redraws it.
+ */
 export const CodeBlock = memo(function CodeBlock({ lang, text, className }: { readonly lang: string; readonly text: string; readonly className?: string }) {
+  const diff = lang === 'diff' || lang === 'patch';
   return (
     <CopyFrame title={<span className="font-mono">{lang || 'text'}</span>} text={text} label="Copy code" className={className}>
-      <pre className="overflow-x-auto px-3 py-2.5 font-mono text-xs leading-relaxed">
-        <code>{highlight(text)}</code>
+      <pre className={cn('overflow-x-auto py-2.5 font-mono text-xs leading-relaxed', !diff && 'px-3')}>
+        {diff ? <DiffLines text={text} /> : <code>{highlight(text)}</code>}
       </pre>
     </CopyFrame>
   );
