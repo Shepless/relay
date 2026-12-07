@@ -1,0 +1,363 @@
+import { SchemaError, serverToEngine, type EngineToServer, type RpcHandlerMap, type ServerToEngine, type ViewPatch } from '@relay-v3/contract';
+import type { Peer } from './socket';
+import { isSystemView, type SystemViewName } from './system-views';
+
+/** What a browser may send on `/ws`: the subset of the engine-bound union that a client starts. */
+type ClientMessage = Extract<ServerToEngine, { type: 'rpc.call' | 'view.sub' | 'view.unsub' | 'stream.sub' | 'stream.unsub' }>;
+type RpcCall = Extract<ClientMessage, { type: 'rpc.call' }>['call'];
+type RpcError = Extract<EngineToServer, { type: 'rpc.error' }>['error'];
+/** What the engine answers that belongs to a socket. */
+type EngineReply = Extract<EngineToServer, { type: 'rpc.answer' | 'rpc.error' | 'view.patch' | 'stream.delta' }>;
+
+const CLIENT_TYPES = new Set<string>(['rpc.call', 'view.sub', 'view.unsub', 'stream.sub', 'stream.unsub']);
+
+interface MultiplexerOptions {
+  /** The procedures the server answers itself (the `global.*` control plane). */
+  readonly global: Partial<RpcHandlerMap>;
+  /** The supervisor: a project is held (its engine awake) while a call or subscription needs it. */
+  readonly engines: { hold(projectId: string): Promise<() => void>; send(projectId: string, message: ServerToEngine): void };
+  /** Reads a server-served view's whole value. */
+  readonly readView: (name: SystemViewName) => ViewPatch['view'];
+}
+
+interface Connection {
+  readonly id: number;
+  readonly peer: Peer;
+  /** Its subscriptions by the client's own `subId`. */
+  readonly subs: Map<string, Subscription>;
+  /** Its calls an engine has not answered yet, by engine call id. */
+  readonly calls: Set<number>;
+  open: boolean;
+}
+
+type Subscription =
+  | { readonly kind: 'system'; readonly view: SystemViewName; readonly route: Route }
+  | { readonly kind: 'view' | 'stream'; readonly projectId: string; readonly engineSubId: string; release?: () => void };
+
+/** Where a message for one subscription goes: the socket and the client's id for it. */
+interface Route {
+  readonly conn: Connection;
+  readonly subId: string;
+}
+
+interface Served {
+  readonly rev: number;
+  readonly json: string;
+  readonly value: ViewPatch['view'];
+}
+
+interface Pending {
+  readonly conn: Connection;
+  readonly callId: number;
+  readonly projectId: string;
+  readonly release: () => void;
+}
+
+/**
+ * The one `/ws` multiplexer. Each socket's calls go to the control plane or, held, to the project's engine; each
+ * subscription is kept per socket, and a `view.patch` or `stream.delta` reaches only the socket that subscribed to it.
+ * Engine-side ids are the server's own (a subscription counter, a call counter), so two tabs never collide, and a
+ * reused `subId` never receives what was still in flight for the subscription it replaced. What a project's engine
+ * owes its tabs is indexed by project, so when that engine stops, its calls and subscriptions are ended without
+ * looking at any other.
+ */
+export class Multiplexer {
+  private nextConnection = 1;
+  private nextCall = 1;
+  private nextSub = 1;
+  private readonly pending = new Map<number, Pending>();
+  /** Per project: its pending calls (engine call ids) and its live subscriptions (engine sub ids). */
+  private readonly owed = new Map<string, { calls: Set<number>; subs: Set<string> }>();
+  /** Engine-side subscription id → the socket and the client's id for it. */
+  private readonly routes = new Map<string, Route>();
+  /** The subscriptions to each served view, so a change is sent to its followers without looking at any other socket. */
+  private readonly followers = new Map<SystemViewName, Set<Route>>();
+  /** Each served view's last value sent and its revision, read once per change however many sockets follow it. */
+  private readonly served = new Map<SystemViewName, Served>();
+  private readonly dirty = new Set<SystemViewName>();
+
+  constructor(private readonly options: MultiplexerOptions) {}
+
+  /** Starts serving one socket; returns what the socket calls with each text message and when it closes. */
+  connect(peer: Peer): { message(text: string): void; closed(): void } {
+    const conn: Connection = { id: this.nextConnection++, peer, subs: new Map(), calls: new Set(), open: true };
+    return { message: (text) => this.receive(conn, text), closed: () => this.disconnect(conn) };
+  }
+
+  /** A committed `global.db` change to a served view: it is re-read once, after the current turn, and sent if it changed. */
+  changed(view: SystemViewName): void {
+    if (this.dirty.size === 0) queueMicrotask(() => this.flush());
+    this.dirty.add(view);
+  }
+
+  /** An engine's answer or update; false when it is not one the multiplexer delivers. */
+  fromEngine(projectId: string, message: EngineToServer): boolean {
+    if (message.type === 'rpc.answer' || message.type === 'rpc.error') this.answered(projectId, message);
+    else if (message.type === 'view.patch' || message.type === 'stream.delta') this.deliver(projectId, message);
+    else return false;
+    return true;
+  }
+
+  /**
+   * The project's engine stopped (it exited, crashed or was killed): every call it was given is answered with an
+   * error, every subscription it was serving is ended with `sub.error` (the tab subscribes again, waking a new one),
+   * and their holds are released. The `projects` view shows the engine's new state.
+   */
+  engineStopped(projectId: string): void {
+    this.changed('projects');
+    const owed = this.owed.get(projectId);
+    if (!owed) return;
+    this.owed.delete(projectId);
+    const error = { code: 'failed' as const, message: 'The project engine stopped' };
+    for (const engineCallId of owed.calls) {
+      const pending = this.settle(engineCallId);
+      pending?.release();
+      if (pending) this.send(pending.conn, { type: 'rpc.error', callId: pending.callId, error });
+    }
+    for (const engineSubId of owed.subs) {
+      const route = this.routes.get(engineSubId);
+      const sub = route?.conn.subs.get(route.subId);
+      if (!route || !sub || sub.kind === 'system') continue;
+      this.forget(route.conn, route.subId);
+      sub.release?.();
+      this.send(route.conn, { type: 'sub.error', subId: route.subId, error });
+    }
+  }
+
+  private receive(conn: Connection, text: string): void {
+    // a frame read in the same packet as the one that closed the socket starts nothing
+    if (!conn.open) return;
+    let message: ClientMessage;
+    let projectId: string | undefined;
+    try {
+      ({ message, projectId } = parseClient(text));
+    } catch (error) {
+      this.refuse(conn, text, error);
+      return;
+    }
+    if (message.type === 'rpc.call') void this.call(conn, message.callId, message.call, projectId);
+    else if (message.type === 'view.sub') this.subscribeView(conn, message);
+    else if (message.type === 'stream.sub') this.subscribeProject(conn, 'stream', message.subId, message.stream.projectId, message);
+    else this.unsubscribe(conn, message.subId);
+  }
+
+  private async call(conn: Connection, callId: number, call: RpcCall, projectId: string | undefined): Promise<void> {
+    const handler = this.options.global[call.name] as ((input: unknown) => Promise<unknown>) | undefined;
+    if (handler) {
+      try {
+        const output = await handler(call.input);
+        // the handler is the one `global` holds for `call.name`, so its output is that procedure's
+        this.send(conn, { type: 'rpc.answer', callId, answer: { name: call.name, output } } as EngineReply);
+      } catch (error) {
+        this.send(conn, { type: 'rpc.error', callId, error: errorOf(error) });
+      }
+      return;
+    }
+    if (projectId === undefined) {
+      this.send(conn, { type: 'rpc.error', callId, error: { code: 'notFound', message: `${call.name} is not served yet` } });
+      return;
+    }
+    let release: () => void;
+    try {
+      release = await this.options.engines.hold(projectId);
+    } catch (error) {
+      this.send(conn, { type: 'rpc.error', callId, error: errorOf(error) });
+      return;
+    }
+    // the tab closed while the engine woke: nobody is left to answer
+    if (!conn.open) return release();
+    const engineCallId = this.nextCall++;
+    this.pending.set(engineCallId, { conn, callId, projectId, release });
+    conn.calls.add(engineCallId);
+    this.owedBy(projectId).calls.add(engineCallId);
+    this.options.engines.send(projectId, { type: 'rpc.call', callId: engineCallId, call });
+  }
+
+  private answered(projectId: string, message: Extract<EngineReply, { type: 'rpc.answer' | 'rpc.error' }>): void {
+    if (this.pending.get(message.callId)?.projectId !== projectId) return;
+    const pending = this.settle(message.callId);
+    pending?.release();
+    if (pending) this.send(pending.conn, { ...message, callId: pending.callId });
+  }
+
+  /** Takes a call out of every index it is in; answers it, if it was still pending. */
+  private settle(engineCallId: number): Pending | undefined {
+    const pending = this.pending.get(engineCallId);
+    if (!pending) return undefined;
+    this.pending.delete(engineCallId);
+    pending.conn.calls.delete(engineCallId);
+    this.owed.get(pending.projectId)?.calls.delete(engineCallId);
+    return pending;
+  }
+
+  private subscribeView(conn: Connection, message: Extract<ClientMessage, { type: 'view.sub' }>): void {
+    const ref = message.view;
+    if (isSystemView(ref)) {
+      this.unsubscribe(conn, message.subId);
+      const route = { conn, subId: message.subId };
+      conn.subs.set(message.subId, { kind: 'system', view: ref.name, route });
+      this.followersOf(ref.name).add(route);
+      const current = this.current(ref.name);
+      this.send(conn, { type: 'view.patch', subId: message.subId, rev: current.rev, view: current.value });
+      return;
+    }
+    if (!('projectId' in ref)) {
+      this.send(conn, { type: 'sub.error', subId: message.subId, error: { code: 'notFound', message: `The ${ref.name} view is not served yet` } });
+      return;
+    }
+    this.subscribeProject(conn, 'view', message.subId, ref.projectId, message);
+  }
+
+  /** Holds the project and forwards the subscription under the server's own id; a reused `subId` replaces the old one. */
+  private subscribeProject(conn: Connection, kind: 'view' | 'stream', subId: string, projectId: string, message: Extract<ClientMessage, { type: 'view.sub' | 'stream.sub' }>): void {
+    this.unsubscribe(conn, subId);
+    const engineSubId = `s${this.nextSub++}`;
+    const sub: Subscription = { kind, projectId, engineSubId };
+    conn.subs.set(subId, sub);
+    this.routes.set(engineSubId, { conn, subId });
+    this.options.engines.hold(projectId).then(
+      (release) => {
+        // the socket unsubscribed or closed while the engine woke
+        if (conn.subs.get(subId) !== sub) return release();
+        sub.release = release;
+        this.owedBy(projectId).subs.add(engineSubId);
+        this.options.engines.send(projectId, { ...message, subId: engineSubId });
+      },
+      (error: unknown) => {
+        if (conn.subs.get(subId) !== sub) return;
+        this.forget(conn, subId);
+        this.send(conn, { type: 'sub.error', subId, error: errorOf(error) });
+      },
+    );
+  }
+
+  private unsubscribe(conn: Connection, subId: string): void {
+    const sub = conn.subs.get(subId);
+    if (!sub) return;
+    this.forget(conn, subId);
+    if (sub.kind === 'system' || !sub.release) return;
+    this.options.engines.send(sub.projectId, { type: sub.kind === 'view' ? 'view.unsub' : 'stream.unsub', subId: sub.engineSubId });
+    sub.release();
+  }
+
+  private forget(conn: Connection, subId: string): void {
+    const sub = conn.subs.get(subId);
+    conn.subs.delete(subId);
+    if (sub?.kind === 'system') this.unfollow(sub.view, sub.route);
+    else if (sub) {
+      this.routes.delete(sub.engineSubId);
+      this.owed.get(sub.projectId)?.subs.delete(sub.engineSubId);
+    }
+  }
+
+  /** Once nobody follows a served view, its cached value goes, so a later change reads nothing for it. */
+  private unfollow(view: SystemViewName, route: Route): void {
+    const routes = this.followers.get(view);
+    routes?.delete(route);
+    if (routes?.size) return;
+    this.followers.delete(view);
+    this.served.delete(view);
+  }
+
+  private owedBy(projectId: string): { calls: Set<number>; subs: Set<string> } {
+    let owed = this.owed.get(projectId);
+    if (!owed) this.owed.set(projectId, (owed = { calls: new Set(), subs: new Set() }));
+    return owed;
+  }
+
+  private deliver(projectId: string, message: Extract<EngineReply, { type: 'view.patch' | 'stream.delta' }>): void {
+    const route = this.routes.get(message.subId);
+    const sub = route?.conn.subs.get(route.subId);
+    if (!route || !sub || sub.kind === 'system' || sub.projectId !== projectId) return;
+    this.send(route.conn, { ...message, subId: route.subId });
+  }
+
+  private disconnect(conn: Connection): void {
+    conn.open = false;
+    for (const subId of [...conn.subs.keys()]) this.unsubscribe(conn, subId);
+    for (const engineCallId of conn.calls) this.settle(engineCallId)?.release();
+  }
+
+  private current(view: SystemViewName): Served {
+    let current = this.served.get(view);
+    if (!current) {
+      const value = this.options.readView(view);
+      current = { rev: 0, json: JSON.stringify(value), value };
+      this.served.set(view, current);
+    }
+    return current;
+  }
+
+  private flush(): void {
+    const views = [...this.dirty];
+    this.dirty.clear();
+    for (const view of views) {
+      const before = this.served.get(view);
+      if (!before) continue; // nobody has followed it yet: the next subscriber reads it fresh
+      const value = this.options.readView(view);
+      const json = JSON.stringify(value);
+      if (json === before.json) continue;
+      const rev = before.rev + 1;
+      this.served.set(view, { rev, json, value });
+      this.broadcastView(view, rev, value);
+    }
+  }
+
+  /** Sends a served view's new value to the sockets following it, and to no other. */
+  private broadcastView(view: SystemViewName, rev: number, value: ViewPatch['view']): void {
+    for (const route of this.followersOf(view)) this.send(route.conn, { type: 'view.patch', subId: route.subId, rev, view: value });
+  }
+
+  private followersOf(view: SystemViewName): Set<Route> {
+    let routes = this.followers.get(view);
+    if (!routes) this.followers.set(view, (routes = new Set()));
+    return routes;
+  }
+
+  private send(conn: Connection, message: ToClient): void {
+    if (conn.open) conn.peer.send(JSON.stringify(message));
+  }
+
+  /** A message that is not a valid client message: answered against its call or subscription when it names one. */
+  private refuse(conn: Connection, text: string, error: unknown): void {
+    const said = safeJson(text);
+    const invalid = { code: 'invalid' as const, message: error instanceof Error ? error.message : String(error) };
+    if (typeof said?.['callId'] === 'number') this.send(conn, { type: 'rpc.error', callId: said['callId'], error: invalid });
+    else if (typeof said?.['subId'] === 'string') this.send(conn, { type: 'sub.error', subId: said['subId'], error: invalid });
+    else conn.peer.close();
+  }
+}
+
+/** What the server sends a socket. `sub.error` says a subscription could not start; it is not yet in the contract. */
+type ToClient = EngineReply | { readonly type: 'sub.error'; readonly subId: string; readonly error: RpcError };
+
+function errorOf(error: unknown): RpcError {
+  if (error instanceof SchemaError) return { code: 'invalid', message: error.message };
+  return { code: 'failed', message: error instanceof Error ? error.message : String(error) };
+}
+
+/**
+ * A browser message, checked against the contract. A project procedure's input names no project (its engine is the
+ * project's own), so the browser's `rpc.call` names it beside the call: `{ type, callId, projectId?, call }`.
+ */
+function parseClient(text: string): { message: ClientMessage; projectId: string | undefined } {
+  const raw: unknown = JSON.parse(text);
+  let projectId: unknown;
+  let rest = raw;
+  if (typeof raw === 'object' && raw !== null && 'projectId' in raw && (raw as { type?: unknown }).type === 'rpc.call') {
+    ({ projectId, ...rest } = raw as { projectId: unknown });
+    if (typeof projectId !== 'string' || projectId === '') throw new Error('projectId must name a project');
+  }
+  const parsed = serverToEngine.parse(rest);
+  if (!CLIENT_TYPES.has(parsed.type)) throw new Error(`${parsed.type} is not a client message`);
+  return { message: parsed as ClientMessage, projectId: projectId as string | undefined };
+}
+
+function safeJson(text: string): Record<string, unknown> | undefined {
+  try {
+    const value: unknown = JSON.parse(text);
+    return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}

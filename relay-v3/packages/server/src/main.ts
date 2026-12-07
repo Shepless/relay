@@ -1,23 +1,145 @@
-// The `relay-server` program: one per host.
-import { openDatabase } from '@relay-v3/storage';
-import { mkdirSync } from 'node:fs';
+// The `relay-server` program: one per host. It opens `global.db`, supervises the project engines, and serves the
+// HTTP routes and the `/ws` multiplexer behind the host's sign-in.
+import { openGlobalStore } from '@relay-v3/storage';
+import { fork, type ChildProcess } from 'node:child_process';
+import { mkdirSync, statfsSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { homedir } from 'node:os';
+import { freemem, homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { handleRequest } from './index';
+import { fileURLToPath } from 'node:url';
+import { cloudflareAccessProvider } from './auth/cloudflare';
+import { localProvider } from './auth/provider';
+import { LeaseArbiter } from './control/leases';
+import { QuotaPoller, type QuotaSource } from './control/quota';
+import { globalHandlers } from './control/rpcs';
+import { fileRoute } from './http/files';
+import { handoverRoutes, recoverImports } from './http/handover';
+import { projectDataDir } from './http/layout';
+import { loadVapidKeys, pushRoutes, WebPush } from './http/push';
+import { json, router } from './http/router';
+import { uploadRoutes } from './http/uploads';
+import { guardedHandler, guardedUpgrade } from './index';
+import { EngineSupervisor } from './supervisor/supervisor';
+import { Multiplexer } from './ws/multiplexer';
+import { acceptWebSocket } from './ws/socket';
+import { systemViews, viewOfTable } from './ws/system-views';
+
+const VERSION = '3.0.0';
+const GB = 1024 ** 3;
 
 const globalDbPath = process.env['RELAY_GLOBAL_DB'] ?? join(homedir(), '.relay-v3', 'global.db');
+const home = dirname(globalDbPath);
 const port = Number(process.env['PORT'] ?? 8080);
 
-let db;
+let opened;
 try {
-  mkdirSync(dirname(globalDbPath), { recursive: true });
-  db = openDatabase(globalDbPath);
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  opened = openGlobalStore(globalDbPath);
 } catch (error) {
   process.stderr.write(`relay-server: cannot open ${globalDbPath}: ${error instanceof Error ? error.message : String(error)}\n`);
   process.exit(1);
 }
-const store = db;
-createServer((req, res) => handleRequest(store, req, res)).listen(port, () => {
-  process.stdout.write(`relay-server listening on ${port}\n`);
+const { conn, store } = opened;
+
+const teamDomain = process.env['RELAY_CF_TEAM_DOMAIN'];
+const audience = process.env['RELAY_CF_AUDIENCE'];
+const auth = teamDomain && audience ? cloudflareAccessProvider({ teamDomain, audience }) : localProvider();
+
+/** No provider reader is served yet: a poll or probe says so rather than reporting made-up usage. */
+const unreadQuota: QuotaSource = {
+  usage: async ({ runner }) => Promise.reject(new Error(`Reading ${runner} usage is not served yet`)),
+  models: async ({ runner }) => Promise.reject(new Error(`Listing ${runner} models is not served yet`)),
+};
+
+const leases = new LeaseArbiter(store, {
+  caps: { agent: Number(process.env['RELAY_AGENT_CAP'] ?? 4), test: Number(process.env['RELAY_TEST_CAP'] ?? 2) },
+  ttlMs: 120_000,
+  room: {
+    freeMemoryBytes: freemem,
+    freeDiskBytes: () => {
+      const disk = statfsSync(home);
+      return disk.bavail * disk.bsize;
+    },
+  },
+  minFreeMemoryBytes: 0.5 * GB,
+  minFreeDiskBytes: 1 * GB,
+  send: (projectId, answer) => supervisor.send(projectId, answer),
+  schedule: (delayMs, run) => void setTimeout(run, delayMs).unref(),
 });
+
+const enginePath = join(dirname(fileURLToPath(import.meta.url)), 'relay-engine.mjs');
+const supervisor: EngineSupervisor = new EngineSupervisor({
+  store,
+  leases,
+  catalog: () => quota.catalog(),
+  spawn: (project) => {
+    const dataDir = projectDataDir(home, project.id);
+    mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    const child = fork(enginePath, ['--project-dir', dataDir], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+    watchEngine(project.id, child);
+    return child;
+  },
+  route: (projectId, message) => {
+    if (!mux.fromEngine(projectId, message)) console.error(`relay-server: ${message.type} from an engine is not served yet`);
+  },
+});
+/**
+ * The `projects` view shows each engine's state, which no `global.db` write marks: it is re-read as an engine starts,
+ * becomes ready and exits. These listeners are added before the supervisor's own, so the multiplexer ends what the
+ * engine owed its tabs before anything wakes a new one.
+ */
+function watchEngine(projectId: string, child: ChildProcess): void {
+  mux.changed('projects');
+  child.on('message', (message: unknown) => {
+    if ((message as { type?: unknown } | null)?.type === 'lifecycle.ready') mux.changed('projects');
+  });
+  child.on('exit', () => mux.engineStopped(projectId));
+}
+
+const quota = new QuotaPoller(store, unreadQuota, supervisor);
+const handlers = globalHandlers({ store, engines: supervisor, quota });
+
+const mux = new Multiplexer({ global: handlers, engines: supervisor, readView: systemViews(store, (projectId) => supervisor.state(projectId)) });
+conn.onChange(({ table }) => {
+  const view = viewOfTable(table);
+  if (view) mux.changed(view);
+});
+
+const vapid = await loadVapidKeys(home);
+await recoverImports(home);
+const routes = router(
+  {
+    ...uploadRoutes(home, (projectId) => store.projects.get(projectId) !== undefined),
+    '/api/file/*': fileRoute((projectId) => store.projects.get(projectId)?.path ?? null),
+    ...handoverRoutes({
+      home,
+      project: (projectId) => store.projects.get(projectId) ?? null,
+      isCold: (projectId) => supervisor.state(projectId) === 'cold',
+      register: async (path) => {
+        const { projectId } = await handlers['global.projects.add']({ op: 'folder', path });
+        if (projectId === null) throw new Error(`${path} could not be added`);
+        return projectId;
+      },
+      unregister: (projectId) => store.projects.remove(projectId),
+    }),
+    ...pushRoutes(store, new WebPush(store, vapid), vapid.publicKey),
+  },
+  (_req, res) => json(res, 404, { error: 'Not found' }),
+);
+
+const server = createServer(guardedHandler({ db: conn.db, auth, version: VERSION, serve: routes }));
+const upgrade = guardedUpgrade(auth, (req, socket, head) => acceptWebSocket(req, socket, head, (peer) => mux.connect(peer)));
+server.on('upgrade', (req, socket, head) => void upgrade(req, socket, head));
+server.listen(port, () => process.stdout.write(`relay-server listening on ${port}\n`));
+
+let stopping = false;
+const stop = async (): Promise<void> => {
+  if (stopping) return;
+  stopping = true;
+  server.close();
+  await supervisor.shutdown();
+  conn.db.close();
+  process.exit(0);
+};
+process.on('SIGTERM', () => void stop());
+process.on('SIGINT', () => void stop());

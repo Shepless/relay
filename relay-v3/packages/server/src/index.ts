@@ -1,6 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Duplex } from 'node:stream';
 import { isLoopback, type AuthProvider } from './auth/provider';
+import { json } from './http/router';
 
 export { bearerProvider, localProvider, type AuthProvider } from './auth/provider';
 export { cloudflareAccessProvider } from './auth/cloudflare';
@@ -23,43 +25,86 @@ function health(db: DatabaseSync): Health {
   return { ok: foreignKeys, foreignKeys };
 }
 
-// `GET /healthz` is retired by M5/03, which wires main.ts to `guardedHandler` and serves routes from HTTP_ROUTES;
-// `/api/health` is the one health route. Remove this function, health.test.ts and the /healthz cases then.
+// `GET /healthz` is retired: main.ts serves `guardedHandler` over HTTP_ROUTES, where `/api/health` is the one health
+// route. This stays only while health.test.ts and auth.test.ts (outside M5/03's lanes) still call it.
 export function handleRequest(db: DatabaseSync, req: IncomingMessage, res: ServerResponse): void {
   if (req.method === 'GET' && req.url === '/healthz') {
     const report = health(db);
-    res.writeHead(report.ok ? 200 : 503, { 'content-type': 'application/json' }).end(JSON.stringify(report));
+    json(res, report.ok ? 200 : 503, report);
     return;
   }
   res.writeHead(404).end();
 }
 
-const json = (res: ServerResponse, status: number, body: unknown): void => {
-  res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
-};
+/** Whether the request's sign-in lets it in: the identity, or the status and error to refuse it with. */
+async function admit(auth: AuthProvider, req: IncomingMessage): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+  try {
+    const identity = await auth.authenticate({ headers: req.headers, remoteAddress: req.socket.remoteAddress });
+    return identity ? { ok: true } : { ok: false, status: 401, error: 'Not signed in' };
+  } catch (error) {
+    return { ok: false, status: 503, error: `Sign-in could not be checked: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+type Serve = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>;
 
 /**
- * The server's front door: every request passes `auth` before it reaches a route, except `GET /api/health` from this
- * machine, so the container's own health probe needs no credential. A provider that cannot decide answers 503.
+ * The server's front door: every request passes `auth` before it reaches `serve` (the HTTP routes), except
+ * `GET /api/health` from this machine, so the container's own health probe needs no credential. A provider that
+ * cannot decide answers 503.
  */
-export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; version: string }) {
+export function guardedHandler(options: { db: DatabaseSync; auth: AuthProvider; version: string; serve?: Serve }) {
   const { db, auth, version } = options;
+  // TODO(tests): `serve` becomes required, and `handleRequest` goes, once auth.test.ts and health.test.ts stop calling `/healthz`
+  const serve = options.serve ?? ((req: IncomingMessage, res: ServerResponse) => handleRequest(db, req, res));
   const answerHealth = (res: ServerResponse): void => {
     const { ok } = health(db);
     json(res, ok ? 200 : 503, { ok, version });
   };
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const isHealth = req.method === 'GET' && req.url === '/api/health';
-    const remoteAddress = req.socket.remoteAddress;
-    if (isHealth && isLoopback(remoteAddress)) return answerHealth(res);
-    let identity;
-    try {
-      identity = await auth.authenticate({ headers: req.headers, remoteAddress });
-    } catch (error) {
-      return json(res, 503, { error: `Sign-in could not be checked: ${error instanceof Error ? error.message : String(error)}` });
-    }
-    if (!identity) return json(res, 401, { error: 'Not signed in' });
+    if (isHealth && isLoopback(req.socket.remoteAddress)) return answerHealth(res);
+    const admitted = await admit(auth, req);
+    if (!admitted.ok) return json(res, admitted.status, { error: admitted.error });
     if (isHealth) return answerHealth(res);
-    handleRequest(db, req, res);
+    await serve(req, res);
+  };
+}
+
+const REASONS: Readonly<Record<number, string>> = { 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 503: 'Service Unavailable' };
+
+/**
+ * Whether a browser's upgrade comes from a page this server served. Browsers let any page open a WebSocket to any
+ * host, sending its own `Origin`, so one whose host is not the request's own `Host` is another site's page reaching in.
+ * A request with no `Origin` is not from a browser page.
+ */
+function sameOrigin(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (origin === undefined) return true;
+  try {
+    return new URL(origin).host === req.headers.host;
+  } catch {
+    return false;
+  }
+}
+
+/** The `/ws` upgrade, behind the same sign-in as every request and from this server's own pages; any other upgrade path is refused. */
+export function guardedUpgrade(auth: AuthProvider, accept: (req: IncomingMessage, socket: Duplex, head: Buffer) => void) {
+  return async (req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> => {
+    // Node has removed its own listeners by now: a reset while this is refused or signed in must not end the server
+    socket.on('error', () => socket.destroy());
+    const refuse = (status: number): void => void socket.end(`HTTP/1.1 ${status} ${REASONS[status]}\r\nConnection: close\r\n\r\n`);
+    let path: string;
+    try {
+      path = new URL(req.url ?? '/', 'http://relay').pathname;
+    } catch {
+      return refuse(400);
+    }
+    if (path !== '/ws') return refuse(404);
+    if (!sameOrigin(req)) return refuse(403);
+    const admitted = await admit(auth, req);
+    if (socket.destroyed) return;
+    if (!admitted.ok) return refuse(admitted.status);
+    accept(req, socket, head);
   };
 }
