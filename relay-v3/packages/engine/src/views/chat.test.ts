@@ -1,4 +1,4 @@
-import type { EngineToServer, SessionId } from '@relay-v3/contract';
+import { RPC_CATALOG, type EngineToServer, type RpcOutput, type SessionId } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
@@ -7,7 +7,7 @@ import { SessionRecords } from '../acp/records';
 import { TurnStream } from '../acp/stream';
 import { dialectFor } from '../dialects/registry';
 import { ChatRunner, ToolServer } from '../index';
-import { queuedMessages } from './chat-queue';
+import { ChatQueue, queuedMessages } from './chat-queue';
 import { ChatReads } from './chat-reads';
 import { LEAD_CHAT, rpc, seedMigratedChat, testEngine } from './fixture';
 
@@ -24,6 +24,7 @@ function migrated(): ReturnType<typeof testEngine> & { answer: string } {
 }
 
 const lead = LEAD_CHAT as SessionId;
+type Transcript = RpcOutput<'chat.transcript'>;
 const patches = (sent: EngineToServer[], subId: string) =>
   sent.flatMap((message) => (message.type === 'view.patch' && message.subId === subId ? [message] : []));
 const deltas = (sent: EngineToServer[]) => sent.flatMap((message) => (message.type === 'stream.delta' ? [message] : []));
@@ -133,6 +134,39 @@ test('a chat stream catches up (from the start without `after`), follows new ite
   expect(last?.name === 'chat' && last.chunk.items?.map((item) => ('text' in item ? item.text : ''))).toEqual(['Done.', `Relay ${'z'.repeat(5000)}`]);
   // Relay's own message is not one the owner typed, wherever it is kept.
   expect((await rpc(engine, 'chat.sentHistory', {})).messages).toEqual(['Not streamed', 'Shorter, please', 'Plan the views']);
+});
+
+test('a steer, or a message promoted with Steer Now (blob-held too) and edited, reads steered once taken, folded in or as the next turn', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const { session, sent } = engine;
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  const queue = new ChatQueue(engine.conn, engine.blobs, () => 42);
+  const turnOf = async (text: string): Promise<number> =>
+    (await rpc(engine, 'chat.queue', { op: 'list', sessionId })).queued.find((q) => q.text.startsWith(text))?.turnId ?? 0;
+  await session.receive({ type: 'stream.sub', subId: 's1', stream: { name: 'chat', projectId: 'p1', sessionId } });
+
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Plain' });
+  const running = queue.take(sessionId) ?? 0;
+  await rpc(engine, 'chat.send', { kind: 'steer', sessionId, text: 'Steer' });
+  const long = `Long ${'y'.repeat(5000)}`; // past the inline limit, so in blobs/
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: long });
+  await rpc(engine, 'chat.queue', { op: 'steerNow', sessionId, turnId: await turnOf('Long') });
+  await rpc(engine, 'chat.queue', { op: 'edit', sessionId, turnId: await turnOf('Steer'), text: 'Steer, edited' });
+  const steers = queue.steers(sessionId);
+  queue.steered(sessionId, running, steers?.turnIds ?? []); // folded into the turn in flight
+  await rpc(engine, 'chat.send', { kind: 'steer', sessionId, text: 'Next' });
+  queue.take(sessionId); // run as the next turn
+  await settle();
+
+  const marks = (items: Transcript['items']) =>
+    (items ?? []).flatMap((item) => (item.kind === 'user_message' ? [[item.text.slice(0, 13), 'steered' in item ? item.steered : 'none']] : []));
+  const expected = [['Plain', 'none'], ['Steer, edited', true], [long.slice(0, 13), true], ['Next', true]];
+  const transcript = await rpc(engine, 'chat.transcript', { sessionId });
+  expect(RPC_CATALOG['chat.transcript'].output.parse(JSON.parse(JSON.stringify(transcript)))).toEqual(transcript);
+  expect(marks(transcript.items)).toEqual(expected);
+  const streamed = new Map(deltas(sent).flatMap(({ stream }) => (stream.name === 'chat' ? stream.chunk.items ?? [] : [])).map((item) => [item.id, item]));
+  expect(marks([...streamed.values()].sort((a, b) => a.ordinal - b.ordinal))).toEqual(expected);
 });
 
 test('a turn ending stops its items streaming on every follower of its chat, and other chats\' commits send nothing', async () => {

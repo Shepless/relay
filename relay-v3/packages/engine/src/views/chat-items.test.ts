@@ -35,6 +35,9 @@ function everyKind() {
 
 test('a transcript gives every item kind of a migrated chat as structured items, payloads read from blobs/', async () => {
   const engine = everyKind();
+  // A message the owner steered with carries the mark; every other one, migrated ones included, leaves it out.
+  engine.conn.prepare(`INSERT INTO items (id, session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (11, ?, 1, 'k11', 11, 'user_message', ?, 14, 14)`).run(lead, JSON.stringify({ text: 'Shorter', source: 'owner', steered: true }));
   const transcript = await rpc(engine, 'chat.transcript', { sessionId: lead });
 
   expect(RPC_CATALOG['chat.transcript'].output.parse(JSON.parse(JSON.stringify(transcript)))).toEqual(transcript);
@@ -49,8 +52,9 @@ test('a transcript gives every item kind of a migrated chat as structured items,
     ...[8, 9, 10].map((id) => ({
       kind: 'tool_call', id, ordinal: id, ...ended, at: 13, callId: `c${id - 5}`, title: 'npm test', toolKind: 'execute', state: 'completed', output: CLAUDE_OUTPUT,
     })),
+    { kind: 'user_message', id: 11, ordinal: 11, ...ended, at: 14, text: 'Shorter', source: 'owner', attachments: [], steered: true },
   ]);
-  expect(transcript.turns.map((turn) => turn.id)).toEqual([1, 3]);
+  expect(transcript.turns.map((turn) => turn.id)).toEqual([1, 3, 11]);
 });
 
 test('each commit that writes or revises an item reaches the chat stream at once, a revised item again whole or as the text it added', async () => {

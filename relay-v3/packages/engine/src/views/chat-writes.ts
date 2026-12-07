@@ -130,7 +130,7 @@ export class ChatWrites {
     const message = input.kind === 'answer'
       ? { text: Object.entries(input.answers).map(([question, answer]) => `${question}\n${answer}`).join('\n\n'), answers: input.answers }
       : { text: input.text, attachments: input.attachments };
-    const stored = this.queue.store(message);
+    const stored = this.queue.store(message, input.kind === 'steer');
     this.conn.transaction(() => {
       this.append(input.sessionId, stored, input.kind === 'steer');
       // Answers are given in the question, not the message box: its draft stays.

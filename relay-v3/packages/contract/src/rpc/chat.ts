@@ -30,7 +30,8 @@ const state = string();
  */
 const chatItem = discriminated(
   'kind',
-  object({ kind: literal('user_message'), ...itemBase, text, source: oneOf(['owner', 'system']), attachments: array(name) }),
+  /** `steered`: sent as a steer or promoted with Steer Now; absent on every other message. */
+  object({ kind: literal('user_message'), ...itemBase, text, source: oneOf(['owner', 'system']), attachments: array(name), steered: optional(boolean()) }),
   object({ kind: literal('assistant_message'), ...itemBase, text }),
   object({ kind: literal('reasoning'), ...itemBase, text }),
   /** `output`: what the tool returned, its terminal escape codes kept verbatim; absent when it returned no text. */

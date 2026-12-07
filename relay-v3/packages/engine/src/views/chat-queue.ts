@@ -6,7 +6,7 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { upsertItemSearch, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { messageOf, type ReadBlob } from './chat-items';
+import { messageOf, payloadOf, type ReadBlob } from './chat-items';
 
 type Blobs = Pick<BlobStore, 'put' | 'read'>;
 type QueuedMessage = RpcOutput<'chat.queue'>['queued'][number];
@@ -118,8 +118,8 @@ export class ChatQueue {
    * it, as `ItemPayloads.write` does, so the write lock is not held across the file write; a blob whose transaction
    * fails stays unreferenced until the orphan sweep removes it.
    */
-  store(message: Readonly<Record<string, unknown>>): Stored {
-    const payload = JSON.stringify({ ...message, source: 'owner' });
+  store(message: Readonly<Record<string, unknown>>, steered = false): Stored {
+    const payload = JSON.stringify({ ...message, source: 'owner', ...(steered ? { steered: true } : {}) });
     const { limitBytes } = this.conn.prepare(INLINE_LIMIT).get() as { limitBytes: number };
     return { payload, blob: Buffer.byteLength(payload, 'utf8') > limitBytes ? this.blobs.put(payload) : null };
   }
@@ -137,19 +137,15 @@ export class ChatQueue {
     this.conn.changed('items', Number(item.id));
   }
 
-  /** Rewrites queued message `turnId` before it is taken; its attachments stay as they were unless new ones are given. */
+  /**
+   * Rewrites queued message `turnId` before it is taken; its attachments stay as they were unless new ones are given,
+   * and a steer stays steered.
+   */
   edit(sessionId: string, turnId: number, { text, attachments }: { text: string; attachments?: readonly string[] | undefined }): void {
-    const kept = attachments ?? messageOf(raw(this.readBlob, this.queued(sessionId, turnId))).attachments;
-    const stored = this.store(kept.length === 0 ? { text } : { text, attachments: kept });
-    this.conn.transaction(() => {
-      const itemId = this.queued(sessionId, turnId).itemId;
-      if (itemId === null) throw new Error('That message has no text to edit');
-      this.conn.prepare(SET_PAYLOAD).run(stored.blob ? null : stored.payload, this.now(), itemId);
-      this.conn.prepare(DROP_BLOB).run(itemId);
-      if (stored.blob) this.conn.prepare(INSERT_BLOB).run(itemId, stored.blob.hash, stored.blob.sizeBytes);
-      upsertItemSearch(this.conn, { id: itemId, sessionId, kind: 'user_message', hidden: 0 }, stored.payload);
-      this.announce(sessionId, turnId);
-    });
+    const row = this.queued(sessionId, turnId);
+    const kept = attachments ?? messageOf(raw(this.readBlob, row)).attachments;
+    const stored = this.store(kept.length === 0 ? { text } : { text, attachments: kept }, row.steer === 1);
+    this.conn.transaction(() => this.rewrite(sessionId, turnId, stored));
   }
 
   /** Takes queued message `turnId` out of the queue, giving its text back. */
@@ -162,12 +158,12 @@ export class ChatQueue {
     });
   }
 
-  /** Makes queued message `turnId` a steer: it is taken next, ahead of the rest. */
+  /** Makes queued message `turnId` a steer, its message marked steered: it is taken next, ahead of the rest. */
   steerNow(sessionId: string, turnId: number): void {
+    const stored = this.store(payloadOf(raw(this.readBlob, this.queued(sessionId, turnId))), true);
     this.conn.transaction(() => {
-      this.queued(sessionId, turnId);
+      this.rewrite(sessionId, turnId, stored);
       this.conn.prepare("UPDATE turns SET source = 'steer' WHERE id = ?").run(turnId);
-      this.announce(sessionId, turnId);
     });
   }
 
@@ -267,6 +263,20 @@ export class ChatQueue {
     const payload = JSON.stringify({ noticeKind: ending.noticeKind, text: ending.text });
     const added = this.conn.prepare(ADD_NOTICE).get(sessionId, turnId, `${ending.noticeKind}:${turnId}`, payload, at) as { id: number } | undefined;
     if (added) this.conn.changed('items', Number(added.id));
+  }
+
+  /**
+   * Replaces queued message `turnId`'s payload with `stored` (stored before, so no blob is written under the write lock),
+   * inside the caller's transaction; one already taken throws.
+   */
+  private rewrite(sessionId: string, turnId: number, stored: Stored): void {
+    const itemId = this.queued(sessionId, turnId).itemId;
+    if (itemId === null) throw new Error('That message has no text to edit');
+    this.conn.prepare(SET_PAYLOAD).run(stored.blob ? null : stored.payload, this.now(), itemId);
+    this.conn.prepare(DROP_BLOB).run(itemId);
+    if (stored.blob) this.conn.prepare(INSERT_BLOB).run(itemId, stored.blob.hash, stored.blob.sizeBytes);
+    upsertItemSearch(this.conn, { id: itemId, sessionId, kind: 'user_message', hidden: 0 }, stored.payload);
+    this.announce(sessionId, turnId);
   }
 
   /** Queued message `turnId` of chat `sessionId`; one already taken (or never sent) throws. */

@@ -105,10 +105,15 @@ const messageFields = (p: Payload): { text: string; attachments: string[] } => (
   attachments: Array.isArray(p.attachments) ? p.attachments.filter((path): path is string => typeof path === 'string' && path !== '') : [],
 });
 
+/** A payload as stored (inline JSON, or null for none), as an object: empty when it is none or not one. */
+export function payloadOf(raw: string | null): Payload {
+  const parsed: unknown = raw === null ? {} : JSON.parse(raw);
+  return typeof parsed === 'object' && parsed !== null ? parsed as Payload : {};
+}
+
 /** The text and attachments of a `user_message` payload as stored (inline JSON, or null for none). */
 export function messageOf(raw: string | null): { text: string; attachments: string[] } {
-  const parsed: unknown = raw === null ? {} : JSON.parse(raw);
-  return messageFields(typeof parsed === 'object' && parsed !== null ? parsed as Payload : {});
+  return messageFields(payloadOf(raw));
 }
 
 /**
@@ -132,7 +137,9 @@ function toolOutput(p: Payload): { output?: string } {
  * (`agent_message_chunk`, `agent_thought_chunk`) shown as the messages and reasoning they are.
  */
 const SHOWN_AS: Readonly<Record<string, (p: Payload) => Fields>> = {
-  user_message: (p) => ({ kind: 'user_message', ...messageFields(p), source: p.source === 'system' ? 'system' : 'owner' }),
+  user_message: (p) => ({
+    kind: 'user_message', ...messageFields(p), source: p.source === 'system' ? 'system' : 'owner', ...(p.steered === true ? { steered: true } : {}),
+  }),
   assistant_message: message('assistant_message'),
   agent_message_chunk: message('assistant_message'),
   reasoning: message('reasoning'),
@@ -165,9 +172,7 @@ export const SHOWN_KINDS = `(${Object.keys(SHOWN_AS).map((kind) => `'${kind}'`).
 export function chatItem(row: ItemRow, readBlob: ReadBlob): { item: ChatItem; turn: Turn | null } | null {
   const pick = Object.hasOwn(SHOWN_AS, row.kind) ? SHOWN_AS[row.kind] : undefined;
   if (pick === undefined) return null;
-  const raw = row.hash === null ? row.payload : readBlob(row.hash);
-  const parsed: unknown = raw === null ? {} : JSON.parse(raw);
-  const payload = typeof parsed === 'object' && parsed !== null ? parsed as Payload : {};
+  const payload = payloadOf(row.hash === null ? row.payload : readBlob(row.hash));
   const item = { id: row.id, ordinal: row.ordinal, turnId: row.turnId, at: row.at, streaming: row.streaming === 1, ...pick(payload) } as ChatItem;
   return { item, turn: turnOf(item, row.createdAt) };
 }
