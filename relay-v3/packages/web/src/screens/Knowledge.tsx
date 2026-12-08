@@ -73,8 +73,11 @@ function ProjectKnowledge({ projectId }: { readonly projectId: string }) {
   const [tab, setTab] = useState<Tab>('packs');
   const [packs, reloadPacks] = useLoaded(useCallback(() => socket.call('knowledge.list', {}, projectId).then((out) => out.packs), [socket, projectId]));
   const [proposals, reloadProposals] = useLoaded(useCallback(() => socket.call('knowledge.proposals', {}, projectId).then((out) => out.proposals), [socket, projectId]));
+  const [rules] = useLoaded(useCallback(() => socket.call('roadmap.rules', { op: 'get' }, projectId), [socket, projectId]));
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** When the project was imported from v2, if it was; a failed read leaves it out, as it adds nothing to act on. */
+  const importedAt = rules.status === 'ready' ? (rules.value.importedFromV2At ?? null) : null;
 
   const live = useRef(true);
   useEffect(() => {
@@ -106,8 +109,9 @@ function ProjectKnowledge({ projectId }: { readonly projectId: string }) {
   ];
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
-      <div className="shrink-0 border-b px-3 py-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-2">
         <ButtonGroup label="Knowledge" size="lg" options={tabs} value={tab} onChange={setTab} className="[&>button]:cursor-pointer" />
+        {importedAt !== null && <span className="text-xs text-muted-foreground">Imported from v2 on {new Date(importedAt).toLocaleDateString()}</span>}
       </div>
       {tab === 'packs' && <Loads state={packs} what="packs">{(list) => <Packs projectId={projectId} packs={list} />}</Loads>}
       {tab === 'proposals' && (

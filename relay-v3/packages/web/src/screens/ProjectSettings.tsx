@@ -130,12 +130,14 @@ function HouseRules({ projectId }: { readonly projectId: string }) {
   const socket = useTransport();
   const rules = useRemote(() => socket.call('roadmap.rules', { op: 'get' }, projectId));
   const [content, setContent] = useDraft(rules.value?.content ?? '');
+  const importedAt = rules.value?.importedFromV2At ?? null;
   return (
     <Panel title="House rules" aside={<Saving dirty={rules.value !== null && content !== rules.value.content} busy={rules.busy} onSave={() => void rules.run(() => socket.call('roadmap.rules', { op: 'set', content }, projectId))} />}>
       <div className="border-t px-3.5 py-3 sm:px-5">
         {rules.value === null ? waiting(rules) : (
           <Textarea aria-label="House rules" rows={9} className="field-sizing-fixed resize-y font-mono text-xs md:text-xs" value={content} onChange={(event) => setContent(event.currentTarget.value)} />
         )}
+        {importedAt !== null && <p className="pt-2 text-xs text-muted-foreground">Imported from v2 on {new Date(importedAt).toLocaleDateString()}</p>}
       </div>
       <Failure text={rules.error} />
     </Panel>

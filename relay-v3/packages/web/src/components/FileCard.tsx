@@ -7,7 +7,7 @@ import { InlineCard } from './InlineCard';
 
 const KIND_LABEL: Readonly<Record<FileKind, string>> = {
   markdown: 'Markdown',
-  code: 'Text',
+  code: 'File',
   image: 'Image',
   pdf: 'PDF',
   html: 'Web page',

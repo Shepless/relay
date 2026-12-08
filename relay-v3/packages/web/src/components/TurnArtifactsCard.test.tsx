@@ -82,6 +82,13 @@ test('one file shown is its own File card; several in a turn are one "Files" car
   closeDialog();
   document.body.innerHTML = '';
 
+  // a lone code file is a File card, never "Text": its name at its line, then its folder path
+  await render([artifact(1, { type: 'file', path: 'src/screens/App.tsx', line: 12 })]);
+  const badges = Array.from(cards()[0]?.querySelectorAll('[data-slot="badge"]') ?? []).map((each) => each.textContent);
+  expect(badges).toEqual(['File']);
+  expect(cards()[0]?.textContent).toContain('App.tsx:12src/screens/App.tsx');
+  document.body.innerHTML = '';
+
   // a lone file at the project's top is named once: no path line repeating it
   await render([artifact(1, { type: 'file', path: 'README.md' })]);
   expect(cards()[0]?.textContent?.match(/README\.md/g)).toHaveLength(1);

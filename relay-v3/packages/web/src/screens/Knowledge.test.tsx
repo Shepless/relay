@@ -8,6 +8,7 @@ import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { TooltipProvider } from '../ui/tooltip';
 import { Knowledge } from './Knowledge';
+import { ProjectSettings } from './ProjectSettings';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -144,6 +145,22 @@ test('lists reports and designs newest first; a report opens as Markdown and a d
   expect(frame?.getAttribute('sandbox')).toBe('allow-scripts');
   expect(frame?.getAttribute('src')).toBe('/api/file/p-a@records/designs/home.html');
   expect(design?.querySelector('[aria-label="Open raw"]')).toBeNull(); // never launched outside the sandbox
+});
+
+test('Knowledge and Project Settings say when the project was imported from v2, and say nothing when it never was', async () => {
+  const importedFromV2At = 1_796_637_600_000;
+  const said = `Imported from v2 on ${new Date(importedFromV2At).toLocaleDateString()}`;
+  for (const page of [() => <Knowledge projectId="p-a" />, () => <ProjectSettings projectId="p-a" onRemoved={() => undefined} />]) {
+    const imported = renderKnowledge(page);
+    await imported.answer('roadmap.rules', { content: '', importedFromV2At });
+    expect(document.body.textContent).toContain(said);
+    act(() => roots.splice(0).forEach((root) => root.unmount()));
+    document.body.innerHTML = '';
+
+    const fresh = renderKnowledge(page);
+    await fresh.answer('roadmap.rules', { content: '', importedFromV2At: null });
+    expect(document.body.textContent).not.toContain('Imported from v2');
+  }
 });
 
 test('the app opens Knowledge at #/knowledge', async () => {
