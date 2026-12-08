@@ -168,17 +168,18 @@ function Checks({ projectId }: { readonly projectId: string }) {
 /** Whether two recipes say the same, field by field (key order aside). */
 function sameRecipe(a: Recipe, b: Recipe): boolean {
   if (a.kind === 'command' && b.kind === 'command') return a.command === b.command;
-  if (a.kind === 'registry' && b.kind === 'registry') return a.registry === b.registry && a.image === b.image && (a.dockerfile ?? '') === (b.dockerfile ?? '');
+  if (a.kind === 'registry' && b.kind === 'registry') return a.registry === b.registry && a.image === b.image && (a.dockerfile ?? '') === (b.dockerfile ?? '') && (a.context ?? '') === (b.context ?? '');
   return a.kind === b.kind;
 }
 
-/** A recipe whose kind's required fields are filled; the optional Dockerfile is dropped when blank. */
+/** A recipe whose kind's required fields are filled; the optional Dockerfile and build context are dropped when blank. */
 function ready(recipe: Recipe): Recipe | null {
   if (recipe.kind === 'command') return filled(recipe.command) ? { kind: 'command', command: recipe.command.trim() } : null;
   if (recipe.kind !== 'registry') return recipe;
   if (!filled(recipe.registry) || !filled(recipe.image)) return null;
   const dockerfile = recipe.dockerfile?.trim() ?? '';
-  return { kind: 'registry', registry: recipe.registry.trim(), image: recipe.image.trim(), ...(dockerfile === '' ? {} : { dockerfile }) };
+  const context = recipe.context?.trim() ?? '';
+  return { kind: 'registry', registry: recipe.registry.trim(), image: recipe.image.trim(), ...(dockerfile === '' ? {} : { dockerfile }), ...(context === '' ? {} : { context }) };
 }
 
 function Releases({ projectId }: { readonly projectId: string }) {
@@ -217,7 +218,7 @@ function ReleaseSwitches({ projectId }: { readonly projectId: string }) {
   );
 }
 
-/** The fields the chosen kind needs: a command, or a registry, image and optional Dockerfile. */
+/** The fields the chosen kind needs: a command, or a registry, image, optional Dockerfile and optional build context (`.` when blank). */
 function RecipeFields({ recipe, onChange }: { readonly recipe: Recipe; readonly onChange: (recipe: Recipe) => void }) {
   if (recipe.kind === 'command') {
     return (
@@ -227,10 +228,10 @@ function RecipeFields({ recipe, onChange }: { readonly recipe: Recipe; readonly 
     );
   }
   if (recipe.kind !== 'registry') return null;
-  const field = (key: 'registry' | 'image' | 'dockerfile', label: string, placeholder: string) => (
+  const field = (key: 'registry' | 'image' | 'dockerfile' | 'context', label: string, placeholder: string) => (
     <Input key={key} aria-label={label} placeholder={placeholder} className="font-mono" value={recipe[key] ?? ''} onChange={(event) => onChange({ ...recipe, [key]: event.currentTarget.value })} />
   );
-  return <div className="grid gap-2 border-t px-3.5 py-3 sm:grid-cols-3 sm:px-5">{[field('registry', 'Registry', 'ghcr.io'), field('image', 'Image', 'owner/app'), field('dockerfile', 'Dockerfile', 'Dockerfile')]}</div>;
+  return <div className="grid gap-2 border-t px-3.5 py-3 sm:grid-cols-4 sm:px-5">{[field('registry', 'Registry', 'ghcr.io'), field('image', 'Image', 'owner/app'), field('dockerfile', 'Dockerfile', 'Dockerfile'), field('context', 'Build context', '.')]}</div>;
 }
 
 /** Merging through pull requests; off and explained while the project cannot open them, locked until that is known. */

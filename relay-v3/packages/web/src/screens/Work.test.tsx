@@ -193,6 +193,33 @@ test('the Board lanes slices by status from Needs you to Done, Held only while s
   expect(screen.calls('pipeline.retry')).toEqual([{ target: 'milestone', milestoneId: M1 }]);
 });
 
+test('Releases offers Dismiss only at the gate or once held, and a running release shows its publish phase', async () => {
+  const screen = await render();
+  await click(button('Releases'));
+  const release = (state: string, publishPhase?: 'build' | 'git' | 'push' | null) => ({
+    releaseId: 'r1', milestoneId: M1, milestoneCode: 'M6', milestoneTitle: 'Work screen', version: '3.6.0', state,
+    notes: '', notYet: false, notYetNote: null, steps: [], releasedAt: state === 'released' ? 5 : null, ...(publishPhase === undefined ? {} : { publishPhase }),
+  });
+  const status = () => document.querySelector('[aria-label="M6 · Work screen"] [role="status"]')?.textContent ?? null;
+  const hasDismiss = () => Array.from(document.querySelectorAll('button')).some((each) => each.textContent?.trim() === 'Dismiss');
+
+  await screen.show('releases', { releases: [release('awaiting_gate')] });
+  expect([hasDismiss(), status()]).toEqual([true, null]);
+  await click(button('Dismiss'));
+  expect(screen.calls('release.decide')).toEqual([{ milestoneId: M1, decision: 'dismiss' }]);
+  await screen.show('releases', { releases: [{ ...release('held'), lastError: 'docker push: denied' }] });
+  await click(button('Dismiss'));
+  expect(screen.calls('release.decide')).toEqual([{ milestoneId: M1, decision: 'dismiss' }, { milestoneId: M1, decision: 'dismiss' }]);
+
+  const phases: [('build' | 'git' | 'push' | null), string | null][] = [['build', 'Building image…'], ['git', 'Tagging & pushing git…'], ['push', 'Pushing image…'], [null, null]];
+  for (const [phase, label] of phases) {
+    await screen.show('releases', { releases: [release('running', phase)] });
+    expect([hasDismiss(), status()]).toEqual([false, label]);
+  }
+  await screen.show('releases', { releases: [release('released')] });
+  expect(hasDismiss()).toBe(false);
+});
+
 test('the Roadmap rail picks a milestone whose two-line rows carry both badges, act in place and open slices', async () => {
   const screen = await render();
   const nav = document.querySelector('nav[aria-label="Milestones"]') as HTMLElement;

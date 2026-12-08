@@ -128,6 +128,31 @@ test('Recipes saves a typed release recipe, each release switch at once, and the
   expect(screen.calls('preview.saveRecipe')).toEqual([{ recipe: 'docker compose up', startNew: true }]);
 });
 
+test('Recipes shows a registry recipe’s saved build context, saves an edited one trimmed, and drops it when cleared', async () => {
+  const screen = renderSettings();
+  click('Recipes');
+  await screen.answer('release.recipe', { recipe: { kind: 'registry', registry: 'ghcr.io', image: 'owner/app', context: 'docker' } });
+  expect([field('Build context').value, field('Build context').getAttribute('placeholder')]).toEqual(['docker', '.']);
+  const save = button('Save', region('Releases') as HTMLElement);
+  expect(save.disabled).toBe(true); // nothing changed yet
+
+  type('Build context', '  relay-v3 ');
+  expect(save.disabled).toBe(false);
+  act(() => save.click());
+  await screen.answer('release.recipe', { recipe: { kind: 'registry', registry: 'ghcr.io', image: 'owner/app', context: 'relay-v3' } });
+  expect(save.disabled).toBe(true);
+
+  type('Build context', ' ');
+  act(() => save.click());
+  await screen.answer('release.recipe', { recipe: { kind: 'registry', registry: 'ghcr.io', image: 'owner/app' } });
+  expect(screen.calls('release.recipe')).toEqual([
+    { op: 'get' },
+    { op: 'save', recipe: { kind: 'registry', registry: 'ghcr.io', image: 'owner/app', context: 'relay-v3' } },
+    { op: 'save', recipe: { kind: 'registry', registry: 'ghcr.io', image: 'owner/app' } },
+  ]);
+  expect(field('Build context').value).toBe('');
+});
+
 test('Backups & Engine lists snapshots newest first, takes one, restores one and removes the project only after asking; files are kept unless ticked', async () => {
   const screen = renderSettings();
   click('Backups & Engine');

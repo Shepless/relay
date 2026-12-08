@@ -11,12 +11,18 @@ import { WorkTypeBadge } from './WorkTypeBadge';
 
 /**
  * The Releases view of Work: each prepared release with its notes, steps and the owner's `Release it` / `Not yet`
- * (`release.decide`) at its gate, or why it failed and `Retry release` once held, the open pull requests when the project releases through them, then the shipped ones. It
- * follows the `releases` view, so a decision shows once the engine has taken it.
+ * (`release.decide`) at its gate, or why it failed and `Retry release` once held, `Dismiss` on either, the publish phase
+ * while it ships, the open pull requests when the project releases through them, then the shipped ones. It follows the
+ * `releases` view, so a decision shows once the engine has taken it.
  */
 
 type Release = RpcOutput<'release.list'>['releases'][number];
 type PullRequest = RpcOutput<'release.pullRequests'>['open'][number];
+
+/** What a registry release is doing while it publishes, by its `publishPhase`. */
+const PUBLISH_PHASE_LABEL: Readonly<Record<NonNullable<Release['publishPhase']>, string>> = {
+  build: 'Building image…', git: 'Tagging & pushing git…', push: 'Pushing image…',
+};
 
 const STEP_TONE: Readonly<Record<string, string>> = {
   succeeded: 'bg-success', passed: 'bg-success', completed: 'bg-success', running: 'bg-primary',
@@ -114,6 +120,7 @@ function PreparedRelease({ projectId, release, pulls }: { readonly projectId: st
       </header>
       {preview !== '' && <ChatMarkdown text={preview} streaming={false} renderCard={() => null} />}
       <StepBar steps={release.steps} />
+      {release.state === 'running' && release.publishPhase != null && <p role="status" className="text-muted-foreground">{PUBLISH_PHASE_LABEL[release.publishPhase]}</p>}
       {pulls.error !== null && <p className="text-xs text-muted-foreground">{pulls.error}</p>}
       {pulls.open.length > 0 && (
         <ul aria-label="Open pull requests" className="flex flex-col gap-1">
@@ -146,7 +153,10 @@ function HeldRelease({ projectId, release }: { readonly projectId: string; reado
   return (
     <>
       <p className="text-destructive">{`Release failed: ${release.lastError?.trim() || 'no reason was recorded'}`}</p>
-      <div><Button size="sm" className="cursor-pointer" disabled={busy} onClick={() => void retry()}>Retry release</Button></div>
+      <div className="flex flex-wrap items-start gap-1.5">
+        <Button size="sm" className="cursor-pointer" disabled={busy} onClick={() => void retry()}>Retry release</Button>
+        <Dismiss projectId={projectId} release={release} busy={busy} onError={setError} />
+      </div>
       {error !== null && <p role="alert" className="text-xs text-destructive">{error}</p>}
     </>
   );
@@ -170,10 +180,24 @@ function Decision({ projectId, release }: { readonly projectId: string; readonly
       <div className="flex flex-wrap items-start gap-1.5">
         <Button size="sm" className="cursor-pointer" disabled={busy} onClick={() => void decide('go')}>Release it</Button>
         {!release.notYet && <NoteAction label="Not yet" confirm="Hold it back" prompt="Why not yet (optional)" optional busy={busy} onSend={(note) => void decide('notYet', note)} />}
+        <Dismiss projectId={projectId} release={release} busy={busy} onError={setError} />
       </div>
       {error !== null && <p role="alert" className="text-xs text-destructive">{error}</p>}
     </>
   );
+}
+
+/** Drops an open release the owner no longer wants (`release.decide` with `dismiss`); only offered at the gate or once held. */
+function Dismiss({ projectId, release, busy, onError }: { readonly projectId: string; readonly release: Release; readonly busy: boolean; readonly onError: (error: string | null) => void }) {
+  const socket = useTransport();
+  const [dismissing, setDismissing] = useState(false);
+  const dismiss = async () => {
+    setDismissing(true);
+    onError(null);
+    await socket.call('release.decide', { milestoneId: release.milestoneId, decision: 'dismiss' }, projectId).catch((failure: unknown) => onError(messageOf(failure)));
+    setDismissing(false);
+  };
+  return <Button size="sm" variant="ghost" className="cursor-pointer" disabled={busy || dismissing} onClick={() => void dismiss()}>Dismiss</Button>;
 }
 
 interface NoteActionProps {
