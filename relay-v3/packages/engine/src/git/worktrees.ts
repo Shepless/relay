@@ -2,9 +2,10 @@
 // and marked removed after git drops it, so a crash between the two is found and cleaned up by `recover`.
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { rm } from 'node:fs/promises';
+import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { changedPaths, gitTest, revParse, runGit, type GitProject } from './git';
+import { prepareWorktree, readBuildRecipe } from './worktree-setup';
 
 /**
  * `creating` until git has the folder; a build is then `ready`, a look clone `busy` or `idle`. A build whose commits
@@ -38,6 +39,7 @@ const LIVE_OF_RUN = `SELECT ${COLUMNS} FROM worktrees WHERE run_id = ? AND remov
 const LIVE_IN_STATE = `SELECT ${COLUMNS} FROM worktrees WHERE kind = ? AND state = ? AND removed_at IS NULL`;
 const FIRST_IN_STATE = `${LIVE_IN_STATE} LIMIT 1`;
 const COUNT_LIVE = 'SELECT count(*) AS n FROM worktrees WHERE kind = ? AND removed_at IS NULL';
+const LIVE_IDS = 'SELECT id FROM worktrees WHERE kind = ? AND removed_at IS NULL';
 const FREE_LOOKS = "UPDATE worktrees SET state = 'idle' WHERE kind = 'look' AND state = 'busy' AND removed_at IS NULL";
 
 /** What a new worktree is: its kind, the run it serves, and the branch a build commits to. */
@@ -60,10 +62,14 @@ export class Worktrees {
     return revParse(this.project.repoDir, `refs/heads/${this.project.mainBranch}`);
   }
 
-  /** A fresh build worktree for `runId` on a new `branch` made from `main`, ready to build in. */
+  /**
+   * A fresh build worktree for `runId` on a new `branch` made from `main`, its dependencies set up by the saved build
+   * recipe, ready to build in. A setup that fails removes the worktree and throws `WorktreeSetupError`.
+   */
   async createBuild(runId: string, branch: string): Promise<Worktree> {
+    const recipe = readBuildRecipe(this.conn);
     const worktree = this.reserve({ kind: 'build', runId, branch }, await this.mainHead());
-    return this.add(worktree, 'ready');
+    return this.add(worktree, 'ready', (path) => prepareWorktree(this.project.repoDir, path, recipe));
   }
 
   /** The run's live build worktree, if it has one. */
@@ -88,10 +94,11 @@ export class Worktrees {
   }
 
   /**
-   * Makes a reserved worktree's folder in git and moves it to `state`; on failure its row is removed and the error
-   * thrown. A branch that already exists is never taken over (or deleted): only the reserved row is dropped.
+   * Makes a reserved worktree's folder in git, sets it up with `prepare` if given, and moves it to `state`; on failure
+   * the worktree is removed and the error thrown. A branch that already exists is never taken over (or deleted): only
+   * the reserved row is dropped.
    */
-  async add(worktree: Worktree, state: 'ready' | 'busy'): Promise<Worktree> {
+  async add(worktree: Worktree, state: 'ready' | 'busy', prepare?: (path: string) => Promise<void>): Promise<Worktree> {
     const repo = this.project.repoDir;
     if (worktree.branch && (await gitTest(repo, ['show-ref', '--verify', '--quiet', `refs/heads/${worktree.branch}`]))) {
       this.markRemoved(worktree, 'removed');
@@ -100,6 +107,7 @@ export class Worktrees {
     const target = worktree.branch ? ['-b', worktree.branch] : ['--detach'];
     try {
       await runGit(this.project.repoDir, ['worktree', 'add', ...target, worktree.path, worktree.baseCommit]);
+      await prepare?.(worktree.path);
     } catch (error) {
       await this.remove(worktree);
       throw error;
@@ -115,10 +123,10 @@ export class Worktrees {
     });
   }
 
-  /** Puts the worktree back exactly at `commit`: tracked changes reset, untracked and ignored files removed. */
+  /** Puts the worktree back at `commit`: tracked changes reset, untracked files removed, ignored ones (its dependencies) kept. */
   async resetTo(worktree: Worktree, commit: string = worktree.baseCommit): Promise<Worktree> {
     await runGit(worktree.path, ['reset', '--hard', '--quiet', commit]);
-    await runGit(worktree.path, ['clean', '-fdx', '--quiet']);
+    await runGit(worktree.path, ['clean', '-fd', '--quiet']);
     this.conn.transaction(() => {
       this.conn.prepare(SET_BASE).run(commit, worktree.id);
       this.conn.changed('worktrees', worktree.id);
@@ -191,7 +199,8 @@ export class Worktrees {
 
   /**
    * Run once when the engine starts: a worktree a crash left half made, or a clone left half pruned, is removed, and a
-   * look clone the dead engine had lent out is idle again (it is reset before anyone reads it).
+   * look clone the dead engine had lent out is idle again (it is reset before anyone reads it), and a folder no live
+   * row owns is deleted.
    */
   async recover(): Promise<void> {
     for (const kind of ['build', 'look'] as const) {
@@ -199,6 +208,25 @@ export class Worktrees {
     }
     for (const clone of this.live('look', 'removing')) await this.remove(clone);
     this.conn.transaction(() => this.conn.prepare(FREE_LOOKS).run());
+    await this.sweepOrphans();
+  }
+
+  /** Deletes every folder under the build and look roots whose name is not a live worktree's id; if any went, prunes git's list. */
+  private async sweepOrphans(): Promise<void> {
+    let swept = 0;
+    for (const kind of ['build', 'look'] as const) {
+      const root = join(this.project.worktreeRoot, kind);
+      const live = new Set((this.conn.prepare(LIVE_IDS).all(kind) as { id: string }[]).map((row) => row.id));
+      const names = await readdir(root).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return [];
+        throw error;
+      });
+      for (const name of names.filter((each) => !live.has(each))) {
+        await rm(join(root, name), { recursive: true, force: true });
+        swept += 1;
+      }
+    }
+    if (swept > 0) await runGit(this.project.repoDir, ['worktree', 'prune']);
   }
 
   private markRemoved(worktree: Worktree, final: 'removed' | 'merged'): void {

@@ -1,0 +1,150 @@
+import { chmodSync, existsSync, lstatSync, mkdirSync, readlinkSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, test } from 'vitest';
+import { addSlice, testProject, workflow } from '../pipeline/fixture';
+import { RuntimeStore } from '../pipeline/runtime';
+import { commit, read, sh, tempRepo, testWorktrees } from './fixture';
+import { WorktreeSetupError } from './worktree-setup';
+
+let repo: ReturnType<typeof tempRepo>;
+beforeEach(() => (repo = tempRepo()));
+afterEach(() => repo.cleanup());
+
+/** A project database with one open run, the build recipe saved as `recipe`, and its worktrees service. */
+function setup(recipe?: Record<string, unknown>) {
+  const conn = testProject();
+  addSlice(conn, 's1');
+  const runId = conn.transaction(() => new RuntimeStore(conn).openRun('s1', workflow('feature'), 1));
+  if (recipe) conn.prepare("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('recipe:build', 'Build recipe', ?, 1)").run(JSON.stringify(recipe));
+  return { conn, runId, worktrees: testWorktrees(conn, repo.root, repo.repo) };
+}
+
+/** Commits an npm workspace (root lockfile and a nested one) and installs its `node_modules` in the repository. */
+function npmProject(): void {
+  commit(repo.repo, {
+    '.gitignore': 'node_modules\n', 'package.json': '{}', 'package-lock.json': '{"v":1}', 'packages/ws/package.json': '{}',
+    'app/package.json': '{}', 'app/package-lock.json': '{"v":2}',
+  });
+  for (const [dir, file] of [['node_modules/dep', 'index.js'], ['app/node_modules/inner', 'index.js'], ['packages/ws/node_modules/own', 'index.js']]) {
+    mkdirSync(join(repo.repo, dir!), { recursive: true });
+    writeFileSync(join(repo.repo, dir!, file!), 'module.exports = 1;');
+  }
+  mkdirSync(join(repo.repo, 'node_modules/@x'));
+  symlinkSync('../../packages/ws', join(repo.repo, 'node_modules/@x/ws'));
+  writeFileSync(join(repo.repo, 'config.json'), '{"local":true}');
+}
+
+/** Puts a fake `npm` first on PATH that logs each call's folder and arguments to `npm.log` in `dir`; returns the log path and an undo. */
+function fakeNpm(dir: string): { log: string; restore: () => void } {
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  const log = join(dir, 'npm.log');
+  writeFileSync(join(bin, 'npm'), `#!/bin/sh\necho "$(basename "$PWD") $*" >> '${log}'\n`);
+  chmodSync(join(bin, 'npm'), 0o755);
+  const before = process.env.PATH;
+  process.env.PATH = `${bin}:${before ?? ''}`;
+  return { log, restore: () => void (process.env.PATH = before) };
+}
+
+// The first two install commands are verbatim from the live v2 project's build recipe.
+const SKIPPED = [
+  'env -u NODE_ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --include=dev --no-audit --no-fund',
+  'cd app && env -u NODE_ENV npm ci --include=dev --no-audit --no-fund',
+  '(cd app && npm install)', 'FOO=1 npm i',
+];
+
+test('a build worktree gets node_modules hard-linked where lockfiles match, copies and links its recipe paths, and skips only plain installs', async () => {
+  npmProject();
+  writeFileSync(join(repo.repo, 'local.env'), 'SECRET=1');
+  const npm = fakeNpm(repo.root);
+  const install = [...SKIPPED, 'cd app && npm ci && npm run build'];
+  const { worktrees, runId } = setup({ install, link: ['node_modules', 'config.json'], copy: ['local.env'] });
+
+  const build = await worktrees.createBuild(runId, 'relay/s1').finally(npm.restore);
+
+  expect(read(repo.root, 'npm.log')).toBe('app ci\napp run build\n');
+  expect(lstatSync(join(build.path, 'local.env')).isFile()).toBe(true);
+  expect(statSync(join(build.path, 'local.env')).ino).not.toBe(statSync(join(repo.repo, 'local.env')).ino);
+  expect(read(build.path, 'local.env')).toBe('SECRET=1');
+
+  expect(build.state).toBe('ready');
+  for (const file of ['node_modules/dep/index.js', 'app/node_modules/inner/index.js', 'packages/ws/node_modules/own/index.js']) {
+    expect(statSync(join(build.path, file)).ino).toBe(statSync(join(repo.repo, file)).ino);
+  }
+  expect(lstatSync(join(build.path, 'node_modules')).isSymbolicLink()).toBe(false);
+  expect(readlinkSync(join(build.path, 'node_modules/@x/ws'))).toBe('../../packages/ws');
+  expect(read(join(build.path, 'node_modules/@x/ws'), 'package.json')).toBe('{}');
+  expect(readlinkSync(join(build.path, 'config.json'))).toBe(join(repo.repo, 'config.json'));
+});
+
+test('a recipe path outside the worktree fails the setup', async () => {
+  const { worktrees, runId } = setup({ copy: ['../outside'] });
+
+  await expect(worktrees.createBuild(runId, 'relay/s1')).rejects.toMatchObject({ command: 'copy ../outside' });
+});
+
+test('install commands run with NODE_ENV unset when a lockfile differs or the repository has no node_modules', async () => {
+  npmProject();
+  writeFileSync(join(repo.repo, 'app/package-lock.json'), '{"v":3}');
+  const install = 'printf %s "${NODE_ENV-unset}" > installed.txt';
+  const { worktrees, runId } = setup({ install: [install] });
+  const before = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try {
+    const stale = await worktrees.createBuild(runId, 'relay/stale');
+    expect(read(stale.path, 'installed.txt')).toBe('unset');
+    expect(existsSync(join(stale.path, 'app/node_modules'))).toBe(false);
+    expect(existsSync(join(stale.path, 'node_modules/dep/index.js'))).toBe(true);
+
+    sh(repo.repo, 'checkout', '--quiet', 'app/package-lock.json');
+    const fresh = await worktrees.createBuild(runId, 'relay/fresh');
+    expect(read(fresh.path, 'installed.txt')).toBe('unset'); // A custom (non package-manager) command always runs.
+
+    for (const dir of ['node_modules', 'app/node_modules', 'packages/ws/node_modules']) sh(repo.repo, 'clean', '-fdxq', '--', dir);
+    const bare = await worktrees.createBuild(runId, 'relay/bare');
+    expect(read(bare.path, 'installed.txt')).toBe('unset');
+    expect(existsSync(join(bare.path, 'node_modules'))).toBe(false);
+  } finally {
+    if (before === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = before;
+  }
+});
+
+test('a failed install removes the worktree, its branch and its row, and throws WorktreeSetupError with the output tail', async () => {
+  const { worktrees, runId, conn } = setup({ install: ['echo boom; exit 3'] });
+
+  const failure = await worktrees.createBuild(runId, 'relay/s1').catch((error: unknown) => error);
+
+  expect(failure).toBeInstanceOf(WorktreeSetupError);
+  expect(failure).toMatchObject({ command: 'echo boom; exit 3', outputTail: 'boom\n' });
+  const row = conn.prepare('SELECT path, state, removed_at IS NOT NULL AS removed FROM worktrees').all() as { path: string }[];
+  expect(row).toMatchObject([{ state: 'removed', removed: 1 }]);
+  expect(existsSync(row[0]!.path)).toBe(false);
+  expect(sh(repo.repo, 'branch', '--list', 'relay/*')).toBe('');
+  expect(sh(repo.repo, 'worktree', 'list').split('\n')).toHaveLength(1);
+});
+
+test('resetTo removes untracked files but keeps ignored dependencies', async () => {
+  npmProject();
+  const { worktrees, runId } = setup();
+  const build = await worktrees.createBuild(runId, 'relay/s1');
+  writeFileSync(join(build.path, 'scratch.txt'), 'junk');
+
+  await worktrees.resetTo(build);
+
+  expect(read(build.path, 'scratch.txt')).toBeNull();
+  expect(read(build.path, 'node_modules/dep/index.js')).toBe('module.exports = 1;');
+});
+
+test('recover deletes build and look folders no live row owns, and leaves live worktrees alone', async () => {
+  const { worktrees, runId } = setup();
+  const build = await worktrees.createBuild(runId, 'relay/s1');
+  const orphans = [join(repo.root, 'worktrees/build/gone'), join(repo.root, 'worktrees/look/gone')];
+  for (const orphan of orphans) mkdirSync(orphan, { recursive: true });
+
+  await worktrees.recover();
+
+  expect(orphans.map(existsSync)).toEqual([false, false]);
+  expect(read(build.path, 'shared.txt')).toBe('one\ntwo\nthree\n');
+  expect(worktrees.buildFor(runId)).toMatchObject({ id: build.id, state: 'ready' });
+});

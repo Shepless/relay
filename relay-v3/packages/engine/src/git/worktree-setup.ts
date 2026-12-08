@@ -1,0 +1,182 @@
+// Gives a fresh build worktree the project's dependencies before anyone builds in it: each package's `node_modules`
+// is hard-linked from the repository when its lockfile there is the same, and the build recipe's install commands run
+// only when one could not be. Nothing here keeps state; a failure throws `WorktreeSetupError` for the caller to clean up.
+import type { SqlConnection } from '@relay-v3/storage';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { cp, lstat, mkdir, readFile, rm, symlink } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path';
+import { runGit } from './git';
+
+/** The parts of the saved build recipe (`recipe:build`) that set a worktree up. */
+export interface BuildRecipe {
+  /** Shell commands run in the worktree when its dependencies could not be hard-linked. */
+  readonly install: readonly string[];
+  /** Paths (relative to the repository) symlinked into the worktree; a `node_modules` folder never is. */
+  readonly link: readonly string[];
+  /** Paths (relative to the repository) copied into the worktree. */
+  readonly copy: readonly string[];
+}
+
+/** A setup step that failed: the command it ran and the end of what it printed. */
+export class WorktreeSetupError extends Error {
+  constructor(readonly command: string, readonly outputTail: string) {
+    super(`Worktree setup failed at \`${command}\`:\n${outputTail}`);
+    this.name = 'WorktreeSetupError';
+  }
+}
+
+const LOCKFILES = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock']);
+const READ_RECIPE = "SELECT value FROM standing_consents WHERE key = 'recipe:build'";
+const TAIL_CHARS = 4000;
+const WORD = String.raw`[^\s;&|()]+`;
+const ASSIGN = String.raw`[A-Za-z_]\w*=${WORD}`;
+/** `[cd <dir> &&] [env (-u <VAR> | KEY=VALUE)…] [KEY=VALUE…] (npm|pnpm|yarn) … (ci|install|i) …`, nothing chained after it. */
+const INSTALL_CORE = String.raw`(?:cd\s+${WORD}\s*&&\s*)?(?:env(?:\s+(?:-u\s+${WORD}|${ASSIGN}))*\s+)?(?:${ASSIGN}\s+)*`
+  + String.raw`(?:npm|pnpm|yarn)(?:\s+${WORD})*?\s+(?:ci|install|i)(?:\s+${WORD})*`;
+/** A package manager's own dependency install, alone or in a `( … )` subshell, which a hard-linked copy makes unnecessary. */
+const PACKAGE_INSTALL = new RegExp(String.raw`^(?:${INSTALL_CORE}|\(\s*${INSTALL_CORE}\s*\))$`);
+
+const texts = (value: unknown): string[] => (Array.isArray(value) ? value.filter((each): each is string => typeof each === 'string') : []);
+
+/** The saved build recipe, or an empty one when none is saved; a recipe that does not read throws. */
+export function readBuildRecipe(conn: SqlConnection): BuildRecipe {
+  const row = conn.prepare(READ_RECIPE).get() as { value: string } | undefined;
+  if (!row) return { install: [], link: [], copy: [] };
+  let saved: unknown;
+  try {
+    saved = JSON.parse(row.value);
+  } catch (error) {
+    throw new WorktreeSetupError('read recipe:build', error instanceof Error ? error.message : String(error));
+  }
+  const fields = (saved !== null && typeof saved === 'object' ? saved : {}) as Record<string, unknown>;
+  return { install: texts(fields.install), link: texts(fields.link), copy: texts(fields.copy) };
+}
+
+/** Sets the worktree up: the recipe's copies and links, then dependencies (hard-linked, else installed). */
+export async function prepareWorktree(repoDir: string, worktreePath: string, recipe: BuildRecipe): Promise<void> {
+  for (const path of recipe.copy) await copyIn(repoDir, worktreePath, path);
+  for (const path of recipe.link) await linkIn(repoDir, worktreePath, path);
+  const allLinked = await hardlinkDependencies(repoDir, worktreePath);
+  for (const command of recipe.install) {
+    if (allLinked && PACKAGE_INSTALL.test(command.trim())) continue;
+    await runInstall(worktreePath, command);
+  }
+}
+
+/**
+ * Hard-links `node_modules` from the repository into every tracked package whose lockfile there matches the
+ * worktree's; true when every lockfile's packages were linked (so a package-manager install is not needed).
+ */
+async function hardlinkDependencies(repoDir: string, worktreePath: string): Promise<boolean> {
+  const tracked = (await runGit(worktreePath, ['ls-files', '-z', '--', '*package.json', ...[...LOCKFILES].map((name) => `*${name}`)]))
+    .split('\0').filter(Boolean);
+  const lockDirs = new Map<string, boolean>();
+  for (const file of tracked.filter((each) => LOCKFILES.has(posix.basename(each)))) {
+    const dir = posix.dirname(file);
+    if (lockDirs.get(dir) === false) continue;
+    lockDirs.set(dir, (await sameFile(join(repoDir, file), join(worktreePath, file))) && (await isRealDir(join(repoDir, dir, 'node_modules'))));
+  }
+  const packageDirs = new Set([...lockDirs.keys(), ...tracked.filter((each) => posix.basename(each) === 'package.json').map(posix.dirname)]);
+  for (const dir of packageDirs) {
+    const owner = owningLockDir(dir, lockDirs);
+    if (owner === undefined || !lockDirs.get(owner)) continue;
+    const source = join(repoDir, dir, 'node_modules');
+    if (!(await isRealDir(source))) continue;
+    if (!(await hardlinkCopy(source, join(worktreePath, dir, 'node_modules')))) lockDirs.set(owner, false);
+  }
+  return lockDirs.size > 0 && [...lockDirs.values()].every(Boolean);
+}
+
+/** The nearest folder at or above `dir` that holds a lockfile. */
+function owningLockDir(dir: string, lockDirs: ReadonlyMap<string, boolean>): string | undefined {
+  for (let at = dir; ; at = posix.dirname(at)) {
+    if (lockDirs.has(at)) return at;
+    if (at === '.' || at === posix.dirname(at)) return undefined;
+  }
+}
+
+/** True for a real folder, never a symlink to one (which `cp -al` would copy as a symlink). */
+async function isRealDir(path: string): Promise<boolean> {
+  return (await lstat(path).catch(() => null))?.isDirectory() === true;
+}
+
+/** `repoDir/path` and `worktreePath/path`, or undefined when `path` is not strictly inside the worktree. */
+function recipePaths(repoDir: string, worktreePath: string, path: string): { source: string; target: string } | undefined {
+  const target = join(worktreePath, path);
+  const inside = relative(worktreePath, target);
+  if (inside === '' || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return undefined;
+  return { source: join(repoDir, inside), target };
+}
+
+async function sameFile(a: string, b: string): Promise<boolean> {
+  try {
+    return (await readFile(a)).equals(await readFile(b));
+  } catch {
+    return false; // The repository has no such lockfile (or cannot read it): its dependencies cannot be trusted to match.
+  }
+}
+
+/** `cp -al source target`; on failure (another filesystem, say) the partial copy is removed and false returned. */
+async function hardlinkCopy(source: string, target: string): Promise<boolean> {
+  await mkdir(dirname(target), { recursive: true });
+  const result = await run('cp', ['-al', source, target], dirname(target), process.env);
+  if (result.code === 0) return true;
+  await rm(target, { recursive: true, force: true });
+  return false;
+}
+
+async function copyIn(repoDir: string, worktreePath: string, path: string): Promise<void> {
+  const paths = recipePaths(repoDir, worktreePath, path);
+  if (!paths) throw new WorktreeSetupError(`copy ${path}`, 'The path is not inside the worktree.');
+  if (!existsSync(paths.source)) return; // An optional local file (a `.env`, say) this machine does not have.
+  try {
+    await cp(paths.source, paths.target, { recursive: true, force: true });
+  } catch (error) {
+    throw new WorktreeSetupError(`copy ${path}`, error instanceof Error ? error.message : String(error));
+  }
+}
+
+/** Symlinks a shared file or folder; never a whole `node_modules`, which would let a build change the repository's. */
+async function linkIn(repoDir: string, worktreePath: string, path: string): Promise<void> {
+  const paths = recipePaths(repoDir, worktreePath, path);
+  if (!paths) throw new WorktreeSetupError(`link ${path}`, 'The path is not inside the worktree.');
+  const { source, target } = paths;
+  if (basename(target) === 'node_modules' || !existsSync(source) || (await lstat(target).catch(() => null))) return;
+  try {
+    await mkdir(dirname(target), { recursive: true });
+    await symlink(source, target);
+  } catch (error) {
+    throw new WorktreeSetupError(`link ${path}`, error instanceof Error ? error.message : String(error));
+  }
+}
+
+async function runInstall(worktreePath: string, command: string): Promise<void> {
+  const env = { ...process.env };
+  delete env.NODE_ENV; // The runtime sets production, which would leave out the dev dependencies a build needs.
+  const result = await run('sh', ['-c', command], worktreePath, env);
+  if (result.code !== 0) throw new WorktreeSetupError(command, result.output.slice(-TAIL_CHARS));
+}
+
+/** Runs a command in its own process group, which is killed once it ends so nothing it started outlives it. */
+function run(file: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<{ code: number; output: string }> {
+  return new Promise((resolve) => {
+    let output = '';
+    const child = spawn(file, args, { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const collect = (chunk: Buffer): void => {
+      output = (output + chunk.toString('utf8')).slice(-TAIL_CHARS);
+    };
+    child.stdout.on('data', collect);
+    child.stderr.on('data', collect);
+    child.once('error', (error) => resolve({ code: -1, output: `${output}${error.message}` }));
+    // Kill the group as soon as the command exits: a background process it left holding the pipes would delay `close` forever.
+    child.once('exit', () => {
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        // The group already exited: nothing is left to stop.
+      }
+    });
+    child.once('close', (code) => resolve({ code: code ?? -1, output }));
+  });
+}
