@@ -76,6 +76,11 @@ export class Releases {
     }
   }
 
+  /** Aborts a release step in flight (the watchdog reaped it); its step settles as a failure. */
+  abort(dispatchId: string, reason: string): void {
+    this.runner.abort(dispatchId, reason);
+  }
+
   /** Ends the release step in flight as interrupted (the engine is stopping). */
   interrupt(dispatchId: string, reason: string): void {
     this.runner.interrupt(dispatchId, reason);

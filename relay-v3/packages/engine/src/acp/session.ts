@@ -1,6 +1,5 @@
-// One agent session over ACP stdio: one runner process, spoken to through its dialect, its turns and items recorded as
-// they stream. While it runs for a dispatch it beats that dispatch's heartbeat (throttled) and renews its lease; its
-// `active_processes` row lives exactly as long as the runner, and its ToolServer token as long as the session.
+// One agent session over ACP stdio: one runner process, spoken to through its dialect, its turns and items recorded as they stream.
+// Beats its dispatch heartbeat, renews its lease, and keeps its `active_processes` row and ToolServer token for its lifetime.
 import { parseAcpCapabilities, parseAcpOptions, resolveAcpConfigValues, type AcpConfigOption, type EngineToServer, type RunnerDialect, type StepSlotConfig } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import type { Readable, Writable } from 'node:stream';
@@ -18,7 +17,7 @@ export interface RunnerProcess {
   readonly stdout: Readable;
   once(event: 'exit', listener: () => void): unknown;
   once(event: 'error', listener: (error: Error) => void): unknown;
-  kill(): boolean;
+  kill(signal?: NodeJS.Signals): boolean;
 }
 
 /**
@@ -37,10 +36,7 @@ export interface AcpSessionOptions {
   readonly agentName: string;
   /** Who the session is to the ToolServer; `dispatchId` stamps every turn it runs. */
   readonly caller: ToolCaller;
-  /**
-   * The runner may only look (read, search): every edit or command it asks permission for is refused. By default a
-   * read-only caller's (`ToolCaller.readOnly`, workspace access only: Relay tools go by role); a reviewer looks only, yet may still give its verdict through the ToolServer.
-   */
+  /** The runner may only look (read, search); edits and commands are refused. Defaults to `caller.readOnly`. */
   readonly looksOnly?: boolean;
   readonly cwd: string;
   /** The runner's command line, first the program. */
@@ -134,12 +130,15 @@ export class AcpSession {
     }, this.now);
     const [program = '', ...args] = command;
     const child = options.spawn(program, args, cwd, options.env);
-    this.kill = () => child.kill();
+    let done = false;
+    this.kill = () => {
+      if (!done) child.kill('SIGTERM');
+    };
     const pid = child.pid;
     try {
       if (pid !== undefined) this.records.processStarted(pid, command.join(' '));
     } catch (error) {
-      child.kill();
+      this.kill();
       throw error;
     }
     // Minted only once the runner is up and recorded, so a session that never started holds no token.
@@ -149,7 +148,6 @@ export class AcpSession {
       notification: (method, params) => this.notified(method, params),
     });
     this.exited = new Promise((resolve) => {
-      let done = false;
       const end = (reason: Error): void => {
         if (done) return;
         done = true;

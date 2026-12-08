@@ -1,10 +1,16 @@
 import { openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, test } from 'vitest';
-import { addSlice, drive, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
-import { reconcileAfterRestart, type StepAdapters, type StepContext } from '../index';
+import { spawnRunner } from '../acp/spawn';
+import { MergeQueue, reconcileAfterRestart, sweepStaleDispatches, Worktrees, type StepAdapters, type StepContext } from '../index';
+import { subscription } from '../routing/fixture';
+import { PipelineCoordinator } from './coordinator';
+import { addSlice, drive, MINUTE, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
+import { acquireProjectLock } from './watchdog';
 
 let folder: string;
 beforeEach(() => (folder = mkdtempSync(join(tmpdir(), 'relay-crash-'))));
@@ -156,4 +162,229 @@ test('a merge that fails and restarts keeps its queue position ahead of a later 
   expect(await drive(runner2, clock, 's2')).toEqual({ status: 'done' });
   expect(merges(resumed.contexts)).toEqual([['s1', 1], ['s2', 2]]);
   after.db.close();
+});
+
+/** True while `pid` exists and is not a zombie waiting to be reaped. */
+function isAlive(pid: number): boolean {
+  try {
+    return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+async function waitUntil(done: () => boolean, timeoutMs = 4_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (done()) return;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  throw new Error('Timed out waiting for condition');
+}
+
+/** Spawns a detached shell process that starts a background `sleep 30`, prints the grandchild PID, and optionally traps SIGTERM. */
+async function spawnGroupWithChild(trapTerm: boolean): Promise<{ child: ReturnType<typeof spawnRunner>; grandchildPid: number }> {
+  const script = trapTerm ? 'trap "" TERM; sleep 30 & echo $!; wait' : 'sleep 30 & echo $!; wait';
+  const child = spawnRunner('sh', ['-c', script], tmpdir());
+  let out = '';
+  const grandchildPid = await new Promise<number>((resolve, reject) => {
+    const onData = (chunk: Buffer): void => {
+      out += chunk.toString();
+      const line = out.split('\n')[0]?.trim();
+      if (line && /^\d+$/.test(line)) {
+        child.stdout.off('data', onData);
+        resolve(Number(line));
+      }
+    };
+    child.stdout.on('data', onData);
+    child.once('error', reject);
+  });
+  return { child, grandchildPid };
+}
+
+test('watchdog applies fallback deadlines when omitted, sweeps slice and release dispatches on its interval, and clears on close', async () => {
+  const clock = testClock();
+  const conn = testProject();
+  addSlice(conn, 's1', 'active');
+  // A dispatch whose config_json omits explicit timeoutMs/idleTimeoutMs still gets default 10 min idle / 60 min wall deadlines.
+  conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at)
+      VALUES ('r-fallback', 's1', 'Fallback', '[]', 'active', ${clock.now()}, ${clock.now()});
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, config_json, created_at, updated_at)
+      VALUES ('d-fallback', 'r-fallback', 'build', 'agent', 'running', '{}', ${clock.now()}, ${clock.now()});`);
+  clock.add(9 * MINUTE);
+  expect(sweepStaleDispatches(conn, clock.now())).toEqual([]);
+  clock.add(MINUTE);
+  expect(sweepStaleDispatches(conn, clock.now())).toEqual([{ id: 'd-fallback', runId: 'r-fallback', reason: 'idle_timeout' }]);
+  conn.db.close();
+
+  // Live PipelineCoordinator watchdog interval aborts both a hung slice dispatch and a hung release dispatch, and stops on close().
+  const coordConn = testProject();
+  addSlice(coordConn, 's1', 'planned');
+  coordConn.prepare("UPDATE slices SET workflow_slug = 'docs' WHERE id = 's1'").run();
+  addSlice(coordConn, 's2', 'completed');
+  const coordClock = testClock();
+  const docs = workflow('docs');
+  const releaseWf = workflow('release', {}, { release_notes: { max_retries: 0, idle_timeout_ms: 5 * MINUTE } });
+  const snapshots = () => ({
+    workflows: { workflows: [docs, releaseWf], catalog: [{ runner: 'claude', model: 'opus', available: true }] },
+    agents: null,
+    quota: { subscriptions: [{ ...subscription('claude', 0), quotaWindows: subscription('claude', 0).quotaWindows.map((w) => ({ ...w, resetsAt: coordClock.now() + 3_600_000 })) }] },
+    config: null,
+  });
+  const worktrees = new Worktrees(coordConn, { repoDir: folder, mainBranch: 'main', worktreeRoot: join(folder, 'wt') });
+  let sliceAborted = false;
+  let releaseAborted = false;
+  const { adapters } = scriptedAdapters();
+  const hangingAgent = {
+    run: (ctx: StepContext) => new Promise<never>(() => {
+      ctx.signal.addEventListener('abort', () => { sliceAborted = true; }, { once: true });
+    }),
+  };
+  const coordinator = new PipelineCoordinator({
+    conn: coordConn,
+    steps: { ...adapters, agent: hangingAgent },
+    mergeQueue: new MergeQueue({ conn: coordConn, worktrees, retest: () => Promise.resolve({ passed: true, summary: 'ok' }) }),
+    worktrees,
+    release: {
+      notes: (ctx) => new Promise<never>(() => {
+        ctx.signal.addEventListener('abort', () => { releaseAborted = true; }, { once: true });
+      }),
+      check: () => Promise.resolve(),
+      publish: { publish: () => Promise.resolve({ version: '1.0.0', commitId: null }) },
+    },
+    settled: () => Promise.resolve(),
+    snapshots,
+    now: coordClock.now,
+    watchdogIntervalMs: 20,
+  });
+
+  // Seed a pending release alongside a building slice so both dispatches hang simultaneously.
+  coordConn.db.exec(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at)
+    VALUES ('rel-1', 'm1', 'm1:1', 'M1', 'none', 'pending', ${coordClock.now()}, ${coordClock.now()});`);
+  coordinator.resume();
+  await coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's1' as never });
+  await waitUntil(() => (coordConn.prepare('SELECT count(*) AS n FROM step_dispatches WHERE ended_at IS NULL').get() as { n: number }).n === 2);
+
+  // Advance past both idle timeouts; the 20 ms watchdog interval sweeps and aborts both.
+  coordClock.add(15 * MINUTE);
+  await waitUntil(() => sliceAborted && releaseAborted);
+  await waitUntil(() => (coordConn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE outcome = 'timed_out'").get() as { n: number }).n === 2);
+  expect((coordConn.prepare("SELECT state FROM releases WHERE id = 'rel-1'").get() as { state: string }).state).toBe('held');
+
+  await coordinator.close();
+  // After close(), the watchdog interval is cleared: a new stale row is never swept automatically.
+  coordConn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, config_json, created_at, updated_at)
+    SELECT 'd-after-close', id, 'after_close', 'agent', 1, 'running', '{}', ${coordClock.now()}, ${coordClock.now()} FROM runs LIMIT 1;`);
+  coordClock.add(20 * MINUTE);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(coordConn.prepare("SELECT outcome FROM step_dispatches WHERE id = 'd-after-close'").get()).toEqual({ outcome: null });
+  coordConn.db.close();
+});
+
+/** Spawns a detached orphan process group (without spawnRunner's exit hook) to simulate a survivor from a crashed engine. */
+async function spawnOrphanGroup(mode: 'leader_traps' | 'grandchild_traps'): Promise<{ pid: number; grandchildPid: number }> {
+  const script = mode === 'leader_traps'
+    ? 'trap "" TERM; sleep 30 & echo $!; wait'
+    : 'sh -c \'trap "" TERM; exec sleep 30\' & echo $!; wait';
+  const child = spawn('sh', ['-c', script], { cwd: tmpdir(), detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  let out = '';
+  const grandchildPid = await new Promise<number>((resolve, reject) => {
+    const onData = (chunk: Buffer): void => {
+      out += chunk.toString();
+      const line = out.split('\n')[0]?.trim();
+      if (line && /^\d+$/.test(line)) {
+        child.stdout.off('data', onData);
+        resolve(Number(line));
+      }
+    };
+    child.stdout.on('data', onData);
+    child.once('error', reject);
+  });
+  return { pid: child.pid as number, grandchildPid };
+}
+
+test('spawnRunner kills detached process groups with SIGKILL escalation and coordinator.recover() reaps active_processes before reconcileAfterRestart', async () => {
+  // 1. A runner that ignores SIGTERM is still killed via SIGKILL escalation along with its background grandchild.
+  const trapped = await spawnGroupWithChild(true);
+  const exited = new Promise<void>((resolve) => trapped.child.once('exit', () => resolve()));
+  trapped.child.kill();
+  await exited;
+  await waitUntil(() => !isAlive(trapped.grandchildPid));
+  expect(isAlive(trapped.grandchildPid)).toBe(false);
+
+  // 2. Surviving process groups in active_processes (both a leader trapping SIGTERM and a leader exiting while its
+  //    grandchild traps SIGTERM) are reaped via SIGKILL escalation before reconcileAfterRestart, and the watchdog stays
+  //    paused until recover() completes so orphaned dispatches are marked interrupted rather than timed_out.
+  const leaderTraps = await spawnOrphanGroup('leader_traps');
+  const grandchildTraps = await spawnOrphanGroup('grandchild_traps');
+  const conn = testProject();
+  addSlice(conn, 's1', 'active');
+  conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at)
+      VALUES ('r-orphan', 's1', 'Orphan', '[]', 'active', 1, 1);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at)
+      VALUES ('d-orphan', 'r-orphan', 'build', 'agent', 'running', 1, 1);
+    INSERT INTO active_processes (pid, kind, dispatch_id, session_id, command, started_at)
+      VALUES (${leaderTraps.pid}, 'runner', 'd-orphan', NULL, 'sh -c trap', 1),
+             (${grandchildTraps.pid}, 'runner', 'd-orphan', NULL, 'sh -c grandchild', 1);`);
+  const worktrees = new Worktrees(conn, { repoDir: folder, mainBranch: 'main', worktreeRoot: join(folder, 'wt') });
+  const coordinator = new PipelineCoordinator({
+    conn,
+    steps: scriptedAdapters().adapters,
+    mergeQueue: new MergeQueue({ conn, worktrees, retest: () => Promise.resolve({ passed: true, summary: 'ok' }) }),
+    worktrees,
+    release: { notes: () => Promise.resolve({ notes: '', version: '1.0.0' }), check: () => Promise.resolve(), publish: { publish: () => Promise.resolve({ version: '1.0.0', commitId: null }) } },
+    settled: () => Promise.resolve(),
+    snapshots: () => ({ workflows: null, agents: null, quota: null, config: null }),
+    now: () => 24 * 60 * MINUTE,
+    watchdogIntervalMs: 20,
+  });
+
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(conn.prepare("SELECT outcome FROM step_dispatches WHERE id = 'd-orphan'").get()).toEqual({ outcome: null });
+
+  await coordinator.recover();
+  await waitUntil(() =>
+    !isAlive(leaderTraps.pid) && !isAlive(leaderTraps.grandchildPid) &&
+    !isAlive(grandchildTraps.pid) && !isAlive(grandchildTraps.grandchildPid));
+  expect(conn.prepare('SELECT count(*) AS n FROM active_processes').get()).toEqual({ n: 0 });
+  expect(conn.prepare("SELECT outcome FROM step_dispatches WHERE id = 'd-orphan'").get()).toEqual({ outcome: 'interrupted' });
+  await coordinator.close();
+  conn.db.close();
+});
+
+test('per-project lock prevents concurrent engines from opening the same project and takes over stale locks', async () => {
+  const projectDir = join(folder, 'locked-project');
+
+  // Concurrent acquisition over a stale lock from a dead PID: exactly one wins and the other fails cleanly.
+  const stale = await acquireProjectLock(projectDir, { waitMs: 50, pollMs: 10 });
+  stale.release();
+  writeFileSync(join(projectDir, 'engine.lock'), '999999\n');
+  const results = await Promise.allSettled([
+    acquireProjectLock(projectDir, { waitMs: 80, pollMs: 10 }),
+    acquireProjectLock(projectDir, { waitMs: 80, pollMs: 10 }),
+  ]);
+  const won = results.filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof acquireProjectLock>>> => r.status === 'fulfilled');
+  const lost = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+  expect(won).toHaveLength(1);
+  expect(lost).toHaveLength(1);
+  expect(String(lost[0]?.reason)).toMatch(/already locked by running engine pid/);
+  const first = won[0]!.value;
+  expect(readFileSync(first.path, 'utf8').trim()).toBe(String(process.pid));
+
+  // Real engine entrypoint fails on the lock before opening project.db.
+  const engineBundle = join(dirname(fileURLToPath(import.meta.url)), '../../../../dist/relay-engine.mjs');
+  expect(existsSync(engineBundle)).toBe(true);
+  const second = spawn(process.execPath, [engineBundle, '--project-dir', projectDir], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let stderr = '';
+  second.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
+  const code = await new Promise<number | null>((resolve) => second.once('close', resolve));
+  expect(code).not.toBe(0);
+  expect(stderr).toMatch(/already locked by running engine pid/);
+  expect(existsSync(join(projectDir, 'project.db'))).toBe(false);
+
+  // Releasing the lock removes engine.lock so a new engine can acquire it.
+  first.release();
+  expect(existsSync(first.path)).toBe(false);
+  const next = await acquireProjectLock(projectDir, { waitMs: 50, pollMs: 10 });
+  next.release();
 });

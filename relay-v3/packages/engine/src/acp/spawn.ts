@@ -59,14 +59,60 @@ export function runnerLaunch(runner: string, subscriptions: readonly Subscriptio
   return { launch, providerKey: subscription?.providerKey ?? runner };
 }
 
+/** How long a runner process group gets after SIGTERM before SIGKILL escalation. */
+const KILL_GRACE_MS = 2_000;
+
+/** Signals process group `-pid` (falling back to single `pid` on ESRCH unless `fallbackToPid` is false); false when gone or inaccessible. */
+export function signalProcessGroup(pid: number, signal: NodeJS.Signals | 0, fallbackToPid = true): boolean {
+  try {
+    process.kill(-pid, signal);
+    return true;
+  } catch (error) {
+    if (!fallbackToPid || (error as NodeJS.ErrnoException).code !== 'ESRCH') return false;
+    try {
+      process.kill(pid, signal);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
 /**
- * Starts `command` with `args` in `cwd`, never through a shell, with `env` over the engine's own environment; refuses
- * an unsafe launch (`launchConfigProblems`) whoever asks for it.
+ * Starts `command` with `args` in `cwd`, never through a shell, in its own detached process group so `kill()` can
+ * terminate the whole group (`-pid`) with SIGTERM -> SIGKILL escalation and restart reaping can clean up survivors.
  */
 export function spawnRunner(command: string, args: readonly string[], cwd: string, env: Readonly<Record<string, string>> = {}): RunnerProcess {
   const problems = launchConfigProblems({ command, args, env });
   if (problems.length > 0) throw new Error(`"${command}" cannot be started safely: ${problems.join('; ')}`);
-  return spawn(command, args, { cwd, env: { ...process.env, ...env }, shell: false, stdio: ['pipe', 'pipe', 'inherit'] });
+  const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, detached: true, shell: false, stdio: ['pipe', 'pipe', 'inherit'] });
+  let escalation: NodeJS.Timeout | undefined;
+  let exited = false;
+  child.once('exit', () => {
+    exited = true;
+    clearTimeout(escalation);
+    escalation = undefined;
+    if (child.pid !== undefined) signalProcessGroup(child.pid, 'SIGKILL', false);
+  });
+  return {
+    get pid() { return child.pid; },
+    stdin: child.stdin,
+    stdout: child.stdout,
+    once: child.once.bind(child) as RunnerProcess['once'],
+    kill(signal?: NodeJS.Signals) {
+      if (exited) return false;
+      if (child.pid === undefined) return child.kill(signal);
+      const sig = signal ?? 'SIGTERM';
+      const sent = signalProcessGroup(child.pid, sig);
+      if (sent && sig !== 'SIGKILL' && escalation === undefined) {
+        escalation = setTimeout(() => {
+          if (!exited && child.pid !== undefined) signalProcessGroup(child.pid, 'SIGKILL');
+        }, KILL_GRACE_MS);
+        escalation.unref();
+      }
+      return sent;
+    },
+  };
 }
 
 /** relay-mcp as a runner starts it: this Node running `relay-mcp.mjs`, built into the same folder as `engineFile`. */

@@ -11,6 +11,7 @@ import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpC
 import { promptAssembler } from './knowledge/deliver';
 import { liveAdapters } from './pipeline/adapters';
 import { PipelineCoordinator } from './pipeline/coordinator';
+import { acquireProjectLock } from './pipeline/watchdog';
 import { assembleLeadTools } from './tools/lead-tools';
 import { HostBridge } from './tools/preview';
 import { ChatQueue } from './views/chat-queue';
@@ -24,6 +25,8 @@ const fail = (what: string) => (error: unknown): void => {
 };
 
 const { projectDir, repoDir } = parseEngineArgs(process.argv.slice(2));
+const lock = await acquireProjectLock(projectDir);
+process.once('exit', () => lock.release());
 const conn = openProjectDatabase(join(projectDir, 'project.db'));
 const blobs = new BlobStore(join(projectDir, 'blobs'));
 const knowledge = { dir: join(projectDir, 'knowledge'), repoDir };
@@ -114,6 +117,7 @@ const session: EngineSession = new EngineSession({
   version: ENGINE_VERSION,
   onClosed: () => {
     loopback.close().catch(fail('closing the tool listener'));
+    lock.release();
     if (process.connected) process.disconnect();
   },
 });
