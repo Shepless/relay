@@ -21,6 +21,8 @@ interface CloudflareAccessOptions {
 const REFETCH_MS = 60_000;
 /** A certs URL that has not answered by then fails the load, so a hanging one never pins requests open. */
 const FETCH_TIMEOUT_MS = 10_000;
+/** Verified tokens kept, so a page's many requests verify one RS256 signature, not one each; the least recently used goes. */
+const VERIFIED_CAPACITY = 64;
 
 interface Claims {
   readonly iss?: unknown;
@@ -35,18 +37,25 @@ export function cloudflareAccessProvider(options: CloudflareAccessOptions): Auth
   const issuer = `https://${options.teamDomain}`;
   const now = options.now ?? Date.now;
   const keys = new KeyCache(options.loadKeys ?? (() => fetchKeys(`${issuer}/cdn-cgi/access/certs`)), now);
+  const verified = new VerifiedTokens(VERIFIED_CAPACITY);
   return {
     async authenticate(request: AuthRequest): Promise<Identity | null> {
       const token = tokenOf(request);
-      const parts = token?.split('.');
-      if (parts?.length !== 3) return null;
+      if (token === undefined) return null;
+      const cached = verified.get(token, now() / 1000);
+      if (cached) return cached;
+      const parts = token.split('.');
+      if (parts.length !== 3) return null;
       const [head, body, signature] = parts as [string, string, string];
       const header = decode(head) as { alg?: unknown; kid?: unknown } | null;
       if (header?.alg !== 'RS256' || typeof header.kid !== 'string') return null;
       const key = await keys.get(header.kid);
       if (!key || !verify('sha256', Buffer.from(`${head}.${body}`), key, Buffer.from(signature, 'base64url'))) return null;
       const claims = decode(body) as Claims | null;
-      return claims && claimsValid(claims, issuer, options.audience, now() / 1000) ? identityOf(claims) : null;
+      if (!claims || !claimsValid(claims, issuer, options.audience, now() / 1000)) return null;
+      const identity = identityOf(claims);
+      verified.set(token, identity, claims.exp as number);
+      return identity;
     },
   };
 }
@@ -121,5 +130,27 @@ class KeyCache {
     const keys = await this.load();
     const rsa = keys.filter((jwk) => jwk.kty === 'RSA' && typeof jwk['kid'] === 'string');
     this.byKid = new Map(rsa.map((jwk) => [jwk['kid'] as string, createPublicKey({ key: jwk, format: 'jwk' })]));
+  }
+}
+
+/** Tokens already verified, each until its own `exp` (epoch seconds), at most `capacity` of them. */
+class VerifiedTokens {
+  /** In use order: a hit moves to the end, so the first is the least recently used. */
+  private readonly byToken = new Map<string, { readonly identity: Identity; readonly exp: number }>();
+
+  constructor(private readonly capacity: number) {}
+
+  get(token: string, nowSeconds: number): Identity | undefined {
+    const entry = this.byToken.get(token);
+    if (!entry) return undefined;
+    this.byToken.delete(token);
+    if (entry.exp <= nowSeconds) return undefined;
+    this.byToken.set(token, entry);
+    return entry.identity;
+  }
+
+  set(token: string, identity: Identity, exp: number): void {
+    this.byToken.set(token, { identity, exp });
+    if (this.byToken.size > this.capacity) this.byToken.delete(this.byToken.keys().next().value as string);
   }
 }

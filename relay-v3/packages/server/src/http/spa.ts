@@ -1,10 +1,12 @@
 // The web app's shell: the built files under the web folder, and `index.html` for any page the app routes itself, so
 // the app, `/api/*` and `/ws` are served from one origin. `/api/*` and `/preview/*` paths no route has stay JSON 404s.
 import { createReadStream } from 'node:fs';
-import { realpath, stat } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, join, relative, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream';
+import { promisify } from 'node:util';
+import { brotliCompress, constants, createBrotliCompress, createGzip, gzip } from 'node:zlib';
 import { HttpError, type RouteHandlers } from './router';
 
 const TYPES: Readonly<Record<string, string>> = {
@@ -30,14 +32,24 @@ const IMMUTABLE = 'public, max-age=31536000, immutable';
 /** Everything else (the shell above all) is checked with the server on each load, so a new build is picked up. */
 const REVALIDATE = 'no-cache';
 
+/** Asset types worth compressing; images and fonts are compressed already. */
+const COMPRESSIBLE = new Set(['.js', '.mjs', '.css', '.json', '.map', '.svg', '.txt', '.html', '.webmanifest']);
+/** Smaller files gain nothing from compression. */
+const MIN_COMPRESS_BYTES = 1024;
+/** Assets up to this size are compressed once at full strength and kept; larger ones are compressed as they stream. */
+const MAX_CACHED_BYTES = 2 * 1024 * 1024;
+/** How many compressed assets are kept; the oldest goes first. */
+const CACHED_ASSETS = 64;
+
 /** Paths that belong to the server, never to the app: an unknown one is a JSON 404, not the shell. */
 const SERVER_PATHS = /^\/(?:api|preview)(?:\/|$)/;
 
 /** The built files the contract names (`/assets/*`, `/sw.js`, `/manifest.json`): each is the file, or 404. */
 export function spaRoutes(webDir: string): RouteHandlers {
-  const root = resolve(webDir);
+  const root = realRootOf(webDir);
+  const compressed = new CompressedAssets();
   return {
-    '/assets/*': async ({ req, res }) => sendFile(req, res, await builtFile(root, req), IMMUTABLE),
+    '/assets/*': async ({ req, res }) => sendAsset(req, res, await builtFile(root, req), compressed),
     '/sw.js': async ({ req, res }) => sendFile(req, res, await builtFile(root, req), REVALIDATE),
     '/manifest.json': async ({ req, res }) => sendFile(req, res, await builtFile(root, req), REVALIDATE),
   };
@@ -45,11 +57,41 @@ export function spaRoutes(webDir: string): RouteHandlers {
 
 /** The router's fallback: any other built file, else the shell for a page the app routes itself. */
 export function spaFallback(webDir: string) {
-  const root = resolve(webDir);
+  const root = realRootOf(webDir);
   return (req: IncomingMessage, res: ServerResponse): Promise<void> => serveShell(root, req, res);
 }
 
-async function serveShell(root: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+/** The web folder with its links resolved: null when it does not exist, so every file is a 404. */
+type RealRoot = () => Promise<string | null>;
+
+/**
+ * Resolves the web folder once it is found, and keeps it; a missing folder or a failed look is not kept, so the next
+ * request looks again (a web app built after startup is served without a restart).
+ */
+function realRootOf(webDir: string): RealRoot {
+  let found: Promise<string | null> | undefined;
+  return () => {
+    if (found) return found;
+    const looking = realpath(resolve(webDir)).catch((error: unknown) => {
+      if (isMissing(error)) return null;
+      throw error;
+    });
+    found = looking;
+    looking.then(
+      (root) => {
+        if (root === null && found === looking) found = undefined;
+      },
+      () => {
+        if (found === looking) found = undefined;
+      },
+    );
+    return looking;
+  };
+}
+
+const isMissing = (error: unknown): boolean => ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '');
+
+async function serveShell(root: RealRoot, req: IncomingMessage, res: ServerResponse): Promise<void> {
   const { pathname } = new URL(req.url ?? '/', 'http://relay');
   if ((req.method !== 'GET' && req.method !== 'HEAD') || SERVER_PATHS.test(pathname)) throw new HttpError(404, 'Not found');
   const parts = pathParts(req);
@@ -61,7 +103,7 @@ async function serveShell(root: string, req: IncomingMessage, res: ServerRespons
 }
 
 /** The built file the request names; a missing one is 404, never the shell (a stale page must not run HTML as script). */
-async function builtFile(root: string, req: IncomingMessage): Promise<Found> {
+async function builtFile(root: RealRoot, req: IncomingMessage): Promise<Found> {
   const found = await fileAt(root, pathParts(req));
   if (found === null) throw new HttpError(404, 'Not found');
   return found;
@@ -93,38 +135,108 @@ function pathParts(req: IncomingMessage): string[] {
 interface Found {
   readonly path: string;
   readonly size: number;
+  readonly mtimeMs: number;
 }
 
 /**
  * The regular file at `parts` under `root`, links resolved, with its size; null when there is none or a link leads out of
  * `root` (the web folder may hold links, but only to its own files). Any other failure to look is thrown.
  */
-async function fileAt(root: string, parts: readonly string[]): Promise<Found | null> {
+async function fileAt(root: RealRoot, parts: readonly string[]): Promise<Found | null> {
+  const realRoot = await root();
+  if (realRoot === null) return null;
   try {
-    const realRoot = await realpath(root);
     const path = await realpath(join(realRoot, ...parts));
     const inside = relative(realRoot, path);
     if (inside === '..' || inside.startsWith(`..${sep}`) || inside.startsWith(sep)) return null;
     const found = await stat(path);
-    return found.isFile() ? { path, size: found.size } : null;
+    return found.isFile() ? { path, size: found.size, mtimeMs: found.mtimeMs } : null;
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    if (isMissing(error)) return null;
     throw error;
   }
 }
 
+/**
+ * A file checked with the server on each load (the shell above all), tagged by its size and modification time so an
+ * unchanged one is answered `304` with no body.
+ */
 function sendFile(req: IncomingMessage, res: ServerResponse, file: Found, cacheControl: string): void {
-  res.writeHead(200, {
-    'content-type': TYPES[extname(file.path).toLowerCase()] ?? 'application/octet-stream',
-    'content-length': String(file.size),
-    'cache-control': cacheControl,
-    'x-content-type-options': 'nosniff',
-  });
+  const etag = `W/"${file.size.toString(16)}-${Math.trunc(file.mtimeMs).toString(16)}"`;
+  const headers = { 'cache-control': cacheControl, etag, 'x-content-type-options': 'nosniff' };
+  if (req.headers['if-none-match']?.split(',').some((tag) => tag.trim() === etag)) {
+    res.writeHead(304, headers).end();
+    return;
+  }
+  res.writeHead(200, { ...headers, 'content-type': typeOf(file), 'content-length': String(file.size) });
   if (req.method === 'HEAD' || file.size === 0) {
     res.end();
     return;
   }
   // a dropped connection or a failed read destroys both ends, so the file is closed either way
   pipeline(createReadStream(file.path), res, () => undefined);
+}
+
+const typeOf = (file: Found): string => TYPES[extname(file.path).toLowerCase()] ?? 'application/octet-stream';
+
+type Encoding = 'br' | 'gzip';
+
+/** A hashed asset, compressed when the browser takes it and its type gains from it; kept for good by the browser. */
+async function sendAsset(req: IncomingMessage, res: ServerResponse, file: Found, compressed: CompressedAssets): Promise<void> {
+  const compressible = COMPRESSIBLE.has(extname(file.path).toLowerCase()) && file.size >= MIN_COMPRESS_BYTES;
+  const encoding = compressible ? encodingFor(req.headers['accept-encoding']) : null;
+  if (encoding === null) {
+    if (compressible) res.setHeader('vary', 'Accept-Encoding');
+    return sendFile(req, res, file, IMMUTABLE);
+  }
+  const headers = {
+    'content-type': typeOf(file),
+    'content-encoding': encoding,
+    vary: 'Accept-Encoding',
+    'cache-control': IMMUTABLE,
+    'x-content-type-options': 'nosniff',
+  };
+  if (file.size > MAX_CACHED_BYTES) {
+    res.writeHead(200, headers);
+    if (req.method === 'HEAD') return void res.end();
+    const compress = encoding === 'br' ? createBrotliCompress({ params: { [constants.BROTLI_PARAM_QUALITY]: 4 } }) : createGzip();
+    pipeline(createReadStream(file.path), compress, res, () => undefined);
+    return;
+  }
+  const body = await compressed.get(file, encoding);
+  res.writeHead(200, { ...headers, 'content-length': String(body.length) });
+  res.end(req.method === 'HEAD' ? undefined : body);
+}
+
+/** The encoding the browser takes, brotli first; null when it takes neither (`q=0` refuses one). */
+function encodingFor(accept: string | undefined): Encoding | null {
+  const taken = new Set<string>();
+  for (const item of (accept ?? '').split(',')) {
+    const [name = '', ...params] = item.split(';').map((part) => part.trim().toLowerCase());
+    if (!params.some((param) => /^q=0(?:\.0*)?$/.test(param))) taken.add(name);
+  }
+  if (taken.has('br')) return 'br';
+  return taken.has('gzip') ? 'gzip' : null;
+}
+
+const brotli = promisify(brotliCompress);
+/** A moderate quality: nearly the size of the slowest (11) for JS and CSS, at a small fraction of the time. */
+const BROTLI_CACHED = { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } };
+const gzipped = promisify(gzip);
+
+/** Small assets compressed once (off the event loop), at most `CACHED_ASSETS`; a changed file is compressed afresh. */
+class CompressedAssets {
+  private readonly byKey = new Map<string, Promise<Buffer>>();
+
+  get(file: Found, encoding: Encoding): Promise<Buffer> {
+    const key = `${encoding}:${file.size}:${file.mtimeMs}:${file.path}`;
+    let body = this.byKey.get(key);
+    if (!body) {
+      body = readFile(file.path).then((raw) => (encoding === 'br' ? brotli(raw, BROTLI_CACHED) : gzipped(raw, { level: 9 })));
+      this.byKey.set(key, body);
+      body.catch(() => this.byKey.delete(key)); // a failed read is tried again by the next request, not kept
+      if (this.byKey.size > CACHED_ASSETS) this.byKey.delete(this.byKey.keys().next().value as string);
+    }
+    return body;
+  }
 }

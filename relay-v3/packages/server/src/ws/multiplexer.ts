@@ -44,7 +44,6 @@ interface Route {
 interface Served {
   readonly rev: number;
   readonly json: string;
-  readonly value: ViewPatch['view'];
 }
 
 interface Pending {
@@ -217,7 +216,7 @@ export class Multiplexer {
       conn.subs.set(message.subId, { kind: 'system', view: ref.name, route });
       this.followersOf(ref.name).add(route);
       const current = this.current(ref.name);
-      this.send(conn, { type: 'view.patch', subId: message.subId, rev: current.rev, view: current.value });
+      this.sendViewPatch(conn, message.subId, current.rev, current.json);
       return;
     }
     if ('projectId' in ref && this.scope.servesView(ref)) {
@@ -338,8 +337,7 @@ export class Multiplexer {
   private current(view: SystemViewName): Served {
     let current = this.served.get(view);
     if (!current) {
-      const value = this.options.readView(view);
-      current = { rev: 0, json: JSON.stringify(value), value };
+      current = { rev: 0, json: JSON.stringify(this.options.readView(view)) };
       this.served.set(view, current);
     }
     return current;
@@ -351,18 +349,24 @@ export class Multiplexer {
     for (const view of views) {
       const before = this.served.get(view);
       if (!before) continue; // nobody has followed it yet: the next subscriber reads it fresh
-      const value = this.options.readView(view);
-      const json = JSON.stringify(value);
+      const json = JSON.stringify(this.options.readView(view));
       if (json === before.json) continue;
       const rev = before.rev + 1;
-      this.served.set(view, { rev, json, value });
-      this.broadcastView(view, rev, value);
+      this.served.set(view, { rev, json });
+      this.broadcastView(view, rev, json);
     }
   }
 
-  /** Sends a served view's new value to the sockets following it, and to no other. */
-  private broadcastView(view: SystemViewName, rev: number, value: ViewPatch['view']): void {
-    for (const route of this.followersOf(view)) this.send(route.conn, { type: 'view.patch', subId: route.subId, rev, view: value });
+  /** Sends a served view's new value, serialized once already, to the sockets following it, and to no other. */
+  private broadcastView(view: SystemViewName, rev: number, json: string): void {
+    for (const route of this.followersOf(view)) this.sendViewPatch(route.conn, route.subId, rev, json);
+  }
+
+  /** A `view.patch` around a view's JSON as served, so a value is serialized once however many sockets follow it. */
+  private sendViewPatch(conn: Connection, subId: string, rev: number, json: string): void {
+    if (!conn.open) return;
+    const envelope = JSON.stringify({ type: 'view.patch', subId, rev } satisfies Omit<ViewPatch, 'view'>);
+    conn.peer.send(`${envelope.slice(0, -1)},"view":${json}}`);
   }
 
   private followersOf(view: SystemViewName): Set<Route> {

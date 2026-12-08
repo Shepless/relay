@@ -1,7 +1,8 @@
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
-import { createServer, request } from 'node:http';
+import { createServer, request, type IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { afterEach, expect, test } from 'vitest';
 import { scratch } from './fixture';
 import { router } from './router';
@@ -12,6 +13,10 @@ afterEach(() => {
   for (const server of servers.splice(0)) server.close();
 });
 
+const SMALL_JS = 'export const answer = 42;\n'.repeat(200);
+/** Over the in-memory limit, so it is compressed as it streams. */
+const HUGE_JS = 'export const answer = 42;\n'.repeat(100_000);
+
 /** A built web folder (shell, hashed assets, the manifest) with a secret beside it, served behind the router. */
 async function serveBuild(): Promise<string> {
   const outside = scratch();
@@ -19,6 +24,8 @@ async function serveBuild(): Promise<string> {
   mkdirSync(join(web, 'assets'), { recursive: true });
   writeFileSync(join(web, 'index.html'), '<!doctype html><div id="root"></div>');
   for (const name of ['app-1a2b.js', 'app-1a2b.css', 'logo-3c4d.svg', 'inter-5e6f.woff2']) writeFileSync(join(web, 'assets', name), name);
+  writeFileSync(join(web, 'assets', 'vendor-7a8b.js'), SMALL_JS);
+  writeFileSync(join(web, 'assets', 'huge-9c0d.js'), HUGE_JS);
   writeFileSync(join(web, 'manifest.json'), '{}');
   writeFileSync(join(outside, 'secret'), 'do not serve');
   symlinkSync(join(outside, 'secret'), join(web, 'assets', 'leak.js'));
@@ -56,18 +63,19 @@ test('built files are served with their type and caching, and paths that leave t
   }
   // `fetch` folds `..` parts before sending, so these go out raw, as an attacker's client would send them
   for (const escape of ['/assets/../../secret', '/assets/%2e%2e/%2e%2e/secret', '/assets/.%2e/manifest.json', '/%2e./secret']) {
-    expect([escape, await rawStatus(base, escape)]).toEqual([escape, 400]);
+    expect([escape, (await raw(base, escape)).status]).toEqual([escape, 400]);
   }
   // a link inside the web folder that leads out of it is not served
   expect((await fetch(`${base}/assets/leak.js`)).status).toBe(404);
 });
 
-/** The status of a GET for `path` exactly as written, unnormalised. */
-function rawStatus(base: string, path: string): Promise<number | undefined> {
+/** A GET for `path` exactly as written, unnormalised and undecoded. */
+function raw(base: string, path: string, headers: Record<string, string> = {}): Promise<{ status: number | undefined; headers: IncomingHttpHeaders; body: Buffer }> {
   return new Promise((resolve, reject) => {
-    const req = request(`${base}/`, { path }, (res) => {
-      res.resume();
-      resolve(res.statusCode);
+    const req = request(`${base}/`, { path, headers }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
     });
     req.on('error', reject).end();
   });
@@ -87,4 +95,32 @@ test('page routes get the shell uncached, while unknown /api and /preview paths 
     expect([path, res.status, res.headers.get('content-type')]).toEqual([path, 404, 'application/json']);
   }
   expect((await fetch(`${base}/workflows`, { method: 'POST' })).status).toBe(404);
+});
+
+test('the shell is answered 304 while its ETag still matches', async () => {
+  const base = await serveBuild();
+  const first = await raw(base, '/workflows');
+  const etag = first.headers['etag'] as string;
+  expect([first.status, etag]).toEqual([200, expect.stringMatching(/^W\/".+"$/)]);
+  const again = await raw(base, '/', { 'if-none-match': `"other", ${etag}` });
+  expect([again.status, again.body.length, again.headers['cache-control']]).toEqual([304, 0, 'no-cache']);
+  expect((await raw(base, '/', { 'if-none-match': '"other"' })).status).toBe(200);
+});
+
+test('text assets are sent brotli or gzip compressed as the browser accepts, and plain otherwise', async () => {
+  const base = await serveBuild();
+  const decode = { br: brotliDecompressSync, gzip: gunzipSync };
+  for (const [path, text] of [['/assets/vendor-7a8b.js', SMALL_JS], ['/assets/huge-9c0d.js', HUGE_JS]] as const) {
+    for (const [accept, encoding] of [['gzip, deflate, br', 'br'], ['gzip, br;q=0', 'gzip']] as const) {
+      for (let i = 0; i < 2; i++) {
+        const res = await raw(base, path, { 'accept-encoding': accept });
+        expect([path, accept, res.headers['content-encoding'], res.headers['vary'], res.headers['cache-control']]).toEqual([path, accept, encoding, 'Accept-Encoding', 'public, max-age=31536000, immutable']);
+        expect(decode[encoding](res.body).toString()).toBe(text);
+      }
+    }
+    const plain = await raw(base, path, { 'accept-encoding': 'identity' });
+    expect([plain.headers['content-encoding'], plain.body.toString() === text]).toEqual([undefined, true]);
+  }
+  // small files and already-compressed types are sent as they are
+  expect((await raw(base, '/assets/app-1a2b.js', { 'accept-encoding': 'br' })).headers['content-encoding']).toBeUndefined();
 });

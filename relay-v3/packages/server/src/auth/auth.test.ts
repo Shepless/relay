@@ -71,6 +71,28 @@ test('the certs are fetched once for concurrent requests, and a failed fetch is 
   expect(loadKeys).toHaveBeenCalledTimes(2);
 });
 
+test('a verified JWT is kept until its expiry, for the 64 most recently used tokens, without verifying it again', async () => {
+  const clock = { now: NOW };
+  const keySets = [[{ ...access.publicKey.export({ format: 'jwk' }), kid: 'k1' }], []];
+  const cached = cloudflareAccessProvider({ teamDomain: TEAM, audience: AUD, loadKeys: async () => keySets.shift() ?? [], now: () => clock.now });
+  const ask = (token: string) => call(cached, '/healthz', '203.0.113.9', { 'cf-access-jwt-assertion': token });
+  const tokens = Array.from({ length: 65 }, (_, i) => jwt({ ...valid, sub: `owner-${i}`, exp: NOW / 1000 + 3600 }));
+  for (const token of tokens.slice(0, 64)) expect((await ask(token)).status).toBe(200);
+  expect((await ask(tokens[0] as string)).status).toBe(200); // used again, so tokens[1] is now the least recently used
+  expect((await ask(tokens[64] as string)).status).toBe(200);
+
+  // the keys are reloaded without k1: only a token still held is let in, as nothing can verify it again
+  clock.now += 60_000;
+  expect((await ask(jwt(valid, access.privateKey, 'rotated'))).status).toBe(401);
+  expect((await ask(tokens[64] as string)).status).toBe(200);
+  expect((await ask(tokens[0] as string)).status).toBe(200);
+  expect((await ask(tokens[1] as string)).status).toBe(401); // the least recently used, dropped for the 65th
+
+  // past its expiry a held token is refused
+  clock.now = NOW + 3_600_000;
+  expect((await ask(tokens[64] as string)).status).toBe(401);
+});
+
 test('/api/health answers from this machine without a credential, and from elsewhere only when signed in', async () => {
   expect(await call(cloudflare, '/api/health', '127.0.0.1')).toEqual({ status: 200, body: '{"ok":true,"version":"3.0.0"}' });
   expect((await call(cloudflare, '/api/health', '::1')).status).toBe(200);

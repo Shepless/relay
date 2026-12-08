@@ -67,3 +67,35 @@ test('frames sent with the upgrade request are read, and nothing after a protoco
   expect(got).toEqual(['first']);
   expect(isClosed()).toBe(true);
 });
+
+test('text sent to the browser is framed with its length in bytes, in each length form, and arrives whole', async () => {
+  const texts = ['é'.repeat(100), 'é'.repeat(40_000)]; // 200 and 80,000 bytes: the 2-byte and 8-byte length forms
+  const server = createServer();
+  server.on('upgrade', (req, socket, head) =>
+    acceptWebSocket(req, socket, head, (peer) => {
+      for (const text of texts) peer.send(text);
+      return { message: () => undefined, closed: () => undefined };
+    }),
+  );
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  servers.push(server);
+  const port = (server.address() as AddressInfo).port;
+  const expected = 2 + 2 + 200 + 2 + 8 + 80_000;
+  const client = connect(port, '127.0.0.1');
+  client.write(`GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`);
+  const chunks: Buffer[] = [];
+  const raw = await new Promise<Buffer>((resolve) =>
+    client.on('data', (chunk: Buffer) => {
+      chunks.push(chunk);
+      const all = Buffer.concat(chunks);
+      const start = all.indexOf('\r\n\r\n') + 4;
+      if (start >= 4 && all.length - start >= expected) resolve(all.subarray(start));
+    }),
+  );
+  client.destroy();
+
+  expect([raw[0], raw[1], raw.readUInt16BE(2)]).toEqual([0x81, 126, 200]);
+  expect(raw.subarray(4, 204).toString()).toBe(texts[0]);
+  expect([raw[204], raw[205], raw.readBigUInt64BE(206)]).toEqual([0x81, 127, 80_000n]);
+  expect(raw.subarray(214, 214 + 80_000).toString()).toBe(texts[1]);
+});

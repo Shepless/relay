@@ -76,7 +76,9 @@ test('the workflows view is served from global.db and re-sent only to its follow
   const { mux, workflows, tab } = host();
   const a = tab();
   const b = tab();
+  const c = tab();
   a.say({ type: 'view.sub', subId: 'w', view: { name: 'workflows' } });
+  c.say({ type: 'view.sub', subId: 'w2', view: { name: 'workflows' } });
   expect(a.got).toEqual([{ type: 'view.patch', subId: 'w', rev: 0, view: { name: 'workflows', value: { workflows: [] } } }]);
 
   mux.changed('workflows');
@@ -86,7 +88,10 @@ test('the workflows view is served from global.db and re-sent only to its follow
   workflows.value = [{ slug: 'x' }];
   mux.changed('workflows');
   await Promise.resolve();
-  expect(a.got.at(-1)).toMatchObject({ subId: 'w', rev: 1 });
+  // one serialized value, framed for each follower under its own subscription id
+  const value = { name: 'workflows', value: { workflows: [{ slug: 'x' }] } };
+  expect(a.got.at(-1)).toEqual({ type: 'view.patch', subId: 'w', rev: 1, view: value });
+  expect(c.got.at(-1)).toEqual({ type: 'view.patch', subId: 'w2', rev: 1, view: value });
   expect(b.got).toEqual([]);
 
   a.say({ type: 'view.unsub', subId: 'w' });

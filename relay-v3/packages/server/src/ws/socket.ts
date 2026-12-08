@@ -50,8 +50,17 @@ export function acceptWebSocket(req: IncomingMessage, socket: Duplex, head: Buff
     clearInterval(keepAlive);
     events.closed?.();
   };
-  const write = (opcode: number, payload: Buffer): void => {
-    if (open && socket.writable) socket.write(encodeFrame(opcode, payload));
+  // the header and payload go out as one write, without copying the payload into a frame buffer
+  const write = (opcode: number, payload: Buffer | string): void => {
+    if (!open || !socket.writable) return;
+    const length = typeof payload === 'string' ? Buffer.byteLength(payload) : payload.length;
+    socket.cork();
+    try {
+      socket.write(frameHeader(opcode, length));
+      if (length > 0) socket.write(payload);
+    } finally {
+      socket.uncork();
+    }
   };
   const close = (): void => {
     write(OP.close, Buffer.alloc(0));
@@ -83,14 +92,13 @@ export function acceptWebSocket(req: IncomingMessage, socket: Duplex, head: Buff
   };
   socket.on('close', finish);
   socket.on('error', destroy);
-  Object.assign(events, connect({ send: (text) => write(OP.text, Buffer.from(text)), close }));
+  Object.assign(events, connect({ send: (text) => write(OP.text, text), close }));
   socket.on('data', receive);
   if (head.length > 0) receive(head);
 }
 
-/** A server frame: never masked, never fragmented. */
-function encodeFrame(opcode: number, payload: Buffer): Buffer {
-  const length = payload.length;
+/** A server frame's header: never masked, never fragmented. */
+function frameHeader(opcode: number, length: number): Buffer {
   const head = length < 126 ? Buffer.alloc(2) : length < 65_536 ? Buffer.alloc(4) : Buffer.alloc(10);
   head[0] = 0x80 | opcode;
   if (length < 126) head[1] = length;
@@ -101,7 +109,7 @@ function encodeFrame(opcode: number, payload: Buffer): Buffer {
     head[1] = 127;
     head.writeBigUInt64BE(BigInt(length), 2);
   }
-  return Buffer.concat([head, payload]);
+  return head;
 }
 
 interface ReaderEvents {
