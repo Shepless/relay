@@ -4,11 +4,12 @@
 import { join } from 'node:path';
 import { Updater } from './apply';
 import { newestBackupAt } from './backup';
-import { commandRunner, runCommand } from './commands';
+import { commandRunner, commandSpawner, runCommand } from './commands';
 import { updaterConfig } from './config';
 import { healthOnce, realClock } from './health';
 import { listenApi } from './http';
 import { Previews } from './previews';
+import { ReleaseJobs } from './release-jobs';
 import { globalDbProjects } from './workspace';
 
 const MANIFEST_ACCEPT = [
@@ -42,7 +43,10 @@ const projectPath = globalDbProjects(join(config.relayHome, 'global.db'));
 const updater = new Updater({ config, run: runCommand, clock: realClock, healthy: () => healthOnce(config.healthUrl), latestDigest });
 // preview recipes are the agent's writing: Compose runs them without this sidecar's token or settings to interpolate
 const previews = new Previews({ run: commandRunner({ PATH: process.env['PATH'], HOME: process.env['HOME'] }), projectPath, host: config.previewHost });
-const server = await listenApi({ token: config.token, updater, previews, run: runCommand, projectPath }, config.host, config.port);
+// release builds run the project's own Dockerfile: the Docker CLI gets what it needs to reach the daemon, not this sidecar's token
+const dockerEnv = Object.fromEntries(['PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONFIG'].flatMap((key) => (process.env[key] === undefined ? [] : [[key, process.env[key]]])));
+const releases = new ReleaseJobs({ run: commandRunner(dockerEnv), spawn: commandSpawner(dockerEnv), projectPath });
+const server = await listenApi({ token: config.token, updater, previews, run: runCommand, projectPath, releases }, config.host, config.port);
 process.stdout.write(`relay-updater: serving on http://${config.host}:${config.port} for service ${config.service}\n`);
 
 // a sidecar stopped between `compose stop` and `compose up` would otherwise leave Relay down for good

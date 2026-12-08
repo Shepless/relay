@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { scratch, scriptedDocker } from './fixture';
@@ -32,6 +32,7 @@ test("preview_exec runs only in a container Docker labels as the calling project
 
 test("a preview recipe that reaches outside its checkout is refused before Compose starts it", async () => {
   const checkout = scratch();
+  writeFileSync(join(checkout, 'compose.yml'), 'services: {}\n');
   const web = (volumes: object[]) => ({ services: { web: { image: 'nginx', volumes, labels: { 'relay.preview.project': 'other' } } } });
   let recipe: object = web([{ type: 'bind', source: '/var/run/docker.sock', target: '/var/run/docker.sock' }]);
   const seen: { started?: undefined | { services: Record<string, { labels: Record<string, string> }> } } = {};

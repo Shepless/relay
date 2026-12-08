@@ -1,0 +1,329 @@
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import { afterEach, describe, expect, test } from 'vitest';
+import { Updater } from './apply';
+import { commandSpawner, TAIL_BYTES } from './commands';
+import { fakeClock, relayHome, scratch, scriptedDocker, scriptedSpawn, testConfig, TOKEN } from './fixture';
+import { listenApi } from './http';
+import { Previews } from './previews';
+import { MAX_JOBS, releaseJobId, ReleaseJobs, tagsToRemove } from './release-jobs';
+
+const REQUEST = {
+  phase: 'build',
+  registry: 'localhost:5000',
+  image: 'relay/app',
+  version: '1.4.0',
+  commitId: 'abc1234def',
+  idempotencyKey: 'release-1.4.0',
+} as const;
+
+/** Lets every pending job step run. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+/** A project checkout with a Dockerfile, and a symlink escaping it. */
+function checkout(): string {
+  const root = scratch();
+  const dir = join(root, 'checkout');
+  mkdirSync(join(dir, 'app'), { recursive: true });
+  mkdirSync(join(root, 'outside'));
+  writeFileSync(join(dir, 'Dockerfile'), 'FROM scratch\n');
+  writeFileSync(join(root, 'outside', 'Dockerfile'), 'FROM evil\n');
+  symlinkSync(join(root, 'outside', 'Dockerfile'), join(dir, 'Evil.Dockerfile'));
+  symlinkSync(join(root, 'outside'), join(dir, 'evil-context'));
+  return dir;
+}
+
+/**
+ * A Docker whose images have the labels in `labels` (by `repo:tag`), whose repo digests are the pushed ones, and
+ * whose `image ls` lists `tags`.
+ */
+function docker(state: { labels?: Record<string, Record<string, string>>; tags?: string[] } = {}) {
+  return scriptedDocker((args) => {
+    if (args[0] === 'image' && args[1] === 'inspect') {
+      const image = args.at(-1) ?? '';
+      const labels = state.labels?.[image];
+      if (!labels) return { code: 1, output: `Error: No such image: ${image}` };
+      if (args[3]?.includes('RepoDigests')) return JSON.stringify([`${image.split(':').slice(0, -1).join(':')}@sha256:${'d'.repeat(64)}`, 'other/repo@sha256:0']);
+      return JSON.stringify(labels);
+    }
+    if (args[0] === 'image' && args[1] === 'ls') return (state.tags ?? []).join('\n');
+    return '';
+  });
+}
+
+function jobs(dir = checkout(), run = docker().run, spawn = scriptedSpawn()) {
+  const releases = new ReleaseJobs({ run, spawn: spawn.spawn, projectPath: (id) => (id === 'p-a' || id === 'p-b' ? dir : null) });
+  return { releases, spawn, dir };
+}
+
+describe('input validation', () => {
+  test('flag injection or a malformed registry, image, version, commitId or idempotencyKey is refused with 400 before Docker runs', () => {
+    const run = docker();
+    const { releases, spawn } = jobs(checkout(), run.run);
+    const bad: Record<string, unknown[]> = {
+      phase: ['deploy', undefined, '--push'],
+      registry: ['--output=/tmp', '-H', 'local host', 'localhost:5000/x', '', 7, 'a'.repeat(300)],
+      image: ['--push', '-t', 'Relay/App', 'relay app', 'relay//app', '/relay', 'relay:tag', ''],
+      version: ['--build-arg', '-1.0.0', 'latest', '1.0', '01.0.0', '1.0.0+build', '1.0.0 x', ''],
+      commitId: ['--abc1234', '-abc1234', 'xyz1234', 'abc12', 'ABC1234', ''],
+      idempotencyKey: ['--label', '-k', 'a b', 'a=b', '', 'k'.repeat(200)],
+      dockerfile: ['--file=/etc/passwd', '-f', '../outside/Dockerfile', '/etc/passwd', 'Evil.Dockerfile', 'missing'],
+      context: ['--network=host', '-', '..', '/', 'evil-context', 'Dockerfile'],
+    };
+    for (const [name, values] of Object.entries(bad)) {
+      for (const value of values) {
+        expect(() => releases.start('p-a', { ...REQUEST, [name]: value }), `${name}=${String(value)}`).toThrow(expect.objectContaining({ status: 400 }));
+      }
+    }
+    expect(() => releases.start('../p-a', REQUEST)).toThrow(expect.objectContaining({ status: 400 }));
+    expect(() => releases.start('p-z', REQUEST)).toThrow(expect.objectContaining({ status: 404 }));
+    expect(() => releases.get('p-a', '../../etc')).toThrow(expect.objectContaining({ status: 400 }));
+    expect(() => releases.get('p-a', '0'.repeat(24))).toThrow(expect.objectContaining({ status: 404 }));
+    expect(spawn.processes).toEqual([]);
+    expect(run.calls).toEqual([]);
+  });
+
+  test('the job id is the first 24 hex characters of sha256(projectId:idempotencyKey:phase:commitId)', () => {
+    expect(releaseJobId('p-a', REQUEST)).toMatch(/^[0-9a-f]{24}$/);
+    expect(releaseJobId('p-a', REQUEST)).toBe(releaseJobId('p-a', { ...REQUEST }));
+    expect(releaseJobId('p-b', REQUEST)).not.toBe(releaseJobId('p-a', REQUEST));
+    expect(releaseJobId('p-a', { ...REQUEST, phase: 'push' })).not.toBe(releaseJobId('p-a', REQUEST));
+    expect(releaseJobId('p-a', { ...REQUEST, commitId: 'abc1234def0' })).not.toBe(releaseJobId('p-a', REQUEST));
+  });
+});
+
+describe('build', () => {
+  test('builds with BuildKit, RELAY_VERSION, inline cache, cache-from :latest, release labels and both tags, then succeeds', async () => {
+    const { releases, spawn, dir } = jobs();
+    const { status, job } = releases.start('p-a', REQUEST);
+    expect(status).toBe(202);
+    expect(job).toMatchObject({ state: 'running', phase: 'build', image: 'localhost:5000/relay/app:1.4.0', id: releaseJobId('p-a', REQUEST) });
+    await settle();
+
+    expect(spawn.processes.map((p) => p.line)).toEqual([[
+      'docker build', `-f ${join(dir, 'Dockerfile')}`,
+      '--build-arg RELAY_VERSION=1.4.0', '--build-arg BUILDKIT_INLINE_CACHE=1',
+      '--cache-from localhost:5000/relay/app:latest',
+      '--label relay.release.key=release-1.4.0', '--label relay.release.commit=abc1234def',
+      '-t localhost:5000/relay/app:1.4.0', '-t localhost:5000/relay/app:latest', dir,
+    ].join(' ')]);
+    expect(spawn.processes[0]?.extraEnv).toEqual({ DOCKER_BUILDKIT: '1' });
+
+    spawn.processes[0]?.write('#1 DONE\n');
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'running', output: '#1 DONE\n' });
+    spawn.processes[0]?.exit(0);
+    await settle();
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'succeeded', skipped: false, output: '#1 DONE\n', message: null });
+  });
+
+  test('a build context inside the checkout is passed as its real path', async () => {
+    const { releases, spawn, dir } = jobs();
+    releases.start('p-a', { ...REQUEST, context: 'app', dockerfile: './Dockerfile' });
+    await settle();
+    expect(spawn.processes[0]?.line.endsWith(` ${join(dir, 'app')}`)).toBe(true);
+  });
+
+  test('an image already labelled with this key and commit is not rebuilt (as after a sidecar restart)', async () => {
+    const labels = { 'localhost:5000/relay/app:1.4.0': { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def' } };
+    const { releases, spawn } = jobs(checkout(), docker({ labels }).run);
+    const { job } = releases.start('p-a', REQUEST);
+    await settle();
+    expect(spawn.processes).toEqual([]);
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'succeeded', skipped: true });
+
+    // the same tag built from another commit is rebuilt
+    const other = jobs(checkout(), docker({ labels }).run);
+    other.releases.start('p-a', { ...REQUEST, commitId: 'fff0000' });
+    await settle();
+    expect(other.spawn.processes).toHaveLength(1);
+  });
+
+  test('a second start of the same job attaches to it instead of building again', async () => {
+    const { releases, spawn } = jobs();
+    const first = releases.start('p-a', REQUEST);
+    await settle();
+    const second = releases.start('p-a', { ...REQUEST });
+    expect(second.status).toBe(200);
+    expect(second.job.id).toBe(first.job.id);
+    expect(spawn.processes).toHaveLength(1);
+
+    spawn.processes[0]?.exit(0);
+    await settle();
+    // a finished success is answered, not redone
+    expect(releases.start('p-a', REQUEST)).toMatchObject({ status: 200, job: { state: 'succeeded' } });
+    expect(spawn.processes).toHaveLength(1);
+  });
+
+  test('a failed build is reported and runs again when started again', async () => {
+    const { releases, spawn } = jobs();
+    const { job } = releases.start('p-a', REQUEST);
+    await settle();
+    spawn.processes[0]?.write('ERROR: failed to solve\n');
+    spawn.processes[0]?.exit(1);
+    await settle();
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: 'docker build failed (1)', output: 'ERROR: failed to solve\n' });
+
+    expect(releases.start('p-a', REQUEST).status).toBe(202);
+    await settle();
+    expect(spawn.processes).toHaveLength(2);
+  });
+
+  test('cancel sends the running build SIGTERM and the job ends cancelled', async () => {
+    const { releases, spawn } = jobs();
+    const { job } = releases.start('p-a', REQUEST);
+    await settle();
+    expect(releases.cancel('p-a', job.id).state).toBe('running');
+    expect(spawn.processes[0]?.cancelled()).toBe(true);
+    await settle();
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'cancelled', message: 'Cancelled' });
+    // cancelling a finished job changes nothing
+    expect(releases.cancel('p-a', job.id).state).toBe('cancelled');
+    expect(() => releases.cancel('p-b', job.id)).toThrow(expect.objectContaining({ status: 404 }));
+  });
+
+  test('a cancel before the build command starts stops the job without running it', async () => {
+    const { releases, spawn } = jobs();
+    const { job } = releases.start('p-a', REQUEST);
+    releases.cancel('p-a', job.id);
+    await settle();
+    expect(spawn.processes).toEqual([]);
+    expect(releases.get('p-a', job.id).state).toBe('cancelled');
+  });
+
+  test('another release job of the same project is refused with 409 while one runs; other projects are not held', async () => {
+    const { releases, spawn } = jobs();
+    releases.start('p-a', REQUEST);
+    await settle();
+    expect(() => releases.start('p-a', { ...REQUEST, idempotencyKey: 'release-1.5.0', version: '1.5.0' })).toThrow(expect.objectContaining({ status: 409 }));
+    expect(() => releases.start('p-a', { ...REQUEST, phase: 'push' })).toThrow(expect.objectContaining({ status: 409 }));
+    expect(releases.start('p-b', REQUEST).status).toBe(202);
+
+    spawn.processes[0]?.exit(0);
+    await settle();
+    expect(releases.start('p-a', { ...REQUEST, idempotencyKey: 'release-1.5.0', version: '1.5.0' }).status).toBe(202);
+  });
+});
+
+describe('push', () => {
+  const built = { 'localhost:5000/relay/app:1.4.0': { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def' } };
+
+  test('pushes :version and :latest, answers the pushed digest, and keeps only the newest 3 semver tags', async () => {
+    const run = docker({ labels: built, tags: ['latest', '1.0.0', '1.4.0', '1.3.9', '1.10.0-rc.1', '1.2.0', '<none>', 'dev'] });
+    const { releases, spawn } = jobs(checkout(), run.run, scriptedSpawn(() => ({ code: 0, output: 'pushed\n' })));
+    const { job } = releases.start('p-a', { ...REQUEST, phase: 'push' });
+    await settle();
+
+    expect(spawn.processes.map((p) => p.line)).toEqual(['docker push localhost:5000/relay/app:1.4.0', 'docker push localhost:5000/relay/app:latest']);
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'succeeded', digest: `localhost:5000/relay/app@sha256:${'d'.repeat(64)}`, output: 'pushed\npushed\n' });
+    expect(run.calls.filter((call) => call.startsWith('docker rmi'))).toEqual(['docker rmi localhost:5000/relay/app:1.2.0', 'docker rmi localhost:5000/relay/app:1.0.0']);
+    expect(run.calls).toContain('docker image ls --format {{.Tag}} localhost:5000/relay/app');
+  });
+
+  test('a cleanup that fails does not fail the push', async () => {
+    const base = docker({ labels: built, tags: ['1.0.0', '1.1.0', '1.2.0', '1.4.0'] });
+    const run: typeof base.run = async (cmd, args, ms) => (args[0] === 'rmi' ? { code: 1, output: 'image is in use' } : base.run(cmd, args, ms));
+    const { releases } = jobs(checkout(), run, scriptedSpawn(() => ({ code: 0, output: '' })));
+    const { job } = releases.start('p-a', { ...REQUEST, phase: 'push' });
+    await settle();
+    expect(releases.get('p-a', job.id).state).toBe('succeeded');
+  });
+
+  test('pushing an image that was not built for this release fails without pushing', async () => {
+    const { releases, spawn } = jobs(checkout(), docker({ labels: {} }).run);
+    const { job } = releases.start('p-a', { ...REQUEST, phase: 'push' });
+    await settle();
+    expect(spawn.processes).toEqual([]);
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'failed', message: expect.stringContaining('build it first') });
+  });
+
+  test('tagsToRemove keeps the current version and the newest others, in semver order, ignoring non-semver tags', () => {
+    expect(tagsToRemove(['1.0.0', '2.0.0', '10.0.0', '9.0.0', '3.0.0', 'latest'], '10.0.0')).toEqual(['2.0.0', '1.0.0']);
+    expect(tagsToRemove(['1.0.0', '1.0.0-rc.2', '1.0.0-rc.10', '1.0.0-beta'], '1.0.0')).toEqual(['1.0.0-beta']);
+    // an older current version is kept even when three newer ones exist
+    expect(tagsToRemove(['3.0.0', '4.0.0', '5.0.0', '1.0.0'], '1.0.0')).toEqual(['3.0.0']);
+    expect(tagsToRemove(['1.0.0', '1.1.0'], '1.1.0')).toEqual([]);
+  });
+});
+
+describe('bounds', () => {
+  test(`keeps at most ${MAX_JOBS} finished jobs, dropping the least recently used`, async () => {
+    const { releases } = jobs(checkout(), docker().run, scriptedSpawn(() => ({ code: 0, output: '' })));
+    const ids: string[] = [];
+    for (let i = 0; i < MAX_JOBS + 6; i++) {
+      ids.push(releases.start('p-a', { ...REQUEST, idempotencyKey: `k-${i}` }).job.id);
+      await settle();
+      if (i === MAX_JOBS - 1) releases.get('p-a', ids[0] ?? ''); // job 0 read again before the cap is reached: it outlives 1..6
+    }
+    expect(releases.get('p-a', ids[0] ?? '').state).toBe('succeeded');
+    for (const id of ids.slice(1, 7)) expect(() => releases.get('p-a', id)).toThrow(expect.objectContaining({ status: 404 }));
+    for (const id of ids.slice(7)) expect(releases.get('p-a', id).state).toBe('succeeded');
+  });
+
+  test('a job keeps only the last 8 KB of its output', async () => {
+    const { releases, spawn } = jobs();
+    const { job } = releases.start('p-a', REQUEST);
+    await settle();
+    spawn.processes[0]?.write(`${'x'.repeat(20_000)}THE END`);
+    expect(Buffer.byteLength(releases.get('p-a', job.id).output)).toBeLessThanOrEqual(TAIL_BYTES);
+    spawn.processes[0]?.exit(0);
+    await settle();
+    const output = releases.get('p-a', job.id).output;
+    expect(Buffer.byteLength(output)).toBe(TAIL_BYTES);
+    expect(output.endsWith('THE END')).toBe(true);
+  });
+
+  test('the real spawner keeps an 8 KB tail, uses no shell, and stops a cancelled command with SIGTERM', async () => {
+    const spawn = commandSpawner({ PATH: process.env['PATH'] });
+    const loud = spawn(process.execPath, ['-e', 'process.stdout.write("y".repeat(50000) + "$HOME;" + process.env.EXTRA)'], { timeoutMs: 10_000, extraEnv: { EXTRA: 'added' } });
+    const done = await loud.done;
+    expect(done.code).toBe(0);
+    expect(Buffer.byteLength(done.output)).toBe(TAIL_BYTES);
+    expect(done.output.endsWith('$HOME;added')).toBe(true);
+
+    const slow = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => { console.log("got SIGTERM"); process.exit(143); }); console.log("ready"); setInterval(() => {}, 1000)'], { timeoutMs: 10_000 });
+    while (!slow.tail().includes('ready')) await settle();
+    slow.cancel();
+    expect(await slow.done).toMatchObject({ code: 143, cancelled: true, timedOut: false, output: expect.stringContaining('got SIGTERM') });
+
+    const stuck = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { timeoutMs: 50 });
+    expect(await stuck.done).toMatchObject({ cancelled: false, timedOut: true });
+
+    expect(await spawn('/no/such/docker', [], { timeoutMs: 1_000 }).done).toMatchObject({ code: 127 });
+  });
+});
+
+describe('HTTP', () => {
+  let server: Server | undefined;
+  afterEach(() => new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve())));
+
+  test('the release job routes start, read and cancel a job behind the token', async () => {
+    const run = docker();
+    const { releases, spawn } = jobs(checkout(), run.run);
+    const updater = new Updater({ config: testConfig(relayHome()), run: run.run, clock: fakeClock(), healthy: async () => true, latestDigest: async () => null });
+    const previews = new Previews({ run: run.run, projectPath: () => null, host: '127.0.0.1' });
+    server = await listenApi({ token: TOKEN, updater, previews, run: run.run, projectPath: () => null, releases }, '127.0.0.1', 0);
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const call = (method: string, path: string, body?: object, token = TOKEN) =>
+      fetch(`${base}${path}`, { method, headers: { 'x-updater-token': token }, ...(body && { body: JSON.stringify(body) }) });
+
+    expect((await call('POST', '/releases/p-a/jobs', REQUEST, 'wrong')).status).toBe(401);
+    expect(spawn.processes).toEqual([]);
+
+    const started = await call('POST', '/releases/p-a/jobs', REQUEST);
+    expect(started.status).toBe(202);
+    const { job } = (await started.json()) as { job: { id: string } };
+    expect((await call('POST', '/releases/p-a/jobs', REQUEST)).status).toBe(200);
+    expect((await call('POST', '/releases/p-a/jobs', { ...REQUEST, idempotencyKey: 'other' })).status).toBe(409);
+    expect((await call('POST', '/releases/p-a/jobs', { ...REQUEST, version: '--push' })).status).toBe(400);
+
+    expect(await (await call('GET', `/releases/p-a/jobs/${job.id}`)).json()).toMatchObject({ ok: true, job: { id: job.id, state: 'running' } });
+    expect((await call('GET', `/releases/p-b/jobs/${job.id}`)).status).toBe(404);
+    expect((await call('GET', '/releases/p-a/jobs/nope')).status).toBe(400);
+
+    expect((await call('POST', `/releases/p-a/jobs/${job.id}/cancel`)).status).toBe(200);
+    await settle();
+    expect(await (await call('GET', `/releases/p-a/jobs/${job.id}`)).json()).toMatchObject({ job: { state: 'cancelled' } });
+  });
+});

@@ -2,9 +2,10 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, expect, test } from 'vitest';
 import { Updater } from './apply';
-import { fakeClock, relayHome, scriptedDocker, testConfig, TOKEN } from './fixture';
+import { fakeClock, relayHome, scriptedDocker, scriptedSpawn, testConfig, TOKEN } from './fixture';
 import { listenApi } from './http';
 import { Previews } from './previews';
+import { ReleaseJobs } from './release-jobs';
 
 let server: Server | undefined;
 afterEach(() => new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve())));
@@ -13,7 +14,7 @@ afterEach(() => new Promise<void>((resolve) => (server ? server.close(() => reso
 async function sidecar(docker: ReturnType<typeof scriptedDocker>): Promise<string> {
   const updater = new Updater({ config: testConfig(relayHome()), run: docker.run, clock: fakeClock(), healthy: async () => true, latestDigest: async () => null });
   const previews = new Previews({ run: docker.run, projectPath: () => '/work/p-a', host: '127.0.0.1' });
-  server = await listenApi({ token: TOKEN, updater, previews, run: docker.run, projectPath: () => '/work/p-a' }, '127.0.0.1', 0);
+  server = await listenApi({ token: TOKEN, updater, previews, run: docker.run, projectPath: () => '/work/p-a', releases: new ReleaseJobs({ run: docker.run, spawn: scriptedSpawn().spawn, projectPath: () => '/work/p-a' }) }, '127.0.0.1', 0);
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 

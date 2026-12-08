@@ -6,6 +6,7 @@ import { tokenMatches } from './auth';
 import { buildImage } from './builds';
 import { must, type RunCommand } from './commands';
 import type { Previews } from './previews';
+import type { ReleaseJobs } from './release-jobs';
 import { Refusal, type ProjectPath } from './workspace';
 
 export interface ApiDeps {
@@ -14,11 +15,13 @@ export interface ApiDeps {
   readonly previews: Previews;
   readonly run: RunCommand;
   readonly projectPath: ProjectPath;
+  readonly releases: ReleaseJobs;
 }
 
-/** What a handler is given: the `:id` of a project route, the query and the JSON body. */
+/** What a handler is given: the `:id` of a project route, the `:jobId` of a release job, the query and the JSON body. */
 interface Call {
   readonly id: string;
+  readonly jobId: string;
   readonly query: URLSearchParams;
   readonly body: Record<string, unknown>;
 }
@@ -32,8 +35,8 @@ const PRUNE_MS = 120_000;
 
 const ok = (body: unknown): Answer => [200, body];
 
-/** `METHOD path` → handler; `:id` is the one path parameter. */
-function routes({ updater, previews, run, projectPath }: ApiDeps): Record<string, Handler> {
+/** `METHOD path` → handler; `:id` is a project, `:jobId` one of its release jobs. */
+function routes({ updater, previews, run, projectPath, releases }: ApiDeps): Record<string, Handler> {
   return {
     'GET /status': async () => ok(await updater.status()),
     'POST /backup': async () => {
@@ -50,16 +53,30 @@ function routes({ updater, previews, run, projectPath }: ApiDeps): Record<string
     'POST /previews/:id/refresh': async ({ id }) => ok(await previews.refresh(id)),
     'GET /previews/:id/logs': async ({ id, query }) => ok(await previews.logs(id, query.get('service'), Number(query.get('lines') ?? 200))),
     'POST /previews/:id/exec': async ({ id, body }) => ok(await previews.exec(id, body['containerId'], body['command'])),
+    'POST /releases/:id/jobs': ({ id, body }) => {
+      const { status, job } = releases.start(id, body);
+      return [status, { ok: true, job }];
+    },
+    'GET /releases/:id/jobs/:jobId': ({ id, jobId }) => ok({ ok: true, job: releases.get(id, jobId) }),
+    'POST /releases/:id/jobs/:jobId/cancel': ({ id, jobId }) => ok({ ok: true, job: releases.cancel(id, jobId) }),
   };
 }
 
 const started = ({ status, message }: { status: number; message: string }): Answer => [status, { ok: status === 202, message }];
 
-/** The route key and `:id` for a request path: `/previews/p-1/exec` → `/previews/:id/exec`, `p-1`. */
-function match(path: string): { key: string; id: string } {
+const PROJECT_ROUTES = new Set(['previews', 'builds', 'releases']);
+
+/**
+ * The route key and parameters for a request path: `/previews/p-1/exec` → `/previews/:id/exec`, `p-1`;
+ * `/releases/p-1/jobs/abc/cancel` → `/releases/:id/jobs/:jobId/cancel`, `p-1`, `abc`.
+ */
+function match(path: string): { key: string; id: string; jobId: string } {
   const parts = path.split('/');
-  if (parts.length < 3 || (parts[1] !== 'previews' && parts[1] !== 'builds')) return { key: path, id: '' };
-  return { key: ['', parts[1], ':id', ...parts.slice(3)].join('/'), id: decoded(parts[2] ?? '') };
+  if (parts.length < 3 || !PROJECT_ROUTES.has(parts[1] ?? '')) return { key: path, id: '', jobId: '' };
+  const rest = parts.slice(3);
+  const hasJob = parts[1] === 'releases' && rest[0] === 'jobs' && rest.length > 1;
+  const tail = hasJob ? ['jobs', ':jobId', ...rest.slice(2)] : rest;
+  return { key: ['', parts[1], ':id', ...tail].join('/'), id: decoded(parts[2] ?? ''), jobId: hasJob ? decoded(rest[1] ?? '') : '' };
 }
 
 function decoded(part: string): string {
@@ -100,10 +117,10 @@ function updaterApi(deps: ApiDeps): (req: IncomingMessage, res: ServerResponse) 
   const table = routes(deps);
   const answer = async (req: IncomingMessage): Promise<Answer> => {
     const url = parseUrl(req.url);
-    const { key, id } = match(url.pathname);
+    const { key, id, jobId } = match(url.pathname);
     const handler = table[`${req.method ?? 'GET'} ${key}`];
     if (!handler) return [404, { ok: false, message: 'Not found' }];
-    return handler({ id, query: url.searchParams, body: await bodyOf(req) });
+    return handler({ id, jobId, query: url.searchParams, body: await bodyOf(req) });
   };
   return (req, res) => {
     if (!tokenMatches(req.headers, deps.token)) return send(res, [401, { ok: false, message: 'A valid X-Updater-Token is required.' }]);

@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, expect, onTestFinished, test } from 'vitest';
 import { Updater } from '../updater/apply';
-import { fakeClock, relayHome, scriptedDocker, testConfig, TOKEN } from '../updater/fixture';
+import { fakeClock, relayHome, scriptedDocker, scriptedSpawn, testConfig, TOKEN } from '../updater/fixture';
 import { listenApi } from '../updater/http';
 import { Previews } from '../updater/previews';
+import { ReleaseJobs } from '../updater/release-jobs';
 import { MediaToolProbe, ProjectBackups, UpdaterClient } from './server-ops';
 
 let server: Server | undefined;
@@ -28,7 +29,7 @@ async function sidecar(stopping: Promise<void> = Promise.resolve()) {
     latestDigest: async () => (registry.asked++, 'sha256:new'),
   });
   const previews = new Previews({ run: docker.run, projectPath: () => '/work/p-a', host: '127.0.0.1' });
-  server = await listenApi({ token: TOKEN, updater, previews, run: docker.run, projectPath: () => '/work/p-a' }, '127.0.0.1', 0);
+  server = await listenApi({ token: TOKEN, updater, previews, run: docker.run, projectPath: () => '/work/p-a', releases: new ReleaseJobs({ run: docker.run, spawn: scriptedSpawn().spawn, projectPath: () => '/work/p-a' }) }, '127.0.0.1', 0);
   return { baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, docker, registry, updater };
 }
 

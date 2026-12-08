@@ -1,0 +1,329 @@
+// Release images built and pushed for the Relay server, which has no Docker socket: keyed, single-flight async jobs.
+// A job is `build` (the project's Dockerfile, from its own checkout, tagged `<registry>/<image>:<version>` and `:latest`)
+// or `push` (both tags to the local registry, the pushed digest read back, older semver tags removed but the newest 3).
+// Its id is a hash of what it is for, so asking again attaches to it; images carry `relay.release.key` and
+// `relay.release.commit` labels, so a build already done (even before this sidecar restarted) is not done again.
+// Only `node:*` modules may be imported here.
+import { createHash } from 'node:crypto';
+import { TAIL_BYTES, type RunCommand, type SpawnCommand, type SpawnedCommand } from './commands';
+import { checkoutOf, contextInsideCheckout, insideCheckout, Refusal, type ProjectPath } from './workspace';
+
+type Phase = 'build' | 'push';
+type JobState = 'running' | 'succeeded' | 'failed' | 'cancelled';
+
+/** A job as the server reads it. */
+export interface ReleaseJobView {
+  readonly id: string;
+  readonly projectId: string;
+  readonly phase: Phase;
+  readonly state: JobState;
+  readonly image: string;
+  readonly version: string;
+  readonly commitId: string;
+  readonly idempotencyKey: string;
+  /** True when a matching image was already there and nothing was built. */
+  readonly skipped: boolean;
+  /** `<registry>/<image>@sha256:…` once a push has succeeded. */
+  readonly digest: string | null;
+  readonly message: string | null;
+  /** The last 8 KB of the job's command output. */
+  readonly output: string;
+  readonly startedAt: number;
+  readonly finishedAt: number | null;
+}
+
+interface ReleaseRequest {
+  readonly phase: Phase;
+  readonly registry: string;
+  readonly image: string;
+  readonly version: string;
+  readonly commitId: string;
+  readonly idempotencyKey: string;
+  readonly dockerfile: string;
+  readonly context: string;
+}
+
+interface Job {
+  view: ReleaseJobView;
+  readonly request: ReleaseRequest;
+  cancelled: boolean;
+  current: SpawnedCommand | null;
+  log: string;
+}
+
+export interface ReleaseJobDeps {
+  /** Short Docker queries (`image inspect`, `image ls`, `rmi`). */
+  readonly run: RunCommand;
+  /** The long, cancellable `build` and `push`. */
+  readonly spawn: SpawnCommand;
+  readonly projectPath: ProjectPath;
+  readonly now?: () => number;
+}
+
+export const MAX_JOBS = 64;
+const KEEP_VERSIONS = 3;
+const BUILD_MS = 30 * 60_000;
+const PUSH_MS = 15 * 60_000;
+const QUERY_MS = 30_000;
+const KEY_LABEL = 'relay.release.key';
+const COMMIT_LABEL = 'relay.release.commit';
+
+// Every value below ends up as a Docker argument: none may start with `-`, and none may hold a space or `=`.
+const REGISTRY = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(?::[0-9]{1,5})?$/;
+const IMAGE_PART = '[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*';
+const IMAGE = new RegExp(`^${IMAGE_PART}(?:/${IMAGE_PART})*$`);
+const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+const COMMIT = /^[0-9a-f]{7,64}$/;
+const IDEMPOTENCY_KEY = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+const JOB_ID = /^[0-9a-f]{24}$/;
+const PATH_ARG = /^[^\0-\x1f-][^\0-\x1f]{0,1023}$/;
+
+function field(body: Record<string, unknown>, name: string, pattern: RegExp, max: number): string {
+  const value = body[name];
+  if (typeof value !== 'string' || value.length > max || !pattern.test(value)) throw new Refusal(400, `A valid ${name} is required`);
+  return value;
+}
+
+function optionalPath(body: Record<string, unknown>, name: string, fallback: string): string {
+  return body[name] === undefined ? fallback : field(body, name, PATH_ARG, 1024);
+}
+
+/** The request, every field checked; any field that could be read as a Docker flag or is malformed is a 400. */
+function releaseRequestOf(body: Record<string, unknown>): ReleaseRequest {
+  const phase = body['phase'];
+  if (phase !== 'build' && phase !== 'push') throw new Refusal(400, 'phase must be build or push');
+  return {
+    phase,
+    registry: field(body, 'registry', REGISTRY, 253),
+    image: field(body, 'image', IMAGE, 200),
+    version: field(body, 'version', SEMVER, 128),
+    commitId: field(body, 'commitId', COMMIT, 64),
+    idempotencyKey: field(body, 'idempotencyKey', IDEMPOTENCY_KEY, 128),
+    dockerfile: optionalPath(body, 'dockerfile', 'Dockerfile'),
+    context: optionalPath(body, 'context', '.'),
+  };
+}
+
+/** The job id: the same project, key, phase and commit always name the same job. */
+export const releaseJobId = (projectId: string, request: Pick<ReleaseRequest, 'idempotencyKey' | 'phase' | 'commitId'>): string =>
+  createHash('sha256').update(`${projectId}:${request.idempotencyKey}:${request.phase}:${request.commitId}`).digest('hex').slice(0, 24);
+
+type Semver = readonly [number, number, number, readonly string[]];
+
+function semverOf(tag: string): Semver | null {
+  const m = SEMVER.exec(tag);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] ? m[4].split('.') : []] : null;
+}
+
+function comparePre(a: readonly string[], b: readonly string[]): number {
+  if (a.length === 0 || b.length === 0) return b.length - a.length; // a release outranks its prereleases
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    const [x, y] = [a[i] ?? '', b[i] ?? ''];
+    if (x === y) continue;
+    const [nx, ny] = [/^\d+$/.test(x), /^\d+$/.test(y)];
+    if (nx && ny) return Number(x) - Number(y);
+    if (nx !== ny) return nx ? -1 : 1;
+    return x < y ? -1 : 1;
+  }
+  return a.length - b.length;
+}
+
+/** Semver order of two parsed versions: negative when `a` is older. */
+function compareSemver(a: Semver, b: Semver): number {
+  return a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || comparePre(a[3], b[3]);
+}
+
+/** Of `tags`, the semver ones to remove so only the newest `keep` remain, `current` always among those kept. */
+export function tagsToRemove(tags: readonly string[], current: string, keep: number = KEEP_VERSIONS): string[] {
+  const versions = [...new Set(tags)].flatMap((tag) => {
+    const parsed = semverOf(tag);
+    return parsed ? [{ tag, parsed }] : [];
+  });
+  versions.sort((a, b) => compareSemver(b.parsed, a.parsed));
+  const kept = new Set([current, ...versions.filter((v) => v.tag !== current).slice(0, keep - 1).map((v) => v.tag)]);
+  return versions.filter((v) => !kept.has(v.tag)).map((v) => v.tag);
+}
+
+const baseOf = (request: ReleaseRequest): string => `${request.registry}/${request.image}`;
+
+export class ReleaseJobs {
+  /** Jobs in least- to most-recently used order. */
+  private readonly jobs = new Map<string, Job>();
+  private readonly now: () => number;
+
+  constructor(private readonly deps: ReleaseJobDeps) {
+    this.now = deps.now ?? Date.now;
+  }
+
+  /**
+   * Starts the job `body` names, or attaches to it when it is already running or has succeeded. A failed or cancelled
+   * job with the same id runs again. Refused with 409 while another release job of the same project is running.
+   */
+  start(projectId: string, body: Record<string, unknown>): { status: 200 | 202; job: ReleaseJobView } {
+    const request = releaseRequestOf(body);
+    const checkout = checkoutOf(this.deps.projectPath, projectId);
+    const id = releaseJobId(projectId, request);
+    const existing = this.touch(id);
+    if (existing && existing.view.state !== 'failed' && existing.view.state !== 'cancelled') return { status: 200, job: this.viewOf(existing) };
+    const busy = [...this.jobs.values()].find((job) => job.view.projectId === projectId && job.view.state === 'running');
+    if (busy) throw new Refusal(409, `Release job ${busy.view.id} (${busy.view.phase} ${busy.view.version}) is already running for this project`);
+    const paths = request.phase === 'build'
+      ? { dockerfile: insideCheckout(checkout, request.dockerfile), context: contextInsideCheckout(checkout, request.context) }
+      : null;
+    const job: Job = {
+      view: {
+        id, projectId, phase: request.phase, state: 'running', image: `${baseOf(request)}:${request.version}`, version: request.version,
+        commitId: request.commitId, idempotencyKey: request.idempotencyKey, skipped: false, digest: null, message: null, output: '',
+        startedAt: this.now(), finishedAt: null,
+      },
+      request, cancelled: false, current: null, log: '',
+    };
+    this.jobs.delete(id);
+    this.jobs.set(id, job);
+    this.evict();
+    void this.execute(job, paths).then(
+      (done) => this.finish(job, job.cancelled ? 'cancelled' : 'succeeded', done),
+      (error: unknown) => this.finish(job, job.cancelled ? 'cancelled' : 'failed', { message: error instanceof Error ? error.message : String(error) }),
+    );
+    return { status: 202, job: this.viewOf(job) };
+  }
+
+  /** The project's job, refused when the id is malformed or names none of its jobs. */
+  get(projectId: string, jobId: string): ReleaseJobView {
+    return this.viewOf(this.own(projectId, jobId));
+  }
+
+  /** Stops a running job (`SIGTERM` to its command); a finished job is answered as it is. */
+  cancel(projectId: string, jobId: string): ReleaseJobView {
+    const job = this.own(projectId, jobId);
+    if (job.view.state === 'running') {
+      job.cancelled = true;
+      job.current?.cancel();
+    }
+    return this.viewOf(job);
+  }
+
+  private own(projectId: string, jobId: string): Job {
+    if (!JOB_ID.test(jobId)) throw new Refusal(400, 'Malformed job id');
+    const job = this.touch(jobId);
+    if (!job || job.view.projectId !== projectId) throw new Refusal(404, `No release job ${jobId}`);
+    return job;
+  }
+
+  /** The job, marked most recently used. */
+  private touch(id: string): Job | undefined {
+    const job = this.jobs.get(id);
+    if (job) {
+      this.jobs.delete(id);
+      this.jobs.set(id, job);
+    }
+    return job;
+  }
+
+  /** Drops the least recently used finished jobs past `MAX_JOBS`; a running job is never dropped. */
+  private evict(): void {
+    for (const [id, job] of this.jobs) {
+      if (this.jobs.size <= MAX_JOBS) return;
+      if (job.view.state !== 'running') this.jobs.delete(id);
+    }
+  }
+
+  private viewOf(job: Job): ReleaseJobView {
+    return job.view.state === 'running' && job.current ? { ...job.view, output: this.tailOf(job, job.current.tail()) } : job.view;
+  }
+
+  private tailOf(job: Job, more: string): string {
+    const bytes = Buffer.from(`${job.log}${more}`, 'utf8');
+    return bytes.length <= TAIL_BYTES ? bytes.toString('utf8') : bytes.subarray(-TAIL_BYTES).toString('utf8');
+  }
+
+  private finish(job: Job, state: JobState, done: { skipped?: boolean; digest?: string | null; message?: string }): void {
+    job.current = null;
+    job.view = {
+      ...job.view, state, skipped: done.skipped ?? false, digest: done.digest ?? null,
+      message: state === 'cancelled' ? 'Cancelled' : (done.message ?? null), output: this.tailOf(job, ''), finishedAt: this.now(),
+    };
+  }
+
+  private async execute(job: Job, paths: { dockerfile: string; context: string } | null): Promise<{ skipped?: boolean; digest?: string | null }> {
+    return paths ? this.build(job, paths) : this.push(job);
+  }
+
+  /** Runs one long command as the job's current step, failing the job on a non-zero exit. */
+  private async step(job: Job, args: readonly string[], timeoutMs: number, extraEnv?: Record<string, string>): Promise<void> {
+    if (job.cancelled) throw new Error('Cancelled');
+    const command = this.deps.spawn('docker', args, { timeoutMs, ...(extraEnv && { extraEnv }) });
+    job.current = command;
+    const result = await command.done;
+    job.log = this.tailOf(job, result.output);
+    if (result.cancelled || job.cancelled) throw new Error('Cancelled');
+    if (result.timedOut) throw new Error(`docker ${args[0]} timed out`);
+    if (result.code !== 0) throw new Error(`docker ${args[0]} failed (${result.code})`);
+  }
+
+  /** The local image's labels, or null when there is no such image. */
+  private async labelsOf(image: string): Promise<Record<string, string> | null> {
+    const { code, output } = await this.deps.run('docker', ['image', 'inspect', '--format', '{{json .Config.Labels}}', image], QUERY_MS);
+    if (code !== 0) return null;
+    try {
+      const labels = JSON.parse(output.trim()) as unknown;
+      return typeof labels === 'object' && labels !== null ? (labels as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private matches(labels: Record<string, string> | null, request: ReleaseRequest): boolean {
+    return labels?.[KEY_LABEL] === request.idempotencyKey && labels[COMMIT_LABEL] === request.commitId;
+  }
+
+  private async build(job: Job, paths: { dockerfile: string; context: string }): Promise<{ skipped: boolean }> {
+    const { request } = job;
+    const base = baseOf(request);
+    if (this.matches(await this.labelsOf(`${base}:${request.version}`), request)) return { skipped: true };
+    await this.step(job, [
+      'build', '-f', paths.dockerfile,
+      '--build-arg', `RELAY_VERSION=${request.version}`,
+      '--build-arg', 'BUILDKIT_INLINE_CACHE=1',
+      '--cache-from', `${base}:latest`,
+      '--label', `${KEY_LABEL}=${request.idempotencyKey}`,
+      '--label', `${COMMIT_LABEL}=${request.commitId}`,
+      '-t', `${base}:${request.version}`,
+      '-t', `${base}:latest`,
+      paths.context,
+    ], BUILD_MS, { DOCKER_BUILDKIT: '1' });
+    return { skipped: false };
+  }
+
+  private async push(job: Job): Promise<{ digest: string | null }> {
+    const { request } = job;
+    const base = baseOf(request);
+    const image = `${base}:${request.version}`;
+    if (!this.matches(await this.labelsOf(image), request)) throw new Error(`${image} is not the image built for this release; build it first`);
+    await this.step(job, ['push', image], PUSH_MS);
+    await this.step(job, ['push', `${base}:latest`], PUSH_MS);
+    const digest = await this.digestOf(image, base);
+    await this.cleanUp(base, request.version);
+    return { digest };
+  }
+
+  private async digestOf(image: string, base: string): Promise<string | null> {
+    const { code, output } = await this.deps.run('docker', ['image', 'inspect', '--format', '{{json .RepoDigests}}', image], QUERY_MS);
+    if (code !== 0) return null;
+    try {
+      const digests = JSON.parse(output.trim()) as unknown;
+      return Array.isArray(digests) ? ((digests as unknown[]).find((d): d is string => typeof d === 'string' && d.startsWith(`${base}@`)) ?? null) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Best effort: removes this repository's semver tags but the newest three (the one just pushed always kept). */
+  private async cleanUp(base: string, current: string): Promise<void> {
+    const { code, output } = await this.deps.run('docker', ['image', 'ls', '--format', '{{.Tag}}', base], QUERY_MS);
+    if (code !== 0) return;
+    for (const tag of tagsToRemove(output.split('\n').map((line) => line.trim()), current)) {
+      await this.deps.run('docker', ['rmi', `${base}:${tag}`], QUERY_MS);
+    }
+  }
+}

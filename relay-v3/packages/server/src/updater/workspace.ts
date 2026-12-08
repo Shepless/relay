@@ -1,6 +1,6 @@
 // Where a project's checkout is, and the checks every project-scoped request passes: a well-formed project id and a
 // file path that stays inside the checkout. Only `node:*` modules may be imported here.
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -46,12 +46,57 @@ export function checkoutOf(projectPath: ProjectPath, projectId: string): string 
   return path;
 }
 
-/** `file` resolved inside `checkout`, refused when it is absolute or climbs out of it. */
-export function insideCheckout(checkout: string, file: string): string {
-  const full = resolve(checkout, file);
-  const rel = relative(checkout, full);
-  if (file === '' || isAbsolute(file) || rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
-    throw new Refusal(400, `${file} must be a file inside the project`);
+/** `path` with every symlink resolved, or null when nothing is there. */
+function realOf(path: string): string | null {
+  try {
+    return realpathSync(path);
+  } catch {
+    return null;
   }
-  return full;
+}
+
+/** Whether `real` is `root` itself or lies below it; both already symlink-free. */
+function within(root: string, real: string): boolean {
+  const rel = relative(root, real);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+/** The checkout with its symlinks resolved, refused when it is not there. */
+function realCheckout(checkout: string): string {
+  const root = realOf(checkout);
+  if (root === null || !statSync(root).isDirectory()) throw new Refusal(400, 'The project checkout is not a folder');
+  return root;
+}
+
+/**
+ * `file` resolved inside `checkout`: refused when it is absolute, climbs out lexically, or (once every symlink on the
+ * way is followed) is not a regular file inside the checkout's own real path. Answers the symlink-free path under `checkout`,
+ * so what Docker is handed is what was checked, written as the project's registered path.
+ */
+export function insideCheckout(checkout: string, file: string): string {
+  const refuse = (): never => {
+    throw new Refusal(400, `${file} must be a file inside the project`);
+  };
+  const rel = relative(checkout, resolve(checkout, file));
+  if (file === '' || isAbsolute(file) || rel === '' || rel.startsWith('..') || isAbsolute(rel)) refuse();
+  const root = realCheckout(checkout);
+  const real = realOf(resolve(root, file));
+  if (real === null || !within(root, real) || real === root || !statSync(real).isFile()) refuse();
+  return resolve(checkout, relative(root, real as string));
+}
+
+/**
+ * A build context resolved inside `checkout` (`'.'`, the default, is the checkout itself): refused when it is absolute,
+ * climbs out, or (symlinks followed) is not a folder inside the checkout's real path. Answers the symlink-free path under `checkout`.
+ */
+export function contextInsideCheckout(checkout: string, context: string = '.'): string {
+  const refuse = (): never => {
+    throw new Refusal(400, `${context} must be a folder inside the project`);
+  };
+  const rel = relative(checkout, resolve(checkout, context));
+  if (context === '' || isAbsolute(context) || rel.startsWith('..') || isAbsolute(rel)) refuse();
+  const root = realCheckout(checkout);
+  const real = realOf(resolve(root, context));
+  if (real === null || !within(root, real) || !statSync(real).isDirectory()) refuse();
+  return resolve(checkout, relative(root, real as string));
 }

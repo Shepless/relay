@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { RunCommand } from './commands';
+import { rollingTail, type RunCommand, type SpawnCommand } from './commands';
 import { updaterConfig, type UpdaterConfig } from './config';
 import type { Clock } from './health';
 
@@ -25,6 +25,53 @@ export function scriptedDocker(answer: (args: readonly string[]) => { code: numb
     return typeof result === 'string' ? { code: 0, output: result } : result;
   };
   return { run, calls };
+}
+
+/** One streamed command a scripted spawner started: its line, its environment additions, and how to end it. */
+interface ScriptedProcess {
+  readonly line: string;
+  readonly extraEnv: Readonly<Record<string, string>> | undefined;
+  readonly cancelled: () => boolean;
+  write(text: string): void;
+  exit(code: number): void;
+}
+
+/**
+ * A `SpawnCommand` whose processes run until the test ends them. With `auto`, each one exits at once with what `auto`
+ * answers; without it, the test calls `exit` on `processes[i]`. A cancel ends the process with code 143.
+ */
+export function scriptedSpawn(auto?: (args: readonly string[]) => { code: number; output: string }) {
+  const processes: ScriptedProcess[] = [];
+  const spawn: SpawnCommand = (cmd, args, { extraEnv }) => {
+    const tail = rollingTail();
+    let settle: (code: number) => void = () => undefined;
+    let cancelled = false;
+    const done = new Promise<{ code: number; output: string; cancelled: boolean; timedOut: boolean }>((resolve) => {
+      settle = (code) => resolve({ code, output: tail.text(), cancelled, timedOut: false });
+    });
+    const proc: ScriptedProcess = {
+      line: [cmd, ...args].join(' '),
+      extraEnv,
+      cancelled: () => cancelled,
+      write: (text) => tail.push(Buffer.from(text)),
+      exit: (code) => settle(code),
+    };
+    processes.push(proc);
+    if (auto) {
+      const { code, output } = auto(args);
+      proc.write(output);
+      proc.exit(code);
+    }
+    return {
+      done,
+      tail: () => tail.text(),
+      cancel: () => {
+        cancelled = true;
+        settle(143);
+      },
+    };
+  };
+  return { spawn, processes };
 }
 
 export function scratch(): string {

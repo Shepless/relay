@@ -1,5 +1,5 @@
 // How `relay-updater` runs Docker: one function, swapped for a script in tests. Only `node:*` modules may be imported here.
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 
 interface CommandResult {
   readonly code: number;
@@ -32,4 +32,73 @@ export async function must(run: RunCommand, cmd: string, args: readonly string[]
   const { code, output } = await run(cmd, args, timeoutMs);
   if (code !== 0) throw new Error(`${cmd} ${args.slice(0, 2).join(' ')} failed (${code}): ${output.trim().slice(-500)}`);
   return output.trim();
+}
+
+/** How much of a streamed command's output is kept: its last 8 KB. */
+export const TAIL_BYTES = 8 * 1024;
+/** How long a cancelled or timed-out command has between `SIGTERM` and `SIGKILL`. */
+const KILL_GRACE_MS = 10_000;
+
+/** A running command: its outcome, its output so far (the rolling tail), and a way to stop it. */
+export interface SpawnedCommand {
+  readonly done: Promise<CommandResult & { readonly cancelled: boolean; readonly timedOut: boolean }>;
+  tail(): string;
+  /** Sends `SIGTERM`, then `SIGKILL` if it has not exited after a grace period. */
+  cancel(): void;
+}
+
+/** Starts `cmd args` (never through a shell) with `extraEnv` added to the runner's environment. */
+export type SpawnCommand = (cmd: string, args: readonly string[], options: { readonly timeoutMs: number; readonly extraEnv?: Readonly<Record<string, string>> }) => SpawnedCommand;
+
+/** A byte buffer that keeps only its last `limit` bytes. */
+export function rollingTail(limit: number = TAIL_BYTES): { push(chunk: Buffer): void; text(): string } {
+  let kept = Buffer.alloc(0);
+  return {
+    push(chunk) {
+      kept = chunk.length >= limit ? Buffer.from(chunk.subarray(chunk.length - limit)) : Buffer.concat([kept, chunk]).subarray(-limit);
+    },
+    text: () => kept.toString('utf8'),
+  };
+}
+
+/** Streams commands with exactly `env` (plus each call's `extraEnv`) as their environment. */
+export function commandSpawner(env: NodeJS.ProcessEnv): SpawnCommand {
+  return (cmd, args, { timeoutMs, extraEnv }) => {
+    const tail = rollingTail();
+    const child = spawn(cmd, [...args], { env: { ...env, ...extraEnv }, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+    let cancelled = false;
+    let timedOut = false;
+    let killer: NodeJS.Timeout | undefined;
+    const stop = (): void => {
+      if (child.exitCode !== null || child.signalCode !== null || killer) return;
+      child.kill('SIGTERM');
+      killer = setTimeout(() => child.kill('SIGKILL'), KILL_GRACE_MS);
+      killer.unref();
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stop();
+    }, timeoutMs);
+    timer.unref();
+    child.stdout.on('data', (chunk: Buffer) => tail.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => tail.push(chunk));
+    const done = new Promise<CommandResult & { cancelled: boolean; timedOut: boolean }>((resolve) => {
+      const finish = (code: number, note: string): void => {
+        clearTimeout(timer);
+        clearTimeout(killer);
+        if (note !== '') tail.push(Buffer.from(note));
+        resolve({ code, output: tail.text(), cancelled, timedOut });
+      };
+      child.once('error', (error) => finish(127, `${error.message}\n`));
+      child.once('close', (code, signal) => finish(code ?? 1, signal ? `${cmd} stopped by ${signal}\n` : ''));
+    });
+    return {
+      done,
+      tail: () => tail.text(),
+      cancel: () => {
+        cancelled = true;
+        stop();
+      },
+    };
+  };
 }
