@@ -24,9 +24,10 @@ RUN node scripts/build.mjs && find dist -name '*.map' -delete && rm -rf dist/tsc
 
 FROM node:22-bookworm-slim AS runtime
 
-# The tools agents expect on a v2 host: Python, sqlite3, jq, unzip, a C toolchain and the GitHub CLI.
+# The tools agents expect on a v2 host: Python, sqlite3, jq, unzip, a C toolchain and the GitHub CLI, plus the
+# diagnostics the read-only shell policy allows: procps (ps, pgrep), ripgrep (rg) and iproute2 (ss).
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg git gnupg sudo \
-    python3 python3-pip python3-venv sqlite3 jq unzip build-essential \
+    python3 python3-pip python3-venv sqlite3 jq unzip build-essential procps ripgrep iproute2 \
   && install -m 0755 -d /etc/apt/keyrings \
   && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
   && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
