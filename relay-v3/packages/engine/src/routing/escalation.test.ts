@@ -10,7 +10,9 @@ const all = host([OPUS, SONNET, GPT, GEMINI]);
 
 function session(repairSlots: StepSlotConfig[], built: BuildThread | null, escalated = false, stepName = 'repair') {
   const routed = routeEscalation({ workflowSlug: 'feature', step: step(stepName, repairSlots), tried: [], thread: built, escalated }, all);
-  return routed.kind === 'dispatch' ? routed.session : routed.hold.kind;
+  if (routed.kind === 'dispatch') return routed.session;
+  // `EscalationRoute` still types its hold as the expand-phase union; the router only ever gives the unified shape.
+  return 'code' in routed.hold ? routed.hold.code : routed.hold.kind;
 }
 
 test('the first repair resumes the build thread only on its exact route, on a cache-keeping runner, under 65% context', () => {
@@ -31,7 +33,7 @@ test('the first repair resumes the build thread only on its exact route, on a ca
   expect(replan).toEqual({ kind: 'dispatch', route: OPUS, session: 'fresh' });
 
   // the repair step's own list decides the route; with nothing usable it holds rather than reuse the build's route
-  expect(session([{ runner: 'codex', model: 'gpt-old' }], thread(OPUS))).toBe('owner');
+  expect(session([{ runner: 'codex', model: 'gpt-old' }], thread(OPUS))).toBe('no_model');
 });
 
 test("the Lead runs on exactly the owner's pick, cues a cache rebuild when its route or effort changes, and hands off at a hard limit", () => {

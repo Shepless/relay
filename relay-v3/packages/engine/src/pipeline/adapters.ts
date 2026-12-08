@@ -16,7 +16,7 @@ import { commandPublisher, gitTagPublisher, type PublishAdapter } from '../relea
 import type { ReleaseAdapters } from '../release/runner';
 import { routeStep, type Availability, type StepRoute } from '../routing/router';
 import type { Snapshots } from '../views/session';
-import type { Hold } from './fsm';
+import type { UnifiedHold } from './fsm';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
 import type { SliceRuntime } from './runtime';
 
@@ -91,11 +91,11 @@ function routeOf(conn: SqlConnection, runId: string, workflowSlug: string, step:
 }
 
 /**
- * The typed hold (`usage`, or the owner's) a started slice waits in because no slot can run its current model step
+ * The hold (`quota`, `no_model` or `no_reviewer`) a started slice waits in because no slot can run its current model step
  * now, or null when it can run (or its step is no model step). Checked before each dispatch, so a quota that fills
  * mid-run holds the slice for a carry-on instead of failing its step.
  */
-export function routeHold(conn: SqlConnection, rt: SliceRuntime, availability: Availability): Hold | null {
+export function routeHold(conn: SqlConnection, rt: SliceRuntime, availability: Availability): UnifiedHold | null {
   const step = rt.workflow.steps.find((candidate) => candidate.step_name === rt.currentStep);
   if (!step || !MODEL_STEPS.has(step.step_type)) return null;
   const tried = rt.triedRoutes.filter((t) => t.step === step.step_name).map((t) => t.route);
@@ -275,7 +275,7 @@ function routeModelStep({ conn, snapshots, now }: LiveDeps, context: StepContext
   const { step } = context;
   const routed = routeOf(conn, context.runId, source.workflowSlug, step, context.triedRoutes, availability);
   // The coordinator holds the slice before dispatching a step no slot can run (`routeHold`): this is only a guard.
-  if (routed.kind === 'hold') return failed(`No model can run ${step.step_name} now (${routed.hold.reason?.code ?? routed.hold.kind})`);
+  if (routed.kind === 'hold') return failed(`No model can run ${step.step_name} now (${routed.hold.code}: ${routed.hold.reason})`);
   const launch = runnerLaunch(routed.route.runner, availability.subscriptions);
   return typeof launch === 'string' ? failed(launch, routed.route) : { source, route: routed.route, launch };
 }

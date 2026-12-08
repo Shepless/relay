@@ -13,23 +13,24 @@ function feature(build: StepSlotConfig[], review: StepSlotConfig[] = [GPT], repa
 const build = (slots: StepSlotConfig[], availability: Availability, tried: StepSlotConfig[] = []) =>
   routeStep({ workflowSlug: 'feature', step: step('build', slots), tried, builtOn: null }, availability);
 
-test('preflight holds for usage when only quota blocks, for the owner when nothing listed can run, and never substitutes', () => {
+test('preflight holds on quota when only quota blocks, on no_model when nothing listed can run, and never substitutes', () => {
   expect(preflight(feature([OPUS, GPT]), host([OPUS, GPT]))).toBeNull();
 
   expect(preflight(feature([OPUS, GPT], [GPT]), host([OPUS, GPT], { claude: 100, codex: 100 }))).toEqual({
-    kind: 'usage', reason: { code: 'quota_exhausted', runners: ['claude', 'codex'], earliestResetAt: 5_000 },
+    code: 'quota', reason: expect.stringMatching(/\S/), detail: { code: 'quota', runners: ['claude', 'codex'], earliestResetAt: 5_000 },
   });
 
   const unconfigured = preflight(feature([]), host([OPUS, GPT]));
-  expect(unconfigured).toEqual({ kind: 'owner', reason: expect.objectContaining({ code: 'no_available_model', stepName: 'build', missingSlots: [] }) });
+  expect(unconfigured).toEqual({ code: 'no_model', reason: expect.stringMatching(/\S/), detail: expect.objectContaining({ code: 'no_model', stepName: 'build', missingSlots: [] }) });
 
   // Sonnet and Gemini are signed in and available, but nobody listed them: the step waits for the owner rather than run on them
   const opusRetired = host([SONNET, GEMINI], {}, [OPUS]);
   const signedOutCodex: Availability = { ...opusRetired, catalog: [...opusRetired.catalog, { runner: 'codex', model: 'gpt-5', available: true }] };
   expect(preflight(feature([OPUS, GPT, { runner: 'claude', model: 'opus-9' }]), signedOutCodex)).toEqual({
-    kind: 'owner',
-    reason: {
-      code: 'no_available_model', workflowSlug: 'feature', stepName: 'build', stepType: 'agent',
+    code: 'no_model',
+    reason: expect.stringMatching(/\S/),
+    detail: {
+      code: 'no_model', workflowSlug: 'feature', stepName: 'build', stepType: 'agent',
       missingSlots: [
         { runner: 'claude', model: 'opus', reason: 'unavailable' },
         { runner: 'codex', model: 'gpt-5', reason: 'signed_out' },
@@ -38,14 +39,14 @@ test('preflight holds for usage when only quota blocks, for the owner when nothi
     },
   });
   // a runner signed out and never probed into the catalog is reported signed out, not unconfigured
-  expect(preflight(feature([GPT]), host([OPUS]))).toMatchObject({ reason: { missingSlots: [{ runner: 'codex', model: 'gpt-5', reason: 'signed_out' }] } });
+  expect(preflight(feature([GPT]), host([OPUS]))).toMatchObject({ detail: { missingSlots: [{ runner: 'codex', model: 'gpt-5', reason: 'signed_out' }] } });
 });
 
-test('preflight holds a single-family workflow for the owner before the build runs, judging the review by the build it would get', () => {
-  const crossFamily = { kind: 'owner', reason: expect.objectContaining({ code: 'no_cross_family_reviewer', stepName: 'review', builderFamily: 'anthropic' }) };
+test('preflight holds a single-family workflow on no_reviewer before the build runs, judging the review by the build it would get', () => {
+  const crossFamily = { code: 'no_reviewer', reason: expect.stringMatching(/\S/), detail: expect.objectContaining({ code: 'no_reviewer', stepName: 'review', builderFamily: 'anthropic' }) };
   expect(preflight(feature([OPUS], [OPUS, SONNET]), host([OPUS, SONNET]))).toEqual(crossFamily);
   // GPT is listed to review but signed out, so only Anthropic reviewers remain
-  expect(preflight(feature([OPUS], [SONNET, GPT]), host([OPUS, SONNET]))).toMatchObject({ reason: { code: 'no_available_model', stepName: 'review' } });
+  expect(preflight(feature([OPUS], [SONNET, GPT]), host([OPUS, SONNET]))).toMatchObject({ code: 'no_model', detail: { stepName: 'review' } });
   // the build would fall back to GPT now, so an Anthropic reviewer is cross-family
   expect(preflight(feature([OPUS, GPT], [SONNET], [GPT]), host([SONNET, GPT], {}, [OPUS]))).toBeNull();
 });
@@ -68,7 +69,10 @@ test("a reviewer never shares the builder's actual family, judged by the model a
   expect(review([AGY_SONNET, GPT, OPUS], OPUS)).toMatchObject({ kind: 'dispatch', route: GPT });
   expect(review([OPUS, SONNET], OPUS)).toEqual({
     kind: 'hold',
-    hold: { kind: 'owner', reason: { code: 'no_cross_family_reviewer', workflowSlug: 'feature', stepName: 'review', builderFamily: 'anthropic', configuredCount: 2 } },
+    hold: {
+      code: 'no_reviewer', reason: expect.stringMatching(/\S/),
+      detail: { code: 'no_reviewer', workflowSlug: 'feature', stepName: 'review', builderFamily: 'anthropic', configuredCount: 2 },
+    },
   });
 });
 
@@ -93,9 +97,9 @@ test('a step reads its own subscription by id: signed in and ready, its windows 
   const work = { ...subscription('claude-work', 0, 'claude'), quotaWindows: [window('5h', 100, 2_000)] };
   const at = (now: number, subs = [personal, work, subscription('codex', 0)]): Availability => ({ catalog, subscriptions: subs, now });
 
-  // both Claude accounts full for Opus: held on usage until the soonest applicable window resets
+  // both Claude accounts full for Opus: held on quota until the soonest applicable window resets
   expect(build([OPUS, WORK_OPUS], at(1_000))).toEqual({
-    kind: 'hold', hold: { kind: 'usage', reason: { code: 'quota_exhausted', runners: ['claude', 'claude-work'], earliestResetAt: 2_000 } },
+    kind: 'hold', hold: { code: 'quota', reason: expect.stringMatching(/\S/), detail: { code: 'quota', runners: ['claude', 'claude-work'], earliestResetAt: 2_000 } },
   });
   // the work account's window has reset, so the step spills onto that subscription
   expect(build([OPUS, WORK_OPUS], at(3_000))).toEqual({ kind: 'dispatch', route: WORK_OPUS, spilled: false });
@@ -107,7 +111,7 @@ test('a step reads its own subscription by id: signed in and ready, its windows 
   const needsAuth = { ...subscription('claude-work', 0, 'claude'), status: 'auth_required' as const };
   expect(build([WORK_OPUS, GPT], at(0, [needsAuth, subscription('codex', 0)]))).toEqual({ kind: 'dispatch', route: GPT, spilled: false });
   const signedOut = { ...needsAuth, status: 'ready' as const, auth: { ...needsAuth.auth, signedIn: false } };
-  expect(build([WORK_OPUS], at(0, [signedOut]))).toMatchObject({ hold: { reason: { missingSlots: [{ runner: 'claude-work', reason: 'signed_out' }] } } });
+  expect(build([WORK_OPUS], at(0, [signedOut]))).toMatchObject({ hold: { detail: { missingSlots: [{ runner: 'claude-work', reason: 'signed_out' }] } } });
 });
 
 test("a custom ACP tool's family is its provider's: named makers first, else the provider's key", () => {

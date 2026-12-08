@@ -1,14 +1,19 @@
 // What happens after a step fails: the workflow's `onFailure` policy as one pure decision, so every runner path and
 // every test reads the same rule.
 import type { DispatchId, ReviewVerdict, Workflow, WorkflowStep } from '@relay-v3/contract';
-import type { HoldReason } from './fsm';
+import { holdOf, type HoldDetail, type HoldReason, type UnifiedHold } from './fsm';
 
 /** What the runner does next about a failed step. */
 export type FailureAction =
   | { readonly kind: 'retry' }
   | { readonly kind: 'repair'; readonly step: WorkflowStep }
   | { readonly kind: 'replan' }
-  | { readonly kind: 'owner'; readonly reason: HoldReason };
+  | {
+      readonly kind: 'owner';
+      readonly hold: UnifiedHold;
+      /** Expand phase only: the legacy reason the runner still writes until it moves to `hold`. */
+      readonly reason: HoldReason;
+    };
 
 /** One failed dispatch and what the slice has already spent on recovering. */
 export interface Failure {
@@ -43,7 +48,8 @@ export function repairStep(workflow: Workflow): WorkflowStep | undefined {
 export function onFailure(failure: Failure): FailureAction {
   const { workflow, step, verdict } = failure;
   if (verdict === 'needs_decision') {
-    return owner({ code: 'needs_decision', dispatchId: failure.dispatchId, summary: failure.error, findings: [...failure.findings] });
+    const detail = { code: 'needs_decision' as const, dispatchId: failure.dispatchId, summary: failure.error, findings: [...failure.findings] };
+    return { kind: 'owner', hold: holdOf(detail), reason: detail };
   }
   if (verdict === null && step.step_type !== 'repair' && failure.retriesUsed < step.max_retries) return { kind: 'retry' };
   if (workflow.onFailure === 'pause_owner' || !REPAIRABLE.has(step.step_type)) return exhausted(failure);
@@ -53,7 +59,10 @@ export function onFailure(failure: Failure): FailureAction {
   return exhausted(failure);
 }
 
-const owner = (reason: HoldReason): FailureAction => ({ kind: 'owner', reason });
-
-const exhausted = (failure: Failure): FailureAction =>
-  owner({ code: 'escalation_exhausted', stepName: failure.step.step_name, attempts: failure.attempt, lastError: failure.error });
+/** Recovery is spent: a merge step's failure is a failed merge, any other step's an exhausted escalation. */
+function exhausted(failure: Failure): FailureAction {
+  const { step, attempt, error } = failure;
+  const reason = { code: 'escalation_exhausted' as const, stepName: step.step_name, attempts: attempt, lastError: error };
+  const detail: HoldDetail = step.step_type === 'merge' ? { code: 'merge_failed', files: [], lastError: error } : reason;
+  return { kind: 'owner', hold: holdOf(detail), reason };
+}

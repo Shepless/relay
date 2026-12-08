@@ -9,8 +9,9 @@ import { subscription } from '../routing/fixture';
 import { ToolServer, type ToolCaller } from '../tools/server';
 import { liveAdapters } from './adapters';
 import { addSlice, drive, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
-import { writeMove } from './fsm';
+import { holdOf, writeMove } from './fsm';
 import { onFailure } from './policy';
+import { RuntimeStore } from './runtime';
 
 const fails = (n: number): 'fail'[] => Array<'fail'>(n).fill('fail');
 
@@ -197,11 +198,33 @@ describe('invariants', () => {
             });
             const where = `${policy}/${type}/${String(verdict)}/${used}`;
             if (verdict === 'needs_decision') expect(action, where).toMatchObject({ kind: 'owner', reason: { code: 'needs_decision' } });
+            if (action.kind === 'owner') {
+              const code = verdict === 'needs_decision' ? 'needs_decision' : type === 'merge' ? 'merge_failed' : 'escalation_exhausted';
+              expect(action.hold, where).toMatchObject({ code, reason: expect.stringMatching(/\S/), detail: { code } });
+            }
             expect(allowed[action.kind]({ policy, type, verdict, retriesUsed, repairsUsed, replanUsed }), where).toBe(true);
           }
         }
       }
     }
+  });
+
+  test('a hold is written once in the unified columns, read back by the runtime, and keeps the slice out of the resume list', () => {
+    const conn = testProject();
+    const store = new RuntimeStore(conn);
+    addSlice(conn, 's1');
+    testRunner(conn, scriptedAdapters().adapters).start('s1', workflow('feature'));
+    const hold = holdOf({ code: 'merge_failed', files: ['a.ts'], lastError: 'conflict' });
+    conn.transaction(() => writeMove(conn, { sliceId: 's1', event: 'hold', at: 7, hold }));
+    const columns = 'SELECT hold_code AS code, hold_message AS message, hold_since AS since, hold_detail_json AS detail FROM slices WHERE id = ?';
+    expect(conn.prepare(columns).get('s1')).toEqual({ code: 'merge_failed', message: hold.reason, since: 7, detail: JSON.stringify(hold.detail) });
+    expect(store.load('s1')?.hold).toEqual({ code: 'merge_failed', reason: hold.reason, since: 7 });
+    expect(store.activeSlices()).toEqual([]);
+
+    conn.transaction(() => writeMove(conn, { sliceId: 's1', event: 'carry_on', at: 8, hold: null }));
+    expect(conn.prepare(columns).get('s1')).toEqual({ code: null, message: null, since: null, detail: null });
+    expect(store.load('s1')?.hold).toBeNull();
+    expect(store.activeSlices()).toEqual(['s1']);
   });
 
   test('a lifecycle move commits only along the allowlist; a refused one leaves the slice and its events untouched', () => {

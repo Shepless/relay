@@ -1,7 +1,7 @@
 // What the pipeline needs after a crash, read and written in `project.db`: the slice's `pipeline_runtime` row, its
 // run (with the workflow snapshot it started on) and its step dispatches. Every write here runs inside the caller's
 // `BEGIN IMMEDIATE`, beside the lifecycle move it belongs to; nothing the runner needs lives only in memory.
-import { isId, type DispatchId, type HoldKind, type LifecycleState, type ReviewVerdict, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { isId, type DispatchId, type HoldCode, type HoldKind, type LifecycleState, type ReviewVerdict, type SliceHold, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 
@@ -33,6 +33,9 @@ export interface SliceRuntime extends Counters {
   readonly milestoneId: string;
   readonly state: LifecycleState;
   readonly currentStep: string | null;
+  /** The slice's one active hold, or null while nothing holds it. */
+  readonly hold: SliceHold | null;
+  /** Expand phase only: the legacy mirror unmigrated callers still read (removed in M40/01m). */
   readonly holdKind: HoldKind | null;
   readonly runId: string;
   readonly workflow: Workflow;
@@ -70,11 +73,21 @@ export interface DispatchDeadlines {
 }
 
 const SELECT_RUNTIME = `SELECT s.id AS sliceId, s.milestone_id AS milestoneId, s.state, s.current_step AS currentStep,
-    s.hold_kind AS holdKind, p.run_id AS runId, p.retry_count AS retryCount, p.failure_count AS failureCount,
+    s.hold_code AS holdCode, s.hold_message AS holdMessage, s.hold_since AS holdSince, s.hold_kind AS holdKind,
+    p.run_id AS runId, p.retry_count AS retryCount, p.failure_count AS failureCount,
     p.last_retry_at AS lastRetryAt, p.next_retry_at AS nextRetryAt, p.tried_routes_json AS triedRoutes,
     p.replan_dispatch_id AS replanDispatchId, p.merge_queue_seq AS mergeQueueSeq, r.pipeline_json AS workflow
   FROM slices AS s JOIN pipeline_runtime AS p ON p.slice_id = s.id JOIN runs AS r ON r.id = p.run_id
   WHERE s.id = ?`;
+
+/** `SELECT_RUNTIME`'s row: the hold in its three columns, the JSON columns as text. */
+type RuntimeRow = Omit<SliceRuntime, 'hold' | 'triedRoutes' | 'workflow'> & {
+  holdCode: HoldCode | null;
+  holdMessage: string | null;
+  holdSince: number | null;
+  triedRoutes: string;
+  workflow: string;
+};
 
 const INSERT_RUN = `INSERT INTO runs (id, slice_id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind,
     slice_kind, created_at, updated_at)
@@ -124,7 +137,7 @@ const MERGE_HEAD = 'SELECT min(merge_queue_seq) AS n FROM pipeline_runtime WHERE
 
 const DECISIONS = 'SELECT n, sentence, reason FROM decisions WHERE milestone_id = ? ORDER BY n';
 
-const ACTIVE_SLICES = "SELECT id FROM slices WHERE state = 'active' ORDER BY updated_at";
+const ACTIVE_SLICES = "SELECT id FROM slices WHERE state = 'active' AND hold_code IS NULL ORDER BY updated_at";
 
 /** Reads and writes one `project.db`'s pipeline runtime; each method is one indexed statement. */
 export class RuntimeStore {
@@ -132,10 +145,12 @@ export class RuntimeStore {
 
   /** The slice in flight, or undefined when it has never been started. */
   load(sliceId: string): SliceRuntime | undefined {
-    const row = this.conn.prepare(SELECT_RUNTIME).get(sliceId) as
-      (Omit<SliceRuntime, 'triedRoutes' | 'workflow'> & { triedRoutes: string; workflow: string }) | undefined;
+    const row = this.conn.prepare(SELECT_RUNTIME).get(sliceId) as RuntimeRow | undefined;
     if (!row) return undefined;
-    return { ...row, triedRoutes: JSON.parse(row.triedRoutes) as TriedRoute[], workflow: JSON.parse(row.workflow) as Workflow };
+    const { holdCode, holdMessage, holdSince, ...rest } = row;
+    // The three are set together or not at all (migration 007's CHECK).
+    const hold = holdCode === null ? null : { code: holdCode, reason: holdMessage as string, since: holdSince as number };
+    return { ...rest, hold, triedRoutes: JSON.parse(row.triedRoutes) as TriedRoute[], workflow: JSON.parse(row.workflow) as Workflow };
   }
 
   /** Starts a run of `workflow` for the slice, snapshotting the workflow into `runs.pipeline_json`; returns its id. */
@@ -229,7 +244,7 @@ export class RuntimeStore {
     return this.conn.prepare(DECISIONS).all(milestoneId) as unknown as Decision[];
   }
 
-  /** Slices being built, oldest move first: what a restarted engine resumes. */
+  /** Slices being built and held by nothing, oldest move first: what a restarted engine resumes. */
   activeSlices(): string[] {
     return (this.conn.prepare(ACTIVE_SLICES).all() as { id: string }[]).map((row) => row.id);
   }

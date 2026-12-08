@@ -14,7 +14,7 @@ import {
   type Workflow,
   type WorkflowStep,
 } from '@relay-v3/contract';
-import type { Hold, HoldReason } from '../pipeline/fsm';
+import { holdOf, type UnifiedHold } from '../pipeline/fsm';
 
 /** A model as the host's catalog has it, from `snapshot.workflows`. */
 type CatalogEntry = Extract<ServerToEngine, { type: 'snapshot.workflows' }>['catalog'][number];
@@ -78,8 +78,6 @@ function earliestReset(routes: readonly StepSlotConfig[], { subscriptions, now }
   return resets.length === 0 ? null : Math.min(...resets);
 }
 
-const ownerHold = (reason: HoldReason): Hold => ({ kind: 'owner', reason });
-
 // ---- Lane 2: autonomous workflow steps ----
 
 /** One step to route: the workflow it belongs to, the routes it already ran on, and for a review, the builder's. */
@@ -92,10 +90,10 @@ export interface StepRequest {
   readonly builtOn: StepSlotConfig | null;
 }
 
-/** Where a step runs, or why it waits: `usage` while quota resets, `owner` when only the owner can fix it. */
+/** Where a step runs, or why it waits: `quota` while quota resets, `no_model` or `no_reviewer` for the owner to fix. */
 export type StepRoute =
   | { readonly kind: 'dispatch'; readonly route: StepSlotConfig; readonly spilled: boolean }
-  | { readonly kind: 'hold'; readonly hold: Hold };
+  | { readonly kind: 'hold'; readonly hold: UnifiedHold };
 
 /** A model family, from the words in a model's name, else from its provider's makers, else the provider's key. */
 type Family = string;
@@ -130,16 +128,16 @@ function pickUnderWatermark(usable: readonly Candidate[], watermark: number): { 
 
 type Blocked = { readonly slot: StepSlotConfig; readonly blocker: Blocker };
 
-/** Why no slot can run: `usage` when one waits only on quota, else the owner, told what each slot lacks. */
-function holdFor(request: StepRequest, blocked: readonly Blocked[], availability: Availability): Hold {
+/** Why no slot can run: `quota` when one waits only on quota, else `no_model`, telling the owner what each slot lacks. */
+function holdFor(request: StepRequest, blocked: readonly Blocked[], availability: Availability): UnifiedHold {
   const overQuota = blocked.filter((b) => b.blocker === 'over_quota').map((b) => b.slot);
   if (overQuota.length > 0) {
     const runners = [...new Set(overQuota.map((slot) => slot.runner))];
-    return { kind: 'usage', reason: { code: 'quota_exhausted', runners, earliestResetAt: earliestReset(overQuota, availability) } };
+    return holdOf({ code: 'quota', runners, earliestResetAt: earliestReset(overQuota, availability) });
   }
   const { step } = request;
-  return ownerHold({
-    code: 'no_available_model',
+  return holdOf({
+    code: 'no_model',
     workflowSlug: request.workflowSlug,
     stepName: step.step_name,
     stepType: step.step_type,
@@ -176,7 +174,7 @@ export function routeStep(request: StepRequest, availability: Availability): Ste
   if (builderFamily && configured.length > 0 && slots.length === 0) {
     return {
       kind: 'hold',
-      hold: ownerHold({ code: 'no_cross_family_reviewer', workflowSlug: request.workflowSlug, stepName: step.step_name, builderFamily, configuredCount: configured.length }),
+      hold: holdOf({ code: 'no_reviewer', workflowSlug: request.workflowSlug, stepName: step.step_name, builderFamily, configuredCount: configured.length }),
     };
   }
   const { untried, retried, blocked } = sortSlots(slots, request.tried, availability);
@@ -195,7 +193,7 @@ const MODEL_STEPS = new Set<WorkflowStep['step_type']>(['agent', 'review', 'repa
  * Disabled steps are skipped. A review is checked against the route its build step would take now, so a workflow
  * with no cross-family reviewer holds before any work starts rather than at review.
  */
-export function preflight(workflow: Workflow, availability: Availability): Hold | null {
+export function preflight(workflow: Workflow, availability: Availability): UnifiedHold | null {
   let builtOn: StepSlotConfig | null = null;
   for (const step of workflow.steps) {
     if (!step.enabled || !MODEL_STEPS.has(step.step_type)) continue;
