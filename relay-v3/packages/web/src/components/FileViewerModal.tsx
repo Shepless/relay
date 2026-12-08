@@ -48,7 +48,7 @@ interface FileViewerProps {
 export function FileViewerModal({ open, onOpenChange, path, url, meta, line }: FileViewerProps) {
   const name = path.split('/').at(-1) ?? path;
   return (
-    <Modal open={open} onOpenChange={onOpenChange} title={name} description={path} actions={<FileActions path={path} url={url} />}>
+    <Modal open={open} onOpenChange={onOpenChange} title={name} description={path} actions={<FileActions path={path} url={url} raw={meta.kind !== 'html'} />}>
       <FileView url={url} name={name} meta={meta} line={line} />
     </Modal>
   );
@@ -56,7 +56,8 @@ export function FileViewerModal({ open, onOpenChange, path, url, meta, line }: F
 
 const downloadUrl = (url: string): string => `${url}?download=1`;
 
-function FileActions({ path, url }: { readonly path: string; readonly url: string }) {
+/** `raw` offers Open raw; a web page has none, so it only ever runs inside the viewer's sandboxed frame. */
+function FileActions({ path, url, raw }: { readonly path: string; readonly url: string; readonly raw: boolean }) {
   // The clipboard is missing outside a secure context (plain http on a host other than localhost): Copy then says it failed.
   const [copied, setCopied] = useState<boolean | 'failed'>(false);
   const copy = () => {
@@ -84,11 +85,13 @@ function FileActions({ path, url }: { readonly path: string; readonly url: strin
           <Download /> <span className="hidden sm:inline">Download</span>
         </a>
       </Button>
-      <Button asChild variant="ghost" size="sm">
-        <a href={url} target="_blank" rel="noreferrer" aria-label="Open raw">
-          <ExternalLink /> <span className="hidden sm:inline">Open raw</span>
-        </a>
-      </Button>
+      {raw && (
+        <Button asChild variant="ghost" size="sm">
+          <a href={url} target="_blank" rel="noreferrer" aria-label="Open raw">
+            <ExternalLink /> <span className="hidden sm:inline">Open raw</span>
+          </a>
+        </Button>
+      )}
     </>
   );
 }

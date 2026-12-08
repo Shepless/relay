@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { ProjectSelector } from './components/ProjectSelector';
 import type { ThemePreference } from './components/theme-preference';
 import { AppShell } from './layouts/AppShell';
@@ -18,6 +18,7 @@ const Agents = lazy(() => import('./screens/Agents').then((module) => ({ default
 const Workflows = lazy(() => import('./screens/Workflows').then((module) => ({ default: module.Workflows })));
 const SystemSettings = lazy(() => import('./screens/SystemSettings').then((module) => ({ default: module.SystemSettings })));
 const ProjectSettings = lazy(() => import('./screens/ProjectSettings').then((module) => ({ default: module.ProjectSettings })));
+const Knowledge = lazy(() => import('./screens/Knowledge').then((module) => ({ default: module.Knowledge })));
 const ThemeSandbox = lazy(() => import('./screens/ThemeSandbox').then((module) => ({ default: module.ThemeSandbox })));
 
 interface AppProps {
@@ -61,15 +62,31 @@ function LeadUnread({ projectId, onChange }: { readonly projectId: string; reado
   return null;
 }
 
-function Page({ route, projectId, themePreference, onProjectRemoved }: { readonly route: RouteId; readonly projectId: string | null; readonly themePreference: ThemePreference; readonly onProjectRemoved: () => void }) {
-  if (route === 'lead' || (route === 'home' && projectId !== null)) return <LeadChat projectId={projectId} />;
-  if (route === 'work') return <Work projectId={projectId} />;
-  if (route === 'preview') return <Preview projectId={projectId} />;
-  if (route === 'subscriptions') return <Subscriptions />;
-  if (route === 'workflows') return <Workflows />;
-  if (route === 'agents') return <Agents projectId={projectId} />;
-  if (route === 'system-settings') return <SystemSettings themePreference={themePreference} />;
-  if (route === 'project-settings') return <ProjectSettings projectId={projectId} onRemoved={onProjectRemoved} />;
-  if (route === 'home') return <ThemeSandbox themePreference={themePreference} />;
-  return <RoutePlaceholder route={route} />;
+interface PageProps {
+  readonly route: RouteId;
+  readonly projectId: string | null;
+  readonly themePreference: ThemePreference;
+  readonly onProjectRemoved: () => void;
+}
+
+/** Each built screen by its route; a route with none yet shows its placeholder. */
+const PAGES: Partial<Record<RouteId, (props: PageProps) => ReactNode>> = {
+  lead: ({ projectId }) => <LeadChat projectId={projectId} />,
+  work: ({ projectId }) => <Work projectId={projectId} />,
+  preview: ({ projectId }) => <Preview projectId={projectId} />,
+  knowledge: ({ projectId }) => <Knowledge projectId={projectId} />,
+  subscriptions: () => <Subscriptions />,
+  workflows: () => <Workflows />,
+  agents: ({ projectId }) => <Agents projectId={projectId} />,
+  'system-settings': ({ themePreference }) => <SystemSettings themePreference={themePreference} />,
+  'project-settings': ({ projectId, onProjectRemoved }) => <ProjectSettings projectId={projectId} onRemoved={onProjectRemoved} />,
+  home: ({ themePreference }) => <ThemeSandbox themePreference={themePreference} />,
+};
+
+function Page(props: PageProps) {
+  // Home is the chosen project's Lead chat.
+  const route = props.route === 'home' && props.projectId !== null ? 'lead' : props.route;
+  const page = PAGES[route];
+  if (page !== undefined) return page(props);
+  return route === 'home' ? null : <RoutePlaceholder route={route} />;
 }
