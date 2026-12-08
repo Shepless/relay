@@ -5,12 +5,13 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, expect, test } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
+import { TooltipProvider } from '../ui/tooltip';
 import { Work } from './Work';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 beforeAll(() => {
-  // jsdom has no layout: React Flow only needs these to exist.
+  // jsdom has no layout: React Flow and Radix only need these to exist.
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   globalThis.DOMMatrixReadOnly ??= class { m22 = 1; constructor() {} } as unknown as typeof DOMMatrixReadOnly;
 });
@@ -22,20 +23,21 @@ type Slice = Plan['milestones'][number]['slices'][number];
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const [MERGED, READY, BLOCKED, RUNNING, QUEUED, GATE, LATER, DECIDE] = [1, 2, 3, 4, 5, 6, 7, 8].map(id) as SliceId[] as [SliceId, SliceId, SliceId, SliceId, SliceId, SliceId, SliceId, SliceId];
 const [M1, M2] = [id(101), id(102)] as [MilestoneId, MilestoneId];
+const HOUR = 3_600_000;
 
 const slice = (sliceId: SliceId, title: string, over: Partial<Slice> = {}): Slice => ({
-  sliceId, title, state: 'planned', holdKind: null, holdCode: null, currentStep: null, workflowSlug: 'delivery', deps: [], ...over,
+  sliceId, title, state: 'planned', holdKind: null, holdCode: null, currentStep: null, workflowSlug: 'feature', deps: [], ...over,
 });
 const PLAN: Plan = {
   milestones: [
     {
       milestoneId: M1, code: 'M6', title: 'Work screen', purpose: 'Board and roadmap.', status: 'active',
       slices: [
-        slice(MERGED, 'Contract', { state: 'completed' }),
-        slice(READY, 'Screen', { deps: [MERGED] }),
-        slice(BLOCKED, 'Docs', { deps: [RUNNING] }),
-        slice(RUNNING, 'Engine', { state: 'active', currentStep: 'build' }),
-        slice(QUEUED, 'Tests', { state: 'queued' }),
+        slice(MERGED, 'Contract', { state: 'completed', updatedAt: Date.now() - 2 * HOUR }),
+        slice(READY, 'Screen', { deps: [MERGED], outcome: 'The screen shows the plan.', tasks: { done: 1, total: 3 } }),
+        slice(BLOCKED, 'Docs', { deps: [RUNNING], workflowSlug: 'docs' }),
+        slice(RUNNING, 'Engine', { state: 'active', currentStep: 'build', checks: { met: 2, total: 4 }, tasks: { done: 3, total: 3 } }),
+        slice(QUEUED, 'Tests', { state: 'queued', workflowSlug: 'bugfix' }),
         slice(GATE, 'Gate card', { state: 'awaiting_gate' }),
         slice(DECIDE, 'Pick a path', { state: 'active', currentStep: 'plan', holdKind: 'owner', holdCode: 'needs_decision' }),
       ],
@@ -61,18 +63,17 @@ async function render() {
   act(() => events?.opened());
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   roots.push(root);
-  act(() => root.render(<TransportProvider socket={socket}><Work projectId="p1" /></TransportProvider>));
+  act(() => root.render(<TransportProvider socket={socket}><TooltipProvider><Work projectId="p1" /></TooltipProvider></TransportProvider>));
   const say = (message: object) => act(async () => events?.message(JSON.stringify(message)));
   const named = (name: string) => sent.filter((message) => message.call?.name === name);
   let rev = 0;
   const screen = {
     calls: (name: string) => named(name).map((message) => message.call?.input),
-    answer: (name: string, output: object) => say({ type: 'rpc.answer', callId: named(name).at(-1)?.callId, answer: { name, output } }),
     show: (name: string, value: object) =>
       say({ type: 'view.patch', subId: sent.filter((message) => message.view?.name === name).at(-1)?.subId, rev: (rev += 1), view: { name, value } }),
   };
   await screen.show('plan', PLAN);
-  await screen.show('baseline', { standing: 'passing', checkedAt: null });
+  await screen.show('baseline', { standing: 'passing', checkedAt: Date.now() - 2 * HOUR });
   return screen;
 }
 
@@ -83,34 +84,56 @@ const button = (text: string, within: ParentNode = document) => {
 };
 const click = (element: HTMLElement) => act(() => element.click());
 const lane = (label: string) => document.querySelector(`section[aria-label="${label}"]`);
-const cueOf = (sliceId: SliceId) => document.querySelector(`[data-slice="${sliceId}"] > span:last-child > span:last-child`)?.textContent ?? '';
+const card = (sliceId: SliceId) => document.querySelector<HTMLElement>(`[data-slice="${sliceId}"]`) as HTMLElement;
+const cueOf = (sliceId: SliceId) => card(sliceId).querySelector(':scope > span:last-child > span:last-child')?.textContent ?? '';
 const titlesIn = (label: string) => Array.from(lane(label)?.querySelectorAll('[data-slice] > span:first-child') ?? []).map((each) => each.textContent);
+const dialog = () => document.querySelector('[role="dialog"]');
+const DETAIL = { holdKind: null, holdReason: null, workflowSlug: 'feature', currentStep: null, steps: [], checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false };
 
-test('the Board sorts live slices into lanes, builds what is ready, and resolves a held slice in the slide-over', async () => {
+test('Roadmap is the first and default tab, and main tests show as a quiet dot, a failing popover, or nothing; never as "Baseline"', async () => {
   const screen = await render();
-  expect(titlesIn('Needs you')).toEqual(['Gate card', 'Pick a path']);
-  // an owner hold shows what the owner must do, not the step it stopped on; no card repeats its lane's word
-  expect(cueOf(DECIDE)).toBe('Decide');
-  expect([MERGED, RUNNING, QUEUED, READY].map(cueOf)).toEqual(['M6', 'build', 'M6', 'M6']);
-  expect(titlesIn('Running')).toEqual(['Engine']);
-  expect(titlesIn('Queued')).toEqual(['Tests']);
-  expect(titlesIn('Planned')).toEqual(['Screen', 'Docs', 'Migrate']);
-  expect(titlesIn('Done')).toEqual(['Contract']);
-  expect(lane('Running')?.querySelector('[data-slice]')?.textContent).toContain('build');
-  expect(document.body.textContent).toContain('Baseline passing');
+  const tabs = document.querySelector('[role="radiogroup"][aria-label="Work view"]') as HTMLElement;
+  expect(Array.from(tabs.children).map((each) => [each.textContent, each.getAttribute('aria-checked')])).toEqual([['Roadmap', 'true'], ['Board', 'false'], ['Releases', 'false']]);
+  expect(document.querySelector('nav[aria-label="Milestones"]')).not.toBeNull();
+  expect(document.querySelector('[role="status"]')?.getAttribute('aria-label')).toBe('Main passing · checked 2h ago');
 
-  // only Screen is planned, unheld and has every dependency merged
+  await screen.show('baseline', { standing: 'failing', checkedAt: Date.now() - 2 * HOUR });
+  expect(document.querySelector('[role="status"]')).toBeNull();
+  await click(button('Tests failing on main'));
+  expect(document.body.textContent).toContain('failed when checked 2h ago');
+
+  await screen.show('baseline', { standing: 'unknown', checkedAt: null });
+  expect(document.body.textContent).not.toContain('Tests failing on main');
+  expect(document.querySelector('[role="status"]')).toBeNull();
+  expect(document.body.textContent).not.toMatch(/baseline/i);
+});
+
+test('the Board shows vertical lanes from Needs you to Done, each card saying one thing its lane does not', async () => {
+  const screen = await render();
+  await click(button('Board'));
+  expect(Array.from(document.querySelectorAll('section[aria-label]')).map((each) => each.getAttribute('aria-label'))).toEqual(['Needs you', 'Planned', 'Queued', 'Running', 'Done']);
+  expect(titlesIn('Needs you')).toEqual(['Gate card', 'Pick a path']);
+  expect(titlesIn('Planned')).toEqual(['Screen', 'Docs', 'Migrate']);
+  expect(titlesIn('Queued')).toEqual(['Tests']);
+  expect(titlesIn('Running')).toEqual(['Engine']);
+  expect(titlesIn('Done')).toEqual(['Contract']);
+  // an owner hold shows what the owner must do, not the step it stopped on; Ready matches what Build ready queues
+  expect([GATE, DECIDE, READY, BLOCKED, QUEUED, RUNNING, MERGED].map(cueOf)).toEqual(['Approve gate', 'Decide', 'Ready', 'Waits on 04', '#1 in queue', 'build', '2h ago']);
+  expect(card(QUEUED).textContent).toContain('Bug fix');
+  expect(card(QUEUED).textContent).toContain('M6 · 05');
+  expect(card(QUEUED).className).toContain('cursor-pointer');
+
   await click(button('Build ready · 1'));
   expect(screen.calls('pipeline.build')).toEqual([{ target: 'ready' }]);
 
-  await click(lane('Needs you')?.querySelector<HTMLButtonElement>(`[data-slice="${GATE}"]`) as HTMLButtonElement);
-  await screen.show('slice', {
-    sliceId: GATE, state: 'awaiting_gate', holdKind: null, holdReason: null, workflowSlug: 'delivery', currentStep: null,
-    steps: [], checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false,
-  });
-  const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
-  await click(button('Approve', dialog));
+  await click(card(GATE));
+  await screen.show('slice', { ...DETAIL, sliceId: GATE, state: 'awaiting_gate' });
+  await click(button('Approve', dialog() as HTMLElement));
   expect(screen.calls('pipeline.resolve')).toEqual([{ of: 'gate', sliceId: GATE, approve: true }]);
+
+  await screen.show('plan', { milestones: [{ ...PLAN.milestones[1], slices: [] }] });
+  expect(lane('Needs you')).toBeNull();
+  expect(lane('Queued')?.textContent).toContain('Nothing queued');
 
   await click(button('Releases'));
   expect(lane('Running')).toBeNull();
@@ -122,31 +145,46 @@ test('the Board sorts live slices into lanes, builds what is ready, and resolves
   expect(screen.calls('release.decide')).toEqual([{ milestoneId: M1, decision: 'go' }]);
 });
 
-test('the Roadmap shows the chosen milestone on the right, as rows or a graph, and opens a slice', async () => {
+test('the Roadmap rail picks a milestone whose two-line rows carry both badges, act in place and open slices', async () => {
   const screen = await render();
-  await click(button('Roadmap'));
   const nav = document.querySelector('nav[aria-label="Milestones"]') as HTMLElement;
-  const pane = () => document.querySelector('section h2')?.textContent;
-  expect(pane()).toBe('Work screen');
   expect(nav.querySelector('[aria-current="true"]')?.textContent).toContain('1/7 merged');
-  expect(document.body.textContent).toContain('Board and roadmap.');
+  expect(document.querySelector('section h2')?.textContent).toBe('Work screen');
   expect(document.querySelector('[aria-label="Milestone"]')).not.toBeNull();
-  expect(document.querySelector(`ul [data-slice="${DECIDE}"]`)?.textContent).toContain('Decide');
-  // scoped to the milestone, not repeated in the header
-  expect(Array.from(document.querySelectorAll('button')).filter((each) => each.textContent?.startsWith('Build ready'))).toHaveLength(1);
-  await click(button('Build ready · 1'));
-  expect(screen.calls('pipeline.build')).toEqual([{ target: 'ready', milestoneId: M1 }]);
 
+  // first line: badges for work type and state; second: what it waits on, else its outcome, and its counts
+  expect(card(READY).textContent).toContain('FeaturePlanned');
+  expect(card(READY).textContent).toContain('The screen shows the plan.');
+  expect(card(READY).textContent).toContain('1/3 tasks');
+  expect(card(RUNNING).textContent).toContain('2/4 checks · 3/3 tasks');
+  expect(card(DECIDE).textContent).toMatch(/Needs you.*Decide/);
+  expect(card(READY).getAttribute('role')).toBe('button');
+  expect(card(READY).className).toContain('cursor-pointer');
+
+  // a hover action acts on the row's slice without opening it
+  await click(button('Build', card(READY)));
+  await click(button('Stop', card(RUNNING)));
+  expect(screen.calls('pipeline.build')).toEqual([{ target: 'slice', sliceId: READY }]);
+  expect(screen.calls('pipeline.stop')).toEqual([{ target: 'slice', sliceId: RUNNING }]);
+  expect(dialog()).toBeNull();
+
+  // a Waits-on pill opens the slice it names
+  expect(card(BLOCKED).textContent).toContain('Waits on04');
+  await click(button('04', card(BLOCKED)));
+  await screen.show('slice', { ...DETAIL, sliceId: RUNNING, state: 'active' });
+  expect(dialog()?.textContent).toContain('M6 · 04');
+  await click(button('Close', dialog() as HTMLElement));
+
+  await click(button('Build ready · 1'));
+  expect(screen.calls('pipeline.build').at(-1)).toEqual({ target: 'ready', milestoneId: M1 });
   await click(Array.from(nav.querySelectorAll('button')).find((each) => each.textContent?.includes('Cutover')) as HTMLButtonElement);
-  expect(pane()).toBe('Cutover');
-  expect(Array.from(document.querySelectorAll('ul [data-slice]')).map((each) => each.getAttribute('data-slice'))).toEqual([LATER]);
-  expect(document.body.textContent).not.toContain('Build ready'); // Migrate waits on an unmerged slice
+  expect(document.querySelector('section h2')?.textContent).toBe('Cutover');
+  expect(card(LATER).textContent).toContain('Waits onM6 · 02'); // another milestone's slice is named with it
+  expect(document.body.textContent).not.toContain('Build ready');
 
   await click(button('Graph'));
   expect(document.querySelector('[aria-label="Cutover dependency graph"]')).not.toBeNull();
-  expect(document.querySelector('ul [data-slice]')).toBeNull();
-
   await click(button('List'));
-  await click(document.querySelector<HTMLButtonElement>(`ul [data-slice="${LATER}"]`) as HTMLButtonElement);
-  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  act(() => card(LATER).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  expect(dialog()).not.toBeNull();
 });
