@@ -59,7 +59,7 @@ const UNCLAIMED = `SELECT id FROM items WHERE session_id = ? AND item_key >= 'qu
   AND (payload_json IS NULL OR (json_extract(payload_json, '$.approval') IS NOT NULL
     AND json_extract(payload_json, '$.approval.settledAt') IS NULL AND json_extract(payload_json, '$.state') IN ('answered', 'skipped')))
   ORDER BY ordinal`;
-const SLICE = 'SELECT title, hold_kind AS holdKind FROM slices WHERE id = ?';
+const SLICE = 'SELECT title, hold_code AS holdCode FROM slices WHERE id = ?';
 const MILESTONE = 'SELECT title FROM milestones WHERE id = ?';
 const MILESTONE_CODE = 'SELECT code, title FROM milestones WHERE id = ?';
 /** The turn chat `?1` is taking as an approval runs: what the approval changed is shown in it. */
@@ -67,7 +67,7 @@ const TAKING = "SELECT id FROM turns WHERE session_id = ? AND state = 'running' 
 /** A roadmap card in the chat's timeline, keyed apart from the turn stream's own; its payload is written next. */
 const ADD_ROADMAP_ITEM = `INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, created_at, updated_at)
   VALUES (?1, ?2, ?3, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1), 'roadmap_changes', ?4, ?4) RETURNING id`;
-const BUSY = "SELECT count(*) AS n FROM slices WHERE state IN ('queued', 'active', 'awaiting_gate')";
+const BUSY = "SELECT count(*) AS n FROM slices WHERE state IN ('queued', 'active')";
 /** A knowledge topic's folder name: one plain name, never a path. */
 const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 /** How much of a command's output is kept, from its end, and how long it may run. */
@@ -136,9 +136,9 @@ function failureCard(conn: SqlConnection, args: Args): { title: string; approveL
     return { title: `Try the failed slices of "${milestone.title}" again?`, approveLabel: 'Try again' };
   }
   const sliceId = sliceIdOf(args);
-  const slice = conn.prepare(SLICE).get(sliceId) as { title: string; holdKind: string | null } | undefined;
+  const slice = conn.prepare(SLICE).get(sliceId) as { title: string; holdCode: string | null } | undefined;
   if (!slice) throw new Error(`No slice ${sliceId}`);
-  if (slice.holdKind === null) throw new Error(`Slice ${sliceId} is not held, so there is no failure to settle`);
+  if (slice.holdCode === null || slice.holdCode === 'waiting_owner') throw new Error(`Slice ${sliceId} is not held, so there is no failure to settle`);
   return action === 'allow'
     ? { title: `Accept "${slice.title}" as it is, despite its failure?`, approveLabel: 'Accept it' }
     : { title: `Try "${slice.title}" again?`, approveLabel: 'Try again' };

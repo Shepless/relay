@@ -51,7 +51,8 @@ const SLICE_COPY = `SELECT w.id, w.run_id AS runId, w.kind, w.path, w.branch, w.
   FROM runs AS r JOIN worktrees AS w ON w.run_id = r.id
   WHERE r.slice_id = ? AND w.kind = 'build' AND w.removed_at IS NULL ORDER BY r.created_at DESC LIMIT 1`;
 const RUN_BUSY = 'SELECT 1 FROM step_dispatches WHERE run_id = ? AND ended_at IS NULL LIMIT 1';
-const HELD = 'SELECT id, title, hold_kind AS holdKind, hold_reason AS holdReason FROM slices WHERE hold_kind IS NOT NULL LIMIT 50';
+const HELD = `SELECT id, title, hold_code AS holdCode, hold_message AS holdMessage, hold_since AS holdSince FROM slices
+  WHERE hold_code IS NOT NULL ORDER BY hold_code, updated_at LIMIT 50`;
 const BASELINE = 'SELECT commit_id AS commitId, outcome, created_at AS at FROM baselines ORDER BY id DESC LIMIT 1';
 const DISMISSED = "SELECT value FROM standing_consents WHERE key = 'health:dismissedAt'";
 const DISMISS = `INSERT INTO standing_consents (key, label, value, created_at) VALUES ('health:dismissedAt', 'Relay health dismissed', ?1, ?2)

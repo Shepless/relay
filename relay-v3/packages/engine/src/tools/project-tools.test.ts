@@ -210,9 +210,9 @@ test('the ops tools keep valid v3 topics, read and tidy real git, advise from th
 
   // Health: a dispatch quiet for an hour, a slice held for the owner, the baseline, the server; dismissed and remembered.
   conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES ('quiet', '${M1}', 'review', 'review', 'running', ${100 * day - 3_600_000}, 1);
-    UPDATE slices SET hold_kind = 'owner', hold_reason = '{"kind":"owner"}' WHERE id = '${S2}'`);
+    UPDATE slices SET hold_code = 'owner_requested', hold_message = 'Held for a look', hold_since = 5 WHERE id = '${S2}'`);
   expect(await call(tools, 'relay_health')).toMatchObject({
-    stuckDispatches: [{ id: 'quiet' }], unreadableTopics: [], baseline: null, heldSlices: [{ id: S2, holdKind: 'owner' }],
+    stuckDispatches: [{ id: 'quiet' }], unreadableTopics: [], baseline: null, heldSlices: [{ id: S2, holdCode: 'owner_requested', holdMessage: 'Held for a look', holdSince: 5 }],
     server: { version: '3.0.0' }, dismissedAt: null,
   });
   await call(tools, 'relay_health', { dismiss: true });

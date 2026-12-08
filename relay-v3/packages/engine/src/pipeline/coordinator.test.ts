@@ -266,7 +266,7 @@ describe('Work mutations run live through relay-engine', () => {
     await until(() => running(e, 'build'));
 
     await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s1 as never });
-    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ state: 'active', step: 'build', holdKind: 'stopped' });
+    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ state: 'active', step: 'build', hold: { code: 'stopped', reason: 'Stopped by the owner' } });
     expect(e.conn.prepare("SELECT d.outcome, p.failure_count AS failures FROM step_dispatches AS d JOIN pipeline_runtime AS p ON p.run_id = d.run_id").get())
       .toEqual({ outcome: 'interrupted', failures: 0 });
     await expect(rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s3 as never })).rejects.toThrow(/not being built/);
@@ -280,7 +280,7 @@ describe('Work mutations run live through relay-engine', () => {
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s3 as never });
     await until(() => running(e, 'build'));
     await rpc(e, 'pipeline.putBack', { sliceId: ids.s3 as never, reason: 'Wrong plan' });
-    expect(sliceRow(e.conn, ids.s3)).toMatchObject({ state: 'planned', step: null, holdKind: null });
+    expect(sliceRow(e.conn, ids.s3)).toMatchObject({ state: 'planned', step: null, hold: null });
     expect(e.conn.prepare('SELECT count(*) AS n FROM pipeline_runtime WHERE slice_id = ?').get(ids.s3)).toEqual({ n: 0 });
     expect(e.conn.prepare('SELECT state FROM runs WHERE slice_id = ?').get(ids.s3)).toEqual({ state: 'stopped' });
   });
@@ -295,8 +295,8 @@ describe('Work mutations run live through relay-engine', () => {
     await until(() => state(e, 's1') === 'completed');
 
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never });
-    await until(() => sliceRow(e.conn, ids.s2).holdKind === 'owner');
-    expect(sliceRow(e.conn, ids.s2)).toMatchObject({ step: 'test', holdReason: { code: 'escalation_exhausted' } });
+    await until(() => sliceRow(e.conn, ids.s2).hold?.code === 'escalation_exhausted');
+    expect(sliceRow(e.conn, ids.s2)).toMatchObject({ step: 'test' });
     await rpc(e, 'pipeline.resolve', { of: 'failure', sliceId: ids.s2 as never, settle: 'accept' });
     await until(() => state(e, 's2') === 'completed');
 
@@ -318,7 +318,7 @@ describe('Work mutations run live through relay-engine', () => {
     const e = await engine(project({ s1: 'docs' }));
     await e.connect(100);
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ state: 'queued', holdKind: 'usage', holdReason: { code: 'quota_exhausted' } });
+    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ state: 'queued', hold: { code: 'quota' } });
 
     await e.connect(0);
     await e.session.receive({ type: 'quota.carryOn', subscriptionId: 'claude' });

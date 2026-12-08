@@ -128,8 +128,9 @@ function leadParity() {
   const conn = openProjectDatabase(join(root, 'project.db'), () => 1);
   cleanups.push(() => conn.db.close());
   conn.db.exec(`INSERT INTO milestones (id, code, title, position, created_at, updated_at) VALUES ('${M1}', 'M1', 'Engine', 1, 1, 1), ('${M2}', 'M2', 'Empty', 2, 1, 1);
-    INSERT INTO slices (id, milestone_id, title, position, slice_kind, workflow_slug, hold_kind, created_at, updated_at) VALUES
-      ('${S1}', '${M1}', 'One', 1, 'docs', 'docs', 'failure', 1, 1), ('${S2}', '${M1}', 'Two', 2, 'docs', 'docs', NULL, 1, 1);
+    INSERT INTO slices (id, milestone_id, title, position, slice_kind, workflow_slug, hold_code, hold_message, hold_since, created_at, updated_at) VALUES
+      ('${S1}', '${M1}', 'One', 1, 'docs', 'docs', 'escalation_exhausted', 'The build step failed', 1, 1, 1),
+      ('${S2}', '${M1}', 'Two', 2, 'docs', 'docs', NULL, NULL, NULL, 1, 1);
     INSERT INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at) VALUES ('${LEAD}', 'Lead', 'claude', 'opus', 1, 'idle', 1, 1);
     UPDATE project_settings SET check_command = 'true' WHERE id = 1;`);
   const bridge: HostBridge = new HostBridge((message: EngineToServer) => {

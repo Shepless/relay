@@ -11,7 +11,7 @@ import type { ReleaseAdapters } from '../release/runner';
 import { preflight } from '../routing/router';
 import type { Snapshots } from '../views/session';
 import { availabilityOf, routeHold } from './adapters';
-import { writeMove, type Hold } from './fsm';
+import { writeMove, type UnifiedHold } from './fsm';
 import { WorkflowRunner, type StepAdapters } from './runner';
 import { Releases } from './releases';
 import { reconcileAfterRestart, RuntimeStore, type SliceRuntime } from './runtime';
@@ -41,19 +41,20 @@ const UNMET_DEPENDENCIES = `SELECT d.depends_on_id AS id FROM slice_dependencies
   WHERE d.slice_id = ? AND o.state NOT IN ('completed', 'released')`;
 const DEPENDENCIES_MET = `NOT EXISTS (SELECT 1 FROM slice_dependencies AS d JOIN slices AS o ON o.id = d.depends_on_id
   WHERE d.slice_id = s.id AND o.state NOT IN ('completed', 'released'))`;
-const READY = `SELECT s.id FROM slices AS s WHERE s.state = 'planned' AND s.hold_kind IS NULL AND ${DEPENDENCIES_MET}`;
+const READY = `SELECT s.id FROM slices AS s WHERE s.state = 'planned' AND s.hold_code IS NULL AND ${DEPENDENCIES_MET}`;
 const READY_ALL = `${READY} ORDER BY s.milestone_id, s.position`;
 const READY_IN = `${READY} AND s.milestone_id = ? ORDER BY s.position`;
-const BUILDING = "SELECT count(*) AS n FROM slices WHERE state = 'active' AND (hold_kind IS NULL OR hold_kind = 'retrying')";
+const BUILDING = "SELECT count(*) AS n FROM slices WHERE state = 'active' AND hold_code IS NULL";
 const STARTABLE = `SELECT s.id, coalesce(s.workflow_slug, s.slice_kind) AS slug FROM slices AS s
-  WHERE s.state = 'queued' AND s.hold_kind IS NULL AND ${DEPENDENCIES_MET} ORDER BY s.updated_at LIMIT ?`;
+  WHERE s.state = 'queued' AND s.hold_code IS NULL AND ${DEPENDENCIES_MET} ORDER BY s.updated_at LIMIT ?`;
 const RUNNING_OF_SLICE = `SELECT d.id FROM pipeline_runtime AS p JOIN step_dispatches AS d ON d.run_id = p.run_id
   WHERE p.slice_id = ? AND d.ended_at IS NULL`;
 const SLICE_OF_RUN = 'SELECT slice_id AS sliceId FROM runs WHERE id = ?';
 const SLICE = 'SELECT milestone_id AS milestoneId, title, state FROM slices WHERE id = ?';
 const NEXT_POSITION = 'SELECT coalesce(max(position), 0) + 1 AS n FROM slices WHERE milestone_id = ?';
-const HELD_IN = 'SELECT id FROM slices WHERE milestone_id = ? AND hold_kind IS NOT NULL';
-const ON_USAGE = "SELECT id, hold_reason AS reason FROM slices WHERE hold_kind = 'usage'";
+/** Held slices a retry lifts; one waiting at its gate is the owner's to pass, not a failure to retry. */
+const HELD_IN = "SELECT id FROM slices WHERE milestone_id = ? AND hold_code IS NOT NULL AND hold_code <> 'waiting_owner'";
+const ON_USAGE = "SELECT id, hold_detail_json AS detail FROM slices WHERE hold_code = 'quota'";
 const STOP_RUN = "UPDATE runs SET state = 'stopped', updated_at = ?1, ended_at = ?1 WHERE id = ?2 AND ended_at IS NULL";
 const FORGET_RUNTIME = 'DELETE FROM pipeline_runtime WHERE slice_id = ?';
 
@@ -145,9 +146,9 @@ export class PipelineCoordinator {
 
   /** The owner carries on past a quota limit: slices waiting on `subscriptionId`'s usage (or any, when absent) go on. */
   carryOn(subscriptionId?: string): void {
-    const waiting = this.conn.prepare(ON_USAGE).all() as { id: string; reason: string | null }[];
-    const freed = waiting.filter(({ reason }) => {
-      const runners = reason === null ? undefined : (JSON.parse(reason) as { runners?: string[] }).runners;
+    const waiting = this.conn.prepare(ON_USAGE).all() as { id: string; detail: string | null }[];
+    const freed = waiting.filter(({ detail }) => {
+      const runners = detail === null ? undefined : (JSON.parse(detail) as { runners?: string[] }).runners;
       return subscriptionId === undefined || runners?.includes(subscriptionId) === true;
     });
     // A slice held at preflight is still queued, for `pump` to start; one held mid-run is driven on.
@@ -205,7 +206,7 @@ export class PipelineCoordinator {
       const at = this.now();
       // Its merge place goes too, so the slices behind it in the merge queue land.
       this.runtime.saveCounters(sliceId, { ...rt, nextRetryAt: null, mergeQueueSeq: null }, at);
-      writeMove(this.conn, { sliceId, event: 'stopped', at, runId: rt.runId, hold: { kind: 'stopped', reason: null } });
+      writeMove(this.conn, { sliceId, event: 'stopped', at, runId: rt.runId, hold: { code: 'stopped', reason: 'Stopped by the owner' } });
     });
     this.options.mergeQueue.resume();
     this.pump();
@@ -268,7 +269,7 @@ export class PipelineCoordinator {
   private accept(sliceId: string): void {
     this.conn.transaction(() => {
       const rt = this.runtime.load(sliceId);
-      if (!rt || rt.holdKind === null) throw new Error(`Slice ${sliceId} is not held at a step`);
+      if (!rt || rt.hold === null || rt.hold.code === 'waiting_owner') throw new Error(`Slice ${sliceId} is not held at a step`);
       const current = rt.workflow.steps.find((step) => step.step_name === rt.currentStep);
       if (current?.step_type === 'merge') throw new Error('A merge cannot be accepted without landing: retry it or put the slice back');
       const at = this.now();
@@ -298,7 +299,7 @@ export class PipelineCoordinator {
   /** The runtime of a slice being built (started, and neither finished nor put back); throws for any other. */
   private building(sliceId: string): SliceRuntime {
     const rt = this.runtime.load(sliceId);
-    if (!rt || (rt.state !== 'active' && rt.state !== 'awaiting_gate')) throw new Error(`Slice ${sliceId} is not being built`);
+    if (!rt || rt.state !== 'active') throw new Error(`Slice ${sliceId} is not being built`);
     return rt;
   }
 
@@ -318,9 +319,9 @@ export class PipelineCoordinator {
     for (const { id, slug } of this.conn.prepare(STARTABLE).all(room) as { id: string; slug: string }[]) {
       if (this.halting.has(id)) continue;
       const workflow = workflows.find((candidate) => candidate.slug === slug);
-      const hold: Hold | null = workflow
+      const hold: UnifiedHold | null = workflow
         ? preflight(workflow, availability)
-        : { kind: 'owner', reason: { code: 'owner_requested', message: `This project has no workflow "${slug}" to build the slice with` } };
+        : { code: 'owner_requested', reason: `This project has no workflow "${slug}" to build the slice with` };
       if (hold) this.conn.transaction(() => writeMove(this.conn, { sliceId: id, event: 'hold', at: this.now(), hold }));
       else if (workflow) {
         this.runner.start(id, workflow);
@@ -378,7 +379,7 @@ export class PipelineCoordinator {
 
   private heldOnRoute(sliceId: string, availability: NonNullable<ReturnType<typeof availabilityOf>>): boolean {
     const rt = this.runtime.load(sliceId);
-    if (!rt || rt.state !== 'active' || (rt.holdKind !== null && rt.holdKind !== 'retrying')) return false;
+    if (!rt || rt.state !== 'active' || rt.hold !== null) return false;
     const hold = routeHold(this.conn, rt, availability);
     if (hold) this.conn.transaction(() => writeMove(this.conn, { sliceId, event: 'hold', runId: rt.runId, at: this.now(), hold }));
     return hold !== null;

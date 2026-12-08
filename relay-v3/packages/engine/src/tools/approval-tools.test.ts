@@ -68,7 +68,7 @@ function seed(conn: ReturnType<typeof openProjectDatabase>, dir: string): void {
   const roadmap = new RoadmapStore(conn, now);
   roadmap.addMilestone({ id: MILESTONE, title: 'Views', position: 1 });
   roadmap.addSlice({ id: SLICE, milestoneId: MILESTONE, title: 'Board', position: 1 });
-  conn.db.exec(`UPDATE slices SET hold_kind = 'owner', hold_reason = 'failed' WHERE id = '${SLICE}'`);
+  conn.db.exec(`UPDATE slices SET hold_code = 'escalation_exhausted', hold_message = 'The build step failed after 3 attempts', hold_since = 1 WHERE id = '${SLICE}'`);
   mkdirSync(join(dir, 'knowledge', 'old-notes'), { recursive: true });
   mkdirSync(join(dir, 'repo', 'web'), { recursive: true });
 }
