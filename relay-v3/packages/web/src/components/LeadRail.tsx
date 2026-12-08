@@ -1,5 +1,5 @@
-import type { RpcOutput, SessionId, SliceId } from '@relay-v3/contract';
-import { Bot, CircleAlert, MessagesSquare, SquareKanban } from 'lucide-react';
+import { isInFlight, needsOwner, sliceStatusOf, type RpcOutput, type SessionId, type SliceId, type SliceStatus } from '@relay-v3/contract';
+import { Bot, CircleAlert, CirclePause, MessagesSquare, SquareKanban } from 'lucide-react';
 import { useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import { Badge } from '../ui/badge';
@@ -7,9 +7,29 @@ import { cn } from '../ui/cn';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../ui/sheet';
 import { AgentStateCue, elapsedOf, useNow } from './AgentTranscriptSlideOver';
 import type { RunningAgent } from './lead-chat-state';
+import { SLICE_STATUS_DOT, SliceStatusBadge } from './WorkTypeBadge';
 
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
 type Need = RpcOutput<'chat.inbox'>['needs'][number];
+type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number];
+interface RailSlice { readonly slice: PlanSlice; readonly status: SliceStatus }
+interface RailSlices { readonly owner: readonly RailSlice[]; readonly active: readonly RailSlice[]; readonly held: readonly RailSlice[] }
+
+/** The roadmap's slices that belong on the rail, sorted in one pass by their one status: the owner's, in flight, or held. */
+function railSlicesOf(plan: RpcOutput<'roadmap.get'> | null): RailSlices {
+  const owner: RailSlice[] = [];
+  const active: RailSlice[] = [];
+  const held: RailSlice[] = [];
+  for (const milestone of plan?.milestones ?? []) {
+    for (const slice of milestone.slices) {
+      const status = sliceStatusOf({ state: slice.state, hold: slice.hold ?? null, nextRetryAt: slice.nextRetryAt ?? null });
+      if (needsOwner(status)) owner.push({ slice, status });
+      else if (isInFlight(status)) active.push({ slice, status });
+      else if (status.kind === 'stopped' || status.kind === 'held') held.push({ slice, status });
+    }
+  }
+  return { owner, active, held };
+}
 
 /** Where the rail sits beside the chat instead of sliding over it. */
 const WIDE = '(min-width: 1280px)';
@@ -47,7 +67,7 @@ interface LeadRailProps {
   readonly onOpenSlice: (sliceId: SliceId) => void;
 }
 
-/** The Lead rail: Needs you, Active slices, Running and Earlier chats, docked on a wide screen or slid over a narrow one. */
+/** The Lead rail: Needs you, Active and Held slices, Running and Earlier chats, docked on a wide screen or slid over a narrow one. */
 export function LeadRail(props: LeadRailProps) {
   const { rail } = props;
   if (rail.wide) {
@@ -62,7 +82,7 @@ export function LeadRail(props: LeadRailProps) {
       <SheetContent side="right" className="w-[85vw] gap-0 sm:max-w-sm">
         <SheetHeader>
           <SheetTitle>Lead panel</SheetTitle>
-          <SheetDescription className="sr-only">What needs you, active slices, working agents and other chats</SheetDescription>
+          <SheetDescription className="sr-only">What needs you, active and held slices, working agents and other chats</SheetDescription>
         </SheetHeader>
         <div className="min-h-0 flex-1 overflow-y-auto">
           <RailBody {...props} onNavigate={() => rail.setSheet(false)} />
@@ -85,14 +105,44 @@ function RailBody({ projectId, needs, leadChats, runningAgents, opened, onOpenCh
     if (sliceId !== null) return go(() => onOpenSlice(sliceId));
     return undefined;
   };
+  const plan = useLastReady(useView({ name: 'plan', projectId }));
+  const slices = useMemo(() => railSlicesOf(plan), [plan]);
+  /** An owner-held slice a need already names is shown once, as that need. */
+  const ownerSlices = useMemo(() => {
+    const named = new Set((needs ?? []).map((need) => need.sliceId));
+    return slices.owner.filter(({ slice }) => !named.has(slice.sliceId));
+  }, [needs, slices.owner]);
+  const openSlice = (sliceId: SliceId) => go(() => onOpenSlice(sliceId));
+  const needCount = (needs?.length ?? 0) + ownerSlices.length;
   return (
     <div className="flex flex-col gap-5 p-3 pt-4">
-      <Section title="Needs you" count={needs?.length ?? 0} empty={needs === null ? 'Loading…' : 'Nothing waits on you'}>
+      <Section title="Needs you" count={needCount} empty={needs === null || plan === null ? 'Loading…' : 'Nothing waits on you'}>
         {(needs ?? []).map((need) => (
           <Row key={need.id} icon={<CircleAlert className="text-warning" />} label={need.title} onClick={openNeed(need)} />
         ))}
+        {ownerSlices.map(({ slice, status }) => (
+          <Row key={slice.sliceId} icon={<CircleAlert className="text-warning" />} label={slice.title} status={<SliceStatusBadge status={status} className={CUE} />} onClick={openSlice(slice.sliceId)} />
+        ))}
       </Section>
-      <ActiveSlices projectId={projectId} onOpen={(sliceId) => go(() => onOpenSlice(sliceId))()} />
+      <Section title="Active" count={slices.active.length} empty={plan === null ? 'Loading…' : 'No slice is being built'}>
+        {slices.active.map(({ slice, status }) => (
+          <Row key={slice.sliceId} icon={<SquareKanban className="text-info" />} label={slice.title} status={<ActiveCue status={status} />} onClick={openSlice(slice.sliceId)} />
+        ))}
+      </Section>
+      {slices.held.length > 0 && (
+        <Section title="Held" count={slices.held.length} empty="">
+          {slices.held.map(({ slice, status }) => (
+            <Row
+              key={slice.sliceId}
+              icon={<CirclePause />}
+              label={slice.title}
+              detail={heldReason(slice, status)}
+              status={<SliceStatusBadge status={status} className={CUE} />}
+              onClick={openSlice(slice.sliceId)}
+            />
+          ))}
+        </Section>
+      )}
       <Running agents={runningAgents} onOpen={(agent) => go(() => onOpenAgent(agent))()} />
       <Section title="Earlier chats" count={leadChats.length} empty="No chats yet">
         {leadChats.map((chat) => (
@@ -111,29 +161,22 @@ function RailBody({ projectId, needs, leadChats, runningAgents, opened, onOpenCh
   );
 }
 
-const ACTIVE = new Set(['active', 'awaiting_gate']);
-
-/** The slices being built now, read from the roadmap only while the rail shows. */
-function ActiveSlices({ projectId, onOpen }: { readonly projectId: string; readonly onOpen: (sliceId: SliceId) => void }) {
-  const plan = useLastReady(useView({ name: 'plan', projectId }));
-  const slices = useMemo(() => (plan === null ? [] : plan.milestones.flatMap((milestone) => milestone.slices.filter((slice) => ACTIVE.has(slice.state)))), [plan]);
-  return (
-    <Section title="Active slices" count={slices.length} empty={plan === null ? 'Loading…' : 'No slice is being built'}>
-      {slices.map((slice) => (
-        <Row
-          key={slice.sliceId}
-          icon={<SquareKanban className="text-info" />}
-          label={slice.title}
-          hint={slice.state === 'awaiting_gate' ? 'checking' : undefined}
-          live={slice.state === 'active'}
-          onClick={() => onOpen(slice.sliceId)}
-        />
-      ))}
-    </Section>
-  );
+/** A held slice's own words on why, shown only when they say more than its badge. */
+function heldReason(slice: PlanSlice, status: SliceStatus): ReactNode {
+  const reason = slice.hold?.reason.trim();
+  return reason && reason !== status.label ? <span className="min-w-0 truncate">{reason}</span> : undefined;
 }
 
-/** The agents working for Lead (workers, consults, side chats), each opening its transcript; slice builds show under Active slices. */
+/** A status badge sized for a rail row. */
+const CUE = 'px-1.5 py-0 text-[10px]';
+
+/** An in-flight slice's cue: a pulsing dot while it is built, a calm badge while it waits to retry. */
+function ActiveCue({ status }: { readonly status: SliceStatus }) {
+  if (status.kind === 'building') return <span aria-label={status.label} className={cn('size-1.5 shrink-0 rounded-full', SLICE_STATUS_DOT.building)} />;
+  return <SliceStatusBadge status={status} className={CUE} />;
+}
+
+/** The agents working for Lead (workers, consults, side chats), each opening its transcript; slice builds show under Active. */
 function Running({ agents, onOpen }: { readonly agents: readonly RunningAgent[]; readonly onOpen: (agent: RunningAgent) => void }) {
   const now = useNow(agents.some((agent) => agent.state === 'running'));
   return (
@@ -176,7 +219,6 @@ function Section({ title, count, empty, children }: { readonly title: string; re
 interface RowProps {
   readonly icon: ReactNode;
   readonly label: string;
-  readonly hint?: string | undefined;
   /** A second line under the label, for a row with more to say than fits beside it. */
   readonly detail?: ReactNode;
   readonly live?: boolean;
@@ -187,12 +229,11 @@ interface RowProps {
   readonly onClick?: (() => void) | undefined;
 }
 
-function Row({ icon, label, hint, detail, live = false, status, current = false, unread = false, onClick }: RowProps) {
+function Row({ icon, label, detail, live = false, status, current = false, unread = false, onClick }: RowProps) {
   const body = (
     <>
       <span className="text-muted-foreground [&>svg]:size-3.5">{icon}</span>
       <RowLabel label={label} detail={detail} />
-      {hint !== undefined && <span className="shrink-0 text-[11px] text-muted-foreground">{hint}</span>}
       {status ?? (live && <AgentStateCue state="running" />)}
       {unread && <span aria-label="Unread" className="size-1.5 shrink-0 rounded-full bg-primary" />}
     </>

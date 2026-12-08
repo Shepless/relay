@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, type HoldKind, type LifecycleState, type WorkflowDefinition } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, type HoldKind, type LifecycleState, type SliceStatus, type WorkflowDefinition } from '@relay-v3/contract';
 import { Badge, type BadgeVariant } from '../ui/badge';
 
 /**
@@ -78,3 +78,41 @@ export const SLICE_STATE_DOT: Readonly<Record<LifecycleState, string>> = {
   completed: 'bg-success',
   released: 'bg-success ring-2 ring-success/35',
 };
+
+type StatusKind = SliceStatus['kind'];
+
+/** A status kind's badge colour: calm tints, with the highlight kept for the one slice being built. */
+const STATUS_VARIANT: Readonly<Record<StatusKind, BadgeVariant>> = {
+  planned: 'outline',
+  queued: 'info',
+  building: 'highlight',
+  retrying: 'secondary',
+  waiting_owner: 'warning',
+  held: 'secondary',
+  stopped: 'secondary',
+  merged: 'success',
+  released: 'success',
+};
+
+/** A status as a small dot, in the same colours as its badge: only a slice being built pulses. */
+export const SLICE_STATUS_DOT: Readonly<Record<StatusKind, string>> = {
+  planned: 'border border-muted-foreground bg-transparent',
+  queued: 'bg-info',
+  building: 'animate-pulse bg-primary',
+  retrying: 'bg-muted-foreground',
+  waiting_owner: 'bg-warning',
+  held: 'bg-muted-foreground',
+  stopped: 'bg-muted-foreground',
+  merged: 'bg-success',
+  released: 'bg-success ring-2 ring-success/35',
+};
+
+/** How a slice's status reads: its one label from `sliceStatusOf`, its badge colour and its dot. */
+export function statusCueOf(status: SliceStatus): Tone & { readonly dot: string } {
+  return { word: status.label, variant: STATUS_VARIANT[status.kind], dot: SLICE_STATUS_DOT[status.kind] };
+}
+
+export function SliceStatusBadge({ status, className }: { readonly status: SliceStatus; readonly className?: string }) {
+  const { word, variant } = statusCueOf(status);
+  return <Badge variant={variant} className={className}>{word}</Badge>;
+}

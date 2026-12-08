@@ -452,26 +452,44 @@ test("New chat from a chat already on a model starts on the owner's Lead default
 const rail = () => document.querySelector('aside[aria-label="Lead panel"], [role="dialog"]');
 const railSections = () => Array.from(rail()?.querySelectorAll('section') ?? []).map((section) => section.getAttribute('aria-label'));
 
-/** What the rail lists: one need, and an active slice beside a completed one. */
+const railSection = (title: string) => rail()?.querySelector(`section[aria-label="${title}"]`);
+const RAIL_SECTIONS = ['Needs you', 'Active', 'Held', 'Running', 'Earlier chats'];
+const railSlice = (n: number) => `${n}b5c3a1e-7d2f-4e8a-9c6b-1a2b3c4d5e6f`;
+
+/** What the rail lists: a chat need and a slice's need, and a slice of every kind the rail sorts. */
 function feedRail(screen: ReturnType<typeof renderLeadChat>) {
-  screen.say({ type: 'view.patch', subId: screen.subOf('needs'), rev: 1, view: { name: 'needs', value: { needs: [{ id: 'n1', sessionId: CHAT, sliceId: null, title: 'Pick a theme', at: 0 }] } } });
-  const stands = { holdKind: null, holdCode: null, currentStep: null, workflowSlug: 'feature', deps: [] };
-  const slices = [{ sliceId: SLICE, title: 'Composer', state: 'active', ...stands }, { sliceId: OTHER_SLICE, title: 'Done one', state: 'completed', ...stands }];
+  const needs = [{ id: 'n1', sessionId: CHAT, sliceId: null, title: 'Pick a theme', at: 0 }, { id: 'n2', sessionId: null, sliceId: railSlice(5), title: 'Approve the gate', at: 0 }];
+  screen.say({ type: 'view.patch', subId: screen.subOf('needs'), rev: 1, view: { name: 'needs', value: { needs } } });
+  const stands = { holdKind: null, holdCode: null, hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', deps: [] };
+  const held = (code: string, reason: string) => ({ hold: { code, reason, since: 0 } });
+  const slices = [
+    { sliceId: SLICE, title: 'Composer', state: 'active' },
+    { sliceId: OTHER_SLICE, title: 'Done one', state: 'completed' },
+    { sliceId: railSlice(3), title: 'Retry one', state: 'active', nextRetryAt: 5 },
+    { sliceId: railSlice(4), title: 'Stopped one', state: 'active', ...held('stopped', 'Stopped by the owner') },
+    { sliceId: railSlice(5), title: 'Gated one', state: 'awaiting_gate', ...held('waiting_owner', 'Ready for review') },
+    { sliceId: railSlice(6), title: 'Merge one', state: 'active', ...held('merge_failed', 'Main moved under it') },
+    { sliceId: railSlice(7), title: 'Quota one', state: 'queued', ...held('quota', 'Out of quota until 3pm') },
+  ].map((slice) => ({ ...stands, ...slice }));
   const milestone = { milestoneId: MILESTONE, code: 'M6', title: 'M6', purpose: '', status: 'active', slices };
   screen.say({ type: 'view.patch', subId: screen.subOf('plan'), rev: 1, view: { name: 'plan', value: { milestones: [milestone] } } });
 }
 
-test('on a wide screen the Lead rail is docked open beside the chat, lists what needs the owner, active slices, running agents and earlier chats, and folds with one click', async () => {
+test('on a wide screen the Lead rail is docked open beside the chat, sorts slices into Needs you, Active and Held, and folds with one click', async () => {
   screenWidth(true);
   const screen = renderLeadChat();
   await openChat(screen);
   feedRail(screen);
   expect(rail()?.tagName).toBe('ASIDE');
-  expect(railSections()).toEqual(['Needs you', 'Active slices', 'Running', 'Earlier chats']);
-  const listed = rail()?.textContent ?? '';
-  expect(listed).toContain('Pick a theme');
-  expect(listed).toContain('Composer');
-  expect(listed).not.toContain('Done one');
+  expect(railSections()).toEqual(RAIL_SECTIONS);
+  const rows = (title: string) => Array.from(railSection(title)?.querySelectorAll('li') ?? []).map((row) => row.textContent);
+  // a slice a need already names shows once, as that need
+  expect(rows('Needs you')).toEqual(['Pick a theme', 'Approve the gate', 'Merge oneMerge failed']);
+  // only the slice being built pulses; a retry waits calmly; a stopped slice is never active
+  expect(rows('Active')).toEqual(['Composer', 'Retry oneRetrying']);
+  expect(Array.from(rail()?.querySelectorAll('.animate-pulse') ?? []).map((dot) => dot.closest('li')?.textContent)).toEqual(['Composer']);
+  expect(rows('Held')).toEqual(['Stopped oneStopped by the ownerStopped', 'Quota oneOut of quota until 3pmWaiting for quota']);
+  expect(rail()?.textContent).not.toContain('Done one');
   act(() => button('Lead panel').click());
   expect(rail()).toBeNull();
   act(() => screen.root.unmount());
@@ -486,7 +504,7 @@ test('at phone width the Lead rail reads nothing until opened, then slides over,
   act(() => button('Lead panel').click());
   feedRail(screen);
   expect(rail()?.getAttribute('role')).toBe('dialog');
-  expect(railSections()).toEqual(['Needs you', 'Active slices', 'Running', 'Earlier chats']);
+  expect(railSections()).toEqual(RAIL_SECTIONS);
   act(() => textButton('Composer').click());
   expect(screen.subOf('slice')).toBeDefined();
   expect(screen.callOf('roadmap.item')?.call?.input).toEqual({ target: 'slice', sliceId: SLICE });
