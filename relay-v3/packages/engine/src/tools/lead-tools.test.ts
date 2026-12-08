@@ -261,8 +261,8 @@ test('ask_user puts a live question card in the chat, the chat needs the owner, 
   expect((await rpc(engine, 'chat.inbox', { op: 'list' })).needs).toEqual([]);
 });
 
-/** The tools that take no arguments: every other tool's schema names the fields it takes. */
-const NO_ARGUMENTS = ['ai_tools', 'efficiency_suggestions', 'inbox', 'preview_status', 'roadmap_status'];
+/** The tools that take no arguments: none, as every tool's schema names the fields it takes. */
+const NO_ARGUMENTS: string[] = [];
 
 /** A value of a type other than `schema`'s, to see the check name the field and what it got. */
 const wrongFor = (schema: JsonSchema): unknown => (schema.type === 'string' ? 7 : 'text');

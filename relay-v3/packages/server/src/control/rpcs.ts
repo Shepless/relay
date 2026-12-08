@@ -1,10 +1,10 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, type RpcHandler, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type RpcHandler, type RpcInput, type RpcOutput, type ServerToEngine } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { rm } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { projectDataDir } from '../http/layout';
-import { CodedError } from '../ws/project-served';
+import { CodedError, type ProjectServices } from '../ws/project-served';
 import { pushAgents, pushTo, pushWorkflows, type ActiveEngines } from './engines';
 import { checkRepository, initRepository, listFolder, makeFolder } from './projects';
 import type { ProjectBackups, UpdaterClient } from './server-ops';
@@ -251,4 +251,75 @@ function subscriptionHandlers({ subscriptions }: ControlPlane) {
     'global.subscriptions.probe': ({ id, force }: RpcInput<'global.subscriptions.probe'>) => subscriptions.probe(id, force ?? false),
     'global.subscriptions.signIn': ({ id, methodId }: RpcInput<'global.subscriptions.signIn'>) => subscriptions.signIn(id, methodId),
   };
+}
+
+type HostCall = Extract<EngineToServer, { type: 'host.call' }>['call'];
+type HostReply = Extract<ServerToEngine, { type: 'host.answer' | 'host.error' }>;
+type HostAnswer = Extract<HostReply, { type: 'host.answer' }>['answer'];
+/** The `global.*` procedures an engine may call: the IPC contract has already refused every other. */
+type HostGlobalName = Exclude<HostCall['name'], 'host.appRules' | 'preview.saveRecipe'>;
+
+/** What answering an engine's `host.call` reaches: the host's own handlers, the server-served preview procedures and Relay's home. */
+export interface HostRoutes {
+  readonly handlers: { readonly [N in HostGlobalName]: RpcHandler<N> };
+  readonly project: ProjectServices;
+  readonly home: string;
+}
+
+/**
+ * Answers an engine's `host.call` for that engine's project alone: a procedure naming a project is pinned to it (or
+ * refused when it names another), so no engine reaches another project's data, backups or workflows.
+ */
+export async function answerHostCall(routes: HostRoutes, projectId: string, { callId, call }: Extract<EngineToServer, { type: 'host.call' }>): Promise<HostReply> {
+  try {
+    return { type: 'host.answer', callId, answer: await runHostCall(routes, projectId, call) };
+  } catch (error) {
+    const code = error instanceof CodedError ? error.code : 'failed';
+    return { type: 'host.error', callId, error: { code, message: error instanceof Error ? error.message : String(error) } };
+  }
+}
+
+async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall): Promise<HostAnswer> {
+  switch (call.name) {
+    case 'host.appRules':
+      return { name: call.name, output: await appRules(routes.home, call.input) };
+    case 'preview.saveRecipe': {
+      const save = routes.project.rpcs['preview.saveRecipe'];
+      if (!save) throw new CodedError('notFound', 'Saving a run recipe is not served by this server');
+      return { name: call.name, output: await save(projectId, call.input) };
+    }
+    case 'global.projects.backups':
+      return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
+    case 'global.projects.remove':
+      return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
+    case 'global.workflows.list':
+    case 'global.workflows.change':
+      if (call.input.projectId !== undefined && call.input.projectId !== projectId) {
+        throw new CodedError('invalid', `An engine may only reach its own project's workflows, not ${call.input.projectId}`);
+      }
+      return answerGlobal(routes, call);
+    default:
+      return answerGlobal(routes, call);
+  }
+}
+
+/** A host procedure that names no project, answered by its handler as the owner's screens are. */
+async function answerGlobal(routes: HostRoutes, call: Extract<HostCall, { name: HostGlobalName }>): Promise<HostAnswer> {
+  const handler = routes.handlers[call.name] as (input: typeof call.input) => Promise<unknown>;
+  return { name: call.name, output: await handler(call.input) } as HostAnswer;
+}
+
+/** The host's own house rules, `<home>/rules.md`: none yet reads as empty. */
+async function appRules(home: string, input: Extract<HostCall, { name: 'host.appRules' }>['input']): Promise<{ content: string }> {
+  const file = join(home, 'rules.md');
+  if (input.op === 'set') {
+    await writeFile(file, input.content, 'utf8');
+    return { content: input.content };
+  }
+  try {
+    return { content: await readFile(file, 'utf8') };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { content: '' };
+    throw error;
+  }
 }

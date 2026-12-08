@@ -11,7 +11,7 @@ import { cloudflareAccessProvider } from './auth/cloudflare';
 import { localProvider } from './auth/provider';
 import { engineArgs } from './control/engines';
 import { LeaseArbiter } from './control/leases';
-import { globalHandlers, serverHandlers } from './control/rpcs';
+import { answerHostCall, globalHandlers, serverHandlers } from './control/rpcs';
 import { ProjectBackups, UpdaterClient } from './control/server-ops';
 import { SubscriptionService } from './control/subscriptions';
 import { fileRoute } from './http/files';
@@ -96,6 +96,7 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
   },
   route: (projectId, message) => {
     if (message.type === 'preview.command') void previews.answer(projectId, message).then((reply) => supervisor.send(projectId, reply));
+    else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, home }, projectId, message).then((reply) => supervisor.send(projectId, reply));
     else if (message.type === 'notify.event') notifications.notify(projectId, message).catch((error: unknown) => console.error('relay-server: a notification could not be sent:', error));
     else if (!mux.fromEngine(projectId, message)) console.error(`relay-server: ${message.type} from an engine is not served yet`);
   },
@@ -158,11 +159,13 @@ const repeat = (ms: number, run: () => void): (() => void) => {
   return () => clearInterval(timer);
 };
 
+/** The preview procedures, view and stream the server serves itself, for tabs and for engines' host calls alike. */
+const served = previewServices(previews, repeat);
 const mux = new Multiplexer({
   global: handlers,
   engines: supervisor,
   readView: systemViews(store, (projectId) => supervisor.state(projectId)),
-  project: previewServices(previews, repeat),
+  project: served,
 });
 conn.onChange(({ table, entityId }) => {
   // a preview's row is keyed by its project

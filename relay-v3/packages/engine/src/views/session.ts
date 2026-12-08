@@ -143,9 +143,11 @@ export class EngineSession {
     // The contract has no stream error to send: a stream this engine does not serve is the server's to route elsewhere.
     'stream.sub': ({ subId, stream }) => (this.streams.serves(stream) ? this.streams.subscribe(subId, stream) : undefined),
     'stream.unsub': ({ subId }) => this.streams.unsubscribe(subId),
-    // Preview tool calls have no caller in this engine yet, so nothing waits on these.
+    // Preview tool and host calls have no caller in this engine yet, so nothing waits on these.
     'preview.answer': () => undefined,
     'preview.error': () => undefined,
+    'host.answer': () => undefined,
+    'host.error': () => undefined,
   };
 
   /** Handles one message from the server; one that is not in the contract is refused with the reason. */

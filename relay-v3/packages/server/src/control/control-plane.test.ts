@@ -1,16 +1,16 @@
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { serverToEngine, viewPatch, type ServerToEngine, type Subscription } from '@relay-v3/contract';
+import { engineToServer, serverToEngine, viewPatch, type EngineToServer, type ServerToEngine, type Subscription } from '@relay-v3/contract';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild } from '../index';
 import { systemViews } from '../ws/system-views';
 import { engineArgs } from './engines';
 import { controlStore, fakeEngines, fakeTools, probeAnswer } from './fixture';
-import { serverHandlers } from './rpcs';
+import { answerHostCall, serverHandlers } from './rpcs';
 import { ProjectBackups } from './server-ops';
 
 /** What a probe recorded for `subscription`, to change one part of. */
@@ -364,4 +364,39 @@ test('server status answers without the sidecar, and each maintenance action rea
   for (const action of ['backup', 'dockerPrune', 'update', 'restart'] as const) await h.rpc['global.server.act']({ action });
 
   expect([h.updater.backup, h.updater.dockerPrune, h.updater.apply, h.restart].map((called) => called.mock.calls.length)).toEqual([1, 1, 1, 1]);
+});
+
+test("an engine's host calls reach only its own project: backups are pinned to it, another project's workflows are refused", async () => {
+  const h = host();
+  const engines = fakeEngines([]);
+  const handlers = { ...globalHandlers({ store: h.store, engines, subscriptions: new SubscriptionService(h.store, engines, fakeTools()) }), ...h.rpc };
+  const saveRecipe = vi.fn(async () => ({ ok: true as const }));
+  const routes = { handlers, project: { rpcs: { 'preview.saveRecipe': saveRecipe }, views: {}, streams: {} }, home: h.home };
+  let callId = 0;
+  // each call is checked by the IPC contract first, as the engine's bridge checks it before the server routes it
+  const answerOf = async (call: unknown) => {
+    const message = engineToServer.parse({ type: 'host.call', callId: ++callId, call }) as Extract<EngineToServer, { type: 'host.call' }>;
+    const reply = await answerHostCall(routes, 'p-a', message);
+    expect(serverToEngine.parse(reply)).toEqual(reply);
+    return reply;
+  };
+  await h.rpc['global.projects.backups']({ op: 'create', projectId: 'p-a' });
+
+  // the engine of p-a names p-b: it is answered p-a's backups, and p-b gets none taken
+  const listed = await answerOf({ name: 'global.projects.backups', input: { op: 'create', projectId: 'p-b' } });
+  expect(listed).toMatchObject({ type: 'host.answer', answer: { name: 'global.projects.backups', output: { backups: [expect.anything(), expect.anything()] } } });
+  expect(existsSync(join(h.home, 'project-backups', 'p-b'))).toBe(false);
+
+  expect(await answerOf({ name: 'global.workflows.list', input: { projectId: 'p-b' } })).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
+  expect(await answerOf({ name: 'global.workflows.list', input: { projectId: 'p-a' } })).toMatchObject({ type: 'host.answer', answer: { name: 'global.workflows.list' } });
+  expect(await answerOf({ name: 'global.server.status', input: {} })).toMatchObject({ type: 'host.answer', answer: { output: { version: '3.0.0' } } });
+
+  await answerOf({ name: 'preview.saveRecipe', input: { recipe: 'npm run dev', startNew: true } });
+  expect(saveRecipe).toHaveBeenCalledWith('p-a', { recipe: 'npm run dev', startNew: true });
+
+  // the host's house rules live in Relay's home: none yet reads as empty
+  expect(await answerOf({ name: 'host.appRules', input: { op: 'get' } })).toMatchObject({ answer: { output: { content: '' } } });
+  await answerOf({ name: 'host.appRules', input: { op: 'set', content: '# Rules' } });
+  expect(readFileSync(join(h.home, 'rules.md'), 'utf8')).toBe('# Rules');
+  expect(await answerOf({ name: 'host.appRules', input: { op: 'get' } })).toMatchObject({ answer: { output: { content: '# Rules' } } });
 });

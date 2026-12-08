@@ -171,7 +171,7 @@ export function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
     },
     milestone_save: (args) => {
       const title = text(args, 'title');
-      const goal = optionalText(args, 'goal');
+      const goal = optionalText(args, 'purpose');
       const existing = id(args, 'milestoneId', 'milestone');
       if (existing !== undefined) {
         roadmap.updateMilestone(existing, revision('milestone', existing), { title, ...(goal === undefined ? {} : { goal }) });

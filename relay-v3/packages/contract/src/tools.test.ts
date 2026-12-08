@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { authorizeTool, LEAD_PARITY_EXCEPTIONS, RPC_CATALOG, TOOL_REGISTRY, type ToolSession } from './index';
+import { authorizeTool, engineToServer, LEAD_PARITY_EXCEPTIONS, RPC_CATALOG, serverToEngine, TOOL_REGISTRY, validateToolArgs, type ToolSession } from './index';
 
 const MATRIX = join(import.meta.dirname, '..', '..', '..', 'parity-matrix.json');
 const NEW_V3_TOOLS = ['efficiency_suggestions', 'preview_status', 'preview_logs', 'preview_snapshot', 'preview_exec'];
@@ -69,4 +69,60 @@ test('the registry declares exactly the active parity-matrix tools plus the new 
     expect(from.length, file).toBeGreaterThan(0);
     expect(from.filter((path) => !path?.startsWith('./')), file).toEqual([]);
   }
+});
+
+test('no tool publishes an empty properties object, and the tools that once took none still accept a call without arguments', () => {
+  expect(tools.filter(([, tool]) => Object.keys(tool.inputSchema.properties).length === 0).map(([name]) => name)).toEqual([]);
+  for (const name of ['ai_tools', 'efficiency_suggestions', 'inbox', 'preview_status', 'roadmap_status']) expect(validateToolArgs(name, {}), name).toBeNull();
+  expect(validateToolArgs('milestone_save', { title: 'Screens', purpose: 'Build the screens' })).toBeNull();
+  expect(validateToolArgs('milestone_save', { title: 'Screens', goal: 'Build the screens' })).toBe('goal: unknown field');
+  expect(validateToolArgs('slice_save', { title: 'Board', plan: '# Board', deps: ['s-1', 's-2'] })).toBeNull();
+  expect(validateToolArgs('slice_save', { title: 'Board', plan: '# Board', deps: 's-1' })).toBe('deps: expected array, got string');
+});
+
+test('ask_user takes 1 to 4 questions of plain string options, an optional upload, and refuses a header or object options', () => {
+  const asked = (count: number) => Array.from({ length: count }, (_, index) => ({ question: `Question ${index + 1}?`, options: ['Yes', 'No'] }));
+  expect(validateToolArgs('ask_user', { questions: asked(1) })).toBeNull();
+  expect(validateToolArgs('ask_user', { questions: [{ question: 'Which files?', upload: { hint: 'The logo', accept: '.png', multiple: false } }, ...asked(3)] })).toBeNull();
+  expect(validateToolArgs('ask_user', { question: 'Go?', options: ['Yes', 'No'], upload: { hint: 'A sketch' } })).toBeNull();
+  expect(validateToolArgs('ask_user', { questions: [] })).toBe('questions: expected at least 1 items, got 0');
+  expect(validateToolArgs('ask_user', { questions: asked(5) })).toBe('questions: expected at most 4 items, got 5');
+  expect(validateToolArgs('ask_user', { questions: [{ question: 'Go?', header: 'Go', options: ['Yes'] }] })).toBe('questions[0].header: unknown field');
+  expect(validateToolArgs('ask_user', { question: 'Go?', options: [{ label: 'Yes', description: 'Go on' }] })).toBe('options[0]: expected string, got object');
+});
+
+/** A valid input for each host procedure an engine may call. */
+const HOST_CALLS = {
+  'global.agents.change': { op: 'remove', name: 'Helper' },
+  'global.settings.get': {},
+  'global.settings.set': { changes: { theme: 'midnight' } },
+  'global.subscriptions.registry': {},
+  'global.subscriptions.change': { op: 'remove', id: 'agy' },
+  'global.subscriptions.probe': {},
+  'global.subscriptions.signIn': { id: 'agy' },
+  'global.workflows.list': {},
+  'global.workflows.change': { op: 'remove', slug: 'quick' },
+  'global.projects.backups': { op: 'list', projectId: 'p-a' },
+  'global.projects.remove': { projectId: 'p-a', deleteFiles: false },
+  'global.server.status': {},
+  'preview.saveRecipe': { recipe: 'npm run dev', startNew: false },
+  'host.appRules': { op: 'set', content: '# Rules' },
+};
+
+test('an engine may call only the allowed host procedures over host.call; running the host and other projects stay the owner\'s', () => {
+  const hostCall = (name: string, input: unknown) => engineToServer.safeParse({ type: 'host.call', callId: 1, call: { name, input } });
+  for (const [name, input] of Object.entries(HOST_CALLS)) expect(hostCall(name, input), name).toMatchObject({ ok: true });
+  const ownerOnly = {
+    'global.server.act': { action: 'restart' },
+    'global.projects.add': { op: 'folder', path: '/w/x' },
+    'global.projects.browse': { op: 'list', path: '/w' },
+    'global.projects.restartEngine': { projectId: 'p-a' },
+  };
+  for (const [name, input] of Object.entries(ownerOnly)) {
+    expect(RPC_CATALOG[name as keyof typeof RPC_CATALOG].input.safeParse(input), name).toMatchObject({ ok: true });
+    expect(hostCall(name, input), name).toMatchObject({ ok: false });
+  }
+  expect(hostCall('host.appRules', { op: 'set' })).toMatchObject({ ok: false });
+  expect(serverToEngine.safeParse({ type: 'host.answer', callId: 1, answer: { name: 'host.appRules', output: { content: '# Rules' } } })).toMatchObject({ ok: true });
+  expect(serverToEngine.safeParse({ type: 'host.error', callId: 1, error: { code: 'invalid', message: 'no' } })).toMatchObject({ ok: true });
 });

@@ -4,6 +4,7 @@
  * serves are written to that handler's arguments; the rest carry v2's arguments (the parity source), with v3's id
  * names (`sliceId`, `milestoneId`).
  */
+import { LIFECYCLE_STATES } from './lifecycle';
 import { REVIEW_VERDICTS, SLICE_KINDS, WORKFLOW_KINDS } from './pipeline';
 
 /** The part of JSON Schema the tools use. Objects are strict: a key their `properties` do not name is refused. */
@@ -15,6 +16,8 @@ export interface JsonSchema {
   readonly required?: readonly string[];
   readonly additionalProperties?: false;
   readonly items?: JsonSchema;
+  readonly minItems?: number;
+  readonly maxItems?: number;
 }
 
 type ObjectSchema = JsonSchema & { readonly type: 'object'; readonly properties: Readonly<Record<string, JsonSchema>> };
@@ -48,9 +51,17 @@ const runId = str('The run id.');
 const dispatchId = str('The dispatch id.');
 const texts = list(str());
 const sliceOrMilestone = { sliceId, milestoneId };
-const question = obj({ question: str('What is asked, worded differently from the others.') }, {
-  options: list(str(), 'The choices; none asks for a written answer.'),
-  multiSelect: bool('Whether several options may be picked.'),
+const choiceLabel = str('One choice, as a plain string (never an object).');
+const upload = obj({}, {
+  hint: str('A short plain hint saying which files the owner may attach.'),
+  accept: str('Which files may be attached, e.g. ".png,.pdf".'),
+  multiple: bool('Whether several files may be attached (default true).'),
+});
+/** Strict: a `header`, or any other field it does not name, is refused. */
+const question = obj({ question: str('What is asked, worded differently from any other question in the same call.') }, {
+  options: list(choiceLabel, 'Plain string choices, e.g. ["Yes", "No"]; none asks for a written answer. Never objects.'),
+  multiSelect: bool('Whether several options may be picked (default: one).'),
+  upload,
 });
 const finding = obj({ text: str('What is wrong and what to do about it.') }, { severity: choice(['must', 'small']), file: str(), line: int() });
 
@@ -75,12 +86,19 @@ export const TOOL_SCHEMAS = {
   ask: tool('Ask your coordinator a question; the answer arrives as a new message.', { question: str() }),
   status: tool('Tell your coordinator how your task stands, without starting a turn for them.', { text: str() }),
   task_done: tool('Tick one of your slice plan\'s tasks as done.', { task: int('The task\'s number in the plan.') }),
-  ask_user: tool('Ask the owner 1 to 4 questions as one card in the chat; their answers arrive as your next message.', {}, {
-    questions: list(question, 'The questions, 1 to 4 of them.'),
-    question: str('One question alone, instead of `questions`.'),
-    options: list(str(), 'The choices for `question`; none asks for a written answer.'),
-    multiSelect: bool('Whether several of `options` may be picked.'),
-  }),
+  ask_user: tool(
+    'Ask the owner 1 to 4 questions as one card in the chat; their answers arrive as your next message. Pass "questions" '
+    + '(1 to 4) or one "question". Options are plain strings (e.g. ["Yes", "No"]), never objects with a label or '
+    + 'description; there is no "header" field. The card always adds its own "Other…" choice for a written answer.',
+    {},
+    {
+      questions: { ...list(question, 'The questions, 1 to 4 of them, shown as one stepped card.'), minItems: 1, maxItems: 4 },
+      question: str('One question alone, instead of "questions".'),
+      options: list(choiceLabel, 'Plain string choices for "question"; none asks for a written answer.'),
+      multiSelect: bool('Whether several of "options" may be picked.'),
+      upload,
+    },
+  ),
   chat_history: tool('Read back this chat: its latest messages, or those matching words.', {}, {
     query: str('Words to search for; none reads the latest.'), limit: int('At most this many, 1 or more.'),
   }),
@@ -100,17 +118,27 @@ export const TOOL_SCHEMAS = {
   run_finish: tool('Record your run as finished.', { runId, outcome: choice(['completed', 'failed']) }, { summary: str() }),
   send: tool('Send a message to a worker of yours (by dispatch id) or to "coordinator".', { to: str(), subject: str(), body: str() }),
   reply: tool('Answer a message you received.', { messageId: str(), body: str() }),
-  inbox: tool('Your unread messages.'),
+  inbox: tool('Your messages: the unread ones, by default.', {}, {
+    includeRead: bool('Also read messages already read.'), limit: int('At most this many, 1 or more (default 50).'),
+    markRead: bool('Mark the unread ones read (default true).'),
+  }),
   gate_create: tool('Block a task on a decision.', { taskId: str(), question: str(), options: texts }),
   gate_resolve: tool('Answer a decision gate one of your workers raised.', { gateId: str(), resolution: str() }),
   check_start: tool('Have Relay run the project check on a run of yours.', { runId }),
   // The roadmap as a plan, and slices in execution
-  roadmap_status: tool('The whole roadmap: its milestones and slices, and where each stands.'),
+  roadmap_status: tool('The roadmap: its milestones and slices, and where each stands; the whole of it by default.', {}, {
+    milestoneId: str('Only this milestone.'),
+    state: choice(LIFECYCLE_STATES, 'Only slices in this state.'),
+    includeShipped: bool('Also the milestones already released.'),
+  }),
   roadmap_item: tool('One slice or milestone in full.', { target: choice(['slice', 'milestone']) }, sliceOrMilestone),
-  milestone_save: tool('Add a milestone, or change one by its id.', { title: str() }, { goal: str(), milestoneId }),
+  milestone_save: tool('Add a milestone, or change one by its id.', { title: str() }, {
+    purpose: str('What the milestone is for, as roadmap_status shows it.'), milestoneId,
+  }),
   milestone_remove: tool('Ask the owner to remove a milestone.', { milestoneId }),
   slice_save: tool('Add a slice to a milestone, or change one by its id.', { title: str(), plan: str('The plan, in Markdown.') }, {
     kind: choice(SLICE_KINDS), sliceId, milestoneId: str('The milestone a new slice belongs to.'),
+    deps: list(str('A slice id.'), 'The slices that must be merged before this one is built.'),
   }),
   slice_remove: tool('Ask the owner to remove a slice.', { sliceId }),
   slice_build: tool('Start building a slice, or a milestone\'s slices.', {}, { ...sliceOrMilestone, whenReady: bool() }),
@@ -138,7 +166,9 @@ export const TOOL_SCHEMAS = {
   build_recipe_save: tool('Save how the product is built.', {}, {
     install: texts, test: str(), link: texts, copy: texts, ports: list(obj({ name: str(), port: int() })), data: texts,
   }),
-  preview_status: tool('The preview: whether it runs, and where.'),
+  preview_status: tool('The preview: whether it runs, and where.', {}, {
+    includeTargets: bool('Also the branches and worktrees it can show (default true).'), service: str('Only this service.'),
+  }),
   preview_logs: tool('The preview\'s log lines.', {}, { service: str(), lines: int('At most this many lines, 1 or more.') }),
   preview_snapshot: tool('A snapshot of a preview page.', {}, { path: str() }),
   preview_exec: tool('Run a command in a preview service.', { service: str(), command: str() }),
@@ -151,7 +181,16 @@ export const TOOL_SCHEMAS = {
   project_setup: tool('The project\'s set-up items: list them, or act on one.', {
     do: choice(['list', 'fix', 'note', 'not_now', 'hide', 'forget']),
   }, { id: str(), action: str(), value: str() }),
-  ai_tools: tool('The host\'s AI tools (subscriptions) and its workflows.'),
+  ai_tools: tool('The host\'s AI tools (subscriptions) and its workflows: list them (the default), or act on one.', {}, {
+    do: choice([
+      'list', 'registry', 'probe', 'refresh_usage', 'check_updates', 'carry_on', 'workflow_save', 'workflow_remove', 'workflow_reset',
+      'subscription_add', 'subscription_edit', 'subscription_remove', 'subscription_update', 'sign_in',
+    ]),
+    section: choice(['all', 'subscriptions', 'workflows'], 'What "list" shows (default all).'),
+    id: str('The subscription.'), slug: str('The workflow.'), projectScoped: bool('Act on this project\'s override, not the host\'s.'),
+    force: bool(), label: str(), providerKey: str(), workflowJson: str('The workflow, as JSON.'), methodId: str('The sign-in method.'),
+    targetVersion: str(), refresh: bool('Fetch the registry again.'),
+  }),
   house_rules: tool('Read or change the house rules.', { scope: choice(['project', 'app']) }, { text: str(), note: str() }),
   project_remove: tool('Ask the owner to remove the project.', { work: choice(['later', 'merge', 'discard']), data: choice(['keep', 'delete']) }),
   command_run: tool('Ask the owner to run a command.', { command: str(), summary: str() }, { cwd: str() }),
@@ -165,7 +204,9 @@ export const TOOL_SCHEMAS = {
     workflowSlug: str(), workflowKind: choice(WORKFLOW_KINDS), stepName: str(), sliceKind: choice(SLICE_KINDS),
     since: int('Epoch milliseconds.'), until: int('Epoch milliseconds.'),
   }),
-  efficiency_suggestions: tool('Suggestions for spending less on the slices.'),
+  efficiency_suggestions: tool('Suggestions for spending less on the slices; the last 30 days by default.', {}, {
+    since: int('Epoch milliseconds.'), until: int('Epoch milliseconds.'), workflowSlug: str('Only this workflow.'),
+  }),
   // Knowledge topics
   knowledge_status: tool('The knowledge topics and how each stands.', {}, { refresh: str(), deep: bool(), check: bool() }),
   topic_save: tool('Add a knowledge topic, or change one.', {}, {
@@ -222,12 +263,19 @@ function objectIssues(schema: JsonSchema, value: Readonly<Record<string, unknown
   return [...missing, ...unknown, ...checked];
 }
 
+/** Why an array of `length` items is too short or too long for `schema`. */
+function countIssues(schema: JsonSchema, length: number, field: string): string[] {
+  if (schema.minItems !== undefined && length < schema.minItems) return [`${field}: expected at least ${schema.minItems} items, got ${length}`];
+  if (schema.maxItems !== undefined && length > schema.maxItems) return [`${field}: expected at most ${schema.maxItems} items, got ${length}`];
+  return [];
+}
+
 /** Every way `value` breaks `schema`, each naming its field: `questions: expected array, got string`. */
 function issuesOf(schema: JsonSchema, value: unknown, path: string): string[] {
   const field = path === '' ? 'arguments' : path;
   if (!matchesType(schema, value)) return [`${field}: expected ${schema.type}, got ${kindOf(value)}`];
   if (schema.enum && !schema.enum.includes(value as string)) return [`${field}: expected one of ${schema.enum.join(', ')}, got ${JSON.stringify(value)}`];
-  if (Array.isArray(value) && schema.items) return value.flatMap((item, index) => issuesOf(schema.items as JsonSchema, item, `${path}[${index}]`));
+  if (Array.isArray(value)) return [...countIssues(schema, value.length, field), ...(schema.items ? value.flatMap((item, index) => issuesOf(schema.items as JsonSchema, item, `${path}[${index}]`)) : [])];
   return schema.type === 'object' ? objectIssues(schema, value as Readonly<Record<string, unknown>>, path) : [];
 }
 

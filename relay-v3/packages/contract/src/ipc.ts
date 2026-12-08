@@ -12,18 +12,23 @@ import { projectSummary, viewPatch, viewSub, viewUnsub } from './views';
 type RpcCall = { [N in RpcName]: { readonly name: N; readonly input: RpcInput<N> } }[RpcName];
 type RpcAnswer = { [N in RpcName]: { readonly name: N; readonly output: RpcOutput<N> } }[RpcName];
 
-type NamedOption = ObjectSchema<{ readonly name: LiteralSchema<RpcName>; readonly [field: string]: Schema<unknown> }>;
+type NamedOption = ObjectSchema<{ readonly name: LiteralSchema<string>; readonly [field: string]: Schema<unknown> }>;
 
-/** One option per procedure, told apart by `name`; the union is built from the catalog that `T` maps, so its type is `T`. */
-function byProcedure<T>(option: (rpc: RpcName) => NamedOption): Schema<T> {
-  const [first, ...rest] = (Object.keys(RPC_CATALOG) as RpcName[]).map(option);
-  if (first === undefined) throw new Error('the RPC catalog is empty');
+/**
+ * One option per procedure of `rpcs` (and each of `more`), told apart by `name`; the union is built from the procedures
+ * that `T` maps, so its type is `T`.
+ */
+function byProcedure<T>(rpcs: readonly RpcName[], option: (rpc: RpcName) => NamedOption, ...more: NamedOption[]): Schema<T> {
+  const [first, ...rest] = [...rpcs.map(option), ...more];
+  if (first === undefined) throw new Error('no procedure to tell apart');
   return discriminated('name', first, ...rest) as Schema<unknown> as Schema<T>;
 }
 
+const EVERY_RPC = Object.keys(RPC_CATALOG) as RpcName[];
+
 /** A procedure with its checked input, and the answer with its checked output. */
-const rpcCall = byProcedure<RpcCall>((rpc) => object({ name: literal(rpc), input: RPC_CATALOG[rpc].input }));
-const rpcAnswer = byProcedure<RpcAnswer>((rpc) => object({ name: literal(rpc), output: RPC_CATALOG[rpc].output }));
+const rpcCall = byProcedure<RpcCall>(EVERY_RPC, (rpc) => object({ name: literal(rpc), input: RPC_CATALOG[rpc].input }));
+const rpcAnswer = byProcedure<RpcAnswer>(EVERY_RPC, (rpc) => object({ name: literal(rpc), output: RPC_CATALOG[rpc].output }));
 
 /** Pairs an RPC answer with its call. */
 const callId = count;
@@ -65,7 +70,51 @@ const previewAnswer = discriminated(
   previewStatus.answer, previewLogs.answer, previewSnapshot.answer, previewExec.answer, previewControl.answer,
 );
 
-/** Sent by the server: lifecycle, the host's snapshots, lease answers, preview tool answers, and the client calls and subscriptions it forwards. */
+/**
+ * The host procedures an engine may call for its agents' tools; any other is refused on receipt (default-deny). The
+ * server answers each for the calling engine's own project only. Running the host (`global.server.act`), adding,
+ * browsing or restarting projects, and replacing a model across every project stay the owner's alone.
+ */
+const HOST_RPCS = [
+  'global.agents.change',
+  'global.settings.get',
+  'global.settings.set',
+  'global.subscriptions.registry',
+  'global.subscriptions.change',
+  'global.subscriptions.probe',
+  'global.subscriptions.signIn',
+  'global.workflows.list',
+  'global.workflows.change',
+  'global.projects.backups',
+  'global.projects.remove',
+  'global.server.status',
+  'preview.saveRecipe',
+] as const satisfies readonly RpcName[];
+type HostRpc = (typeof HOST_RPCS)[number];
+
+/** The host's own house rules (`<home>/rules.md`), read or replaced, so an engine never reaches outside its project. */
+const appRulesInput = discriminated('op', object({ op: literal('get') }), object({ op: literal('set'), content: string() }));
+const appRulesOutput = object({ content: string() });
+
+type HostCall =
+  | { [N in HostRpc]: { readonly name: N; readonly input: RpcInput<N> } }[HostRpc]
+  | { readonly name: 'host.appRules'; readonly input: Infer<typeof appRulesInput> };
+type HostAnswer =
+  | { [N in HostRpc]: { readonly name: N; readonly output: RpcOutput<N> } }[HostRpc]
+  | { readonly name: 'host.appRules'; readonly output: Infer<typeof appRulesOutput> };
+
+const hostCall = byProcedure<HostCall>(
+  HOST_RPCS,
+  (rpc) => object({ name: literal(rpc), input: RPC_CATALOG[rpc].input }),
+  object({ name: literal('host.appRules'), input: appRulesInput }),
+);
+const hostAnswer = byProcedure<HostAnswer>(
+  HOST_RPCS,
+  (rpc) => object({ name: literal(rpc), output: RPC_CATALOG[rpc].output }),
+  object({ name: literal('host.appRules'), output: appRulesOutput }),
+);
+
+/** Sent by the server: lifecycle, the host's snapshots, lease answers, preview tool and host call answers, and the client calls and subscriptions it forwards. */
 export const serverToEngine = discriminated(
   'type',
   object({ type: literal('lifecycle.wake'), projectId: name }),
@@ -83,6 +132,8 @@ export const serverToEngine = discriminated(
   object({ type: literal('lease.deny'), requestId: name, reason: oneOf(['cap', 'memory', 'disk', 'expired']) }),
   object({ type: literal('preview.answer'), callId, answer: previewAnswer }),
   object({ type: literal('preview.error'), callId, error: rpcError }),
+  object({ type: literal('host.answer'), callId, answer: hostAnswer }),
+  object({ type: literal('host.error'), callId, error: rpcError }),
   object({ type: literal('rpc.call'), callId, call: rpcCall }),
   viewSub,
   viewUnsub,
@@ -90,7 +141,7 @@ export const serverToEngine = discriminated(
   streamUnsub,
 );
 
-/** Sent by the engine: lifecycle, what the server caches for `/all`, lease requests, forwarded preview tool calls, and RPC, view and stream answers. */
+/** Sent by the engine: lifecycle, what the server caches for `/all`, lease requests, forwarded preview tool and host calls, and RPC, view and stream answers. */
 export const engineToServer = discriminated(
   'type',
   object({ type: literal('lifecycle.ready'), version: name }),
@@ -102,6 +153,7 @@ export const engineToServer = discriminated(
   object({ type: literal('lease.renew'), requestId: name, leaseId: name, kind: leaseKind }),
   object({ type: literal('lease.release'), leaseId: name }),
   object({ type: literal('preview.command'), callId, command: previewCommand }),
+  object({ type: literal('host.call'), callId, call: hostCall }),
   /**
    * A project notification for the server to weigh against the owner's `notifyEvents` setting and send by Web Push, so
    * the engine never opens `global.db`.
@@ -143,6 +195,6 @@ export const clientWatching = object({
   sessionId: nullable(sessionId),
 });
 
-export type ServerToEngine =Infer<typeof serverToEngine>;
+export type ServerToEngine = Infer<typeof serverToEngine>;
 export type EngineToServer = Infer<typeof engineToServer>;
 export type ServerToClient = Infer<typeof serverToClient>;
