@@ -233,12 +233,12 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
   expect(refused).toEqual(REFUSED_CALLS.map(() => 'no'));
   expect(badKind).toEqual({ ok: false, error: 'kind: expected one of feature, bugfix, docs, revert, spike, got "hotfix"' });
   expect(single).toEqual({ ok: true, value: expect.objectContaining({ asked: 1 }) });
-  // Default-deny still holds for everyone else: a worker gets neither the chat-only tools nor, looking only, any change.
+  // Default-deny still holds for everyone else: a worker gets no chat-only tools, and workspace access never narrows its Relay tools.
   const tools = engine.tools();
   const worker = (readOnly: boolean) => tools.list(tools.grant({ role: 'worker', readOnly, sessionId: 'w', dispatchId: null }))?.map((tool) => tool.name);
   const chatOnly = ['slice_save', 'milestone_save', 'decision_save', 'show_file', 'run_create', 'slice_remove', 'command_run', 'agent_save'];
   expect(worker(false)?.filter((name) => chatOnly.includes(name))).toEqual([]);
-  expect(worker(true)?.filter((name) => !TOOL_REGISTRY[name]?.annotations.readOnlyHint)).toEqual([]);
+  expect(worker(true)).toEqual(worker(false));
   const chat = tools.list(tools.grant({ role: 'chat', readOnly: false, sessionId: 'c', dispatchId: null }))?.map((tool) => tool.name);
   expect(chat?.filter((name) => TOOL_REGISTRY[name]?.audiences.includes('chat') !== true)).toEqual([]);
   expect(chat).toEqual(expect.not.arrayContaining(['run_create', 'command_run', 'agent_save']));

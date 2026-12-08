@@ -184,7 +184,7 @@ const CHANGES = ['edit', 'delete', 'move'].map((kind) => ({ toolCallId: `c-${kin
 
 test('Lead runs Relay tools on every runner and diagnostic shell commands itself; Relay refuses its file changes and destructive commands, saying so in the answer and on the chat row', async () => {
   const refusedCalls = [...DESTRUCTIVE, ...CHANGES];
-  const { conn, answers } = await permissions({ role: 'lead', readOnly: false, sessionId: 'lead', dispatchId: null },
+  const { conn, answers } = await permissions({ role: 'lead', readOnly: true, sessionId: 'lead', dispatchId: null },
     [...LEAD_RELAY_CALLS, ...DIAGNOSTICS, ...refusedCalls], { announced: refusedCalls, ended: refusedCalls.map((call) => call.toolCallId) });
   expect(answers).toEqual([...LEAD_RELAY_CALLS, ...DIAGNOSTICS].map(() => allowed).concat(refusedCalls.map(() => refused)));
   // Each refused call's row keeps Relay's reason through the runner's own "refused" output that follows it.
@@ -193,11 +193,13 @@ test('Lead runs Relay tools on every runner and diagnostic shell commands itself
     .toEqual(refusedCalls.map(() => ({ status: 'failed', relayBlockedReason: BLOCKED })));
 });
 
-test('a worker that may change the project is given every permission it asks for, with no refusal stamped', async () => {
+test('a worker that may change the project is given every permission it asks for, with no refusal stamped; a read-only one is refused each', async () => {
   const asked = [...DESTRUCTIVE, ...CHANGES];
   const { conn, answers } = await permissions({ role: 'worker', readOnly: false, sessionId: 'w', dispatchId: DISPATCH }, asked, { announced: asked });
   expect(answers).toEqual(asked.map(() => allowed));
   expect(conn.prepare("SELECT count(*) AS n FROM items WHERE payload_json LIKE '%relayBlockedReason%'").get()).toEqual({ n: 0 });
+  const looking = await permissions({ role: 'worker', readOnly: true, sessionId: 'w', dispatchId: DISPATCH }, [...RELAY_ON_ANY_KIND, ...asked]);
+  expect(looking.answers).toEqual([...RELAY_ON_ANY_KIND.map(() => allowed), ...asked.map(() => refused)]);
 });
 
 test("Lead's framing states its shell rule and what to use instead, and to say plainly when it cannot inspect a video or audio file", () => {
@@ -207,7 +209,7 @@ test("Lead's framing states its shell rule and what to use instead, and to say p
 });
 
 /** Opens a session on a runner whose `session/new` answers `opened`, and gives back each config call it was sent. */
-async function configured(opened: Record<string, unknown>, route: Parameters<typeof AcpSession.start>[0]['route'], provider = route.runner, role: 'worker' | 'lead' = 'worker') {
+async function configured(opened: Record<string, unknown>, route: Parameters<typeof AcpSession.start>[0]['route'], provider = route.runner, who: Pick<Caller, 'role' | 'readOnly'> = { role: 'worker', readOnly: false }) {
   const calls: unknown[][] = [];
   const runner = mockRunner(PID, {
     notification: () => undefined,
@@ -221,7 +223,7 @@ async function configured(opened: Record<string, unknown>, route: Parameters<typ
   });
   const session = await AcpSession.start({
     conn: dispatchProject(), blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), spawn: () => runner.child, dialect: dialectFor(provider),
-    route, agentName: 'Coder', caller: { role, readOnly: false, sessionId: 'w', dispatchId: null }, cwd: '/wt', command: ['tool'],
+    route, agentName: 'Coder', caller: { ...who, sessionId: 'w', dispatchId: null }, cwd: '/wt', command: ['tool'],
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
   });
   session.kill();
@@ -256,15 +258,19 @@ test('a session finds model and effort by ACP category, falls back to legacy set
     .rejects.toThrow('opencode offers no model option to set z with');
 });
 
-test("a Lead's runner is put back from a host's auto mode on default, so every command asks Relay first; a worker's is left alone", async () => {
+test("a read-only Lead's or worker's runner is put back from a host's auto mode on default, so every command asks Relay first; an edit-capable worker's is left alone", async () => {
+  const lead = { role: 'lead', readOnly: true } as const;
   const modes = (current: string) => ({ configOptions: [{ id: 'model', category: 'model' }, { id: 'mode', category: 'mode', currentValue: current, options: [{ value: 'default', name: 'Default' }, { value: 'auto', name: 'Auto' }] }] });
   const route = { runner: 'claude-work', model: 'opus' } as const;
   const model = ['session/set_config_option', { configId: 'model', value: 'opus' }];
-  expect(await configured(modes('auto'), route, 'claude', 'lead')).toEqual([model, ['session/set_config_option', { configId: 'mode', value: 'default' }]]);
-  expect(await configured({ modes: { currentModeId: 'auto', availableModes: [{ id: 'default' }, { id: 'auto' }] }, configOptions: [{ id: 'model', category: 'model' }] }, route, 'claude', 'lead'))
+  expect(await configured(modes('auto'), route, 'claude', lead)).toEqual([model, ['session/set_config_option', { configId: 'mode', value: 'default' }]]);
+  expect(await configured(modes('auto'), route, 'claude', { role: 'worker', readOnly: true })).toEqual([model, ['session/set_config_option', { configId: 'mode', value: 'default' }]]);
+  expect(await configured({ modes: { currentModeId: 'auto', availableModes: [{ id: 'default' }, { id: 'auto' }] }, configOptions: [{ id: 'model', category: 'model' }] }, route, 'claude', lead))
     .toEqual([model, ['session/set_mode', { modeId: 'default' }]]);
-  expect(await configured(modes('default'), route, 'claude', 'lead')).toEqual([model]);
+  expect(await configured(modes('default'), route, 'claude', lead)).toEqual([model]);
   expect(await configured(modes('auto'), route, 'claude')).toEqual([model]);
+  // Workspace access follows `readOnly` alone: a Lead granted edits is not forced back on default.
+  expect(await configured(modes('auto'), route, 'claude', { role: 'lead', readOnly: false })).toEqual([model]);
 });
 
 /** A subscription `id` of `providerKey`, started by `launch`. */

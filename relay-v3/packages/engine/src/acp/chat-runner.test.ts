@@ -21,6 +21,8 @@ interface PromptTurn {
   update: (body: Record<string, unknown>) => void;
   cancelled: Promise<void>;
   steered: Promise<string>;
+  /** Sends the engine a request from the runner, as `session/request_permission` is asked mid-turn. */
+  ask: (method: string, params: unknown) => Promise<unknown>;
 }
 
 /**
@@ -62,7 +64,8 @@ function runners(
         prompts.push(text);
         const update = (body: Record<string, unknown>): void => runner.peer.notify('session/update', { sessionId: 'thread-1', update: body });
         const cancelled = new Promise<void>((resolve) => (cancel = resolve));
-        return onPrompt({ text, update, cancelled, steered: new Promise((resolve) => (steer = resolve)) });
+        const ask = (asked: string, body: unknown): Promise<unknown> => runner.peer.request(asked, body);
+        return onPrompt({ text, update, cancelled, steered: new Promise((resolve) => (steer = resolve)), ask });
       },
     });
     const kill = runner.child.kill;
@@ -74,9 +77,10 @@ function runners(
 
 type Engine = ReturnType<typeof testEngine>;
 
-/** A chat runner on `spawn` over an engine's database, as `main.ts` starts one; `engine` is read once it runs. */
-function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn']): ChatRunner {
+/** A chat runner on `spawn` over an engine's database, as `main.ts` starts one (given its agents when `agents`); `engine` is read once it runs. */
+function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn'], agents = false): ChatRunner {
   return new ChatRunner({
+    ...(agents ? { agents: () => engine().session.snapshots.agents } : {}),
     conn, blobs, spawn, cwd: '/project', now: () => 42, subscriptions: () => engine().session.snapshots.quota?.subscriptions ?? null,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     defaultRoute: () => defaultLeadRoute(engine().session.snapshots),
@@ -84,9 +88,9 @@ function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => 
 }
 
 /** An engine whose chats run on `spawn`, with its primary Lead chat open on `model` (none: the host's default). */
-async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus') {
+async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus', agents = false) {
   let runner: ChatRunner | null = null;
-  const engine = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => engine, spawn)));
+  const engine = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => engine, spawn, agents)));
   made.push(engine);
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
   if (model !== null) await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: model });
@@ -133,6 +137,33 @@ test('an owner message runs live in the chat\'s ACP session, streaming each item
   await engine.runner.sent(lead);
   expect(live.prompts).toEqual(['Plan the views', 'Which view?\nNeeds']);
   expect(live.calls).toHaveLength(1); // the same runner answered both
+});
+
+test("an agent's chat may edit only as its agent is defined (an unknown one only looks), and a change to that access is taken up on its next turn", async () => {
+  const options = [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }];
+  const toolCall = { toolCallId: 'e1', kind: 'edit', title: 'Edit plan.ts' };
+  const answers: unknown[] = [];
+  const live = runners(async ({ ask }) => {
+    const { outcome } = await ask('session/request_permission', { sessionId: 'thread-1', toolCall, options }) as { outcome: { optionId: string } };
+    answers.push(outcome.optionId);
+    return { stopReason: 'end_turn' };
+  });
+  const engine = await liveEngine(live.spawn, 'opus', true);
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder' });
+  await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: 'opus' });
+  const turn = async (agents: { readOnly: boolean }[]): Promise<void> => {
+    const defined = agents.map(({ readOnly }) => ({ name: 'Coder', role: 'coder', instructions: 'Build it.', readOnly, tools: [], knowledgePacks: [] }));
+    await engine.session.receive({ type: 'snapshot.agents', agents: defined });
+    await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Edit plan.ts' });
+    await engine.runner.sent(sessionId as SessionId);
+  };
+
+  await turn([]); // Coder is not defined: its chat only looks
+  await turn([{ readOnly: false }]);
+  await turn([{ readOnly: false }]);
+  await turn([{ readOnly: true }]);
+  expect(answers).toEqual(['no', 'yes', 'yes', 'no']);
+  expect(live.calls).toHaveLength(3); // each change of access started a fresh runner; the same access kept it
 });
 
 test('Stop cancels the turn and ends its runner, keeping what was queued until the next message, which runs with it; a drain interrupts the rest', async () => {

@@ -39,7 +39,7 @@ export interface AcpSessionOptions {
   readonly caller: ToolCaller;
   /**
    * The runner may only look (read, search): every edit or command it asks permission for is refused. By default a
-   * Lead's or a read-only caller's; a reviewer looks only, yet may still give its verdict through the ToolServer.
+   * read-only caller's (`ToolCaller.readOnly`, workspace access only: Relay tools go by role); a reviewer looks only, yet may still give its verdict through the ToolServer.
    */
   readonly looksOnly?: boolean;
   readonly cwd: string;
@@ -368,10 +368,9 @@ export class AcpSession {
     return refusal;
   }
 
-  /** Whether the runner may only look: by default a Lead's or a read-only caller's session. */
+  /** Whether the runner may only look at the workspace: by default when its caller is read-only. */
   private looksOnly(): boolean {
-    const { role, readOnly } = this.options.caller;
-    return this.options.looksOnly ?? (role === 'lead' || readOnly);
+    return this.options.looksOnly ?? this.options.caller.readOnly;
   }
 
   /** A sign of life from the runner: beats the dispatch's heartbeat and renews the lease, each at most so often. */

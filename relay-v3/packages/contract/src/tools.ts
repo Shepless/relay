@@ -34,7 +34,10 @@ interface LeadParityException {
   readonly reason: string;
 }
 
-/** The session asking to use a tool: its role, and whether it was asked only to look and answer. */
+/**
+ * The session asking to use a tool: its role, which alone decides its Relay tools, and whether its runner may only look
+ * at the workspace (read, search: no file edits or changing commands), which governs the workspace and never its Relay tools.
+ */
 export interface ToolSession {
   readonly role: AgentRole;
   readonly readOnly: boolean;
@@ -173,7 +176,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
 
 /**
  * The one MCP tool registry, default-deny: a tool not named here does not exist, and one named here is given only to
- * its audiences (and, to a session asked only to look, only when it is `readOnlyHint: true`).
+ * its audiences, whatever the session's workspace access.
  */
 export const TOOL_REGISTRY: Readonly<Record<string, ToolDefinition>> = Object.fromEntries(
   (Object.keys(ACCESS) as ToolName[]).map((name) => [name, { ...ACCESS[name], ...TOOL_SCHEMAS[name] }]),
@@ -201,13 +204,12 @@ export const LEAD_PARITY_EXCEPTIONS: readonly LeadParityException[] = [
 ];
 
 /**
- * Default-deny: a session may use a tool only when the registry names it, its role is one of the tool's audiences, and
- * (when the session may only look) the tool is `readOnlyHint: true`. Anything else is refused with the reason.
+ * Default-deny: a session may use a tool only when the registry names it and its role is one of the tool's audiences.
+ * Anything else is refused with the reason. A session that may only look at the workspace keeps its role's Relay tools.
  */
 export function authorizeTool(name: string, session: ToolSession): { ok: true; tool: ToolDefinition } | { ok: false; reason: string } {
   const tool = Object.hasOwn(TOOL_REGISTRY, name) ? TOOL_REGISTRY[name] : undefined;
   if (!tool) return { ok: false, reason: `there is no tool named ${name}` };
   if (!tool.audiences.includes(session.role)) return { ok: false, reason: `${name} is not given to a ${session.role}` };
-  if (session.readOnly && !tool.annotations.readOnlyHint) return { ok: false, reason: `${name} changes something, and this session may only look` };
   return { ok: true, tool };
 }

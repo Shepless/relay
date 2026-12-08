@@ -76,8 +76,10 @@ const STILL_OPEN = "SELECT 1 AS yes FROM sessions WHERE id = ? AND state <> 'clo
 const HALTED = 'This chat was stopped before it could be compacted';
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-/** Whether `chat` is a Lead's: it may use its Relay tools, though its runner only looks (`AcpSession`). */
 const isLead = (chat: ChatRoute): boolean => chat.primaryLead === 1 || chat.agent.toLowerCase() === 'lead';
+/** Whether `chat`'s runner may only look at the workspace: a Lead's always (it delegates), else as its agent is defined, unknown ones only looking. */
+const looksOnly = (chat: ChatRoute, agents?: () => Snapshots['agents']): boolean =>
+  isLead(chat) || (agents?.()?.find(({ name }) => name.toLowerCase() === chat.agent.toLowerCase())?.readOnly ?? true);
 /** `prompt` as `chat` is sent it: a fresh Lead thread, given the host's `agents`, is first told Lead's role. */
 const framed = (chat: ChatRoute, prompt: string, agents?: () => Snapshots['agents']): string =>
   (agents && chat.thread === null && isLead(chat) ? withLeadRole(prompt, chat.agent, agents()) : prompt);
@@ -336,9 +338,9 @@ export class ChatRunner {
       if (live) await this.retire(sessionId, live.acp);
       throw new Error(runner);
     }
-    const { launch, providerKey } = runner;
+    const { launch, providerKey } = runner, readOnly = looksOnly(chat, this.options.agents);
     const env = Object.entries(launch.env).sort(([a], [b]) => a.localeCompare(b));
-    const key = JSON.stringify([route.runner, route.model, route.effort ?? null, providerKey, launch.command, launch.args, env]);
+    const key = JSON.stringify([route.runner, route.model, route.effort ?? null, providerKey, launch.command, launch.args, env, readOnly]);
     if (live?.route === key) return live.acp;
     const starting = new AbortController();
     this.starting.set(sessionId, starting);
@@ -348,7 +350,7 @@ export class ChatRunner {
       const acp = await AcpSession.start({
         conn, blobs, spawn, cwd, tools, route, now: this.now, resume: chat.thread, env: launch.env,
         dialect: dialectFor(providerKey), agentName: chat.agent, command: [launch.command, ...launch.args],
-        caller: { role: isLead(chat) ? 'lead' : 'chat', readOnly: !isLead(chat), sessionId, dispatchId: null },
+        caller: { role: isLead(chat) ? 'lead' : 'chat', readOnly, sessionId, dispatchId: null },
       }, starting.signal);
       this.live.set(sessionId, { acp, route: key });
       // A runner that exits by itself is forgotten, so the next message starts it again.
@@ -385,11 +387,9 @@ export class ChatRunner {
 /** Holds chat `sessionId` in `barriers` (its next turn waits) until `barrier` settles. */
 async function holding(barriers: Map<string, Promise<void>>, sessionId: string, barrier: Promise<void>): Promise<void> {
   barriers.set(sessionId, barrier);
-  try {
-    await barrier;
-  } finally {
+  await barrier.finally(() => {
     if (barriers.get(sessionId) === barrier) barriers.delete(sessionId);
-  }
+  });
 }
 
 /** Waits for `work`, but no longer than `ms`: true when it settled in time. */

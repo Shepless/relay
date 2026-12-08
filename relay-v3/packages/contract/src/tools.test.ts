@@ -33,7 +33,7 @@ test('every RPC the owner\'s screens use is reachable by a Lead tool, or is a st
   expect(excepted.filter((rpc) => leadReaches.has(rpc))).toEqual([]);
 });
 
-test('look-only tools declare readOnlyHint: true, and access is denied by default', () => {
+test('look-only tools declare readOnlyHint: true, and access goes by registry and role alone, denied by default', () => {
   expect(tools.filter(([, tool]) => tool.annotations.readOnlyHint).map(([name]) => name).sort()).toEqual(LOOK_ONLY);
 
   const lead: ToolSession = { role: 'lead', readOnly: false };
@@ -44,16 +44,16 @@ test('look-only tools declare readOnlyHint: true, and access is denied by defaul
   }
   expect(authorizeTool('slice_build', worker)).toEqual({ ok: false, reason: 'slice_build is not given to a worker' });
   expect(authorizeTool('report_done', lead)).toMatchObject({ ok: false });
-  expect(authorizeTool('slice_save', lookingLead)).toEqual({ ok: false, reason: 'slice_save changes something, and this session may only look' });
-  for (const name of LOOK_ONLY) {
-    expect(authorizeTool(name, lookingLead), name).toMatchObject({ ok: true, tool: TOOL_REGISTRY[name] });
+  // workspace access never narrows Relay tools: a session gets exactly its role's audience, read-only or not
+  for (const role of ['lead', 'chat', 'worker'] as const) {
+    for (const [name, tool] of tools) {
+      const given = tool.audiences.includes(role);
+      for (const readOnly of [true, false]) expect(authorizeTool(name, { role, readOnly }).ok, `${role} ${readOnly} ${name}`).toBe(given);
+    }
   }
+  for (const name of ['slice_save', 'save_design', 'write_report']) expect(authorizeTool(name, lookingLead), name).toMatchObject({ ok: true, tool: TOOL_REGISTRY[name] });
+  for (const name of ['verdict', 'report_done', 'tests_run', 'preview_exec']) expect(authorizeTool(name, { role: 'worker', readOnly: true }), name).toMatchObject({ ok: true });
   expect(authorizeTool('slice_save', lead)).toMatchObject({ ok: true });
-  // a worker may run tests and the preview, unless it was asked only to look
-  for (const name of ['tests_run', 'preview_exec']) {
-    expect(authorizeTool(name, worker), name).toMatchObject({ ok: true });
-    expect(authorizeTool(name, { role: 'worker', readOnly: true }), name).toMatchObject({ ok: false });
-  }
 });
 
 test('removing a milestone, slice, topic, agent or project, and the other owner cards, need the owner\'s click', () => {

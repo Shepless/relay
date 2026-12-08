@@ -7,13 +7,13 @@ const worker = (readOnly: boolean): ToolCaller => ({ role: 'worker', readOnly, s
 const answer = (): string => 'done';
 const REPORT = { taskId: 't', dispatchId: DISPATCH, outcome: 'succeeded', summary: 'Done.' };
 
-test('default-deny: a look-only session is listed only the readOnlyHint tools served here, and audience, unknown tools and tokens are refused', async () => {
+test('default-deny: a read-only worker is listed and runs its role\'s tools served here, and audience, unknown tools and tokens are refused', async () => {
   const server = new ToolServer({ report_done: answer, knowledge_get: answer, run_create: answer });
   const looking = server.grant(worker(true));
   const building = server.grant(worker(false));
 
-  expect(server.list(looking)?.map(({ name }) => name)).toEqual(['knowledge_get']);
-  expect(await server.call(looking, 'report_done', REPORT)).toEqual({ ok: false, error: 'report_done changes something, and this session may only look' });
+  expect(server.list(looking)?.map(({ name }) => name).sort()).toEqual(['knowledge_get', 'report_done']);
+  expect(await server.call(looking, 'report_done', REPORT)).toEqual({ ok: true, value: 'done' });
   expect(await server.call(looking, 'knowledge_get', { pack: 'v3' })).toEqual({ ok: true, value: 'done' });
   expect(await server.call(building, 'report_done', REPORT)).toEqual({ ok: true, value: 'done' });
   expect(await server.call(building, 'run_create', {})).toEqual({ ok: false, error: 'run_create is not given to a worker' });
