@@ -7,17 +7,18 @@ import { cn } from '../ui/cn';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
 import { ApprovalCard, asQuestionKind, shownAnswer, type WizardQuestion } from './ApprovalCard';
 import { attachmentUrl, SentAttachments, type Upload } from './attachments';
-import { groupExchanges, type ActivityItem, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem, type TurnMeta } from './chat-exchanges';
+import { groupExchanges, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem, type TurnMeta } from './chat-exchanges';
 import type { ChatCard, ModelRoute } from './chat-text';
 import { ChatMarkdown, replyFilePaths, type FileLinks } from './ChatMarkdown';
 import { ActivityDivider, WorkGroup } from './ChatWork';
 import { CopyButton } from './CodeBlock';
-import { FileCard, useFileMeta } from './FileCard';
+import { useFileMeta } from './FileCard';
 import { FileViewerModal } from './FileViewerModal';
 import { HandoffCard, ReleaseCard, ReplanCard } from './InlineCard';
 import { ModelSwitchDivider } from './ModelSwitchDivider';
 import { ReplyFooter } from './ReplyFooter';
 import { SliceCard } from './SliceCard';
+import { TurnArtifactsCard, type ArtifactActions } from './TurnArtifactsCard';
 
 /** What the feed's cards do, given by the screen that knows the chat and the project. */
 export interface ChatActions {
@@ -56,6 +57,8 @@ interface ChatFeedProps {
   readonly actions: ChatActions;
   /** Retry and Edit on the newest exchange; without them, neither is offered. */
   readonly turnActions?: TurnActions | null;
+  /** Opening kept reports and designs, and answering proposals, from a turn's card; without them, neither is offered. */
+  readonly artifactActions?: ArtifactActions | null;
   /** The message a search last went to: scrolled to the middle of the feed and ringed. */
   readonly jump?: FeedJump | null;
 }
@@ -78,6 +81,9 @@ interface FeedContext {
   readonly checkFiles: (paths: readonly string[]) => void;
   /** Opens a file a sent message carried in the viewer. */
   readonly openAttachment: (path: string) => void;
+  /** Opens a kept report or design in the viewer; null without `artifactActions`. */
+  readonly openRecord: ((path: string) => void) | null;
+  readonly resolveProposal: ArtifactActions['resolveProposal'] | null;
 }
 
 /** A file opened in the viewer: a project file a reply referenced, at its line, or a sent attachment. */
@@ -91,7 +97,7 @@ interface OpenedFile {
  * The chat as one row per exchange, virtualized: a 10,000-item thread draws only the exchanges in view, and follows the
  * end. Scrolled up, a "Scroll to latest" button floats above the composer, marked once anything new arrives.
  */
-export function ChatFeed({ items, turns, running, openNeeds, actions, turnActions = null, jump = null }: ChatFeedProps) {
+export function ChatFeed({ items, turns, running, openNeeds, actions, turnActions = null, artifactActions = null, jump = null }: ChatFeedProps) {
   const [resolved, setResolved] = useState<Resolved>({});
   const onResolve = useCallback((key: string, choice: string) => setResolved((all) => ({ ...all, [key]: choice })), []);
   const grouped = useRef<readonly Exchange[]>([]);
@@ -102,9 +108,12 @@ export function ChatFeed({ items, turns, running, openNeeds, actions, turnAction
   const { fileUrl } = actions;
   const files = useMemo<FileLinks>(() => ({ existing, openFile: (path, line) => setOpened({ path, url: fileUrl(path), line }) }), [existing, fileUrl]);
   const openAttachment = useCallback((path: string) => setOpened({ path, url: attachmentUrl(path, fileUrl), line: null }), [fileUrl]);
+  const recordUrl = artifactActions?.recordUrl;
+  const openRecord = useMemo(() => (recordUrl === undefined ? null : (path: string) => setOpened({ path, url: recordUrl(path), line: null })), [recordUrl]);
+  const resolveProposal = artifactActions?.resolveProposal ?? null;
   const context = useMemo<FeedContext>(
-    () => ({ newestAnswer, openNeeds, resolved, onResolve, actions, files, checkFiles, openAttachment }),
-    [newestAnswer, openNeeds, resolved, onResolve, actions, files, checkFiles, openAttachment],
+    () => ({ newestAnswer, openNeeds, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, resolveProposal }),
+    [newestAnswer, openNeeds, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, resolveProposal],
   );
   const last = exchanges.at(-1);
   const offers = useMemo(() => (turnActions === null ? null : offersFor(last, turns, running, turnActions)), [last, turns, running, turnActions]);
@@ -439,7 +448,22 @@ function Entry({ entry, live, highlight, context }: { readonly entry: ExchangeEn
     case 'switch':
       return <ModelSwitchDivider item={entry.item} />;
     case 'activity':
-      return isShownFile(entry.item) ? <CardFrame><FileCard shown={entry.item.text} fileUrl={context.actions.fileUrl} /></CardFrame> : <ActivityDivider item={entry.item} />;
+      return <ActivityDivider item={entry.item} />;
+    case 'artifacts':
+      return (
+        <CardFrame>
+          <TurnArtifactsCard
+            artifacts={entry.artifacts}
+            ids={entry.items.map((item) => item.id)}
+            fileUrl={context.actions.fileUrl}
+            openFile={context.files.openFile}
+            openRecord={context.openRecord}
+            resolveProposal={context.resolveProposal}
+            answered={context.resolved}
+            onAnswered={context.onResolve}
+          />
+        </CardFrame>
+      );
     case 'questions':
       return (
         <CardFrame>
@@ -463,9 +487,6 @@ function Entry({ entry, live, highlight, context }: { readonly entry: ExchangeEn
       );
   }
 }
-
-/** A file Lead showed the owner (`show_file`): a notice naming its path, drawn as a card that opens it. */
-const isShownFile = (item: ActivityItem): item is Extract<ActivityItem, { kind: 'notice' }> => item.kind === 'notice' && item.noticeKind === 'show_file';
 
 /**
  * Questions Lead asked through its tools: open until each is answered in the chat. Each answer is sent under its

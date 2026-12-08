@@ -56,22 +56,24 @@ function mergeTurns(shown: ReadonlyMap<number, TurnMeta>, deltas: readonly ChatD
 }
 
 /**
- * Where a kept chat's stream resumes: past its furthest item, but just before the earliest one that may still change
- * (being written, a question still open, a tool call still running, a model switch whose context is not handed over
- * yet), since the server resends only items past `after`.
- * Nothing kept, or the very first item still changing, reads the whole chat.
+ * Whether a kept item may still change: being written, a question still open, a proposal still pending, a tool call
+ * still running, a model switch whose context is not handed over yet.
+ */
+const mayChange = (item: ChatItem): boolean =>
+  item.streaming ||
+  (item.kind === 'question' && item.state === 'open') ||
+  (item.kind === 'notice' && item.state === 'pending') ||
+  (item.kind === 'tool_call' && item.state === 'running') ||
+  (item.kind === 'model_switch' && item.status === 'pending');
+
+/**
+ * Where a kept chat's stream resumes: past its furthest item, but just before the earliest one that may still change,
+ * since the server resends only items past `after`. Nothing kept, or the very first item still changing, reads the whole chat.
  */
 function resumeAfter(items: readonly ChatItem[]): number | undefined {
   let after = items.at(-1)?.ordinal;
   if (after === undefined) return undefined;
-  for (const item of items) {
-    const changing =
-      item.streaming ||
-      (item.kind === 'question' && item.state === 'open') ||
-      (item.kind === 'tool_call' && item.state === 'running') ||
-      (item.kind === 'model_switch' && item.status === 'pending');
-    if (changing) after = Math.min(after, item.ordinal - 1);
-  }
+  for (const item of items) if (mayChange(item)) after = Math.min(after, item.ordinal - 1);
   return after < 0 ? undefined : after;
 }
 

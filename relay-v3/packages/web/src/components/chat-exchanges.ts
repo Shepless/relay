@@ -24,7 +24,57 @@ export type ExchangeEntry =
   /** The chat moved to another AI tool or model, or was compacted: a timeline divider in place. */
   | { readonly type: 'switch'; readonly key: number; readonly item: ModelSwitchItem }
   /** Questions asked together, answered in one wizard. */
-  | { readonly type: 'questions'; readonly key: number; readonly items: readonly QuestionItem[] };
+  | { readonly type: 'questions'; readonly key: number; readonly items: readonly QuestionItem[] }
+  /** What one turn showed or kept (files, reports, designs, proposals), gathered into one card where the first came. */
+  | { readonly type: 'artifacts'; readonly key: number; readonly items: readonly NoticeItem[]; readonly artifacts: readonly TurnArtifact[] };
+
+type NoticeItem = Of<'notice'>;
+
+/**
+ * What a turn showed or kept, as the engine's `turn_artifact` notice carries it (JSON): a file shown at its line, a
+ * report or design kept in the records folder, or a knowledge proposal waiting for the owner.
+ */
+export type TurnArtifact =
+  | { readonly type: 'file'; readonly path: string; readonly line: number | null }
+  | { readonly type: 'report' | 'design'; readonly title: string; readonly path: string }
+  /** `answered`: how the owner answered it, as its notice's state says (kept on the server); null while it waits. */
+  | { readonly type: 'proposal'; readonly id: string; readonly pack: string; readonly file: string; readonly summary: string; readonly answered: ProposalAnswer | null };
+
+type ProposalAnswer = 'Accepted' | 'Dismissed';
+const ANSWERS: Readonly<Record<string, ProposalAnswer>> = { accepted: 'Accepted', dismissed: 'Dismissed' };
+
+const str = (value: unknown): value is string => typeof value === 'string' && value !== '';
+
+/** A file shown as `src/app.ts:42` names the line to open at. */
+function shownFile(shown: string): TurnArtifact {
+  const match = /^(.+):(\d+)$/.exec(shown);
+  return match === null ? { type: 'file', path: shown, line: null } : { type: 'file', path: match[1] ?? shown, line: Number(match[2]) };
+}
+
+/** The artifact a notice carries; null for any other notice (or one it cannot read). Older chats' `show_file` notices name a path alone. */
+function turnArtifactOf(item: NoticeItem): TurnArtifact | null {
+  if (item.noticeKind === 'show_file') return shownFile(item.text);
+  if (item.noticeKind !== 'turn_artifact') return null;
+  try {
+    return artifactFrom(JSON.parse(item.text) as Record<string, unknown>, item.state);
+  } catch {
+    return null;
+  }
+}
+
+/** A `turn_artifact` notice's fields as the artifact they name; null when one it needs is missing. */
+function artifactFrom(raw: Record<string, unknown>, state: string | null): TurnArtifact | null {
+  const { type, path, title, line } = raw;
+  if (type === 'file') return str(path) ? { type, path, line: typeof line === 'number' ? line : null } : null;
+  if (type === 'report' || type === 'design') return str(path) && str(title) ? { type, title, path } : null;
+  return type === 'proposal' ? proposalFrom(raw, state) : null;
+}
+
+/** A proposal notice's fields, answered as its notice's `state` says; null when its id, pack or file is missing. */
+function proposalFrom({ id, pack, file, summary }: Record<string, unknown>, state: string | null): TurnArtifact | null {
+  if (!str(id) || !str(pack) || !str(file)) return null;
+  return { type: 'proposal', id, pack, file, summary: typeof summary === 'string' ? summary : '', answered: ANSWERS[state ?? ''] ?? null };
+}
 
 /** One turn of the conversation: what the owner asked (null before the first prompt) and everything Lead did about it. */
 export interface Exchange {
@@ -81,7 +131,13 @@ const isWork = (item: ChatItem): item is WorkItem => item.kind === 'reasoning' |
 
 type Entry<T extends ExchangeEntry['type']> = Extract<ExchangeEntry, { type: T }>;
 /** An entry while it is built: a run's items are pushed in place, so a long run costs its length, not its square. */
-type Building = Entry<'answer'> | Entry<'activity'> | Entry<'switch'> | (Entry<'work'> & { readonly items: WorkItem[] }) | (Entry<'questions'> & { readonly items: QuestionItem[] });
+type Building =
+  | Entry<'answer'>
+  | Entry<'activity'>
+  | Entry<'switch'>
+  | (Entry<'work'> & { readonly items: WorkItem[] })
+  | (Entry<'questions'> & { readonly items: QuestionItem[] })
+  | (Entry<'artifacts'> & { readonly items: NoticeItem[]; readonly artifacts: TurnArtifact[] });
 interface Grouping {
   readonly key: number;
   readonly prompt: Of<'user_message'> | null;
@@ -135,15 +191,31 @@ function append(entries: Building[], item: Exclude<ChatItem, Of<'user_message'> 
     entries.push({ type: 'answer', key: item.id, item });
   } else if (item.kind === 'model_switch') {
     entries.push({ type: 'switch', key: item.id, item });
+  } else if (item.kind === 'notice' && appendArtifact(entries, item)) {
+    return;
   } else {
     entries.push({ type: 'activity', key: item.id, item });
   }
 }
 
+/** Adds a notice's artifact to its turn's card (opened where the turn's first artifact came); false when it carries none. */
+function appendArtifact(entries: Building[], item: NoticeItem): boolean {
+  const artifact = turnArtifactOf(item);
+  if (artifact === null) return false;
+  const card = entries.findLast((entry) => entry.type === 'artifacts' && entry.items[0]?.turnId === item.turnId);
+  if (card?.type === 'artifacts') {
+    card.items.push(item);
+    card.artifacts.push(artifact);
+  } else {
+    entries.push({ type: 'artifacts', key: item.id, items: [item], artifacts: [artifact] });
+  }
+  return true;
+}
+
 /** The first line of a text, trimmed. */
 const firstLine = (text: string): string => text.trim().split('\n', 1)[0]?.trim() ?? '';
 
-const baseName = (path: string): string => path.split('/').filter(Boolean).at(-1) ?? path;
+export const baseName = (path: string): string => path.split('/').filter(Boolean).at(-1) ?? path;
 
 /** A command's leading words, up to its first flag, path or quote: `git status --short` reads as `git status`. */
 function commandName(command: string): string {

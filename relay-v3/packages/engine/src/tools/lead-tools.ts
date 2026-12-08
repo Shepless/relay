@@ -45,6 +45,10 @@ interface LeadToolPlaces {
   readonly now?: () => number;
 }
 
+/** What a turn showed or kept, as a `turn_artifact` notice's text (JSON): the chat draws a turn's together as one card. */
+type TurnArtifact = { readonly type: 'file'; readonly path: string; readonly line?: number } | { readonly type: 'report' | 'design'; readonly title: string; readonly path: string }
+  | { readonly type: 'proposal'; readonly id: string; readonly pack: string; readonly file: string; readonly summary: string };
+
 /** What Lead is told on a fresh thread, before its own instructions: the words the owner uses name Relay's data, not the runner's. */
 const LEAD_FRAMING = `You are Lead, working with the owner in Relay. Here "workflows", "subscriptions", "agents", "roadmap" and
 "slices" always mean Relay's own screens and data, reached through your Relay tools (the relay MCP server): ai_tools for
@@ -140,16 +144,25 @@ function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
     if (!read) throw new Error('this engine has no knowledge packs');
     return read(file === undefined ? { pack } : { pack, file });
   };
-  const keep = async (folder: string, name: string, content: string): Promise<{ path: string }> => {
-    const dir = join(places.recordsDir, folder);
-    await mkdir(dir, { recursive: true });
-    await writeFile(join(dir, name), content);
+  /** Adds `artifact` to the card of the caller's turn in flight; false when it has none (a worker outside any chat turn). */
+  const showArtifact = (caller: ToolCaller, artifact: TurnArtifact, extra: Readonly<Record<string, unknown>> = {}): boolean =>
+    places.post(caller.sessionId, { sessionUpdate: 'notice', noticeKind: 'turn_artifact', text: JSON.stringify(artifact), ...extra });
+  /** Keeps a report (Markdown) or design (HTML) in the project's records folder, shown on the turn's card. */
+  const keep = async (type: 'report' | 'design', args: Args, caller: ToolCaller): Promise<{ path: string }> => {
+    const [folder, extension, body] = type === 'report' ? ['reports', 'md', 'markdown'] : ['designs', 'html', 'html'];
+    const title = text(args, 'title');
+    const name = fileName(title, extension);
+    await mkdir(join(places.recordsDir, folder), { recursive: true });
+    await writeFile(join(places.recordsDir, folder, name), text(args, body));
+    showArtifact(caller, { type, title, path: `${folder}/${name}` });
     return { path: `${folder}/${name}` };
   };
+  /** A proposal waits for the owner: its card's notice stays `pending` until `knowledge.resolveProposal` answers it by `proposalId`. */
   const propose = (caller: ToolCaller, proposal: { pack: string; file: string; summary: string; content: string }): { id: string } => {
-    const proposalId = randomUUID();
-    proposals.propose({ id: proposalId, agent: caller.role, sessionId: caller.sessionId, ...proposal });
-    return { id: proposalId };
+    const id = randomUUID();
+    proposals.propose({ id, agent: caller.role, sessionId: caller.sessionId, ...proposal });
+    showArtifact(caller, { type: 'proposal', id, pack: proposal.pack, file: proposal.file, summary: proposal.summary }, { state: 'pending', proposalId: id });
+    return { id };
   };
 
   return {
@@ -158,21 +171,18 @@ function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
       const questions = questionsOf(args);
       if (!places.post(caller.sessionId, questions[0] as Update)) throw new Error('ask_user is only for a chat turn under way');
       for (const question of questions.slice(1)) places.post(caller.sessionId, question);
-      conn.transaction(() => {
-        if (Number(conn.prepare(NEEDS_OWNER).run(now(), caller.sessionId).changes) > 0) conn.changed('sessions', caller.sessionId);
-      });
+      conn.transaction(() => Number(conn.prepare(NEEDS_OWNER).run(now(), caller.sessionId).changes) > 0 && conn.changed('sessions', caller.sessionId));
       return { asked: questions.length, next: 'End your turn now: the owner\'s answers arrive as your next message.' };
     },
     show_file: (args, caller) => {
-      const path = text(args, 'path');
-      if (!places.post(caller.sessionId, { sessionUpdate: 'notice', noticeKind: 'show_file', text: path })) {
-        throw new Error('show_file is only for a chat turn under way');
-      }
-      return { shown: path };
+      const shown = text(args, 'path');
+      const [, path = shown, line] = /^(.+):(\d+)$/.exec(shown) ?? []; // `src/app.ts:42` opens at its line
+      if (!showArtifact(caller, { type: 'file', path, ...(line === undefined ? {} : { line: Number(line) }) })) throw new Error('show_file is only for a chat turn under way');
+      return { shown };
     },
     ...roadmapTools(conn, now),
-    write_report: (args) => keep('reports', fileName(text(args, 'title'), 'md'), text(args, 'markdown')),
-    save_design: (args) => keep('designs', fileName(text(args, 'title'), 'html'), text(args, 'html')),
+    write_report: (args, caller) => keep('report', args, caller),
+    save_design: (args, caller) => keep('design', args, caller),
     chat_history: (args, caller) => {
       const query = optionalText(args, 'query');
       const limit = args.limit as number | undefined;
@@ -180,10 +190,7 @@ function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
       if (query === undefined) return reads.transcript(caller.sessionId, undefined, limit);
       return searchChat(conn, input('chat.search', { sessionId: caller.sessionId, query, ...(limit === undefined ? {} : { limit }) }));
     },
-    knowledge_get: (args) => {
-      const { pack, file } = input('knowledge.read', args);
-      return readPack(pack, file);
-    },
+    knowledge_get: (args) => { const { pack, file } = input('knowledge.read', args); return readPack(pack, file); },
     propose_knowledge: (args, caller) =>
       propose(caller, { pack: text(args, 'pack'), file: text(args, 'file'), summary: text(args, 'summary'), content: text(args, 'content') }),
     /** Proposes the pack's notes with `note` added as their last line. */

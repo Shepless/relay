@@ -29,10 +29,7 @@ const SLICE = `SELECT id AS sliceId, state, hold_kind AS holdKind, hold_reason A
     coalesce(workflow_slug, slice_kind) AS workflowSlug, current_step AS currentStep FROM slices WHERE id = ?`;
 const TASKS_DONE = 'SELECT position FROM slice_checklist WHERE slice_id = ? AND done = 1 ORDER BY position';
 const TASK = 'SELECT c.id, s.revision FROM slice_checklist AS c JOIN slices AS s ON s.id = c.slice_id WHERE c.slice_id = ? AND c.position = ?';
-/**
- * The slice's newest events (before `before`, an event time, when given), newest first, through the slice's event
- * index: two constant statements, so the cursor bounds the seek rather than an `IS NULL OR` filter.
- */
+/** The slice's newest events (before `before`, an event time), newest first, by its event index: two statements, so the cursor bounds the seek. */
 const EVENTS_SELECT = `SELECT at, kind, coalesce(json_extract(data_json, '$.text'), to_state, '') AS detail FROM pipeline_events`;
 const EVENTS = `${EVENTS_SELECT} WHERE slice_id = ? ORDER BY id DESC LIMIT ?`;
 const EVENTS_BEFORE = `${EVENTS_SELECT} WHERE slice_id = ? AND at < ? ORDER BY id DESC LIMIT ?`;
@@ -83,10 +80,7 @@ export const resultOf = (outcome: string | null): Result => (outcome === PASSED 
 const LATEST_RUN = 'SELECT id FROM runs WHERE slice_id = ? ORDER BY created_at DESC, id DESC LIMIT 1';
 /** A dispatch's standing: running until it ends, then how it ended. */
 const DISPATCH_STATUS = "CASE WHEN ended_at IS NULL THEN 'running' ELSE coalesce(outcome, state) END";
-/**
- * The latest attempt at each step of one run, in the order the steps first ran: each attempt is a seek on the unique
- * `(run_id, step_name, attempt)` key.
- */
+/** The latest attempt at each step of one run, in the order the steps first ran: each a seek on the unique `(run_id, step_name, attempt)` key. */
 const STEPS = `SELECT d.step_name AS name, d.step_type AS type, ${DISPATCH_STATUS} AS status FROM step_dispatches AS d
   WHERE d.run_id = ?1 AND d.attempt = (SELECT max(attempt) FROM step_dispatches WHERE run_id = ?1 AND step_name = d.step_name)
   ORDER BY (SELECT created_at FROM step_dispatches WHERE run_id = ?1 AND step_name = d.step_name ORDER BY attempt LIMIT 1), d.step_name`;
@@ -102,10 +96,7 @@ const TESTS = `SELECT c.id * 2 AS id, a.check_key AS checkId, c.outcome, c.comma
     d.step_name AS step, d.run_id AS runId
   FROM check_runs AS c LEFT JOIN acceptance_checks AS a ON a.id = c.acceptance_check_id
   LEFT JOIN step_dispatches AS d ON d.id = c.dispatch_id WHERE c.slice_id = ? ORDER BY c.id DESC LIMIT ${EVIDENCE_PAGE}`;
-/**
- * The slice's newest finished or ruled reviews: its runs through `runs_slice`, each run's dispatches through the
- * `(run_id, step_name, attempt)` key. Odd ids, so they never collide with the check runs' even ones.
- */
+/** The slice's newest finished or ruled reviews, through `runs_slice` and the dispatch key; odd ids, never colliding with check runs' even ones. */
 const REVIEWS = `SELECT d.rowid * 2 + 1 AS id, d.verdict, d.outcome, d.step_name AS step,
     coalesce(d.ended_at, d.updated_at) AS at, d.run_id AS runId
   FROM runs AS r JOIN step_dispatches AS d ON d.run_id = r.id
@@ -359,6 +350,10 @@ function writeProposed(dir: string, { pack, file, content }: { pack: string; fil
   writeFileSync(join(folder, target), content);
 }
 
+/** Proposal `?3`'s card notice in the chat it came from, answered `?1`: the chat shows it answered after any reload. */
+const ANSWERED = `UPDATE items SET payload_json = json_set(payload_json, '$.state', ?1), revision = revision + 1, updated_at = ?2
+  WHERE session_id = (SELECT session_id FROM proposals WHERE id = ?3) AND kind = 'notice' AND json_extract(payload_json, '$.proposalId') = ?3 RETURNING id`;
+
 /** `knowledge.proposals` from `project.db`; with the packs' `places`, listing, reading and taking proposals into them too. */
 export function knowledgeHandlers(conn: SqlConnection, places: KnowledgePlaces | undefined, now: () => number): Partial<KnowledgeProcedures> {
   const proposals = new KnowledgeProposals(conn, now);
@@ -371,6 +366,9 @@ export function knowledgeHandlers(conn: SqlConnection, places: KnowledgePlaces |
     'knowledge.resolveProposal': ({ id, accept }) => {
       const taken = proposals.resolve(id, accept); // answered first, so it is never written twice
       if (taken !== null) writeProposed(places.dir, taken);
+      conn.transaction(() => {
+        for (const row of conn.prepare(ANSWERED).all(accept ? 'accepted' : 'dismissed', now(), id) as { id: number }[]) conn.changed('items', row.id);
+      });
       return Promise.resolve(DONE);
     },
   };

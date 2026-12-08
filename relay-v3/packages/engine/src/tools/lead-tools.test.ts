@@ -461,3 +461,46 @@ test('every registered tool publishes a strict object schema with its fields, an
   }
   expect(validateToolArgs('ask_user', { questions: [{ question: 'Go?', options: 'Yes' }] })).toBe('questions[0].options: expected array, got string');
 });
+
+test('show_file, write_report, save_design, propose_knowledge and propose_note put canonical turn_artifact notices in the turn, and an answered proposal\'s notice keeps its answer', async () => {
+  const ids: string[] = [];
+  let turn = true;
+  const engine = await leadEngine(async ({ tools, token }) => {
+    if (!turn) return;
+    turn = false;
+    const call = async (name: string, args: Readonly<Record<string, unknown>>) => {
+      const outcome = await tools.call(token, name, args);
+      if (!outcome.ok) throw new Error(outcome.error);
+      return outcome.value as { id?: string };
+    };
+    await call('show_file', { path: 'docs/guide.txt:7' });
+    await call('show_file', { path: 'README.md' });
+    await call('write_report', { title: 'Audit', markdown: '# Audit' });
+    await call('save_design', { title: 'Home page', html: '<h1>Home</h1>' });
+    ids.push((await call('propose_knowledge', { pack: 'house', file: 'pack.md', summary: 'A house pack', content: 'Be brief.' })).id ?? '');
+    await rpc(engine, 'knowledge.resolveProposal', { id: ids[0] ?? '', accept: true }); // the pack now exists, for a note on it
+    ids.push((await call('propose_note', { pack: 'house', note: 'Keep replies short' })).id ?? '');
+  });
+  const notices = () => engine.conn.prepare(`SELECT json_extract(payload_json, '$.text') AS text, json_extract(payload_json, '$.state') AS state
+    FROM items WHERE session_id = ? AND kind = 'notice' AND json_extract(payload_json, '$.noticeKind') = 'turn_artifact' ORDER BY ordinal`).all(engine.lead)
+    .map((row) => ({ ...(JSON.parse(String(row.text)) as object), state: row.state }));
+
+  await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Show and keep what you found' });
+  await rpc(engine, 'knowledge.resolveProposal', { id: ids[1] ?? '', accept: false });
+
+  expect(notices()).toEqual([
+    { type: 'file', path: 'docs/guide.txt', line: 7, state: null },
+    { type: 'file', path: 'README.md', state: null },
+    { type: 'report', title: 'Audit', path: 'reports/audit.md', state: null },
+    { type: 'design', title: 'Home page', path: 'designs/home-page.html', state: null },
+    { type: 'proposal', id: ids[0], pack: 'house', file: 'pack.md', summary: 'A house pack', state: 'accepted' },
+    { type: 'proposal', id: ids[1], pack: 'house', file: 'notes.md', summary: 'Keep replies short', state: 'dismissed' },
+  ]);
+
+  // with no turn under way, nothing can be shown, but reports, designs and proposals are still kept
+  await expect(asLead(engine, 'show_file', { path: 'README.md' })).rejects.toThrow('show_file is only for a chat turn under way');
+  await expect(asLead(engine, 'write_report', { title: 'Later', markdown: 'x' })).resolves.toEqual({ path: 'reports/later.md' });
+  await expect(asLead(engine, 'save_design', { title: 'Later', html: 'x' })).resolves.toEqual({ path: 'designs/later.html' });
+  await expect(asLead(engine, 'propose_knowledge', { pack: 'house', file: 'more.md', summary: 'More', content: 'x' })).resolves.toEqual({ id: expect.stringMatching(UUID) });
+  expect(notices()).toHaveLength(6);
+});

@@ -41,7 +41,7 @@ function formatSize(bytes: number): string {
 
 /** A shown path may name a line to open at, as `src/app.ts:42`. */
 function splitTarget(shown: string): { readonly path: string; readonly line: number | null } {
-  const match = /^(.*):(\d+)$/.exec(shown);
+  const match = /^(.+):(\d+)$/.exec(shown);
   return match === null ? { path: shown, line: null } : { path: match[1] ?? shown, line: Number(match[2]) };
 }
 
@@ -68,6 +68,24 @@ export function useFileMeta(url: string): MetaState {
   return state;
 }
 
+/** A shown file's name (at its line), then its folder path and size; a file at the project's top is named once, with no path repeating it. */
+function FileName({ path, name, line, size }: { readonly path: string; readonly name: string; readonly line: number | null; readonly size: string | null }) {
+  const nested = path !== name;
+  return (
+    <>
+      <span className="truncate text-sm font-medium" title={path}>
+        {line === null ? name : `${name}:${line}`}
+      </span>
+      {(nested || size !== null) && (
+        <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+          {nested && <span className="min-w-0 truncate">{path}</span>}
+          {size !== null && <span className="shrink-0">{nested ? `· ${size}` : size}</span>}
+        </span>
+      )}
+    </>
+  );
+}
+
 /** A file Lead showed, inline in the chat: its name, type and size, and Open for the full-screen viewer. */
 export function FileCard({ shown, fileUrl }: { readonly shown: string; readonly fileUrl: (path: string) => string }) {
   const { path, line } = splitTarget(shown);
@@ -75,22 +93,17 @@ export function FileCard({ shown, fileUrl }: { readonly shown: string; readonly 
   const state = useFileMeta(url);
   const [open, setOpen] = useState(false);
   const name = path.split('/').at(-1) ?? path;
+  const size = state.status === 'ready' ? formatSize(state.meta.size) : null;
   const kind = state.status === 'ready' ? state.meta.kind : null;
   return (
     <InlineCard icon={kind === null ? <File /> : KIND_ICON[kind]} badge={<Badge variant="secondary">{kind === null ? 'File' : KIND_LABEL[kind]}</Badge>}>
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
         <div className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-sm font-medium" title={path}>
-            {name}
-          </span>
-          <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
-            <span className="min-w-0 truncate">{path}</span>
-            {state.status === 'ready' && <span className="shrink-0">· {formatSize(state.meta.size)}</span>}
-          </span>
+          <FileName path={path} name={name} line={line} size={size} />
         </div>
         {state.status === 'loading' && <Loader2 aria-label="Reading the file" className="size-4 animate-spin text-muted-foreground" />}
         {state.status === 'ready' && (
-          <Button size="sm" onClick={() => setOpen(true)}>
+          <Button size="sm" className="cursor-pointer" onClick={() => setOpen(true)}>
             Open
           </Button>
         )}

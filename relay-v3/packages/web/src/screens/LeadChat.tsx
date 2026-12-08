@@ -9,6 +9,7 @@ import { ContextMeter, latestContext } from '../components/ContextMeter';
 import { DEFAULT_ROUTE, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders } from '../components/lead-chat-state';
 import { LeadRail, useLeadRail } from '../components/LeadRail';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
+import type { ArtifactActions } from '../components/TurnArtifactsCard';
 import { useTransport } from '../transport/react';
 import { useStore } from '../transport/store';
 import { uploadFile } from '../transport/uploads';
@@ -90,6 +91,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
 
   const ready = stream.caughtUp || stream.ended !== null;
   const actions = useChatActions(socket, projectId, opened, picked.update);
+  const artifactActions = useArtifactActions(socket, projectId);
   const turnActions = useTurnActions(socket, projectId, opened, editing, fail, clearError);
   const queue = useQueueActions(socket, projectId, opened, fail, clearError);
   return (
@@ -101,7 +103,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         {!ready || stream.items.length === 0 ? (
           <EmptyState loading={!thread.known || (opened !== null && !ready)} />
         ) : (
-          <ChatFeed key={opened} items={stream.items} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} jump={search.jump} />
+          <ChatFeed key={opened} items={stream.items} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} jump={search.jump} />
         )}
         <ChatAlert message={error ?? stream.ended} onReconnect={stream.ended === null ? null : stream.retry} />
         <Composer
@@ -321,6 +323,17 @@ function useChatActions(socket: RelaySocket, projectId: string, sessionId: Sessi
       },
     };
   }, [socket, projectId, sessionId, upload, setRoute]);
+}
+
+/** A turn card's reports and designs, opened from the project's records folder, and its proposals answered. */
+function useArtifactActions(socket: RelaySocket, projectId: string): ArtifactActions {
+  return useMemo<ArtifactActions>(
+    () => ({
+      recordUrl: (path) => `/api/file/${encodeURIComponent(projectId)}@records/${path.split('/').filter(Boolean).map(encodeURIComponent).join('/')}`,
+      resolveProposal: (id, accept) => socket.call('knowledge.resolveProposal', { id, accept }, projectId),
+    }),
+    [socket, projectId],
+  );
 }
 
 /**
