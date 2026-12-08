@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isId, LIFECYCLE_STATES } from '@relay-v3/contract';
+import { HOLD_CODES, isId, LIFECYCLE_STATES } from '@relay-v3/contract';
 import { afterEach, expect, test } from 'vitest';
 import { plainConnection } from '../global/fixture';
 import { migrate, openProjectDatabase, PROJECT_MIGRATIONS } from '../index';
@@ -35,6 +35,7 @@ test('project.db migrates once, idempotently, into 26 strict tables and one FTS5
     { version: 4, name: 'lead_chat_features' },
     { version: 5, name: 'project_settings_and_releases' },
     { version: 6, name: 'normalize_decision_ids' },
+    { version: 7, name: 'unified_hold' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -109,7 +110,7 @@ test('002 carries a 001 project over: the tier goes, workflow, verdict, heartbea
   seedProject(db);
   db.exec("UPDATE step_dispatches SET tier = 'deep' WHERE id = 'd1'");
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(5); // 002, then 003 to 006
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(6); // 002, then 003 to 007
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const columns = (table: string): string[] => (db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[]).map((c) => c.name);
@@ -150,7 +151,7 @@ test('004 carries a 003 project over: cursors, turn provenance and lineage arriv
     (5, 'w', 1, 'i5', 5, 'tool', '{"text":"queue tool"}', 0, 1, 1),
     (6, 'w', 1, 'i6', 6, 'user_message', 'not json', 0, 1, 1)`);
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(3);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(4);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const indexed = (): number[] => (db.prepare("SELECT rowid FROM items_fts WHERE items_fts MATCH 'queue' ORDER BY rowid").all() as { rowid: number }[]).map((r) => r.rowid);
@@ -180,7 +181,11 @@ const RANKED_WINDOW = `ended_at IS NOT NULL AND runner_kind IS NOT NULL AND work
 
 /** Each hot lookup and the index its plan must use. */
 const HOT_LOOKUPS: readonly (readonly [sql: string, index: string])[] = [
-  ["SELECT id FROM slices WHERE state IN ('queued', 'active', 'awaiting_gate') ORDER BY state, updated_at", 'slices_active'],
+  // The building and queued slices, and the held ones by code or all of them.
+  ["SELECT id FROM slices WHERE state = 'active' AND hold_code IS NULL ORDER BY updated_at", 'slices_active'],
+  ["SELECT id FROM slices WHERE state = 'queued' AND hold_code IS NULL ORDER BY updated_at", 'slices_active'],
+  ["SELECT id FROM slices WHERE hold_code IN ('quota', 'baseline_failing') ORDER BY updated_at", 'slices_held'],
+  ['SELECT id FROM slices WHERE hold_code IS NOT NULL', 'slices_held'],
   ['SELECT id FROM slices WHERE milestone_id = ? ORDER BY position', 'slices_milestone'],
   ['SELECT slice_id FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL ORDER BY merge_queue_seq LIMIT 1', 'pipeline_runtime_merge_queue'],
   ['SELECT slice_id FROM pipeline_runtime WHERE next_retry_at IS NOT NULL AND next_retry_at <= ?', 'pipeline_runtime_retry_due'],
@@ -219,7 +224,7 @@ test('006 carries a 005 project over: a legacy decision id takes a UUID, keeping
   const canonical = '00000000-0000-4000-8000-0000000000d2';
   db.exec(`INSERT INTO decisions (id, milestone_id, n, sentence, reason, created_at) VALUES ('${canonical}', 'm27', 2, 'Already new', 'v3', 1)`);
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(1);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(2);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const decisions = db.prepare('SELECT id, milestone_id AS milestoneId, n FROM decisions ORDER BY milestone_id, n').all() as { id: string; milestoneId: string; n: number }[];
   expect(decisions.map(({ milestoneId, n }) => ({ milestoneId, n }))).toEqual([{ milestoneId: 'm1', n: 1 }, { milestoneId: 'm27', n: 1 }, { milestoneId: 'm27', n: 2 }]);
@@ -227,6 +232,68 @@ test('006 carries a 005 project over: a legacy decision id takes a UUID, keeping
   expect(decisions.find(({ n, milestoneId }) => milestoneId === 'm27' && n === 2)?.id).toBe(canonical);
   expect(new Set(decisions.map(({ id }) => id)).size).toBe(3);
   expect(db.prepare('SELECT id, code FROM milestones ORDER BY position').all()).toEqual([{ id: 'm1', code: 'M28' }, { id: 'm27', code: 'M27' }, { id: 'm3', code: 'M29' }]);
+  db.close();
+});
+
+test('007 carries a 006 project over: every legacy hold becomes one checked hold, a retry is no hold, and the gate folds into active', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 6));
+  seedProject(db);
+  const owner = (detail: object): string => `'owner', '${JSON.stringify(detail)}'`;
+  const legacy: readonly (readonly [id: string, state: string, hold: string])[] = [
+    ['stopped', 'active', "'stopped', NULL"],
+    ['usage', 'active', `'usage', '${JSON.stringify({ code: 'quota_exhausted', runners: ['claude'], earliestResetAt: null })}'`],
+    ['baseline', 'queued', `'baseline', '${JSON.stringify({ code: 'baseline_failing', commitId: 'abc', summary: 'Lint fails on main' })}'`],
+    ['noModel', 'active', owner({ code: 'no_available_model', workflowSlug: 'build', stepName: 'b', stepType: 'agent', missingSlots: [] })],
+    ['noReviewer', 'active', owner({ code: 'no_cross_family_reviewer', workflowSlug: 'build', stepName: 'r', builderFamily: 'claude', configuredCount: 1 })],
+    ['decision', 'active', owner({ code: 'needs_decision', dispatchId: 'd1', summary: 'Two designs fit', findings: [] })],
+    ['exhausted', 'active', owner({ code: 'escalation_exhausted', stepName: 'b', attempts: 3, lastError: 'boom' })],
+    ['quota', 'active', owner({ code: 'quota_exhausted', runners: [], earliestResetAt: 9 })],
+    ['requested', 'active', owner({ code: 'owner_requested', message: 'Hold for the demo' })],
+    ['retrying', 'active', "'retrying', NULL"],
+    ['failed', 'active', "'owner', 'failed'"],
+    ['gate', 'awaiting_gate', 'NULL, NULL'],
+    ['refused', 'awaiting_gate', owner({ code: 'owner_requested', message: 'Not this way' })],
+  ];
+  db.exec(legacy.map(([id, state, hold], i) => `INSERT INTO slices (id, milestone_id, title, position, state, hold_kind, hold_reason, created_at, updated_at)
+    VALUES ('${id}', 'm1', '${id}', ${i + 10}, '${state}', ${hold}, 1, ${i + 100});`).join('\n'));
+
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(1);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  const rows = db.prepare(`SELECT id, state, hold_code AS code, hold_message AS message, hold_since AS since, hold_detail_json ->> '$.code' AS detail
+    FROM slices WHERE position >= 10 ORDER BY position`).all();
+  expect(rows).toEqual([
+    { id: 'stopped', state: 'active', code: 'stopped', message: 'Stopped by the owner', since: 100, detail: null },
+    { id: 'usage', state: 'active', code: 'quota', message: 'Every runner that can do this step is out of quota', since: 101, detail: 'quota' },
+    { id: 'baseline', state: 'queued', code: 'baseline_failing', message: 'Lint fails on main', since: 102, detail: 'baseline_failing' },
+    { id: 'noModel', state: 'active', code: 'no_model', message: 'No model is available for this step', since: 103, detail: 'no_model' },
+    { id: 'noReviewer', state: 'active', code: 'no_reviewer', message: 'No reviewer from another model family is available', since: 104, detail: 'no_reviewer' },
+    { id: 'decision', state: 'active', code: 'needs_decision', message: 'Two designs fit', since: 105, detail: 'needs_decision' },
+    { id: 'exhausted', state: 'active', code: 'escalation_exhausted', message: 'Every retry of this step failed', since: 106, detail: 'escalation_exhausted' },
+    { id: 'quota', state: 'active', code: 'quota', message: 'Every runner that can do this step is out of quota', since: 107, detail: 'quota' },
+    { id: 'requested', state: 'active', code: 'owner_requested', message: 'Hold for the demo', since: 108, detail: null },
+    { id: 'retrying', state: 'active', code: null, message: null, since: null, detail: null },
+    { id: 'failed', state: 'active', code: 'owner_requested', message: 'failed', since: 110, detail: null },
+    { id: 'gate', state: 'active', code: 'waiting_owner', message: 'Waiting for the owner', since: 111, detail: null },
+    { id: 'refused', state: 'active', code: 'owner_requested', message: 'Not this way', since: 112, detail: null },
+  ]);
+  expect(count(db, 'slices', 'hold_kind IS NOT NULL OR hold_reason IS NOT NULL')).toBe(0);
+
+  // The CHECK names exactly the contract's hold codes, and a hold is whole or absent.
+  const slicesSql = (db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'slices'").get() as { sql: string }).sql;
+  const checked = (/hold_code IN \(([^)]*)\)/.exec(slicesSql)?.[1] ?? '').split(',').map((code) => code.trim().slice(1, -1));
+  expect(checked.sort()).toEqual([...HOLD_CODES].sort());
+  const hold = (sql: string): void => void db.exec(`UPDATE slices SET ${sql} WHERE id = 's2'`);
+  hold("hold_code = 'quota', hold_message = 'Out', hold_since = 1, hold_detail_json = '{}'");
+  for (const partial of [
+    "hold_code = 'tired', hold_message = 'Out', hold_since = 1",
+    "hold_code = NULL",
+    "hold_message = ''",
+    "hold_since = NULL",
+    "hold_detail_json = 'not json'",
+    "hold_code = NULL, hold_message = NULL, hold_since = NULL",
+  ]) expect(() => hold(partial), partial).toThrow(/CHECK/);
+  hold('hold_code = NULL, hold_message = NULL, hold_since = NULL, hold_detail_json = NULL');
   db.close();
 });
 
