@@ -99,6 +99,8 @@ async function checkOnce(conn: SqlConnection, repoDir: string, command: string, 
   const at = now();
   const checkRunId = recordCheck(conn, options.blobs, { sliceId: options.sliceId ?? null, command, result, at });
   if ((await revParse(repoDir, 'HEAD')) !== before) throw new Error('Main moved while the tests ran: run them again');
+  // A check that could not run says nothing about the commit: its baseline stays as it was.
+  if (result.classification === 'did_not_run') return { ...result, checkRunId, checkedAt: at };
   conn.transaction(() => {
     const { id } = conn.prepare(UPSERT_BASELINE).get(before, checkRunId, result.passed ? 'passed' : 'failed', at) as { id: number };
     conn.changed('baselines', id);

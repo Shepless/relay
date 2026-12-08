@@ -19,7 +19,8 @@ const WAKE_FAILURE_LIMIT = 3;
 const MAIL_PER_WAKE = 50;
 
 const WAKEABLE = 'SELECT stopped_by_owner AS stopped, wake_failures AS failures, ended_at AS endedAt FROM sessions WHERE id = ?';
-const UNREAD = `SELECT m.id, m.kind, m.body, m.body_hash AS bodyHash, s.agent_name AS sender, r.ended_at AS runEndedAt
+const UNREAD = `SELECT m.id, m.kind, m.body, m.body_hash AS bodyHash, m.sender_session_id AS senderSessionId, s.agent_name AS sender,
+    r.ended_at AS runEndedAt
   FROM agent_mail AS m
   LEFT JOIN sessions AS s ON s.id = m.sender_session_id
   LEFT JOIN step_dispatches AS d ON d.id = s.dispatch_id
@@ -34,9 +35,13 @@ interface Note {
   readonly kind: string;
   readonly body: string;
   readonly bodyHash: string | null;
+  readonly senderSessionId: string | null;
   readonly sender: string | null;
   readonly runEndedAt: number | null;
 }
+
+/** A worker's report on a run already closed: it arrived too late to matter. Relay's own mail (no sender) always counts. */
+const staleReport = (note: Note): boolean => note.kind === 'report' && note.senderSessionId !== null && note.runEndedAt !== null;
 
 /** A mail's whole body: kept inline, or (a large one) in the blob `body_hash` names, its row holding only a lead-in. */
 export const mailBody = ({ body, bodyHash }: { body: string; bodyHash: string | null }, blobs: Pick<BlobStore, 'read'>): string =>
@@ -78,7 +83,7 @@ export class WakeScheduler {
     if (all.length === 0) return;
     const stale: Note[] = [];
     const notes: Note[] = [];
-    for (const note of all) (note.kind === 'report' && note.runEndedAt !== null ? stale : notes).push(note);
+    for (const note of all) (staleReport(note) ? stale : notes).push(note);
     if (stale.length > 0) {
       this.conn.transaction(() => {
         this.conn.prepare(MARK_READ).run(this.now(), JSON.stringify(stale.map((note) => note.id)));

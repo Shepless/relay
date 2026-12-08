@@ -3,7 +3,7 @@
 // (a missing tool, package or install; a broken import of the project's own code is a failure), or it timed out. Stopping or timing out kills the whole group, so no subshell or
 // background process outlives the run.
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** How a command run ended. Only `passed` passes; `did_not_run` and `timed_out` are never test failures. */
@@ -27,7 +27,10 @@ export interface CommandOptions {
   readonly idleTimeoutMs?: number;
   /** Each chunk of output as it arrives. */
   readonly onOutput?: (chunk: string) => void;
-  /** Refuses to run when `package.json` is in `cwd` but `node_modules` is not (the install is missing). */
+  /**
+   * Refuses to run when `package.json` is in `cwd` but `node_modules` is not (the install is missing), unless the command
+   * runs in a subfolder (`cd …`, `--prefix …`) or a subfolder holds its own install (a monorepo): `classify` judges those.
+   */
   readonly checkDeps?: boolean;
 }
 
@@ -63,7 +66,7 @@ const VITEST_TESTS_LINE = /^\s*Tests\s+(.*)$/gm;
 export function runCommand(options: CommandOptions): Promise<CommandResult> {
   const started = Date.now();
   if (options.signal?.aborted === true) return Promise.resolve(notRun('The command was stopped before it started', started));
-  if (options.checkDeps === true && missingInstall(options.cwd)) {
+  if (options.checkDeps === true && missingInstall(options.cwd, options.command)) {
     return Promise.resolve(notRun(`The dependencies are not installed: ${options.cwd} has package.json but no node_modules`, started));
   }
   return new Promise((resolve) => spawnRun(options, started, resolve));
@@ -136,8 +139,12 @@ function commandEnv(extra: CommandOptions['env'] = {}): NodeJS.ProcessEnv {
   return env;
 }
 
-function missingInstall(cwd: string): boolean {
-  return existsSync(join(cwd, 'package.json')) && !existsSync(join(cwd, 'node_modules'));
+/** A command that switches to a subfolder first (`cd dir && …`, `(cd dir; …)`) or points npm at one (`--prefix dir`). */
+const RUNS_ELSEWHERE = /(?:^|[;&|(])\s*cd\s|--prefix[\s=]/;
+
+function missingInstall(cwd: string, command: string): boolean {
+  if (!existsSync(join(cwd, 'package.json')) || existsSync(join(cwd, 'node_modules')) || RUNS_ELSEWHERE.test(command)) return false;
+  return !readdirSync(cwd, { withFileTypes: true }).some((entry) => entry.isDirectory() && existsSync(join(cwd, entry.name, 'node_modules')));
 }
 
 function classify(code: number | null, ended: 'timed_out' | 'stopped' | null, spawnError: NodeJS.ErrnoException | null, text: string): CommandClassification {

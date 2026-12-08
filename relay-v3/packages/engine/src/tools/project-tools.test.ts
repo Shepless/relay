@@ -579,4 +579,10 @@ test('tests_run keeps the exit code, classification, counts and output of its ru
   expect(run).toMatchObject({ outcome: 'failed', exitCode: 1, classification: 'tests_failed', countsKnown: 1, passed: 2, failed: 1 });
   expect(blobs.read(run.hash)).toContain('Tests  1 failed | 2 passed (3)');
   expect(row(conn, 'SELECT check_run_id AS id, outcome FROM baselines')).toEqual({ id: run.id, outcome: 'failed' });
+
+  // A check that could not run is kept as a run, but says nothing about HEAD: its baseline stays the last real run.
+  conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run('missing-tool-xyz .');
+  await call(tools, 'tests_run');
+  expect(row(conn, "SELECT count(*) AS n FROM check_runs WHERE classification = 'did_not_run'")).toEqual({ n: 1 });
+  expect(conn.prepare('SELECT check_run_id AS id, outcome FROM baselines').all()).toEqual([{ id: run.id, outcome: 'failed' }]);
 });

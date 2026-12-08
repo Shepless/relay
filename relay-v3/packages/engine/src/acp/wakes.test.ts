@@ -1,9 +1,13 @@
 import { BlobStore, ItemPayloads, type SqlConnection } from '@relay-v3/storage';
+import type { SessionId, SliceId, Workflow } from '@relay-v3/contract';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { ChatRunner, ToolServer, WakeScheduler } from '../index';
+import { PipelineCoordinator } from '../pipeline/coordinator';
+import { scriptedAdapters, sliceRow, testProject, workflow } from '../pipeline/fixture';
+import { subscription } from '../routing/fixture';
 import { promptAssembler } from '../knowledge/deliver';
 import { ChatQueue } from '../views/chat-queue';
 import { wakeDelivery } from '../views/chat-writes';
@@ -438,6 +442,34 @@ test('WakeScheduler drops report mail from already-ended runs without waking Lea
   expect(prompts[0]).toContain('Live report');
   expect(prompts[0]).toContain('Follow-up note');
   expect(prompts[0]).not.toContain('Stale report');
+  expect(unread(conn)).toEqual({ n: 0 });
+});
+
+test('a slice the pipeline completes wakes the Lead that queued it, though its run is closed by then', async () => {
+  const conn = testProject();
+  conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES ('lead', 'Lead', 'claude', 1, 'open', 1, 1);
+    INSERT INTO slices (id, milestone_id, title, position, slice_kind, workflow_slug, created_at, updated_at) VALUES ('s1', 'm1', 'Parser', 1, 'docs', 'in-place', 1, 1);`);
+  const inPlace: Workflow = { ...workflow('docs'), id: 'wf-in-place', slug: 'in-place', usesWorktree: false };
+  const woken: string[] = [];
+  const scheduler = new WakeScheduler(conn, { busy: () => false, deliver: async (_session, prompt) => void woken.push(prompt) }, { read: () => '' });
+  const pipeline = new PipelineCoordinator({
+    conn, steps: scriptedAdapters().adapters, mergeQueue: { on: () => undefined, resume: () => undefined } as never,
+    worktrees: { recover: async () => undefined, removeForRun: async () => undefined, buildFor: () => null, mergedBuildOf: () => null } as never,
+    release: { notes: () => Promise.resolve({ notes: '', version: '1.0.0' }), check: () => Promise.resolve(), publish: { publish: () => Promise.resolve({ version: '1.0.0', commitId: null }) } },
+    settled: () => Promise.resolve(), onMail: (sessionId) => scheduler.notify(sessionId),
+    snapshots: () => ({
+      workflows: { workflows: [inPlace], catalog: [{ runner: 'claude', model: 'opus', available: true }] },
+      quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null,
+    }),
+  });
+  made.push({ remove: () => pipeline.close() });
+
+  await pipeline.handlers['pipeline.build']({ target: 'slice', sliceId: 's1' as SliceId, leadSessionId: 'lead' as SessionId });
+  await settle(() => woken.length === 1);
+
+  expect(sliceRow(conn, 's1').state).toBe('completed');
+  expect(conn.prepare("SELECT ended_at IS NOT NULL AS closed FROM runs WHERE slice_id = 's1'").get()).toEqual({ closed: 1 });
+  expect(woken).toEqual([expect.stringMatching(/\[report from Relay\] Slice "Parser" completed/)]);
   expect(unread(conn)).toEqual({ n: 0 });
 });
 
