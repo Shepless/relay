@@ -18,7 +18,9 @@ type ReleaseSettings = RpcOutput<'release.settings'>['settings'];
 const RULES_FILE = join('.relay', 'rules.md');
 
 const SETTING = {
-  rules: 'SELECT house_rules AS value FROM project_settings WHERE id = 1',
+  /** The rules and when they were last imported from v2 (`import:v2`), in one statement. */
+  rules: `SELECT house_rules AS value, (SELECT CAST(value AS INTEGER) FROM standing_consents WHERE key = 'import:v2') AS importedAt
+    FROM project_settings WHERE id = 1`,
   check: 'SELECT check_command AS value FROM project_settings WHERE id = 1',
   recipe: 'SELECT release_target AS value FROM project_settings WHERE id = 1',
   release: 'SELECT release_by_itself AS byItself, merge_pull_requests AS pullRequests FROM project_settings WHERE id = 1',
@@ -52,7 +54,9 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
   return {
     'roadmap.rules': (input) => {
       if (input.op === 'set') write('house_rules', input.content);
-      return Promise.resolve({ content: read(SETTING.rules) ?? repositoryRules(repoDir) });
+      const rules = conn.prepare(SETTING.rules).get() as { value: string | null; importedAt: number | null };
+      const imported = rules.importedAt === null ? {} : { importedFromV2At: rules.importedAt };
+      return Promise.resolve({ content: rules.value ?? repositoryRules(repoDir), ...imported });
     },
     'pipeline.tests': async (input) => {
       if (input.op === 'set') write('check_command', input.command);

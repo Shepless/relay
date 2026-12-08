@@ -15,6 +15,7 @@ export { backfillBlobSearch, searchChatItems, upsertItemSearch } from './blobs/s
 export { sweepOrphanBlobs } from './blobs/sweep';
 export { pruneWorkerItems } from './blobs/retention';
 export { migrateV2ToV3 } from './migrator';
+export { importV2Setup } from './migrator/import-setup';
 
 /** A `CHECK` clause that keeps a column to the lifecycle states the contract names. */
 export function lifecycleCheck(column: string): string {

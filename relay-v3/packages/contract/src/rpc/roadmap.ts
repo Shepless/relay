@@ -53,10 +53,10 @@ export const ROADMAP_PROCEDURES = {
     ),
     object({ items: array(object({ id: name, title: string(), done: boolean(), hidden: boolean() })) }),
   ),
-  /** The project's house rules; `set` with `""` clears them. */
+  /** The project's house rules; `set` with `""` clears them. `importedFromV2At`: when they were last imported from v2, if ever. */
   'roadmap.rules': procedure(
     discriminated('op', object({ op: literal('get') }), object({ op: literal('set'), content: string() })),
-    object({ content: string() }),
+    object({ content: string(), importedFromV2At: optional(nullable(timestamp)) }),
   ),
   'roadmap.sliceFollowUp': procedure(object({ sliceId, note: name }), object({ sliceId })),
   'roadmap.tick': procedure(object({ sliceId, task: count, done: boolean() }), done),
