@@ -1,163 +1,284 @@
 import type { RunId, ServerToEngine } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import { LeaseArbiter } from '../index';
-import { controlStore } from './fixture';
+import { controlStore, testGovernor } from './fixture';
 
-const GB = 1024 ** 3;
 const RUN = 'run-1' as RunId;
 
-function arbiter(caps: { agent?: number } = {}) {
+function arbiter(options: { cores?: number; vars?: Record<string, string>; maxWaitMs?: number } = {}) {
   const clock = { now: 1_000 };
-  const room = { memory: 8 * GB, disk: 100 * GB };
+  const { governor, pressure } = testGovernor(options.cores ?? 1, options.vars ?? { RELAY_AGENT_CAP: '1', RELAY_CHAT_CAP: '1' });
   const sent: [string, ServerToEngine][] = [];
-  const sweeps: { delayMs: number; run: () => void }[] = [];
-  const leases = new LeaseArbiter(controlStore(clock), {
-    caps: { agent: caps.agent ?? 1, chat: 1, test: 1 },
+  const waiting: boolean[] = [];
+  const store = controlStore(clock);
+  for (const id of ['p-c', 'p-d']) store.projects.add({ id, name: id, path: `/projects/${id}`, position: 9 });
+  const leases = new LeaseArbiter(store, {
+    governor,
     ttlMs: 60_000,
-    room: { freeMemoryBytes: () => room.memory, freeDiskBytes: () => room.disk },
-    minFreeMemoryBytes: 1 * GB,
-    minFreeDiskBytes: 5 * GB,
+    maxWaitMs: options.maxWaitMs ?? 600_000,
     send: (projectId, answer) => sent.push([projectId, answer]),
-    schedule: (delayMs, run) => sweeps.push({ delayMs, run }),
+    waiting: (anyone) => waiting.push(anyone),
     now: () => clock.now,
   });
   /** The answers sent since the last call. */
   const answers = () => sent.splice(0);
-  return { clock, room, leases, answers, sweeps };
+  const ask = (projectId: string, requestId: string, kind: 'agent' | 'chat' | 'test' = 'agent') =>
+    leases.receive(projectId, { type: 'lease.request', requestId, kind, runId: RUN });
+  const release = (projectId: string, leaseId: string) => leases.receive(projectId, { type: 'lease.release', leaseId });
+  return { clock, pressure, governor, leases, answers, ask, release, waiting, store };
 }
 
-const leaseOf = (answer: [string, ServerToEngine] | undefined): string => (answer?.[1] as { leaseId: string }).leaseId;
+type Grant = Extract<ServerToEngine, { type: 'lease.grant' }>;
+const leaseOf = (answer: [string, ServerToEngine] | undefined): string => (answer?.[1] as Grant).leaseId;
+const budgetOf = (answer: [string, ServerToEngine] | undefined) => (answer?.[1] as Grant).resourceBudget;
+const granted = (projectId: string, requestId: string) => [projectId, expect.objectContaining({ type: 'lease.grant', requestId })];
 
 test('two engines share the host cap: the second waits and is granted the moment the first releases', () => {
-  const { leases, answers } = arbiter();
-  leases.receive('p-a', { type: 'lease.request', requestId: 'a1', kind: 'agent', runId: RUN });
+  const { answers, ask, release } = arbiter();
+  ask('p-a', 'a1');
   const [grantA] = answers();
-  expect(grantA).toEqual(['p-a', { type: 'lease.grant', requestId: 'a1', leaseId: expect.any(String) }]);
+  expect(grantA).toEqual(['p-a', { type: 'lease.grant', requestId: 'a1', leaseId: expect.stringMatching(/^agent:/), resourceBudget: expect.any(Object) }]);
 
-  leases.receive('p-b', { type: 'lease.request', requestId: 'b1', kind: 'agent', runId: RUN });
-  leases.receive('p-a', { type: 'lease.request', requestId: 'a2', kind: 'agent', runId: RUN });
+  ask('p-b', 'b1');
+  ask('p-a', 'a2');
   expect(answers()).toEqual([]);
 
-  leases.receive('p-a', { type: 'lease.release', leaseId: leaseOf(grantA) });
-  const [grantB, ...rest] = answers();
-  expect(grantB).toEqual(['p-b', { type: 'lease.grant', requestId: 'b1', leaseId: expect.any(String) }]);
-  expect(rest).toEqual([]);
+  release('p-a', leaseOf(grantA));
+  expect(answers()).toEqual([granted('p-b', 'b1')]);
 
   // each other kind has its own cap: a chat or a test run is granted at once while slice builds fill `agent`
-  leases.receive('p-a', { type: 'lease.request', requestId: 'c1', kind: 'chat', runId: RUN });
-  leases.receive('p-a', { type: 'lease.request', requestId: 't1', kind: 'test', runId: RUN });
-  expect(answers()).toEqual([
-    ['p-a', expect.objectContaining({ type: 'lease.grant', requestId: 'c1', leaseId: expect.stringMatching(/^chat:/) })],
-    ['p-a', expect.objectContaining({ type: 'lease.grant', requestId: 't1' })],
-  ]);
+  ask('p-a', 'c1', 'chat');
+  ask('p-a', 't1', 'test');
+  expect(answers()).toEqual([granted('p-a', 'c1'), granted('p-a', 't1')]);
 });
 
 test('a freed slot goes to the waiting project holding the fewest leases, first come first served between equals', () => {
-  const { leases, answers } = arbiter({ agent: 2 });
-  for (const requestId of ['a1', 'a2', 'a3']) leases.receive('p-a', { type: 'lease.request', requestId, kind: 'agent', runId: RUN });
-  leases.receive('p-b', { type: 'lease.request', requestId: 'b1', kind: 'agent', runId: RUN });
-  leases.receive('p-c', { type: 'lease.request', requestId: 'c1', kind: 'agent', runId: RUN });
+  const { answers, ask, release } = arbiter({ vars: { RELAY_AGENT_CAP: '2' } });
+  for (const requestId of ['a1', 'a2', 'a3']) ask('p-a', requestId);
+  ask('p-b', 'b1');
+  ask('p-c', 'c1');
   const [grantA1, grantA2] = answers();
 
   // p-a still holds one, so p-b (holding none, and before p-c) goes ahead of p-a's earlier a3
-  leases.receive('p-a', { type: 'lease.release', leaseId: leaseOf(grantA1) });
-  expect(answers()).toEqual([['p-b', expect.objectContaining({ type: 'lease.grant', requestId: 'b1' })]]);
+  release('p-a', leaseOf(grantA1));
+  expect(answers()).toEqual([granted('p-b', 'b1')]);
 
-  // p-a and p-c now hold none each: the earlier request wins
-  leases.receive('p-a', { type: 'lease.release', leaseId: leaseOf(grantA2) });
-  expect(answers()).toEqual([['p-a', expect.objectContaining({ type: 'lease.grant', requestId: 'a3' })]]);
+  // p-a and p-c now hold none each, and neither held for any time: the earlier request wins
+  release('p-a', leaseOf(grantA2));
+  expect(answers()).toEqual([granted('p-a', 'a3')]);
+});
+
+test('between projects holding none, the one that held least over the last minutes goes first', () => {
+  const { clock, leases, answers, ask, release } = arbiter();
+  ask('p-a', 'a1');
+  const grantA1 = answers()[0];
+  clock.now += 50_000;
+  leases.receive('p-a', { type: 'lease.renew', requestId: 'r1', leaseId: leaseOf(grantA1), kind: 'agent' });
+  clock.now += 50_000;
+  release('p-a', leaseOf(grantA1));
+  answers();
+
+  ask('p-b', 'b1');
+  const grantB1 = answers()[0];
+  ask('p-a', 'a2');
+  ask('p-c', 'c1');
+  clock.now += 1_000;
+  release('p-b', leaseOf(grantB1));
+  // p-a asked before p-c, but held the slot for 100 s a moment ago: p-c goes first
+  expect(answers()).toEqual([granted('p-c', 'c1')]);
 });
 
 test('a lease that lapsed counts for nothing in the fair order: its project is not held back behind one still holding', () => {
-  const { clock, leases, answers, sweeps } = arbiter({ agent: 2 });
-  leases.receive('p-a', { type: 'lease.request', requestId: 'a1', kind: 'agent', runId: RUN });
-  leases.receive('p-b', { type: 'lease.request', requestId: 'b1', kind: 'agent', runId: RUN });
+  const { clock, leases, answers, ask } = arbiter({ vars: { RELAY_AGENT_CAP: '2' } });
+  ask('p-a', 'a1');
+  ask('p-b', 'b1');
   const [, grantB1] = answers();
-  leases.receive('p-b', { type: 'lease.request', requestId: 'b2', kind: 'agent', runId: RUN });
-  leases.receive('p-a', { type: 'lease.request', requestId: 'a2', kind: 'agent', runId: RUN });
+  ask('p-b', 'b2');
+  ask('p-a', 'a2');
 
   // p-b renews b1; p-a's a1 lapses without a release
   clock.now += 50_000;
   leases.receive('p-b', { type: 'lease.renew', requestId: 'r1', leaseId: leaseOf(grantB1), kind: 'agent' });
   answers();
   clock.now += 10_000;
-  sweeps.shift()!.run();
+  leases.tick();
 
-  expect(answers()).toEqual([['p-a', expect.objectContaining({ type: 'lease.grant', requestId: 'a2' })]]);
+  expect(answers()).toEqual([granted('p-a', 'a2')]);
+});
+
+test('bad actor: project A queueing 10 test runs never starves project B, which gets the next freed test slot', () => {
+  // 20 cores: 2 headroom, 2 disjoint 4-core test slots, a 10-core agent pool
+  const { clock, answers, ask, release } = arbiter({ cores: 20, vars: {} });
+  for (let at = 1; at <= 10; at += 1) ask('p-a', `a${at}`, 'test');
+  const grantsA = answers();
+  expect(grantsA.map(([, answer]) => (answer as Grant).requestId)).toEqual(['a1', 'a2']);
+  expect(grantsA.map(budgetOf).map((budget) => budget?.cpuSet)).toEqual(['16-19', '12-15']);
+
+  clock.now += 1_000;
+  ask('p-b', 'b1', 'test');
+  expect(answers()).toEqual([]);
+
+  // the first test slot to free goes to p-b, ahead of p-a's eight earlier requests, on the same CPUs
+  clock.now += 1_000;
+  release('p-a', leaseOf(grantsA[1]));
+  const [grantB] = answers();
+  expect(grantB).toEqual(granted('p-b', 'b1'));
+  expect(budgetOf(grantB)?.cpuSet).toBe('12-15');
+
+  // p-a's queue then drains in order as slots free
+  release('p-a', leaseOf(grantsA[0]));
+  expect(answers()).toEqual([granted('p-a', 'a3')]);
 });
 
 test('an engine that stopped is dropped from the queue, so the slot goes to the next waiter', () => {
-  const { leases, answers } = arbiter();
-  leases.receive('p-a', { type: 'lease.request', requestId: 'a1', kind: 'agent', runId: RUN });
+  const { leases, answers, ask, release } = arbiter();
+  ask('p-a', 'a1');
   const grantA = answers()[0];
-  leases.receive('p-b', { type: 'lease.request', requestId: 'b1', kind: 'agent', runId: RUN });
-  leases.receive('p-a', { type: 'lease.request', requestId: 'a2', kind: 'agent', runId: RUN });
+  ask('p-b', 'b1');
+  ask('p-a', 'a2');
 
   leases.drop('p-b');
-  leases.receive('p-a', { type: 'lease.release', leaseId: leaseOf(grantA) });
+  release('p-a', leaseOf(grantA));
 
-  expect(answers()).toEqual([['p-a', expect.objectContaining({ type: 'lease.grant', requestId: 'a2' })]]);
+  expect(answers()).toEqual([granted('p-a', 'a2')]);
 });
 
-test('a live lease renews, a lapsed one is refused as expired and its slot goes to the next waiter', () => {
-  const { clock, leases, answers } = arbiter();
-  leases.receive('p-a', { type: 'lease.request', requestId: 'a1', kind: 'agent', runId: RUN });
+test('a live lease renews with a fresh budget, a lapsed one is refused as expired and its slot goes to the next waiter', () => {
+  const { clock, leases, answers, ask } = arbiter();
+  ask('p-a', 'a1');
   const leaseId = leaseOf(answers()[0]);
 
   clock.now += 50_000;
   leases.receive('p-a', { type: 'lease.renew', requestId: 'r1', leaseId, kind: 'agent' });
-  expect(answers()).toEqual([['p-a', { type: 'lease.grant', requestId: 'r1', leaseId }]]);
+  expect(answers()).toEqual([['p-a', { type: 'lease.grant', requestId: 'r1', leaseId, resourceBudget: expect.objectContaining({ pressure: 'normal' }) }]]);
 
-  leases.receive('p-b', { type: 'lease.request', requestId: 'b1', kind: 'agent', runId: RUN });
+  ask('p-b', 'b1');
   expect(answers()).toEqual([]);
 
   clock.now += 60_001;
   leases.receive('p-a', { type: 'lease.renew', requestId: 'r2', leaseId, kind: 'agent' });
-  expect(answers()).toEqual([
-    ['p-a', { type: 'lease.deny', requestId: 'r2', reason: 'expired' }],
-    ['p-b', expect.objectContaining({ type: 'lease.grant', requestId: 'b1' })],
-  ]);
+  expect(answers()).toEqual([['p-a', { type: 'lease.deny', requestId: 'r2', reason: 'expired' }], granted('p-b', 'b1')]);
 });
 
-test('no lease is granted while the host is below its free memory or disk watermark', () => {
-  const { clock, room, leases, answers } = arbiter();
-  room.memory = 0.5 * GB;
-  leases.receive('p-a', { type: 'lease.request', requestId: 'a1', kind: 'agent', runId: RUN });
-  room.memory = 8 * GB;
-  room.disk = 1 * GB;
-  leases.receive('p-a', { type: 'lease.request', requestId: 'a2', kind: 'agent', runId: RUN });
-  room.disk = 100 * GB;
-  // the disk reading is trusted for 3 seconds, then read again
-  clock.now += 2_999;
-  leases.receive('p-a', { type: 'lease.request', requestId: 'a3', kind: 'agent', runId: RUN });
-  clock.now += 1;
-  leases.receive('p-a', { type: 'lease.request', requestId: 'a4', kind: 'agent', runId: RUN });
-  const [denyA1, denyA2, denyA3, grantA4] = answers();
-  expect([denyA1, denyA2, denyA3, grantA4]).toEqual([
-    ['p-a', { type: 'lease.deny', requestId: 'a1', reason: 'memory' }],
-    ['p-a', { type: 'lease.deny', requestId: 'a2', reason: 'disk' }],
-    ['p-a', { type: 'lease.deny', requestId: 'a3', reason: 'disk' }],
-    ['p-a', expect.objectContaining({ type: 'lease.grant', requestId: 'a4' })],
-  ]);
+test('an engine cannot release or renew another project\'s lease, nor change a lease\'s kind by naming another', () => {
+  const { leases, answers, ask, release, store } = arbiter();
+  ask('p-a', 'a1');
+  const leaseId = leaseOf(answers()[0]);
+  ask('p-b', 'b1');
 
-  // a request queued while the host had room is refused, not granted, if the host is full when the slot frees
-  leases.receive('p-b', { type: 'lease.request', requestId: 'b1', kind: 'agent', runId: RUN });
-  room.memory = 0.5 * GB;
-  leases.receive('p-a', { type: 'lease.release', leaseId: leaseOf(grantA4) });
-  expect(answers()).toEqual([['p-b', { type: 'lease.deny', requestId: 'b1', reason: 'memory' }]]);
+  release('p-b', leaseId);
+  expect(answers()).toEqual([]);
+  leases.receive('p-b', { type: 'lease.renew', requestId: 'r1', leaseId, kind: 'agent' });
+  expect(answers()).toEqual([['p-b', { type: 'lease.deny', requestId: 'r1', reason: 'expired' }]]);
+  expect(store.leases.liveByProject('agent')).toEqual(new Map([['p-a', 1]]));
+
+  // a lease id this server never granted is ignored, not thrown on
+  release('p-a', 'agent:forged');
+  release('p-a', 'nonsense');
+  expect(answers()).toEqual([]);
+
+  // its owner's renewal names a kind, but the lease keeps the kind it was granted as
+  leases.receive('p-a', { type: 'lease.renew', requestId: 'r2', leaseId, kind: 'test' });
+  expect(answers()).toEqual([['p-a', expect.objectContaining({ type: 'lease.grant', requestId: 'r2', leaseId })]]);
+  expect(store.leases.liveByProject('test')).toEqual(new Map());
 });
 
-test('a holder that never renews nor releases loses its slot to the waiter at the next sweep', () => {
-  const { clock, leases, answers, sweeps } = arbiter();
-  leases.receive('p-a', { type: 'lease.request', requestId: 'a1', kind: 'agent', runId: RUN });
-  leases.receive('p-b', { type: 'lease.request', requestId: 'b1', kind: 'agent', runId: RUN });
+test('transient CPU pressure holds agent and test waiters instead of refusing them; a chat is exempt', () => {
+  const { pressure, leases, answers, ask } = arbiter({ cores: 64, vars: { RELAY_AGENT_CAP: '8' } });
+  pressure.reading = { ...pressure.reading, level: 'saturated', cpuPercent: 97 };
+  // saturated: agent cap 8 / 4 = 2; test keeps one slot (liveness)
+  for (const requestId of ['a1', 'a2', 'a3']) ask('p-a', requestId);
+  ask('p-a', 't1', 'test');
+  ask('p-b', 't2', 'test');
+  ask('p-b', 'c1', 'chat');
+  const first = answers();
+  expect(first.map(([, answer]) => (answer as Grant).requestId)).toEqual(['a1', 'a2', 't1', 'c1']);
+  expect(first.every(([, answer]) => answer.type === 'lease.grant')).toBe(true);
+  expect(budgetOf(first[0])).toMatchObject({ pressure: 'saturated', nice: 15, ioniceClass: 'idle', hostCpuPercent: 97 });
+
+  // still pressed: a tick refuses nobody and grants nothing
+  leases.tick();
+  expect(answers()).toEqual([]);
+
+  // pressure eases: the next tick grants the held waiters
+  pressure.reading = { ...pressure.reading, level: 'normal', cpuPercent: 20 };
+  leases.tick();
+  expect(answers()).toEqual([granted('p-a', 'a3'), granted('p-b', 't2')]);
+});
+
+test('liveness: with no test lease held and the host above its floors, one test run is granted even while critical', () => {
+  const { pressure, answers, ask } = arbiter({ cores: 64, vars: {} });
+  pressure.reading = { ...pressure.reading, level: 'critical' };
+  ask('p-a', 'a1');
+  ask('p-a', 't1', 'test');
+  ask('p-a', 't2', 'test');
+  expect(answers()).toEqual([granted('p-a', 't1')]);
+});
+
+test('a memory floor holds every waiter, chats included; a disk floor refuses at once and empties the queue', () => {
+  const { pressure, leases, answers, ask, waiting } = arbiter();
+  pressure.hardFloor = 'memory';
+  ask('p-a', 'c1', 'chat');
+  ask('p-a', 't1', 'test');
+  expect(answers()).toEqual([]);
+  expect(waiting).toEqual([true]);
+
+  pressure.hardFloor = null;
+  leases.tick();
+  expect(answers()).toEqual([granted('p-a', 'c1'), granted('p-a', 't1')]);
+  expect(waiting).toEqual([true, false]);
+
+  pressure.hardFloor = 'memory';
+  ask('p-b', 'b1');
+  pressure.hardFloor = 'disk';
+  ask('p-b', 'b2');
+  expect(answers()).toEqual([['p-b', { type: 'lease.deny', requestId: 'b2', reason: 'disk' }]]);
+  leases.tick();
+  expect(answers()).toEqual([['p-b', { type: 'lease.deny', requestId: 'b1', reason: 'disk' }]]);
+});
+
+test('a request that waits past the limit is refused with wait_timeout, counted in its project\'s hour', () => {
+  const { clock, leases, answers, ask } = arbiter({ maxWaitMs: 10_000 });
+  ask('p-a', 'a1');
   answers();
-  expect(sweeps.map((sweep) => sweep.delayMs)).toEqual([60_000]);
+  ask('p-b', 'b1');
+  clock.now += 9_999;
+  leases.tick();
+  expect(answers()).toEqual([]);
+  clock.now += 1;
+  leases.tick();
+  expect(answers()).toEqual([['p-b', { type: 'lease.deny', requestId: 'b1', reason: 'wait_timeout' }]]);
+  expect(leases.status().projects.find((project) => project.projectId === 'p-b')).toEqual({
+    projectId: 'p-b', activeLeases: 0, waitingLeases: 0, heldMs1h: 0, waitMs1h: 10_000, waitTimeouts1h: 1,
+  });
+});
 
-  clock.now += 60_000;
-  sweeps.shift()!.run();
-
-  expect(answers()).toEqual([['p-b', expect.objectContaining({ type: 'lease.grant', requestId: 'b1' })]]);
-  // nobody waits any more, so no further sweep is scheduled
-  expect(sweeps).toEqual([]);
+test('status shows pressure, the partition, each kind\'s load and a bounded last hour per project', () => {
+  const { clock, leases, answers, ask, release } = arbiter({ cores: 4, vars: {} });
+  ask('p-a', 't1', 'test');
+  ask('p-b', 't2', 'test');
+  const [grant] = answers();
+  clock.now += 30_000;
+  expect(leases.status()).toEqual({
+    pressure: 'normal',
+    usableCores: 4,
+    reservedCores: 1,
+    testSlots: 1,
+    leases: [
+      { kind: 'agent', active: 0, waiting: 0, cap: 4 },
+      { kind: 'chat', active: 0, waiting: 0, cap: 4 },
+      { kind: 'test', active: 1, waiting: 1, cap: 1 },
+    ],
+    projects: [
+      { projectId: 'p-a', activeLeases: 1, waitingLeases: 0, heldMs1h: 30_000, waitMs1h: 0, waitTimeouts1h: 0 },
+      { projectId: 'p-b', activeLeases: 0, waitingLeases: 1, heldMs1h: 0, waitMs1h: 0, waitTimeouts1h: 0 },
+    ],
+  });
+  release('p-a', leaseOf(grant));
+  answers();
+  leases.drop('p-b');
+  // an hour on, the window has forgotten both projects
+  clock.now += 61 * 60_000 + 120_000;
+  leases.tick();
+  expect(leases.status().projects).toEqual([]);
 });

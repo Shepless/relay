@@ -1,0 +1,258 @@
+import type { RpcOutput } from '@relay-v3/contract';
+import { readFileSync, statfsSync } from 'node:fs';
+import { availableParallelism, cpus, freemem, loadavg, totalmem } from 'node:os';
+
+/** How hard the host is pressed, mildest first. */
+export type PressureLevel = NonNullable<RpcOutput<'global.server.status'>['governor']>['pressure'];
+const LEVELS = ['normal', 'elevated', 'saturated', 'critical'] as const satisfies readonly PressureLevel[];
+
+/** What the host measures now. `memFraction` is available memory over total; `loadPerCore` is load1m over usable cores. */
+export interface PressureReading {
+  readonly level: PressureLevel;
+  readonly cpuPercent: number;
+  readonly load1m: number;
+  readonly loadPerCore: number;
+  readonly memAvailableBytes: number;
+  readonly memTotalBytes: number;
+  readonly diskFreeBytes: number;
+}
+
+/** A hard floor the host is below: no disk is persistent (a request is refused), no memory holds every grant. */
+export type HardFloor = 'disk' | 'memory';
+
+/** What the governor asks of the host's pressure: the latest reading, and whether a hard floor is crossed now. */
+export interface HostPressure {
+  current(): PressureReading;
+  floor(): HardFloor | null;
+}
+
+/** The raw readings, so a test drives them by hand. CPU times are summed over the usable cores since boot. */
+export interface HostReadings {
+  cpuTimes(): { readonly idleMs: number; readonly totalMs: number };
+  load1m(): number;
+  memory(): { readonly availableBytes: number; readonly totalBytes: number };
+  diskFreeBytes(): number;
+}
+
+interface MonitorOptions {
+  readonly readings: HostReadings;
+  /** The CPUs this process may run on (`Cpus_allowed_list`). */
+  readonly cpus: readonly number[];
+  readonly minFreeMemoryBytes: number;
+  readonly minFreeDiskBytes: number;
+  readonly now: () => number;
+  /** Runs `run` every `ms` without keeping the process alive; answers the function that stops it. */
+  readonly every?: (ms: number, run: () => void) => () => void;
+  readonly sampleMs?: number;
+}
+
+const SAMPLE_MS = 2_000;
+/** How much each 2 s CPU sample moves the average: about the last 10 s weigh most. */
+const EWMA_ALPHA = 0.3;
+/** How long a free-disk reading (a `statfs` call) is trusted: requests come in bursts, the disk fills slowly. */
+const DISK_TTL_MS = 5_000;
+
+/**
+ * Each level's thresholds: `enter` moves the host up to it, and it stays there until `stay` no longer holds, so a
+ * reading hovering at one threshold does not flap the governor between levels.
+ */
+interface Band {
+  readonly cpu: number;
+  readonly loadPerCore: number;
+  readonly memFraction: number;
+}
+const BANDS: Readonly<Record<'elevated' | 'saturated', { readonly enter: Band; readonly stay: Band }>> = {
+  elevated: { enter: { cpu: 70, loadPerCore: 1, memFraction: 0.2 }, stay: { cpu: 60, loadPerCore: 0.85, memFraction: 0.25 } },
+  saturated: { enter: { cpu: 90, loadPerCore: 1.5, memFraction: 0.1 }, stay: { cpu: 80, loadPerCore: 1.25, memFraction: 0.15 } },
+};
+/** Critical clears only once memory and disk are this far back above their floors. */
+const CRITICAL_STAY = { memory: 1.5, disk: 1.2 } as const;
+
+const pressed = (reading: Omit<PressureReading, 'level'>, band: Band): boolean =>
+  reading.cpuPercent >= band.cpu ||
+  reading.loadPerCore >= band.loadPerCore ||
+  reading.memAvailableBytes <= band.memFraction * reading.memTotalBytes;
+
+/**
+ * The host's live pressure: a 2 s EWMA of CPU busy percent over the usable cores, the 1-minute load per usable core,
+ * `MemAvailable` and free disk (cached for 5 s), folded through hysteresis into one of `normal`, `elevated`,
+ * `saturated` and `critical` (a hard memory or disk floor). Its timer runs only while something needs it (an engine
+ * running, a request waiting) and never keeps the process alive; read while idle, it samples on demand.
+ */
+export class HostPressureMonitor implements HostPressure {
+  private readonly sampleMs: number;
+  private readonly demand = new Set<string>();
+  private readonly listeners: (() => void)[] = [];
+  private stopTimer: (() => void) | null = null;
+  private last: { readonly at: number; readonly idleMs: number; readonly totalMs: number } | null = null;
+  private cpuEwma: number | null = null;
+  private level: PressureLevel = 'normal';
+  private reading: PressureReading | null = null;
+  private disk = { readAt: -Infinity, freeBytes: 0 };
+
+  constructor(private readonly options: MonitorOptions) {
+    this.sampleMs = options.sampleMs ?? SAMPLE_MS;
+  }
+
+  /** Runs `listener` after every timed sample: the arbiter re-weighs its waiters on each. */
+  onSample(listener: () => void): void {
+    this.listeners.push(listener);
+  }
+
+  /** Says whether `source` (engines running, requests waiting) needs the monitor; its timer runs while any does. */
+  setDemand(source: string, needed: boolean): void {
+    if (needed) this.demand.add(source);
+    else this.demand.delete(source);
+    if (this.demand.size > 0 && this.stopTimer === null) {
+      this.stopTimer = (this.options.every ?? unrefInterval)(this.sampleMs, () => this.tick());
+    } else if (this.demand.size === 0 && this.stopTimer !== null) {
+      this.stopTimer();
+      this.stopTimer = null;
+    }
+  }
+
+  get running(): boolean {
+    return this.stopTimer !== null;
+  }
+
+  current(): PressureReading {
+    if (this.reading === null || this.options.now() - (this.last?.at ?? -Infinity) >= this.sampleMs) this.sample();
+    return this.reading!;
+  }
+
+  floor(): HardFloor | null {
+    const { minFreeDiskBytes, minFreeMemoryBytes } = this.options;
+    if (this.freeDiskBytes() < minFreeDiskBytes) return 'disk';
+    if (this.options.readings.memory().availableBytes < minFreeMemoryBytes) return 'memory';
+    return null;
+  }
+
+  private tick(): void {
+    this.sample();
+    for (const listener of this.listeners) listener();
+  }
+
+  private sample(): void {
+    const { readings, cpus: usable, now } = this.options;
+    const times = readings.cpuTimes();
+    const at = now();
+    const instant = this.last === null ? null : busyPercent(times.idleMs - this.last.idleMs, times.totalMs - this.last.totalMs);
+    this.last = { at, ...times };
+    if (instant !== null) this.cpuEwma = this.cpuEwma === null ? instant : EWMA_ALPHA * instant + (1 - EWMA_ALPHA) * this.cpuEwma;
+    const memory = readings.memory();
+    const load1m = Math.max(0, readings.load1m());
+    const measured = {
+      cpuPercent: Math.round((this.cpuEwma ?? 0) * 10) / 10,
+      load1m,
+      loadPerCore: load1m / Math.max(1, usable.length),
+      memAvailableBytes: memory.availableBytes,
+      memTotalBytes: memory.totalBytes,
+      diskFreeBytes: this.freeDiskBytes(),
+    };
+    this.level = nextLevel(this.level, this.targetLevel(measured), (level) => this.stays(level, measured));
+    this.reading = { ...measured, level: this.level };
+  }
+
+  /** The highest level whose `enter` thresholds the reading crosses. */
+  private targetLevel(reading: Omit<PressureReading, 'level'>): PressureLevel {
+    const { minFreeMemoryBytes, minFreeDiskBytes } = this.options;
+    if (reading.memAvailableBytes < minFreeMemoryBytes || reading.diskFreeBytes < minFreeDiskBytes) return 'critical';
+    if (pressed(reading, BANDS.saturated.enter)) return 'saturated';
+    if (pressed(reading, BANDS.elevated.enter)) return 'elevated';
+    return 'normal';
+  }
+
+  /** Whether the host, at `level`, is still pressed enough to stay there. */
+  private stays(level: PressureLevel, reading: Omit<PressureReading, 'level'>): boolean {
+    const { minFreeMemoryBytes, minFreeDiskBytes } = this.options;
+    if (level === 'critical') {
+      return reading.memAvailableBytes < minFreeMemoryBytes * CRITICAL_STAY.memory || reading.diskFreeBytes < minFreeDiskBytes * CRITICAL_STAY.disk;
+    }
+    return level === 'normal' || pressed(reading, BANDS[level].stay);
+  }
+
+  private freeDiskBytes(): number {
+    const now = this.options.now();
+    if (now - this.disk.readAt >= DISK_TTL_MS) this.disk = { readAt: now, freeBytes: this.options.readings.diskFreeBytes() };
+    return this.disk.freeBytes;
+  }
+}
+
+/** Up at once to a higher target; down one level at a time, only while the current level's `stay` no longer holds. */
+function nextLevel(current: PressureLevel, target: PressureLevel, stays: (level: PressureLevel) => boolean): PressureLevel {
+  let at = LEVELS.indexOf(current);
+  const to = LEVELS.indexOf(target);
+  if (to >= at) return target;
+  while (at > to && !stays(LEVELS[at]!)) at -= 1;
+  return LEVELS[at]!;
+}
+
+function busyPercent(idleMs: number, totalMs: number): number | null {
+  // asked again within the same OS tick, the cores have not moved: the last average still stands
+  if (totalMs <= 0) return null;
+  return Math.min(100, Math.max(0, (1 - idleMs / totalMs) * 100));
+}
+
+function unrefInterval(ms: number, run: () => void): () => void {
+  const timer = setInterval(run, ms);
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
+/** `0-3,6,8-9` as the CPU numbers it lists; anything unreadable is skipped. */
+export function parseCpuList(list: string): number[] {
+  const found = new Set<number>();
+  for (const part of list.trim().split(',')) {
+    const match = /^(\d+)(?:-(\d+))?$/.exec(part.trim());
+    if (!match) continue;
+    const from = Number(match[1]);
+    const to = match[2] === undefined ? from : Number(match[2]);
+    for (let cpu = from; cpu <= to && cpu - from < 4096; cpu += 1) found.add(cpu);
+  }
+  return [...found].sort((a, b) => a - b);
+}
+
+/** The CPUs this process may run on, from `/proc/self/status`; off Linux, every core Node sees. */
+export function usableCpus(status = readOrEmpty('/proc/self/status')): number[] {
+  const line = /^Cpus_allowed_list:\s*(.+)$/m.exec(status);
+  const listed = line ? parseCpuList(line[1]!) : [];
+  return listed.length > 0 ? listed : Array.from({ length: availableParallelism() }, (_, at) => at);
+}
+
+/** `MemAvailable` from `/proc/meminfo` in bytes, or null off Linux (or on a kernel without it). */
+export function memAvailableOf(meminfo: string): number | null {
+  const line = /^MemAvailable:\s*(\d+)\s*kB$/m.exec(meminfo);
+  return line ? Number(line[1]) * 1024 : null;
+}
+
+/** This host's readings: CPU times over the `usable` cores, `MemAvailable` (else `os.freemem()`), and `home`'s free disk. */
+export function nodeHostReadings(home: string, usable: readonly number[]): HostReadings {
+  return {
+    cpuTimes: () => {
+      const all = cpus();
+      let idleMs = 0;
+      let totalMs = 0;
+      for (const at of usable) {
+        const times = all[at]?.times;
+        if (!times) continue;
+        idleMs += times.idle;
+        totalMs += times.user + times.nice + times.sys + times.idle + times.irq;
+      }
+      return { idleMs, totalMs };
+    },
+    load1m: () => loadavg()[0] ?? 0,
+    memory: () => ({ availableBytes: memAvailableOf(readOrEmpty('/proc/meminfo')) ?? freemem(), totalBytes: totalmem() }),
+    diskFreeBytes: () => {
+      const disk = statfsSync(home);
+      return disk.bavail * disk.bsize;
+    },
+  };
+}
+
+function readOrEmpty(path: string): string {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return '';
+  }
+}

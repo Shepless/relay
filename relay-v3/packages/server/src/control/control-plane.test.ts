@@ -11,7 +11,7 @@ import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, ty
 import { Multiplexer } from '../ws/multiplexer';
 import { systemViews, viewOfTable } from '../ws/system-views';
 import { engineArgs } from './engines';
-import { controlStore, fakeEngines, fakeTools, probeAnswer } from './fixture';
+import { controlStore, fakeEngines, fakeTools, probeAnswer, testGovernor } from './fixture';
 import { answerHostCall, serverHandlers, type HostRoutes } from './rpcs';
 import { ProjectBackups, UpdaterClient } from './server-ops';
 
@@ -285,8 +285,7 @@ function host() {
     return child as unknown as EngineChild;
   };
   const leases = new LeaseArbiter(store, {
-    caps: { agent: 1, chat: 1, test: 1 }, ttlMs: 60_000, room: { freeMemoryBytes: () => 1e12, freeDiskBytes: () => 1e12 },
-    minFreeMemoryBytes: 0, minFreeDiskBytes: 0, send: () => undefined, schedule: () => undefined, now: () => 0,
+    governor: testGovernor().governor, ttlMs: 60_000, send: () => undefined, now: () => 0,
   });
   const supervisor = new EngineSupervisor({ store, leases, spawn, route: () => undefined, catalog: () => [] });
   const updater = { status: vi.fn(async () => null), backup: vi.fn(async () => undefined), dockerPrune: vi.fn(async () => undefined), apply: vi.fn(async () => undefined) };
@@ -297,7 +296,7 @@ function host() {
     store, engines: supervisor, updater, backups: new ProjectBackups({ home, now: () => Date.UTC(2026, 11, 7) }), home,
     version: '3.0.0', uptimeMs: () => 42, restart, cpu: () => cpu,
     memory: () => ({ totalBytes: 16e9, freeBytes: 4e9, rssBytes: 2e8 }), disk: () => ({ freeBytes: 7, totalBytes: 10 }),
-    mediaTools,
+    mediaTools, governor: () => leases.status(),
   });
   const dataDir = join(home, 'projects', 'p-a');
   mkdirSync(dataDir, { recursive: true });
@@ -382,6 +381,12 @@ test('server status answers without the sidecar, and each maintenance action rea
     disk: { freeBytes: 7, totalBytes: 10, usedBytes: 3 },
     engines: { active: 0, total: h.store.projects.list().length },
     mediaTools: { ffmpeg: true, ffprobe: true, transcriber: 'whisper-cli' },
+    // the governor's state comes from the server's memory alone, never a project's database
+    governor: {
+      pressure: 'normal', usableCores: 1, reservedCores: 0, testSlots: 1,
+      leases: [{ kind: 'agent', active: 0, waiting: 0, cap: 1 }, { kind: 'chat', active: 0, waiting: 0, cap: 1 }, { kind: 'test', active: 0, waiting: 0, cap: 1 }],
+      projects: [],
+    },
   });
   // the next ask measures only what the cores did since the last one: 90 of 100 ms busy
   Object.assign(h.cpu, { idleMs: 310, totalMs: 500 });

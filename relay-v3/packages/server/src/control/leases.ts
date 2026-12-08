@@ -1,61 +1,63 @@
 import type { EngineToServer, ServerToEngine } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
+import { ProjectWindow, type GovernorStatus, type LeaseKind, type ResourceGovernor } from './governor';
 
 type LeaseMessage = Extract<EngineToServer, { type: 'lease.request' | 'lease.renew' | 'lease.release' }>;
-type LeaseKind = Extract<LeaseMessage, { type: 'lease.request' }>['kind'];
 type Answer = Extract<ServerToEngine, { type: 'lease.grant' | 'lease.deny' }>;
 
-/** How much memory and disk the host has free now, in bytes. */
-interface HostRoom {
-  freeMemoryBytes(): number;
-  freeDiskBytes(): number;
-}
-
 interface ArbiterOptions {
-  /** How many leases of each kind may be live across the host at once. */
-  readonly caps: Readonly<Record<LeaseKind, number>>;
+  readonly governor: ResourceGovernor;
   /** How long a lease lives unless renewed. */
   readonly ttlMs: number;
-  readonly room: HostRoom;
-  /** Below either, no new lease is granted: the host is too full to start more work. */
-  readonly minFreeMemoryBytes: number;
-  readonly minFreeDiskBytes: number;
+  /** How long a request may wait for a slot before it is refused with `wait_timeout`. */
+  readonly maxWaitMs?: number;
   /** Answers an engine. */
   readonly send: (projectId: string, answer: Answer) => void;
-  /** Runs `run` once, `delayMs` from now: the sweep that frees slots whose holder stopped renewing. */
-  readonly schedule: (delayMs: number, run: () => void) => void;
-  /** The clock the free-disk reading is cached by. */
+  /** Told whenever whether anyone waits changes: the pressure monitor samples (and calls `tick`) while anyone does. */
+  readonly waiting?: (anyone: boolean) => void;
   readonly now: () => number;
 }
 
 const KINDS = ['agent', 'chat', 'test'] as const satisfies readonly LeaseKind[];
-/** How long a free-disk reading (a `statfs` call) is trusted: requests come in bursts, the disk fills slowly. */
-const DISK_READING_MS = 3_000;
+const DEFAULT_MAX_WAIT_MS = 30 * 60_000;
+/** The time constant hold time decays by in the fair order: what a project held five minutes ago weighs about a third. */
+const HOLD_DECAY_MS = 5 * 60_000;
 
 interface Waiter {
   readonly projectId: string;
   readonly requestId: string;
   readonly leaseId: string;
+  readonly since: number;
 }
 
-/** A lease id carries its kind, so a release (which names only the id) finds its scope without a lookup. */
-const leaseIdFor = (kind: LeaseKind): string => `${kind}:${randomUUID()}`;
+/** A lease this server granted: whose it is, its kind and test slot, and when it lapses unless renewed. */
+interface Held {
+  readonly projectId: string;
+  readonly kind: LeaseKind;
+  readonly slot: number | undefined;
+  readonly grantedAt: number;
+  expiresAt: number;
+}
 
 /**
- * The host-wide arbiter of `concurrency_leases`: engines ask for a slot per dispatch (`agent`), interactive chat turn
- * (`chat`, its own cap, so slice builds filling `agent` never hold up a chat) or test run (`test`). A request past
- * the cap waits its turn and is granted the moment a slot frees, to the waiting project holding the fewest slots of
- * that kind, first come first served between equals, so one busy project cannot starve another: on a
- * release, a refused renewal, or (for a holder that died without releasing) the sweep that runs every `ttlMs` while
- * anyone waits. Nothing is granted while the host is below a watermark: a request then is refused, and so is
- * everyone waiting when a slot frees. The leases themselves live in `global.db`, so a server restart keeps every
- * grant; only the queue of open requests is in memory, and an engine whose request was lost asks again.
+ * The host-wide arbiter of `concurrency_leases`, run by the `ResourceGovernor`: engines ask for a slot per dispatch
+ * (`agent`), interactive chat turn (`chat`) or test run (`test`). A request past the kind's cap at the host's present
+ * pressure waits, and is granted, with a `resourceBudget`, once pressure eases or a slot frees: to the waiting project
+ * holding the fewest leases of that kind, then the one that held least over the last few minutes, then first come, so
+ * one busy project cannot starve another. Transient CPU or memory pressure only holds the queue; a request is refused
+ * at once only when the disk is past its hard floor, and a waiter only when it has waited past `maxWaitMs`.
+ *
+ * Every grant is remembered here with its project, so an engine can renew or release only its own leases, never
+ * another project's; the leases themselves live in `global.db`, which the server alone opens.
  */
 export class LeaseArbiter {
-  private waiting: Record<LeaseKind, Waiter[]> = { agent: [], chat: [], test: [] };
-  private sweeping = false;
-  private disk = { readAt: -Infinity, freeBytes: 0 };
+  private waiters: Record<LeaseKind, Waiter[]> = { agent: [], chat: [], test: [] };
+  private readonly held = new Map<string, Held>();
+  /** Per project and kind, the decayed hold time of leases that ended (`score` as of `at`). */
+  private readonly decayed = new Map<string, { score: number; at: number }>();
+  private readonly window = new ProjectWindow();
+  private anyoneWaited = false;
 
   constructor(
     private readonly store: GlobalStore,
@@ -64,107 +66,195 @@ export class LeaseArbiter {
 
   receive(projectId: string, message: LeaseMessage): void {
     if (message.type === 'lease.request') return this.request(projectId, message.requestId, message.kind);
-    if (message.type === 'lease.renew') return this.renew(projectId, message.requestId, message.leaseId, message.kind);
-    const kind = kindOf(message.leaseId);
-    this.store.leases.release(kind, message.leaseId);
-    this.grantWaiting(kind);
+    if (message.type === 'lease.renew') return this.renew(projectId, message.requestId, message.leaseId);
+    const lease = this.held.get(message.leaseId);
+    // a lease this server never granted to this project is not this engine's to give back
+    if (!lease || lease.projectId !== projectId) return;
+    this.store.leases.release(lease.kind, message.leaseId);
+    this.end(message.leaseId, lease, this.options.now());
+    this.grantWaiting(lease.kind);
   }
 
   /** Forgets an engine that stopped: its open requests leave the queues, so no slot is granted to it, and those behind it move up. */
   drop(projectId: string): void {
+    const now = this.options.now();
     for (const kind of KINDS) {
-      this.waiting[kind] = this.waiting[kind].filter((waiter) => waiter.projectId !== projectId);
+      this.waiters[kind] = this.waiters[kind].filter((waiter) => {
+        if (waiter.projectId !== projectId) return true;
+        this.window.add(projectId, 'waitMs', now - waiter.since, now);
+        return false;
+      });
       this.grantWaiting(kind);
     }
+    this.noteWaiting();
+  }
+
+  /** Re-weighs every queue: lapsed leases free their slots, eased pressure grants, and overdue waiters are refused. */
+  tick(): void {
+    const now = this.options.now();
+    const maxWaitMs = this.options.maxWaitMs ?? DEFAULT_MAX_WAIT_MS;
+    for (const kind of KINDS) {
+      this.waiters[kind] = this.waiters[kind].filter((waiter) => {
+        if (now - waiter.since < maxWaitMs) return true;
+        this.window.add(waiter.projectId, 'waitMs', now - waiter.since, now);
+        this.window.add(waiter.projectId, 'timeouts', 1, now);
+        this.options.send(waiter.projectId, { type: 'lease.deny', requestId: waiter.requestId, reason: 'wait_timeout' });
+        return false;
+      });
+      this.grantWaiting(kind);
+    }
+    for (const [key, past] of this.decayed) if (decay(past, now) < 1) this.decayed.delete(key);
+  }
+
+  /** The governor's state for `global.server.status`: pressure, partition, each kind's load and the last hour by project. */
+  status(): GovernorStatus {
+    const now = this.options.now();
+    this.expire(now);
+    const { governor } = this.options;
+    const { partition } = governor;
+    const live = new Map<string, { activeLeases: number; waitingLeases: number; openMs: number }>();
+    const entry = (projectId: string) => live.get(projectId) ?? live.set(projectId, { activeLeases: 0, waitingLeases: 0, openMs: 0 }).get(projectId)!;
+    for (const lease of this.held.values()) {
+      const each = entry(lease.projectId);
+      each.activeLeases += 1;
+      each.openMs += now - lease.grantedAt;
+    }
+    for (const kind of KINDS) for (const waiter of this.waiters[kind]) entry(waiter.projectId).waitingLeases += 1;
+    const projects = new Set([...this.window.projects(now), ...live.keys()]);
+    return {
+      pressure: governor.level,
+      usableCores: partition.usable.length,
+      reservedCores: partition.reserved.length,
+      testSlots: partition.testSlots.length,
+      leases: KINDS.map((kind) => ({
+        kind,
+        active: [...this.held.values()].filter((lease) => lease.kind === kind).length,
+        waiting: this.waiters[kind].length,
+        cap: governor.capFor(kind),
+      })),
+      projects: [...projects].sort().map((projectId) => {
+        const { activeLeases, waitingLeases, openMs } = live.get(projectId) ?? { activeLeases: 0, waitingLeases: 0, openMs: 0 };
+        const totals = this.window.totals(projectId, now);
+        return { projectId, activeLeases, waitingLeases, ...totals, heldMs1h: Math.min(60 * 60_000, totals.heldMs1h + openMs) };
+      }),
+    };
   }
 
   private request(projectId: string, requestId: string, kind: LeaseKind): void {
-    const full = this.hostFull();
-    if (full) return this.options.send(projectId, { type: 'lease.deny', requestId, reason: full });
-    this.waiting[kind].push({ projectId, requestId, leaseId: leaseIdFor(kind) });
+    // a disk past its floor does not ease on its own: the request is refused, not queued
+    if (this.options.governor.floor() === 'disk') return this.options.send(projectId, { type: 'lease.deny', requestId, reason: 'disk' });
+    this.waiters[kind].push({ projectId, requestId, leaseId: `${kind}:${randomUUID()}`, since: this.options.now() });
     this.grantWaiting(kind);
-    this.sweepWhileWaiting();
   }
 
-  private renew(projectId: string, requestId: string, leaseId: string, kind: LeaseKind): void {
-    if (this.store.leases.renew(kind, leaseId, this.options.ttlMs)) {
-      return this.options.send(projectId, { type: 'lease.grant', requestId, leaseId });
+  private renew(projectId: string, requestId: string, leaseId: string): void {
+    const lease = this.held.get(leaseId);
+    const now = this.options.now();
+    if (lease && lease.projectId === projectId && this.store.leases.renew(lease.kind, leaseId, this.options.ttlMs)) {
+      lease.expiresAt = now + this.options.ttlMs;
+      return this.options.send(projectId, { type: 'lease.grant', requestId, leaseId, resourceBudget: this.options.governor.budget(lease.kind, lease.slot) });
     }
     this.options.send(projectId, { type: 'lease.deny', requestId, reason: 'expired' });
     // the lapsed lease's slot is free for whoever waits
-    this.grantWaiting(kind);
+    if (lease && lease.projectId === projectId) {
+      this.end(leaseId, lease, now);
+      this.grantWaiting(lease.kind);
+    }
   }
 
   /**
-   * Grants waiting requests while slots are free, fairest first (see `nextFair`); once one does not fit, everyone
-   * waits. While the host is below a watermark every waiter is refused instead: it asks again later.
+   * Grants waiting requests while the kind's cap at the present pressure has room, fairest first (see `nextFair`).
+   * A disk past its floor refuses everyone waiting; any other pressure, a memory floor included, only holds them.
    */
   private grantWaiting(kind: LeaseKind): void {
-    const queue = this.waiting[kind];
+    this.grantQueue(kind);
+    this.noteWaiting();
+  }
+
+  private grantQueue(kind: LeaseKind): void {
+    const queue = this.waiters[kind];
     if (queue.length === 0) return;
-    const full = this.hostFull();
-    if (full) {
-      for (const { projectId, requestId } of queue.splice(0)) this.options.send(projectId, { type: 'lease.deny', requestId, reason: full });
+    const { governor } = this.options;
+    if (governor.floor() === 'disk') {
+      for (const { projectId, requestId } of queue.splice(0)) this.options.send(projectId, { type: 'lease.deny', requestId, reason: 'disk' });
       return;
     }
-    // live leases per project, read once from `global.db` (so a lapsed lease counts for nothing) and kept up to date below
-    const holding = queue.length > 1 ? this.store.leases.liveByProject(kind) : new Map<string, number>();
+    const now = this.options.now();
+    this.expire(now);
+    const capacity = governor.capFor(kind);
     while (queue.length > 0) {
-      const at = nextFair(queue, holding);
+      const at = this.nextFair(queue, kind, now);
       const next = queue[at]!;
-      const granted = this.store.leases.acquire({
-        scope: kind,
-        holder: next.leaseId,
-        projectId: next.projectId,
-        capacity: this.options.caps[kind],
-        ttlMs: this.options.ttlMs,
-      });
+      const slot = kind === 'test' ? this.freeSlot() : undefined;
+      if (kind === 'test' && slot === undefined) return;
+      const granted = this.store.leases.acquire({ scope: kind, holder: next.leaseId, projectId: next.projectId, capacity, ttlMs: this.options.ttlMs });
       if (!granted) return;
       queue.splice(at, 1);
-      holding.set(next.projectId, (holding.get(next.projectId) ?? 0) + 1);
-      this.options.send(next.projectId, { type: 'lease.grant', requestId: next.requestId, leaseId: next.leaseId });
+      this.held.set(next.leaseId, { projectId: next.projectId, kind, slot, grantedAt: now, expiresAt: now + this.options.ttlMs });
+      this.window.add(next.projectId, 'waitMs', now - next.since, now);
+      this.options.send(next.projectId, { type: 'lease.grant', requestId: next.requestId, leaseId: next.leaseId, resourceBudget: governor.budget(kind, slot) });
     }
   }
 
-  /** One pending sweep at most: a lapsed lease's slot goes to its waiter within `ttlMs` with no lease traffic at all. */
-  private sweepWhileWaiting(): void {
-    if (this.sweeping || KINDS.every((kind) => this.waiting[kind].length === 0)) return;
-    this.sweeping = true;
-    this.options.schedule(this.options.ttlMs, () => {
-      this.sweeping = false;
-      for (const kind of KINDS) this.grantWaiting(kind);
-      this.sweepWhileWaiting();
+  /** The lowest test slot no live test lease holds. */
+  private freeSlot(): number | undefined {
+    const taken = new Set([...this.held.values()].filter((lease) => lease.kind === 'test').map((lease) => lease.slot));
+    const free = this.options.governor.partition.testSlots.findIndex((_, slot) => !taken.has(slot));
+    return free >= 0 ? free : undefined;
+  }
+
+  /**
+   * The index of the waiter in a non-empty `queue` to grant next: its project holds the fewest live leases of `kind`,
+   * then held the least (decayed) over the last few minutes, then asked first.
+   */
+  private nextFair(queue: readonly Waiter[], kind: LeaseKind, now: number): number {
+    const weigh = new Map<string, readonly [number, number]>();
+    const weight = (projectId: string) => weigh.get(projectId) ?? weigh.set(projectId, this.weightOf(projectId, kind, now)).get(projectId)!;
+    let best = 0;
+    queue.forEach((waiter, at) => {
+      const [count, score] = weight(waiter.projectId);
+      const [bestCount, bestScore] = weight(queue[best]!.projectId);
+      if (count < bestCount || (count === bestCount && score < bestScore)) best = at;
     });
+    return best;
   }
 
-  private hostFull(): 'memory' | 'disk' | null {
-    const { room, minFreeMemoryBytes, minFreeDiskBytes } = this.options;
-    if (room.freeMemoryBytes() < minFreeMemoryBytes) return 'memory';
-    if (this.freeDiskBytes() < minFreeDiskBytes) return 'disk';
-    return null;
+  /** How many live leases of `kind` `projectId` holds, and its decayed hold time (ended leases plus open ones). */
+  private weightOf(projectId: string, kind: LeaseKind, now: number): readonly [number, number] {
+    let count = 0;
+    let open = 0;
+    for (const lease of this.held.values()) {
+      if (lease.projectId !== projectId || lease.kind !== kind) continue;
+      count += 1;
+      open += now - lease.grantedAt;
+    }
+    const past = this.decayed.get(`${projectId}\u0000${kind}`);
+    return [count, open + (past ? decay(past, now) : 0)];
   }
 
-  private freeDiskBytes(): number {
+  /** Frees every lease past its time: a holder that died without releasing gives its slot back. */
+  private expire(now: number): void {
+    for (const [leaseId, lease] of this.held) if (lease.expiresAt <= now) this.end(leaseId, lease, Math.min(now, lease.expiresAt));
+  }
+
+  /** Forgets a lease that ended at `at`, counting its hold time toward its project's decayed score and hour. */
+  private end(leaseId: string, lease: Held, at: number): void {
+    if (!this.held.delete(leaseId)) return;
+    const heldMs = Math.max(0, at - lease.grantedAt);
+    const key = `${lease.projectId}\u0000${lease.kind}`;
+    const past = this.decayed.get(key);
     const now = this.options.now();
-    if (now - this.disk.readAt >= DISK_READING_MS) this.disk = { readAt: now, freeBytes: this.options.room.freeDiskBytes() };
-    return this.disk.freeBytes;
+    this.decayed.set(key, { score: heldMs + (past ? decay(past, now) : 0), at: now });
+    this.window.add(lease.projectId, 'heldMs', heldMs, at);
+  }
+
+  private noteWaiting(): void {
+    const anyone = KINDS.some((kind) => this.waiters[kind].length > 0);
+    if (anyone === this.anyoneWaited) return;
+    this.anyoneWaited = anyone;
+    this.options.waiting?.(anyone);
   }
 }
 
-/** The index of the earliest waiter in a non-empty `queue` whose project holds the fewest leases in `holding`. */
-function nextFair(queue: readonly Waiter[], holding: ReadonlyMap<string, number>): number {
-  let best = 0;
-  let fewest = Infinity;
-  queue.forEach((waiter, at) => {
-    const count = holding.get(waiter.projectId) ?? 0;
-    if (count < fewest) [best, fewest] = [at, count];
-  });
-  return best;
-}
-
-function kindOf(leaseId: string): LeaseKind {
-  const kind = leaseId.slice(0, leaseId.indexOf(':'));
-  const known = KINDS.find((each) => each === kind);
-  if (known) return known;
-  throw new Error(`Lease ${leaseId} was not granted by this server`);
-}
+/** A decayed hold score as it stands at `now`. */
+const decay = (past: { readonly score: number; readonly at: number }, now: number): number => past.score * Math.exp(-(now - past.at) / HOLD_DECAY_MS);

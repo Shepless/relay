@@ -1,7 +1,7 @@
 import { serverToEngine, type EngineToServer, type RunId, type ServerToEngine } from '@relay-v3/contract';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { controlStore, fakeTools } from '../control/fixture';
+import { controlStore, fakeTools, testGovernor } from '../control/fixture';
 import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild } from '../index';
 
 const IDLE_MS = 60_000;
@@ -26,13 +26,9 @@ function host(checkInFull = true) {
     return engine.child;
   });
   const leases = new LeaseArbiter(store, {
-    caps: { agent: 1, chat: 1, test: 1 },
+    governor: testGovernor().governor,
     ttlMs: 60_000,
-    room: { freeMemoryBytes: () => 1e12, freeDiskBytes: () => 1e12 },
-    minFreeMemoryBytes: 0,
-    minFreeDiskBytes: 0,
     send: (projectId, answer) => supervisor.send(projectId, answer),
-    schedule: () => undefined,
     now: () => clock.now,
   });
   const route = vi.fn();

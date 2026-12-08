@@ -3,6 +3,8 @@ import { EMPTY_CAPABILITIES, type ServerToEngine } from '@relay-v3/contract';
 import { openGlobalStore, type GlobalStore } from '@relay-v3/storage';
 import { vi, type Mock } from 'vitest';
 import type { ActiveEngines, ProviderTools } from '../index';
+import { ResourceGovernor } from './governor';
+import type { HardFloor, HostPressure, PressureReading } from './pressure';
 import type { AcpProbe } from '../providers/types';
 
 /** A store whose clock reads `clock.now`, holding projects `p-a` and `p-b`. */
@@ -41,4 +43,23 @@ export function fakeTools(overrides: Partial<ProviderTools> = {}): ProviderTools
     homeDir: '/nonexistent',
     ...overrides,
   } as ProviderTools & { probe: Mock<ProviderTools['probe']>; run: Mock<ProviderTools['run']> };
+}
+
+/** A host pressure set by hand: `reading` (level included) and `floor` are whatever the test makes them. */
+function fixedPressure(): HostPressure & { reading: PressureReading; hardFloor: HardFloor | null } {
+  const GB = 1024 ** 3;
+  const pressure = {
+    reading: { level: 'normal', cpuPercent: 10, load1m: 0.5, loadPerCore: 0.1, memAvailableBytes: 8 * GB, memTotalBytes: 16 * GB, diskFreeBytes: 100 * GB } as PressureReading,
+    hardFloor: null as HardFloor | null,
+    current: () => pressure.reading,
+    floor: () => pressure.hardFloor,
+  };
+  return pressure;
+}
+
+/** A governor over `cores` CPUs with one lease of each kind unless `vars` says otherwise, at a hand-set pressure. */
+export function testGovernor(cores = 1, vars: Record<string, string> = { RELAY_AGENT_CAP: '1', RELAY_CHAT_CAP: '1' }) {
+  const pressure = fixedPressure();
+  const governor = new ResourceGovernor({ cpus: Array.from({ length: cores }, (_, at) => at), pressure, vars });
+  return { governor, pressure };
 }

@@ -5,6 +5,7 @@ import { readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { projectDataDir } from '../http/layout';
 import { CodedError, type ProjectServices } from '../ws/project-served';
+import type { GovernorStatus } from './governor';
 import { pushAgents, pushTo, pushWorkflows, type ActiveEngines } from './engines';
 import { checkRepository, initRepository, listFolder, makeFolder } from './projects';
 import { MediaToolProbe, type MediaToolsStatus, type ProjectBackups, type UpdaterClient } from './server-ops';
@@ -63,6 +64,8 @@ interface ServerPlane {
   readonly disk: () => { readonly freeBytes: number; readonly totalBytes: number };
   /** Host media-inspection CLI availability; defaults to a cached `MediaToolProbe` when omitted. */
   readonly mediaTools?: () => Promise<MediaToolsStatus>;
+  /** The resource governor's state: pressure, core partition, lease load and the last hour by project (in memory only). */
+  readonly governor?: () => GovernorStatus;
   /** Restarts this server: through the sidecar when there is one, else by stopping (its supervisor starts it again). */
   readonly restart: () => Promise<void>;
 }
@@ -172,6 +175,7 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
         disk: { freeBytes: disk.freeBytes, totalBytes: disk.totalBytes, usedBytes: Math.max(0, disk.totalBytes - disk.freeBytes) },
         engines: { active: engines.active().length, total: store.projects.count() },
         mediaTools,
+        ...(plane.governor ? { governor: plane.governor() } : {}),
       };
     },
     'global.server.act': async ({ action }: RpcInput<'global.server.act'>) => {
