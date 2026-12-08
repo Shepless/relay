@@ -173,13 +173,19 @@ const reads = (): boolean => true;
 const flagsOf = (spec: Flags) => (args: readonly string[]): boolean => onlyFlags(spec, args);
 const isGet = (method: string): boolean => /^(?:GET|HEAD)$/.test(method);
 
-const GIT_READS = new Set(['log', 'status', 'diff', 'show', 'rev-parse', 'ls-files', 'ls-tree', 'blame', 'describe', 'shortlog', 'rev-list']);
-/** `git [-C dir] [--no-pager]` and a subcommand that only reads, never `--output` to a file. */
+const GIT_READS = new Set(['log', 'status', 'diff', 'show', 'rev-parse', 'ls-files', 'ls-tree', 'blame', 'describe', 'shortlog', 'rev-list', 'grep']);
+/** `--output` to a file, or `git grep`'s `-O`/`--open-files-in-pager`, which runs a program of its caller's choosing. */
+const GIT_WRITES = /^--output(?:=|$)/, GREP_RUNS = /^(?:-[^-]*O|--open-files-in-pager(?:=|$))/;
+/** `git [-C dir] [--no-pager]` and a subcommand that only reads, never `--output` to a file nor `grep -O` running a program. */
 function gitReads(args: readonly string[]): boolean {
   let at = 0;
   while (args[at] === '-C' || args[at] === '--no-pager') at += args[at] === '-C' ? 2 : 1;
-  const [sub = '', next, ...rest] = args.slice(at);
-  if ([next, ...rest].some((arg) => arg !== undefined && /^--output(?:=|$)/.test(arg))) return false;
+  const [sub = '', ...rest] = args.slice(at);
+  const acts = sub === 'grep' ? [GIT_WRITES, GREP_RUNS] : [GIT_WRITES];
+  return !rest.some((arg) => acts.some((pattern) => pattern.test(arg))) && gitSubReads(sub, rest[0]);
+}
+/** Whether git subcommand `sub`, its next word `next`, only reads. */
+function gitSubReads(sub: string, next: string | undefined): boolean {
   if (GIT_READS.has(sub)) return true;
   if (sub === 'reflog') return next === undefined || next === 'show' || next.startsWith('-'); // `show`, named or implied
   return (sub === 'stash' || sub === 'worktree') && next === 'list';
@@ -211,10 +217,26 @@ function findReads(args: readonly string[]): boolean {
 const SQLITE_OPTIONS = new Set(['-readonly', '-header', '-noheader', '-column', '-csv', '-json', '-line', '-list', '-box', '-table', '-markdown', '-batch', '-bail']);
 /** SQL functions of the sqlite3 shell that write or run something. */
 const SQL_ACTS = /\b(?:writefile|load_extension|edit|fts3_tokenizer)\s*\(/i;
-/** One SQL argument: `.tables` or `.schema`, or SELECT statements calling nothing that writes. */
+/** PRAGMAs that only report, never set, each with whether it may name what it reports on in parentheses: a setter's
+ * `PRAGMA name(value)` is its `PRAGMA name = value`, so those take no argument at all. */
+const PRAGMA_READS: Readonly<Record<string, boolean>> = {
+  quick_check: true, integrity_check: true, foreign_key_check: true, table_info: true, table_xinfo: true, index_list: true, index_info: true,
+  index_xinfo: true, foreign_key_list: true, database_list: false, journal_mode: false, user_version: false, schema_version: false,
+  page_count: false, page_size: false, freelist_count: false,
+};
+/** `PRAGMA [schema.]name` or `PRAGMA [schema.]name(word)`: never an `=`, nor any other form. */
+const PRAGMA_FORM = /^pragma\s+(?:\w+\s*\.\s*)?(\w+)\s*(\(\s*(?:\w+|'\w+'|"\w+")\s*\))?$/i;
+/** One SQL statement that only reads: a SELECT or a reporting PRAGMA. */
+function statementReads(statement: string): boolean {
+  if (/^select\b/i.test(statement)) return true;
+  const [, name = '', argument] = PRAGMA_FORM.exec(statement) ?? [];
+  const takesArgument = Object.hasOwn(PRAGMA_READS, name.toLowerCase()) ? PRAGMA_READS[name.toLowerCase()] : undefined;
+  return takesArgument !== undefined && (argument === undefined || takesArgument);
+}
+/** One SQL argument: `.tables` or `.schema`, or SELECT and reporting PRAGMA statements calling nothing that writes. */
 const sqlReads = (sql: string): boolean => sql.startsWith('.')
   ? /^\.(?:tables|schema)(?:\s+[\w%*]+)?\s*$/.test(sql)
-  : !SQL_ACTS.test(sql) && sql.split(';').map((part) => part.trim()).filter(Boolean).every((part) => /^select\b/i.test(part)) && /\S/.test(sql);
+  : !SQL_ACTS.test(sql) && sql.split(';').map((part) => part.trim()).filter(Boolean).every(statementReads) && /\S/.test(sql);
 /** `sqlite3 [display options] db sql...`: its SQL given (never read from stdin), and only reading. */
 function sqliteReads(args: readonly string[]): boolean {
   if (args.some((arg) => arg.startsWith('-') && !SQLITE_OPTIONS.has(arg.replace(/^--/, '-')))) return false;
@@ -242,6 +264,14 @@ const PROGRAMS: Readonly<Record<string, (args: readonly string[]) => boolean>> =
   uniq: flagsOf({
     short: 'cdDuiz', shortValued: 'fsw', long: ['count', 'repeated', 'unique', 'ignore-case'], longValued: ['skip-fields', 'skip-chars', 'check-chars'],
     operands: (operands) => operands.length <= 1, // a second operand is the file it writes
+  }),
+  // Socket listing only: never `-K`/`--kill`, `-D`/`--diag` (writes a file), `-F`/`--filter` (reads one), `-E` (waits forever), `-N` (netns).
+  ss: flagsOf({
+    short: 'hVHOnralTomepiMsbZz46tuwdxS0', shortValued: 'fA',
+    long: ['help', 'version', 'no-header', 'oneline', 'numeric', 'resolve', 'all', 'listening', 'threads', 'options', 'extended', 'memory', 'processes',
+      'info', 'tos', 'cgroup', 'tipcinfo', 'mptcp', 'summary', 'bpf', 'context', 'contexts', 'ipv4', 'ipv6', 'tcp', 'udp', 'dccp', 'raw', 'unix', 'sctp',
+      'packet', 'vsock', 'tipc', 'xdp', 'inet-sockopt'],
+    longValued: ['family', 'query'],
   }),
   rg: flagsOf({
     short: 'inlcwvFSsHNoULu', shortValued: 'egtTABCm',
