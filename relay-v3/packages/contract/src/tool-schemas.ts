@@ -106,7 +106,7 @@ export const TOOL_SCHEMAS = {
   verdict: tool('Give your one verdict on the review step you were given.', { verdict: choice(REVIEW_VERDICTS) }, {
     summary: str('Your review in a few lines.'), findings: list(finding),
     checks: list(obj({ checkId: str('The acceptance check\'s id, as the plan gives it.'), met: bool() }, { reason: str() }),
-      'Your ruling on each acceptance check whose proof is not the tests.'),
+      'Your ruling on each of the slice\'s acceptance checks, with why.'),
   }),
   // The task and dispatch are the caller's own, known from its session: a worker never names them.
   report_done: tool('Report the end of your task, exactly once, even when you could not do it.', {

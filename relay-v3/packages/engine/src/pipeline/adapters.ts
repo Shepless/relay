@@ -58,7 +58,10 @@ const OUTPUT_TAIL = 4_000;
 /** A check's output beats its dispatch's heartbeat at most this often, as a model step's runner does. */
 const HEARTBEAT_EVERY_MS = 5_000;
 const MODEL_STEPS = new Set<WorkflowStep['step_type']>(['agent', 'review', 'repair']);
-const DOC_FILE = /\.(md|mdx|txt|rst)$/i;
+/** A file a docs-only change may touch: documentation, Relay's own records (`.relay/**`) or a `.gitignore`. */
+const DOC_FILE = /\.(md|mdx|txt|rst)$|^\.relay\/|(^|\/)\.gitignore$/i;
+/** The workflows whose docs-only changes skip the project check. */
+const DOCS_FAST_WORKFLOWS = new Set(['docs', 'revert']);
 /** A proof a docs-scoped check can rule: the paths it names in the diff (`diff`, `git`) or on disk (`file`, `docs`). */
 const PATH_PROOF = /\b(?:(diff|git)|files?|docs?|markdown)\b/i;
 /** A doc path a check names, relative and inside the worktree: no segment starts with `.`, so no `..`, and never absolute. */
@@ -81,11 +84,14 @@ const VERDICT = 'SELECT verdict, summary, findings_json AS findings FROM step_di
 const CHECK_COMMAND = 'SELECT check_command AS command FROM project_settings WHERE id = 1';
 const RECORD_CHECK = `INSERT INTO check_runs (slice_id, dispatch_id, command, outcome, exit_code, classification, counts_known,
     passed, failed, duration_ms, output_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`;
-/** A passing check proves the slice's checks whose proof is its tests. */
-const MEET_TESTS = "UPDATE acceptance_checks SET met = 1 WHERE slice_id = ? AND proof = 'tests' AND met = 0 RETURNING id";
+/** A check whose proof is its tests (`tests`, `Test`, `test suite`: `LIKE` ignores case). */
+const TEST_PROOF = "proof LIKE 'test%'";
+/** A passing check proves the slice's test-proved checks, ruled whole by its step: a reason from an earlier ruling is cleared. */
+const MEET_TESTS = `UPDATE acceptance_checks SET met = 1, ruled_by = ?, ruled_at = ?, ruled_reason = NULL
+  WHERE slice_id = ? AND ${TEST_PROOF} AND met = 0 RETURNING id`;
 /** The slice's other unruled checks, which a docs-scoped check may rule from the doc paths they name. */
-const UNRULED_NON_TEST = "SELECT id, text, proof FROM acceptance_checks WHERE slice_id = ? AND proof <> 'tests' AND met = 0";
-const MARK_CHECK_MET = 'UPDATE acceptance_checks SET met = 1 WHERE id = ?';
+const UNRULED_NON_TEST = `SELECT id, text, proof FROM acceptance_checks WHERE slice_id = ? AND NOT ${TEST_PROOF} AND met = 0`;
+const MARK_CHECK_MET = 'UPDATE acceptance_checks SET met = 1, ruled_by = ?, ruled_at = ?, ruled_reason = NULL WHERE id = ?';
 /** A release's milestone and the slices it ships, in plan order, in one statement. */
 const RELEASE_SOURCE = `SELECT m.id AS milestoneId, nullif(m.code, '') AS code, m.title, r.idempotency_key AS releaseKey,
     (SELECT group_concat('- ' || s.title, char(10) ORDER BY s.position) FROM slices AS s
@@ -169,9 +175,10 @@ interface CheckRun { readonly passed: boolean; readonly summary: string; readonl
 /** The check run a `command` step keeps as the slice's evidence, and the step's own limits on it. */
 interface CheckRecord { readonly sliceId: string; readonly runId: string; readonly dispatchId: string; readonly step: WorkflowStep; readonly worktree: Worktree }
 
-/** Skips the full project check for `docs` workflow slices whose changed files are all documentation, and rules the doc paths their checks name. */
+/** Skips the full project check for `docs` and `revert` slices whose changed files are all documentation, and rules the doc paths their checks name. */
 async function docsFastCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'worktrees' | 'now'>, record: CheckRecord): Promise<CheckRun | null> {
-  if ((deps.conn.prepare(RUN_WORKFLOW).get(record.runId) as { slug: string | null } | undefined)?.slug !== 'docs') return null;
+  const slug = (deps.conn.prepare(RUN_WORKFLOW).get(record.runId) as { slug: string | null } | undefined)?.slug;
+  if (!slug || !DOCS_FAST_WORKFLOWS.has(slug)) return null;
   const started = deps.now();
   const changed = await deps.worktrees.changedFiles(record.worktree);
   if (changed.length === 0 || !changed.every((file) => DOC_FILE.test(file))) return null;
@@ -181,26 +188,30 @@ async function docsFastCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'worktrees'
     output: summary, outputTail: summary, counts: null, durationMs: Math.max(0, deps.now() - started), summary,
   };
   recordCheck(deps, record, 'docs-scoped-check', ran);
-  ruleDocsProofs(deps.conn, record.sliceId, record.worktree.path, changed);
+  ruleDocsProofs(deps, record, changed);
   return { passed: true, summary };
 }
 
 /** Rules met each unruled check with a path proof that names doc paths, every one of them in the diff (diff proofs) or on disk; any other stays for the owner. */
-function ruleDocsProofs(conn: SqlConnection, sliceId: string, root: string, changed: readonly string[]): void {
+function ruleDocsProofs({ conn, now }: Pick<LiveDeps, 'conn' | 'now'>, { sliceId, step, worktree }: CheckRecord, changed: readonly string[]): void {
   const inDiff = new Set(changed);
   const mark = conn.prepare(MARK_CHECK_MET);
+  const at = now();
   conn.transaction(() => {
+    let ruled = false;
     for (const { id, text, proof } of conn.prepare(UNRULED_NON_TEST).all(sliceId) as { id: number; text: string; proof: string }[]) {
       const kind = PATH_PROOF.exec(proof);
       const refs = [...`${proof} ${text}`.matchAll(DOC_PATH)].map((match) => match[1]!);
-      if (!kind || refs.length === 0 || !refs.every((ref) => (kind[1] ? inDiff.has(ref) : existsSync(join(root, ref))))) continue;
-      mark.run(id);
+      if (!kind || refs.length === 0 || !refs.every((ref) => (kind[1] ? inDiff.has(ref) : existsSync(join(worktree.path, ref))))) continue;
+      mark.run(step.step_name, at, id);
       conn.changed('acceptance_checks', id);
+      ruled = true;
     }
+    if (ruled) conn.changed('slices', sliceId); // the plan view reads a slice's checks through it
   });
 }
 
-/** Runs the project check in `cwd` (or fast-passes docs-only `docs` workflow slices); beats `heartbeat` at most every `HEARTBEAT_EVERY_MS`. */
+/** Runs the project check in `cwd` (or fast-passes docs-only `docs` and `revert` slices); beats `heartbeat` at most every `HEARTBEAT_EVERY_MS`. */
 async function runCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'worktrees' | 'now' | 'leases'>, cwd: string, signal: AbortSignal, heartbeat: () => void, record?: CheckRecord): Promise<CheckRun> {
   if (record) {
     const fast = await docsFastCheck(deps, record);
@@ -236,7 +247,9 @@ function recordCheck({ conn, blobs, now }: Pick<LiveDeps, 'conn' | 'blobs' | 'no
     ) as { id: number };
     conn.changed('check_runs', row.id);
     if (!ran.passed) return;
-    for (const met of conn.prepare(MEET_TESTS).all(record.sliceId) as { id: number }[]) conn.changed('acceptance_checks', met.id);
+    const met = conn.prepare(MEET_TESTS).all(record.step.step_name, now(), record.sliceId) as { id: number }[];
+    for (const { id } of met) conn.changed('acceptance_checks', id);
+    if (met.length > 0) conn.changed('slices', record.sliceId); // the plan view reads a slice's checks through it
   });
 }
 
@@ -297,7 +310,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
     conn: deps.conn, blobs: deps.blobs, spawn: deps.spawn, tools: deps.tools, route, now: deps.now, cwd: place.cwd, env: launch.launch.env,
     dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
     // Workspace access only: a read-only reviewer still records its verdict through the ToolServer, which goes by role.
-    caller: { role: 'worker', readOnly: place.looksOnly || agent.readOnly, sessionId, dispatchId: context.dispatchId },
+    caller: { role: 'worker', readOnly: !mayWrite(source, place, agent), sessionId, dispatchId: context.dispatchId },
   }, context.signal);
   const stop = (): void => acp.kill();
   context.signal.addEventListener('abort', stop, { once: true });
@@ -349,6 +362,10 @@ async function workplace({ worktrees }: LiveDeps, context: StepContext, source: 
   return { cwd: build.path, looksOnly: context.step.step_type === 'review', build };
 }
 
+/** Whether the step may change files: never where it only looks; a read-only agent only in a thinking run's own isolated worktree (a spike). */
+const mayWrite = ({ workflowKind }: StepSource, { looksOnly, build }: { looksOnly: boolean; build?: Worktree }, { readOnly }: { readOnly: boolean }): boolean =>
+  !looksOnly && (!readOnly || (workflowKind === 'thinking' && build !== undefined));
+
 /** A delivery build or repair: refused when it changed nothing, else its work committed, so the branch tip is what it built. */
 async function commitBuild(worktrees: Worktrees, build: Worktree, { sliceId, step }: StepContext, title: string): Promise<Pick<StepResult, 'outcome' | 'summary' | 'headCommit' | 'worktreeId'>> {
   const changed = await worktrees.changedFiles(build);
@@ -373,7 +390,8 @@ function stepTask(conn: SqlConnection, context: StepContext, builds: boolean): s
   if (step.step_type === 'review') {
     const decisions = context.decisions.map((d) => `${d.n}. ${d.sentence} (${d.reason})`).join('\n') || 'None recorded.';
     return `Review the change in this folder against the slice's plan and the milestone's decisions:\n${decisions}\n\n`
-      + 'Then give exactly one verdict with the relay `verdict` tool: approve, approve_with_fixes, changes_needed or needs_decision.';
+      + 'Then give exactly one verdict with the relay `verdict` tool: approve, approve_with_fixes, changes_needed or needs_decision, '
+      + 'with your `summary`, each of your `findings` (text, file, line, severity) and your ruling on each acceptance check in `checks` (checkId, met, reason).';
   }
   const done = builds ? 'Tick each of the plan\'s tasks with the relay `task_done` tool as you finish it, then end your reply: Relay commits and checks what you leave.'
     : 'Keep what you found with the relay `write_report` tool, then end your reply.';

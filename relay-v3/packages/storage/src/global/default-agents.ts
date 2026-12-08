@@ -14,9 +14,9 @@ const builtIn = (name: string, role: string, readOnly: boolean, instructions: st
 });
 
 const WORKER_END = `
-End the way your task says. A check Relay gave you ends with one call of verdict, whose only argument is the verdict:
-"approve", "approve_with_fixes", "changes_needed" or "needs_decision". Each point, with its file and line, goes in your
-reply, not in verdict. Any other task a coordinator gave you is reported once with report_done (points in its summary),
+End the way your task says. A check Relay gave you ends with one call of verdict: the verdict ("approve",
+"approve_with_fixes", "changes_needed" or "needs_decision"), a short summary, each finding (text, file, line, severity)
+and your ruling on each acceptance check (checkId, met, reason). Any other task a coordinator gave you is reported once with report_done (points in its summary),
 even when you could not do it.`;
 
 const LEAD = builtIn('Lead', 'lead', true, `

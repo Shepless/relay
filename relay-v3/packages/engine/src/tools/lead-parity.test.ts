@@ -354,21 +354,26 @@ test('every worker tool is live in the assembled ToolServer, the verdict only on
   });
 });
 
-test('a verdict keeps its summary and findings and rules the checks the tests do not prove, all or nothing', async () => {
+test('a verdict keeps its summary and findings and rules any check of the slice, a test-proved one included, with its reason, step and time, all or nothing', async () => {
   const parity = leadParity();
   await made(parity);
   const review = sliceRun(parity)(REVIEW);
-  const checks = 'SELECT group_concat(check_key || \'=\' || met) AS met FROM acceptance_checks WHERE slice_id = ?';
+  const checks = 'SELECT check_key AS key, met, ruled_reason AS reason, ruled_by AS by, ruled_at AS at FROM acceptance_checks WHERE slice_id = ? ORDER BY position';
+  const all = (): unknown => parity.conn.prepare(checks).all(S1);
   const kept = `SELECT verdict, summary, findings_json AS findings FROM step_dispatches WHERE id = ?`;
-  // a ruling on a check the tests prove is refused, and nothing of the verdict is kept
-  expect(await review('verdict', { verdict: 'approve', checks: [{ checkId: 'proved', met: true }] })).toMatchObject({ ok: false });
-  expect([row(parity, kept, REVIEW), row(parity, checks, S1)]).toEqual([{ verdict: null, summary: null, findings: null }, { met: 'proved=0,seen=0' }]);
+  // a ruling on a check the slice does not have is refused, and nothing of the verdict is kept
+  expect(await review('verdict', { verdict: 'approve', checks: [{ checkId: 'proved', met: true }, { checkId: 'missing', met: true }] })).toMatchObject({ ok: false });
+  expect([row(parity, kept, REVIEW), all()]).toEqual([{ verdict: null, summary: null, findings: null }, [
+    { key: 'proved', met: 0, reason: null, by: null, at: null }, { key: 'seen', met: 0, reason: null, by: null, at: null },
+  ]]);
   expect(await review('verdict', {
-    verdict: 'changes_needed', summary: 'Nearly', findings: [{ text: 'Name it', file: 'a.ts', line: 3, severity: 'small' }], checks: [{ checkId: 'seen', met: false, reason: 'No button' }],
+    verdict: 'changes_needed', summary: 'Nearly', findings: [{ text: 'Name it', file: 'a.ts', line: 3, severity: 'small' }],
+    checks: [{ checkId: 'proved', met: true, reason: 'Covered by its test' }, { checkId: 'seen', met: false, reason: 'No button' }],
   })).toEqual({ ok: true, value: { verdict: 'changes_needed' } });
   expect(row(parity, kept, REVIEW)).toEqual({ verdict: 'changes_needed', summary: 'Nearly', findings: JSON.stringify(['[small] a.ts:3 Name it', 'Acceptance check seen is not met: No button']) });
-  expect(await review('verdict', { verdict: 'approve', checks: [{ checkId: 'seen', met: true }] })).toMatchObject({ ok: true });
-  expect(row(parity, checks, S1)).toEqual({ met: 'proved=0,seen=1' });
+  expect(all()).toEqual([
+    { key: 'proved', met: 1, reason: 'Covered by its test', by: 'review', at: 42 }, { key: 'seen', met: 0, reason: 'No button', by: 'review', at: 42 },
+  ]);
 });
 
 test('a worker reports, asks and ticks its tasks, and a finished run\'s copies are removed', async () => {

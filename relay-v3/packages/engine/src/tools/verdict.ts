@@ -1,7 +1,7 @@
 // The `verdict` tool: a reviewer's one verdict on the review step it was dispatched for, with its summary, its findings
-// and its rulings on the slice's acceptance checks the tests do not prove. All four contract verdicts are accepted,
-// `needs_decision` included (the FSM then holds the slice for the owner); anything else is refused. Everything is
-// written in one transaction: a ruling on a check the slice does not have refuses the whole verdict.
+// and its rulings on any of the slice's acceptance checks (a test-proved one included), each kept with its reason, its
+// review step and when. All four contract verdicts are accepted, `needs_decision` included (the FSM then holds the slice
+// for the owner); anything else is refused. Everything is written in one transaction: a ruling on a check the slice does not have refuses the whole verdict.
 import { REVIEW_VERDICTS, type ReviewVerdict } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { ToolCaller, ToolHandler } from './server';
@@ -13,9 +13,11 @@ interface Ruling { readonly checkId: string; readonly met: boolean; readonly rea
 const IS_REVIEW = "SELECT 1 AS yes FROM step_dispatches WHERE id = ? AND step_type = 'review'";
 const SET_VERDICT = `UPDATE step_dispatches SET verdict = ?, summary = ?, findings_json = ?, updated_at = ?
   WHERE id = ? AND step_type = 'review' AND ended_at IS NULL`;
-/** A non-test check of the dispatch's slice, ruled met or not, by its key (`acceptance_checks` unique on slice and key). */
-const RULE_CHECK = `UPDATE acceptance_checks SET met = ? WHERE check_key = ? AND proof <> 'tests'
-  AND slice_id = (SELECT r.slice_id FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id WHERE d.id = ?) RETURNING id, slice_id AS sliceId`;
+/** A check of the dispatch's slice, ruled met or not by the dispatch's review step, by its key (`acceptance_checks` unique on slice and key). */
+const RULE_CHECK = `UPDATE acceptance_checks SET met = ?1, ruled_reason = ?2, ruled_at = ?3,
+    ruled_by = (SELECT step_name FROM step_dispatches WHERE id = ?4)
+  WHERE check_key = ?5 AND slice_id = (SELECT r.slice_id FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id WHERE d.id = ?4)
+  RETURNING id, slice_id AS sliceId`;
 
 function isVerdict(value: unknown): value is ReviewVerdict {
   return (REVIEW_VERDICTS as readonly unknown[]).includes(value);
@@ -40,9 +42,11 @@ export function verdictTool(conn: SqlConnection, now: () => number = Date.now): 
     const written = dispatchId !== null && conn.transaction(() => {
       const changed = Number(conn.prepare(SET_VERDICT).run(verdict, summary, findings.length > 0 ? JSON.stringify(findings) : null, now(), dispatchId).changes) > 0;
       if (!changed) return false;
-      for (const { checkId, met } of rulings) {
-        const ruled = conn.prepare(RULE_CHECK).get(met ? 1 : 0, checkId, dispatchId) as { id: number; sliceId: string } | undefined;
-        if (!ruled) throw new Error(`This slice has no acceptance check ${checkId} that the tests do not prove`);
+      const rule = conn.prepare(RULE_CHECK);
+      const at = now();
+      for (const { checkId, met, reason } of rulings) {
+        const ruled = rule.get(met ? 1 : 0, reason ?? null, at, dispatchId, checkId) as { id: number; sliceId: string } | undefined;
+        if (!ruled) throw new Error(`This slice has no acceptance check ${checkId}`);
         conn.changed('acceptance_checks', ruled.id);
         conn.changed('slices', ruled.sliceId); // the plan view reads a slice's checks through it
       }

@@ -10,6 +10,7 @@ import deliveryHardening from './008_delivery_hardening';
 import agentMailBlob from './009_agent_mail_blob';
 import toolCallSummariesBackfilled from './010_tool_call_summaries_backfilled';
 import sliceQueuedBy from './011_slice_queued_by';
+import checkRulings from './012_check_rulings';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -24,4 +25,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 9, name: 'agent_mail_blob', sql: agentMailBlob },
   { version: 10, name: 'tool_call_summaries_backfilled', sql: toolCallSummariesBackfilled },
   { version: 11, name: 'slice_queued_by', sql: sliceQueuedBy },
+  { version: 12, name: 'check_rulings', sql: checkRulings },
 ];

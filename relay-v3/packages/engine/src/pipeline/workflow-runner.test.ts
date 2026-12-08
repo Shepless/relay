@@ -143,7 +143,7 @@ describe('workflow shapes', () => {
 });
 
 describe('live model steps', () => {
-  test('a read-only agent only looks at the build worktree while an edit-capable one may change it', async () => {
+  test('a spike may change its own isolated worktree, with a read-only agent as with an edit-capable one; without one, a read-only agent only looks', async () => {
     const conn = testProject();
     const clock = testClock();
     const server = new ToolServer({});
@@ -161,7 +161,18 @@ describe('live model steps', () => {
 
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
 
-    expect(granted.map(({ readOnly }) => readOnly)).toEqual([true, false]);
+    expect(granted.map(({ readOnly }) => readOnly)).toEqual([false, false]);
+
+    // the same thinking run with no isolated worktree works in the project itself: nothing may change it
+    granted.length = 0;
+    const inPlace = workflow('spike', { usesWorktree: false }, { report: { role: 'coder' } });
+    const looking = liveSteps(conn, clock, worktrees, inPlace, { server, agents: [agent('Researcher', 'researcher', true), agent('Coder', 'coder', false)] });
+    const lookingRunner = testRunner(conn, looking.steps, clock);
+    addSlice(conn, 's2');
+    lookingRunner.start('s2', inPlace);
+
+    expect(await drive(lookingRunner, clock, 's2')).toEqual({ status: 'done' });
+    expect(granted.map(({ readOnly }) => readOnly)).toEqual([true, true]);
   });
 });
 

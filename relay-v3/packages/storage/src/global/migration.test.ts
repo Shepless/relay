@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { GLOBAL_MIGRATIONS, migrate, openGlobalStore } from '../index';
+import { DEFAULT_AGENTS } from './default-agents';
 import { migratedGlobalDb, plainConnection, storeAt } from './fixture';
 
 let dir = '';
@@ -23,6 +24,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 3, name: 'theme_highlight' },
     { version: 4, name: 'subscriptions' },
     { version: 5, name: 'lead_readonly_workspace' },
+    { version: 6, name: 'verdict_carries_findings' },
   ]);
   // a fresh host seeds the built-ins: only Coder and Writer may edit the project's files
   expect(db.prepare('SELECT name FROM agents WHERE read_only = 0 ORDER BY name').all()).toEqual([{ name: 'Coder' }, { name: 'Writer' }]);
@@ -117,8 +119,29 @@ test('005 makes the built-in Lead and UIDesigner read-only and leaves every othe
     ('Lead', 'lead', 'Plan.', 0, 0, 1), ('UIDesigner', 'ui-designer', 'Design.', 0, 0, 1),
     ('Coder', 'coder', 'Build.', 0, 0, 1), ('Helper', 'helper', 'Help.', 0, 1, 1)`);
 
-  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 5))).toBe(1);
   expect(db.prepare('SELECT name, read_only FROM agents ORDER BY name').all()).toEqual([
     { name: 'Coder', read_only: 0 }, { name: 'Helper', read_only: 0 }, { name: 'Lead', read_only: 1 }, { name: 'UIDesigner', read_only: 1 },
   ]);
+});
+
+test('006 gives built-in agents seeded with the old verdict paragraph the new one and leaves an owner\'s own text alone', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 5));
+  const old = `Review.
+
+End the way your task says. A check Relay gave you ends with one call of verdict, whose only argument is the verdict:
+"approve", "approve_with_fixes", "changes_needed" or "needs_decision". Each point, with its file and line, goes in your
+reply, not in verdict. Any other task a coordinator gave you is reported once with report_done (points in its summary),
+even when you could not do it.`;
+  const insert = db.prepare('INSERT INTO agents (name, role, instructions, read_only, custom, updated_at) VALUES (?, ?, ?, 1, ?, 1)');
+  insert.run('Reviewer', 'reviewer', old, 0);
+  insert.run('Helper', 'helper', old, 1);
+  insert.run('Writer', 'writer', 'My own words.', 0);
+
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  const text = (name: string): string => (db.prepare('SELECT instructions FROM agents WHERE name = ?').get(name) as { instructions: string }).instructions;
+  const reviewer = DEFAULT_AGENTS.Reviewer!.instructions; // the new paragraph is exactly what a fresh host seeds
+  expect(text('Reviewer')).toBe(`Review.\n\n${reviewer.slice(reviewer.indexOf('End the way your task says.'))}`);
+  expect(text('Helper')).toBe(old);
+  expect(text('Writer')).toBe('My own words.');
 });
