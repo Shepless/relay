@@ -29,8 +29,8 @@ export interface V2ProjectSetup {
   readonly check: string | null;
   readonly byItself: boolean | null;
   readonly pullRequests: boolean | null;
-  /** The release recipe as `release_target` keeps it: null for v2's explicit `none`, undefined when v2 saved none at all. */
-  readonly recipe: string | null | undefined;
+  /** The release recipe as `release_target` keeps it: v2's explicit `none` is its own value, undefined when v2 saved none at all. */
+  readonly recipe: string | undefined;
   readonly run: Record<string, unknown> | null;
   readonly build: Record<string, unknown> | null;
 }
@@ -61,7 +61,7 @@ const PULL_REQUESTS = 'merge.pullRequests';
 
 /** What v2's store holds for the set-up: its release recipe and its baseline's recipe (when one is proven). */
 interface V2Store {
-  readonly recipe: string | null | undefined;
+  readonly recipe: string | undefined;
   readonly baseline: Record<string, unknown> | undefined;
 }
 
@@ -115,11 +115,14 @@ export function writeV2ProjectSetup(conn: SqlConnection, setup: V2ProjectSetup, 
   const { mode, at, lines } = options;
   const fill = mode === 'fillMissing';
   const current = conn.prepare(SETTINGS_ROW).get() as unknown as SettingsRow;
-  const imported = (conn.prepare(HAS_CONSENT).get(PROVENANCE) as { held: number }).held === 1;
+  const held = (key: string): boolean => (conn.prepare(HAS_CONSENT).get(key) as { held: number }).held === 1;
+  // An import before per-flag consents carried release.byItself but never merge.pullRequests, so `import:v2` alone
+  // closes only the former; each flag written is recorded under its own `import:v2:<flag>` key.
+  const flagImported = (column: string): boolean => held(`${PROVENANCE}:${column}`) || (column === 'release_by_itself' && held(PROVENANCE));
   /**
    * One setting: `value` undefined when v2 lacks it (replace then clears a `clearable` one), else written when the
    * mode lets it be. On fill a column is open while v3 holds NULL; a 0/1 flag has no "unset", so it is open only before
-   * any import, while still the default 0.
+   * an import of that flag, while still the default 0.
    */
   const apply = (column: keyof SettingsRow, value: string | number | null | undefined, clearable: boolean, copied: string, missing: string): void => {
     const set = (to: string | number | null): void => void conn.prepare(`UPDATE project_settings SET ${column} = ? WHERE id = 1`).run(to);
@@ -128,9 +131,10 @@ export function writeV2ProjectSetup(conn: SqlConnection, setup: V2ProjectSetup, 
       return void lines.skipped.push(missing);
     }
     const flag = column === 'release_by_itself' || column === 'merge_pull_requests';
-    const open = !fill || (flag ? !imported && current[column] === 0 : current[column] === null);
+    const open = !fill || (flag ? !flagImported(column) && current[column] === 0 : current[column] === null);
     if (!open) return void lines.skipped.push(`${copied} (v3 already has it)`);
     set(value);
+    if (flag) conn.prepare(UPSERT_CONSENT).run(`${PROVENANCE}:${column}`, `Imported ${column} from v2`, String(at), at);
     lines.copied.push(copied);
   };
   const flag = (value: boolean | null): number | undefined => (value === null ? undefined : Number(value));
@@ -139,7 +143,7 @@ export function writeV2ProjectSetup(conn: SqlConnection, setup: V2ProjectSetup, 
   apply('check_command', setup.check ?? undefined, true, 'project check', 'project check (v2 names none)');
   apply('release_by_itself', flag(setup.byItself), false, 'release by itself', 'release by itself (v2 leaves it unset)');
   apply('merge_pull_requests', flag(setup.pullRequests), false, 'merge pull requests', 'merge pull requests (v2 leaves it unset)');
-  apply('release_target', setup.recipe, false, setup.recipe === null ? 'release recipe (none: a merge alone)' : 'release recipe', 'release recipe (v2 saved none)');
+  apply('release_target', setup.recipe, false, setup.recipe === '{"kind":"none"}' ? 'release recipe (none: a merge alone)' : 'release recipe', 'release recipe (v2 saved none)');
   keep(conn, 'recipe:run', 'Run recipe', setup.run, options);
   keep(conn, 'recipe:build', 'Build recipe', setup.build, options);
   conn.prepare(UPSERT_CONSENT).run(PROVENANCE, 'Imported from v2', String(at), at);
@@ -201,9 +205,9 @@ function readStore(store: string): V2Store {
 }
 
 /** A saved v2 release recipe, checked against v3's contract, as `project_settings.release_target` keeps it. */
-function releaseRecipe(json: string): string | null {
+function releaseRecipe(json: string): string {
   const { recipe } = RPC_CATALOG['release.recipe'].output.parse({ recipe: (JSON.parse(json) as { recipe: unknown }).recipe });
-  return recipe.kind === 'none' ? null : JSON.stringify(recipe);
+  return JSON.stringify(recipe);
 }
 
 /** The build recipe of a baseline v2 counts (a recipe, state not `none`), in the keys v3's build recipe takes. */

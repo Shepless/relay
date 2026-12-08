@@ -13,17 +13,21 @@ const DATA = "CASE WHEN json_valid(data_json) THEN data_json ELSE '{}' END";
 const KNOWN = "('pending', 'running', 'awaiting_gate', 'held')";
 const NOT_SEMVER = "version IS NOT NULL AND version NOT GLOB 'v[0-9]*.[0-9]*.[0-9]*'";
 const NON_SEMVER = `SELECT id FROM ${OPEN} WHERE released_at IS NULL AND ${NOT_SEMVER}`;
+const LEGACY = `SELECT id FROM ${OPEN} WHERE released_at IS NULL AND state NOT IN ${KNOWN}`;
+const CLOSE = `${NON_SEMVER} UNION ${LEGACY}`;
 
 export default `
+-- 1+2. Open runs (and their open dispatches) of legacy-state and non-semver releases end first.
+UPDATE step_dispatches SET state = 'ended', outcome = 'interrupted', updated_at = ${NOW}, ended_at = ${NOW}
+  WHERE ended_at IS NULL AND run_id IN (SELECT id FROM runs WHERE ended_at IS NULL AND release_id IN (${CLOSE}));
+UPDATE runs SET state = 'stopped', updated_at = ${NOW}, ended_at = ${NOW} WHERE ended_at IS NULL AND release_id IN (${CLOSE});
+
 -- 1. Legacy v2 open states.
 UPDATE ${OPEN} SET state = 'pending', version = NULL,
     data_json = json_set(${DATA}, '$.notYet', json('true'), '$.notYetNote', 'Migrated from v2'), updated_at = ${NOW}
   WHERE released_at IS NULL AND state NOT IN ${KNOWN};
 
--- 2. Non-semver open releases: their open runs' dispatches, then the runs, then the releases.
-UPDATE step_dispatches SET state = 'ended', outcome = 'interrupted', updated_at = ${NOW}, ended_at = ${NOW}
-  WHERE ended_at IS NULL AND run_id IN (SELECT id FROM runs WHERE ended_at IS NULL AND release_id IN (${NON_SEMVER}));
-UPDATE runs SET state = 'stopped', updated_at = ${NOW}, ended_at = ${NOW} WHERE ended_at IS NULL AND release_id IN (${NON_SEMVER});
+-- 2. Non-semver open releases.
 UPDATE ${OPEN} SET state = 'pending', version = NULL, updated_at = ${NOW} WHERE released_at IS NULL AND ${NOT_SEMVER};
 
 -- 3. Runless open releases.

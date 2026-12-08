@@ -95,7 +95,7 @@ test('imports the house rules, packs, check and recipes read-only, marking unver
     .toEqual({ house_rules: RULES, check_command: RECIPE.test, release_target: '{"kind":"tag"}', release_by_itself: 0 });
   const consents = Object.fromEntries(db.prepare('SELECT key, value FROM standing_consents').all().map((row) => [row['key'], row['value']]));
   db.close();
-  expect(consents).toEqual({ 'import:v2': '5000', 'recipe:run': JSON.stringify(RUN), 'recipe:build': JSON.stringify(BUILD) });
+  expect(consents).toEqual({ 'import:v2': '5000', 'import:v2:merge_pull_requests': '5000', 'import:v2:release_by_itself': '5000', 'recipe:run': JSON.stringify(RUN), 'recipe:build': JSON.stringify(BUILD) });
 
   const knowledge = join(v3, 'projects', 'p1', 'knowledge');
   expect(readdirSync(knowledge).sort()).toEqual(['checked', 'dated', 'foundation-register', 'fresh', 'layers', 'pinned', 'topical', 'v3-architecture']);
@@ -129,7 +129,7 @@ test('a second import replaces the first outright: no baseline falls back to the
   expect(second.skipped).toContain('run recipe (v2 has none)');
   const db = projectDb(v3);
   expect(db.prepare('SELECT key, value FROM standing_consents ORDER BY key').all().map((row) => [row['key'], row['value']])).toEqual([
-    ['import:v2', '9000'], ['recipe:build', JSON.stringify({ ...WORKTREES, test: 'npm run check' })],
+    ['import:v2', '9000'], ['import:v2:merge_pull_requests', '9000'], ['import:v2:release_by_itself', '9000'], ['recipe:build', JSON.stringify({ ...WORKTREES, test: 'npm run check' })],
   ]);
   expect(db.prepare('SELECT check_command FROM project_settings').get()).toEqual({ check_command: 'npm run check' });
   db.close();
@@ -161,7 +161,7 @@ test('the full migration carries the whole v2 set-up: house rules, check, releas
   const db = projectDb(v3);
   expect(db.prepare(SETUP_ROW).get()).toEqual({ house_rules: RULES, check_command: RECIPE.test, release_target: '{"kind":"tag"}',
     release_by_itself: 0, merge_pull_requests: 1 });
-  expect(consentsOf(db)).toEqual({ 'import:v2': '5000', push: 'no', 'recipe:build': JSON.stringify(BUILD), 'recipe:run': JSON.stringify(RUN) });
+  expect(consentsOf(db)).toEqual({ 'import:v2': '5000', 'import:v2:merge_pull_requests': '5000', 'import:v2:release_by_itself': '5000', push: 'no', 'recipe:build': JSON.stringify(BUILD), 'recipe:run': JSON.stringify(RUN) });
   db.close();
   // The set-up's own v2 tables are read, not reported as left behind; settings v3 does not carry are named.
   expect(report.projects[0]?.notCarried).not.toEqual(expect.arrayContaining(['baselines']));
@@ -176,7 +176,7 @@ test('--setup-only fills only what the v3 home lacks, keeps what was edited in v
   writeFileSync(join(v3, 'rules.md'), '# Edited in v3\n');
   const edit = new DatabaseSync(join(v3, 'projects', 'p1', 'project.db'));
   edit.exec(`UPDATE project_settings SET house_rules = NULL, check_command = 'npm test', release_target = NULL, release_by_itself = 0,
-    merge_pull_requests = 0; DELETE FROM standing_consents WHERE key IN ('import:v2', 'recipe:build');
+    merge_pull_requests = 0; DELETE FROM standing_consents WHERE key IN ('import:v2', 'recipe:build') OR key LIKE 'import:v2:%';
     UPDATE standing_consents SET value = '{"start":"edited"}' WHERE key = 'recipe:run';`);
   edit.close();
   const before = snapshot(v2);
@@ -198,7 +198,7 @@ test('--setup-only fills only what the v3 home lacks, keeps what was edited in v
   };
   const filled = read();
   expect(filled.settings).toEqual({ house_rules: RULES, check_command: 'npm test', release_target: '{"kind":"tag"}', release_by_itself: 0, merge_pull_requests: 1 });
-  expect(filled.consents).toEqual({ 'import:v2': '7000', push: 'no', 'recipe:build': JSON.stringify(BUILD), 'recipe:run': '{"start":"edited"}' });
+  expect(filled.consents).toEqual({ 'import:v2': '7000', 'import:v2:merge_pull_requests': '7000', 'import:v2:release_by_itself': '7000', push: 'no', 'recipe:build': JSON.stringify(BUILD), 'recipe:run': '{"start":"edited"}' });
 
   // Once imported, a flag turned off in v3 stays off; every field is held, so a second run changes nothing but the stamp.
   const off = new DatabaseSync(join(v3, 'projects', 'p1', 'project.db'));
@@ -206,4 +206,22 @@ test('--setup-only fills only what the v3 home lacks, keeps what was edited in v
   off.close();
   backfillV2Setup(v2, v3, () => 9000);
   expect(read()).toEqual({ settings: { ...filled.settings as object, merge_pull_requests: 0 }, consents: { ...filled.consents, 'import:v2': '9000' } });
+});
+
+test('--setup-only backfills merge pull requests into a home an older import already stamped (import:v2 kept)', async () => {
+  const { v2, v3 } = setup();
+  await migrateV2ToV3(v2, v3, () => 5000);
+  const edit = new DatabaseSync(join(v3, 'projects', 'p1', 'project.db'));
+  edit.exec(`UPDATE project_settings SET merge_pull_requests = 0; DELETE FROM standing_consents WHERE key LIKE 'import:v2:%';`);
+  edit.close();
+
+  const report = backfillV2Setup(v2, v3, () => 7000);
+
+  expect(report.projects['p1']?.copied).toContain('merge pull requests');
+  const db = projectDb(v3);
+  try {
+    expect(db.prepare('SELECT merge_pull_requests FROM project_settings').get()).toEqual({ merge_pull_requests: 1 });
+  } finally {
+    db.close();
+  }
 });
