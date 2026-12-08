@@ -413,3 +413,64 @@ test('a large blob-backed mail body is resolved from BlobStore and delivered in 
   expect(live.prompts[0]).toContain(largeBody);
   expect(unread()).toEqual({ n: 0 });
 });
+
+test('WakeScheduler drops report mail from already-ended runs without waking Lead, while keeping live reports and non-reports', async () => {
+  const { conn, scheduler, prompts, settle: drain } = harness();
+  conn.prepare("INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, created_at, updated_at, ended_at) VALUES ('r-closed', 'lead', 'Done run', '{}', 'completed', 1, 2, 2)").run();
+  conn.prepare("INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, state, created_at, updated_at, ended_at) VALUES ('d-closed', 'r-closed', 't1', 'agent', 'build', 1, 'ended', 1, 2, 2)").run();
+  conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, dispatch_id, parent_session_id, title, state, created_at, updated_at, ended_at) VALUES ('w-closed', 'Coder', 'claude', 'd-closed', 'lead', 'Task', 'closed', 1, 2, 2)").run();
+
+  // Stale reports (resolved via agent_mail.run_id or sender's dispatch -> run) are marked read with no wake.
+  conn.prepare("INSERT INTO agent_mail (run_id, sender_session_id, recipient_session_id, kind, body, created_at) VALUES ('r-closed', 'w-closed', 'lead', 'report', 'Late report by run_id', 3)").run();
+  conn.prepare("INSERT INTO agent_mail (run_id, sender_session_id, recipient_session_id, kind, body, created_at) VALUES (NULL, 'w-closed', 'lead', 'report', 'Late report by dispatch', 4)").run();
+  scheduler.notify('lead');
+  await drain();
+  expect(prompts).toEqual([]);
+  expect(unread(conn)).toEqual({ n: 0 });
+
+  // Mix of a stale closed-run report, a live open-run report, and a non-report message: only the latter two wake Lead.
+  conn.prepare("INSERT INTO agent_mail (run_id, sender_session_id, recipient_session_id, kind, body, created_at) VALUES ('r-closed', 'w-closed', 'lead', 'report', 'Stale report', 5)").run();
+  conn.prepare("INSERT INTO agent_mail (run_id, sender_session_id, recipient_session_id, kind, body, created_at) VALUES ('r1', NULL, 'lead', 'report', 'Live report', 6)").run();
+  conn.prepare("INSERT INTO agent_mail (run_id, sender_session_id, recipient_session_id, kind, body, created_at) VALUES ('r-closed', 'w-closed', 'lead', 'message', 'Follow-up note', 7)").run();
+  scheduler.notify('lead');
+  await drain();
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toContain('Live report');
+  expect(prompts[0]).toContain('Follow-up note');
+  expect(prompts[0]).not.toContain('Stale report');
+  expect(unread(conn)).toEqual({ n: 0 });
+});
+
+test('finishWorker skips sending report mail when the coordinated run is already closed', async () => {
+  const conn = dispatchProject();
+  conn.prepare("UPDATE sessions SET model_id = 'opus' WHERE id = 'lead'").run();
+  const { root, repo, cleanup } = tempRepo();
+  made.push({ remove: async () => cleanup() });
+  const woken: string[] = [];
+  const worker = heldRunner();
+  worker.state.held = true;
+  const coder = { name: 'Coder', role: 'Build', readOnly: false, instructions: 'You write code.', tools: [], knowledgePacks: [] };
+  const coord = coordTools({
+    conn, blobs: new BlobStore(join(root, 'blobs')), repoDir: repo, worktrees: testWorktrees(conn, root, repo), spawn: worker.spawn,
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    snapshots: () => ({ workflows: null, config: null, quota: null, agents: [coder] }), onMail: (sessionId) => void woken.push(sessionId), now: () => 50,
+  });
+  made.push({ remove: () => coord.drain() });
+  const lead: ToolCaller = { role: 'lead', readOnly: false, sessionId: 'lead', dispatchId: null };
+  const call = (name: string, args: Record<string, unknown>) => Promise.resolve(coord.handlers[name]?.(args, lead)) as Promise<Record<'runId' | 'taskId', string>>;
+
+  const { runId } = await call('run_create', { objective: 'Close early' });
+  const { taskId } = await call('task_create', { runId, title: 'Work', spec: 'Do work' });
+  await call('worker_start', { taskId, agent: 'Coder', worktree: 'current' });
+  await settle(() => worker.prompts.length === 1);
+
+  // Mark the run closed before the worker finishes; finishWorker must not insert a report or wake Lead.
+  conn.prepare("UPDATE runs SET state = 'completed', ended_at = 50 WHERE id = ?").run(runId);
+  worker.state.held = false;
+  worker.state.release();
+  await settle(() => (conn.prepare('SELECT ended_at FROM step_dispatches WHERE run_id = ?').get(runId) as { ended_at: number | null }).ended_at !== null);
+  await settle();
+
+  expect(woken).toEqual([]);
+  expect(conn.prepare('SELECT count(*) AS n FROM agent_mail WHERE run_id = ?').get(runId)).toEqual({ n: 0 });
+});

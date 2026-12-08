@@ -35,10 +35,18 @@ const SIMPLER = /^[ \t]*Simpler because:[ \t]*\S/m;
 const HEADING = /^##[ \t]+(.*\S)[ \t]*$/gm;
 /** The plan's leading `# ...` title line(s) and the blank lines around them. */
 const TITLE = /^(?:\s*#[ \t][^\n]*(?:\n|$))+/;
+/** The sections whose items must be checkboxes. */
+const CHECKBOX_SECTIONS = ['Acceptance', 'Tasks'] as const;
 const ITEM = /^[ \t]*- \[[ xX]\] (.+)$/gm;
+/** A top-level list line; indented sub-bullets under a checkbox are detail, not items. */
+const LIST_LINE = /^(?:[-*+]|\d+[.)])[ \t]+\S/;
+const CHECKBOX_LINE = /^- \[[ xX]\] /;
 
 /** Each `- [ ]` / `- [x]` list item's text in `body`, in order. */
 const itemsOf = (body: string): string[] => Array.from(body.matchAll(ITEM), (match) => match[1] ?? '');
+
+/** Whether `body` contains a top-level plain bullet or numbered list item that is not a `- [ ]` / `- [x]` checkbox. */
+const hasNonCheckboxList = (body: string): boolean => body.split('\n').some((line) => LIST_LINE.test(line) && !CHECKBOX_LINE.test(line));
 
 /** `text`'s first sentence on one line, cut at a word boundary with an ellipsis when it is still too long. */
 function oneLine(text: string): string {
@@ -64,11 +72,11 @@ function sectionsOf(plan: string): { preamble: string; sections: { heading: stri
 const normalized = (plan: string): string => (plan.includes('\r') ? plan.replace(/\r\n?/g, '\n') : plan);
 
 export function readPlan(plan: string): ReadPlan {
-  return readNormalized(normalized(plan));
+  const { preamble, sections } = sectionsOf(normalized(plan));
+  return readSections(preamble, sections);
 }
 
-function readNormalized(plan: string): ReadPlan {
-  const { preamble, sections } = sectionsOf(plan);
+function readSections(preamble: string, sections: readonly { readonly heading: string; readonly body: string }[]): ReadPlan {
   let outcome: string | null = null;
   const checkItems: CheckItem[] = [];
   let tasks: string[] = [];
@@ -94,10 +102,18 @@ function addCheck(checkItems: CheckItem[], item: string): void {
 /** Whether `plan` has the canonical structure: a non-empty `## Outcome`, at least one proved `## Acceptance` check, unique check ids and a `Simpler because:` line. */
 export function validatePlan(plan: string): PlanValidation {
   const text = normalized(plan);
-  const read = readNormalized(text);
+  const { preamble, sections } = sectionsOf(text);
+  const read = readSections(preamble, sections);
   const errors: string[] = [];
   if (!read.hasOutcomeSection || read.outcome === '') errors.push('The plan needs a non-empty "## Outcome" section.');
-  if (read.checkItems.length === 0) errors.push('The plan needs at least one "## Acceptance" item ending "(proof: ... | id: ...)".');
+  if (read.checkItems.length === 0) {
+    errors.push('The plan needs at least one "## Acceptance" checkbox item, e.g. `- [ ] <check> (proof: <how shown> | id: <id>)`.');
+  }
+  for (const heading of CHECKBOX_SECTIONS) {
+    if (sections.some((section) => section.heading.toLowerCase() === heading.toLowerCase() && hasNonCheckboxList(section.body))) {
+      errors.push(`Items under "## ${heading}" must use "- [ ] " / "- [x] " checkboxes (not plain bullets or numbered lists).`);
+    }
+  }
   const duplicates = read.checkItems.length === read.checks.size ? [] : repeatedIds(read.checkItems);
   if (duplicates.length > 0) errors.push(`Check ids must be unique; repeated: ${duplicates.join(', ')}.`);
   if (!SIMPLER.test(text)) errors.push('The plan needs a non-empty "Simpler because:" line.');

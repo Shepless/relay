@@ -85,6 +85,17 @@ const workflow = obj({
   onFailure: choice(FAILURE_POLICIES), steps: { ...list(workflowStep, 'Every step, in order.'), minItems: 1 },
 });
 const projectScoped = bool('This project\'s override, not the host\'s own workflow.');
+/** slice_save's description carries the canonical plan template, so a plan is written right the first time. */
+const SLICE_SAVE_DESCRIPTION = [
+  'Add a slice to a milestone, or change one by its id. Plan format (use "- [ ] " checkboxes, not plain bullets or numbers):',
+  '## Outcome',
+  '<what changes and why>',
+  'Simpler because: <what this removes, reuses or replaces>',
+  '## Acceptance',
+  '- [ ] <check> (proof: tests | id: short-id)',
+  '## Tasks',
+  '- [ ] <task>',
+].join('\n');
 
 /** Each tool's schema, by name: the registry in `tools.ts` is keyed by exactly these names. */
 export const TOOL_SCHEMAS = {
@@ -158,7 +169,7 @@ export const TOOL_SCHEMAS = {
     purpose: str('What the milestone is for, as roadmap_status shows it.'), milestoneId,
   }),
   milestone_remove: tool('Ask the owner to remove a milestone.', { milestoneId }),
-  slice_save: tool('Add a slice to a milestone, or change one by its id.', { title: str(), plan: str('The plan, in Markdown.') }, {
+  slice_save: tool(SLICE_SAVE_DESCRIPTION, { title: str(), plan: str('The plan, in Markdown.') }, {
     kind: choice(SLICE_KINDS), sliceId, milestoneId: str('The milestone a new slice belongs to.'),
     workflowSlug: str('The workflow the slice is built with, when not the one its kind names.'),
     deps: list(str('A slice id.'), 'The slices that must be merged before this one is built.'),

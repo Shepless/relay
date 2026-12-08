@@ -19,8 +19,11 @@ const WAKE_FAILURE_LIMIT = 3;
 const MAIL_PER_WAKE = 50;
 
 const WAKEABLE = 'SELECT stopped_by_owner AS stopped, wake_failures AS failures, ended_at AS endedAt FROM sessions WHERE id = ?';
-const UNREAD = `SELECT m.id, m.kind, m.body, m.body_hash AS bodyHash, s.agent_name AS sender
-  FROM agent_mail AS m LEFT JOIN sessions AS s ON s.id = m.sender_session_id
+const UNREAD = `SELECT m.id, m.kind, m.body, m.body_hash AS bodyHash, s.agent_name AS sender, r.ended_at AS runEndedAt
+  FROM agent_mail AS m
+  LEFT JOIN sessions AS s ON s.id = m.sender_session_id
+  LEFT JOIN step_dispatches AS d ON d.id = s.dispatch_id
+  LEFT JOIN runs AS r ON r.id = coalesce(m.run_id, d.run_id)
   WHERE m.recipient_session_id = ? AND m.read_at IS NULL ORDER BY m.id LIMIT ${MAIL_PER_WAKE}`;
 const MARK_READ = 'UPDATE agent_mail SET read_at = ? WHERE id IN (SELECT value FROM json_each(?)) AND read_at IS NULL';
 const WOKE = 'UPDATE sessions SET wake_failures = 0 WHERE id = ?';
@@ -32,6 +35,7 @@ interface Note {
   readonly body: string;
   readonly bodyHash: string | null;
   readonly sender: string | null;
+  readonly runEndedAt: number | null;
 }
 
 /** A mail's whole body: kept inline, or (a large one) in the blob `body_hash` names, its row holding only a lead-in. */
@@ -70,8 +74,20 @@ export class WakeScheduler {
     this.queued.delete(sessionId);
     // A running turn (or delivery) notifies again when it ends, so this wake is simply dropped.
     if (this.delivering.has(sessionId) || this.target.busy(sessionId) || !this.wakeable(sessionId)) return;
-    const notes = this.conn.prepare(UNREAD).all(sessionId) as unknown as Note[];
-    if (notes.length === 0) return;
+    const all = this.conn.prepare(UNREAD).all(sessionId) as unknown as Note[];
+    if (all.length === 0) return;
+    const stale: Note[] = [];
+    const notes: Note[] = [];
+    for (const note of all) (note.kind === 'report' && note.runEndedAt !== null ? stale : notes).push(note);
+    if (stale.length > 0) {
+      this.conn.transaction(() => {
+        this.conn.prepare(MARK_READ).run(this.now(), JSON.stringify(stale.map((note) => note.id)));
+      });
+    }
+    if (notes.length === 0) {
+      if (all.length === MAIL_PER_WAKE) this.notify(sessionId);
+      return;
+    }
     this.delivering.add(sessionId);
     try {
       await this.target.deliver(sessionId, compose(notes, this.blobs));

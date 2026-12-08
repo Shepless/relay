@@ -221,15 +221,15 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     return true;
   };
 
-  /** Writes how a worker's turn ended (dispatch, task, session) and, unless it reported already, tells its coordinator. */
+  /** Writes how a worker's turn ended (dispatch, task, session) and, unless it reported already or its run is closed, tells its coordinator. */
   const finishWorker = (runId: string, task: Task, dispatchId: string, sessionId: string, lead: string, outcome: TaskState, reason: string | null): void => {
-    const ended = conn.transaction(() => {
+    const notify = conn.transaction(() => {
       const ended = endTask(runId, task.id, dispatchId, outcome, reason, null);
       conn.prepare(END_SESSION).run(now(), sessionId, dispatchId);
       conn.changed('sessions', sessionId);
-      return ended;
+      return ended && (conn.prepare(RUN).get(runId) as { endedAt: number | null } | undefined)?.endedAt === null;
     });
-    if (!ended) return;
+    if (!notify) return;
     const said = lastWords(reads, sessionId);
     mail(runId, sessionId, lead, 'report', `Task ${task.id} "${task.title}" ${outcome}${reason ? `: ${reason}` : ''}. Dispatch ${dispatchId}.${said ? `\n\n${said}` : ''}`);
   };
