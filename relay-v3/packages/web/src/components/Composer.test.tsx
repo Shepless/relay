@@ -278,3 +278,54 @@ test("a chat's unsent text is saved once typing pauses and at once when the chat
   expect(box().value).toBe("b's draft");
   expect(saves()).toHaveLength(2); // restoring a draft never saves it again
 });
+
+/** A tap as a touch screen fires it: touchstart, touchend, then the click. */
+function tap(target: Element) {
+  act(() => {
+    target.dispatchEvent(new Event('touchstart', { bubbles: true, cancelable: true }));
+    target.dispatchEvent(new Event('touchend', { bubbles: true, cancelable: true }));
+  });
+  act(() => (target as HTMLElement).click());
+}
+
+test('a choice step moves on at one tap; a multi step says "Pick any", stays put while taps, clicks and number keys tick it, keeps its ticks across Back, and sends them as a comma-safe list', async () => {
+  const answer = vi.fn(async () => undefined);
+  const onResolved = vi.fn();
+  const questions = [
+    { key: 'where', title: 'Where?', options: [{ label: 'Here', description: '' }, { label: 'There', description: '' }] },
+    { key: 'checks', title: 'Which checks?', questionKind: 'multi' as const, options: ['Types, lint', 'Tests', 'Docs'].map((label) => ({ label, description: '' })) },
+  ];
+  const host = render(<ApprovalCard questions={questions} open resolved={undefined} onResolved={onResolved} answer={answer} upload={upload} />);
+  const button = (text: string) => Array.from(host.querySelectorAll('button')).find((each) => each.textContent?.trim().endsWith(text))!;
+  const row = (label: string) => Array.from(host.querySelectorAll('label')).find((each) => each.textContent === label)!;
+  const ticked = () => Array.from(host.querySelectorAll('[role="checkbox"][aria-checked="true"]')).map((box) => box.closest('label')!.textContent);
+  const key = (k: string) => act(() => void host.querySelector('[role="group"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })));
+
+  expect(host.textContent).not.toContain('Pick any');
+  tap(button('Here'));
+  expect(host.textContent).toContain('2 of 2');
+  expect(host.textContent).toContain('Pick any');
+  expect(button('Send answers').disabled).toBe(true);
+
+  tap(row('Types, lint'));
+  tap(row('Docs'));
+  act(() => (row('Tests').querySelector('[role="checkbox"]') as HTMLElement).click());
+  expect(ticked()).toEqual(['Types, lint', 'Tests', 'Docs']);
+  key('3');
+  expect(ticked()).toEqual(['Types, lint', 'Tests']);
+  key('3');
+  expect(ticked()).toEqual(['Types, lint', 'Tests', 'Docs']);
+  key('3');
+  expect(host.textContent).toContain('2 of 2');
+  expect(ticked()).toEqual(['Types, lint', 'Tests']);
+  expect(answer).not.toHaveBeenCalled();
+
+  act(() => button('Back').click());
+  act(() => button('Next').click());
+  expect(ticked()).toEqual(['Types, lint', 'Tests']);
+
+  await act(async () => button('Send answers').click());
+  expect(answer).toHaveBeenCalledTimes(1);
+  expect(answer).toHaveBeenCalledWith({ where: 'Here', checks: '- Types, lint\n- Tests' });
+  expect(onResolved).toHaveBeenCalledWith('Where? Here · Which checks? Types, lint, Tests');
+});

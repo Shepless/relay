@@ -446,7 +446,18 @@ test('a multi-select question ticks several options and an Other answer, sending
   await click(byText('Next'));
   type(document.querySelector('[aria-label="Your answer"]'), 'No');
   await click(byText('Send answers'));
-  expect(actions.answer).toHaveBeenCalledWith({ 'Which checks?': 'Types, Tests, Knip', 'Anything else?': 'No' });
+  expect(actions.answer).toHaveBeenCalledWith({ 'Which checks?': '- Types\n- Tests\n- Knip', 'Anything else?': 'No' });
+  act(() => root.unmount());
+});
+
+test('a multi-select question answered before the chat was opened shows its picks as one readable line', () => {
+  const settled: ChatItem = {
+    kind: 'question', ...base(2), title: 'Which checks?', questionKind: 'multi', state: 'answered', answer: '- Types, lint\n- Tests',
+    options: ['Types, lint', 'Tests'].map((label, index) => ({ id: `o${index}`, label })),
+  };
+  const root = render([owner(1, 'Set it up'), settled], fakeActions());
+  expect(document.body.textContent).toContain('Types, lint, Tests');
+  expect(document.body.textContent).not.toContain('- Types');
   act(() => root.unmount());
 });
 

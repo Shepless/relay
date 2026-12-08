@@ -49,7 +49,8 @@ const SHORTCUTS = 4;
  * Questions Lead needs answered, one step at a time (`1 of N`, Back, Next, Skip): a click on an option row (or its
  * number key, 1–4) answers the step and moves on, and the last step sends every answer together. Other opens a written
  * answer with files dropped or picked beside it; their uploaded paths go under `<key>.files`, one per line. A `multi`
- * step ticks options instead, sent together with any written answer as one comma-separated answer; a `text` step
+ * step ticks options instead, sent together with any written answer as one `- <label>` line each, so a comma in an
+ * option never splits it; a `text` step
  * opens its written answer at once; an `approval` step offers only its options. Each step has one Next (or Send)
  * button, which sends what the step shows: its ticks, written answer and files.
  */
@@ -154,7 +155,7 @@ type Wizard = ReturnType<typeof useWizard>;
 function liveAnswer(question: WizardQuestion | undefined, kind: QuestionKind, draft: StepDraft, writing: boolean, picks: Readonly<Record<string, string>>): string {
   if (question === undefined) return '';
   const typed = writing ? draft.text.trim() : '';
-  if (kind === 'multi') return [...draft.ticks, typed].filter(Boolean).join(', ');
+  if (kind === 'multi') return listOf([...draft.ticks, typed].filter(Boolean));
   if (writing) return typed;
   const picked = picks[question.key];
   return question.options.some((option) => option.label === picked) ? (picked ?? '') : '';
@@ -165,7 +166,10 @@ function OpenStep({ wizard, question, lone }: { readonly wizard: Wizard; readonl
   const { kind, draft, writing, picks, blocked, last } = wizard;
   return (
     <div className="flex flex-col gap-3" onKeyDown={wizard.onKeyDown}>
-      <p className="text-sm font-medium break-words">{question.title}</p>
+      <div className="flex flex-col gap-0.5">
+        <p className="text-sm font-medium break-words">{question.title}</p>
+        {kind === 'multi' && <p className="text-xs text-muted-foreground">Pick any</p>}
+      </div>
       <Choices question={question} kind={kind} picked={picks[question.key]} ticks={draft.ticks} other={draft.other} blocked={blocked} onPick={wizard.choose} onTick={wizard.tick} onOther={wizard.toggleOther} />
       {writing && <AnswerBox attachments={wizard.attachments} text={draft.text} onText={(text) => wizard.edit({ text })} />}
       <WizardNav
@@ -238,8 +242,20 @@ const ROW =
   'flex w-full min-w-0 cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 text-left outline-none transition-colors hover:border-ring/60 hover:bg-accent/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50';
 const PICKED = 'border-primary bg-primary/5';
 
+/** A `multi` step's answers as sent: one `- <label>` line each, so a label with a comma stays whole. */
+const listOf = (items: readonly string[]): string => items.map((item) => `- ${item}`).join('\n');
+
+/** An answer as the settled card shows it: a `multi` step's list read back as one comma-separated line. */
+export const shownAnswer = (question: WizardQuestion, answer: string): string => (kindOf(question) === 'multi' ? answer.replace(/^- /gm, '').split('\n').filter(Boolean).join(', ') : answer);
+
 const summaryOf = (questions: readonly WizardQuestion[], picks: Readonly<Record<string, string>>): string =>
-  questions.length === 1 ? (picks[questions[0]?.key ?? ''] ?? '') : questions.flatMap((q) => (picks[q.key] === undefined ? [] : [`${q.title} ${picks[q.key]}`])).join(' · ');
+  questions
+    .flatMap((q) => {
+      const picked = picks[q.key];
+      if (picked === undefined) return [];
+      return [questions.length === 1 ? shownAnswer(q, picked) : `${q.title} ${shownAnswer(q, picked)}`];
+    })
+    .join(' · ');
 
 function OptionRow({
   option,

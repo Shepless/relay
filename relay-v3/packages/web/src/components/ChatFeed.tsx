@@ -5,7 +5,7 @@ import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
-import { ApprovalCard, asQuestionKind, type WizardQuestion } from './ApprovalCard';
+import { ApprovalCard, asQuestionKind, shownAnswer, type WizardQuestion } from './ApprovalCard';
 import { attachmentUrl, SentAttachments, type Upload } from './attachments';
 import { groupExchanges, type ActivityItem, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem, type TurnMeta } from './chat-exchanges';
 import type { ChatCard, ModelRoute } from './chat-text';
@@ -483,7 +483,7 @@ function Questions({ items, context, resolveKey }: { readonly items: readonly Qu
     [items],
   );
   const open = items.some((item) => item.answer === null && item.state === 'open');
-  const answered = items.flatMap((item) => (item.answer === null ? [] : [item.answer])).join(' · ');
+  const answered = items.flatMap((item, index) => (item.answer === null || questions[index] === undefined ? [] : [shownAnswer(questions[index], item.answer)])).join(' · ');
   return (
     <ApprovalCard
       questions={questions}
