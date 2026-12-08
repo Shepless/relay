@@ -129,6 +129,7 @@ export const GLOBAL_PROCEDURES = {
       memory: optional(object({ usedBytes: count, totalBytes: count, rssBytes: count })),
       disk: optional(object({ freeBytes: count, totalBytes: count, usedBytes: count })),
       engines: optional(object({ active: count, total: count })),
+      mediaTools: optional(object({ ffmpeg: boolean(), ffprobe: boolean(), transcriber: nullable(name) })),
     }),
   ),
   'global.server.act': procedure(object({ action: oneOf(['backup', 'dockerPrune', 'restart', 'update']) }), done),

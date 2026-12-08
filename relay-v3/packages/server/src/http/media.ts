@@ -28,6 +28,9 @@ const TRANSCRIBERS = [
     text: (_file: string, dir: string) => join(dir, 'transcript.txt') },
 ] as const;
 
+/** Local audio transcriber CLI command names, in preference order. */
+export const TRANSCRIBER_COMMANDS: readonly string[] = TRANSCRIBERS.map(({ cmd }) => cmd);
+
 /**
  * Writes `<filePath>.relay-media/summary.json` for a video or audio file; any other file is left as it is. A media tool
  * that is missing or fails on the file is recorded in the summary's `unavailable` notes.

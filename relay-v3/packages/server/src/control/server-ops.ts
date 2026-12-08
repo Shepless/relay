@@ -2,9 +2,11 @@
 // only holder of the Docker socket) to back up, prune, update or restart, over its token-authenticated HTTP API.
 // `ProjectBackups` keeps up to 20 single-file snapshots of each project's `project.db` under
 // `<home>/project-backups/<projectId>/`, taken and checked by SQLite on a worker thread so the server's loop never blocks.
-import { copyFile, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { constants } from 'node:fs';
+import { access, copyFile, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
+import { delimiter, join } from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { TRANSCRIBER_COMMANDS } from '../http/media';
 import { CodedError } from '../ws/project-served';
 
 /** What the server needs of the sidecar's `/status`. */
@@ -304,5 +306,78 @@ export class ProjectBackups {
       if (this.locks.get(projectId) === tail) this.locks.delete(projectId);
     });
     return done;
+  }
+}
+
+const MEDIA_TOOLS_TTL_MS = 60_000;
+
+/** Host media-inspection CLI availability: video keyframes (`ffmpeg`/`ffprobe`) and local audio transcription. */
+export interface MediaToolsStatus {
+  readonly ffmpeg: boolean;
+  readonly ffprobe: boolean;
+  readonly transcriber: string | null;
+}
+
+interface MediaToolProbeOptions {
+  readonly check?: (command: string) => Promise<boolean>;
+  readonly pathEnv?: string;
+  readonly now?: () => number;
+  readonly ttlMs?: number;
+}
+
+/** Whether `command` resolves to an executable file on `pathEnv`, never throwing. */
+async function commandOnPath(command: string, pathEnv: string): Promise<boolean> {
+  for (const dir of pathEnv.split(delimiter).filter(Boolean)) {
+    const candidate = join(dir, command);
+    try {
+      if (!(await stat(candidate)).isFile()) continue;
+      await access(candidate, constants.X_OK);
+      return true;
+    } catch {
+      // Missing or not executable in this PATH entry; keep checking remaining entries.
+    }
+  }
+  return false;
+}
+
+/**
+ * Probes `ffmpeg`, `ffprobe`, and local audio transcribers (`whisper` / `whisper-cli`) without blocking or throwing.
+ * Caches the result for `ttlMs` (default 60 s) and coalesces concurrent callers, matching `UpdaterClient`.
+ */
+export class MediaToolProbe {
+  private readonly check: (command: string) => Promise<boolean>;
+  private readonly now: () => number;
+  private readonly ttlMs: number;
+  private cached: { readonly at: number; readonly value: MediaToolsStatus } | null = null;
+  private pending: Promise<MediaToolsStatus> | null = null;
+
+  constructor(options: MediaToolProbeOptions = {}) {
+    this.check = options.check ?? ((cmd) => commandOnPath(cmd, options.pathEnv ?? process.env['PATH'] ?? ''));
+    this.now = options.now ?? Date.now;
+    this.ttlMs = options.ttlMs ?? MEDIA_TOOLS_TTL_MS;
+  }
+
+  status(): Promise<MediaToolsStatus> {
+    if (this.cached && this.now() - this.cached.at < this.ttlMs) return Promise.resolve(this.cached.value);
+    this.pending ??= this.probe()
+      .then((value) => {
+        this.cached = { at: this.now(), value };
+        return value;
+      })
+      .finally(() => {
+        this.pending = null;
+      });
+    return this.pending;
+  }
+
+  private async probe(): Promise<MediaToolsStatus> {
+    const safeCheck = (cmd: string): Promise<boolean> => this.check(cmd).catch(() => false);
+    const [ffmpeg, ffprobe, ...transcriberHits] = await Promise.all([
+      safeCheck('ffmpeg'),
+      safeCheck('ffprobe'),
+      ...TRANSCRIBER_COMMANDS.map(safeCheck),
+    ]);
+    const transcriber = TRANSCRIBER_COMMANDS.find((_name, index) => transcriberHits[index] === true) ?? null;
+    return { ffmpeg, ffprobe, transcriber };
   }
 }

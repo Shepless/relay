@@ -358,6 +358,7 @@ function Server() {
     <Section title="Server" titled={false}>
       <StatusStrip status={status} />
       {known !== null && <Load status={known} />}
+      {known?.mediaTools !== undefined && <MediaToolsRow mediaTools={known.mediaTools} />}
       {known !== null && <UpdateRow version={known.updateAvailable} disabled={!idle} onApply={() => setConfirming('update')} />}
       <div className="flex flex-wrap gap-2 border-t px-3.5 py-3 sm:px-5">
         <Button size="sm" variant="outline" disabled={!idle} onClick={() => act('backup')}>{busy === 'backup' ? 'Taking backup…' : 'Take backup'}</Button>
@@ -423,6 +424,40 @@ function Meter({ label, value, used, detail }: MeterProps) {
       <span className="truncate font-mono text-sm tabular-nums">{value}</span>
       {used !== undefined && <Progress aria-label={`${label} bar`} value={used} tone={tone} />}
       {detail !== undefined && <span className="truncate text-xs text-muted-foreground">{detail}</span>}
+    </div>
+  );
+}
+
+function MediaToolsRow({ mediaTools }: { readonly mediaTools: NonNullable<ServerStatus['mediaTools']> }) {
+  const videoReady = mediaTools.ffmpeg && mediaTools.ffprobe;
+  const videoPartial = mediaTools.ffmpeg !== mediaTools.ffprobe;
+  const videoDetail = videoReady
+    ? 'ffmpeg & ffprobe'
+    : videoPartial
+      ? `missing ${mediaTools.ffmpeg ? 'ffprobe' : 'ffmpeg'}`
+      : 'install ffmpeg & ffprobe';
+  return (
+    <div role="group" aria-label="Media inspection" className="grid divide-y border-t sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3.5 py-3 sm:px-5">
+        <div className="min-w-0">
+          <p className="text-xs text-muted-foreground">Video keyframes</p>
+          <p className="truncate font-mono text-xs text-muted-foreground">{videoDetail}</p>
+        </div>
+        <Badge variant={videoReady ? 'success' : videoPartial ? 'warning' : 'outline'}>
+          {videoReady ? 'Ready' : videoPartial ? 'Partial' : 'Unavailable'}
+        </Badge>
+      </div>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-3.5 py-3 sm:px-5">
+        <div className="min-w-0">
+          <p className="text-xs text-muted-foreground">Audio transcripts</p>
+          <p className="truncate font-mono text-xs text-muted-foreground">
+            {mediaTools.transcriber === null ? 'install whisper or whisper-cli' : mediaTools.transcriber}
+          </p>
+        </div>
+        <Badge variant={mediaTools.transcriber !== null ? 'success' : 'outline'}>
+          {mediaTools.transcriber !== null ? 'Ready' : 'Unavailable'}
+        </Badge>
+      </div>
     </div>
   );
 }

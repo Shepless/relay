@@ -22,7 +22,7 @@ export interface ProjectLock {
 }
 
 const DEFAULT_TIMEOUT_MS = 60 * 60_000;
-const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60_000;
+export const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60_000;
 const REAP_POLL_MS = 25;
 const LOCK_FILE = 'engine.lock';
 
@@ -40,7 +40,7 @@ const positiveMs = (value: unknown): number | null =>
   (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null);
 
 /** Normalizes a dispatch's stored deadlines, applying fallback limits when omitted. */
-function effectiveDeadlines(raw: Partial<DispatchDeadlines> | undefined): DispatchDeadlines {
+export function effectiveDeadlines(raw: Partial<DispatchDeadlines> | undefined): DispatchDeadlines {
   const timeoutMs = positiveMs(raw?.timeoutMs) ?? DEFAULT_TIMEOUT_MS;
   const idleTimeoutMs = raw?.idleTimeoutMs === null ? null : (positiveMs(raw?.idleTimeoutMs) ?? DEFAULT_IDLE_TIMEOUT_MS);
   return { timeoutMs, idleTimeoutMs };
@@ -54,6 +54,29 @@ function broken(dispatch: Running, deadlines: DispatchDeadlines, now: number): R
   return null;
 }
 
+type StaleDispatch = ReturnType<EfficiencyStore['findStaleDispatches']>[number];
+
+interface ExpiredDispatch extends StaleDispatch {
+  readonly reason: Reaped['reason'];
+  readonly timeoutMs: number;
+  readonly idleTimeoutMs: number | null;
+}
+
+/** Finds every running dispatch that has broken its step's wall or idle timeout at `now`, without modifying state. */
+export function findExpiredDispatches(conn: SqlConnection, now: number): ExpiredDispatch[] {
+  // Every running dispatch whose last sign of life is at or before now: each is then judged by its own deadlines.
+  const running = new EfficiencyStore(conn).findStaleDispatches(now + 1);
+  if (running.length === 0) return [];
+  const deadlines = new RuntimeStore(conn).deadlines(running.map((dispatch) => dispatch.id));
+  const expired: ExpiredDispatch[] = [];
+  for (const dispatch of running) {
+    const limits = effectiveDeadlines(deadlines.get(dispatch.id));
+    const reason = broken(dispatch, limits, now);
+    if (reason) expired.push({ ...dispatch, reason, timeoutMs: limits.timeoutMs, idleTimeoutMs: limits.idleTimeoutMs });
+  }
+  return expired;
+}
+
 /**
  * One sweep at `now`: reads the running dispatches through `findStaleDispatches` (the heartbeat index, which holds
  * running dispatches only) and their deadlines in one more query, then ends each that broke one as `timed_out`
@@ -61,17 +84,10 @@ function broken(dispatch: Running, deadlines: DispatchDeadlines, now: number): R
  * Returns them so the caller aborts their processes (`WorkflowRunner.abort` / `Releases.abort`); their steps then settle as failures.
  */
 export function sweepStaleDispatches(conn: SqlConnection, now: number): Reaped[] {
-  // Every running dispatch whose last sign of life is at or before now: each is then judged by its own deadlines.
-  const running = new EfficiencyStore(conn).findStaleDispatches(now + 1);
-  if (running.length === 0) return [];
+  const expired = findExpiredDispatches(conn, now);
+  if (expired.length === 0) return [];
   const store = new RuntimeStore(conn);
-  const deadlines = store.deadlines(running.map((dispatch) => dispatch.id));
-  const reaped: Reaped[] = [];
-  for (const dispatch of running) {
-    const reason = broken(dispatch, effectiveDeadlines(deadlines.get(dispatch.id)), now);
-    if (reason) reaped.push({ id: dispatch.id, runId: dispatch.runId, reason });
-  }
-  if (reaped.length === 0) return [];
+  const reaped: Reaped[] = expired.map(({ id, runId, reason }) => ({ id, runId, reason }));
   // One statement per timeout, each atomic on its own: a dispatch a crash leaves unreaped is reaped by the next sweep.
   for (const reason of ['wall_timeout', 'idle_timeout'] as const) {
     const ids = reaped.filter((dispatch) => dispatch.reason === reason).map((dispatch) => dispatch.id);
@@ -132,7 +148,7 @@ export async function reapActiveProcesses(conn: SqlConnection, graceMs = 2_000):
 }
 
 /** Whether OS process `pid` exists and is not a zombie (including owned by another user, which throws EPERM). */
-function isPidAlive(pid: number): boolean {
+export function isPidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 1) return false;
   if (isPidZombie(pid)) return false;
   try {

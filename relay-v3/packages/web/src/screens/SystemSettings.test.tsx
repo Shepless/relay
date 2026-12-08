@@ -277,3 +277,39 @@ test('the Server tab shows live CPU, memory and disk with bars, toned by load, a
   await act(async () => vi.advanceTimersByTime(10_000));
   expect(screen.calls('global.server.status')).toHaveLength(2);
 });
+
+test('the Server tab shows video keyframe (ffmpeg/ffprobe) and audio transcript (whisper) tool availability', async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  const screen = renderSettings();
+  click('Server');
+  const mediaText = () => document.querySelector('[role="group"][aria-label="Media inspection"]')?.textContent ?? '';
+  const mediaBadges = () => Array.from(document.querySelectorAll('[role="group"][aria-label="Media inspection"] [data-slot="badge"]')).map((b) => b.textContent);
+
+  await screen.answer('global.server.status', {
+    version: '3.0.1', uptimeMs: 60_000, updateAvailable: null, diskFreeBytes: 20e9,
+    mediaTools: { ffmpeg: true, ffprobe: true, transcriber: 'whisper-cli' },
+  });
+  expect(mediaText()).toContain('Video keyframes');
+  expect(mediaText()).toContain('ffmpeg & ffprobe');
+  expect(mediaText()).toContain('Audio transcripts');
+  expect(mediaText()).toContain('whisper-cli');
+  expect(mediaBadges()).toEqual(['Ready', 'Ready']);
+
+  await act(async () => vi.advanceTimersByTime(5_000));
+  await screen.answer('global.server.status', {
+    version: '3.0.1', uptimeMs: 65_000, updateAvailable: null, diskFreeBytes: 20e9,
+    mediaTools: { ffmpeg: true, ffprobe: false, transcriber: null },
+  });
+  expect(mediaText()).toContain('missing ffprobe');
+  expect(mediaText()).toContain('install whisper or whisper-cli');
+  expect(mediaBadges()).toEqual(['Partial', 'Unavailable']);
+
+  await act(async () => vi.advanceTimersByTime(5_000));
+  await screen.answer('global.server.status', {
+    version: '3.0.1', uptimeMs: 70_000, updateAvailable: null, diskFreeBytes: 20e9,
+    mediaTools: { ffmpeg: false, ffprobe: false, transcriber: null },
+  });
+  expect(mediaText()).toContain('install ffmpeg & ffprobe');
+  expect(mediaBadges()).toEqual(['Unavailable', 'Unavailable']);
+});

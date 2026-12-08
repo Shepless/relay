@@ -7,7 +7,7 @@ import { projectDataDir } from '../http/layout';
 import { CodedError, type ProjectServices } from '../ws/project-served';
 import { pushAgents, pushTo, pushWorkflows, type ActiveEngines } from './engines';
 import { checkRepository, initRepository, listFolder, makeFolder } from './projects';
-import type { ProjectBackups, UpdaterClient } from './server-ops';
+import { MediaToolProbe, type MediaToolsStatus, type ProjectBackups, type UpdaterClient } from './server-ops';
 import type { SubscriptionService } from './subscriptions';
 
 /** The `global.*` procedures this server answers straight from `global.db`, without waking an engine. */
@@ -61,6 +61,8 @@ interface ServerPlane {
   readonly cpu: () => { readonly idleMs: number; readonly totalMs: number; readonly cores: number; readonly load1m: number };
   readonly memory: () => { readonly totalBytes: number; readonly freeBytes: number; readonly rssBytes: number };
   readonly disk: () => { readonly freeBytes: number; readonly totalBytes: number };
+  /** Host media-inspection CLI availability; defaults to a cached `MediaToolProbe` when omitted. */
+  readonly mediaTools?: () => Promise<MediaToolsStatus>;
   /** Restarts this server: through the sidecar when there is one, else by stopping (its supervisor starts it again). */
   readonly restart: () => Promise<void>;
 }
@@ -147,6 +149,7 @@ function cpuSampler(): (idleMs: number, totalMs: number) => number {
 export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]: RpcHandler<N> } {
   const { store, engines, updater, backups, home } = plane;
   const cpuPercent = cpuSampler();
+  const mediaProbe = plane.mediaTools ? null : new MediaToolProbe();
   const projectOf = (projectId: string) => {
     const project = store.projects.get(projectId);
     if (!project) throw new CodedError('notFound', `No project ${projectId}`);
@@ -154,7 +157,10 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
   };
   return {
     'global.server.status': async () => {
-      const sidecar = await updater.status();
+      const [sidecar, mediaTools] = await Promise.all([
+        updater.status(),
+        plane.mediaTools ? plane.mediaTools() : mediaProbe!.status(),
+      ]);
       const [cpu, memory, disk] = [plane.cpu(), plane.memory(), plane.disk()];
       return {
         version: plane.version,
@@ -165,6 +171,7 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
         memory: { usedBytes: Math.max(0, memory.totalBytes - memory.freeBytes), totalBytes: memory.totalBytes, rssBytes: memory.rssBytes },
         disk: { freeBytes: disk.freeBytes, totalBytes: disk.totalBytes, usedBytes: Math.max(0, disk.totalBytes - disk.freeBytes) },
         engines: { active: engines.active().length, total: store.projects.count() },
+        mediaTools,
       };
     },
     'global.server.act': async ({ action }: RpcInput<'global.server.act'>) => {

@@ -285,10 +285,12 @@ function host() {
   const updater = { status: vi.fn(async () => null), backup: vi.fn(async () => undefined), dockerPrune: vi.fn(async () => undefined), apply: vi.fn(async () => undefined) };
   const restart = vi.fn(async () => undefined);
   const cpu = { idleMs: 300, totalMs: 400, cores: 4, load1m: 1.5 };
+  const mediaTools = vi.fn(async () => ({ ffmpeg: true, ffprobe: true, transcriber: 'whisper-cli' as string | null }));
   const rpc = serverHandlers({
     store, engines: supervisor, updater, backups: new ProjectBackups({ home, now: () => Date.UTC(2026, 11, 7) }), home,
     version: '3.0.0', uptimeMs: () => 42, restart, cpu: () => cpu,
     memory: () => ({ totalBytes: 16e9, freeBytes: 4e9, rssBytes: 2e8 }), disk: () => ({ freeBytes: 7, totalBytes: 10 }),
+    mediaTools,
   });
   const dataDir = join(home, 'projects', 'p-a');
   mkdirSync(dataDir, { recursive: true });
@@ -372,6 +374,7 @@ test('server status answers without the sidecar, and each maintenance action rea
     memory: { usedBytes: 12e9, totalBytes: 16e9, rssBytes: 2e8 },
     disk: { freeBytes: 7, totalBytes: 10, usedBytes: 3 },
     engines: { active: 0, total: h.store.projects.list().length },
+    mediaTools: { ffmpeg: true, ffprobe: true, transcriber: 'whisper-cli' },
   });
   // the next ask measures only what the cores did since the last one: 90 of 100 ms busy
   Object.assign(h.cpu, { idleMs: 310, totalMs: 500 });

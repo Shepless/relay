@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -8,7 +8,7 @@ import { Updater } from '../updater/apply';
 import { fakeClock, relayHome, scriptedDocker, testConfig, TOKEN } from '../updater/fixture';
 import { listenApi } from '../updater/http';
 import { Previews } from '../updater/previews';
-import { ProjectBackups, UpdaterClient } from './server-ops';
+import { MediaToolProbe, ProjectBackups, UpdaterClient } from './server-ops';
 
 let server: Server | undefined;
 afterEach(() => new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve())));
@@ -144,4 +144,52 @@ test('a damaged backup or a path outside the backups is refused before the engin
   await expect(store.create('p-missing')).rejects.toMatchObject({ code: 'notFound' });
   expect(swaps).toBe(0);
   expect(parents()).toEqual([1]);
+});
+
+test('media tool probe detects present and missing binaries on PATH, prefers whisper over whisper-cli, caches within TTL, and never throws', async () => {
+  const binDir = join(relayHome(), 'bin');
+  mkdirSync(binDir, { recursive: true });
+  const makeExe = (name: string) => {
+    const file = join(binDir, name);
+    writeFileSync(file, '#!/bin/sh\n');
+    chmodSync(file, 0o755);
+  };
+  makeExe('ffmpeg');
+  makeExe('whisper-cli');
+  // A non-executable file named ffprobe must not count as installed.
+  writeFileSync(join(binDir, 'ffprobe'), 'not executable');
+  chmodSync(join(binDir, 'ffprobe'), 0o644);
+
+  const fromPath = new MediaToolProbe({ pathEnv: binDir });
+  expect(await fromPath.status()).toEqual({ ffmpeg: true, ffprobe: false, transcriber: 'whisper-cli' });
+
+  // Adding whisper and ffprobe in a fresh probe prefers whisper over whisper-cli.
+  makeExe('ffprobe');
+  makeExe('whisper');
+  expect(await new MediaToolProbe({ pathEnv: binDir }).status()).toEqual({ ffmpeg: true, ffprobe: true, transcriber: 'whisper' });
+
+  // Missing binaries and throwing checks resolve cleanly to false/null.
+  const empty = new MediaToolProbe({ pathEnv: join(binDir, 'does-not-exist') });
+  expect(await empty.status()).toEqual({ ffmpeg: false, ffprobe: false, transcriber: null });
+  const throwing = new MediaToolProbe({ check: async () => { throw new Error('boom'); } });
+  expect(await throwing.status()).toEqual({ ffmpeg: false, ffprobe: false, transcriber: null });
+
+  // Concurrent callers coalesce and cached results hold until TTL expires.
+  let checks = 0;
+  const clock = { now: 1_000 };
+  const cached = new MediaToolProbe({
+    check: async (cmd) => (checks++, cmd === 'ffmpeg'),
+    now: () => clock.now,
+    ttlMs: 10_000,
+  });
+  const [first, second] = await Promise.all([cached.status(), cached.status()]);
+  expect(first).toEqual({ ffmpeg: true, ffprobe: false, transcriber: null });
+  expect(second).toBe(first);
+  const callsAfterFirst = checks;
+  clock.now = 10_999;
+  expect(await cached.status()).toBe(first);
+  expect(checks).toBe(callsAfterFirst);
+  clock.now = 11_000;
+  await cached.status();
+  expect(checks).toBe(callsAfterFirst * 2);
 });

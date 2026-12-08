@@ -482,3 +482,83 @@ test('chat_manage reads, steers mid-turn and stops a worker by its session, from
   expect(session(starting)).toEqual({ state: 'closed', outcome: 'stopped' });
   expect(hang.prompted).toHaveLength(1);
 });
+
+test('relay_health uses watchdog deadlines and reports orphaned processes, stuck turns, unscheduled active slices, leaked worktrees, open runs, and mediaTools', async () => {
+  const { conn, repo, knowledgeDir, worktrees } = project();
+  const at = 100 * 86_400_000;
+  const mediaTools = { ffmpeg: true, ffprobe: false, transcriber: 'whisper' };
+  const hostCall: HostCall = async () => ({ version: '3.0.0', uptimeMs: 1, updateAvailable: null, diskFreeBytes: 1, mediaTools });
+  const tools = opsTools({ conn, knowledge: { dir: knowledgeDir, repoDir: repo }, worktrees, host: hostCall, snapshots: () => NO_SNAPSHOTS, now: () => at });
+
+  conn.db.exec(`
+    UPDATE slices SET title = 'Scheduled active', state = 'active', current_step = 'build' WHERE id = '${S1}';
+    UPDATE slices SET title = 'Unscheduled active', state = 'active', current_step = 'build' WHERE id = '${S2}';
+    INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at, ended_at) VALUES
+      ('run-open', '${S1}', 'Build S1', '{}', 'active', 10, 10, NULL),
+      ('run-ended', '${S2}', 'Old S2', '{}', 'ended', 1, 5, 5);
+    -- Watchdog deadlines: 'patient' has a 120m wall / 30m idle timeout (running 90m, quiet 20m -> healthy);
+    -- 'expired' has a 5m idle timeout (quiet 6m -> idle_timeout); 'short-wall' has a 5m wall / 10m idle timeout (running 6m -> wall_timeout).
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, config_json, created_at, updated_at, last_heartbeat_at, ended_at) VALUES
+      ('patient', 'run-open', 'build', 'agent', 'running', '{"timeoutMs":7200000,"idleTimeoutMs":1800000}', ${at - 90 * 60_000}, ${at - 20 * 60_000}, ${at - 20 * 60_000}, NULL),
+      ('expired', 'run-open', 'review', 'review', 'running', '{"timeoutMs":3600000,"idleTimeoutMs":300000}', ${at - 6 * 60_000}, ${at - 6 * 60_000}, ${at - 6 * 60_000}, NULL),
+      ('short-wall', 'run-open', 'verify', 'agent', 'running', '{"timeoutMs":300000,"idleTimeoutMs":600000}', ${at - 6 * 60_000}, ${at - 60_000}, ${at - 60_000}, NULL),
+      ('done-disp', 'run-ended', 'build', 'agent', 'ended', NULL, 1, 5, 5, 5);
+    INSERT INTO sessions (id, agent_name, runner_kind, state, dispatch_id, created_at, updated_at, ended_at) VALUES
+      ('sess-live', 'Coder', 'claude', 'open', 'patient', 1, 1, NULL),
+      ('sess-ended', 'Coder', 'claude', 'closed', 'done-disp', 1, 5, 5),
+      ('sess-orphan-turn', 'Coder', 'claude', 'open', NULL, 1, 1, NULL),
+      ('sess-short-wall', 'Coder', 'claude', 'open', 'short-wall', 1, 1, NULL),
+      ('sess-done-chat', 'Lead', 'claude', 'open', NULL, 1, 5, 5);
+    -- Active processes: current PID on live session is healthy; dead PID and ended-dispatch PID are orphaned.
+    INSERT INTO active_processes (pid, kind, dispatch_id, session_id, command, started_at) VALUES
+      (${process.pid}, 'runner', 'patient', 'sess-live', 'claude', 1),
+      (999999, 'runner', 'patient', 'sess-live', 'claude', 2),
+      (${process.ppid}, 'runner', 'done-disp', 'sess-ended', 'claude', 3);
+    -- Turns: 90m turn on 120m-timeout 'patient' is healthy; closed session, 15m chat with no active process, and 6m turn on 5m-timeout 'short-wall' are stuck.
+    INSERT INTO turns (session_id, dispatch_id, ordinal, source, state, created_at, started_at) VALUES
+      ('sess-live', 'patient', 1, 'user', 'running', ${at - 90 * 60_000}, ${at - 90 * 60_000}),
+      ('sess-ended', 'done-disp', 1, 'user', 'running', ${at - 10_000}, ${at - 10_000}),
+      ('sess-orphan-turn', NULL, 1, 'user', 'running', ${at - 15 * 60_000}, ${at - 15 * 60_000}),
+      ('sess-short-wall', 'short-wall', 1, 'user', 'running', ${at - 6 * 60_000}, ${at - 6 * 60_000});
+    -- Build worktrees: ended run and missing path are leaked; existing path and in-progress 'creating' worktree are healthy.
+    INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at) VALUES
+      ('wt-healthy', 'run-open', 'build', '${repo}', 'relay/ok', 'abc', 'active', 1),
+      ('wt-creating', 'run-open', 'build', '${join(repo, 'creating-dir')}', 'relay/creating', 'abc', 'creating', 2),
+      ('wt-ended', 'run-ended', 'build', '${knowledgeDir}', 'relay/old', 'abc', 'active', 3),
+      ('wt-missing', 'run-open', 'build', '${join(repo, 'no-such-dir')}', 'relay/gone', 'abc', 'active', 4);
+  `);
+
+  const health = await call(tools, 'relay_health') as Record<string, unknown>;
+  expect(health).toMatchObject({
+    stuckDispatches: [
+      { id: 'expired', reason: 'idle_timeout', idleTimeoutMs: 300_000 },
+      { id: 'short-wall', reason: 'wall_timeout', timeoutMs: 300_000 },
+    ],
+    orphanedProcesses: [
+      { pid: 999999, reason: 'dead_pid' },
+      { pid: process.ppid, reason: 'ended_dispatch' },
+    ],
+    stuckTurns: [
+      { sessionId: 'sess-orphan-turn', reason: 'no_active_process' },
+      { sessionId: 'sess-short-wall', reason: 'wall_timeout' },
+      { sessionId: 'sess-ended', reason: 'ended_session' },
+    ],
+    unscheduledActiveSlices: [{ id: S2, title: 'Unscheduled active' }],
+    leakedWorktrees: [
+      { id: 'wt-ended', reason: 'ended_run' },
+      { id: 'wt-missing', reason: 'missing_path' },
+    ],
+    openRuns: [{ id: 'run-open', sliceId: S1, activeDispatches: 3 }],
+    mediaTools,
+  });
+
+  // A chat marked Done (`ended_at` set, `state = 'open'`) still keeps its warm runner and active turn healthy.
+  conn.db.exec(`
+    UPDATE active_processes SET dispatch_id = NULL, session_id = 'sess-done-chat' WHERE pid = ${process.pid};
+    INSERT INTO turns (session_id, dispatch_id, ordinal, source, state, created_at, started_at) VALUES
+      ('sess-done-chat', NULL, 1, 'user', 'running', ${at - 10_000}, ${at - 10_000});
+  `);
+  const doneChatHealth = await call(tools, 'relay_health') as { orphanedProcesses: { sessionId: string | null }[]; stuckTurns: { sessionId: string }[] };
+  expect(doneChatHealth.orphanedProcesses.some((p) => p.sessionId === 'sess-done-chat')).toBe(false);
+  expect(doneChatHealth.stuckTurns.some((t) => t.sessionId === 'sess-done-chat')).toBe(false);
+});

@@ -3,7 +3,7 @@
 // (only copies Relay made, only stashes by name, a first commit only where there is none), what the steps cost with
 // suggestions for spending less from the efficiency rollups, and what Relay noticed going wrong.
 import { RPC_CATALOG, type RpcInput } from '@relay-v3/contract';
-import { EfficiencyStore, type SqlConnection } from '@relay-v3/storage';
+import type { SqlConnection } from '@relay-v3/storage';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -14,6 +14,7 @@ import type { Worktree, Worktrees } from '../git/worktrees';
 import { loadPacks, type KnowledgePack } from '../knowledge/packs';
 import { KnowledgeProposals } from '../knowledge/proposals';
 import { checkPacks, planRefresh } from '../knowledge/upkeep';
+import { DEFAULT_IDLE_TIMEOUT_MS, effectiveDeadlines, findExpiredDispatches, isPidAlive } from '../pipeline/watchdog';
 import { projectHandlers, type KnowledgePlaces } from '../views/project-handlers';
 import type { Snapshots } from '../views/session';
 import { optionalId, optionalText, text, type Args, type HostCall } from './pipeline-tools';
@@ -39,8 +40,6 @@ const V2_ONLY = ['reviewEvery', 'minEffort', 'reviewers'];
 /** The `topic_save` fields that change a topic's head, beside the file it may write. */
 const HEAD_FIELDS = ['title', 'description', 'covers', 'everyone', ...V2_ONLY];
 const DAY_MS = 86_400_000;
-/** A running dispatch with no sign of life for this long is one Relay names as stuck. */
-const QUIET_MS = 10 * 60_000;
 const STASH = /^stash@\{\d+\}$/;
 /** At most this many `git status` lines are answered. */
 const STATUS_LINES = 200;
@@ -57,6 +56,30 @@ const BASELINE = 'SELECT commit_id AS commitId, outcome, created_at AS at FROM b
 const DISMISSED = "SELECT value FROM standing_consents WHERE key = 'health:dismissedAt'";
 const DISMISS = `INSERT INTO standing_consents (key, label, value, created_at) VALUES ('health:dismissedAt', 'Relay health dismissed', ?1, ?2)
   ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+const ACTIVE_PROCESSES = `SELECT p.pid, p.kind, p.dispatch_id AS dispatchId, p.session_id AS sessionId, p.command, p.started_at AS startedAt,
+  d.ended_at AS dispatchEndedAt, s.state AS sessionState
+  FROM active_processes AS p
+  LEFT JOIN step_dispatches AS d ON d.id = p.dispatch_id
+  LEFT JOIN sessions AS s ON s.id = p.session_id
+  ORDER BY p.started_at`;
+const RUNNING_TURNS = `SELECT t.id, t.session_id AS sessionId, t.dispatch_id AS dispatchId, t.ordinal, t.created_at AS createdAt, t.started_at AS startedAt,
+  s.state AS sessionState, d.ended_at AS dispatchEndedAt, d.config_json AS dispatchConfig
+  FROM turns AS t
+  JOIN sessions AS s ON s.id = t.session_id
+  LEFT JOIN step_dispatches AS d ON d.id = t.dispatch_id
+  WHERE t.state = 'running' ORDER BY t.created_at LIMIT 50`;
+const UNSCHEDULED_ACTIVE_SLICES = `SELECT s.id, s.title, s.current_step AS currentStep, s.updated_at AS updatedAt
+  FROM slices AS s
+  LEFT JOIN pipeline_runtime AS pr ON pr.slice_id = s.id
+  WHERE s.state = 'active' AND s.hold_code IS NULL AND pr.next_retry_at IS NULL AND pr.merge_queue_seq IS NULL
+    AND NOT EXISTS (SELECT 1 FROM runs AS r JOIN step_dispatches AS d ON d.run_id = r.id WHERE r.slice_id = s.id AND r.ended_at IS NULL AND d.ended_at IS NULL)
+  ORDER BY s.updated_at LIMIT 50`;
+const BUILD_WORKTREES = `SELECT w.id, w.run_id AS runId, w.path, w.branch, w.state, w.created_at AS createdAt, r.ended_at AS runEndedAt
+  FROM worktrees AS w LEFT JOIN runs AS r ON r.id = w.run_id
+  WHERE w.kind = 'build' AND w.removed_at IS NULL ORDER BY w.created_at LIMIT 50`;
+const OPEN_RUNS = `SELECT r.id, r.slice_id AS sliceId, r.objective, r.state, r.created_at AS createdAt, r.updated_at AS updatedAt,
+  (SELECT count(*) FROM step_dispatches AS d WHERE d.run_id = r.id AND d.ended_at IS NULL) AS activeDispatches
+  FROM runs AS r WHERE r.ended_at IS NULL ORDER BY r.created_at LIMIT 50`;
 
 /** What a `pack.md` head says, as v3 reads it. */
 interface Head {
@@ -253,11 +276,21 @@ export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
     const server = await places.host({ name: 'global.server.status', input: {} })
       .catch((error: unknown) => ({ unreachable: error instanceof Error ? error.message : String(error) }));
     const dismissed = conn.prepare(DISMISSED).get() as { value: string } | undefined;
+    const { orphanedProcesses, liveProcessSessions } = findOrphanedProcesses(conn);
+    const mediaTools = server !== null && typeof server === 'object' && 'mediaTools' in server && server.mediaTools !== undefined
+      ? server.mediaTools
+      : null;
     return {
-      stuckDispatches: new EfficiencyStore(conn).findStaleDispatches(at - QUIET_MS),
+      stuckDispatches: findExpiredDispatches(conn, at),
+      orphanedProcesses,
+      stuckTurns: findStuckTurns(conn, liveProcessSessions, at),
+      unscheduledActiveSlices: conn.prepare(UNSCHEDULED_ACTIVE_SLICES).all(),
+      leakedWorktrees: findLeakedWorktrees(conn),
+      openRuns: conn.prepare(OPEN_RUNS).all(),
       unreadableTopics: loadPacks(knowledge.dir).invalid,
       baseline: conn.prepare(BASELINE).get() ?? null,
       heldSlices: conn.prepare(HELD).all(),
+      mediaTools,
       server,
       dismissedAt: dismissed === undefined ? null : Number(dismissed.value),
     };
@@ -283,4 +316,106 @@ export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
 /** `git status` in `cwd`, short, at most STATUS_LINES lines. */
 async function statusLines(cwd: string): Promise<string[]> {
   return (await runGit(cwd, ['status', '--porcelain=v1', '--untracked-files=normal'])).split('\n').filter(Boolean).slice(0, STATUS_LINES);
+}
+
+interface ActiveProcessRow {
+  readonly pid: number;
+  readonly kind: string;
+  readonly dispatchId: string | null;
+  readonly sessionId: string | null;
+  readonly command: string;
+  readonly startedAt: number;
+  readonly dispatchEndedAt: number | null;
+  readonly sessionState: string | null;
+}
+
+interface RunningTurnRow {
+  readonly id: number;
+  readonly sessionId: string;
+  readonly dispatchId: string | null;
+  readonly ordinal: number;
+  readonly createdAt: number;
+  readonly startedAt: number | null;
+  readonly sessionState: string;
+  readonly dispatchEndedAt: number | null;
+  readonly dispatchConfig: string | null;
+}
+
+interface BuildWorktreeRow {
+  readonly id: string;
+  readonly runId: string | null;
+  readonly path: string;
+  readonly branch: string | null;
+  readonly state: string;
+  readonly createdAt: number;
+  readonly runEndedAt: number | null;
+}
+
+const MAX_HEALTH_ROWS = 50;
+
+function parseDispatchConfig(raw: string | null): Record<string, unknown> | undefined {
+  if (raw === null) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const processOrphanReason = (row: ActiveProcessRow): string | null =>
+  (!isPidAlive(row.pid) ? 'dead_pid' : row.dispatchEndedAt !== null ? 'ended_dispatch' : row.sessionState === 'closed' ? 'ended_session' : null);
+
+/** Finds orphaned `active_processes` rows (capped at 50) and collects all session IDs with a live healthy process. */
+function findOrphanedProcesses(conn: SqlConnection) {
+  const liveProcessSessions = new Set<string>();
+  const orphanedProcesses = [];
+  for (const row of conn.prepare(ACTIVE_PROCESSES).all() as unknown as ActiveProcessRow[]) {
+    const reason = processOrphanReason(row);
+    if (reason !== null) {
+      if (orphanedProcesses.length < MAX_HEALTH_ROWS) {
+        orphanedProcesses.push({ pid: row.pid, kind: row.kind, dispatchId: row.dispatchId, sessionId: row.sessionId, command: row.command, startedAt: row.startedAt, reason });
+      }
+    } else if (row.sessionId !== null) {
+      liveProcessSessions.add(row.sessionId);
+    }
+  }
+  return { orphanedProcesses, liveProcessSessions };
+}
+
+const turnStuckReason = (row: RunningTurnRow, liveProcessSessions: ReadonlySet<string>, at: number): string | null => {
+  if (row.sessionState === 'closed') return 'ended_session';
+  if (row.dispatchEndedAt !== null) return 'ended_dispatch';
+  const limits = effectiveDeadlines(row.dispatchId !== null ? parseDispatchConfig(row.dispatchConfig) : undefined);
+  const noProcessMs = limits.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+  const since = row.startedAt ?? row.createdAt;
+  if (!liveProcessSessions.has(row.sessionId) && since <= at - noProcessMs) return 'no_active_process';
+  return since <= at - limits.timeoutMs ? 'wall_timeout' : null;
+};
+
+/** Finds running `turns` whose session/dispatch ended, whose process vanished past idle timeout, or that hit wall timeout. */
+function findStuckTurns(conn: SqlConnection, liveProcessSessions: ReadonlySet<string>, at: number) {
+  const stuckTurns = [];
+  for (const row of conn.prepare(RUNNING_TURNS).all() as unknown as RunningTurnRow[]) {
+    const reason = turnStuckReason(row, liveProcessSessions, at);
+    if (reason !== null) {
+      stuckTurns.push({ id: row.id, sessionId: row.sessionId, dispatchId: row.dispatchId, ordinal: row.ordinal, createdAt: row.createdAt, startedAt: row.startedAt, reason });
+    }
+  }
+  return stuckTurns;
+}
+
+const worktreeLeakReason = (row: BuildWorktreeRow): string | null =>
+  (row.runId === null ? 'no_run' : row.runEndedAt !== null ? 'ended_run' : row.state !== 'creating' && !existsSync(row.path) ? 'missing_path' : null);
+
+/** Finds live build `worktrees` whose run ended/vanished or whose directory no longer exists on disk. */
+function findLeakedWorktrees(conn: SqlConnection) {
+  const leakedWorktrees = [];
+  for (const row of conn.prepare(BUILD_WORKTREES).all() as unknown as BuildWorktreeRow[]) {
+    const reason = worktreeLeakReason(row);
+    if (reason !== null) {
+      leakedWorktrees.push({ id: row.id, runId: row.runId, path: row.path, branch: row.branch, state: row.state, createdAt: row.createdAt, reason });
+    }
+  }
+  return leakedWorktrees;
 }
