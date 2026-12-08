@@ -134,19 +134,22 @@ function Tasks({ projectId, detail, tasks, onError }: { readonly projectId: stri
   const tick = (task: number, done: boolean) =>
     void optimistic({ apply: () => set(task, done), rollback: () => set(task, !done), commit: () => socket.call('roadmap.tick', { sliceId: detail.sliceId, task, done }, projectId) })
       .catch((error: unknown) => onError(messageOf(error)));
-  const done = tasks.filter((_, at) => ticked(at)).length;
+  const done = tasks.filter((_, at) => ticked(at + 1)).length;
   return (
     <section aria-label="Tasks" className="flex flex-col gap-1.5">
       <Label>Tasks <span className="font-mono">{done}/{tasks.length}</span></Label>
       <ul className="flex flex-col divide-y divide-border rounded-lg border border-border">
-        {tasks.map((task, at) => (
-          <li key={at}>
-            <label className="flex cursor-pointer items-start gap-2.5 px-3 py-2.5">
-              <Checkbox aria-label={task} className="mt-0.5 cursor-pointer" checked={ticked(at)} onCheckedChange={(next) => tick(at, next)} />
-              <span className={cn(ticked(at) && 'text-muted-foreground line-through')}>{task}</span>
-            </label>
-          </li>
-        ))}
+        {tasks.map((task, at) => {
+          const position = at + 1; // the engine numbers a slice's tasks from 1
+          return (
+            <li key={position}>
+              <label className="flex cursor-pointer items-start gap-2.5 px-3 py-2.5">
+                <Checkbox aria-label={task} className="mt-0.5 cursor-pointer" checked={ticked(position)} onCheckedChange={(next) => tick(position, next)} />
+                <span className={cn(ticked(position) && 'text-muted-foreground line-through')}>{task}</span>
+              </label>
+            </li>
+          );
+        })}
       </ul>
     </section>
   );

@@ -269,7 +269,8 @@ type ReleaseStep = Release['steps'][number];
 const releaseData = (path: string): string => `CASE WHEN json_valid(r.data_json) THEN json_extract(r.data_json, '${path}') END`;
 const RELEASE_COLUMNS = `SELECT r.id AS releaseId, r.milestone_id AS milestoneId, nullif(m.code, '') AS milestoneCode,
     m.title AS milestoneTitle, nullif(r.version, '') AS version, r.state, r.notes, coalesce(${releaseData('$.notYet')}, 0) AS notYet,
-    ${releaseData('$.notYetNote')} AS notYetNote, r.released_at AS releasedAt, u.id AS runId, u.pipeline_json AS workflow
+    ${releaseData('$.notYetNote')} AS notYetNote, r.released_at AS releasedAt, u.id AS runId, u.pipeline_json AS workflow, (SELECT d.last_error FROM step_dispatches AS d
+    WHERE d.run_id = u.id AND d.ended_at IS NOT NULL AND d.outcome NOT IN ('succeeded', 'interrupted') ORDER BY d.ended_at DESC, d.rowid DESC LIMIT 1) AS lastError
   FROM releases AS r JOIN milestones AS m ON m.id = r.milestone_id
   LEFT JOIN runs AS u ON u.release_id = r.id AND u.ended_at IS NULL`;
 /** Open releases through `releases_open`, then the newest shipped ones through `releases_recent`. */

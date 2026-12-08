@@ -121,7 +121,7 @@ test('a prepared release goes or is held back with a note, shows open pull reque
   });
   click('Hold it back');
   await screen.answer('release.decide', { ok: true });
-  await screen.show('releases', { releases: [release({ state: 'held', notYet: true, notYetNote: 'After the demo' })] });
+  await screen.show('releases', { releases: [release({ state: 'awaiting_gate', notYet: true, notYetNote: 'After the demo' })] });
   expect(card?.textContent).toContain('Held back: After the demo');
   expect(Array.from(document.querySelectorAll('button')).map((each) => each.textContent)).toEqual(['Release it']);
 

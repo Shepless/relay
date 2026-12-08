@@ -42,7 +42,7 @@ afterEach(() => {
 });
 
 /** The slide-over open on a fake wire, its plan answered: `show` pushes the slice view, `answer`/`fail` settle a call. */
-async function open() {
+async function open(plan = PLAN) {
   const sent: Sent[] = [];
   const opened: SliceId[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
@@ -69,7 +69,7 @@ async function open() {
     fail: (name: string, message: string) => say({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code: 'failed', message } }),
     show: (value: Detail) => say({ type: 'view.patch', subId: sent.find((message) => message.view?.name === 'slice')?.subId, rev: (rev += 1), view: { name: 'slice', value } }),
   };
-  await screen.answer('roadmap.item', { title: 'Gate cards', plan: PLAN });
+  await screen.answer('roadmap.item', { title: 'Gate cards', plan });
   return screen;
 }
 
@@ -234,17 +234,31 @@ test('Overview shows the outcome, the facts strip, tickable tasks and the rest o
   expect(notes?.querySelector('strong')?.textContent).toBe('gate');
 
   const box = (task: string) => document.querySelector(`[role="checkbox"][aria-label="${task}"]`)?.getAttribute('aria-checked');
-  expect([box('Build the card'), box('Write the test')]).toEqual(['false', 'true']);
-  act(() => (document.querySelector('[aria-label="Build the card"]') as HTMLElement).click());
-  expect(box('Build the card')).toBe('true');
-  expect(screen.calls('roadmap.tick')).toEqual([{ sliceId: SLICE, task: 0, done: true }]);
-  await screen.fail('roadmap.tick', 'Slice has no task 0');
-  expect(box('Build the card')).toBe('false');
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Slice has no task 0');
+  // tasks are numbered from 1, as the engine keeps them: `tasksDone: [1]` is the first task
+  const tasks = () => document.querySelector('section[aria-label="Tasks"] .font-mono')?.textContent;
+  expect([box('Build the card'), box('Write the test')]).toEqual(['true', 'false']);
+  expect(tasks()).toBe('1/2');
+  act(() => (document.querySelector('[aria-label="Write the test"]') as HTMLElement).click());
+  expect(box('Write the test')).toBe('true');
+  expect(tasks()).toBe('2/2');
+  expect(screen.calls('roadmap.tick')).toEqual([{ sliceId: SLICE, task: 2, done: true }]);
+  await screen.fail('roadmap.tick', 'Slice has no task 2');
+  expect(box('Write the test')).toBe('false');
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Slice has no task 2');
 
   click('1 / 1 met');
   expect(document.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toBe('Checks & Evidence 1');
   expect(document.querySelector('[data-check="gate-check"]')?.textContent).toBe('MetThe gate resolves'); // a ruled check with no reason says nothing more
+});
+
+test('a one-task slice with `tasksDone: [1]` shows its only task ticked and unticks it as task 1', async () => {
+  const screen = await open(['## Tasks', '', '- [ ] Ship it', ''].join('\n'));
+  await screen.show(detail({ tasksDone: [1] }));
+  const box = () => document.querySelector('[role="checkbox"][aria-label="Ship it"]')?.getAttribute('aria-checked');
+  expect(box()).toBe('true');
+  expect(document.querySelector('section[aria-label="Tasks"] .font-mono')?.textContent).toBe('1/1');
+  act(() => (document.querySelector('[aria-label="Ship it"]') as HTMLElement).click());
+  expect(screen.calls('roadmap.tick')).toEqual([{ sliceId: SLICE, task: 1, done: false }]);
 });
 
 test('Checks & Evidence shows the verdict and each check with its evidence; Activity groups events and runs by revision and pages older', async () => {

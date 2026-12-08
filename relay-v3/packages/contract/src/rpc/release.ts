@@ -39,6 +39,8 @@ export const RELEASE_PROCEDURES = {
           notYet: boolean(),
           notYetNote: nullable(string()),
           steps: array(releaseStep),
+          /** Why the release's latest failed step failed: the reason a held release is held. */
+          lastError: optional(nullable(string())),
           releasedAt: nullable(timestamp),
         }),
       ),

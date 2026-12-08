@@ -170,6 +170,16 @@ test('the Board lanes slices by status from Needs you to Done, Held only while s
   }] });
   await click(button('Release it'));
   expect(screen.calls('release.decide')).toEqual([{ milestoneId: M1, decision: 'go' }]);
+
+  // a held release is at no gate: it says why it failed and offers only the retry
+  await screen.show('releases', { releases: [{
+    releaseId: 'r1', milestoneId: M1, milestoneCode: 'M6', milestoneTitle: 'Work screen', version: '3.6.0', state: 'held',
+    notes: '- Board', notYet: false, notYetNote: null, steps: [], lastError: 'docker push: denied', releasedAt: null,
+  }] });
+  expect(document.body.textContent).toContain('Release failed: docker push: denied');
+  expect(document.body.textContent).not.toContain('Release it');
+  await click(button('Retry release'));
+  expect(screen.calls('pipeline.retry')).toEqual([{ target: 'milestone', milestoneId: M1 }]);
 });
 
 test('the Roadmap rail picks a milestone whose two-line rows carry both badges, act in place and open slices', async () => {

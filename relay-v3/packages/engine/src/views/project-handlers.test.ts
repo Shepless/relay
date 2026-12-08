@@ -21,6 +21,7 @@ const SLICE = '00000000-0000-4000-8000-0000000000a1' as SliceId;
 const SPARE = '00000000-0000-4000-8000-0000000000a2' as SliceId;
 const RUN = '00000000-0000-4000-8000-0000000000b1';
 const RELEASE_RUN = '00000000-0000-4000-8000-0000000000b2';
+const HELD_RUN = '00000000-0000-4000-8000-0000000000b3';
 
 function engineOf(): ReturnType<typeof testEngine> {
   const engine = testEngine();
@@ -266,29 +267,40 @@ test('baseline, slice and releases views push their changes live, and migrated v
     { step_name: 'release_publish', step_type: 'adapter', enabled: true },
   ] };
   conn.db.exec(`${SEED}
-    INSERT INTO milestones (id, code, title, position, created_at, updated_at) VALUES ('m2', 'M2', 'Ship', 2, 1, 1), ('m0', NULL, 'Old', 0, 1, 1);
+    INSERT INTO milestones (id, code, title, position, created_at, updated_at) VALUES ('m2', 'M2', 'Ship', 2, 1, 1), ('m0', NULL, 'Old', 0, 1, 1), ('m3', 'M3', 'Publish', 3, 1, 1);
     INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, notes, data_json, created_at, updated_at, released_at) VALUES
       ('rel-1', 'm1', 'v2-release:rel-1', 'Views', 'v2', 'ready', 'Notes', '{"runs":[]}', 1, 3, NULL),
       ('rel-0', 'm0', 'v2-release:rel-0', 'Old', 'v2', 'released', '', '{"runs":[]}', 1, 2, 2),
-      ('r2', 'm2', 'm2:1', 'Ship', 'tag', 'awaiting_gate', '', '{"notYet":true,"notYetNote":"After lunch"}', 1, 4, NULL);
+      ('r2', 'm2', 'm2:1', 'Ship', 'tag', 'awaiting_gate', '', '{"notYet":true,"notYetNote":"After lunch"}', 1, 4, NULL),
+      ('r3', 'm3', 'm3:1', 'Publish', 'tag', 'held', '', '{}', 1, 2, NULL);
     INSERT INTO runs (id, objective, pipeline_json, state, release_id, created_at, updated_at)
-      VALUES ('${RELEASE_RUN}', 'Release m2:1', '${JSON.stringify(workflow)}', 'active', 'r2', 3, 3);
-    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, created_at, updated_at, ended_at)
-      VALUES ('n1', '${RELEASE_RUN}', 'release_notes', 'agent', 1, 'ended', 'succeeded', 3, 3, 3);`);
+      VALUES ('${RELEASE_RUN}', 'Release m2:1', '${JSON.stringify(workflow)}', 'active', 'r2', 3, 3),
+        ('${HELD_RUN}', 'Release m3:1', '${JSON.stringify(workflow)}', 'active', 'r3', 3, 3);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, last_error, created_at, updated_at, ended_at) VALUES
+      ('n1', '${RELEASE_RUN}', 'release_notes', 'agent', 1, 'ended', 'succeeded', NULL, 3, 3, 3),
+      ('p1', '${HELD_RUN}', 'release_publish', 'adapter', 1, 'ended', 'failed', 'push denied', 3, 3, 3),
+      ('p2', '${HELD_RUN}', 'release_publish', 'adapter', 2, 'ended', 'failed', 'registry down', 4, 4, 4),
+      ('p0', '${HELD_RUN}', 'release_publish', 'adapter', 3, 'ended', 'timed_out', 'step timed out', 4, 4, 4);`);
   for (const view of [{ name: 'baseline' }, { name: 'slice', sliceId: SLICE }, { name: 'releases' }] as const) {
     await session.receive({ type: 'view.sub', subId: view.name, view: { ...view, projectId: 'p1' } });
   }
   await session.receive({ type: 'view.sub', subId: 'spare', view: { name: 'slice', sliceId: SPARE, projectId: 'p1' } });
 
   const releases = (await rpc(engine, 'release.list', {})).releases;
-  expect(releases.map(({ releaseId, state, notYet, notYetNote, steps }) => ({ releaseId, state, notYet, notYetNote, steps }))).toEqual([
-    { releaseId: 'r2', state: 'awaiting_gate', notYet: true, notYetNote: 'After lunch', steps: [
+  // a held release carries why its latest failed or timed-out step ended (newest row on a tie); any other, nothing
+  expect(releases.map(({ releaseId, state, notYet, notYetNote, steps, lastError }) => ({ releaseId, state, notYet, notYetNote, steps, lastError }))).toEqual([
+    { releaseId: 'r2', state: 'awaiting_gate', notYet: true, notYetNote: 'After lunch', lastError: null, steps: [
       { name: 'release_notes', type: 'agent', status: 'succeeded' },
       { name: 'release_gate', type: 'gate', status: 'waiting' },
       { name: 'release_publish', type: 'adapter', status: 'pending' },
     ] },
-    { releaseId: 'rel-1', state: 'awaiting_gate', notYet: false, notYetNote: null, steps: [] },
-    { releaseId: 'rel-0', state: 'released', notYet: false, notYetNote: null, steps: [] },
+    { releaseId: 'rel-1', state: 'awaiting_gate', notYet: false, notYetNote: null, lastError: null, steps: [] },
+    { releaseId: 'r3', state: 'held', notYet: false, notYetNote: null, lastError: 'step timed out', steps: [
+      { name: 'release_notes', type: 'agent', status: 'pending' },
+      { name: 'release_gate', type: 'gate', status: 'pending' },
+      { name: 'release_publish', type: 'adapter', status: 'failed' },
+    ] },
+    { releaseId: 'rel-0', state: 'released', notYet: false, notYetNote: null, lastError: null, steps: [] },
   ]);
   expect(releases[0]).toMatchObject({ milestoneCode: 'M2', milestoneTitle: 'Ship', releasedAt: null });
 

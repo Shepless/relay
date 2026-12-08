@@ -11,7 +11,7 @@ import { WorkTypeBadge } from './WorkTypeBadge';
 
 /**
  * The Releases view of Work: each prepared release with its notes, steps and the owner's `Release it` / `Not yet`
- * (`release.decide`), the open pull requests when the project releases through them, then the shipped ones. It
+ * (`release.decide`) at its gate, or why it failed and `Retry release` once held, the open pull requests when the project releases through them, then the shipped ones. It
  * follows the `releases` view, so a decision shows once the engine has taken it.
  */
 
@@ -40,7 +40,6 @@ function StepBar({ steps }: { readonly steps: readonly { readonly name: string; 
 
 export const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const NOTE_BULLETS = 5;
-const DECIDABLE = new Set<Release['state']>(['awaiting_gate', 'held']);
 
 /** The notes' first few bullets (or lines, when they have none), still Markdown. */
 function notesPreview(notes: string): string {
@@ -127,8 +126,29 @@ function PreparedRelease({ projectId, release, pulls }: { readonly projectId: st
         </ul>
       )}
       {release.notYet && <p className="text-muted-foreground">{release.notYetNote === null ? 'Held back for now.' : `Held back: ${release.notYetNote}`}</p>}
-      {DECIDABLE.has(release.state) && <Decision projectId={projectId} release={release} />}
+      {release.state === 'awaiting_gate' && <Decision projectId={projectId} release={release} />}
+      {release.state === 'held' && <HeldRelease projectId={projectId} release={release} />}
     </Card>
+  );
+}
+
+/** A release a failed step held: why it failed, and the owner's retry from that step (`pipeline.retry`). */
+function HeldRelease({ projectId, release }: { readonly projectId: string; readonly release: Release }) {
+  const socket = useTransport();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const retry = async () => {
+    setBusy(true);
+    setError(null);
+    await socket.call('pipeline.retry', { target: 'milestone', milestoneId: release.milestoneId }, projectId).catch((failure: unknown) => setError(messageOf(failure)));
+    setBusy(false);
+  };
+  return (
+    <>
+      <p className="text-destructive">{`Release failed: ${release.lastError?.trim() || 'no reason was recorded'}`}</p>
+      <div><Button size="sm" className="cursor-pointer" disabled={busy} onClick={() => void retry()}>Retry release</Button></div>
+      {error !== null && <p role="alert" className="text-xs text-destructive">{error}</p>}
+    </>
   );
 }
 
