@@ -1,10 +1,11 @@
-import type { SliceId } from '@relay-v3/contract';
+import type { MilestoneId, SliceId } from '@relay-v3/contract';
 import { useMemo, useState } from 'react';
 import { WorkBoard, ago, indexOf, isReady, type PlanIndex } from '../components/WorkBoard';
 import { SliceSlideOver } from '../components/SliceSlideOver';
 import type { SliceDep } from '../components/SliceTabs';
 import { WorkReleases, messageOf } from '../components/WorkReleases';
 import { BuildReady, WorkRoadmap } from '../components/WorkRoadmap';
+import { hrefOf, useHashParams } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Button } from '../ui/button';
 import { ButtonGroup } from '../ui/button-group';
@@ -20,6 +21,12 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
  */
 
 type View = 'roadmap' | 'board' | 'releases';
+
+/** The ids a comma-separated hash parameter lists (`hl`, `hlm`); none when it is absent. */
+const idsOf = <Id extends string>(value: string | null): ReadonlySet<Id> => new Set(value === null ? [] : (value.split(',').filter((each) => each !== '') as Id[]));
+
+/** Clearing a highlight drops the link's parameters, leaving the owner where they are. */
+const clearHighlight = () => void (window.location.hash = hrefOf('work'));
 
 const VIEWS = [{ value: 'roadmap', label: 'Roadmap' }, { value: 'board', label: 'Board' }, { value: 'releases', label: 'Releases' }] as const;
 
@@ -40,7 +47,15 @@ export function Work({ projectId }: { readonly projectId: string | null }) {
 }
 
 function ProjectWork({ projectId }: { readonly projectId: string }) {
+  const params = useHashParams();
   const [view, setView] = useState<View>('roadmap');
+  // a link asking for the Roadmap shows it, even when the owner had moved to another tab before following it
+  const [linked, setLinked] = useState(params);
+  if (linked !== params) {
+    setLinked(params);
+    if (params.get('tab') === 'roadmap') setView('roadmap');
+  }
+  const highlight = useMemo(() => ({ slices: idsOf<SliceId>(params.get('hl')), milestones: idsOf<MilestoneId>(params.get('hlm')) }), [params]);
   const [opened, setOpened] = useState<SliceId | null>(null);
   const entry = useView({ name: 'plan', projectId });
   const plan = useLastReady(entry);
@@ -49,7 +64,18 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
   const body = plan === null
     ? <p role={entry.status === 'error' ? 'alert' : undefined} className={cn('text-[13px]', entry.status === 'error' ? 'text-destructive' : 'text-muted-foreground')}>{entry.status === 'error' ? entry.message : 'Loading the roadmap…'}</p>
     : view === 'board' ? <WorkBoard index={index} onOpen={setOpened} />
-      : <WorkRoadmap projectId={projectId} plan={plan} index={index} onOpen={setOpened} />;
+      : (
+        <WorkRoadmap
+          projectId={projectId}
+          plan={plan}
+          index={index}
+          onOpen={setOpened}
+          initialMilestoneId={params.get('milestone') as MilestoneId | null}
+          highlightSliceIds={highlight.slices}
+          highlightMilestoneIds={highlight.milestones}
+          onClearHighlight={clearHighlight}
+        />
+      );
   return (
     <div className={cn('flex min-h-0 w-full flex-1 flex-col gap-4 px-3 py-4 md:p-5', view !== 'releases' && 'md:h-full')}>
       <h1 className="sr-only">Work</h1>

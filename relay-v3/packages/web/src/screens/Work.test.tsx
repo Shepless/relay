@@ -3,6 +3,7 @@ import type { MilestoneId, RpcOutput, SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, expect, test } from 'vitest';
+import { workHref } from '../layouts/nav';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { TooltipProvider } from '../ui/tooltip';
@@ -50,7 +51,12 @@ const roots: Root[] = [];
 afterEach(() => {
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
+  window.location.hash = '';
+  delete (Element.prototype as Partial<Element>).scrollIntoView;
 });
+
+/** Follows a link the way the browser does: the hash changes, then `hashchange` fires. */
+const go = (hash: string) => act(() => void ((window.location.hash = hash), window.dispatchEvent(new HashChangeEvent('hashchange'))));
 
 /** Work for project p1 on a fake wire: `show` pushes a view, `fail` refuses the latest call of a name. */
 async function render() {
@@ -160,6 +166,9 @@ test('the Roadmap rail picks a milestone whose two-line rows carry both badges, 
   expect(nav.querySelector('[aria-current="true"]')?.textContent).toContain('1/7 merged');
   expect(document.querySelector('section h2')?.textContent).toBe('Work screen');
   expect(document.querySelector('[aria-label="Milestone"]')).not.toBeNull();
+  // plain `#/work` highlights nothing and offers nothing to clear
+  expect(document.querySelector('[data-highlighted]')).toBeNull();
+  expect(document.body.textContent).not.toContain('Clear highlight');
 
   // first line: badges for work type and state; second: what it waits on, else its outcome, and its counts
   expect(card(READY).textContent).toContain('FeaturePlanned');
@@ -196,4 +205,41 @@ test('the Roadmap rail picks a milestone whose two-line rows carry both badges, 
   await click(button('List'));
   act(() => card(LATER).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
   expect(dialog()).not.toBeNull();
+});
+
+test('a Lead Chat link opens the Roadmap on its milestone, highlights exactly its slices and milestones, and Clear highlight drops them', async () => {
+  const scrolled: Element[] = [];
+  Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
+  go('#/work');
+  await render();
+  await click(button('Board'));
+  const HIGHLIGHT = 'border-primary/50 bg-primary/8 ring-1 ring-primary/30';
+  const highlighted = () => Array.from(document.querySelectorAll('[data-highlighted]')).map((each) => each.getAttribute('data-slice') ?? each.textContent?.slice(0, 2));
+  const railItem = (code: string) => Array.from(document.querySelectorAll('nav[aria-label="Milestones"] button')).find((each) => each.textContent?.startsWith(code)) as HTMLElement;
+
+  // two slices of M1 and M1 itself: only those, the other five slices and M2 stay plain
+  go(workHref({ sliceIds: [READY, RUNNING], milestoneIds: [M1] }));
+  const tabs = document.querySelector('[role="radiogroup"][aria-label="Work view"]') as HTMLElement;
+  expect(tabs.querySelector('[aria-checked="true"]')?.textContent).toBe('Roadmap');
+  expect(document.querySelector('section h2')?.textContent).toBe('Work screen');
+  expect(highlighted()).toEqual(['M6', READY, RUNNING]);
+  expect(railItem('M6').className).toContain(HIGHLIGHT);
+  expect(railItem('M7').className).not.toContain('ring-primary/30');
+  expect(card(READY).className).toContain(HIGHLIGHT);
+  expect([MERGED, BLOCKED, QUEUED, GATE, DECIDE].map((each) => card(each).className.includes('ring-primary/30'))).toEqual([false, false, false, false, false]);
+  expect(scrolled).toEqual([card(READY)]);
+
+  // a later link moves to its own milestone; M1 is no longer highlighted
+  go(workHref({ sliceIds: [LATER], milestoneIds: [M2] }));
+  expect(document.querySelector('section h2')?.textContent).toBe('Cutover');
+  expect(highlighted()).toEqual(['M7', LATER]);
+  expect(railItem('M6').className).not.toContain('ring-primary/30');
+
+  await click(button('Clear highlight'));
+  expect(window.location.hash).toBe('#/work');
+  act(() => void window.dispatchEvent(new HashChangeEvent('hashchange')));
+  expect(highlighted()).toEqual([]);
+  expect(card(LATER).className).not.toContain('ring-primary/30');
+  expect(document.body.textContent).not.toContain('Clear highlight');
+  expect(document.querySelector('section h2')?.textContent).toBe('Cutover');
 });

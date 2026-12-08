@@ -1,5 +1,5 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
-import { useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { useTransport } from '../transport/react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -17,6 +17,8 @@ import { SLICE_STATE_DOT, SliceStateBadge, WorkTypeBadge, sliceStateOf } from '.
  */
 
 const MODES = [{ value: 'list', label: 'List' }, { value: 'graph', label: 'Graph' }] as const;
+/** How a linked item stands out: calm, from the highlight tokens, over its usual border and fill. */
+const HIGHLIGHT = 'border-primary/50 bg-primary/8 ring-1 ring-primary/30';
 const STATUS = {
   scoped: { text: 'Scoped', variant: 'outline' },
   active: { text: 'Active', variant: 'highlight' },
@@ -65,16 +67,46 @@ interface WorkRoadmapProps {
   readonly plan: Plan;
   readonly index: PlanIndex;
   readonly onOpen: (sliceId: SliceId) => void;
+  /** The milestone a link opens on; a later link chooses again, the owner's own pick stands until then. */
+  readonly initialMilestoneId: MilestoneId | null;
+  /** The slice rows and rail milestones a link highlights, exactly these. */
+  readonly highlightSliceIds: ReadonlySet<SliceId>;
+  readonly highlightMilestoneIds: ReadonlySet<MilestoneId>;
+  readonly onClearHighlight: () => void;
 }
 
-export function WorkRoadmap({ projectId, plan, index, onOpen }: WorkRoadmapProps) {
-  const [chosen, setChosen] = useState<MilestoneId | null>(null);
+/** The milestone the owner picked, or the one the latest link named; a link without one leaves the pick alone. */
+function useChosen(linkedId: MilestoneId | null) {
+  const [chosen, setChosen] = useState(linkedId);
+  const [linked, setLinked] = useState(linkedId);
+  if (linked !== linkedId) {
+    setLinked(linkedId);
+    if (linkedId !== null) setChosen(linkedId);
+  }
+  return [chosen, setChosen] as const;
+}
+
+/** Scrolls the first highlighted slice row, else rail milestone, into view whenever a link highlights something. */
+function useScrollToHighlight(slices: ReadonlySet<SliceId>, milestones: ReadonlySet<MilestoneId>) {
+  const shell = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (slices.size === 0 && milestones.size === 0) return;
+    const first = shell.current?.querySelector('li [data-highlighted]') ?? shell.current?.querySelector('[data-highlighted]');
+    first?.scrollIntoView?.({ block: 'nearest' });
+  }, [slices, milestones]);
+  return shell;
+}
+
+export function WorkRoadmap({ projectId, plan, index, onOpen, initialMilestoneId, highlightSliceIds, highlightMilestoneIds, onClearHighlight }: WorkRoadmapProps) {
+  const [chosen, setChosen] = useChosen(initialMilestoneId);
   const [mode, setMode] = useState<'list' | 'graph'>('list');
+  const shell = useScrollToHighlight(highlightSliceIds, highlightMilestoneIds);
+  const highlighting = highlightSliceIds.size > 0 || highlightMilestoneIds.size > 0;
   const milestone = plan.milestones.find((each) => each.milestoneId === chosen) ?? firstShown(plan);
   if (milestone === undefined) return <p className="text-[13px] text-muted-foreground">The roadmap has no milestones yet.</p>;
   const readyHere = milestone.slices.filter((slice) => isReady(slice, index.entries)).length;
   return (
-    <div className="flex min-w-0 flex-col gap-3 md:grid md:min-h-0 md:flex-1 md:grid-cols-[280px_minmax(0,1fr)] md:gap-0 md:overflow-hidden md:rounded-[14px] md:border md:border-border">
+    <div ref={shell} className="flex min-w-0 flex-col gap-3 md:grid md:min-h-0 md:flex-1 md:grid-cols-[280px_minmax(0,1fr)] md:gap-0 md:overflow-hidden md:rounded-[14px] md:border md:border-border">
       <nav aria-label="Milestones" className="flex flex-col gap-1 overflow-auto border-r border-border bg-card/25 p-2.5 max-md:hidden">
         <p className="px-2.5 pb-1 text-[11px] font-semibold tracking-[.06em] text-muted-foreground uppercase">Milestones</p>
         {plan.milestones.map((each) => (
@@ -82,10 +114,12 @@ export function WorkRoadmap({ projectId, plan, index, onOpen }: WorkRoadmapProps
             key={each.milestoneId}
             type="button"
             aria-current={each.milestoneId === milestone.milestoneId ? 'true' : undefined}
+            data-highlighted={highlightMilestoneIds.has(each.milestoneId) || undefined}
             onClick={() => setChosen(each.milestoneId)}
             className={cn(
               'flex cursor-pointer flex-col gap-1 rounded-lg border border-transparent px-2.5 py-2 text-left outline-none hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-ring/60',
               each.milestoneId === milestone.milestoneId && 'border-primary/35 bg-primary/6',
+              highlightMilestoneIds.has(each.milestoneId) && HIGHLIGHT,
             )}
           >
             <span className="flex min-w-0 items-center gap-2">
@@ -115,11 +149,12 @@ export function WorkRoadmap({ projectId, plan, index, onOpen }: WorkRoadmapProps
             <span className="flex-1" />
             <ButtonGroup label="Roadmap layout" options={MODES} value={mode} onChange={setMode} className="[&>button]:cursor-pointer" />
             <BuildReady key={milestone.milestoneId} projectId={projectId} count={readyHere} milestoneId={milestone.milestoneId} />
+            {highlighting && <Button size="sm" variant="ghost" className="cursor-pointer text-muted-foreground" onClick={onClearHighlight}>Clear highlight</Button>}
           </div>
         </header>
         {mode === 'graph'
           ? <div className="md:min-h-0 md:flex-1 md:overflow-auto md:p-4"><RoadmapGraph milestone={milestone} onOpen={onOpen} /></div>
-          : <SliceRows projectId={projectId} milestone={milestone} index={index} onOpen={onOpen} />}
+          : <SliceRows projectId={projectId} milestone={milestone} index={index} onOpen={onOpen} highlighted={highlightSliceIds} />}
       </section>
     </div>
   );
@@ -130,15 +165,16 @@ interface RowsProps {
   readonly milestone: Milestone;
   readonly index: PlanIndex;
   readonly onOpen: (sliceId: SliceId) => void;
+  readonly highlighted: ReadonlySet<SliceId>;
 }
 
-function SliceRows({ projectId, milestone, index, onOpen }: RowsProps) {
+function SliceRows({ projectId, milestone, index, onOpen, highlighted }: RowsProps) {
   if (milestone.slices.length === 0) return <p className="text-[13px] text-muted-foreground md:p-4">This milestone has no slices yet.</p>;
   return (
     <ul className="flex flex-col gap-2 md:overflow-auto md:p-4">
       {milestone.slices.map((slice) => {
         const entry = index.entries.get(slice.sliceId);
-        return entry === undefined ? null : <li key={slice.sliceId}><SliceRow projectId={projectId} entry={entry} index={index} onOpen={onOpen} /></li>;
+        return entry === undefined ? null : <li key={slice.sliceId}><SliceRow projectId={projectId} entry={entry} index={index} onOpen={onOpen} highlighted={highlighted.has(slice.sliceId)} /></li>;
       })}
     </ul>
   );
@@ -158,7 +194,7 @@ const QUICK_RPC = { Build: 'pipeline.build', Stop: 'pipeline.stop', Retry: 'pipe
 /** Keeps a click on a button inside the row from also opening the row. */
 const inside = (event: MouseEvent) => event.stopPropagation();
 
-function SliceRow({ projectId, entry, index, onOpen }: { readonly projectId: string; readonly entry: Entry; readonly index: PlanIndex; readonly onOpen: (sliceId: SliceId) => void }) {
+function SliceRow({ projectId, entry, index, onOpen, highlighted }: Omit<RowsProps, 'milestone' | 'highlighted'> & { readonly entry: Entry; readonly highlighted: boolean }) {
   const socket = useTransport();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -183,9 +219,13 @@ function SliceRow({ projectId, entry, index, onOpen }: { readonly projectId: str
       role="button"
       tabIndex={0}
       data-slice={slice.sliceId}
+      data-highlighted={highlighted || undefined}
       onClick={open}
       onKeyDown={keys}
-      className="group flex cursor-pointer flex-col gap-1.5 rounded-xl border border-border bg-card px-3.5 py-3 transition-colors outline-none hover:border-muted-foreground/60 focus-visible:outline-2 focus-visible:outline-ring/60"
+      className={cn(
+        'group flex cursor-pointer flex-col gap-1.5 rounded-xl border border-border bg-card px-3.5 py-3 transition-colors outline-none hover:border-muted-foreground/60 focus-visible:outline-2 focus-visible:outline-ring/60',
+        highlighted && HIGHLIGHT,
+      )}
     >
       <span className="flex min-w-0 flex-wrap items-center gap-2 md:flex-nowrap">
         <span aria-hidden className={cn('size-2 shrink-0 rounded-full', SLICE_STATE_DOT[slice.state])} />
