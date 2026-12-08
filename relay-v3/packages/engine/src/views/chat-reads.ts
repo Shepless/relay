@@ -47,9 +47,13 @@ const SUMMARY_COLUMNS = `id AS sessionId, coalesce(nullif(title, ''), agent_name
 /** A chat is a session nobody dispatched and no other chat started. */
 const TOP = 'parent_session_id IS NULL AND dispatch_id IS NULL';
 
-/** Open chats come newest first through the open-sessions index; with done ones too the table is read in that order. */
+/**
+ * Open chats come newest first through the open-sessions index. With done ones too, chats come newest first through
+ * `sessions_top_updated`, named outright: left to choose, SQLite seeks `dispatch_id IS NULL` on `sessions_dispatch`
+ * (nearly unique, so it guesses one row) and then sorts every top-level chat.
+ */
 const LIST_OPEN = paged(`SELECT ${SUMMARY_COLUMNS} FROM sessions`, `ended_at IS NULL AND ${TOP}`, 'updated_at', 'ORDER BY updated_at DESC LIMIT ?');
-const LIST_ALL = paged(`SELECT ${SUMMARY_COLUMNS} FROM sessions`, TOP, 'updated_at', 'ORDER BY updated_at DESC LIMIT ?');
+const LIST_ALL = paged(`SELECT ${SUMMARY_COLUMNS} FROM sessions INDEXED BY sessions_top_updated`, TOP, 'updated_at', 'ORDER BY updated_at DESC LIMIT ?');
 const ONE = `SELECT ${SUMMARY_COLUMNS}, runner_kind AS runner, model_id AS model, effort, draft_text AS draftText FROM sessions WHERE id = ?`;
 
 const ITEM_SELECT = `SELECT ${ITEM_COLUMNS}`;

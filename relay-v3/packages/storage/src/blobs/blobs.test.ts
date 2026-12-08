@@ -178,3 +178,24 @@ test('the backfill summarises blob-held tool calls lacking a summary once, keepi
   await withinBudget(db, { maxQueries: 1 }, (counted) => backfillToolCallSummaries(plainConnection(counted), blobs));
   expect(reads).toHaveBeenCalledTimes(1);
 });
+
+test('recently put or read blobs are served from memory, the least recently used leave past capacity, and remove forgets one', () => {
+  const store = new BlobStore(join(dir, 'blobs'), 25);
+  const onDisk = (hash: string): string => join(dir, 'blobs', hash.slice(0, 2), hash);
+  const [a, b, c] = ['a'.repeat(10), 'b'.repeat(10), 'c'.repeat(10)].map((content) => store.put(content).hash) as [string, string, string];
+  // 30 bytes put into 25: a, the least recently used, left the cache when c arrived.
+  for (const hash of [a, b, c]) rmSync(onDisk(hash)); // from here on only memory can answer
+  expect(() => store.read(a)).toThrow(/ENOENT/);
+  expect(store.read(b)).toBe('b'.repeat(10)); // b is now the most recently used, so c goes next
+  store.put('d'.repeat(10));
+  expect(() => store.read(c)).toThrow(/ENOENT/);
+  expect(store.read(b)).toBe('b'.repeat(10));
+
+  // A read from disk is cached too, and remove drops it from memory as well as from the disk.
+  const e = new BlobStore(join(dir, 'blobs')).put('e'.repeat(10)).hash;
+  expect(store.read(e)).toBe('e'.repeat(10));
+  rmSync(onDisk(e));
+  expect(store.read(e)).toBe('e'.repeat(10));
+  store.remove(e);
+  expect(() => store.read(e)).toThrow(/ENOENT/);
+});

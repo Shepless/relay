@@ -16,7 +16,8 @@ const VACUUM_PAGES_PER_PASS = 500;
 /**
  * Opens a SQLite database with the pragmas every v3 connection must carry.
  * `auto_vacuum` comes first: it only takes effect on a database that has no tables yet.
- * In-memory databases ignore WAL and stay in `memory` journal mode.
+ * In-memory databases ignore WAL and stay in `memory` journal mode. The page cache holds 16 MB (`cache_size` is in
+ * KiB when negative) and reads map up to 64 MB of the file, so hot views are served from memory.
  */
 export function openDatabase(path: string): DatabaseSync {
   const db = new DatabaseSync(path);
@@ -26,7 +27,9 @@ export function openDatabase(path: string): DatabaseSync {
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
       PRAGMA foreign_keys = ON;
-      PRAGMA temp_store = MEMORY;`);
+      PRAGMA temp_store = MEMORY;
+      PRAGMA cache_size = -16000;
+      PRAGMA mmap_size = 67108864;`);
   } catch (error) {
     db.close();
     throw error;

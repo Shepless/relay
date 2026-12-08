@@ -37,8 +37,8 @@ test('every opened handle carries the v3 pragmas and idle maintenance returns fr
   const path = tempDbPath();
   const db = openDatabase(path);
   const pragma = (name: string) => Object.values(db.prepare(`PRAGMA ${name}`).get() ?? {})[0];
-  expect([pragma('journal_mode'), pragma('synchronous'), pragma('foreign_keys'), pragma('busy_timeout'), pragma('temp_store'), pragma('auto_vacuum')])
-    .toEqual(['wal', 1, 1, 5000, 2, 2]);
+  expect([pragma('journal_mode'), pragma('synchronous'), pragma('foreign_keys'), pragma('busy_timeout'), pragma('temp_store'), pragma('auto_vacuum'),
+    pragma('cache_size'), pragma('mmap_size')]).toEqual(['wal', 1, 1, 5000, 2, 2, -16000, 67108864]);
   db.close();
 
   const conn = openConnection(path);
