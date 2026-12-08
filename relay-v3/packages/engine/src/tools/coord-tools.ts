@@ -153,7 +153,7 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     const acp = await AcpSession.start({
       conn, blobs: places.blobs, spawn: places.spawn, tools: places.tools, route: spec.route, cwd: spec.cwd, env: runner.launch.env, now,
       dialect: dialectFor(runner.providerKey), agentName: spec.agent, command: [runner.launch.command, ...runner.launch.args], resume: spec.resume,
-      looksOnly: spec.looksOnly, caller: { role: 'worker', readOnly: false, sessionId: spec.sessionId, dispatchId: spec.dispatchId as ToolCaller['dispatchId'] },
+      looksOnly: spec.looksOnly, caller: { role: 'worker', readOnly: spec.looksOnly, sessionId: spec.sessionId, dispatchId: spec.dispatchId as ToolCaller['dispatchId'] },
     }, signal);
     const kill = (): void => void acp.kill();
     signal.addEventListener('abort', kill, { once: true });
@@ -228,7 +228,7 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     mail(runId, sessionId, lead, 'report', `Task ${task.id} "${task.title}" ${outcome}${reason ? `: ${reason}` : ''}. Dispatch ${dispatchId}.${said ? `\n\n${said}` : ''}`);
   };
 
-  // The caller's coordinator and the run they share, and mail to it; then the caller's running dispatch, as the call names it.
+  // The caller's coordinator and the run they share, and mail to it; then the caller's running dispatch, known from its session alone.
   const coordinatorOf = (caller: ToolCaller): { parent: string; runId: string | null } => {
     const row = conn.prepare(PARENT).get(caller.sessionId) as { parent: string | null; runId: string | null } | undefined;
     return row?.parent ? { parent: row.parent, runId: row.runId } : fail('You have no coordinator to write to');
@@ -237,10 +237,9 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     const { parent, runId } = coordinatorOf(caller);
     return mail(runId, caller.sessionId, parent, kind, body);
   };
-  const ownDispatch = (args: Args, caller: ToolCaller): { runId: string; taskId: string; sliceId: string | null } => {
-    const named = optionalText(args, 'dispatchId');
-    if (caller.dispatchId === null || (named !== undefined && named !== caller.dispatchId)) throw new Error('That is not the dispatch this session runs');
-    return (conn.prepare(OWN_DISPATCH).get(caller.dispatchId) as { runId: string; taskId: string; sliceId: string | null } | undefined)
+  const ownDispatch = ({ dispatchId }: ToolCaller): { runId: string; taskId: string; sliceId: string | null } => {
+    if (dispatchId === null) throw new Error('This session runs no task to report on');
+    return (conn.prepare(OWN_DISPATCH).get(dispatchId) as { runId: string; taskId: string; sliceId: string | null } | undefined)
       ?? fail('This session has no task running to report on');
   };
 
@@ -347,7 +346,7 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     },
     ask: (args, caller) => ({ messageId: toCoordinator(caller, 'question', text(args, 'question')), next: 'End your turn now: the answer arrives as a message.' }),
     report_done: (args, caller) => {
-      const { runId, taskId, sliceId } = ownDispatch(args, caller);
+      const { runId, taskId, sliceId } = ownDispatch(caller);
       if (sliceId !== null) return { reported: true }; // the pipeline ends a slice's step, from what it measures
       const outcome = args.outcome === 'succeeded' ? 'completed' : 'failed';
       const summary = text(args, 'summary');

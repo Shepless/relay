@@ -84,6 +84,11 @@ test('every tool names its fields, and a tool whose fields are all optional take
   expect(validateToolArgs('milestone_save', { title: 'Screens', goal: 'Build the screens' })).toBe('goal: unknown field');
   expect(validateToolArgs('slice_save', { title: 'Board', plan: '# Board', deps: ['s-1', 's-2'] })).toBeNull();
   expect(validateToolArgs('slice_save', { title: 'Board', plan: '# Board', deps: 's-1' })).toBe('deps: expected array, got string');
+  // report_done names no ids, which the caller's session holds, and no v2-only fields
+  expect(validateToolArgs('report_done', { outcome: 'succeeded', summary: 'Done.' })).toBeNull();
+  for (const field of ['taskId', 'dispatchId', 'rulings', 'covers', 'answers']) {
+    expect(validateToolArgs('report_done', { outcome: 'succeeded', summary: 'Done.', [field]: [] }), field).toBe(`${field}: unknown field`);
+  }
 });
 
 test('workflow_save holds a workflow\'s nested steps to their roles, models (effort, speed) and limits', () => {

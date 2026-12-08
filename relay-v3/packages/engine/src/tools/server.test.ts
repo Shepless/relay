@@ -5,7 +5,7 @@ import { PreviewForwarder, ToolServer, verdictTool, type ToolCaller } from '../i
 
 const worker = (readOnly: boolean): ToolCaller => ({ role: 'worker', readOnly, sessionId: 'w', dispatchId: DISPATCH });
 const answer = (): string => 'done';
-const REPORT = { taskId: 't', dispatchId: DISPATCH, outcome: 'succeeded', summary: 'Done.' };
+const REPORT = { outcome: 'succeeded', summary: 'Done.' };
 
 test('default-deny: a read-only worker is listed and runs its role\'s tools served here, and audience, unknown tools and tokens are refused', async () => {
   const server = new ToolServer({ report_done: answer, knowledge_get: answer, run_create: answer });

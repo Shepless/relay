@@ -119,7 +119,7 @@ function assembleEngine(options: {
   const snapshots = (): Snapshots => ({
     workflows: { workflows: flows, catalog: CATALOG },
     quota: { subscriptions: [subscription('claude', 0)] },
-    agents: null,
+    agents: [{ name: 'Researcher', role: 'researcher', instructions: '', readOnly: true, tools: [], knowledgePacks: [] }],
     config: null,
   });
 
@@ -490,21 +490,20 @@ test('worker report_done wakes an idle Lead immediately and a busy Lead once its
 
   let task1 = '';
   let task2 = '';
-  let dispatch1 = '';
-  let dispatch2 = '';
+  let reportFields: string[] = [];
 
   const engine = assembleEngine({
     root, repo,
-    async onTurn({ prompt, callTool }) {
+    async onTurn({ prompt, token, callTool }) {
+      // a worker knows neither its task nor its dispatch: report_done takes them from the session it runs in
       if (prompt.includes('Do worker task 1')) {
-        await waitUntil(() => dispatch1 !== '');
-        const r = await callTool('report_done', { taskId: task1, dispatchId: dispatch1, outcome: 'succeeded', summary: 'Task 1 finished cleanly' });
+        reportFields = Object.keys(engine.tools.list(token)?.find(({ name }) => name === 'report_done')?.inputSchema.properties ?? {});
+        const r = await callTool('report_done', { outcome: 'succeeded', summary: 'Task 1 finished cleanly' });
         expect(r.ok).toBe(true);
         return;
       }
       if (prompt.includes('Do worker task 2')) {
-        await waitUntil(() => dispatch2 !== '');
-        const r = await callTool('report_done', { taskId: task2, dispatchId: dispatch2, outcome: 'succeeded', summary: 'Task 2 finished while busy' });
+        const r = await callTool('report_done', { outcome: 'succeeded', summary: 'Task 2 finished while busy' });
         expect(r.ok).toBe(true);
         return;
       }
@@ -532,9 +531,10 @@ test('worker report_done wakes an idle Lead immediately and a busy Lead once its
   // Case A: Lead is idle -> report_done wakes Lead immediately once.
   const w1 = await engine.tools.call(engine.leadToken, 'worker_start', { taskId: task1, agent: 'Researcher', worktree: 'current' });
   expect(w1.ok).toBe(true);
-  dispatch1 = (w1.ok ? (w1.value as { dispatchId: string }).dispatchId : '');
   await waitUntil(() => leadPrompts.length === 1 && unreadLeadMail() === 0 && !engine.chat.busy('lead'));
   expect(leadPrompts[0]).toContain('Task 1 finished cleanly');
+  // a read-only worker is shown neither a builder's report fields, nor a review's verdict, nor any id
+  expect(reportFields.sort()).toEqual(['outcome', 'summary']);
   expect(unreadLeadMail()).toBe(0);
 
   // Case B: Lead is busy -> report_done queues unread mail, wakes Lead only after its turn ends.
@@ -546,7 +546,6 @@ test('worker report_done wakes an idle Lead immediately and a busy Lead once its
 
   const w2 = await engine.tools.call(engine.leadToken, 'worker_start', { taskId: task2, agent: 'Researcher', worktree: 'current' });
   expect(w2.ok).toBe(true);
-  dispatch2 = (w2.ok ? (w2.value as { dispatchId: string }).dispatchId : '');
   await waitUntil(() => unreadLeadMail() === 1);
   // Flush two setImmediate ticks (WakeScheduler defers via setImmediate) to confirm busy Lead was not woken.
   await new Promise<void>((resolve) => setImmediate(() => setImmediate(resolve)));

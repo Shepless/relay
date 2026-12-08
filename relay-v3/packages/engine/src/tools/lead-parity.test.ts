@@ -342,9 +342,16 @@ test('every worker tool is live in the assembled ToolServer, the verdict only on
   const parity = leadParity();
   await made(parity);
   sliceRun(parity);
-  const listed = (dispatchId: string): string[] =>
-    (parity.server.list(parity.server.grant({ role: 'worker', readOnly: true, sessionId: WORKER, dispatchId: dispatchId as never })) ?? []).map((tool) => tool.name).sort();
+  const listing = (dispatchId: string, readOnly = true) =>
+    parity.server.list(parity.server.grant({ role: 'worker', readOnly, sessionId: WORKER, dispatchId: dispatchId as never })) ?? [];
+  const listed = (dispatchId: string): string[] => listing(dispatchId).map((tool) => tool.name).sort();
   expect([listed(REVIEW), listed(BUILD)]).toEqual([WORKER_TOOLS, WORKER_TOOLS.filter((name) => name !== 'verdict')]);
+  // report_done shows each worker only its own fields: never ids, a builder's files, a review's verdict
+  const reports = (dispatchId: string, readOnly?: boolean): string[] =>
+    Object.keys(listing(dispatchId, readOnly).find(({ name }) => name === 'report_done')?.inputSchema.properties ?? {}).sort();
+  expect({ looks: reports(BUILD), builds: reports(BUILD, false), reviews: reports(REVIEW) }).toEqual({
+    looks: ['outcome', 'summary'], builds: ['changes', 'doesNow', 'files', 'outcome', 'summary'], reviews: ['findings', 'outcome', 'summary', 'verdict'],
+  });
 });
 
 test('a verdict keeps its summary and findings and rules the checks the tests do not prove, all or nothing', async () => {
@@ -379,9 +386,12 @@ test('a worker reports, asks and ticks its tasks, and a finished run\'s copies a
   expect(await call('ask', { question: 'Which file?' })).toMatchObject({ ok: true });
   expect(await build('task_done', { task: 2 })).toMatchObject({ ok: true });
   expect(await build('task_done', { task: 3 })).toMatchObject({ ok: false });
-  expect(await call('report_done', { taskId, dispatchId: DISPATCH, outcome: 'succeeded', summary: 'Coded.', doesNow: 'It codes.' })).toMatchObject({ ok: true });
+  // ids are the session's own, never named; a review's fields are not this builder's
+  expect(await call('report_done', { taskId, outcome: 'succeeded', summary: 'Coded.' })).toEqual({ ok: false, error: 'taskId: unknown field' });
+  expect(await call('report_done', { outcome: 'succeeded', summary: 'Coded.', verdict: 'approved' })).toEqual({ ok: false, error: 'verdict: unknown field' });
+  expect(await call('report_done', { outcome: 'succeeded', summary: 'Coded.', doesNow: 'It codes.' })).toMatchObject({ ok: true });
   // a second report is refused; the run then finishes with its copies removed
-  expect(await call('report_done', { taskId, dispatchId: DISPATCH, outcome: 'failed', summary: 'Again' })).toMatchObject({ ok: false });
+  expect(await call('report_done', { outcome: 'failed', summary: 'Again' })).toMatchObject({ ok: false });
   await parity.call('run_finish', { runId, outcome: 'completed' });
 
   expect({

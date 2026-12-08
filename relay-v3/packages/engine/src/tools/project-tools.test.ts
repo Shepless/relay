@@ -408,12 +408,11 @@ test('a worker is routed as its role\'s step, a review away from the build\'s fa
           return { sessionId: 'thread-1', configOptions: [{ id: 'model', category: 'model' }] };
         }
         if (method !== 'session/prompt' || program !== 'codex-acp') return method === 'session/prompt' ? { stopReason: 'end_turn' } : {};
-        const { id } = row(conn, "SELECT id FROM step_dispatches WHERE step_type = 'review' AND ended_at IS NULL") as { id: string };
         reviewSaw.push(await live.peer.request('session/request_permission', {
           sessionId: 'thread-1', toolCall: { toolCallId: 'e1', kind: 'edit', title: 'Edit a.ts' }, options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }],
         }));
         reviewSaw.push(await server.call(token, 'ask', { question: 'Which file?' }));
-        reviewSaw.push(await server.call(token, 'report_done', { taskId: review, dispatchId: id, outcome: 'succeeded', summary: verdict }));
+        reviewSaw.push(await server.call(token, 'report_done', { outcome: 'succeeded', summary: verdict }));
         await held;
         return { stopReason: 'end_turn' };
       },

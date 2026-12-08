@@ -108,15 +108,13 @@ export const TOOL_SCHEMAS = {
     checks: list(obj({ checkId: str('The acceptance check\'s id, as the plan gives it.'), met: bool() }, { reason: str() }),
       'Your ruling on each acceptance check whose proof is not the tests.'),
   }),
+  // The task and dispatch are the caller's own, known from its session: a worker never names them.
   report_done: tool('Report the end of your task, exactly once, even when you could not do it.', {
-    taskId: str(), dispatchId, outcome: choice(['succeeded', 'failed']), summary: str('What you did, or what stopped you.'),
+    outcome: choice(['succeeded', 'failed']), summary: str('What you did, or what stopped you.'),
   }, {
     files: texts, changes: list(obj({ file: str(), why: str() }), 'Each file you changed, with its reason.'),
-    verdict: choice(['approved', 'approved_with_fixes', 'changes_needed']), findings: list(finding),
-    rulings: list(obj({ finding: int(), state: choice(['fixed', 'dropped', 'open']) }, { why: str() })),
-    covers: list(obj({ item: int(), test: str(), reused: bool() })),
-    answers: list(obj({ finding: int(), answer: choice(['fixed', 'disputed']) }, { why: str() })),
     doesNow: str('What the project does now, in one plain sentence for the owner.'),
+    verdict: choice(['approved', 'approved_with_fixes', 'changes_needed']), findings: list(finding),
   }),
   ask: tool('Ask your coordinator a question; the answer arrives as a new message.', { question: str() }),
   task_done: tool('Tick one of your slice plan\'s tasks as done.', { task: int('The task\'s number in the plan.') }),
