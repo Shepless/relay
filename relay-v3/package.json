@@ -12,11 +12,11 @@
     "typecheck": "tsc -b && tsc -p tsconfig.test.json",
     "build": "node scripts/build.mjs",
     "test": "vitest run",
-    "check:m0": "node --test \"scripts/*.test.mjs\" && node scripts/parity-check.mjs",
+    "check:m0": "node scripts/node-test.mjs \"scripts/*.test.mjs\" && node scripts/parity-check.mjs",
     "check": "node scripts/check.mjs",
     "lint": "eslint .",
     "knip": "knip",
-    "check:fitness": "node --test \"fitness/*.test.mjs\""
+    "check:fitness": "node scripts/node-test.mjs \"fitness/*.test.mjs\""
   },
   "devDependencies": {
     "@types/node": "^22.13.0",
