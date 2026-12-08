@@ -283,19 +283,19 @@ test('feature slice runs build -> failing test -> single repair -> passing test 
     step_name: string; outcome: string; verdict: string | null; findings_json: string | null;
   }[];
   expect(dispatches.map((d) => [d.step_name, d.outcome])).toEqual([
-    ['build', 'succeeded'], ['test', 'failed'], ['repair', 'succeeded'], ['test', 'succeeded'], ['review', 'succeeded'], ['merge', 'succeeded'],
+    ['build', 'succeeded'], ['test', 'failed'], ['test', 'failed'], ['repair', 'succeeded'], ['test', 'succeeded'], ['review', 'succeeded'], ['merge', 'succeeded'],
   ]);
-  expect(dispatches[4]?.verdict).toBe('approve');
-  expect(JSON.parse(dispatches[4]?.findings_json ?? '[]')).toEqual(['[small] app.js:1 Looks solid']);
+  expect(dispatches[5]?.verdict).toBe('approve');
+  expect(JSON.parse(dispatches[5]?.findings_json ?? '[]')).toEqual(['[small] app.js:1 Looks solid']);
 
   const checks = engine.conn.prepare('SELECT outcome, exit_code, classification, counts_known, passed, failed, output_hash FROM check_runs WHERE slice_id = ? ORDER BY id').all('s-feat') as {
     outcome: string; exit_code: number; classification: string; counts_known: number; passed: number; failed: number; output_hash: string | null;
   }[];
-  expect(checks).toHaveLength(2);
+  expect(checks).toHaveLength(3);
   expect(checks[0]).toMatchObject({ outcome: 'failed', exit_code: 1, classification: 'tests_failed', counts_known: 1, passed: 1, failed: 1 });
   expect(checks[0]?.output_hash).toBeTruthy();
   expect(engine.blobs.read(checks[0]!.output_hash!)).toContain('1 failed | 1 passed');
-  expect(checks[1]).toMatchObject({ outcome: 'passed', exit_code: 0, classification: 'passed', counts_known: 1, passed: 2, failed: 0 });
+  expect(checks[2]).toMatchObject({ outcome: 'passed', exit_code: 0, classification: 'passed', counts_known: 1, passed: 2, failed: 0 });
   expect(engine.conn.prepare('SELECT check_key, met FROM acceptance_checks WHERE slice_id = ? ORDER BY check_key').all('s-feat'))
     .toEqual([{ check_key: 'code-clean', met: 1 }, { check_key: 'tests-pass', met: 1 }]);
   expect(read(repo, 'app.js')).toBe('export const status = "FIXED";\n');

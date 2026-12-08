@@ -130,7 +130,7 @@ export class ReleaseRunner {
     });
   }
 
-  /** The owner's retry of a held release: it runs again from the step that failed. */
+  /** The owner's retry of a held release: it runs again from the step that failed, with that step's full retry budget. */
   retry(releaseId: string): void {
     this.conn.transaction(() => {
       if (this.load(releaseId).state !== 'held') throw new Error(`Release ${releaseId} is not held`);
@@ -221,9 +221,9 @@ export class ReleaseRunner {
   }
 
   /**
-   * Records the attempt. A success the watchdog already reaped counts as the failure it recorded; a failure that leaves
-   * more than the step's retries spent (`failures` before this one, restarts not counted) holds the release for the
-   * owner (`pause_owner`).
+   * Records the attempt. A success the watchdog already reaped counts as the failure it recorded; a failure that spends
+   * the step's budget (1 + its retries, of `failures` before this one, restarts not counted) holds the release for the
+   * owner (`pause_owner`). Each owner retry opens a fresh budget, so the hold falls on every full budget spent.
    */
   private settle(releaseId: string, step: WorkflowStep, dispatchId: string, failures: number, result: { done: ReleasePatch } | { error: string }): void {
     const at = this.now();
@@ -234,6 +234,6 @@ export class ReleaseRunner {
       this.store.setState(releaseId, 'running', at, result.done);
       return;
     }
-    if (failures + 1 > step.max_retries) this.store.setState(releaseId, 'held', at);
+    if ((failures + 1) % (step.max_retries + 1) === 0) this.store.setState(releaseId, 'held', at);
   }
 }

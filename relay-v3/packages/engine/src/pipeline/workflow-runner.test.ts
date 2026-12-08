@@ -18,6 +18,8 @@ import { RuntimeStore } from './runtime';
 import { sweepStaleDispatches } from './watchdog';
 
 const fails = (n: number): 'fail'[] => Array<'fail'>(n).fill('fail');
+/** A check or re-test whose tests ran and failed. */
+const testsFailed = { outcome: 'failed', summary: '1 test failed', failureKind: 'tests_failed' } as const;
 /** A model of another family than the builder's, so a review can be routed away from it. */
 const REVIEWER_SLOT = { runner: 'claude', model: 'gemini' } as const;
 
@@ -267,13 +269,13 @@ describe('live delivery steps', () => {
 
 describe('onFailure policies', () => {
   test.each([
-    { failureKind: 'did_not_run' as const, step: 'test', code: 'check_did_not_run' },
-    { failureKind: 'timed_out' as const, step: 'test', code: 'check_did_not_run' },
-    { failureKind: 'merge_conflict' as const, step: 'merge', code: 'merge_failed' },
-  ])('a step that fails as $failureKind holds at once as $code, with no retry and no repair', async ({ failureKind, step, code }) => {
+    { failureKind: 'did_not_run' as const, step: 'test', code: 'check_did_not_run', files: undefined },
+    { failureKind: 'timed_out' as const, step: 'test', code: 'check_did_not_run', files: undefined },
+    { failureKind: 'merge_conflict' as const, step: 'merge', code: 'merge_failed', files: ['shared.txt'] },
+  ])('a step that fails as $failureKind holds at once as $code, with no retry and no repair', async ({ failureKind, step, code, files }) => {
     const conn = testProject();
     const clock = testClock();
-    const { adapters, calls } = scriptedAdapters({ [step]: [{ outcome: 'failed', summary: 'Environment fault', failureKind }] });
+    const { adapters, calls } = scriptedAdapters({ [step]: [{ outcome: 'failed', summary: 'Environment fault', failureKind, ...(files ? { files } : {}) }] });
     const runner = testRunner(conn, adapters, clock);
     addSlice(conn, 's1');
     runner.start('s1', workflow('feature'));
@@ -284,6 +286,25 @@ describe('onFailure policies', () => {
     expect(calls.filter((c) => c === step)).toHaveLength(1);
     expect(calls).not.toContain('repair');
     expect(sliceRow(conn, 's1')).toMatchObject({ step, hold: { code } });
+    if (files) expect(sliceRow(conn, 's1').hold?.detail).toEqual({ code, files, lastError: 'Environment fault' });
+  });
+
+  test.each([
+    { name: 'a flaky check passes on its one rerun, with no repair', script: { test: [testsFailed] }, done: true, calls: ['build', 'test', 'test', 'review', 'merge'] },
+    { name: 'a check failing again goes to repair', script: { test: [testsFailed, testsFailed] }, done: true, calls: ['build', 'test', 'test', 'repair', 'test', 'review', 'merge'] },
+    { name: 'a re-tested merge failing again holds with its error', script: { merge: [testsFailed, testsFailed] }, done: false, calls: ['build', 'test', 'review', 'merge', 'merge'] },
+  ])('failed tests rerun once at once: $name', async ({ script, done, calls: expected }) => {
+    const conn = testProject();
+    const { adapters, calls } = scriptedAdapters(script);
+    const runner = testRunner(conn, adapters);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature'));
+
+    // No backoff before the rerun: the clock never moves.
+    expect(await runner.run('s1')).toEqual({ status: done ? 'done' : 'held' });
+
+    expect(calls).toEqual(expected);
+    if (!done) expect(sliceRow(conn, 's1').hold).toMatchObject({ reason: '1 test failed', detail: { code: 'merge_failed', files: [], lastError: '1 test failed' } });
   });
 
   test('a check the watchdog reaps for its timeout holds as did not run, with no repair', async () => {
@@ -323,13 +344,13 @@ describe('onFailure policies', () => {
   test.each([
     {
       name: 'repair_then_replan repairs up to its budget, replans once on a fresh run, then holds',
-      slug: 'feature' as const, script: { test: fails(20) },
-      expected: { repair: 6, replan: 1, build: 2, test: 8 },
+      slug: 'feature' as const, script: { test: Array(40).fill(testsFailed) },
+      expected: { repair: 6, replan: 1, build: 2, test: 16 },
     },
     {
       name: 'repair_only repairs up to its budget, never replans, then holds',
-      slug: 'docs' as const, script: { test: fails(20) },
-      expected: { repair: 2, replan: 0, build: 1, test: 3 },
+      slug: 'docs' as const, script: { test: Array(20).fill(testsFailed) },
+      expected: { repair: 2, replan: 0, build: 1, test: 6 },
     },
     {
       name: 'pause_owner retries the step, never repairs, then holds',

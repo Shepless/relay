@@ -50,7 +50,8 @@ export function sliceCommitMessage(title: string | null | undefined, sliceId: st
   return `${subject}\n\nSlice: ${sliceId}`;
 }
 
-const failed = (summary: string, failureKind?: FailureKind): StepResult => ({ outcome: 'failed', summary, ...(failureKind ? { failureKind } : {}) });
+const failed = (summary: string, failureKind?: FailureKind, files?: readonly string[]): StepResult =>
+  ({ outcome: 'failed', summary, ...(failureKind ? { failureKind } : {}), ...(files ? { files } : {}) });
 /** Nothing to land: no retry can make commits appear, so the merge holds at once and a retry rebuilds. */
 const rebuildNeeded = (why: string): StepResult => failed(`Nothing committed to merge: rebuild needed (${why})`, 'merge_conflict');
 const ALREADY_MERGED: StepResult = { outcome: 'succeeded', summary: 'Already merged before a restart' };
@@ -100,7 +101,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
   private async landRebased(context: StepContext, build: Worktree, branch: string, main: string): Promise<StepResult> {
     const { signal } = context;
     const conflict = await this.rebase(build, branch, main, signal);
-    if (conflict) return failed(`Gave way in the merge queue: ${conflict}`, 'merge_conflict');
+    if (conflict) return failed(`Gave way in the merge queue: ${conflict.why}`, 'merge_conflict', conflict.files);
     const retest = await this.options.retest({ ...build, baseCommit: main }, context);
     if (!retest.passed) {
       await this.backToBranch(build, branch, signal);
@@ -131,13 +132,14 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
 
   /**
    * Rebases the build onto `main` on a detached HEAD, so its branch keeps the tested commits until the rebased tree
-   * passes. On a conflict it puts the branch back and says why.
+   * passes. On a conflict it notes the conflicted paths, puts the branch back and says why.
    */
-  private async rebase(build: Worktree, branch: string, main: string, signal: AbortSignal): Promise<string | null> {
+  private async rebase(build: Worktree, branch: string, main: string, signal: AbortSignal): Promise<{ why: string; files: string[] } | null> {
     await runGit(build.path, ['checkout', '--detach', '--quiet'], signal);
     if (await gitTest(build.path, ['rebase', '--quiet', main], signal)) return null;
+    const files = (await runGit(build.path, ['diff', '--name-only', '-z', '--diff-filter=U'], signal)).split('\0').filter(Boolean);
     await this.backToBranch(build, branch, signal);
-    return `${branch} conflicts with main at ${main.slice(0, 12)}`;
+    return { why: `${branch} conflicts with main at ${main.slice(0, 12)}`, files };
   }
 
   /**

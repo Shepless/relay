@@ -55,6 +55,28 @@ test('"Not yet" with a note is kept and announced; a later go forgets it, passes
   expect(published).toEqual(['m1:1']);
 });
 
+test('a retried held release gets its failed step\'s full retry budget again before it holds once more', async () => {
+  const conn = milestone('completed');
+  const releaseId = conn.transaction(() => new ReleaseStore(conn).sync('s2', 'git-tag', 1));
+  if (releaseId === null) throw new Error('the milestone should be ready to release');
+  let verifies = 0;
+  const runner = new ReleaseRunner({ conn, now: testClock().now, adapters: {
+    notes: () => Promise.resolve({ notes: 'Engine release', version: 'v1.0.0' }),
+    check: () => (verifies += 1) <= 4 ? Promise.reject(new Error('verify broke')) : Promise.resolve(),
+    publish: { publish: ({ version }) => Promise.resolve({ version, commitId: null }) },
+  } });
+  runner.start(releaseId, workflow('release', {}, { verify: { max_retries: 1 } }));
+
+  expect(await runner.run(releaseId)).toEqual({ status: 'held' });
+  expect(verifies).toBe(2);
+  runner.retry(releaseId);
+  expect(await runner.run(releaseId)).toEqual({ status: 'held' });
+  expect(verifies).toBe(4);
+  runner.retry(releaseId);
+  expect(await runner.run(releaseId)).toEqual({ status: 'waiting' });
+  expect(verifies).toBe(5);
+});
+
 /**
  * Releases milestone `m1` through `target`: the first engine publishes, then dies before it can record the publish;
  * a restarted engine reconciles and resumes the release to the end. The publish step has no retries, so the release

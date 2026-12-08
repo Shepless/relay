@@ -89,8 +89,8 @@ test('the merge queue keeps FIFO order across a crash, holds a conflict, release
   expect(woken).toEqual(['s1', 's2', 's3']);
   expect(landed.map((event) => [event.sliceId, event.retested])).toEqual([['s1', false], ['s3', true]]);
   expect(retested).toEqual([{ branch: 'relay/s3', files: ['s3.txt', 'shared.txt'], installed: false }]);
-  // A conflict no retry can fix: held for the owner at once.
-  expect(sliceRow(after, 's2')).toMatchObject({ state: 'active', step: 'merge', hold: { code: 'merge_failed' } });
+  // A conflict no retry can fix: held for the owner at once, with the file it conflicted on.
+  expect(sliceRow(after, 's2')).toMatchObject({ state: 'active', step: 'merge', hold: { code: 'merge_failed', detail: { files: ['shared.txt'] } } });
   expect(lastError(after, 's2')).toEqual({ error: expect.stringContaining('Gave way in the merge queue') });
   expect(after.prepare('SELECT count(*) AS n FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL').get()).toEqual({ n: 0 });
   expect([read(repo.repo, 'shared.txt'), read(repo.repo, 's3.txt')]).toEqual(['one\nONE\nthree\n', 'three']);
@@ -117,11 +117,12 @@ test('a tested build lands by fast-forward with no re-test; one behind a moved m
   expect(sh(repo.repo, 'rev-parse', 'main')).toBe(s1Tip);
   expect(retested).toEqual([]);
 
-  // main moved: the first re-test fails and nothing lands; the retry rebases again, its install still there, and lands.
-  expect(await runner.run('s2')).toMatchObject({ status: 'waiting' });
-  expect(sh(repo.repo, 'rev-parse', 'main')).toBe(s1Tip);
-  expect(lastError(conn, 's2')).toEqual({ error: 'Tests failed after rebasing onto the new main: 1 test failed' });
-  expect(await drive(runner, clock, 's2')).toEqual({ status: 'done' });
+  // main moved: the first re-test fails and nothing lands; the one rerun, at once, rebases again, its install still there, and lands.
+  expect(await runner.run('s2')).toEqual({ status: 'done' });
+  expect(conn.prepare("SELECT outcome, last_error AS error FROM step_dispatches WHERE step_name = 'merge' AND run_id = ? ORDER BY rowid")
+    .all(String(runtimeRow(conn, 's2').run_id))).toEqual([
+    { outcome: 'failed', error: 'Tests failed after rebasing onto the new main: 1 test failed' }, { outcome: 'succeeded', error: null },
+  ]);
   const rebased = { branch: 'relay/s2', files: ['.gitignore', 'a.txt', 'b.txt', 'shared.txt'], installed: true };
   expect(retested).toEqual([rebased, rebased]);
   expect(landed.map(({ sliceId, retested: again, paths }) => ({ sliceId, again, paths })))
@@ -171,7 +172,7 @@ test('work left uncommitted in a build lands under the slice\'s title, with its 
   expect(sh(repo.repo, 'log', '-1', '--format=%b', 'main').trim()).toBe('Slice: s1');
 });
 
-test('a re-test is kept as the merge dispatch\'s check run; a failing one retries, one that did not run holds at once', async () => {
+test('a re-test is kept as the merge dispatch\'s check run; a failing one reruns once then holds, one that did not run holds at once', async () => {
   const conn = testProject();
   const clock = testClock();
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
@@ -182,24 +183,24 @@ test('a re-test is kept as the merge dispatch\'s check run; a failing one retrie
     recipe: () => Promise.reject(new Error('no release here')), spawn: () => { throw new Error('no runner here'); }, tools: undefined as never,
   });
   const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: live.mergeQueue }, clock);
-  await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' } });
+  await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' }, s3: { 'c.txt': 'c' } });
   expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
 
-  // The code's fault: kept with its exit code, kind and output, and retried rather than held.
-  expect(await runner.run('s2')).toMatchObject({ status: 'waiting', until: expect.any(Number) });
-  expect(sliceRow(conn, 's2').hold).toBeNull();
-  expect(lastError(conn, 's2')).toEqual({ error: expect.stringContaining('merge retest broke') });
+  // The code's fault: kept with its exit code, kind and output, rerun once at once, then held with the real error.
+  expect(await runner.run('s2')).toEqual({ status: 'held' });
+  expect(sliceRow(conn, 's2').hold).toMatchObject({ code: 'merge_failed', detail: { files: [], lastError: expect.stringContaining('merge retest broke') } });
   // The check could not run (a missing tool): no retry can fix that, so the owner is asked at once.
   checkCommand('echo no such tool; exit 127');
-  expect(await drive(runner, clock, 's2')).toEqual({ status: 'held' });
-  expect(sliceRow(conn, 's2').hold).toMatchObject({ code: 'check_did_not_run' });
+  expect(await runner.run('s3')).toEqual({ status: 'held' });
+  expect(sliceRow(conn, 's3').hold).toMatchObject({ code: 'check_did_not_run' });
 
-  const dispatches = conn.prepare(`SELECT d.id FROM step_dispatches AS d JOIN pipeline_runtime AS p ON p.run_id = d.run_id
-    WHERE p.slice_id = 's2' AND d.step_name = 'merge' ORDER BY d.rowid`).all() as { id: string }[];
+  const merges = conn.prepare(`SELECT d.id FROM step_dispatches AS d JOIN pipeline_runtime AS p ON p.run_id = d.run_id
+    WHERE p.slice_id IN ('s2', 's3') AND d.step_name = 'merge' ORDER BY d.rowid`).all() as { id: string }[];
   expect(conn.prepare(`SELECT slice_id AS sliceId, dispatch_id AS dispatchId, outcome, exit_code AS exitCode, classification,
     output_hash IS NOT NULL AS kept FROM check_runs ORDER BY id`).all()).toEqual([
-    { sliceId: 's2', dispatchId: dispatches[0]?.id, outcome: 'failed', exitCode: 3, classification: 'tests_failed', kept: 1 },
-    { sliceId: 's2', dispatchId: dispatches[1]?.id, outcome: 'failed', exitCode: 127, classification: 'did_not_run', kept: 1 },
+    { sliceId: 's2', dispatchId: merges[0]?.id, outcome: 'failed', exitCode: 3, classification: 'tests_failed', kept: 1 },
+    { sliceId: 's2', dispatchId: merges[1]?.id, outcome: 'failed', exitCode: 3, classification: 'tests_failed', kept: 1 },
+    { sliceId: 's3', dispatchId: merges[2]?.id, outcome: 'failed', exitCode: 127, classification: 'did_not_run', kept: 1 },
   ]);
   expect(sh(repo.repo, 'ls-tree', '--name-only', 'main')).not.toContain('b.txt');
 });

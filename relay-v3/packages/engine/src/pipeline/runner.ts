@@ -35,6 +35,8 @@ export interface StepResult {
   readonly findings?: readonly string[];
   /** Why a failed step failed, when its adapter knows: a check that never ran or timed out is never repaired. */
   readonly failureKind?: FailureKind;
+  /** The paths a merge conflicted on, for the owner's hold. */
+  readonly files?: readonly string[];
   /** The commit a build or repair left in its worktree, and that worktree. */
   readonly headCommit?: string;
   readonly worktreeId?: string;
@@ -94,7 +96,7 @@ function withDeadline(workflow: Workflow, step: WorkflowStep): WorkflowStep {
 }
 
 /** What a failed dispatch says about itself, before the failure policy adds what the slice has spent. */
-type FailureNote = Pick<Failure, 'dispatchId' | 'attempt' | 'error' | 'verdict' | 'failureKind' | 'findings'>;
+type FailureNote = Pick<Failure, 'dispatchId' | 'attempt' | 'error' | 'verdict' | 'failureKind' | 'findings' | 'files'>;
 const passed = (step: WorkflowStep, result: StepResult): boolean =>
   result.outcome === 'succeeded' && (step.step_type !== 'review' || result.verdict === 'approve');
 
@@ -310,7 +312,7 @@ export class WorkflowRunner {
       this.pass(rt, step, counters, at);
       return;
     }
-    const failure = { dispatchId, attempt, ...this.whyFailed(step, dispatchId, recorded ? end : null, result), findings: result.findings ?? [] };
+    const failure = { dispatchId, attempt, ...this.whyFailed(step, dispatchId, recorded ? end : null, result), findings: result.findings ?? [], files: result.files };
     this.fail(rt, step, { ...counters, failureCount: rt.failureCount + 1 }, failure, at);
   }
 
@@ -325,17 +327,10 @@ export class WorkflowRunner {
   }
 
   private pass(rt: SliceRuntime, step: WorkflowStep, counters: Counters, at: number): void {
-    if (step.step_name === REPLAN) {
-      this.restartAfterReplan(rt, counters, at);
-      return;
-    }
     const settled = { ...counters, retryCount: 0, mergeQueueSeq: step.step_type === 'merge' ? null : counters.mergeQueueSeq };
-    if (step.step_type === 'repair') {
-      const recheck = recheckStep(rt.workflow, this.store.fixedReview(rt.runId));
-      this.moveTo(rt, settled, recheck ?? null, at);
-      return;
-    }
-    this.moveOn(rt, settled, step.step_name, at);
+    if (step.step_name === REPLAN) this.restartAfterReplan(rt, counters, at);
+    else if (step.step_type === 'repair') this.moveTo(rt, settled, recheckStep(rt.workflow, this.store.fixedReview(rt.runId)) ?? null, at);
+    else this.moveOn(rt, settled, step.step_name, at);
   }
 
   /** Moves to the step after `after` (past a review whose fixes were applied), or completes the slice when there is none. */
@@ -384,7 +379,7 @@ export class WorkflowRunner {
     const base = { sliceId: rt.sliceId, runId: rt.runId, dispatchId: failure.dispatchId, at };
     switch (action.kind) {
       case 'retry': {
-        const retrying = { ...counters, retryCount: rt.retryCount + 1, lastRetryAt: at, nextRetryAt: at + backoff(rt.retryCount) };
+        const retrying = { ...counters, retryCount: rt.retryCount + 1, lastRetryAt: at, nextRetryAt: at + (action.immediate ? 0 : backoff(rt.retryCount)) };
         this.store.saveCounters(rt.sliceId, retrying, at);
         writeMove(this.conn, { ...base, event: 'retry_scheduled', hold: null, data: { until: retrying.nextRetryAt } });
         return;
