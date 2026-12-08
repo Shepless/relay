@@ -206,5 +206,8 @@ const BREAKDOWN: readonly { readonly key: Exclude<keyof Counts, 'total'>; readon
 
 /** The non-zero parts of a milestone's live state, in lifecycle order. */
 export function stateBreakdown(counts: Counts): readonly { readonly label: string; readonly state: LifecycleState | null }[] {
-  return BREAKDOWN.filter(({ key }) => counts[key] > 0).map(({ key, word, state }) => ({ label: `${counts[key]} ${word}`, state }));
+  return BREAKDOWN.flatMap(({ key, word, state }) => {
+    const n = counts[key] ?? 0;
+    return n > 0 ? [{ label: `${n} ${word}`, state }] : [];
+  });
 }

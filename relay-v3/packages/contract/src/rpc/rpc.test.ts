@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, expectTypeOf, test } from 'vitest';
 import { clientWatching, engineToServer, HTTP_ROUTES, LEAD_PARITY_EXCEPTIONS, RPC_CATALOG, SchemaError, TOOL_REGISTRY, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, readPlan, viewPatch, viewSub } from '../index';
-import { HOLD_REASON_CODES, holdReasonCode } from './common';
+import { HOLD_CODES } from '../slice-status';
+import { HOLD_REASON_CODES, holdCode, holdReasonCode } from './common';
 
 const CONTRACT = join(import.meta.dirname, '..');
 const MATRIX = join(CONTRACT, '..', '..', '..', 'parity-matrix.json');
@@ -190,6 +191,49 @@ test('the roadmap carries milestone code, purpose and status, and each slice its
   expect(output.safeParse({ milestones: [{ ...milestone, slices: [{ ...slice, holdCode: 'tired' }] }] })).toMatchObject({
     ok: false, issues: [{ path: '$.milestones[0].slices[0].holdCode' }],
   });
+});
+
+test('every slice read carries the unified hold, its structured detail and next retry beside the legacy hold fields', () => {
+  const MILESTONE = '44444444-5555-4666-8777-888888888888';
+  const roadmap = RPC_CATALOG['roadmap.get'].output;
+  const legacy = { sliceId: SLICE, title: 'Plan view', state: 'active', holdKind: null, holdCode: null, currentStep: null, workflowSlug: 'feature', deps: [] };
+  const roadmapOf = (slice: object) => ({ milestones: [{ milestoneId: MILESTONE, code: null, title: 'M', purpose: '', status: 'active', slices: [slice] }] });
+  for (const code of HOLD_CODES) {
+    const value = roadmapOf({ ...legacy, hold: { code, reason: `held: ${code}`, since: 1 }, nextRetryAt: null });
+    expect(roadmap.parse(value), code).toEqual(value);
+  }
+  expect(roadmap.parse(roadmapOf(legacy))).toEqual(roadmapOf(legacy));
+  for (const renamed of ['no_available_model', 'no_cross_family_reviewer', 'quota_exhausted']) expect(holdCode.safeParse(renamed), renamed).toMatchObject({ ok: false });
+  expect(roadmap.safeParse(roadmapOf({ ...legacy, hold: { code: 'tired', reason: 'x', since: 1 } }))).toMatchObject({ ok: false, issues: [{ path: '$.milestones[0].slices[0].hold.code' }] });
+  expect(roadmap.safeParse(roadmapOf({ ...legacy, hold: { code: 'quota', reason: '', since: 1 } }))).toMatchObject({ ok: false, issues: [{ path: '$.milestones[0].slices[0].hold.reason' }] });
+
+  const slice = RPC_CATALOG['pipeline.slice'].output;
+  const base = { sliceId: SLICE, state: 'active', holdKind: null, holdReason: null, workflowSlug: 'feature', currentStep: null, steps: [], checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false };
+  const details = [
+    { code: 'no_model', workflowSlug: 'feature', stepName: 'build', stepType: 'agent', missingSlots: [{ runner: 'codex', model: 'gpt-5', reason: 'over_quota' }] },
+    { code: 'no_reviewer', workflowSlug: 'feature', stepName: 'review', builderFamily: 'claude', configuredCount: 1 },
+    { code: 'needs_decision', dispatchId: '22222222-3333-4444-8555-666666666666', summary: 'Two designs fit', findings: ['A is simpler'] },
+    { code: 'escalation_exhausted', stepName: 'build', attempts: 3, lastError: 'tests failed' },
+    { code: 'quota', runners: ['codex'], earliestResetAt: 10 },
+    { code: 'baseline_failing', commitId: 'abc123', summary: 'main fails' },
+    { code: 'check_did_not_run', stepName: 'tests', lastError: 'command not found' },
+    { code: 'merge_failed', files: ['a.ts'], lastError: 'conflict' },
+  ];
+  for (const holdDetail of details) {
+    const value = { ...base, hold: { code: holdDetail.code, reason: 'held', since: 1 }, holdDetail, nextRetryAt: 5 };
+    expect(slice.parse(value), holdDetail.code).toEqual(value);
+  }
+  expect(slice.parse(base)).toEqual(base);
+  expect(slice.safeParse({ ...base, holdDetail: { code: 'stopped' } })).toMatchObject({ ok: false, issues: [{ path: '$.holdDetail.code' }] });
+  expect(slice.safeParse({ ...base, holdDetail: { code: 'merge_failed', lastError: 'x' } })).toMatchObject({ ok: false, issues: [{ path: '$.holdDetail.files' }] });
+
+  const counts = { total: 3, planned: 0, queued: 0, active: 1, awaitingGate: 0, completed: 0, released: 0, heldOwner: 0 };
+  const patchOf = (stateCounts: object) => ({
+    type: 'view.patch', subId: 's', rev: 1,
+    view: { name: 'roadmapScope', value: { milestones: [{ milestoneId: MILESTONE, code: null, title: 'M', position: 0, status: 'active', stateCounts }], slices: [] } },
+  });
+  for (const stateCounts of [counts, { ...counts, waitingOwner: 1, stopped: 1, held: 0 }]) expect(viewPatch.parse(patchOf(stateCounts))).toEqual(patchOf(stateCounts));
+  expect(viewPatch.safeParse(patchOf({ ...counts, held: -1 }))).toMatchObject({ ok: false, issues: [{ path: '$.view.value.milestones[0].stateCounts.held' }] });
 });
 
 test('settings and agents carry no model tier, effort or background knowledge upkeep', () => {

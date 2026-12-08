@@ -2,6 +2,7 @@ import { array, boolean, discriminated, literal, nullable, object, oneOf, option
 import {
   count,
   done,
+  holdDetail,
   holdKind,
   holdReason,
   lifecycleState,
@@ -12,6 +13,7 @@ import {
   procedure,
   runId,
   sessionId,
+  sliceHold,
   sliceId,
   standing,
   timestamp,
@@ -103,6 +105,9 @@ export const PIPELINE_PROCEDURES = {
       state: lifecycleState,
       holdKind,
       holdReason: nullable(holdReason),
+      hold: optional(nullable(sliceHold)),
+      holdDetail: optional(nullable(holdDetail)),
+      nextRetryAt: optional(nullable(timestamp)),
       /** The workflow this slice runs. */
       workflowSlug: name,
       currentStep: nullable(name),

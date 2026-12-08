@@ -1,5 +1,5 @@
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
-import { count, done, holdKind, holdReasonCode, lifecycleState, milestoneId, name, none, procedure, sliceId, sliceOrMilestone, timestamp } from './common';
+import { count, done, holdKind, holdReasonCode, lifecycleState, milestoneId, name, none, procedure, sliceHold, sliceId, sliceOrMilestone, timestamp } from './common';
 
 /** The roadmap as a plan: milestones, slices, their plans and set-up. */
 export const ROADMAP_PROCEDURES = {
@@ -21,6 +21,8 @@ export const ROADMAP_PROCEDURES = {
               state: lifecycleState,
               holdKind,
               holdCode: nullable(holdReasonCode),
+              hold: optional(nullable(sliceHold)),
+              nextRetryAt: optional(nullable(timestamp)),
               currentStep: nullable(name),
               workflowSlug: name,
               deps: array(sliceId),

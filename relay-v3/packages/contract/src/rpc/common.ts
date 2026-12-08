@@ -14,6 +14,7 @@ import {
   type WorkflowStep,
 } from '../pipeline';
 import { array, boolean, branded, discriminated, literal, nullable, number, object, oneOf, optional, string, type Schema } from '../schema';
+import { HOLD_CODES, type HoldCode, type SliceHold } from '../slice-status';
 
 /** One RPC procedure: what it takes and what it gives back, both checked at runtime. */
 export interface Procedure<I, O> {
@@ -130,20 +131,46 @@ type HoldReasonCode = (typeof HOLD_REASON_CODES)[number];
 export const holdReasonCode = oneOf(HOLD_REASON_CODES);
 const reasonCode = <C extends HoldReasonCode>(code: C) => literal(code);
 
+/** What each structured hold carries beyond its code, shared by the legacy `holdReason` and the unified `holdDetail`. */
+const noModelFields = {
+  workflowSlug: name,
+  stepName: name,
+  stepType,
+  missingSlots: array(object({ runner, model: name, reason: oneOf(['unconfigured', 'signed_out', 'unavailable', 'over_quota']) })),
+};
+const noReviewerFields = { workflowSlug: name, stepName: name, builderFamily: name, configuredCount: count };
+const needsDecisionFields = { dispatchId, summary: string(), findings: array(string()) };
+const escalationFields = { stepName: name, attempts: count, lastError: string() };
+const quotaFields = { runners: array(runner), earliestResetAt: nullable(timestamp) };
+const baselineFields = { commitId: name, summary: string() };
+
 /** Why a held slice waits, in a form a screen can act on (pick a model and resume, decide, or read the failure). */
 export const holdReason = discriminated(
   'code',
-  object({
-    code: reasonCode('no_available_model'),
-    workflowSlug: name,
-    stepName: name,
-    stepType,
-    missingSlots: array(object({ runner, model: name, reason: oneOf(['unconfigured', 'signed_out', 'unavailable', 'over_quota']) })),
-  }),
-  object({ code: reasonCode('no_cross_family_reviewer'), workflowSlug: name, stepName: name, builderFamily: name, configuredCount: count }),
-  object({ code: reasonCode('needs_decision'), dispatchId, summary: string(), findings: array(string()) }),
-  object({ code: reasonCode('escalation_exhausted'), stepName: name, attempts: count, lastError: string() }),
-  object({ code: reasonCode('quota_exhausted'), runners: array(runner), earliestResetAt: nullable(timestamp) }),
-  object({ code: reasonCode('baseline_failing'), commitId: name, summary: string() }),
+  object({ code: reasonCode('no_available_model'), ...noModelFields }),
+  object({ code: reasonCode('no_cross_family_reviewer'), ...noReviewerFields }),
+  object({ code: reasonCode('needs_decision'), ...needsDecisionFields }),
+  object({ code: reasonCode('escalation_exhausted'), ...escalationFields }),
+  object({ code: reasonCode('quota_exhausted'), ...quotaFields }),
+  object({ code: reasonCode('baseline_failing'), ...baselineFields }),
   object({ code: reasonCode('owner_requested'), message: string() }),
+);
+
+/** Why a slice is held: one of the contract's `HOLD_CODES`. */
+export const holdCode = oneOf(HOLD_CODES);
+/** A slice's one active hold: its code, plain words for the owner, and when it began. */
+export const sliceHold: Schema<SliceHold> = object({ code: holdCode, reason: name, since: timestamp });
+const detailCode = <C extends HoldCode>(code: C) => literal(code);
+
+/** A hold's structured detail, keyed by its unified code, for a screen to act on; a hold without one has words only. */
+export const holdDetail = discriminated(
+  'code',
+  object({ code: detailCode('no_model'), ...noModelFields }),
+  object({ code: detailCode('no_reviewer'), ...noReviewerFields }),
+  object({ code: detailCode('needs_decision'), ...needsDecisionFields }),
+  object({ code: detailCode('escalation_exhausted'), ...escalationFields }),
+  object({ code: detailCode('quota'), ...quotaFields }),
+  object({ code: detailCode('baseline_failing'), ...baselineFields }),
+  object({ code: detailCode('check_did_not_run'), stepName: name, lastError: string() }),
+  object({ code: detailCode('merge_failed'), files: array(name), lastError: string() }),
 );
