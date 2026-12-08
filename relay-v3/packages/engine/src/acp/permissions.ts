@@ -174,8 +174,8 @@ const flagsOf = (spec: Flags) => (args: readonly string[]): boolean => onlyFlags
 const isGet = (method: string): boolean => /^(?:GET|HEAD)$/.test(method);
 
 const GIT_READS = new Set(['log', 'status', 'diff', 'show', 'rev-parse', 'ls-files', 'ls-tree', 'blame', 'describe', 'shortlog', 'rev-list', 'grep']);
-/** `--output` to a file, or `git grep`'s `-O`/`--open-files-in-pager`, which runs a program of its caller's choosing. */
-const GIT_WRITES = /^--output(?:=|$)/, GREP_RUNS = /^(?:-[^-]*O|--open-files-in-pager(?:=|$))/;
+/** `--output` to a file, or `git grep`'s `-O`/`--open-files-in-pager` (or any unambiguous `--op...` prefix), which runs a program of its caller's choosing. */
+const GIT_WRITES = /^--output(?:=|$)/, GREP_RUNS = /^(?:-[^-]*O|--op)/;
 /** `git [-C dir] [--no-pager]` and a subcommand that only reads, never `--output` to a file nor `grep -O` running a program. */
 function gitReads(args: readonly string[]): boolean {
   let at = 0;
@@ -234,9 +234,12 @@ function statementReads(statement: string): boolean {
   return takesArgument !== undefined && (argument === undefined || takesArgument);
 }
 /** One SQL argument: `.tables` or `.schema`, or SELECT and reporting PRAGMA statements calling nothing that writes. */
-const sqlReads = (sql: string): boolean => sql.startsWith('.')
-  ? /^\.(?:tables|schema)(?:\s+[\w%*]+)?\s*$/.test(sql)
-  : !SQL_ACTS.test(sql) && sql.split(';').map((part) => part.trim()).filter(Boolean).every(statementReads) && /\S/.test(sql);
+function sqlReads(sql: string): boolean {
+  if (sql.startsWith('.')) return /^\.(?:tables|schema)(?:\s+[\w%*]+)?\s*$/.test(sql);
+  if (SQL_ACTS.test(sql)) return false;
+  const statements = sql.split(';').map((part) => part.trim()).filter(Boolean);
+  return statements.length > 0 && statements.every(statementReads);
+}
 /** `sqlite3 [display options] db sql...`: its SQL given (never read from stdin), and only reading. */
 function sqliteReads(args: readonly string[]): boolean {
   if (args.some((arg) => arg.startsWith('-') && !SQLITE_OPTIONS.has(arg.replace(/^--/, '-')))) return false;
