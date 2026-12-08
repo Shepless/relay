@@ -1,4 +1,4 @@
-import { effectiveUsagePercent, isValidRunnerId, type RpcOutput, type SessionId, type StreamDelta, type Subscription } from '@relay-v3/contract';
+import { effectiveUsagePercent, isValidRunnerId, quotaWindowsFor, type RpcOutput, type SessionId, type StreamDelta, type Subscription } from '@relay-v3/contract';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
@@ -264,7 +264,7 @@ function providerOf(subscription: Subscription, now: number): Provider {
     label: subscription.label,
     models: subscription.models,
     reading: subscription.status === 'probing',
-    usedPercent: effectiveUsagePercent(subscription.quotaWindows, now),
+    usedPercent: effectiveUsagePercent(quotaWindowsFor(subscription.providerKey, subscription.quotaWindows), now),
     efforts: efforts.length > 0 ? efforts : STANDARD_EFFORTS,
     fast: subscription.options.some((option) => /fast|speed/i.test(option.id)),
     steer: subscription.capabilities.steer,

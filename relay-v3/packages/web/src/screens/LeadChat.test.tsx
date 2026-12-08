@@ -348,7 +348,7 @@ test("the picker lists every signed-in subscription, a custom ACP tool too, by i
   await openChat(screen, true);
   const thinking = { id: 'think', category: 'thought_level', label: 'Thinking', current: null, values: [model('minimal', 'Minimal'), model('max', 'Max')] };
   sendSubscriptions(screen, [
-    signedIn('work', 'OpenCode Work', [model('oc-large', 'OpenCode Large')], { providerKey: 'agy', options: [thinking], quotaWindows: [usage('5h', 35), usage('week', 97, Date.now() - 60_000)] }),
+    signedIn('work', 'OpenCode Work', [model('oc-large', 'OpenCode Large')], { providerKey: 'agy', options: [thinking], quotaWindows: [{ ...usage('5h', 35), scope: 'Gemini' }, { ...usage('week', 97, Date.now() - 60_000), scope: 'Gemini' }, { ...usage('claude', 99), scope: 'Claude & GPT' }] }),
     signedIn('codex', 'ChatGPT Pro', [model('gpt-5.5', 'GPT-5.5')], { quotaWindows: [usage('5h', 40), usage('week', 90, Date.now() + 60_000)] }),
     signedIn('gemini', 'Gemini', [model('gemini-3-pro')], { auth: { signedIn: false, account: null, signInCommand: null, authMethods: [] } }),
     signedIn('agy', 'Antigravity', []),

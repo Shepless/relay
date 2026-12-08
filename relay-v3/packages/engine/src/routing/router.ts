@@ -5,6 +5,7 @@
 import {
   earliestQuotaReset,
   effectiveUsagePercent,
+  quotaWindowsFor,
   withoutRepeatedSlots,
   type RunnerKind,
   type ServerToEngine,
@@ -43,6 +44,10 @@ export const sameRoute = (a: StepSlotConfig, b: StepSlotConfig): boolean => with
 const subscriptionOf = (runner: RunnerKind, subscriptions: readonly Subscription[]): Subscription | undefined =>
   subscriptions.find((sub) => sub.id === runner);
 
+/** The windows that count for `sub`'s provider (Antigravity's Gemini ones only), none when there is no subscription. */
+const countedWindows = (sub: Subscription | undefined): Subscription['quotaWindows'] =>
+  sub ? quotaWindowsFor(sub.providerKey, sub.quotaWindows) : [];
+
 /** The provider `runner` is spoken to as: its subscription's, else the runner id itself (a built-in runner). */
 export const providerOf = (runner: RunnerKind, subscriptions: readonly Subscription[]): RunnerKind =>
   subscriptionOf(runner, subscriptions)?.providerKey ?? runner;
@@ -59,14 +64,14 @@ function standingOf(route: StepSlotConfig, availability: Availability): Standing
   const sub = subscriptionOf(route.runner, availability.subscriptions);
   if (!sub || !sub.auth.signedIn || sub.status === 'auth_required') return { usable: false, blocker: 'signed_out' };
   if (!entry) return { usable: false, blocker: 'unconfigured' };
-  const usedPercent = effectiveUsagePercent(sub.quotaWindows, availability.now, route.model) ?? 0;
+  const usedPercent = effectiveUsagePercent(countedWindows(sub), availability.now, route.model) ?? 0;
   return usedPercent >= FULL ? { usable: false, blocker: 'over_quota' } : { usable: true, usedPercent };
 }
 
 /** The soonest a full window limiting one of `routes` resets, or null when none says. */
 function earliestReset(routes: readonly StepSlotConfig[], { subscriptions, now }: Availability): number | null {
   const resets = routes.flatMap((route) => {
-    const windows = subscriptionOf(route.runner, subscriptions)?.quotaWindows ?? [];
+    const windows = countedWindows(subscriptionOf(route.runner, subscriptions));
     const at = earliestQuotaReset(windows, now, route.model);
     return at === null ? [] : [at];
   });

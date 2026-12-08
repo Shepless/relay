@@ -127,3 +127,12 @@ test("a custom ACP tool's family is its provider's: named makers first, else the
   // a Claude-provided subscription is Anthropic, whatever its model is called
   expect(review([WORK_MODEL, KIMI], OPUS)).toMatchObject({ kind: 'dispatch', route: KIMI });
 });
+
+test('an Antigravity subscription counts only its Gemini windows: a full Claude or GPT window never blocks or spills Gemini', () => {
+  const agy = { ...subscription('agy', 0), quotaWindows: [window('all', 100, 9_000), window('claude', 100, 9_000, 'Gemini & Claude'), window('gemini', 10, null, 'Gemini')] };
+  const availability: Availability = { ...host([GEMINI, GPT]), subscriptions: [agy, subscription('codex', 0)] };
+  expect(build([GEMINI, GPT], availability)).toEqual({ kind: 'dispatch', route: GEMINI, spilled: false });
+  // its Gemini window still counts
+  const geminiFull = { ...agy, quotaWindows: [window('gemini', 100, 9_000, 'Gemini')] };
+  expect(build([GEMINI, GPT], { ...availability, subscriptions: [geminiFull, subscription('codex', 0)] })).toEqual({ kind: 'dispatch', route: GPT, spilled: false });
+});

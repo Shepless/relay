@@ -1,4 +1,4 @@
-import { effectiveUsagePercent, type AcpCapabilities, type QuotaWindow, type Subscription } from '@relay-v3/contract';
+import { effectiveUsagePercent, quotaWindowsFor, type AcpCapabilities, type QuotaWindow, type Subscription } from '@relay-v3/contract';
 import { KeyRound, Pencil, RefreshCw, Search, Trash2, Undo2, ArrowUpCircle, Play } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Badge, type BadgeVariant } from '../ui/badge';
@@ -58,7 +58,7 @@ export function SubscriptionCard({ subscription, busy, notice, onAction }: Subsc
         <AccountLine subscription={subscription} busy={busy} onAction={onAction} />
         {subscription.lastError !== null && <p className="break-words text-xs text-destructive">{subscription.lastError}</p>}
         {notice !== null && <p role="status" className="break-words rounded-md bg-muted/60 px-2 py-1 text-xs">{notice}</p>}
-        <QuotaWindows windows={subscription.quotaWindows} busy={busy} onCarryOn={() => onAction({ op: 'carryOn' })} />
+        <QuotaWindows windows={quotaWindowsFor(subscription.providerKey, subscription.quotaWindows)} busy={busy} onCarryOn={() => onAction({ op: 'carryOn' })} />
         <CapabilityChips capabilities={subscription.capabilities} />
         <ModelList subscription={subscription} />
         <VersionLine version={subscription.version} busy={busy} onAction={onAction} />

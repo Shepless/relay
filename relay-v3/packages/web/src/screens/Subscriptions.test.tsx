@@ -183,3 +183,21 @@ test('a tool is added from a preset, the ACP Registry or a command of the ownerâ
   expect(screen.calls('global.subscriptions.change').at(-1)).toEqual({ op: 'edit', id: 'work', label: 'OpenCode Team', launch: { command: 'opencode', args: ['-y', 'work-acp'], env: {} } });
   act(() => screen.root.unmount());
 });
+
+test('an Antigravity card shows only its Gemini usage, never a Claude or GPT window', () => {
+  const screen = renderSubscriptions();
+  screen.show([
+    subscription('agy', 'Antigravity', {
+      providerKey: 'agy',
+      quotaWindows: [
+        { ...window5h, id: 'claude', label: 'Weekly', scope: 'Claude & GPT' },
+        { ...window5h, id: 'gemini', label: 'Daily', scope: 'Gemini 3 Pro', usedPercent: 40 },
+      ],
+    }),
+  ]);
+  const usage = card('Antigravity').querySelector('[aria-label="Usage"]');
+  expect(usage?.textContent).toContain('Daily Â· Gemini 3 Pro40%');
+  expect(usage?.textContent).not.toContain('Claude');
+  expect(usage?.querySelectorAll('li')).toHaveLength(1);
+  act(() => screen.root.unmount());
+});
