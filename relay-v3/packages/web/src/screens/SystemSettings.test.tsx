@@ -313,3 +313,39 @@ test('the Server tab shows video keyframe (ffmpeg/ffprobe) and audio transcript 
   expect(mediaText()).toContain('install ffmpeg & ffprobe');
   expect(mediaBadges()).toEqual(['Unavailable', 'Unavailable']);
 });
+
+test('the Server tab shows the resource governor: pressure, cores, leases per kind and project load, and leaves it out when the server does not say', async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  const screen = renderSettings();
+  click('Server');
+  const governor = () => document.querySelector('[role="group"][aria-label="Resource governor"]');
+  await screen.answer('global.server.status', {
+    version: '3.0.1', uptimeMs: 60_000, updateAvailable: null, diskFreeBytes: 20e9,
+    governor: {
+      pressure: 'saturated', usableCores: 8, reservedCores: 2, testSlots: 2,
+      leases: [{ kind: 'agent', active: 3, waiting: 1, cap: 4 }, { kind: 'chat', active: 1, waiting: 0, cap: 8 }, { kind: 'test', active: 2, waiting: 3, cap: 2 }],
+      projects: [{ projectId: 'p-a', activeLeases: 4, waitingLeases: 2, heldMs1h: 1_800_000, waitMs1h: 45_000, waitTimeouts1h: 1 }],
+    },
+  });
+  expect(governor()?.querySelector('[data-slot="badge"]')?.textContent).toBe('Saturated');
+  expect(governor()?.querySelector('[data-slot="badge"]')?.className).toContain('text-warning');
+  expect(governor()?.textContent).toContain('8 usable cores · 2 reserved · 2 test slots');
+  expect(Array.from(governor()?.querySelectorAll('[aria-label="Leases"] li') ?? []).map((item) => item.textContent)).toEqual([
+    'agent 3/4 active · 1 waiting', 'chat 1/8 active · 0 waiting', 'test 2/2 active · 3 waiting',
+  ]);
+  expect(Array.from(document.querySelectorAll('table[aria-label="Project load"] tbody td')).map((cell) => cell.textContent)).toEqual(['p-a', '4', '2', '30m', '45s', '1']);
+
+  await act(async () => vi.advanceTimersByTime(5_000));
+  await screen.answer('global.server.status', {
+    version: '3.0.1', uptimeMs: 65_000, updateAvailable: null, diskFreeBytes: 20e9,
+    governor: { pressure: 'critical', usableCores: 8, reservedCores: 2, testSlots: 2, leases: [], projects: [] },
+  });
+  expect(governor()?.querySelector('[data-slot="badge"]')?.textContent).toBe('Critical');
+  expect(document.querySelector('table[aria-label="Project load"]')).toBeNull();
+
+  await act(async () => vi.advanceTimersByTime(5_000));
+  await screen.answer('global.server.status', { version: '3.0.1', uptimeMs: 70_000, updateAvailable: null, diskFreeBytes: 20e9 });
+  expect(governor()).toBeNull();
+  expect(region('Server')?.textContent).toContain('Up to date');
+});

@@ -19,6 +19,7 @@ const Workflows = lazy(() => import('./screens/Workflows').then((module) => ({ d
 const SystemSettings = lazy(() => import('./screens/SystemSettings').then((module) => ({ default: module.SystemSettings })));
 const ProjectSettings = lazy(() => import('./screens/ProjectSettings').then((module) => ({ default: module.ProjectSettings })));
 const Knowledge = lazy(() => import('./screens/Knowledge').then((module) => ({ default: module.Knowledge })));
+const Efficiency = lazy(() => import('./screens/Efficiency').then((module) => ({ default: module.Efficiency })));
 const ThemeSandbox = lazy(() => import('./screens/ThemeSandbox').then((module) => ({ default: module.ThemeSandbox })));
 
 interface AppProps {
@@ -75,6 +76,7 @@ const PAGES: Partial<Record<RouteId, (props: PageProps) => ReactNode>> = {
   work: ({ projectId }) => <Work projectId={projectId} />,
   preview: ({ projectId }) => <Preview projectId={projectId} />,
   knowledge: ({ projectId }) => <Knowledge projectId={projectId} />,
+  efficiency: ({ projectId }) => <Efficiency projectId={projectId} />,
   subscriptions: () => <Subscriptions />,
   workflows: () => <Workflows />,
   agents: ({ projectId }) => <Agents projectId={projectId} />,

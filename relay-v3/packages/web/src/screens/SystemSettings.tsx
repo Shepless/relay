@@ -7,7 +7,7 @@ import { SettingRow, ThemeControls } from '../components/ThemeControls';
 import type { ThemePreference } from '../components/theme-preference';
 import { optimistic } from '../transport/rpc';
 import { useTransport } from '../transport/react';
-import { Badge } from '../ui/badge';
+import { Badge, type BadgeVariant } from '../ui/badge';
 import { Button } from '../ui/button';
 import { ButtonGroup } from '../ui/button-group';
 import { Card } from '../ui/card';
@@ -358,6 +358,7 @@ function Server() {
     <Section title="Server" titled={false}>
       <StatusStrip status={status} />
       {known !== null && <Load status={known} />}
+      {known !== null && <GovernorPanel governor={known.governor} />}
       {known?.mediaTools !== undefined && <MediaToolsRow mediaTools={known.mediaTools} />}
       {known !== null && <UpdateRow version={known.updateAvailable} disabled={!idle} onApply={() => setConfirming('update')} />}
       <div className="flex flex-wrap gap-2 border-t px-3.5 py-3 sm:px-5">
@@ -424,6 +425,68 @@ function Meter({ label, value, used, detail }: MeterProps) {
       <span className="truncate font-mono text-sm tabular-nums">{value}</span>
       {used !== undefined && <Progress aria-label={`${label} bar`} value={used} tone={tone} />}
       {detail !== undefined && <span className="truncate text-xs text-muted-foreground">{detail}</span>}
+    </div>
+  );
+}
+
+type Governor = NonNullable<ServerStatus['governor']>;
+
+/** Each pressure level's badge: calm while there is headroom, louder as the host is pressed. */
+const PRESSURE: Readonly<Record<Governor['pressure'], { readonly label: string; readonly variant: BadgeVariant }>> = {
+  normal: { label: 'Normal', variant: 'success' },
+  elevated: { label: 'Elevated', variant: 'info' },
+  saturated: { label: 'Saturated', variant: 'warning' },
+  critical: { label: 'Critical', variant: 'destructive' },
+};
+
+const minutes = (ms: number): string => (ms < 60_000 ? `${Math.round(ms / 1_000)}s` : `${Math.round(ms / 60_000)}m`);
+
+/**
+ * The resource governor: its pressure, how it splits the cores, each lease kind's active and waiting against its cap,
+ * and each project's load over the last hour; a server too old to say shows none.
+ */
+function GovernorPanel({ governor }: { readonly governor: Governor | undefined }) {
+  if (governor === undefined) return null;
+  const pressure = PRESSURE[governor.pressure];
+  return (
+    <div role="group" aria-label="Resource governor" className="flex flex-col gap-3 border-t px-3.5 py-3 sm:px-5">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs text-muted-foreground">Pressure</span>
+        <Badge variant={pressure.variant}>{pressure.label}</Badge>
+        <span className="font-mono text-xs text-muted-foreground tabular-nums">
+          {`${governor.usableCores} usable cores · ${governor.reservedCores} reserved · ${governor.testSlots} test slots`}
+        </span>
+      </div>
+      <ul aria-label="Leases" className="flex flex-wrap gap-2">
+        {governor.leases.map((lease) => (
+          <li key={lease.kind} className="rounded-md border px-2.5 py-1.5 font-mono text-xs tabular-nums">
+            <span className="text-muted-foreground">{lease.kind}</span> {`${lease.active}/${lease.cap} active · ${lease.waiting} waiting`}
+          </li>
+        ))}
+      </ul>
+      {governor.projects.length > 0 && <ProjectLoad projects={governor.projects} />}
+    </div>
+  );
+}
+
+function ProjectLoad({ projects }: { readonly projects: Governor['projects'] }) {
+  const head = ['Project', 'Active', 'Waiting', 'Held 1h', 'Waited 1h', 'Timeouts 1h'];
+  return (
+    <div className="overflow-x-auto">
+      <table aria-label="Project load" className="w-full border-collapse text-left text-xs">
+        <thead>
+          <tr className="text-muted-foreground">{head.map((cell) => <th key={cell} scope="col" className="py-1.5 pr-3 font-medium whitespace-nowrap">{cell}</th>)}</tr>
+        </thead>
+        <tbody className="font-mono tabular-nums">
+          {projects.map((project) => (
+            <tr key={project.projectId} className="border-t">
+              {[project.projectId, project.activeLeases, project.waitingLeases, minutes(project.heldMs1h), minutes(project.waitMs1h), project.waitTimeouts1h].map((cell, index) => (
+                <td key={head[index]} className="py-1.5 pr-3 whitespace-nowrap">{cell}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
