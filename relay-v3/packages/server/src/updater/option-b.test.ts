@@ -128,6 +128,9 @@ test('relay can hand a worktree to the agent UID, which may then write only that
 
 test("the agent UID, in a group of its own, gets EACCES on Relay's 0700 home and its databases", () => {
   const home = relayHome();
+  // the fixture's inner folders and databases take explicit modes, so what opening `home` exposes does not hang on the umask
+  for (const dir of ['projects', 'projects/p-a', 'projects/p-b']) chmodSync(join(home, dir), 0o755);
+  for (const db of ['global.db', 'projects/p-a/project.db', 'projects/p-b/project.db']) chmodSync(join(home, db), 0o644);
   const me: Identity = { uid: process.getuid?.() ?? 0, gids: [process.getgid?.() ?? 0] };
   const agent: Identity = { uid: me.uid + 1, gids: [(me.gids[0] ?? 0) + 1] };
   const globalDb = join(home, 'global.db');
@@ -148,7 +151,7 @@ test("the agent UID, in a group of its own, gets EACCES on Relay's 0700 home and
   })();
   expect(mayAccess(dirname(home), globalDb, me, 'read')).toBe(kernel);
   chmodSync(home, 0o755);
-  // opened up, the home and every database in it (created under the default umask) are reported
+  // opened up, the home and every database in it are reported
   expect(optionBFaults(home, agent)).toEqual([`${home} is open to the agent UID (want mode 0700)`, `${globalDb} is reachable by the agent UID`,
     ...['p-a', 'p-b'].map((id) => `${join(home, 'projects', id, 'project.db')} is reachable by the agent UID`)]);
   chmodSync(home, 0o700);
