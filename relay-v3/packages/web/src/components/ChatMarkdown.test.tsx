@@ -134,3 +134,13 @@ test('as a reply streams, only its last block redraws, and its elements are upda
   expect(host.querySelector('table')).toBe(table);
   expect(host.textContent).toContain('First paragraph.');
 });
+
+test('a closed chart fence draws as a chart; one still streaming stays code', () => {
+  const chart = '{"type":"bar","title":"Merged","x":["Mon"],"series":[{"name":"Merged","values":[3]}]}';
+  const { host, show } = draw(`Here:\n\n\`\`\`chart\n${chart}`);
+  expect(host.querySelector('svg[role="img"]')).toBeNull();
+  expect(host.querySelector('pre code')?.textContent).toBe(chart);
+
+  show(`Here:\n\n\`\`\`chart\n${chart}\n\`\`\``);
+  expect(host.querySelector('svg[role="img"]')?.getAttribute('aria-label')).toBe('Merged');
+});

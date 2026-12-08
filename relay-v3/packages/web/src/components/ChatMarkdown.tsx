@@ -4,6 +4,7 @@ import rehypeRaw from 'rehype-raw';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import remarkGfm from 'remark-gfm';
 import { Modal } from '../ui/modal';
+import { ChartBlock } from './ChartBlock';
 import { CodeBlock, CopyFrame } from './CodeBlock';
 import { ThinkingRow, ToolDetailRow } from './ChatWork';
 import { parseTurn, type ChatCard } from './chat-text';
@@ -27,7 +28,7 @@ export interface FileLinks {
 }
 
 /**
- * Lead's answer as Markdown: prose, code blocks, live HTML previews, thinking and tool fences, and inline cards. Each
+ * Lead's answer as Markdown: prose, code blocks, live HTML previews, diagrams, charts, thinking and tool fences, and inline cards. Each
  * block is memoised on its own text, so as a reply streams in only its last block is redrawn.
  */
 export function ChatMarkdown({ text, streaming, renderCard, files }: ChatMarkdownProps) {
@@ -47,6 +48,8 @@ export function ChatMarkdown({ text, streaming, renderCard, files }: ChatMarkdow
               return <InlineHtmlPreview key={index} html={block.text} />;
             case 'mermaid':
               return <MermaidBlock key={index} text={block.text} />;
+            case 'chart':
+              return <ChartBlock key={index} text={block.text} />;
             case 'thinking':
               return <ThinkingRow key={index} text={block.text} />;
             case 'tool':

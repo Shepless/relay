@@ -4,10 +4,10 @@ import { isId, isValidRunnerId, type MilestoneId, type RunnerKind, type SliceId 
  * What one agent turn's text shows, read from its fenced blocks (a fence of three or more backticks, closed by at least
  * as many): ```` ```thinking ```` is a collapsible thinking
  * block, ```` ```tool <name> <summary> ```` a tool-call row whose body is its detail, ```` ```card ```` an inline
- * card written as JSON, ```` ```html ```` a live preview of the page it holds, ```` ```mermaid ```` a diagram, any
- * other fence a code block, and the text between them prose. A fence still open (the turn
- * is streaming) runs to the end of the text; a card whose JSON is not (yet) one of the cards, and an html page or
- * diagram whose fence is not closed yet, show as code.
+ * card written as JSON, ```` ```html ```` a live preview of the page it holds, ```` ```mermaid ```` a diagram,
+ * ```` ```chart ```` a chart spec, any other fence a code block, and the text between them prose. A fence still open
+ * (the turn is streaming) runs to the end of the text; a card whose JSON is not (yet) one of the cards, and an html
+ * page, diagram or chart whose fence is not closed yet, show as code.
  */
 export type ChatBlock =
   | { readonly kind: 'text'; readonly text: string }
@@ -16,6 +16,7 @@ export type ChatBlock =
   | { readonly kind: 'tool'; readonly name: string; readonly summary: string; readonly detail: string }
   | { readonly kind: 'html'; readonly text: string }
   | { readonly kind: 'mermaid'; readonly text: string }
+  | { readonly kind: 'chart'; readonly text: string }
   | { readonly kind: 'card'; readonly card: ChatCard };
 
 export interface ModelRoute {
@@ -86,10 +87,10 @@ function closingLine(lines: readonly string[], from: number, ticks: string): num
   return lines.length;
 }
 
-/** A fenced block; an html page or diagram still being written (its fence not closed yet) shows as code, so it is drawn once. */
+/** A fenced block; an html page, diagram or chart still being written (its fence not closed yet) shows as code, so it is drawn once. */
 function fenced(lang: string, info: string, body: string, closed: boolean): ChatBlock {
   if (lang === 'thinking') return { kind: 'thinking', text: body.trim() };
-  if (lang === 'html' || lang === 'mermaid') return closed ? { kind: lang, text: body } : { kind: 'code', lang, text: body };
+  if (lang === 'html' || lang === 'mermaid' || lang === 'chart') return closed ? { kind: lang, text: body } : { kind: 'code', lang, text: body };
   if (lang === 'tool') {
     const [name, ...summary] = info.split(/\s+/);
     return { kind: 'tool', name: name || 'tool', summary: summary.join(' '), detail: body };
