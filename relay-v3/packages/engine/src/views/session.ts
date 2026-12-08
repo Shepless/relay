@@ -11,6 +11,7 @@ import { ChatStreams } from './chat-stream';
 import { ChatWrites } from './chat-writes';
 import { ViewHub, type ViewSources } from './hub';
 import { planSource } from './plan';
+import { roadmapScopeSource } from './roadmap-scope';
 import { knowledgeHandlers, projectHandlers, releasesSource, sliceSource, type KnowledgePlaces } from './project-handlers';
 import { baselineSource, settingsHandlers } from './settings-handlers';
 
@@ -52,7 +53,7 @@ export interface EngineSessionOptions {
   readonly handlers?: Partial<RpcHandlerMap>;
   /** Runs chats' turns live; without it, an owner's message stays a queued turn. Closed by the drain. */
   readonly runner?: ChatTurns;
-  /** Views this engine serves beyond `plan`, `slice`, `baseline`, `releases`, `chats` and `needs`. */
+  /** Views this engine serves beyond `plan`, `slice`, `roadmapScope`, `baseline`, `releases`, `chats` and `needs`. */
   readonly views?: ViewSources;
   readonly version: string;
   /**
@@ -104,6 +105,7 @@ export class EngineSession {
     this.hub = new ViewHub(conn, {
       plan: () => planSource(conn),
       slice: ({ sliceId }) => sliceSource(conn, sliceId),
+      roadmapScope: (scope) => roadmapScopeSource(conn, scope, () => this.snapshots.workflows?.workflows ?? null),
       baseline: () => baselineSource(conn),
       releases: () => releasesSource(conn),
       ...chatViews(reads),
@@ -131,6 +133,7 @@ export class EngineSession {
   private readonly on: Handlers = {
     'snapshot.workflows': ({ workflows, catalog }) => {
       this.snapshots.workflows = { workflows, catalog };
+      this.hub.notify('workflows', '*'); // roadmap cards showing slices with no run yet take the new steps
       this.options.pipeline?.resume();
     },
     'snapshot.agents': ({ agents }) => void (this.snapshots.agents = agents),

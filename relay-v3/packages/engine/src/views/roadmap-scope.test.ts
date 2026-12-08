@@ -1,0 +1,167 @@
+import { DEFAULT_WORKFLOW_TEMPLATES, viewPatch, type EngineToServer, type MilestoneId, type SliceId, type ViewPatch } from '@relay-v3/contract';
+import { withinBudget } from '@relay-v3/storage/testing';
+import { afterEach, expect, test } from 'vitest';
+import { testEngine } from './fixture';
+import type { Changes } from './hub';
+import { roadmapScopeSource } from './roadmap-scope';
+
+const made: ReturnType<typeof testEngine>[] = [];
+afterEach(async () => {
+  for (const engine of made.splice(0)) await engine.remove();
+});
+
+const id = (kind: string, n: number): string => `00000000-0000-4000-8${kind}-${String(n).padStart(12, '0')}`;
+const slice = (n: number) => id('001', n) as SliceId;
+const run = (n: number) => id('002', n);
+/** `M1` holds the card's slices; `M2` is shown on its own; `M3` is never shown. */
+const [M1, M2, M3] = [1, 2, 3].map((n) => id('003', n) as MilestoneId) as [MilestoneId, MilestoneId, MilestoneId];
+const MISSING_SLICE = slice(999);
+const MISSING_MILESTONE = id('003', 999) as MilestoneId;
+const allowScans = { json_each: 'walks only the card\'s own ids' };
+
+const settle = (): Promise<void> => new Promise(setImmediate);
+type Scope = Extract<ViewPatch['view'], { name: 'roadmapScope' }>['value'];
+/** Each card value pushed, checked against the contract. */
+const scopes = (sent: EngineToServer[]): Scope[] => sent.flatMap((message) => {
+  const view = message.type === 'view.patch' ? viewPatch.parse(message).view : null;
+  return view?.name === 'roadmapScope' ? [view.value] : [];
+});
+const last = (sent: EngineToServer[]): Scope => scopes(sent).at(-1) ?? { milestones: [], slices: [] };
+
+function engineOf(): ReturnType<typeof testEngine> {
+  const engine = testEngine();
+  made.push(engine);
+  engine.conn.db.exec(`INSERT INTO milestones (id, code, title, position, created_at, updated_at) VALUES
+    ('${M1}', 'M1', 'Cards', 1, 1, 1), ('${M2}', NULL, 'Later', 2, 1, 1), ('${M3}', 'M3', 'Other', 3, 1, 1);`);
+  return engine;
+}
+
+/** `n` planned slices in `milestone`, numbered from `from`, each of workflow `slug`. */
+function seedSlices(engine: ReturnType<typeof testEngine>, milestone: string, from: number, n: number, slug = 'feature', state = 'planned'): void {
+  const rows = Array.from({ length: n }, (_, i) => `('${slice(from + i)}', '${milestone}', 'Slice ${from + i}', ${from + i}, '${state}', '${slug}',
+    '## Outcome\nCard ${from + i} shows.\n\n## Acceptance\n- [ ] It shows (proof: tests | id: c${from + i})', ${from + i}, ${from + i})`);
+  engine.conn.db.exec(`INSERT INTO slices (id, milestone_id, title, position, state, workflow_slug, spec_markdown, created_at, updated_at)
+    VALUES ${rows.join(', ')};`);
+}
+
+/** A run of slice `n` on the feature workflow, its build done, its test failed then repaired, its test running again. */
+function seedRun(engine: ReturnType<typeof testEngine>, n: number): void {
+  const workflow = JSON.stringify(DEFAULT_WORKFLOW_TEMPLATES.feature);
+  engine.conn.db.exec(`UPDATE slices SET state = 'active', current_step = 'test' WHERE id = '${slice(n)}';
+    INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('${run(n)}', '${slice(n)}', 'x', '${workflow}', 'running', 100, 100);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, outcome, created_at, updated_at, ended_at) VALUES
+      ('b${n}', '${run(n)}', 'build', 'agent', 1, 'done', 'succeeded', 100, 110, 110),
+      ('t${n}', '${run(n)}', 'test', 'command', 1, 'done', 'failed', 110, 120, 120),
+      ('r${n}', '${run(n)}', 'repair', 'repair', 1, 'done', 'succeeded', 120, 130, 130),
+      ('u${n}', '${run(n)}', 'test', 'command', 2, 'running', NULL, 130, 130, NULL);`);
+}
+
+test('a card of 1, 20 or 50 slices loads in at most 4 indexed statements, and commits it does not show cost no reload', async () => {
+  const engine = engineOf();
+  seedSlices(engine, M1, 1, 50);
+  for (let n = 1; n <= 50; n += 2) seedRun(engine, n);
+  seedSlices(engine, M3, 100, 1);
+  seedRun(engine, 100);
+  const sourceOn = (db: typeof engine.conn.db, n: number) => roadmapScopeSource(
+    { prepare: (sql) => db.prepare(sql) }, { sliceIds: Array.from({ length: n }, (_, i) => slice(i + 1)), milestoneIds: [M2] }, () => null,
+  );
+
+  for (const n of [1, 20, 50]) {
+    const scope = await withinBudget(engine.conn.db, { maxQueries: 4, allowScans }, (db) => sourceOn(db, n).load());
+    expect(scope.slices).toHaveLength(n);
+    expect(scope.milestones.map((milestone) => milestone.milestoneId)).toEqual([M1, M2]);
+  }
+
+  // Changes to another milestone's slice, run, dispatch and check run: one probe each, never a reload.
+  const unrelated: Changes = new Map<string, ReadonlySet<string | number>>([
+    ['milestones', new Set([M3])], ['slices', new Set([slice(100)])], ['runs', new Set([run(100)])],
+    ['step_dispatches', new Set(['b100'])], ['check_runs', new Set([7])],
+  ]);
+  await withinBudget(engine.conn.db, { maxQueries: 4 + 4, allowScans }, (db) => {
+    const source = sourceOn(db, 50);
+    const current = source.load();
+    expect(source.update(current, unrelated)).toBe(current);
+  });
+});
+
+test('each slice shows its workflow\'s enabled steps: a run\'s own, else the host\'s workflow, else the built-in one', async () => {
+  const engine = engineOf();
+  seedSlices(engine, M1, 1, 1, 'docs');
+  seedSlices(engine, M1, 2, 1, 'feature');
+  seedSlices(engine, M1, 3, 1, 'lean');
+  seedSlices(engine, M1, 4, 1, 'feature');
+  seedRun(engine, 4);
+  seedSlices(engine, M1, 5, 1, 'feature', 'completed');
+  engine.conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at, ended_at)
+    VALUES ('${run(5)}', '${slice(5)}', 'migrated', '{}', 'completed', 50, 60, 60);`);
+  await engine.session.receive({ type: 'view.sub', subId: 's1', view: {
+    name: 'roadmapScope', projectId: 'p1', sliceIds: [1, 2, 3, 4, 5].map(slice), milestoneIds: [],
+  } });
+  const names = (scope: Scope) => scope.slices.map((s) => s.steps.map((step) => `${step.name}:${step.status}`));
+
+  expect(names(last(engine.sent))).toEqual([
+    ['build:pending', 'test:pending', 'merge:pending'], // docs: no review
+    ['build:pending', 'test:pending', 'review:pending', 'merge:pending'],
+    [], // a workflow the host has not sent yet is never invented
+    ['build:succeeded', 'test:running', 'review:pending', 'repair:succeeded', 'merge:pending'], // a repair once it ran
+    ['build:succeeded', 'test:succeeded', 'review:succeeded', 'merge:succeeded'], // a migrated run with no readable workflow
+  ]);
+
+  // The host's workflows arrive: slices with no run yet take its steps, the running one keeps its run's.
+  const docs = DEFAULT_WORKFLOW_TEMPLATES.docs;
+  const lean = { ...docs, id: 'w-lean', slug: 'lean', title: 'Lean', builtIn: false, steps: [docs.steps[0], docs.steps[3]] };
+  await engine.session.receive({ type: 'snapshot.workflows', workflows: [lean], catalog: [] });
+  await settle();
+  const after = names(last(engine.sent));
+  expect(after[2]).toEqual(['build:pending', 'merge:pending']);
+  expect(after[3]).toEqual(['build:succeeded', 'test:running', 'review:pending', 'repair:succeeded', 'merge:pending']);
+});
+
+test('a card follows transitions, merges and its milestones\' counts live, and leaves out ids that are gone', async () => {
+  const engine = engineOf();
+  const { conn, session, sent } = engine;
+  seedSlices(engine, M1, 1, 2);
+  seedSlices(engine, M2, 10, 2);
+  seedSlices(engine, M3, 20, 1);
+  await session.receive({ type: 'view.sub', subId: 's1', view: {
+    name: 'roadmapScope', projectId: 'p1', sliceIds: [slice(1), MISSING_SLICE], milestoneIds: [M2, MISSING_MILESTONE],
+  } });
+  const first = last(sent);
+  expect(first.slices.map((s) => [s.sliceId, s.checks, s.outcome])).toEqual([[slice(1), { met: 0, total: 1 }, 'Card 1 shows.']]);
+  expect(first.milestones.map(({ milestoneId, status, stateCounts }) => [milestoneId, status, stateCounts.total, stateCounts.planned]))
+    .toEqual([[M1, 'scoped', 2, 2], [M2, 'scoped', 2, 2]]);
+
+  // The slice runs and merges; a slice of the standalone milestone is queued.
+  conn.transaction(() => {
+    conn.prepare(`UPDATE slices SET state = 'active', current_step = 'merge' WHERE id = ?`).run(slice(1));
+    conn.changed('slices', slice(1));
+    conn.prepare(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES (?, ?, 'x', ?, 'running', 100, 100)`)
+      .run(run(1), slice(1), JSON.stringify(DEFAULT_WORKFLOW_TEMPLATES.feature));
+    conn.changed('runs', run(1));
+    conn.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at)
+      VALUES ('m1', ?, 'merge', 'merge', 1, 'running', 140, 140)`).run(run(1));
+    conn.changed('step_dispatches', 'm1');
+  });
+  await settle();
+  expect(last(sent).slices[0]?.timing).toEqual({ createdAt: 1, startedAt: 100, endedAt: null, mergeMs: null, currentStepStartedAt: 140 });
+
+  conn.transaction(() => {
+    conn.prepare(`UPDATE step_dispatches SET state = 'done', outcome = 'succeeded', ended_at = 150 WHERE id = 'm1'`).run();
+    conn.changed('step_dispatches', 'm1');
+    conn.prepare(`UPDATE slices SET state = 'queued' WHERE id = ?`).run(slice(10));
+    conn.changed('slices', slice(10));
+  });
+  await settle();
+  const merged = last(sent);
+  expect(merged.slices[0]?.timing).toMatchObject({ mergeMs: 10, currentStepStartedAt: null });
+  expect(merged.milestones[1]).toMatchObject({ milestoneId: M2, status: 'active', stateCounts: { planned: 1, queued: 1 } });
+
+  // A commit to a milestone the card does not show pushes nothing.
+  const pushed = scopes(sent).length;
+  conn.transaction(() => {
+    conn.prepare(`UPDATE slices SET state = 'queued' WHERE id = ?`).run(slice(20));
+    conn.changed('slices', slice(20));
+  });
+  await settle();
+  expect(scopes(sent)).toHaveLength(pushed);
+});

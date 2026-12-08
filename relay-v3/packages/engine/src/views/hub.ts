@@ -109,6 +109,11 @@ export class ViewHub {
     }
   }
 
+  /** Marks `entityId` of `table` changed for a change that is not a `project.db` commit (the host's workflows arriving). */
+  notify(table: string, entityId: string | number): void {
+    this.noteChange(table, entityId);
+  }
+
   close(): void {
     this.stop();
     this.live.clear();
