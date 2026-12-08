@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { withinBudget } from '@relay-v3/storage/testing';
-import { afterEach, beforeEach, expect, test } from 'vitest';
-import { BlobStore, ItemPayloads, pruneWorkerItems, sweepOrphanBlobs } from '../index';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { backfillToolCallSummaries, BlobStore, ItemPayloads, pruneWorkerItems, sweepOrphanBlobs } from '../index';
 import { count, migratedProjectDb, seedProject } from '../project/fixture';
 import { plainConnection } from '../roadmap/fixture';
 
@@ -20,10 +20,19 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 /** Adds item `id` to `session` (its turn 1 when `turn` is given). */
-function addItem(db: DatabaseSync, id: number, session: string, turn: number | null = null): void {
+function addItem(db: DatabaseSync, id: number, session: string, turn: number | null = null, kind = 'message'): void {
   db.prepare('INSERT INTO items (id, session_id, turn_id, item_key, ordinal, kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 1)')
-    .run(id, session, turn, `k${id}`, id, 'message');
+    .run(id, session, turn, `k${id}`, id, kind);
 }
+
+/** A finished ACP tool call (as the engine stores one) whose output, `a` and 6000 `é`s, is too large to keep inline. */
+const LONG_CALL = JSON.stringify({ toolCallId: 'c9', title: 'npm test', kind: 'execute', status: 'failed', rawOutput: { output: `a${'é'.repeat(6000)}` } });
+// 512 bytes would end inside the 256th `é`, so the summary stops before it.
+const LONG_CALL_SUMMARY = { callId: 'c9', title: 'npm test', toolKind: 'execute', state: 'failed', rawOutput: `a${'é'.repeat(255)}` };
+const inlineOf = (db: DatabaseSync, id: number): unknown => {
+  const { payload } = db.prepare('SELECT payload_json AS payload FROM items WHERE id = ?').get(id) as { payload: string | null };
+  return payload === null ? null : JSON.parse(payload);
+};
 
 test('large payloads go to deduplicated blobs named by item_blobs, and the sweep deletes unreferenced ones without reading items', async () => {
   const db = migratedProjectDb();
@@ -126,4 +135,41 @@ test('retention pruning deletes aged worker items and their blobs, keeping Lead 
   expect(db.prepare('SELECT input_tokens FROM turns WHERE id = 1').get()).toEqual({ input_tokens: 900 });
   expect(count(db, 'file_changes', 'turn_id = 1')).toBe(1);
   expect(pruneWorkerItems(plainConnection(db), blobs, 8 * DAY)).toEqual({ sessions: 0, items: 0, blobs: 0 });
+});
+
+test('an externalized tool call keeps a clipped summary inline while read returns its whole payload; other kinds keep none', () => {
+  const db = migratedProjectDb();
+  seedProject(db);
+  addItem(db, 10, 'w', null, 'tool_call');
+  addItem(db, 11, 'w');
+  const payloads = new ItemPayloads(plainConnection(db), blobs);
+  const blocked = JSON.stringify({ callId: 'c12', title: 'git push', toolKind: 'execute', state: 'failed', relayBlockedReason: 'Blocked by Relay.',
+    content: [{ type: 'content', content: { type: 'text', text: 'refused '.repeat(700) } }] });
+
+  payloads.write(10, LONG_CALL);
+  payloads.write(11, LARGE);
+  expect([inlineOf(db, 10), inlineOf(db, 11), payloads.read(10)]).toEqual([LONG_CALL_SUMMARY, null, LONG_CALL]);
+  payloads.write(10, blocked);
+  expect(inlineOf(db, 10)).toEqual({ callId: 'c12', title: 'git push', toolKind: 'execute', state: 'failed', relayBlockedReason: 'Blocked by Relay.',
+    rawOutput: 'refused '.repeat(64) });
+  payloads.write(10, '{"toolCallId":"c9","status":"completed"}'); // small again: the payload itself is inline
+  expect([inlineOf(db, 10), count(db, 'item_blobs', 'item_id = 10')]).toEqual([{ toolCallId: 'c9', status: 'completed' }, 0]);
+});
+
+test('the backfill summarises blob-held tool calls lacking a summary once, keeping updated_at, then costs one lookup', async () => {
+  const db = migratedProjectDb();
+  seedProject(db);
+  addItem(db, 10, 'w', null, 'tool_call');
+  addItem(db, 11, 'w');
+  const payloads = new ItemPayloads(plainConnection(db), blobs, () => 7);
+  payloads.write(10, LONG_CALL);
+  payloads.write(11, LARGE);
+  db.exec('UPDATE items SET payload_json = NULL WHERE id = 10'); // as a store written before summaries were kept
+  const reads = vi.spyOn(blobs, 'read');
+
+  backfillToolCallSummaries(plainConnection(db), blobs);
+  expect([inlineOf(db, 10), inlineOf(db, 11), reads.mock.calls.length]).toEqual([LONG_CALL_SUMMARY, null, 1]);
+  expect(db.prepare('SELECT updated_at FROM items WHERE id = 10').get()).toEqual({ updated_at: 7 });
+  await withinBudget(db, { maxQueries: 1 }, (counted) => backfillToolCallSummaries(plainConnection(counted), blobs));
+  expect(reads).toHaveBeenCalledTimes(1);
 });

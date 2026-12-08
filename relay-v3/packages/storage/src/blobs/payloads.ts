@@ -9,6 +9,11 @@ const DROP_REFERENCE = 'DELETE FROM item_blobs WHERE item_id = ?';
 const SET_REFERENCE = `INSERT INTO item_blobs (item_id, hash, size_bytes) VALUES (?, ?, ?)
   ON CONFLICT (item_id) DO UPDATE SET hash = excluded.hash, size_bytes = excluded.size_bytes`;
 const REFERENCED = 'SELECT hash FROM item_blobs WHERE item_id = ?';
+const SET_SUMMARY = 'UPDATE items SET payload_json = ? WHERE id = ?';
+const SUMMARIES_BACKFILLED = 'SELECT tool_call_summaries_backfilled AS done FROM project_settings WHERE id = 1';
+const MARK_SUMMARIES_BACKFILLED = 'UPDATE project_settings SET tool_call_summaries_backfilled = 1 WHERE id = 1';
+const UNSUMMARIZED = `SELECT b.item_id AS id, b.hash AS hash FROM item_blobs AS b JOIN items AS i ON i.id = b.item_id
+  WHERE i.kind = 'tool_call' AND i.payload_json IS NULL`;
 const READ = `SELECT i.payload_json AS inline, b.hash AS hash
   FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id WHERE i.id = ?`;
 
@@ -28,6 +33,7 @@ export class ItemPayloads {
    * revised) stays inline whatever its size, so it goes to `blobs/` once, on its last write. A blob is written before
    * the transaction; if the transaction fails it stays unreferenced until the next orphan sweep removes it. The blob
    * the item named before, when it named another, is swept once the transaction is in, so a revision leaves no orphan.
+   * An externalized `tool_call` keeps its `toolCallSummary` inline, so a chat page draws it without reading the blob.
    * The chat search index is brought up to date in the same transaction unless `indexSearch` is false, which it is by
    * default for a `streaming` write, so a message being streamed is indexed once, when it is final.
    */
@@ -38,8 +44,10 @@ export class ItemPayloads {
       const before = (this.conn.prepare(REFERENCED).get(itemId) as { hash: string } | undefined)?.hash ?? null;
       const item = this.conn.prepare(SET_INLINE).get(blob ? null : payloadJson, this.now(), itemId) as SearchableItem | undefined;
       if (!item) throw new Error(`No such item: ${itemId}`);
-      if (blob) this.conn.prepare(SET_REFERENCE).run(itemId, blob.hash, blob.sizeBytes);
-      else if (before !== null) this.conn.prepare(DROP_REFERENCE).run(itemId);
+      if (blob) {
+        this.conn.prepare(SET_REFERENCE).run(itemId, blob.hash, blob.sizeBytes);
+        if (item.kind === 'tool_call') this.conn.prepare(SET_SUMMARY).run(toolCallSummary(payloadJson), itemId);
+      } else if (before !== null) this.conn.prepare(DROP_REFERENCE).run(itemId);
       if (indexSearch) upsertItemSearch(this.conn, item, payloadJson);
       this.conn.changed('items', itemId);
       return before !== null && before !== blob?.hash ? before : null;
@@ -51,10 +59,86 @@ export class ItemPayloads {
     return (this.conn.prepare(INLINE_LIMIT).get() as { limitBytes: number }).limitBytes;
   }
 
-  /** The payload of item `itemId`, from wherever it is kept; null when it has none or the item is gone. */
+  /** The full payload of item `itemId`, from wherever it is kept; null when it has none or the item is gone. */
   read(itemId: number): string | null {
     const row = this.conn.prepare(READ).get(itemId) as { inline: string | null; hash: string | null } | undefined;
     if (!row) return null;
     return row.hash === null ? row.inline : this.blobs.read(row.hash);
   }
+}
+
+/** The most of a tool call's output its inline summary keeps, in UTF-8 bytes. */
+const PREVIEW_BYTES = 512;
+
+type Payload = Readonly<Record<string, unknown>>;
+
+/**
+ * What a chat page needs of a tool call held in `blobs/`, as the JSON kept inline in `items.payload_json`: its id,
+ * title, kind and state (under v2's or ACP's names), why Relay refused it, and the start of its output. A payload that
+ * is not a JSON object summarises as `{}`, so it is never summarised again.
+ */
+export function toolCallSummary(payloadJson: string): string {
+  const p = parseObject(payloadJson);
+  const output = toolCallOutput(p);
+  return JSON.stringify({
+    callId: p['callId'] ?? p['toolCallId'], title: p['title'], toolKind: p['toolKind'] ?? p['kind'], state: p['state'] ?? p['status'],
+    relayBlockedReason: p['relayBlockedReason'], rawOutput: output === null ? undefined : clipUtf8(output, PREVIEW_BYTES),
+  });
+}
+
+/** Records that every blob-held tool call has its inline summary, so `backfillToolCallSummaries` has nothing left to do. */
+export function markToolCallSummariesBackfilled(conn: SqlConnection): void {
+  conn.prepare(MARK_SUMMARIES_BACKFILLED).run();
+}
+
+/**
+ * Once per project: gives each blob-held `tool_call` of a store written before summaries were kept its inline summary,
+ * reading each such blob once and keeping the item's `updated_at`, then records it is done. Afterwards it costs one
+ * lookup by primary key.
+ */
+export function backfillToolCallSummaries(conn: SqlConnection, blobs: BlobStore): void {
+  if ((conn.prepare(SUMMARIES_BACKFILLED).get() as { done: number }).done === 1) return;
+  conn.transaction(() => {
+    const pending = conn.prepare(UNSUMMARIZED).all() as unknown as { id: number; hash: string }[];
+    const set = conn.prepare(SET_SUMMARY);
+    for (const { id, hash } of pending) set.run(toolCallSummary(blobs.read(hash)), id);
+    markToolCallSummariesBackfilled(conn);
+  });
+}
+
+function parseObject(json: string): Payload {
+  try {
+    const parsed: unknown = JSON.parse(json);
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed as Payload : {};
+  } catch {
+    return {}; // not JSON: nothing to summarise
+  }
+}
+
+/**
+ * What an ACP or v2 tool call returned: its `rawOutput` (a string, or an object's `output`), else the text of its
+ * `content` blocks joined by newlines; null when it returned no text. The one rule for a summary and a full read alike.
+ */
+export function toolCallOutput(p: Payload): string | null {
+  const raw = p['rawOutput'];
+  const direct = typeof raw === 'object' && raw !== null ? (raw as Payload)['output'] : raw;
+  if (typeof direct === 'string' && direct !== '') return direct;
+  const blocks = Array.isArray(p['content']) ? p['content'] as unknown[] : [];
+  const texts = blocks.flatMap((block) => {
+    const inner = typeof block === 'object' && block !== null ? (block as Payload)['content'] : undefined;
+    const said = typeof inner === 'object' && inner !== null ? (inner as Payload)['text'] : undefined;
+    return typeof said === 'string' && said !== '' ? [said] : [];
+  });
+  return texts.length > 0 ? texts.join('\n') : null;
+}
+
+/** `text` cut to at most `maxBytes` of UTF-8, never inside a character. */
+function clipUtf8(text: string, maxBytes: number): string {
+  // A UTF-16 code unit is at least one UTF-8 byte, so no more than `maxBytes` of them can fit: encode only those.
+  const head = text.length > maxBytes ? text.slice(0, maxBytes) : text;
+  const bytes = Buffer.from(head, 'utf8');
+  if (bytes.length <= maxBytes) return head;
+  let end = maxBytes;
+  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end -= 1; // a continuation byte: back to its character's start
+  return bytes.subarray(0, end).toString('utf8');
 }

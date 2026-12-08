@@ -181,6 +181,29 @@ describe('v2 → v3 migrator core', () => {
     project.close();
   });
 
+  it('keeps an inline summary for a v2 tool call moved to blobs/, with the times v2 gave it', async () => {
+    const root = tempRoot();
+    const v2 = writeV2Home(root);
+    const store = new DatabaseSync(join(v2, 'projects', 'p1', 'relay.db'));
+    // As v2's Timeline writes one: `callId`, `toolKind` and `state` under its own names, the full input and output kept.
+    const call = { callId: 'tc-1', title: 'Read big.ts', toolKind: 'read', state: 'completed', rawInput: { path: 'big.ts' }, rawOutput: 'y'.repeat(5000) };
+    store.prepare("INSERT INTO items VALUES ('coder', 'tool:tc-1', 'tn-build', 3, 2, 'tool_call', ?, 0, 1700, 1800)").run(JSON.stringify(call));
+    store.close();
+
+    await migrateV2ToV3(v2, join(root, 'v3'), NOW);
+
+    const project = open(join(root, 'v3', 'projects', 'p1', 'project.db'));
+    const row = project.prepare(`SELECT payload_json AS summary, updated_at AS updatedAt, size_bytes AS sizeBytes FROM items
+      JOIN item_blobs ON item_id = id WHERE item_key = 'tool:tc-1'`).get() as { summary: string; updatedAt: number; sizeBytes: number };
+    const backfilled = project.prepare('SELECT tool_call_summaries_backfilled AS done FROM project_settings').get();
+    project.close();
+    expect(backfilled).toEqual({ done: 1 }); // the engine's backfill has nothing left to do
+    expect({ ...row, summary: JSON.parse(row.summary) }).toEqual({
+      summary: { callId: 'tc-1', title: 'Read big.ts', toolKind: 'read', state: 'completed', rawOutput: 'y'.repeat(512) },
+      updatedAt: 1800, sizeBytes: JSON.stringify(call).length,
+    });
+  });
+
   it('migrates the same v2 home to the same workflows, counts and roadmap ids every time', async () => {
     const root = tempRoot();
     const v2 = writeV2Home(root);

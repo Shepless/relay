@@ -10,7 +10,7 @@ export { EfficiencyStore } from './project/efficiency';
 export { RevisionConflict, RoadmapStore } from './roadmap/store';
 export { RoadmapExporter } from './roadmap/export';
 export { BlobStore } from './blobs/store';
-export { ItemPayloads } from './blobs/payloads';
+export { backfillToolCallSummaries, ItemPayloads, toolCallOutput } from './blobs/payloads';
 export { backfillBlobSearch, searchChatItems, upsertItemSearch } from './blobs/search';
 export { sweepOrphanBlobs } from './blobs/sweep';
 export { pruneWorkerItems } from './blobs/retention';

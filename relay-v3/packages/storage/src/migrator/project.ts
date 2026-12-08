@@ -3,6 +3,7 @@
 import { mkdirSync, statSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
+import { markToolCallSummariesBackfilled, toolCallSummary } from '../blobs/payloads';
 import { pruneWorkerItems } from '../blobs/retention';
 import { indexInlineMessages, markBlobSearchIndexed, upsertItemSearch, type SearchableItem } from '../blobs/search';
 import { BlobStore } from '../blobs/store';
@@ -73,23 +74,29 @@ export async function migrateProject(
 const OVERSIZED = `SELECT n.id, n.session_id AS sessionId, n.kind, n.hidden, v.payload_json AS payload FROM items AS n
   JOIN v2.items AS v ON v.session_id = n.session_id AND v.item_id = n.item_key WHERE n.payload_json IS NULL ORDER BY n.id`;
 const REFERENCE = 'INSERT INTO item_blobs (item_id, hash, size_bytes) VALUES (?, ?, ?)';
+const SUMMARY = 'UPDATE items SET payload_json = ? WHERE id = ?';
 
 /**
  * Indexes the retained inline messages for chat search, then moves each payload too large to keep inline to blobs/,
  * streamed one row at a time and referenced (and indexed, while it is in memory), all in one transaction; the item
- * keeps the times v2 gave it.
+ * keeps the times v2 gave it. A `tool_call` keeps its `toolCallSummary` inline, written once the walk is done.
  */
 function externalizePayloads(conn: SqlConnection, blobs: BlobStore): void {
   conn.transaction(() => {
     indexInlineMessages(conn); // after pruning, so no pruned worker's messages are indexed only to be deleted
     const reference = conn.prepare(REFERENCE);
+    const summaries: [string, number][] = [];
     for (const row of conn.prepare(OVERSIZED).iterate()) {
       const { payload, ...item } = row as unknown as SearchableItem & { payload: string | null };
       const blob = blobs.put(String(payload));
       reference.run(item.id, blob.hash, blob.sizeBytes);
       upsertItemSearch(conn, item, payload);
+      if (item.kind === 'tool_call') summaries.push([toolCallSummary(String(payload)), item.id]);
     }
+    const summarize = conn.prepare(SUMMARY);
+    for (const [summary, id] of summaries) summarize.run(summary, id);
     markBlobSearchIndexed(conn);
+    markToolCallSummariesBackfilled(conn);
   });
 }
 

@@ -1,7 +1,7 @@
 // The engine's side of the server IPC: every message the server sends is checked against the contract and answered
 // here, and the idle drain that leaves `project.db` and the Markdown records complete before the process exits.
 import { serverToEngine, type EngineToServer, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type ServerToEngine } from '@relay-v3/contract';
-import { backfillBlobSearch, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
+import { backfillBlobSearch, backfillToolCallSummaries, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { chatFileHandlers } from './chat-files';
 import { chatHandlers, chatViews, type ChatTurns } from './chat-handlers';
@@ -100,6 +100,7 @@ export class EngineSession {
     const { conn, send } = options;
     this.now = options.now ?? Date.now;
     backfillBlobSearch(conn, options.blobs); // once per project; afterwards one lookup by key
+    backfillToolCallSummaries(conn, options.blobs); // reads only the blobs of tool calls still lacking their summary
     const reads = new ChatReads(conn, (hash) => options.blobs.read(hash));
     const queue = new ChatQueue(conn, options.blobs, this.now);
     this.hub = new ViewHub(conn, {

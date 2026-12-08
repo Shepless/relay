@@ -3,7 +3,7 @@
 // `blobs/` until it is opened (`chat.itemBlob`).
 // What each kind shows is picked from its payload field by field, so a payload with more (or less) never breaks a read.
 import { isId, type Id, type RpcOutput } from '@relay-v3/contract';
-import type { SqlConnection } from '@relay-v3/storage';
+import { toolCallOutput, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 
 type Transcript = RpcOutput<'chat.transcript'>;
@@ -142,15 +142,8 @@ export function messageOf(raw: string | null): { text: string; attachments: stri
  */
 function toolOutput(p: Payload): { output?: string } {
   if (typeof p.relayBlockedReason === 'string' && p.relayBlockedReason !== '') return { output: p.relayBlockedReason };
-  const raw = p.rawOutput;
-  const direct = typeof raw === 'object' && raw !== null ? (raw as Payload).output : raw;
-  if (typeof direct === 'string' && direct !== '') return { output: direct };
-  const texts = records(p.content).flatMap((block) => {
-    const inner = block.content;
-    const said = typeof inner === 'object' && inner !== null ? (inner as Payload).text : undefined;
-    return typeof said === 'string' && said !== '' ? [said] : [];
-  });
-  return texts.length > 0 ? { output: texts.join('\n') } : {};
+  const output = toolCallOutput(p);
+  return output === null ? {} : { output };
 }
 
 /** A tool call as its payload (or the summary kept inline for one held in `blobs/`) says. */

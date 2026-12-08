@@ -38,6 +38,7 @@ test('project.db migrates once, idempotently, into 26 strict tables and one FTS5
     { version: 7, name: 'unified_hold' },
     { version: 8, name: 'delivery_hardening' },
     { version: 9, name: 'agent_mail_blob' },
+    { version: 10, name: 'tool_call_summaries_backfilled' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -112,7 +113,7 @@ test('002 carries a 001 project over: the tier goes, workflow, verdict, heartbea
   seedProject(db);
   db.exec("UPDATE step_dispatches SET tier = 'deep' WHERE id = 'd1'");
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(8); // 002, then 003 to 009
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(9); // 002, then 003 to 010
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const columns = (table: string): string[] => (db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[]).map((c) => c.name);
@@ -153,7 +154,7 @@ test('004 carries a 003 project over: cursors, turn provenance and lineage arriv
     (5, 'w', 1, 'i5', 5, 'tool', '{"text":"queue tool"}', 0, 1, 1),
     (6, 'w', 1, 'i6', 6, 'user_message', 'not json', 0, 1, 1)`);
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(6);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(7);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const indexed = (): number[] => (db.prepare("SELECT rowid FROM items_fts WHERE items_fts MATCH 'queue' ORDER BY rowid").all() as { rowid: number }[]).map((r) => r.rowid);
@@ -229,7 +230,7 @@ test('006 carries a 005 project over: a legacy decision id takes a UUID, keeping
   const canonical = '00000000-0000-4000-8000-0000000000d2';
   db.exec(`INSERT INTO decisions (id, milestone_id, n, sentence, reason, created_at) VALUES ('${canonical}', 'm27', 2, 'Already new', 'v3', 1)`);
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(4);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(5);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const decisions = db.prepare('SELECT id, milestone_id AS milestoneId, n FROM decisions ORDER BY milestone_id, n').all() as { id: string; milestoneId: string; n: number }[];
   expect(decisions.map(({ milestoneId, n }) => ({ milestoneId, n }))).toEqual([{ milestoneId: 'm1', n: 1 }, { milestoneId: 'm27', n: 1 }, { milestoneId: 'm27', n: 2 }]);
@@ -262,7 +263,7 @@ test('007 carries a 006 project over: every legacy hold becomes one checked hold
   db.exec(legacy.map(([id, state, hold], i) => `INSERT INTO slices (id, milestone_id, title, position, state, hold_kind, hold_reason, created_at, updated_at)
     VALUES ('${id}', 'm1', '${id}', ${i + 10}, '${state}', ${hold}, 1, ${i + 100});`).join('\n'));
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(3);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(4);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const rows = db.prepare(`SELECT id, state, hold_code AS code, hold_message AS message, hold_since AS since, hold_detail_json ->> '$.code' AS detail
@@ -306,7 +307,7 @@ test('008 carries a 007 project over: provenance columns arrive unknown, counts 
   const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 7));
   seedProject(db);
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(2); // 008 and 009
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(3); // 008 to 010
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   expect(db.prepare('SELECT exit_code, classification, counts_known FROM check_runs WHERE id = 1').get())
