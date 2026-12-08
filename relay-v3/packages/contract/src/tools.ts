@@ -188,6 +188,7 @@ export const LEAD_PARITY_EXCEPTIONS: readonly LeadParityException[] = [
   { rpc: 'chat.retry', reason: 'Retrying a turn is the owner\'s, on their own message.' },
   { rpc: 'chat.edit', reason: 'Editing and resending a message is the owner\'s, on their own message.' },
   { rpc: 'chat.files', reason: 'The window\'s file viewer: agents read the project\'s files directly.' },
+  { rpc: 'chat.itemBlob', reason: 'Lazy-loads a long tool output when it is opened in the chat window; chat_history reads transcripts directly.' },
   { rpc: 'chat.sentHistory', reason: 'The message box\'s own history of what the owner typed, a window-only helper.' },
   { rpc: 'chat.rewind', reason: 'Takes back the owner\'s own unsent message.' },
   { rpc: 'preview.select', reason: 'Which project the window\'s shared preview shows, a window-only helper.' },

@@ -346,7 +346,7 @@ test('Retry and Edit replace only the latest asked turn, once nothing is queued 
   expect(turn(2)).toMatchObject({ replaced: 'retried', supersedes: null });
   expect(turn(retried.turnId)).toEqual({ source: 'retry', state: 'queued', replaced: null, supersedes: 2, messages: '[{"text":"Plan it","hidden":1}]' });
   answered();
-  expect((await rpc(engine, 'chat.transcript', { sessionId })).turns.map(({ text }) => text)).toEqual(['First', 'Plan it']);
+  expect((await rpc(engine, 'chat.transcript', { sessionId })).turns?.map(({ text }) => text)).toEqual(['First', 'Plan it']);
   await expect(rpc(engine, 'chat.edit', { sessionId, turnId: 2, text: 'Again', attachments: [] })).rejects.toThrow('Only the latest');
 
   // Edit runs the new text as a visible message; the retried turn stays, marked edited, and the unsent draft goes.

@@ -61,7 +61,7 @@ test('a transcript gives every item kind of a migrated chat as structured items,
     { kind: 'user_message', id: 11, ordinal: 11, ...ended, at: 14, text: 'Shorter', source: 'owner', attachments: [], steered: true },
     { kind: 'tool_call', id: 12, ordinal: 12, ...ended, at: 14, callId: 'c12', title: 'git push', toolKind: 'execute', state: 'failed', output: 'Blocked by Relay.' },
   ]);
-  expect(transcript.turns.map((turn) => turn.id)).toEqual([1, 3, 11]);
+  expect(transcript.turns?.map((turn) => turn.id)).toEqual([1, 3, 11]);
 });
 
 test('each commit that writes or revises an item reaches the chat stream at once, a revised item again whole or as the text it added', async () => {

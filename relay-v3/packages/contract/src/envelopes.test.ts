@@ -72,7 +72,9 @@ test('view and stream envelopes round-trip, refuse malformed payloads and type e
   roundTrips(streamSub, [
     { type: 'stream.sub', subId: 's1', stream: { name: 'chat', projectId: 'relay', sessionId: SESSION, after: 12 } },
     { type: 'stream.sub', subId: 's2', stream: { name: 'previewLog', projectId: 'relay' } },
+    { type: 'stream.sub', subId: 's3', stream: { name: 'chat', projectId: 'relay', sessionId: SESSION, tail: 50 } },
   ], [
+    [{ type: 'stream.sub', subId: 's3', stream: { name: 'chat', projectId: 'relay', sessionId: SESSION, tail: 0 } }, '$.stream.tail'],
     [{ type: 'stream.sub', subId: 's1', stream: { name: 'checkLog', projectId: 'relay' } }, '$.stream.runId'],
     [{ type: 'stream.sub', subId: 's2', stream: { name: 'previewLog' } }, '$.stream.projectId'],
     [{ type: 'stream.sub', subId: 's1', stream: { name: 'chat', projectId: 'relay', sessionId: SESSION, after: 1.5 } }, '$.stream.after'],
@@ -80,8 +82,11 @@ test('view and stream envelopes round-trip, refuse malformed payloads and type e
   roundTrips(streamDelta, [delta, {
     type: 'stream.delta', subId: 's3', seq: 4,
     stream: { name: 'pipeline', chunk: { events: [{ sliceId: SLICE, at: 9, kind: 'step', detail: 'build' }] } },
+  }, {
+    type: 'stream.delta', subId: 's3', seq: 0,
+    stream: { name: 'chat', chunk: { items: [], more: false, hasMoreBefore: true, hasMoreAfter: false, oldestOrdinal: 51, newestOrdinal: 100 } },
   }], [
-    [{ ...delta, stream: { name: 'chat', chunk: { lines: ['ok'] } } }, '$.stream.chunk.turns'],
+    [{ ...delta, stream: { name: 'chat', chunk: { lines: ['ok'] } } }, '$.stream.chunk.more'],
     [{ ...delta, seq: undefined }, '$.seq'],
   ]);
   roundTrips(streamUnsub, [{ type: 'stream.unsub', subId: 's1' }], [[{ type: 'stream.unsub', subId: 's1', extra: 1 }, '$.extra']]);

@@ -57,7 +57,7 @@ test('every active rpc and http entry in the parity matrix maps to a declared pr
   expect(unmappedRpc).toEqual([]);
   expect(unmappedHttp).toEqual([]);
   expect(names.length).toBeGreaterThanOrEqual(65);
-  expect(names.length).toBeLessThanOrEqual(88);
+  expect(names.length).toBeLessThanOrEqual(89);
   expect(new Set(names.map((rpc) => rpc.split('.')[0]))).toEqual(new Set(NAMESPACES));
 });
 
@@ -66,7 +66,7 @@ const item = (ordinal: number) => ({ id: ordinal, ordinal, turnId: 1, at: 2, str
 const CHAT_ITEMS = [
   { kind: 'user_message', ...item(1), text: 'hi', source: 'owner', attachments: ['uploads/a.png'] },
   { kind: 'reasoning', ...item(2), text: 'thinking' },
-  { kind: 'tool_call', ...item(3), callId: 'c1', title: 'Read a.ts', toolKind: 'read', state: 'completed' },
+  { kind: 'tool_call', ...item(3), callId: 'c1', title: 'Read a.ts', toolKind: 'read', state: 'completed', output: 'head…', outputBlobHash: 'ab12', outputTruncated: true },
   { kind: 'edits', ...item(4), files: [{ path: 'a.ts', added: 3, removed: null }] },
   { kind: 'question', ...item(5), title: 'Go?', questionKind: 'choice', state: 'open', options: [{ id: 'y', label: 'Yes' }], answer: null },
   { kind: 'notice', ...item(6), noticeKind: 'settled', text: 'Settled.', state: null },
@@ -97,10 +97,12 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
   },
   {
     name: 'chat.transcript',
-    input: { sessionId: SESSION, limit: 50 },
-    output: { items: CHAT_ITEMS, turns: [{ id: 1, author: 'owner', text: 'hi', at: 2 }], more: false, queued: [QUEUED], turnMeta: [TURN_META] },
-    bad: { sessionId: SESSION, limit: 0 },
-    badPath: '$.limit',
+    input: { sessionId: SESSION, around: 4, limit: 50 },
+    output: {
+      items: CHAT_ITEMS, more: false, hasMoreBefore: true, hasMoreAfter: false, oldestOrdinal: 1, newestOrdinal: 8, queued: [QUEUED], turnMeta: [TURN_META],
+    },
+    bad: { sessionId: SESSION, after: 1.5 },
+    badPath: '$.after',
   },
   { name: 'chat.queue', input: { op: 'steerNow', sessionId: SESSION, turnId: 9 }, output: { queued: [QUEUED] }, bad: { op: 'steerNow', sessionId: SESSION }, badPath: '$.turnId' },
   {
@@ -288,6 +290,18 @@ test('a chat keeps drafts, unread state, scoped history and moves with effort, a
   expect(RPC_CATALOG['chat.search'].input.safeParse({ sessionId: SESSION, query: 'x', limit: 0 })).toMatchObject({ ok: false, issues: [{ path: '$.limit' }] });
   expect(RPC_CATALOG['chat.retry'].input.safeParse({ sessionId: SESSION })).toMatchObject({ ok: false, issues: [{ path: '$.turnId' }] });
   expect(RPC_CATALOG['chat.edit'].input.parse({ sessionId: SESSION, turnId: 3, text: 'fixed', attachments: [] })).toMatchObject({ text: 'fixed' });
+});
+
+test('a transcript pages before, after or around an ordinal, and a long tool output is read lazily by its item', () => {
+  const transcript = RPC_CATALOG['chat.transcript'];
+  for (const cursor of [{ before: 9 }, { after: 3 }, { around: 5 }]) expect(transcript.input.parse({ sessionId: SESSION, ...cursor })).toEqual({ sessionId: SESSION, ...cursor });
+  expect(transcript.input.safeParse({ sessionId: SESSION, around: -1 })).toMatchObject({ ok: false, issues: [{ path: '$.around' }] });
+  expect(transcript.output.safeParse({ items: [{ ...CHAT_ITEMS[2], outputBlobHash: '' }], more: false })).toMatchObject({ ok: false, issues: [{ path: '$.items[0].outputBlobHash' }] });
+
+  const blob = RPC_CATALOG['chat.itemBlob'];
+  expect(blob.input.parse({ sessionId: SESSION, itemId: 3 })).toEqual({ sessionId: SESSION, itemId: 3 });
+  expect(blob.input.safeParse({ sessionId: SESSION })).toMatchObject({ ok: false, issues: [{ path: '$.itemId' }] });
+  expect(blob.output.parse({ text: 'full output' })).toEqual({ text: 'full output' });
 });
 
 test('the engine sends notify events to the server, a browser says which chat it watches, and compact, retry and edit stay the owner\'s', () => {

@@ -1,5 +1,5 @@
 import { RPC_CATALOG } from './rpc/catalog';
-import { count, name, runId, sessionId, sliceId, timestamp } from './rpc/common';
+import { count, limit, name, runId, sessionId, sliceId, timestamp } from './rpc/common';
 import { array, discriminated, literal, object, optional, string, type Infer } from './schema';
 
 /**
@@ -12,10 +12,13 @@ const logLines = object({ lines: array(string()) });
 
 const pipelineEvent = object({ sliceId, at: timestamp, kind: name, detail: string() });
 
-/** Which stream a subscription follows. `after` resumes past the last item (its ordinal) or event already shown. */
+/**
+ * Which stream a subscription follows. `after` resumes past the last item (its ordinal) or event already shown; a chat's
+ * `tail` starts it with only its newest `tail` items, older ones paged in with `chat.transcript`.
+ */
 const streamRef = discriminated(
   'name',
-  object({ name: literal('chat'), projectId: name, sessionId, after: optional(count) }),
+  object({ name: literal('chat'), projectId: name, sessionId, after: optional(count), tail: optional(limit) }),
   object({ name: literal('checkLog'), projectId: name, runId }),
   object({ name: literal('pipeline'), projectId: name, sliceId: optional(sliceId), after: optional(timestamp) }),
   object({ name: literal('previewLog'), projectId: name, service: optional(name) }),

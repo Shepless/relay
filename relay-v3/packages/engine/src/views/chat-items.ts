@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 
 type Transcript = RpcOutput<'chat.transcript'>;
 type ChatItem = NonNullable<Transcript['items']>[number];
-type Turn = Transcript['turns'][number];
+type Turn = NonNullable<Transcript['turns']>[number];
 type Payload = Readonly<Record<string, unknown>>;
 
 /** Reads a payload kept in `blobs/` by its hash. */

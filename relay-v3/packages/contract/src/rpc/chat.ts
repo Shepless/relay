@@ -54,8 +54,14 @@ const chatItem = discriminated(
   object({ kind: literal('user_message'), ...itemBase, text, source: oneOf(['owner', 'system']), attachments: array(name), steered: optional(boolean()) }),
   object({ kind: literal('assistant_message'), ...itemBase, text }),
   object({ kind: literal('reasoning'), ...itemBase, text }),
-  /** `output`: what the tool returned, its terminal escape codes kept verbatim; absent when it returned no text. */
-  object({ kind: literal('tool_call'), ...itemBase, callId: string(), title: text, toolKind: nullable(string()), state, output: optional(string()) }),
+  /**
+   * `output`: what the tool returned, its terminal escape codes kept verbatim; absent when it returned no text. A long
+   * output is left out or cut short (`outputTruncated`) and named by `outputBlobHash`, its full text read with `chat.itemBlob`.
+   */
+  object({
+    kind: literal('tool_call'), ...itemBase, callId: string(), title: text, toolKind: nullable(string()), state, output: optional(string()),
+    outputBlobHash: optional(name), outputTruncated: optional(boolean()),
+  }),
   object({ kind: literal('edits'), ...itemBase, files: array(object({ path: name, added: nullable(count), removed: nullable(count) })) }),
   object({
     kind: literal('question'), ...itemBase, title: text, questionKind: string(), state,
@@ -144,19 +150,25 @@ export const CHAT_PROCEDURES = {
     }),
   ),
   /**
-   * A page of a chat's `items`, newest first before `before` (an item's ordinal), given in reading order. `turns` are its
-   * messages in the older flat shape, and `items` optional, only until M6/05b moves the web client onto `items`; a `chat`
-   * stream chunk leaves `turns` empty, and gives text added to an item it already sent as `appends`. `queued` is the
-   * chat's whole queue, oldest first after any steer; a `chat` stream chunk carries it whenever it changed. `turnMeta`
-   * holds each turn of the page (or chunk) once.
+   * A page of a chat's `items`, given in reading order: newest first before `before`, oldest first after `after`, or
+   * centred on `around` (an item's ordinal each, as a search match jumps to). `hasMoreBefore` and `hasMoreAfter` say
+   * whether older or newer items lie past the page, whose ends are `oldestOrdinal` and `newestOrdinal`. `turns` are its
+   * messages in the older flat shape, optional while readers move onto `items`; a `chat` stream chunk leaves `turns`
+   * empty, and gives text added to an item it already sent as `appends`. `queued` is the chat's whole queue, oldest first
+   * after any steer; a `chat` stream chunk carries it whenever it changed. `turnMeta` holds each turn of the page (or
+   * chunk) once.
    */
   'chat.transcript': procedure(
-    object({ sessionId, ...page }),
+    object({ sessionId, ...page, after: optional(count), around: optional(count) }),
     object({
-      items: optional(array(chatItem)), appends: optional(array(textAppend)), turns: array(turn), more: boolean(),
+      items: optional(array(chatItem)), appends: optional(array(textAppend)), turns: optional(array(turn)), more: boolean(),
+      hasMoreBefore: optional(boolean()), hasMoreAfter: optional(boolean()),
+      oldestOrdinal: optional(count), newestOrdinal: optional(count),
       queued: optional(array(queuedMessage)), turnMeta: optional(array(turnMeta)),
     }),
   ),
+  /** The full text of one chat item kept in `blobs/` (a long tool output named by `outputBlobHash`), read when opened. */
+  'chat.itemBlob': procedure(object({ sessionId, itemId: count }), object({ text: string() })),
   /** The files a chat changed since its base: listed, kept (one, or all without a path) or one undone back to the base. */
   'chat.changes': procedure(
     discriminated(
