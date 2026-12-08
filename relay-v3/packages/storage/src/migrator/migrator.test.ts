@@ -310,15 +310,18 @@ describe('open v2 releases', () => {
     const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 13));
     db.exec(`
       INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'One', 1, 1, 1), ('m2', 'Two', 2, 1, 1),
-        ('m3', 'Three', 3, 1, 1), ('m4', 'Four', 4, 1, 1), ('m5', 'Five', 5, 1, 1);
+        ('m3', 'Three', 3, 1, 1), ('m4', 'Four', 4, 1, 1), ('m5', 'Five', 5, 1, 1), ('m6', 'Six', 6, 1, 1);
       INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, version, data_json, created_at, updated_at, released_at) VALUES
         ('ready', 'm1', 'k1', 'M33', 'v2', 'ready', 'v2.3.0', '{"runs":""}', 1, 1, NULL),
         ('side', 'm2', 'k2', 'Side', 'v2', 'running', 'side-requests.1', NULL, 1, 1, NULL),
         ('runless', 'm3', 'k3', 'Runless', 'tag', 'awaiting_gate', 'v1.2.3', NULL, 1, 1, NULL),
+        ('ended-run', 'm6', 'k6', 'Ended', 'tag', 'held', 'v1.2.4', NULL, 1, 1, NULL),
         ('live', 'm4', 'k4', 'Live', 'tag', 'running', 'v1.3.0', NULL, 1, 1, NULL),
         ('shipped', 'm5', 'k5', 'Shipped', 'v2', 'released', 'side-requests.0', NULL, 1, 1, 7);
-      INSERT INTO runs (id, objective, pipeline_json, state, release_id, created_at, updated_at) VALUES
-        ('run-side', 'Release', '[]', 'active', 'side', 1, 1), ('run-live', 'Release', '[]', 'active', 'live', 1, 1);
+      INSERT INTO runs (id, objective, pipeline_json, state, release_id, created_at, updated_at, ended_at) VALUES
+        ('run-side', 'Release', '[]', 'active', 'side', 1, 1, NULL),
+        ('run-live', 'Release', '[]', 'active', 'live', 1, 1, NULL),
+        ('run-ended', 'Release', '[]', 'stopped', 'ended-run', 1, 2, 2);
       INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES
         ('d-side', 'run-side', 'publish', 'command', 'running', 1, 1), ('d-live', 'run-live', 'publish', 'command', 'running', 1, 1);
     `);
@@ -330,15 +333,16 @@ describe('open v2 releases', () => {
 
     expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(1);
 
-    expect(rows(db, `SELECT id, state, version, json_extract(data_json, '$.notYet') AS notYet, released_at AS releasedAt FROM releases ORDER BY id`)).toEqual([
-      { id: 'live', state: 'running', version: 'v1.3.0', notYet: null, releasedAt: null },
-      { id: 'ready', state: 'pending', version: null, notYet: 1, releasedAt: null },
-      { id: 'runless', state: 'pending', version: null, notYet: null, releasedAt: null },
-      { id: 'shipped', state: 'released', version: 'side-requests.0', notYet: null, releasedAt: 7 },
-      { id: 'side', state: 'pending', version: null, notYet: null, releasedAt: null },
+    expect(rows(db, `SELECT id, state, version, json_extract(data_json, '$.notYet') AS notYet, json_extract(data_json, '$.notYetNote') AS note, released_at AS releasedAt FROM releases ORDER BY id`)).toEqual([
+      { id: 'ended-run', state: 'pending', version: null, notYet: null, note: null, releasedAt: null },
+      { id: 'live', state: 'running', version: 'v1.3.0', notYet: null, note: null, releasedAt: null },
+      { id: 'ready', state: 'pending', version: null, notYet: 1, note: 'Migrated from v2', releasedAt: null },
+      { id: 'runless', state: 'pending', version: null, notYet: null, note: null, releasedAt: null },
+      { id: 'shipped', state: 'released', version: 'side-requests.0', notYet: null, note: null, releasedAt: 7 },
+      { id: 'side', state: 'pending', version: null, notYet: null, note: null, releasedAt: null },
     ]);
     expect(rows(db, 'SELECT id, state, ended_at IS NOT NULL AS ended FROM runs ORDER BY id')).toEqual([
-      { id: 'run-live', state: 'active', ended: 0 }, { id: 'run-side', state: 'stopped', ended: 1 },
+      { id: 'run-ended', state: 'stopped', ended: 1 }, { id: 'run-live', state: 'active', ended: 0 }, { id: 'run-side', state: 'stopped', ended: 1 },
     ]);
     expect(rows(db, 'SELECT id, outcome FROM step_dispatches ORDER BY id')).toEqual([{ id: 'd-live', outcome: null }, { id: 'd-side', outcome: 'interrupted' }]);
     expect(rows(db, 'PRAGMA foreign_key_check')).toEqual([]);

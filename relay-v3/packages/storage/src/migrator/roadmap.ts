@@ -203,7 +203,7 @@ function migrateReleases(db: DatabaseSync, milestones: ReadonlyMap<string, strin
     const data = shipped ? { runs: row.runs } : { runs: row.runs, notYet: true, notYetNote: 'Migrated from v2' };
     insert.run(row.id, milestone, `v2-release:${row.id}`, row.title, shipped ? row.state : 'pending', shipped ? row.version : null, row.notes,
       row.commit_id, JSON.stringify(data), row.created_at ?? now, row.updated_at ?? now, shipped ? row.released_at : null);
-    link.run(row.id, shipped ? 1 : 0, row.released_at ?? 0, row.slices_json);
+    link.run(row.id, shipped ? 1 : 0, shipped ? (row.released_at ?? 0) : 0, row.slices_json);
   }
 }
 

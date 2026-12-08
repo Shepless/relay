@@ -26,7 +26,7 @@ const run = (...args: string[]) => spawnSync(process.execPath, [PROGRAM, ...args
 
 describe('relay-migrate-v2-to-v3', () => {
   it('exits 2 with its usage when not given exactly a v2 home and a v3 home', () => {
-    for (const args of [[], ['only-one'], ['a', 'b', 'c'], ['--setup-only', 'only-one'], ['--nope', 'a', 'b']]) {
+    for (const args of [[], ['only-one'], ['a', 'b', 'c'], ['--setup-only', 'only-one'], ['--nope', 'a', 'b'], ['a', '--nope']]) {
       const result = run(...args);
       expect(result.status).toBe(2);
       expect(result.stderr).toMatch(/^usage: relay-migrate-v2-to-v3 /);

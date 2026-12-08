@@ -11,7 +11,7 @@ const USAGE = 'usage: relay-migrate-v2-to-v3 [--setup-only] <v2-home> <v3-home>\
 const args = process.argv.slice(2);
 const setupOnly = args[0] === '--setup-only';
 const [v2Home, v3Home, ...extra] = setupOnly ? args.slice(1) : args;
-if (!v2Home || !v3Home || extra.length > 0 || v2Home.startsWith('--')) {
+if (!v2Home || !v3Home || extra.length > 0 || v2Home.startsWith('--') || v3Home.startsWith('--')) {
   process.stderr.write(USAGE);
   process.exitCode = 2;
 } else {
