@@ -1,7 +1,13 @@
 import {
   BUILT_IN_WORKFLOW_SLUGS, canTransition, FAILURE_POLICIES, LIFECYCLE_STATES, REVIEW_VERDICTS, STEP_TYPES, type WorkflowStep,
 } from '@relay-v3/contract';
+import { BlobStore } from '@relay-v3/storage';
 import { describe, expect, test } from 'vitest';
+import { mockRunner } from '../acp/fixture';
+import type { Worktrees } from '../git/worktrees';
+import { subscription } from '../routing/fixture';
+import { ToolServer, type ToolCaller } from '../tools/server';
+import { liveAdapters } from './adapters';
 import { addSlice, drive, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
 import { writeMove } from './fsm';
 import { onFailure } from './policy';
@@ -44,6 +50,42 @@ describe('workflow shapes', () => {
       state: 'awaiting_gate', step: 'human_gate', holdKind: 'owner', holdReason: { code: 'owner_requested', message: 'Not yet' },
     });
     expect(await runner.run('s1')).toEqual({ status: 'held' });
+  });
+});
+
+describe('live model steps', () => {
+  test('a read-only agent only looks at the build worktree while an edit-capable one may change it', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const server = new ToolServer({});
+    const granted: ToolCaller[] = [];
+    const grant = server.grant.bind(server);
+    server.grant = (caller) => (granted.push(caller), grant(caller));
+    const agent = (name: string, role: string, readOnly: boolean) => ({ name, role, instructions: '', readOnly, tools: [], knowledgePacks: [] });
+    // Spike works in a worktree; its report step is handed to the Coder here.
+    const flow = workflow('spike', {}, { report: { role: 'coder' } });
+    const live = liveAdapters({
+      conn, blobs: new BlobStore('/nonexistent/relay-blobs'), now: clock.now, recipe: () => Promise.resolve({ kind: 'none' }),
+      worktrees: { project: { repoDir: '/repo' }, buildFor: () => ({ path: '/wt' }) } as unknown as Worktrees,
+      tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+      spawn: () => mockRunner(7, {
+        notification: () => undefined,
+        request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : method === 'session/prompt' ? { stopReason: 'end_turn' } : {}),
+      }).child,
+      snapshots: () => ({
+        workflows: { type: 'snapshot.workflows', workflows: [flow], catalog: [{ runner: 'claude', model: 'opus', available: true }] },
+        quota: { subscriptions: [subscription('claude', 0)] },
+        agents: [agent('Researcher', 'researcher', true), agent('Coder', 'coder', false)],
+        config: null,
+      }),
+    });
+    const runner = testRunner(conn, live.steps, clock);
+    addSlice(conn, 's1');
+    runner.start('s1', flow);
+
+    expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+
+    expect(granted.map(({ readOnly }) => readOnly)).toEqual([true, false]);
   });
 });
 

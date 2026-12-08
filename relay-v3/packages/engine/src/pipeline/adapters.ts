@@ -242,7 +242,7 @@ interface StepSource {
 /**
  * The model steps: routed over the step's own slots (a review away from the builder's family), then run as one turn of
  * one ACP session, as a worker with relay-mcp. A build or repair works in the slice's build worktree (made on its first
- * step); a review only looks there; a thinking workflow without a worktree only looks at the repository. A review
+ * step); a review, or a read-only agent, only looks there; a thinking workflow without a worktree only looks at the repository. A review
  * passes on the verdict its reviewer gave through the `verdict` tool.
  */
 function modelStep(deps: LiveDeps): StepAdapter {
@@ -289,8 +289,8 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
     conn, blobs: deps.blobs, spawn: deps.spawn, tools: deps.tools, route, now: deps.now, cwd: place.cwd, env: launch.launch.env,
     dialect: dialectFor(launch.providerKey), agentName: agent.name,
     command: [launch.launch.command, ...launch.launch.args],
-    // A reviewer only looks at the work, yet records its verdict through the ToolServer: never a read-only caller.
-    caller: { role: 'worker', readOnly: false, sessionId: randomUUID(), dispatchId: context.dispatchId }, looksOnly: place.looksOnly,
+    // Workspace access only: a read-only reviewer still records its verdict through the ToolServer, which goes by role.
+    caller: { role: 'worker', readOnly: place.looksOnly || agent.readOnly, sessionId: randomUUID(), dispatchId: context.dispatchId },
   }, context.signal);
   const stop = (): void => acp.kill();
   context.signal.addEventListener('abort', stop, { once: true });
@@ -306,10 +306,10 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
   }
 }
 
-/** The host's agent for the step's role, or the role itself with no instructions when the host has none. */
-function agentFor(snapshots: Snapshots, { step }: StepContext): { name: string; instructions: string } {
+/** The host's agent for the step's role, or the role itself, edit-capable with no instructions, when the host has none. */
+function agentFor(snapshots: Snapshots, { step }: StepContext): { name: string; instructions: string; readOnly: boolean } {
   const agent = snapshots.agents?.find((candidate) => candidate.role === step.role);
-  return agent ?? { name: step.role ?? step.step_name, instructions: '' };
+  return agent ?? { name: step.role ?? step.step_name, instructions: '', readOnly: false };
 }
 
 /** Where a model step works and whether it may change anything there. */
