@@ -119,7 +119,6 @@ type ChatFeedProps = FeedProps & ({ readonly readOnly?: false; readonly actions:
 type Resolved = Readonly<Record<string, string>>;
 
 interface FeedContext {
-  readonly newestAnswer: number | undefined;
   readonly openNeeds: ReadonlySet<string> | null;
   /** Nothing in the feed can be acted on: every question, decision, release and handoff shows settled. */
   readonly readOnly: boolean;
@@ -176,7 +175,8 @@ export function ChatFeed(props: ChatFeedProps) {
   const onResolve = useCallback((key: string, choice: string) => setResolved((all) => ({ ...all, [key]: choice })), []);
   const grouped = useRef<readonly Exchange[]>([]);
   const exchanges = useMemo(() => (grouped.current = groupExchanges(items, grouped.current)), [items]);
-  const newestAnswer = useMemo(() => (atLive ? items.findLast((item) => item.kind === 'assistant_message')?.id : undefined), [items, atLive]);
+  // the exchange holding Lead's newest answer: the only one whose release and handoff cards are offered
+  const newestExchange = useMemo(() => (atLive ? exchanges.findLast((exchange) => exchange.entries.some(isAnswer)) : undefined), [exchanges, atLive]);
   const [opened, setOpened] = useState<OpenedFile | null>(null);
   const { existing, checkFiles } = useFileChecks(actions.filesExist);
   const { fileUrl } = actions;
@@ -185,8 +185,8 @@ export function ChatFeed(props: ChatFeedProps) {
   const recordUrl = props.artifactActions?.recordUrl;
   const openRecord = useMemo(() => (recordUrl === undefined ? null : (path: string) => setOpened({ path, url: recordUrl(path), line: null })), [recordUrl]);
   const context = useMemo<FeedContext>(
-    () => ({ newestAnswer, openNeeds, readOnly, author, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, resolveProposal, roadmap }),
-    [newestAnswer, openNeeds, readOnly, author, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, resolveProposal, roadmap],
+    () => ({ openNeeds, readOnly, author, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, resolveProposal, roadmap }),
+    [openNeeds, readOnly, author, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, resolveProposal, roadmap],
   );
   const last = exchanges.at(-1);
   const offers = useMemo(() => (turnActions === null || !atLive ? null : offersFor(last, turns, running, turnActions)), [last, turns, running, turnActions, atLive]);
@@ -210,6 +210,7 @@ export function ChatFeed(props: ChatFeedProps) {
               live={exchange.streaming || (running && atLive && exchange === last)}
               offers={exchange === last ? offers : null}
               highlight={jump !== null && exchange === exchanges[jumped] ? jump.itemId : null}
+              isNewest={exchange === newestExchange}
               context={context}
             />
           </div>
@@ -422,10 +423,16 @@ interface ExchangeViewProps {
   readonly offers: Offers | null;
   /** The message a search went to, when it is in this exchange. */
   readonly highlight: number | null;
+  /** Holds Lead's newest answer: a primitive, so a new answer redraws only this exchange and the one that held it. */
+  readonly isNewest: boolean;
   readonly context: FeedContext;
 }
 
-const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers, highlight, context }: ExchangeViewProps) {
+const isAnswer = (entry: ExchangeEntry) => entry.type === 'answer';
+/** The id of Lead's newest answer, when the exchange holds it: its last answer. */
+const newestAnswerIn = (entries: readonly ExchangeEntry[], isNewest: boolean) => (isNewest ? entries.findLast(isAnswer)?.key : undefined);
+
+const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers, highlight, isNewest, context }: ExchangeViewProps) {
   // Once a reply is finished, the paths its answers name are checked in one batched call (none while its text changes)
   const paths = useMemo(() => (live ? [] : replyFilePaths(exchange.entries.flatMap((entry) => (entry.type === 'answer' ? [entry.item.text] : [])))), [live, exchange.entries]);
   const { checkFiles } = context;
@@ -439,9 +446,10 @@ const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers,
   const waiting = live && (replies.length === 0 || turns.get(replies.at(-1)?.turn ?? -1)?.replacedKind != null);
   const shown = waiting ? [...replies, { turn: null, answerTurn: null, entries: [] }] : replies;
   const lastEntry = entries.at(-1);
+  const newestAnswer = newestAnswerIn(exchange.entries, isNewest);
   const inLiveCards = useMemo(() => (context.roadmap === null ? NO_LIVE_SLICES : liveSlicesByTurn(exchange.entries)), [context.roadmap, exchange.entries]);
   const entryView = (entry: ExchangeEntry) => (
-    <Entry key={`${entry.type}:${entry.key}`} entry={entry} live={live && entry === lastEntry} highlight={highlight} inLiveCards={inLiveCards} context={context} />
+    <Entry key={`${entry.type}:${entry.key}`} entry={entry} live={live && entry === lastEntry} highlight={highlight} inLiveCards={inLiveCards} newestAnswer={newestAnswer} context={context} />
   );
   const { prompt } = exchange;
   // the message is edited when its turn was, or the retry of it that ran last
@@ -593,11 +601,13 @@ interface EntryProps {
   readonly highlight: number | null;
   /** The slices the exchange's live roadmap cards name, by turn. */
   readonly inLiveCards: LiveSlices;
+  /** The id of Lead's newest answer when it is in this exchange. */
+  readonly newestAnswer: number | undefined;
   readonly context: FeedContext;
 }
 
 /** One entry of an exchange; `live` only for the last entry of a live exchange, as the turn has moved past the others. */
-function Entry({ entry, live, highlight, inLiveCards, context }: EntryProps) {
+function Entry({ entry, live, highlight, inLiveCards, newestAnswer, context }: EntryProps) {
   switch (entry.type) {
     case 'roadmap': {
       const { roadmap } = context;
@@ -645,7 +655,7 @@ function Entry({ entry, live, highlight, inLiveCards, context }: EntryProps) {
             renderCard={(card, index) =>
               card.type === 'slice' && shownLive?.has(card.sliceId) === true ? null : (
                 <CardFrame>
-                  <InlineChatCard card={card} newest={entry.item.id === context.newestAnswer} resolveKey={`${entry.item.id}:${index}`} context={context} />
+                  <InlineChatCard card={card} newest={entry.item.id === newestAnswer} resolveKey={`${entry.item.id}:${index}`} context={context} />
                 </CardFrame>
               )
             }

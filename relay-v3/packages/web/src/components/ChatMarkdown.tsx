@@ -127,7 +127,10 @@ const MARKDOWN_TAGS = ['a', 'blockquote', 'code', 'del', 'em', 'h1', 'h2', 'h3',
  * Raw HTML is parsed (`rehype-raw`), then everything but Markdown's own elements and `PROSE_HTML` is removed with
  * GitHub's attribute rules (`rehype-sanitize`): no `<script>` (nor its text), no `on*` handlers, no `javascript:` URLs.
  */
-const REHYPE = [rehypeRaw, [rehypeSanitize, { ...defaultSchema, tagNames: [...MARKDOWN_TAGS, ...PROSE_HTML] }]] satisfies Parameters<typeof Markdown>[0]['rehypePlugins'];
+const SCHEMA = { ...defaultSchema, tagNames: [...MARKDOWN_TAGS, ...PROSE_HTML] };
+const REHYPE = [rehypeRaw, [rehypeSanitize, SCHEMA]] satisfies Parameters<typeof Markdown>[0]['rehypePlugins'];
+/** Prose with no `<` holds no HTML: the HTML5 parse (`rehype-raw`) is skipped, sanitizing kept for its URLs. */
+const REHYPE_PLAIN = [[rehypeSanitize, SCHEMA]] satisfies Parameters<typeof Markdown>[0]['rehypePlugins'];
 const HEADING_CLASS = {
   h1: 'text-lg font-semibold tracking-tight',
   h2: 'text-base font-semibold tracking-tight',
@@ -279,20 +282,74 @@ const COMPONENTS: Components = {
   blockquote: Quote,
 };
 
+/** A reference or footnote definition: what it defines may be used in any paragraph, so its prose is never split. */
+const DEFINITION = /^ {0,3}\[[^\]\n]+\]:/m;
+/** A line that may carry on the block above a blank line: indented, a list item, a table row, or not yet written enough to tell. */
+const CONTINUES = /^(?:[ \t]|[-*+|\d]|$)/;
+const FENCE = /^ *(`{3,}|~{3,})(.*)$/;
+
 /**
- * Prose between fences as GitHub-flavoured Markdown. Memoised on its text and `streaming`, so a block above a streaming
- * one never redraws; while `streaming`, code blocks inside it never fold.
+ * The fence open after `line`: one opens on a marker (never a backtick one whose rest holds a backtick, which is inline
+ * code), and closes only on a bare marker of its kind at least as long (one with an info string is code inside it).
+ */
+function fenceAfter(fence: string | null, line: string): string | null {
+  const [, marker, rest = ''] = FENCE.exec(line) ?? [];
+  if (marker === undefined) return fence;
+  if (fence === null) return marker.startsWith('`') && rest.includes('`') ? null : marker;
+  return marker.startsWith(fence) && rest.trim() === '' ? null : fence;
+}
+
+/**
+ * Prose split at the blank lines Markdown already ends a block on (outside fences, never before a list item, table row
+ * or indented line), so a finished paragraph is parsed once and only the one being written re-parses. Prose with HTML
+ * or definitions is one piece, as either may span blank lines.
+ */
+function proseChunks(text: string): readonly string[] {
+  if (text.includes('<') || DEFINITION.test(text)) return [text];
+  const chunks: string[] = [];
+  let start = 0;
+  let fence: string | null = null;
+  let blank = false;
+  let offset = 0;
+  for (const line of text.split('\n')) {
+    if (blank && offset > start && !CONTINUES.test(line)) {
+      // without the blank line ending it, so a finished piece reads the same as when it was the last, still growing
+      chunks.push(text.slice(start, offset).trimEnd());
+      start = offset;
+    }
+    fence = fenceAfter(fence, line);
+    blank = fence === null && line.trim() === '';
+    offset += line.length + 1;
+  }
+  chunks.push(text.slice(start));
+  return chunks;
+}
+
+/**
+ * Prose between fences as GitHub-flavoured Markdown, in the pieces `proseChunks` cuts. Memoised on its text and
+ * `streaming`, so a block above a streaming one never redraws; inside it, only the last piece is still being written.
  */
 const Prose = memo(function Prose({ text, streaming }: { readonly text: string; readonly streaming: boolean }) {
+  const chunks = useMemo(() => proseChunks(text), [text]);
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <ProseStreaming.Provider value={streaming}>
-        <SourceText.Provider value={text}>
-          <Markdown remarkPlugins={PLUGINS} rehypePlugins={REHYPE} components={COMPONENTS}>
-            {text}
-          </Markdown>
-        </SourceText.Provider>
-      </ProseStreaming.Provider>
+      {chunks.map((chunk, index) => (
+        // a context, not a prop: a piece that stops growing redraws only its code blocks, never re-parses
+        <ProseStreaming.Provider key={index} value={streaming && index === chunks.length - 1}>
+          <ProseChunk text={chunk} />
+        </ProseStreaming.Provider>
+      ))}
     </div>
+  );
+});
+
+/** One piece of prose, memoised on its text alone, so a finished paragraph is never parsed again. */
+const ProseChunk = memo(function ProseChunk({ text }: { readonly text: string }) {
+  return (
+    <SourceText.Provider value={text}>
+      <Markdown remarkPlugins={PLUGINS} rehypePlugins={text.includes('<') ? REHYPE : REHYPE_PLAIN} components={COMPONENTS}>
+        {text}
+      </Markdown>
+    </SourceText.Provider>
   );
 });

@@ -10,6 +10,16 @@ import { ChatFeed, type ChatActions } from './ChatFeed';
 import type { ChatItem, TurnMeta } from './chat-exchanges';
 import { useChatItems } from './lead-chat-state';
 
+/** Each release card drawn, by its title, and whether it was offered: what the feed redrew. */
+const releases: { readonly title: string; readonly live: boolean }[] = [];
+vi.mock('./InlineCard', async (load) => {
+  const real = await load<typeof import('./InlineCard')>();
+  return {
+    ...real,
+    ReleaseCard: (props: Parameters<typeof real.ReleaseCard>[0]) => (releases.push({ title: props.card.title, live: props.live }), real.ReleaseCard(props)),
+  };
+});
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const SLICE = '0b5c3a1e-7d2f-4e8a-9c6b-1a2b3c4d5e6f';
@@ -495,5 +505,37 @@ test('an approval question offers only its own options, with no Other row', asyn
   expect(document.body.textContent).not.toContain('Other');
   await click(byText('Approve'));
   expect(actions.answer).toHaveBeenCalledWith({ 'Release M6?': 'Approve' });
+  act(() => root.unmount());
+});
+
+test("a new answer redraws only the exchange holding Lead's newest answer and the one that held it: older exchanges stay memoised", () => {
+  const actions = fakeActions();
+  const turns = new Map<number, TurnMeta>();
+  const openNeeds = new Set<string>();
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  /** The release cards one render of the feed drew. */
+  const feed = (items: readonly ChatItem[]) => {
+    releases.length = 0;
+    act(() => root.render(<SlideOverProvider><ChatFeed items={items} turns={turns} running={false} openNeeds={openNeeds} actions={actions} /></SlideOverProvider>));
+    return [...releases];
+  };
+  const ask = (id: number): ChatItem => ({ ...owner(id, `Ask ${id}`), turnId: id });
+  const ready = (id: number, title: string, turnId = id): ChatItem => ({
+    ...answer(id, `Ready.\n\n${card({ type: 'release', milestoneId: MILESTONE, title, stats: [] })}`), turnId,
+  });
+
+  const first = [ask(1), ready(2, 'M1'), ask(3), ready(4, 'M2')];
+  expect(feed(first)).toEqual([{ title: 'M1', live: false }, { title: 'M2', live: true }]);
+
+  // a new exchange: the one that held the newest answer settles its card once; the oldest is untouched
+  const second = [...first, ask(5), ready(6, 'M3')];
+  expect(feed(second)).toEqual([{ title: 'M2', live: false }, { title: 'M3', live: true }]);
+
+  // a second answer in the newest exchange redraws that exchange alone; M2 stays settled and memoised
+  const third = [...second, ready(7, 'M4', 5)];
+  expect(feed(third)).toEqual([{ title: 'M3', live: false }, { title: 'M4', live: true }]);
+
+  // another exchange: only the one that held the newest answer settles; M1 and M2 never redraw again
+  expect(feed([...third, ask(8), ready(9, 'M5')])).toEqual([{ title: 'M3', live: false }, { title: 'M4', live: false }, { title: 'M5', live: true }]);
   act(() => root.unmount());
 });

@@ -6,21 +6,31 @@ import { ChatMarkdown } from './ChatMarkdown';
 
 /** Every prose text handed to the real Markdown renderer, in order: what was redrawn. */
 const parsed: string[] = [];
+/** Each of those texts that went through the HTML5 parse (`rehype-raw`). */
+const rawParsed: string[] = [];
 vi.mock('react-markdown', async (load) => {
   const real = await load<typeof import('react-markdown')>();
-  return { ...real, default: (props: Parameters<typeof real.default>[0]) => (parsed.push(String(props.children)), real.default(props)) };
+  const raw = (await import('rehype-raw')).default;
+  return {
+    ...real,
+    default: (props: Parameters<typeof real.default>[0]) => {
+      parsed.push(String(props.children));
+      if (props.rehypePlugins?.includes(raw) === true) rawParsed.push(String(props.children));
+      return real.default(props);
+    },
+  };
 });
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const noCard = () => null;
 
-function draw(text: string) {
+function draw(text: string, streaming = false) {
   const host = document.body.appendChild(document.createElement('div'));
   const root = createRoot(host);
   const show = (next: string) =>
     act(() => {
-      root.render(<ChatMarkdown text={next} streaming={false} renderCard={noCard} />);
+      root.render(<ChatMarkdown text={next} streaming={streaming} renderCard={noCard} />);
     });
   show(text);
   return { host, show };
@@ -28,6 +38,8 @@ function draw(text: string) {
 
 afterEach(() => {
   document.body.innerHTML = '';
+  parsed.length = 0;
+  rawParsed.length = 0;
 });
 
 test('GitHub-flavoured Markdown draws as real elements: headings, tables, task and nested lists, code in a list item, footnotes, escapes, dividers, strikethrough, safe links', () => {
@@ -80,6 +92,7 @@ test('prose HTML keeps only details, summary, kbd, sub, sup, br and mark; script
     ].join('\n\n'),
   );
 
+  expect(rawParsed).toHaveLength(1); // `<` present: the whole block is one HTML5 parse, so `<details>` spans its blank lines
   expect(host.querySelector('details summary')?.textContent).toBe('More');
   expect(Array.from(host.querySelectorAll('details kbd')).map((key) => key.textContent)).toEqual(['Ctrl', 'C']);
   expect(host.querySelector('kbd')?.className).toContain('border-b-2');
@@ -143,4 +156,65 @@ test('a closed chart fence draws as a chart; one still streaming stays code', ()
 
   show(`Here:\n\n\`\`\`chart\n${chart}\n\`\`\``);
   expect(host.querySelector('svg[role="img"]')?.getAttribute('aria-label')).toBe('Merged');
+});
+
+/** A 10 KB reply of headings, prose, a loose list and a table per section, with no raw HTML. */
+function tenKilobyteReply(): string {
+  const section = (n: number) => `## Part ${n}\n\nSome **bold** prose with \`code\` and a [link](https://example.com), ${'word '.repeat(30)}\n\n- one\n- two\n\n  still item two\n\n| A | B |\n| - | - |\n| ${n} | x |\n\n`;
+  let reply = '';
+  for (let n = 1; reply.length < 10_000; n += 1) reply += section(n);
+  return reply;
+}
+
+/** Streams the reply's last 1 KB onto its first 9 KB, 40 characters a frame: each frame's time, and what it parsed. */
+function streamTail(reply: string) {
+  const head = reply.slice(0, 9_000);
+  const drawn = draw(head, true);
+  const frames: { readonly ms: number; readonly text: string; readonly parsed: readonly string[] }[] = [];
+  for (let end = head.length + 40; end <= reply.length; end += 40) {
+    parsed.length = 0;
+    const started = process.threadCpuUsage();
+    drawn.show(reply.slice(0, end));
+    const { user, system } = process.threadCpuUsage(started);
+    frames.push({ ms: (user + system) / 1000, text: reply.slice(0, end), parsed: [...parsed] });
+  }
+  drawn.show(reply);
+  return { host: drawn.host, frames };
+}
+
+test('a 10 KB reply with no raw HTML streams in under 5 ms a frame: only its trailing paragraph re-parses, never through rehype-raw', () => {
+  const reply = tenKilobyteReply();
+  // each frame timed by the CPU this test's own thread spent on it (never the time the full suite's other files, or this
+  // process's GC and compiler threads, kept it waiting), as its fastest of eight streams: the first warms the parser, and
+  // a pause lands in one stream, not all. A warm frame costs about 1.5 ms; re-parsing the whole reply costs tens.
+  const runs = Array.from({ length: 8 }, () => streamTail(reply));
+  const fastest = runs[0]!.frames.map((_, frame) => Math.min(...runs.map((run) => run.frames[frame]!.ms))).sort((a, b) => a - b);
+  expect(fastest[Math.floor(fastest.length / 2)]).toBeLessThan(5);
+
+  for (const frame of runs.at(-1)!.frames) {
+    // only the pieces written this frame are parsed, the last being the one still growing; never the 9 KB above them
+    expect(frame.text.trimEnd().endsWith(frame.parsed.at(-1) ?? '-')).toBe(true);
+    expect(frame.parsed.join('').length).toBeLessThan(500);
+  }
+  expect(rawParsed).toEqual([]);
+  const { host } = runs.at(-1)!;
+  expect(host.querySelectorAll('h2')).toHaveLength(reply.match(/^## /gm)?.length ?? 0);
+  expect(host.querySelectorAll('table')).toHaveLength(host.querySelectorAll('h2').length);
+  expect(host.querySelector('ul > li:nth-child(2)')?.textContent).toContain('still item two'); // a loose list item is never split off
+});
+
+test('prose splits only at blank lines outside fences: a finished paragraph is never parsed again, a fence line with an info string stays code, and inline code never opens a fence', () => {
+  const { host, show } = draw('First', true);
+  parsed.length = 0;
+  show('First\n\nSecond');
+  expect(parsed).toEqual(['Second']); // `First` reads the same finished as it did growing
+
+  show('Intro\n\n~~~\n~~~ts\n\ncode\n~~~\n\nAfter');
+  expect(host.querySelectorAll('pre')).toHaveLength(1); // `~~~ts` is code, never the fence closing
+  expect(host.querySelector('pre')?.textContent).toContain('code');
+
+  show('- item\n\n  ```one``` two\n\nThen');
+  parsed.length = 0;
+  show('- item\n\n  ```one``` two\n\nThen more');
+  expect(parsed).toEqual(['Then more']); // the inline code span left no fence open, so the paragraph after it splits off
 });
