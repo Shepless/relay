@@ -66,13 +66,13 @@ export function bootRecover(
   return woken;
 }
 
-const envOr = (key: string, fallback: string): string => process.env[key] || fallback;
+type EnvVars = Readonly<Record<string, string | undefined>>;
 
 /**
  * How many leases of each kind the host runs at once: scaled to its `cores`, unless `RELAY_AGENT_CAP`,
  * `RELAY_CHAT_CAP` or `RELAY_TEST_CAP` in `vars` sets one to a positive number.
  */
-export function leaseCaps(cores: number, vars: Readonly<Record<string, string | undefined>>) {
+export function leaseCaps(cores: number, vars: EnvVars) {
   const capOr = (key: string, fallback: number) => positiveOr(Math.floor(Number(vars[key])), fallback);
   return {
     agent: capOr('RELAY_AGENT_CAP', Math.max(4, Math.min(12, Math.floor(cores / 2)))),
@@ -87,21 +87,28 @@ function authProvider() {
   return teamDomain && audience ? cloudflareAccessProvider({ teamDomain, audience }) : localProvider();
 }
 
-function serverEnv() {
-  const globalDbPath = envOr('RELAY_GLOBAL_DB', join(homedir(), '.relay-v3', 'global.db'));
+/**
+ * The server's settings read from `vars`. A v2 host's compose file sets `RELAY_SERVER_PORT` and `RELAY_PREVIEW_HOST`,
+ * so each is read when its v3 name (`PORT`, `RELAY_PREVIEW_DOMAIN`) is unset, and the image drops onto it unchanged.
+ */
+export function resolveServerEnv(vars: EnvVars) {
+  const or = (key: string, fallback: string): string => vars[key] || fallback;
+  const globalDbPath = or('RELAY_GLOBAL_DB', join(homedir(), '.relay-v3', 'global.db'));
   return {
     globalDbPath,
     home: dirname(globalDbPath),
-    port: Number(envOr('PORT', '8080')),
-    webDir: envOr('RELAY_WEB_DIR', join(dirname(fileURLToPath(import.meta.url)), 'web')),
-    auth: authProvider(),
-    updaterUrl: envOr('RELAY_UPDATER_URL', 'http://127.0.0.1:4179'),
-    updaterToken: process.env['RELAY_UPDATER_TOKEN'] ?? '',
-    leaseCaps: leaseCaps(availableParallelism(), process.env),
-    previewDomain: process.env['RELAY_PREVIEW_DOMAIN']?.trim() || null,
-    previewIdleMs: positiveOr(Number(process.env['RELAY_PREVIEW_IDLE_MS']), 30 * 60_000),
-    version: envOr('RELAY_VERSION', VERSION),
+    port: Number(vars['PORT'] || or('RELAY_SERVER_PORT', '8080')),
+    webDir: or('RELAY_WEB_DIR', join(dirname(fileURLToPath(import.meta.url)), 'web')),
+    updaterUrl: or('RELAY_UPDATER_URL', 'http://127.0.0.1:4179'),
+    updaterToken: vars['RELAY_UPDATER_TOKEN'] ?? '',
+    previewDomain: vars['RELAY_PREVIEW_DOMAIN']?.trim() || vars['RELAY_PREVIEW_HOST']?.trim() || null,
+    previewIdleMs: positiveOr(Number(vars['RELAY_PREVIEW_IDLE_MS']), 30 * 60_000),
+    version: or('RELAY_VERSION', VERSION),
   };
+}
+
+function serverEnv() {
+  return { ...resolveServerEnv(process.env), auth: authProvider(), leaseCaps: leaseCaps(availableParallelism(), process.env) };
 }
 
 function openStoreOrExit(globalDbPath: string, home: string) {
@@ -274,7 +281,7 @@ const routes = router(
   spaFallback(webDir),
 );
 
-const server = createServer(guardedHandler({ db: conn.db, auth, version: VERSION, serve: previews.serve(routes) }));
+const server = createServer(guardedHandler({ db: conn.db, auth, version: env.version, serve: previews.serve(routes) }));
 const upgrade = guardedUpgrade(auth, (req, socket, head) => acceptWebSocket(req, socket, head, (peer) => mux.connect(peer)));
 server.on('upgrade', (req, socket, head) => void upgrade(req, socket, head));
 server.listen(port, () => process.stdout.write(`relay-server listening on ${port}\n`));

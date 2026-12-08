@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { bootRecover, leaseCaps } from './main';
+import { bootRecover, leaseCaps, resolveServerEnv } from './main';
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -44,4 +44,15 @@ test('lease caps scale with the host\'s cores within their bounds, and a positiv
   expect(leaseCaps(64, {})).toEqual({ agent: 12, chat: 8, test: 8 });
   expect(leaseCaps(16, { RELAY_AGENT_CAP: '3', RELAY_CHAT_CAP: '20', RELAY_TEST_CAP: '0' })).toEqual({ agent: 3, chat: 20, test: 2 });
   expect(leaseCaps(16, { RELAY_AGENT_CAP: '0.5' }).agent).toBe(8);
+});
+
+test('a v2 host\'s RELAY_SERVER_PORT and RELAY_PREVIEW_HOST are read when PORT and RELAY_PREVIEW_DOMAIN are unset, and RELAY_VERSION is served', () => {
+  expect(resolveServerEnv({})).toMatchObject({ port: 8080, previewDomain: null });
+  expect(resolveServerEnv({ RELAY_SERVER_PORT: '9090', RELAY_PREVIEW_HOST: 'v2.example', RELAY_VERSION: '3.1.4' }))
+    .toMatchObject({ port: 9090, previewDomain: 'v2.example', version: '3.1.4' });
+  expect(resolveServerEnv({ PORT: '7070', RELAY_SERVER_PORT: '9090', RELAY_PREVIEW_DOMAIN: 'v3.example', RELAY_PREVIEW_HOST: 'v2.example' }))
+    .toMatchObject({ port: 7070, previewDomain: 'v3.example' });
+  // the image stamps an empty RELAY_VERSION when built without one
+  expect(resolveServerEnv({ RELAY_VERSION: '' }).version).toBe(resolveServerEnv({}).version);
+  expect(resolveServerEnv({}).version).not.toBe('');
 });

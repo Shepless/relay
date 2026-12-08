@@ -67,6 +67,22 @@ test('the one runtime image carries ffmpeg/ffprobe and the pinned ACP adapter, a
   expect(packaging.sort()).toEqual(['deploy/Dockerfile', 'deploy/docker-compose.yml']);
 });
 
+test('the runtime image drops onto a v2 host: its tools, PATH, a port-following healthcheck and the v2 entry paths', () => {
+  const installs = [...runtimeStage.matchAll(/apt-get install -y --no-install-recommends ([^&]+)/g)].map((m) => m[1]).join(' ').split(/[\s\\]+/);
+  for (const tool of ['python3', 'python3-pip', 'python3-venv', 'sqlite3', 'jq', 'unzip', 'build-essential', 'gh', 'ffmpeg', 'git', 'docker-ce-cli']) {
+    expect(installs).toContain(tool);
+  }
+  expect(runtimeStage).toMatch(/signed-by=\/etc\/apt\/keyrings\/githubcli-archive-keyring\.gpg\] https:\/\/cli\.github\.com\/packages /);
+  expect(runtimeStage).toMatch(/^\s*PATH="\/home\/relay\/\.local\/bin:\/home\/relay\/\.npm-global\/bin:[^"]*\/usr\/local\/bin[^"]*"/m);
+  // compose sets PORT; a v2 host sets RELAY_SERVER_PORT, which a baked-in PORT would hide
+  expect(runtimeStage).not.toMatch(/^\s*PORT=/m);
+  expect(runtimeStage).toMatch(/^EXPOSE 8080$/m);
+  const probe = /^HEALTHCHECK [^\n]*\\\n\s*CMD (\[.*\])$/m.exec(runtimeStage)?.[1] ?? '[]';
+  expect(probe).toContain("process.env.PORT || process.env.RELAY_SERVER_PORT || '8080'");
+  expect(runtimeStage).toMatch(/ln -s \/app\/dist\/relay-server\.mjs \/app\/dist\/relay-server\.js\b/);
+  expect(runtimeStage).toMatch(/ln -s \/app\/dist\/relay-updater\.mjs \/app\/scripts\/server\/app-updater\.mjs\b/);
+});
+
 const compose = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
 test.skipIf(compose.status !== 0)('Docker Compose accepts the deploy stack as written', () => {
   const env = { ...process.env, RELAY_UPDATER_TOKEN: 'token' };
