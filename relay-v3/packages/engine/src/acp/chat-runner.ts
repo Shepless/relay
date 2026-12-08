@@ -1,19 +1,19 @@
-// Runs the owner's chats live: the messages queued in a chat (`ChatQueue`) are taken, steers first and the rest together
-// as one turn, and answered in one ACP session per chat, started (or carried on from `external_thread_id`) on the chat's own runner, model and
-// effort, with relay-mcp's tools. A runner is any configured subscription, started with its own launch.
-// While a turn runs its chat is `running`; what the runner streams is written as it comes (`TurnStream`), so the
-// `chat` stream sends it at once. Stop, close, delete and drain cancel the turn and end the runner, even one still
-// starting, so its process row goes; the next message starts it again on the same conversation. A turn that could not run, or failed, says why in a notice item. Which chats have a turn under
-// way, and their runners, live only here: what a restart needs (the queued turns, the thread ids) is in `project.db`, and
-// a turn a restart cut short is marked interrupted before any runs. A steer joins the turn in flight: sent with its prompt
-// while its runner is still starting, given to it when its runner offers steering, else that turn is cancelled, its
-// partial reply kept and marked "Interrupted", and the steer runs next. A chat the owner stopped keeps its queue until they write again. A move shows as a pending switch until a turn runs on it; compacting runs `/compact`, else a fresh-session hand-over.
+// Runs the owner's chats live: the messages queued in a chat (`ChatQueue`) are taken, steers first and the rest together as one turn, and answered in one ACP session
+// per chat, started (or carried on from `external_thread_id`) on the chat's own runner, model and effort, with relay-mcp's tools. A runner is any configured
+// subscription, started with its own launch. While a turn runs its chat is `running`; what the runner streams is written as it comes (`TurnStream`), so the `chat`
+// stream sends it at once. Stop, close, delete and drain cancel the turn and end the runner, even one still starting, so its process row goes; the next message starts
+// it again on the same conversation. A turn that could not run, or failed, says why in a notice item. Which chats have a turn under way, and their runners, live only
+// here: what a restart needs (the queued turns, the thread ids) is in `project.db`, and a turn a restart cut short is marked interrupted before any runs. A steer joins
+// the turn in flight: sent with its prompt while its runner is still starting, given to it when its runner offers steering, else that turn is cancelled, its partial
+// reply kept and marked "Interrupted", and the steer runs next. A chat the owner stopped keeps its queue until they write again. A move shows as a pending switch until
+// a turn runs on it; compacting runs `/compact`, else a fresh-session hand-over.
 import { EFFORTS, type RpcOutput, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { dialectFor } from '../dialects/registry';
-import { addCompacted, compactPrompt, markSwitched, withHandOver } from '../views/chat-items';
+import { addCompacted, compactPrompt, markSwitched, payloadOf, withHandOver } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED } from '../views/chat-queue';
-import { settleQuestions, withLeadRole } from '../tools/lead-tools';
+import type { PromptAssembler } from '../knowledge/deliver';
+import { leadRole, settleQuestions, withLeadRole } from '../tools/lead-tools';
 import { recordReply, replyEvent, type NotifyEvent } from '../views/chat-writes';
 import type { Snapshots } from '../views/session';
 import { AcpSession, type AcpSessionOptions } from './session';
@@ -34,38 +34,35 @@ interface ChatRunnerOptions {
   readonly agents?: () => Snapshots['agents'];
   /** Runs what chat `sessionId`'s settled approval cards approved, at most once each; answers a note of what ran for the next prompt, and which cards ran. */
   readonly executeApproval?: Parameters<typeof settleQuestions>[5];
+  /** With `agents`: a fresh Lead thread's first prompt is made with the rules and Lead's packs around Lead's role. */
+  readonly assemble?: PromptAssembler;
+  /** Told once chat `sessionId` has no turn left to take, so mail kept meanwhile wakes it (`WakeScheduler.notify`). */
+  readonly onIdle?: (sessionId: string) => void;
   readonly now?: () => number;
 }
 
 /** The chat a taken turn runs in: its agent, route and conversation. */
 interface ChatRoute {
-  readonly agent: string;
-  readonly primaryLead: number;
-  readonly runner: string;
-  readonly model: string | null;
-  readonly effort: string | null;
-  readonly thread: string | null;
+  readonly agent: string; readonly primaryLead: number; readonly runner: string; readonly model: string | null; readonly effort: string | null; readonly thread: string | null;
 }
 
 /** A chat's runner, and the route and launch it was started on: a change to either gets a new one. */
-interface Live {
-  readonly acp: AcpSession;
-  readonly route: string;
-}
+interface Live { readonly acp: AcpSession; readonly route: string }
 
 /** A chat's one turn in flight, when it settles, and whether its prompt has been sent yet. */
-interface InFlight {
-  readonly turnId: number;
-  readonly done: Promise<void>;
-  prompted: boolean;
-}
+interface InFlight { readonly turnId: number; readonly done: Promise<void>; prompted: boolean }
 
 type Compacted = RpcOutput<'chat.compact'>;
 /** How long a cancelled turn may take to answer before its runner is ended anyway. */
 const STOP_GRACE_MS = 5_000;
-const CHAT = `SELECT agent_name AS agent, is_primary_lead AS primaryLead, runner_kind AS runner, model_id AS model, effort,
-  external_thread_id AS thread FROM sessions WHERE id = ?`;
+const CHAT = 'SELECT agent_name AS agent, is_primary_lead AS primaryLead, runner_kind AS runner, model_id AS model, effort, external_thread_id AS thread FROM sessions WHERE id = ?';
 const TO_IDLE = "UPDATE sessions SET state = 'idle', updated_at = ? WHERE id = ? AND state = 'running'";
+const TO_NEEDS_USER = "UPDATE sessions SET state = 'needs_user', updated_at = ? WHERE id = ? AND state = 'running'";
+/** Open question or approval candidates for a chat (`payload_json IS NULL` is checked in `blobs/` outside the write lock). */
+const OPEN_QUESTIONS = `SELECT i.payload_json AS payload, b.hash AS hash FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id
+  WHERE i.session_id = ? AND i.item_key >= 'question:' AND i.item_key < 'question;'
+    AND (i.payload_json IS NULL OR coalesce(json_extract(i.payload_json, '$.state'), 'open') = 'open')`;
+const SYSTEM_TURN = "SELECT 1 AS yes FROM turns WHERE id = ? AND source = 'system'";
 const SET_ROUTE = 'UPDATE sessions SET runner_kind = ?, model_id = ?, effort = ?, updated_at = ? WHERE id = ? AND model_id IS NULL';
 const STILL_RUNNING = "SELECT 1 AS yes FROM turns WHERE id = ? AND state = 'running'";
 const BUSY = "SELECT 1 AS yes FROM turns WHERE session_id = ? AND (state = 'queued' OR state = 'running') LIMIT 1";
@@ -80,9 +77,11 @@ const isLead = (chat: ChatRoute): boolean => chat.primaryLead === 1 || chat.agen
 /** Whether `chat`'s runner may only look at the workspace: a Lead's always (it delegates), else as its agent is defined, unknown ones only looking. */
 const looksOnly = (chat: ChatRoute, agents?: () => Snapshots['agents']): boolean =>
   isLead(chat) || (agents?.()?.find(({ name }) => name.toLowerCase() === chat.agent.toLowerCase())?.readOnly ?? true);
-/** `prompt` as `chat` is sent it: a fresh Lead thread, given the host's `agents`, is first told Lead's role. */
-const framed = (chat: ChatRoute, prompt: string, agents?: () => Snapshots['agents']): string =>
-  (agents && chat.thread === null && isLead(chat) ? withLeadRole(prompt, chat.agent, agents()) : prompt);
+/** `prompt` as chat `sessionId` is sent it: a fresh Lead thread, given the host's `agents`, is first told Lead's role, assembled with the rules and packs when it can be. */
+function framed(sessionId: string, chat: ChatRoute, prompt: string, { agents, assemble }: ChatRunnerOptions): Promise<string> | string {
+  if (!agents || chat.thread !== null || !isLead(chat)) return prompt;
+  return assemble ? assemble({ sessionId, role: 'lead', instructions: leadRole(chat.agent, agents()), lanes: [], task: prompt }) : withLeadRole(prompt, chat.agent, agents());
+}
 
 /** The route `chat` runs on, exactly as the owner picked it, or why it cannot run. */
 function routeOf({ runner, model, effort }: ChatRoute): StepSlotConfig | string {
@@ -121,9 +120,7 @@ export class ChatRunner {
   resume(): void {
     if (this.resumed || this.closed) return;
     this.resumed = true;
-    for (const sessionId of this.queue.waiting()) {
-      this.sent(sessionId).catch((error: unknown) => console.error(`relay-engine: resuming chat ${sessionId}:`, error));
-    }
+    for (const sessionId of this.queue.waiting()) this.sent(sessionId).catch((error: unknown) => console.error(`relay-engine: resuming chat ${sessionId}:`, error));
   }
 
   /** The owner steered chat `sessionId` (queued ahead of the rest): given to the reply in flight when its runner offers steering, else that turn is cancelled and marked interrupted and the steer taken next. Settles once the queue is empty. */
@@ -136,22 +133,20 @@ export class ChatRunner {
   /** The owner wrote to chat `sessionId`: its queued turns are run in order. Settles once none is left. */
   sent(sessionId: string): Promise<void> {
     if (this.closed) return Promise.resolve();
-    let pump = this.pumps.get(sessionId);
-    if (!pump) {
-      pump = this.pump(sessionId);
-      this.pumps.set(sessionId, pump);
-    }
+    const pump = this.pumps.get(sessionId) ?? this.pump(sessionId);
+    this.pumps.set(sessionId, pump);
     return pump;
   }
 
+  /** Whether chat `sessionId` can take no turn now: it is taking its turns (or compacting), or the runner has closed, so a wake never reaches a draining engine's database. */
+  busy(sessionId: string): boolean { return this.closed || this.pumps.has(sessionId) || this.inFlight.has(sessionId) || this.held(sessionId) !== undefined; }
+
   /** Chat `sessionId` was stopped, closed or deleted (its turns already marked stopped): a runner still starting is ended at once; the turn in flight is cancelled and, once answered (or after STOP_GRACE_MS), its runner is ended. A message sent meanwhile waits, then starts it again. */
-  async stopped(sessionId: string): Promise<void> {
-    await holding(this.retiring, sessionId, this.halt(sessionId));
-  }
+  async stopped(sessionId: string): Promise<void> { await holding(this.retiring, sessionId, this.halt(sessionId)); }
 
   /** Compacts chat `sessionId`'s context on its route (`compactPrompt`). Answers once that turn is open (a message sent meanwhile waits); a busy chat is refused. */
   compact(sessionId: string, instructions?: string): Promise<Compacted> {
-    if (this.closed || this.pumps.has(sessionId) || this.held(sessionId) || this.options.conn.prepare(BUSY).get(sessionId)) {
+    if (this.busy(sessionId) || this.options.conn.prepare(BUSY).get(sessionId)) {
       return Promise.reject(new Error('Wait until this chat has finished replying and its queue is empty'));
     }
     return new Promise((resolve, reject) => {
@@ -167,27 +162,26 @@ export class ChatRunner {
     for (const starting of this.starting.values()) starting.abort();
     // A turn cut short by a graceful stop reads as one a restart cut short: interrupted, its partial reply kept.
     for (const [sessionId, { turnId }] of this.inFlight) this.queue.end(sessionId, turnId, { ...INTERRUPTED, reason: 'the engine stopped' });
-    await Promise.all([...this.live].map(([sessionId, { acp }]) => {
-      acp.cancel();
-      return this.retire(sessionId, acp);
-    }));
+    await Promise.all([...this.live].map(([sessionId, { acp }]) => { acp.cancel(); return this.retire(sessionId, acp); }));
     await Promise.allSettled(this.pumps.values());
   }
 
-  /** Gives chat `sessionId`'s waiting steers to its turn in flight: folded into its prompt while its runner starts; else to its runner when it takes them in; else that turn is ended as interrupted and cancelled, so the steers are taken next. */
+  /** Gives chat `sessionId`'s waiting steers to its turn in flight: folded into its prompt while its runner starts; else to its runner when it takes them in; else (or for a system wake turn, which never folds owner steers) that turn is ended as interrupted and cancelled, so the steers are taken next. */
   private async steerInto(sessionId: string): Promise<void> {
     const turn = this.inFlight.get(sessionId);
     const steers = turn ? this.queue.steers(sessionId) : null;
     if (!turn || !steers) return;
-    if (!turn.prompted) {
-      // A turn stopped (or failed) while starting sends nothing: its steers wait in the queue instead.
-      if (this.options.conn.prepare(STILL_RUNNING).get(turn.turnId)) this.queue.steered(sessionId, turn.turnId, steers.turnIds);
-      return;
-    }
-    const acp = this.live.get(sessionId)?.acp;
-    if (acp?.busy && (await acp.steer(steers.prompt))) {
-      this.queue.steered(sessionId, turn.turnId, steers.turnIds);
-      return;
+    if (!this.options.conn.prepare(SYSTEM_TURN).get(turn.turnId)) {
+      if (!turn.prompted) {
+        // A turn stopped (or failed) while starting sends nothing: its steers wait in the queue instead.
+        if (this.options.conn.prepare(STILL_RUNNING).get(turn.turnId)) this.queue.steered(sessionId, turn.turnId, steers.turnIds);
+        return;
+      }
+      const acp = this.live.get(sessionId)?.acp;
+      if (acp?.busy && (await acp.steer(steers.prompt))) {
+        this.queue.steered(sessionId, turn.turnId, steers.turnIds);
+        return;
+      }
     }
     if (this.inFlight.get(sessionId) === turn) await this.interrupt(sessionId, turn); // else it ended meanwhile
   }
@@ -225,14 +219,11 @@ export class ChatRunner {
         if (turnId === null) return;
         const done = this.run(sessionId, turnId);
         this.inFlight.set(sessionId, { turnId, done, prompted: false });
-        try {
-          await done;
-        } finally {
-          this.inFlight.delete(sessionId);
-        }
+        await done.finally(() => this.inFlight.delete(sessionId));
       }
     } finally {
       this.pumps.delete(sessionId);
+      if (!this.closed) this.options.onIdle?.(sessionId);
     }
   }
 
@@ -244,18 +235,16 @@ export class ChatRunner {
       const route = routeOf(this.withDefaultRoute(sessionId, chat));
       if (typeof route === 'string') throw new Error(route);
       const acp = await this.sessionFor(sessionId, chat, route);
-      // The owner's message answers what was asked; what their click approved runs now (a steer meanwhile is folded in), and Lead is told how it went first, in place of the clicks that ran it.
-      const { note, ran } = await settleQuestions(conn, this.options.blobs, sessionId, turnId, this.now, this.options.executeApproval);
-      // Stopped as it was taken or while its approval ran: nothing is sent; its runner is ended as the stop would have.
-      if (!conn.prepare(STILL_RUNNING).get(turnId)) {
-        if (this.closed || this.retiring.has(sessionId)) await this.retire(sessionId, acp);
-        return;
-      }
+      // The owner's message answers what was asked; what their click approved runs now (a steer meanwhile is folded in), and Lead is told how it went first, in place of the clicks that ran it. Relay's own turn (a wake) answers nothing: what they were asked stays open.
+      const { note, ran } = conn.prepare(SYSTEM_TURN).get(turnId) ? { note: '', ran: [] } : await settleQuestions(conn, this.options.blobs, sessionId, turnId, this.now, this.options.executeApproval);
+      if (!(await this.stillRunning(sessionId, turnId, acp))) return;
       // From here a steer is given to the runner, not folded into the prompt, which is read now with every steer folded so far.
       const flight = this.inFlight.get(sessionId);
       if (flight?.turnId === turnId) flight.prompted = true;
       const prompt = withHandOver(conn, this.readBlob, { sessionId, turnId, fresh: chat.thread === null, at: this.now() }, [note, this.queue.prompt(turnId, new Set(ran))].filter((part) => part !== '').join('\n\n'));
-      const end = await acp.prompt(framed(chat, prompt, this.options.agents), 'owner', turnId);
+      const sent = await framed(sessionId, chat, prompt, this.options);
+      if (!(await this.stillRunning(sessionId, turnId, acp))) return; // stopped or steered while its prompt was made
+      const end = await acp.prompt(sent, 'owner', turnId);
       if (end.state === 'failed') this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed');
     } catch (error) {
       this.fail(sessionId, turnId, reasonOf(error));
@@ -264,16 +253,31 @@ export class ChatRunner {
     }
   }
 
-  /** The turn is over: the chat is idle, and a Lead reply or question marks it unread and is told to the owner, worded after the commit. */
+  /** Whether turn `turnId` still runs; stopped as it was taken, while its approval ran or its prompt was made, nothing is sent and its runner is ended as the stop would have. */
+  private async stillRunning(sessionId: string, turnId: number, acp: AcpSession): Promise<boolean> {
+    if (this.options.conn.prepare(STILL_RUNNING).get(turnId)) return true;
+    if (this.closed || this.retiring.has(sessionId)) await this.retire(sessionId, acp);
+    return false;
+  }
+
+  /** The turn is over: the chat is idle (or waits on the owner), and a Lead reply or question marks it unread and is told to the owner, worded after the commit. */
   private idle(sessionId: string, turnId: number): void {
     const { conn } = this.options;
+    const nextState = conn.prepare(SYSTEM_TURN).get(turnId) && this.hasOpenQuestion(sessionId) ? TO_NEEDS_USER : TO_IDLE;
     const replied = conn.transaction(() => {
-      this.setState(TO_IDLE, sessionId, this.now());
+      this.setState(nextState, sessionId, this.now());
       return recordReply(conn, sessionId, turnId);
     });
     try {
       if (replied) this.notify(replyEvent(this.readBlob, replied));
     } catch (error) { console.error(`relay-engine: notifying of chat ${sessionId}:`, error); } // costs the notification, never the turn's end
+  }
+
+  /** Whether chat `sessionId` has an open question or approval card, reading `blobs/` only when no inline open card exists. */
+  private hasOpenQuestion(sessionId: string): boolean {
+    const rows = this.options.conn.prepare(OPEN_QUESTIONS).all(sessionId) as { payload: string | null; hash: string | null }[];
+    return rows.some((row) => row.payload !== null)
+      || rows.some((row) => row.hash !== null && (payloadOf(this.readBlob(row.hash)).state ?? 'open') === 'open');
   }
 
   /** Opens and runs chat `sessionId`'s compacting turn, telling `opened` how once it is open; a stop, close or delete meanwhile leaves none (a new runner would write a deleted chat back). */
@@ -303,10 +307,13 @@ export class ChatRunner {
     if (turnId === null) await this.retire(sessionId, acp);
     if (turnId === null) throw new Error(HALTED);
     opened({ mode, turnId });
-    const done = acp.prompt(mode === 'handoff' ? framed({ ...chat, thread: null }, prompt, this.options.agents) : prompt, 'compact', turnId).then(
-      (end) => (end.state === 'failed' ? this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed') : addCompacted(conn, sessionId, turnId, route, this.now())),
-      (error: unknown) => this.fail(sessionId, turnId, reasonOf(error)),
-    );
+    const send = async (): Promise<void> => {
+      const sent = mode === 'handoff' ? await framed(sessionId, { ...chat, thread: null }, prompt, this.options) : prompt;
+      if (halted() || !conn.prepare(STILL_RUNNING).get(turnId)) return; // stopped while its prompt was made: nothing is sent
+      const end = await acp.prompt(sent, 'compact', turnId);
+      if (end.state === 'failed') this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed'); else addCompacted(conn, sessionId, turnId, route, this.now());
+    };
+    const done = send().catch((error: unknown) => this.fail(sessionId, turnId, reasonOf(error)));
     this.inFlight.set(sessionId, { turnId, done, prompted: true });
     await done.finally(() => {
       this.inFlight.delete(sessionId);
@@ -327,10 +334,8 @@ export class ChatRunner {
     return { ...chat, runner: route.runner, model: route.model, effort };
   }
 
-  /**
-   * The chat's runner on `route`, started (carrying on its conversation) when it has none or one on another route or launch; a chat whose
-   * tool can no longer be started has its runner ended, and this fails. A stop or drain while it starts ends it, and this fails too.
-   */
+  /** The chat's runner on `route`, started (carrying on its conversation) when it has none or one on another route or launch; a chat whose tool can no longer
+   * be started has its runner ended, and this fails. A stop or drain while it starts ends it, and this fails too. */
   private async sessionFor(sessionId: string, chat: ChatRoute, route: StepSlotConfig): Promise<AcpSession> {
     const runner = runnerLaunch(route.runner, this.options.subscriptions());
     const live = this.live.get(sessionId);
@@ -354,9 +359,7 @@ export class ChatRunner {
       }, starting.signal);
       this.live.set(sessionId, { acp, route: key });
       // A runner that exits by itself is forgotten, so the next message starts it again.
-      void acp.exited.then(() => {
-        if (this.live.get(sessionId)?.acp === acp) this.live.delete(sessionId);
-      });
+      void acp.exited.then(() => { if (this.live.get(sessionId)?.acp === acp) this.live.delete(sessionId); });
       return acp;
     } finally {
       this.starting.delete(sessionId);
@@ -379,17 +382,14 @@ export class ChatRunner {
 
   /** Moves the chat's state by `sql` (taking the time, then the id), announcing it when it moved. */
   private setState(sql: string, sessionId: string, at: number): void {
-    const { conn } = this.options;
-    if (Number(conn.prepare(sql).run(at, sessionId).changes) > 0) conn.changed('sessions', sessionId);
+    if (Number(this.options.conn.prepare(sql).run(at, sessionId).changes) > 0) this.options.conn.changed('sessions', sessionId);
   }
 }
 
 /** Holds chat `sessionId` in `barriers` (its next turn waits) until `barrier` settles. */
 async function holding(barriers: Map<string, Promise<void>>, sessionId: string, barrier: Promise<void>): Promise<void> {
   barriers.set(sessionId, barrier);
-  await barrier.finally(() => {
-    if (barriers.get(sessionId) === barrier) barriers.delete(sessionId);
-  });
+  await barrier.finally(() => barriers.get(sessionId) === barrier && barriers.delete(sessionId));
 }
 
 /** Waits for `work`, but no longer than `ms`: true when it settled in time. */

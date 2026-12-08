@@ -1,7 +1,23 @@
-import type { SqlConnection } from '@relay-v3/storage';
-import { expect, test } from 'vitest';
-import { WakeScheduler } from '../index';
-import { dispatchProject } from './fixture';
+import { BlobStore, ItemPayloads, type SqlConnection } from '@relay-v3/storage';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, test } from 'vitest';
+import { ChatRunner, ToolServer, WakeScheduler } from '../index';
+import { promptAssembler } from '../knowledge/deliver';
+import { ChatQueue } from '../views/chat-queue';
+import { wakeDelivery } from '../views/chat-writes';
+import { rpc, testEngine } from '../views/fixture';
+import { dispatchProject, mockRunner } from './fixture';
+import { tempRepo, testWorktrees } from '../git/fixture';
+import { coordTools } from '../tools/coord-tools';
+import type { ToolCaller } from '../tools/server';
+import type { AcpSessionOptions } from './session';
+
+const made: { remove: () => Promise<void> }[] = [];
+afterEach(async () => {
+  for (const engine of made.splice(0)) await engine.remove();
+});
 
 /** A scheduler on the `lead` session whose deferred wakes run only when `settle` is awaited. */
 function harness(fail = false): { conn: SqlConnection; scheduler: WakeScheduler; prompts: string[]; state: { busy: boolean }; mail(body: string, bodyHash?: string): void; settle(): Promise<void> } {
@@ -52,20 +68,6 @@ test('mail to a busy Lead waits, then all of it is delivered in one turn once th
   expect(unread(conn)).toEqual({ n: 0 });
 });
 
-test('a chat the owner stopped is never woken by mail, until the owner writes to it again', async () => {
-  const { conn, scheduler, prompts, mail, settle } = harness();
-  scheduler.ownerStopped('lead');
-  mail('Slice A merged');
-  await settle();
-  expect(prompts).toEqual([]);
-  expect(unread(conn)).toEqual({ n: 1 });
-
-  scheduler.ownerSent('lead');
-  scheduler.notify('lead');
-  await settle();
-  expect(prompts).toHaveLength(1);
-});
-
 test('a failed wake is not retried at once, and after 3 in a row the session is parked with its mail kept unread', async () => {
   const { conn, prompts, mail, settle } = harness(true);
   mail('Slice A merged');
@@ -83,4 +85,314 @@ test('a failed wake is not retried at once, and after 3 in a row the session is 
   await settle();
   expect(prompts).toHaveLength(3);
   expect(unread(conn)).toEqual({ n: 4 });
+});
+
+/** Lets the in-memory pipes and deferred wakes run `rounds` times, or until `ready` holds (no timers). */
+async function settle(ready: () => boolean = () => false, rounds = 200): Promise<void> {
+  for (let round = 0; round < rounds && !ready(); round += 1) await new Promise(setImmediate);
+}
+
+/** A runner in memory whose every prompt is recorded; while `held`, a turn ends only once `release` is called. */
+function heldRunner(options: { steering?: boolean; holdInit?: boolean } = {}) {
+  const prompts: string[] = [];
+  const calls: string[] = [];
+  const state = { held: false, holdInit: options.holdInit ?? false, release: (): void => undefined, releaseInit: (): void => undefined };
+  const configOptions = [{ id: 'model', category: 'model' }];
+  const spawn: AcpSessionOptions['spawn'] = () => mockRunner(9, {
+    notification: (method) => {
+      calls.push(method);
+      if (method === 'session/cancel') state.release();
+    },
+    request: (method, params) => {
+      calls.push(method);
+      if (method === 'initialize') {
+        const init = { agentCapabilities: { loadSession: true, ...(options.steering ? { _meta: { steering: { supported: true } } } : {}) } };
+        return state.holdInit ? new Promise((resolve) => (state.releaseInit = () => resolve(init))) : Promise.resolve(init);
+      }
+      if (method === 'session/new') return Promise.resolve({ sessionId: 'thread-1', configOptions });
+      if (method === 'session/load') return Promise.resolve({ configOptions });
+      if (method === '_session/steering') return Promise.resolve({ outcome: 'injected' });
+      if (method !== 'session/prompt') return Promise.resolve({});
+      prompts.push((params as { prompt: { text: string }[] }).prompt[0]?.text ?? '');
+      const ended = { stopReason: 'end_turn' };
+      return state.held ? new Promise((resolve) => (state.release = () => resolve(ended))) : Promise.resolve(ended);
+    },
+  }).child;
+  return { prompts, calls, state, spawn };
+}
+
+/**
+ * The primary Lead chat as `main.ts` wires it: its runner tells the scheduler when it goes idle, the scheduler queues the
+ * notes as Relay's own message and runs it, and a fresh Lead thread's first prompt is assembled with the rules and packs.
+ */
+async function wiredLead(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus') {
+  let scheduler: WakeScheduler | null = null;
+  let chatQueue!: ChatQueue;
+  let chatRunner!: ChatRunner;
+  let blobStore!: BlobStore;
+  const dir = mkdtempSync(join(tmpdir(), 'relay-wakes-'));
+  const engine = testEngine({}, undefined, (conn, blobs) => {
+    blobStore = blobs;
+    chatQueue = new ChatQueue(conn, blobs, () => 42);
+    chatRunner = new ChatRunner({
+      conn, blobs, spawn, cwd: '/project', now: () => 42, subscriptions: () => null, agents: () => [],
+      tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+      assemble: promptAssembler(conn, { knowledgeDir: join(dir, 'knowledge'), globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.' }),
+      onIdle: (sessionId) => scheduler?.notify(sessionId),
+    });
+    scheduler = new WakeScheduler(conn, { busy: (sessionId) => chatRunner.busy(sessionId), deliver: wakeDelivery(conn, chatQueue, chatRunner) }, blobs);
+    return chatRunner;
+  }, undefined, dir);
+  made.push({ remove: async () => { await engine.remove(); rmSync(dir, { recursive: true, force: true }); } });
+  mkdirSync(join(dir, 'knowledge', 'house'), { recursive: true });
+  writeFileSync(join(dir, 'knowledge', 'house', 'pack.md'), '---\ntitle: House\neveryone: true\n---\nHouse notes.\n');
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  if (model) await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: model });
+  /** A worker's report kept for Lead, its wake queued, as `coord-tools` keeps mail and calls `onMail`. */
+  const report = (body: string): void => {
+    engine.conn.prepare("INSERT INTO agent_mail (recipient_session_id, kind, body, created_at) VALUES (?, 'report', ?, 1)").run(sessionId, body);
+    scheduler?.notify(sessionId);
+  };
+  const unread = (): unknown => engine.conn.prepare('SELECT count(*) AS n FROM agent_mail WHERE read_at IS NULL').get();
+  return { engine, blobs: blobStore, lead: sessionId, queue: chatQueue, runner: chatRunner, report, unread, notify: () => scheduler?.notify(sessionId) };
+}
+
+test('a worker\'s report wakes an idle Lead once, waits for a busy Lead\'s turn to end, and never wakes a chat the owner stopped until they write', async () => {
+  const live = heldRunner();
+  const { engine, lead, report, unread, notify } = await wiredLead(live.spawn);
+
+  // Idle: woken at once, by one turn, its fresh thread given the rules and packs, the notes kept as Relay's own message.
+  report('Task t1 "Build" completed.');
+  await settle(() => live.prompts.length === 1);
+  await settle();
+  expect(live.prompts).toHaveLength(1);
+  expect(live.prompts[0]).toMatch(/# Rules for every project\n\n- Be plain\.[\s\S]*- v3 only\.[\s\S]*House notes\.[\s\S]*1 new message[\s\S]*Task t1 "Build" completed\./);
+  expect(engine.conn.prepare('SELECT pack_name AS pack FROM knowledge_deliveries WHERE session_id = ?').all(lead)).toEqual([{ pack: 'house' }]);
+  // Relay's own message and turn: never one Retry or Edit may replace.
+  expect(engine.conn.prepare(`SELECT json_extract(i.payload_json, '$.source') AS said, t.source AS turn FROM items AS i JOIN turns AS t ON t.id = i.turn_id
+    WHERE i.kind = 'user_message'`).all()).toEqual([{ said: 'system', turn: 'system' }]);
+  expect(unread()).toEqual({ n: 0 });
+
+  // Busy: the report waits for the owner's turn to end, then wakes Lead.
+  live.state.held = true;
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Plan the views' });
+  await settle(() => live.prompts.length === 2);
+  report('Task t2 "Test" failed.');
+  await settle();
+  expect(live.prompts).toHaveLength(2);
+  live.state.held = false;
+  live.state.release();
+  await settle(() => live.prompts.length === 3);
+  expect(live.prompts[2]).toContain('Task t2 "Test" failed.');
+
+  // Stopped by the owner: the report stays unread until they write; their turn runs first, then the wake.
+  await rpc(engine, 'chat.end', { how: 'stop', sessionId: lead });
+  report('Task t3 "Ship" completed.');
+  await settle();
+  expect([live.prompts.length, unread()]).toEqual([3, { n: 1 }]);
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Carry on' });
+  await settle(() => live.prompts.length === 5);
+  expect(live.prompts.slice(3)).toEqual(['Carry on', expect.stringContaining('Task t3 "Ship" completed.')]);
+  expect(unread()).toEqual({ n: 0 });
+
+  // Drained: a wake queued now never reaches the closed database.
+  await engine.session.drain();
+  notify();
+  await settle();
+  expect(live.prompts).toHaveLength(5);
+});
+
+test('a worker\'s report wakes Lead without skipping the owner\'s open question or approval card, and the chat still waits on them', async () => {
+  const live = heldRunner();
+  const { engine, blobs, lead, report, unread } = await wiredLead(live.spawn);
+  const card = (key: string, payload: object): number => Number((engine.conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (?, ?, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?), 'question', ?, 1, 1) RETURNING id`).get(lead, key, lead, JSON.stringify(payload)) as { id: number }).id);
+  card('question:a', { title: 'Which views first?', state: 'open' });
+  card('question:b', { title: 'Remove slice 4?', state: 'open', approval: { tool: 'slice_remove', args: { sliceId: 's4' }, approveLabel: 'Remove' } });
+  engine.conn.prepare("UPDATE sessions SET state = 'needs_user' WHERE id = ?").run(lead);
+
+  report('Task t1 "Build" completed.');
+  await settle(() => live.prompts.length === 1);
+  await settle();
+  expect(live.prompts[0]).toContain('Task t1 "Build" completed.');
+  expect(unread()).toEqual({ n: 0 });
+  expect(engine.conn.prepare("SELECT json_extract(payload_json, '$.state') AS state FROM items WHERE kind = 'question' ORDER BY item_key").all())
+    .toEqual([{ state: 'open' }, { state: 'open' }]);
+  expect(engine.conn.prepare('SELECT state FROM sessions WHERE id = ?').get(lead)).toEqual({ state: 'needs_user' });
+
+  // A >4 KB approval card stored in `blobs/` (`payload_json = NULL`) also keeps the chat in `needs_user`, then returns to `idle` once settled.
+  engine.conn.prepare("UPDATE items SET payload_json = json_set(payload_json, '$.state', 'answered') WHERE session_id = ? AND kind = 'question'").run(lead);
+  const blobId = card('question:c', { title: 'Run long command?', state: 'open' });
+  const payloads = new ItemPayloads(engine.conn, blobs, () => 42);
+  const largeCard = { title: 'Run long command?', state: 'open', approval: { tool: 'command_run', args: { command: `echo ${'x'.repeat(5000)}` }, approveLabel: 'Run' } };
+  payloads.write(blobId, JSON.stringify(largeCard));
+  expect(engine.conn.prepare('SELECT payload_json FROM items WHERE id = ?').get(blobId)).toEqual({ payload_json: null });
+  engine.conn.prepare("UPDATE sessions SET state = 'needs_user' WHERE id = ?").run(lead);
+
+  report('Task t2 "Verify" completed.');
+  await settle(() => live.prompts.length === 2);
+  await settle();
+  expect(engine.conn.prepare('SELECT state FROM sessions WHERE id = ?').get(lead)).toEqual({ state: 'needs_user' });
+
+  payloads.write(blobId, JSON.stringify({ ...largeCard, state: 'answered', answer: 'Run' }));
+  report('Task t3 "Clean" completed.');
+  await settle(() => live.prompts.length === 3);
+  await settle();
+  expect(engine.conn.prepare('SELECT state FROM sessions WHERE id = ?').get(lead)).toEqual({ state: 'idle' });
+});
+
+test('a wired wake whose turn fails keeps its mail unread and is counted toward parking the chat', async () => {
+  const live = heldRunner();
+  const { engine, lead, report, unread } = await wiredLead(live.spawn, null); // no model: its turn cannot run
+
+  report('Task t1 "Build" completed.');
+  await settle(() => engine.conn.prepare("SELECT 1 FROM turns WHERE state = 'failed'").get() !== undefined);
+  await settle();
+  expect(live.prompts).toEqual([]);
+  expect(unread()).toEqual({ n: 1 });
+  expect(engine.conn.prepare('SELECT wake_failures AS failures FROM sessions WHERE id = ?').get(lead)).toEqual({ failures: 1 });
+});
+
+test('a started worker is given its role, the rules and its role\'s packs, each recorded against its session, and its report wakes Lead', async () => {
+  const conn = dispatchProject();
+  conn.prepare("UPDATE sessions SET model_id = 'opus' WHERE id = 'lead'").run();
+  const { root, repo, cleanup } = tempRepo();
+  made.push({ remove: async () => cleanup() });
+  const knowledgeDir = join(root, 'knowledge');
+  mkdirSync(join(knowledgeDir, 'builds'), { recursive: true });
+  writeFileSync(join(knowledgeDir, 'builds', 'pack.md'), '---\ntitle: Builds\nroles: [build]\n---\nBuild notes.\n');
+  const woken: string[] = [];
+  const scheduler = new WakeScheduler(conn, { busy: () => false, deliver: async (_session, prompt) => void woken.push(prompt) }, { read: () => '' });
+  const worker = heldRunner();
+  const coder = { name: 'Coder', role: 'Build', readOnly: false, instructions: 'You write code.', tools: [], knowledgePacks: [] };
+  const coord = coordTools({
+    conn, blobs: new BlobStore(join(root, 'blobs')), repoDir: repo, worktrees: testWorktrees(conn, root, repo), spawn: worker.spawn,
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    snapshots: () => ({ workflows: null, config: null, quota: null, agents: [coder] }), onMail: (sessionId) => scheduler.notify(sessionId), now: () => 50,
+    assemble: promptAssembler(conn, { knowledgeDir, globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.' }),
+  });
+  made.push({ remove: () => coord.drain() });
+  const lead: ToolCaller = { role: 'lead', readOnly: false, sessionId: 'lead', dispatchId: null };
+  type Ids = Record<'runId' | 'taskId' | 'sessionId', string>;
+  const call = (name: string, args: Record<string, unknown>): Promise<Ids> => Promise.resolve(coord.handlers[name]?.(args, lead)) as Promise<Ids>;
+
+  const { runId } = await call('run_create', { objective: 'Ship the parser' });
+  const { taskId } = await call('task_create', { runId, title: 'Parse', spec: 'Write the parser' });
+  const { sessionId } = await call('worker_start', { taskId, agent: 'Coder', worktree: 'current' });
+  await settle(() => woken.length === 1);
+
+  expect(worker.prompts).toHaveLength(1);
+  expect(worker.prompts[0]).toMatch(/You write code\.[\s\S]*- Be plain\.[\s\S]*- v3 only\.[\s\S]*Build notes\.[\s\S]*# Parse\n\nWrite the parser/);
+  expect(conn.prepare('SELECT pack_name AS pack FROM knowledge_deliveries WHERE session_id = ?').all(sessionId)).toEqual([{ pack: 'builds' }]);
+  expect(woken[0]).toContain(`Task ${taskId} "Parse" completed`);
+});
+
+test('a queued system wake never folds with an owner turn, stays out of the owner queue, and leaves Retry and question settlement working', async () => {
+  const live = heldRunner();
+  const { engine, lead, queue } = await wiredLead(live.spawn);
+
+  // Hold an initial turn so a system wake and an owner answer sit in the queue together.
+  live.state.held = true;
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Start' });
+  await settle(() => live.prompts.length === 1);
+  engine.conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (?, 'question:ship', (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?), 'question', ?, 1, 1)`)
+    .run(lead, lead, JSON.stringify({ title: 'Ship now?', state: 'open' }));
+
+  const stored = queue.store({ text: 'Worker finished.' }, false, 'system');
+  const { turnId: systemTurnId } = engine.conn.transaction(() => queue.append(lead, stored, false, 'system'));
+  await rpc(engine, 'chat.send', { kind: 'answer', sessionId: lead, answers: { 'Ship now?': 'Yes' } });
+
+  // Owner queue hides the system wake turn and refuses edit/remove/steerNow on it.
+  const listed = await rpc(engine, 'chat.queue', { op: 'list', sessionId: lead });
+  expect(listed.queued).toHaveLength(1);
+  expect(listed.queued[0]?.text).toContain('Ship now?');
+  const ownerTurnId = listed.queued[0]!.turnId;
+  expect(() => queue.edit(lead, systemTurnId, { text: 'edited' })).toThrow('already been sent');
+  expect(() => queue.remove(lead, systemTurnId)).toThrow('already been sent');
+  expect(() => queue.steerNow(lead, systemTurnId)).toThrow('already been sent');
+
+  // Releasing runs the system wake and owner answer as two separate turns; the owner turn still settles the question and can be retried.
+  live.state.held = false;
+  live.state.release();
+  await settle(() => live.prompts.length === 3);
+  await settle();
+  expect(live.prompts[1]).toBe('Worker finished.');
+  expect(live.prompts[2]).toContain('Ship now?\nAnswer: Yes');
+  expect(engine.conn.prepare("SELECT json_extract(payload_json, '$.state') AS state, json_extract(payload_json, '$.answer') AS answer FROM items WHERE item_key = 'question:ship'").get())
+    .toEqual({ state: 'answered', answer: 'Yes' });
+  const retried = await rpc(engine, 'chat.retry', { sessionId: lead, turnId: ownerTurnId });
+  expect(retried.turnId).toBeGreaterThan(ownerTurnId);
+  await settle(() => live.prompts.length === 4);
+});
+
+test('untaken wake turns are removed when delivery stops, and leftover queued system turns are purged on recover', async () => {
+  const live = heldRunner();
+  const { engine, lead, queue, runner } = await wiredLead(live.spawn);
+
+  // Chat stopped before wake turn is taken: wakeDelivery drops the untaken system turn and rejects.
+  await rpc(engine, 'chat.end', { how: 'stop', sessionId: lead });
+  await expect(wakeDelivery(engine.conn, queue, runner)(lead, 'Late report')).rejects.toThrow(/ended queued/);
+  expect(engine.conn.prepare("SELECT count(*) AS n FROM turns WHERE session_id = ? AND source = 'system'").get(lead)).toEqual({ n: 0 });
+
+  // Leftover queued system turns are purged on recover(), while queued owner turns survive.
+  const sysStored = queue.store({ text: 'Orphan wake' }, false, 'system');
+  const ownerStored = queue.store({ text: 'Owner waiting' });
+  engine.conn.transaction(() => {
+    queue.append(lead, sysStored, false, 'system');
+    queue.append(lead, ownerStored, false, 'owner');
+  });
+  queue.recover();
+  expect(engine.conn.prepare("SELECT source, state FROM turns WHERE session_id = ? AND state = 'queued'").all(lead))
+    .toEqual([{ source: 'owner', state: 'queued' }]);
+});
+
+test('an owner steer never folds into a starting or streaming system wake turn, interrupting the wake so the steer runs cleanly as its own turn', async () => {
+  const live = heldRunner({ steering: true, holdInit: true });
+  const { engine, lead, queue, runner } = await wiredLead(live.spawn);
+
+  // Starting (`!turn.prompted`): steering interrupts the wake before its prompt is sent, so the owner steer runs as its own turn and settles open questions.
+  engine.conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (?, 'question:confirm', 1, 'question', ?, 1, 1)`).run(lead, JSON.stringify({ title: 'Proceed?', state: 'open' }));
+  engine.conn.prepare("UPDATE sessions SET state = 'needs_user' WHERE id = ?").run(lead);
+  const wake1 = engine.conn.transaction(() => queue.append(lead, queue.store({ text: 'First wake.' }, false, 'system'), false, 'system')).turnId;
+  const wake1Run = runner.sent(lead);
+  await settle(() => live.calls.includes('initialize'));
+
+  const steer1 = rpc(engine, 'chat.send', { kind: 'steer', sessionId: lead, text: 'Stop and do X instead' });
+  await settle(() => (engine.conn.prepare('SELECT state FROM turns WHERE id = ?').get(wake1) as { state: string }).state === 'stopped');
+  live.state.holdInit = false;
+  live.state.releaseInit();
+  await Promise.all([wake1Run, steer1]);
+  await settle(() => live.prompts.length === 1);
+  await settle();
+
+  expect(live.prompts).toHaveLength(1);
+  expect(live.prompts[0]).toContain('Stop and do X instead');
+  expect(live.prompts[0]).not.toContain('First wake.');
+  expect(live.calls).not.toContain('_session/steering');
+  expect(engine.conn.prepare("SELECT json_extract(payload_json, '$.state') AS state FROM items WHERE item_key = 'question:confirm'").get()).toEqual({ state: 'skipped' });
+  expect(engine.conn.prepare('SELECT state FROM sessions WHERE id = ?').get(lead)).toEqual({ state: 'idle' });
+
+  // Streaming on a steerable runner (`turn.prompted === true`): steering still cancels the wake instead of calling `_session/steering`.
+  live.state.held = true;
+  const wake2 = engine.conn.transaction(() => queue.append(lead, queue.store({ text: 'Second wake.' }, false, 'system'), false, 'system')).turnId;
+  const wake2Run = runner.sent(lead);
+  await settle(() => live.prompts.length === 2);
+
+  const steer2 = rpc(engine, 'chat.send', { kind: 'steer', sessionId: lead, text: 'Handle this now' });
+  await settle(() => live.prompts.length === 3);
+  live.state.held = false;
+  live.state.release();
+  await Promise.all([wake2Run, steer2]);
+  await settle();
+
+  expect(live.calls).not.toContain('_session/steering');
+  expect(live.calls).toContain('session/cancel');
+  expect(live.prompts.slice(1)).toEqual(['Second wake.', 'Handle this now']);
+  expect(engine.conn.prepare('SELECT id, source, state, stop_reason AS reason FROM turns WHERE id IN (?, ?) ORDER BY id').all(wake1, wake2))
+    .toEqual([
+      { id: wake1, source: 'system', state: 'stopped', reason: 'steered' },
+      { id: wake2, source: 'system', state: 'stopped', reason: 'steered' },
+    ]);
 });

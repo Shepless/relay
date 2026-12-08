@@ -11,6 +11,7 @@ import type { AcpSessionOptions } from '../acp/session';
 import type { RoadmapChange } from '../acp/stream';
 import type { Worktrees } from '../git/worktrees';
 import { KnowledgeProposals } from '../knowledge/proposals';
+import type { PromptAssembler } from '../knowledge/deliver';
 import { ChatReads, searchChat } from '../views/chat-reads';
 import { planSource } from '../views/plan';
 import { knowledgeHandlers, projectHandlers, type KnowledgePlaces } from '../views/project-handlers';
@@ -134,11 +135,10 @@ function questionsOf(args: Args): Update[] {
   return questions;
 }
 
-/** `prompt` as a fresh Lead thread's first: Lead's framing, then agent `agentName`'s own instructions as the host last pushed them (if any). */
-export function withLeadRole(prompt: string, agentName: string, agents: Snapshots['agents']): string {
-  const own = agents?.find((agent) => agent.name.toLowerCase() === agentName.toLowerCase())?.instructions.trim();
-  return [LEAD_FRAMING, ...(own ? [own] : []), prompt].join('\n\n');
-}
+/** Lead's role for a fresh thread (`withLeadRole` puts it before the first prompt): its framing, then agent `agentName`'s own instructions as the host last pushed them (if any). */
+export const leadRole = (agentName: string, agents: Snapshots['agents']): string =>
+  [LEAD_FRAMING, agents?.find((agent) => agent.name.toLowerCase() === agentName.toLowerCase())?.instructions.trim()].filter(Boolean).join('\n\n');
+export const withLeadRole = (prompt: string, agentName: string, agents: Snapshots['agents']): string => `${leadRole(agentName, agents)}\n\n${prompt}`;
 
 function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
   const { conn, knowledge } = places;
@@ -189,8 +189,7 @@ function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
       return { shown };
     },
     ...roadmapTools(conn, places.blobs, now, (caller, change) => void places.post(caller.sessionId, change)),
-    write_report: (args, caller) => keep('report', args, caller),
-    save_design: (args, caller) => keep('design', args, caller),
+    write_report: (args, caller) => keep('report', args, caller), save_design: (args, caller) => keep('design', args, caller),
     chat_history: (args, caller) => {
       const query = optionalText(args, 'query');
       const limit = args.limit as number | undefined;
@@ -366,6 +365,8 @@ interface LeadAssemblyPlaces extends LeadToolPlaces {
   readonly tools: AcpSessionOptions['tools'];
   /** Told once mail for a session is kept. */
   readonly onMail: (sessionId: string) => void;
+  /** Makes each worker's prompt from the rules and packs (`promptAssembler`). */
+  readonly assemble?: PromptAssembler;
 }
 
 /** Every Lead tool, the drain that ends the workers they started, and the run of approved cards. */
@@ -383,7 +384,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
   const repoDir = knowledge.repoDir;
   const procedures = Object.fromEntries(PROCEDURES.map((name) => [name, (input: never) => places.procedures.answer(name, input)])) as Procedures;
   const approvals = { conn, blobs, bridge, projectId, repoDir, knowledgeDir: knowledge.dir, pipeline: procedures, post: places.post, snapshots, now };
-  const coord = coordTools({ conn, blobs, repoDir, worktrees, spawn: places.spawn, tools: places.tools, snapshots, onMail: places.onMail, now });
+  const coord = coordTools({ conn, blobs, repoDir, worktrees, spawn: places.spawn, tools: places.tools, snapshots, onMail: places.onMail, ...(places.assemble ? { assemble: places.assemble } : {}), now });
   return {
     handlers: {
       ...leadTools(places),

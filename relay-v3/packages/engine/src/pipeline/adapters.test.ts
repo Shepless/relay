@@ -1,0 +1,87 @@
+import type { StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
+import { BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, test } from 'vitest';
+import { DISPATCH, dispatchProject, mockRunner } from '../acp/fixture';
+import type { Worktrees } from '../git/worktrees';
+import { promptAssembler } from '../knowledge/deliver';
+import { subscription } from '../routing/fixture';
+import { ToolServer } from '../tools/server';
+import { liveAdapters, routeOf } from './adapters';
+import { workflow } from './fixture';
+
+const cleanups: (() => void)[] = [];
+afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
+
+const [OPUS, GEMINI] = [{ runner: 'claude', model: 'opus' }, { runner: 'claude', model: 'gemini' }] as const;
+const catalog = [OPUS, GEMINI].map((slot) => ({ ...slot, available: true }));
+const review: WorkflowStep = { ...(workflow('feature').steps.find((step) => step.step_name === 'review') as WorkflowStep), models: [OPUS, GEMINI] };
+
+/** Slice `s1`'s run `r1` on the `feature` workflow, looking only at the repository, its review dispatch `d1` running. */
+function reviewRun(): SqlConnection {
+  const conn = dispatchProject('review');
+  conn.db.exec(`UPDATE runs SET workflow_slug = 'feature', workflow_kind = 'delivery';
+    UPDATE slices SET spec_markdown = 'Build the thing.', lanes_json = '["relay-v3/packages/engine/src/**"]';`);
+  return conn;
+}
+
+/** A finished, successful dispatch of run `r1` on `route`, ended at `at`. */
+const built = (conn: SqlConnection, id: string, stepType: string, route: StepSlotConfig, at: number): void => {
+  conn.prepare(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, outcome, runner_kind, model_id, created_at, updated_at, ended_at)
+    VALUES (?, 'r1', ?, ?, 'ended', 'succeeded', ?, ?, 1, ?, ?)`).run(id, stepType, stepType, route.runner, route.model, at, at);
+};
+
+test('a review is routed away from the family of the run\'s latest build, a repair included', () => {
+  const conn = reviewRun();
+  const availability = { catalog, subscriptions: [subscription('claude', 0)], now: 1 };
+  built(conn, 'b1', 'agent', GEMINI, 10);
+  expect(routeOf(conn, 'r1', 'feature', review, [], availability)).toMatchObject({ kind: 'dispatch', route: OPUS });
+
+  // The repair on Opus is now the work under review: Gemini, not Opus, reviews it.
+  built(conn, 'p1', 'repair', OPUS, 20);
+  expect(routeOf(conn, 'r1', 'feature', review, [], availability)).toMatchObject({ kind: 'dispatch', route: GEMINI });
+});
+
+test('a review step is prompted with the rules and the packs for the slice\'s lanes, recorded against its session, and one that gives no verdict keeps the reviewer\'s last words', async () => {
+  const conn = reviewRun();
+  const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-'));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'knowledge', 'engine'), { recursive: true });
+  writeFileSync(join(dir, 'knowledge', 'engine', 'pack.md'), '---\ntitle: Engine\npaths: [relay-v3/packages/engine/src/**]\n---\nEngine notes.\n');
+  const prompts: string[] = [];
+  const adapters = liveAdapters({
+    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, recipe: () => Promise.resolve({ kind: 'none' }),
+    worktrees: { project: { repoDir: dir } } as unknown as Worktrees,
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
+    assemble: promptAssembler(conn, { knowledgeDir: join(dir, 'knowledge'), globalRules: async () => '- Be plain.', projectRules: async () => '- v3 only.' }),
+    spawn: () => {
+      const runner = mockRunner(7, {
+        notification: () => undefined,
+        request: (method, params) => {
+          if (method === 'session/new') return Promise.resolve({ sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] });
+          if (method !== 'session/prompt') return Promise.resolve({});
+          prompts.push((params as { prompt: { text: string }[] }).prompt[0]?.text ?? '');
+          // The reviewer says what it found, then ends its turn without calling `verdict`.
+          runner.peer.notify('session/update', { sessionId: 't1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Two problems found.' } } });
+          return Promise.resolve({ stopReason: 'end_turn' });
+        },
+      });
+      return runner.child;
+    },
+  });
+
+  const result = await adapters.steps.review.run({
+    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: review, attempt: 1, triedRoutes: [], mergeQueueSeq: null,
+    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined,
+  });
+
+  expect(result).toMatchObject({ outcome: 'failed', summary: 'The reviewer gave no verdict. Its last words: Two problems found.' });
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toMatch(/- Be plain\.[\s\S]*- v3 only\.[\s\S]*Engine notes\.[\s\S]*# Slice: Slice s1\n\nBuild the thing\.[\s\S]*relay `verdict` tool/);
+  // The pack given is recorded against the step's own session.
+  expect(conn.prepare('SELECT s.agent_name AS agent, k.pack_name AS pack FROM knowledge_deliveries AS k JOIN sessions AS s ON s.id = k.session_id').all())
+    .toEqual([{ agent: 'reviewer', pack: 'engine' }]);
+});

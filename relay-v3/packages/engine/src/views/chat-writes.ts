@@ -26,7 +26,7 @@ const FIRST_RUNNER = RUNNERS[0];
 
 const INSERT_SESSION = `INSERT INTO sessions (id, agent_name, runner_kind, model_id, effort, title, state, created_at, updated_at)
   VALUES (?, ?, ?, ?, ?, ?, 'idle', ?, ?)`;
-/** The owner wrote to the chat: it may be woken again, and a parked one is unparked (as `WakeScheduler.ownerSent`). */
+/** The owner wrote to the chat: it may be woken again, and a parked one is unparked. */
 const OWNER_SENT = 'UPDATE sessions SET stopped_by_owner = 0, wake_failures = 0, updated_at = ? WHERE id = ?';
 
 /** The options a chat runs on, by the column each is kept in. */
@@ -98,6 +98,34 @@ export function replyEvent(readBlob: ReadBlob, reply: Reply): NotifyEvent {
   return {
     event: reply.question ? 'questions' : 'leadReplied', eventId: `${reply.sessionId}:${reply.upTo}`,
     sessionId: reply.sessionId as SessionId, title: reply.title, body: said.trim().slice(0, BODY_CHARS),
+  };
+}
+
+/** How the turn that took message `?` ended (it may have been folded into another queued turn as it was taken). */
+const WAKE_ENDED = 'SELECT t.id, t.state FROM items AS i JOIN turns AS t ON t.id = i.turn_id WHERE i.id = ?';
+/** A wake's turn nothing took (the chat was stopped or the engine drained first): it goes, its message with it, so it never runs after its mail is woken again. */
+const DROP_UNTAKEN = "DELETE FROM turns WHERE id = ? AND state = 'queued'";
+
+/**
+ * A wake's delivery (`WakeTarget.deliver`): `prompt` is queued in chat `sessionId` as Relay's own message, its queue is
+ * run by `runner` (`ChatRunner.sent`), and it rejects unless the turn that took the message ended done, so a wake that
+ * failed, was stopped or was cut short keeps its mail unread and is counted; one never taken is removed, not left to run later.
+ */
+export function wakeDelivery(conn: Conn, queue: ChatQueue, runner: { sent(sessionId: string): Promise<void> }) {
+  return async (sessionId: string, prompt: string): Promise<void> => {
+    const stored = queue.store({ text: prompt }, false, 'system');
+    const { itemId } = conn.transaction(() => queue.append(sessionId, stored, false, 'system'));
+    await runner.sent(sessionId);
+    const ended = conn.prepare(WAKE_ENDED).get(itemId) as { id: number; state: string } | undefined;
+    if (ended?.state === 'queued') {
+      conn.transaction(() => {
+        conn.prepare(DROP_UNTAKEN).run(ended.id);
+        conn.changed('turns', ended.id);
+        conn.changed('items', itemId);
+        conn.changed('sessions', sessionId);
+      });
+    }
+    if (ended?.state !== 'done') throw new Error(`The wake's turn ended ${ended?.state ?? 'removed'}`);
   };
 }
 

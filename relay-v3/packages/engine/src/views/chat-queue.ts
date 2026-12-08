@@ -33,17 +33,20 @@ export const INTERRUPTED = { state: 'stopped', noticeKind: 'interrupted', text: 
 interface Row {
   readonly turnId: number;
   readonly itemId: number | null;
+  readonly source: string;
   readonly steer: number;
   readonly at: number;
   readonly payload: string | null;
   readonly hash: string | null;
 }
 
-const ROW = `SELECT t.id AS turnId, i.id AS itemId, t.source = 'steer' AS steer, t.created_at AS at, i.payload_json AS payload, b.hash AS hash
+const ROW = `SELECT t.id AS turnId, i.id AS itemId, t.source, t.source = 'steer' AS steer, t.created_at AS at, i.payload_json AS payload, b.hash AS hash
   FROM turns AS t LEFT JOIN items AS i ON i.turn_id = t.id AND i.kind = 'user_message' LEFT JOIN item_blobs AS b ON b.item_id = i.id`;
 /** A chat's queue in the order it is taken: steers first, then the rest, each oldest first. */
 const QUEUE = `${ROW} WHERE t.session_id = ? AND t.state = 'queued' ORDER BY t.source = 'steer' DESC, t.ordinal`;
-const QUEUED_ONE = `${ROW} WHERE t.id = ? AND t.session_id = ? AND t.state = 'queued'`;
+/** The owner's editable queue: excludes Relay's own system wake turns. */
+const OWNER_QUEUE = `${ROW} WHERE t.session_id = ? AND t.state = 'queued' AND t.source <> 'system' ORDER BY t.source = 'steer' DESC, t.ordinal`;
+const QUEUED_ONE = `${ROW} WHERE t.id = ? AND t.session_id = ? AND t.state = 'queued' AND t.source <> 'system'`;
 /** The owner's messages in turn `?`, in the order they read. */
 const TURN_MESSAGES = `${ROW} WHERE t.id = ? ORDER BY i.ordinal`;
 /** A chat the owner stopped: its queue waits until they write to it again. */
@@ -80,6 +83,7 @@ const OPEN_CHAT = 'ended_at IS NULL AND parent_session_id IS NULL AND dispatch_i
 /** The turns a chat was running when the engine last stopped: through the chats left `running`, never every turn. */
 const ORPHANS = `SELECT t.id AS turnId, t.session_id AS sessionId FROM sessions AS s JOIN turns AS t ON t.session_id = s.id
   WHERE s.state = 'running' AND s.ended_at IS NULL AND s.parent_session_id IS NULL AND s.dispatch_id IS NULL AND t.state = 'running'`;
+const DROP_QUEUED_SYSTEM = "DELETE FROM turns WHERE state = 'queued' AND source = 'system' RETURNING id, session_id AS sessionId";
 const UNSTICK = `UPDATE sessions SET state = 'idle', updated_at = ? WHERE state = 'running' AND ${OPEN_CHAT} RETURNING id`;
 const WAITING = `SELECT id FROM sessions AS s WHERE ${OPEN_CHAT} AND s.stopped_by_owner = 0
   AND EXISTS (SELECT 1 FROM turns AS t WHERE t.session_id = s.id AND t.state = 'queued')`;
@@ -163,9 +167,9 @@ function describeMedia(summary: Readonly<Record<string, unknown>>, dir: string):
   ];
 }
 
-/** Chat `sessionId`'s queue in the order it is taken. */
+/** Chat `sessionId`'s editable queue in the order it is taken (excluding system wake turns). */
 export function queuedMessages(conn: Pick<SqlConnection, 'prepare'>, blobs: ReadBlob, sessionId: string): QueuedMessage[] {
-  const rows = conn.prepare(QUEUE).all(sessionId) as unknown as Row[];
+  const rows = conn.prepare(OWNER_QUEUE).all(sessionId) as unknown as Row[];
   return rows.map((row) => ({ turnId: row.turnId, ...messageOf(raw(blobs, row)), at: row.at, steer: row.steer === 1 }));
 }
 
@@ -185,27 +189,28 @@ export class ChatQueue {
   }
 
   /**
-   * The payload of `message`, put in `blobs/` when too large to keep inline. Called before the transaction that keeps
+   * The payload of `message`, said by `source` (the owner, or Relay itself), put in `blobs/` when too large to keep inline. Called before the transaction that keeps
    * it, as `ItemPayloads.write` does, so the write lock is not held across the file write; a blob whose transaction
    * fails stays unreferenced until the orphan sweep removes it.
    */
-  store(message: Readonly<Record<string, unknown>>, steered = false): Stored {
-    const payload = JSON.stringify({ ...message, source: 'owner', ...(steered ? { steered: true } : {}) });
+  store(message: Readonly<Record<string, unknown>>, steered = false, source: 'owner' | 'system' = 'owner'): Stored {
+    const payload = JSON.stringify({ ...message, source, ...(steered ? { steered: true } : {}) });
     const { limitBytes } = this.conn.prepare(INLINE_LIMIT).get() as { limitBytes: number };
     return { payload, blob: Buffer.byteLength(payload, 'utf8') > limitBytes ? this.blobs.put(payload) : null };
   }
 
   /** Queues a stored message as a turn with its item, inside the caller's transaction. */
-  append(sessionId: string, { payload, blob }: Stored, steer: boolean): void {
+  append(sessionId: string, { payload, blob }: Stored, steer: boolean, source: 'owner' | 'system' = 'owner'): { turnId: number; itemId: number } {
     const now = this.now();
     const next = this.conn.prepare(NEXT_ORDINALS).get(sessionId) as { turn: number; item: number };
-    const turnId = Number((this.conn.prepare(INSERT_TURN).get(sessionId, next.turn, steer ? 'steer' : 'owner', now) as { id: number }).id);
-    const item = this.conn.prepare(INSERT_ITEM).get(sessionId, turnId, randomUUID(), next.item, blob ? null : payload, now, now) as { id: number };
-    if (blob) this.conn.prepare(INSERT_BLOB).run(item.id, blob.hash, blob.sizeBytes);
+    const turnId = Number((this.conn.prepare(INSERT_TURN).get(sessionId, next.turn, steer ? 'steer' : source, now) as { id: number }).id);
+    const itemId = Number((this.conn.prepare(INSERT_ITEM).get(sessionId, turnId, randomUUID(), next.item, blob ? null : payload, now, now) as { id: number }).id);
+    if (blob) this.conn.prepare(INSERT_BLOB).run(itemId, blob.hash, blob.sizeBytes);
     // Searchable however it is kept: the payload is still in memory, so a blob-held one is not read back.
-    upsertItemSearch(this.conn, { id: Number(item.id), sessionId, kind: 'user_message', hidden: 0 }, payload);
+    upsertItemSearch(this.conn, { id: itemId, sessionId, kind: 'user_message', hidden: 0 }, payload);
     this.conn.changed('turns', turnId);
-    this.conn.changed('items', Number(item.id));
+    this.conn.changed('items', itemId);
+    return { turnId, itemId };
   }
 
   /**
@@ -251,7 +256,7 @@ export class ChatQueue {
       if (!first) return null;
       this.conn.prepare(TAKE).run(this.now(), first.turnId);
       this.conn.prepare(TO_RUNNING).run(sessionId);
-      const batch = rows.filter((row) => row.steer === first.steer);
+      const batch = rows.filter((row) => row.steer === first.steer && row.source === first.source);
       this.fold(sessionId, first.turnId, batch);
       return first.turnId;
     });
@@ -302,6 +307,11 @@ export class ChatQueue {
       const at = this.now();
       const orphans = this.conn.prepare(ORPHANS).all() as unknown as { turnId: number; sessionId: string }[];
       for (const { turnId, sessionId } of orphans) this.endTurn(sessionId, turnId, { ...INTERRUPTED, reason: 'the engine stopped' }, at);
+      const dropped = this.conn.prepare(DROP_QUEUED_SYSTEM).all() as unknown as { id: number; sessionId: string }[];
+      for (const { id, sessionId } of dropped) {
+        this.conn.changed('turns', id);
+        this.conn.changed('sessions', sessionId);
+      }
       const unstuck = this.conn.prepare(UNSTICK).all(at) as unknown as { id: string }[];
       for (const { id } of unstuck) this.conn.changed('sessions', id);
     });

@@ -10,7 +10,8 @@ import { runnerLaunch } from '../acp/spawn';
 import { mailBody } from '../acp/wakes';
 import { dialectFor } from '../dialects/registry';
 import type { Worktrees } from '../git/worktrees';
-import { availabilityOf, routeOf } from '../pipeline/adapters';
+import type { PromptAssembler } from '../knowledge/deliver';
+import { availabilityOf, lastWords, routeOf } from '../pipeline/adapters';
 import { ChatReads } from '../views/chat-reads';
 import type { Snapshots } from '../views/session';
 import { idOf, optionalText, text, type Args, type LiveWorkers } from './pipeline-tools';
@@ -29,6 +30,8 @@ interface CoordToolPlaces {
   readonly snapshots: () => Readonly<Snapshots>;
   /** Told once mail for `sessionId` is kept, so its wake is queued (`WakeScheduler.notify`). */
   readonly onMail: (sessionId: string) => void;
+  /** Makes a worker's prompt from the rules and its role's packs; without it, a worker gets only its agent's instructions. */
+  readonly assemble?: PromptAssembler;
   readonly now?: () => number;
 }
 
@@ -85,12 +88,6 @@ const oneLine = (value: string): string => value.replace(/\s+/g, ' ').trim();
 const failure = (error: unknown): { ok: false; reason: string } => ({ ok: false, reason: error instanceof Error ? error.message : String(error) });
 /** `limit` (an integer, as its schema checks), which must be at least 1. */
 const limitOf = ({ limit = MAIL_PAGE }: Args): number => (Number(limit) >= 1 ? Number(limit) : fail('limit must be at least 1'));
-
-/** The last thing the agent said in `sessionId`, from its newest items. */
-function lastWords(reads: ChatReads, sessionId: string): string {
-  const last = (reads.transcript(sessionId, undefined, 20).items ?? []).filter((item) => item.kind === 'assistant_message').at(-1);
-  return last && 'text' in last ? last.text.trim() : '';
-}
 
 /** The branch of run `runId`'s shared copy. */
 const sharedBranch = (runId: string): string => `relay/run-${runId.slice(0, 8)}`;
@@ -186,7 +183,11 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     return { runner: row.runner, model: row.model, ...(row.effort ? { effort: row.effort } : {}) };
   };
   const agentNamed = (agent: string) => places.snapshots().agents?.find((each) => each.name.toLowerCase() === agent.toLowerCase());
-  const promptFor = (agent: string, body: string): string => [agentNamed(agent)?.instructions.trim(), body].filter(Boolean).join('\n\n');
+  /** Worker `sessionId`'s prompt: its agent's instructions, the rules and the packs for its role (a coordinated run has no lanes), then `task`. */
+  const promptFor = async (sessionId: string, agent: string, task: string): Promise<string> => {
+    const { instructions = '', role = agent } = agentNamed(agent) ?? {};
+    return places.assemble ? places.assemble({ sessionId, role: role.toLowerCase(), instructions, lanes: [], task }) : [instructions.trim(), task].filter(Boolean).join('\n\n');
+  };
   /** A worker's route, as the pipeline routes the host's step for its agent's role (a review away from the builder's family); else the caller's. */
   const routeFor = (agent: string, review: boolean, runId: string, caller: ToolCaller): StepSlotConfig => {
     const snapshots = places.snapshots();
@@ -280,8 +281,8 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     const looksOnly = agentNamed(agent)?.readOnly === true || task.role === 'review' || task.role === 'check';
     const where = optionalText(args, 'worktree') ?? (looksOnly ? 'current' : 'run');
     track(dispatchId, runId, sessionId, async (signal) => {
-      const prompt = promptFor(agent, `# ${task.title}\n\n${task.spec}`);
-      const ended = await cwdFor(where, runId, dispatchId).then((cwd) => runAgent({ sessionId, dispatchId, agent, route, looksOnly, cwd, prompt, resume }, signal)).catch(failure);
+      const ended = await Promise.all([cwdFor(where, runId, dispatchId), promptFor(sessionId, agent, `# ${task.title}\n\n${task.spec}`)])
+        .then(([cwd, prompt]) => runAgent({ sessionId, dispatchId, agent, route, looksOnly, cwd, prompt, resume }, signal)).catch(failure);
       const outcome = signal.aborted ? 'stopped' : ended.ok ? 'completed' : 'failed';
       finishWorker(runId, task, dispatchId, sessionId, caller.sessionId, outcome, signal.aborted ? 'Stopped' : ended.reason);
     });

@@ -1,6 +1,6 @@
 // Lead wakes, coalesced and only when idle: mail to a session never interrupts a turn; once the session is idle, all
 // its unread `agent_mail` is delivered in one turn, however many notes arrived. A chat the owner stopped is never woken
-// by itself, and one whose wakes keep failing is parked after WAKE_FAILURE_LIMIT in a row. A failed wake is counted and
+// by itself (`ChatWrites` keeps both flags: a stop sets it, the owner's next message clears it and unparks the chat), and one whose wakes keep failing is parked after WAKE_FAILURE_LIMIT in a row. A failed wake is counted and
 // not retried at once: the next mail or turn end tries again. Every wake waits for idle, so `agent_mail.only_if_idle`
 // decides nothing here: it is the sender's record only. The mail and both flags live in `project.db`; only which wakes
 // are queued or delivering right now is kept in memory.
@@ -25,8 +25,6 @@ const UNREAD = `SELECT m.id, m.kind, m.body, m.body_hash AS bodyHash, s.agent_na
 const MARK_READ = 'UPDATE agent_mail SET read_at = ? WHERE id IN (SELECT value FROM json_each(?)) AND read_at IS NULL';
 const WOKE = 'UPDATE sessions SET wake_failures = 0 WHERE id = ?';
 const WAKE_FAILED = 'UPDATE sessions SET wake_failures = wake_failures + 1 WHERE id = ?';
-const OWNER_STOPPED = 'UPDATE sessions SET stopped_by_owner = 1, updated_at = ? WHERE id = ?';
-const OWNER_SENT = 'UPDATE sessions SET stopped_by_owner = 0, wake_failures = 0, updated_at = ? WHERE id = ?';
 
 interface Note {
   readonly id: number;
@@ -66,16 +64,6 @@ export class WakeScheduler {
     if (this.queued.has(sessionId) || this.delivering.has(sessionId)) return;
     this.queued.add(sessionId);
     this.defer(() => void this.wake(sessionId));
-  }
-
-  /** The owner stopped the chat: nothing wakes it until they write to it again. */
-  ownerStopped(sessionId: string): void {
-    this.conn.prepare(OWNER_STOPPED).run(this.now(), sessionId);
-  }
-
-  /** The owner wrote to the chat: it may be woken again, and a parked one is unparked. */
-  ownerSent(sessionId: string): void {
-    this.conn.prepare(OWNER_SENT).run(this.now(), sessionId);
   }
 
   private async wake(sessionId: string): Promise<void> {

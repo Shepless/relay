@@ -1,8 +1,7 @@
-// The live adapters the pipeline runs on: a model step (`agent`, `review`, `repair`) routed over its own slots and run
-// in one ACP session in the slice's build worktree; a `command` step running the project check there and recording it
-// in `check_runs`; the merge queue, re-testing with the same check, recorded the same way; and the release steps (notes
-// from the milestone, the check on the repository, the publish through the project's recipe). The engine never runs Docker and never holds
-// `UPDATER_TOKEN`: a registry release is refused here, for `relay-updater` to build once the server hands it the job.
+// The live adapters the pipeline runs on: a model step (`agent`, `review`, `repair`) routed over its own slots and run in one ACP session in the slice's
+// build worktree; a `command` step running the project check there and recording it in `check_runs`; the merge queue, re-testing with the same check,
+// recorded the same way; and the release steps (notes from the milestone, the check on the repository, the publish through the project's recipe). The engine
+// never runs Docker and never holds `UPDATER_TOKEN`: a registry release is refused here, for `relay-updater` to build.
 import type { RpcOutput, StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
@@ -13,9 +12,11 @@ import { revParse } from '../git/git';
 import { MergeQueue } from '../git/merge-queue';
 import { WorktreeSetupError } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
+import type { AgentPrompt, PromptAssembler } from '../knowledge/deliver';
 import { commandPublisher, gitTagPublisher, type PublishAdapter } from '../release/publish';
 import type { ReleaseAdapters } from '../release/runner';
 import { routeStep, type Availability, type StepRoute } from '../routing/router';
+import { ChatReads } from '../views/chat-reads';
 import type { Snapshots } from '../views/session';
 import type { UnifiedHold } from './fsm';
 import type { FailureKind } from './policy';
@@ -36,13 +37,13 @@ export interface LiveDeps {
   /** The project's release recipe, as `release.recipe` reads it. */
   readonly recipe: () => Promise<Recipe>;
   readonly now: () => number;
+  /** Makes each model step's prompt from the rules and the packs for its role and the slice's lanes; without it, the step gets only its agent's instructions. */
+  readonly assemble?: PromptAssembler;
 }
 
-/**
- * What the live pipeline runs on: one adapter per step type (the merge queue for `merge`) and the release steps, and
- * `settled`, which resolves once every call of them still running for `key` (a slice's id, or `release:` and a
- * release's) has ended, its runner exited and its git or shell command gone (every call, when `key` is absent).
- */
+/** What the live pipeline runs on: one adapter per step type (the merge queue for `merge`) and the release steps, and `settled`, which resolves once
+ * every call of them still running for `key` (a slice's id, or `release:` and a release's) has ended, its runner exited and its git or shell command
+ * gone (every call, when `key` is absent). */
 interface LiveAdapters {
   readonly steps: StepAdapters;
   readonly mergeQueue: MergeQueue;
@@ -58,11 +59,11 @@ const MODEL_STEPS = new Set<WorkflowStep['step_type']>(['agent', 'review', 'repa
 
 /** What a model step runs from: its run's workflow and whether it builds in a worktree, and its slice's plan. */
 const STEP_SOURCE = `SELECT r.workflow_slug AS workflowSlug, r.workflow_kind AS workflowKind, json_extract(r.pipeline_json, '$.usesWorktree') AS usesWorktree,
-    s.id AS sliceId, s.title, s.spec_markdown AS plan
+    s.id AS sliceId, s.title, s.spec_markdown AS plan, s.lanes_json AS lanes
   FROM runs AS r JOIN slices AS s ON s.id = r.slice_id WHERE r.id = ?`;
-/** The route the run's latest successful build ran on: a review must be another family. */
+/** The route the run's latest successful build or repair ran on: a review must be another family. */
 const BUILT_ON = `SELECT runner_kind AS runner, model_id AS model FROM step_dispatches
-  WHERE run_id = ? AND step_type = 'agent' AND outcome = 'succeeded' ORDER BY ended_at DESC LIMIT 1`;
+  WHERE run_id = ? AND step_type IN ('agent', 'repair') AND outcome = 'succeeded' ORDER BY ended_at DESC, rowid DESC LIMIT 1`;
 /** Why the run's latest step failed (a review that did not approve included, with its findings), for a repair to fix. */
 const LAST_FAILURE = `SELECT step_name AS step, coalesce(last_error, 'the reviewer gave ' || verdict) AS error, findings_json AS findings
   FROM step_dispatches
@@ -84,6 +85,12 @@ const failed = (summary: string, route?: StepSlotConfig, failureKind?: FailureKi
   ({ outcome: 'failed', summary, ...(route ? { route } : {}), ...(failureKind ? { failureKind } : {}) });
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+/** The last thing the agent said in `sessionId`, from its newest items. */
+export function lastWords(reads: ChatReads, sessionId: string): string {
+  const last = (reads.transcript(sessionId, undefined, 20).items ?? []).filter((item) => item.kind === 'assistant_message').at(-1);
+  return last && 'text' in last ? last.text.trim() : '';
+}
+
 /** The host as the router sees it, or null until the server has sent both its workflows' catalog and its subscriptions. */
 export function availabilityOf(snapshots: Snapshots, now: number): Availability | null {
   if (!snapshots.workflows || !snapshots.quota) return null;
@@ -97,11 +104,9 @@ export function routeOf(conn: SqlConnection, runId: string, workflowSlug: string
   return routeStep({ workflowSlug, step, tried, builtOn }, availability);
 }
 
-/**
- * The hold (`quota`, `no_model` or `no_reviewer`) a started slice waits in because no slot can run its current model step
- * now, or null when it can run (or its step is no model step). Checked before each dispatch, so a quota that fills
- * mid-run holds the slice for a carry-on instead of failing its step.
- */
+/** The hold (`quota`, `no_model` or `no_reviewer`) a started slice waits in because no slot can run its current model step now, or null when it can run
+ * (or its step is no model step). Checked before each dispatch, so a quota that fills mid-run holds the slice for a carry-on instead of failing its
+ * step. */
 export function routeHold(conn: SqlConnection, rt: SliceRuntime, availability: Availability): UnifiedHold | null {
   const step = rt.workflow.steps.find((candidate) => candidate.step_name === rt.currentStep);
   if (!step || !MODEL_STEPS.has(step.step_type)) return null;
@@ -132,10 +137,8 @@ export function liveAdapters(deps: LiveDeps): LiveAdapters {
   };
 }
 
-/**
- * The adapter calls still running, by key. A step's dispatch settles as soon as it is aborted; its call goes on until
- * its runner has exited and its command has ended, which a stop or drain awaits before the worktree or database goes.
- */
+/** The adapter calls still running, by key. A step's dispatch settles as soon as it is aborted; its call goes on until its runner has exited and its
+ * command has ended, which a stop or drain awaits before the worktree or database goes. */
 class Calls {
   private readonly running = new Map<Promise<void>, string>();
 
@@ -155,12 +158,8 @@ class Calls {
   }
 }
 
-interface CheckRun {
-  readonly passed: boolean;
-  readonly summary: string;
-  /** How a check that did not pass ended: only `tests_failed` is something a repair can fix. */
-  readonly failureKind?: FailureKind;
-}
+/** A check's outcome; `failureKind`: how one that did not pass ended (only `tests_failed` is something a repair can fix). */
+interface CheckRun { readonly passed: boolean; readonly summary: string; readonly failureKind?: FailureKind }
 
 /** The check run a `command` step keeps as the slice's evidence, and the step's own limits on it. */
 interface CheckRecord {
@@ -169,10 +168,8 @@ interface CheckRecord {
   readonly step: WorkflowStep;
 }
 
-/**
- * Runs the project check in `cwd` (a project with none set passes; a missing install does not run); its output beats
- * `heartbeat` at most every `HEARTBEAT_EVERY_MS`. With `record`, it runs within the step's limits and is kept.
- */
+/** Runs the project check in `cwd` (a project with none set passes; a missing install does not run); its output beats `heartbeat` at most every
+ * `HEARTBEAT_EVERY_MS`. With `record`, it runs within the step's limits and is kept. */
 async function runCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, cwd: string, signal: AbortSignal, heartbeat: () => void, record?: CheckRecord): Promise<CheckRun> {
   const { command } = deps.conn.prepare(CHECK_COMMAND).get() as { command: string | null };
   if (command === null || command.trim() === '') return { passed: true, summary: 'No project check is set' };
@@ -227,14 +224,13 @@ interface StepSource {
   readonly sliceId: string;
   readonly title: string;
   readonly plan: string;
+  /** The slice's lanes, as JSON. */
+  readonly lanes: string;
 }
 
-/**
- * The model steps: routed over the step's own slots (a review away from the builder's family), then run as one turn of
- * one ACP session, as a worker with relay-mcp. A build or repair works in the slice's build worktree (made on its first
- * step); a review, or a read-only agent, only looks there; a thinking workflow without a worktree only looks at the repository. A review
- * passes on the verdict its reviewer gave through the `verdict` tool.
- */
+/** The model steps: routed over the step's own slots (a review away from the builder's family), then run as one turn of one ACP session, as a worker with
+ * relay-mcp. A build or repair works in the slice's build worktree (made on its first step); a review, or a read-only agent, only looks there; a
+ * thinking workflow without a worktree only looks at the repository. A review passes on the verdict its reviewer gave through the `verdict` tool. */
 function modelStep(deps: LiveDeps): StepAdapter {
   return {
     async run(context) {
@@ -273,24 +269,25 @@ function routeModelStep({ conn, snapshots, now }: LiveDeps, context: StepContext
 
 /** Runs the step as one turn of a fresh ACP session, ended (and its runner gone) before this settles. */
 async function runTurn(deps: LiveDeps, context: StepContext, { source, route, launch }: Routed): Promise<StepResult> {
-  const { conn } = deps;
   const place = await workplace(deps, context, source);
   const agent = agentFor(deps.snapshots(), context);
+  const sessionId = randomUUID();
   const acp = await AcpSession.start({
-    conn, blobs: deps.blobs, spawn: deps.spawn, tools: deps.tools, route, now: deps.now, cwd: place.cwd, env: launch.launch.env,
-    dialect: dialectFor(launch.providerKey), agentName: agent.name,
-    command: [launch.launch.command, ...launch.launch.args],
+    conn: deps.conn, blobs: deps.blobs, spawn: deps.spawn, tools: deps.tools, route, now: deps.now, cwd: place.cwd, env: launch.launch.env,
+    dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
     // Workspace access only: a read-only reviewer still records its verdict through the ToolServer, which goes by role.
-    caller: { role: 'worker', readOnly: place.looksOnly || agent.readOnly, sessionId: randomUUID(), dispatchId: context.dispatchId },
+    caller: { role: 'worker', readOnly: place.looksOnly || agent.readOnly, sessionId, dispatchId: context.dispatchId },
   }, context.signal);
   const stop = (): void => acp.kill();
   context.signal.addEventListener('abort', stop, { once: true });
   try {
-    const end = await acp.prompt(stepPrompt(conn, context, source, agent.instructions), 'step');
+    const builds = source.workflowKind === 'delivery' && !place.looksOnly && !agent.readOnly ? place.build : undefined;
+    const task = `# Slice: ${source.title}\n\n${source.plan.trim()}\n\n# Step\n\n${stepTask(deps.conn, context, builds !== undefined)}`;
+    const end = await acp.prompt(await promptOf(deps, { sessionId, role: agent.role, instructions: agent.instructions, lanes: JSON.parse(source.lanes) as string[], task }), 'step');
     const usage = { inputTokens: end.usage?.inputTokens ?? 0, outputTokens: end.usage?.outputTokens ?? 0, costUsd: 0 };
     if (end.state === 'failed') return { ...failed(end.stopReason ?? 'The runner failed', route), usage };
-    const builds = source.workflowKind === 'delivery' && !place.looksOnly && !agent.readOnly ? place.build : undefined;
-    return { ...(builds ? await commitBuild(deps.worktrees, builds, context) : verdictOf(conn, context)), route, usage };
+    const said = lastWords(new ChatReads(deps.conn, (hash) => deps.blobs.read(hash)), sessionId);
+    return { ...withLastWords(builds ? await commitBuild(deps.worktrees, builds, context) : verdictOf(deps.conn, context), said), route, usage };
   } finally {
     context.signal.removeEventListener('abort', stop);
     acp.kill();
@@ -298,10 +295,21 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
   }
 }
 
+/** The step's prompt, made with the rules and the packs for its role and lanes when it can be; else its agent's instructions, then its task. */
+const promptOf = ({ assemble }: LiveDeps, input: AgentPrompt): Promise<string> | string =>
+  (assemble ? assemble(input) : [input.instructions.trim(), input.task].filter(Boolean).join('\n\n'));
+
+/** `result` with the agent's last words, kept even when it never called the tool its step asked for: added to why it failed, else its summary when it has none. */
+function withLastWords<T extends Pick<StepResult, 'outcome' | 'summary'>>(result: T, said: string): T {
+  if (!said) return result;
+  return { ...result, summary: result.outcome === 'failed' ? `${result.summary ?? 'Failed'}. Its last words: ${said}` : result.summary ?? said };
+}
+
 /** The host's agent for the step's role, or the role itself, edit-capable with no instructions, when the host has none. */
-function agentFor(snapshots: Snapshots, { step }: StepContext): { name: string; instructions: string; readOnly: boolean } {
+function agentFor(snapshots: Snapshots, { step }: StepContext): { name: string; role: string; instructions: string; readOnly: boolean } {
+  const role = step.role ?? step.step_name;
   const agent = snapshots.agents?.find((candidate) => candidate.role === step.role);
-  return agent ?? { name: step.role ?? step.step_name, instructions: '', readOnly: false };
+  return agent ? { ...agent, role } : { name: role, role, instructions: '', readOnly: false };
 }
 
 /** Where a model step works, the build worktree it works in, and whether it may change anything there. */
@@ -320,34 +328,30 @@ async function commitBuild(worktrees: Worktrees, build: Worktree, { sliceId, ste
   return { outcome: 'succeeded', summary: `${changed.length} files changed, committed at ${headCommit.slice(0, 12)}`, headCommit, worktreeId: build.id };
 }
 
-/** A finished turn's outcome: a review passes only on the verdict its reviewer recorded, its summary and findings with it. */
+/** A finished turn's outcome: a review passes only on the verdict its reviewer recorded, with its own summary (which ending the step writes back over the dispatch) and findings. */
 function verdictOf(conn: SqlConnection, context: StepContext): Pick<StepResult, 'outcome' | 'verdict' | 'summary' | 'findings'> {
   if (context.step.step_type !== 'review') return { outcome: 'succeeded' };
   const { verdict, summary, findings } = conn.prepare(VERDICT).get(context.dispatchId) as
     { verdict: StepResult['verdict'] | null; summary: string | null; findings: string | null };
   if (!verdict) return { outcome: 'failed', summary: 'The reviewer gave no verdict' };
-  // the reviewer's own summary, which ending the step writes back over the dispatch
   return { outcome: 'succeeded', verdict, summary: summary ?? `Reviewer: ${verdict}`, ...(findings === null ? {} : { findings: JSON.parse(findings) as string[] }) };
 }
 
-/** What a model step is told: its agent's instructions, the slice's plan, and what this step is to do. */
-function stepPrompt(conn: SqlConnection, context: StepContext, source: StepSource, instructions: string): string {
+/** What a model step is asked to do, ending with how it says it is done: a `verdict`, a report, or its ticked tasks. */
+function stepTask(conn: SqlConnection, context: StepContext, builds: boolean): string {
   const { step } = context;
-  const task = ((): string => {
-    if (step.step_type === 'review') {
-      const decisions = context.decisions.map((d) => `${d.n}. ${d.sentence} (${d.reason})`).join('\n') || 'None recorded.';
-      return `Review the change in this folder against the slice's plan and the milestone's decisions:\n${decisions}\n\n`
-        + 'Then give exactly one verdict with the relay `verdict` tool: approve, approve_with_fixes, changes_needed or needs_decision.';
-    }
-    if (step.step_type === 'repair') {
-      const last = conn.prepare(LAST_FAILURE).get(context.runId) as { step: string; error: string; findings: string | null } | undefined;
-      const findings = (JSON.parse(last?.findings ?? '[]') as string[]).map((finding) => `- ${finding}`).join('\n');
-      const why = last ? `Step ${last.step} failed: ${last.error}` : 'Its last check failed.';
-      return `Repair this slice's work in this folder. ${why}${findings ? `\n\nApply each of the reviewer's findings:\n${findings}` : ''}`;
-    }
-    return `Do step "${step.step_name}" of this slice in this folder.`;
-  })();
-  return [instructions.trim(), `# Slice: ${source.title}\n\n${source.plan.trim()}`, `# Task\n\n${task}`].filter(Boolean).join('\n\n');
+  if (step.step_type === 'review') {
+    const decisions = context.decisions.map((d) => `${d.n}. ${d.sentence} (${d.reason})`).join('\n') || 'None recorded.';
+    return `Review the change in this folder against the slice's plan and the milestone's decisions:\n${decisions}\n\n`
+      + 'Then give exactly one verdict with the relay `verdict` tool: approve, approve_with_fixes, changes_needed or needs_decision.';
+  }
+  const done = builds ? 'Tick each of the plan\'s tasks with the relay `task_done` tool as you finish it, then end your reply: Relay commits and checks what you leave.'
+    : 'Keep what you found with the relay `write_report` tool, then end your reply.';
+  if (step.step_type !== 'repair') return `Do step "${step.step_name}" of this slice in this folder. ${done}`;
+  const last = conn.prepare(LAST_FAILURE).get(context.runId) as { step: string; error: string; findings: string | null } | undefined;
+  const findings = (JSON.parse(last?.findings ?? '[]') as string[]).map((finding) => `- ${finding}`).join('\n');
+  const why = last ? `Step ${last.step} failed: ${last.error}` : 'Its last check failed.';
+  return `Repair this slice's work in this folder. ${why}${findings ? `\n\nApply each of the reviewer's findings:\n${findings}` : ''}\n\n${done}`;
 }
 
 /** The release steps: notes from the milestone, the project check on the repository, the publish through the recipe. */
@@ -363,10 +367,8 @@ function releaseAdapters(deps: LiveDeps): ReleaseAdapters {
   };
 }
 
-/**
- * The release's notes, listing the slices it ships, and its version: the milestone's code (else the start of its id)
- * and the release's number, so every release of every milestone has its own.
- */
+/** The release's notes, listing the slices it ships, and its version: the milestone's code (else the start of its id) and the release's number, so every
+ * release of every milestone has its own. */
 function releaseNotes(conn: SqlConnection, releaseId: string): { notes: string; version: string } {
   const row = conn.prepare(RELEASE_SOURCE).get(releaseId) as
     { milestoneId: string; code: string | null; title: string; releaseKey: string; shipped: string | null } | undefined;

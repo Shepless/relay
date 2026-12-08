@@ -7,11 +7,14 @@ import { BlobStore, openProjectDatabase, RoadmapExporter } from '@relay-v3/stora
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { currentBranch } from './git/git';
-import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpCommand, serveLoopback, spawnRunner, ToolServer, verdictTool, Worktrees } from './index';
+import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpCommand, serveLoopback, spawnRunner, ToolServer, verdictTool, WakeScheduler, Worktrees } from './index';
+import { promptAssembler } from './knowledge/deliver';
 import { liveAdapters } from './pipeline/adapters';
 import { PipelineCoordinator } from './pipeline/coordinator';
 import { assembleLeadTools } from './tools/lead-tools';
 import { HostBridge } from './tools/preview';
+import { ChatQueue } from './views/chat-queue';
+import { wakeDelivery } from './views/chat-writes';
 import { settingsHandlers } from './views/settings-handlers';
 
 const ENGINE_VERSION = '3.0.0';
@@ -32,6 +35,14 @@ const send = (message: EngineToServer): void => {
 const bridge = new HostBridge(send);
 // The tool server serves the runners the pipeline and Lead's own tools start: each reads it as its runner starts, once
 // it is made below from those very tools.
+const settings = settingsHandlers(conn, repoDir);
+// Every agent's first prompt (a step's, a worker's, a fresh Lead thread's) is made one way: its role, the host's rules and
+// this project's, and the knowledge packs for its role and lanes, each pack given recorded against its session.
+const assemble = promptAssembler(conn, {
+  knowledgeDir: knowledge.dir,
+  globalRules: async () => (await bridge.host('host.appRules', { op: 'get' })).content,
+  projectRules: async () => (await settings['roadmap.rules']({ op: 'get' })).content,
+});
 const mcp = {
   get server(): ToolServer { return tools; },
   get url(): string { return loopback.url; },
@@ -48,7 +59,16 @@ const runner = new ChatRunner({
   agents: () => session.snapshots.agents,
   // The owner's click on an approval card runs its action as their message is taken, and Lead is told how it went.
   executeApproval: (sessionId) => lead.executeApproval(sessionId),
+  assemble,
+  // A chat with no turn left to take is woken by the mail kept for it meanwhile.
+  onIdle: (sessionId) => scheduler.notify(sessionId),
 });
+// Mail wakes its recipient: at once when its chat is idle, else once its turn ends. The notes go in as Relay's own message,
+// queued in the chat and run as its own turn; a restart drops any untaken wake turn while keeping the unread mail in `agent_mail`.
+const scheduler = new WakeScheduler(conn, {
+  busy: (sessionId) => runner.busy(sessionId),
+  deliver: wakeDelivery(conn, new ChatQueue(conn, blobs, Date.now), runner),
+}, blobs);
 // Slices build in worktrees made from the branch the repository is on; a folder that is no git repository has none
 // (said in the log), and a build there fails at its worktree with git's own error.
 const head = await currentBranch(repoDir).catch((error: unknown) => {
@@ -56,12 +76,12 @@ const head = await currentBranch(repoDir).catch((error: unknown) => {
   return null;
 });
 const worktrees = new Worktrees(conn, { repoDir, mainBranch: head?.replace('refs/heads/', '') ?? 'main', worktreeRoot: join(projectDir, 'worktrees') });
-const recipe = settingsHandlers(conn, repoDir)['release.recipe'];
+const recipe = settings['release.recipe'];
 const pipeline = new PipelineCoordinator({
   conn, worktrees, snapshots: () => session.snapshots,
   ...liveAdapters({
     conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, now: Date.now,
-    recipe: async () => (await recipe({ op: 'get' })).recipe,
+    recipe: async () => (await recipe({ op: 'get' })).recipe, assemble,
   }),
 });
 // Every Lead tool (the registry gives each session only those its role may call), and a reviewer's `verdict`. A tool
@@ -70,9 +90,9 @@ const pipeline = new PipelineCoordinator({
 const lead = assembleLeadTools({
   conn, blobs, knowledge, recordsDir: join(projectDir, 'records'), post: (sessionId, update): boolean => runner.post(sessionId, update),
   snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), procedures: { answer: (name, input) => session.answer(name, input) },
-  worktrees, spawn: spawnRunner, tools: mcp,
-  // Mail is kept in project.db and read with `inbox`; nothing wakes its recipient yet.
-  onMail: () => undefined,
+  worktrees, spawn: spawnRunner, tools: mcp, assemble,
+  // Mail is kept in project.db, read with `inbox`, and wakes its recipient.
+  onMail: (sessionId) => scheduler.notify(sessionId),
 });
 const tools = new ToolServer({ ...lead.handlers, verdict: verdictTool(conn) });
 const loopback = await serveLoopback(tools);
