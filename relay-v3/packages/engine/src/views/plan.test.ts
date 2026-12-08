@@ -13,12 +13,15 @@ const SLICES_EACH = 30;
 
 /**
  * The 300-slice benchmark project: milestones `m01`..`m10` (codes `M1`..`M10`), each with slices `mNN-s01`..`mNN-s30`,
- * all planned, each slice after the first depending on the one before it.
+ * all planned, each slice after the first depending on the one before it, with a two-sentence outcome, one acceptance check
+ * (met on odd slices) and two tasks (the first done).
  */
 function benchmarkProject(): ReturnType<typeof openProjectDatabase> {
   const conn = openProjectDatabase(':memory:', () => 1);
   const milestone = conn.db.prepare('INSERT INTO milestones (id, code, title, goal, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, 1)');
-  const slice = conn.db.prepare('INSERT INTO slices (id, milestone_id, title, position, created_at, updated_at) VALUES (?, ?, ?, ?, 1, 1)');
+  const slice = conn.db.prepare('INSERT INTO slices (id, milestone_id, title, position, spec_markdown, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, 1)');
+  const check = conn.db.prepare("INSERT INTO acceptance_checks (slice_id, check_key, position, text, met) VALUES (?, 'works', 0, 'It works', ?)");
+  const task = conn.db.prepare('INSERT INTO slice_checklist (slice_id, position, text, done) VALUES (?, ?, ?, ?)');
   const dependency = conn.db.prepare('INSERT INTO slice_dependencies (slice_id, depends_on_id) VALUES (?, ?)');
   const sliceId = (id: string, s: number): string => `${id}-s${String(s).padStart(2, '0')}`;
   conn.db.exec('BEGIN');
@@ -26,7 +29,10 @@ function benchmarkProject(): ReturnType<typeof openProjectDatabase> {
     const id = `m${String(m).padStart(2, '0')}`;
     milestone.run(id, `M${m}`, `Milestone ${m}`, `Goal ${m}`, m);
     for (let s = 1; s <= SLICES_EACH; s += 1) {
-      slice.run(sliceId(id, s), id, `Slice ${s}`, s);
+      slice.run(sliceId(id, s), id, `Slice ${s}`, s, `## Outcome\nSlice ${s} works. It is fast.\n\n## Notes\nNone.`);
+      check.run(sliceId(id, s), s % 2);
+      task.run(sliceId(id, s), 0, 'Build it', 1);
+      task.run(sliceId(id, s), 1, 'Test it', 0);
       if (s > 1) dependency.run(sliceId(id, s), sliceId(id, s - 1));
     }
   }
@@ -63,6 +69,7 @@ test('the plan view rebuilds the 300-slice project in 1 query under 15 ms, and a
   const [changed, ...others] = [after.milestones[2], ...after.milestones.filter((_, i) => i !== 2)];
   expect(changed?.slices[6]).toEqual({
     sliceId: 'm03-s07', title: 'Slice 7', state: 'queued', holdKind: null, holdCode: null, currentStep: null, workflowSlug: 'feature', deps: ['m03-s06'],
+    outcome: 'Slice 7 works.', checks: { met: 1, total: 1 }, tasks: { done: 1, total: 2 }, updatedAt: 2,
   });
   expect(changed?.status).toBe('active');
   expect(others.every((milestone) => before.milestones.includes(milestone))).toBe(true);
@@ -129,4 +136,24 @@ test('a milestone shows shipped once every slice is released, and a slice shows 
   const untouched = after.milestones[1]?.slices.filter((slice, i) => slice === before.milestones[1]?.slices[i]);
   expect(untouched).toHaveLength(SLICES_EACH - 2);
   expect(after.milestones.slice(2).every((m, i) => m === before.milestones[i + 2])).toBe(true);
+});
+
+test('a slice row sums its stored checks and tasks, else its plan\'s, and an unchanged summary keeps the slice object', () => {
+  const conn = benchmarkProject();
+  const source = planSource(conn);
+  const before = source.load();
+  conn.db.exec(`UPDATE acceptance_checks SET met = 1 WHERE slice_id = 'm01-s02';
+    UPDATE slice_checklist SET done = 1 WHERE slice_id = 'm01-s02';
+    DELETE FROM acceptance_checks WHERE slice_id = 'm01-s03'; DELETE FROM slice_checklist WHERE slice_id = 'm01-s03';
+    UPDATE slices SET spec_markdown = '## Outcome\n${'word '.repeat(40)}\n## Acceptance\n- [ ] A (proof: tests | id: a)\n- [x] B (proof: tests | id: b)\n## Tasks\n- [ ] One'
+      WHERE id = 'm01-s03';`);
+
+  const after = source.update(before, new Map([['slices', new Set(['m01-s02', 'm01-s03', 'm01-s04'])]]));
+
+  expect(after).toEqual(planSource(conn).load());
+  const [s02, s03, s04] = after.milestones[0]?.slices.slice(1, 4) ?? [];
+  expect(s02).toMatchObject({ checks: { met: 1, total: 1 }, tasks: { done: 2, total: 2 } });
+  expect(s03).toMatchObject({ checks: { met: 0, total: 2 }, tasks: { done: 0, total: 1 } });
+  expect(s03?.outcome).toMatch(/^(word ){27}word…$/);
+  expect(s04).toBe(before.milestones[0]?.slices[3]);
 });

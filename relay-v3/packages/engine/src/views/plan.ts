@@ -2,7 +2,7 @@
 // commit that touched slices re-reads only those slices; one that touched a milestone's row or index re-reads only that
 // milestone. Untouched milestones and slices keep their objects, so an update copies nothing it did not change. A
 // milestone's status is derived from its slices, never stored.
-import type { HoldKind, LifecycleState, MilestoneId, RpcOutput, SliceId } from '@relay-v3/contract';
+import { readPlan, type HoldKind, type LifecycleState, type MilestoneId, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
 
@@ -22,6 +22,12 @@ interface SliceRow {
   readonly currentStep: string | null;
   readonly workflowSlug: string;
   readonly depsJson: string;
+  readonly plan: string;
+  readonly updatedAt: number;
+  readonly checksMet: number;
+  readonly checksTotal: number;
+  readonly tasksDone: number;
+  readonly tasksTotal: number;
 }
 
 /** One milestone with one of its slices (all slice columns null for a milestone with none), in plan order. */
@@ -33,11 +39,19 @@ type PlanRow = { readonly [K in Exclude<keyof SliceRow, 'milestoneId'>]: SliceRo
   readonly position: number;
 };
 
-/** A slice's own columns (not its milestone's id, which the plan reads from `m`), its dependencies through their key. */
+/**
+ * A slice's own columns (not its milestone's id, which the plan reads from `m`): its dependencies, acceptance checks and
+ * tasks each counted through their `slice_id` index, inside the same statement.
+ */
 const SLICE_COLUMNS = `s.id AS sliceId, s.title, s.state, s.hold_kind AS holdKind,
     json_extract(s.hold_reason, '$.code') AS holdCode, s.current_step AS currentStep,
     coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug,
-    (SELECT json_group_array(depends_on_id ORDER BY depends_on_id) FROM slice_dependencies WHERE slice_id = s.id) AS depsJson`;
+    (SELECT json_group_array(depends_on_id ORDER BY depends_on_id) FROM slice_dependencies WHERE slice_id = s.id) AS depsJson,
+    s.spec_markdown AS plan, s.updated_at AS updatedAt,
+    (SELECT count(*) FROM acceptance_checks WHERE slice_id = s.id AND met = 1) AS checksMet,
+    (SELECT count(*) FROM acceptance_checks WHERE slice_id = s.id) AS checksTotal,
+    (SELECT count(*) FROM slice_checklist WHERE slice_id = s.id AND done = 1) AS tasksDone,
+    (SELECT count(*) FROM slice_checklist WHERE slice_id = s.id) AS tasksTotal`;
 const PLAN_COLUMNS = `SELECT m.id AS milestoneId, m.code, m.title AS milestoneTitle, m.goal AS purpose, m.position, ${SLICE_COLUMNS}
   FROM milestones AS m LEFT JOIN slices AS s ON s.milestone_id = m.id`;
 const PLAN_ORDER = 'ORDER BY m.position, m.id, s.position, s.id';
@@ -47,25 +61,40 @@ const LOAD = `${PLAN_COLUMNS} ${PLAN_ORDER}`;
 const MILESTONES = `${PLAN_COLUMNS} WHERE m.id IN (SELECT value FROM json_each(?)) ${PLAN_ORDER}`;
 const SLICES = `SELECT s.milestone_id AS milestoneId, ${SLICE_COLUMNS} FROM slices AS s WHERE s.id IN (SELECT value FROM json_each(?))`;
 
-const sliceView = (row: SliceRow): SliceView => ({
-  sliceId: row.sliceId as SliceId,
-  title: row.title,
-  state: row.state,
-  holdKind: row.holdKind,
-  holdCode: row.holdCode,
-  currentStep: row.currentStep,
-  workflowSlug: row.workflowSlug,
-  deps: JSON.parse(row.depsJson) as SliceId[],
-});
+/** A slice's checks and tasks as stored; a slice with none stored counts its plan's, none of them yet met or done. */
+function sliceView(row: SliceRow): SliceView {
+  const plan = readPlan(row.plan);
+  return {
+    sliceId: row.sliceId as SliceId,
+    title: row.title,
+    state: row.state,
+    holdKind: row.holdKind,
+    holdCode: row.holdCode,
+    currentStep: row.currentStep,
+    workflowSlug: row.workflowSlug,
+    deps: JSON.parse(row.depsJson) as SliceId[],
+    outcome: plan.outcomeLine,
+    checks: row.checksTotal > 0 ? { met: row.checksMet, total: row.checksTotal } : { met: 0, total: plan.checks.size },
+    tasks: row.tasksTotal > 0 ? { done: row.tasksDone, total: row.tasksTotal } : { done: 0, total: plan.tasks.length },
+    updatedAt: row.updatedAt,
+  };
+}
 
 /** The row's slice, or null for the empty slice side of a milestone with no slices. */
 const plannedSlice = (row: PlanRow): SliceRow | null =>
   row.sliceId === null ? null : (row as SliceRow); // a slice's columns are all set whenever its id is
 
+type Counts = Readonly<Record<string, number>> | undefined;
+const sameCounts = (a: Counts, b: Counts): boolean =>
+  a === b || (a !== undefined && b !== undefined && Object.keys(a).every((key) => a[key] === b[key]));
+
+const sameSummary = (a: SliceView, b: SliceView): boolean =>
+  a.outcome === b.outcome && a.updatedAt === b.updatedAt && sameCounts(a.checks, b.checks) && sameCounts(a.tasks, b.tasks);
+
 const sameSlice = (a: SliceView, b: SliceView): boolean =>
   a.title === b.title && a.state === b.state && a.holdKind === b.holdKind && a.holdCode === b.holdCode
   && a.currentStep === b.currentStep && a.workflowSlug === b.workflowSlug
-  && a.deps.length === b.deps.length && a.deps.every((dep, i) => dep === b.deps[i]);
+  && a.deps.length === b.deps.length && a.deps.every((dep, i) => dep === b.deps[i]) && sameSummary(a, b);
 
 /** None started is `scoped`, every one released is `shipped`, anything between is `active`. */
 function milestoneStatus(slices: readonly SliceView[]): MilestoneView['status'] {

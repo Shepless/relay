@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, expectTypeOf, test } from 'vitest';
-import { clientWatching, engineToServer, HTTP_ROUTES, RPC_CATALOG, SchemaError, TOOL_REGISTRY, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, viewPatch, viewSub } from '../index';
+import { clientWatching, engineToServer, HTTP_ROUTES, RPC_CATALOG, SchemaError, TOOL_REGISTRY, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, readPlan, viewPatch, viewSub } from '../index';
 import { HOLD_REASON_CODES, holdReasonCode } from './common';
 
 const CONTRACT = join(import.meta.dirname, '..');
@@ -170,15 +170,21 @@ test('a held slice carries a typed hold reason and its workflow, and a review ma
   expect(output.parse({ ...slice, holdReason: noModel }).holdReason).toEqual(noModel);
 });
 
-test('the roadmap carries milestone code, purpose and status, and each slice its hold code, step, workflow and dependencies', () => {
+test('the roadmap carries milestone code, purpose and status, and each slice its hold code, step, workflow, dependencies and summary', () => {
   const DEP = '33333333-4444-4555-8666-777777777777';
-  const slice = { sliceId: SLICE, title: 'Plan view', state: 'active', holdKind: 'owner', holdCode: null, currentStep: 'review', workflowSlug: 'feature', deps: [DEP] };
+  const summary = { outcome: 'Rows show a summary.', checks: { met: 1, total: 3 }, tasks: { done: 0, total: 2 }, updatedAt: 5 };
+  const withoutSummary = { sliceId: SLICE, title: 'Plan view', state: 'active', holdKind: 'owner', holdCode: null, currentStep: 'review', workflowSlug: 'feature', deps: [DEP] };
+  const slice = { ...withoutSummary, ...summary };
   const milestone = { milestoneId: '44444444-5555-4666-8777-888888888888', code: 'M6', title: 'Screens', purpose: 'Build the screens', status: 'active', slices: [slice] };
   const output = RPC_CATALOG['roadmap.get'].output;
   for (const holdCode of [...HOLD_REASON_CODES, null]) {
     const roadmap = { milestones: [{ ...milestone, slices: [{ ...slice, holdCode }] }] };
     expect(output.parse(JSON.parse(JSON.stringify(roadmap))), String(holdCode)).toEqual(roadmap);
   }
+  expect(output.parse({ milestones: [{ ...milestone, slices: [withoutSummary] }] }).milestones[0]?.slices[0]).toEqual(withoutSummary);
+  expect(output.safeParse({ milestones: [{ ...milestone, slices: [{ ...slice, checks: { met: 1 } }] }] })).toMatchObject({
+    ok: false, issues: [{ path: '$.milestones[0].slices[0].checks.total' }],
+  });
   expect(holdReasonCode.safeParse('tired')).toMatchObject({ ok: false });
   expect(output.safeParse({ milestones: [{ ...milestone, status: 'paused' }] })).toMatchObject({ ok: false, issues: [{ path: '$.milestones[0].status' }] });
   expect(output.safeParse({ milestones: [{ ...milestone, slices: [{ ...slice, holdCode: 'tired' }] }] })).toMatchObject({
@@ -280,4 +286,21 @@ test('releases are listed and viewed live, recipes are typed by kind, house rule
 
   expect(TOOL_REGISTRY.roadmap_status?.rpc).toContain('release.list');
   expect(TOOL_REGISTRY.house_rules?.rpc).toEqual(['roadmap.rules']);
+});
+
+test('readPlan splits a plan into its outcome line, checks by id, tasks and every other section', () => {
+  const plan = [
+    '## Outcome', 'Share one parser. Then more detail', 'on a second line.', '',
+    '## Acceptance', '- [x] It parses (proof: tests | id: parses)', '- [ ] It is shared (proof: review | id: shared)', '- not a check',
+    '## Tasks', '- [ ] Write it', '- [X] Export it',
+    '## Risks', 'None known.',
+  ].join('\r\n');
+  const read = readPlan(plan);
+  expect(read.outcome).toBe('Share one parser. Then more detail\non a second line.');
+  expect(read.outcomeLine).toBe('Share one parser.');
+  expect([...read.checks]).toEqual([['parses', 'It parses'], ['shared', 'It is shared']]);
+  expect(read.tasks).toEqual(['Write it', 'Export it']);
+  expect(read.extraSections).toEqual([{ heading: 'Risks', body: 'None known.' }]);
+  expect(readPlan('Just prose before any heading.\n## Tasks\n- [ ] One').outcome).toBe('Just prose before any heading.');
+  expect(readPlan(`## Outcome\n${'x'.repeat(200)}`).outcomeLine).toBe(`${'x'.repeat(139)}…`);
 });

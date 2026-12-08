@@ -1,4 +1,4 @@
-import { array, boolean, discriminated, literal, nullable, object, oneOf, string } from '../schema';
+import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
 import { count, done, holdKind, holdReasonCode, lifecycleState, milestoneId, name, none, procedure, sliceId, sliceOrMilestone, timestamp } from './common';
 
 /** The roadmap as a plan: milestones, slices, their plans and set-up. */
@@ -24,6 +24,11 @@ export const ROADMAP_PROCEDURES = {
               currentStep: nullable(name),
               workflowSlug: name,
               deps: array(sliceId),
+              /** The plan's outcome as one line (`readPlan`'s `outcomeLine`). */
+              outcome: optional(string()),
+              checks: optional(object({ met: count, total: count })),
+              tasks: optional(object({ done: count, total: count })),
+              updatedAt: optional(timestamp),
             }),
           ),
         }),
