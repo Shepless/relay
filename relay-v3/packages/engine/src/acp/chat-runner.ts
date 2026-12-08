@@ -32,8 +32,8 @@ interface ChatRunnerOptions {
   readonly defaultRoute?: () => StepSlotConfig | null;
   /** The host's agents (`snapshot.agents`, null until sent): when given, a fresh Lead thread is first told Lead's role and instructions. */
   readonly agents?: () => Snapshots['agents'];
-  /** Runs what chat `sessionId`'s settled approval cards approved, at most once each; answers a note of what ran for the next prompt. */
-  readonly executeApproval?: (sessionId: string) => Promise<string>;
+  /** Runs what chat `sessionId`'s settled approval cards approved, at most once each; answers a note of what ran for the next prompt, and which cards ran. */
+  readonly executeApproval?: Parameters<typeof settleQuestions>[5];
   readonly now?: () => number;
 }
 
@@ -244,8 +244,8 @@ export class ChatRunner {
       const route = routeOf(this.withDefaultRoute(sessionId, chat));
       if (typeof route === 'string') throw new Error(route);
       const acp = await this.sessionFor(sessionId, chat, route);
-      // The owner's message answers what was asked; what their click approved runs now (a steer meanwhile is folded in), and Lead is told how it went first.
-      const ran = await settleQuestions(conn, this.options.blobs, sessionId, turnId, this.now, this.options.executeApproval);
+      // The owner's message answers what was asked; what their click approved runs now (a steer meanwhile is folded in), and Lead is told how it went first, in place of the clicks that ran it.
+      const { note, ran } = await settleQuestions(conn, this.options.blobs, sessionId, turnId, this.now, this.options.executeApproval);
       // Stopped as it was taken or while its approval ran: nothing is sent; its runner is ended as the stop would have.
       if (!conn.prepare(STILL_RUNNING).get(turnId)) {
         if (this.closed || this.retiring.has(sessionId)) await this.retire(sessionId, acp);
@@ -254,7 +254,7 @@ export class ChatRunner {
       // From here a steer is given to the runner, not folded into the prompt, which is read now with every steer folded so far.
       const flight = this.inFlight.get(sessionId);
       if (flight?.turnId === turnId) flight.prompted = true;
-      const prompt = [ran, withHandOver(conn, this.readBlob, { sessionId, turnId, fresh: chat.thread === null, at: this.now() }, this.queue.prompt(turnId))].filter((part) => part !== '').join('\n\n');
+      const prompt = withHandOver(conn, this.readBlob, { sessionId, turnId, fresh: chat.thread === null, at: this.now() }, [note, this.queue.prompt(turnId, new Set(ran))].filter((part) => part !== '').join('\n\n'));
       const end = await acp.prompt(framed(chat, prompt, this.options.agents), 'owner', turnId);
       if (end.state === 'failed') this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed');
     } catch (error) {

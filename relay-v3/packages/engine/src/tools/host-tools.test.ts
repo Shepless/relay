@@ -211,7 +211,7 @@ test('workflow_remove checks the workflow can be removed, asks the owner on a ca
     turnId = records.startTurn('user');
     records.item(turnId, `user:${turnId}`, 'user_message', { text: 'answered', answers: { [title]: 'Remove workflow' } });
     settleQuestions(conn, blobs, LEAD_CHAT, turnId, () => 1);
-    return executeApproval(places, LEAD_CHAT);
+    return (await executeApproval(places, LEAD_CHAT)).note;
   };
 
   await expect(remove({ slug: 'nope' })).rejects.toThrow('No workflow nope');

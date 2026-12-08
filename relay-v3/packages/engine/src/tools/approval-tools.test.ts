@@ -98,7 +98,7 @@ test('each approval tool refuses a missing target, else asks on an approval card
       .toEqual({ tool, posted: 1, kind: 'approval', options: [approve, 'Cancel'] });
     expect(p.chatState()).toBe('needs_user');
     p.answer({ [card?.title ?? '']: approve });
-    expect(await executeApproval(p.places, LEAD_CHAT)).toContain(`${tool}: `);
+    expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain(`${tool}: `);
   }
 
   expect(p.pipelineCalls).toEqual([
@@ -114,7 +114,7 @@ test('each approval tool refuses a missing target, else asks on an approval card
     { name: 'global.agents.change', input: { op: 'remove', name: 'Coder' } },
     { name: 'global.agents.change', input: { op: 'reset', name: 'Coder' } },
   ]);
-  expect(p.cards().find((card) => card.title.includes('Run `true`'))?.answer).toBe('Run command — exited 0');
+  expect(p.cards().find((card) => card.title.includes('Run `true`'))?.answer).toBe('Run command — `true` exited 0');
   expect(existsSync(join(p.dir, 'knowledge', 'old-notes'))).toBe(false);
   expect(p.conn.prepare('SELECT count(*) AS n FROM milestones').get()).toEqual({ n: 0 });
 });
@@ -147,7 +147,7 @@ test('milestone_remove takes a milestone with its planned slices and decisions o
   // As in the engine: approvals run as the owner's turn is taken, before its stream opens, so nothing can be posted.
   const settling = { ...p.places, post: () => false };
 
-  expect(await executeApproval(settling, LEAD_CHAT)).toBe('The owner approved, and Relay ran:\n- milestone_remove: removed with 2 planned slices');
+  expect((await executeApproval(settling, LEAD_CHAT)).note).toBe('The owner approved, and Relay ran:\n- milestone_remove: removed with 2 planned slices');
   const left = p.conn.prepare('SELECT (SELECT count(*) FROM milestones) AS milestones, (SELECT count(*) FROM slices) AS slices, (SELECT count(*) FROM decisions) AS decisions').get();
   expect(left).toEqual({ milestones: 0, slices: 0, decisions: 0 });
   const transcript = RPC_CATALOG['chat.transcript'].output.parse(new ChatReads(p.conn, (hash) => p.places.blobs.read(hash)).transcript(LEAD_CHAT, undefined));
@@ -170,8 +170,8 @@ test('only the exact approve answer runs, once: Cancel, a skip or other words ru
   // The release card is skipped: the owner's message sends nothing for it.
   p.answer({ [slice]: 'Remove slice', [reset]: 'Cancel', [remove]: 'Remove agents please' });
 
-  expect(await executeApproval(p.places, LEAD_CHAT)).toBe('The owner approved, and Relay ran:\n- slice_remove: removed');
-  expect(await executeApproval(p.places, LEAD_CHAT)).toBe('');
+  expect(await executeApproval(p.places, LEAD_CHAT)).toEqual({ note: 'The owner approved, and Relay ran:\n- slice_remove: removed', ran: [slice] });
+  expect((await executeApproval(p.places, LEAD_CHAT)).note).toBe('');
   expect(p.conn.prepare('SELECT count(*) AS n FROM slices').get()).toEqual({ n: 0 });
   expect({ host: p.hostCalls, pipeline: p.pipelineCalls }).toEqual({ host: [], pipeline: [] });
   expect(p.cards().map(({ title, state, answer }) => ({ title, state, answer }))).toEqual([
@@ -190,9 +190,26 @@ test('a card put up before an engine restart runs once when approved after it, h
 
   const restarted = project(first.dir);
   restarted.answer({ [card]: 'Run command' });
-  const [once, again] = await Promise.all([executeApproval(restarted.places, LEAD_CHAT), executeApproval(restarted.places, LEAD_CHAT)]);
+  const [once, again] = (await Promise.all([executeApproval(restarted.places, LEAD_CHAT), executeApproval(restarted.places, LEAD_CHAT)])).map((run) => run.note);
 
-  expect([once, again]).toEqual(['The owner approved, and Relay ran:\n- command_run: exited 0', '']);
-  expect(await executeApproval(restarted.places, LEAD_CHAT)).toBe('');
+  expect([once, again]).toEqual(['The owner approved, and Relay ran:\n- command_run: `echo ran >> ran.txt` exited 0', '']);
+  expect((await executeApproval(restarted.places, LEAD_CHAT)).note).toBe('');
   expect(readFileSync(join(first.dir, 'repo', 'ran.txt'), 'utf8')).toBe('ran\n');
+});
+
+test('an approved command_run tells its command and exit code, then its output, naming stdout and stderr only when both wrote', async () => {
+  const p = project();
+  seed(p.conn, p.dir);
+  const commands = ['echo out', 'echo err >&2', 'echo out; echo err >&2', 'echo bad >&2; exit 3'];
+  const titles: string[] = [];
+  for (const command of commands) titles.push(((await p.tools.command_run?.({ command, summary: command }, LEAD)) as { card: string }).card);
+  p.answer(Object.fromEntries(titles.map((title) => [title, 'Run command'])));
+
+  expect((await executeApproval(p.places, LEAD_CHAT)).note).toBe([
+    'The owner approved, and Relay ran:',
+    '- command_run: `echo out` exited 0:\nout',
+    '- command_run: `echo err >&2` exited 0:\nerr',
+    '- command_run: `echo out; echo err >&2` exited 0:\nstdout:\nout\nstderr:\nerr',
+    '- command_run: `echo bad >&2; exit 3` exited 3:\nbad',
+  ].join('\n'));
 });

@@ -5,7 +5,7 @@ import { RUNNERS, type EngineToServer, type RpcInput, type SessionId } from '@re
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { addModelSwitch, messageOf, type ReadBlob } from './chat-items';
-import type { ChatQueue, Stored } from './chat-queue';
+import { formatAnswers, type ChatQueue, type Stored } from './chat-queue';
 
 type Conn = Pick<SqlConnection, 'prepare' | 'transaction' | 'changed'>;
 type Open = RpcInput<'chat.open'>;
@@ -128,7 +128,7 @@ export class ChatWrites {
   /** Queues the owner's message, answers or steer; a steer is taken ahead of every other queued message. */
   send(input: Send): void {
     const message = input.kind === 'answer'
-      ? { text: Object.entries(input.answers).map(([question, answer]) => `${question}\n${answer}`).join('\n\n'), answers: input.answers }
+      ? { text: formatAnswers(input.answers), answers: input.answers }
       : { text: input.text, attachments: input.attachments };
     const stored = this.queue.store(message, input.kind === 'steer');
     this.conn.transaction(() => {

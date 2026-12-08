@@ -294,7 +294,7 @@ async function runPlan(parity: Parity, gate: Made): Promise<Map<string, Set<stri
       answers.push(await parity.call(tool, args));
       // an owner's card only asks: the owner's approval runs it, once
       if (TOOL_REGISTRY[tool]?.approval !== 'owner') continue;
-      const ran = await parity.executeApproval();
+      const ran = (await parity.executeApproval()).note;
       expect([ran.includes(`- ${tool}: `), ran.includes('failed')]).toEqual([true, false]);
     }
     const calls = reached.slice(from);

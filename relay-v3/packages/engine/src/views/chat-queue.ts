@@ -86,12 +86,45 @@ const WAITING = `SELECT id FROM sessions AS s WHERE ${OPEN_CHAT} AND s.stopped_b
 
 const raw = (blobs: ReadBlob, row: Row): string | null => (row.hash === null ? row.payload : blobs(row.hash));
 
-/** The prompt messages make together: each one's text, and the files attached to it with what was extracted from them. */
-function promptOf(rows: readonly Row[], blobs: ReadBlob): string {
-  return rows.map((row) => {
-    const { text, attachments } = messageOf(raw(blobs, row));
+/** Where an answer card puts the uploaded paths sent with question `<q>`: under `<q>.files`, one per line. */
+const FILES = '.files';
+const questionOf = (key: string): string => (key.endsWith(FILES) ? key.slice(0, -FILES.length) : key);
+
+/**
+ * The owner's answer card as Lead reads it: one block per question, its wording, then `Answer:` with what was written
+ * or picked (`(none, files only)` when only files were sent), then `Files attached:` with one uploaded path per line.
+ */
+export function formatAnswers(answers: Readonly<Record<string, string>>): string {
+  return [...new Set(Object.keys(answers).map(questionOf))].map((question) => {
+    const said = answers[question]?.trim() ?? '';
+    const files = (answers[`${question}${FILES}`] ?? '').split('\n').map((path) => path.trim()).filter((path) => path !== '');
+    const answer = said !== '' ? said : files.length > 0 ? '(none, files only)' : '(none)';
+    return [question, `Answer: ${answer}`, ...(files.length > 0 ? ['Files attached:', ...files] : [])].join('\n');
+  }).join('\n\n');
+}
+
+/** An answer card's text without its answers to the questions in `omit` ('' when none is left); null when it answers none of them. */
+function answersWithout(stored: string | null, omit: ReadonlySet<string>): string | null {
+  const { answers } = payloadOf(stored);
+  if (typeof answers !== 'object' || answers === null) return null;
+  const entries = Object.entries(answers).filter((entry): entry is [string, string] => typeof entry[1] === 'string');
+  const kept = entries.filter(([key]) => !omit.has(questionOf(key)));
+  return kept.length === entries.length ? null : formatAnswers(Object.fromEntries(kept));
+}
+
+/**
+ * The prompt messages make together: each one's text, and the files attached to it with what was extracted from them;
+ * an answer card's answers to the questions in `omit` are left out, and the card with them when nothing else is left.
+ */
+function promptOf(rows: readonly Row[], blobs: ReadBlob, omit: ReadonlySet<string> = new Set()): string {
+  return rows.flatMap((row) => {
+    const stored = raw(blobs, row);
+    const { text, attachments } = messageOf(stored);
+    const kept = omit.size === 0 ? null : answersWithout(stored, omit);
+    if (kept === '' && attachments.length === 0) return [];
+    const said = kept ?? text;
     const files = attachments.flatMap((path) => [path, ...mediaLines(path)]);
-    return attachments.length === 0 ? text : `${text}\n\nAttached files:\n${files.join('\n')}`;
+    return [attachments.length === 0 ? said : `${said === '' ? '' : `${said}\n\n`}Attached files:\n${files.join('\n')}`];
   }).join('\n\n');
 }
 
@@ -224,9 +257,12 @@ export class ChatQueue {
     });
   }
 
-  /** The prompt turn `turnId`'s messages make together, read as it is sent, so steers folded in while it started go too. */
-  prompt(turnId: number): string {
-    return promptOf(this.conn.prepare(TURN_MESSAGES).all(turnId) as unknown as Row[], this.readBlob);
+  /**
+   * The prompt turn `turnId`'s messages make together, read as it is sent, so steers folded in while it started go too;
+   * without the answers to the cards titled in `omit` (approval cards whose run Lead is told of instead).
+   */
+  prompt(turnId: number, omit?: ReadonlySet<string>): string {
+    return promptOf(this.conn.prepare(TURN_MESSAGES).all(turnId) as unknown as Row[], this.readBlob, omit);
   }
 
   /**

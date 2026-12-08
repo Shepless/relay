@@ -461,7 +461,7 @@ test('an approval card runs once, on the owner\'s click, and Lead\'s next turn i
 
   await engine.send({ kind: 'answer', sessionId: engine.lead, answers: { [card.title]: 'Remove slice' } });
   expect(slices()).toEqual([]);
-  expect(engine.prompts[1]).toMatch(/^The owner approved, and Relay ran:\n- slice_remove: removed\n\n/);
+  expect(engine.prompts[1]).toBe('The owner approved, and Relay ran:\n- slice_remove: removed');
   await engine.send({ kind: 'message', sessionId: engine.lead, text: 'What next?' });
   expect(engine.prompts[2]).toBe('What next?');
 

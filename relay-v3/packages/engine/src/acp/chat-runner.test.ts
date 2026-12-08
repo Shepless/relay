@@ -1,6 +1,11 @@
 import { DEFAULT_VERSION, EMPTY_CAPABILITIES, type EngineToServer, type SessionId, type Subscription } from '@relay-v3/contract';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { ChatRunner, defaultLeadRoute, ToolServer } from '../index';
+import { executeApproval } from '../tools/approval-tools';
+import { HostBridge } from '../tools/preview';
 import { rpc, testEngine } from '../views/fixture';
 import { CAPTURED, mockRunner } from './fixture';
 import type { AcpSessionOptions, RunnerProcess } from './session';
@@ -77,20 +82,28 @@ function runners(
 
 type Engine = ReturnType<typeof testEngine>;
 
-/** A chat runner on `spawn` over an engine's database, as `main.ts` starts one (given its agents when `agents`); `engine` is read once it runs. */
-function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn'], agents = false): ChatRunner {
+/**
+ * A chat runner on `spawn` over an engine's database, as `main.ts` starts one (given its agents when `agents`, and running
+ * approved cards' commands in `repoDir` when given); `engine` is read once it runs.
+ */
+function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn'], agents = false, repoDir?: string): ChatRunner {
+  const approvals = (dir: string) => ({
+    conn, blobs, bridge: new HostBridge(() => undefined), projectId: 'p1', repoDir: dir, knowledgeDir: dir, pipeline: {} as never,
+    post: () => false, snapshots: () => engine().session.snapshots,
+  });
   return new ChatRunner({
     ...(agents ? { agents: () => engine().session.snapshots.agents } : {}),
+    ...(repoDir ? { executeApproval: (sessionId: string) => executeApproval(approvals(repoDir), sessionId) } : {}),
     conn, blobs, spawn, cwd: '/project', now: () => 42, subscriptions: () => engine().session.snapshots.quota?.subscriptions ?? null,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     defaultRoute: () => defaultLeadRoute(engine().session.snapshots),
   });
 }
 
-/** An engine whose chats run on `spawn`, with its primary Lead chat open on `model` (none: the host's default). */
-async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus', agents = false) {
+/** An engine whose chats run on `spawn`, with its primary Lead chat open on `model` (none: the host's default), running approved commands in `repoDir`. */
+async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus', agents = false, repoDir?: string) {
   let runner: ChatRunner | null = null;
-  const engine = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => engine, spawn, agents)));
+  const engine = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => engine, spawn, agents, repoDir)));
   made.push(engine);
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
   if (model !== null) await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: model });
@@ -101,7 +114,7 @@ async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | nul
 const streamed = (sent: EngineToServer[]) =>
   sent.flatMap((message) => (message.type === 'stream.delta' && message.stream.name === 'chat' ? message.stream.chunk.items ?? [] : []));
 
-test('an owner message runs live in the chat\'s ACP session, streaming each item as it comes, and answers reuse it', async () => {
+test('an owner message runs live in the chat\'s ACP session, streaming each item as it comes, and answers reuse it, each question once with its files', async () => {
   let release = (): void => undefined;
   const live = runners(async ({ update }) => {
     update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Thinking' } });
@@ -130,13 +143,61 @@ test('an owner message runs live in the chat\'s ACP session, streaming each item
   expect(engine.conn.prepare('SELECT state, runner_kind AS runner, model_id AS model FROM turns WHERE session_id = ?').all(lead))
     .toEqual([{ state: 'done', runner: 'claude', model: 'opus' }]);
 
-  const answered = rpc(engine, 'chat.send', { kind: 'answer', sessionId: lead, answers: { 'Which view?': 'Needs' } });
+  // Answered by option only, by files only (its text left empty) and by both, several files to a question.
+  const answers = {
+    'Which view?': 'Needs',
+    'Any pictures?': '', 'Any pictures?.files': 'uploads/a.png\nuploads/b.png',
+    'Anything else?': 'See the sketch', 'Anything else?.files': 'uploads/sketch.png',
+  };
+  const answered = rpc(engine, 'chat.send', { kind: 'answer', sessionId: lead, answers });
   await until(() => live.prompts.length === 2);
   release();
   await answered;
   await engine.runner.sent(lead);
-  expect(live.prompts).toEqual(['Plan the views', 'Which view?\nNeeds']);
+  expect(live.prompts).toEqual(['Plan the views', [
+    'Which view?\nAnswer: Needs',
+    'Any pictures?\nAnswer: (none, files only)\nFiles attached:\nuploads/a.png\nuploads/b.png',
+    'Anything else?\nAnswer: See the sketch\nFiles attached:\nuploads/sketch.png',
+  ].join('\n\n')]);
   expect(live.calls).toHaveLength(1); // the same runner answered both
+});
+
+test('an approved command_run tells Lead only the command, its exit code and its stdout and stderr apart, never its card, alone or beside the turn\'s other answers', async () => {
+  const repoDir = mkdtempSync(join(tmpdir(), 'relay-command-'));
+  made.push({ remove: () => rmSync(repoDir, { recursive: true, force: true }) });
+  const big = 'x'.repeat(5000); // over the 4 KB a payload keeps inline, so the run card's payload goes to blobs/
+  const command = `printf ${big}; echo; echo warned >&2`;
+  const card = (summary: string, run: string) => ({
+    sessionUpdate: 'question', title: `${summary}\n\nRun \`${run}\` in the repository?`, questionKind: 'approval', state: 'open', answer: null,
+    options: [{ id: '1', label: 'Run command' }, { id: '2', label: 'Cancel' }],
+    approval: { tool: 'command_run', args: { command: run, summary }, approveLabel: 'Run command' },
+  });
+  const [build, wipe, again] = [card('Check the build', command), card('Wipe it', 'rm -rf web'), card('Check it again', `printf ${big}`)];
+  let turn = 0;
+  const live = runners(async ({ update }) => {
+    turn += 1;
+    if (turn === 1) [build, wipe, { sessionUpdate: 'question', title: 'Which branch?', options: [{ id: 'a', label: 'main' }] }].forEach(update);
+    if (turn === 2) update(again);
+    return { stopReason: 'end_turn' };
+  });
+  const engine = await liveEngine(live.spawn, 'opus', false, repoDir);
+
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: engine.lead, text: 'Check the build' });
+  await engine.runner.sent(engine.lead);
+  const answers = { [build.title]: 'Run command', [wipe.title]: 'Cancel', 'Which branch?': 'main', 'Which branch?.files': 'uploads/branches.txt' };
+  await rpc(engine, 'chat.send', { kind: 'answer', sessionId: engine.lead, answers });
+  await engine.runner.sent(engine.lead);
+
+  expect(engine.conn.prepare('SELECT payload_json AS p FROM items WHERE item_key LIKE \'question:%\' ORDER BY ordinal LIMIT 1').get()).toEqual({ p: null });
+  expect(live.prompts).toEqual([
+    'Check the build',
+    `The owner approved, and Relay ran:\n- command_run: \`${command}\` exited 0:\nstdout:\n${big}\nstderr:\nwarned\n\n${wipe.title}\nAnswer: Cancel\n\nWhich branch?\nAnswer: main\nFiles attached:\nuploads/branches.txt`,
+  ]);
+
+  // Approved alone, the run is all Lead is told.
+  await rpc(engine, 'chat.send', { kind: 'answer', sessionId: engine.lead, answers: { [again.title]: 'Run command' } });
+  await engine.runner.sent(engine.lead);
+  expect(live.prompts[2]).toBe(`The owner approved, and Relay ran:\n- command_run: \`printf ${big}\` exited 0:\n${big}`);
 });
 
 test("an agent's chat may edit only as its agent is defined (an unknown one only looks), and a change to that access is taken up on its next turn", async () => {

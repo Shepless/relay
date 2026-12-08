@@ -179,17 +179,33 @@ function insideRepo(repoDir: string, cwd: string | undefined): string {
   return realpathSync(path);
 }
 
-/** Runs `command` in a shell in `cwd`, keeping the end of its output; it is stopped after COMMAND_LIMIT_MS. */
-function runCommandLine(command: string, cwd: string): Promise<{ exitCode: number; output: string }> {
+/** What a command run left: its exit code and the end of each of its two outputs, kept apart. */
+interface CommandResult {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+/** Runs `command` in a shell in `cwd`, keeping the end of each output; it is stopped after COMMAND_LIMIT_MS. */
+function runCommandLine(command: string, cwd: string): Promise<CommandResult> {
   return new Promise((done, fail) => {
     const child = spawn('sh', ['-c', command], { cwd, stdio: ['ignore', 'pipe', 'pipe'], signal: AbortSignal.timeout(COMMAND_LIMIT_MS) });
-    let output = '';
-    const take = (chunk: Buffer): void => void (output = (output + chunk.toString()).slice(-OUTPUT_TAIL));
-    child.stdout.on('data', take);
-    child.stderr.on('data', take);
+    const kept = { stdout: '', stderr: '' };
+    const take = (stream: keyof typeof kept) => (chunk: Buffer): void => void (kept[stream] = (kept[stream] + chunk.toString()).slice(-OUTPUT_TAIL));
+    child.stdout.on('data', take('stdout'));
+    child.stderr.on('data', take('stderr'));
     child.once('error', (error) => (child.pid === undefined ? fail(error) : undefined));
-    child.once('close', (code) => done({ exitCode: code ?? 1, output }));
+    child.once('close', (code) => done({ exitCode: code ?? 1, ...kept }));
   });
+}
+
+/** What Lead is told a command did: the command, its exit code, then its output, each stream named when both wrote. */
+function commandOutcome(command: string, { exitCode, stdout, stderr }: CommandResult): string {
+  const out = stdout.trim();
+  const err = stderr.trim();
+  const both = out !== '' && err !== '';
+  const streams = ([['stdout', out], ['stderr', err]] as const).filter(([, text]) => text !== '').map(([name, text]) => (both ? `${name}:\n${text}` : text));
+  return `\`${command}\` exited ${exitCode}${streams.length === 0 ? '' : `:\n${streams.join('\n')}`}`;
 }
 
 /** Every approval tool and what it runs, over the places that own each target. */
@@ -272,8 +288,8 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         return { title: `${text(args, 'summary')}\n\nRun \`${text(args, 'command')}\` in ${relative(realpathSync(places.repoDir), where) || 'the repository'}?`, approveLabel: 'Run command' };
       },
       run: async (args) => {
-        const { exitCode, output } = await runCommandLine(text(args, 'command'), insideRepo(places.repoDir, args.cwd as string | undefined));
-        return `exited ${exitCode}${output.trim() === '' ? '' : `:\n${output.trim()}`}`;
+        const command = text(args, 'command');
+        return commandOutcome(command, await runCommandLine(command, insideRepo(places.repoDir, args.cwd as string | undefined)));
       },
     },
     topic_remove: {
@@ -319,17 +335,24 @@ export function approvalTools(places: ApprovalPlaces): Record<string, ToolHandle
   }]));
 }
 
+/** What a chat's approved cards did when run: the note Lead is told ('' when nothing ran), and the titles of the cards that ran. */
+export interface ApprovalsRun {
+  readonly note: string;
+  readonly ran: readonly string[];
+}
+
 /**
  * Runs what chat `sessionId`'s settled approval cards approved, each at most once: a card whose answer is exactly its
  * approve label runs; one cancelled, skipped or answered otherwise is set aside. Each is claimed in `project.db` before
  * anything runs, so a second call, or one after a restart, finds nothing left to run. Answers a note of what ran, for
- * Lead's next prompt ('' when nothing did); each card's answer then says the outcome too.
+ * Lead's next prompt, and the cards that ran, whose answers Lead is then not sent; each card's answer says the outcome too.
  */
-export async function executeApproval(places: ApprovalPlaces, sessionId: string): Promise<string> {
+export async function executeApproval(places: ApprovalPlaces, sessionId: string): Promise<ApprovalsRun> {
   const now = places.now ?? Date.now;
   const payloads = new ItemPayloads(places.conn, places.blobs, now);
   const known = actions(places);
   const notes: string[] = [];
+  const ran: string[] = [];
   for (const { id } of places.conn.prepare(UNCLAIMED).all(sessionId) as { id: number }[]) {
     const approved = claim(payloads, id, now());
     const action = approved && Object.hasOwn(known, approved.tool) ? known[approved.tool] : undefined;
@@ -338,8 +361,9 @@ export async function executeApproval(places: ApprovalPlaces, sessionId: string)
     const latest = JSON.parse(payloads.read(id) ?? '{}') as Record<string, unknown>;
     payloads.write(id, JSON.stringify({ ...latest, answer: `${approved.approveLabel} — ${outcome}` }));
     notes.push(`${approved.tool}: ${outcome}`);
+    ran.push(String(latest.title));
   }
-  return notes.length === 0 ? '' : `The owner approved, and Relay ran:\n${notes.map((note) => `- ${note}`).join('\n')}`;
+  return { note: notes.length === 0 ? '' : `The owner approved, and Relay ran:\n${notes.map((note) => `- ${note}`).join('\n')}`, ran };
 }
 
 /**

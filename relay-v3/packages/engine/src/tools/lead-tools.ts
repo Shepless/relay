@@ -17,7 +17,7 @@ import { ChatReads, searchChat } from '../views/chat-reads';
 import { planSource } from '../views/plan';
 import { knowledgeHandlers, projectHandlers, type KnowledgePlaces } from '../views/project-handlers';
 import type { Snapshots } from '../views/session';
-import { approvalTools, executeApproval } from './approval-tools';
+import { approvalTools, executeApproval, type ApprovalsRun } from './approval-tools';
 import { coordTools } from './coord-tools';
 import { hostTools } from './host-tools';
 import { opsTools } from './ops-tools';
@@ -333,11 +333,11 @@ function answerTo(answers: Readonly<Record<string, unknown>>, title: string): st
  * The owner's message in turn `turnId` (being taken) settles chat `sessionId`'s open questions: each is answered with
  * what the owner's card sent under its wording (and the files beside it), or skipped when the card sent nothing for it.
  * Then `execute` runs what the chat's settled approval cards approved (each at most once, a restart's left-overs too);
- * answers its note of what ran, for Lead's prompt ('' when nothing did).
+ * answers its note of what ran, for Lead's prompt, and the titles of the cards that ran (none when nothing did).
  */
 export async function settleQuestions(
-  conn: SqlConnection, blobs: BlobStore, sessionId: string, turnId: number, now: () => number, execute?: (sessionId: string) => Promise<string>,
-): Promise<string> {
+  conn: SqlConnection, blobs: BlobStore, sessionId: string, turnId: number, now: () => number, execute?: (sessionId: string) => Promise<ApprovalsRun>,
+): Promise<ApprovalsRun> {
   const payloads = new ItemPayloads(conn, blobs, now);
   const open = conn.prepare(OPEN_QUESTIONS).all(sessionId) as { id: number }[];
   const answers: Record<string, unknown> = {};
@@ -352,7 +352,7 @@ export async function settleQuestions(
     const answer = answerTo(answers, String(question.title));
     payloads.write(itemId, JSON.stringify({ ...question, state: answer === null ? 'skipped' : 'answered', answer }));
   }
-  return execute ? execute(sessionId) : '';
+  return execute ? execute(sessionId) : { note: '', ran: [] };
 }
 
 /** Where every Lead tool reaches what it works on: the places of each of the six tool modules. */
@@ -373,7 +373,7 @@ interface LeadAssemblyPlaces extends LeadToolPlaces {
 interface LeadAssembly {
   readonly handlers: Record<string, ToolHandler>;
   drain(): Promise<void>;
-  executeApproval(sessionId: string): Promise<string>;
+  executeApproval(sessionId: string): Promise<ApprovalsRun>;
 }
 
 /** Composes the six Lead tool modules into one handler map, each reaching the host over the one `bridge`. */
