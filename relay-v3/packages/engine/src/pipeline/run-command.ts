@@ -7,9 +7,9 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** How a command run ended. Only `passed` passes; `did_not_run` and `timed_out` are never test failures. */
-export type CommandClassification = 'passed' | 'tests_failed' | 'did_not_run' | 'timed_out';
+type CommandClassification = 'passed' | 'tests_failed' | 'did_not_run' | 'timed_out';
 
-export interface TestCounts {
+interface TestCounts {
   readonly passed: number;
   readonly failed: number;
 }

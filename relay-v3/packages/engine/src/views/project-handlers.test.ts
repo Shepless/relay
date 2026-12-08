@@ -239,7 +239,7 @@ test('pull requests can be opened only once the GitHub CLI is signed in, and the
   expect(await handlers['release.settings']({ op: 'set', changes: { pullRequests: true } })).toEqual({ settings: { byItself: false, pullRequests: true } });
 });
 
-test('pipeline.tests run checks the repository, keeps HEAD\'s baseline and pushes it to the baseline view; unconfigured, it refuses', async () => {
+test('pipeline.tests run checks the repository, keeps each run\'s exit, classification and output, keeps HEAD\'s baseline and pushes it to the baseline view; unconfigured, it refuses', async () => {
   const { repo, cleanup } = tempRepo();
   made.push({ remove: cleanup });
   const engine = testEngine({}, undefined, undefined, undefined, repo);
@@ -247,16 +247,21 @@ test('pipeline.tests run checks the repository, keeps HEAD\'s baseline and pushe
   await engine.session.receive({ type: 'view.sub', subId: 'baseline', view: { name: 'baseline', projectId: 'p1' } });
   await expect(rpc(engine, 'pipeline.tests', { op: 'run' })).rejects.toThrow('The project has no check command: set one in Project settings');
 
-  await rpc(engine, 'pipeline.tests', { op: 'set', command: 'test -f fixed' });
-  expect(await rpc(engine, 'pipeline.tests', { op: 'run' })).toEqual({ command: 'test -f fixed', standing: 'failing' });
+  await rpc(engine, 'pipeline.tests', { op: 'set', command: 'cat fixed' });
+  expect(await rpc(engine, 'pipeline.tests', { op: 'run' })).toEqual({ command: 'cat fixed', standing: 'failing' });
   writeFileSync(join(repo, 'fixed'), '');
   // Two runs asked for at once share one run of the check.
   const both = await Promise.all([rpc(engine, 'pipeline.tests', { op: 'run' }), rpc(engine, 'pipeline.tests', { op: 'run' })]);
-  expect(both).toEqual([{ command: 'test -f fixed', standing: 'passing' }, { command: 'test -f fixed', standing: 'passing' }]);
+  expect(both).toEqual([{ command: 'cat fixed', standing: 'passing' }, { command: 'cat fixed', standing: 'passing' }]);
   await settle();
 
-  expect(engine.conn.prepare('SELECT slice_id AS sliceId, outcome, created_at AS at FROM check_runs ORDER BY id').all())
-    .toEqual([{ sliceId: null, outcome: 'failed', at: 42 }, { sliceId: null, outcome: 'passed', at: 42 }]);
+  const runs = engine.conn.prepare(`SELECT slice_id AS sliceId, outcome, exit_code AS exitCode, classification, output_hash AS hash, created_at AS at
+    FROM check_runs ORDER BY id`).all() as { hash: string | null }[];
+  expect(runs).toMatchObject([
+    { sliceId: null, outcome: 'failed', exitCode: 1, classification: 'tests_failed', at: 42 },
+    { sliceId: null, outcome: 'passed', exitCode: 0, classification: 'passed', hash: null, at: 42 }, // `cat` of an empty file prints nothing
+  ]);
+  expect(engine.blobs.read(runs[0]?.hash ?? '')).toContain('fixed: No such file or directory');
   expect(engine.conn.prepare('SELECT commit_id AS commitId, outcome FROM baselines').all()).toEqual([{ commitId: sh(repo, 'rev-parse', 'HEAD'), outcome: 'passed' }]);
   expect(patches(engine.sent, 'baseline')).toEqual([{ standing: 'unknown', checkedAt: null }, { standing: 'failing', checkedAt: 42 }, { standing: 'passing', checkedAt: 42 }]);
   // An engine not told where the repository is cannot run it.

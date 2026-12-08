@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { runCheck } from './project-check';
 import { runCommand } from './run-command';
+import { VITEST_FAILED } from './run-command.fixture';
 
 let dir: string;
 beforeEach(() => {
@@ -25,7 +26,6 @@ function alive(pid: number): boolean {
 }
 
 /** Verbatim vitest 3.2.7 summaries, captured from real runs (the coloured one with FORCE_COLOR=1). */
-const VITEST_FAILED = ' Test Files  1 failed (1)\n      Tests  1 failed | 2 passed (3)\n   Start at  10:19:49\n';
 const VITEST_FAILED_COLOUR = '\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[31m1 failed\u001b[39m\u001b[22m\u001b[2m | \u001b[22m\u001b[1m\u001b[32m2 passed\u001b[39m\u001b[22m\u001b[90m (3)\u001b[39m\n';
 const VITEST_PASSED = ' Test Files  1 passed (1)\n      Tests  2 passed (2)\n';
 

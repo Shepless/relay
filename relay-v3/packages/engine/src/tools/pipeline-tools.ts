@@ -7,7 +7,7 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import type { RoadmapChange } from '../acp/stream';
 import { loadPacks } from '../knowledge/packs';
-import { checkCommand, checkRepository, recordCheck, runCheck } from '../pipeline/project-check';
+import { checkCommand, checkRepository, recordCheck, runCheck, type CheckBlobs } from '../pipeline/project-check';
 import { RELEASED } from '../pipeline/revert';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { ToolHandler } from './server';
@@ -33,6 +33,8 @@ interface PipelineToolPlaces {
   readonly conn: SqlConnection;
   /** The project's repository: where the check runs on the project as it is. */
   readonly repoDir: string;
+  /** Where a check run's output is kept. */
+  readonly blobs: CheckBlobs;
   readonly knowledgeDir: string;
   readonly pipeline: PipelineProcedures;
   readonly chats: ChatProcedures;
@@ -145,7 +147,7 @@ const SETUP_ITEMS = { check: 'The project check', release: 'How the project is r
 type SetupId = keyof typeof SETUP_ITEMS;
 
 export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHandler> {
-  const { conn, repoDir, pipeline, chats, workers = NO_WORKERS, host, post = () => false } = places;
+  const { conn, repoDir, blobs, pipeline, chats, workers = NO_WORKERS, host, post = () => false } = places;
   const now = places.now ?? Date.now;
   const settings = settingsHandlers(conn, repoDir);
 
@@ -153,8 +155,8 @@ export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHa
     const command = toolCheckCommand(conn);
     const results = [];
     for (const { sliceId, cwd } of checkPlaces(conn, repoDir, args)) {
-      const result = cwd === repoDir ? await checkRepository(conn, repoDir, command, { sliceId, now }) : await runCheck(command, cwd);
-      if (cwd !== repoDir) recordCheck(conn, sliceId, command, result, now());
+      const result = cwd === repoDir ? await checkRepository(conn, repoDir, command, { sliceId, now, blobs }) : await runCheck(command, cwd);
+      if (cwd !== repoDir) recordCheck(conn, blobs, { sliceId, command, result, at: now() });
       results.push({ sliceId, where: cwd === repoDir ? 'project' : 'copy', passed: result.passed, durationMs: result.durationMs, output: result.output });
     }
     return { command, results };

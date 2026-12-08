@@ -6,7 +6,7 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { probeGitHub, refused, runCommand, type RunCommand } from '../git/github';
-import { checkCommand, checkRepository } from '../pipeline/project-check';
+import { checkCommand, checkRepository, type CheckBlobs } from '../pipeline/project-check';
 import type { ViewSource } from './hub';
 import { resultOf } from './project-handlers';
 
@@ -36,11 +36,11 @@ type SettingsProcedures = Pick<RpcHandlerMap,
 
 /**
  * The settings procedures. `repoDir`: the project's repository, where its own rules file, a release's Dockerfile and
- * its GitHub remote are; without it, none of those can be found. `check`: what stops a run of the project check (the
- * session's drain) and the clock its outcome is kept by.
+ * its GitHub remote are; without it, none of those can be found. `check`: where a run of the project check keeps its
+ * output, what stops it (the session's drain) and the clock its outcome is kept by; without it, the check cannot run.
  */
 export function settingsHandlers(conn: SqlConnection, repoDir: string | undefined, run: RunCommand = runCommand,
-  check: { readonly signal?: AbortSignal; readonly now?: () => number } = {}): SettingsProcedures {
+  check?: { readonly blobs: CheckBlobs; readonly signal?: AbortSignal; readonly now?: () => number }): SettingsProcedures {
   const read = (sql: string): string | null => (conn.prepare(sql).get() as { value: string | null }).value;
   const write = (column: 'house_rules' | 'check_command' | 'release_target', value: string | null): void => {
     conn.prepare(`UPDATE project_settings SET ${column} = ? WHERE id = 1`).run(value);
@@ -62,6 +62,7 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
       if (input.op === 'set') write('check_command', input.command);
       if (input.op === 'run') {
         if (repoDir === undefined) throw new Error('This engine was not told where the repository is, so the check cannot run');
+        if (check === undefined) throw new Error('This engine was not told where to keep the check\'s output, so the check cannot run');
         const command = checkCommand(conn);
         if (command === null) throw new Error('The project has no check command: set one in Project settings');
         await checkRepository(conn, repoDir, command, check);

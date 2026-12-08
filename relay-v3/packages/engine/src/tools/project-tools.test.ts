@@ -12,6 +12,7 @@ import { MergeQueue, ToolServer } from '../index';
 import { loadPacks } from '../knowledge/packs';
 import { PipelineCoordinator } from '../pipeline/coordinator';
 import { scriptedAdapters } from '../pipeline/fixture';
+import { VITEST_FAILED } from '../pipeline/run-command.fixture';
 import { chatHandlers } from '../views/chat-handlers';
 import { ChatQueue } from '../views/chat-queue';
 import { ChatReads } from '../views/chat-reads';
@@ -77,7 +78,7 @@ test('the 13 pipeline tools work the real pipeline, roadmap, settings, chats and
   const queue = new ChatQueue(conn, blobs, () => 5);
   const chats = chatHandlers(new ChatReads(conn, (hash) => blobs.read(hash)), new ChatWrites(conn, queue, () => 5), queue);
   const { call: hostCall, calls } = host();
-  const tools = pipelineTools({ conn, repoDir: repo, knowledgeDir, pipeline: pipeline.handlers, chats, host: hostCall, now: () => 7 });
+  const tools = pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: pipeline.handlers, chats, host: hostCall, now: () => 7 });
   const sliceState = (id: string) => row(conn, 'SELECT state FROM slices WHERE id = ?', id);
 
   // Building queues the slice; marking it not done puts it back; stopping and trying again reach the coordinator too.
@@ -456,7 +457,7 @@ test('chat_manage reads, steers mid-turn and stops a worker by its session, from
   const workers = coordinator(places, hang.spawn, () => undefined);
   const queue = new ChatQueue(conn, blobs, () => 5);
   const chats = chatHandlers(new ChatReads(conn, (hash) => blobs.read(hash)), new ChatWrites(conn, queue, () => 5), queue);
-  const tools = pipelineTools({ conn, repoDir: repo, knowledgeDir, pipeline: {} as never, chats, workers, host: host().call });
+  const tools = pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats, workers, host: host().call });
   const { runId } = await call(workers.handlers, 'run_create', { objective: 'Steer' }) as { runId: string };
   const [first, second] = [await call(workers.handlers, 'task_create', { runId, title: 'One', spec: 'One' }), await call(workers.handlers, 'task_create', { runId, title: 'Two', spec: 'Two' })] as { taskId: string }[];
   const manage = async (act: string, session: string, more: Record<string, unknown> = {}) =>
@@ -562,4 +563,20 @@ test('relay_health uses watchdog deadlines and reports orphaned processes, stuck
   const doneChatHealth = await call(tools, 'relay_health') as { orphanedProcesses: { sessionId: string | null }[]; stuckTurns: { sessionId: string }[] };
   expect(doneChatHealth.orphanedProcesses.some((p) => p.sessionId === 'sess-done-chat')).toBe(false);
   expect(doneChatHealth.stuckTurns.some((t) => t.sessionId === 'sess-done-chat')).toBe(false);
+});
+
+test('tests_run keeps the exit code, classification, counts and output of its run, as the command step does', async () => {
+  const { root, conn, blobs, repo, knowledgeDir } = project();
+  const out = join(root, 'vitest.txt');
+  writeFileSync(out, VITEST_FAILED);
+  conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run(`cat '${out}'; exit 1`);
+  const tools = pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, now: () => 7 });
+
+  await call(tools, 'tests_run');
+
+  const run = row(conn, `SELECT id, outcome, exit_code AS exitCode, classification, counts_known AS countsKnown, passed, failed, output_hash AS hash
+    FROM check_runs`) as { id: number; hash: string };
+  expect(run).toMatchObject({ outcome: 'failed', exitCode: 1, classification: 'tests_failed', countsKnown: 1, passed: 2, failed: 1 });
+  expect(blobs.read(run.hash)).toContain('Tests  1 failed | 2 passed (3)');
+  expect(row(conn, 'SELECT check_run_id AS id, outcome FROM baselines')).toEqual({ id: run.id, outcome: 'failed' });
 });

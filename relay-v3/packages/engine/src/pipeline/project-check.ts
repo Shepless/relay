@@ -1,29 +1,21 @@
 // The project check: runs the project's check command in a folder, records each run in `check_runs`, and keeps a run
 // on the repository as the baseline of the commit it checked (what the `baseline` view shows). One run of the
 // repository at a time: a caller that asks while one is running waits for that run's answer.
-import type { SqlConnection } from '@relay-v3/storage';
+import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { revParse } from '../git/git';
-import { runCommand, type CommandClassification, type TestCounts } from './run-command';
+import { runCommand, type CommandResult } from './run-command';
 
-/** How one run of the project check ended: its exit, how it is classified, its output and how long it took. */
-export interface CheckResult {
-  readonly passed: boolean;
-  readonly output: string;
-  readonly durationMs: number;
-  readonly exitCode?: number | null;
-  readonly signal?: NodeJS.Signals | null;
-  readonly classification?: CommandClassification;
-  readonly counts?: TestCounts | null;
-}
+/** How one run of the project check ended: its exit, how it is classified, its counts, its output and how long it took. */
+export type CheckResult = Pick<CommandResult, 'passed' | 'output' | 'durationMs' | 'exitCode' | 'signal' | 'classification' | 'counts'>;
 
 /** Runs `command` through the shared runner in `cwd`; `signal` kills its whole process group. Resolves however it exits. */
-export async function runCheck(command: string, cwd: string, signal?: AbortSignal): Promise<CheckResult> {
-  const { passed, output, durationMs, exitCode, signal: killedBy, classification, counts } = await runCommand({ command, cwd, signal, checkDeps: true });
-  return { passed, output, durationMs, exitCode, signal: killedBy, classification, counts };
+export function runCheck(command: string, cwd: string, signal?: AbortSignal): Promise<CheckResult> {
+  return runCommand({ command, cwd, signal, checkDeps: true });
 }
 
 const CHECK_COMMAND = 'SELECT check_command AS command FROM project_settings WHERE id = 1';
-const RECORD_CHECK = `INSERT INTO check_runs (slice_id, command, outcome, duration_ms, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id`;
+const RECORD_CHECK = `INSERT INTO check_runs (slice_id, dispatch_id, command, outcome, exit_code, classification, counts_known,
+    passed, failed, duration_ms, output_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`;
 const UPSERT_BASELINE = `INSERT INTO baselines (commit_id, check_run_id, outcome, created_at) VALUES (?, ?, ?, ?)
   ON CONFLICT (commit_id) DO UPDATE SET check_run_id = excluded.check_run_id, outcome = excluded.outcome, created_at = excluded.created_at
   RETURNING id`;
@@ -34,13 +26,38 @@ export function checkCommand(conn: SqlConnection): string | null {
   return command === null || command.trim() === '' ? null : command;
 }
 
-/** Writes one check run (for `sliceId`, or the project) and returns its id. */
-export function recordCheck(conn: SqlConnection, sliceId: string | null, command: string, result: CheckResult, at: number): number {
-  return conn.transaction(() => {
-    const { id } = conn.prepare(RECORD_CHECK).get(sliceId, command, result.passed ? 'passed' : 'failed', result.durationMs, at) as { id: number };
-    conn.changed('check_runs', id);
-    return id;
-  });
+/** Where a run's output is kept: as a blob, as the pipeline's `command` step keeps its own. */
+export type CheckBlobs = Pick<BlobStore, 'put'>;
+
+/** One check run as `check_runs` keeps it: whose it is (a slice's, a step's, or the project's), what ran and how it ended. */
+export interface CheckRun {
+  readonly sliceId: string | null;
+  /** The `command` step that ran it, when one did. */
+  readonly dispatchId?: string;
+  readonly command: string;
+  readonly result: CheckResult;
+  readonly at: number;
+}
+
+/**
+ * The one writer of a check run: keeps its output in `blobs` and inserts its row, returning its id. It opens no
+ * transaction of its own, so the caller's (which may do more in it) holds it; `recordCheck` is the one that stands alone.
+ */
+export function insertCheckRun(conn: SqlConnection, blobs: CheckBlobs, run: CheckRun): number {
+  const { result } = run;
+  const { counts } = result;
+  const outputHash = result.output === '' ? null : blobs.put(result.output).hash;
+  const { id } = conn.prepare(RECORD_CHECK).get(
+    run.sliceId, run.dispatchId ?? null, run.command, result.passed ? 'passed' : 'failed', result.exitCode, result.classification,
+    counts ? 1 : 0, counts?.passed ?? 0, counts?.failed ?? 0, result.durationMs, outputHash, run.at,
+  ) as { id: number };
+  conn.changed('check_runs', id);
+  return id;
+}
+
+/** Writes one check run in its own transaction and returns its id. */
+export function recordCheck(conn: SqlConnection, blobs: CheckBlobs, run: CheckRun): number {
+  return conn.transaction(() => insertCheckRun(conn, blobs, run));
 }
 
 /** A run of the check on the repository: its result, its `check_runs` id, and when it was kept. */
@@ -55,6 +72,8 @@ interface RepositoryCheckOptions {
   /** Stops the run: nothing is recorded and the call rejects. */
   readonly signal?: AbortSignal;
   readonly now?: () => number;
+  /** Where the run's output is kept. */
+  readonly blobs: CheckBlobs;
 }
 
 /** The run of each repository now in flight, so a second caller waits for it rather than racing it in the same folder. */
@@ -64,7 +83,7 @@ const inFlight = new Map<string, Promise<RepositoryCheck>>();
  * Runs `command` on the repository as it is, records the run and keeps it as the baseline of the commit it checked.
  * When `HEAD` moved while it ran (a merge landed), the run is recorded but no baseline is kept, and the call rejects.
  */
-export function checkRepository(conn: SqlConnection, repoDir: string, command: string, options: RepositoryCheckOptions = {}): Promise<RepositoryCheck> {
+export function checkRepository(conn: SqlConnection, repoDir: string, command: string, options: RepositoryCheckOptions): Promise<RepositoryCheck> {
   const running = inFlight.get(repoDir);
   if (running !== undefined) return running;
   const run = checkOnce(conn, repoDir, command, options).finally(() => inFlight.delete(repoDir));
@@ -78,7 +97,7 @@ async function checkOnce(conn: SqlConnection, repoDir: string, command: string, 
   const result = await runCheck(command, repoDir, signal);
   if (signal?.aborted === true) throw new Error('The check was stopped before it finished');
   const at = now();
-  const checkRunId = recordCheck(conn, options.sliceId ?? null, command, result, at);
+  const checkRunId = recordCheck(conn, options.blobs, { sliceId: options.sliceId ?? null, command, result, at });
   if ((await revParse(repoDir, 'HEAD')) !== before) throw new Error('Main moved while the tests ran: run them again');
   conn.transaction(() => {
     const { id } = conn.prepare(UPSERT_BASELINE).get(before, checkRunId, result.passed ? 'passed' : 'failed', at) as { id: number };

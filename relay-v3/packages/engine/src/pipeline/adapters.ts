@@ -22,6 +22,7 @@ import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { UnifiedHold } from './fsm';
 import type { FailureKind } from './policy';
+import { insertCheckRun } from './project-check';
 import { runCommand, type CommandResult } from './run-command';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
 import type { SliceRuntime } from './runtime';
@@ -87,8 +88,6 @@ const REPLAN_NOTES = `SELECT d.summary FROM pipeline_runtime AS p JOIN step_disp
   WHERE p.run_id = ? AND d.outcome = 'succeeded'`;
 const VERDICT = 'SELECT verdict, summary, findings_json AS findings FROM step_dispatches WHERE id = ?';
 const CHECK_COMMAND = 'SELECT check_command AS command FROM project_settings WHERE id = 1';
-const RECORD_CHECK = `INSERT INTO check_runs (slice_id, dispatch_id, command, outcome, exit_code, classification, counts_known,
-    passed, failed, duration_ms, output_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`;
 /** A check whose proof is its tests (`tests`, `Test`, `test suite`: `LIKE` ignores case). */
 const TEST_PROOF = "proof LIKE 'test%'";
 /** A passing check proves the slice's test-proved checks, ruled whole by its step: a reason from an earlier ruling is cleared. */
@@ -247,14 +246,8 @@ async function runCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'worktrees' | 'n
 
 /** Keeps the run in `check_runs` (its output as a blob) and, when it passed, marks the slice's test-proved checks met. */
 function recordCheck({ conn, blobs, now }: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, record: CheckRecord, command: string, ran: CommandResult): void {
-  const outputHash = ran.output === '' ? null : blobs.put(ran.output).hash;
-  const { counts } = ran;
   conn.transaction(() => {
-    const row = conn.prepare(RECORD_CHECK).get(
-      record.sliceId, record.dispatchId, command, ran.passed ? 'passed' : 'failed', ran.exitCode, ran.classification, counts ? 1 : 0,
-      counts?.passed ?? 0, counts?.failed ?? 0, ran.durationMs, outputHash, now(),
-    ) as { id: number };
-    conn.changed('check_runs', row.id);
+    insertCheckRun(conn, blobs, { sliceId: record.sliceId, dispatchId: record.dispatchId, command, result: ran, at: now() });
     if (!ran.passed) return;
     const met = conn.prepare(MEET_TESTS).all(record.step.step_name, now(), record.sliceId) as { id: number }[];
     for (const { id } of met) conn.changed('acceptance_checks', id);

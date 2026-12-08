@@ -188,7 +188,7 @@ export class EngineSession {
       ...chatHandlers(reads, new ChatWrites(conn, queue, this.now), queue, options.runner),
       'chat.search': (input) => Promise.resolve(searchChat(conn, input)),
       ...projectHandlers(conn, this.now, options.blobs),
-      ...settingsHandlers(conn, options.knowledge?.repoDir, undefined, { signal: this.stopCalls.signal, now: this.now }),
+      ...settingsHandlers(conn, options.knowledge?.repoDir, undefined, { signal: this.stopCalls.signal, now: this.now, blobs: options.blobs }),
       ...knowledgeHandlers(conn, options.knowledge, this.now),
       ...(options.knowledge ? chatFileHandlers(options.knowledge.repoDir) : {}),
       ...options.handlers,
