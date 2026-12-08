@@ -593,7 +593,7 @@ test('compacting runs the runner\'s own /compact when advertised, else hands the
   }
 });
 
-test('ChatRunner acquires and releases global agent leases for chat turns and defers external_thread_id persistence until compact handoff succeeds', async () => {
+test('ChatRunner acquires and releases global chat leases for chat turns and defers external_thread_id persistence until compact handoff succeeds', async () => {
   const events: string[] = [];
   let seq = 0;
   const leases: LeaseClient = {
@@ -625,24 +625,24 @@ test('ChatRunner acquires and releases global agent leases for chat turns and de
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Hello' });
   await engine.runner.sent(lead);
   expect(read('SELECT external_thread_id AS thread FROM sessions WHERE id = ?')).toEqual({ thread: 'thread-1' });
-  expect(events).toEqual(['req:agent:1', 'rel:agent:1']);
+  expect(events).toEqual(['req:chat:1', 'rel:chat:1']);
 
   // First compact handoff fails: external_thread_id must remain 'thread-1' (never overwritten by 'thread-2').
   await rpc(engine, 'chat.compact', { sessionId: lead });
   await engine.runner.sent(lead);
   expect(read('SELECT external_thread_id AS thread FROM sessions WHERE id = ?')).toEqual({ thread: 'thread-1' });
-  expect(events).toEqual(['req:agent:1', 'rel:agent:1', 'req:agent:2', 'rel:agent:2']);
+  expect(events).toEqual(['req:chat:1', 'rel:chat:1', 'req:chat:2', 'rel:chat:2']);
 
   // Second compact handoff succeeds: external_thread_id is now updated to the fresh handoff thread.
   failHandoff = false;
   await rpc(engine, 'chat.compact', { sessionId: lead });
   await engine.runner.sent(lead);
   expect(read('SELECT external_thread_id AS thread FROM sessions WHERE id = ?')).toEqual({ thread: 'thread-4' });
-  expect(events).toEqual(['req:agent:1', 'rel:agent:1', 'req:agent:2', 'rel:agent:2', 'req:agent:3', 'rel:agent:3']);
+  expect(events).toEqual(['req:chat:1', 'rel:chat:1', 'req:chat:2', 'rel:chat:2', 'req:chat:3', 'rel:chat:3']);
 });
 
-test('stopping a chat cancels a pending agent lease wait without spawning and a cancelled compact handoff preserves external_thread_id', async () => {
-  // 1. Stopping while waiting on a blocked agent lease aborts the wait immediately and spawns no runner.
+test('stopping a chat cancels a pending chat lease wait without spawning and a cancelled compact handoff preserves external_thread_id', async () => {
+  // 1. Stopping while waiting on a blocked chat lease aborts the wait immediately and spawns no runner.
   let aborted = false;
   let spawnCount = 0;
   const blockedLeases: LeaseClient = {

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { bootRecover } from './main';
+import { bootRecover, leaseCaps } from './main';
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -36,4 +36,12 @@ test('bootRecover purges stale concurrency_leases and wakes only projects with a
   } finally {
     conn.db.close();
   }
+});
+
+test('lease caps scale with the host\'s cores within their bounds, and a positive env setting overrides each', () => {
+  expect(leaseCaps(2, {})).toEqual({ agent: 4, chat: 4, test: 1 });
+  expect(leaseCaps(16, {})).toEqual({ agent: 8, chat: 8, test: 2 });
+  expect(leaseCaps(64, {})).toEqual({ agent: 12, chat: 8, test: 8 });
+  expect(leaseCaps(16, { RELAY_AGENT_CAP: '3', RELAY_CHAT_CAP: '20', RELAY_TEST_CAP: '0' })).toEqual({ agent: 3, chat: 20, test: 2 });
+  expect(leaseCaps(16, { RELAY_AGENT_CAP: '0.5' }).agent).toBe(8);
 });

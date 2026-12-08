@@ -28,8 +28,10 @@ test('leases cap a scope, renew only while live, free on release, and lapse when
     expect(lease('e')).toBe(false);
 
     expect(store.leases.renew('agents', 'd', 50)).toBe(true); // d now lives to 150
+    expect(store.leases.liveByProject('agents')).toEqual(new Map([['p1', 2]]));
 
     clock.now = 190;
+    expect(store.leases.liveByProject('agents')).toEqual(new Map()); // b and d lapsed, though their rows remain
     expect(store.leases.renew('agents', 'b', 100)).toBe(false); // lapsed at 190: renewal is refused, never a fresh take
     expect(store.leases.renew('agents', 'nobody', 100)).toBe(false);
     expect(store.leases.release('agents', 'b')).toBe(false); // lapsed: it held nothing to give back

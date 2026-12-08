@@ -278,8 +278,8 @@ function host() {
     return child as unknown as EngineChild;
   };
   const leases = new LeaseArbiter(store, {
-    caps: { agent: 1, test: 1 }, ttlMs: 60_000, room: { freeMemoryBytes: () => 1e12, freeDiskBytes: () => 1e12 },
-    minFreeMemoryBytes: 0, minFreeDiskBytes: 0, send: () => undefined, schedule: () => undefined,
+    caps: { agent: 1, chat: 1, test: 1 }, ttlMs: 60_000, room: { freeMemoryBytes: () => 1e12, freeDiskBytes: () => 1e12 },
+    minFreeMemoryBytes: 0, minFreeDiskBytes: 0, send: () => undefined, schedule: () => undefined, now: () => 0,
   });
   const supervisor = new EngineSupervisor({ store, leases, spawn, route: () => undefined, catalog: () => [] });
   const updater = { status: vi.fn(async () => null), backup: vi.fn(async () => undefined), dockerPrune: vi.fn(async () => undefined), apply: vi.fn(async () => undefined) };

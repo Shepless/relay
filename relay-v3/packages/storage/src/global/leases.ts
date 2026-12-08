@@ -75,6 +75,14 @@ export class Leases {
     });
   }
 
+  /** How many live leases of `scope` each project holds now; a project holding none is absent. */
+  liveByProject(scope: string): Map<string, number> {
+    const rows = this.conn
+      .prepare('SELECT project_id AS projectId, count(*) AS live FROM concurrency_leases WHERE scope = ? AND expires_at > ? GROUP BY project_id')
+      .all(scope, this.now()) as { projectId: string; live: number }[];
+    return new Map(rows.map(({ projectId, live }) => [projectId, live]));
+  }
+
   private clearExpired(scope: string, now: number): void {
     const expired = this.conn.prepare('DELETE FROM concurrency_leases WHERE scope = ? AND expires_at <= ? RETURNING id').all(scope, now) as IdRow[];
     for (const { id } of expired) this.conn.changed('concurrency_leases', id);

@@ -4,7 +4,7 @@ import { openGlobalStore, type GlobalStore, type SqlConnection } from '@relay-v3
 import { fork, type ChildProcess } from 'node:child_process';
 import { mkdirSync, realpathSync, statfsSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { cpus, freemem, homedir, loadavg, totalmem } from 'node:os';
+import { availableParallelism, cpus, freemem, homedir, loadavg, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloudflareAccessProvider } from './auth/cloudflare';
@@ -68,6 +68,19 @@ export function bootRecover(
 
 const envOr = (key: string, fallback: string): string => process.env[key] || fallback;
 
+/**
+ * How many leases of each kind the host runs at once: scaled to its `cores`, unless `RELAY_AGENT_CAP`,
+ * `RELAY_CHAT_CAP` or `RELAY_TEST_CAP` in `vars` sets one to a positive number.
+ */
+export function leaseCaps(cores: number, vars: Readonly<Record<string, string | undefined>>) {
+  const capOr = (key: string, fallback: number) => positiveOr(Math.floor(Number(vars[key])), fallback);
+  return {
+    agent: capOr('RELAY_AGENT_CAP', Math.max(4, Math.min(12, Math.floor(cores / 2)))),
+    chat: capOr('RELAY_CHAT_CAP', Math.max(4, Math.min(8, cores))),
+    test: capOr('RELAY_TEST_CAP', Math.max(1, Math.floor(cores / 8))),
+  };
+}
+
 function authProvider() {
   const teamDomain = process.env['RELAY_CF_TEAM_DOMAIN'];
   const audience = process.env['RELAY_CF_AUDIENCE'];
@@ -84,8 +97,7 @@ function serverEnv() {
     auth: authProvider(),
     updaterUrl: envOr('RELAY_UPDATER_URL', 'http://127.0.0.1:4179'),
     updaterToken: process.env['RELAY_UPDATER_TOKEN'] ?? '',
-    agentCap: Number(envOr('RELAY_AGENT_CAP', '4')),
-    testCap: Number(envOr('RELAY_TEST_CAP', '2')),
+    leaseCaps: leaseCaps(availableParallelism(), process.env),
     previewDomain: process.env['RELAY_PREVIEW_DOMAIN']?.trim() || null,
     previewIdleMs: positiveOr(Number(process.env['RELAY_PREVIEW_IDLE_MS']), 30 * 60_000),
     version: envOr('RELAY_VERSION', VERSION),
@@ -121,7 +133,7 @@ const cpuTimes = () => {
 const updater = new UpdaterClient({ baseUrl: updaterUrl, token: updaterToken, now: Date.now });
 
 const leases = new LeaseArbiter(store, {
-  caps: { agent: env.agentCap, test: env.testCap },
+  caps: env.leaseCaps,
   ttlMs: 120_000,
   room: {
     freeMemoryBytes: freemem,
@@ -131,6 +143,7 @@ const leases = new LeaseArbiter(store, {
   minFreeDiskBytes: 1 * GB,
   send: (projectId, answer) => supervisor.send(projectId, answer),
   schedule: (delayMs, run) => void setTimeout(run, delayMs).unref(),
+  now: Date.now,
 });
 
 const enginePath = join(dirname(fileURLToPath(import.meta.url)), 'relay-engine.mjs');

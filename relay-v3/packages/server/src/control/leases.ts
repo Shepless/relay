@@ -25,7 +25,13 @@ interface ArbiterOptions {
   readonly send: (projectId: string, answer: Answer) => void;
   /** Runs `run` once, `delayMs` from now: the sweep that frees slots whose holder stopped renewing. */
   readonly schedule: (delayMs: number, run: () => void) => void;
+  /** The clock the free-disk reading is cached by. */
+  readonly now: () => number;
 }
+
+const KINDS = ['agent', 'chat', 'test'] as const satisfies readonly LeaseKind[];
+/** How long a free-disk reading (a `statfs` call) is trusted: requests come in bursts, the disk fills slowly. */
+const DISK_READING_MS = 3_000;
 
 interface Waiter {
   readonly projectId: string;
@@ -37,16 +43,19 @@ interface Waiter {
 const leaseIdFor = (kind: LeaseKind): string => `${kind}:${randomUUID()}`;
 
 /**
- * The host-wide arbiter of `concurrency_leases`: engines ask for a slot per dispatch (`agent`) or test run (`test`).
- * A request past the cap waits its turn, first come first served, and is granted the moment a slot frees: on a
+ * The host-wide arbiter of `concurrency_leases`: engines ask for a slot per dispatch (`agent`), interactive chat turn
+ * (`chat`, its own cap, so slice builds filling `agent` never hold up a chat) or test run (`test`). A request past
+ * the cap waits its turn and is granted the moment a slot frees, to the waiting project holding the fewest slots of
+ * that kind, first come first served between equals, so one busy project cannot starve another: on a
  * release, a refused renewal, or (for a holder that died without releasing) the sweep that runs every `ttlMs` while
  * anyone waits. Nothing is granted while the host is below a watermark: a request then is refused, and so is
  * everyone waiting when a slot frees. The leases themselves live in `global.db`, so a server restart keeps every
  * grant; only the queue of open requests is in memory, and an engine whose request was lost asks again.
  */
 export class LeaseArbiter {
-  private waiting: Record<LeaseKind, Waiter[]> = { agent: [], test: [] };
+  private waiting: Record<LeaseKind, Waiter[]> = { agent: [], chat: [], test: [] };
   private sweeping = false;
+  private disk = { readAt: -Infinity, freeBytes: 0 };
 
   constructor(
     private readonly store: GlobalStore,
@@ -63,7 +72,7 @@ export class LeaseArbiter {
 
   /** Forgets an engine that stopped: its open requests leave the queues, so no slot is granted to it, and those behind it move up. */
   drop(projectId: string): void {
-    for (const kind of ['agent', 'test'] as const) {
+    for (const kind of KINDS) {
       this.waiting[kind] = this.waiting[kind].filter((waiter) => waiter.projectId !== projectId);
       this.grantWaiting(kind);
     }
@@ -87,17 +96,22 @@ export class LeaseArbiter {
   }
 
   /**
-   * Grants waiting requests in order while slots are free; the first that does not fit keeps everyone behind it
-   * waiting. While the host is below a watermark every waiter is refused instead: it asks again later.
+   * Grants waiting requests while slots are free, fairest first (see `nextFair`); once one does not fit, everyone
+   * waits. While the host is below a watermark every waiter is refused instead: it asks again later.
    */
   private grantWaiting(kind: LeaseKind): void {
     const queue = this.waiting[kind];
-    const full = queue.length > 0 ? this.hostFull() : null;
+    if (queue.length === 0) return;
+    const full = this.hostFull();
     if (full) {
       for (const { projectId, requestId } of queue.splice(0)) this.options.send(projectId, { type: 'lease.deny', requestId, reason: full });
       return;
     }
-    for (let next = queue[0]; next; next = queue[0]) {
+    // live leases per project, read once from `global.db` (so a lapsed lease counts for nothing) and kept up to date below
+    const holding = queue.length > 1 ? this.store.leases.liveByProject(kind) : new Map<string, number>();
+    while (queue.length > 0) {
+      const at = nextFair(queue, holding);
+      const next = queue[at]!;
       const granted = this.store.leases.acquire({
         scope: kind,
         holder: next.leaseId,
@@ -106,19 +120,19 @@ export class LeaseArbiter {
         ttlMs: this.options.ttlMs,
       });
       if (!granted) return;
-      queue.shift();
+      queue.splice(at, 1);
+      holding.set(next.projectId, (holding.get(next.projectId) ?? 0) + 1);
       this.options.send(next.projectId, { type: 'lease.grant', requestId: next.requestId, leaseId: next.leaseId });
     }
   }
 
   /** One pending sweep at most: a lapsed lease's slot goes to its waiter within `ttlMs` with no lease traffic at all. */
   private sweepWhileWaiting(): void {
-    if (this.sweeping || (this.waiting.agent.length === 0 && this.waiting.test.length === 0)) return;
+    if (this.sweeping || KINDS.every((kind) => this.waiting[kind].length === 0)) return;
     this.sweeping = true;
     this.options.schedule(this.options.ttlMs, () => {
       this.sweeping = false;
-      this.grantWaiting('agent');
-      this.grantWaiting('test');
+      for (const kind of KINDS) this.grantWaiting(kind);
       this.sweepWhileWaiting();
     });
   }
@@ -126,13 +140,31 @@ export class LeaseArbiter {
   private hostFull(): 'memory' | 'disk' | null {
     const { room, minFreeMemoryBytes, minFreeDiskBytes } = this.options;
     if (room.freeMemoryBytes() < minFreeMemoryBytes) return 'memory';
-    if (room.freeDiskBytes() < minFreeDiskBytes) return 'disk';
+    if (this.freeDiskBytes() < minFreeDiskBytes) return 'disk';
     return null;
   }
+
+  private freeDiskBytes(): number {
+    const now = this.options.now();
+    if (now - this.disk.readAt >= DISK_READING_MS) this.disk = { readAt: now, freeBytes: this.options.room.freeDiskBytes() };
+    return this.disk.freeBytes;
+  }
+}
+
+/** The index of the earliest waiter in a non-empty `queue` whose project holds the fewest leases in `holding`. */
+function nextFair(queue: readonly Waiter[], holding: ReadonlyMap<string, number>): number {
+  let best = 0;
+  let fewest = Infinity;
+  queue.forEach((waiter, at) => {
+    const count = holding.get(waiter.projectId) ?? 0;
+    if (count < fewest) [best, fewest] = [at, count];
+  });
+  return best;
 }
 
 function kindOf(leaseId: string): LeaseKind {
   const kind = leaseId.slice(0, leaseId.indexOf(':'));
-  if (kind === 'agent' || kind === 'test') return kind;
+  const known = KINDS.find((each) => each === kind);
+  if (known) return known;
   throw new Error(`Lease ${leaseId} was not granted by this server`);
 }

@@ -40,7 +40,7 @@ const rpcAnswered = object({ type: literal('rpc.answer'), callId, answer: rpcAns
 const rpcRefused = object({ type: literal('rpc.error'), callId, error: rpcError });
 
 /** Which cross-project cap a lease counts against. */
-const leaseKind = oneOf(['agent', 'test']);
+const leaseKind = oneOf(['agent', 'chat', 'test']);
 
 /**
  * An agent's `preview_*` tool call, which the engine forwards to the server's preview manager. Each tool takes its

@@ -38,7 +38,7 @@ interface ChatRunnerOptions {
   readonly assemble?: PromptAssembler;
   /** Told once chat `sessionId` has no turn left to take, so mail kept meanwhile wakes it (`WakeScheduler.notify`). */
   readonly onIdle?: (sessionId: string) => void;
-  /** Global concurrency leases (`agent`) held while a chat or compaction turn runs. */
+  /** Global concurrency leases (`chat`, apart from slice builds' `agent` leases) held while a chat or compaction turn runs. */
   readonly leases?: LeaseClient;
   readonly now?: () => number;
 }
@@ -232,7 +232,7 @@ export class ChatRunner {
       if (!chat) throw new Error(`No chat ${sessionId}`);
       const route = routeOf(this.withDefaultRoute(sessionId, chat));
       if (typeof route === 'string') throw new Error(route);
-      await this.withAgentLease(sessionId, async () => {
+      await this.withChatLease(sessionId, async () => {
         if (this.closed || this.retiring.has(sessionId) || !conn.prepare(STILL_RUNNING).get(turnId)) return;
         const acp = await this.sessionFor(sessionId, chat, route);
         // The owner's message answers what was asked; what their click approved runs now (a steer meanwhile is folded in), and Lead is told how it went first, in place of the clicks that ran it. Relay's own turn (a wake) answers nothing: what they were asked stays open.
@@ -289,7 +289,7 @@ export class ChatRunner {
     const route = chat ? routeOf(chat) : `No chat ${sessionId}`;
     if (!chat || typeof route === 'string') throw new Error(route as string);
     const halted = (): boolean => this.closed || this.retiring.has(sessionId) || !conn.prepare(STILL_OPEN).get(sessionId);
-    await this.withAgentLease(sessionId, async () => {
+    await this.withChatLease(sessionId, async () => {
       if (halted()) throw new Error(HALTED);
       let acp = await this.sessionFor(sessionId, chat, route);
       const mode = acp.supportsCommand('compact') ? 'native' : 'handoff';
@@ -331,10 +331,10 @@ export class ChatRunner {
     });
   }
 
-  private async withAgentLease<T>(sessionId: string, work: () => Promise<T>): Promise<T> {
+  private async withChatLease<T>(sessionId: string, work: () => Promise<T>): Promise<T> {
     const ac = new AbortController();
     this.leaseWaits.set(sessionId, ac);
-    try { return await withLease(this.options.leases, 'agent', sessionId, work, ac.signal); }
+    try { return await withLease(this.options.leases, 'chat', sessionId, work, ac.signal); }
     finally { if (this.leaseWaits.get(sessionId) === ac) this.leaseWaits.delete(sessionId); }
   }
 

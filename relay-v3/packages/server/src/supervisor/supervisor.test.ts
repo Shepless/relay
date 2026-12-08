@@ -26,13 +26,14 @@ function host() {
     return engine.child;
   });
   const leases = new LeaseArbiter(store, {
-    caps: { agent: 1, test: 1 },
+    caps: { agent: 1, chat: 1, test: 1 },
     ttlMs: 60_000,
     room: { freeMemoryBytes: () => 1e12, freeDiskBytes: () => 1e12 },
     minFreeMemoryBytes: 0,
     minFreeDiskBytes: 0,
     send: (projectId, answer) => supervisor.send(projectId, answer),
     schedule: () => undefined,
+    now: () => clock.now,
   });
   const supervisor = new EngineSupervisor({ store, leases, spawn, route: vi.fn(), catalog: () => [], idleMs: IDLE_MS });
   /** The latest engine spawned for `projectId`. */
