@@ -65,21 +65,23 @@ const revision = object({
   outcomeText: nullable(string()),
 });
 
+const stopActor = oneOf(['owner', 'lead', 'relay']);
+
 /** Slices in execution: build, stop, retry, gates and failures, runs and the project check. */
 export const PIPELINE_PROCEDURES = {
   'pipeline.build': procedure(
     discriminated(
       'target',
-      object({ target: literal('slice'), sliceId, whenReady: optional(boolean()) }),
-      object({ target: literal('ready'), milestoneId: optional(milestoneId) }),
+      object({ target: literal('slice'), sliceId, whenReady: optional(boolean()), leadSessionId: optional(sessionId) }),
+      object({ target: literal('ready'), milestoneId: optional(milestoneId), leadSessionId: optional(sessionId) }),
     ),
     object({ queued: array(sliceId) }),
   ),
   'pipeline.stop': procedure(
     discriminated(
       'target',
-      object({ target: literal('slice'), sliceId, unqueue: optional(boolean()) }),
-      object({ target: literal('run'), runId }),
+      object({ target: literal('slice'), sliceId, unqueue: optional(boolean()), actor: optional(stopActor) }),
+      object({ target: literal('run'), runId, actor: optional(stopActor) }),
     ),
     done,
   ),

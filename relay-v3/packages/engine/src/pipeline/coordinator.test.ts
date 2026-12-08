@@ -8,6 +8,8 @@ import { mockRunner } from '../acp/fixture';
 import { commit, read, sh } from '../git/fixture';
 import { EngineSession, MergeQueue, ToolServer, verdictTool, Worktrees } from '../index';
 import { subscription } from '../routing/fixture';
+import { opsTools } from '../tools/ops-tools';
+import { pipelineTools } from '../tools/pipeline-tools';
 import { rpc } from '../views/fixture';
 import { liveAdapters } from './adapters';
 import { PipelineCoordinator, type CoordinatorOptions } from './coordinator';
@@ -165,7 +167,8 @@ async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0
       publish: { publish: ({ version }: { version: string }) => (published.push(version), Promise.resolve({ version, commitId: null })) },
     },
   };
-  const pipeline = new PipelineCoordinator({ conn, snapshots, ...wired });
+  const mailed: string[] = [];
+  const pipeline = new PipelineCoordinator({ conn, blobs, snapshots, onMail: (sessionId) => mailed.push(sessionId), ...wired });
   await pipeline.recover();
   const sent: EngineToServer[] = [];
   const exporter = new RoadmapExporter(conn, join(dir, 'records'), (error) => { throw error; });
@@ -193,7 +196,7 @@ async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0
     sessions.splice(sessions.indexOf(session), 1);
     crashed.push({ exporter, conn });
   };
-  return { conn, session, pipeline, sent, calls, published, connect, view, crash, repo: wired.repo, heard: wired.heard };
+  return { conn, blobs, session, pipeline, sent, calls, published, mailed, connect, view, crash, repo: wired.repo, heard: wired.heard };
 }
 
 /**
@@ -430,5 +433,117 @@ describe('liveAdapters', () => {
       INSERT INTO runs (id, slice_id, lead_session_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r-c', NULL, 'lead-rec', 'Coord', '${plan}', 'running', 1, 1);
       INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, state, created_at, updated_at) VALUES ('d-c', 'r-c', 'r-c/t1', 'agent', 'build', 1, 'running', 1, 1);`);
     expect(await e.pipeline.recover()).toEqual(['lead-rec']);
+  });
+
+  test('named stop actors write hold reasons, close runs on stop, and reopen them on retry', async () => {
+    const e = await engine(project({ s1: 'docs', s2: 'docs' }), { build: ['hang', 'hang', 'hang', 'ok', 'hang'] });
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => running(e, 'build'));
+
+    await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s1 as never, actor: 'lead' });
+    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ state: 'active', hold: { code: 'stopped', reason: 'Stopped by Lead' } });
+    expect(e.conn.prepare('SELECT state, ended_at IS NOT NULL AS ended FROM runs WHERE slice_id = ?').get(ids.s1)).toEqual({ state: 'stopped', ended: 1 });
+
+    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => running(e, 'build'));
+    expect(e.conn.prepare('SELECT state, ended_at FROM runs WHERE slice_id = ?').get(ids.s1)).toEqual({ state: 'active', ended_at: null });
+
+    await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s1 as never, actor: 'relay' });
+    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ hold: { code: 'stopped', reason: 'Stopped by Relay' } });
+
+    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => running(e, 'build'));
+    // slice_stop passes actor: 'lead'
+    const pTools = pipelineTools({
+      conn: e.conn, repoDir: e.repo, knowledgeDir: join(e.repo, 'k'), pipeline: e.pipeline.handlers,
+      chats: {} as never, host: () => Promise.resolve({}),
+    });
+    const caller = { role: 'lead' as const, readOnly: false, sessionId: '00000000-0000-4000-8000-00000000000f', dispatchId: null };
+    await pTools.slice_stop!({ sliceId: ids.s1 }, caller);
+    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ hold: { code: 'stopped', reason: 'Stopped by Lead' } });
+  });
+
+  test('relay_health openRuns filters finished/stopped runs and flags stale 0-dispatch runs; a stopped slice\'s copy is not leaked', async () => {
+    const dir = project({ s1: 'docs', s2: 'docs', s3: 'docs' });
+    const e = await engine(dir);
+    const now = 1_000_000;
+    e.conn.db.exec(`
+      UPDATE slices SET state = 'active' WHERE id = '${ids.s1}';
+      UPDATE slices SET state = 'completed' WHERE id = '${ids.s2}';
+      UPDATE slices SET state = 'active', hold_code = 'stopped', hold_message = 'Stopped by Lead', hold_since = 1 WHERE id = '${ids.s3}';
+      INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at, ended_at) VALUES
+        ('r-stale', '${ids.s1}', 'Stale run', '{}', 'active', ${now - 11 * 60_000}, ${now - 11 * 60_000}, NULL),
+        ('r-fresh', NULL, 'Fresh coord', '{}', 'active', ${now - 2 * 60_000}, ${now - 2 * 60_000}, NULL),
+        ('r-state-stopped', NULL, 'State stopped', '{}', 'stopped', ${now - 20 * 60_000}, ${now - 20 * 60_000}, NULL),
+        ('r-slice-done', '${ids.s2}', 'Done slice', '{}', 'active', ${now - 20 * 60_000}, ${now - 20 * 60_000}, NULL),
+        ('r-slice-stopped', '${ids.s3}', 'Stopped slice', '{}', 'active', ${now - 20 * 60_000}, ${now - 20 * 60_000}, NULL),
+        ('r-stopped-kept', '${ids.s3}', 'Stopped, kept for retry', '{}', 'stopped', ${now - 20 * 60_000}, ${now - 20 * 60_000}, ${now - 20 * 60_000}),
+        ('r-ended', NULL, 'Ended coord', '{}', 'completed', ${now - 20 * 60_000}, ${now - 20 * 60_000}, ${now - 20 * 60_000});
+      INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at) VALUES
+        ('w-kept', 'r-stopped-kept', 'build', '${dir}', 'relay/s3', 'c0', 'ready', 1),
+        ('w-leaked', 'r-ended', 'build', '${join(dir, 'blobs')}', 'relay/x', 'c0', 'ready', 1);
+    `);
+    const tools = opsTools({
+      conn: e.conn, knowledge: { dir: join(dir, 'k'), repoDir: e.repo },
+      worktrees: { remove: () => Promise.resolve() }, host: () => Promise.resolve({}),
+      snapshots: () => ({ workflows: null }), now: () => now,
+    });
+    const caller = { role: 'lead' as const, readOnly: false, sessionId: '00000000-0000-4000-8000-00000000000f', dispatchId: null };
+    const health = await tools.relay_health!({}, caller) as { openRuns: { id: string; stale: boolean }[]; leakedWorktrees: { id: string; reason: string }[] };
+    // A stopped slice's copy waits for its retry; only a copy whose run truly ended is leaked.
+    expect(health.leakedWorktrees.map(({ id, reason }) => ({ id, reason }))).toEqual([{ id: 'w-leaked', reason: 'ended_run' }]);
+    expect(health.openRuns.map(({ id, stale }) => ({ id, stale }))).toEqual([
+      { id: 'r-stale', stale: true },
+      { id: 'r-fresh', stale: false },
+    ]);
+  });
+
+  test('pipeline.build keeps the queuing Lead across a restart and mails + wakes it once on slice completion and hold', async () => {
+    const leadId = '00000000-0000-4000-8000-00000000000f';
+    const dir = project({ s1: 'docs', s2: 'docs' });
+    const tools = (on: Engine) => pipelineTools({
+      conn: on.conn, repoDir: on.repo, knowledgeDir: join(on.repo, 'k'), pipeline: on.pipeline.handlers,
+      chats: {} as never, host: () => Promise.resolve({}),
+    });
+    const caller = { role: 'lead' as const, readOnly: false, sessionId: leadId, dispatchId: null };
+    // Lead queues s1 on an engine that dies before the slice starts: who queued it must outlive that engine.
+    const before = await engine(dir);
+    before.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at) VALUES ('${leadId}', 'Lead', 'claude', 'opus', 'idle', 1, 1)`);
+    before.conn.prepare("UPDATE slices SET landed_to = 'deadbeef1234' WHERE id = ?").run(ids.s1);
+    await tools(before).slice_build!({ sliceId: ids.s1 }, caller);
+    expect(state(before, 's1')).toBe('queued');
+    before.crash();
+
+    const e = await engine(dir, { test: ['ok', 'fail', 'fail', 'fail'] });
+    // s2's title is longer than a mail keeps inline, so its report goes to blobs/.
+    e.conn.prepare('UPDATE slices SET title = ? WHERE id = ?').run(`Slice s2 ${'x'.repeat(4000)}`, ids.s2);
+    await e.connect();
+    const pTools = tools(e);
+    await until(() => state(e, 's1') === 'completed');
+
+    expect(e.conn.prepare('SELECT lead_session_id AS lead FROM runs WHERE slice_id = ?').get(ids.s1)).toEqual({ lead: leadId });
+    await pTools.slice_build!({ sliceId: ids.s2 }, caller);
+    await until(() => sliceRow(e.conn, ids.s2).hold?.code === 'escalation_exhausted');
+
+    // Driven again (as a merge-queue wake does) while already held or completed, neither slice mails Lead a second time.
+    const drive = (sliceId: string): void => (e.pipeline as unknown as { drive(id: string): void }).drive(sliceId);
+    drive(ids.s1);
+    drive(ids.s2);
+    for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+
+    const mail = e.conn.prepare('SELECT recipient_session_id AS toSession, kind, body, body_hash AS hash FROM agent_mail ORDER BY id').all() as { toSession: string; kind: string; body: string; hash: string | null }[];
+    expect(mail).toHaveLength(2);
+    expect(mail[0]).toMatchObject({ toSession: leadId, kind: 'report' });
+    expect(mail[0]!.body).toContain('Slice s1');
+    expect(mail[0]!.body).toContain('completed');
+    expect(mail[0]!.body).toContain('deadbeef1234');
+    expect(mail[1]).toMatchObject({ toSession: leadId, kind: 'report' });
+    expect(mail[0]!.hash).toBeNull();
+    expect(mail[1]!.body.length).toBeLessThan(300);
+    const held = e.blobs.read(mail[1]!.hash!);
+    expect(held).toContain('Slice s2');
+    expect(held).toContain('failed (held)');
+    expect(e.mailed).toEqual([leadId, leadId]);
   });
 });

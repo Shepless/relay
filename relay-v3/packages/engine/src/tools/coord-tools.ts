@@ -12,6 +12,7 @@ import { dialectFor } from '../dialects/registry';
 import type { Worktrees } from '../git/worktrees';
 import type { PromptAssembler } from '../knowledge/deliver';
 import { availabilityOf, lastWords, routeOf } from '../pipeline/adapters';
+import { keepMail as keepOneMail } from '../pipeline/mail';
 import { ChatReads } from '../views/chat-reads';
 import type { Snapshots } from '../views/session';
 import { idOf, optionalText, text, type Args, type LiveWorkers } from './pipeline-tools';
@@ -43,8 +44,6 @@ interface AgentTurn {
   readonly looksOnly: boolean; readonly cwd: string; readonly prompt: string; readonly resume: string | null;
 }
 const MAIL_PAGE = 50;
-/** A mail body over this many bytes is kept in `blobs/`, its row holding a lead-in of LEAD_IN characters. */
-const [MAIL_INLINE_MAX, LEAD_IN] = [3 * 1024, 200];
 
 const ADD_RUN = "INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, created_at, updated_at) VALUES (?, ?, ?, ?, 'running', ?, ?)";
 const RUN = 'SELECT lead_session_id AS lead, pipeline_json AS plan, ended_at AS endedAt FROM runs WHERE id = ? AND slice_id IS NULL';
@@ -76,7 +75,6 @@ const END_SESSION = "UPDATE sessions SET state = 'closed', updated_at = ?1, ende
 const WORKER = `SELECT s.id AS sessionId, d.run_id AS runId, d.ended_at AS endedAt, d.outcome FROM sessions AS s
   JOIN step_dispatches AS d ON d.id = s.dispatch_id WHERE s.dispatch_id = ? AND s.parent_session_id = ?`;
 const PARENT = 'SELECT s.parent_session_id AS parent, d.run_id AS runId FROM sessions AS s LEFT JOIN step_dispatches AS d ON d.id = s.dispatch_id WHERE s.id = ?';
-const ADD_MAIL = 'INSERT INTO agent_mail (run_id, sender_session_id, recipient_session_id, kind, body, body_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id';
 const MAIL = 'SELECT run_id AS runId, sender_session_id AS sender FROM agent_mail WHERE id = ? AND recipient_session_id = ?';
 /** The caller's unread mail through `agent_mail_unread`, or all of it newest first through `agent_mail_recipient`: each O(limit). */
 const UNREAD = 'SELECT id, kind, body, body_hash AS bodyHash, sender_session_id AS sender, created_at AS at FROM agent_mail WHERE recipient_session_id = ? AND read_at IS NULL ORDER BY id LIMIT ?';
@@ -106,12 +104,8 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
   let draining = false;
 
   /** Keeps one mail in the running transaction; its recipient's wake is queued once that commits. */
-  const keepMail = (runId: string | null, from: string | null, to: string, kind: string, body: string): number => {
-    const hash = Buffer.byteLength(body) > MAIL_INLINE_MAX ? places.blobs.put(body).hash : null;
-    const row = conn.prepare(ADD_MAIL).get(runId, from, to, kind, hash === null ? body : `${body.slice(0, LEAD_IN)}…`, hash, now()) as { id: number };
-    conn.changed('agent_mail', row.id);
-    return row.id;
-  };
+  const keepMail = (runId: string | null, from: string | null, to: string, kind: string, body: string): number =>
+    keepOneMail(conn, { runId, from, to, kind, body, at: now() }, places.blobs);
   const mail = (runId: string | null, from: string | null, to: string, kind: string, body: string): number => {
     const id = conn.transaction(() => keepMail(runId, from, to, kind, body));
     places.onMail(to);

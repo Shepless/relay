@@ -2,8 +2,9 @@
 // run (with the workflow snapshot it started on) and its step dispatches. Every write here runs inside the caller's
 // `BEGIN IMMEDIATE`, beside the lifecycle move it belongs to; nothing the runner needs lives only in memory.
 import { isId, type DispatchId, type HoldCode, type LifecycleState, type ReviewVerdict, type SliceHold, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
-import { EfficiencyStore, type SqlConnection } from '@relay-v3/storage';
+import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
+import { keepMail } from './mail';
 
 /** A route a step was dispatched on, kept so a retry or repair moves on to the next model in its fallback list. */
 interface TriedRoute {
@@ -107,9 +108,10 @@ type RuntimeRow = Omit<SliceRuntime, 'hold' | 'triedRoutes' | 'workflow'> & {
   workflow: string;
 };
 
-const INSERT_RUN = `INSERT INTO runs (id, slice_id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind,
+/** The run is Lead's to hear about when a Lead session queued its slice. */
+const INSERT_RUN = `INSERT INTO runs (id, slice_id, lead_session_id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind,
     slice_kind, created_at, updated_at)
-  SELECT ?, id, title, ?, 'active', ?, ?, ?, slice_kind, ?, ? FROM slices WHERE id = ?`;
+  SELECT ?, id, queued_by_session_id, title, ?, 'active', ?, ?, ?, slice_kind, ?, ? FROM slices WHERE id = ?`;
 
 /** A new run keeps the slice's failure count and its replan; everything scoped to a run starts over. */
 const UPSERT_RUNTIME = `INSERT INTO pipeline_runtime (slice_id, run_id, updated_at) VALUES (?, ?, ?)
@@ -171,7 +173,6 @@ const ORPHAN_WORKER_DISPATCHES = `SELECT d.id AS dispatchId, d.run_id AS runId, 
   FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id LEFT JOIN sessions AS s ON s.dispatch_id = d.id
   WHERE d.ended_at IS NULL AND r.slice_id IS NULL AND r.release_id IS NULL`;
 const SAVE_RUN_PLAN = 'UPDATE runs SET pipeline_json = ?, updated_at = ? WHERE id = ?';
-const MAIL_LEAD = "INSERT INTO agent_mail (run_id, sender_session_id, recipient_session_id, kind, body, created_at) VALUES (?, ?, ?, 'report', ?, ?) RETURNING id";
 const CLOSE_NON_CHAT_TURNS = `UPDATE turns SET state = 'stopped', stop_reason = coalesce(stop_reason, 'The engine restarted while this turn ran'),
     ended_at = coalesce(ended_at, ?1)
   WHERE state = 'running' AND EXISTS (
@@ -345,14 +346,14 @@ interface OrphanWorkerRow {
 }
 
 /** Marks interrupted worker tasks in `runs.pipeline_json` as `stopped` and mails Lead the interruption. */
-function reconcileWorkerRuns(conn: SqlConnection, at: number, mailedLeads: Set<string>): void {
+function reconcileWorkerRuns(conn: SqlConnection, at: number, mailedLeads: Set<string>, blobs?: Pick<BlobStore, 'put'>): void {
   const workerRows = conn.prepare(ORPHAN_WORKER_DISPATCHES).all() as unknown as OrphanWorkerRow[];
   const byRun = new Map<string, OrphanWorkerRow[]>();
   for (const row of workerRows) byRun.set(row.runId, [...(byRun.get(row.runId) ?? []), row]);
   for (const [runId, rows] of byRun) {
     const plan = JSON.parse(rows[0]!.plan) as { tasks?: { id: string; title?: string; state: string; dispatchId: string | null }[] };
     const tasks = Array.isArray(plan.tasks) ? plan.tasks : [];
-    for (const row of rows) reconcileWorkerTask(conn, runId, row, tasks, at, mailedLeads);
+    for (const row of rows) reconcileWorkerTask(conn, runId, row, tasks, at, mailedLeads, blobs);
     if (tasks.length > 0) {
       conn.prepare(SAVE_RUN_PLAN).run(JSON.stringify(plan), at, runId);
       conn.changed('runs', runId);
@@ -367,14 +368,14 @@ function reconcileWorkerTask(
   tasks: { id: string; title?: string; state: string; dispatchId: string | null }[],
   at: number,
   mailedLeads: Set<string>,
+  blobs?: Pick<BlobStore, 'put'>,
 ): void {
   const task = tasks.find((t) => t.id === row.taskId);
   if (task && (task.dispatchId === row.dispatchId || task.state === 'running')) task.state = 'stopped';
   if (row.leadSessionId === null) return;
   const title = task?.title ? ` "${task.title}"` : '';
   const body = `Task ${row.taskId}${title} interrupted: the engine restarted while this worker ran. Dispatch ${row.dispatchId}.`;
-  const { id } = conn.prepare(MAIL_LEAD).get(runId, row.sessionId, row.leadSessionId, body, at) as { id: number };
-  conn.changed('agent_mail', id);
+  keepMail(conn, { runId, from: row.sessionId, to: row.leadSessionId, kind: 'report', body, at }, blobs);
   mailedLeads.add(row.leadSessionId);
 }
 
@@ -382,14 +383,14 @@ function reconcileWorkerTask(
  * Crash-restart reconciliation, run once when the engine starts at `at`: every dispatch still running had its process
  * die with the old engine (whatever its timestamps say, so a clock stepped back across the restart misses none), so it ends as `interrupted` (not a failure: no counter moves, the step runs again as its
  * next attempt). Also closes orphaned non-chat running turns and open worker sessions, marks interrupted worker tasks
- * in `runs.pipeline_json` as `stopped`, and mails Lead the interruption. Returns the slices to resume.
+ * in `runs.pipeline_json` as `stopped`, and mails Lead the interruption (a large body kept in `blobs`). Returns the slices to resume.
  */
-export function reconcileAfterRestart(conn: SqlConnection, at: number, onMail?: (sessionId: string) => void): string[] {
+export function reconcileAfterRestart(conn: SqlConnection, at: number, onMail?: (sessionId: string) => void, blobs?: Pick<BlobStore, 'put'>): string[] {
   const store = new RuntimeStore(conn);
   const orphans = new EfficiencyStore(conn).findStaleDispatches(Number.MAX_SAFE_INTEGER).map((dispatch) => dispatch.id);
   const mailedLeads = new Set<string>();
   conn.transaction(() => {
-    reconcileWorkerRuns(conn, at, mailedLeads);
+    reconcileWorkerRuns(conn, at, mailedLeads, blobs);
     store.endDispatches(orphans, 'interrupted', 'The engine restarted while this step ran', at);
     for (const { id } of conn.prepare(CLOSE_NON_CHAT_TURNS).all(at) as { id: number }[]) conn.changed('turns', id);
     for (const { id } of conn.prepare(CLOSE_NON_CHAT_SESSIONS).all(at) as { id: string }[]) conn.changed('sessions', id);

@@ -74,12 +74,21 @@ const UNSCHEDULED_ACTIVE_SLICES = `SELECT s.id, s.title, s.current_step AS curre
   WHERE s.state = 'active' AND s.hold_code IS NULL AND pr.next_retry_at IS NULL AND pr.merge_queue_seq IS NULL
     AND NOT EXISTS (SELECT 1 FROM runs AS r JOIN step_dispatches AS d ON d.run_id = r.id WHERE r.slice_id = s.id AND r.ended_at IS NULL AND d.ended_at IS NULL)
   ORDER BY s.updated_at LIMIT 50`;
-const BUILD_WORKTREES = `SELECT w.id, w.run_id AS runId, w.path, w.branch, w.state, w.created_at AS createdAt, r.ended_at AS runEndedAt
-  FROM worktrees AS w LEFT JOIN runs AS r ON r.id = w.run_id
+// A stopped slice's run is closed but waits for its retry in the same copy, so that copy is kept, not leaked.
+const BUILD_WORKTREES = `SELECT w.id, w.run_id AS runId, w.path, w.branch, w.state, w.created_at AS createdAt,
+    CASE WHEN r.state = 'stopped' AND s.state = 'active' AND s.hold_code = 'stopped' THEN NULL ELSE r.ended_at END AS runEndedAt
+  FROM worktrees AS w LEFT JOIN runs AS r ON r.id = w.run_id LEFT JOIN slices AS s ON s.id = r.slice_id
   WHERE w.kind = 'build' AND w.removed_at IS NULL ORDER BY w.created_at LIMIT 50`;
+const STALE_RUN_MS = 10 * 60_000;
 const OPEN_RUNS = `SELECT r.id, r.slice_id AS sliceId, r.objective, r.state, r.created_at AS createdAt, r.updated_at AS updatedAt,
-  (SELECT count(*) FROM step_dispatches AS d WHERE d.run_id = r.id AND d.ended_at IS NULL) AS activeDispatches
-  FROM runs AS r WHERE r.ended_at IS NULL ORDER BY r.created_at LIMIT 50`;
+  (SELECT count(*) FROM step_dispatches AS d WHERE d.run_id = r.id AND d.ended_at IS NULL) AS activeDispatches,
+  (SELECT max(d.ended_at) FROM step_dispatches AS d WHERE d.run_id = r.id) AS lastDispatchEndedAt
+  FROM runs AS r
+  LEFT JOIN slices AS s ON s.id = r.slice_id
+  WHERE r.ended_at IS NULL
+    AND r.state NOT IN ('completed', 'failed', 'stopped', 'cancelled')
+    AND (r.slice_id IS NULL OR (s.state NOT IN ('completed', 'released') AND coalesce(s.hold_code, '') <> 'stopped'))
+  ORDER BY r.created_at LIMIT 50`;
 
 /** What a `pack.md` head says, as v3 reads it. */
 interface Head {
@@ -286,7 +295,7 @@ export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
       stuckTurns: findStuckTurns(conn, liveProcessSessions, at),
       unscheduledActiveSlices: conn.prepare(UNSCHEDULED_ACTIVE_SLICES).all(),
       leakedWorktrees: findLeakedWorktrees(conn),
-      openRuns: conn.prepare(OPEN_RUNS).all(),
+      openRuns: findOpenRuns(conn, at),
       unreadableTopics: loadPacks(knowledge.dir).invalid,
       baseline: conn.prepare(BASELINE).get() ?? null,
       heldSlices: conn.prepare(HELD).all(),
@@ -403,6 +412,25 @@ function findStuckTurns(conn: SqlConnection, liveProcessSessions: ReadonlySet<st
     }
   }
   return stuckTurns;
+}
+
+interface OpenRunRow {
+  readonly id: string;
+  readonly sliceId: string | null;
+  readonly objective: string;
+  readonly state: string;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+  readonly activeDispatches: number;
+  readonly lastDispatchEndedAt: number | null;
+}
+
+/** Finds genuinely open runs and flags those with 0 active dispatches for over 10 minutes as `stale`. */
+function findOpenRuns(conn: SqlConnection, at: number) {
+  return (conn.prepare(OPEN_RUNS).all() as unknown as OpenRunRow[]).map(({ lastDispatchEndedAt, ...row }) => {
+    const idleSince = Math.max(row.createdAt, row.updatedAt, lastDispatchEndedAt ?? 0);
+    return { ...row, stale: row.activeDispatches === 0 && at - idleSince > STALE_RUN_MS };
+  });
 }
 
 const worktreeLeakReason = (row: BuildWorktreeRow): string | null =>

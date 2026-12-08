@@ -88,7 +88,8 @@ const head = await currentBranch(repoDir).catch((error: unknown) => {
 const worktrees = new Worktrees(conn, { repoDir, mainBranch: head?.replace('refs/heads/', '') ?? 'main', worktreeRoot: join(projectDir, 'worktrees') });
 const recipe = settings['release.recipe'];
 const pipeline = new PipelineCoordinator({
-  conn, worktrees, snapshots: () => session.snapshots,
+  conn, blobs, worktrees, snapshots: () => session.snapshots,
+  onMail: (sessionId) => scheduler.notify(sessionId),
   ...liveAdapters({
     conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, now: Date.now,
     recipe: async () => (await recipe({ op: 'get' })).recipe, assemble, leases,

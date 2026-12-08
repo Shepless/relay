@@ -247,17 +247,18 @@ export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHa
   };
 
   return {
-    slice_build: (args) => {
+    slice_build: (args, caller) => {
       const target = sliceOrMilestone(args);
+      const leadSessionId = isId('session', caller.sessionId) ? caller.sessionId : undefined;
       return 'sliceId' in target
-        ? pipeline['pipeline.build']({ target: 'slice', sliceId: target.sliceId, ...(args.whenReady === true ? { whenReady: true } : {}) })
-        : pipeline['pipeline.build']({ target: 'ready', milestoneId: target.milestoneId });
+        ? pipeline['pipeline.build']({ target: 'slice', sliceId: target.sliceId, ...(args.whenReady === true ? { whenReady: true } : {}), ...(leadSessionId ? { leadSessionId } : {}) })
+        : pipeline['pipeline.build']({ target: 'ready', milestoneId: target.milestoneId, ...(leadSessionId ? { leadSessionId } : {}) });
     },
     /** A slice still waiting in the queue is taken out of it; one being built is stopped. */
     slice_stop: (args) => {
       const sliceId = idOf(args, 'sliceId', 'slice');
       const queued = (conn.prepare(SLICE_STATE).get(sliceId) as { state: string } | undefined)?.state === 'queued';
-      return pipeline['pipeline.stop']({ target: 'slice', sliceId, ...(queued ? { unqueue: true } : {}) });
+      return pipeline['pipeline.stop']({ target: 'slice', sliceId, ...(queued ? { unqueue: true } : {}), actor: 'lead' });
     },
     slice_revert: (args) => pipeline['pipeline.revert']({ sliceId: idOf(args, 'sliceId', 'slice') }),
     slice_mark: (args) => pipeline['pipeline.putBack']({ sliceId: idOf(args, 'sliceId', 'slice'), reason: text(args, 'reason') }),
