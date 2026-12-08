@@ -1,5 +1,5 @@
 import { Code2, Eye, Maximize2, Monitor, Smartphone } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { Card } from '../ui/card';
 import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
@@ -78,14 +78,55 @@ function Body({ html, view, device, fill }: { readonly html: string; readonly vi
   );
 }
 
+const SERIES = ['series-1', 'series-2', 'series-3', 'series-4', 'series-5', 'series-6', 'series-7', 'series-8'] as const;
+/** The tokens a page or chart may draw with: Relay's surfaces, text, states, faces, radius and the categorical series. */
+const THEME_TOKENS = [
+  'background', 'foreground', 'card', 'popover', 'secondary', 'muted', 'muted-foreground', 'accent', 'border', 'input',
+  'primary', 'primary-foreground', 'destructive', 'warning', 'success', 'info', 'font-sans-face', 'font-mono-face', 'radius',
+  ...SERIES,
+] as const;
+type ThemeToken = (typeof THEME_TOKENS)[number];
+type ThemeTokens = Readonly<Partial<Record<ThemeToken, string>>>;
+
+/**
+ * Relay's live theme tokens, read once from the root element so a page or diagram follows the chosen tint and highlight.
+ * A token that is missing (never in the app, but possible in a bare page) is left out.
+ */
+export function readThemeTokens(): ThemeTokens {
+  const css = getComputedStyle(document.documentElement);
+  const tokens: Partial<Record<ThemeToken, string>> = {};
+  for (const name of THEME_TOKENS) {
+    const value = css.getPropertyValue(`--${name}`).trim();
+    if (value !== '') tokens[name] = value;
+  }
+  return tokens;
+}
+
+/** The series colours present, in order. */
+export const seriesColors = (tokens: ThemeTokens): string[] => SERIES.flatMap((name) => tokens[name] ?? []);
+
+/**
+ * `html` with Relay's tokens and dark defaults ahead of its own styles: before `</head>`, else after a leading doctype
+ * (so the page keeps standards mode), else first. `:where()` gives every rule zero specificity, so the page's own wins.
+ */
+function themedPage(html: string, tokens: ThemeTokens): string {
+  const variables = Object.entries(tokens).map(([name, value]) => `--${name}:${value};`).join('');
+  const style = `<style data-relay-theme>:where(:root){color-scheme:dark;${variables}}:where(html,body){background:var(--background);color:var(--foreground);font-family:var(--font-sans-face)}</style>`;
+  const head = html.search(/<\/head\s*>/i);
+  if (head !== -1) return html.slice(0, head) + style + html.slice(head);
+  const doctype = /^\s*<!doctype[^>]*>/i.exec(html)?.[0] ?? '';
+  return doctype + style + html.slice(doctype.length);
+}
+
 function Frame({ html, device, className }: { readonly html: string; readonly device: Device; readonly className: string }) {
+  const page = useMemo(() => themedPage(html, readThemeTokens()), [html]);
   return (
     <div className={cn('flex justify-center bg-background', className)}>
       <iframe
         title="Inline preview"
         sandbox="allow-scripts"
-        srcDoc={html}
-        className={cn('h-full border-0 bg-white', device === 'mobile' ? 'w-[390px] max-w-full border-x' : 'w-full')}
+        srcDoc={page}
+        className={cn('h-full border-0 bg-background', device === 'mobile' ? 'w-[390px] max-w-full border-x' : 'w-full')}
       />
     </div>
   );

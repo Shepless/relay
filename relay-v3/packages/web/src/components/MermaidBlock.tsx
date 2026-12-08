@@ -4,6 +4,7 @@ import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { Modal } from '../ui/modal';
 import { BlockFrame } from './CodeBlock';
+import { readThemeTokens, seriesColors } from './InlineHtmlPreview';
 
 type Mermaid = (typeof import('mermaid'))['default'];
 
@@ -21,30 +22,76 @@ const loadMermaid = () =>
     },
   ));
 
-/** Mermaid's theme variables, read from Relay's live tokens so a diagram follows the chosen tint and highlight. */
-function themeVariables(): Record<string, string> {
-  const css = getComputedStyle(document.documentElement);
-  const token = (name: string) => css.getPropertyValue(`--${name}`).trim();
-  const variables = {
+/** Leaves out every unset variable, so a token missing from the page falls back to Mermaid's own dark default. */
+const present = (variables: Record<string, string | undefined>): Record<string, string> =>
+  Object.fromEntries(Object.entries(variables).filter((entry): entry is [string, string] => entry[1] !== undefined));
+
+/**
+ * Mermaid's theme variables, read from Relay's live tokens so a diagram follows the chosen tint and highlight: flowcharts
+ * and the like on Relay's surfaces, and xychart, pie and quadrant charts in its categorical series palette.
+ */
+function themeVariables(): Record<string, unknown> {
+  const t = readThemeTokens();
+  const series = seriesColors(t);
+  const pies = Object.fromEntries(series.map((color, at) => [`pie${at + 1}`, color]));
+  const xyChart = present({
+    backgroundColor: t.background,
+    titleColor: t.foreground,
+    dataLabelColor: t.foreground,
+    legendTextColor: t.foreground,
+    xAxisLabelColor: t['muted-foreground'],
+    xAxisTitleColor: t.foreground,
+    xAxisTickColor: t.border,
+    xAxisLineColor: t.border,
+    yAxisLabelColor: t['muted-foreground'],
+    yAxisTitleColor: t.foreground,
+    yAxisTickColor: t.border,
+    yAxisLineColor: t.border,
+    plotColorPalette: series.length > 0 ? series.join(', ') : undefined,
+  });
+  return {
     darkMode: 'true',
-    background: token('background'),
-    primaryColor: token('card'),
-    primaryTextColor: token('foreground'),
-    primaryBorderColor: token('primary'),
-    secondaryColor: token('secondary'),
-    tertiaryColor: token('muted'),
-    lineColor: token('muted-foreground'),
-    textColor: token('foreground'),
-    mainBkg: token('card'),
-    nodeBorder: token('primary'),
-    clusterBkg: token('muted'),
-    clusterBorder: token('border'),
-    noteBkgColor: token('secondary'),
-    noteTextColor: token('foreground'),
-    fontFamily: token('font-sans-face'),
+    ...present({
+      background: t.background,
+      primaryColor: t.card,
+      primaryTextColor: t.foreground,
+      primaryBorderColor: t.primary,
+      secondaryColor: t.secondary,
+      tertiaryColor: t.muted,
+      lineColor: t['muted-foreground'],
+      textColor: t.foreground,
+      mainBkg: t.card,
+      nodeBorder: t.primary,
+      clusterBkg: t.muted,
+      clusterBorder: t.border,
+      noteBkgColor: t.secondary,
+      noteTextColor: t.foreground,
+      fontFamily: t['font-sans-face'],
+      // Slices are parted by the page colour, and labelled in it too: the series colours are light enough to carry dark text.
+      pieStrokeColor: t.background,
+      pieOuterStrokeColor: t.border,
+      pieTitleTextColor: t.foreground,
+      pieSectionTextColor: t.background,
+      pieLegendTextColor: t.foreground,
+      quadrant1Fill: t.card,
+      quadrant2Fill: t.secondary,
+      quadrant3Fill: t.muted,
+      quadrant4Fill: t.accent,
+      quadrant1TextFill: t.foreground,
+      quadrant2TextFill: t.foreground,
+      quadrant3TextFill: t.foreground,
+      quadrant4TextFill: t.foreground,
+      quadrantPointFill: t.primary,
+      quadrantPointTextFill: t.foreground,
+      quadrantXAxisTextFill: t['muted-foreground'],
+      quadrantYAxisTextFill: t['muted-foreground'],
+      quadrantInternalBorderStrokeFill: t.border,
+      quadrantExternalBorderStrokeFill: t.border,
+      quadrantTitleFill: t.foreground,
+    }),
+    ...pies,
+    ...(Object.keys(xyChart).length > 0 && { xyChart }),
   };
-  // A token missing (never in the app, but possible in a bare page) is left to Mermaid's own dark default.
-  return Object.fromEntries(Object.entries(variables).filter(([, value]) => value !== ''));
 }
 
 let drawn = 0;

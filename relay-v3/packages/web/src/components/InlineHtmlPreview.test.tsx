@@ -30,6 +30,7 @@ const inDialog = (text: string) =>
 
 afterEach(() => {
   document.body.innerHTML = '';
+  document.documentElement.removeAttribute('style');
 });
 
 test('slide-overs and the modal share one linear motion: 200 ms open, 150 ms close, none under reduced motion', () => {
@@ -60,16 +61,36 @@ test('slide-overs and the modal share one linear motion: 200 ms open, 150 ms clo
   act(() => root.unmount());
 });
 
-test('an interactive page runs as written, scripts allowed but never same-origin, inline and in the full-screen modal', () => {
+test('an interactive page runs as written in Relay theme tokens, scripts allowed but never same-origin, inline and in the full-screen modal', () => {
+  const tokens = document.documentElement.style;
+  tokens.setProperty('--foreground', '#fafafa');
+  tokens.setProperty('--card', '#262626');
+  for (let at = 1; at <= 8; at++) tokens.setProperty(`--series-${at}`, `#00000${at}`);
   const root = mount();
   act(() => root.render(<InlineHtmlPreview html={APP} />));
   click(document.querySelector('button[aria-label="Expand"]'));
   const frames = Array.from(document.querySelectorAll('iframe'));
-  expect(frames.map((frame) => [frame.getAttribute('sandbox'), frame.getAttribute('srcdoc')])).toEqual([
-    ['allow-scripts', APP],
-    ['allow-scripts', APP],
-  ]);
+  expect(frames.map((frame) => frame.getAttribute('sandbox'))).toEqual(['allow-scripts', 'allow-scripts']);
+  for (const frame of frames) {
+    const page = frame.getAttribute('srcdoc') ?? '';
+    const style = /^<style data-relay-theme>(.*?)<\/style>/.exec(page)?.[1] ?? '';
+    expect(page.slice(page.indexOf('</style>') + 8)).toBe(APP); // the page itself, untouched, after the theme
+    expect(style).toContain('color-scheme:dark;');
+    expect(style).toContain('--foreground:#fafafa;--card:#262626;');
+    expect(style).toContain('--series-1:#000001;--series-2:#000002;--series-3:#000003;--series-4:#000004;--series-5:#000005;--series-6:#000006;--series-7:#000007;--series-8:#000008;');
+    expect(style).toContain('background:var(--background);color:var(--foreground)');
+  }
   act(() => root.unmount());
+
+  // A page with a head gets the theme just before its close, so the page's own styles stay in charge; a doctype stays first.
+  const headed = '<!DOCTYPE html><html><head><title>t</title></head><body>x</body></html>';
+  const bare = '<!doctype html><p>x</p>';
+  const again = mount();
+  act(() => again.render(<><InlineHtmlPreview html={headed} /><InlineHtmlPreview html={bare} /></>));
+  const [first, second] = Array.from(document.querySelectorAll('iframe'), (frame) => frame.getAttribute('srcdoc') ?? '');
+  expect(first).toMatch(/^<!DOCTYPE html><html><head><title>t<\/title><style data-relay-theme>.*<\/style><\/head><body>x<\/body><\/html>$/);
+  expect(second).toMatch(/^<!doctype html><style data-relay-theme>.*<\/style><p>x<\/p>$/);
+  act(() => again.unmount());
 });
 
 test('Expand opens a full-viewport modal with its own Preview/Code and Desktop/Mobile toggles, closed by Esc or Close', () => {
@@ -79,7 +100,7 @@ test('Expand opens a full-viewport modal with its own Preview/Code and Desktop/M
   expect(dialog()?.className).toMatch(/\bfixed\b.*\binset-0\b/);
   expect(inModal('h2').textContent).toBe('Preview');
   const frame = inModal('iframe');
-  expect(frame.getAttribute('srcdoc')).toBe(PAGE);
+  expect(frame.getAttribute('srcdoc')).toMatch(new RegExp(`</style>${PAGE}$`));
   expect(frame.parentElement?.className).toContain('flex-1');
 
   expect(inModal('header').contains(inDialog('Mobile') ?? null)).toBe(true); // one header: title, toggles, Close

@@ -40,10 +40,17 @@ const button = (host: HTMLElement, name: string) => Array.from(host.querySelecto
 
 afterEach(() => {
   document.body.innerHTML = '';
+  document.documentElement.removeAttribute('style');
 });
 
 test('mermaid loads only once a diagram fence closes, draws it strictly with Relay tokens, and toggles to code, and expands full screen with no Copy', async () => {
-  document.documentElement.style.setProperty('--card', '#262626');
+  const root = document.documentElement.style;
+  root.setProperty('--card', '#262626');
+  root.setProperty('--background', '#171717');
+  root.setProperty('--foreground', '#fafafa');
+  root.setProperty('--border', '#404040');
+  root.setProperty('--accent', '#333333');
+  for (let at = 1; at <= 8; at++) root.setProperty(`--series-${at}`, `#00000${at}`);
   const { host, show } = draw();
 
   await show('No diagram here.\n\n```ts\nconst a = 1;\n```');
@@ -57,7 +64,21 @@ test('mermaid loads only once a diagram fence closes, draws it strictly with Rel
   // Closing the fence draws it at once, though the reply is still streaming and nothing follows the fence.
   await show(fence(DIAGRAM), true);
   expect(mermaid.loads).toBe(1);
-  expect(mermaid.initialize).toHaveBeenCalledWith(expect.objectContaining({ securityLevel: 'strict', suppressErrorRendering: true, theme: 'base', themeVariables: expect.objectContaining({ primaryColor: '#262626' }) }));
+  expect(mermaid.initialize).toHaveBeenCalledWith(expect.objectContaining({ securityLevel: 'strict', suppressErrorRendering: true, theme: 'base' }));
+  // Charts draw in Relay's surfaces and its categorical series, in order: xychart lines, pie slices and quadrants alike.
+  const variables = mermaid.initialize.mock.lastCall?.[0].themeVariables;
+  expect(variables).toMatchObject({
+    primaryColor: '#262626',
+    xyChart: { backgroundColor: '#171717', titleColor: '#fafafa', dataLabelColor: '#fafafa', legendTextColor: '#fafafa', xAxisLineColor: '#404040', yAxisTickColor: '#404040', plotColorPalette: '#000001, #000002, #000003, #000004, #000005, #000006, #000007, #000008' },
+    pie1: '#000001',
+    pie8: '#000008',
+    pieStrokeColor: '#171717',
+    pieLegendTextColor: '#fafafa',
+    quadrant1Fill: '#262626',
+    quadrant4Fill: '#333333',
+    quadrantTitleFill: '#fafafa',
+    quadrantInternalBorderStrokeFill: '#404040',
+  });
   expect(host.querySelector('[aria-label="Diagram"] svg')).not.toBeNull();
 
   act(() => button(host, 'Code')?.click());
