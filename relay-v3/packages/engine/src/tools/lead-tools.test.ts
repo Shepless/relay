@@ -173,6 +173,9 @@ const REFUSED_CALLS = [
   { kind: 'other', title: 'relay status' },
 ];
 
+/** The tools that take no arguments: each publishes an explicit empty, strict object; every other names its fields. */
+const NO_ARGUMENTS = ['ai_tools'];
+
 /** Every tool the registry gives a Lead: the set a Lead session's relay-mcp must list, no more and no fewer. */
 const LEAD_SET = Object.entries(TOOL_REGISTRY).filter(([, tool]) => tool.audiences.includes('lead')).map(([name]) => name).sort();
 
@@ -200,18 +203,23 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
   await engine.session.receive({ type: 'snapshot.quota', quota: { subscriptions: [CLAUDE] } });
   await engine.session.receive({ type: 'snapshot.workflows', workflows: [DELIVERY], catalog: [] });
   await engine.session.receive({ type: 'snapshot.agents', agents: [LEAD_AGENT] });
+  // ai_tools reads the add-from registry from the host, which answers it here as the server would.
+  const registry = { presets: [], registry: [], fetchedAt: null };
+  void engine.next('host.call').then((message) => engine.session.receive({
+    type: 'host.answer', callId: (message as { callId: number }).callId, answer: { name: 'global.subscriptions.registry', output: registry },
+  }));
 
   await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Plan the views' });
 
   const names = listed.map((tool) => tool.name);
   expect({ missing: LEAD_SET.filter((name) => !names.includes(name)), extra: names.filter((name) => !LEAD_SET.includes(name)) }).toEqual({ missing: [], extra: [] });
   expect(names.sort()).toEqual(LEAD_SET);
-  expect(LEAD_SET).toHaveLength(72);
-  expect(listed.filter(({ inputSchema }) => Object.keys(inputSchema.properties ?? {}).length === 0).map(({ name }) => name)).toEqual([]);
+  expect(LEAD_SET).toHaveLength(76);
+  expect(listed.filter(({ inputSchema }) => Object.keys(inputSchema.properties ?? {}).length === 0).map(({ name }) => name)).toEqual(NO_ARGUMENTS);
   // relay-mcp publishes each tool's registry schema verbatim, so the runner sees what its calls are checked against
   for (const { name, description, inputSchema } of listed) expect({ description, inputSchema }, name).toEqual({ description: TOOL_REGISTRY[name]?.description, inputSchema: TOOL_REGISTRY[name]?.inputSchema });
   expect(badQuestions).toEqual({ error: 'questions: expected array, got string' });
-  expect(hostTools).toEqual({ subscriptions: [CLAUDE], workflows: [DELIVERY] });
+  expect(hostTools).toEqual({ subscriptions: [CLAUDE], workflows: [DELIVERY], ...registry });
   expect(agents).toEqual({ agents: [{ name: 'Lead', role: 'lead', readOnly: false }] });
   expect(allowed).toEqual(allowed.map(() => 'yes'));
   expect(refused).toEqual(REFUSED_CALLS.map(() => 'no'));
@@ -430,8 +438,7 @@ test('a steer while an approved card runs is folded into the turn it approved, w
   expect(engine.conn.prepare('SELECT state FROM turns WHERE session_id = ? ORDER BY ordinal').all(engine.lead)).toEqual([{ state: 'done' }, { state: 'done' }]);
 });
 
-/** The tools that take no arguments: none, as every tool's schema names the fields it takes. */
-const NO_ARGUMENTS: string[] = [];
+
 
 /** A value of a type other than `schema`'s, to see the check name the field and what it got. */
 const wrongFor = (schema: JsonSchema): unknown => (schema.type === 'string' ? 7 : 'text');

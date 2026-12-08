@@ -9,6 +9,7 @@ import { realpathSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { projectHandlers } from '../views/project-handlers';
 import type { Snapshots } from '../views/session';
+import { scopeOf } from './host-tools';
 import type { HostBridge } from './preview';
 import type { ToolCaller, ToolHandler } from './server';
 
@@ -262,6 +263,19 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         return 'removed';
       },
     },
+    workflow_remove: {
+      card: async (args) => {
+        const slug = text(args, 'slug');
+        const scope = scopeOf(args, projectId);
+        const { workflows } = await bridge.host('global.workflows.list', scope);
+        const found = workflows.find((each) => each.workflow.slug === slug && (scope.projectId === undefined || each.scope === 'project'));
+        if (!found) throw new Error(scope.projectId === undefined ? `No workflow ${slug}` : `This project has no override of workflow ${slug}`);
+        if (scope.projectId === undefined && found.workflow.builtIn) throw new Error(`Workflow ${slug} is built in: reset it with workflow_save instead`);
+        const what = scope.projectId === undefined ? `workflow "${found.workflow.title}"` : `this project's override of workflow "${found.workflow.title}"`;
+        return { title: `Remove ${what}?`, approveLabel: 'Remove workflow' };
+      },
+      run: async (args) => (await bridge.host('global.workflows.change', { op: 'remove', slug: text(args, 'slug'), ...scopeOf(args, projectId) }), 'removed'),
+    },
     agent_reset: {
       card: (args) => (agents([text(args, 'name')]), { title: `Reset agent ${text(args, 'name')} to its default?`, approveLabel: 'Reset agent' }),
       run: async (args) => (await bridge.host('global.agents.change', { op: 'reset', name: text(args, 'name') }), 'reset'),
@@ -269,7 +283,7 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
   };
 }
 
-/** The 10 approval tools: each checks its target, then asks the owner on a card. */
+/** The 11 approval tools: each checks its target, then asks the owner on a card. */
 export function approvalTools(places: ApprovalPlaces): Record<string, ToolHandler> {
   return Object.fromEntries(Object.entries(actions(places)).map(([tool, action]) => [tool, async (args: Args, caller: ToolCaller) => {
     const { title, approveLabel } = await action.card(args);

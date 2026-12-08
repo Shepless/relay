@@ -13,7 +13,8 @@ type Agent = NonNullable<Snapshots['agents']>[number];
 type PreviewStatus = { services: { name: string }[]; targets: { branch: string | null; path: string }[] } & Record<string, unknown>;
 type SettingsChanges = HostInput<'global.settings.set'>['changes'];
 type AgentSave = Omit<Extract<HostInput<'global.agents.change'>, { op: 'save' }>, 'op'>;
-type WorkflowSave = Extract<HostInput<'global.workflows.change'>, { op: 'save' }>;
+type Workflow = Extract<HostInput<'global.workflows.change'>, { op: 'save' }>['workflow'];
+type WorkflowStep = Workflow['steps'][number];
 type SubscriptionChange = HostInput<'global.subscriptions.change'>;
 
 interface HostToolPlaces {
@@ -219,57 +220,49 @@ export function hostTools(places: HostToolPlaces): Record<string, ToolHandler> {
       if (renameTo !== name) await bridge.host('global.agents.change', { op: 'remove', name });
       return saved;
     },
-    ai_tools: (args) => aiTools(args, places),
+    /** The host's subscriptions and workflows as it last pushed them, and what a subscription can be added from. */
+    ai_tools: async () => ({ ...listed(places.snapshots()), ...(await bridge.host('global.subscriptions.registry', {})) }),
+    /** Saves a whole workflow, or resets a built-in one: exactly one of the two. */
+    workflow_save: (args) => {
+      if ((args.workflow === undefined) === (args.reset === undefined)) throw new Error('give either workflow or reset');
+      const scope = scopeOf(args, projectId);
+      if (args.reset === undefined) return bridge.host('global.workflows.change', { op: 'save', workflow: withNulls(args.workflow as Workflow), ...scope });
+      // Resetting a project override removes it, which only the owner may approve.
+      if (scope.projectId !== undefined) throw new Error('A project override is reset by removing it: use workflow_remove with projectScoped');
+      return bridge.host('global.workflows.change', { op: 'reset', slug: text(args, 'reset') });
+    },
+    subscription_change: (args) => subscriptionChange(args, bridge),
+    subscription_probe: (args) => bridge.host('global.subscriptions.probe', defined({ id: args.id as string | undefined, force: args.force as boolean | undefined })),
   };
-}
-
-/** `ai_tools`: the host's subscriptions and workflows as last pushed (the default), or one action on them over the bridge. */
-function aiTools(args: Args, places: HostToolPlaces): unknown {
-  const { bridge } = places;
-  const action = (args.do as string | undefined) ?? 'list';
-  const id = args.id as string | undefined;
-  const force = args.force as boolean | undefined;
-  const subscription = (input: SubscriptionChange) => bridge.host('global.subscriptions.change', input);
-  const workflows = (op: 'remove' | 'reset') =>
-    bridge.host('global.workflows.change', { op, slug: text(args, 'slug'), ...scopeOf(args, places) });
-  const actions: Readonly<Record<string, () => Promise<unknown>>> = {
-    registry: () => bridge.host('global.subscriptions.registry', defined({ refresh: args.refresh as boolean | undefined })),
-    probe: () => bridge.host('global.subscriptions.probe', defined({ id, force })),
-    refresh_usage: () => subscription(defined({ op: 'refreshUsage' as const, id, force }) as SubscriptionChange),
-    check_updates: () => subscription(defined({ op: 'checkUpdates' as const, id }) as SubscriptionChange),
-    carry_on: () => subscription(defined({ op: 'carryOn' as const, id }) as SubscriptionChange),
-    subscription_add: () => subscription(defined({
-      op: 'add' as const, id, label: text(args, 'label'), providerKey: text(args, 'providerKey'),
-    }) as SubscriptionChange),
-    subscription_edit: () => subscription(defined({
-      op: 'edit' as const, id: text(args, 'id'), label: args.label as string | undefined, providerKey: args.providerKey as string | undefined,
-    }) as SubscriptionChange),
-    subscription_remove: () => subscription({ op: 'remove', id: text(args, 'id') }),
-    subscription_update: () => subscription(defined({
-      op: 'update' as const, id: text(args, 'id'), targetVersion: args.targetVersion as string | undefined,
-    }) as SubscriptionChange),
-    sign_in: () => bridge.host('global.subscriptions.signIn', defined({ id: text(args, 'id'), methodId: args.methodId as string | undefined }) as { id: string }),
-    workflow_save: () => bridge.host('global.workflows.change', {
-      op: 'save', workflow: JSON.parse(text(args, 'workflowJson')) as WorkflowSave['workflow'],
-      ...scopeOf(args, places),
-    }),
-    workflow_remove: () => workflows('remove'),
-    workflow_reset: () => workflows('reset'),
-  };
-  if (action === 'list') return listed(args.section as string | undefined, places.snapshots());
-  const run = Object.hasOwn(actions, action) ? actions[action] : undefined;
-  if (!run) throw new Error(`ai_tools cannot ${action}`);
-  return run();
 }
 
 /** A workflow change's scope: this project's override when asked, else the host's own. */
-const scopeOf = (args: Args, places: HostToolPlaces): { projectId?: string } => (args.projectScoped === true ? { projectId: places.projectId } : {});
+export const scopeOf = (args: Args, projectId: string): { projectId?: string } => (args.projectScoped === true ? { projectId } : {});
 
-/** The subscriptions and workflows `section` asks for, as the host last pushed them; null for one not pushed yet. */
-function listed(section: string | undefined, snapshots: Readonly<Snapshots>): Record<string, unknown> {
-  const subscriptions = snapshots.quota?.subscriptions ?? null;
-  const workflows = snapshots.workflows?.workflows ?? null;
-  if (section === 'subscriptions') return { subscriptions };
-  if (section === 'workflows') return { workflows };
-  return { subscriptions, workflows };
+/** `workflow` as the host takes it: a step's role, adapter or idle limit left out is none (null). */
+function withNulls(workflow: Workflow): Workflow {
+  const step = (each: Partial<WorkflowStep> & Omit<WorkflowStep, 'role' | 'adapter' | 'idle_timeout_ms'>): WorkflowStep =>
+    ({ ...each, role: each.role ?? null, adapter: each.adapter ?? null, idle_timeout_ms: each.idle_timeout_ms ?? null });
+  return { ...workflow, steps: workflow.steps.map(step) };
+}
+
+/** `subscription_change`: one change to a subscription, or signing in to it, over the bridge. */
+function subscriptionChange(args: Args, bridge: HostBridge): Promise<unknown> {
+  const id = args.id as string | undefined;
+  const change = (input: Record<string, unknown>) => bridge.host('global.subscriptions.change', defined(input) as SubscriptionChange);
+  switch (args.do) {
+    case 'add': return change({ op: 'add', id, label: text(args, 'label'), providerKey: text(args, 'providerKey') });
+    case 'edit': return change({ op: 'edit', id: text(args, 'id'), label: args.label, providerKey: args.providerKey });
+    case 'remove': return change({ op: 'remove', id: text(args, 'id') });
+    case 'refresh_usage': return change({ op: 'refreshUsage', id, force: args.force });
+    case 'check_updates': return change({ op: 'checkUpdates', id });
+    case 'update': return change({ op: 'update', id: text(args, 'id'), targetVersion: args.targetVersion });
+    case 'carry_on': return change({ op: 'carryOn', id });
+    default: return bridge.host('global.subscriptions.signIn', { id: text(args, 'id'), ...defined({ methodId: args.methodId as string | undefined }) });
+  }
+}
+
+/** The subscriptions and workflows as the host last pushed them; null for one not pushed yet. */
+function listed(snapshots: Readonly<Snapshots>): Record<string, unknown> {
+  return { subscriptions: snapshots.quota?.subscriptions ?? null, workflows: snapshots.workflows?.workflows ?? null };
 }

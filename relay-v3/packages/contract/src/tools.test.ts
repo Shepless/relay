@@ -4,18 +4,21 @@ import { expect, test } from 'vitest';
 import { authorizeTool, engineToServer, LEAD_PARITY_EXCEPTIONS, RPC_CATALOG, serverToEngine, TOOL_REGISTRY, validateToolArgs, type ToolSession } from './index';
 
 const MATRIX = join(import.meta.dirname, '..', '..', '..', 'parity-matrix.json');
-const NEW_V3_TOOLS = ['efficiency_suggestions', 'preview_status', 'preview_logs', 'preview_snapshot', 'preview_exec'];
+const NEW_V3_TOOLS = [
+  'efficiency_suggestions', 'preview_status', 'preview_logs', 'preview_snapshot', 'preview_exec',
+  'workflow_save', 'workflow_remove', 'subscription_change', 'subscription_probe',
+];
 
 /** The tools that only look: every other tool sends, saves, starts, stops or removes something. */
 const LOOK_ONLY = [
-  'agent_read', 'chat_history', 'efficiency_report', 'efficiency_suggestions', 'git_status', 'inbox', 'knowledge_get',
+  'agent_read', 'ai_tools', 'chat_history', 'efficiency_report', 'efficiency_suggestions', 'git_status', 'inbox', 'knowledge_get',
   'preview_logs', 'preview_snapshot', 'preview_status', 'roadmap_item', 'roadmap_status', 'worker_read',
 ];
 
 /** The tools that only put a card to the owner: their click, never the agent's call, does it. */
 const OWNER_CARDS = [
   'agent_remove', 'agent_reset', 'backup_restore', 'command_run', 'failure_settle', 'milestone_remove', 'project_remove',
-  'release_go', 'slice_remove', 'topic_remove',
+  'release_go', 'slice_remove', 'topic_remove', 'workflow_remove',
 ];
 
 const tools = Object.entries(TOOL_REGISTRY);
@@ -71,13 +74,37 @@ test('the registry declares exactly the active parity-matrix tools plus the new 
   }
 });
 
-test('no tool publishes an empty properties object, and the tools that once took none still accept a call without arguments', () => {
-  expect(tools.filter(([, tool]) => Object.keys(tool.inputSchema.properties).length === 0).map(([name]) => name)).toEqual([]);
-  for (const name of ['ai_tools', 'efficiency_suggestions', 'inbox', 'preview_status', 'roadmap_status']) expect(validateToolArgs(name, {}), name).toBeNull();
+/** The tools that take no arguments: each publishes an explicit empty, strict object; every other names its fields. */
+const ZERO_ARG = ['ai_tools'];
+
+test('only the zero-arg tools publish empty properties, and those refuse any argument; the rest name their fields', () => {
+  expect(tools.filter(([, tool]) => Object.keys(tool.inputSchema.properties).length === 0).map(([name]) => name)).toEqual(ZERO_ARG);
+  for (const name of ZERO_ARG) {
+    expect(TOOL_REGISTRY[name]?.inputSchema, name).toEqual({ type: 'object', properties: {}, additionalProperties: false });
+    expect(validateToolArgs(name, {}), name).toBeNull();
+    expect(validateToolArgs(name, { do: 'list' }), name).toBe('do: unknown field');
+  }
+  for (const name of ['efficiency_suggestions', 'inbox', 'preview_status', 'roadmap_status']) expect(validateToolArgs(name, {}), name).toBeNull();
   expect(validateToolArgs('milestone_save', { title: 'Screens', purpose: 'Build the screens' })).toBeNull();
   expect(validateToolArgs('milestone_save', { title: 'Screens', goal: 'Build the screens' })).toBe('goal: unknown field');
   expect(validateToolArgs('slice_save', { title: 'Board', plan: '# Board', deps: ['s-1', 's-2'] })).toBeNull();
   expect(validateToolArgs('slice_save', { title: 'Board', plan: '# Board', deps: 's-1' })).toBe('deps: expected array, got string');
+});
+
+test('workflow_save holds a workflow\'s nested steps to their roles, models (effort, speed) and limits', () => {
+  const step = {
+    step_name: 'build', step_type: 'agent', enabled: true, role: 'Coder', max_retries: 1, timeout_ms: 600000, token_or_cost_cap: 2.5,
+    models: [{ runner: 'claude', model: 'opus', effort: 'high', speed: 'fast' }, { runner: 'codex', model: 'gpt' }],
+  };
+  const workflow = { slug: 'quick', title: 'Quick', kind: 'delivery', usesWorktree: true, onFailure: 'repair_only', steps: [step] };
+  expect(validateToolArgs('workflow_save', { workflow, projectScoped: true })).toBeNull();
+  expect(validateToolArgs('workflow_save', { reset: 'feature' })).toBeNull();
+  expect(validateToolArgs('workflow_save', { workflow: { ...workflow, steps: [] } })).toBe('workflow.steps: expected at least 1 items, got 0');
+  expect(validateToolArgs('workflow_save', { workflow: { ...workflow, steps: [{ ...step, models: [{ runner: 'claude', model: 'opus', effort: 'max' }] }] } }))
+    .toBe('workflow.steps[0].models[0].effort: expected one of low, medium, high, got "max"');
+  expect(validateToolArgs('workflow_save', { workflow: { ...workflow, steps: [{ ...step, timeout_ms: '10m' }] } }))
+    .toBe('workflow.steps[0].timeout_ms: expected integer, got string');
+  expect(validateToolArgs('workflow_save', { workflow: { ...workflow, steps: [{ ...step, step_type: undefined }] } })).toBe('workflow.steps[0].step_type: missing');
 });
 
 test('ask_user takes 1 to 4 questions of plain string options, an optional upload, and refuses a header or object options', () => {

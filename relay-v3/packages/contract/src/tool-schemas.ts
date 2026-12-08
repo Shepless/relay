@@ -5,7 +5,7 @@
  * names (`sliceId`, `milestoneId`).
  */
 import { LIFECYCLE_STATES } from './lifecycle';
-import { REVIEW_VERDICTS, SLICE_KINDS, WORKFLOW_KINDS } from './pipeline';
+import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_KINDS, SPEEDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
 
 /** The part of JSON Schema the tools use. Objects are strict: a key their `properties` do not name is refused. */
 export interface JsonSchema {
@@ -33,6 +33,7 @@ type Fields = Readonly<Record<string, JsonSchema>>;
 const described = (description?: string) => (description === undefined ? {} : { description });
 const str = (description?: string): JsonSchema => ({ type: 'string', ...described(description) });
 const int = (description?: string): JsonSchema => ({ type: 'integer', ...described(description) });
+const num = (description?: string): JsonSchema => ({ type: 'number', ...described(description) });
 const bool = (description?: string): JsonSchema => ({ type: 'boolean', ...described(description) });
 const choice = (values: readonly string[], description?: string): JsonSchema => ({ type: 'string', enum: values, ...described(description) });
 const list = (items: JsonSchema, description?: string): JsonSchema => ({ type: 'array', items, ...described(description) });
@@ -64,6 +65,25 @@ const question = obj({ question: str('What is asked, worded differently from any
   upload,
 });
 const finding = obj({ text: str('What is wrong and what to do about it.') }, { severity: choice(['must', 'small']), file: str(), line: int() });
+
+/** One ordered fallback model of a workflow step, as `global.workflows.change` takes it. */
+const stepModel = obj({ runner: str('The subscription it runs on.'), model: str('The model id.') }, {
+  effort: choice(EFFORTS, 'How hard it thinks (default: the runner\'s).'), speed: choice(SPEEDS, 'Default: the runner\'s.'),
+});
+/** One workflow step: what runs it (a role and its models, or an adapter) and its limits. Absent role, adapter or idle limit: none. */
+const workflowStep = obj({
+  step_name: str(), step_type: choice(STEP_TYPES), enabled: bool('A disabled step keeps its models but is skipped.'),
+  models: list(stepModel, 'Ordered fallbacks for an agent, review or repair step; [] for an adapter step.'),
+  max_retries: int('Retries after a failure, 0 or more.'), timeout_ms: int('The step\'s time limit, 1 or more.'),
+}, {
+  role: str('The agent a model step runs as (omit when none).'), adapter: str('What an adapter step runs (omit when none).'),
+  idle_timeout_ms: int('How long the step may go quiet, 1 or more (omit when none).'), token_or_cost_cap: num('The step\'s spending cap, above 0.'),
+});
+const workflow = obj({
+  slug: str('The workflow\'s key: an existing slug changes it.'), title: str(), kind: choice(WORKFLOW_KINDS), usesWorktree: bool(),
+  onFailure: choice(FAILURE_POLICIES), steps: { ...list(workflowStep, 'Every step, in order.'), minItems: 1 },
+});
+const projectScoped = bool('This project\'s override, not the host\'s own workflow.');
 
 /** Each tool's schema, by name: the registry in `tools.ts` is keyed by exactly these names. */
 export const TOOL_SCHEMAS = {
@@ -181,16 +201,18 @@ export const TOOL_SCHEMAS = {
   project_setup: tool('The project\'s set-up items: list them, or act on one.', {
     do: choice(['list', 'fix', 'note', 'not_now', 'hide', 'forget']),
   }, { id: str(), action: str(), value: str() }),
-  ai_tools: tool('The host\'s AI tools (subscriptions) and its workflows: list them (the default), or act on one.', {}, {
-    do: choice([
-      'list', 'registry', 'probe', 'refresh_usage', 'check_updates', 'carry_on', 'workflow_save', 'workflow_remove', 'workflow_reset',
-      'subscription_add', 'subscription_edit', 'subscription_remove', 'subscription_update', 'sign_in',
-    ]),
-    section: choice(['all', 'subscriptions', 'workflows'], 'What "list" shows (default all).'),
-    id: str('The subscription.'), slug: str('The workflow.'), projectScoped: bool('Act on this project\'s override, not the host\'s.'),
-    force: bool(), label: str(), providerKey: str(), workflowJson: str('The workflow, as JSON.'), methodId: str('The sign-in method.'),
-    targetVersion: str(), refresh: bool('Fetch the registry again.'),
+  ai_tools: tool('The host\'s AI tools (subscriptions), the presets and registry agents one can be added from, and its workflows.'),
+  workflow_save: tool('Add a workflow or change one (given whole), or reset a built-in one to its default.', {}, {
+    workflow, reset: str('The slug of a built-in workflow to reset, instead of "workflow".'), projectScoped,
   }),
+  workflow_remove: tool('Ask the owner to remove a custom workflow, or this project\'s override of one.', { slug: str('The workflow.') }, { projectScoped }),
+  subscription_change: tool('Add, edit, remove, update or sign in to a subscription, or refresh its usage.', {
+    do: choice(['add', 'edit', 'remove', 'refresh_usage', 'check_updates', 'update', 'carry_on', 'sign_in']),
+  }, {
+    id: str('The subscription; none for every one, where that is allowed.'), label: str(), providerKey: str('The runner it is a subscription of.'),
+    force: bool(), targetVersion: str(), methodId: str('The sign-in method.'),
+  }),
+  subscription_probe: tool('Ask a subscription\'s tool (or every one\'s) which models it offers now.', {}, { id: str('The subscription.'), force: bool() }),
   house_rules: tool('Read or change the house rules.', { scope: choice(['project', 'app']) }, { text: str(), note: str() }),
   project_remove: tool('Ask the owner to remove the project.', { work: choice(['later', 'merge', 'discard']), data: choice(['keep', 'delete']) }),
   command_run: tool('Ask the owner to run a command.', { command: str(), summary: str() }, { cwd: str() }),

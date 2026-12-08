@@ -1,11 +1,14 @@
 import type { EngineToServer } from '@relay-v3/contract';
-import { openProjectDatabase } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
+import { SessionRecords } from '../acp/records';
 import { LEAD_CHAT } from '../views/fixture';
+import { approvalTools, executeApproval } from './approval-tools';
 import { hostTools } from './host-tools';
+import { settleQuestions } from './lead-tools';
 import { HostBridge, PreviewForwarder } from './preview';
 import { ToolServer } from './server';
 
@@ -17,6 +20,18 @@ const STATUS = {
   services: [{ name: 'web', state: 'running' }, { name: 'db', state: 'running' }],
   targets: [{ branch: 'main', path: '/project' }, { branch: 'slice/7', path: '/worktrees/7' }],
 };
+const REGISTRY = { presets: [], registry: [], fetchedAt: null };
+const STEP = { step_name: 'build', step_type: 'agent', enabled: true, models: [{ runner: 'claude', model: 'opus', effort: 'high' }], max_retries: 1, timeout_ms: 60000 };
+const QUICK = { slug: 'quick', title: 'Quick', kind: 'delivery', usesWorktree: true, onFailure: 'repair_only', steps: [STEP] };
+/** The host's workflows: a built-in one, a custom one, and this project's override of the built-in. */
+const WORKFLOWS = [
+  { workflow: { ...QUICK, slug: 'feature', title: 'Feature', id: 'w1', builtIn: true }, scope: 'global', overridden: true },
+  { workflow: { ...QUICK, id: 'w2', builtIn: false }, scope: 'global', overridden: false },
+  { workflow: { ...QUICK, slug: 'feature', title: 'Feature', id: 'w3', builtIn: false }, scope: 'project', overridden: false },
+];
+/** What the host answers a call: its registry and workflows, or done. */
+const hostOutput = (name: string): unknown =>
+  name === 'global.subscriptions.registry' ? REGISTRY : name === 'global.workflows.list' ? { workflows: WORKFLOWS } : { ok: true };
 const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', readOnly: false, tools: [], knowledgePacks: ['v3'] };
 
 /** The host tools on a fresh project, behind the ToolServer as Lead calls them, with a server that answers every call it is sent. */
@@ -31,7 +46,7 @@ function lead() {
       const output = message.command.tool === 'status' ? STATUS : message.command.tool === 'logs' ? { lines: ['ready'] } : { ok: true };
       queueMicrotask(() => bridge.receive({ type: 'preview.answer', callId: message.callId, answer: { tool: message.command.tool, output } as never }));
     } else if (message.type === 'host.call') {
-      queueMicrotask(() => bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: message.call.name, output: { ok: true } } as never }));
+      queueMicrotask(() => bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: message.call.name, output: hostOutput(message.call.name) } as never }));
     }
   });
   const snapshots = { workflows: null, config: null, agents: [CODER, { ...CODER, name: 'Reviewer' }], quota: { subscriptions: [] } } as never;
@@ -77,7 +92,7 @@ test('HostBridge pairs preview and host answers with their calls by callId, in a
   expect(sent).toHaveLength(5);
 });
 
-test('the 12 host-backed tools reach the host only over the bridge, and keep the project\'s own settings in project.db', async () => {
+test('the host-backed tools reach the host only over the bridge, and keep the project\'s own settings in project.db', async () => {
   const { conn, call } = lead();
   const routes: [string, Record<string, unknown>, unknown[]][] = [
     ['preview_logs', { service: 'web', lines: 5 }, [{ tool: 'logs', input: { service: 'web', lines: 5 } }]],
@@ -104,12 +119,16 @@ test('the 12 host-backed tools reach the host only over the bridge, and keep the
       { name: 'global.agents.change', input: { op: 'save', ...CODER, name: 'Builder', knowledgePacks: ['web'] } },
       { name: 'global.agents.change', input: { op: 'remove', name: 'Coder' } },
     ]],
-    ['ai_tools', { do: 'workflow_reset', slug: 'feature', projectScoped: true }, [
-      { name: 'global.workflows.change', input: { op: 'reset', slug: 'feature', projectId: 'p1' } },
+    ['workflow_save', { workflow: QUICK, projectScoped: true }, [
+      { name: 'global.workflows.change', input: { op: 'save', workflow: { ...QUICK, steps: [{ ...STEP, role: null, adapter: null, idle_timeout_ms: null }] }, projectId: 'p1' } },
     ]],
-    ['ai_tools', { do: 'subscription_add', label: 'Work', providerKey: 'claude' }, [
+    ['workflow_save', { reset: 'feature' }, [{ name: 'global.workflows.change', input: { op: 'reset', slug: 'feature' } }]],
+    ['subscription_change', { do: 'add', label: 'Work', providerKey: 'claude' }, [
       { name: 'global.subscriptions.change', input: { op: 'add', label: 'Work', providerKey: 'claude' } },
     ]],
+    ['subscription_change', { do: 'refresh_usage', force: true }, [{ name: 'global.subscriptions.change', input: { op: 'refreshUsage', force: true } }]],
+    ['subscription_change', { do: 'sign_in', id: 'agy', methodId: 'oauth' }, [{ name: 'global.subscriptions.signIn', input: { id: 'agy', methodId: 'oauth' } }]],
+    ['subscription_probe', { id: 'agy' }, [{ name: 'global.subscriptions.probe', input: { id: 'agy' } }]],
   ];
   for (const [tool, args, expected] of routes) expect({ tool, args, sent: (await call(tool, args)).sent }).toEqual({ tool, args, sent: expected });
 
@@ -117,7 +136,12 @@ test('the 12 host-backed tools reach the host only over the bridge, and keep the
     value: { state: 'running', url: STATUS.url, pinned: false, adapter: 'web-compose', target: null, services: [{ name: 'db', state: 'running' }] },
     sent: [{ tool: 'status', input: {} }],
   });
-  expect(await call('ai_tools', { section: 'subscriptions' })).toEqual({ value: { subscriptions: [] }, sent: [] });
+  expect(await call('ai_tools', {})).toEqual({
+    value: { subscriptions: [], workflows: null, ...REGISTRY }, sent: [{ name: 'global.subscriptions.registry', input: {} }],
+  });
+  await expect(call('ai_tools', { section: 'subscriptions' })).rejects.toThrow('section: unknown field');
+  await expect(call('workflow_save', { workflow: QUICK, reset: 'feature' })).rejects.toThrow('give either workflow or reset');
+  await expect(call('workflow_save', { reset: 'feature', projectScoped: true })).rejects.toThrow('use workflow_remove with projectScoped');
   await expect(call('agent_save', { name: 'Nobody', instructions: 'x' })).rejects.toThrow('No agent Nobody');
   // A rename never lands on an agent that is there, nor renames one being added.
   await expect(call('agent_save', { name: 'Coder', renameTo: 'Reviewer' })).rejects.toThrow('There is already an agent Reviewer');
@@ -127,4 +151,41 @@ test('the 12 host-backed tools reach the host only over the bridge, and keep the
     { key: 'recipe:build', value: JSON.stringify({ install: ['npm ci'], test: 'npm test' }) },
     { key: 'recipe:run', value: JSON.stringify({ start: 'npm run dev', url: 'http://localhost:5173' }) },
   ]);
+});
+
+test('workflow_remove checks the workflow can be removed, asks the owner on a card, and removes it only on their approval', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-workflow-remove-'));
+  dirs.push(dir);
+  const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
+  const blobs = new BlobStore(join(dir, 'blobs'));
+  const records = new SessionRecords(conn, blobs, {
+    sessionId: LEAD_CHAT, agentName: 'Lead', runner: 'claude', model: 'opus', effort: null, speed: null, dispatchId: null,
+  }, () => 1);
+  const calls: unknown[] = [];
+  const bridge: HostBridge = new HostBridge((message) => {
+    if (message.type !== 'host.call') return;
+    calls.push(message.call);
+    queueMicrotask(() => bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: message.call.name, output: hostOutput(message.call.name) } as never }));
+  });
+  let turnId = records.startTurn('user');
+  const places = {
+    conn, blobs, bridge, projectId: 'p1', repoDir: dir, knowledgeDir: dir, now: () => 1, pipeline: {} as never,
+    post: (_: string, update: Readonly<Record<string, unknown>>) => (records.item(turnId, `question:${turnId}:${calls.length}`, 'question', update), true),
+    snapshots: () => ({ workflows: null, quota: null, config: null, agents: [] }),
+  };
+  const remove = (args: Record<string, unknown>) => approvalTools(places).workflow_remove?.(args, { role: 'lead', readOnly: false, sessionId: LEAD_CHAT, dispatchId: null });
+  const approve = async (title: string): Promise<string> => {
+    turnId = records.startTurn('user');
+    records.item(turnId, `user:${turnId}`, 'user_message', { text: 'answered', answers: { [title]: 'Remove workflow' } });
+    settleQuestions(conn, blobs, LEAD_CHAT, turnId, () => 1);
+    return executeApproval(places, LEAD_CHAT);
+  };
+
+  await expect(remove({ slug: 'nope' })).rejects.toThrow('No workflow nope');
+  await expect(remove({ slug: 'feature' })).rejects.toThrow('Workflow feature is built in: reset it with workflow_save instead');
+  await expect(remove({ slug: 'quick', projectScoped: true })).rejects.toThrow('This project has no override of workflow quick');
+  expect(await remove({ slug: 'feature', projectScoped: true })).toMatchObject({ awaitingOwner: true, card: 'Remove this project\'s override of workflow "Feature"?' });
+  expect(calls.filter((call) => (call as { name: string }).name === 'global.workflows.change')).toEqual([]);
+  expect(await approve('Remove this project\'s override of workflow "Feature"?')).toBe('The owner approved, and Relay ran:\n- workflow_remove: removed');
+  expect(calls.at(-1)).toEqual({ name: 'global.workflows.change', input: { op: 'remove', slug: 'feature', projectId: 'p1' } });
 });
