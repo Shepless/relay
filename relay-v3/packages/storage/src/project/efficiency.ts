@@ -15,6 +15,60 @@ interface StaleDispatch {
   readonly lastHeartbeatAt: number | null;
 }
 
+/** Token, split-time and cost totals aggregated from a dispatch's `turns` rows. */
+interface DispatchTelemetry {
+  readonly turnCount: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheWriteTokens: number;
+  readonly thoughtTokens: number;
+  readonly costUsd: number;
+  readonly activeMs: number;
+  readonly waitMs: number;
+  readonly telemetryQuality: 'full' | 'partial' | null;
+}
+
+/** Token, split-time and cost increments added onto a slice when one of its dispatches settles. */
+interface SliceRollupDelta {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheWriteTokens: number;
+  readonly thoughtTokens: number;
+  readonly costUsd: number;
+  readonly activeMs: number;
+  readonly waitMs: number;
+  readonly heldMs: number;
+}
+
+/** Per-million-token USD rates: [input, output/thought, cacheRead, cacheWrite]. */
+const MODEL_RATES: readonly (readonly [RegExp, readonly [number, number, number, number]])[] = [
+  [/opus/i, [15, 75, 1.5, 18.75]],
+  [/haiku/i, [0.8, 4, 0.08, 1]],
+  [/mini|flash|nano/i, [0.3, 1.2, 0.03, 0.375]],
+  [/sonnet|claude/i, [3, 15, 0.3, 3.75]],
+  [/gpt|codex|\bo[134]\b/i, [2.5, 10, 0.25, 2.5]],
+  [/gemini/i, [1.25, 10, 0.125, 1.25]],
+];
+const DEFAULT_RATES: readonly [number, number, number, number] = [3, 15, 0.3, 3.75];
+
+/** Estimates USD cost from token counts when a runner reports tokens without a dollar figure. */
+function estimateCostUsd(
+  modelId: string | null,
+  tokens: Pick<DispatchTelemetry, 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'thoughtTokens'>,
+): number {
+  const total = tokens.inputTokens + tokens.outputTokens + tokens.cacheReadTokens + tokens.cacheWriteTokens + tokens.thoughtTokens;
+  if (total <= 0) return 0;
+  const [inRate, outRate, cacheReadRate, cacheWriteRate] = (modelId ? MODEL_RATES.find(([pattern]) => pattern.test(modelId))?.[1] : undefined) ?? DEFAULT_RATES;
+  return (
+    tokens.inputTokens * inRate
+    + (tokens.outputTokens + tokens.thoughtTokens) * outRate
+    + tokens.cacheReadTokens * cacheReadRate
+    + tokens.cacheWriteTokens * cacheWriteRate
+  ) / 1_000_000;
+}
+
 /** How far back the rankings look when no `since` is given. */
 const DEFAULT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -80,6 +134,47 @@ const SELECT_RUN_MEASURES = `SELECT total(active_ms) AS activeMs, total(wait_ms)
     total(cost_usd) AS costUsd
   FROM step_dispatches WHERE run_id = ?`;
 
+const SELECT_DISPATCH_TURNS = `SELECT count(*) AS turnCount,
+    coalesce(sum(input_tokens), 0) AS inputTokens,
+    coalesce(sum(output_tokens), 0) AS outputTokens,
+    coalesce(sum(cache_read_tokens), 0) AS cacheReadTokens,
+    coalesce(sum(cache_write_tokens), 0) AS cacheWriteTokens,
+    coalesce(sum(thought_tokens), 0) AS thoughtTokens,
+    total(cost_usd) AS costUsd,
+    coalesce(sum(active_ms), 0) AS activeMs,
+    coalesce(sum(wait_ms), 0) AS waitMs,
+    coalesce(sum(CASE WHEN telemetry_quality = 'full' THEN 1 ELSE 0 END), 0) AS fullTurns,
+    max(model_id) AS modelId
+  FROM turns WHERE dispatch_id = ?`;
+
+const ADD_SLICE_ROLLUP = `UPDATE slices SET
+    input_tokens = input_tokens + ?,
+    output_tokens = output_tokens + ?,
+    cache_read_tokens = cache_read_tokens + ?,
+    cache_write_tokens = cache_write_tokens + ?,
+    thought_tokens = thought_tokens + ?,
+    cost_usd = cost_usd + ?,
+    active_ms = active_ms + ?,
+    wait_ms = wait_ms + ?,
+    held_ms = held_ms + ?,
+    updated_at = ?
+  WHERE id = (SELECT slice_id FROM runs WHERE id = ?)
+  RETURNING id`;
+
+interface DispatchTurnsRow {
+  readonly turnCount: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cacheReadTokens: number;
+  readonly cacheWriteTokens: number;
+  readonly thoughtTokens: number;
+  readonly costUsd: number;
+  readonly activeMs: number;
+  readonly waitMs: number;
+  readonly fullTurns: number;
+  readonly modelId: string | null;
+}
+
 /** Efficiency and watchdog reads of one `project.db`: each answers in one indexed query. */
 export class EfficiencyStore {
   constructor(
@@ -106,6 +201,36 @@ export class EfficiencyStore {
   /** What one run's dispatches spent in all; zeros for a run with none. */
   runMeasures(runId: string): RunMeasures {
     return this.conn.prepare(SELECT_RUN_MEASURES).get(runId) as unknown as RunMeasures;
+  }
+
+  /** Sums a dispatch's `turns` telemetry in one indexed query, estimating USD cost from tokens when turns reported 0. */
+  dispatchTelemetry(dispatchId: string, modelId: string | null = null): DispatchTelemetry {
+    const row = this.conn.prepare(SELECT_DISPATCH_TURNS).get(dispatchId) as unknown as DispatchTurnsRow;
+    const costUsd = row.costUsd > 0 ? row.costUsd : estimateCostUsd(modelId ?? row.modelId, row);
+    const telemetryQuality = row.turnCount === 0 ? null : row.fullTurns === row.turnCount ? 'full' : 'partial';
+    return {
+      turnCount: row.turnCount,
+      inputTokens: row.inputTokens,
+      outputTokens: row.outputTokens,
+      cacheReadTokens: row.cacheReadTokens,
+      cacheWriteTokens: row.cacheWriteTokens,
+      thoughtTokens: row.thoughtTokens,
+      costUsd,
+      activeMs: row.activeMs,
+      waitMs: row.waitMs,
+      telemetryQuality,
+    };
+  }
+
+  /** Atomically adds a settled dispatch's usage and split-time totals onto its run's parent slice, if any. */
+  addSliceRollup(runId: string, delta: SliceRollupDelta, at: number): boolean {
+    const row = this.conn.prepare(ADD_SLICE_ROLLUP).get(
+      delta.inputTokens, delta.outputTokens, delta.cacheReadTokens, delta.cacheWriteTokens, delta.thoughtTokens,
+      delta.costUsd, delta.activeMs, delta.waitMs, delta.heldMs, at, runId,
+    ) as { id: string } | undefined;
+    if (!row) return false;
+    this.conn.changed('slices', row.id);
+    return true;
   }
 
   /** Running dispatches with no sign of life since `before` (epoch ms), for the watchdog to reconcile. */

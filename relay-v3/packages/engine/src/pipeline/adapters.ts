@@ -3,7 +3,7 @@
 // recorded the same way; and the release steps (notes from the milestone, the check on the repository, the publish through the project's recipe). The engine
 // never runs Docker and never holds `UPDATER_TOKEN`: a registry release is refused here, for `relay-updater` to build.
 import type { RpcOutput, StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
-import type { BlobStore, SqlConnection } from '@relay-v3/storage';
+import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { AcpSession, type AcpSessionOptions } from '../acp/session';
 import { runnerLaunch, type RunnerLaunch } from '../acp/spawn';
@@ -43,9 +43,7 @@ export interface LiveDeps {
   readonly leases?: LeaseClient;
 }
 
-/** What the live pipeline runs on: one adapter per step type (the merge queue for `merge`) and the release steps, and `settled`, which resolves once
- * every call of them still running for `key` (a slice's id, or `release:` and a release's) has ended, its runner exited and its git or shell command
- * gone (every call, when `key` is absent). */
+/** The live adapters: model steps, command check, merge queue, release steps, and `settled` to await in-flight work. */
 interface LiveAdapters {
   readonly steps: StepAdapters;
   readonly mergeQueue: MergeQueue;
@@ -58,6 +56,8 @@ const OUTPUT_TAIL = 4_000;
 /** A check's output beats its dispatch's heartbeat at most this often, as a model step's runner does. */
 const HEARTBEAT_EVERY_MS = 5_000;
 const MODEL_STEPS = new Set<WorkflowStep['step_type']>(['agent', 'review', 'repair']);
+const DOC_FILE = /\.(md|mdx|txt|rst)$/i;
+const RUN_WORKFLOW = 'SELECT workflow_slug AS slug FROM runs WHERE id = ?';
 
 /** What a model step runs from: its run's workflow and whether it builds in a worktree, and its slice's plan. */
 const STEP_SOURCE = `SELECT r.workflow_slug AS workflowSlug, r.workflow_kind AS workflowKind, json_extract(r.pipeline_json, '$.usesWorktree') AS usesWorktree,
@@ -106,9 +106,7 @@ export function routeOf(conn: SqlConnection, runId: string, workflowSlug: string
   return routeStep({ workflowSlug, step, tried, builtOn }, availability);
 }
 
-/** The hold (`quota`, `no_model` or `no_reviewer`) a started slice waits in because no slot can run its current model step now, or null when it can run
- * (or its step is no model step). Checked before each dispatch, so a quota that fills mid-run holds the slice for a carry-on instead of failing its
- * step. */
+/** The hold (`quota`, `no_model` or `no_reviewer`) a started slice waits in when no slot can run its current model step now, or null. */
 export function routeHold(conn: SqlConnection, rt: SliceRuntime, availability: Availability): UnifiedHold | null {
   const step = rt.workflow.steps.find((candidate) => candidate.step_name === rt.currentStep);
   if (!step || !MODEL_STEPS.has(step.step_type)) return null;
@@ -122,7 +120,8 @@ export function liveAdapters(deps: LiveDeps): LiveAdapters {
   const mergeQueue = new MergeQueue({
     conn: deps.conn,
     worktrees: deps.worktrees,
-    retest: (worktree, { sliceId, dispatchId, step, signal, heartbeat }) => runCheck(deps, worktree.path, signal, heartbeat, { sliceId, dispatchId, step }),
+    retest: (worktree, { sliceId, runId, dispatchId, step, signal, heartbeat }) =>
+      runCheck(deps, worktree.path, signal, heartbeat, { sliceId, runId, dispatchId, step, worktree }),
   });
   const calls = new Calls();
   const model = calls.step(modelStep(deps));
@@ -139,22 +138,17 @@ export function liveAdapters(deps: LiveDeps): LiveAdapters {
   };
 }
 
-/** The adapter calls still running, by key. A step's dispatch settles as soon as it is aborted; its call goes on until its runner has exited and its
- * command has ended, which a stop or drain awaits before the worktree or database goes. */
+/** Adapter calls still running, by key, awaited on stop or drain before the worktree or database closes. */
 class Calls {
   private readonly running = new Map<Promise<void>, string>();
-
   track<T>(key: string, call: Promise<T>): Promise<T> {
     const ended: Promise<void> = call.then(() => undefined, () => undefined).finally(() => this.running.delete(ended));
     this.running.set(ended, key);
     return call;
   }
-
-  /** A step adapter whose calls are tracked by their slice. */
   step(adapter: StepAdapter): StepAdapter {
     return { run: (context) => this.track(context.sliceId, adapter.run(context)) };
   }
-
   async settled(key?: string): Promise<void> {
     await Promise.all([...this.running].filter(([, of]) => key === undefined || of === key).map(([ended]) => ended));
   }
@@ -164,15 +158,29 @@ class Calls {
 interface CheckRun { readonly passed: boolean; readonly summary: string; readonly failureKind?: FailureKind }
 
 /** The check run a `command` step keeps as the slice's evidence, and the step's own limits on it. */
-interface CheckRecord {
-  readonly sliceId: string;
-  readonly dispatchId: string;
-  readonly step: WorkflowStep;
+interface CheckRecord { readonly sliceId: string; readonly runId: string; readonly dispatchId: string; readonly step: WorkflowStep; readonly worktree: Worktree }
+
+/** Skips the full project check for `docs` workflow slices whose changed files are all documentation. */
+async function docsFastCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'worktrees' | 'now'>, record: CheckRecord): Promise<CheckRun | null> {
+  if ((deps.conn.prepare(RUN_WORKFLOW).get(record.runId) as { slug: string | null } | undefined)?.slug !== 'docs') return null;
+  const started = deps.now();
+  const changed = await deps.worktrees.changedFiles(record.worktree);
+  if (changed.length === 0 || !changed.every((file) => DOC_FILE.test(file))) return null;
+  const summary = `Docs-scoped check passed (${changed.length} doc file${changed.length === 1 ? '' : 's'}; skipped project check)`;
+  const ran: CommandResult = {
+    passed: true, classification: 'passed', exitCode: 0, signal: null,
+    output: summary, outputTail: summary, counts: null, durationMs: Math.max(0, deps.now() - started), summary,
+  };
+  recordCheck(deps, record, 'docs-scoped-check', ran);
+  return { passed: true, summary };
 }
 
-/** Runs the project check in `cwd` (a project with none set passes; a missing install does not run); its output beats `heartbeat` at most every
- * `HEARTBEAT_EVERY_MS`. With `record`, it runs within the step's limits and is kept. */
-async function runCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'now' | 'leases'>, cwd: string, signal: AbortSignal, heartbeat: () => void, record?: CheckRecord): Promise<CheckRun> {
+/** Runs the project check in `cwd` (or fast-passes docs-only `docs` workflow slices); beats `heartbeat` at most every `HEARTBEAT_EVERY_MS`. */
+async function runCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'worktrees' | 'now' | 'leases'>, cwd: string, signal: AbortSignal, heartbeat: () => void, record?: CheckRecord): Promise<CheckRun> {
+  if (record) {
+    const fast = await docsFastCheck(deps, record);
+    if (fast) return fast;
+  }
   const { command } = deps.conn.prepare(CHECK_COMMAND).get() as { command: string | null };
   if (command === null || command.trim() === '') return { passed: true, summary: 'No project check is set' };
   let beat = deps.now();
@@ -213,26 +221,18 @@ function checkStep(deps: LiveDeps): StepAdapter {
     async run({ sliceId, runId, dispatchId, step, signal, heartbeat }) {
       const build = deps.worktrees.buildFor(runId);
       if (!build) return failed(`Run ${runId} has no build worktree to check`, undefined, 'did_not_run');
-      const ran = await runCheck(deps, build.path, signal, heartbeat, { sliceId, dispatchId, step });
+      const ran = await runCheck(deps, build.path, signal, heartbeat, { sliceId, runId, dispatchId, step, worktree: build });
       return ran.passed ? { outcome: 'succeeded', summary: ran.summary } : failed(ran.summary, undefined, ran.failureKind);
     },
   };
 }
 
 interface StepSource {
-  readonly workflowSlug: string;
-  readonly workflowKind: string;
-  readonly usesWorktree: number | null;
-  readonly sliceId: string;
-  readonly title: string;
-  readonly plan: string;
-  /** The slice's lanes, as JSON. */
-  readonly lanes: string;
+  readonly workflowSlug: string; readonly workflowKind: string; readonly usesWorktree: number | null;
+  readonly sliceId: string; readonly title: string; readonly plan: string; readonly lanes: string;
 }
 
-/** The model steps: routed over the step's own slots (a review away from the builder's family), then run as one turn of one ACP session, as a worker with
- * relay-mcp. A build or repair works in the slice's build worktree (made on its first step); a review, or a read-only agent, only looks there; a
- * thinking workflow without a worktree only looks at the repository. A review passes on the verdict its reviewer gave through the `verdict` tool. */
+/** Model steps: routed over step slots, run in one ACP turn; reviews pass on their recorded `verdict` tool call. */
 function modelStep(deps: LiveDeps): StepAdapter {
   return {
     async run(context) {
@@ -241,19 +241,13 @@ function modelStep(deps: LiveDeps): StepAdapter {
       try {
         return await withLease(deps.leases, 'agent', context.runId, () => runTurn(deps, context, routed), context.signal);
       } catch (error) {
-        // A worktree that could not be set up is the environment's fault, never the code's: it is not repaired.
         return failed(reasonOf(error), routed.route, error instanceof WorktreeSetupError ? 'did_not_run' : undefined);
       }
     },
   };
 }
 
-/** Where a model step runs: its slice, its route and how that route's runner starts. */
-interface Routed {
-  readonly source: StepSource;
-  readonly route: StepSlotConfig;
-  readonly launch: RunnerLaunch;
-}
+interface Routed { readonly source: StepSource; readonly route: StepSlotConfig; readonly launch: RunnerLaunch }
 
 /** The step's route over its own slots (a review away from the builder's family), or why it cannot run now. */
 function routeModelStep({ conn, snapshots, now }: LiveDeps, context: StepContext): Routed | StepResult {
@@ -286,7 +280,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
     const builds = source.workflowKind === 'delivery' && !place.looksOnly && !agent.readOnly ? place.build : undefined;
     const task = `# Slice: ${source.title}\n\n${source.plan.trim()}\n\n# Step\n\n${stepTask(deps.conn, context, builds !== undefined)}`;
     const end = await acp.prompt(await promptOf(deps, { sessionId, role: agent.role, instructions: agent.instructions, lanes: JSON.parse(source.lanes) as string[], task }), 'step');
-    const usage = { inputTokens: end.usage?.inputTokens ?? 0, outputTokens: end.usage?.outputTokens ?? 0, costUsd: 0 };
+    const usage = turnUsage(deps.conn, context.dispatchId, route.model, end.usage);
     if (end.state === 'failed') return { ...failed(end.stopReason ?? 'The runner failed', route), usage };
     const said = lastWords(new ChatReads(deps.conn, (hash) => deps.blobs.read(hash)), sessionId);
     return { ...withLastWords(builds ? await commitBuild(deps.worktrees, builds, context) : verdictOf(deps.conn, context), said), route, usage };
@@ -295,6 +289,15 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
     acp.kill();
     await acp.exited;
   }
+}
+
+/** Real turn telemetry and estimated cost for a dispatch, falling back to `end.usage` when no turn row was recorded. */
+function turnUsage(conn: SqlConnection, dispatchId: string, model: string, fallback: { inputTokens: number; outputTokens: number } | null): NonNullable<StepResult['usage']> {
+  const t = new EfficiencyStore(conn).dispatchTelemetry(dispatchId, model);
+  return {
+    inputTokens: t.inputTokens || fallback?.inputTokens || 0, outputTokens: t.outputTokens || fallback?.outputTokens || 0,
+    cacheReadTokens: t.cacheReadTokens, cacheWriteTokens: t.cacheWriteTokens, thoughtTokens: t.thoughtTokens, costUsd: t.costUsd, activeMs: t.activeMs, waitMs: t.waitMs, heldMs: 0, telemetryQuality: t.telemetryQuality,
+  };
 }
 
 /** The step's prompt, made with the rules and the packs for its role and lanes when it can be; else its agent's instructions, then its task. */

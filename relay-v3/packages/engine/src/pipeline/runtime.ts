@@ -55,6 +55,19 @@ export interface DispatchEnd {
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly costUsd: number;
+  readonly cacheReadTokens?: number;
+  readonly cacheWriteTokens?: number;
+  readonly thoughtTokens?: number;
+  readonly activeMs?: number;
+  readonly waitMs?: number;
+  readonly heldMs?: number;
+  readonly telemetryQuality?: 'full' | 'partial' | null;
+}
+
+interface SettledRollup {
+  readonly runId: string; readonly inputTokens: number; readonly outputTokens: number;
+  readonly cacheReadTokens: number; readonly cacheWriteTokens: number; readonly thoughtTokens: number;
+  readonly costUsd: number; readonly activeMs: number; readonly waitMs: number; readonly heldMs: number;
 }
 
 /** What a step has spent across its dispatches in a run: the budget a cap is checked against. */
@@ -116,9 +129,13 @@ const INSERT_DISPATCH = `INSERT INTO step_dispatches (id, run_id, step_name, ste
   SELECT ?, id, ?, ?, ?, ?, 'running', ?, workflow_id, workflow_slug, workflow_kind, slice_kind, ?, ? FROM runs WHERE id = ?`;
 
 const FINISH_DISPATCH = `UPDATE step_dispatches SET state = 'ended', outcome = ?, runner_kind = ?, model_id = ?, effort = ?,
-    speed = ?, verdict = ?, last_error = ?, summary = ?, findings_json = coalesce(?, findings_json), head_commit = ?, worktree_id = ?, input_tokens = ?,
-    output_tokens = ?, cost_usd = ?, updated_at = ?, ended_at = ?
-  WHERE id = ? AND ended_at IS NULL`;
+    speed = ?, verdict = ?, last_error = ?, summary = ?, findings_json = coalesce(?, findings_json), head_commit = ?, worktree_id = ?,
+    input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, cache_write_tokens = ?, thought_tokens = ?, cost_usd = ?,
+    active_ms = coalesce(?, max(0, ? - created_at)), wait_ms = ?, held_ms = ?, telemetry_quality = ?, updated_at = ?, ended_at = ?
+  WHERE id = ? AND ended_at IS NULL
+  RETURNING run_id AS runId, input_tokens AS inputTokens, output_tokens AS outputTokens,
+    cache_read_tokens AS cacheReadTokens, cache_write_tokens AS cacheWriteTokens, thought_tokens AS thoughtTokens,
+    cost_usd AS costUsd, active_ms AS activeMs, wait_ms AS waitMs, held_ms AS heldMs`;
 
 const END_DISPATCHES = `UPDATE step_dispatches SET state = 'ended', outcome = ?, last_error = ?, updated_at = ?, ended_at = ?
   WHERE id IN (SELECT value FROM json_each(?)) AND ended_at IS NULL`;
@@ -165,9 +182,40 @@ const CLOSE_NON_CHAT_SESSIONS = `UPDATE sessions SET state = 'closed', updated_a
   WHERE ended_at IS NULL AND (dispatch_id IS NOT NULL OR parent_session_id IS NOT NULL) AND state <> 'closed'
   RETURNING id`;
 
+type TurnTotals = ReturnType<EfficiencyStore['dispatchTelemetry']>;
+
+const routeCols = (r: StepSlotConfig | null) => [r?.runner ?? null, r?.model ?? null, r?.effort ?? null, r?.speed ?? null] as const;
+
+const NO_TURNS: TurnTotals = {
+  turnCount: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+  thoughtTokens: 0, costUsd: 0, activeMs: 0, waitMs: 0, telemetryQuality: null,
+};
+const positive = (n: number | undefined): number | null => (n !== undefined && n > 0 ? n : null);
+const pickCount = (direct: number | undefined, fromTurns: number): number => positive(direct) ?? positive(fromTurns) ?? direct ?? 0;
+
+function resolveDispatchMeasures(turns: TurnTotals, end: DispatchEnd) {
+  const fromTurns = turns.turnCount > 0 ? turns : NO_TURNS;
+  return {
+    inputTokens: positive(fromTurns.inputTokens) ?? end.inputTokens,
+    outputTokens: positive(fromTurns.outputTokens) ?? end.outputTokens,
+    cacheReadTokens: pickCount(end.cacheReadTokens, fromTurns.cacheReadTokens),
+    cacheWriteTokens: pickCount(end.cacheWriteTokens, fromTurns.cacheWriteTokens),
+    thoughtTokens: pickCount(end.thoughtTokens, fromTurns.thoughtTokens),
+    costUsd: positive(end.costUsd) ?? turns.costUsd,
+    activeMs: positive(end.activeMs) ?? positive(fromTurns.activeMs),
+    waitMs: pickCount(end.waitMs, fromTurns.waitMs),
+    heldMs: end.heldMs ?? 0,
+    telemetryQuality: end.telemetryQuality !== undefined ? end.telemetryQuality : turns.telemetryQuality,
+  };
+}
+
 /** Reads and writes one `project.db`'s pipeline runtime; each method is one indexed statement. */
 export class RuntimeStore {
-  constructor(private readonly conn: SqlConnection) {}
+  private readonly efficiency: EfficiencyStore;
+
+  constructor(private readonly conn: SqlConnection) {
+    this.efficiency = new EfficiencyStore(conn);
+  }
 
   /** The slice in flight, or undefined when it has never been started. */
   load(sliceId: string): SliceRuntime | undefined {
@@ -213,14 +261,19 @@ export class RuntimeStore {
     return { id, attempt };
   }
 
-  /** Records how a dispatch ended. False when it had already ended (the watchdog reaped it first). */
+  /** Records how a dispatch ended and rolls its time, token and cost totals onto the parent slice. False when already ended. */
   finishDispatch(id: string, end: DispatchEnd, at: number): boolean {
-    const r = end.route;
-    const { changes } = this.conn.prepare(FINISH_DISPATCH).run(
-      end.outcome, r?.runner ?? null, r?.model ?? null, r?.effort ?? null, r?.speed ?? null, end.verdict, end.error,
-      end.summary, end.findings && JSON.stringify(end.findings), end.headCommit, end.worktreeId, end.inputTokens, end.outputTokens, end.costUsd, at, at, id,
-    );
-    return changes > 0;
+    const turns = end.telemetryQuality !== undefined ? NO_TURNS : this.efficiency.dispatchTelemetry(id, end.route?.model ?? null);
+    const m = resolveDispatchMeasures(turns, end);
+    const findings = end.findings ? JSON.stringify(end.findings) : null;
+    const settled = this.conn.prepare(FINISH_DISPATCH).get(
+      end.outcome, ...routeCols(end.route), end.verdict, end.error, end.summary, findings, end.headCommit, end.worktreeId,
+      m.inputTokens, m.outputTokens, m.cacheReadTokens, m.cacheWriteTokens, m.thoughtTokens, m.costUsd,
+      m.activeMs, at, m.waitMs, m.heldMs, m.telemetryQuality, at, at, id,
+    ) as SettledRollup | undefined;
+    if (!settled) return false;
+    this.efficiency.addSliceRollup(settled.runId, settled, at);
+    return true;
   }
 
   /** Ends every still-running dispatch among `ids` with `outcome`; returns how many it ended. */

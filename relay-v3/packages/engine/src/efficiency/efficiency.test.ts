@@ -1,8 +1,23 @@
+import type { WorkflowStep } from '@relay-v3/contract';
+import { BlobStore } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
-import { expect, test } from 'vitest';
-import { plainConnection, testProject } from '../pipeline/fixture';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, test } from 'vitest';
+import { DISPATCH, mockRunner } from '../acp/fixture';
+import { Worktrees } from '../git/worktrees';
+import { liveAdapters } from '../pipeline/adapters';
+import { addSlice, plainConnection, testClock, testProject, testRunner, workflow } from '../pipeline/fixture';
+import { RuntimeStore } from '../pipeline/runtime';
+import { subscription } from '../routing/fixture';
+import { ToolServer } from '../tools/server';
 import { adviseEfficiency, readEfficiency } from '../index';
 import { stepTimes } from './rollups';
+
+const cleanups: (() => void)[] = [];
+afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
 
 const WINDOW = { since: 0, until: 1_000 };
 
@@ -115,4 +130,179 @@ test('the advisor never flags a free route, a retry-only fallback or a contradic
     .toEqual([{ kind: 'over_provisioned', route: 'claude/opus:standard', instead: 'claude/opus:fast' }]);
   // Unsorted step times: slowest first, a step that took no time is never a bottleneck.
   expect(adviseEfficiency([], [time('idle', 0), time('plan', 1_000), time('build', 9_000)]).map((s) => s.stepName)).toEqual(['build', 'plan']);
+});
+
+const stepOf = (wf: ReturnType<typeof workflow>, type: WorkflowStep['step_type']): WorkflowStep => {
+  const step = wf.steps.find((s) => s.step_type === type);
+  if (!step) throw new Error(`No ${type} step in ${wf.slug}`);
+  return step;
+};
+
+test('settling a model dispatch records real time, cache and cost on step_dispatches, slices and efficiency rankings', async () => {
+  const conn = testProject();
+  addSlice(conn, 's1');
+  const dir = mkdtempSync(join(tmpdir(), 'relay-eff-rollup-'));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const clock = testClock(10_000);
+  const slot = { runner: 'claude', model: 'opus' } as const;
+  const wf = workflow('research', {}, { investigate: { models: [slot] } });
+  const live = liveAdapters({
+    conn, blobs: new BlobStore(join(dir, 'blobs')), now: clock.now, recipe: () => Promise.resolve({ kind: 'none' }),
+    worktrees: new Worktrees(conn, { repoDir: dir, mainBranch: 'main', worktreeRoot: join(dir, 'wt') }, clock.now),
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [wf], catalog: [{ ...slot, available: true }] }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
+    spawn: () => mockRunner(11, {
+      notification: () => undefined,
+      request: (method) => {
+        if (method === 'session/new') return Promise.resolve({ sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] });
+        if (method !== 'session/prompt') return Promise.resolve({});
+        clock.add(1_500);
+        return Promise.resolve({
+          stopReason: 'end_turn',
+          usage: { inputTokens: 1_000, outputTokens: 500, cachedReadTokens: 4_000, cachedWriteTokens: 200, thoughtTokens: 100 },
+        });
+      },
+    }).child,
+  });
+
+  const runner = testRunner(conn, live.steps, clock);
+
+  runner.start('s1', wf);
+  expect(await runner.run('s1')).toEqual({ status: 'done' });
+
+  // step_dispatches and slices both hold the rolled-up totals.
+  const dispatch = conn.prepare(`SELECT run_id AS runId, input_tokens AS inputTokens, output_tokens AS outputTokens,
+      cache_read_tokens AS cacheReadTokens, cache_write_tokens AS cacheWriteTokens, thought_tokens AS thoughtTokens,
+      active_ms AS activeMs, wait_ms AS waitMs, cost_usd AS costUsd, telemetry_quality AS quality
+    FROM step_dispatches LIMIT 1`).get();
+  expect(dispatch).toMatchObject({
+    inputTokens: 1_000, outputTokens: 500, cacheReadTokens: 4_000, cacheWriteTokens: 200, thoughtTokens: 100,
+    activeMs: 1_500, waitMs: 0, quality: 'full',
+  });
+  expect(Number(dispatch?.costUsd)).toBeGreaterThan(0);
+
+  // A second dispatch with pre-populated telemetry skips the duplicate turns lookup (2 indexed updates only) and notifies `slices`.
+  const store = new RuntimeStore(conn);
+  const step = stepOf(wf, 'agent');
+  const second = conn.transaction(() => store.openDispatch(String(dispatch?.runId), step, clock.now()));
+  const changedSlices: string[] = [];
+  await withinBudget(conn.db, { maxQueries: 2 }, (db) => {
+    const tracked = { ...plainConnection(db), changed: (table: string, id: string | number) => { if (table === 'slices') changedSlices.push(String(id)); } };
+    expect(new RuntimeStore(tracked).finishDispatch(second.id, {
+      outcome: 'succeeded', route: slot, verdict: null, error: null, summary: 'Done', findings: null,
+      headCommit: null, worktreeId: null, inputTokens: 200, outputTokens: 100, cacheReadTokens: 800,
+      cacheWriteTokens: 0, thoughtTokens: 50, costUsd: 0.25, activeMs: 500, waitMs: 300, heldMs: 0, telemetryQuality: 'full',
+    }, clock.now())).toBe(true);
+  });
+  expect(changedSlices).toEqual(['s1']);
+
+  const slice = conn.prepare(`SELECT input_tokens AS inputTokens, output_tokens AS outputTokens,
+      cache_read_tokens AS cacheReadTokens, cache_write_tokens AS cacheWriteTokens, thought_tokens AS thoughtTokens,
+      active_ms AS activeMs, wait_ms AS waitMs, cost_usd AS costUsd
+    FROM slices WHERE id = 's1'`).get();
+  expect(slice).toMatchObject({
+    inputTokens: 1_200, outputTokens: 600, cacheReadTokens: 4_800, cacheWriteTokens: 200, thoughtTokens: 150,
+    activeMs: 2_000, waitMs: 300,
+  });
+  expect(Number(slice?.costUsd)).toBeCloseTo(Number(dispatch?.costUsd) + 0.25, 6);
+
+  const { rankings, steps } = readEfficiency(conn, { since: 0, until: clock.now() + 1 });
+  expect(rankings[0]).toMatchObject({
+    workflowSlug: 'research', stepName: 'investigate', runner: 'claude', model: 'opus', dispatches: 2,
+    inputTokens: 1_200, outputTokens: 600, cacheReadTokens: 4_800, cacheWriteTokens: 200, totalActiveMs: 2_000,
+  });
+  expect(rankings[0]!.totalCostUsd).toBeGreaterThan(0.25);
+  expect(rankings[0]!.cacheHitRate).toBeCloseTo(4_800 / 6_200, 6);
+  expect(steps[0]).toMatchObject({ workflowSlug: 'research', stepName: 'investigate', dispatches: 2, activeMs: 2_000, waitMs: 300 });
+});
+
+function git(cwd: string, ...args: string[]): void {
+  execFileSync('git', args, { cwd, stdio: 'ignore' });
+}
+
+test('docs workflow skips full check on docs-only changes in command check and merge retest, but runs full check on non-doc edits', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-docs-fast-'));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const repoDir = join(dir, 'repo');
+  const worktreeRoot = join(dir, 'wt');
+  git(dir, 'init', '-b', 'main', repoDir);
+  git(repoDir, 'config', 'user.email', 'test@relay.local');
+  git(repoDir, 'config', 'user.name', 'Test');
+  writeFileSync(join(repoDir, 'README.md'), '# Init\n');
+  git(repoDir, 'add', 'README.md');
+  git(repoDir, 'commit', '-m', 'init');
+
+  const conn = testProject();
+  // A failing check_command proves the heavy check was skipped when the fast path passes, and ran when it falls back.
+  conn.prepare("UPDATE project_settings SET check_command = 'exit 1' WHERE id = 1").run();
+  const worktrees = new Worktrees(conn, { repoDir, mainBranch: 'main', worktreeRoot }, () => 100);
+  const adapters = liveAdapters({
+    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 100, recipe: () => Promise.resolve({ kind: 'none' }),
+    worktrees, tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    snapshots: () => ({ workflows: null, quota: null, agents: null, config: null }),
+    spawn: () => { throw new Error('no runner needed'); },
+  });
+
+  const store = new RuntimeStore(conn);
+  const docsWf = workflow('docs');
+  const testStep = stepOf(docsWf, 'command');
+  const mergeStep = stepOf(docsWf, 'merge');
+  const ctx = (sliceId: string, runId: string, step: WorkflowStep) => ({
+    sliceId, runId, dispatchId: DISPATCH, step, attempt: 1, triedRoutes: [], mergeQueueSeq: 1,
+    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined,
+  });
+
+  // 1. Docs workflow + only doc extensions (.md, .mdx, .txt, .rst): command check AND merge retest both fast-pass.
+  addSlice(conn, 's-docs');
+  conn.prepare("INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof) VALUES ('s-docs', 'c1', 1, 'Docs pass', 'tests')").run();
+  const docsRunId = conn.transaction(() => store.openRun('s-docs', docsWf, 100));
+  const docsDispatch = conn.transaction(() => store.openDispatch(docsRunId, testStep, 100));
+  const docsWt = await worktrees.createBuild(docsRunId, 'relay/s-docs/1');
+  writeFileSync(join(docsWt.path, 'README.md'), '# Updated\n');
+  writeFileSync(join(docsWt.path, 'guide.mdx'), 'Guide\n');
+  writeFileSync(join(docsWt.path, 'notes.txt'), 'Notes\n');
+  writeFileSync(join(docsWt.path, 'ref.rst'), 'Ref\n');
+
+  const docsCheck = await adapters.steps.command.run({ ...ctx('s-docs', docsRunId, testStep), dispatchId: docsDispatch.id });
+  expect(docsCheck.outcome).toBe('succeeded');
+  expect(conn.prepare("SELECT command, outcome, classification FROM check_runs WHERE slice_id = 's-docs'").all())
+    .toEqual([{ command: 'docs-scoped-check', outcome: 'passed', classification: 'passed' }]);
+  expect(conn.prepare("SELECT met FROM acceptance_checks WHERE slice_id = 's-docs'").get()).toEqual({ met: 1 });
+
+  // Advance main with a non-doc code file so mergeQueue must rebase and retest proves it diffs against rebased main.
+  writeFileSync(join(repoDir, 'main.ts'), 'export const landed = true;\n');
+  git(repoDir, 'add', 'main.ts');
+  git(repoDir, 'commit', '-m', 'main code');
+  const mergeDispatch = conn.transaction(() => store.openDispatch(docsRunId, mergeStep, 100));
+  const merged = await adapters.steps.merge.run({ ...ctx('s-docs', docsRunId, mergeStep), dispatchId: mergeDispatch.id });
+  expect(merged.outcome).toBe('succeeded');
+  expect(conn.prepare("SELECT count(*) AS n FROM check_runs WHERE slice_id = 's-docs' AND command = 'docs-scoped-check' AND outcome = 'passed'").get())
+    .toEqual({ n: 2 });
+
+  // 2. Docs workflow + a code file changed: falls back to full check_command ('exit 1') and fails.
+  addSlice(conn, 's-code');
+  const codeRunId = conn.transaction(() => store.openRun('s-code', docsWf, 100));
+  const codeDispatch = conn.transaction(() => store.openDispatch(codeRunId, testStep, 100));
+  const codeWt = await worktrees.createBuild(codeRunId, 'relay/s-code/1');
+  writeFileSync(join(codeWt.path, 'README.md'), '# Also code\n');
+  writeFileSync(join(codeWt.path, 'app.ts'), 'export const x = 1;\n');
+
+  const codeCheck = await adapters.steps.command.run({ ...ctx('s-code', codeRunId, testStep), dispatchId: codeDispatch.id });
+  expect(codeCheck.outcome).toBe('failed');
+  expect(conn.prepare("SELECT command, outcome FROM check_runs WHERE slice_id = 's-code'").all())
+    .toEqual([{ command: 'exit 1', outcome: 'failed' }]);
+
+  // 3. Non-docs workflow ('feature') + markdown-only change: still runs full check_command ('exit 1').
+  addSlice(conn, 's-feat');
+  const featWf = workflow('feature');
+  const featStep = stepOf(featWf, 'command');
+  const featRunId = conn.transaction(() => store.openRun('s-feat', featWf, 100));
+  const featDispatch = conn.transaction(() => store.openDispatch(featRunId, featStep, 100));
+  const featWt = await worktrees.createBuild(featRunId, 'relay/s-feat/1');
+  writeFileSync(join(featWt.path, 'README.md'), '# Feature doc edit\n');
+
+  const featCheck = await adapters.steps.command.run({ ...ctx('s-feat', featRunId, featStep), dispatchId: featDispatch.id });
+  expect(featCheck.outcome).toBe('failed');
+  expect(conn.prepare("SELECT command, outcome FROM check_runs WHERE slice_id = 's-feat'").all())
+    .toEqual([{ command: 'exit 1', outcome: 'failed' }]);
 });

@@ -92,7 +92,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     const { signal } = context;
     const conflict = await this.rebase(build, branch, main, signal);
     if (conflict) return failed(`Gave way in the merge queue: ${conflict}`, 'merge_conflict');
-    const retest = await this.options.retest(build, context);
+    const retest = await this.options.retest({ ...build, baseCommit: main }, context);
     if (!retest.passed) {
       await this.backToBranch(build, branch, signal);
       return failed(`Tests failed after rebasing onto the new main: ${retest.summary}`, retest.failureKind ?? 'tests_failed');

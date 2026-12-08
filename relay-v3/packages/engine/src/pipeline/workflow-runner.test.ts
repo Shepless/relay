@@ -140,7 +140,7 @@ describe('live delivery steps', () => {
     try {
       conn.prepare("INSERT INTO acceptance_checks (slice_id, check_key, position, text) VALUES ('s1', 'built', 1, 'It is built')").run();
       const clock = testClock();
-      const flow = workflow('docs');
+      const flow = workflow('feature', {}, { review: { enabled: false } });
       let prompts = 0;
       // The first build turn leaves the worktree as it was; the retry writes the file the check looks for.
       const onPrompt = (cwd: string): void => void (prompts++ > 0 && writeFileSync(join(cwd, 'built.txt'), 'built\n'));

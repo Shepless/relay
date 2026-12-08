@@ -38,7 +38,7 @@ export interface StepResult {
   /** The commit a build or repair left in its worktree, and that worktree. */
   readonly headCommit?: string;
   readonly worktreeId?: string;
-  readonly usage?: { readonly inputTokens: number; readonly outputTokens: number; readonly costUsd: number };
+  readonly usage?: Pick<DispatchEnd, 'inputTokens' | 'outputTokens' | 'costUsd' | 'cacheReadTokens' | 'cacheWriteTokens' | 'thoughtTokens' | 'activeMs' | 'waitMs' | 'heldMs' | 'telemetryQuality'>;
 }
 
 export interface StepAdapter {
@@ -97,14 +97,13 @@ type FailureNote = Pick<Failure, 'dispatchId' | 'attempt' | 'error' | 'verdict' 
 const passed = (step: WorkflowStep, result: StepResult): boolean =>
   result.outcome === 'succeeded' && (step.step_type !== 'review' || result.verdict === 'approve');
 
-const NO_USAGE = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
+const NO_USAGE: NonNullable<StepResult['usage']> = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
 function toEnd(result: StepResult): DispatchEnd {
-  const failed = result.outcome === 'failed';
-  const { inputTokens, outputTokens, costUsd } = result.usage ?? NO_USAGE;
   return {
     outcome: result.outcome, route: result.route ?? null, verdict: result.verdict ?? null,
-    error: failed ? result.summary ?? 'Step failed' : null, summary: result.summary ?? null, findings: result.findings ?? null,
-    headCommit: result.headCommit ?? null, worktreeId: result.worktreeId ?? null, inputTokens, outputTokens, costUsd,
+    error: result.outcome === 'failed' ? result.summary ?? 'Step failed' : null, summary: result.summary ?? null,
+    findings: result.findings ?? null, headCommit: result.headCommit ?? null, worktreeId: result.worktreeId ?? null,
+    ...(result.usage ?? NO_USAGE),
   };
 }
 
