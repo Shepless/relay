@@ -103,9 +103,7 @@ export const TOOL_SCHEMAS = {
     answers: list(obj({ finding: int(), answer: choice(['fixed', 'disputed']) }, { why: str() })),
     doesNow: str('What the project does now, in one plain sentence for the owner.'),
   }),
-  consult: tool('Ask another agent a question; its answer arrives as a message.', { agent: str(), question: str() }),
   ask: tool('Ask your coordinator a question; the answer arrives as a new message.', { question: str() }),
-  status: tool('Tell your coordinator how your task stands, without starting a turn for them.', { text: str() }),
   task_done: tool('Tick one of your slice plan\'s tasks as done.', { task: int('The task\'s number in the plan.') }),
   ask_user: tool(
     'Ask the owner 1 to 4 questions as one card in the chat; their answers arrive as your next message. Pass "questions" '
@@ -129,7 +127,7 @@ export const TOOL_SCHEMAS = {
   }),
   propose_knowledge: tool('Propose a knowledge pack file.', { pack: str(), file: str(), summary: str(), content: str() }),
   knowledge_get: tool('Read a knowledge pack, or one file of it.', { pack: str() }, { file: str() }),
-  // Coordination: runs, tasks, workers, mail, gates and checks
+  // Coordination: runs, tasks, workers and mail
   run_create: tool('Start a run you will coordinate by giving tasks to other agents.', { objective: str() }, { specPath: str() }),
   task_create: tool('Add a self-contained task to your run.', { runId, title: str(), spec: str() }, {
     role: choice(['build', 'check', 'review', 'other']), dependsOn: list(str(), 'Ids of tasks that must be completed first.'),
@@ -146,9 +144,6 @@ export const TOOL_SCHEMAS = {
     includeRead: bool('Also read messages already read.'), limit: int('At most this many, 1 or more (default 50).'),
     markRead: bool('Mark the unread ones read (default true).'),
   }),
-  gate_create: tool('Block a task on a decision.', { taskId: str(), question: str(), options: texts }),
-  gate_resolve: tool('Answer a decision gate one of your workers raised.', { gateId: str(), resolution: str() }),
-  check_start: tool('Have Relay run the project check on a run of yours.', { runId }),
   // The roadmap as a plan, and slices in execution
   roadmap_status: tool('The roadmap: its milestones and slices, and where each stands; the whole of it by default.', {}, {
     milestoneId: str('Only this milestone.'),
@@ -254,10 +249,9 @@ export const TOOL_SCHEMAS = {
   }),
   agent_remove: tool('Ask the owner to remove agents.', { agents: texts }),
   agent_reset: tool('Ask the owner to reset an agent to its default.', { name: str() }),
-  chat_manage: tool('List, read or act on chats.', {
-    do: choice(['list', 'read', 'stop', 'steer', 'tell', 'fresh', 'move', 'option', 'title', 'done', 'reopen', 'close', 'resume',
-      'continue', 'keep', 'undo', 'delete', 'stop_run']),
-  }, { chats: list(str(), 'Chat ids, or the session ids of running workers (read, steer, stop).'), text: str(), runner: str(), model: str(), option: str(), value: str(), path: str(), run: runId }),
+  chat_manage: tool('List chats, or read, steer or stop chats and running workers.', { do: choice(['list', 'read', 'steer', 'stop']) }, {
+    chats: list(str(), 'Chat ids, or the session ids of running workers (read, steer, stop).'), text: str('What to steer with.'),
+  }),
   needs_dismiss: tool('Dismiss what a chat needs from the owner.', { chat: str() }, { question: str() }),
 } satisfies Readonly<Record<string, ToolSchema>>;
 

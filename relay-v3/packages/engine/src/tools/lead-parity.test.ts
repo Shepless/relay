@@ -71,14 +71,11 @@ const KNOWN_PARITY_GAPS: Readonly<Record<string, readonly string[]>> = {
 };
 
 /**
- * Mappings M6/16e and M6/16f retire: whole tools merged into another (`topic_write` into `topic_save`) or dropped
- * (`gate_resolve`), and the `chat_manage` acts beyond list, read, steer and stop. None is run here, so removing them
- * from the registry needs no change below; once removed, each entry here maps nothing and is deleted.
+ * Mappings M6/16f retires: `topic_write`, merged into `topic_save`. It is not run here, so removing it from the registry
+ * needs no change below; once removed, its entry here maps nothing and is deleted.
  */
 const RETIRING: Readonly<Record<string, readonly string[]>> = {
   topic_write: ['knowledge.save'],
-  gate_resolve: ['pipeline.resolve'],
-  chat_manage: ['chat.item', 'chat.changes', 'chat.open', 'chat.update', 'chat.queue', 'chat.compact', 'chat.retry', 'chat.edit'],
 };
 const retiring = (tool: string, rpc: string): boolean => RETIRING[tool]?.includes(rpc) === true;
 

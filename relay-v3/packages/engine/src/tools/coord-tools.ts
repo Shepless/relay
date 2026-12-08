@@ -1,8 +1,7 @@
-// Lead's coordination tools: runs it coordinates itself (no slice), their tasks and decision gates, workers started on
-// tasks (each its own ACP session and step dispatch), consults, project checks run on a run's copy, and the mail that
-// carries every report, question and answer between them. Everything a restart needs lives in `project.db`: the run
-// and its tasks and gates (`runs.pipeline_json`), each worker's dispatch and session, check runs and mail. Only the
-// runners and checks running now live here, each aborted by `drain()`.
+// Lead's coordination tools: runs it coordinates itself (no slice), their tasks, workers started on tasks (each its own
+// ACP session and step dispatch), and the mail that carries every report, question and answer between them. Everything
+// a restart needs lives in `project.db`: the run and its tasks (`runs.pipeline_json`), each worker's dispatch and
+// session, and mail. Only the runners running now live here, each aborted by `drain()`.
 import type { StepSlotConfig } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
@@ -12,9 +11,8 @@ import { dialectFor } from '../dialects/registry';
 import type { Worktrees } from '../git/worktrees';
 import { ChatReads } from '../views/chat-reads';
 import type { Snapshots } from '../views/session';
-import { recordCheck, runCheck } from '../pipeline/project-check';
-import { idOf, optionalText, text, toolCheckCommand, type Args, type LiveWorkers } from './pipeline-tools';
-import { fail, runOf, startable, taskIn, type Gate, type Plan, type Task, type TaskState } from './coord-plan';
+import { idOf, optionalText, text, type Args, type LiveWorkers } from './pipeline-tools';
+import { fail, runOf, startable, taskIn, type Plan, type Task, type TaskState } from './coord-plan';
 import type { ToolCaller, ToolHandler } from './server';
 
 interface CoordToolPlaces {
@@ -32,11 +30,11 @@ interface CoordToolPlaces {
   readonly now?: () => number;
 }
 
-/** The coordination tools, the workers running now (steered or stopped by session), and the drain that ends every worker, consult and check they started. */
+/** The coordination tools, the workers running now (steered or stopped by session), and the drain that ends every worker they started. */
 interface CoordTools extends LiveWorkers { readonly handlers: Record<string, ToolHandler>; drain(): Promise<void> }
-/** One agent turn to run: whose session, for which dispatch (none for a consult), on what route, where, and what it is asked. */
+/** One agent turn to run: whose session, for which dispatch, on what route, where, and what it is asked. */
 interface AgentTurn {
-  readonly sessionId: string; readonly dispatchId: string | null; readonly agent: string; readonly route: StepSlotConfig;
+  readonly sessionId: string; readonly dispatchId: string; readonly agent: string; readonly route: StepSlotConfig;
   readonly readOnly: boolean; readonly cwd: string; readonly prompt: string; readonly resume: string | null;
 }
 const MAIL_PAGE = 50;
@@ -89,9 +87,9 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
   const { conn } = places;
   const now = places.now ?? Date.now;
   const reads = new ChatReads(conn, (hash) => places.blobs.read(hash));
-  /** Each runner or check running now, by its dispatch, session or `check:` run, and the work it is. */
+  /** Each runner running now, by its dispatch, and the work it is. */
   const running = new Map<string, { readonly abort: AbortController; readonly done: Promise<void> }>();
-  /** Each worker or consult session whose work runs now: the `running` key it is stopped by, and its runner while one is up. */
+  /** Each worker session whose work runs now: the `running` key it is stopped by, and its runner while one is up. */
   const live = new Map<string, { readonly key: string; acp: AcpSession | null }>();
   /** Each run's shared copy git is making now, so workers started together wait for the one copy. */
   const making = new Map<string, Promise<string>>();
@@ -244,45 +242,10 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     return { stopped: dispatchId, wasRunning: await stop(dispatchId) };
   };
 
-  /** Asks `agent` one question in a look-only session; its answer is mailed back to the caller. */
-  const consult: ToolHandler = (args, caller) => {
-    const agent = text(args, 'agent');
-    const question = text(args, 'question');
-    open();
-    const route = routeOf(caller);
-    const sessionId = randomUUID();
-    const at = now();
-    conn.transaction(() => (conn.prepare(ADD_SESSION).run(sessionId, agent, route.runner, route.model, route.effort ?? null, null, caller.sessionId, oneLine(question), at, at), conn.changed('sessions', sessionId)));
-    track(sessionId, async (signal) => {
-      const ended = await runAgent({ sessionId, dispatchId: null, agent, route, readOnly: true, cwd: places.repoDir, prompt: promptFor(agent, question), resume: null }, signal)
-        .catch(failure);
-      conn.transaction(() => (conn.prepare(END_SESSION).run(now(), sessionId), conn.changed('sessions', sessionId)));
-      const answer = ended.ok ? lastWords(reads, sessionId) : '';
-      mail(null, sessionId, caller.sessionId, 'consult', answer !== '' ? `${agent} answers "${question}":\n\n${answer}` : `${agent} could not answer "${question}": ${ended.reason ?? 'it said nothing'}`);
-    }, sessionId);
-    return { consulting: agent, sessionId, next: 'End your turn now: the answer arrives as a message.' };
-  };
-
-  const checkStart: ToolHandler = (args, caller) => {
-    const runId = idOf(args, 'runId', 'run');
-    ownRun(runId, caller);
-    open();
-    const command = toolCheckCommand(conn);
-    const cwd = sharedCopy(runId) ?? places.repoDir;
-    track(`check:${runId}:${randomUUID()}`, async (signal) => {
-      const result = await runCheck(command, cwd, signal);
-      if (signal.aborted) return;
-      const checkRunId = recordCheck(conn, null, command, result, now());
-      mail(runId, null, caller.sessionId, 'check', `The project check ${result.passed ? 'passed' : 'failed'} on run ${runId} (check run ${checkRunId}).\n\n${result.output.trim()}`);
-    });
-    return { started: command, where: cwd === places.repoDir ? 'project' : 'copy', next: 'End your turn now: the result arrives as a message.' };
-  };
-
   const handlers: Record<string, ToolHandler> = {
-    consult,
     run_create: (args, caller) => {
       const runId = randomUUID();
-      const plan: Plan = { coordinated: true, specPath: optionalText(args, 'specPath') ?? null, tasks: [], gates: [] };
+      const plan: Plan = { coordinated: true, specPath: optionalText(args, 'specPath') ?? null, tasks: [] };
       conn.transaction(() => (conn.prepare(ADD_RUN).run(runId, caller.sessionId, text(args, 'objective'), JSON.stringify(plan), now(), now()), conn.changed('runs', runId)));
       return { runId };
     },
@@ -345,38 +308,6 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
       conn.transaction(() => (conn.prepare(MARK_READ).run(now(), JSON.stringify(unread)), unread.forEach((id) => conn.changed('agent_mail', id))));
       return { messages };
     },
-    gate_create: (args, caller) => {
-      const taskId = text(args, 'taskId');
-      const runId = runOf(taskId);
-      const row = conn.prepare(RUN).get(runId) as { lead: string | null } | undefined;
-      const worker = conn.prepare(PARENT).get(caller.sessionId) as { runId: string | null } | undefined;
-      const lead = row?.lead ?? null;
-      if (lead === null || (lead !== caller.sessionId && worker?.runId !== runId)) throw new Error(`Task ${taskId} is not in a run you work in`);
-      const options = Array.isArray(args.options) ? (args.options as string[]) : [];
-      const gateId = edit(runId, { ...caller, sessionId: lead }, (plan) => {
-        taskIn(plan, taskId);
-        const gate: Gate = { id: `${runId}/g${plan.gates.length + 1}`, taskId, question: text(args, 'question'), options, raisedBy: caller.sessionId, resolution: null };
-        plan.gates.push(gate);
-        return gate.id;
-      });
-      if (lead !== caller.sessionId) mail(runId, caller.sessionId, lead, 'gate', `Decision gate ${gateId} on task ${taskId}: ${text(args, 'question')}\nOptions: ${options.join(' / ')}`);
-      return { gateId };
-    },
-    gate_resolve: (args, caller) => {
-      const gateId = text(args, 'gateId');
-      const runId = runOf(gateId);
-      const resolution = text(args, 'resolution');
-      const gate = edit(runId, caller, (plan) => {
-        const found = plan.gates.find((each) => each.id === gateId);
-        if (!found) throw new Error(`No gate ${gateId}`);
-        if (found.resolution !== null) throw new Error(`Gate ${gateId} is already resolved`);
-        found.resolution = resolution;
-        return { ...found };
-      });
-      if (gate.raisedBy !== caller.sessionId) mail(runId, caller.sessionId, gate.raisedBy, 'gate', `Gate ${gateId} resolved: ${resolution}`);
-      return { gateId, resolution };
-    },
-    check_start: checkStart,
   };
 
   return {

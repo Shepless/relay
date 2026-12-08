@@ -28,7 +28,7 @@ import type { ToolCaller, ToolHandler } from './server';
 type Milestone = RpcOutput<'roadmap.get'>['milestones'][number];
 /** The pipeline and chat procedures Lead's tools act through, as the owner's window calls them. */
 const PROCEDURES = ['pipeline.build', 'pipeline.stop', 'pipeline.retry', 'pipeline.putBack', 'pipeline.revert', 'pipeline.resolve', 'release.decide',
-  'chat.list', 'chat.transcript', 'chat.inbox', 'chat.open', 'chat.send', 'chat.end', 'chat.update'] as const;
+  'chat.list', 'chat.transcript', 'chat.inbox', 'chat.send', 'chat.end'] as const;
 type Procedures = Pick<RpcHandlerMap, (typeof PROCEDURES)[number]>;
 /** An item for the turn in flight (`AcpSession.post`), shaped as an ACP `session/update`. */
 type Update = Readonly<Record<string, unknown>> & { readonly sessionUpdate: string };
@@ -369,7 +369,7 @@ interface LeadAssemblyPlaces extends LeadToolPlaces {
   readonly onMail: (sessionId: string) => void;
 }
 
-/** Every Lead tool, the drain that ends the workers, consults and checks they started, and the run of approved cards. */
+/** Every Lead tool, the drain that ends the workers they started, and the run of approved cards. */
 interface LeadAssembly {
   readonly handlers: Record<string, ToolHandler>;
   drain(): Promise<void>;

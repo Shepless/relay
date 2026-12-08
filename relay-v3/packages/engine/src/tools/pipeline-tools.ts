@@ -15,16 +15,16 @@ export type Args = Readonly<Record<string, unknown>>;
 export type HostCall = (call: Extract<EngineToServer, { type: 'host.call' }>['call']) => Promise<unknown>;
 
 type PipelineProcedures = Pick<RpcHandlerMap, 'pipeline.build' | 'pipeline.stop' | 'pipeline.retry' | 'pipeline.putBack' | 'pipeline.revert'>;
-type ChatProcedures = Pick<RpcHandlerMap, 'chat.list' | 'chat.transcript' | 'chat.inbox' | 'chat.open' | 'chat.send' | 'chat.end' | 'chat.update'>;
+type ChatProcedures = Pick<RpcHandlerMap, 'chat.list' | 'chat.transcript' | 'chat.inbox' | 'chat.send' | 'chat.end'>;
 
-/** The worker and consult sessions Lead's coordination started, steered mid-turn or stopped by session id: false when none runs so. */
+/** The worker sessions Lead's coordination started, steered mid-turn or stopped by session id: false when none runs so. */
 export interface LiveWorkers {
   steerSession(sessionId: string, text: string): Promise<boolean>;
   stopSession(sessionId: string): Promise<boolean>;
 }
 
 const NO_WORKERS: LiveWorkers = { steerSession: () => Promise.resolve(false), stopSession: () => Promise.resolve(false) };
-/** A worker's or consult's session (`sessions` by primary key): steered and stopped only through its runner, never as a chat. */
+/** A worker's session (`sessions` by primary key): steered and stopped only through its runner, never as a chat. */
 const AGENT_SESSION = 'SELECT 1 AS found FROM sessions WHERE id = ? AND (parent_session_id IS NOT NULL OR dispatch_id IS NOT NULL)';
 
 interface PipelineToolPlaces {
@@ -47,7 +47,7 @@ export function text(args: Args, key: string): string {
 }
 
 /** The project's check command, for a tool; refuses, saying how to set one, when none is set. */
-export function toolCheckCommand(conn: SqlConnection): string {
+function toolCheckCommand(conn: SqlConnection): string {
   const command = checkCommand(conn);
   if (command === null) throw new Error('The project has no check command: set it with project_setup (fix check)');
   return command;
@@ -271,7 +271,7 @@ export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHa
     house_rules: houseRules,
     release_recipe_save: releaseRecipeSave,
     project_setup: projectSetup,
-    chat_manage: chatManage(conn, chats, pipeline, workers),
+    chat_manage: chatManage(conn, chats, workers),
     needs_dismiss: async (args) => {
       const chat = text(args, 'chat');
       const question = optionalText(args, 'question');
@@ -286,44 +286,30 @@ export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHa
 type ChatAct = (sessionId: SessionId, args: Args) => Promise<unknown>;
 
 /**
- * `chat_manage`: one act per `do`, each one chat procedure, on every chat named in `chats`. A worker's or consult's
+ * `chat_manage`: list the chats, or read, steer or stop each chat named in `chats`, each one chat procedure. A worker's
  * session is steered mid-turn and stopped through its runner (never woken as a chat), and read as any chat is.
  */
-function chatManage(conn: SqlConnection, chats: ChatProcedures, pipeline: PipelineProcedures, workers: LiveWorkers): ToolHandler {
+function chatManage(conn: SqlConnection, chats: ChatProcedures, workers: LiveWorkers): ToolHandler {
   const agentSession = (id: SessionId): boolean => conn.prepare(AGENT_SESSION).get(id) !== undefined;
   const sessionId = (value: string): SessionId => {
     if (!isId('session', value)) throw new Error(`${value} is not a chat id`);
     return value;
   };
-  const update = (input: (id: SessionId, args: Args) => RpcInput<'chat.update'>): ChatAct => (id, args) => chats['chat.update'](input(id, args));
-  const resume = (mode: 'resume' | 'continue' | 'fresh'): ChatAct => (id) => chats['chat.open']({ kind: 'resume', sessionId: id, mode });
   const acts: Record<string, ChatAct> = {
     read: (id) => chats['chat.transcript']({ sessionId: id }),
     stop: async (id) => (agentSession(id) ? { stopped: await workers.stopSession(id) } : chats['chat.end']({ how: 'stop', sessionId: id })),
-    close: (id) => chats['chat.end']({ how: 'close', sessionId: id }),
     steer: async (id, args) => {
       const words = text(args, 'text');
       return agentSession(id) ? { steered: await workers.steerSession(id, words) } : chats['chat.send']({ kind: 'steer', sessionId: id, text: words });
     },
-    tell: (id, args) => chats['chat.send']({ kind: 'message', sessionId: id, text: text(args, 'text') }),
-    fresh: resume('fresh'),
-    resume: resume('resume'),
-    continue: resume('continue'),
-    move: update((id, args) => ({ set: 'move', sessionId: id, runner: text(args, 'runner'), ...(args.model === undefined ? {} : { model: text(args, 'model') }) })),
-    option: update((id, args) => ({ set: 'option', sessionId: id, key: text(args, 'option'), value: text(args, 'value') })),
-    title: update((id, args) => ({ set: 'title', sessionId: id, title: text(args, 'text') })),
-    done: update((id) => ({ set: 'done', sessionId: id, done: true })),
-    reopen: update((id) => ({ set: 'done', sessionId: id, done: false })),
   };
   return async (args) => {
     const action = text(args, 'do');
     if (action === 'list') return chats['chat.list']({});
-    if (action === 'stop_run') return pipeline['pipeline.stop']({ target: 'run', runId: idOf(args, 'run', 'run') });
+    const act = acts[action];
+    if (!act) throw new Error(`chat_manage cannot ${action}: it lists, reads, steers and stops`);
     const named = Array.isArray(args.chats) ? (args.chats as string[]).map(sessionId) : [];
     if (named.length === 0) throw new Error(`chat_manage ${action} needs the chats it acts on`);
-    if (action === 'delete') return chats['chat.end']({ how: 'delete', sessionIds: named });
-    const act = acts[action];
-    if (!act) throw new Error(`chat_manage cannot ${action}: a chat's own changes are kept or undone from its copy on the Work screen`);
     const results = [];
     for (const id of named) results.push({ chat: id, result: await act(id, args) });
     return { results };

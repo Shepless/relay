@@ -1,5 +1,5 @@
-// The live agent sessions of Lead's work on the `chats` view and `chat.list`: workers of an open coordinated run, live
-// consults and open side chats with other agents, started through Lead's real coordination tools over an in-memory runner.
+// The live agent sessions of Lead's work on the `chats` view and `chat.list`: workers of an open coordinated run
+// and open side chats with other agents, started through Lead's real coordination tools over an in-memory runner.
 import { RPC_CATALOG, type EngineToServer } from '@relay-v3/contract';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
@@ -122,18 +122,10 @@ test('a worker shows running, then done or failed while its run is open, and goe
   expect(await viewed()).toEqual([]);
 });
 
-test('a live consult and an open side chat with another agent show while open and go when they end, Lead\'s own chat never', async () => {
-  const { engine, call, settle, viewed } = await setup();
+test('an open side chat with another agent shows while open and goes when it ends, Lead\'s own chat never', async () => {
+  const { engine, viewed } = await setup();
   const { sessionId: chat } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Designer' });
-  const { sessionId: consult } = await call('consult', { agent: 'Architect', question: 'Where does\nthis go?' });
-  expect(await viewed()).toEqual(expect.arrayContaining([
-    expect.objectContaining({ sessionId: consult, agent: 'Architect', title: 'Where does this go?', kind: 'consult', state: 'running', endedAt: null }),
-    expect.objectContaining({ sessionId: chat, agent: 'Designer', kind: 'chat', state: 'running' }),
-  ]));
-  expect(await viewed()).toHaveLength(2);
-
-  await settle(true);
-  expect(await viewed()).toEqual([expect.objectContaining({ sessionId: chat })]);
+  expect(await viewed()).toEqual([expect.objectContaining({ sessionId: chat, agent: 'Designer', kind: 'chat', state: 'running' })]);
   await rpc(engine, 'chat.end', { how: 'close', sessionId: chat });
   expect(await viewed()).toEqual([]);
 });

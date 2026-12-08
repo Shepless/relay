@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, expectTypeOf, test } from 'vitest';
-import { clientWatching, engineToServer, HTTP_ROUTES, RPC_CATALOG, SchemaError, TOOL_REGISTRY, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, readPlan, viewPatch, viewSub } from '../index';
+import { clientWatching, engineToServer, HTTP_ROUTES, LEAD_PARITY_EXCEPTIONS, RPC_CATALOG, SchemaError, TOOL_REGISTRY, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, readPlan, viewPatch, viewSub } from '../index';
 import { HOLD_REASON_CODES, holdReasonCode } from './common';
 
 const CONTRACT = join(import.meta.dirname, '..');
@@ -246,14 +246,14 @@ test('a chat keeps drafts, unread state, scoped history and moves with effort, a
   expect(RPC_CATALOG['chat.edit'].input.parse({ sessionId: SESSION, turnId: 3, text: 'fixed', attachments: [] })).toMatchObject({ text: 'fixed' });
 });
 
-test('the engine sends notify events to the server, a browser says which chat it watches, and Lead reaches the new chat procedures', () => {
+test('the engine sends notify events to the server, a browser says which chat it watches, and compact, retry and edit stay the owner\'s', () => {
   const event = { type: 'notify.event', event: 'leadReplied', eventId: 'e1', sessionId: SESSION, title: 'Lead replied', body: 'Done.' };
   expect(engineToServer.parse(event)).toEqual(event);
   expect(engineToServer.safeParse({ ...event, event: 'sliceMerged' })).toMatchObject({ ok: false, issues: [{ path: '$.event' }] });
   expect(clientWatching.parse({ type: 'client.watching', projectId: null, sessionId: null })).toEqual({ type: 'client.watching', projectId: null, sessionId: null });
   expect(clientWatching.safeParse({ type: 'client.watching', projectId: 'p1', sessionId: 'S-1' })).toMatchObject({ ok: false, issues: [{ path: '$.sessionId' }] });
   expect(TOOL_REGISTRY.chat_history?.rpc).toContain('chat.search');
-  expect(TOOL_REGISTRY.chat_manage?.rpc).toEqual(expect.arrayContaining(['chat.compact', 'chat.retry', 'chat.edit']));
+  expect(LEAD_PARITY_EXCEPTIONS.map((exception) => exception.rpc)).toEqual(expect.arrayContaining(['chat.compact', 'chat.retry', 'chat.edit']));
 });
 
 test('releases are listed and viewed live, recipes are typed by kind, house rules and project snapshots round-trip, and Lead reaches them', () => {
