@@ -5,6 +5,7 @@ import { PreviewForwarder, ToolServer, verdictTool, type ToolCaller } from '../i
 
 const worker = (readOnly: boolean): ToolCaller => ({ role: 'worker', readOnly, sessionId: 'w', dispatchId: DISPATCH });
 const answer = (): string => 'done';
+const REPORT = { taskId: 't', dispatchId: DISPATCH, outcome: 'succeeded', summary: 'Done.' };
 
 test('default-deny: a look-only session is listed only the readOnlyHint tools served here, and audience, unknown tools and tokens are refused', async () => {
   const server = new ToolServer({ report_done: answer, knowledge_get: answer, run_create: answer });
@@ -12,14 +13,14 @@ test('default-deny: a look-only session is listed only the readOnlyHint tools se
   const building = server.grant(worker(false));
 
   expect(server.list(looking)?.map(({ name }) => name)).toEqual(['knowledge_get']);
-  expect(await server.call(looking, 'report_done', {})).toEqual({ ok: false, error: 'report_done changes something, and this session may only look' });
-  expect(await server.call(looking, 'knowledge_get', {})).toEqual({ ok: true, value: 'done' });
-  expect(await server.call(building, 'report_done', {})).toEqual({ ok: true, value: 'done' });
+  expect(await server.call(looking, 'report_done', REPORT)).toEqual({ ok: false, error: 'report_done changes something, and this session may only look' });
+  expect(await server.call(looking, 'knowledge_get', { pack: 'v3' })).toEqual({ ok: true, value: 'done' });
+  expect(await server.call(building, 'report_done', REPORT)).toEqual({ ok: true, value: 'done' });
   expect(await server.call(building, 'run_create', {})).toEqual({ ok: false, error: 'run_create is not given to a worker' });
   expect(await server.call(building, 'shell', {})).toEqual({ ok: false, error: 'there is no tool named shell' });
 
   server.revoke(building);
-  expect(await server.call(building, 'report_done', {})).toMatchObject({ ok: false });
+  expect(await server.call(building, 'report_done', REPORT)).toMatchObject({ ok: false });
   expect(server.list('forged')).toBeNull();
   expect(() => new ToolServer({ shell: answer })).toThrow(/shell/);
 });

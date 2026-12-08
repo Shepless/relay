@@ -1,4 +1,5 @@
 import type { RpcName } from './rpc/catalog';
+import { TOOL_SCHEMAS, type ToolName, type ToolSchema } from './tool-schemas';
 
 /**
  * Who a session is: `lead` (Lead, in its chat with the owner, and the coordinator of runs), `chat` (any other agent in
@@ -15,13 +16,17 @@ type ToolApproval = 'auto' | 'owner';
  */
 type ToolAnnotations = { readonly readOnlyHint: true } | { readonly readOnlyHint: false; readonly destructiveHint: boolean };
 
-interface ToolDefinition {
+/** Who may call a tool, how it is approved and what it may change. */
+interface ToolAccess {
   readonly audiences: readonly AgentRole[];
   readonly approval: ToolApproval;
   readonly annotations: ToolAnnotations;
   /** The RPC procedures the tool does what the owner's screens do with: the Lead-to-UI parity map. */
   readonly rpc: readonly RpcName[];
 }
+
+/** A tool's access, with the schema `tools/list` publishes and every call is checked against. */
+type ToolDefinition = ToolAccess & ToolSchema;
 
 /** An RPC the Lead is deliberately given no tool for, with the reason the owner keeps it. */
 interface LeadParityException {
@@ -40,14 +45,14 @@ const CHAT: readonly AgentRole[] = ['lead', 'chat'];
 const LEAD: readonly AgentRole[] = ['lead'];
 const WORKER: readonly AgentRole[] = ['worker'];
 
-const look = (audiences: readonly AgentRole[], rpc: readonly RpcName[] = []): ToolDefinition => ({
+const look = (audiences: readonly AgentRole[], rpc: readonly RpcName[] = []): ToolAccess => ({
   audiences,
   approval: 'auto',
   annotations: { readOnlyHint: true },
   rpc,
 });
 
-const change = (audiences: readonly AgentRole[], rpc: readonly RpcName[] = []): ToolDefinition => ({
+const change = (audiences: readonly AgentRole[], rpc: readonly RpcName[] = []): ToolAccess => ({
   audiences,
   approval: 'auto',
   annotations: { readOnlyHint: false, destructiveHint: false },
@@ -55,7 +60,7 @@ const change = (audiences: readonly AgentRole[], rpc: readonly RpcName[] = []): 
 });
 
 /** A change that can lose what was there (removes, stops, overwrites or undoes). */
-const destroy = (audiences: readonly AgentRole[], rpc: readonly RpcName[] = []): ToolDefinition => ({
+const destroy = (audiences: readonly AgentRole[], rpc: readonly RpcName[] = []): ToolAccess => ({
   audiences,
   approval: 'auto',
   annotations: { readOnlyHint: false, destructiveHint: true },
@@ -63,18 +68,15 @@ const destroy = (audiences: readonly AgentRole[], rpc: readonly RpcName[] = []):
 });
 
 /** A change put to the owner as a card: only their click does it. */
-const card = (audiences: readonly AgentRole[], rpc: readonly RpcName[], destructive: boolean): ToolDefinition => ({
+const card = (audiences: readonly AgentRole[], rpc: readonly RpcName[], destructive: boolean): ToolAccess => ({
   audiences,
   approval: 'owner',
   annotations: { readOnlyHint: false, destructiveHint: destructive },
   rpc,
 });
 
-/**
- * The one MCP tool registry, default-deny: a tool not named here does not exist, and one named here is given only to
- * its audiences (and, to a session asked only to look, only when it is `readOnlyHint: true`).
- */
-export const TOOL_REGISTRY: Readonly<Record<string, ToolDefinition>> = {
+/** Each tool's access, keyed by exactly the tools `TOOL_SCHEMAS` describes. */
+const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   // An agent's own: reports, designs, verdicts, questions, notes and knowledge
   show_file: change(CHAT),
   write_report: change(ANY),
@@ -167,6 +169,14 @@ export const TOOL_REGISTRY: Readonly<Record<string, ToolDefinition>> = {
   ]),
   needs_dismiss: change(LEAD, ['chat.inbox']),
 };
+
+/**
+ * The one MCP tool registry, default-deny: a tool not named here does not exist, and one named here is given only to
+ * its audiences (and, to a session asked only to look, only when it is `readOnlyHint: true`).
+ */
+export const TOOL_REGISTRY: Readonly<Record<string, ToolDefinition>> = Object.fromEntries(
+  (Object.keys(ACCESS) as ToolName[]).map((name) => [name, { ...ACCESS[name], ...TOOL_SCHEMAS[name] }]),
+);
 
 /** The few RPCs only the owner's own window uses: each reason says why the Lead has no tool for it. */
 export const LEAD_PARITY_EXCEPTIONS: readonly LeadParityException[] = [

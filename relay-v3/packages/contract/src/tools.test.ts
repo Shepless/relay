@@ -57,13 +57,16 @@ test('removing a milestone, slice, topic, agent or project, and the other owner 
   expect(tools.filter(([, tool]) => tool.approval === 'owner').map(([name]) => name).sort()).toEqual(OWNER_CARDS);
 });
 
-test('the registry declares exactly the active parity-matrix tools plus the new v3 tools, and imports only contract types', () => {
+test('the registry declares exactly the active parity-matrix tools plus the new v3 tools, and imports only the contract\'s own modules', () => {
   const { entries } = JSON.parse(readFileSync(MATRIX, 'utf8')) as { entries: { status: string; v3?: { surface: string; target: string } }[] };
   const active = entries.filter((entry) => entry.status === 'active' && entry.v3?.surface === 'tool').map((entry) => entry.v3!.target);
   expect(active).toHaveLength(72);
   expect(Object.keys(TOOL_REGISTRY).sort()).toEqual([...active, ...NEW_V3_TOOLS].sort());
   expect(tools.filter(([, tool]) => tool.audiences.length === 0).map(([name]) => name)).toEqual([]);
 
-  const imports = readFileSync(join(import.meta.dirname, 'tools.ts'), 'utf8').match(/^import .*$/gm);
-  expect(imports).toEqual(["import type { RpcName } from './rpc/catalog';"]);
+  for (const file of ['tools.ts', 'tool-schemas.ts']) {
+    const from = [...readFileSync(join(import.meta.dirname, file), 'utf8').matchAll(/^import .* from '(.*)';$/gm)].map((match) => match[1]);
+    expect(from.length, file).toBeGreaterThan(0);
+    expect(from.filter((path) => !path?.startsWith('./')), file).toEqual([]);
+  }
 });

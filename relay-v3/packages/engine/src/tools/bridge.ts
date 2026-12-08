@@ -37,7 +37,7 @@ async function answer(client: ToolClient, method: string, params: unknown): Prom
     case 'ping':
       return {};
     case 'tools/list':
-      return { tools: (await client.list()).map(({ name, annotations }) => ({ name, inputSchema: { type: 'object' }, annotations })) };
+      return { tools: await client.list() };
     case 'tools/call': {
       const { name, arguments: args } = (params ?? {}) as { name?: unknown; arguments?: unknown };
       const outcome = await client.call(String(name), args);

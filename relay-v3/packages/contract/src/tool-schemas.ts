@@ -1,0 +1,239 @@
+/**
+ * Every MCP tool's JSON Schema, as `tools/list` publishes it to runners, and the one check of a call's arguments
+ * against it: the schema a runner reads is the schema a call is held to, so the two never drift. Tools a v3 handler
+ * serves are written to that handler's arguments; the rest carry v2's arguments (the parity source), with v3's id
+ * names (`sliceId`, `milestoneId`).
+ */
+import { REVIEW_VERDICTS, SLICE_KINDS, WORKFLOW_KINDS } from './pipeline';
+
+/** The part of JSON Schema the tools use. Objects are strict: a key their `properties` do not name is refused. */
+export interface JsonSchema {
+  readonly type: 'object' | 'array' | 'string' | 'integer' | 'number' | 'boolean';
+  readonly description?: string;
+  readonly enum?: readonly string[];
+  readonly properties?: Readonly<Record<string, JsonSchema>>;
+  readonly required?: readonly string[];
+  readonly additionalProperties?: false;
+  readonly items?: JsonSchema;
+}
+
+type ObjectSchema = JsonSchema & { readonly type: 'object'; readonly properties: Readonly<Record<string, JsonSchema>> };
+
+/** A tool as `tools/list` describes it: what it does, and the object of arguments it takes. */
+export interface ToolSchema {
+  readonly description: string;
+  readonly inputSchema: ObjectSchema;
+}
+
+type Fields = Readonly<Record<string, JsonSchema>>;
+
+const described = (description?: string) => (description === undefined ? {} : { description });
+const str = (description?: string): JsonSchema => ({ type: 'string', ...described(description) });
+const int = (description?: string): JsonSchema => ({ type: 'integer', ...described(description) });
+const bool = (description?: string): JsonSchema => ({ type: 'boolean', ...described(description) });
+const choice = (values: readonly string[], description?: string): JsonSchema => ({ type: 'string', enum: values, ...described(description) });
+const list = (items: JsonSchema, description?: string): JsonSchema => ({ type: 'array', items, ...described(description) });
+
+/** A strict object of `required` fields and `optional` ones. */
+function obj(required: Fields, optional: Fields = {}): ObjectSchema {
+  const names = Object.keys(required);
+  return { type: 'object', properties: { ...required, ...optional }, ...(names.length > 0 ? { required: names } : {}), additionalProperties: false };
+}
+
+const tool = (description: string, required: Fields = {}, optional: Fields = {}): ToolSchema => ({ description, inputSchema: obj(required, optional) });
+
+const sliceId = str('The slice id.');
+const milestoneId = str('The milestone id.');
+const runId = str('The run id.');
+const dispatchId = str('The dispatch id.');
+const texts = list(str());
+const sliceOrMilestone = { sliceId, milestoneId };
+const question = obj({ question: str('What is asked, worded differently from the others.') }, {
+  options: list(str(), 'The choices; none asks for a written answer.'),
+  multiSelect: bool('Whether several options may be picked.'),
+});
+const finding = obj({ text: str('What is wrong and what to do about it.') }, { severity: choice(['must', 'small']), file: str(), line: int() });
+
+/** Each tool's schema, by name: the registry in `tools.ts` is keyed by exactly these names. */
+export const TOOL_SCHEMAS = {
+  // An agent's own: reports, designs, verdicts, questions, notes and knowledge
+  show_file: tool('Show the owner a file in Relay, as a line in your reply that opens it.', { path: str('The file, from the project\'s top folder.') }),
+  write_report: tool('Keep a written report in Relay\'s records.', { title: str(), markdown: str('The report, in Markdown.') }),
+  save_design: tool('Keep a mock-up in Relay\'s records for the owner to look at before a build.', { title: str(), html: str('The mock-up, as one HTML page.') }),
+  verdict: tool('Give your one verdict on the review step you were given.', { verdict: choice(REVIEW_VERDICTS) }),
+  report_done: tool('Report the end of your task, exactly once, even when you could not do it.', {
+    taskId: str(), dispatchId, outcome: choice(['succeeded', 'failed']), summary: str('What you did, or what stopped you.'),
+  }, {
+    files: texts, changes: list(obj({ file: str(), why: str() }), 'Each file you changed, with its reason.'),
+    verdict: choice(['approved', 'approved_with_fixes', 'changes_needed']), findings: list(finding),
+    rulings: list(obj({ finding: int(), state: choice(['fixed', 'dropped', 'open']) }, { why: str() })),
+    covers: list(obj({ item: int(), test: str(), reused: bool() })),
+    answers: list(obj({ finding: int(), answer: choice(['fixed', 'disputed']) }, { why: str() })),
+    doesNow: str('What the project does now, in one plain sentence for the owner.'),
+  }),
+  consult: tool('Ask another agent a question; its answer arrives as a message.', { agent: str(), question: str() }),
+  ask: tool('Ask your coordinator a question; the answer arrives as a new message.', { question: str() }),
+  status: tool('Tell your coordinator how your task stands, without starting a turn for them.', { text: str() }),
+  task_done: tool('Tick one of your slice plan\'s tasks as done.', { task: int('The task\'s number in the plan.') }),
+  ask_user: tool('Ask the owner 1 to 4 questions as one card in the chat; their answers arrive as your next message.', {}, {
+    questions: list(question, 'The questions, 1 to 4 of them.'),
+    question: str('One question alone, instead of `questions`.'),
+    options: list(str(), 'The choices for `question`; none asks for a written answer.'),
+    multiSelect: bool('Whether several of `options` may be picked.'),
+  }),
+  chat_history: tool('Read back this chat: its latest messages, or those matching words.', {}, {
+    query: str('Words to search for; none reads the latest.'), limit: int('At most this many, 1 or more.'),
+  }),
+  propose_note: tool('Add a note to a knowledge pack\'s notes.', { pack: str(), note: str() }),
+  propose_knowledge: tool('Propose a knowledge pack file.', { pack: str(), file: str(), summary: str(), content: str() }),
+  knowledge_get: tool('Read a knowledge pack, or one file of it.', { pack: str() }, { file: str() }),
+  // Coordination: runs, tasks, workers, mail, gates and checks
+  run_create: tool('Start a run you will coordinate by giving tasks to other agents.', { objective: str() }, { specPath: str() }),
+  task_create: tool('Add a self-contained task to your run.', { runId, title: str(), spec: str() }, {
+    role: choice(['build', 'check', 'review', 'other']), dependsOn: list(str(), 'Ids of tasks that must be completed first.'),
+  }),
+  worker_start: tool('Give a ready task to an agent; its report arrives later as a message.', { taskId: str(), agent: str() }, {
+    worktree: choice(['run', 'current', 'new']), sessionId: str('For a follow-up: the session of a worker that knows the work.'),
+  }),
+  worker_stop: tool('Stop a worker of yours.', { dispatchId }),
+  worker_read: tool('Read what a worker of yours said and did, most recent last.', { dispatchId }, { limit: int() }),
+  run_finish: tool('Record your run as finished.', { runId, outcome: choice(['completed', 'failed']) }, { summary: str() }),
+  send: tool('Send a message to a worker of yours (by dispatch id) or to "coordinator".', { to: str(), subject: str(), body: str() }),
+  reply: tool('Answer a message you received.', { messageId: str(), body: str() }),
+  inbox: tool('Your unread messages.'),
+  gate_create: tool('Block a task on a decision.', { taskId: str(), question: str(), options: texts }),
+  gate_resolve: tool('Answer a decision gate one of your workers raised.', { gateId: str(), resolution: str() }),
+  check_start: tool('Have Relay run the project check on a run of yours.', { runId }),
+  // The roadmap as a plan, and slices in execution
+  roadmap_status: tool('The whole roadmap: its milestones and slices, and where each stands.'),
+  roadmap_item: tool('One slice or milestone in full.', { target: choice(['slice', 'milestone']) }, sliceOrMilestone),
+  milestone_save: tool('Add a milestone, or change one by its id.', { title: str() }, { goal: str(), milestoneId }),
+  milestone_remove: tool('Ask the owner to remove a milestone.', { milestoneId }),
+  slice_save: tool('Add a slice to a milestone, or change one by its id.', { title: str(), plan: str('The plan, in Markdown.') }, {
+    kind: choice(SLICE_KINDS), sliceId, milestoneId: str('The milestone a new slice belongs to.'),
+  }),
+  slice_remove: tool('Ask the owner to remove a slice.', { sliceId }),
+  slice_build: tool('Start building a slice, or a milestone\'s slices.', {}, { ...sliceOrMilestone, whenReady: bool() }),
+  try_again: tool('Try a failed slice or milestone again.', {}, sliceOrMilestone),
+  slice_mark: tool('Put a slice being built back to Planned.', { sliceId, as: choice(['not_done']), reason: str() }),
+  investigation_save: tool('Write a question on a milestone, or its answer.', { milestoneId }, {
+    question: str(), mode: choice(['look', 'spike']), task: str(), investigationId: str(), answer: str(), shortAnswer: str(), report: str(),
+  }),
+  decision_save: tool('Record a decision on a milestone.', { milestoneId, sentence: str(), reason: str() }, { investigationId: str() }),
+  slice_stop: tool('Stop a slice being built.', { sliceId }),
+  slice_revert: tool('Revert a merged slice.', { sliceId }),
+  slice_move: tool('Move a slice to another milestone.', { sliceId, to: milestoneId }, { after: sliceId }),
+  failure_settle: tool('Ask the owner to settle a failure.', { action: choice(['switch', 'allow']) }, sliceOrMilestone),
+  tests_run: tool('Run the project\'s tests on a slice, a milestone or the project as it is.', {}, sliceOrMilestone),
+  // The running product
+  product_run: tool('The running product: its status and log, or start, stop, restart or refresh it.', {
+    do: choice(['status', 'start', 'stop', 'restart', 'log', 'refresh']),
+  }, { target: str(), paths: texts }),
+  product_services: tool('The product\'s services: list them, read one\'s log, or restart one.', { do: choice(['list', 'log', 'restart']) }, { name: str() }),
+  product_backup: tool('The product\'s backups: list them, or take one now.', { do: choice(['list', 'now']) }),
+  backup_restore: tool('Ask the owner to restore a backup.', { backup: str() }),
+  run_recipe_save: tool('Save how the product is run.', {}, {
+    start: str(), stop: str(), url: str(), content: texts, backup: str(), restore: str(), prove: bool(),
+  }),
+  build_recipe_save: tool('Save how the product is built.', {}, {
+    install: texts, test: str(), link: texts, copy: texts, ports: list(obj({ name: str(), port: int() })), data: texts,
+  }),
+  preview_status: tool('The preview: whether it runs, and where.'),
+  preview_logs: tool('The preview\'s log lines.', {}, { service: str(), lines: int('At most this many lines, 1 or more.') }),
+  preview_snapshot: tool('A snapshot of a preview page.', {}, { path: str() }),
+  preview_exec: tool('Run a command in a preview service.', { service: str(), command: str() }),
+  // Settings, releases and set-up
+  project_setting_set: tool('Set one of the project\'s settings.', { setting: str(), value: str() }, { agent: str() }),
+  release_go: tool('Ask the owner to release a milestone.', { milestoneId }),
+  release_recipe_save: tool('Save how the project is released.', { how: choice(['found', 'tag', 'command', 'registry', 'none']) }, {
+    command: str(), registry: str(), image: str(), dockerfile: str(),
+  }),
+  project_setup: tool('The project\'s set-up items: list them, or act on one.', {
+    do: choice(['list', 'fix', 'note', 'not_now', 'hide', 'forget']),
+  }, { id: str(), action: str(), value: str() }),
+  ai_tools: tool('The host\'s AI tools (subscriptions) and its workflows.'),
+  house_rules: tool('Read or change the house rules.', { scope: choice(['project', 'app']) }, { text: str(), note: str() }),
+  project_remove: tool('Ask the owner to remove the project.', { work: choice(['later', 'merge', 'discard']), data: choice(['keep', 'delete']) }),
+  command_run: tool('Ask the owner to run a command.', { command: str(), summary: str() }, { cwd: str() }),
+  // Git, health and efficiency
+  git_status: tool('What git holds, for the project or one slice.', {}, { sliceId }),
+  git_tidy: tool('Tidy git: drop a stash, remove a copy, or commit first.', { do: choice(['drop_stash', 'remove_copy', 'commit_first']) }, {
+    stash: str(), copy: str(), message: str(),
+  }),
+  relay_health: tool('What Relay noticed going wrong with itself.', {}, { dismiss: bool() }),
+  efficiency_report: tool('What the steps cost, ranked by model.', {}, {
+    workflowSlug: str(), workflowKind: choice(WORKFLOW_KINDS), stepName: str(), sliceKind: choice(SLICE_KINDS),
+    since: int('Epoch milliseconds.'), until: int('Epoch milliseconds.'),
+  }),
+  efficiency_suggestions: tool('Suggestions for spending less on the slices.'),
+  // Knowledge topics
+  knowledge_status: tool('The knowledge topics and how each stands.', {}, { refresh: str(), deep: bool(), check: bool() }),
+  topic_save: tool('Add a knowledge topic, or change one.', {}, {
+    topic: str(), title: str(), description: str(), covers: texts, everyone: bool(), reviewEvery: str(),
+    minEffort: choice(['none', 'low', 'medium', 'high']), reviewers: texts,
+  }),
+  topic_write: tool('Write one file of a knowledge topic.', { topic: str(), file: str(), text: str() }),
+  topic_merge: tool('Merge one knowledge topic into another.', { from: str(), into: str() }),
+  topic_split: tool('Split files out of a knowledge topic into a new one.', { from: str(), files: texts, title: str(), description: str() }),
+  topic_remove: tool('Ask the owner to remove knowledge topics.', { topics: texts }),
+  // Agents and chats
+  agent_read: tool('Every agent (name, role, whether it only looks), or one agent in full.', {}, { name: str('The agent to read in full.') }),
+  agent_save: tool('Add an agent, or change one.', { name: str() }, {
+    new: bool(), renameTo: str(), instructions: str(), description: str(), icon: str(), effort: str(),
+    access: choice(['read-only', 'auto', 'asks']), tier: str(), handoffs: texts, knowledge: texts, maxRounds: int(), default: bool(),
+  }),
+  agent_remove: tool('Ask the owner to remove agents.', { agents: texts }),
+  agent_reset: tool('Ask the owner to reset an agent to its default.', { name: str() }),
+  chat_manage: tool('List, read or act on chats.', {
+    do: choice(['list', 'read', 'stop', 'steer', 'tell', 'fresh', 'move', 'option', 'title', 'done', 'reopen', 'close', 'resume',
+      'continue', 'keep', 'undo', 'delete', 'stop_run']),
+  }, { chats: texts, text: str(), runner: str(), model: str(), option: str(), value: str(), path: str(), run: runId }),
+  needs_dismiss: tool('Dismiss what a chat needs from the owner.', { chat: str() }, { question: str() }),
+} satisfies Readonly<Record<string, ToolSchema>>;
+
+export type ToolName = keyof typeof TOOL_SCHEMAS;
+
+/** What a value is, as an error names it. */
+const kindOf = (value: unknown): string =>
+  value === null ? 'null' : Array.isArray(value) ? 'array' : Number.isInteger(value) ? 'integer' : typeof value;
+
+function matchesType(schema: JsonSchema, value: unknown): boolean {
+  switch (schema.type) {
+    case 'object':
+      return typeof value === 'object' && value !== null && !Array.isArray(value);
+    case 'array':
+      return Array.isArray(value);
+    case 'integer':
+      return Number.isInteger(value);
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value);
+    default:
+      return typeof value === schema.type;
+  }
+}
+
+const at = (path: string, key: string): string => (path === '' ? key : `${path}.${key}`);
+
+function objectIssues(schema: JsonSchema, value: Readonly<Record<string, unknown>>, path: string): string[] {
+  const fields = schema.properties ?? {};
+  const missing = (schema.required ?? []).filter((key) => value[key] === undefined).map((key) => `${at(path, key)}: missing`);
+  const unknown = Object.keys(value).filter((key) => !Object.hasOwn(fields, key)).map((key) => `${at(path, key)}: unknown field`);
+  const checked = Object.entries(fields).flatMap(([key, field]) => (value[key] === undefined ? [] : issuesOf(field, value[key], at(path, key))));
+  return [...missing, ...unknown, ...checked];
+}
+
+/** Every way `value` breaks `schema`, each naming its field: `questions: expected array, got string`. */
+function issuesOf(schema: JsonSchema, value: unknown, path: string): string[] {
+  const field = path === '' ? 'arguments' : path;
+  if (!matchesType(schema, value)) return [`${field}: expected ${schema.type}, got ${kindOf(value)}`];
+  if (schema.enum && !schema.enum.includes(value as string)) return [`${field}: expected one of ${schema.enum.join(', ')}, got ${JSON.stringify(value)}`];
+  if (Array.isArray(value) && schema.items) return value.flatMap((item, index) => issuesOf(schema.items as JsonSchema, item, `${path}[${index}]`));
+  return schema.type === 'object' ? objectIssues(schema, value as Readonly<Record<string, unknown>>, path) : [];
+}
+
+/** Why `args` do not fit tool `name`'s schema (every issue, joined), or null when they do. */
+export function validateToolArgs(name: string, args: unknown): string | null {
+  if (!Object.hasOwn(TOOL_SCHEMAS, name)) return `there is no tool named ${name}`;
+  const issues = issuesOf(TOOL_SCHEMAS[name as ToolName].inputSchema, args, '');
+  return issues.length === 0 ? null : issues.join('; ');
+}
