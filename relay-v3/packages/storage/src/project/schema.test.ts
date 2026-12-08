@@ -36,6 +36,7 @@ test('project.db migrates once, idempotently, into 26 strict tables and one FTS5
     { version: 5, name: 'project_settings_and_releases' },
     { version: 6, name: 'normalize_decision_ids' },
     { version: 7, name: 'unified_hold' },
+    { version: 8, name: 'delivery_hardening' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -110,7 +111,7 @@ test('002 carries a 001 project over: the tier goes, workflow, verdict, heartbea
   seedProject(db);
   db.exec("UPDATE step_dispatches SET tier = 'deep' WHERE id = 'd1'");
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(6); // 002, then 003 to 007
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(7); // 002, then 003 to 008
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const columns = (table: string): string[] => (db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[]).map((c) => c.name);
@@ -151,7 +152,7 @@ test('004 carries a 003 project over: cursors, turn provenance and lineage arriv
     (5, 'w', 1, 'i5', 5, 'tool', '{"text":"queue tool"}', 0, 1, 1),
     (6, 'w', 1, 'i6', 6, 'user_message', 'not json', 0, 1, 1)`);
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(4);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(5);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const indexed = (): number[] => (db.prepare("SELECT rowid FROM items_fts WHERE items_fts MATCH 'queue' ORDER BY rowid").all() as { rowid: number }[]).map((r) => r.rowid);
@@ -187,6 +188,8 @@ const HOT_LOOKUPS: readonly (readonly [sql: string, index: string])[] = [
   ["SELECT id FROM slices WHERE hold_code IN ('quota', 'baseline_failing') ORDER BY updated_at", 'slices_held'],
   ['SELECT id FROM slices WHERE hold_code IS NOT NULL', 'slices_held'],
   ['SELECT id FROM slices WHERE milestone_id = ? ORDER BY position', 'slices_milestone'],
+  // The start order: unheld queued slices by their explicit sequence, ties by when they were last updated.
+  ["SELECT id FROM slices WHERE state = 'queued' AND hold_code IS NULL ORDER BY queued_seq, updated_at LIMIT 1", 'slices_queued_order'],
   ['SELECT slice_id FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL ORDER BY merge_queue_seq LIMIT 1', 'pipeline_runtime_merge_queue'],
   ['SELECT slice_id FROM pipeline_runtime WHERE next_retry_at IS NOT NULL AND next_retry_at <= ?', 'pipeline_runtime_retry_due'],
   ['SELECT id FROM step_dispatches WHERE run_id = ? AND ended_at IS NULL ORDER BY updated_at', 'step_dispatches_active'],
@@ -224,7 +227,7 @@ test('006 carries a 005 project over: a legacy decision id takes a UUID, keeping
   const canonical = '00000000-0000-4000-8000-0000000000d2';
   db.exec(`INSERT INTO decisions (id, milestone_id, n, sentence, reason, created_at) VALUES ('${canonical}', 'm27', 2, 'Already new', 'v3', 1)`);
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(2);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(3);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const decisions = db.prepare('SELECT id, milestone_id AS milestoneId, n FROM decisions ORDER BY milestone_id, n').all() as { id: string; milestoneId: string; n: number }[];
   expect(decisions.map(({ milestoneId, n }) => ({ milestoneId, n }))).toEqual([{ milestoneId: 'm1', n: 1 }, { milestoneId: 'm27', n: 1 }, { milestoneId: 'm27', n: 2 }]);
@@ -257,7 +260,7 @@ test('007 carries a 006 project over: every legacy hold becomes one checked hold
   db.exec(legacy.map(([id, state, hold], i) => `INSERT INTO slices (id, milestone_id, title, position, state, hold_kind, hold_reason, created_at, updated_at)
     VALUES ('${id}', 'm1', '${id}', ${i + 10}, '${state}', ${hold}, 1, ${i + 100});`).join('\n'));
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(1);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(2);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const rows = db.prepare(`SELECT id, state, hold_code AS code, hold_message AS message, hold_since AS since, hold_detail_json ->> '$.code' AS detail
@@ -294,6 +297,28 @@ test('007 carries a 006 project over: every legacy hold becomes one checked hold
     "hold_code = NULL, hold_message = NULL, hold_since = NULL",
   ]) expect(() => hold(partial), partial).toThrow(/CHECK/);
   hold('hold_code = NULL, hold_message = NULL, hold_since = NULL, hold_detail_json = NULL');
+  db.close();
+});
+
+test('008 carries a 007 project over: provenance columns arrive unknown, counts are not known, and the new values are checked', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 7));
+  seedProject(db);
+
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(1);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(db.prepare('SELECT exit_code, classification, counts_known FROM check_runs WHERE id = 1').get())
+    .toEqual({ exit_code: null, classification: null, counts_known: 0 });
+  expect(db.prepare("SELECT head_commit, findings_json, summary FROM step_dispatches WHERE id = 'd1'").get())
+    .toEqual({ head_commit: null, findings_json: null, summary: null });
+  expect(db.prepare("SELECT queued_seq, landed_from, landed_to, landed_paths_json FROM slices WHERE id = 's1'").get())
+    .toEqual({ queued_seq: null, landed_from: null, landed_to: null, landed_paths_json: null });
+
+  // A classification is one the check runner gives, and the counts are known or not.
+  const check = (sql: string): void => void db.exec(`UPDATE check_runs SET ${sql} WHERE id = 1`);
+  check("exit_code = 1, classification = 'tests_failed', counts_known = 1");
+  expect(() => check("classification = 'flaky'")).toThrow(/CHECK/);
+  expect(() => check('counts_known = 2')).toThrow(/CHECK/);
   db.close();
 });
 

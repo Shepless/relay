@@ -6,6 +6,7 @@ import leadChatFeatures from './004_lead_chat_features';
 import projectSettingsAndReleases from './005_project_settings_and_releases';
 import normalizeDecisionIds from './006_normalize_decision_ids';
 import unifiedHold from './007_unified_hold';
+import deliveryHardening from './008_delivery_hardening';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -16,4 +17,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 5, name: 'project_settings_and_releases', sql: projectSettingsAndReleases },
   { version: 6, name: 'normalize_decision_ids', sql: normalizeDecisionIds },
   { version: 7, name: 'unified_hold', sql: unifiedHold },
+  { version: 8, name: 'delivery_hardening', sql: deliveryHardening },
 ];
