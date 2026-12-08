@@ -1,9 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { join, relative } from 'node:path';
 import { expect, test } from 'vitest';
 import { scratch, serve } from './fixture';
-import { handoverRoutes } from './handover';
+import { handoverRoutes, recoverImports } from './handover';
 
 /** Every file under `dir` but the database with its contents, by path from `dir`. */
 function contents(dir: string): Record<string, string> {
@@ -28,6 +29,27 @@ function host(running = false) {
   return { home, registered, routes };
 }
 
+type Status = { state: string; projectId?: string; error: string | null };
+
+/** Sends `bundle` to the host at `base` in two chunks and polls its import until it stops importing. */
+async function importBundle(base: string, bundle: Uint8Array<ArrayBuffer>): Promise<{ importId: string; status: Status }> {
+  const started = await fetch(`${base}/api/handover/import`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'a.relay.tgz', bytes: bundle.length }),
+  });
+  const { importId } = (await started.json()) as { importId: string };
+  const half = Math.floor(bundle.length / 2);
+  for (const chunk of [bundle.subarray(0, half), bundle.subarray(half)]) {
+    expect((await fetch(`${base}/api/handover/import-chunk?importId=${importId}`, { method: 'POST', body: chunk })).status).toBe(200);
+  }
+  let status: Status = { state: 'importing', error: null };
+  for (let tries = 0; status.state === 'importing' && tries < 500; tries++) {
+    status = (await (await fetch(`${base}/api/handover/import-status?importId=${importId}`)).json()) as Status;
+  }
+  return { importId, status };
+}
+
 test('a handed-over project arrives on another host with its project.db (its WAL commits too), blobs and records whole', async () => {
   const from = host();
   const state = join(from.home, 'projects', 'p-a');
@@ -43,21 +65,7 @@ test('a handed-over project arrives on another host with its project.db (its WAL
   engineDb.close();
 
   const to = host();
-  const base = await serve(to.routes);
-  const started = await fetch(`${base}/api/handover/import`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name: 'a.relay.tgz', bytes: bundle.length }),
-  });
-  const { importId } = (await started.json()) as { importId: string };
-  const half = Math.floor(bundle.length / 2);
-  for (const chunk of [bundle.subarray(0, half), bundle.subarray(half)]) {
-    expect((await fetch(`${base}/api/handover/import-chunk?importId=${importId}`, { method: 'POST', body: chunk })).status).toBe(200);
-  }
-  let status = { state: 'importing' } as { state: string; projectId?: string; error: string | null };
-  for (let tries = 0; status.state === 'importing' && tries < 500; tries++) {
-    status = (await (await fetch(`${base}/api/handover/import-status?importId=${importId}`)).json()) as typeof status;
-  }
+  const { importId, status } = await importBundle(await serve(to.routes), bundle);
 
   expect(status).toEqual({ state: 'done', projectId: 'p-new', error: null });
   expect(to.registered).toEqual(['/repos/a']);
@@ -65,8 +73,30 @@ test('a handed-over project arrives on another host with its project.db (its WAL
   const arrived = new DatabaseSync(join(to.home, 'projects', 'p-new', 'project.db'));
   expect(arrived.prepare('SELECT what FROM work').all()).toEqual([{ what: 'latest' }]);
   arrived.close();
-  // the bundle does not stay behind once unpacked
+  // the bundle is gone by the time the import says it is done
   expect(readdirSync(join(to.home, 'imports', importId))).toEqual(['state.json']);
+});
+
+test('a bundle that cannot be unpacked is gone by the time its import says it failed', async () => {
+  const to = host();
+  const { importId, status } = await importBundle(await serve(to.routes), Buffer.from('not a gzipped tar'));
+
+  expect(status.state).toBe('failed');
+  expect(to.registered).toEqual([]);
+  expect(readdirSync(join(to.home, 'imports', importId))).toEqual(['state.json']);
+});
+
+test('an import the server stopped while unpacking is recovered as failed, its bundle already gone', async () => {
+  const home = scratch();
+  const dir = join(home, 'imports', randomUUID());
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'bundle.tgz'), 'half unpacked');
+  writeFileSync(join(dir, 'state.json'), JSON.stringify({ state: 'importing', bytes: 13, error: null }));
+
+  await recoverImports(home);
+
+  expect(JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'))).toMatchObject({ state: 'failed', bytes: 13 });
+  expect(readdirSync(dir)).toEqual(['state.json']);
 });
 
 test('a running project is not exported, so a half-written project.db never leaves', async () => {

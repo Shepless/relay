@@ -51,6 +51,12 @@ const writeState = async (dir: string, state: ImportState): Promise<void> => {
   await rename(`${path}.next`, path);
 };
 
+/** Removes the bundle, then records the import's end: whoever reads a `done` or `failed` state finds no bundle left. */
+const endImport = async (dir: string, ended: ImportState): Promise<void> => {
+  await rm(join(dir, BUNDLE), { force: true });
+  await writeState(dir, ended);
+};
+
 /**
  * Run once as the server starts: an import that was unpacking when the server stopped can no longer finish, so it is
  * marked failed (its client stops waiting), and imports nothing has touched for a day are removed.
@@ -61,8 +67,7 @@ export async function recoverImports(home: string): Promise<void> {
     const dir = join(imports, importId);
     const state = await readState(dir).catch(() => null);
     if (state?.state !== 'importing') continue;
-    await writeState(dir, { state: 'failed', bytes: state.bytes, error: 'The server stopped while the project was being unpacked' });
-    await rm(join(dir, BUNDLE), { force: true });
+    await endImport(dir, { state: 'failed', bytes: state.bytes, error: 'The server stopped while the project was being unpacked' });
   }
   await reapAbandoned(imports, [STATE, BUNDLE]);
 }
@@ -79,17 +84,14 @@ export function handoverRoutes(options: HandoverOptions): RouteHandlers {
       throw (error as NodeJS.ErrnoException).code === 'ENOENT' ? new HttpError(404, `No import ${importId}`) : error;
     });
 
-  /** Unpacks the whole bundle and records how it ended; the bundle itself goes either way. */
+  /** Unpacks the whole bundle and records how it ended; the bundle goes either way, before the end is recorded. */
   const finish = async (importId: string, bytes: number): Promise<void> => {
     const dir = folder(importId);
-    try {
-      const projectId = await unpack(options, join(dir, BUNDLE));
-      await writeState(dir, { state: 'done', bytes, projectId, error: null });
-    } catch (error) {
-      await writeState(dir, { state: 'failed', bytes, error: error instanceof Error ? error.message : String(error) });
-    } finally {
-      await rm(join(dir, BUNDLE), { force: true });
-    }
+    const ended = await unpack(options, join(dir, BUNDLE)).then(
+      (projectId): ImportState => ({ state: 'done', bytes, projectId, error: null }),
+      (error: unknown): ImportState => ({ state: 'failed', bytes, error: error instanceof Error ? error.message : String(error) }),
+    );
+    await endImport(dir, ended);
   };
 
   return {
