@@ -193,8 +193,8 @@ const PLAN: Readonly<Record<string, Plan>> = {
   knowledge_get: { calls: one({ pack: 'parity' }) },
   knowledge_status: {
     calls: () => [{}, { refresh: 'all' }],
-    proves: ([status, refresh]) => expect([(status as { topics: { topic: string }[] }).topics.map((t) => t.topic), (refresh as { refresh: unknown }).refresh])
-      .toEqual([['parity'], { packs: ['parity'], models: [SLOT] }]),
+    proves: ([status, refresh]) => expect([(status as { topics: { topic: string; standing: string }[] }).topics.map((t) => [t.topic, t.standing]), (refresh as { refresh: unknown }).refresh])
+      .toEqual([[['parity', 'unverified']], { packs: ['parity'], models: [SLOT] }]),
   },
   topic_remove: { calls: one({ topics: ['parity'] }), proves: (_, p) => expect(existsSync(join(p.knowledgeDir, 'parity'))).toBe(false) },
   milestone_remove: { calls: one({ milestoneId: M2 }), proves: (_, p) => expect(count(p, 'SELECT count(*) AS n FROM milestones WHERE id = ?', M2)).toBe(0) },

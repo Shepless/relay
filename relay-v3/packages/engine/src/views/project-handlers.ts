@@ -385,7 +385,7 @@ function packHandlers(places: KnowledgePlaces): Pick<KnowledgeProcedures, 'knowl
       const { packs } = loadPacks(places.dir);
       const standing = new Map((await checkPacks(places.repoDir, packs)).map((entry) => [entry.pack, entry.standing]));
       return {
-        packs: packs.map(({ name, title }) => ({ pack: name, title, standing: standing.get(name) ?? 'missing', files: packFiles(places.dir, name) })),
+        packs: packs.map(({ name, title }) => ({ pack: name, title, standing: standing.get(name) ?? 'unverified', files: packFiles(places.dir, name) })),
       };
     },
     'knowledge.read': ({ pack: name, file }) => {

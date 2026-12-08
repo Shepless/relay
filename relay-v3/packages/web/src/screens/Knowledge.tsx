@@ -144,7 +144,6 @@ const STANDING: Readonly<Record<Pack['standing'], { readonly variant: BadgeVaria
   stale: { variant: 'warning', label: 'Stale' },
   unverified: { variant: 'secondary', label: 'Unverified' },
   orphaned: { variant: 'warning', label: 'Orphaned' },
-  missing: { variant: 'destructive', label: 'Missing' },
 };
 
 /** A list item: tinted with the highlight when chosen, so a badge inside stays legible. */

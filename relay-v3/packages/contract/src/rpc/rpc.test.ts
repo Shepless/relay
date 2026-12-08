@@ -265,6 +265,10 @@ test('releases are listed and viewed live, recipes are typed by kind, house rule
   const list = RPC_CATALOG['release.list'].output;
   expect(list.parse({ releases: [release] })).toEqual({ releases: [release] });
   expect(list.safeParse({ releases: [{ ...release, state: 'ready' }] })).toMatchObject({ ok: false, issues: [{ path: '$.releases[0].state' }] });
+  const packs = RPC_CATALOG['knowledge.list'].output;
+  const pack = (standing: string) => ({ packs: [{ pack: 'engine', title: 'Engine', standing, files: ['pack.md'] }] });
+  for (const standing of ['fresh', 'stale', 'unverified', 'orphaned']) expect(packs.parse(pack(standing))).toEqual(pack(standing));
+  expect(packs.safeParse(pack('missing'))).toMatchObject({ ok: false, issues: [{ path: '$.packs[0].standing' }] });
   const patch = { type: 'view.patch', subId: 's1', rev: 1, view: { name: 'releases', value: { releases: [release] } } };
   expect(viewPatch.parse(patch)).toEqual(patch);
   expect(viewSub.parse({ type: 'view.sub', subId: 's1', view: { name: 'releases', projectId: 'p1' } })).toMatchObject({ view: { name: 'releases' } });

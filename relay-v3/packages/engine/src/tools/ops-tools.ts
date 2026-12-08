@@ -129,7 +129,7 @@ export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
       const stands = standing.get(pack.name);
       const files = args.deep === true ? { files: (await readdir(dir(pack.name))).filter((file) => file.endsWith('.md')).sort() } : {};
       const { name, title, paths, roles, everyone } = pack;
-      topics.push({ topic: name, title, paths, roles, everyone, standing: stands?.standing ?? 'missing', ...(args.check === true ? { changed: stands?.changed ?? [] } : {}), ...files });
+      topics.push({ topic: name, title, paths, roles, everyone, standing: stands?.standing ?? 'unverified', ...(args.check === true ? { changed: stands?.changed ?? [] } : {}), ...files });
     }
     return { topics, invalid, proposals: new KnowledgeProposals(conn, now).pending(), ...refreshPlan(optionalText(args, 'refresh'), packs) };
   };
