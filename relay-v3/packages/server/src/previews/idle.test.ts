@@ -24,3 +24,16 @@ test('an unvisited preview stops after the idle window, a visited or pinned one 
   expect(store.previews.get('p-b')).toMatchObject({ state: 'running', pinned: true });
   expect(await manager.status('p-b')).toMatchObject({ state: 'running', pinned: true });
 });
+
+test('overlapping idle sweeps stop each preview once, and one restarted after its idle window is not swept', async () => {
+  host = await previewHost();
+  const { manager, store, clock, sidecar } = host;
+  await manager.control('p-a', { action: 'start' });
+  await manager.control('p-b', { action: 'start' });
+
+  clock.now += IDLE_MS + 1;
+  await manager.control('p-b', { action: 'restart' });
+  expect(await Promise.all([manager.stopIdle(), manager.stopIdle()])).toEqual([['p-a'], ['p-a']]);
+  expect(sidecar.calls.filter(({ path }) => path === '/previews/p-a/stop')).toHaveLength(1);
+  expect(store.previews.get('p-b')).toMatchObject({ state: 'running' });
+});

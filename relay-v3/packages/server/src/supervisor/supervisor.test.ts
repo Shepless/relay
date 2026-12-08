@@ -141,6 +141,27 @@ test('an engine drains once idle, held off by its leases; one that crashes gives
   expect(engine('p-b').sent.at(-1)).toMatchObject({ type: 'lease.grant', requestId: 'r3' });
 });
 
+test('concurrent restarts drain the engine once and share one fresh engine, which is not restarted as a crash', async () => {
+  const { store, spawn, supervisor, engine, holdReady } = host();
+  store.projects.setSummary('p-a', { ...summary, title: 'A' });
+  await holdReady('p-a');
+  const old = engine('p-a');
+
+  const restarts = [supervisor.restart('p-a'), supervisor.restart('p-a')];
+  expect(supervisor.state('p-a')).toBe('draining');
+  expect(old.sent.filter((message) => message.type === 'lifecycle.drain')).toEqual([{ type: 'lifecycle.drain', reason: 'restart' }]);
+  old.exit();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(spawn).toHaveBeenCalledTimes(2);
+  engine('p-a').say({ type: 'lifecycle.ready', version: '3.0.0' });
+  await Promise.all(restarts);
+
+  expect(supervisor.state('p-a')).toBe('active');
+  // the drained exit was asked for: no backoff restart is scheduled behind it
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(spawn).toHaveBeenCalledTimes(2);
+});
+
 test('unexpectedly crashed engines restart with bounded backoff while active work exists, and stop after the cap', async () => {
   const { store, spawn, supervisor, engine, holdReady } = host();
   store.projects.setSummary('p-a', { ...summary, title: 'A' });
