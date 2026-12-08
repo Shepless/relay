@@ -10,8 +10,13 @@ import { checkBudget, slotPool } from './check-budget.mjs';
 const INDEPENDENT = ['typecheck', 'lint', 'knip', 'check:fitness', 'check:m0'];
 const { budget, workers } = checkBudget();
 const pool = slotPool(budget);
-// Every child sees the same budget, so a nested tool that reads it stays inside it too.
-const env = { ...process.env, RELAY_CPU_BUDGET: String(budget), VITEST_MAX_WORKERS: String(workers) };
+// Every child sees the same budget, so nested tools (Vitest, esbuild via GOMAXPROCS, etc.) stay inside it too.
+const env = {
+  ...process.env,
+  RELAY_CPU_BUDGET: String(budget),
+  VITEST_MAX_WORKERS: String(workers),
+  GOMAXPROCS: process.env.GOMAXPROCS || String(budget),
+};
 
 /** Runs one npm script with its output captured, and prints it as one block when it ends. */
 function gate(script, args = []) {

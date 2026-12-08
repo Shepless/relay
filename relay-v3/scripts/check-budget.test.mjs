@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { checkBudget, slotPool } from './check-budget.mjs';
 
-test('the budget defaults to a quarter of the cores between 2 and 8, and the env overrides it', () => {
+test('the budget defaults to a quarter of the cores between 2 and 8 (never exceeding cores), and the env overrides it', () => {
   assert.deepEqual(checkBudget({}, 20), { budget: 5, workers: 5 });
   assert.deepEqual(checkBudget({}, 4), { budget: 2, workers: 2 });
-  assert.deepEqual(checkBudget({}, 1), { budget: 2, workers: 2 });
+  assert.deepEqual(checkBudget({}, 2), { budget: 2, workers: 2 });
+  assert.deepEqual(checkBudget({}, 1), { budget: 1, workers: 1 });
   assert.deepEqual(checkBudget({}, 128), { budget: 8, workers: 8 });
   assert.deepEqual(checkBudget({ RELAY_CPU_BUDGET: '3' }, 20), { budget: 3, workers: 3 });
   assert.deepEqual(checkBudget({ VITEST_MAX_WORKERS: '2' }, 20), { budget: 5, workers: 2 });
