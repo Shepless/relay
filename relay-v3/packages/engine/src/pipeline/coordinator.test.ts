@@ -156,7 +156,7 @@ async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0
   const worktrees = new Worktrees(conn, { repoDir: dir, mainBranch: 'main', worktreeRoot: join(dir, 'worktrees') });
   const wired = recipe ? live(conn, blobs, dir, recipe, snapshots, events) : {
     worktrees, steps: adapters, repo: dir, heard: [] as unknown[], settled: () => Promise.resolve(),
-    mergeQueue: new MergeQueue({ conn, worktrees, retest: () => Promise.resolve(true) }),
+    mergeQueue: new MergeQueue({ conn, worktrees, retest: () => Promise.resolve({ passed: true, summary: 'passed' }) }),
     release: {
       notes: () => Promise.resolve({ notes: 'Engine ships', version: '1.0.0' }),
       check: () => Promise.resolve(),

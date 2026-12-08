@@ -1,9 +1,12 @@
-import { openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { addSlice, drive, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from '../pipeline/fixture';
 import { commit, read, sh, tempRepo, testWorktrees } from './fixture';
-import type { StepAdapter } from '../pipeline/runner';
+import { liveAdapters } from '../pipeline/adapters';
+import { PipelineCoordinator } from '../pipeline/coordinator';
+import type { StepAdapter, StepContext } from '../pipeline/runner';
 import { MergeQueue, reconcileAfterRestart, type Landed, type Worktree, type WorkflowRunner, type Worktrees } from '../index';
 
 let repo: ReturnType<typeof tempRepo>;
@@ -25,19 +28,26 @@ async function startBuilds(conn: SqlConnection, runner: WorkflowRunner, worktree
   }
 }
 
-/** What a re-test ran on: the build's branch and the files its tree held. */
+/** What a re-test ran on: the build's branch, the files its tree held and whether its ignored install was there. */
 interface Retested {
   readonly branch: string | null;
   readonly files: string[];
+  readonly installed: boolean;
 }
 
-/** A merge queue on `conn` whose re-test answers from `answers` (then passes), recording every re-test and landing. */
-function testQueue(conn: SqlConnection, worktrees: Worktrees, answers: boolean[] = []): { queue: MergeQueue; landed: Landed[]; retested: Retested[] } {
+/**
+ * A merge queue on `conn` whose re-test answers from `answers` (then passes), recording every re-test and landing;
+ * `during` runs inside each re-test, as a shutdown arriving mid-test would.
+ */
+function testQueue(conn: SqlConnection, worktrees: Worktrees, answers: boolean[] = [], during?: (context: StepContext) => void):
+  { queue: MergeQueue; landed: Landed[]; retested: Retested[] } {
   const landed: Landed[] = [];
   const retested: Retested[] = [];
-  const retest = (worktree: Worktree): Promise<boolean> => {
-    retested.push({ branch: worktree.branch, files: sh(worktree.path, 'ls-files').split('\n') });
-    return Promise.resolve(answers.shift() ?? true);
+  const retest = (worktree: Worktree, context: StepContext): Promise<{ passed: boolean; summary: string }> => {
+    retested.push({ branch: worktree.branch, files: sh(worktree.path, 'ls-files').split('\n'), installed: existsSync(join(worktree.path, 'node_modules')) });
+    during?.(context);
+    const passed = answers.shift() ?? true;
+    return Promise.resolve({ passed, summary: passed ? 'passed' : '1 test failed' });
   };
   const queue = new MergeQueue({ conn, worktrees, retest });
   queue.on('landed', (event) => landed.push(event));
@@ -48,7 +58,7 @@ const lastError = (conn: SqlConnection, sliceId: string): unknown =>
   conn.prepare(`SELECT d.last_error AS error FROM step_dispatches AS d JOIN pipeline_runtime AS p ON p.run_id = d.run_id
     WHERE p.slice_id = ? AND d.step_name = 'merge' ORDER BY d.rowid DESC LIMIT 1`).get(sliceId);
 
-test('the merge queue keeps FIFO order across a crash, gives way on a conflict, releases every position and never polls', async () => {
+test('the merge queue keeps FIFO order across a crash, holds a conflict, releases every position and never polls', async () => {
   const path = join(repo.root, 'project.db');
   const clock = testClock();
   const before = testProject(path);
@@ -78,9 +88,9 @@ test('the merge queue keeps FIFO order across a crash, gives way on a conflict, 
 
   expect(woken).toEqual(['s1', 's2', 's3']);
   expect(landed.map((event) => [event.sliceId, event.retested])).toEqual([['s1', false], ['s3', true]]);
-  expect(retested).toEqual([{ branch: 'relay/s3', files: ['s3.txt', 'shared.txt'] }]);
-  expect(sliceRow(after, 's2')).toMatchObject({ state: 'active', step: 'merge', hold: null });
-  expect(runtimeRow(after, 's2')).toMatchObject({ next_retry_at: expect.any(Number) });
+  expect(retested).toEqual([{ branch: 'relay/s3', files: ['s3.txt', 'shared.txt'], installed: false }]);
+  // A conflict no retry can fix: held for the owner at once.
+  expect(sliceRow(after, 's2')).toMatchObject({ state: 'active', step: 'merge', hold: { code: 'merge_failed' } });
   expect(lastError(after, 's2')).toEqual({ error: expect.stringContaining('Gave way in the merge queue') });
   expect(after.prepare('SELECT count(*) AS n FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL').get()).toEqual({ n: 0 });
   expect([read(repo.repo, 'shared.txt'), read(repo.repo, 's3.txt')]).toEqual(['one\nONE\nthree\n', 'three']);
@@ -88,9 +98,10 @@ test('the merge queue keeps FIFO order across a crash, gives way on a conflict, 
   after.db.close();
 });
 
-test('a tested build lands by fast-forward with no re-test, and one behind a moved main is rebased and re-tested first', async () => {
+test('a tested build lands by fast-forward with no re-test; one behind a moved main is rebased and re-tested, keeping its install', async () => {
   const conn = testProject();
   const clock = testClock();
+  commit(repo.repo, { '.gitignore': 'node_modules/\n' }, 'ignore installs');
   // The repository is not on main: main moves by its ref alone, and nothing checked out is touched.
   sh(repo.repo, 'checkout', '--quiet', '--detach');
   const worktrees = testWorktrees(conn, repo.root, repo.repo);
@@ -98,20 +109,144 @@ test('a tested build lands by fast-forward with no re-test, and one behind a mov
   const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, clock);
   await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' } });
   const s1Tip = sh(String(worktrees.buildFor(String(runtimeRow(conn, 's1').run_id))?.path), 'rev-parse', 'HEAD');
+  const s2Path = String(worktrees.buildFor(String(runtimeRow(conn, 's2').run_id))?.path);
+  mkdirSync(join(s2Path, 'node_modules'));
+  writeFileSync(join(s2Path, 'node_modules', 'dep.js'), 'installed');
 
   expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
   expect(sh(repo.repo, 'rev-parse', 'main')).toBe(s1Tip);
   expect(retested).toEqual([]);
 
-  // main moved: the first re-test fails and nothing lands; the retry rebases again, passes and lands.
+  // main moved: the first re-test fails and nothing lands; the retry rebases again, its install still there, and lands.
   expect(await runner.run('s2')).toMatchObject({ status: 'waiting' });
   expect(sh(repo.repo, 'rev-parse', 'main')).toBe(s1Tip);
+  expect(lastError(conn, 's2')).toEqual({ error: 'Tests failed after rebasing onto the new main: 1 test failed' });
   expect(await drive(runner, clock, 's2')).toEqual({ status: 'done' });
-  const rebased = { branch: 'relay/s2', files: ['a.txt', 'b.txt', 'shared.txt'] };
+  const rebased = { branch: 'relay/s2', files: ['.gitignore', 'a.txt', 'b.txt', 'shared.txt'], installed: true };
   expect(retested).toEqual([rebased, rebased]);
   expect(landed.map(({ sliceId, retested: again, paths }) => ({ sliceId, again, paths })))
     .toEqual([{ sliceId: 's1', again: false, paths: ['a.txt'] }, { sliceId: 's2', again: true, paths: ['b.txt'] }]);
   expect(sh(repo.repo, 'rev-parse', 'main~1')).toBe(s1Tip);
   expect(read(repo.repo, 'a.txt')).toBeNull();
   expect(conn.prepare("SELECT count(*) AS n FROM worktrees WHERE kind = 'build' AND removed_at IS NULL").get()).toEqual({ n: 0 });
+});
+
+test('a build with no commits is refused, and a shutdown mid-merge keeps the slice its place in the queue', async () => {
+  const conn = testProject();
+  const clock = testClock();
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  // The re-test stops the engine under itself, as `close()` interrupts every dispatch in flight.
+  const { queue, landed } = testQueue(conn, worktrees, [false], (context) => runner.interrupt(context.dispatchId, 'The engine stopped'));
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, clock);
+  await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' } });
+  addSlice(conn, 'empty');
+  runner.start('empty', FLOW);
+  await worktrees.createBuild(String(runtimeRow(conn, 'empty').run_id), 'relay/empty');
+  const main = sh(repo.repo, 'rev-parse', 'main');
+
+  await runner.run('empty');
+  expect(lastError(conn, 'empty')).toEqual({ error: expect.stringContaining('an empty build is not merged') });
+  expect(sh(repo.repo, 'rev-parse', 'main')).toBe(main);
+
+  expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+  // The interrupted dispatch settles at once; wait for the queue's own run (cut short by the abort) to end first.
+  const merging = vi.spyOn(queue, 'run');
+  await runner.run('s2');
+  await Promise.allSettled(merging.mock.results.map(({ value }) => value as unknown));
+  expect(runtimeRow(conn, 's2')).toMatchObject({ merge_queue_seq: expect.any(Number) });
+  expect(landed.map(({ sliceId }) => sliceId)).toEqual(['s1']);
+});
+
+test('a re-test is kept as the merge dispatch\'s check run; a failing one retries, one that did not run holds at once', async () => {
+  const conn = testProject();
+  const clock = testClock();
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const checkCommand = (command: string): unknown => conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run(command);
+  checkCommand('echo merge retest broke; exit 3');
+  const live = liveAdapters({
+    conn, worktrees, blobs: new BlobStore(join(repo.root, 'blobs')), now: clock.now, snapshots: () => ({ workflows: null, agents: null, quota: null, config: null }),
+    recipe: () => Promise.reject(new Error('no release here')), spawn: () => { throw new Error('no runner here'); }, tools: undefined as never,
+  });
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: live.mergeQueue }, clock);
+  await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' }, s2: { 'b.txt': 'b' } });
+  expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+
+  // The code's fault: kept with its exit code, kind and output, and retried rather than held.
+  expect(await runner.run('s2')).toMatchObject({ status: 'waiting', until: expect.any(Number) });
+  expect(sliceRow(conn, 's2').hold).toBeNull();
+  expect(lastError(conn, 's2')).toEqual({ error: expect.stringContaining('merge retest broke') });
+  // The check could not run (a missing tool): no retry can fix that, so the owner is asked at once.
+  checkCommand('echo no such tool; exit 127');
+  expect(await drive(runner, clock, 's2')).toEqual({ status: 'held' });
+  expect(sliceRow(conn, 's2').hold).toMatchObject({ code: 'check_did_not_run' });
+
+  const dispatches = conn.prepare(`SELECT d.id FROM step_dispatches AS d JOIN pipeline_runtime AS p ON p.run_id = d.run_id
+    WHERE p.slice_id = 's2' AND d.step_name = 'merge' ORDER BY d.rowid`).all() as { id: string }[];
+  expect(conn.prepare(`SELECT slice_id AS sliceId, dispatch_id AS dispatchId, outcome, exit_code AS exitCode, classification,
+    output_hash IS NOT NULL AS kept FROM check_runs ORDER BY id`).all()).toEqual([
+    { sliceId: 's2', dispatchId: dispatches[0]?.id, outcome: 'failed', exitCode: 3, classification: 'tests_failed', kept: 1 },
+    { sliceId: 's2', dispatchId: dispatches[1]?.id, outcome: 'failed', exitCode: 127, classification: 'did_not_run', kept: 1 },
+  ]);
+  expect(sh(repo.repo, 'ls-tree', '--name-only', 'main')).not.toContain('b.txt');
+});
+
+test('main is only fast-forwarded from where it was tested against, and a checkout in the way is named', async () => {
+  const conn = testProject();
+  const clock = testClock();
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  let moveMain = false;
+  const { queue, landed } = testQueue(conn, worktrees, [], () => {
+    if (moveMain) commit(repo.repo, { 'c.txt': 'c' }, 'someone else');
+  });
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, clock);
+  await startBuilds(conn, runner, worktrees, { s1: { 'shared.txt': 'one\nONE\nthree\n' }, s2: { 'b.txt': 'b' } });
+  const main = sh(repo.repo, 'rev-parse', 'main');
+
+  // The repository has main checked out with an uncommitted edit the landing would overwrite.
+  writeFileSync(join(repo.repo, 'shared.txt'), 'local edit\n');
+  expect(await runner.run('s1')).toMatchObject({ status: 'waiting' });
+  expect(lastError(conn, 's1')).toEqual({ error: expect.stringContaining('local changes in the way? commit or discard them') });
+  expect([sh(repo.repo, 'rev-parse', 'main'), read(repo.repo, 'shared.txt')]).toEqual([main, 'local edit\n']);
+  sh(repo.repo, 'checkout', '--', 'shared.txt');
+  expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+
+  // main moves on while s2 is re-tested: it is not clobbered, and the merge runs again on the new main.
+  moveMain = true;
+  expect(await runner.run('s2')).toMatchObject({ status: 'waiting' });
+  const moved = sh(repo.repo, 'rev-parse', 'main');
+  expect(lastError(conn, 's2')).toEqual({ error: `main moved to ${moved.slice(0, 12)} while landing: the merge runs again on it` });
+  expect(sh(repo.repo, 'log', '-1', '--format=%s', 'main')).toBe('someone else');
+  moveMain = false;
+  expect(await drive(runner, clock, 's2')).toEqual({ status: 'done' });
+  expect(sh(repo.repo, 'rev-parse', 'main~1')).toBe(moved);
+  expect(landed.map(({ sliceId }) => sliceId)).toEqual(['s1', 's2']);
+});
+
+test('a landing is kept on its slice, and its revert names what it landed, in a follow-up milestone once released', async () => {
+  const conn = testProject();
+  const clock = testClock();
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const { queue } = testQueue(conn, worktrees);
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: queue }, clock);
+  const pipeline = new PipelineCoordinator({
+    conn, steps: scriptedAdapters().adapters, worktrees, mergeQueue: queue, settled: () => Promise.resolve(), now: clock.now,
+    snapshots: () => ({ workflows: null, agents: null, quota: null, config: null }),
+    release: { notes: () => Promise.resolve({ notes: '', version: '1' }), check: () => Promise.resolve(), publish: { publish: ({ version }) => Promise.resolve({ version, commitId: null }) } },
+  });
+  const from = sh(repo.repo, 'rev-parse', 'main');
+  await startBuilds(conn, runner, worktrees, { s1: { 'src/a.txt': 'a' } });
+  expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+  const to = sh(repo.repo, 'rev-parse', 'main');
+
+  expect(conn.prepare("SELECT landed_from AS f, landed_to AS t, landed_paths_json AS p FROM slices WHERE id = 's1'").get())
+    .toEqual({ f: from, t: to, p: '["src/a.txt"]' });
+  const revert = async (): Promise<{ milestone: string; spec: string }> => {
+    const { sliceId } = await pipeline.handlers['pipeline.revert']({ sliceId: 's1' as never });
+    return conn.prepare('SELECT m.title AS milestone, s.spec_markdown AS spec FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id WHERE s.id = ?')
+      .get(sliceId) as { milestone: string; spec: string };
+  };
+  expect(await revert()).toEqual({ milestone: 'Engine', spec: expect.stringContaining(`${from}..${to}, changing:\n- src/a.txt`) });
+  conn.prepare(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at, released_at)
+    VALUES ('r1', 'm1', 'm1:1', 'Engine', 'none', 'released', 1, 1, 1)`).run();
+  expect(await revert()).toMatchObject({ milestone: 'Follow-up: Engine' });
 });

@@ -68,7 +68,7 @@ test('the 13 pipeline tools work the real pipeline, roadmap, settings, chats and
   const { adapters } = scriptedAdapters({ build: ['hang'] });
   const pipeline = new PipelineCoordinator({
     conn, steps: adapters, worktrees, snapshots: () => NO_SNAPSHOTS, settled: () => Promise.resolve(),
-    mergeQueue: new MergeQueue({ conn, worktrees, retest: () => Promise.resolve(true) }),
+    mergeQueue: new MergeQueue({ conn, worktrees, retest: () => Promise.resolve({ passed: true, summary: 'passed' }) }),
     release: { notes: () => Promise.resolve({ notes: '', version: '1' }), check: () => Promise.resolve(), publish: { publish: ({ version }) => Promise.resolve({ version, commitId: null }) } },
   });
   cleanups.push(() => pipeline.close());

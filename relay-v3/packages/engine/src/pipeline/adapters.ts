@@ -1,7 +1,7 @@
 // The live adapters the pipeline runs on: a model step (`agent`, `review`, `repair`) routed over its own slots and run
 // in one ACP session in the slice's build worktree; a `command` step running the project check there and recording it
-// in `check_runs`; the merge queue, re-testing with the same check; and the release steps (notes from the milestone,
-// the check on the repository, the publish through the project's recipe). The engine never runs Docker and never holds
+// in `check_runs`; the merge queue, re-testing with the same check, recorded the same way; and the release steps (notes
+// from the milestone, the check on the repository, the publish through the project's recipe). The engine never runs Docker and never holds
 // `UPDATER_TOKEN`: a registry release is refused here, for `relay-updater` to build once the server hands it the job.
 import type { RpcOutput, StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
@@ -115,7 +115,7 @@ export function liveAdapters(deps: LiveDeps): LiveAdapters {
   const mergeQueue = new MergeQueue({
     conn: deps.conn,
     worktrees: deps.worktrees,
-    retest: async (worktree, signal) => (await runCheck(deps, worktree.path, signal, () => undefined)).passed,
+    retest: (worktree, { sliceId, dispatchId, step, signal, heartbeat }) => runCheck(deps, worktree.path, signal, heartbeat, { sliceId, dispatchId, step }),
   });
   const calls = new Calls();
   const model = calls.step(modelStep(deps));

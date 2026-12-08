@@ -5,6 +5,7 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import type { FailureKind } from '../pipeline/policy';
 import type { StepAdapter, StepContext, StepResult } from '../pipeline/runner';
 import { changedPaths, currentBranch, gitTest, isAncestor, revParse, runGit } from './git';
 import type { Worktree, Worktrees } from './worktrees';
@@ -25,17 +26,24 @@ interface MergeQueueEvents {
   landed: [landed: Landed];
 }
 
+/** How a re-test ended: when it did not pass, how (only `tests_failed` is the code's fault) and its output's tail. */
+interface Retest {
+  readonly passed: boolean;
+  readonly summary: string;
+  readonly failureKind?: FailureKind;
+}
+
 interface MergeQueueOptions {
   readonly conn: SqlConnection;
   readonly worktrees: Worktrees;
-  /** Runs the project's tests in a build worktree rebased onto a newer `main`; true when they pass. */
-  retest(worktree: Worktree, signal: AbortSignal): Promise<boolean>;
+  /** Runs the project's tests in a build worktree rebased onto a newer `main`, kept as the merge dispatch's check run. */
+  retest(worktree: Worktree, context: StepContext): Promise<Retest>;
 }
 
 const RELEASE = 'UPDATE pipeline_runtime SET merge_queue_seq = NULL WHERE slice_id = ?';
 const HEAD_SLICE = 'SELECT slice_id AS sliceId FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL ORDER BY merge_queue_seq LIMIT 1';
 
-const failed = (summary: string): StepResult => ({ outcome: 'failed', summary });
+const failed = (summary: string, failureKind?: FailureKind): StepResult => ({ outcome: 'failed', summary, ...(failureKind ? { failureKind } : {}) });
 const ALREADY_MERGED: StepResult = { outcome: 'succeeded', summary: 'Already merged before a restart' };
 
 export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAdapter {
@@ -43,12 +51,15 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     super();
   }
 
-  /** Lands the queue head; frees its position (giving way on a conflict) and wakes the next, however it ends. */
+  /**
+   * Lands the queue head; frees its position (giving way on a conflict) and wakes the next, however it ends, unless it
+   * was aborted (a stop frees the position itself; a shutdown keeps it, so the next engine lands in the same order).
+   */
   async run(context: StepContext): Promise<StepResult> {
     try {
       return await this.land(context);
     } finally {
-      this.release(context.sliceId);
+      if (!context.signal.aborted) this.release(context.sliceId);
     }
   }
 
@@ -66,6 +77,7 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     if (build?.state === 'merged' || (!build && worktrees.mergedBuildOf(runId))) return ALREADY_MERGED;
     if (!build?.branch) return failed(`Run ${runId} has no build worktree to merge`);
     const tip = await this.testedTip(build, build.branch, context);
+    if (tip === build.baseCommit) return failed(`${build.branch} has no commits over ${tip.slice(0, 12)}: an empty build is not merged`);
     const repo = worktrees.project.repoDir;
     const main = await worktrees.mainHead();
     // Already on main: a restart after landing but before the runner settled. Landing again would be a no-op.
@@ -79,15 +91,16 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
   private async landRebased(context: StepContext, build: Worktree, branch: string, main: string): Promise<StepResult> {
     const { signal } = context;
     const conflict = await this.rebase(build, branch, main, signal);
-    if (conflict) return failed(`Gave way in the merge queue: ${conflict}`);
-    if (!(await this.options.retest(build, signal))) {
+    if (conflict) return failed(`Gave way in the merge queue: ${conflict}`, 'merge_conflict');
+    const retest = await this.options.retest(build, context);
+    if (!retest.passed) {
       await this.backToBranch(build, branch, signal);
-      return failed('Tests failed after rebasing onto the new main');
+      return failed(`Tests failed after rebasing onto the new main: ${retest.summary}`, retest.failureKind ?? 'tests_failed');
     }
-    // The rebased tree passed: drop what the test run left and move the branch onto it, so a crash from here on finds
-    // the branch already tested (and, once main moves, already on main).
+    // The rebased tree passed: drop what the test run left (keeping ignored installs) and move the branch onto it, so a
+    // crash from here on finds the branch already tested (and, once main moves, already on main).
     await runGit(build.path, ['reset', '--hard', '--quiet'], signal);
-    await runGit(build.path, ['clean', '-fdx', '--quiet'], signal);
+    await runGit(build.path, ['clean', '-fd', '--quiet'], signal);
     await runGit(build.path, ['checkout', '--quiet', '-B', branch], signal);
     return this.finish(context, build, main, await revParse(build.path, 'HEAD'), true);
   }
@@ -117,12 +130,15 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     return `${branch} conflicts with main at ${main.slice(0, 12)}`;
   }
 
-  /** Puts the build back on its branch exactly: any rebase in progress dropped, untracked and ignored files removed. */
+  /**
+   * Puts the build back on its branch exactly: any rebase in progress dropped, untracked files removed. Ignored files
+   * (the installed dependencies) stay, so a retry re-tests without reinstalling.
+   */
   private async backToBranch(build: Worktree, branch: string, signal: AbortSignal): Promise<void> {
     const rebaseDir = (await runGit(build.path, ['rev-parse', '--git-path', 'rebase-merge'], signal)).trim();
     if (existsSync(resolve(build.path, rebaseDir))) await runGit(build.path, ['rebase', '--quit'], signal);
     await runGit(build.path, ['checkout', '--force', '--quiet', branch], signal);
-    await runGit(build.path, ['clean', '-fdx', '--quiet'], signal);
+    await runGit(build.path, ['clean', '-fd', '--quiet'], signal);
   }
 
   /**
@@ -132,7 +148,8 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
   private async finish(context: StepContext, build: Worktree, from: string, tip: string, retested: boolean): Promise<StepResult> {
     context.signal.throwIfAborted();
     const { worktrees } = this.options;
-    if (tip !== from) await this.advanceMain(from, tip);
+    const refused = tip === from ? null : await this.advanceMain(from, tip);
+    if (refused) return failed(refused);
     const paths = tip === from ? [] : await changedPaths(worktrees.project.repoDir, from, tip);
     worktrees.setState(build, 'merged');
     await worktrees.remove(build, 'merged');
@@ -142,13 +159,23 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
 
   /**
    * Fast-forwards main from `from` to `tip`: through `merge` when the repository has main checked out (so its files
-   * follow), else by moving the ref only if it is still at `from`.
+   * follow), else by moving the ref only if it is still at `from`. Says why when main moved meanwhile or the
+   * repository's checkout is in the way; null once main is at `tip`.
    */
-  private async advanceMain(from: string, tip: string): Promise<void> {
-    const { repoDir, mainBranch } = this.options.worktrees.project;
+  private async advanceMain(from: string, tip: string): Promise<string | null> {
+    const { worktrees } = this.options;
+    const { repoDir, mainBranch } = worktrees.project;
+    const head = await worktrees.mainHead();
+    if (head !== from) return `${mainBranch} moved to ${head.slice(0, 12)} while landing: the merge runs again on it`;
     const ref = `refs/heads/${mainBranch}`;
-    if ((await currentBranch(repoDir)) === ref) await runGit(repoDir, ['merge', '--ff-only', '--quiet', tip]);
-    else await runGit(repoDir, ['update-ref', ref, tip, from]);
+    if ((await currentBranch(repoDir)) !== ref) return (await runGit(repoDir, ['update-ref', ref, tip, from]), null);
+    try {
+      await runGit(repoDir, ['merge', '--ff-only', '--quiet', tip]);
+      return null;
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      return `Could not fast-forward ${mainBranch} checked out in ${repoDir} (local changes in the way? commit or discard them, then retry): ${why}`;
+    }
   }
 
   private release(sliceId: string): void {

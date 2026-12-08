@@ -2,9 +2,8 @@
 // run here over one `WorkflowRunner`, `MergeQueue`, `Worktrees` and the milestones' `Releases`. Every move is a lifecycle write in
 // `project.db`, so the `plan`, `slice` and `releases` views follow by themselves. What runs now (each slice or release
 // being driven, each retry timer) lives only here; a restart rebuilds it from the database (`recover`, then `resume`).
-import { isId, type RpcHandlerMap, type SliceId, type Workflow } from '@relay-v3/contract';
-import { EfficiencyStore, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
-import { randomUUID } from 'node:crypto';
+import type { RpcHandlerMap, SliceId, Workflow } from '@relay-v3/contract';
+import { EfficiencyStore, type SqlConnection } from '@relay-v3/storage';
 import type { MergeQueue } from '../git/merge-queue';
 import type { Worktrees } from '../git/worktrees';
 import type { ReleaseAdapters } from '../release/runner';
@@ -14,6 +13,7 @@ import { availabilityOf, routeHold } from './adapters';
 import { writeMove, type UnifiedHold } from './fsm';
 import { WorkflowRunner, type StepAdapters } from './runner';
 import { Releases } from './releases';
+import { addRevertSlice, recordLanded } from './revert';
 import { reconcileAfterRestart, RuntimeStore, type SliceRuntime } from './runtime';
 
 export interface CoordinatorOptions {
@@ -50,8 +50,6 @@ const STARTABLE = `SELECT s.id, coalesce(s.workflow_slug, s.slice_kind) AS slug 
 const RUNNING_OF_SLICE = `SELECT d.id FROM pipeline_runtime AS p JOIN step_dispatches AS d ON d.run_id = p.run_id
   WHERE p.slice_id = ? AND d.ended_at IS NULL`;
 const SLICE_OF_RUN = 'SELECT slice_id AS sliceId FROM runs WHERE id = ?';
-const SLICE = 'SELECT milestone_id AS milestoneId, title, state FROM slices WHERE id = ?';
-const NEXT_POSITION = 'SELECT coalesce(max(position), 0) + 1 AS n FROM slices WHERE milestone_id = ?';
 /** Held slices a retry lifts; one waiting at its gate is the owner's to pass, not a failure to retry. */
 const HELD_IN = "SELECT id FROM slices WHERE milestone_id = ? AND hold_code IS NOT NULL AND hold_code <> 'waiting_owner'";
 const ON_USAGE = "SELECT id, hold_detail_json AS detail FROM slices WHERE hold_code = 'quota'";
@@ -91,6 +89,7 @@ export class PipelineCoordinator {
     this.releases = new Releases({ conn, adapters: options.release, now: this.now, workflows: () => options.snapshots().workflows?.workflows });
     this.runtime = new RuntimeStore(conn);
     options.mergeQueue.on('wake', (sliceId) => this.drive(sliceId));
+    options.mergeQueue.on('landed', (landed) => recordLanded(conn, this.now, landed));
     this.handlers = {
       'pipeline.build': (input) => Promise.resolve(input.target === 'slice' ? this.build(input.sliceId, input.whenReady === true) : this.buildReady(input.milestoneId)),
       'pipeline.stop': async (input) => {
@@ -104,7 +103,7 @@ export class PipelineCoordinator {
         return Promise.resolve(DONE);
       },
       'pipeline.putBack': async ({ sliceId, reason }) => (await this.putBack(sliceId, reason), DONE),
-      'pipeline.revert': ({ sliceId }) => Promise.resolve({ sliceId: this.revert(sliceId) }),
+      'pipeline.revert': ({ sliceId }) => Promise.resolve({ sliceId: addRevertSlice(conn, this.now, sliceId) }),
       'pipeline.resolve': async (input) => {
         if (input.of === 'gate') {
           this.runner.resolveGate(input.sliceId, input.approve, input.note);
@@ -279,21 +278,6 @@ export class PipelineCoordinator {
       writeMove(this.conn, { sliceId, event: 'accepted', to: next === null ? 'completed' : 'active', step: next, hold: null, runId: rt.runId, at });
     });
     this.drive(sliceId);
-  }
-
-  /** Adds a revert slice for a finished one, in its milestone; returns the new slice's id. */
-  private revert(sliceId: string): SliceId {
-    const slice = this.conn.prepare(SLICE).get(sliceId) as { milestoneId: string; title: string; state: string } | undefined;
-    if (!slice) throw new Error(`No slice ${sliceId}`);
-    if (slice.state !== 'completed' && slice.state !== 'released') throw new Error(`Slice ${sliceId} is ${slice.state}: only a finished slice can be reverted`);
-    const id = randomUUID();
-    if (!isId('slice', id)) throw new Error(`randomUUID gave a non-canonical id ${id}`);
-    const { n: position } = this.conn.prepare(NEXT_POSITION).get(slice.milestoneId) as { n: number };
-    new RoadmapStore(this.conn, this.now).addSlice({
-      id, milestoneId: slice.milestoneId, title: `Revert: ${slice.title}`, position, kind: 'revert',
-      specMarkdown: `Revert what slice ${sliceId} ("${slice.title}") changed, leaving everything merged since in place.`,
-    });
-    return id;
   }
 
   /** The runtime of a slice being built (started, and neither finished nor put back); throws for any other. */
