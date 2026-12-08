@@ -171,7 +171,7 @@ test('milestone_remove takes a milestone with its planned slices and decisions o
   })]);
 });
 
-test('only the exact approve answer runs, once: Cancel, a skip or other words run nothing, and settling again runs nothing', async () => {
+test('only the exact approve answer runs, once: Cancel, an unanswered card or other words run nothing, and settling again runs nothing', async () => {
   const p = project();
   seed(p.conn, p.dir);
   const titles: string[] = [];
@@ -180,7 +180,7 @@ test('only the exact approve answer runs, once: Cancel, a skip or other words ru
     titles.push(((await p.tools[tool]?.(args, LEAD)) as { card: string }).card);
   }
   const [slice, reset, release, remove] = titles as [string, string, string, string];
-  // The release card is skipped: the owner's message sends nothing for it.
+  // The release card stays open: the owner's message answers other cards and sends nothing for it.
   p.answer({ [slice]: 'Remove slice', [reset]: 'Cancel', [remove]: 'Remove agents please' });
 
   expect(await executeApproval(p.places, LEAD_CHAT)).toEqual({ note: 'The owner approved, and Relay ran:\n- slice_remove: removed', ran: [slice] });
@@ -190,7 +190,7 @@ test('only the exact approve answer runs, once: Cancel, a skip or other words ru
   expect(p.cards().map(({ title, state, answer }) => ({ title, state, answer }))).toEqual([
     { title: slice, state: 'answered', answer: 'Remove slice — removed' },
     { title: reset, state: 'answered', answer: 'Cancel' },
-    { title: release, state: 'skipped', answer: null },
+    { title: release, state: 'open', answer: null },
     { title: remove, state: 'answered', answer: 'Remove agents please' },
   ]);
 });

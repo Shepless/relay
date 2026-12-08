@@ -499,12 +499,35 @@ test('a multi-select question answered before the chat was opened shows its pick
   act(() => root.unmount());
 });
 
-test('an approval question offers only its own options, with no Other row', async () => {
+test('approval questions of one turn are one stepped card, even with tool calls between them, each offering only its own options with no Other row', async () => {
   const actions = fakeActions();
-  const root = render([owner(1, 'Ship it'), question(2, 'Release M6?', ['Approve', 'Cancel'], 'approval')], actions);
+  const tool = (id: number): ChatItem => ({ kind: 'tool_call', ...base(id), callId: `c${id}`, title: 'slice_remove', toolKind: null, state: 'completed' });
+  const approval = (id: number, title: string, approve: string) => question(id, title, [approve, 'Cancel'], 'approval');
+  const root = render([owner(1, 'Ship it'), tool(2), approval(3, 'Release M6?', 'Approve'), tool(4), approval(5, 'Remove Board?', 'Remove slice')], actions);
+  expect(document.querySelectorAll('[data-slot="card"]')).toHaveLength(1);
+  expect(document.body.textContent).toContain('1 of 2');
   expect(document.body.textContent).not.toContain('Other');
   await click(byText('Approve'));
+  expect(document.body.textContent).toContain('Remove Board?');
+  await click(byText('Remove slice'));
+  expect(actions.answer).toHaveBeenCalledWith({ 'Release M6?': 'Approve', 'Remove Board?': 'Remove slice' });
+  act(() => root.unmount());
+});
+
+test('when one approval of a stepped card is answered and another skipped, the skipped one stays actionable on its own and the answered one is not asked again', async () => {
+  const actions = fakeActions();
+  const approval = (id: number, title: string, approve: string) => question(id, title, [approve, 'Cancel'], 'approval');
+  const asked = [owner(1, 'Ship it'), approval(2, 'Release M6?', 'Approve'), approval(3, 'Remove Board?', 'Remove slice')];
+  const root = render(asked, actions);
+  await click(byText('Approve'));
+  await click(byText('Skip'));
   expect(actions.answer).toHaveBeenCalledWith({ 'Release M6?': 'Approve' });
+  // The engine answers the first and keeps the second open; the stream brings the first back settled.
+  const [prompt, first, second] = asked as [ChatItem, Extract<ChatItem, { kind: 'question' }>, ChatItem];
+  render([prompt, { ...first, state: 'answered', answer: 'Approve' }, second], actions, root);
+  expect(document.body.textContent).not.toContain('1 of 2');
+  await click(byText('Remove slice'));
+  expect(actions.answer).toHaveBeenLastCalledWith({ 'Remove Board?': 'Remove slice' });
   act(() => root.unmount());
 });
 

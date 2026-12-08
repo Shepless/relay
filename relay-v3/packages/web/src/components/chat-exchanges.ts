@@ -202,11 +202,23 @@ function append(entries: Building[], item: Exclude<ChatItem, Of<'user_message'> 
   }
 }
 
-/** Adds thinking, a tool call or edits to the work run it follows, and a question to the questions it follows. */
+/** Whether a question still waits for the owner. */
+const waiting = (item: QuestionItem): boolean => item.answer === null && item.state === 'open';
+
+/**
+ * Adds thinking, a tool call or edits to the work run it follows; a question joins its turn's card of questions that
+ * wait as it does (opened where the first came, as roadmap and artifact cards are), or the questions it follows when it
+ * has no turn. A turn's settled questions are kept apart from those still open, so the open card holds only what can be
+ * answered, and is a new card (by key) once one of it settles.
+ */
 function appendRun(entries: Building[], item: WorkItem | QuestionItem): void {
   const last = entries.at(-1);
   if (item.kind === 'question') {
-    if (last?.type === 'questions') last.items.push(item);
+    const card =
+      item.turnId === null
+        ? last
+        : entries.findLast((entry) => entry.type === 'questions' && entry.items[0]?.turnId === item.turnId && waiting(entry.items[0]) === waiting(item));
+    if (card?.type === 'questions') card.items.push(item);
     else entries.push({ type: 'questions', key: item.id, items: [item] });
   } else if (last?.type === 'work') {
     last.items.push(item);

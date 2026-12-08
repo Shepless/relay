@@ -548,25 +548,34 @@ test('a turn nets each entity\'s roadmap changes: created then removed is droppe
   });
 });
 
-test('an approval card runs once, on the owner\'s click, and Lead\'s next turn is told how it went; the session settles host calls and its drain refuses those waiting', async () => {
+test('an approval card runs once, on the owner\'s click, never skipping another open card, and Lead\'s next turn is told how it went; the session settles host calls and its drain refuses those waiting', async () => {
+  const OTHER = '00000000-0000-4000-8000-000000000002';
   let asked: unknown = null;
   const engine = await leadEngine(async ({ tools, token }) => {
-    asked ??= await tools.call(token, 'slice_remove', { sliceId: SLICE });
+    asked ??= [await tools.call(token, 'slice_remove', { sliceId: SLICE }), await tools.call(token, 'slice_remove', { sliceId: OTHER })];
   });
   new RoadmapStore(engine.conn, () => 1).addMilestone({ id: OLD, title: 'Views', position: 1 });
   new RoadmapStore(engine.conn, () => 1).addSlice({ id: SLICE, milestoneId: OLD, title: 'Board', position: 1 });
+  new RoadmapStore(engine.conn, () => 1).addSlice({ id: OTHER, milestoneId: OLD, title: 'Inbox', position: 2 });
   const slices = () => engine.conn.prepare('SELECT id FROM slices').all();
+  const cards = () => engine.conn.prepare(`SELECT json_extract(payload_json, '$.title') AS title, json_extract(payload_json, '$.state') AS state,
+    json_extract(payload_json, '$.approval.settledAt') AS settledAt FROM items WHERE kind = 'question' ORDER BY ordinal`).all() as { title: string; state: string; settledAt: number | null }[];
 
-  await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Drop the board' });
-  expect(asked).toMatchObject({ ok: true, value: { awaitingOwner: true } });
-  expect(slices()).toHaveLength(1);
-  const card = engine.conn.prepare("SELECT json_extract(payload_json, '$.title') AS title FROM items WHERE kind = 'question'").get() as { title: string };
+  await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Drop the board and the inbox' });
+  expect(asked).toMatchObject([{ ok: true, value: { awaitingOwner: true } }, { ok: true, value: { awaitingOwner: true } }]);
+  expect(slices()).toHaveLength(2);
+  const [card = '', other = ''] = cards().map(({ title }) => title);
 
-  await engine.send({ kind: 'answer', sessionId: engine.lead, answers: { [card.title]: 'Remove slice' } });
-  expect(slices()).toEqual([]);
+  await engine.send({ kind: 'answer', sessionId: engine.lead, answers: { [card]: 'Remove slice' } });
+  expect(slices()).toEqual([{ id: OTHER }]);
   expect(engine.prompts[1]).toBe('The owner approved, and Relay ran:\n- slice_remove: removed');
+  expect(cards()[1]).toEqual({ title: other, state: 'open', settledAt: null });
+  // A plain message, sent while that card is open, skips it for good: it runs nothing, then or later.
   await engine.send({ kind: 'message', sessionId: engine.lead, text: 'What next?' });
   expect(engine.prompts[2]).toBe('What next?');
+  expect(cards()[1]).toEqual({ title: other, state: 'skipped', settledAt: expect.any(Number) });
+  await engine.send({ kind: 'answer', sessionId: engine.lead, answers: { [other]: 'Remove slice' } });
+  expect(slices()).toEqual([{ id: OTHER }]);
 
   // A host-backed tool sends its call at once and waits for the server's reply, which the session hands to the bridge by callId.
   const reply = async (type: 'host.call' | 'preview.command', call: () => Promise<unknown>, answer: (callId: number) => unknown): Promise<unknown> => {

@@ -332,22 +332,23 @@ function answerTo(answers: Readonly<Record<string, unknown>>, title: string): st
   return parts.length === 0 ? null : parts.join('\n\n');
 }
 
-/** The owner's message in turn `turnId` (being taken) settles chat `sessionId`'s open questions: each is answered with what the owner's card sent
- * under its wording (and the files beside it), or skipped when the card sent nothing for it. Then `execute` runs what the chat's settled approval
- * cards approved (each at most once, a restart's left-overs too); answers its note of what ran, for Lead's prompt, and the titles of the cards that ran. */
+/** What settling leaves of a question of `kind` its card sent `answer` for: answered, skipped, or (null) open, as an approval card stays when another was answered. */
+const settled = (kind: unknown, answer: string | null, carded: boolean): string | null => (answer !== null ? 'answered' : kind === 'approval' && carded ? null : 'skipped');
+
+/** Settles chat `sessionId`'s open questions with what turn `turnId`'s owner message sent, as `settled` says; then `execute` runs approved cards, once each, saying what ran. */
 export async function settleQuestions(
   conn: SqlConnection, blobs: BlobStore, sessionId: string, turnId: number, now: () => number, execute?: (sessionId: string) => Promise<ApprovalsRun>,
 ): Promise<ApprovalsRun> {
   const payloads = new ItemPayloads(conn, blobs, now);
   const open = conn.prepare(OPEN_QUESTIONS).all(sessionId) as { id: number }[];
-  const answers: Record<string, unknown> = {};
   const messages = open.length === 0 ? [] : conn.prepare(TURN_MESSAGES).all(turnId) as { id: number }[];
-  for (const { id: itemId } of messages) Object.assign(answers, (JSON.parse(payloads.read(itemId) ?? '{}') as { answers?: Record<string, unknown> }).answers);
+  const answers: Record<string, unknown> = Object.assign({}, ...messages.map(({ id }) => (JSON.parse(payloads.read(id) ?? '{}') as { answers?: Record<string, unknown> }).answers));
+  const carded = Object.keys(answers).length > 0;
   for (const { id: itemId } of open) {
-    const question = JSON.parse(payloads.read(itemId) ?? '{}') as { title?: unknown; state?: unknown };
-    if ((question.state ?? 'open') !== 'open') continue;
+    const question = JSON.parse(payloads.read(itemId) ?? '{}') as { title?: unknown; state?: unknown; questionKind?: unknown };
     const answer = answerTo(answers, String(question.title));
-    payloads.write(itemId, JSON.stringify({ ...question, state: answer === null ? 'skipped' : 'answered', answer }));
+    const state = (question.state ?? 'open') === 'open' ? settled(question.questionKind, answer, carded) : null;
+    if (state !== null) payloads.write(itemId, JSON.stringify({ ...question, state, answer }));
   }
   return execute ? execute(sessionId) : { note: '', ran: [] };
 }
