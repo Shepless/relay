@@ -302,7 +302,7 @@ test('knowledge procedures list and read the project\'s packs and its pending pr
   writeFileSync(join(pack, 'notes.md'), 'A note.');
   new KnowledgeProposals(engine.conn, () => 7).propose({ id: 'p1', agent: 'Coder', sessionId: null, pack: 'engine', file: 'notes.md', summary: 'More', content: 'More.' });
 
-  expect(await rpc(engine, 'knowledge.list', {})).toEqual({ packs: [{ pack: 'engine', title: 'Engine', standing: 'missing', files: ['pack.md', 'notes.md'] }] });
+  expect(await rpc(engine, 'knowledge.list', {})).toEqual({ packs: [{ pack: 'engine', title: 'Engine', standing: 'unverified', files: ['pack.md', 'notes.md'] }] });
   expect(await rpc(engine, 'knowledge.read', { pack: 'engine' })).toEqual({ pack: 'engine', text: 'Engine notes.\n\nA note.', links: [] });
   expect(await rpc(engine, 'knowledge.read', { pack: 'engine', file: 'notes.md' })).toEqual({ pack: 'engine', text: 'A note.', links: [] });
   await expect(rpc(engine, 'knowledge.read', { pack: 'engine', file: 'missing.md' })).rejects.toThrow('has no file');

@@ -180,8 +180,8 @@ test('the 9 ops tools keep valid v3 topics, read and tidy real git, advise from 
   expect(existsSync(join(knowledgeDir, 'reference'))).toBe(false);
   const status = await call(tools, 'knowledge_status', { check: true, deep: true }) as { topics: unknown[]; invalid: unknown[] };
   expect(status.topics).toEqual([
-    { topic: 'storage-rules', title: 'Storage Rules', paths: ['*.sql', 'packages/storage/**'], roles: ['lead'], everyone: false, standing: 'missing', changed: [], files: ['pack.md', 'reference.md'] },
-    { topic: 'tables', title: 'Tables', paths: [], roles: ['lead'], everyone: false, standing: 'missing', changed: [], files: ['pack.md', 'tables.md'] },
+    { topic: 'storage-rules', title: 'Storage Rules', paths: ['*.sql', 'packages/storage/**'], roles: ['lead'], everyone: false, standing: 'unverified', changed: [], files: ['pack.md', 'reference.md'] },
+    { topic: 'tables', title: 'Tables', paths: [], roles: ['lead'], everyone: false, standing: 'unverified', changed: [], files: ['pack.md', 'tables.md'] },
   ]);
   await expect(call(tools, 'knowledge_status', { refresh: 'all' })).rejects.toThrow('No model is set for knowledge refresh');
 

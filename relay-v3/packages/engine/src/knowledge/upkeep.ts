@@ -6,12 +6,12 @@ import { gitTest, runGit } from '../git/git';
 import { pathMatches } from './match';
 import type { KnowledgePack } from './packs';
 
-type Standing = 'fresh' | 'stale' | 'missing';
+type Standing = 'fresh' | 'stale' | 'unverified' | 'orphaned';
 type RefreshInput = Extract<RpcInput<'knowledge.upkeep'>, { op: 'refresh' }>;
 
 /**
- * How each pack stands against `HEAD`: `missing` when it was never verified or its verified commit is no longer in the
- * repository (rebased, squashed or a shallow clone), `stale` when a file it covers changed since.
+ * How each pack stands against `HEAD`: `unverified` when it was never verified, `orphaned` when its verified commit is no
+ * longer in the repository (rebased, squashed or a shallow clone), `stale` when a file it covers changed since.
  */
 interface PackStanding {
   readonly pack: string;
@@ -43,8 +43,9 @@ export async function checkPacks(repoDir: string, packs: readonly KnowledgePack[
     }
   }
   return targets.map((target) => {
-    const since = target.verified === null ? undefined : changedSince.get(target.verified);
-    if (since === undefined) return { pack: target.name, standing: 'missing', changed: [] };
+    if (target.verified === null) return { pack: target.name, standing: 'unverified', changed: [] };
+    const since = changedSince.get(target.verified);
+    if (since === undefined) return { pack: target.name, standing: 'orphaned', changed: [] };
     const changed = since.filter((file) => target.paths.some((path) => pathMatches(path, file))).sort();
     return { pack: target.name, standing: changed.length > 0 ? 'stale' : 'fresh', changed };
   });

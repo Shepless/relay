@@ -72,9 +72,9 @@ test('check finds stale packs from git alone, and refresh runs only when asked, 
   expect(await checkPacks(repo, packs)).toEqual([
     { pack: 'engine', standing: 'stale', changed: ['src/engine/a.ts', 'src/engine/é.ts'] },
     { pack: 'folder', standing: 'stale', changed: ['src/engine/a.ts', 'src/engine/é.ts'] },
-    { pack: 'rebased', standing: 'missing', changed: [] },
+    { pack: 'rebased', standing: 'orphaned', changed: [] },
     { pack: 'storage', standing: 'fresh', changed: [] },
-    { pack: 'unverified', standing: 'missing', changed: [] },
+    { pack: 'unverified', standing: 'unverified', changed: [] },
   ]);
   await expect(checkPacks(repo, packs, 'nope')).rejects.toThrow('No knowledge pack named "nope"');
 

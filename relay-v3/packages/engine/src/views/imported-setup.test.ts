@@ -85,7 +85,7 @@ test('Lead\'s tools give the imported rules and packs, and a worker prompt is as
 
   const status = await call<{ topics: { topic: string; standing: string }[]; invalid: unknown[] }>('knowledge_status', {});
   expect(status.invalid).toEqual([]);
-  expect(status.topics.map(({ topic, standing }) => [topic, standing])).toEqual([['engine-notes', 'missing'], ['v3-architecture', 'fresh']]);
+  expect(status.topics.map(({ topic, standing }) => [topic, standing])).toEqual([['engine-notes', 'unverified'], ['v3-architecture', 'fresh']]);
   expect((await call<{ text: string }>('knowledge_get', { pack: 'v3-architecture' })).text).toContain('# Relay v3 architecture (locked)');
   const app = await call<{ content: string }>('house_rules', { scope: 'app' });
   const project = await call<{ content: string }>('house_rules', { scope: 'project' });
