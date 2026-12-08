@@ -11,8 +11,7 @@ const all = host([OPUS, SONNET, GPT, GEMINI]);
 function session(repairSlots: StepSlotConfig[], built: BuildThread | null, escalated = false, stepName = 'repair') {
   const routed = routeEscalation({ workflowSlug: 'feature', step: step(stepName, repairSlots), tried: [], thread: built, escalated }, all);
   if (routed.kind === 'dispatch') return routed.session;
-  // `EscalationRoute` still types its hold as the expand-phase union; the router only ever gives the unified shape.
-  return 'code' in routed.hold ? routed.hold.code : routed.hold.kind;
+  return routed.hold.code;
 }
 
 test('the first repair resumes the build thread only on its exact route, on a cache-keeping runner, under 65% context', () => {

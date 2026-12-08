@@ -1,7 +1,7 @@
 // What the pipeline needs after a crash, read and written in `project.db`: the slice's `pipeline_runtime` row, its
 // run (with the workflow snapshot it started on) and its step dispatches. Every write here runs inside the caller's
 // `BEGIN IMMEDIATE`, beside the lifecycle move it belongs to; nothing the runner needs lives only in memory.
-import { isId, type DispatchId, type HoldCode, type HoldKind, type LifecycleState, type ReviewVerdict, type SliceHold, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { isId, type DispatchId, type HoldCode, type LifecycleState, type ReviewVerdict, type SliceHold, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 
@@ -35,8 +35,6 @@ export interface SliceRuntime extends Counters {
   readonly currentStep: string | null;
   /** The slice's one active hold, or null while nothing holds it. */
   readonly hold: SliceHold | null;
-  /** Expand phase only: the legacy mirror unmigrated callers still read (removed in M40/01m). */
-  readonly holdKind: HoldKind | null;
   readonly runId: string;
   readonly workflow: Workflow;
 }
@@ -80,7 +78,7 @@ export interface DispatchDeadlines {
 }
 
 const SELECT_RUNTIME = `SELECT s.id AS sliceId, s.milestone_id AS milestoneId, s.state, s.current_step AS currentStep,
-    s.hold_code AS holdCode, s.hold_message AS holdMessage, s.hold_since AS holdSince, s.hold_kind AS holdKind,
+    s.hold_code AS holdCode, s.hold_message AS holdMessage, s.hold_since AS holdSince,
     p.run_id AS runId, p.retry_count AS retryCount, p.failure_count AS failureCount,
     p.last_retry_at AS lastRetryAt, p.next_retry_at AS nextRetryAt, p.tried_routes_json AS triedRoutes,
     p.replan_dispatch_id AS replanDispatchId, p.merge_queue_seq AS mergeQueueSeq, r.pipeline_json AS workflow

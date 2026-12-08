@@ -1,19 +1,14 @@
 // What happens after a step fails: the workflow's `onFailure` policy as one pure decision, so every runner path and
 // every test reads the same rule.
 import type { DispatchId, ReviewVerdict, Workflow, WorkflowStep } from '@relay-v3/contract';
-import { holdOf, type HoldDetail, type HoldReason, type UnifiedHold } from './fsm';
+import { holdOf, type HoldDetail, type UnifiedHold } from './fsm';
 
 /** What the runner does next about a failed step. */
 export type FailureAction =
   | { readonly kind: 'retry' }
   | { readonly kind: 'repair'; readonly step: WorkflowStep }
   | { readonly kind: 'replan' }
-  | {
-      readonly kind: 'owner';
-      readonly hold: UnifiedHold;
-      /** Expand phase only: the legacy reason the runner still writes until it moves to `hold`. */
-      readonly reason: HoldReason;
-    };
+  | { readonly kind: 'owner'; readonly hold: UnifiedHold };
 
 /**
  * Why a step failed, when its adapter knows: tests that ran and failed, a check that never ran or ran out of time (an
@@ -57,7 +52,7 @@ export function onFailure(failure: Failure): FailureAction {
   const { workflow, step, verdict } = failure;
   if (verdict === 'needs_decision') {
     const detail = { code: 'needs_decision' as const, dispatchId: failure.dispatchId, summary: failure.error, findings: [...failure.findings] };
-    return { kind: 'owner', hold: holdOf(detail), reason: detail };
+    return owner(detail);
   }
   const fault = faultHold(failure);
   if (fault) return fault;
@@ -72,18 +67,18 @@ export function onFailure(failure: Failure): FailureAction {
 /** A check that never ran or timed out, or a merge that conflicted: no retry or repair can fix it, so the owner decides. */
 function faultHold(failure: Failure): FailureAction | null {
   const { failureKind, step, error } = failure;
-  if (failureKind === 'did_not_run' || failureKind === 'timed_out') return owner(failure, { code: 'check_did_not_run', stepName: step.step_name, lastError: error });
-  return failureKind === 'merge_conflict' ? owner(failure, { code: 'merge_failed', files: [], lastError: error }) : null;
+  if (failureKind === 'did_not_run' || failureKind === 'timed_out') return owner({ code: 'check_did_not_run', stepName: step.step_name, lastError: error });
+  return failureKind === 'merge_conflict' ? owner({ code: 'merge_failed', files: [], lastError: error }) : null;
 }
 
 /** Recovery is spent: a merge step's failure is a failed merge, any other step's an exhausted escalation. */
 function exhausted(failure: Failure): FailureAction {
   const { step, attempt, error } = failure;
   const reason = { code: 'escalation_exhausted' as const, stepName: step.step_name, attempts: attempt, lastError: error };
-  return owner(failure, step.step_type === 'merge' ? { code: 'merge_failed', files: [], lastError: error } : reason);
+  return owner(step.step_type === 'merge' ? { code: 'merge_failed', files: [], lastError: error } : reason);
 }
 
-/** Holds for the owner on `detail`; the legacy reason is the escalation the step reached. */
-function owner({ step, attempt, error }: Failure, detail: HoldDetail): FailureAction {
-  return { kind: 'owner', hold: holdOf(detail), reason: { code: 'escalation_exhausted', stepName: step.step_name, attempts: attempt, lastError: error } };
+/** Holds for the owner on `detail`. */
+function owner(detail: HoldDetail): FailureAction {
+  return { kind: 'owner', hold: holdOf(detail) };
 }

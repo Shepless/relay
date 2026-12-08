@@ -336,8 +336,11 @@ describe('onFailure policies', () => {
     const review = contexts[2];
     expect(review?.decisions).toEqual([{ n: 1, sentence: 'Six states only', reason: 'Spec' }]);
     expect(sliceRow(conn, 's1')).toMatchObject({
-      hold: { code: 'needs_decision' }, step: 'review',
-      holdReason: { code: 'needs_decision', dispatchId: review?.dispatchId, summary: 'Reviewer: needs_decision', findings: ['One finding'] },
+      step: 'review',
+      hold: {
+        code: 'needs_decision', reason: 'Reviewer: needs_decision', since: clock.now(),
+        detail: { code: 'needs_decision', dispatchId: review?.dispatchId, summary: 'Reviewer: needs_decision', findings: ['One finding'] },
+      },
     });
   });
 
@@ -355,8 +358,10 @@ describe('onFailure policies', () => {
 
     expect(calls).toEqual(['build']);
     expect(sliceRow(conn, 's1')).toMatchObject({
-      hold: { code: 'escalation_exhausted', reason: 'The build step failed after 1 attempts' },
-      holdReason: { code: 'escalation_exhausted', stepName: 'build', lastError: 'Budget cap 1 reached: spent 1.5' },
+      hold: {
+        code: 'escalation_exhausted', reason: 'The build step failed after 1 attempts', since: clock.now(),
+        detail: { code: 'escalation_exhausted', stepName: 'build', lastError: 'Budget cap 1 reached: spent 1.5' },
+      },
     });
   });
 });
@@ -384,7 +389,7 @@ describe('invariants', () => {
               dispatchId: '00000000-0000-4000-8000-000000000000' as never, attempt: 1, error: 'e', findings: [],
             });
             const where = `${policy}/${type}/${String(verdict)}/${used}`;
-            if (verdict === 'needs_decision') expect(action, where).toMatchObject({ kind: 'owner', reason: { code: 'needs_decision' } });
+            if (verdict === 'needs_decision') expect(action, where).toMatchObject({ kind: 'owner', hold: { code: 'needs_decision' } });
             if (action.kind === 'owner') {
               const code = verdict === 'needs_decision' ? 'needs_decision' : type === 'merge' ? 'merge_failed' : 'escalation_exhausted';
               expect(action.hold, where).toMatchObject({ code, reason: expect.stringMatching(/\S/), detail: { code } });

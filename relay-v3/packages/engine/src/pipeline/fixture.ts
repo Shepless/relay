@@ -1,8 +1,8 @@
 // Test-only: never imported by a program.
-import { DEFAULT_WORKFLOW_TEMPLATES, type HoldCode, type HoldKind, type ReviewVerdict, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, type HoldCode, type ReviewVerdict, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
 import type { DatabaseSync } from 'node:sqlite';
-import type { HoldReason } from './fsm';
+import type { HoldDetail } from './fsm';
 import { WorkflowRunner, type Advance, type StepAdapters, type StepContext, type StepResult } from '../index';
 import type { StepAdapter } from './runner';
 
@@ -87,16 +87,17 @@ export async function drive(runner: WorkflowRunner, clock: ReturnType<typeof tes
   }
 }
 
-/** The slice's lifecycle row: its unified hold, and the legacy mirror with its reason parsed. */
+/** The slice's lifecycle row, with its hold's detail parsed. */
 export function sliceRow(conn: SqlConnection, id: string): {
-  state: string; step: string | null; hold: { code: HoldCode; reason: string } | null; holdKind: HoldKind | null; holdReason: HoldReason | null;
+  state: string; step: string | null; hold: { code: HoldCode; reason: string; since: number; detail: HoldDetail | null } | null;
 } {
-  const row = conn.prepare(`SELECT state, current_step AS step, hold_code AS code, hold_message AS message, hold_kind AS holdKind,
-      hold_reason AS reason FROM slices WHERE id = ?`)
-    .get(id) as { state: string; step: string | null; code: HoldCode | null; message: string | null; holdKind: HoldKind | null; reason: string | null };
+  const row = conn.prepare(`SELECT state, current_step AS step, hold_code AS code, hold_message AS message, hold_since AS since,
+      hold_detail_json AS detail FROM slices WHERE id = ?`)
+    .get(id) as { state: string; step: string | null; code: HoldCode | null; message: string | null; since: number | null; detail: string | null };
+  const detail = row.detail === null ? null : JSON.parse(row.detail) as HoldDetail;
   return {
-    state: row.state, step: row.step, hold: row.code === null ? null : { code: row.code, reason: row.message ?? '' },
-    holdKind: row.holdKind, holdReason: row.reason === null ? null : JSON.parse(row.reason) as HoldReason,
+    state: row.state, step: row.step,
+    hold: row.code === null ? null : { code: row.code, reason: row.message ?? '', since: row.since ?? 0, detail },
   };
 }
 
