@@ -294,7 +294,12 @@ export class ReleaseJobs {
   private async build(job: Job, paths: { dockerfile: string; context: string }): Promise<{ skipped: boolean }> {
     const { request } = job;
     const base = baseOf(request);
-    if (this.matches(await this.labelsOf(`${base}:${request.version}`), request)) return { skipped: true };
+    if (this.matches(await this.labelsOf(`${base}:${request.version}`), request)) {
+      // A later release may have moved :latest since; re-point it at this version (cheap, idempotent).
+      const tagged = await this.deps.run('docker', ['tag', `${base}:${request.version}`, `${base}:latest`], QUERY_MS);
+      if (tagged.code !== 0) throw new Error(`docker tag failed (${tagged.code})`);
+      return { skipped: true };
+    }
     await this.step(job, [
       'build', '-f', paths.dockerfile,
       '--build-arg', `RELAY_VERSION=${request.version}`,

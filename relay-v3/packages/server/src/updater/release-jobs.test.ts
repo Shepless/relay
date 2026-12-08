@@ -142,10 +142,12 @@ describe('build', () => {
 
   test('an image already labelled with this key and commit is not rebuilt (as after a sidecar restart)', async () => {
     const labels = { 'localhost:5000/relay/app:1.4.0': { 'relay.release.key': 'release-1.4.0', 'relay.release.commit': 'abc1234def' } };
-    const { releases, spawn } = jobs(checkout(), docker({ labels }).run);
+    const scripted = docker({ labels });
+    const { releases, spawn } = jobs(checkout(), scripted.run);
     const { job } = releases.start('p-a', REQUEST);
     await settle();
     expect(spawn.processes).toEqual([]);
+    expect(scripted.calls).toContain('docker tag localhost:5000/relay/app:1.4.0 localhost:5000/relay/app:latest'); // :latest re-pointed at this version
     expect(releases.get('p-a', job.id)).toMatchObject({ state: 'succeeded', skipped: true });
 
     // the same tag built from another commit is rebuilt
