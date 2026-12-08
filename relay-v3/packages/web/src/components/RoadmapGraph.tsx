@@ -26,7 +26,7 @@ const PHONE = '(max-width: 639px)';
 const MET = new Set<PlanSlice['state']>(['completed', 'released']);
 
 /** What a slice held for the owner asks of them, by its hold code; any other code asks for a look. */
-const OWNER_CUE: Readonly<Record<string, string>> = {
+export const OWNER_CUE: Readonly<Record<string, string>> = {
   needs_decision: 'Decide',
   no_available_model: 'Pick a model',
   no_cross_family_reviewer: 'Add a reviewer',
@@ -53,7 +53,7 @@ const DOT: Readonly<Record<PlanSlice['state'], string>> = {
 type Standing = Pick<PlanSlice, 'state' | 'holdKind'>;
 /** At its gate for the owner: the runner enters a gate with no hold, and an owner hold there is the same wait. */
 export const atGate = ({ state, holdKind }: Standing): boolean => state === 'awaiting_gate' && (holdKind === null || holdKind === 'owner');
-const waitsOnOwner = (slice: Standing): boolean => slice.holdKind === 'owner' || atGate(slice);
+export const waitsOnOwner = (slice: Standing): boolean => slice.holdKind === 'owner' || atGate(slice);
 
 /** The one cue a node carries: what the owner must do, else the step it is on, else where it stands. */
 function cueOf(slice: PlanSlice): string {

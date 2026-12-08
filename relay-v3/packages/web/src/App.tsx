@@ -11,6 +11,7 @@ import { TooltipProvider } from './ui/tooltip';
 
 // Each screen is its own chunk, fetched the first time it is shown: the shell paints without any screen's code.
 const LeadChat = lazy(() => import('./screens/LeadChat').then((module) => ({ default: module.LeadChat })));
+const Work = lazy(() => import('./screens/Work').then((module) => ({ default: module.Work })));
 const Preview = lazy(() => import('./screens/Preview').then((module) => ({ default: module.Preview })));
 const Subscriptions = lazy(() => import('./screens/Subscriptions').then((module) => ({ default: module.Subscriptions })));
 const Agents = lazy(() => import('./screens/Agents').then((module) => ({ default: module.Agents })));
@@ -62,6 +63,7 @@ function LeadUnread({ projectId, onChange }: { readonly projectId: string; reado
 
 function Page({ route, projectId, themePreference, onProjectRemoved }: { readonly route: RouteId; readonly projectId: string | null; readonly themePreference: ThemePreference; readonly onProjectRemoved: () => void }) {
   if (route === 'lead' || (route === 'home' && projectId !== null)) return <LeadChat projectId={projectId} />;
+  if (route === 'work') return <Work projectId={projectId} />;
   if (route === 'preview') return <Preview projectId={projectId} />;
   if (route === 'subscriptions') return <Subscriptions />;
   if (route === 'workflows') return <Workflows />;
