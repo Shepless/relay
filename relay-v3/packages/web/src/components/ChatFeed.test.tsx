@@ -531,6 +531,41 @@ test('when one approval of a stepped card is answered and another skipped, the s
   act(() => root.unmount());
 });
 
+test('owner-input panels (an ask_user wizard, an approval and a decision) stay open and actionable after a plain owner message, and answered while Lead still replies settle on the card with no bubble repeating them', async () => {
+  const actions = fakeActions();
+  const inTurn = (item: ChatItem, turnId: number): ChatItem => ({ ...item, turnId });
+  const wizard = [inTurn(question(2, 'Which view?', ['Needs', 'Board']), 1), inTurn(question(3, 'Anything else?', []), 1)];
+  const approval = inTurn(question(5, 'Remove slice "Board"?', ['Remove slice', 'Cancel'], 'approval'), 2);
+  const decision = inTurn(answer(6, card({ type: 'decision', id: 'send-key', question: 'Which key sends?', options: ['Enter', 'Ctrl + Enter'] })), 2);
+  const asked = [owner(1, 'Tidy the views'), ...wizard, inTurn(owner(4, 'Before that, what is left?'), 2), approval, decision];
+  // The owner then writes a plain message and Lead is still replying to it: the engine leaves every panel open.
+  const replying = [...asked, inTurn(owner(7, 'Keep going'), 3), inTurn(answer(8, 'Working on it', true), 3)];
+  const root = render(replying, actions, undefined, { running: true });
+  const owned = (text: string) => document.body.textContent?.split(text).length ?? 0;
+  expect(Array.from(document.querySelectorAll('[data-slot="card"]')).filter((each) => each.textContent?.includes('Needs your answer'))).toHaveLength(3);
+  expect(document.body.textContent).not.toContain('Answered');
+
+  // Each panel still acts, sending only its own structured answer, and shows the outcome on itself at once.
+  await click(byText('Remove slice'));
+  expect(actions.answer).toHaveBeenLastCalledWith({ 'Remove slice "Board"?': 'Remove slice' });
+  await click(byText('Needs'));
+  await click(byText('Skip'));
+  expect(actions.answer).toHaveBeenLastCalledWith({ 'Which view?': 'Needs' });
+  await click(byText('Ctrl + Enter'));
+  expect(actions.answer).toHaveBeenLastCalledWith({ 'send-key': 'Ctrl + Enter' });
+  expect(actions.answer).toHaveBeenCalledTimes(3);
+  expect(document.body.textContent).toContain('You chose Remove slice.');
+  expect(document.body.textContent).toContain('You chose Ctrl + Enter.');
+
+  // The stream brings the cards back settled, and no owner message repeating an answer: the engine keeps those off the transcript.
+  const before = owned('Keep going');
+  render(replying.map((item) => (item.kind === 'question' && item.id !== 3 ? { ...item, state: 'answered', answer: item.id === 5 ? 'Remove slice' : 'Needs' } : item.id === 3 ? { ...item, state: 'skipped' } : item)), actions, root, { running: true });
+  expect(owned('Keep going')).toBe(before);
+  expect(document.body.textContent).not.toMatch(/Answer: (Needs|Remove slice|Ctrl \+ Enter)/);
+  expect(Array.from(document.querySelectorAll('[data-slot="card"]')).some((each) => each.textContent?.includes('Needs your answer'))).toBe(false);
+  act(() => root.unmount());
+});
+
 test("a new answer redraws only the exchange holding Lead's newest answer and the one that held it: older exchanges stay memoised", () => {
   const actions = fakeActions();
   const turns = new Map<number, TurnMeta>();

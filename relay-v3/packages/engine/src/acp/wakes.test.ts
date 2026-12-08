@@ -307,14 +307,16 @@ test('a queued system wake never folds with an owner turn, stays out of the owne
   const { turnId: systemTurnId } = engine.conn.transaction(() => queue.append(lead, stored, false, 'system'));
   await rpc(engine, 'chat.send', { kind: 'answer', sessionId: lead, answers: { 'Ship now?': 'Yes' } });
 
-  // Owner queue hides the system wake turn and refuses edit/remove/steerNow on it.
+  // Owner queue hides the system wake turn and the card's answer, and refuses edit/remove/steerNow on either; the answer settles on its card at once.
   const listed = await rpc(engine, 'chat.queue', { op: 'list', sessionId: lead });
-  expect(listed.queued).toHaveLength(1);
-  expect(listed.queued[0]?.text).toContain('Ship now?');
-  const ownerTurnId = listed.queued[0]!.turnId;
-  expect(() => queue.edit(lead, systemTurnId, { text: 'edited' })).toThrow('already been sent');
-  expect(() => queue.remove(lead, systemTurnId)).toThrow('already been sent');
-  expect(() => queue.steerNow(lead, systemTurnId)).toThrow('already been sent');
+  expect(listed.queued).toEqual([]);
+  const ownerTurnId = (engine.conn.prepare("SELECT id FROM turns WHERE session_id = ? AND source = 'answer'").get(lead) as { id: number }).id;
+  for (const turnId of [systemTurnId, ownerTurnId]) {
+    expect(() => queue.edit(lead, turnId, { text: 'edited' })).toThrow('already been sent');
+    expect(() => queue.remove(lead, turnId)).toThrow('already been sent');
+    expect(() => queue.steerNow(lead, turnId)).toThrow('already been sent');
+  }
+  expect(engine.conn.prepare("SELECT json_extract(payload_json, '$.state') AS state FROM items WHERE item_key = 'question:ship'").get()).toEqual({ state: 'answered' });
 
   // Releasing runs the system wake and owner answer as two separate turns; the owner turn still settles the question and can be retried.
   live.state.held = false;
@@ -375,7 +377,8 @@ test('an owner steer never folds into a starting or streaming system wake turn, 
   expect(live.prompts[0]).toContain('Stop and do X instead');
   expect(live.prompts[0]).not.toContain('First wake.');
   expect(live.calls).not.toContain('_session/steering');
-  expect(engine.conn.prepare("SELECT json_extract(payload_json, '$.state') AS state FROM items WHERE item_key = 'question:confirm'").get()).toEqual({ state: 'skipped' });
+  // The owner's steer is no answer to the card: it stays open for them.
+  expect(engine.conn.prepare("SELECT json_extract(payload_json, '$.state') AS state FROM items WHERE item_key = 'question:confirm'").get()).toEqual({ state: 'open' });
   expect(engine.conn.prepare('SELECT state FROM sessions WHERE id = ?').get(lead)).toEqual({ state: 'idle' });
 
   // Streaming on a steerable runner (`turn.prompted === true`): steering still cancels the wake instead of calling `_session/steering`.

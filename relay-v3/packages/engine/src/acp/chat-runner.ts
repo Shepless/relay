@@ -32,7 +32,7 @@ interface ChatRunnerOptions {
   readonly defaultRoute?: () => StepSlotConfig | null;
   /** The host's agents (`snapshot.agents`, null until sent): when given, a fresh Lead thread is first told Lead's role and instructions. */
   readonly agents?: () => Snapshots['agents'];
-  /** Runs what chat `sessionId`'s settled approval cards approved, at most once each; answers a note of what ran for the next prompt, and which cards ran. */
+  /** Runs what chat `sessionId`'s settled approval cards titled in `only` approved, at most once each; answers a note of what ran for the next prompt, and which cards ran. */
   readonly executeApproval?: Parameters<typeof settleQuestions>[5];
   /** With `agents`: a fresh Lead thread's first prompt is made with the rules and Lead's packs around Lead's role. */
   readonly assemble?: PromptAssembler;
@@ -235,7 +235,7 @@ export class ChatRunner {
       await this.withChatLease(sessionId, async () => {
         if (this.closed || this.retiring.has(sessionId) || !conn.prepare(STILL_RUNNING).get(turnId)) return;
         const acp = await this.sessionFor(sessionId, chat, route);
-        // The owner's message answers what was asked; what their click approved runs now (a steer meanwhile is folded in), and Lead is told how it went first, in place of the clicks that ran it. Relay's own turn (a wake) answers nothing: what they were asked stays open.
+        // Only an owner-input card's answers settle what was asked (a plain message or steer never does); what this turn's own answers approved runs now, and Lead is told how it went first, in place of the clicks that ran it. Relay's own turn (a wake) answers nothing: what they were asked stays open.
         const { note, ran } = conn.prepare(SYSTEM_TURN).get(turnId) ? { note: '', ran: [] } : await settleQuestions(conn, this.options.blobs, sessionId, turnId, this.now, this.options.executeApproval);
         if (!(await this.stillRunning(sessionId, turnId, acp))) return;
         // From here a steer is given to the runner, not folded into the prompt, which is read now with every steer folded so far.

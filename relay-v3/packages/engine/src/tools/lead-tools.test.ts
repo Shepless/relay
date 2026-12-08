@@ -548,7 +548,7 @@ test('a turn nets each entity\'s roadmap changes: created then removed is droppe
   });
 });
 
-test('an approval card runs once, on the owner\'s click, never skipping another open card, and Lead\'s next turn is told how it went; the session settles host calls and its drain refuses those waiting', async () => {
+test('an approval card runs once, on the owner\'s click, never settled by another card or a plain message, and Lead\'s next turn is told how it went; the session settles host calls and its drain refuses those waiting', async () => {
   const OTHER = '00000000-0000-4000-8000-000000000002';
   let asked: unknown = null;
   const engine = await leadEngine(async ({ tools, token }) => {
@@ -570,12 +570,15 @@ test('an approval card runs once, on the owner\'s click, never skipping another 
   expect(slices()).toEqual([{ id: OTHER }]);
   expect(engine.prompts[1]).toBe('The owner approved, and Relay ran:\n- slice_remove: removed');
   expect(cards()[1]).toEqual({ title: other, state: 'open', settledAt: null });
-  // A plain message, sent while that card is open, skips it for good: it runs nothing, then or later.
+  // A plain message, sent while that card is open, neither answers nor approves it: it stays open, runs nothing, and the owner's click still runs it.
   await engine.send({ kind: 'message', sessionId: engine.lead, text: 'What next?' });
   expect(engine.prompts[2]).toBe('What next?');
-  expect(cards()[1]).toEqual({ title: other, state: 'skipped', settledAt: expect.any(Number) });
-  await engine.send({ kind: 'answer', sessionId: engine.lead, answers: { [other]: 'Remove slice' } });
+  expect(cards()[1]).toEqual({ title: other, state: 'open', settledAt: null });
   expect(slices()).toEqual([{ id: OTHER }]);
+  await engine.send({ kind: 'answer', sessionId: engine.lead, answers: { [other]: 'Remove slice' } });
+  expect(slices()).toEqual([]);
+  expect(cards()[1]).toEqual({ title: other, state: 'answered', settledAt: expect.any(Number) });
+  expect(engine.prompts[3]).toBe('The owner approved, and Relay ran:\n- slice_remove: removed');
 
   // A host-backed tool sends its call at once and waits for the server's reply, which the session hands to the bridge by callId.
   const reply = async (type: 'host.call' | 'preview.command', call: () => Promise<unknown>, answer: (callId: number) => unknown): Promise<unknown> => {
@@ -625,6 +628,95 @@ test('a steer while an approved card runs is folded into the turn it approved, w
   expect(engine.prompts).toHaveLength(2);
   expect(engine.prompts[1]).toMatch(/^The owner approved, and Relay ran:\n- project_remove: removed\n\n[\s\S]*Also tidy up/);
   expect(engine.conn.prepare('SELECT state FROM turns WHERE session_id = ? ORDER BY ordinal').all(engine.lead)).toEqual([{ state: 'done' }, { state: 'done' }]);
+});
+
+test('owner-input cards (approval, ask_user wizard, decision) are never settled by a plain or dequeued message, and answered mid-turn settle on the card, stay out of the Queued bar and the transcript, and reach Lead once its turn ends', async () => {
+  const OTHER = '00000000-0000-4000-8000-000000000002';
+  let prompted = 0;
+  let release = (): void => undefined;
+  const engine = await leadEngine(async ({ tools, token }) => {
+    prompted += 1;
+    // An ask_user wizard is one card, the approvals of the next turn another.
+    if (prompted === 1) await tools.call(token, 'ask_user', { questions: [{ question: 'Which view?', options: ['Needs', 'Board'] }, { question: 'Anything else?' }] });
+    if (prompted === 2) {
+      await tools.call(token, 'slice_remove', { sliceId: SLICE });
+      await tools.call(token, 'failure_settle', { action: 'switch', milestoneId: OLD });
+    }
+    // The third turn is held: what the owner does meanwhile is done while Lead is still replying.
+    if (prompted === 3) await new Promise<void>((resolve) => (release = resolve));
+  });
+  const roadmap = new RoadmapStore(engine.conn, () => 1);
+  roadmap.addMilestone({ id: OLD, title: 'Views', position: 1 });
+  roadmap.addSlice({ id: SLICE, milestoneId: OLD, title: 'Board', position: 1 });
+  roadmap.addSlice({ id: OTHER, milestoneId: OLD, title: 'Inbox', position: 2 });
+  const { conn, lead } = engine;
+  const cards = () => (conn.prepare(`SELECT json_extract(payload_json, '$.title') AS title, json_extract(payload_json, '$.state') AS state,
+    json_extract(payload_json, '$.answer') AS answer, json_extract(payload_json, '$.approval.settledAt') AS settledAt FROM items WHERE kind = 'question' ORDER BY ordinal`)
+    .all() as { title: string; state: string; answer: string | null; settledAt: number | null }[]);
+  const slices = () => conn.prepare('SELECT id FROM slices ORDER BY id').all();
+  const queued = async () => (await rpc(engine, 'chat.queue', { op: 'list', sessionId: lead })).queued.map((message) => message.text);
+  const bubbles = async () => ((await rpc(engine, 'chat.transcript', { sessionId: lead })).items ?? [])
+    .flatMap((item) => (item.kind === 'user_message' ? [item.text] : []));
+
+  await engine.send({ kind: 'message', sessionId: lead, text: 'Tidy the views' });
+  // A plain message, and one queued then taken back, while cards are open: none settles, nothing approved runs (chat-send-does-not-settle-input-panels).
+  await engine.send({ kind: 'message', sessionId: lead, text: 'Before that, what is left?' });
+  const [, , removeCard = '', retryCard = ''] = cards().map(({ title }) => title);
+  expect(cards().map(({ state, settledAt }) => ({ state, settledAt }))).toEqual(Array(4).fill({ state: 'open', settledAt: null }));
+  expect(slices()).toHaveLength(2);
+  expect(engine.pipeline).toEqual([]);
+
+  const holding = rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Keep going' }).then(() => engine.idle());
+  await vi.waitFor(() => expect(prompted).toBe(3));
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Never mind this' });
+  const [dequeued] = (await rpc(engine, 'chat.queue', { op: 'list', sessionId: lead })).queued;
+  await rpc(engine, 'chat.queue', { op: 'remove', sessionId: lead, turnId: dequeued?.turnId ?? 0 });
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'And then this' });
+  expect(cards().map(({ state }) => state)).toEqual(['open', 'open', 'open', 'open']);
+
+  // Answered while Lead's turn still runs: each card settles on itself at once, and nothing of them is queued as prose or shown as a bubble.
+  await rpc(engine, 'chat.send', { kind: 'answer', sessionId: lead, answers: { [removeCard]: 'Remove slice' } });
+  await rpc(engine, 'chat.send', { kind: 'answer', sessionId: lead, answers: { [retryCard]: 'Cancel' } });
+  // The wizard's second step was skipped: only its first is sent, and the step stepped past settles with it.
+  await rpc(engine, 'chat.send', { kind: 'answer', sessionId: lead, answers: { 'Which view?': 'Needs' } });
+  await rpc(engine, 'chat.send', { kind: 'answer', sessionId: lead, answers: { 'decision-7': 'Ship the board first' } });
+  expect(cards()).toEqual([
+    { title: 'Which view?', state: 'answered', answer: 'Needs', settledAt: null },
+    { title: 'Anything else?', state: 'skipped', answer: null, settledAt: null },
+    { title: removeCard, state: 'answered', answer: 'Remove slice', settledAt: null },
+    { title: retryCard, state: 'answered', answer: 'Cancel', settledAt: null },
+  ]);
+  expect(await queued()).toEqual(['And then this']); // mid-turn-panel-answer-not-queued-prose
+  for (const turnId of (conn.prepare("SELECT id FROM turns WHERE source = 'answer'").all() as { id: number }[]).map(({ id }) => id)) {
+    await expect(rpc(engine, 'chat.queue', { op: 'edit', sessionId: lead, turnId, text: 'x', attachments: [] })).rejects.toThrow('already been sent');
+    await expect(rpc(engine, 'chat.queue', { op: 'steerNow', sessionId: lead, turnId })).rejects.toThrow('already been sent');
+    await expect(rpc(engine, 'chat.queue', { op: 'remove', sessionId: lead, turnId })).rejects.toThrow('already been sent');
+  }
+  expect(slices()).toHaveLength(2);
+
+  // Once the turn ends: the plain message runs nothing approved; the answers then go to Lead together, the approved card run once (input-panels-remain-actionable).
+  release();
+  await holding;
+  await engine.idle();
+  expect(engine.prompts.slice(3)).toHaveLength(2);
+  expect(engine.prompts[3]).toBe('And then this');
+  const answered = engine.prompts[4] ?? '';
+  expect(answered).toMatch(/^The owner approved, and Relay ran:\n- slice_remove: removed\n\n/);
+  expect(answered).toContain(`${retryCard}\nAnswer: Cancel`);
+  expect(answered).toContain('Which view?\nAnswer: Needs');
+  expect(answered).not.toContain('Anything else?');
+  expect(answered).toContain('decision-7\nAnswer: Ship the board first');
+  expect(answered).not.toContain(`${removeCard}\nAnswer`);
+  expect(slices()).toEqual([{ id: OTHER }]);
+  expect(engine.pipeline).toEqual([]); // the cancelled retry ran nothing
+  expect(cards().map(({ state, answer }) => ({ state, answer }))).toEqual([
+    { state: 'answered', answer: 'Needs' },
+    { state: 'skipped', answer: null },
+    { state: 'answered', answer: 'Remove slice — removed' },
+    { state: 'answered', answer: 'Cancel' },
+  ]);
+  expect(await bubbles()).toEqual(['Tidy the views', 'Before that, what is left?', 'Keep going', 'And then this']);
+  expect(await queued()).toEqual([]);
 });
 
 /** A value of a type other than `schema`'s, to see the check name the field and what it got. */

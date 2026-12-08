@@ -4,13 +4,13 @@
 // and the chat runner takes them, folds a steer into the turn in flight or ends a turn it interrupted. Each write is one
 // `BEGIN IMMEDIATE` transaction announcing what it changed and the chat itself, so the `chat` stream sends the queue.
 import type { RpcOutput } from '@relay-v3/contract';
-import { upsertItemSearch, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { ItemPayloads, upsertItemSearch, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { messageOf, payloadOf, type ReadBlob } from './chat-items';
 
-type Blobs = Pick<BlobStore, 'put' | 'read'>;
+type Blobs = BlobStore;
 type QueuedMessage = RpcOutput<'chat.queue'>['queued'][number];
 
 /** A message ready to queue: its payload, and the blob holding it when it is too large to keep inline. */
@@ -44,9 +44,14 @@ const ROW = `SELECT t.id AS turnId, i.id AS itemId, t.source, t.source = 'steer'
   FROM turns AS t LEFT JOIN items AS i ON i.turn_id = t.id AND i.kind = 'user_message' LEFT JOIN item_blobs AS b ON b.item_id = i.id`;
 /** A chat's queue in the order it is taken: steers first, then the rest, each oldest first. */
 const QUEUE = `${ROW} WHERE t.session_id = ? AND t.state = 'queued' ORDER BY t.source = 'steer' DESC, t.ordinal`;
-/** The owner's editable queue: excludes Relay's own system wake turns. */
-const OWNER_QUEUE = `${ROW} WHERE t.session_id = ? AND t.state = 'queued' AND t.source <> 'system' ORDER BY t.source = 'steer' DESC, t.ordinal`;
-const QUEUED_ONE = `${ROW} WHERE t.id = ? AND t.session_id = ? AND t.state = 'queued' AND t.source <> 'system'`;
+/**
+ * What the owner may edit in a queue: never Relay's own wake turns, nor an owner-input card's answer (`answer`), which settles on its card and
+ * is delivered to Lead as it stands, never as prose to edit, steer or remove.
+ */
+const NOT_EDITABLE = "('system', 'answer')";
+/** The owner's editable queue, in the order it is taken. */
+const OWNER_QUEUE = `${ROW} WHERE t.session_id = ? AND t.state = 'queued' AND t.source NOT IN ${NOT_EDITABLE} ORDER BY t.source = 'steer' DESC, t.ordinal`;
+const QUEUED_ONE = `${ROW} WHERE t.id = ? AND t.session_id = ? AND t.state = 'queued' AND t.source NOT IN ${NOT_EDITABLE}`;
 /** The owner's messages in turn `?`, in the order they read. */
 const TURN_MESSAGES = `${ROW} WHERE t.id = ? ORDER BY i.ordinal`;
 /** A chat the owner stopped: its queue waits until they write to it again. */
@@ -55,8 +60,8 @@ const STOPPED = 'SELECT 1 AS yes FROM sessions WHERE id = ? AND stopped_by_owner
 const NEXT_ORDINALS = `SELECT (SELECT coalesce(max(ordinal), 0) + 1 FROM turns WHERE session_id = ?1) AS turn,
   (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1) AS item`;
 const INSERT_TURN = `INSERT INTO turns (session_id, ordinal, source, state, created_at) VALUES (?, ?, ?, 'queued', ?) RETURNING id`;
-const INSERT_ITEM = `INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
-  VALUES (?, ?, ?, ?, 'user_message', ?, ?, ?) RETURNING id`;
+const INSERT_ITEM = `INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, hidden, created_at, updated_at)
+  VALUES (?, ?, ?, ?, 'user_message', ?, ?, ?, ?) RETURNING id`;
 const INSERT_BLOB = 'INSERT INTO item_blobs (item_id, hash, size_bytes) VALUES (?, ?, ?)';
 const DROP_BLOB = 'DELETE FROM item_blobs WHERE item_id = ?';
 const SET_PAYLOAD = 'UPDATE items SET payload_json = ?, revision = revision + 1, updated_at = ? WHERE id = ?';
@@ -103,6 +108,50 @@ const raw = (blobs: ReadBlob, row: Row): string | null => (row.hash === null ? r
 /** Where an answer card puts the uploaded paths sent with question `<q>`: under `<q>.files`, one per line. */
 const FILES = '.files';
 const questionOf = (key: string): string => (key.endsWith(FILES) ? key.slice(0, -FILES.length) : key);
+
+/** Who queued a turn: the owner writing, Relay waking a chat (`system`), or the owner answering a card in the chat (`answer`). */
+export type QueuedSource = 'owner' | 'system' | 'answer';
+
+/** Chat `?`'s question and approval cards still open (or held in `blobs/`, read to tell), and the turn that asked each, through its item keys, which all begin `question:`. */
+const OPEN_CARDS = `SELECT id, turn_id AS turnId FROM items WHERE session_id = ? AND item_key >= 'question:' AND item_key < 'question;'
+  AND (payload_json IS NULL OR coalesce(json_extract(payload_json, '$.state'), 'open') = 'open') ORDER BY ordinal`;
+
+/** What the owner's card sent for question `title`: its written or picked answer, then its files; null when neither. */
+function answerTo(answers: Readonly<Record<string, unknown>>, title: string): string | null {
+  const filled = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
+  const said = answers[title];
+  const files = answers[`${title}${FILES}`];
+  const parts = [...(filled(said) ? [said] : []), ...(filled(files) ? [`Attached files:\n${files}`] : [])];
+  return parts.length === 0 ? null : parts.join('\n\n');
+}
+
+interface OpenCard { readonly id: number; readonly turnId: number | null; readonly card: Readonly<Record<string, unknown>>; readonly title: string }
+
+/**
+ * Settles, on each card itself, chat `sessionId`'s open question and approval cards the owner's card `answers` answers: answered with what it
+ * sent, or skipped when it named the question but sent nothing. A question the card skipped (one asked in the same turn as one it answers,
+ * which the owner stepped past) is skipped too, except an approval, which stays open to click later. Any other card stays open, so only the
+ * owner's answer to a card ever settles it: a plain message, a steer, Relay's own wake or the answer to another card never does. Settling
+ * twice changes nothing. Answers the titles it settled.
+ */
+export function settleCards(
+  conn: SqlConnection, blobs: BlobStore, sessionId: string, answers: Readonly<Record<string, unknown>>, now: () => number,
+): string[] {
+  if (Object.keys(answers).length === 0) return [];
+  const payloads = new ItemPayloads(conn, blobs, now);
+  const open = (conn.prepare(OPEN_CARDS).all(sessionId) as { id: number; turnId: number | null }[]).flatMap(({ id, turnId }): OpenCard[] => {
+    const card = JSON.parse(payloads.read(id) ?? '{}') as Record<string, unknown>;
+    return (card.state ?? 'open') === 'open' ? [{ id, turnId, card, title: String(card.title) }] : [];
+  });
+  const named = (title: string): boolean => Object.hasOwn(answers, title) || Object.hasOwn(answers, `${title}${FILES}`);
+  const askedWith = new Set(open.filter(({ title, turnId }) => named(title) && turnId !== null).map(({ turnId }) => turnId));
+  const settled = open.filter(({ title, turnId, card }) => named(title) || (turnId !== null && askedWith.has(turnId) && card.questionKind !== 'approval'));
+  for (const { id, card, title } of settled) {
+    const answer = answerTo(answers, title);
+    payloads.write(id, JSON.stringify({ ...card, state: answer === null ? 'skipped' : 'answered', answer }));
+  }
+  return settled.map(({ title }) => title);
+}
 
 /**
  * The owner's answer card as Lead reads it: one block per question, its wording, then `Answer:` with what was written
@@ -214,18 +263,27 @@ export class ChatQueue {
     return { payload, blob: Buffer.byteLength(payload, 'utf8') > limitBytes ? this.blobs.put(payload) : null };
   }
 
-  /** Queues a stored message as a turn with its item, inside the caller's transaction. */
-  append(sessionId: string, { payload, blob }: Stored, steer: boolean, source: 'owner' | 'system' = 'owner'): { turnId: number; itemId: number } {
+  /**
+   * Queues a stored message as a turn with its item, inside the caller's transaction. A card's answer (`answer`) is its own turn, kept out of
+   * the owner's editable queue, and its item hidden: the card it answers shows the answer, so no message bubble repeats it.
+   */
+  append(sessionId: string, { payload, blob }: Stored, steer: boolean, source: QueuedSource = 'owner'): { turnId: number; itemId: number } {
     const now = this.now();
+    const hidden = source === 'answer' ? 1 : 0;
     const next = this.conn.prepare(NEXT_ORDINALS).get(sessionId) as { turn: number; item: number };
     const turnId = Number((this.conn.prepare(INSERT_TURN).get(sessionId, next.turn, steer ? 'steer' : source, now) as { id: number }).id);
-    const itemId = Number((this.conn.prepare(INSERT_ITEM).get(sessionId, turnId, randomUUID(), next.item, blob ? null : payload, now, now) as { id: number }).id);
+    const itemId = Number((this.conn.prepare(INSERT_ITEM).get(sessionId, turnId, randomUUID(), next.item, blob ? null : payload, hidden, now, now) as { id: number }).id);
     if (blob) this.conn.prepare(INSERT_BLOB).run(itemId, blob.hash, blob.sizeBytes);
     // Searchable however it is kept: the payload is still in memory, so a blob-held one is not read back.
-    upsertItemSearch(this.conn, { id: itemId, sessionId, kind: 'user_message', hidden: 0 }, payload);
+    upsertItemSearch(this.conn, { id: itemId, sessionId, kind: 'user_message', hidden }, payload);
     this.conn.changed('turns', turnId);
     this.conn.changed('items', itemId);
     return { turnId, itemId };
+  }
+
+  /** Settles, on the cards themselves, chat `sessionId`'s open cards the owner's card `answers` names (`settleCards`), the moment it is sent. */
+  settle(sessionId: string, answers: Readonly<Record<string, unknown>>): string[] {
+    return settleCards(this.conn, this.blobs, sessionId, answers, this.now);
   }
 
   /**

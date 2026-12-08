@@ -13,6 +13,7 @@ import type { Worktrees } from '../git/worktrees';
 import { KnowledgeProposals } from '../knowledge/proposals';
 import type { PromptAssembler } from '../knowledge/deliver';
 import { ChatReads, searchChat } from '../views/chat-reads';
+import { settleCards } from '../views/chat-queue';
 import { planSource } from '../views/plan';
 import { knowledgeHandlers, projectHandlers, type KnowledgePlaces } from '../views/project-handlers';
 import type { LeaseClient, Snapshots } from '../views/session';
@@ -92,9 +93,6 @@ const REACHES = `WITH RECURSIVE reach(id) AS (SELECT value FROM json_each(?1)
   UNION SELECT d.depends_on_id FROM slice_dependencies AS d JOIN reach AS r ON d.slice_id = r.id) SELECT 1 AS yes FROM reach WHERE id = ?2 LIMIT 1`;
 /** The owner's messages in turn `?`, through `items_turn`. */
 const TURN_MESSAGES = "SELECT id FROM items WHERE turn_id = ? AND kind = 'user_message' ORDER BY ordinal";
-/** Chat `?`'s questions still open (or held in `blobs/`, read to tell), through its item keys, which all begin `question:`. */
-const OPEN_QUESTIONS = `SELECT id FROM items WHERE session_id = ? AND item_key >= 'question:' AND item_key < 'question;'
-  AND (payload_json IS NULL OR coalesce(json_extract(payload_json, '$.state'), 'open') = 'open') ORDER BY ordinal`;
 
 /** `deps` as `slice_save` takes it: absent, or a list of distinct slice ids. */
 function depsOf({ deps }: Args): string[] | undefined {
@@ -323,34 +321,21 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, now: () => number, 
 const notesOf = (packDir: string): Promise<string> => readFile(join(packDir, NOTES_FILE), 'utf8')
   .catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? '' : Promise.reject(error)));
 
-/** What the owner's card sent for question `title`: its written or picked answer, then its files; null when neither. */
-function answerTo(answers: Readonly<Record<string, unknown>>, title: string): string | null {
-  const filled = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
-  const said = answers[title];
-  const files = answers[`${title}.files`];
-  const parts = [...(filled(said) ? [said] : []), ...(filled(files) ? [`Attached files:\n${files}`] : [])];
-  return parts.length === 0 ? null : parts.join('\n\n');
-}
-
-/** What settling leaves of a question of `kind` its card sent `answer` for: answered, skipped, or (null) open, as an approval card stays when another was answered. */
-const settled = (kind: unknown, answer: string | null, carded: boolean): string | null => (answer !== null ? 'answered' : kind === 'approval' && carded ? null : 'skipped');
-
-/** Settles chat `sessionId`'s open questions with what turn `turnId`'s owner message sent, as `settled` says; then `execute` runs approved cards, once each, saying what ran. */
+/**
+ * Settles chat `sessionId`'s open cards that turn `turnId`'s answer cards name (`settleCards`; a card the owner answered while Lead was still
+ * replying was settled as it was sent, so this finds it settled); a plain message settles none. Then `execute` runs approved cards, once each, saying what ran.
+ */
 export async function settleQuestions(
-  conn: SqlConnection, blobs: BlobStore, sessionId: string, turnId: number, now: () => number, execute?: (sessionId: string) => Promise<ApprovalsRun>,
+  conn: SqlConnection, blobs: BlobStore, sessionId: string, turnId: number, now: () => number,
+  execute?: (sessionId: string, only: ReadonlySet<string>) => Promise<ApprovalsRun>,
 ): Promise<ApprovalsRun> {
   const payloads = new ItemPayloads(conn, blobs, now);
-  const open = conn.prepare(OPEN_QUESTIONS).all(sessionId) as { id: number }[];
-  const messages = open.length === 0 ? [] : conn.prepare(TURN_MESSAGES).all(turnId) as { id: number }[];
+  const messages = conn.prepare(TURN_MESSAGES).all(turnId) as { id: number }[];
   const answers: Record<string, unknown> = Object.assign({}, ...messages.map(({ id }) => (JSON.parse(payloads.read(id) ?? '{}') as { answers?: Record<string, unknown> }).answers));
-  const carded = Object.keys(answers).length > 0;
-  for (const { id: itemId } of open) {
-    const question = JSON.parse(payloads.read(itemId) ?? '{}') as { title?: unknown; state?: unknown; questionKind?: unknown };
-    const answer = answerTo(answers, String(question.title));
-    const state = (question.state ?? 'open') === 'open' ? settled(question.questionKind, answer, carded) : null;
-    if (state !== null) payloads.write(itemId, JSON.stringify({ ...question, state, answer }));
-  }
-  return execute ? execute(sessionId) : { note: '', ran: [] };
+  settleCards(conn, blobs, sessionId, answers, now);
+  // Only the cards this turn's own answers name run in it: a plain message's turn runs none, even one the owner approved meanwhile.
+  const named = new Set(Object.keys(answers));
+  return execute && named.size > 0 ? execute(sessionId, named) : { note: '', ran: [] };
 }
 
 /** Where every Lead tool reaches what it works on: the places of each of the six tool modules. */
@@ -377,7 +362,7 @@ interface LeadAssembly {
   drain(): Promise<void>;
   /** Kills the coordinated worker of a dispatch the watchdog reaped, and tells its coordinator. */
   abortDispatch(dispatchId: string, reason: string): void;
-  executeApproval(sessionId: string): Promise<ApprovalsRun>;
+  executeApproval(sessionId: string, only?: ReadonlySet<string>): Promise<ApprovalsRun>;
 }
 
 /** Composes the six Lead tool modules into one handler map, each reaching the host over the one `bridge`. */
@@ -400,6 +385,6 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
     },
     drain: () => coord.drain(),
     abortDispatch: (dispatchId, reason) => coord.abortDispatch(dispatchId, reason),
-    executeApproval: (sessionId) => executeApproval(approvals, sessionId),
+    executeApproval: (sessionId, only) => executeApproval(approvals, sessionId, only),
   };
 }
