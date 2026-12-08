@@ -2,7 +2,7 @@
 // stream. A chat is a top-level session (not a worker's, not a helper's); its transcript is its visible items, numbered
 // by ordinal within the session so a page or a stream resumes through `(session_id, ordinal)`. A message still queued
 // is not in it yet: it is given in the chat's queue instead (`ChatQueue`).
-import type { RpcInput, RpcOutput } from '@relay-v3/contract';
+import { OWNER_HOLD_CODES, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { searchChatItems, type SqlConnection } from '@relay-v3/storage';
 import { chatItem, chunkOf, ITEM_COLUMNS, SHOWN_KINDS, type ItemRow, type ReadBlob } from './chat-items';
 import { queuedMessages } from './chat-queue';
@@ -111,6 +111,9 @@ const RUNNING = `SELECT s.id AS sessionId, s.agent_name AS agent, coalesce(nulli
   WHERE ended_at IS NULL AND +dispatch_id IS NULL AND is_primary_lead = 0 AND lower(agent_name) <> 'lead'
   ORDER BY startedAt DESC, sessionId LIMIT ?`;
 
+/** A slice held for the owner (a gate wait among them), through `slices_held`: the one predicate Needs You and `/all` share. */
+export const OWNER_HELD = `hold_code IN (${OWNER_HOLD_CODES.map((code) => `'${code}'`).join(', ')})`;
+
 /**
  * What needs the owner: an open chat waiting on them (through the open-sessions index) and a slice held for them
  * (through the held-slices index). The id says which, so `chat.inbox` dismisses the right one.
@@ -118,7 +121,7 @@ const RUNNING = `SELECT s.id AS sessionId, s.agent_name AS agent, coalesce(nulli
 const NEEDS = `SELECT 'chat:' || id AS id, id AS sessionId, NULL AS sliceId, coalesce(nullif(title, ''), agent_name) AS title,
     updated_at AS at FROM sessions WHERE ended_at IS NULL AND state = 'needs_user'
   UNION ALL
-  SELECT 'slice:' || id, NULL, id, title, updated_at FROM slices WHERE hold_kind = 'owner'
+  SELECT 'slice:' || id, NULL, id, title, updated_at FROM slices WHERE ${OWNER_HELD}
   ORDER BY at DESC, id`;
 
 interface SummaryRow extends Omit<ChatSummary, 'done' | 'unread'> {

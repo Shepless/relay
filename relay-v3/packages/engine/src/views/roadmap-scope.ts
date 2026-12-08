@@ -2,10 +2,12 @@
 // four statements whatever the card's size, each seeking an index through the card's own ids; a commit that touches
 // nothing the card shows costs no reload. Ids that no longer exist are left out, never an error.
 import {
-  DEFAULT_WORKFLOW_TEMPLATES, readPlan, type HoldKind, type LifecycleState, type MilestoneId, type SliceId, type ViewPatch, type WorkflowStep,
+  DEFAULT_WORKFLOW_TEMPLATES, readPlan, sliceStatusOf, type HoldKind, type LifecycleState, type MilestoneId, type SliceId, type SliceStatus,
+  type ViewPatch, type WorkflowStep,
 } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
+import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
 
 type Scope = Extract<ViewPatch['view'], { name: 'roadmapScope' }>['value'];
 type ScopeSlice = Scope['slices'][number];
@@ -17,26 +19,23 @@ type KnownWorkflows = () => readonly { readonly slug: string; readonly steps: re
 
 /** Each named slice with its check counts (a check met by its latest run, else by its stored mark) and its latest run. */
 const SLICES = `SELECT s.id AS sliceId, s.milestone_id AS milestoneId, s.position, s.title, s.state, s.hold_kind AS holdKind,
-    json_extract(s.hold_reason, '$.code') AS holdCode, s.current_step AS currentStep,
+    json_extract(s.hold_reason, '$.code') AS holdCode, ${HOLD_COLUMNS}, s.current_step AS currentStep,
     coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug, s.created_at AS createdAt, s.spec_markdown AS plan,
     (SELECT count(*) FROM acceptance_checks WHERE slice_id = s.id) AS checkTotal,
     (SELECT count(*) FROM acceptance_checks AS a
       LEFT JOIN check_runs AS c ON c.id = (SELECT max(id) FROM check_runs WHERE acceptance_check_id = a.id)
       WHERE a.slice_id = s.id AND coalesce(c.outcome = 'passed', a.met = 1)) AS checkMet,
     (SELECT r.id FROM runs AS r WHERE r.slice_id = s.id ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS runId
-  FROM slices AS s WHERE s.id IN (SELECT value FROM json_each(?)) ORDER BY s.position, s.id`;
-/** Each milestone with how many of its slices stand in each state, through `slices_milestone`. */
+  FROM slices AS s ${RUNTIME_JOIN} WHERE s.id IN (SELECT value FROM json_each(?)) ORDER BY s.position, s.id`;
+/**
+ * Each milestone with how many of its slices share a state, hold code and retry-due flag, through `slices_milestone`:
+ * one row per such group (one with a null state for a milestone with no slices), so the rows grow with the kinds of
+ * standing, never with the slices.
+ */
 const MILESTONES = `SELECT m.id AS milestoneId, m.code, m.title, m.position,
-    count(s.id) AS total,
-    coalesce(sum(s.state = 'planned'), 0) AS planned,
-    coalesce(sum(s.state = 'queued'), 0) AS queued,
-    coalesce(sum(s.state = 'active'), 0) AS active,
-    coalesce(sum(s.state = 'awaiting_gate'), 0) AS awaitingGate,
-    coalesce(sum(s.state = 'completed'), 0) AS completed,
-    coalesce(sum(s.state = 'released'), 0) AS released,
-    coalesce(sum(s.hold_kind = 'owner'), 0) AS heldOwner
-  FROM milestones AS m LEFT JOIN slices AS s ON s.milestone_id = m.id
-  WHERE m.id IN (SELECT value FROM json_each(?)) GROUP BY m.id ORDER BY m.position, m.id`;
+    s.state, s.hold_code AS holdCode, pr.next_retry_at IS NOT NULL AS retrying, count(s.id) AS n
+  FROM milestones AS m LEFT JOIN slices AS s ON s.milestone_id = m.id ${RUNTIME_JOIN}
+  WHERE m.id IN (SELECT value FROM json_each(?)) GROUP BY m.id, s.state, s.hold_code, retrying ORDER BY m.position, m.id`;
 /** The latest runs: the workflow each started on and when it ran. */
 const RUNS = `SELECT id AS runId, pipeline_json AS workflow, created_at AS startedAt, ended_at AS endedAt
   FROM runs WHERE id IN (SELECT value FROM json_each(?))`;
@@ -60,7 +59,7 @@ const PROBES: Readonly<Record<string, string>> = {
 /** The pseudo-table `ViewHub.notify` names when the host's workflows arrive. */
 const WORKFLOWS = 'workflows';
 
-interface SliceRow {
+interface SliceRow extends HoldColumns {
   readonly sliceId: SliceId;
   readonly milestoneId: MilestoneId;
   readonly position: number;
@@ -76,7 +75,14 @@ interface SliceRow {
   readonly checkMet: number;
   readonly runId: string | null;
 }
-type MilestoneRow = Omit<ScopeMilestone, 'status' | 'stateCounts'> & ScopeMilestone['stateCounts'];
+/** One group of a milestone's slices: those sharing a state, a hold code and whether a retry is due. */
+type MilestoneRow = Omit<ScopeMilestone, 'status' | 'stateCounts'> & {
+  readonly state: LifecycleState | null;
+  readonly holdCode: HoldColumns['unifiedCode'];
+  readonly retrying: number;
+  readonly n: number;
+};
+type StateCounts = { -readonly [K in keyof ScopeMilestone['stateCounts']]-?: number };
 interface RunRow { readonly runId: string; readonly workflow: string; readonly startedAt: number; readonly endedAt: number | null }
 interface Attempt {
   readonly runId: string;
@@ -121,9 +127,9 @@ const attemptStatus = (status: string): ScopeStep['status'] =>
  * Each enabled step (a repair step only once it ran): as its latest attempt stands, else the gate the slice waits at,
  * done for a slice already finished, or still to come.
  */
-function sliceSteps(steps: readonly WorkflowStep[], attempts: ReadonlyMap<string, Attempt>, state: LifecycleState): ScopeStep[] {
-  let waiting = state === 'awaiting_gate';
-  const finished = state === 'completed' || state === 'released';
+function sliceSteps(steps: readonly WorkflowStep[], attempts: ReadonlyMap<string, Attempt>, status: SliceStatus): ScopeStep[] {
+  let waiting = status.kind === 'waiting_owner' && status.code === 'waiting_owner';
+  const finished = status.kind === 'merged' || status.kind === 'released';
   return steps.filter((step) => step.enabled && (step.step_type !== 'repair' || attempts.has(step.step_name))).map((step) => {
     const attempt = attempts.get(step.step_name);
     const base = { name: step.step_name, type: step.step_type };
@@ -146,6 +152,8 @@ function sliceView(row: SliceRow, run: RunRow | undefined, attempts: ReadonlyMap
   const plan = readPlan(row.plan);
   const steps = (run && runSteps(run.workflow)) ?? stepsOf(row.workflowSlug, workflows);
   const running = [...attempts.values()].find((attempt) => attempt.endedAt === null);
+  const hold = holdOf(row);
+  const status = sliceStatusOf({ state: row.state, hold, nextRetryAt: row.nextRetryAt });
   return {
     sliceId: row.sliceId,
     milestoneId: row.milestoneId,
@@ -154,10 +162,12 @@ function sliceView(row: SliceRow, run: RunRow | undefined, attempts: ReadonlyMap
     state: row.state,
     holdKind: row.holdKind,
     holdCode: row.holdCode,
+    hold,
+    nextRetryAt: row.nextRetryAt,
     workflowSlug: row.workflowSlug,
     currentStep: row.currentStep,
     outcome: plan.outcomeLine,
-    steps: sliceSteps(steps, attempts, row.state),
+    steps: sliceSteps(steps, attempts, status),
     // A slice whose checks are not stored yet counts its plan's, none of them met.
     checks: row.checkTotal > 0 ? { met: row.checkMet, total: row.checkTotal } : { met: 0, total: plan.checks.size },
     timing: {
@@ -170,12 +180,41 @@ function sliceView(row: SliceRow, run: RunRow | undefined, attempts: ReadonlyMap
   };
 }
 
-/** None started is `scoped`, every one released is `shipped`, anything between is `active`. */
-const milestoneView = ({ milestoneId, code, title, position, ...stateCounts }: MilestoneRow): ScopeMilestone => ({
-  milestoneId, code, title, position, stateCounts,
-  status: stateCounts.total > 0 && stateCounts.released === stateCounts.total ? 'shipped'
-    : stateCounts.planned === stateCounts.total ? 'scoped' : 'active',
+/** Which non-overlapping count each display status adds to: they sum to `total`. */
+const COUNTED: Readonly<Record<SliceStatus['kind'], keyof StateCounts>> = {
+  planned: 'planned', queued: 'queued', building: 'active', retrying: 'active', waiting_owner: 'waitingOwner',
+  stopped: 'stopped', held: 'held', merged: 'completed', released: 'released',
+};
+
+const noCounts = (): StateCounts => ({
+  total: 0, planned: 0, queued: 0, active: 0, waitingOwner: 0, stopped: 0, held: 0, completed: 0, released: 0,
+  awaitingGate: 0, heldOwner: 0,
 });
+
+/**
+ * Each milestone's counts, its groups each classified once by `sliceStatusOf`. The legacy `awaitingGate` and
+ * `heldOwner` stay until the web reads the unified counts: a gate is an owner hold now, so `heldOwner` is `waitingOwner`.
+ */
+function milestoneViews(rows: readonly MilestoneRow[]): ScopeMilestone[] {
+  const byId = new Map<string, { row: MilestoneRow; counts: StateCounts }>();
+  for (const row of rows) {
+    const entry = byId.get(row.milestoneId) ?? { row, counts: noCounts() };
+    byId.set(row.milestoneId, entry);
+    if (row.state === null) continue;
+    const hold = row.holdCode === null ? null : { code: row.holdCode, reason: '', since: 0 };
+    const key = COUNTED[sliceStatusOf({ state: row.state, hold, nextRetryAt: row.retrying ? 1 : null }).kind];
+    entry.counts[key] += row.n;
+    entry.counts.total += row.n;
+    if (row.state === 'awaiting_gate') entry.counts.awaitingGate += row.n;
+  }
+  return [...byId.values()].map(({ row: { milestoneId, code, title, position }, counts }) => {
+    const stateCounts = { ...counts, heldOwner: counts.waitingOwner };
+    // None started is `scoped`, every one released is `shipped`, anything between is `active`.
+    const status = stateCounts.total > 0 && stateCounts.released === stateCounts.total ? 'shipped'
+      : stateCounts.planned === stateCounts.total ? 'scoped' : 'active';
+    return { milestoneId, code, title, position, stateCounts, status };
+  });
+}
 
 const overlaps = (ids: ReadonlySet<string | number> | undefined, watched: Iterable<string>): boolean =>
   ids !== undefined && [...watched].some((id) => ids.has(id));
@@ -206,7 +245,7 @@ export function roadmapScopeSource(
     }
     watched = { milestoneIds, runIds: new Set(runIds), planned: rows.some((row) => row.runId === null) };
     return {
-      milestones: milestones.map(milestoneView),
+      milestones: milestoneViews(milestones),
       slices: rows.map((row) => sliceView(row, runs.get(row.runId ?? ''), attempts.get(row.runId ?? '') ?? new Map(), workflows)),
     };
   };

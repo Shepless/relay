@@ -1,4 +1,4 @@
-import { RPC_CATALOG, type EngineToServer, type RpcOutput, type SessionId } from '@relay-v3/contract';
+import { OWNER_HOLD_CODES, RPC_CATALOG, SYSTEM_HOLD_CODES, type EngineToServer, type RpcOutput, type SessionId } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
@@ -301,6 +301,27 @@ test('a chat page reads one bounded seek whatever the chat holds, its turns\' me
   expect(item.context).toEqual({ used: 10, size: 1000, quality: 'partial' });
   expect(revised.items?.map((item) => item.ordinal)).toEqual([7, ...Array.from({ length: 49 }, (_, i) => 1001 + i)]);
   expect(byChat).toEqual(new Map([[lead, [7]]]));
+});
+
+test('Needs You lists every slice held for the owner, a gate wait among them, through the held-slices index, never a system hold or a stop', async () => {
+  const conn = openProjectDatabase(':memory:', () => 1);
+  const codes = [...OWNER_HOLD_CODES, ...SYSTEM_HOLD_CODES, 'stopped'];
+  conn.db.exec(`INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'Holds', 1, 1, 1);
+    INSERT INTO slices (id, milestone_id, title, position, state, created_at, updated_at) VALUES ('free', 'm1', 'Running', 0, 'active', 1, 1);`);
+  const held = conn.db.prepare(`INSERT INTO slices (id, milestone_id, title, position, state, hold_code, hold_message, hold_since, created_at, updated_at)
+    VALUES (?, 'm1', ?, ?, 'active', ?, 'why', 1, 1, ?)`);
+  codes.forEach((code, i) => held.run(code, code, i + 1, code, i + 1));
+
+  // The chat branch is not this check's: it scans `sessions` (its open-sessions index does not cover `state`).
+  const allowScans = { sessions: 'the open-chat branch, not the held-slice branch under test' };
+  const seen: string[] = [];
+  const { needs } = await withinBudget(conn.db, { maxQueries: 1, allowScans }, (db) =>
+    new ChatReads({ prepare: (sql) => (seen.push(sql), db.prepare(sql)) }, () => '').needs());
+
+  const plan = conn.db.prepare(`EXPLAIN QUERY PLAN ${seen[0] ?? ''}`).all().map((row) => String(row.detail));
+  expect(plan).toContainEqual(expect.stringMatching(/^SEARCH slices USING INDEX slices_held \(hold_code=\?\)/));
+
+  expect(needs.map((need) => need.id)).toEqual([...OWNER_HOLD_CODES].reverse().map((code) => `slice:${code}`));
 });
 
 test('a chat\'s queue reads in one indexed query, steer first, however many turns the chat finished', async () => {

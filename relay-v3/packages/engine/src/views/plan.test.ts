@@ -78,7 +78,7 @@ test('the plan view rebuilds the 300-slice project in 1 query under 15 ms, and a
 
   const [changed, ...others] = [after.milestones[2], ...after.milestones.filter((_, i) => i !== 2)];
   expect(changed?.slices[6]).toEqual({
-    sliceId: 'm03-s07', title: 'Slice 7', state: 'queued', holdKind: null, holdCode: null, currentStep: null, workflowSlug: 'feature', deps: ['m03-s06'],
+    sliceId: 'm03-s07', title: 'Slice 7', state: 'queued', holdKind: null, holdCode: null, hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', deps: ['m03-s06'],
     outcome: 'Slice 7 works.', checks: { met: 1, total: 1 }, tasks: { done: 1, total: 2 }, updatedAt: 2,
   });
   expect(changed?.status).toBe('active');
@@ -126,14 +126,16 @@ test('the hub pushes a view only when a commit touched what it shows, at the nex
   hub.close();
 });
 
-test('a milestone shows shipped once every slice is released, and a slice shows its hold code, step, workflow and dependencies', () => {
+test('a milestone shows shipped once every slice is released, and a slice shows its hold, due retry, step, workflow and dependencies', () => {
   const conn = benchmarkProject();
   const source = planSource(conn);
   const before = source.load();
   const m01 = Array.from({ length: SLICES_EACH }, (_, i) => `m01-s${String(i + 1).padStart(2, '0')}`);
   conn.db.exec(`UPDATE slices SET state = 'released' WHERE milestone_id = 'm01';
-    UPDATE slices SET state = 'active', current_step = 'review', workflow_slug = 'ui', hold_kind = 'owner',
-      hold_reason = '{"code":"needs_decision"}' WHERE id = 'm02-s03';
+    UPDATE slices SET state = 'active', current_step = 'review', workflow_slug = 'ui', hold_code = 'needs_decision',
+      hold_message = 'Pick a chart library', hold_since = 7 WHERE id = 'm02-s03';
+    UPDATE slices SET state = 'active' WHERE id = 'm02-s05';
+    INSERT INTO pipeline_runtime (slice_id, next_retry_at, updated_at) VALUES ('m02-s05', 99, 1);
     INSERT INTO slice_dependencies (slice_id, depends_on_id) VALUES ('m02-s03', 'm01-s01');
     DELETE FROM slice_dependencies WHERE slice_id = 'm02-s05';`);
 
@@ -141,8 +143,11 @@ test('a milestone shows shipped once every slice is released, and a slice shows 
 
   expect(after).toEqual(planSource(conn).load());
   expect(after.milestones.slice(0, 3).map((m) => m.status)).toEqual(['shipped', 'active', 'scoped']);
-  expect(after.milestones[1]?.slices[2]).toMatchObject({ holdCode: 'needs_decision', currentStep: 'review', workflowSlug: 'ui', deps: ['m01-s01', 'm02-s02'] });
-  expect(after.milestones[1]?.slices[4]?.deps).toEqual([]);
+  expect(after.milestones[1]?.slices[2]).toMatchObject({
+    hold: { code: 'needs_decision', reason: 'Pick a chart library', since: 7 }, nextRetryAt: null,
+    currentStep: 'review', workflowSlug: 'ui', deps: ['m01-s01', 'm02-s02'],
+  });
+  expect(after.milestones[1]?.slices[4]).toMatchObject({ hold: null, nextRetryAt: 99, deps: [] });
   const untouched = after.milestones[1]?.slices.filter((slice, i) => slice === before.milestones[1]?.slices[i]);
   expect(untouched).toHaveLength(SLICES_EACH - 2);
   expect(after.milestones.slice(2).every((m, i) => m === before.milestones[i + 2])).toBe(true);

@@ -1,4 +1,5 @@
-import { RoadmapStore } from '@relay-v3/storage';
+import { openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
+import { withinBudget } from '@relay-v3/storage/testing';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
@@ -45,7 +46,14 @@ test('an idle drain flushes dirty records, maintains and closes the database, an
   const roadmap = new RoadmapStore(conn, () => 1);
   roadmap.addMilestone({ id: 'm1', title: 'Engine', position: 1 });
   roadmap.addSlice({ id: 's1', milestoneId: 'm1', title: 'Drain', position: 1 });
-  conn.db.exec("UPDATE slices SET state = 'queued'");
+  // One running slice, and active slices held at a gate, for a decision, for quota and stopped: only the owner's count as needs.
+  const holds = [null, 'waiting_owner', 'needs_decision', 'quota', 'stopped'];
+  holds.forEach((_, i) => roadmap.addSlice({ id: `a${i}`, milestoneId: 'm1', title: 'Held', position: i + 2 }));
+  conn.db.exec(`UPDATE slices SET state = 'queued' WHERE id = 's1'; UPDATE slices SET state = 'active' WHERE id <> 's1';
+    ${holds.map((code, i) => code && `UPDATE slices SET hold_code = '${code}', hold_message = 'why', hold_since = 1 WHERE id = 'a${i}';`).join(' ')}`);
+  const seen: string[] = [];
+  const prepare = conn.prepare.bind(conn);
+  Object.assign(conn, { prepare: (sql: string) => (seen.push(sql), prepare(sql)) });
 
   await Promise.all([session.receive({ type: 'lifecycle.drain', reason: 'idle' }), session.drain()]);
 
@@ -53,8 +61,19 @@ test('an idle drain flushes dirty records, maintains and closes the database, an
   expect(conn.db.isOpen).toBe(false);
   expect(closed()).toBe(true);
   expect(sent.slice(-2)).toEqual([
-    { type: 'sync.summary', summary: { title: '', active: 0, queued: 1, needs: 0, releaseReady: 0, updatedAt: 42 } },
+    { type: 'sync.summary', summary: { title: '', active: 1, queued: 1, needs: 2, releaseReady: 0, updatedAt: 42 } },
     { type: 'lifecycle.drained' },
+  ]);
+  // Its counts each seek an index (running and queued slices through `slices_active`, held ones through `slices_held`).
+  const reopened = openProjectDatabase(join(dir, 'project.db'), () => 1);
+  const summary = seen.find((sql) => sql.includes('AS releaseReady')) ?? '';
+  const allowScans = { releases: 'the release count, not the slice counts under test' };
+  await withinBudget(reopened.db, { maxQueries: 1, allowScans }, (db) => db.prepare(summary).get());
+  const plan = reopened.db.prepare(`EXPLAIN QUERY PLAN ${summary}`).all().map((row) => String(row.detail));
+  reopened.db.close();
+  expect(plan.filter((detail) => detail.startsWith('SEARCH slices'))).toEqual([
+    expect.stringContaining('USING COVERING INDEX slices_active'), expect.stringContaining('USING COVERING INDEX slices_active'),
+    expect.stringContaining('USING COVERING INDEX slices_held'),
   ]);
 });
 

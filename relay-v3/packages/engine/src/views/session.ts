@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { chatFileHandlers } from './chat-files';
 import { chatHandlers, chatViews, type ChatTurns } from './chat-handlers';
 import { ChatQueue } from './chat-queue';
-import { ChatReads, searchChat } from './chat-reads';
+import { ChatReads, OWNER_HELD, searchChat } from './chat-reads';
 import { ChatStreams } from './chat-stream';
 import { ChatWrites } from './chat-writes';
 import { ViewHub, type ViewSources } from './hub';
@@ -75,11 +75,11 @@ export interface EngineSessionOptions {
   readonly now?: () => number;
 }
 
-/** Counts `/all` shows for the project, each read through an index. */
+/** Counts `/all` shows for the project, each read through an index: a held slice is in `needs`, never `active`. */
 const SUMMARY = `SELECT
-  (SELECT count(*) FROM slices WHERE state IN ('active', 'awaiting_gate')) AS active,
+  (SELECT count(*) FROM slices WHERE state = 'active' AND hold_code IS NULL) AS active,
   (SELECT count(*) FROM slices WHERE state = 'queued') AS queued,
-  (SELECT count(*) FROM slices WHERE hold_kind = 'owner') AS needs,
+  (SELECT count(*) FROM slices WHERE ${OWNER_HELD}) AS needs,
   (SELECT count(*) FROM releases WHERE released_at IS NULL) AS releaseReady`;
 
 export class EngineSession {

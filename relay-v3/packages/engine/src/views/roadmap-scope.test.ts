@@ -165,3 +165,28 @@ test('a card follows transitions, merges and its milestones\' counts live, and l
   await settle();
   expect(scopes(sent)).toHaveLength(pushed);
 });
+
+test('a card shows each slice\'s hold, due retry and gate wait, and its milestones\' counts never overlap and sum to the total', () => {
+  const engine = engineOf();
+  const states = ['planned', 'queued', 'active', 'active', 'active', 'active', 'active', 'planned', 'completed', 'released'];
+  states.forEach((state, i) => seedSlices(engine, M1, i + 1, 1, 'feature', state));
+  const hold = (n: number, code: string) => `UPDATE slices SET hold_code = '${code}', hold_message = 'Why ${n}', hold_since = ${n} WHERE id = '${slice(n)}';`;
+  engine.conn.db.exec(`INSERT INTO pipeline_runtime (slice_id, next_retry_at, updated_at) VALUES ('${slice(4)}', 500, 1);
+    ${hold(5, 'waiting_owner')} ${hold(6, 'needs_decision')} ${hold(7, 'quota')} ${hold(8, 'stopped')}`);
+
+  const gated = { slug: 'feature', steps: DEFAULT_WORKFLOW_TEMPLATES.feature.steps.map((step) => ({ ...step, enabled: true })) };
+
+  const scope = roadmapScopeSource(engine.conn, { sliceIds: [slice(4), slice(5), slice(6)], milestoneIds: [] }, () => [gated]).load();
+
+  // Only the gate hold puts the gate step at `waiting`; another owner hold leaves it to come.
+  expect(scope.slices.map(({ hold, nextRetryAt, steps }) => ({ hold, nextRetryAt, gate: steps.find((step) => step.type === 'gate')?.status }))).toEqual([
+    { hold: null, nextRetryAt: 500, gate: 'pending' },
+    { hold: { code: 'waiting_owner', reason: 'Why 5', since: 5 }, nextRetryAt: null, gate: 'waiting' },
+    { hold: { code: 'needs_decision', reason: 'Why 6', since: 6 }, nextRetryAt: null, gate: 'pending' },
+  ]);
+  const { awaitingGate, heldOwner, ...counts } = scope.milestones[0]?.stateCounts ?? { awaitingGate: -1, heldOwner: -1 };
+  expect(counts).toEqual({
+    total: 10, planned: 1, queued: 1, active: 2, waitingOwner: 2, stopped: 1, held: 1, completed: 1, released: 1,
+  });
+  expect({ awaitingGate, heldOwner }).toEqual({ awaitingGate: 0, heldOwner: 2 });
+});

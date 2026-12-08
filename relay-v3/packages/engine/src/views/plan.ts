@@ -2,7 +2,9 @@
 // commit that touched slices re-reads only those slices; one that touched a milestone's row or index re-reads only that
 // milestone. Untouched milestones and slices keep their objects, so an update copies nothing it did not change. A
 // milestone's status is derived from its slices, never stored.
-import { readPlan, type HoldKind, type LifecycleState, type MilestoneId, type RpcOutput, type SliceId } from '@relay-v3/contract';
+import {
+  readPlan, type HoldCode as UnifiedCode, type HoldKind, type LifecycleState, type MilestoneId, type RpcOutput, type SliceHold, type SliceId,
+} from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
 
@@ -11,8 +13,26 @@ type MilestoneView = Plan['milestones'][number];
 type SliceView = MilestoneView['slices'][number];
 type HoldCode = SliceView['holdCode'];
 
+/** A slice's unified hold and due retry as stored: its hold columns and its `pipeline_runtime` row's `next_retry_at`. */
+export interface HoldColumns {
+  readonly unifiedCode: UnifiedCode | null;
+  readonly holdMessage: string | null;
+  readonly holdSince: number | null;
+  readonly nextRetryAt: number | null;
+}
+
+/** The columns `HoldColumns` names, read from slice `s` and its runtime row `pr` (joined by `RUNTIME_JOIN`). */
+export const HOLD_COLUMNS = `s.hold_code AS unifiedCode, s.hold_message AS holdMessage, s.hold_since AS holdSince,
+    pr.next_retry_at AS nextRetryAt`;
+/** A slice's runtime row, through its primary key; a slice never started has none. */
+export const RUNTIME_JOIN = 'LEFT JOIN pipeline_runtime AS pr ON pr.slice_id = s.id';
+
+/** The slice's hold (its four hold columns are set together or not at all), or null when it is not held. */
+export const holdOf = (row: HoldColumns): SliceHold | null =>
+  row.unifiedCode === null ? null : { code: row.unifiedCode, reason: row.holdMessage ?? '', since: row.holdSince ?? 0 };
+
 /** A slice as stored: its view's columns, with its dependencies still as the JSON array SQLite built. */
-interface SliceRow {
+interface SliceRow extends HoldColumns {
   readonly sliceId: string;
   readonly milestoneId: string;
   readonly title: string;
@@ -44,7 +64,7 @@ type PlanRow = { readonly [K in Exclude<keyof SliceRow, 'milestoneId'>]: SliceRo
  * tasks each counted through their `slice_id` index, inside the same statement.
  */
 const SLICE_COLUMNS = `s.id AS sliceId, s.title, s.state, s.hold_kind AS holdKind,
-    json_extract(s.hold_reason, '$.code') AS holdCode, s.current_step AS currentStep,
+    json_extract(s.hold_reason, '$.code') AS holdCode, ${HOLD_COLUMNS}, s.current_step AS currentStep,
     coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug,
     (SELECT json_group_array(depends_on_id ORDER BY depends_on_id) FROM slice_dependencies WHERE slice_id = s.id) AS depsJson,
     s.spec_markdown AS plan, s.updated_at AS updatedAt,
@@ -53,13 +73,13 @@ const SLICE_COLUMNS = `s.id AS sliceId, s.title, s.state, s.hold_kind AS holdKin
     (SELECT count(*) FROM slice_checklist WHERE slice_id = s.id AND done = 1) AS tasksDone,
     (SELECT count(*) FROM slice_checklist WHERE slice_id = s.id) AS tasksTotal`;
 const PLAN_COLUMNS = `SELECT m.id AS milestoneId, m.code, m.title AS milestoneTitle, m.goal AS purpose, m.position, ${SLICE_COLUMNS}
-  FROM milestones AS m LEFT JOIN slices AS s ON s.milestone_id = m.id`;
+  FROM milestones AS m LEFT JOIN slices AS s ON s.milestone_id = m.id ${RUNTIME_JOIN}`;
 const PLAN_ORDER = 'ORDER BY m.position, m.id, s.position, s.id';
 
 /** The whole plan in one statement: milestones in order through their index, each one's slices through theirs. */
 const LOAD = `${PLAN_COLUMNS} ${PLAN_ORDER}`;
 const MILESTONES = `${PLAN_COLUMNS} WHERE m.id IN (SELECT value FROM json_each(?)) ${PLAN_ORDER}`;
-const SLICES = `SELECT s.milestone_id AS milestoneId, ${SLICE_COLUMNS} FROM slices AS s WHERE s.id IN (SELECT value FROM json_each(?))`;
+const SLICES = `SELECT s.milestone_id AS milestoneId, ${SLICE_COLUMNS} FROM slices AS s ${RUNTIME_JOIN} WHERE s.id IN (SELECT value FROM json_each(?))`;
 
 /** A slice's checks and tasks as stored; a slice with none stored counts its plan's, none of them yet met or done. */
 function sliceView(row: SliceRow): SliceView {
@@ -70,6 +90,8 @@ function sliceView(row: SliceRow): SliceView {
     state: row.state,
     holdKind: row.holdKind,
     holdCode: row.holdCode,
+    hold: holdOf(row),
+    nextRetryAt: row.nextRetryAt,
     currentStep: row.currentStep,
     workflowSlug: row.workflowSlug,
     deps: JSON.parse(row.depsJson) as SliceId[],
@@ -91,8 +113,12 @@ const sameCounts = (a: Counts, b: Counts): boolean =>
 const sameSummary = (a: SliceView, b: SliceView): boolean =>
   a.outcome === b.outcome && a.updatedAt === b.updatedAt && sameCounts(a.checks, b.checks) && sameCounts(a.tasks, b.tasks);
 
+const sameHold = (a: SliceView['hold'], b: SliceView['hold']): boolean =>
+  a === b || (a != null && b != null && a.code === b.code && a.reason === b.reason && a.since === b.since);
+
 const sameSlice = (a: SliceView, b: SliceView): boolean =>
   a.title === b.title && a.state === b.state && a.holdKind === b.holdKind && a.holdCode === b.holdCode
+  && sameHold(a.hold, b.hold) && a.nextRetryAt === b.nextRetryAt
   && a.currentStep === b.currentStep && a.workflowSlug === b.workflowSlug
   && a.deps.length === b.deps.length && a.deps.every((dep, i) => dep === b.deps[i]) && sameSummary(a, b);
 
