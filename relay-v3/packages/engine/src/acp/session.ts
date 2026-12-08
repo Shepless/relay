@@ -1,11 +1,12 @@
 // One agent session over ACP stdio: one runner process, spoken to through its dialect, its turns and items recorded as
 // they stream. While it runs for a dispatch it beats that dispatch's heartbeat (throttled) and renews its lease; its
 // `active_processes` row lives exactly as long as the runner, and its ToolServer token as long as the session.
-import { parseAcpCapabilities, parseAcpOptions, resolveAcpConfigValues, TOOL_REGISTRY, type AcpConfigOption, type EngineToServer, type RunnerDialect, type StepSlotConfig } from '@relay-v3/contract';
+import { parseAcpCapabilities, parseAcpOptions, resolveAcpConfigValues, type AcpConfigOption, type EngineToServer, type RunnerDialect, type StepSlotConfig } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import type { Readable, Writable } from 'node:stream';
 import { RuntimeStore } from '../pipeline/runtime';
 import type { ToolCaller, ToolServer } from '../tools/server';
+import { refusalOf, type AskedTool } from './permissions';
 import { JsonRpcPeer, methodNotFound, RpcError } from './rpc';
 import { SessionRecords, type TurnContext, type TurnEnd } from './records';
 import { TurnStream } from './stream';
@@ -62,48 +63,6 @@ const HEARTBEAT_EVERY_MS = 5_000;
 /** How often a streaming session renews its lease: well inside any lease's life. */
 const RENEW_EVERY_MS = 30_000;
 const ACP_PROTOCOL_VERSION = 1;
-/** The only tool kinds a look-only (or Lead) session's runner is given permission for, beside Relay's own tools. */
-const LOOKING_KINDS: readonly unknown[] = ['read', 'search', 'think', 'fetch'];
-/** File-changing and command kinds: a Relay tool only when named outright (a file change never by tool name). */
-const CHANGE = /^(edit|delete|move)$/i, COMMAND = /^execute$/i;
-// How runners name a tool of Relay's `relay` server, as v2 measured (`src/shared/relayToolName.ts`): "relay: ask_user",
-// "mcp__relay__ask_user" (Claude Code), "Run mcp_relay_ask_user" (Antigravity), "relay.ask_user", "relay/ask_user",
-// and "ask_user (relay MCP Server)" (Gemini). Never a bare space or hyphen after "relay": those are commands.
-const RELAY_NAMED = /^(?:(?:run|call|use|tool)[: ]\s*)?(?:mcp[_.:/ -]+)?relay(?::\s*|[_./]+)([a-z][a-z0-9_]*)(?=$|[\s(])/i;
-const RELAY_NAMED_AFTER = /^([a-z][a-z0-9_]*) \(relay mcp server\)/i;
-const RELAY_QUOTED /* Codex's MCP title: `mcp "relay/ask_user"` */ = /^mcp\s+"relay\/([a-z][a-z0-9_]*)"$/i;
-
-/** A permission request's tool call, as much of it as says what the tool is. */
-interface AskedTool {
-  readonly kind?: unknown;
-  readonly title?: unknown;
-  /** The call's input; an MCP call's names its server and tool (Antigravity's `call_mcp_tool`: `ServerName`, `ToolName`). */
-  readonly rawInput?: { readonly ServerName?: unknown; readonly serverName?: unknown; readonly ToolName?: unknown; readonly toolName?: unknown } | null;
-  readonly _meta?: { readonly claudeCode?: { readonly toolName?: unknown } | null } | null;
-}
-
-const isRelayTool = (name: unknown): boolean => typeof name === 'string' && Object.hasOwn(TOOL_REGISTRY, name);
-
-/** Whether `said` (its first line) names one of Relay's tools by one of `patterns`. */
-function namesRelayTool(said: unknown, patterns: readonly RegExp[]): boolean {
-  const line = typeof said === 'string' ? (said.split('\n')[0] ?? '').trim() : '';
-  return patterns.some((pattern) => isRelayTool(pattern.exec(line)?.[1]));
-}
-
-/** Whether a title, whole (never a command that only starts like one), quotes an MCP call of one of Relay's tools. */
-const quotesRelay = (title: unknown): boolean => typeof title === 'string' && isRelayTool(RELAY_QUOTED.exec(title.trim())?.[1]);
-/** Whether an MCP call's input names Relay's server and one of its tools. */
-const callsRelay = (input: AskedTool['rawInput']): boolean => (input?.ServerName ?? input?.serverName) === 'relay' && isRelayTool(input?.ToolName ?? input?.toolName);
-
-// Whether a look-only (or Lead) session's runner may go ahead: a looking kind, or a Relay tool (its ToolServer decides who
-// may call it) named by input or whole quoted title on any kind, by tool name unless a file change, by title if harmless.
-function mayLook(call: AskedTool): boolean {
-  if (LOOKING_KINDS.includes(call.kind) || callsRelay(call.rawInput) || quotesRelay(call.title)) return true;
-  if (CHANGE.test(String(call.kind))) return false;
-  if (namesRelayTool(call._meta?.claudeCode?.toolName, [RELAY_NAMED])) return true;
-  return !COMMAND.test(String(call.kind)) && namesRelayTool(call.title, [RELAY_NAMED, RELAY_NAMED_AFTER]);
-}
-
 /** The ACP steering extension's request: a message taken into the turn that is running (claude-agent-acp, codex-acp). */
 const STEER_METHOD = '_session/steering';
 
@@ -376,11 +335,22 @@ export class AcpSession {
     this.alive();
     if (method !== 'session/request_permission') throw methodNotFound(method);
     const { toolCall, options } = (params ?? {}) as { toolCall?: AskedTool | null; options?: { optionId: string; kind: string }[] };
-    // Lead plans and delegates: its runner only looks at the project, though its Relay tools may change Relay's records.
+    const refusal = this.refused(toolCall ?? {});
+    const chosen = (options ?? []).find((option) => option.kind === (refusal === null ? 'allow_once' : 'reject_once'));
+    const outcome = chosen ? { outcome: 'selected', optionId: chosen.optionId } : { outcome: 'cancelled' };
+    return refusal === null ? { outcome } : { outcome, _meta: { relay: { refusal } } };
+  }
+
+  /**
+   * Why Relay refuses `call`, or null: Lead plans and delegates, so its runner (as a read-only or look-only one) only looks
+   * at the project, though its Relay tools may change Relay's records. The refusal is Relay's, and the chat's tool row says
+   * so, as does the answer (in ACP's `_meta`): never the runner's "user denied".
+   */
+  private refused(call: AskedTool): string | null {
     const { role, readOnly } = this.options.caller;
-    const refuse = (this.options.looksOnly ?? (role === 'lead' || readOnly)) && !mayLook(toolCall ?? {});
-    const chosen = (options ?? []).find((option) => option.kind === (refuse ? 'reject_once' : 'allow_once'));
-    return { outcome: chosen ? { outcome: 'selected', optionId: chosen.optionId } : { outcome: 'cancelled' } };
+    const refusal = (this.options.looksOnly ?? (role === 'lead' || readOnly)) ? refusalOf(call) : null;
+    if (refusal !== null && typeof call.toolCallId === 'string' && call.toolCallId !== '') this.stream?.markBlocked(call.toolCallId, refusal);
+    return refusal;
   }
 
   /** A sign of life from the runner: beats the dispatch's heartbeat and renews the lease, each at most so often. */

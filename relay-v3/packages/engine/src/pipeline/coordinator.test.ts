@@ -375,7 +375,9 @@ describe('liveAdapters', () => {
     expect(read(e.repo, 'feature.txt')).toBe(`built by ${ids.s1}\n`);
     expect(e.conn.prepare("SELECT c.command, c.outcome, d.step_name AS step FROM check_runs AS c JOIN step_dispatches AS d ON d.id = c.dispatch_id").all())
       .toEqual([{ command: 'test -f feature.txt', outcome: 'passed', step: 'test' }]);
-    expect(e.heard).toEqual([{ outcome: { outcome: 'selected', optionId: 'no' } }, { ok: true, value: { verdict: 'approve' } }]);
+    // The look-only reviewer's edit is refused, and the runner is told Relay refused it, never the owner.
+    const refusal = 'Blocked by Relay: Lead cannot edit files directly or run destructive commands. Use tests_run, command_run, or a slice instead.';
+    expect(e.heard).toEqual([{ outcome: { outcome: 'selected', optionId: 'no' }, _meta: { relay: { refusal } } }, { ok: true, value: { verdict: 'approve' } }]);
     expect(e.conn.prepare("SELECT runner_kind AS runner, verdict FROM step_dispatches WHERE step_name = 'review'").all())
       .toEqual([{ runner: 'codex', verdict: 'approve' }]);
     expect(state(e, 's1')).toBe('completed');

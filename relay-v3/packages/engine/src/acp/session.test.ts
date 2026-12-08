@@ -7,6 +7,7 @@ import { expect, test } from 'vitest';
 import { dialectFor } from '../dialects/registry';
 import { testClock } from '../pipeline/fixture';
 import { AcpSession, runnerLaunch, spawnRunner, ToolServer } from '../index';
+import { withLeadRole } from '../tools/lead-tools';
 import { CAPTURED, DISPATCH, dispatchProject, mockRunner } from './fixture';
 
 const PID = 4242;
@@ -98,42 +99,111 @@ const SHELL = [
   { toolCallId: 'b2', kind: 'execute', title: 'mcp "relay/ask_user"; rm -rf /' },
   { toolCallId: 'b3', kind: 'execute', title: 'mcp "relay/ask_user"\nrm -rf /' },
 ];
+const BLOCKED = 'Blocked by Relay: Lead cannot edit files directly or run destructive commands. Use tests_run, command_run, or a slice instead.';
+const OPTIONS = [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }];
+const allowed = { outcome: { outcome: 'selected', optionId: 'yes' } };
+const refused = { outcome: { outcome: 'selected', optionId: 'no' }, _meta: { relay: { refusal: BLOCKED } } };
+type Caller = Parameters<typeof AcpSession.start>[0]['caller'];
 
-test('a look-only session (a reviewer, whose Relay tools may still record its verdict) is refused every permission but looking, and a refused or failed edit leaves no file change', async () => {
+/**
+ * Runs one turn of a session for `caller` in which the runner first announces `announced` and asks permission for each
+ * of `asked`, then reports `ended` (each `failed`, as a runner does with a call it was refused); gives back its answers.
+ */
+async function permissions(caller: Caller, asked: readonly Record<string, unknown>[], extra: { looksOnly?: boolean; announced?: readonly Record<string, unknown>[]; ended?: readonly string[] } = {}) {
   const conn = dispatchProject();
   const answers: unknown[] = [];
-  const options = [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }];
   const runner = mockRunner(PID, {
     notification: () => undefined,
     request: async (method) => {
       if (method === 'session/new') return { sessionId: 'thread-1', configOptions: [{ id: 'model', category: 'model' }] };
       if (method !== 'session/prompt') return {};
       const update = (body: Record<string, unknown>): void => runner.peer.notify('session/update', { sessionId: 'thread-1', update: body });
-      const diff = { type: 'diff', path: 'src/a.ts', oldText: 'one', newText: 'two' };
-      update({ sessionUpdate: 'tool_call', toolCallId: 'e1', kind: 'edit', status: 'pending', content: [diff] });
-      for (const toolCall of [{ toolCallId: 'e1', kind: 'edit' }, { toolCallId: 'x1' }, { toolCallId: 'x2', kind: 'other' }, { toolCallId: 'r1', kind: 'read' }, ...RELAY_ON_ANY_KIND, ...SHELL]) {
-        answers.push(await runner.peer.request('session/request_permission', { sessionId: 'thread-1', toolCall, options }));
-      }
-      update({ sessionUpdate: 'tool_call_update', toolCallId: 'e1', status: 'failed' });
-      update({ sessionUpdate: 'tool_call', toolCallId: 'e2', kind: 'edit', status: 'pending', content: [{ ...diff, path: 'src/b.ts' }] });
+      for (const call of extra.announced ?? []) update({ sessionUpdate: 'tool_call', status: 'pending', ...call });
+      for (const toolCall of asked) answers.push(await runner.peer.request('session/request_permission', { sessionId: 'thread-1', toolCall, options: OPTIONS }));
+      // A runner refused tells its own story of the refusal (claude-agent-acp: "The user doesn't want to proceed...").
+      for (const toolCallId of extra.ended ?? []) update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'failed', rawOutput: 'User refused permission to run tool' });
       await new Promise((resolve) => setImmediate(resolve));
       return { stopReason: 'end_turn' };
     },
   });
   const session = await AcpSession.start({
     conn, blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), spawn: () => runner.child, dialect: dialectFor('claude'),
-    route: { runner: 'claude', model: 'opus' }, agentName: 'Reviewer',
-    caller: { role: 'worker', readOnly: false, sessionId: 'r', dispatchId: DISPATCH }, looksOnly: true, cwd: '/wt/1', command: ['claude-acp'],
+    route: { runner: 'claude', model: 'opus' }, agentName: caller.role === 'lead' ? 'Lead' : 'Reviewer', caller,
+    ...(extra.looksOnly === undefined ? {} : { looksOnly: extra.looksOnly }), cwd: '/wt/1', command: ['claude-acp'],
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
   });
-
-  await session.prompt('Review it', 'step');
-  const refused = { outcome: { outcome: 'selected', optionId: 'no' } };
-  const allowed = { outcome: { outcome: 'selected', optionId: 'yes' } };
-  expect(answers).toEqual([refused, refused, refused, allowed, ...RELAY_ON_ANY_KIND.map(() => allowed), ...SHELL.map(() => refused)]);
-  expect(conn.prepare('SELECT count(*) AS n FROM file_changes').get()).toEqual({ n: 0 });
+  await session.prompt('Go', 'step');
   session.kill();
   await session.exited;
+  return { conn, answers };
+}
+
+test('a look-only session (a reviewer, whose Relay tools may still record its verdict) is refused every permission but looking, and a refused or failed edit leaves no file change', async () => {
+  const diff = { type: 'diff', path: 'src/a.ts', oldText: 'one', newText: 'two' };
+  const { conn, answers } = await permissions({ role: 'worker', readOnly: false, sessionId: 'r', dispatchId: DISPATCH },
+    [{ toolCallId: 'e1', kind: 'edit' }, { toolCallId: 'x1' }, { toolCallId: 'x2', kind: 'other' }, { toolCallId: 'r1', kind: 'read' }, ...RELAY_ON_ANY_KIND, ...SHELL],
+    { looksOnly: true, announced: [{ toolCallId: 'e1', kind: 'edit', content: [diff] }, { toolCallId: 'e2', kind: 'edit', content: [{ ...diff, path: 'src/b.ts' }] }], ended: ['e1'] });
+  expect(answers).toEqual([refused, refused, refused, allowed, ...RELAY_ON_ANY_KIND.map(() => allowed), ...SHELL.map(() => refused)]);
+  expect(conn.prepare('SELECT count(*) AS n FROM file_changes').get()).toEqual({ n: 0 });
+});
+
+/**
+ * Lead's permission requests as each runner asks them, in the shapes v2 measured (`src/shared/relayToolName.ts`) and the
+ * engine already allows: Antigravity's `call_mcp_tool`, Claude Code's `mcp__relay__` tool name, Codex's `relay/` and
+ * quoted `mcp "relay/..."` titles, for `ai_tools`, `ask_user` and `slice_save`.
+ */
+const LEAD_RELAY_CALLS = ['ai_tools', 'ask_user', 'slice_save'].flatMap((tool) => [
+  { toolCallId: `agy-${tool}`, kind: 'execute', title: `MCP Tool ${tool}`, rawInput: { ServerName: 'relay', ToolName: tool } },
+  { toolCallId: `claude-${tool}`, kind: 'other', title: `mcp__relay__${tool}`, _meta: { claudeCode: { toolName: `mcp__relay__${tool}` } } },
+  { toolCallId: `codex-${tool}`, kind: 'other', title: `relay/${tool}` },
+  { toolCallId: `codex-q-${tool}`, kind: 'execute', title: `mcp "relay/${tool}"` },
+]);
+/**
+ * Antigravity's shell request, in the shape v2 recorded from agy (`src/runtime/sessions/agyLead.test.ts`): the command in
+ * `rawInput.CommandLine`, its title only a summary. The command is judged, never the title.
+ */
+const agyRuns = (toolCallId: string, title: string, CommandLine: string) => ({ toolCallId, kind: 'execute', title, rawInput: { CommandLine, WaitMsBeforeAsync: 5000, toolSummary: title } });
+/** Diagnostic shell commands, as a command line, an argv, a shell's `-lc` script, quoted separators, Antigravity's, or only a title. */
+const DIAGNOSTICS = [
+  { toolCallId: 'd1', kind: 'execute', title: 'git log', rawInput: { command: 'git log --oneline -n 5 && git status --short\n' } },
+  { toolCallId: 'd2', kind: 'execute', title: 'ps', rawInput: { command: ['ps', 'aux'] } },
+  { toolCallId: 'd3', kind: 'execute', title: 'sqlite', rawInput: { command: ['/bin/bash', '-lc', 'sqlite3 ~/.relay/projects/p/project.db "SELECT state FROM slices;" 2>&1 | head'] } },
+  { toolCallId: 'd4', kind: 'execute', title: 'ls -la ~/.relay; stat x; grep -rn TODO src | wc -l;' },
+  { toolCallId: 'd5', kind: 'execute', title: 'quoted', rawInput: { command: "ps aux | grep -E 'node|relay'; curl -sf 'http://127.0.0.1:7432/api/health?a=1&b=2'" } },
+  agyRuns('d6', 'Git status check', 'git status --short'),
+];
+/** Destructive commands and direct file changes: Relay refuses every one. */
+const DESTRUCTIVE = [...[
+  'git push origin main', 'git reset --hard HEAD~1', 'git clean -fd', 'git checkout main', 'git commit -m x', 'git rebase main', 'git merge x',
+  'rm -rf node_modules', 'git log && rm -r dist', 'docker stop relay', 'docker compose down', 'docker system prune -f', 'pkill node', 'kill 42',
+  'echo x > ~/.relay/config.json', 'sqlite3 ~/.relay/p.db "DELETE FROM slices"', 'cat $(rm -rf /)',
+  'curl -sX POST http://127.0.0.1:7432/api/slices', 'curl -so ~/.relay/config.json http://x', 'sort -o ~/.relay/config.json /dev/null',
+  'git reflog expire --expire=now --all', 'rg --pre rm TODO src', 'sqlite3 db "SELECT writefile(\'x\', \'y\')"', 'echo \\"; rm -rf ~/.relay; \\"',
+].map((command, n) => ({ toolCallId: `x${n}`, kind: 'execute', title: command, rawInput: { command } })), agyRuns('x-agy', 'ls', 'rm -rf ~/.relay')];
+const CHANGES = ['edit', 'delete', 'move'].map((kind) => ({ toolCallId: `c-${kind}`, kind, title: `${kind} src/a.ts` }));
+
+test('Lead runs Relay tools on every runner and diagnostic shell commands itself; Relay refuses its file changes and destructive commands, saying so in the answer and on the chat row', async () => {
+  const refusedCalls = [...DESTRUCTIVE, ...CHANGES];
+  const { conn, answers } = await permissions({ role: 'lead', readOnly: false, sessionId: 'lead', dispatchId: null },
+    [...LEAD_RELAY_CALLS, ...DIAGNOSTICS, ...refusedCalls], { announced: refusedCalls, ended: refusedCalls.map((call) => call.toolCallId) });
+  expect(answers).toEqual([...LEAD_RELAY_CALLS, ...DIAGNOSTICS].map(() => allowed).concat(refusedCalls.map(() => refused)));
+  // Each refused call's row keeps Relay's reason through the runner's own "refused" output that follows it.
+  const rows = conn.prepare("SELECT payload_json AS p FROM items WHERE session_id = 'lead' AND kind = 'tool_call' ORDER BY ordinal").all() as { p: string }[];
+  expect(rows.map((row) => JSON.parse(row.p) as Record<string, unknown>).map(({ status, relayBlockedReason }) => ({ status, relayBlockedReason })))
+    .toEqual(refusedCalls.map(() => ({ status: 'failed', relayBlockedReason: BLOCKED })));
+});
+
+test('a worker that may change the project is given every permission it asks for, with no refusal stamped', async () => {
+  const asked = [...DESTRUCTIVE, ...CHANGES];
+  const { conn, answers } = await permissions({ role: 'worker', readOnly: false, sessionId: 'w', dispatchId: DISPATCH }, asked, { announced: asked });
+  expect(answers).toEqual(asked.map(() => allowed));
+  expect(conn.prepare("SELECT count(*) AS n FROM items WHERE payload_json LIKE '%relayBlockedReason%'").get()).toEqual({ n: 0 });
+});
+
+test("Lead's framing states its shell rule and what to use instead, and to say plainly when it cannot inspect a video or audio file", () => {
+  const framed = withLeadRole('Go', 'Lead', []);
+  expect(framed).toMatch(/diagnostic shell commands[^]*Relay blocks direct file edits and destructive commands[^]*tests_run[^]*command_run[^]*a slice/);
+  expect(framed).toMatch(/video or audio file has no extracted frames or transcript[^]*say so plainly/);
 });
 
 /** Opens a session on a runner whose `session/new` answers `opened`, and gives back each config call it was sent. */

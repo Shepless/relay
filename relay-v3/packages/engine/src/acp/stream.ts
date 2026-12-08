@@ -130,9 +130,25 @@ export class TurnStream {
     this.records.item(this.turnId, `roadmap_changes:${this.turnId}`, 'roadmap_changes', payload);
   }
 
+  /**
+   * Stamps why Relay refused tool call `callId` on its item, at once, and ends it as failed: a refused call changes
+   * nothing, and its row is over even if the runner never says so. Kept through the runner's later updates (items
+   * merge), so the chat shows Relay's reason, never the runner's "user denied".
+   */
+  markBlocked(callId: string, reason: string): void {
+    this.flush();
+    this.pending.delete(callId);
+    this.ended.add(callId);
+    this.records.item(this.turnId, this.toolKey(callId), 'tool_call', { toolCallId: callId, status: 'failed', relayBlockedReason: reason });
+  }
+
+  private toolKey(callId: string): string {
+    return `tool:${this.turnId}:${callId}`;
+  }
+
   private toolCall(update: Update): void {
     const callId = String(update.toolCallId);
-    this.records.item(this.turnId, `tool:${this.turnId}:${callId}`, 'tool_call', update);
+    this.records.item(this.turnId, this.toolKey(callId), 'tool_call', update);
     if (this.ended.has(callId)) return;
     const diffs = this.pending.get(callId) ?? new Map<string, Diff>();
     for (const diff of diffsOf(update)) diffs.set(diff.path, diff);

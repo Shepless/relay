@@ -136,10 +136,12 @@ export function messageOf(raw: string | null): { text: string; attachments: stri
 }
 
 /**
- * What an ACP tool call returned, escape codes kept verbatim: its `rawOutput` (a string, or an object's `output`), else
- * the text of its `content` blocks; nothing when it returned no text.
+ * What an ACP tool call returned, escape codes kept verbatim: why Relay refused it (`relayBlockedReason`, over whatever
+ * the runner said of the refusal), else its `rawOutput` (a string, or an object's `output`), else the text of its
+ * `content` blocks; nothing when it returned no text.
  */
 function toolOutput(p: Payload): { output?: string } {
+  if (typeof p.relayBlockedReason === 'string' && p.relayBlockedReason !== '') return { output: p.relayBlockedReason };
   const raw = p.rawOutput;
   const direct = typeof raw === 'object' && raw !== null ? (raw as Payload).output : raw;
   if (typeof direct === 'string' && direct !== '') return { output: direct };
