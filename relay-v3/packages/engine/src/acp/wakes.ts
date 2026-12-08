@@ -4,7 +4,7 @@
 // not retried at once: the next mail or turn end tries again. Every wake waits for idle, so `agent_mail.only_if_idle`
 // decides nothing here: it is the sender's record only. The mail and both flags live in `project.db`; only which wakes
 // are queued or delivering right now is kept in memory.
-import type { SqlConnection } from '@relay-v3/storage';
+import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 
 /** How the scheduler reaches a session: whether a turn is running, and running one turn with the mail as its prompt. */
 interface WakeTarget {
@@ -19,7 +19,7 @@ const WAKE_FAILURE_LIMIT = 3;
 const MAIL_PER_WAKE = 50;
 
 const WAKEABLE = 'SELECT stopped_by_owner AS stopped, wake_failures AS failures, ended_at AS endedAt FROM sessions WHERE id = ?';
-const UNREAD = `SELECT m.id, m.kind, m.body, s.agent_name AS sender
+const UNREAD = `SELECT m.id, m.kind, m.body, m.body_hash AS bodyHash, s.agent_name AS sender
   FROM agent_mail AS m LEFT JOIN sessions AS s ON s.id = m.sender_session_id
   WHERE m.recipient_session_id = ? AND m.read_at IS NULL ORDER BY m.id LIMIT ${MAIL_PER_WAKE}`;
 const MARK_READ = 'UPDATE agent_mail SET read_at = ? WHERE id IN (SELECT value FROM json_each(?)) AND read_at IS NULL';
@@ -32,12 +32,17 @@ interface Note {
   readonly id: number;
   readonly kind: string;
   readonly body: string;
+  readonly bodyHash: string | null;
   readonly sender: string | null;
 }
 
+/** A mail's whole body: kept inline, or (a large one) in the blob `body_hash` names, its row holding only a lead-in. */
+export const mailBody = ({ body, bodyHash }: { body: string; bodyHash: string | null }, blobs: Pick<BlobStore, 'read'>): string =>
+  bodyHash === null ? body : blobs.read(bodyHash);
+
 /** The one prompt a wake delivers: every note, oldest first, with who sent it. */
-function compose(notes: readonly Note[]): string {
-  const lines = notes.map((note) => `[${note.kind} from ${note.sender ?? 'Relay'}] ${note.body}`);
+function compose(notes: readonly Note[], blobs: Pick<BlobStore, 'read'>): string {
+  const lines = notes.map((note) => `[${note.kind} from ${note.sender ?? 'Relay'}] ${mailBody(note, blobs)}`);
   return `You have ${notes.length} new message${notes.length === 1 ? '' : 's'}:\n\n${lines.join('\n\n')}`;
 }
 
@@ -48,6 +53,8 @@ export class WakeScheduler {
   constructor(
     private readonly conn: SqlConnection,
     private readonly target: WakeTarget,
+    /** Where a large mail body is kept. */
+    private readonly blobs: Pick<BlobStore, 'read'>,
     /** Runs a queued wake later, after the current work: one wake then serves every note that arrived meanwhile. */
     private readonly defer: (run: () => void) => void = (run) => setImmediate(run),
     private readonly now: () => number = Date.now,
@@ -79,7 +86,7 @@ export class WakeScheduler {
     if (notes.length === 0) return;
     this.delivering.add(sessionId);
     try {
-      await this.target.deliver(sessionId, compose(notes));
+      await this.target.deliver(sessionId, compose(notes, this.blobs));
       this.conn.transaction(() => {
         this.conn.prepare(MARK_READ).run(this.now(), JSON.stringify(notes.map((note) => note.id)));
         this.conn.prepare(WOKE).run(sessionId);

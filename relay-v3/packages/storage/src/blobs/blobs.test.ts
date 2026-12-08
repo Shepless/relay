@@ -41,16 +41,18 @@ test('large payloads go to deduplicated blobs named by item_blobs, and the sweep
 
   const checkOutput = blobs.put('check output '.repeat(400)).hash;
   db.prepare('UPDATE check_runs SET output_hash = ? WHERE id = 1').run(checkOutput);
+  const mailBody = blobs.put('a long report '.repeat(400)).hash;
+  db.prepare('UPDATE agent_mail SET body_hash = ? WHERE id = 1').run(mailBody);
   const stray = blobs.put('left by a failed write '.repeat(400)).hash;
   payloads.write(11, '{}'); // item 11 shrinks back inline; item 12 still holds the shared blob
 
   // One query over every blob on disk; its plan (checked by the budget) may walk only its own candidate list, so it
-  // reaches item_blobs and check_runs by index and never names items.
+  // reaches item_blobs, check_runs and agent_mail by index and never names items.
   const swept = await withinBudget(db, { maxQueries: 1, allowScans: { c: 'the candidate hashes themselves' } }, (counted) =>
     sweepOrphanBlobs(plainConnection(counted), blobs),
   );
   expect(swept).toBe(1);
-  expect(blobs.list().sort()).toEqual([checkOutput, blobs.put(LARGE).hash].sort());
+  expect(blobs.list().sort()).toEqual([checkOutput, mailBody, blobs.put(LARGE).hash].sort());
   expect(blobs.list()).not.toContain(stray);
 
   // The project's limit decides: 3000 bytes stays inline under the default 4096 and goes to a blob under 2048.

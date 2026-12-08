@@ -68,7 +68,7 @@ const LAST_FAILURE = `SELECT step_name AS step, coalesce(last_error, 'the review
   FROM step_dispatches
   WHERE run_id = ? AND ((outcome NOT IN ('succeeded', 'interrupted') AND last_error IS NOT NULL) OR verdict <> 'approve')
   ORDER BY ended_at DESC, rowid DESC LIMIT 1`;
-const VERDICT = 'SELECT verdict, findings_json AS findings FROM step_dispatches WHERE id = ?';
+const VERDICT = 'SELECT verdict, summary, findings_json AS findings FROM step_dispatches WHERE id = ?';
 const CHECK_COMMAND = 'SELECT check_command AS command FROM project_settings WHERE id = 1';
 const RECORD_CHECK = `INSERT INTO check_runs (slice_id, dispatch_id, command, outcome, exit_code, classification, counts_known,
     passed, failed, duration_ms, output_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`;
@@ -91,8 +91,8 @@ export function availabilityOf(snapshots: Snapshots, now: number): Availability 
   return { catalog: snapshots.workflows.catalog, subscriptions: snapshots.quota.subscriptions, now, ...(spillWatermarkPercent === undefined ? {} : { spillWatermarkPercent }) };
 }
 
-/** A model step's route over its own slots, a review away from the family its run was built on. */
-function routeOf(conn: SqlConnection, runId: string, workflowSlug: string, step: WorkflowStep, tried: readonly StepSlotConfig[], availability: Availability): StepRoute {
+/** A model step's route over its own slots, a review away from the family its run was built on (a coordinated worker's too). */
+export function routeOf(conn: SqlConnection, runId: string, workflowSlug: string, step: WorkflowStep, tried: readonly StepSlotConfig[], availability: Availability): StepRoute {
   const builtOn = step.step_type === 'review' ? (conn.prepare(BUILT_ON).get(runId) as StepSlotConfig | undefined) ?? null : null;
   return routeStep({ workflowSlug, step, tried, builtOn }, availability);
 }
@@ -320,12 +320,14 @@ async function commitBuild(worktrees: Worktrees, build: Worktree, { sliceId, ste
   return { outcome: 'succeeded', summary: `${changed.length} files changed, committed at ${headCommit.slice(0, 12)}`, headCommit, worktreeId: build.id };
 }
 
-/** A finished turn's outcome: a review passes only on the verdict its reviewer recorded, its findings with it. */
+/** A finished turn's outcome: a review passes only on the verdict its reviewer recorded, its summary and findings with it. */
 function verdictOf(conn: SqlConnection, context: StepContext): Pick<StepResult, 'outcome' | 'verdict' | 'summary' | 'findings'> {
   if (context.step.step_type !== 'review') return { outcome: 'succeeded' };
-  const { verdict, findings } = conn.prepare(VERDICT).get(context.dispatchId) as { verdict: StepResult['verdict'] | null; findings: string | null };
+  const { verdict, summary, findings } = conn.prepare(VERDICT).get(context.dispatchId) as
+    { verdict: StepResult['verdict'] | null; summary: string | null; findings: string | null };
   if (!verdict) return { outcome: 'failed', summary: 'The reviewer gave no verdict' };
-  return { outcome: 'succeeded', verdict, summary: `Reviewer: ${verdict}`, ...(findings === null ? {} : { findings: JSON.parse(findings) as string[] }) };
+  // the reviewer's own summary, which ending the step writes back over the dispatch
+  return { outcome: 'succeeded', verdict, summary: summary ?? `Reviewer: ${verdict}`, ...(findings === null ? {} : { findings: JSON.parse(findings) as string[] }) };
 }
 
 /** What a model step is told: its agent's instructions, the slice's plan, and what this step is to do. */

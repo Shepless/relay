@@ -70,7 +70,7 @@ function leadToolsOver(v3: string, repo: string, engine: ReturnType<typeof testE
     conn: engine.conn, blobs: engine.blobs, knowledge: { dir: join(engine.dir, 'knowledge'), repoDir: repo }, recordsDir: join(engine.dir, 'records'),
     post: () => false, snapshots: () => engine.session.snapshots, now: () => 42, bridge, projectId: 'p1',
     procedures: { answer: (name, input) => engine.session.answer(name, input) },
-    worktrees: { createBuild: () => Promise.reject(new Error('no copies here')), remove: () => Promise.resolve() },
+    worktrees: { createBuild: () => Promise.reject(new Error('no copies here')), remove: () => Promise.resolve(), removeForRun: () => Promise.resolve() },
     spawn: () => { throw new Error('no runners here'); }, tools: { get server(): never { throw new Error('no tool server here'); }, url: '', mcpCommand: [] },
     onMail: () => undefined,
   }).handlers;

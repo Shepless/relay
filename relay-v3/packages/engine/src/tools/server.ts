@@ -10,8 +10,13 @@ export interface ToolCaller extends ToolSession {
   readonly dispatchId: DispatchId | null;
 }
 
-/** Runs one tool for `caller`; throws to refuse with a reason the agent is shown. */
-export type ToolHandler = (args: Readonly<Record<string, unknown>>, caller: ToolCaller) => unknown;
+/**
+ * Runs one tool for `caller`; throws to refuse with a reason the agent is shown. A handler whose tool only some of its
+ * audience may use (a verdict, only on a review step) says so in `shownTo`: to the rest it is neither listed nor callable.
+ */
+export type ToolHandler = ((args: Readonly<Record<string, unknown>>, caller: ToolCaller) => unknown) & {
+  readonly shownTo?: (caller: ToolCaller) => boolean;
+};
 
 /** What a tool call answers: its value, or why it was refused. */
 export type ToolOutcome = { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: string };
@@ -59,7 +64,7 @@ export class ToolServer {
     if (!caller) return null;
     return Object.keys(this.handlers).flatMap((name) => {
       const allowed = authorizeTool(name, caller);
-      if (!allowed.ok) return [];
+      if (!allowed.ok || !shown(this.handlers[name], caller)) return [];
       const { description, inputSchema, annotations } = allowed.tool;
       return [{ name, description, inputSchema, annotations }];
     });
@@ -73,6 +78,7 @@ export class ToolServer {
     if (!allowed.ok) return { ok: false, error: allowed.reason };
     const handler = Object.hasOwn(this.handlers, name) ? this.handlers[name] : undefined;
     if (!handler) return { ok: false, error: `${name} is not available in this engine` };
+    if (!shown(handler, caller)) return { ok: false, error: `${name} is not available to this session` };
     const given = args ?? {};
     const invalid = validateToolArgs(name, given);
     if (invalid !== null) return { ok: false, error: invalid };
@@ -86,6 +92,10 @@ export class ToolServer {
   private caller(token: string): ToolCaller | undefined {
     return this.callers.get(digest(token));
   }
+}
+
+function shown(handler: ToolHandler | undefined, caller: ToolCaller): boolean {
+  return handler?.shownTo?.(caller) ?? true;
 }
 
 function digest(token: string): string {

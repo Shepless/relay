@@ -92,7 +92,11 @@ export const TOOL_SCHEMAS = {
   show_file: tool('Show the owner a file in Relay, as a line in your reply that opens it.', { path: str('The file, from the project\'s top folder.') }),
   write_report: tool('Keep a written report in Relay\'s records.', { title: str(), markdown: str('The report, in Markdown.') }),
   save_design: tool('Keep a mock-up in Relay\'s records for the owner to look at before a build.', { title: str(), html: str('The mock-up, as one HTML page.') }),
-  verdict: tool('Give your one verdict on the review step you were given.', { verdict: choice(REVIEW_VERDICTS) }),
+  verdict: tool('Give your one verdict on the review step you were given.', { verdict: choice(REVIEW_VERDICTS) }, {
+    summary: str('Your review in a few lines.'), findings: list(finding),
+    checks: list(obj({ checkId: str('The acceptance check\'s id, as the plan gives it.'), met: bool() }, { reason: str() }),
+      'Your ruling on each acceptance check whose proof is not the tests.'),
+  }),
   report_done: tool('Report the end of your task, exactly once, even when you could not do it.', {
     taskId: str(), dispatchId, outcome: choice(['succeeded', 'failed']), summary: str('What you did, or what stopped you.'),
   }, {

@@ -99,7 +99,7 @@ const SHELL = [
   { toolCallId: 'b2', kind: 'execute', title: 'mcp "relay/ask_user"; rm -rf /' },
   { toolCallId: 'b3', kind: 'execute', title: 'mcp "relay/ask_user"\nrm -rf /' },
 ];
-const BLOCKED = 'Blocked by Relay: Lead cannot edit files directly or run destructive commands. Use tests_run, command_run, or a slice instead.';
+const BLOCKED = 'Blocked by Relay: This session cannot edit files or run changing commands here.';
 const OPTIONS = [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }];
 const allowed = { outcome: { outcome: 'selected', optionId: 'yes' } };
 const refused = { outcome: { outcome: 'selected', optionId: 'no' }, _meta: { relay: { refusal: BLOCKED } } };

@@ -14,7 +14,7 @@ const RELAY_NAMED = /^(?:(?:run|call|use|tool)[: ]\s*)?(?:mcp[_.:/ -]+)?relay(?:
 const RELAY_NAMED_AFTER = /^([a-z][a-z0-9_]*) \(relay mcp server\)/i;
 const RELAY_QUOTED /* Codex's MCP title: `mcp "relay/ask_user"` */ = /^mcp\s+"relay\/([a-z][a-z0-9_]*)"$/i;
 /** What a look-only session's runner and chat are told of a refusal: Relay refused, never the owner. */
-const LOOKS_ONLY_REFUSAL = 'Blocked by Relay: Lead cannot edit files directly or run destructive commands. Use tests_run, command_run, or a slice instead.';
+const LOOKS_ONLY_REFUSAL = 'Blocked by Relay: This session cannot edit files or run changing commands here.';
 
 /** A tool call's input: an MCP call's names its server and tool (Antigravity's `call_mcp_tool`), a shell call's its command. */
 type ToolInput = {

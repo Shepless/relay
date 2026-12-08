@@ -1,5 +1,6 @@
 // Lead's project-local tools (pipeline, ops and coordination) against a real `project.db`, a real git repository, a
 // real knowledge folder and real ACP sessions over an in-memory runner; only the host across the IPC hop is answered here.
+import { DEFAULT_VERSION, EMPTY_CAPABILITIES, type StepSlotConfig, type Subscription, type WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -15,6 +16,7 @@ import { chatHandlers } from '../views/chat-handlers';
 import { ChatQueue } from '../views/chat-queue';
 import { ChatReads } from '../views/chat-reads';
 import { ChatWrites } from '../views/chat-writes';
+import type { Snapshots } from '../views/session';
 import { coordTools } from './coord-tools';
 import { opsTools } from './ops-tools';
 import { pipelineTools, type HostCall } from './pipeline-tools';
@@ -253,16 +255,20 @@ function runner(reply: string, hang = false) {
   return { spawn, prompted, steered, cwds, prompting };
 }
 
-/** Lead's coordination tools over `spawn`, drained after the test; `mailed` counts each mail kept. */
-function coordinator(places: Pick<ReturnType<typeof project>, 'conn' | 'blobs' | 'repo' | 'worktrees'>, spawn: ReturnType<typeof runner>['spawn'], onMail: (sessionId: string) => void) {
+const CODER = { name: 'Coder', role: 'build', readOnly: false, instructions: 'You write code.', tools: [], knowledgePacks: [] };
+/** No workflows or subscriptions: a worker runs on Lead's own route. */
+const LEADS_ROUTE: Snapshots = { workflows: null, config: null, quota: null, agents: [CODER] };
+
+/** Lead's coordination tools over `spawn`, served (to the runners they start too) by `server`, drained after the test. */
+function coordinator(places: Pick<ReturnType<typeof project>, 'conn' | 'blobs' | 'repo' | 'worktrees'>, spawn: ReturnType<typeof runner>['spawn'], onMail: (sessionId: string) => void, snapshots = LEADS_ROUTE) {
   const tools = coordTools({
     conn: places.conn, blobs: places.blobs, repoDir: places.repo, worktrees: places.worktrees, spawn,
-    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-    snapshots: () => ({ quota: null, agents: [{ name: 'Coder', role: 'build', readOnly: false, instructions: 'You write code.' }] as never }),
-    onMail, now: () => 50,
+    tools: { get server(): ToolServer { return server; }, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    snapshots: () => snapshots, onMail, now: () => 50,
   });
+  const server = new ToolServer(tools.handlers);
   cleanups.push(() => tools.drain());
-  return tools;
+  return { ...tools, server };
 }
 
 test('the coordination tools keep runs, tasks, workers and mail in project.db, bound the inbox and abort workers on drain', async () => {
@@ -355,6 +361,91 @@ test('workers started together share the run\'s one copy, a new copy stays a wor
   expect(row(conn, 'SELECT dispatch_id AS dispatch, state, ended_at AS endedAt FROM sessions WHERE id = ?', alone.sessionId)).toEqual({ dispatch: again.dispatchId, state: 'open', endedAt: null });
   await expect(call(hanging, 'worker_start', { taskId: tasks[4], agent: 'Coder', worktree: 'current', sessionId: alone.sessionId })).rejects.toThrow('still working');
   expect(row(conn, 'SELECT dispatch_id AS dispatch FROM sessions WHERE id = ?', alone.sessionId)).toEqual({ dispatch: again.dispatchId });
+});
+
+/** A signed-in subscription to runner `id`, started as `command`. */
+const subscription = (id: string, command: string): Subscription => ({
+  id, label: id, providerKey: id, launch: { command, args: [], env: {} }, status: 'ready', lastError: null, lastProbedAt: null,
+  auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] }, capabilities: EMPTY_CAPABILITIES, options: [], models: [], version: DEFAULT_VERSION, quotaWindows: [],
+});
+const [SONNET, OPUS, GPT] = [{ runner: 'claude', model: 'sonnet' }, { runner: 'claude', model: 'opus' }, { runner: 'codex', model: 'gpt-5' }] as const;
+const step = (step_name: string, step_type: WorkflowStep['step_type'], role: string, models: readonly StepSlotConfig[]): WorkflowStep =>
+  ({ step_name, step_type, role, adapter: null, enabled: true, models, max_retries: 1, timeout_ms: 60_000, idle_timeout_ms: null });
+/** A team workflow whose build runs on Claude and whose review may run on either family, and a look-only Reviewer. */
+const TEAM: Snapshots = {
+  workflows: {
+    workflows: [{ id: 'w', builtIn: false, slug: 'team', title: 'Team', kind: 'delivery', usesWorktree: true, onFailure: 'repair_only',
+      steps: [step('build', 'agent', 'build', [SONNET]), step('review', 'review', 'reviewer', [OPUS, GPT])] }],
+    catalog: [SONNET, OPUS, GPT].map((slot) => ({ ...slot, available: true })),
+  },
+  quota: { subscriptions: [subscription('claude', 'claude-code-acp'), subscription('codex', 'codex-acp')] },
+  agents: [CODER, { name: 'Reviewer', role: 'reviewer', readOnly: true, instructions: 'You review.', tools: [], knowledgePacks: [] }],
+  config: null,
+};
+
+test('a worker is routed as its role\'s step, a review away from the build\'s family and look-only in the repository, and is busy until its runner has gone', async () => {
+  const places = project();
+  const { conn, repo } = places;
+  const started: { program: string; cwd: string }[] = [];
+  const reviewSaw: unknown[] = [];
+  const verdict = `Looks right. ${'Line by line. '.repeat(300)}`; // a 4 KB report: kept in a blob
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let reports = 0;
+  let arrived: () => void = () => undefined;
+  const reported = (count: number) => new Promise<void>((resolve) => (arrived = () => void (reports >= count && resolve()), arrived()));
+  // Claude builds and ends; Codex reviews: it tries an edit, asks, reports, and its runner is then held until released.
+  const spawn = (program: string, _args: readonly string[], cwd: string) => {
+    started.push({ program, cwd });
+    let token = '';
+    const live = mockRunner(9, {
+      notification: () => undefined,
+      request: async (method, params) => {
+        if (method === 'initialize') return { agentCapabilities: {} };
+        if (method === 'session/new') {
+          const { env } = (params as { mcpServers: { env: { name: string; value: string }[] }[] }).mcpServers[0] ?? { env: [] };
+          token = env.find(({ name }) => name === 'RELAY_TOOL_TOKEN')?.value ?? '';
+          return { sessionId: 'thread-1', configOptions: [{ id: 'model', category: 'model' }] };
+        }
+        if (method !== 'session/prompt' || program !== 'codex-acp') return method === 'session/prompt' ? { stopReason: 'end_turn' } : {};
+        const { id } = row(conn, "SELECT id FROM step_dispatches WHERE step_type = 'review' AND ended_at IS NULL") as { id: string };
+        reviewSaw.push(await live.peer.request('session/request_permission', {
+          sessionId: 'thread-1', toolCall: { toolCallId: 'e1', kind: 'edit', title: 'Edit a.ts' }, options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }],
+        }));
+        reviewSaw.push(await server.call(token, 'ask', { question: 'Which file?' }));
+        reviewSaw.push(await server.call(token, 'report_done', { taskId: review, dispatchId: id, outcome: 'succeeded', summary: verdict }));
+        await held;
+        return { stopReason: 'end_turn' };
+      },
+    });
+    return live.child;
+  };
+  const { handlers: tools, server } = coordinator(places, spawn, () => (reports += 1, arrived()), TEAM);
+  const { runId } = await call(tools, 'run_create', { objective: 'Routed' }) as { runId: string };
+  const { taskId: build } = await call(tools, 'task_create', { runId, title: 'Build', spec: 'Build it' }) as { taskId: string };
+  const { taskId: review } = await call(tools, 'task_create', { runId, title: 'Review', spec: 'Review it', role: 'review', dependsOn: [build] }) as { taskId: string };
+  const { taskId: next } = await call(tools, 'task_create', { runId, title: 'Next', spec: 'Then this' }) as { taskId: string };
+
+  // Neither start names where to work: a builder takes the run's copy, a look-only reviewer the repository as it is.
+  await call(tools, 'worker_start', { taskId: build, agent: 'Coder' });
+  await reported(1);
+  const { dispatchId, sessionId } = await call(tools, 'worker_start', { taskId: review, agent: 'Reviewer' }) as { dispatchId: string; sessionId: string };
+  await reported(3); // its question, then its report
+  await new Promise((resolve) => setImmediate(resolve)); // the runner takes its report's answer
+  const routes = conn.prepare('SELECT step_name AS task, step_type AS type, runner_kind AS runner, model_id AS model FROM step_dispatches WHERE run_id = ? ORDER BY created_at, rowid').all(runId);
+  expect(routes).toEqual([{ task: build, type: 'agent', ...SONNET }, { task: review, type: 'review', ...GPT }]);
+  expect(started.map(({ program, cwd }) => [program, cwd === repo])).toEqual([['claude-code-acp', false], ['codex-acp', true]]);
+  expect(reviewSaw).toMatchObject([{ outcome: { optionId: 'no' }, _meta: { relay: { refusal: expect.stringContaining('cannot edit') } } }, { ok: true }, { ok: true }]);
+  expect(row(conn, 'SELECT outcome, summary FROM step_dispatches WHERE id = ?', dispatchId)).toEqual({ outcome: 'succeeded', summary: verdict });
+  const { messages } = await call(tools, 'inbox') as { messages: { kind: string; body: string }[] };
+  expect(messages.map(({ kind }) => kind)).toEqual(['report', 'question', 'report']);
+  expect(messages[2]?.body).toContain(verdict);
+  expect(row(conn, "SELECT max(length(body)) < 1024 AS short, count(body_hash) AS blobs FROM agent_mail WHERE kind = 'report' AND sender_session_id = ?", sessionId)).toEqual({ short: 1, blobs: 1 });
+
+  // Reported, but its runner is still up: no follow-up shares its session, and the run cannot finish under it.
+  await expect(call(tools, 'worker_start', { taskId: next, agent: 'Reviewer', sessionId })).rejects.toThrow('still working');
+  await expect(call(tools, 'run_finish', { runId, outcome: 'completed' })).rejects.toThrow('still has workers running');
+  release();
 });
 
 test('chat_manage reads, steers mid-turn and stops a worker by its session, from its start, and never wakes a worker\'s session as a chat', async () => {

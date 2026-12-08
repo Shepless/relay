@@ -37,6 +37,7 @@ test('project.db migrates once, idempotently, into 26 strict tables and one FTS5
     { version: 6, name: 'normalize_decision_ids' },
     { version: 7, name: 'unified_hold' },
     { version: 8, name: 'delivery_hardening' },
+    { version: 9, name: 'agent_mail_blob' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -111,7 +112,7 @@ test('002 carries a 001 project over: the tier goes, workflow, verdict, heartbea
   seedProject(db);
   db.exec("UPDATE step_dispatches SET tier = 'deep' WHERE id = 'd1'");
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(7); // 002, then 003 to 008
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(8); // 002, then 003 to 009
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const columns = (table: string): string[] => (db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[]).map((c) => c.name);
@@ -152,7 +153,7 @@ test('004 carries a 003 project over: cursors, turn provenance and lineage arriv
     (5, 'w', 1, 'i5', 5, 'tool', '{"text":"queue tool"}', 0, 1, 1),
     (6, 'w', 1, 'i6', 6, 'user_message', 'not json', 0, 1, 1)`);
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(5);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(6);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const indexed = (): number[] => (db.prepare("SELECT rowid FROM items_fts WHERE items_fts MATCH 'queue' ORDER BY rowid").all() as { rowid: number }[]).map((r) => r.rowid);
@@ -207,6 +208,7 @@ const HOT_LOOKUPS: readonly (readonly [sql: string, index: string])[] = [
   ["SELECT id, path FROM worktrees WHERE kind = 'look' AND state = ? AND removed_at IS NULL", 'worktrees_live'],
   ['SELECT id FROM worktrees WHERE path = ? AND removed_at IS NULL', 'worktrees_live_path'],
   ['SELECT 1 FROM check_runs WHERE output_hash = ? LIMIT 1', 'check_runs_output_hash'],
+  ['SELECT 1 FROM agent_mail WHERE body_hash = ? LIMIT 1', 'agent_mail_body_hash'],
   ['SELECT pid FROM active_processes WHERE dispatch_id = ?', 'active_processes_dispatch'],
   ['SELECT id FROM releases WHERE idempotency_key = ?', 'sqlite_autoindex_releases_2'],
   ['SELECT id FROM sessions WHERE is_primary_lead = 1', 'sessions_primary_lead'],
@@ -227,7 +229,7 @@ test('006 carries a 005 project over: a legacy decision id takes a UUID, keeping
   const canonical = '00000000-0000-4000-8000-0000000000d2';
   db.exec(`INSERT INTO decisions (id, milestone_id, n, sentence, reason, created_at) VALUES ('${canonical}', 'm27', 2, 'Already new', 'v3', 1)`);
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(3);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(4);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const decisions = db.prepare('SELECT id, milestone_id AS milestoneId, n FROM decisions ORDER BY milestone_id, n').all() as { id: string; milestoneId: string; n: number }[];
   expect(decisions.map(({ milestoneId, n }) => ({ milestoneId, n }))).toEqual([{ milestoneId: 'm1', n: 1 }, { milestoneId: 'm27', n: 1 }, { milestoneId: 'm27', n: 2 }]);
@@ -260,7 +262,7 @@ test('007 carries a 006 project over: every legacy hold becomes one checked hold
   db.exec(legacy.map(([id, state, hold], i) => `INSERT INTO slices (id, milestone_id, title, position, state, hold_kind, hold_reason, created_at, updated_at)
     VALUES ('${id}', 'm1', '${id}', ${i + 10}, '${state}', ${hold}, 1, ${i + 100});`).join('\n'));
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(2);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(3);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const rows = db.prepare(`SELECT id, state, hold_code AS code, hold_message AS message, hold_since AS since, hold_detail_json ->> '$.code' AS detail
@@ -304,7 +306,7 @@ test('008 carries a 007 project over: provenance columns arrive unknown, counts 
   const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 7));
   seedProject(db);
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(1);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(2); // 008 and 009
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   expect(db.prepare('SELECT exit_code, classification, counts_known FROM check_runs WHERE id = 1').get())
@@ -319,6 +321,9 @@ test('008 carries a 007 project over: provenance columns arrive unknown, counts 
   check("exit_code = 1, classification = 'tests_failed', counts_known = 1");
   expect(() => check("classification = 'flaky'")).toThrow(/CHECK/);
   expect(() => check('counts_known = 2')).toThrow(/CHECK/);
+  // 009: existing mail stays inline, and a body's blob is named by a whole hash
+  expect(db.prepare('SELECT body, body_hash AS hash FROM agent_mail').get()).toEqual({ body: 'Done', hash: null });
+  expect(() => db.exec("UPDATE agent_mail SET body_hash = 'abc'")).toThrow(/CHECK/);
   db.close();
 });
 

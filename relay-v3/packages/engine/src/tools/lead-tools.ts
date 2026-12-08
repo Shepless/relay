@@ -361,7 +361,7 @@ interface LeadAssemblyPlaces extends LeadToolPlaces {
   readonly projectId: string;
   /** Answers a procedure as the server's call would be (`EngineSession.answer`): the pipeline's and the chats'. */
   readonly procedures: { answer<N extends RpcName>(name: N, input: RpcInput<N>): Promise<RpcOutput<N>> };
-  readonly worktrees: Pick<Worktrees, 'createBuild' | 'remove'>;
+  readonly worktrees: Pick<Worktrees, 'createBuild' | 'remove' | 'removeForRun'>;
   readonly spawn: AcpSessionOptions['spawn'];
   readonly tools: AcpSessionOptions['tools'];
   /** Told once mail for a session is kept. */

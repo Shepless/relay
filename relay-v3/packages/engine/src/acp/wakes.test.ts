@@ -4,8 +4,9 @@ import { WakeScheduler } from '../index';
 import { dispatchProject } from './fixture';
 
 /** A scheduler on the `lead` session whose deferred wakes run only when `settle` is awaited. */
-function harness(fail = false): { conn: SqlConnection; scheduler: WakeScheduler; prompts: string[]; state: { busy: boolean }; mail(body: string): void; settle(): Promise<void> } {
+function harness(fail = false): { conn: SqlConnection; scheduler: WakeScheduler; prompts: string[]; state: { busy: boolean }; mail(body: string, bodyHash?: string): void; settle(): Promise<void> } {
   const conn = dispatchProject();
+  const blobs = { read: (hash: string) => `whole body of ${hash.slice(0, 4)}` };
   const queue: (() => void)[] = [];
   const prompts: string[] = [];
   const state = { busy: false };
@@ -15,11 +16,12 @@ function harness(fail = false): { conn: SqlConnection; scheduler: WakeScheduler;
       prompts.push(prompt);
       return fail ? Promise.reject(new Error('runner unavailable')) : Promise.resolve();
     },
-  }, (run) => queue.push(run), () => 9);
+  }, blobs, (run) => queue.push(run), () => 9);
   return {
     conn, scheduler, prompts, state,
-    mail(body) {
-      conn.prepare(`INSERT INTO agent_mail (run_id, recipient_session_id, kind, body, created_at, only_if_idle) VALUES ('r1', 'lead', 'report', ?, 1, 1)`).run(body);
+    mail(body, bodyHash) {
+      conn.prepare(`INSERT INTO agent_mail (run_id, recipient_session_id, kind, body, body_hash, created_at, only_if_idle) VALUES ('r1', 'lead', 'report', ?, ?, 1, 1)`)
+        .run(body, bodyHash ?? null);
       scheduler.notify('lead');
     },
     async settle() {
@@ -38,7 +40,7 @@ test('mail to a busy Lead waits, then all of it is delivered in one turn once th
   state.busy = true;
   mail('Slice A merged');
   mail('Slice B failed');
-  mail('Slice C merged');
+  mail('Slice C lead-in…', 'c0ffee'.padEnd(64, '0')); // a large body, kept in a blob
   await settle();
   expect(prompts).toEqual([]);
 
@@ -46,7 +48,7 @@ test('mail to a busy Lead waits, then all of it is delivered in one turn once th
   scheduler.notify('lead');
   await settle();
   expect(prompts).toHaveLength(1);
-  expect(prompts[0]).toMatch(/3 new messages[\s\S]*Slice A merged[\s\S]*Slice B failed[\s\S]*Slice C merged/);
+  expect(prompts[0]).toMatch(/3 new messages[\s\S]*Slice A merged[\s\S]*Slice B failed[\s\S]*whole body of c0ff/);
   expect(unread(conn)).toEqual({ n: 0 });
 });
 

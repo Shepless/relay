@@ -69,7 +69,7 @@ type Spawn = Parameters<typeof liveAdapters>[0]['spawn'];
 const OPENED = { sessionId: 'thread-1', configOptions: [{ id: 'model', category: 'model' }] };
 
 /**
- * A runner that, asked for its turn, asks to edit a file and then gives `verdict` through the relay tools its session
+ * A runner that, asked for its turn, asks to edit a file and then gives `verdict` (with a summary) through the relay tools its session
  * was handed (as relay-mcp would), and says in `heard` what it was answered.
  */
 function reviewer(tools: ToolServer, verdict: string, heard: unknown[]): Spawn {
@@ -86,7 +86,7 @@ function reviewer(tools: ToolServer, verdict: string, heard: unknown[]): Spawn {
         if (method !== 'session/prompt') return {};
         const options = [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }];
         heard.push(await runner.peer.request('session/request_permission', { sessionId: 'thread-1', toolCall: { toolCallId: 'e1', kind: 'edit' }, options }));
-        heard.push(await tools.call(token, 'verdict', { verdict }));
+        heard.push(await tools.call(token, 'verdict', { verdict, summary: 'Reads well.' }));
         return { stopReason: 'end_turn' };
       },
     });
@@ -376,10 +376,11 @@ describe('liveAdapters', () => {
     expect(e.conn.prepare("SELECT c.command, c.outcome, d.step_name AS step FROM check_runs AS c JOIN step_dispatches AS d ON d.id = c.dispatch_id").all())
       .toEqual([{ command: 'test -f feature.txt', outcome: 'passed', step: 'test' }]);
     // The look-only reviewer's edit is refused, and the runner is told Relay refused it, never the owner.
-    const refusal = 'Blocked by Relay: Lead cannot edit files directly or run destructive commands. Use tests_run, command_run, or a slice instead.';
+    const refusal = 'Blocked by Relay: This session cannot edit files or run changing commands here.';
     expect(e.heard).toEqual([{ outcome: { outcome: 'selected', optionId: 'no' }, _meta: { relay: { refusal } } }, { ok: true, value: { verdict: 'approve' } }]);
-    expect(e.conn.prepare("SELECT runner_kind AS runner, verdict FROM step_dispatches WHERE step_name = 'review'").all())
-      .toEqual([{ runner: 'codex', verdict: 'approve' }]);
+    // the reviewer's summary outlives the end of its step
+    expect(e.conn.prepare("SELECT runner_kind AS runner, verdict, summary FROM step_dispatches WHERE step_name = 'review'").all())
+      .toEqual([{ runner: 'codex', verdict: 'approve', summary: 'Reads well.' }]);
     expect(state(e, 's1')).toBe('completed');
   });
 

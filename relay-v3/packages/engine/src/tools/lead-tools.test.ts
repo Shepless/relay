@@ -105,7 +105,7 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>) {
   const assembled = assembleLeadTools({
     conn, blobs, knowledge, recordsDir: join(dir, 'records'), post: (sessionId, update) => runner.post(sessionId, update),
     snapshots: () => session.snapshots, now: () => 42, bridge, projectId: 'p1', procedures: { answer: (name, input) => session.answer(name, input) },
-    worktrees: { createBuild: () => Promise.reject(new Error('no copies here')), remove: () => Promise.resolve() }, spawn: spawnRunner, tools: mcp,
+    worktrees: { createBuild: () => Promise.reject(new Error('no copies here')), remove: () => Promise.resolve(), removeForRun: () => Promise.resolve() }, spawn: spawnRunner, tools: mcp,
     onMail: () => undefined,
   });
   const tools = new ToolServer(assembled.handlers);

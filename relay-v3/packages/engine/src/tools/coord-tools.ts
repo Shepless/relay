@@ -3,28 +3,30 @@
 // a restart needs lives in `project.db`: the run and its tasks (`runs.pipeline_json`), each worker's dispatch and
 // session, and mail. Only the runners running now live here, each aborted by `drain()`.
 import type { StepSlotConfig } from '@relay-v3/contract';
-import type { BlobStore, SqlConnection } from '@relay-v3/storage';
+import { RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { AcpSession, type AcpSessionOptions } from '../acp/session';
 import { runnerLaunch } from '../acp/spawn';
+import { mailBody } from '../acp/wakes';
 import { dialectFor } from '../dialects/registry';
 import type { Worktrees } from '../git/worktrees';
+import { availabilityOf, routeOf } from '../pipeline/adapters';
 import { ChatReads } from '../views/chat-reads';
 import type { Snapshots } from '../views/session';
 import { idOf, optionalText, text, type Args, type LiveWorkers } from './pipeline-tools';
-import { fail, runOf, startable, taskIn, type Plan, type Task, type TaskState } from './coord-plan';
+import { fail, reportOf, runOf, startable, stepFor, taskIn, type Plan, type Task, type TaskState } from './coord-plan';
 import type { ToolCaller, ToolHandler } from './server';
 
 interface CoordToolPlaces {
   readonly conn: SqlConnection;
   readonly blobs: BlobStore;
   readonly repoDir: string;
-  /** A run's shared copy, made the first time a worker of it needs one. */
-  readonly worktrees: Pick<Worktrees, 'createBuild'>;
+  /** A run's shared copy, made the first time a worker of it needs one, and every copy of a run removed when it finishes. */
+  readonly worktrees: Pick<Worktrees, 'createBuild' | 'removeForRun'>;
   readonly spawn: AcpSessionOptions['spawn'];
   readonly tools: AcpSessionOptions['tools'];
-  /** The host's subscriptions (how a runner starts) and agents (their instructions). */
-  readonly snapshots: () => Pick<Snapshots, 'quota' | 'agents'>;
+  /** The host's subscriptions (how a runner starts), workflows (what a worker routes over) and agents (their instructions and access). */
+  readonly snapshots: () => Readonly<Snapshots>;
   /** Told once mail for `sessionId` is kept, so its wake is queued (`WakeScheduler.notify`). */
   readonly onMail: (sessionId: string) => void;
   readonly now?: () => number;
@@ -35,9 +37,11 @@ interface CoordTools extends LiveWorkers { readonly handlers: Record<string, Too
 /** One agent turn to run: whose session, for which dispatch, on what route, where, and what it is asked. */
 interface AgentTurn {
   readonly sessionId: string; readonly dispatchId: string; readonly agent: string; readonly route: StepSlotConfig;
-  readonly readOnly: boolean; readonly cwd: string; readonly prompt: string; readonly resume: string | null;
+  readonly looksOnly: boolean; readonly cwd: string; readonly prompt: string; readonly resume: string | null;
 }
 const MAIL_PAGE = 50;
+/** A mail body over this many bytes is kept in `blobs/`, its row holding a lead-in of LEAD_IN characters. */
+const [MAIL_INLINE_MAX, LEAD_IN] = [3 * 1024, 200];
 
 const ADD_RUN = "INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, created_at, updated_at) VALUES (?, ?, ?, ?, 'running', ?, ?)";
 const RUN = 'SELECT lead_session_id AS lead, pipeline_json AS plan, ended_at AS endedAt FROM runs WHERE id = ? AND slice_id IS NULL';
@@ -47,8 +51,15 @@ const RUN_BUSY = 'SELECT 1 FROM step_dispatches WHERE run_id = ? AND ended_at IS
 const ROUTE = 'SELECT runner_kind AS runner, model_id AS model, effort FROM sessions WHERE id = ?';
 const NEXT_ATTEMPT = 'SELECT coalesce(max(attempt), 0) + 1 AS n FROM step_dispatches WHERE run_id = ? AND step_name = ?';
 const ADD_DISPATCH = `INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, runner_kind, model_id, effort, state, created_at, updated_at, last_heartbeat_at)
-  VALUES (?, ?, ?, 'agent', ?, ?, ?, ?, ?, 'running', ?, ?, ?)`;
-const END_DISPATCH = `UPDATE step_dispatches SET state = 'ended', outcome = ?1, last_error = ?2, updated_at = ?3, ended_at = ?3 WHERE id = ?4 AND ended_at IS NULL`;
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`;
+const END_DISPATCH = `UPDATE step_dispatches SET state = 'ended', outcome = ?1, last_error = ?2, summary = coalesce(?5, summary), updated_at = ?3, ended_at = ?3
+  WHERE id = ?4 AND ended_at IS NULL`;
+/** The caller's running dispatch: its run, the task it works (its step) and the slice a pipeline run builds. */
+const OWN_DISPATCH = `SELECT d.run_id AS runId, d.step_name AS taskId, r.slice_id AS sliceId FROM step_dispatches AS d
+  JOIN runs AS r ON r.id = d.run_id WHERE d.id = ? AND d.ended_at IS NULL`;
+/** Task `?2` of the plan of the slice dispatch `?1` builds, through the slice's checklist index. */
+const PLAN_TASK = `SELECT c.id, c.slice_id AS sliceId, s.revision FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id
+  JOIN slices AS s ON s.id = r.slice_id JOIN slice_checklist AS c ON c.slice_id = s.id WHERE d.id = ?1 AND c.position = ?2`;
 const DISPATCH_ENDED = 'SELECT ended_at AS endedAt FROM step_dispatches WHERE id = ?';
 const ADD_SESSION = "INSERT INTO sessions (id, agent_name, runner_kind, model_id, effort, dispatch_id, parent_session_id, title, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)";
 /** A finished worker session of the caller's, taken up again by a new dispatch: never one whose dispatch still runs. */
@@ -56,16 +67,17 @@ const FOLLOW_UP = `UPDATE sessions SET dispatch_id = ?, title = ?, state = 'open
   AND NOT EXISTS (SELECT 1 FROM step_dispatches AS d WHERE d.id = sessions.dispatch_id AND d.ended_at IS NULL) RETURNING external_thread_id AS thread`;
 /** The run's shared copy, once git has made it: on the run's own branch, never a worker's private copy. */
 const SHARED_COPY = "SELECT path FROM worktrees WHERE run_id = ? AND kind = 'build' AND branch = ? AND state <> 'creating' AND removed_at IS NULL LIMIT 1";
-const END_SESSION = "UPDATE sessions SET state = 'closed', updated_at = ?1, ended_at = coalesce(ended_at, ?1) WHERE id = ?2";
+/** Closes a worker's session, unless a follow-up dispatch has taken it up since. */
+const END_SESSION = "UPDATE sessions SET state = 'closed', updated_at = ?1, ended_at = coalesce(ended_at, ?1) WHERE id = ?2 AND dispatch_id = ?3";
 /** A worker of the caller's, by its dispatch, through `sessions_dispatch`. */
 const WORKER = `SELECT s.id AS sessionId, d.run_id AS runId, d.ended_at AS endedAt, d.outcome FROM sessions AS s
   JOIN step_dispatches AS d ON d.id = s.dispatch_id WHERE s.dispatch_id = ? AND s.parent_session_id = ?`;
 const PARENT = 'SELECT s.parent_session_id AS parent, d.run_id AS runId FROM sessions AS s LEFT JOIN step_dispatches AS d ON d.id = s.dispatch_id WHERE s.id = ?';
-const ADD_MAIL = 'INSERT INTO agent_mail (run_id, sender_session_id, recipient_session_id, kind, body, created_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id';
+const ADD_MAIL = 'INSERT INTO agent_mail (run_id, sender_session_id, recipient_session_id, kind, body, body_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id';
 const MAIL = 'SELECT run_id AS runId, sender_session_id AS sender FROM agent_mail WHERE id = ? AND recipient_session_id = ?';
 /** The caller's unread mail through `agent_mail_unread`, or all of it newest first through `agent_mail_recipient`: each O(limit). */
-const UNREAD = 'SELECT id, kind, body, sender_session_id AS sender, created_at AS at FROM agent_mail WHERE recipient_session_id = ? AND read_at IS NULL ORDER BY id LIMIT ?';
-const ALL_MAIL = 'SELECT id, kind, body, sender_session_id AS sender, created_at AS at, read_at AS readAt FROM agent_mail WHERE recipient_session_id = ? ORDER BY id DESC LIMIT ?';
+const UNREAD = 'SELECT id, kind, body, body_hash AS bodyHash, sender_session_id AS sender, created_at AS at FROM agent_mail WHERE recipient_session_id = ? AND read_at IS NULL ORDER BY id LIMIT ?';
+const ALL_MAIL = 'SELECT id, kind, body, body_hash AS bodyHash, sender_session_id AS sender, created_at AS at, read_at AS readAt FROM agent_mail WHERE recipient_session_id = ? ORDER BY id DESC LIMIT ?';
 const MARK_READ = 'UPDATE agent_mail SET read_at = ? WHERE id IN (SELECT value FROM json_each(?)) AND read_at IS NULL';
 
 const oneLine = (value: string): string => value.replace(/\s+/g, ' ').trim();
@@ -87,20 +99,24 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
   const { conn } = places;
   const now = places.now ?? Date.now;
   const reads = new ChatReads(conn, (hash) => places.blobs.read(hash));
-  /** Each runner running now, by its dispatch, and the work it is. */
-  const running = new Map<string, { readonly abort: AbortController; readonly done: Promise<void> }>();
+  const roadmap = new RoadmapStore(conn, now);
+  /** Each runner running now, by its dispatch: its run and the work it is. */
+  const running = new Map<string, { readonly runId: string; readonly abort: AbortController; readonly done: Promise<void> }>();
   /** Each worker session whose work runs now: the `running` key it is stopped by, and its runner while one is up. */
   const live = new Map<string, { readonly key: string; acp: AcpSession | null }>();
   /** Each run's shared copy git is making now, so workers started together wait for the one copy. */
   const making = new Map<string, Promise<string>>();
   let draining = false;
 
+  /** Keeps one mail in the running transaction; its recipient's wake is queued once that commits. */
+  const keepMail = (runId: string | null, from: string | null, to: string, kind: string, body: string): number => {
+    const hash = Buffer.byteLength(body) > MAIL_INLINE_MAX ? places.blobs.put(body).hash : null;
+    const row = conn.prepare(ADD_MAIL).get(runId, from, to, kind, hash === null ? body : `${body.slice(0, LEAD_IN)}…`, hash, now()) as { id: number };
+    conn.changed('agent_mail', row.id);
+    return row.id;
+  };
   const mail = (runId: string | null, from: string | null, to: string, kind: string, body: string): number => {
-    const id = conn.transaction(() => {
-      const row = conn.prepare(ADD_MAIL).get(runId, from, to, kind, body, now()) as { id: number };
-      conn.changed('agent_mail', row.id);
-      return row.id;
-    });
+    const id = conn.transaction(() => keepMail(runId, from, to, kind, body));
     places.onMail(to);
     return id;
   };
@@ -124,17 +140,17 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
 
   /** Refuses new work once the engine drains, before anything of it is written. */
   const open = (): void => void (draining && fail('The engine is draining: nothing new is started'));
-  /** Runs `work` in the background (as agent session `sessionId`'s, from now until it ends), aborted by `drain()`, its failure logged rather than left to end the engine. */
-  const track = (key: string, work: (signal: AbortSignal) => Promise<void>, sessionId?: string): void => {
+  /** Runs worker `key` of run `runId` in the background (as session `sessionId`'s, until its runner has gone), aborted by `drain()`, its failure logged rather than left to end the engine. */
+  const track = (key: string, runId: string, sessionId: string, work: (signal: AbortSignal) => Promise<void>): void => {
     const abort = new AbortController();
-    if (sessionId !== undefined) live.set(sessionId, { key, acp: null });
+    live.set(sessionId, { key, acp: null });
     const done = work(abort.signal)
       .catch((error: unknown) => console.error(`relay-engine: coordinated work ${key}:`, error))
       .finally(() => {
         if (running.get(key)?.abort === abort) running.delete(key);
-        if (sessionId !== undefined && live.get(sessionId)?.key === key) live.delete(sessionId);
+        if (live.get(sessionId)?.key === key) live.delete(sessionId);
       });
-    running.set(key, { abort, done });
+    running.set(key, { runId, abort, done });
   };
   /** Aborts the work `key` names and waits for it to end; false when none runs. */
   const stop = async (key: string): Promise<boolean> => { const work = running.get(key); work?.abort.abort(); await work?.done; return work !== undefined; };
@@ -146,7 +162,7 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     const acp = await AcpSession.start({
       conn, blobs: places.blobs, spawn: places.spawn, tools: places.tools, route: spec.route, cwd: spec.cwd, env: runner.launch.env, now,
       dialect: dialectFor(runner.providerKey), agentName: spec.agent, command: [runner.launch.command, ...runner.launch.args], resume: spec.resume,
-      caller: { role: 'worker', readOnly: spec.readOnly, sessionId: spec.sessionId, dispatchId: spec.dispatchId as ToolCaller['dispatchId'] },
+      looksOnly: spec.looksOnly, caller: { role: 'worker', readOnly: false, sessionId: spec.sessionId, dispatchId: spec.dispatchId as ToolCaller['dispatchId'] },
     }, signal);
     const kill = (): void => void acp.kill();
     signal.addEventListener('abort', kill, { once: true });
@@ -164,14 +180,22 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
   };
 
   /** The caller's own route, which the agents it starts run on. */
-  const routeOf = (caller: ToolCaller): StepSlotConfig => {
+  const callerRoute = (caller: ToolCaller): StepSlotConfig => {
     const row = conn.prepare(ROUTE).get(caller.sessionId) as { runner: string; model: string | null; effort: StepSlotConfig['effort'] | null } | undefined;
     if (!row?.model) throw new Error('Your chat has no model yet, so there is none to start an agent on');
     return { runner: row.runner, model: row.model, ...(row.effort ? { effort: row.effort } : {}) };
   };
-  const promptFor = (agent: string, body: string): string => {
-    const own = places.snapshots().agents?.find((each) => each.name.toLowerCase() === agent.toLowerCase())?.instructions.trim();
-    return [...(own ? [own] : []), body].join('\n\n');
+  const agentNamed = (agent: string) => places.snapshots().agents?.find((each) => each.name.toLowerCase() === agent.toLowerCase());
+  const promptFor = (agent: string, body: string): string => [agentNamed(agent)?.instructions.trim(), body].filter(Boolean).join('\n\n');
+  /** A worker's route, as the pipeline routes the host's step for its agent's role (a review away from the builder's family); else the caller's. */
+  const routeFor = (agent: string, review: boolean, runId: string, caller: ToolCaller): StepSlotConfig => {
+    const snapshots = places.snapshots();
+    const role = (agentNamed(agent)?.role ?? agent).toLowerCase();
+    const availability = availabilityOf(snapshots, now());
+    const matched = stepFor(snapshots.workflows?.workflows ?? [], role, review);
+    if (!availability || !matched) return callerRoute(caller);
+    const routed = routeOf(conn, runId, matched.slug, matched.step, [], availability);
+    return routed.kind === 'dispatch' ? routed.route : fail(routed.hold.reason);
   };
 
   const sharedCopy = (runId: string): string | undefined => (conn.prepare(SHARED_COPY).get(runId, sharedBranch(runId)) as { path: string } | undefined)?.path;
@@ -185,54 +209,82 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     return (making.set(runId, copy), copy);
   };
 
-  /** Writes how a worker's turn ended (dispatch, task, session) and tells its coordinator. */
+  /** Ends a worker's dispatch and settles its task in the run's plan; false when it had already ended (it reported). */
+  const endTask = (runId: string, taskId: string, dispatchId: string, outcome: TaskState, reason: string | null, summary: string | null): boolean => {
+    if (Number(conn.prepare(END_DISPATCH).run(outcome === 'completed' ? 'succeeded' : outcome, reason, now(), dispatchId, summary).changes) === 0) return false;
+    const plan = JSON.parse((conn.prepare(RUN).get(runId) as { plan: string }).plan) as Plan;
+    const stored = taskIn(plan, taskId);
+    if (stored.dispatchId === dispatchId) stored.state = outcome;
+    conn.prepare(SAVE_PLAN).run(JSON.stringify(plan), now(), runId);
+    for (const [table, id] of [['step_dispatches', dispatchId], ['runs', runId]] as const) conn.changed(table, id);
+    return true;
+  };
+
+  /** Writes how a worker's turn ended (dispatch, task, session) and, unless it reported already, tells its coordinator. */
   const finishWorker = (runId: string, task: Task, dispatchId: string, sessionId: string, lead: string, outcome: TaskState, reason: string | null): void => {
-    conn.transaction(() => {
-      conn.prepare(END_DISPATCH).run(outcome === 'completed' ? 'succeeded' : outcome, reason, now(), dispatchId);
-      const row = conn.prepare(RUN).get(runId) as { plan: string };
-      const plan = JSON.parse(row.plan) as Plan;
-      const stored = taskIn(plan, task.id);
-      if (stored.dispatchId === dispatchId) stored.state = outcome;
-      conn.prepare(SAVE_PLAN).run(JSON.stringify(plan), now(), runId);
-      conn.prepare(END_SESSION).run(now(), sessionId);
-      for (const [table, id] of [['step_dispatches', dispatchId], ['runs', runId], ['sessions', sessionId]] as const) conn.changed(table, id);
+    const ended = conn.transaction(() => {
+      const ended = endTask(runId, task.id, dispatchId, outcome, reason, null);
+      conn.prepare(END_SESSION).run(now(), sessionId, dispatchId);
+      conn.changed('sessions', sessionId);
+      return ended;
     });
+    if (!ended) return;
     const said = lastWords(reads, sessionId);
     mail(runId, sessionId, lead, 'report', `Task ${task.id} "${task.title}" ${outcome}${reason ? `: ${reason}` : ''}. Dispatch ${dispatchId}.${said ? `\n\n${said}` : ''}`);
+  };
+
+  // The caller's coordinator and the run they share, and mail to it; then the caller's running dispatch, as the call names it.
+  const coordinatorOf = (caller: ToolCaller): { parent: string; runId: string | null } => {
+    const row = conn.prepare(PARENT).get(caller.sessionId) as { parent: string | null; runId: string | null } | undefined;
+    return row?.parent ? { parent: row.parent, runId: row.runId } : fail('You have no coordinator to write to');
+  };
+  const toCoordinator = (caller: ToolCaller, kind: string, body: string): number => {
+    const { parent, runId } = coordinatorOf(caller);
+    return mail(runId, caller.sessionId, parent, kind, body);
+  };
+  const ownDispatch = (args: Args, caller: ToolCaller): { runId: string; taskId: string; sliceId: string | null } => {
+    const named = optionalText(args, 'dispatchId');
+    if (caller.dispatchId === null || (named !== undefined && named !== caller.dispatchId)) throw new Error('That is not the dispatch this session runs');
+    return (conn.prepare(OWN_DISPATCH).get(caller.dispatchId) as { runId: string; taskId: string; sliceId: string | null } | undefined)
+      ?? fail('This session has no task running to report on');
   };
 
   const workerStart: ToolHandler = async (args, caller) => {
     const taskId = text(args, 'taskId');
     const agent = text(args, 'agent');
-    const where = optionalText(args, 'worktree') ?? 'run';
     const runId = runOf(taskId);
     open();
-    const route = routeOf(caller);
+    const route = routeFor(agent, taskIn(ownRun(runId, caller), taskId).role === 'review', runId, caller);
     const dispatchId = randomUUID();
     const followUp = optionalText(args, 'sessionId');
+    const notFinished = `No finished worker session ${followUp} of yours: one still working must end or be stopped first`;
+    // A worker that reported is busy until its runner has gone: a follow-up never shares a session with it.
+    if (followUp !== undefined && live.has(followUp)) fail(notFinished);
     const sessionId = followUp ?? randomUUID();
     const at = now();
     const { task, resume } = edit(runId, caller, (plan) => {
       const task = taskIn(plan, taskId);
       startable(plan, task, task.dispatchId !== null && (conn.prepare(DISPATCH_ENDED).get(task.dispatchId) as { endedAt: number | null }).endedAt === null);
       const { n } = conn.prepare(NEXT_ATTEMPT).get(runId, taskId) as { n: number };
-      conn.prepare(ADD_DISPATCH).run(dispatchId, runId, taskId, task.role, n, route.runner, route.model, route.effort ?? null, at, at, at);
+      conn.prepare(ADD_DISPATCH).run(dispatchId, runId, taskId, task.role === 'review' ? 'review' : 'agent', task.role, n, route.runner, route.model, route.effort ?? null, at, at, at);
       if (followUp === undefined) conn.prepare(ADD_SESSION).run(sessionId, agent, route.runner, route.model, route.effort ?? null, dispatchId, caller.sessionId, oneLine(task.title), at, at);
       const followed = followUp === undefined ? null : conn.prepare(FOLLOW_UP).get(dispatchId, oneLine(task.title), at, followUp, caller.sessionId) as { thread: string | null } | undefined;
-      if (followed === undefined) throw new Error(`No finished worker session ${followUp} of yours: one still working must end or be stopped first`);
+      if (followed === undefined) fail(notFinished);
       const resume = followed?.thread ?? null;
       task.state = 'running';
       task.dispatchId = dispatchId;
       for (const [table, id] of [['step_dispatches', dispatchId], ['sessions', sessionId]] as const) conn.changed(table, id);
       return { task: { ...task }, resume };
     });
-    const readOnly = task.role === 'review' || task.role === 'check';
-    track(dispatchId, async (signal) => {
+    // Workspace access only: its Relay tools go by role, so a look-only worker still reports, asks and ticks.
+    const looksOnly = agentNamed(agent)?.readOnly === true || task.role === 'review' || task.role === 'check';
+    const where = optionalText(args, 'worktree') ?? (looksOnly ? 'current' : 'run');
+    track(dispatchId, runId, sessionId, async (signal) => {
       const prompt = promptFor(agent, `# ${task.title}\n\n${task.spec}`);
-      const ended = await cwdFor(where, runId, dispatchId).then((cwd) => runAgent({ sessionId, dispatchId, agent, route, readOnly, cwd, prompt, resume }, signal)).catch(failure);
+      const ended = await cwdFor(where, runId, dispatchId).then((cwd) => runAgent({ sessionId, dispatchId, agent, route, looksOnly, cwd, prompt, resume }, signal)).catch(failure);
       const outcome = signal.aborted ? 'stopped' : ended.ok ? 'completed' : 'failed';
       finishWorker(runId, task, dispatchId, sessionId, caller.sessionId, outcome, signal.aborted ? 'Stopped' : ended.reason);
-    }, sessionId);
+    });
     return { dispatchId, sessionId, next: 'End your turn now: the worker\'s report arrives as a message.' };
   };
 
@@ -269,26 +321,24 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
       const { items } = reads.transcript(worker.sessionId, undefined, limitOf(args));
       return { dispatchId, state: worker.endedAt === null ? 'running' : worker.outcome, items: items ?? [] };
     },
-    run_finish: (args, caller) => {
+    run_finish: async (args, caller) => {
       const runId = idOf(args, 'runId', 'run');
       const outcome = text(args, 'outcome');
-      return conn.transaction(() => {
+      conn.transaction(() => {
         const plan = ownRun(runId, caller);
-        if (conn.prepare(RUN_BUSY).get(runId) !== undefined) throw new Error(`Run ${runId} still has workers running: stop them first`);
+        // busy until every runner of the run has gone, a worker that reported included
+        if (conn.prepare(RUN_BUSY).get(runId) !== undefined || [...running.values()].some((work) => work.runId === runId)) throw new Error(`Run ${runId} still has workers running: stop them first`);
         plan.summary = optionalText(args, 'summary') ?? '';
         conn.prepare(FINISH_RUN).run(outcome, JSON.stringify(plan), now(), runId);
         conn.changed('runs', runId);
-        return { runId, outcome };
       });
+      await places.worktrees.removeForRun(runId);
+      return { runId, outcome };
     },
     send: (args, caller) => {
       const to = text(args, 'to');
       const body = `${text(args, 'subject')}\n\n${text(args, 'body')}`;
-      if (to === 'coordinator') {
-        const row = conn.prepare(PARENT).get(caller.sessionId) as { parent: string | null; runId: string | null } | undefined;
-        if (!row?.parent) throw new Error('You have no coordinator to write to');
-        return { messageId: mail(row.runId, caller.sessionId, row.parent, 'message', body) };
-      }
+      if (to === 'coordinator') return { messageId: toCoordinator(caller, 'message', body) };
       const worker = conn.prepare(WORKER).get(idOf(args, 'to', 'dispatch'), caller.sessionId) as { sessionId: string; runId: string } | undefined;
       if (!worker) throw new Error(`No worker ${to} of yours`);
       return { messageId: mail(worker.runId, caller.sessionId, worker.sessionId, 'message', body) };
@@ -300,9 +350,33 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
       if (row.sender === null) throw new Error('That message came from Relay itself: there is no one to answer');
       return { messageId: mail(row.runId, caller.sessionId, row.sender, 'reply', text(args, 'body')) };
     },
+    ask: (args, caller) => ({ messageId: toCoordinator(caller, 'question', text(args, 'question')), next: 'End your turn now: the answer arrives as a message.' }),
+    report_done: (args, caller) => {
+      const { runId, taskId, sliceId } = ownDispatch(args, caller);
+      if (sliceId !== null) return { reported: true }; // the pipeline ends a slice's step, from what it measures
+      const outcome = args.outcome === 'succeeded' ? 'completed' : 'failed';
+      const summary = text(args, 'summary');
+      const dispatchId = caller.dispatchId as string;
+      const { parent } = coordinatorOf(caller);
+      const messageId = conn.transaction(() => {
+        if (!endTask(runId, taskId, dispatchId, outcome, outcome === 'failed' ? summary : null, summary)) fail('This task has already ended');
+        return keepMail(runId, caller.sessionId, parent, 'report', reportOf(taskId, dispatchId, outcome, args));
+      });
+      places.onMail(parent);
+      return { reported: true, messageId };
+    },
+    task_done: (args, caller) => {
+      if (caller.dispatchId === null) throw new Error('This session builds no slice');
+      const task = Number(args.task);
+      const row = conn.prepare(PLAN_TASK).get(caller.dispatchId, task) as { id: number; sliceId: string; revision: number } | undefined;
+      if (!row) throw new Error(`The slice you build has no task ${task}`);
+      roadmap.updateChecklistItem(row.sliceId, row.revision, row.id, { done: true });
+      return { ticked: task };
+    },
     inbox: (args, caller) => {
       const limit = limitOf(args);
-      const messages = (args.includeRead === true ? conn.prepare(ALL_MAIL) : conn.prepare(UNREAD)).all(caller.sessionId, limit) as { id: number; readAt?: number | null }[];
+      const rows = (args.includeRead === true ? conn.prepare(ALL_MAIL) : conn.prepare(UNREAD)).all(caller.sessionId, limit) as { id: number; body: string; bodyHash: string | null; readAt?: number | null }[];
+      const messages = rows.map(({ bodyHash, ...message }) => ({ ...message, body: mailBody({ body: message.body, bodyHash }, places.blobs) }));
       const unread = messages.filter((message) => (message.readAt ?? null) === null).map((message) => message.id);
       if (args.markRead === false || unread.length === 0) return { messages };
       conn.transaction(() => (conn.prepare(MARK_READ).run(now(), JSON.stringify(unread)), unread.forEach((id) => conn.changed('agent_mail', id))));

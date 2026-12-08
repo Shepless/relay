@@ -14,6 +14,7 @@ import type { Snapshots } from '../views/session';
 import { assembleLeadTools } from './lead-tools';
 import { HostBridge } from './preview';
 import { ToolServer } from './server';
+import { verdictTool } from './verdict';
 
 /** Every RPC reached on a boundary, in order, with what it was asked: a tool's are those added while it runs. */
 const reached = vi.hoisted(() => [] as { name: string; input?: unknown }[]);
@@ -161,20 +162,22 @@ function leadParity() {
     conn, blobs: new BlobStore(join(root, 'blobs')), knowledge, recordsDir: join(root, 'records'), post: approve, snapshots: () => snapshots,
     now: () => 42, bridge, projectId: 'p1',
     procedures: { answer: (name, input) => (reached.push({ name, input }), Promise.resolve((PROCEDURE_OUTPUT[name] ?? { ok: true }) as never)) },
-    worktrees: { createBuild: () => Promise.reject(new Error('no copies here')), remove: () => Promise.resolve() },
+    worktrees: { createBuild: () => Promise.reject(new Error('no copies here')), remove: () => Promise.resolve(), removeForRun: (runId) => (removed.push(runId), Promise.resolve()) },
     spawn: () => {
       throw new Error('no runners here');
     },
     tools: { get server(): ToolServer { return server; }, url: '', mcpCommand: [] }, onMail: () => undefined,
   });
-  const server = new ToolServer(assembled.handlers);
+  const removed: string[] = [];
+  // as main.ts serves them: every Lead tool, and the verdict
+  const server = new ToolServer({ ...assembled.handlers, verdict: verdictTool(conn, () => 42) });
   const token = server.grant({ role: 'lead', readOnly: false, sessionId: LEAD, dispatchId: null });
   const call = async (tool: string, args: Readonly<Record<string, unknown>>): Promise<unknown> => {
     const outcome = await server.call(token, tool, args);
     if (!outcome.ok) throw new Error(`${tool} ${JSON.stringify(args)}: ${outcome.error}`);
     return outcome.value;
   };
-  return { conn, repo, knowledgeDir: knowledge.dir, call, executeApproval: () => assembled.executeApproval(LEAD) };
+  return { conn, repo, knowledgeDir: knowledge.dir, server, removed, call, executeApproval: () => assembled.executeApproval(LEAD) };
 }
 
 type Parity = ReturnType<typeof leadParity>;
@@ -314,4 +317,83 @@ test('every mapped Lead tool, run as Lead runs it, reaches each RPC it maps on a
     namedButNotMapped: [...listed].filter((pair) => !mappedPairs.some((each) => each.pair === pair)),
     directWithoutProof: Object.keys(DIRECT_BY_DESIGN).filter((tool) => PLAN[tool]?.proves === undefined),
   }).toEqual({ unreached: [], reachedButListed: [], namedButNotMapped: [], directWithoutProof: [] });
+});
+
+const WORKER_TOOLS = Object.entries(TOOL_REGISTRY).filter(([, tool]) => tool.audiences.includes('worker')).map(([name]) => name).sort();
+const [BUILD, REVIEW] = ['00000000-0000-4000-8000-0000000000b1', '00000000-0000-4000-8000-0000000000b2'];
+const SLICE_RUN = '00000000-0000-4000-8000-0000000000c1';
+
+/** Slice S1 being built in a run of its own: a build and a review step running, two plan tasks, a check the tests prove and one they do not. */
+function sliceRun(parity: Parity): (dispatchId: string) => (tool: string, args: Readonly<Record<string, unknown>>) => ReturnType<ToolServer['call']> {
+  parity.conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('${SLICE_RUN}', '${S1}', 'One', '{}', 'running', 1, 1);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, state, created_at, updated_at)
+      VALUES ('${BUILD}', '${SLICE_RUN}', 'build', 'agent', 'coder', 1, 'running', 1, 1), ('${REVIEW}', '${SLICE_RUN}', 'review', 'review', 'reviewer', 1, 'running', 1, 1);
+    INSERT INTO slice_checklist (slice_id, position, text) VALUES ('${S1}', 1, 'Write it'), ('${S1}', 2, 'Test it');
+    INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof) VALUES ('${S1}', 'proved', 1, 'Proved', 'tests'), ('${S1}', 'seen', 2, 'Seen', 'in the product');`);
+  return (dispatchId) => {
+    const token = parity.server.grant({ role: 'worker', readOnly: true, sessionId: WORKER, dispatchId: dispatchId as never });
+    return (tool, args) => parity.server.call(token, tool, args);
+  };
+}
+const row = (parity: Parity, sql: string, ...params: string[]): unknown => parity.conn.prepare(sql).get(...params);
+
+test('every worker tool is live in the assembled ToolServer, the verdict only on a review step', async () => {
+  const parity = leadParity();
+  await made(parity);
+  sliceRun(parity);
+  const listed = (dispatchId: string): string[] =>
+    (parity.server.list(parity.server.grant({ role: 'worker', readOnly: true, sessionId: WORKER, dispatchId: dispatchId as never })) ?? []).map((tool) => tool.name).sort();
+  expect([listed(REVIEW), listed(BUILD)]).toEqual([WORKER_TOOLS, WORKER_TOOLS.filter((name) => name !== 'verdict')]);
+});
+
+test('a verdict keeps its summary and findings and rules the checks the tests do not prove, all or nothing', async () => {
+  const parity = leadParity();
+  await made(parity);
+  const review = sliceRun(parity)(REVIEW);
+  const checks = 'SELECT group_concat(check_key || \'=\' || met) AS met FROM acceptance_checks WHERE slice_id = ?';
+  const kept = `SELECT verdict, summary, findings_json AS findings FROM step_dispatches WHERE id = ?`;
+  // a ruling on a check the tests prove is refused, and nothing of the verdict is kept
+  expect(await review('verdict', { verdict: 'approve', checks: [{ checkId: 'proved', met: true }] })).toMatchObject({ ok: false });
+  expect([row(parity, kept, REVIEW), row(parity, checks, S1)]).toEqual([{ verdict: null, summary: null, findings: null }, { met: 'proved=0,seen=0' }]);
+  expect(await review('verdict', {
+    verdict: 'changes_needed', summary: 'Nearly', findings: [{ text: 'Name it', file: 'a.ts', line: 3, severity: 'small' }], checks: [{ checkId: 'seen', met: false, reason: 'No button' }],
+  })).toEqual({ ok: true, value: { verdict: 'changes_needed' } });
+  expect(row(parity, kept, REVIEW)).toEqual({ verdict: 'changes_needed', summary: 'Nearly', findings: JSON.stringify(['[small] a.ts:3 Name it', 'Acceptance check seen is not met: No button']) });
+  expect(await review('verdict', { verdict: 'approve', checks: [{ checkId: 'seen', met: true }] })).toMatchObject({ ok: true });
+  expect(row(parity, checks, S1)).toEqual({ met: 'proved=0,seen=1' });
+});
+
+test('a worker reports, asks and ticks its tasks, and a finished run\'s copies are removed', async () => {
+  const parity = leadParity();
+  await made(parity);
+  const build = sliceRun(parity)(BUILD);
+  const runId = (row(parity, 'SELECT run_id AS runId FROM step_dispatches WHERE id = ?', DISPATCH) as { runId: string }).runId;
+  const { taskId } = (await parity.call('task_create', { runId, title: 'Code it', spec: 'Do.' })) as { taskId: string };
+  parity.conn.prepare("UPDATE step_dispatches SET step_name = ? WHERE id = ?").run(taskId, DISPATCH);
+  parity.conn.prepare("UPDATE runs SET pipeline_json = json_set(pipeline_json, '$.tasks[0].state', 'running', '$.tasks[0].dispatchId', ?) WHERE id = ?").run(DISPATCH, runId);
+  const worker = parity.server.grant({ role: 'worker', readOnly: false, sessionId: WORKER, dispatchId: DISPATCH as never });
+  const call = (tool: string, args: Readonly<Record<string, unknown>>) => parity.server.call(worker, tool, args);
+  const mail = 'SELECT group_concat(kind || \': \' || body, \' | \') AS mail FROM agent_mail WHERE recipient_session_id = ?';
+
+  expect(await call('ask', { question: 'Which file?' })).toMatchObject({ ok: true });
+  expect(await build('task_done', { task: 2 })).toMatchObject({ ok: true });
+  expect(await build('task_done', { task: 3 })).toMatchObject({ ok: false });
+  expect(await call('report_done', { taskId, dispatchId: DISPATCH, outcome: 'succeeded', summary: 'Coded.', doesNow: 'It codes.' })).toMatchObject({ ok: true });
+  // a second report is refused; the run then finishes with its copies removed
+  expect(await call('report_done', { taskId, dispatchId: DISPATCH, outcome: 'failed', summary: 'Again' })).toMatchObject({ ok: false });
+  await parity.call('run_finish', { runId, outcome: 'completed' });
+
+  expect({
+    checklist: parity.conn.prepare('SELECT position, done FROM slice_checklist WHERE slice_id = ? ORDER BY position').all(S1),
+    dispatch: row(parity, 'SELECT outcome, summary, ended_at IS NOT NULL AS ended FROM step_dispatches WHERE id = ?', DISPATCH),
+    task: row(parity, "SELECT json_extract(pipeline_json, '$.tasks[0].state') AS state FROM runs WHERE id = ?", runId),
+    mail: row(parity, mail, LEAD),
+    removed: parity.removed,
+  }).toEqual({
+    checklist: [{ position: 1, done: 0 }, { position: 2, done: 1 }],
+    dispatch: { outcome: 'succeeded', summary: 'Coded.', ended: 1 },
+    task: { state: 'completed' },
+    mail: { mail: `question: Which file? | report: Task ${taskId} completed. Dispatch ${DISPATCH}.\n\nCoded.\n\nDoes now: It codes.` },
+    removed: [runId],
+  });
 });
