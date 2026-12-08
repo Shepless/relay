@@ -14,16 +14,20 @@ type Detail = RpcOutput<'pipeline.slice'>;
 
 const SLICE = '11111111-1111-4111-8111-111111111111' as SliceId;
 const REVERTED = '22222222-2222-4222-8222-222222222222' as SliceId;
+const DEP = '55555555-5555-4555-8555-555555555555' as SliceId;
 const PLAN = [
   '## Outcome', '', 'Gates resolve from the slide-over.', '',
   '## Acceptance', '', '- [ ] The gate resolves (proof: tests | id: gate-check)', '',
-  '## Tasks', '', '- [ ] Build the card', '- [x] Write the test',
+  '## Tasks', '', '- [ ] Build the card', '- [x] Write the test', '',
+  '## Notes', '', 'Keep the **gate** copy short.',
 ].join('\r\n');
 
 const detail = (over: Partial<Detail> = {}): Detail => ({
-  sliceId: SLICE, state: 'active', holdKind: null, holdReason: null, workflowSlug: 'delivery', currentStep: 'build',
+  sliceId: SLICE, state: 'active', holdKind: null, holdReason: null, workflowSlug: 'feature', currentStep: 'build',
   steps: [], checks: [], evidence: [], revisions: [], tasksDone: [1], events: [], more: false, ...over,
 });
+type Run = RpcOutput<'pipeline.runs'>['runs'][number];
+const run = (over: Partial<Run>): Run => ({ runId: '44444444-4444-4444-8444-444444444444' as Run['runId'], sliceId: SLICE, sessionId: null, step: null, status: 'running', startedAt: 0, endedAt: null, ...over });
 
 const roots: Root[] = [];
 afterEach(() => {
@@ -45,7 +49,8 @@ async function open() {
   roots.push(root);
   act(() => root.render(
     <TransportProvider socket={socket}>
-      <SliceSlideOver projectId="p1" sliceId={SLICE} onClose={() => undefined} onOpenSlice={(id) => void opened.push(id)} />
+      <SliceSlideOver projectId="p1" sliceId={SLICE} place="M6 · 11c" deps={[{ sliceId: DEP, place: 'M6 · 11a', state: 'completed' }]}
+        onClose={() => undefined} onOpenSlice={(id) => void opened.push(id)} />
     </TransportProvider>,
   ));
   const say = (message: object) => act(async () => events?.message(JSON.stringify(message)));
@@ -77,9 +82,17 @@ const type = (label: string, text: string) =>
   });
 const actionsOf = () => buttons().filter((text) => ['Build', 'Unqueue', 'Stop', 'Retry', 'Put back', 'Revert'].includes(text));
 
-test('the header offers only what the state allows, and Revert opens the slice it made', async () => {
+test('the wide drawer states title, work type, state and place once, offers only what the state allows, and Revert opens the slice it made', async () => {
   const screen = await open();
-  expect(document.querySelector('[role="dialog"] h2')?.textContent).toBe('Gate cards');
+  const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+  expect(dialog.className).toContain('w-[min(680px,92vw)]');
+  await screen.show(detail({ state: 'planned' }));
+  const header = dialog.querySelector('header') as HTMLElement;
+  expect(header.querySelector('h2')?.textContent).toBe('Gate cards');
+  expect(Array.from(header.querySelectorAll('[data-slot="badge"], .font-mono'), (each) => each.textContent)).toEqual(['Feature', 'Planned', 'M6 · 11c']);
+  for (const word of ['Gate cards', 'Feature', 'Planned']) expect(dialog.textContent?.split(word)).toHaveLength(2);
+  expect(button('Build').className).toContain('bg-primary');
+  expect(button('Build').className).toContain('cursor-pointer');
   const shown: [Partial<Detail>, string[]][] = [
     [{ state: 'planned' }, ['Build']],
     [{ state: 'queued' }, ['Unqueue', 'Put back']],
@@ -93,6 +106,7 @@ test('the header offers only what the state allows, and Revert opens the slice i
     seen.push(actionsOf());
   }
   expect(seen).toEqual(shown.map(([, labels]) => labels));
+  expect(button('Revert').className).not.toContain('bg-primary');
 
   click('Revert');
   await screen.answer('pipeline.revert', { sliceId: REVERTED });
@@ -143,40 +157,81 @@ test('a gate needs a note to send back, and each owner hold resolves through its
   expect(document.querySelector('a[href="#/workflows"]')).not.toBeNull();
 });
 
-test('the plan shows check rulings, and a task ticks at once and unticks when the tick is refused', async () => {
+test('the step track marks each step, times it from the runs, and leaves out a repair step that never ran', async () => {
   const screen = await open();
-  await screen.show(detail({ checks: [{ checkId: 'gate-check', n: 1, status: 'not-met', reason: 'No test yet', evidence: [], ruledBy: 'review', ruledAt: 1 }] }));
-  expect(document.querySelector('[data-check="gate-check"]')?.textContent).toBe('The gate resolvesNo test yet');
+  await screen.show(detail({ steps: [
+    { name: 'build', type: 'agent', status: 'succeeded' },
+    { name: 'review', type: 'review', status: 'running' },
+    { name: 'repair', type: 'repair', status: 'pending' },
+    { name: 'test', type: 'tests', status: 'failed' },
+  ] }));
+  await screen.answer('pipeline.runs', { runs: [run({ step: 'build', status: 'succeeded', startedAt: 0, endedAt: 240_000 })], more: false });
+  const marks = () => Array.from(document.querySelectorAll('[aria-label="Steps"] [data-step]'), (each) => `${each.getAttribute('data-step')}:${each.getAttribute('data-mark')}`);
+  expect(marks()).toEqual(['build:done', 'review:active', 'test:failed']);
+  expect(document.querySelector('[data-step="build"]')?.textContent).toBe('✓build4m');
+  expect(document.querySelector('[data-step="review"] [role="img"]')?.className).toContain('motion-safe:animate-pulse');
+
+  await screen.show(detail({ state: 'awaiting_gate', steps: [{ name: 'review', type: 'review', status: 'running' }] }));
+  expect(screen.calls('pipeline.runs')).toHaveLength(2); // read again as the slice moves
+  expect(marks()).toEqual(['review:held']);
+  expect(document.querySelector('[data-step="review"]')?.textContent).toBe('!reviewheld');
+
+  await screen.show(detail({ holdKind: 'stopped', steps: [{ name: 'review', type: 'review', status: 'running' }, { name: 'repair', type: 'repair', status: 'interrupted' }] }));
+  expect(marks()).toEqual(['review:failed', 'repair:failed']);
+  expect(document.querySelector('[data-step="review"] [role="img"]')?.textContent).toBe('×');
+});
+
+test('Overview shows the outcome, the facts strip, tickable tasks and the rest of the plan', async () => {
+  const screen = await open();
+  await screen.show(detail({
+    checks: [{ checkId: 'gate-check', n: 1, status: 'met', reason: null, evidence: [], ruledBy: 'review', ruledAt: 1 }],
+    revisions: [{ n: 2, commit: 'e0a3aa61ff', at: 1, met: 1, total: 1, current: true, outcome: null, outcomeText: null }],
+  }));
+  expect(document.querySelector('section[aria-label="Outcome"]')?.textContent).toBe('OutcomeGates resolve from the slide-over.');
+  expect(Array.from(document.querySelectorAll('[role="dialog"] dl > div'), (cell) => cell.textContent)).toEqual(['Depends onM6 · 11a', 'RevisionRev 2 · e0a3aa6', 'Checks1 / 1 met', 'TimingNot started']);
+  click('M6 · 11a');
+  expect(screen.opened).toEqual([DEP]);
+  const notes = document.querySelector('[role="dialog"] details');
+  expect(notes?.querySelector('summary')?.textContent).toBe('Full plan notes');
+  expect(notes?.querySelector('strong')?.textContent).toBe('gate');
+
   const box = (task: string) => document.querySelector(`[role="checkbox"][aria-label="${task}"]`)?.getAttribute('aria-checked');
   expect([box('Build the card'), box('Write the test')]).toEqual(['false', 'true']);
-
   act(() => (document.querySelector('[aria-label="Build the card"]') as HTMLElement).click());
   expect(box('Build the card')).toBe('true');
   expect(screen.calls('roadmap.tick')).toEqual([{ sliceId: SLICE, task: 0, done: true }]);
   await screen.fail('roadmap.tick', 'Slice has no task 0');
   expect(box('Build the card')).toBe('false');
   expect(document.querySelector('[role="alert"]')?.textContent).toBe('Slice has no task 0');
+
+  click('1 / 1 met');
+  expect(document.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toBe('Checks & Evidence 1');
+  expect(document.querySelector('[data-check="gate-check"]')?.textContent).toBe('MetThe gate resolves'); // a ruled check with no reason says nothing more
 });
 
-test('runs and evidence are read when their tab opens, and events page older from the oldest shown, one page at a time', async () => {
+test('Checks & Evidence shows the verdict and each check with its evidence; Activity groups events and runs by revision and pages older', async () => {
   const screen = await open();
   await screen.show(detail({
-    steps: [{ name: 'build', type: 'agent', status: 'running' }],
-    revisions: [{ n: 1, commit: 'abcdef1234', at: 1, met: 1, total: 2, current: true, outcome: 'changes', outcomeText: null }],
-    evidence: [{ id: 1, checkId: 'gate-check', kind: 'tests', result: 'passed', text: 'Gate test passes', files: ['gate.test.ts'], by: 'tests', at: 1, current: true }],
-    events: [{ at: 300, kind: 'step', detail: 'build started' }], more: true,
+    checks: [{ checkId: 'gate-check', n: 1, status: 'not-met', reason: 'No test yet', evidence: [], ruledBy: 'review', ruledAt: 1 }],
+    revisions: [
+      { n: 1, commit: 'abcdef1234', at: 100, met: 0, total: 1, current: false, outcome: 'changes', outcomeText: 'Add a test' },
+      { n: 2, commit: null, at: 250, met: 0, total: 1, current: true, outcome: null, outcomeText: null },
+    ],
+    evidence: [{ id: 1, checkId: 'gate-check', kind: 'tests', result: 'failed', text: 'gate.test.ts failed', files: ['gate.test.ts'], by: 'tests', at: 1, current: true }],
+    events: [{ at: 300, kind: 'step', detail: 'review started' }], more: true,
   }));
-  expect(screen.calls('pipeline.runs')).toEqual([]);
-  click('Runs & Evidence');
-  expect(screen.calls('pipeline.runs')).toEqual([{ scope: 'list', sliceId: SLICE }]);
-  await screen.answer('pipeline.runs', { runs: [{ runId: '44444444-4444-4444-8444-444444444444', sliceId: SLICE, sessionId: null, step: 'build', status: 'running', startedAt: 1, endedAt: null }], more: false });
-  const dialog = () => document.querySelector('[role="dialog"]')?.textContent ?? '';
-  expect(document.querySelector('[aria-label="Steps"] [data-status="running"]')?.textContent).toBe('build');
-  expect(dialog()).toContain('running');
-  expect(dialog()).toContain('rev 1 · abcdef1 · 1/2');
-  expect(dialog()).toContain('Gate test passes');
+  await screen.answer('pipeline.runs', { runs: [run({ step: 'build', status: 'succeeded', startedAt: 260, endedAt: 280 })], more: false });
+  click('Checks & Evidence 1');
+  const verdict = document.querySelector('section[aria-label="Verdict"]')?.textContent;
+  expect(verdict).toBe('ChangesRev 1 · abcdef1Add a test');
+  const check = document.querySelector('[data-check="gate-check"]');
+  expect(check?.textContent).toContain('Not metThe gate resolvesNo test yet');
+  expect(check?.querySelector('details pre')?.textContent).toBe('gate.test.ts failed');
 
-  click('Events');
+  click('Activity');
+  const rows = () => Array.from(document.querySelectorAll('[aria-label="Activity"] > li'), (row) => row.textContent ?? '');
+  const dialog = () => document.querySelector('[role="dialog"]')?.textContent ?? '';
+  expect(rows().map((row) => row.slice(0, 30))).toEqual([expect.stringMatching(/^REVISION 2stepreview started/), expect.stringMatching(/^succeededbuild run/)]);
   click('Load older');
   expect(button('Load older').disabled).toBe(true);
   expect(screen.calls('pipeline.slice')).toEqual([{ sliceId: SLICE, before: 300 }]);
@@ -187,8 +242,7 @@ test('runs and evidence are read when their tab opens, and events page older fro
   expect(dialog()).not.toContain('Engine away');
   click('Load older');
   expect(screen.calls('pipeline.slice').at(-1)).toEqual({ sliceId: SLICE, before: 200 });
-  await screen.answer('pipeline.slice', detail({ events: [{ at: 100, kind: 'step', detail: 'planned' }], more: false }));
-  expect(Array.from(document.querySelectorAll('[role="dialog"] ol li')).length).toBe(3);
-  expect(dialog().indexOf('build started') < dialog().indexOf('queued') && dialog().indexOf('queued') < dialog().indexOf('planned')).toBe(true);
+  await screen.answer('pipeline.slice', detail({ events: [{ at: 50, kind: 'step', detail: 'planned' }], more: false }));
+  expect(rows().map((row) => row.replace(/(run|started|queued|planned).*$/, '$1'))).toEqual(['REVISION 2stepreview started', 'succeededbuild run', 'REVISION 1stepqueued', 'stepplanned']);
   expect(buttons()).not.toContain('Load older');
 });

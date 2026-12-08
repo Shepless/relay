@@ -24,7 +24,7 @@ const STEP_TONE: Readonly<Record<string, string>> = {
 };
 
 /** A run's steps as one segmented bar, each segment coloured by how its step stands and labelled with its name. */
-export function StepBar({ steps }: { readonly steps: readonly { readonly name: string; readonly status: string }[] }) {
+function StepBar({ steps }: { readonly steps: readonly { readonly name: string; readonly status: string }[] }) {
   if (steps.length === 0) return null;
   return (
     <ol aria-label="Steps" className="grid gap-1" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}>
