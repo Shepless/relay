@@ -14,6 +14,7 @@ import {
   SHADOW_TABLES,
 } from './anomalies';
 import { assertIntegrity } from './integrity';
+import { migrateKnowledge } from './knowledge';
 import type { MigrationReport, ProjectReport } from './report';
 import { ROADMAP_TABLES, migrateRoadmap } from './roadmap';
 import { attachReadOnly, tablesOf } from './source';
@@ -24,9 +25,12 @@ import { migrateWork, WORK_TABLES } from './work';
 const READ_TABLES = [...ROADMAP_TABLES, ...WORK_TABLES];
 const SETTLED_TABLES = new Set([...READ_TABLES, ...EMPTY_TABLES, ...SHADOW_TABLES, 'schema_migrations', 'usage_limits']);
 
-/** Migrates the v2 store at `v2Store` into the v3 project folder `dir` (created fresh); returns what it holds now. */
+/**
+ * Migrates the v2 store at `v2Store` into the v3 project folder `dir` (created fresh), with the v2 knowledge folder
+ * (the first of `knowledgeSources` that exists) as its `knowledge/` packs; returns what it holds now.
+ */
 export async function migrateProject(
-  projectId: string, v2Store: string, dir: string, now: () => number, report: MigrationReport,
+  projectId: string, v2Store: string, knowledgeSources: readonly string[], dir: string, now: () => number, report: MigrationReport,
 ): Promise<ProjectReport> {
   mkdirSync(dir, { recursive: true });
   const conn = openProjectDatabase(join(dir, 'project.db'), now);
@@ -56,7 +60,8 @@ export async function migrateProject(
     conn.db.exec('VACUUM; PRAGMA wal_checkpoint(TRUNCATE)');
     assertIntegrity(conn.db, `project ${projectId}`);
     await exportRecords(conn, join(dir, 'records'), report);
-    const counts = { ...countRows(conn.db), blobs: blobs.list().length };
+    const knowledgePacks = migrateKnowledge(knowledgeSources, join(dir, 'knowledge'), report);
+    const counts = { ...countRows(conn.db), blobs: blobs.list().length, knowledgePacks };
     const sizes = { v2Bytes: statSync(v2Store).size, dbBytes: statSync(join(dir, 'project.db')).size, blobBytes: blobBytes(conn.db) };
     return { id: projectId, v2SchemaVersion, counts, pruned: { sessions: pruned.sessions, items: pruned.items }, sizes, notCarried };
   } finally {
@@ -116,8 +121,10 @@ function blobBytes(db: DatabaseSync): number {
   return Number(db.prepare('SELECT coalesce(sum(size_bytes), 0) AS bytes FROM (SELECT DISTINCT hash, size_bytes FROM item_blobs)').get()?.['bytes']);
 }
 
-function countRows(db: DatabaseSync): Omit<ProjectReport['counts'], 'blobs'> {
+type RowCounts = Omit<ProjectReport['counts'], 'blobs' | 'knowledgePacks'>;
+
+function countRows(db: DatabaseSync): RowCounts {
   return db.prepare(`SELECT (SELECT count(*) FROM milestones) AS milestones, (SELECT count(*) FROM slices) AS slices,
     (SELECT count(*) FROM releases) AS releases, (SELECT count(*) FROM runs) AS runs, (SELECT count(*) FROM step_dispatches) AS dispatches,
-    (SELECT count(*) FROM turns) AS turns, (SELECT count(*) FROM items) AS items`).get() as unknown as Omit<ProjectReport['counts'], 'blobs'>;
+    (SELECT count(*) FROM turns) AS turns, (SELECT count(*) FROM items) AS items`).get() as unknown as RowCounts;
 }

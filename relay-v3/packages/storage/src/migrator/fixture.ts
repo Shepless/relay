@@ -189,6 +189,35 @@ export function writeV2Home(root: string): string {
   return home;
 }
 
+// Verbatim from the live v2 Relay project's records/knowledge/foundation-register/README.md.
+export const V2_FOUNDATION_DESCRIPTION = 'The 51 numbered issues from the December 2026 foundation reviews (M19/i2), each with its severity and '
+  + 'the milestone that owns it. Read before planning any slice in M15, M16, M19, M21, M22, M23 or M24.';
+const FOUNDATION_README = `---\ntitle: Foundation register\ndescription: ${V2_FOUNDATION_DESCRIPTION}\ninclude: []\n---\n# Foundation register\n\n`
+  + `${V2_FOUNDATION_DESCRIPTION}\n\n<!-- Contents below are kept up to date by Relay -->\n\n## Contents\n\n- \`notes.md\`: Notes (~1.8k tokens)\n`
+  + '- `register.md`: Foundation register (~2.6k tokens)\n\nAbout 4.4k tokens in all.\n';
+// The live architecture-and-layer-boundaries README's head, with a quoted description, a ./ path, a folder/ and a home path.
+const LAYERS_README = '---\ntitle: Architecture and layer boundaries\ndescription: "Relay\'s layered architecture: boundaries."\n'
+  + 'include: [src/shared, ./webpack.config.js, docs/, ~/shared]\neveryone: true\n---\n# Layers\n\n<!-- Contents below are kept up to date by Relay -->\n\n## Contents\n';
+
+/**
+ * v2 knowledge areas (folder name to `name: text` files) in every README shape the migrator converts: a description,
+ * `include` paths, `include: []`, `everyone: true`, a date and a commit `verified`, the contents list, a non-`.md` file.
+ */
+export const V2_PACKS: Record<string, Record<string, string>> = {
+  'foundation-register': { 'README.md': FOUNDATION_README, 'notes.md': '# Notes\n', 'register.md': '# Register\n' },
+  layers: { 'README.md': LAYERS_README, 'overview.md': '# Overview\n', 'diagram.png': 'png' },
+  dated: { 'README.md': '---\ntitle: "Dated \\"pack\\""\ninclude: [backend]\nverified: 2026-12-04\n---\n# Dated\n', 'a.md': '---\nverified: 2026-12-02\n---\n# A\n' },
+  checked: { 'README.md': '---\ntitle: Checked\ninclude: [src]\nverified: 0114675\n---\n# Checked\n' },
+};
+
+/** Writes pack folders of `name: text` files under `dir`. */
+export function writeV2Packs(dir: string, packs: Record<string, Record<string, string>>): void {
+  for (const [pack, files] of Object.entries(packs)) {
+    mkdirSync(join(dir, pack), { recursive: true });
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(dir, pack, file), text);
+  }
+}
+
 /** Every file under `dir` with the SHA-256 of its bytes, so any write, new file or removal shows. */
 export function snapshot(dir: string): Record<string, string> {
   const files = readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());

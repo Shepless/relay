@@ -2,7 +2,7 @@
 // and TikTok project stores, the global store and the settings files, as `scripts/` snapshots them from a live v2 home.
 // Skipped where no snapshot exists; fixtures are kept outside git.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -20,10 +20,12 @@ const MIGRATION_MS = 180_000;
 interface Manifest {
   readonly takenAt: string;
   readonly stores: readonly { readonly name: string; readonly file: string }[];
+  /** Each project's `records/` files, relative to the fixtures. */
+  readonly records: readonly { readonly name: string; readonly files: readonly string[] }[];
 }
 
 /**
- * A v2 home laid out as v2 keeps it (`global/relay.db`, `projects/<id>/relay.db`, the settings JSON), made of symlinks
+ * A v2 home laid out as v2 keeps it (`global/relay.db`, `projects/<id>/relay.db` and `records/`, the settings JSON), made of symlinks
  * to the snapshot, so the migrator reads the fixtures themselves and any write would land on them.
  */
 function stageV2Home(root: string, manifest: Manifest): string {
@@ -33,13 +35,15 @@ function stageV2Home(root: string, manifest: Manifest): string {
     mkdirSync(dir, { recursive: true });
     symlinkSync(join(FIXTURES, file), join(dir, 'relay.db'));
   }
+  for (const { name } of manifest.records) symlinkSync(join(FIXTURES, 'records', name), join(home, 'projects', name, 'records'));
   for (const file of SETTINGS_FILES) symlinkSync(join(FIXTURES, 'settings', file), join(home, file));
   return home;
 }
 
 /** Each fixture store and settings file with the SHA-256 of its bytes. */
 function fingerprint(manifest: Manifest): Record<string, string> {
-  const files = [...manifest.stores.map((store) => store.file), ...SETTINGS_FILES.map((file) => join('settings', file))];
+  const files = [...manifest.stores.map((store) => store.file), ...SETTINGS_FILES.map((file) => join('settings', file)),
+    ...manifest.records.flatMap((record) => record.files)];
   return Object.fromEntries(files.map((file) => [file, createHash('sha256').update(readFileSync(join(FIXTURES, file))).digest('hex')]));
 }
 
@@ -53,6 +57,21 @@ function sourceCounts(store: string): Record<string, unknown> {
     db.close();
   }
 }
+
+/** Every file of every migrated knowledge pack under `v3Home`, as `<project>/<pack>/<file>` → its text. */
+function knowledgeFiles(v3Home: string): Record<string, string> {
+  const files: Record<string, string> = {};
+  for (const project of readdirSync(join(v3Home, 'projects'))) {
+    const dir = join(v3Home, 'projects', project, 'knowledge');
+    for (const pack of existsSync(dir) ? readdirSync(dir) : []) {
+      for (const file of readdirSync(join(dir, pack))) files[`${project}/${pack}/${file}`] = readFileSync(join(dir, pack, file), 'utf8');
+    }
+  }
+  return files;
+}
+
+/** The frontmatter keys of a `pack.md`, as v3 reads it (`title`, `paths`, `roles`, `everyone`, `verified`). */
+const packHead = (text: string): string[] => (/^---\n([\s\S]*?)\n---\n/.exec(text)?.[1] ?? '').split('\n').map((line) => line.split(':')[0] ?? '');
 
 const pragmaRows = (path: string, pragma: string): unknown[] => {
   const db = new DatabaseSync(path, { readOnly: true });
@@ -119,4 +138,22 @@ describe.skipIf(!existsSync(MANIFEST))('v2 → v3 migration of the real Relay an
     }
     expect(second).toEqual(first);
   });
+
+  it('migrates every Relay and TikTok knowledge area into a v3 pack, the same way each time', () => {
+    const files = knowledgeFiles(join(root, 'first'));
+    for (const record of manifest.records) {
+      const areas = new Set(record.files.filter((file) => file.includes('/knowledge/')).map((file) => file.split('/')[3]));
+      expect(first.projects.find((project) => project.id === record.name)?.counts.knowledgePacks).toBe(areas.size);
+      for (const area of areas) {
+        const pack = files[`${record.name}/${area}/pack.md`] ?? '';
+        expect(packHead(pack).filter((key) => !['title', 'paths', 'roles', 'everyone', 'verified'].includes(key))).toEqual([]);
+        expect(pack).toMatch(/\n(paths|roles|everyone): /);
+        expect(pack).not.toContain('<!-- Contents below');
+      }
+    }
+    expect(files['a5b84980d27e/v3-architecture/pack.md']).toMatch(/^---\ntitle: v3-architecture\npaths: \[relay-v3\]\neveryone: true\n---\n# v3-architecture\n/);
+    expect(files['a5b84980d27e/v3-architecture/architecture.md']).toBe(readFileSync(join(FIXTURES, 'records', 'a5b84980d27e', 'knowledge', 'v3-architecture', 'architecture.md'), 'utf8'));
+    expect(knowledgeFiles(join(root, 'second'))).toEqual(files);
+  });
 });
+

@@ -8,6 +8,8 @@ interface ProjectCounts {
   turns: number;
   items: number;
   blobs: number;
+  /** Knowledge packs written under `knowledge/` from the v2 knowledge folder. */
+  knowledgePacks: number;
 }
 
 /** One v2 project as migrated: where it came from and what it holds now. */

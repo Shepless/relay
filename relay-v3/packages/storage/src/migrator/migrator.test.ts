@@ -1,11 +1,11 @@
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isId } from '@relay-v3/contract';
 import { afterEach, describe, expect, it } from 'vitest';
 import { migrateV2ToV3 } from '../index';
-import { snapshot, writeV2Home } from './fixture';
+import { snapshot, V2_FOUNDATION_DESCRIPTION, V2_PACKS, writeV2Home, writeV2Packs } from './fixture';
 
 const NOW = () => 1_000_000;
 const roots: string[] = [];
@@ -186,7 +186,7 @@ describe('v2 → v3 migrator core', () => {
     const second = await migrateV2ToV3(v2, join(root, 'second'), NOW);
 
     expect(second.projects).toEqual(first.projects);
-    expect(first.projects[0]?.counts).toEqual({ milestones: 2, slices: 3, releases: 1, runs: 3, dispatches: 3, turns: 4, items: 2, blobs: 1 });
+    expect(first.projects[0]?.counts).toEqual({ milestones: 2, slices: 3, releases: 1, runs: 3, dispatches: 3, turns: 4, items: 2, blobs: 1, knowledgePacks: 0 });
     expect(second.anomalies).toEqual(first.anomalies);
     const slotsOf = (dir: string): unknown[] => {
       const db = open(join(root, dir, 'global.db'));
@@ -207,5 +207,54 @@ describe('v2 → v3 migrator core', () => {
     };
     expect(idsOf('second')).toEqual(idsOf('first'));
     await expect(migrateV2ToV3(v2, join(root, 'first'), NOW)).rejects.toThrow(/not empty/);
+  });
+
+  it('converts v2 knowledge areas read-only into v3 packs, their README front matter normalised and contents list dropped', async () => {
+    const root = tempRoot();
+    const v2 = writeV2Home(root);
+    writeV2Packs(join(v2, 'projects', 'p1', 'records', 'knowledge'), {
+      ...V2_PACKS,
+      native: { 'pack.md': '---\ntitle: Native\nroles: [coder]\n---\nAlready v3.\n', 'README.md': '# stale contents page\n' },
+      blank: { 'README.md': '\uFEFF---\ntitle: "   "\neveryone: true\n---\n# Blank\n' },
+    });
+    const before = snapshot(v2);
+
+    const report = await migrateV2ToV3(v2, join(root, 'v3'), NOW);
+
+    expect(snapshot(v2)).toEqual(before);
+    expect(report.projects[0]?.counts.knowledgePacks).toBe(6);
+    const knowledge = join(root, 'v3', 'projects', 'p1', 'knowledge');
+    const pack = (name: string): string => readFileSync(join(knowledge, name, 'pack.md'), 'utf8');
+    expect(pack('foundation-register')).toBe(`---\ntitle: Foundation register\nroles: [lead]\n---\n# Foundation register\n\n${V2_FOUNDATION_DESCRIPTION}\n`);
+    expect(pack('layers')).toBe('---\ntitle: Architecture and layer boundaries\npaths: [src/shared, webpack.config.js, docs]\neveryone: true\n---\n# Layers\n');
+    expect(pack('dated')).toBe('---\ntitle: Dated "pack"\npaths: [backend]\n---\n# Dated\n');
+    expect(pack('checked')).toBe('---\ntitle: Checked\npaths: [src]\nverified: 0114675\n---\n# Checked\n');
+    expect(pack('native')).toBe('---\ntitle: Native\nroles: [coder]\n---\nAlready v3.\n');
+    expect(pack('blank')).toBe('---\ntitle: blank\neveryone: true\n---\n# Blank\n');
+    expect(readdirSync(knowledge).sort()).toEqual(['blank', 'checked', 'dated', 'foundation-register', 'layers', 'native']);
+    expect(readdirSync(join(knowledge, 'foundation-register')).sort()).toEqual(['notes.md', 'pack.md', 'register.md']);
+    expect(readdirSync(join(knowledge, 'layers')).sort()).toEqual(['overview.md', 'pack.md']);
+    expect(readFileSync(join(knowledge, 'dated', 'a.md'), 'utf8')).toBe('---\nverified: 2026-12-02\n---\n# A\n');
+    expect(report.anomalies).toEqual(expect.arrayContaining([
+      'knowledge pack layers: include "~/shared" lies outside the project, dropped',
+      'knowledge pack layers: diagram.png not carried (only top-level .md files are)',
+    ]));
+  });
+
+  it('reads knowledge from the project\'s .relay folder, read-only, when its records folder holds none', async () => {
+    const root = tempRoot();
+    const v2 = writeV2Home(root);
+    const project = join(root, 'project');
+    writeFileSync(join(v2, 'projects.json'), JSON.stringify([{ id: 'p1', root: project, name: 'p1', addedAt: 1 }]));
+    mkdirSync(join(v2, 'projects', 'p1', 'records'), { recursive: true });
+    writeFileSync(join(v2, 'projects', 'p1', 'records', 'knowledge'), 'not a folder');
+    writeV2Packs(join(project, '.relay', 'knowledge'), { area: { 'README.md': '---\ntitle: Area\ninclude: []\n---\n# Area\n' } });
+    const before = snapshot(project);
+
+    const report = await migrateV2ToV3(v2, join(root, 'v3'), NOW);
+
+    expect(snapshot(project)).toEqual(before);
+    expect(report.projects[0]?.counts.knowledgePacks).toBe(1);
+    expect(readFileSync(join(root, 'v3', 'projects', 'p1', 'knowledge', 'area', 'pack.md'), 'utf8')).toBe('---\ntitle: Area\nroles: [lead]\n---\n# Area\n');
   });
 });

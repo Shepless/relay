@@ -1,5 +1,8 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { migrateV2ToV3 } from '@relay-v3/storage';
+import { V2_FOUNDATION_DESCRIPTION, V2_PACKS, writeV2Home, writeV2Packs } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
 import { commit, tempRepo } from '../git/fixture';
 import { testProject, workflow } from '../pipeline/fixture';
@@ -127,4 +130,25 @@ test('CRLF and quoted frontmatter is read, and plain or recursive pack paths mee
   expect(names(['relay-v3/packages/engine/src'])).toEqual(['file', 'sql', 'ts']);
   expect(names(['relay-v3/packages/web/src/**'])).toEqual(['sql', 'web']);
   expect(names(['relay-v3/packages/storage'])).toEqual(['sql']);
+});
+
+test('v2 knowledge areas migrated by migrateV2ToV3 load as valid v3 packs, scoped and with the contents list gone', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'relay-knowledge-'));
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  const v2 = writeV2Home(root);
+  writeV2Packs(join(v2, 'projects', 'p1', 'records', 'knowledge'), V2_PACKS);
+
+  await migrateV2ToV3(v2, join(root, 'v3'), () => 1_000_000);
+  const { packs, invalid } = loadPacks(join(root, 'v3', 'projects', 'p1', 'knowledge'));
+
+  expect(invalid).toEqual([]);
+  expect(packs).toEqual([
+    { name: 'checked', title: 'Checked', paths: ['src'], roles: [], everyone: false, verified: '0114675', text: '# Checked' },
+    { name: 'dated', title: 'Dated "pack"', paths: ['backend'], roles: [], everyone: false, verified: null,
+      text: '# Dated\n\n---\nverified: 2026-12-02\n---\n# A' },
+    { name: 'foundation-register', title: 'Foundation register', paths: [], roles: ['lead'], everyone: false, verified: null,
+      text: `# Foundation register\n\n${V2_FOUNDATION_DESCRIPTION}\n\n# Notes\n\n# Register` },
+    { name: 'layers', title: 'Architecture and layer boundaries', paths: ['src/shared', 'webpack.config.js', 'docs'], roles: [], everyone: true,
+      verified: null, text: '# Layers\n\n# Overview' },
+  ]);
 });
