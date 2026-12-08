@@ -64,9 +64,9 @@ describe('input validation', () => {
     const { releases, spawn } = jobs(checkout(), run.run);
     const bad: Record<string, unknown[]> = {
       phase: ['deploy', undefined, '--push'],
-      registry: ['--output=/tmp', '-H', 'local host', 'localhost:5000/x', '', 7, 'a'.repeat(300)],
+      registry: ['--output=/tmp', '-H', 'local host', 'localhost:5000/x', 'localhost:0', 'localhost:05000', 'localhost:99999', '', 7, 'a'.repeat(300)],
       image: ['--push', '-t', 'Relay/App', 'relay app', 'relay//app', '/relay', 'relay:tag', ''],
-      version: ['--build-arg', '-1.0.0', 'latest', '1.0', '01.0.0', '1.0.0+build', '1.0.0 x', ''],
+      version: ['--build-arg', '-1.0.0', 'latest', '1.0', '01.0.0', 'v01.0.0', 'vv1.0.0', 'V1.0.0', '1.0.0+build', '1.0.0 x', ''],
       commitId: ['--abc1234', '-abc1234', 'xyz1234', 'abc12', 'ABC1234', ''],
       idempotencyKey: ['--label', '-k', 'a b', 'a=b', '', 'k'.repeat(200)],
       dockerfile: ['--file=/etc/passwd', '-f', '../outside/Dockerfile', '/etc/passwd', 'Evil.Dockerfile', 'missing'],
@@ -79,10 +79,25 @@ describe('input validation', () => {
     }
     expect(() => releases.start('../p-a', REQUEST)).toThrow(expect.objectContaining({ status: 400 }));
     expect(() => releases.start('p-z', REQUEST)).toThrow(expect.objectContaining({ status: 404 }));
+    expect(() => releases.get('../p-a', '0'.repeat(24))).toThrow(expect.objectContaining({ status: 400 }));
+    expect(() => releases.cancel('../p-a', '0'.repeat(24))).toThrow(expect.objectContaining({ status: 400 }));
     expect(() => releases.get('p-a', '../../etc')).toThrow(expect.objectContaining({ status: 400 }));
     expect(() => releases.get('p-a', '0'.repeat(24))).toThrow(expect.objectContaining({ status: 404 }));
     expect(spawn.processes).toEqual([]);
     expect(run.calls).toEqual([]);
+  });
+
+  test('accepts v-prefixed semver versions as well as bare semver', async () => {
+    const { releases, spawn } = jobs();
+    const { status, job } = releases.start('p-a', { ...REQUEST, version: 'v3.1.0', idempotencyKey: 'release-v3.1.0' });
+    expect(status).toBe(202);
+    expect(job.image).toBe('localhost:5000/relay/app:v3.1.0');
+    await settle();
+    expect(spawn.processes[0]?.line).toContain('--build-arg RELAY_VERSION=v3.1.0');
+    expect(spawn.processes[0]?.line).toContain('-t localhost:5000/relay/app:v3.1.0');
+    spawn.processes[0]?.exit(0);
+    await settle();
+    expect(releases.get('p-a', job.id).state).toBe('succeeded');
   });
 
   test('the job id is the first 24 hex characters of sha256(projectId:idempotencyKey:phase:commitId)', () => {
@@ -230,6 +245,26 @@ describe('push', () => {
     expect(releases.get('p-a', job.id).state).toBe('succeeded');
   });
 
+  test('polling a push between steps or during post-push inspect neither duplicates nor drops step output', async () => {
+    const base = docker({ labels: built });
+    let releaseDigest: (() => void) | undefined;
+    const run: typeof base.run = async (cmd, args, ms) => {
+      if (args[0] === 'image' && args[1] === 'inspect' && args[3]?.includes('RepoDigests')) {
+        await new Promise<void>((resolve) => {
+          releaseDigest = resolve;
+        });
+      }
+      return base.run(cmd, args, ms);
+    };
+    const { releases } = jobs(checkout(), run, scriptedSpawn(() => ({ code: 0, output: 'line\n' })));
+    const { job } = releases.start('p-a', { ...REQUEST, phase: 'push' });
+    await settle();
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'running', output: 'line\nline\n' });
+    releaseDigest?.();
+    await settle();
+    expect(releases.get('p-a', job.id)).toMatchObject({ state: 'succeeded', output: 'line\nline\n' });
+  });
+
   test('pushing an image that was not built for this release fails without pushing', async () => {
     const { releases, spawn } = jobs(checkout(), docker({ labels: {} }).run);
     const { job } = releases.start('p-a', { ...REQUEST, phase: 'push' });
@@ -240,6 +275,7 @@ describe('push', () => {
 
   test('tagsToRemove keeps the current version and the newest others, in semver order, ignoring non-semver tags', () => {
     expect(tagsToRemove(['1.0.0', '2.0.0', '10.0.0', '9.0.0', '3.0.0', 'latest'], '10.0.0')).toEqual(['2.0.0', '1.0.0']);
+    expect(tagsToRemove(['v1.0.0', 'v2.0.0', 'v10.0.0', 'v9.0.0', 'latest'], 'v10.0.0')).toEqual(['v1.0.0']);
     expect(tagsToRemove(['1.0.0', '1.0.0-rc.2', '1.0.0-rc.10', '1.0.0-beta'], '1.0.0')).toEqual(['1.0.0-beta']);
     // an older current version is kept even when three newer ones exist
     expect(tagsToRemove(['3.0.0', '4.0.0', '5.0.0', '1.0.0'], '1.0.0')).toEqual(['3.0.0']);
@@ -272,6 +308,17 @@ describe('bounds', () => {
     const output = releases.get('p-a', job.id).output;
     expect(Buffer.byteLength(output)).toBe(TAIL_BYTES);
     expect(output.endsWith('THE END')).toBe(true);
+
+    // Multi-byte UTF-8 never splits a character or exceeds 8 KB after decoding
+    const utf8 = jobs();
+    const { job: uJob } = utf8.releases.start('p-a', REQUEST);
+    await settle();
+    utf8.spawn.processes[0]?.write(`a${'é'.repeat(5_000)}`);
+    utf8.spawn.processes[0]?.exit(0);
+    await settle();
+    const uOut = utf8.releases.get('p-a', uJob.id).output;
+    expect(Buffer.byteLength(uOut)).toBeLessThanOrEqual(TAIL_BYTES);
+    expect(uOut.includes('\uFFFD')).toBe(false);
   });
 
   test('the real spawner keeps an 8 KB tail, uses no shell, and stops a cancelled command with SIGTERM', async () => {
@@ -314,6 +361,8 @@ describe('HTTP', () => {
     const started = await call('POST', '/releases/p-a/jobs', REQUEST);
     expect(started.status).toBe(202);
     const { job } = (await started.json()) as { job: { id: string } };
+    // Release jobs are independent of Updater.busy
+    expect(await (await call('GET', '/status')).json()).toMatchObject({ ok: true, busy: false });
     expect((await call('POST', '/releases/p-a/jobs', REQUEST)).status).toBe(200);
     expect((await call('POST', '/releases/p-a/jobs', { ...REQUEST, idempotencyKey: 'other' })).status).toBe(409);
     expect((await call('POST', '/releases/p-a/jobs', { ...REQUEST, version: '--push' })).status).toBe(400);

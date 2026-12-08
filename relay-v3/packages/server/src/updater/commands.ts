@@ -50,12 +50,22 @@ export interface SpawnedCommand {
 /** Starts `cmd args` (never through a shell) with `extraEnv` added to the runner's environment. */
 export type SpawnCommand = (cmd: string, args: readonly string[], options: { readonly timeoutMs: number; readonly extraEnv?: Readonly<Record<string, string>> }) => SpawnedCommand;
 
+/** Trims `buf` to at most its last `limit` bytes without cutting into the middle of a UTF-8 character. */
+export function trimTailBytes(buf: Buffer, limit: number = TAIL_BYTES): Buffer {
+  if (buf.length <= limit) return buf;
+  let start = buf.length - limit;
+  while (start < buf.length && ((buf[start] ?? 0) & 0xc0) === 0x80) start++;
+  return buf.subarray(start);
+}
+
 /** A byte buffer that keeps only its last `limit` bytes. */
 export function rollingTail(limit: number = TAIL_BYTES): { push(chunk: Buffer): void; text(): string } {
-  let kept = Buffer.alloc(0);
+  let kept: Buffer = Buffer.alloc(0);
   return {
     push(chunk) {
-      kept = chunk.length >= limit ? Buffer.from(chunk.subarray(chunk.length - limit)) : Buffer.concat([kept, chunk]).subarray(-limit);
+      kept = chunk.length >= limit
+        ? Buffer.from(trimTailBytes(chunk, limit))
+        : trimTailBytes(Buffer.concat([kept, chunk]), limit);
     },
     text: () => kept.toString('utf8'),
   };
@@ -69,10 +79,18 @@ export function commandSpawner(env: NodeJS.ProcessEnv): SpawnCommand {
     let cancelled = false;
     let timedOut = false;
     let killer: NodeJS.Timeout | undefined;
+    const sendSignal = (signal: NodeJS.Signals): void => {
+      if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+      try {
+        child.kill(signal);
+      } catch {
+        // Process exited between the liveness check and kill().
+      }
+    };
     const stop = (): void => {
       if (child.exitCode !== null || child.signalCode !== null || killer) return;
-      child.kill('SIGTERM');
-      killer = setTimeout(() => child.kill('SIGKILL'), KILL_GRACE_MS);
+      sendSignal('SIGTERM');
+      killer = setTimeout(() => sendSignal('SIGKILL'), KILL_GRACE_MS);
       killer.unref();
     };
     const timer = setTimeout(() => {
@@ -83,7 +101,10 @@ export function commandSpawner(env: NodeJS.ProcessEnv): SpawnCommand {
     child.stdout.on('data', (chunk: Buffer) => tail.push(chunk));
     child.stderr.on('data', (chunk: Buffer) => tail.push(chunk));
     const done = new Promise<CommandResult & { cancelled: boolean; timedOut: boolean }>((resolve) => {
+      let settled = false;
       const finish = (code: number, note: string): void => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         clearTimeout(killer);
         if (note !== '') tail.push(Buffer.from(note));

@@ -27,6 +27,7 @@ describe('realpath containment', () => {
     mkdirSync(join(checkout, 'web'), { recursive: true });
     mkdirSync(outside);
     writeFileSync(join(checkout, 'Dockerfile'), 'FROM scratch\n');
+    writeFileSync(join(checkout, '..Dockerfile'), 'FROM scratch\n');
     writeFileSync(join(checkout, 'web', 'Dockerfile'), 'FROM scratch\n');
     writeFileSync(join(outside, 'Dockerfile'), 'FROM evil\n');
     symlinkSync(join(outside, 'Dockerfile'), join(checkout, 'Escape.Dockerfile'));
@@ -39,6 +40,7 @@ describe('realpath containment', () => {
   test('insideCheckout answers a regular file inside the checkout, following symlinks that stay inside', () => {
     const { checkout } = layout();
     expect(insideCheckout(checkout, 'Dockerfile')).toBe(join(checkout, 'Dockerfile'));
+    expect(insideCheckout(checkout, '..Dockerfile')).toBe(join(checkout, '..Dockerfile'));
     expect(insideCheckout(checkout, 'web/Dockerfile')).toBe(join(checkout, 'web', 'Dockerfile'));
     expect(insideCheckout(checkout, 'Inner.Dockerfile')).toBe(join(checkout, 'web', 'Dockerfile'));
     expect(insideCheckout(checkout, 'inner-dir/Dockerfile')).toBe(join(checkout, 'web', 'Dockerfile'));

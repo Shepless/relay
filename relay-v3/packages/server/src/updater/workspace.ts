@@ -1,7 +1,7 @@
 // Where a project's checkout is, and the checks every project-scoped request passes: a well-formed project id and a
 // file path that stays inside the checkout. Only `node:*` modules may be imported here.
 import { existsSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 /** A request refused with an HTTP status; any other throw is answered 500. */
@@ -18,6 +18,9 @@ export class Refusal extends Error {
 export type ProjectPath = (projectId: string) => string | null;
 
 const PROJECT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** Whether `projectId` is a well-formed project id. */
+export const isValidProjectId = (projectId: string): boolean => PROJECT_ID.test(projectId);
 
 /**
  * Reads a project's folder from `global.db`, one row per call, on a read-only connection opened for that call and
@@ -55,16 +58,21 @@ function realOf(path: string): string | null {
   }
 }
 
+/** Whether a `relative()` result climbs out of its base or crosses onto another root. */
+const climbs = (rel: string): boolean => rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+
 /** Whether `real` is `root` itself or lies below it; both already symlink-free. */
 function within(root: string, real: string): boolean {
   const rel = relative(root, real);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  return rel === '' || !climbs(rel);
 }
 
 /** The checkout with its symlinks resolved, refused when it is not there. */
 function realCheckout(checkout: string): string {
   const root = realOf(checkout);
-  if (root === null || !statSync(root).isDirectory()) throw new Refusal(400, 'The project checkout is not a folder');
+  if (root === null || statSync(root, { throwIfNoEntry: false })?.isDirectory() !== true) {
+    throw new Refusal(400, 'The project checkout is not a folder');
+  }
   return root;
 }
 
@@ -78,10 +86,10 @@ export function insideCheckout(checkout: string, file: string): string {
     throw new Refusal(400, `${file} must be a file inside the project`);
   };
   const rel = relative(checkout, resolve(checkout, file));
-  if (file === '' || isAbsolute(file) || rel === '' || rel.startsWith('..') || isAbsolute(rel)) refuse();
+  if (file === '' || isAbsolute(file) || rel === '' || climbs(rel)) refuse();
   const root = realCheckout(checkout);
   const real = realOf(resolve(root, file));
-  if (real === null || !within(root, real) || real === root || !statSync(real).isFile()) refuse();
+  if (real === null || !within(root, real) || real === root || statSync(real, { throwIfNoEntry: false })?.isFile() !== true) refuse();
   return resolve(checkout, relative(root, real as string));
 }
 
@@ -94,9 +102,9 @@ export function contextInsideCheckout(checkout: string, context: string = '.'): 
     throw new Refusal(400, `${context} must be a folder inside the project`);
   };
   const rel = relative(checkout, resolve(checkout, context));
-  if (context === '' || isAbsolute(context) || rel.startsWith('..') || isAbsolute(rel)) refuse();
+  if (context === '' || isAbsolute(context) || climbs(rel)) refuse();
   const root = realCheckout(checkout);
   const real = realOf(resolve(root, context));
-  if (real === null || !within(root, real) || !statSync(real).isDirectory()) refuse();
+  if (real === null || !within(root, real) || statSync(real, { throwIfNoEntry: false })?.isDirectory() !== true) refuse();
   return resolve(checkout, relative(root, real as string));
 }

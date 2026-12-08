@@ -5,8 +5,8 @@
 // `relay.release.commit` labels, so a build already done (even before this sidecar restarted) is not done again.
 // Only `node:*` modules may be imported here.
 import { createHash } from 'node:crypto';
-import { TAIL_BYTES, type RunCommand, type SpawnCommand, type SpawnedCommand } from './commands';
-import { checkoutOf, contextInsideCheckout, insideCheckout, Refusal, type ProjectPath } from './workspace';
+import { TAIL_BYTES, trimTailBytes, type RunCommand, type SpawnCommand, type SpawnedCommand } from './commands';
+import { checkoutOf, contextInsideCheckout, insideCheckout, isValidProjectId, Refusal, type ProjectPath } from './workspace';
 
 type Phase = 'build' | 'push';
 type JobState = 'running' | 'succeeded' | 'failed' | 'cancelled';
@@ -69,18 +69,25 @@ const KEY_LABEL = 'relay.release.key';
 const COMMIT_LABEL = 'relay.release.commit';
 
 // Every value below ends up as a Docker argument: none may start with `-`, and none may hold a space or `=`.
-const REGISTRY = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(?::[0-9]{1,5})?$/;
+const REGISTRY = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*(?::[1-9][0-9]{0,4})?$/;
 const IMAGE_PART = '[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*';
 const IMAGE = new RegExp(`^${IMAGE_PART}(?:/${IMAGE_PART})*$`);
-const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+const SEMVER = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 const COMMIT = /^[0-9a-f]{7,64}$/;
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const JOB_ID = /^[0-9a-f]{24}$/;
-const PATH_ARG = /^[^\0-\x1f-][^\0-\x1f]{0,1023}$/;
+const PATH_ARG = /^[^\0-\x1f\x7f-][^\0-\x1f\x7f]{0,1023}$/;
 
 function field(body: Record<string, unknown>, name: string, pattern: RegExp, max: number): string {
   const value = body[name];
   if (typeof value !== 'string' || value.length > max || !pattern.test(value)) throw new Refusal(400, `A valid ${name} is required`);
+  return value;
+}
+
+function registryField(body: Record<string, unknown>): string {
+  const value = field(body, 'registry', REGISTRY, 253);
+  const colon = value.lastIndexOf(':');
+  if (colon !== -1 && Number(value.slice(colon + 1)) > 65_535) throw new Refusal(400, 'A valid registry is required');
   return value;
 }
 
@@ -94,7 +101,7 @@ function releaseRequestOf(body: Record<string, unknown>): ReleaseRequest {
   if (phase !== 'build' && phase !== 'push') throw new Refusal(400, 'phase must be build or push');
   return {
     phase,
-    registry: field(body, 'registry', REGISTRY, 253),
+    registry: registryField(body),
     image: field(body, 'image', IMAGE, 200),
     version: field(body, 'version', SEMVER, 128),
     commitId: field(body, 'commitId', COMMIT, 64),
@@ -163,8 +170,11 @@ export class ReleaseJobs {
     const request = releaseRequestOf(body);
     const checkout = checkoutOf(this.deps.projectPath, projectId);
     const id = releaseJobId(projectId, request);
-    const existing = this.touch(id);
-    if (existing && existing.view.state !== 'failed' && existing.view.state !== 'cancelled') return { status: 200, job: this.viewOf(existing) };
+    const existing = this.jobs.get(id);
+    if (existing && existing.view.projectId === projectId && existing.view.state !== 'failed' && existing.view.state !== 'cancelled') {
+      this.touch(id);
+      return { status: 200, job: this.viewOf(existing) };
+    }
     const busy = [...this.jobs.values()].find((job) => job.view.projectId === projectId && job.view.state === 'running');
     if (busy) throw new Refusal(409, `Release job ${busy.view.id} (${busy.view.phase} ${busy.view.version}) is already running for this project`);
     const paths = request.phase === 'build'
@@ -204,9 +214,11 @@ export class ReleaseJobs {
   }
 
   private own(projectId: string, jobId: string): Job {
+    if (!isValidProjectId(projectId)) throw new Refusal(400, 'Malformed project id');
     if (!JOB_ID.test(jobId)) throw new Refusal(400, 'Malformed job id');
-    const job = this.touch(jobId);
+    const job = this.jobs.get(jobId);
     if (!job || job.view.projectId !== projectId) throw new Refusal(404, `No release job ${jobId}`);
+    this.touch(jobId);
     return job;
   }
 
@@ -229,12 +241,12 @@ export class ReleaseJobs {
   }
 
   private viewOf(job: Job): ReleaseJobView {
-    return job.view.state === 'running' && job.current ? { ...job.view, output: this.tailOf(job, job.current.tail()) } : job.view;
+    if (job.view.state !== 'running') return job.view;
+    return { ...job.view, output: this.tailOf(job, job.current?.tail() ?? '') };
   }
 
   private tailOf(job: Job, more: string): string {
-    const bytes = Buffer.from(`${job.log}${more}`, 'utf8');
-    return bytes.length <= TAIL_BYTES ? bytes.toString('utf8') : bytes.subarray(-TAIL_BYTES).toString('utf8');
+    return trimTailBytes(Buffer.from(`${job.log}${more}`, 'utf8'), TAIL_BYTES).toString('utf8');
   }
 
   private finish(job: Job, state: JobState, done: { skipped?: boolean; digest?: string | null; message?: string }): void {
@@ -243,6 +255,7 @@ export class ReleaseJobs {
       ...job.view, state, skipped: done.skipped ?? false, digest: done.digest ?? null,
       message: state === 'cancelled' ? 'Cancelled' : (done.message ?? null), output: this.tailOf(job, ''), finishedAt: this.now(),
     };
+    this.evict();
   }
 
   private async execute(job: Job, paths: { dockerfile: string; context: string } | null): Promise<{ skipped?: boolean; digest?: string | null }> {
@@ -255,6 +268,7 @@ export class ReleaseJobs {
     const command = this.deps.spawn('docker', args, { timeoutMs, ...(extraEnv && { extraEnv }) });
     job.current = command;
     const result = await command.done;
+    job.current = null;
     job.log = this.tailOf(job, result.output);
     if (result.cancelled || job.cancelled) throw new Error('Cancelled');
     if (result.timedOut) throw new Error(`docker ${args[0]} timed out`);
@@ -320,10 +334,14 @@ export class ReleaseJobs {
 
   /** Best effort: removes this repository's semver tags but the newest three (the one just pushed always kept). */
   private async cleanUp(base: string, current: string): Promise<void> {
-    const { code, output } = await this.deps.run('docker', ['image', 'ls', '--format', '{{.Tag}}', base], QUERY_MS);
-    if (code !== 0) return;
-    for (const tag of tagsToRemove(output.split('\n').map((line) => line.trim()), current)) {
-      await this.deps.run('docker', ['rmi', `${base}:${tag}`], QUERY_MS);
+    try {
+      const { code, output } = await this.deps.run('docker', ['image', 'ls', '--format', '{{.Tag}}', base], QUERY_MS);
+      if (code !== 0) return;
+      for (const tag of tagsToRemove(output.split('\n').map((line) => line.trim()), current)) {
+        await this.deps.run('docker', ['rmi', `${base}:${tag}`], QUERY_MS);
+      }
+    } catch {
+      // Best-effort cleanup never fails a completed push.
     }
   }
 }
