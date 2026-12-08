@@ -16,7 +16,7 @@ import { coordTools } from '../tools/coord-tools';
 import type { ToolCaller, ToolOutcome } from '../tools/server';
 import { ChatQueue } from '../views/chat-queue';
 import { wakeDelivery } from '../views/chat-writes';
-import type { Snapshots } from '../views/session';
+import type { LeaseClient, Snapshots } from '../views/session';
 import { liveAdapters } from './adapters';
 import { PipelineCoordinator } from './coordinator';
 import { sliceRow, workflow } from './fixture';
@@ -109,6 +109,10 @@ function assembleEngine(options: {
   readonly dbPath?: string;
   readonly workflows?: readonly Workflow[];
   readonly runnerPid?: () => number | undefined;
+  readonly leases?: LeaseClient;
+  /** The coordinator's clock and watchdog sweep interval, to make the watchdog reap. */
+  readonly now?: () => number;
+  readonly watchdogIntervalMs?: number;
   readonly onTurn: TurnHandler;
 }): AssembledEngine {
   const conn = openProjectDatabase(options.dbPath ?? join(options.root, 'project.db'));
@@ -164,7 +168,7 @@ function assembleEngine(options: {
   const scheduler = new WakeScheduler(conn, { busy: (id) => chat.busy(id), deliver: wakeDelivery(conn, queue, chat) }, blobs);
   const coord = coordTools({
     conn, blobs, repoDir: options.repo, worktrees, spawn, tools: mcp, snapshots,
-    onMail: (sessionId) => scheduler.notify(sessionId),
+    onMail: (sessionId) => scheduler.notify(sessionId), ...(options.leases ? { leases: options.leases } : {}),
   });
   const tools = new ToolServer({ ...coord.handlers, verdict: verdictTool(conn) });
   const leadToken = tools.grant(LEAD_CALLER);
@@ -172,7 +176,10 @@ function assembleEngine(options: {
     conn, blobs, worktrees, spawn, tools: mcp, snapshots, now: Date.now,
     recipe: () => Promise.resolve({ kind: 'none' }),
   });
-  const coordinator = new PipelineCoordinator({ conn, worktrees, snapshots, ...adapters });
+  const coordinator = new PipelineCoordinator({
+    conn, worktrees, snapshots, ...adapters, abortDispatch: (id, reason) => coord.abortDispatch(id, reason),
+    ...(options.now ? { now: options.now } : {}), ...(options.watchdogIntervalMs ? { watchdogIntervalMs: options.watchdogIntervalMs } : {}),
+  });
   return {
     conn, blobs, worktrees, tools, chat, queue, scheduler, coordinator, leadToken,
     async close() {
@@ -556,4 +563,86 @@ test('worker report_done wakes an idle Lead immediately and a busy Lead once its
   await waitUntil(() => leadPrompts.length === 3 && unreadLeadMail() === 0 && !engine.chat.busy('lead'));
   expect(leadPrompts[2]).toContain('Task 2 finished while busy');
   expect(unreadLeadMail()).toBe(0);
+});
+
+test('repair_then_replan: repairs running out replan once on the architecture design step, changing nothing, and a fresh run builds to the revised approach', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
+  const checkScript = `node -e "process.exit(require('fs').readFileSync('app.js','utf8').includes('FIXED') ? 0 : 1)"`;
+  const prompts: string[] = [];
+  const engine = assembleEngine({
+    root, repo,
+    workflows: [twoFamilyFlow('feature', { repair: { max_retries: 0 } }), { ...workflow('architecture'), steps: workflow('architecture').steps.map((step) => ({ ...step, models: [OPUS] })) }],
+    async onTurn({ cwd, prompt, say, callTool }) {
+      prompts.push(prompt);
+      if (prompt.includes('Review the change')) {
+        await callTool('verdict', { verdict: 'approve', summary: 'Good' });
+        return;
+      }
+      if (prompt.includes('its repairs ran out')) {
+        say('Revised approach: write FIXED into app.js.');
+        return;
+      }
+      writeIn(cwd, 'app.js', prompt.includes('Revised approach: write FIXED') ? 'export const status = "FIXED";\n' : 'export const status = "BROKEN";\n');
+    },
+  });
+  cleanups.push(() => engine.close());
+  seedProject(engine.conn, checkScript);
+  addPlannedSlice(engine.conn, 's-replan', 'feature', 'Implement app.js');
+
+  await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-replan' as SliceId });
+  await waitUntil(() => sliceRow(engine.conn, 's-replan').state === 'completed');
+
+  const runs = engine.conn.prepare("SELECT id, state FROM runs WHERE slice_id = 's-replan' ORDER BY created_at, rowid").all() as { id: string; state: string }[];
+  expect(runs.map((run) => run.state)).toEqual(['replanned', 'completed']);
+  const replan = engine.conn.prepare("SELECT run_id AS runId, outcome, head_commit AS head, role FROM step_dispatches WHERE step_name = 'replan'").all();
+  expect(replan).toEqual([{ runId: runs[0]!.id, outcome: 'succeeded', head: null, role: 'architect' }]);
+  const fresh = engine.conn.prepare('SELECT step_name AS step, outcome FROM step_dispatches WHERE run_id = ? ORDER BY rowid').all(runs[1]!.id);
+  expect(fresh).toEqual([{ step: 'build', outcome: 'succeeded' }, { step: 'test', outcome: 'succeeded' }, { step: 'review', outcome: 'succeeded' }, { step: 'merge', outcome: 'succeeded' }]);
+  expect(prompts.filter((prompt) => prompt.includes('Revised approach: write FIXED'))).toHaveLength(1);
+  expect(read(repo, 'app.js')).toBe('export const status = "FIXED";\n');
+  expect(engine.conn.prepare('SELECT count(*) AS n FROM worktrees WHERE removed_at IS NULL').get()).toEqual({ n: 0 });
+});
+
+test('a coordinated worker runs under an agent lease, and one that hangs is killed by the watchdog and its coordinator told', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
+  const leaseEvents: string[] = [];
+  const leases: LeaseClient = {
+    requestLease: async (kind, runId) => (leaseEvents.push(`req:${kind}:${runId}`), { granted: true, leaseId: `${kind}:${runId}` }),
+    renewLease: async () => 'granted',
+    releaseLease: (leaseId) => void leaseEvents.push(`rel:${leaseId}`),
+  };
+  let skew = 0;
+  let hung = false;
+  const engine = assembleEngine({
+    root, repo, leases, now: () => Date.now() + skew, watchdogIntervalMs: 5,
+    onTurn({ prompt }) {
+      if (!prompt.includes('Hang here')) return;
+      hung = true;
+      return new Promise<void>(() => {});
+    },
+  });
+  cleanups.push(() => engine.close());
+  seedProject(engine.conn, 'true');
+  await engine.coordinator.recover();
+
+  const created = await engine.tools.call(engine.leadToken, 'run_create', { objective: 'Watchdog' });
+  const runId = created.ok ? (created.value as { runId: string }).runId : '';
+  const task = await engine.tools.call(engine.leadToken, 'task_create', { runId, title: 'Hang here', spec: 'Never finish', role: 'other' });
+  const taskId = task.ok ? (task.value as { taskId: string }).taskId : '';
+  const started = await engine.tools.call(engine.leadToken, 'worker_start', { taskId, agent: 'Researcher', worktree: 'current' });
+  const { dispatchId } = started.ok ? started.value as { dispatchId: string } : { dispatchId: '' };
+  await waitUntil(() => hung);
+  expect(leaseEvents).toEqual([`req:agent:${runId}`]);
+
+  skew = 2 * 60 * 60_000; // past the worker's wall timeout
+  const mail = (): string | undefined => (engine.conn.prepare("SELECT body FROM agent_mail WHERE recipient_session_id = 'lead' AND kind = 'report'").get() as { body: string } | undefined)?.body;
+  await waitUntil(() => mail() !== undefined && leaseEvents.length === 2);
+
+  expect(mail()).toContain(`Task ${taskId} "Hang here" failed: wall_timeout`);
+  expect(leaseEvents[1]).toBe(`rel:agent:${runId}`);
+  expect(engine.conn.prepare('SELECT outcome FROM step_dispatches WHERE id = ?').get(dispatchId)).toEqual({ outcome: 'timed_out' });
+  const plan = JSON.parse((engine.conn.prepare('SELECT pipeline_json AS plan FROM runs WHERE id = ?').get(runId) as { plan: string }).plan) as { tasks: { state: string }[] };
+  expect(plan.tasks[0]?.state).toBe('failed');
 });

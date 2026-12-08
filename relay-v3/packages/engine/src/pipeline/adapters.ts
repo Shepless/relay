@@ -57,6 +57,8 @@ interface LiveAdapters {
 const OUTPUT_TAIL = 4_000;
 /** A check's output beats its dispatch's heartbeat at most this often, as a model step's runner does. */
 const HEARTBEAT_EVERY_MS = 5_000;
+/** The step name the runner's one replan runs under: a planning step, which looks at the failed work and changes nothing. */
+const REPLAN = 'replan';
 const MODEL_STEPS = new Set<WorkflowStep['step_type']>(['agent', 'review', 'repair']);
 /** A file a docs-only change may touch: documentation, Relay's own records (`.relay/**`) or a `.gitignore`. */
 const DOC_FILE = /\.(md|mdx|txt|rst)$|^\.relay\/|(^|\/)\.gitignore$/i;
@@ -80,6 +82,9 @@ const LAST_FAILURE = `SELECT step_name AS step, coalesce(last_error, 'the review
   FROM step_dispatches
   WHERE run_id = ? AND ((outcome NOT IN ('succeeded', 'interrupted') AND last_error IS NOT NULL) OR verdict <> 'approve')
   ORDER BY ended_at DESC, rowid DESC LIMIT 1`;
+/** What the slice's one replan said to do instead, for each step of the run it restarted in. */
+const REPLAN_NOTES = `SELECT d.summary FROM pipeline_runtime AS p JOIN step_dispatches AS d ON d.id = p.replan_dispatch_id
+  WHERE p.run_id = ? AND d.outcome = 'succeeded'`;
 const VERDICT = 'SELECT verdict, summary, findings_json AS findings FROM step_dispatches WHERE id = ?';
 const CHECK_COMMAND = 'SELECT check_command AS command FROM project_settings WHERE id = 1';
 const RECORD_CHECK = `INSERT INTO check_runs (slice_id, dispatch_id, command, outcome, exit_code, classification, counts_known,
@@ -121,9 +126,13 @@ export function routeOf(conn: SqlConnection, runId: string, workflowSlug: string
   return routeStep({ workflowSlug, step, tried, builtOn }, availability);
 }
 
-/** The hold (`quota`, `no_model` or `no_reviewer`) a started slice waits in when no slot can run its current model step now, or null. */
-export function routeHold(conn: SqlConnection, rt: SliceRuntime, availability: Availability): UnifiedHold | null {
-  const step = rt.workflow.steps.find((candidate) => candidate.step_name === rt.currentStep);
+/**
+ * The hold (`quota`, `no_model` or `no_reviewer`) a started slice waits in when no slot can run its current model step now, or null.
+ * `replanStep` is what the one replan runs on, as the runner dispatches it (`WorkflowRunner.currentStep`).
+ */
+export function routeHold(conn: SqlConnection, rt: SliceRuntime, availability: Availability, replanStep: WorkflowStep | null): UnifiedHold | null {
+  const step = rt.workflow.steps.find((candidate) => candidate.step_name === rt.currentStep)
+    ?? (rt.currentStep === REPLAN && replanStep ? { ...replanStep, step_name: REPLAN, step_type: 'agent' as const } : undefined);
   if (!step || !MODEL_STEPS.has(step.step_type)) return null;
   const tried = rt.triedRoutes.filter((t) => t.step === step.step_name).map((t) => t.route);
   const routed = routeOf(conn, rt.runId, rt.workflow.slug, step, tried, availability);
@@ -359,7 +368,7 @@ function agentFor(snapshots: Snapshots, { step }: StepContext): { name: string; 
 async function workplace({ worktrees }: LiveDeps, context: StepContext, source: StepSource): Promise<{ cwd: string; looksOnly: boolean; build?: Worktree }> {
   if (source.usesWorktree !== 1) return { cwd: worktrees.project.repoDir, looksOnly: true };
   const build = worktrees.buildFor(context.runId) ?? await worktrees.createBuild(context.runId, `relay/${source.sliceId}/${context.runId.slice(0, 8)}`);
-  return { cwd: build.path, looksOnly: context.step.step_type === 'review', build };
+  return { cwd: build.path, looksOnly: context.step.step_type === 'review' || context.step.step_name === REPLAN, build };
 }
 
 /** Whether the step may change files: never where it only looks; a read-only agent only in a thinking run's own isolated worktree (a spike). */
@@ -395,11 +404,22 @@ function stepTask(conn: SqlConnection, context: StepContext, builds: boolean): s
   }
   const done = builds ? 'Tick each of the plan\'s tasks with the relay `task_done` tool as you finish it, then end your reply: Relay commits and checks what you leave.'
     : 'Keep what you found with the relay `write_report` tool, then end your reply.';
-  if (step.step_type !== 'repair') return `Do step "${step.step_name}" of this slice in this folder. ${done}`;
-  const last = conn.prepare(LAST_FAILURE).get(context.runId) as { step: string; error: string; findings: string | null } | undefined;
-  const findings = (JSON.parse(last?.findings ?? '[]') as string[]).map((finding) => `- ${finding}`).join('\n');
-  const why = last ? `Step ${last.step} failed: ${last.error}` : 'Its last check failed.';
-  return `Repair this slice's work in this folder. ${why}${findings ? `\n\nApply each of the reviewer's findings:\n${findings}` : ''}\n\n${done}`;
+  if (step.step_name === REPLAN) {
+    return `This slice's work in this folder failed and its repairs ran out. ${lastFailure(conn, context.runId).why}\n\nWork out why, and a better approach. `
+      + 'Change nothing: end your reply with the revised approach, step by step. The slice is then built again from its plan, following it.';
+  }
+  const replanned = (conn.prepare(REPLAN_NOTES).get(context.runId) as { summary: string | null } | undefined)?.summary;
+  const notes = replanned ? `\n\nA first attempt failed and the slice was replanned. Follow the revised approach:\n${replanned}` : '';
+  if (step.step_type !== 'repair') return `Do step "${step.step_name}" of this slice in this folder.${notes}\n\n${done}`;
+  const { why, findings } = lastFailure(conn, context.runId);
+  const apply = findings.length > 0 ? `\n\nApply each of the reviewer's findings:\n${findings.map((finding) => `- ${finding}`).join('\n')}` : '';
+  return `Repair this slice's work in this folder. ${why}${apply}${notes}\n\n${done}`;
+}
+
+/** Why the run's latest step failed, and the reviewer's findings when it was a review. */
+function lastFailure(conn: SqlConnection, runId: string): { why: string; findings: string[] } {
+  const last = conn.prepare(LAST_FAILURE).get(runId) as { step: string; error: string; findings: string | null } | undefined;
+  return { why: last ? `Step ${last.step} failed: ${last.error}` : 'Its last check failed.', findings: JSON.parse(last?.findings ?? '[]') as string[] };
 }
 
 /** The release steps: notes from the milestone, the project check on the repository, the publish through the recipe. */

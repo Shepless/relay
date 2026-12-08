@@ -90,6 +90,8 @@ const recipe = settings['release.recipe'];
 const pipeline = new PipelineCoordinator({
   conn, blobs, worktrees, snapshots: () => session.snapshots,
   onMail: (sessionId) => scheduler.notify(sessionId),
+  // The watchdog kills a coordinated worker it reaped, as it does a pipeline step (called only once sweeping starts, after `lead` is made).
+  abortDispatch: (dispatchId, reason) => lead.abortDispatch(dispatchId, reason),
   ...liveAdapters({
     conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, now: Date.now,
     recipe: async () => (await recipe({ op: 'get' })).recipe, assemble, leases,
@@ -101,7 +103,7 @@ const pipeline = new PipelineCoordinator({
 const lead = assembleLeadTools({
   conn, blobs, knowledge, recordsDir: join(projectDir, 'records'), post: (sessionId, update): boolean => runner.post(sessionId, update),
   snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), procedures: { answer: (name, input) => session.answer(name, input) },
-  worktrees, spawn: spawnRunner, tools: mcp, assemble,
+  worktrees, spawn: spawnRunner, tools: mcp, assemble, leases,
   // Mail is kept in project.db, read with `inbox`, and wakes its recipient.
   onMail: (sessionId) => scheduler.notify(sessionId),
 });

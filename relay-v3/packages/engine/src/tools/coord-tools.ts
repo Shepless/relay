@@ -14,7 +14,7 @@ import type { PromptAssembler } from '../knowledge/deliver';
 import { availabilityOf, lastWords, routeOf } from '../pipeline/adapters';
 import { keepMail as keepOneMail } from '../pipeline/mail';
 import { ChatReads } from '../views/chat-reads';
-import type { Snapshots } from '../views/session';
+import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import { idOf, optionalText, text, type Args, type LiveWorkers } from './pipeline-tools';
 import { fail, reportOf, runOf, startable, stepFor, taskIn, type Plan, type Task, type TaskState } from './coord-plan';
 import type { ToolCaller, ToolHandler } from './server';
@@ -33,11 +33,18 @@ interface CoordToolPlaces {
   readonly onMail: (sessionId: string) => void;
   /** Makes a worker's prompt from the rules and its role's packs; without it, a worker gets only its agent's instructions. */
   readonly assemble?: PromptAssembler;
+  /** Global concurrency leases: a worker runs under an `agent` lease, as a pipeline step does, so it counts against the cap and keeps the engine awake. */
+  readonly leases?: LeaseClient;
   readonly now?: () => number;
 }
 
 /** The coordination tools, the workers running now (steered or stopped by session), and the drain that ends every worker they started. */
-interface CoordTools extends LiveWorkers { readonly handlers: Record<string, ToolHandler>; drain(): Promise<void> }
+interface CoordTools extends LiveWorkers {
+  readonly handlers: Record<string, ToolHandler>;
+  drain(): Promise<void>;
+  /** Kills the worker of a dispatch the watchdog has already ended, and tells its coordinator why; nothing when none runs. */
+  abortDispatch(dispatchId: string, reason: string): void;
+}
 /** One agent turn to run: whose session, for which dispatch, on what route, where, and what it is asked. */
 interface AgentTurn {
   readonly sessionId: string; readonly dispatchId: string; readonly agent: string; readonly route: StepSlotConfig;
@@ -101,6 +108,8 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
   const live = new Map<string, { readonly key: string; acp: AcpSession | null }>();
   /** Each run's shared copy git is making now, so workers started together wait for the one copy. */
   const making = new Map<string, Promise<string>>();
+  /** Why the watchdog reaped each worker it killed, until that worker has settled. */
+  const reaped = new Map<string, string>();
   let draining = false;
 
   /** Keeps one mail in the running transaction; its recipient's wake is queued once that commits. */
@@ -205,8 +214,11 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
   };
 
   /** Ends a worker's dispatch and settles its task in the run's plan; false when it had already ended (it reported). */
-  const endTask = (runId: string, taskId: string, dispatchId: string, outcome: TaskState, reason: string | null, summary: string | null): boolean => {
-    if (Number(conn.prepare(END_DISPATCH).run(outcome === 'completed' ? 'succeeded' : outcome, reason, now(), dispatchId, summary).changes) === 0) return false;
+  const endTask = (runId: string, taskId: string, dispatchId: string, outcome: TaskState, reason: string | null, summary: string | null): boolean =>
+    Number(conn.prepare(END_DISPATCH).run(outcome === 'completed' ? 'succeeded' : outcome, reason, now(), dispatchId, summary).changes) > 0
+      && settleTask(runId, taskId, dispatchId, outcome);
+  /** Settles the task dispatch `dispatchId` works in the run's plan. */
+  const settleTask = (runId: string, taskId: string, dispatchId: string, outcome: TaskState): true => {
     const plan = JSON.parse((conn.prepare(RUN).get(runId) as { plan: string }).plan) as Plan;
     const stored = taskIn(plan, taskId);
     if (stored.dispatchId === dispatchId) stored.state = outcome;
@@ -217,8 +229,10 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
 
   /** Writes how a worker's turn ended (dispatch, task, session) and, unless it reported already or its run is closed, tells its coordinator. */
   const finishWorker = (runId: string, task: Task, dispatchId: string, sessionId: string, lead: string, outcome: TaskState, reason: string | null): void => {
+    const timedOut = reaped.delete(dispatchId);
     const notify = conn.transaction(() => {
-      const ended = endTask(runId, task.id, dispatchId, outcome, reason, null);
+      // The watchdog ended a reaped worker's dispatch already: its task still settles, and its coordinator is told.
+      const ended = endTask(runId, task.id, dispatchId, outcome, reason, null) || (timedOut && settleTask(runId, task.id, dispatchId, outcome));
       conn.prepare(END_SESSION).run(now(), sessionId, dispatchId);
       conn.changed('sessions', sessionId);
       return ended && (conn.prepare(RUN).get(runId) as { endedAt: number | null } | undefined)?.endedAt === null;
@@ -275,9 +289,11 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     const where = optionalText(args, 'worktree') ?? (looksOnly ? 'current' : 'run');
     track(dispatchId, runId, sessionId, async (signal) => {
       const ended = await Promise.all([cwdFor(where, runId, dispatchId), promptFor(sessionId, agent, `# ${task.title}\n\n${task.spec}`)])
-        .then(([cwd, prompt]) => runAgent({ sessionId, dispatchId, agent, route, looksOnly, cwd, prompt, resume }, signal)).catch(failure);
-      const outcome = signal.aborted ? 'stopped' : ended.ok ? 'completed' : 'failed';
-      finishWorker(runId, task, dispatchId, sessionId, caller.sessionId, outcome, signal.aborted ? 'Stopped' : ended.reason);
+        .then(([cwd, prompt]) => withLease(places.leases, 'agent', runId, () => runAgent({ sessionId, dispatchId, agent, route, looksOnly, cwd, prompt, resume }, signal), signal))
+        .catch(failure);
+      const timedOut = reaped.get(dispatchId);
+      const outcome = timedOut !== undefined ? 'failed' : signal.aborted ? 'stopped' : ended.ok ? 'completed' : 'failed';
+      finishWorker(runId, task, dispatchId, sessionId, caller.sessionId, outcome, timedOut ?? (signal.aborted ? 'Stopped' : ended.reason));
     });
     return { dispatchId, sessionId, next: 'End your turn now: the worker\'s report arrives as a message.' };
   };
@@ -382,6 +398,12 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     handlers,
     steerSession: async (sessionId, words) => (await live.get(sessionId)?.acp?.steer(words)) ?? false,
     stopSession: async (sessionId) => { const worker = live.get(sessionId); return worker !== undefined && stop(worker.key); },
+    abortDispatch(dispatchId, reason) {
+      const work = running.get(dispatchId);
+      if (!work) return;
+      reaped.set(dispatchId, reason);
+      work.abort.abort();
+    },
     async drain(): Promise<void> {
       draining = true;
       const work = [...running.values()];

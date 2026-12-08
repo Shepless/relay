@@ -71,7 +71,7 @@ interface SettledRollup {
   readonly costUsd: number; readonly activeMs: number; readonly waitMs: number; readonly heldMs: number;
 }
 
-/** What a step has spent across its dispatches in a run: the budget a cap is checked against. */
+/** What a step has spent across its dispatches in a run since its last retry: the budget a cap is checked against. */
 export interface Spend {
   readonly dispatches: number;
   readonly tokens: number;
@@ -154,12 +154,19 @@ const DISPATCH_END = 'SELECT outcome, last_error AS error FROM step_dispatches W
 
 const DEADLINES = `SELECT id, config_json AS config FROM step_dispatches WHERE id IN (SELECT value FROM json_each(?))`;
 
-const SPENT = `SELECT count(*) AS dispatches, total(input_tokens + output_tokens) AS tokens, total(cost_usd) AS costUsd
-  FROM step_dispatches WHERE run_id = ? AND step_name = ?`;
+/**
+ * Dispatch `d` of run `?1` was opened since the owner last retried the run: a retry starts a fresh repair and budget
+ * window. Ordered by event id, never by clock, so a dispatch at the very moment of the retry falls on the right side.
+ */
+const SINCE_RETRY = `EXISTS (SELECT 1 FROM pipeline_events AS e WHERE e.dispatch_id = d.id AND e.kind = 'dispatch'
+  AND e.id > (SELECT coalesce(max(r.id), 0) FROM pipeline_events AS r WHERE r.run_id = ?1 AND r.kind = 'retry'))`;
 
-/** Repairs that ran in this run; one interrupted by a restart is not counted against the repair budget. */
-const REPAIRS = `SELECT count(*) AS n FROM step_dispatches
-  WHERE run_id = ? AND step_name = ? AND ended_at IS NOT NULL AND outcome IS NOT 'interrupted'`;
+const SPENT = `SELECT count(*) AS dispatches, total(d.input_tokens + d.output_tokens) AS tokens, total(d.cost_usd) AS costUsd
+  FROM step_dispatches AS d WHERE d.run_id = ?1 AND d.step_name = ?2 AND ${SINCE_RETRY}`;
+
+/** Repairs that ran in this run since its last retry; one interrupted by a restart is not counted against the repair budget. */
+const REPAIRS = `SELECT count(*) AS n FROM step_dispatches AS d
+  WHERE d.run_id = ?1 AND d.step_name = ?2 AND d.ended_at IS NOT NULL AND d.outcome IS NOT 'interrupted' AND ${SINCE_RETRY}`;
 
 const NEXT_MERGE_SEQ = 'SELECT coalesce(max(merge_queue_seq), 0) + 1 AS n FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL';
 const MERGE_HEAD = 'SELECT min(merge_queue_seq) AS n FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL';

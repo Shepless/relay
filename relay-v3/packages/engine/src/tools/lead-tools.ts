@@ -15,7 +15,7 @@ import type { PromptAssembler } from '../knowledge/deliver';
 import { ChatReads, searchChat } from '../views/chat-reads';
 import { planSource } from '../views/plan';
 import { knowledgeHandlers, projectHandlers, type KnowledgePlaces } from '../views/project-handlers';
-import type { Snapshots } from '../views/session';
+import type { LeaseClient, Snapshots } from '../views/session';
 import { approvalTools, executeApproval, type ApprovalsRun } from './approval-tools';
 import { coordTools } from './coord-tools';
 import { hostTools } from './host-tools';
@@ -367,12 +367,16 @@ interface LeadAssemblyPlaces extends LeadToolPlaces {
   readonly onMail: (sessionId: string) => void;
   /** Makes each worker's prompt from the rules and packs (`promptAssembler`). */
   readonly assemble?: PromptAssembler;
+  /** Global concurrency leases each coordinated worker runs under. */
+  readonly leases?: LeaseClient;
 }
 
 /** Every Lead tool, the drain that ends the workers they started, and the run of approved cards. */
 interface LeadAssembly {
   readonly handlers: Record<string, ToolHandler>;
   drain(): Promise<void>;
+  /** Kills the coordinated worker of a dispatch the watchdog reaped, and tells its coordinator. */
+  abortDispatch(dispatchId: string, reason: string): void;
   executeApproval(sessionId: string): Promise<ApprovalsRun>;
 }
 
@@ -384,7 +388,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
   const repoDir = knowledge.repoDir;
   const procedures = Object.fromEntries(PROCEDURES.map((name) => [name, (input: never) => places.procedures.answer(name, input)])) as Procedures;
   const approvals = { conn, blobs, bridge, projectId, repoDir, knowledgeDir: knowledge.dir, pipeline: procedures, post: places.post, snapshots, now };
-  const coord = coordTools({ conn, blobs, repoDir, worktrees, spawn: places.spawn, tools: places.tools, snapshots, onMail: places.onMail, ...(places.assemble ? { assemble: places.assemble } : {}), now });
+  const coord = coordTools({ conn, blobs, repoDir, worktrees, spawn: places.spawn, tools: places.tools, snapshots, onMail: places.onMail, ...(places.assemble ? { assemble: places.assemble } : {}), ...(places.leases ? { leases: places.leases } : {}), now });
   return {
     handlers: {
       ...leadTools(places),
@@ -395,6 +399,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
       ...approvalTools(approvals),
     },
     drain: () => coord.drain(),
+    abortDispatch: (dispatchId, reason) => coord.abortDispatch(dispatchId, reason),
     executeApproval: (sessionId) => executeApproval(approvals, sessionId),
   };
 }

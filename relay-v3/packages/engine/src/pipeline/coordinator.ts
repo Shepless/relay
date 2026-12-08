@@ -1,5 +1,5 @@
 // The live pipeline: Work mutations (`pipeline.*`, `release.decide`) run here over one `WorkflowRunner`, `MergeQueue`, `Worktrees` and `Releases`.
-import type { RpcHandlerMap, SliceId, Workflow } from '@relay-v3/contract';
+import type { RpcHandlerMap, SliceId, Workflow, WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { MergeQueue } from '../git/merge-queue';
 import type { Worktrees } from '../git/worktrees';
@@ -8,6 +8,7 @@ import { preflight } from '../routing/router';
 import type { Snapshots } from '../views/session';
 import { availabilityOf, routeHold } from './adapters';
 import { writeMove, type UnifiedHold } from './fsm';
+import { repairStep } from './policy';
 import { WorkflowRunner, type StepAdapters } from './runner';
 import { Releases } from './releases';
 import { keepMail } from './mail';
@@ -26,6 +27,8 @@ export interface CoordinatorOptions {
   /** Where a large Lead mail body is kept (main.ts always gives it). */
   readonly blobs?: Pick<BlobStore, 'put'>;
   readonly onMail?: (sessionId: string) => void;
+  /** Kills a coordinated worker the watchdog reaped and tells its coordinator (`CoordTools.abortDispatch`); pipeline steps are aborted here. */
+  readonly abortDispatch?: (dispatchId: string, reason: string) => void;
   readonly now?: () => number;
   readonly watchdogIntervalMs?: number;
 }
@@ -71,6 +74,9 @@ const BUILD_COMMITTED = `SELECT 1 FROM step_dispatches WHERE run_id = ?1 AND wor
 /** Steps that work on what the build committed: retried with nothing built, they could only fail again. */
 const AFTER_BUILD = new Set(['command', 'review', 'merge']);
 const REBUILD_REASON = 'Nothing committed to merge: rebuild needed';
+/** Steps a repair can fix: held after their repairs ran out, a retry starts a fresh repair rather than failing the same way again. */
+const REPAIRABLE_AT = new Set(['command', 'review']);
+const REPAIR_REASON = 'Repairs ran out: a fresh repair of what failed';
 const DONE = { ok: true } as const;
 const runnersOf = (detail: string | null): string[] => (detail === null ? [] : (JSON.parse(detail) as { runners?: string[] }).runners ?? []);
 const fail = (what: string) => (error: unknown): void => console.error(`relay-engine: ${what}:`, error);
@@ -94,6 +100,12 @@ function outcomeNote(row: OutcomeRow, outcome: 'completed' | 'held', at: number)
 function stepAfter(workflow: Workflow, after: string | null): string | null {
   const from = workflow.steps.findIndex((step) => step.step_name === after) + 1;
   return workflow.steps.slice(from).find((step) => step.enabled && step.step_type !== 'repair')?.step_name ?? null;
+}
+
+/** The `architecture` workflow's enabled `design` step, as the host last pushed it: what the one replan runs on; null holds for the owner instead. */
+function replanStepOf(snapshots: Snapshots): WorkflowStep | null {
+  const design = snapshots.workflows?.workflows.find((each) => each.slug === 'architecture')?.steps.find((step) => step.step_name === 'design');
+  return design?.enabled ? design : null;
 }
 
 /** Why a queued slice cannot start on `workflow`: none by that name, no step it would run, or no slot to run it now; null when it can. */
@@ -122,7 +134,8 @@ export class PipelineCoordinator {
     const { conn } = options;
     this.conn = conn;
     this.now = options.now ?? Date.now;
-    this.runner = new WorkflowRunner({ conn, adapters: options.steps, replanStep: null, now: this.now });
+    // Read at each failure, so a replan runs on the host's workflows as last pushed (they arrive after the engine starts).
+    this.runner = new WorkflowRunner({ conn, adapters: options.steps, now: this.now, get replanStep() { return replanStepOf(options.snapshots()); } });
     this.releases = new Releases({ conn, adapters: options.release, now: this.now, workflows: () => options.snapshots().workflows?.workflows });
     this.runtime = new RuntimeStore(conn);
     options.mergeQueue.on('wake', (sliceId) => this.drive(sliceId));
@@ -179,7 +192,7 @@ export class PipelineCoordinator {
     const workflows = this.options.snapshots().workflows?.workflows ?? [];
     this.lift(({ id, slug }) => {
       const rt = this.runtime.load(id);
-      return (rt ? routeHold(this.conn, rt, availability) : startHold(workflows.find((each) => each.slug === slug), slug, availability)) === null;
+      return (rt ? routeHold(this.conn, rt, availability, replanStepOf(this.options.snapshots())) : startHold(workflows.find((each) => each.slug === slug), slug, availability)) === null;
     });
     this.options.mergeQueue.resume();
     for (const sliceId of this.runtime.activeSlices()) this.drive(sliceId);
@@ -229,6 +242,7 @@ export class PipelineCoordinator {
       for (const { id, reason } of sweepStaleDispatches(this.conn, this.now())) {
         this.runner.abort(id, reason);
         this.releases.abort(id, reason);
+        this.options.abortDispatch?.(id, reason);
       }
     } catch (error) { fail('watchdog sweep')(error); }
   }
@@ -317,10 +331,15 @@ export class PipelineCoordinator {
       if (!this.runtime.load(sliceId)) return writeMove(this.conn, { sliceId, event: 'retry', from: 'queued', at, hold: null });
       const rt = this.building(sliceId);
       const rebuild = this.rebuildFrom(rt);
-      const counters = rebuild === null ? { ...rt, nextRetryAt: null } : { ...rt, nextRetryAt: null, retryCount: 0, mergeQueueSeq: null };
+      const restartAt = rebuild ?? this.repairFrom(rt);
+      // A fresh window: no retries used, and the routes tried on the steps it carries on from are tried again.
+      const fresh = new Set([rt.currentStep, restartAt]);
+      const triedRoutes = rt.triedRoutes.filter((tried) => !fresh.has(tried.step));
+      const counters = { ...rt, retryCount: 0, nextRetryAt: null, triedRoutes, mergeQueueSeq: rebuild === null ? rt.mergeQueueSeq : null };
       this.runtime.saveCounters(sliceId, counters, at);
       this.reopenRun(rt.runId, at);
-      const restart = rebuild === null ? {} : { step: rebuild, data: { restartAt: rebuild, from: rt.currentStep, reason: REBUILD_REASON } };
+      const reason = rebuild === null ? REPAIR_REASON : REBUILD_REASON;
+      const restart = restartAt === null ? {} : { step: restartAt, data: { restartAt, from: rt.currentStep, reason } };
       writeMove(this.conn, { sliceId, event: 'retry', at, runId: rt.runId, hold: null, ...restart });
       return rebuild === null ? 'active' : 'rebuilt';
     });
@@ -346,6 +365,14 @@ export class PipelineCoordinator {
     const worktree = worktrees.buildFor(runId);
     if (worktree && this.conn.prepare(BUILD_COMMITTED).get(runId, worktree.id, worktree.baseCommit)) return null;
     return build.step_name;
+  }
+
+  /** The repair step a slice held as `escalation_exhausted` at a check or review restarts at; null when it resumes where it stands. */
+  private repairFrom(rt: SliceRuntime): string | null {
+    // `pause_owner` never repairs (`onFailure`): the held step itself is tried again.
+    if (rt.hold?.code !== 'escalation_exhausted' || rt.workflow.onFailure === 'pause_owner') return null;
+    const step = rt.workflow.steps.find((each) => each.step_name === rt.currentStep);
+    return step && REPAIRABLE_AT.has(step.step_type) ? repairStep(rt.workflow)?.step_name ?? null : null;
   }
 
   private reopenRun(runId: string, at: number): void {
@@ -449,8 +476,11 @@ export class PipelineCoordinator {
 
   /** Advances the slice one dispatch at a time until it waits, is held or is done. */
   private async advanceSteps(sliceId: string): Promise<void> {
+    let runId: string | undefined;
     while (!this.closed && !this.halting.has(sliceId)) {
-      if (this.runtime.load(sliceId)?.state === 'completed') return this.completed(sliceId);
+      const rt = this.runtime.load(sliceId);
+      runId = await this.runNow(runId, rt);
+      if (rt?.state === 'completed') return this.completed(sliceId);
       const availability = availabilityOf(this.options.snapshots(), this.now());
       if (!availability || this.heldOnRoute(sliceId, availability)) return;
       const result = await this.runner.advance(sliceId);
@@ -463,10 +493,16 @@ export class PipelineCoordinator {
     }
   }
 
+  /** The run the slice stands in now; one a replan ended for a fresh run has its copy removed, as it is not worked in again. */
+  private async runNow(before: string | undefined, rt: SliceRuntime | undefined): Promise<string | undefined> {
+    if (before !== undefined && rt?.runId !== before) await this.options.worktrees.removeForRun(before);
+    return rt?.runId;
+  }
+
   private heldOnRoute(sliceId: string, availability: Availability): boolean {
     const rt = this.runtime.load(sliceId);
     if (!rt || rt.state !== 'active' || rt.hold !== null) return false;
-    const hold = routeHold(this.conn, rt, availability);
+    const hold = routeHold(this.conn, rt, availability, replanStepOf(this.options.snapshots()));
     if (hold) this.conn.transaction(() => writeMove(this.conn, { sliceId, event: 'hold', runId: rt.runId, at: this.now(), hold }));
     return hold !== null;
   }

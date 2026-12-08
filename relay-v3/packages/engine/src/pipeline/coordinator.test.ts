@@ -28,7 +28,14 @@ const gated: Workflow = { ...docs, id: 'wf-gated', slug: 'gated', steps: [...doc
 const reviewed = workflow('bugfix', {}, { review: { models: [{ runner: 'codex', model: 'gpt-5' }] } });
 /** A workflow with no step a build would run. */
 const empty: Workflow = { ...docs, id: 'wf-empty', slug: 'empty', steps: docs.steps.map((step) => ({ ...step, enabled: false })) };
-const WORKFLOWS = [docs, gated, reviewed, empty, workflow('research'), workflow('release')];
+/** Docs built in the repository itself, with no build worktree to rebuild. */
+const inPlace: Workflow = { ...docs, id: 'wf-in-place', slug: 'in-place', usesWorktree: false };
+/** Docs built in place whose build may spend at most 1 before the owner decides. */
+const capped = workflow('docs', { id: 'wf-capped', slug: 'capped', usesWorktree: false }, { build: { token_or_cost_cap: 1 } });
+const CODEX = [{ runner: 'codex', model: 'gpt-5' }];
+/** Docs built in place on codex that replans once its repairs run out, on the architecture design step's claude. */
+const replanning = workflow('docs', { id: 'wf-replanning', slug: 'replanning', usesWorktree: false, onFailure: 'repair_then_replan' }, { build: { models: CODEX }, repair: { models: CODEX } });
+const WORKFLOWS = [docs, gated, reviewed, empty, inPlace, capped, replanning, workflow('architecture'), workflow('research'), workflow('release')];
 
 const dirs: string[] = [];
 const sessions: EngineSession[] = [];
@@ -320,6 +327,49 @@ describe('Work mutations run live through relay-engine', () => {
     expect(e.calls.slice(-2)).toEqual(['test', 'merge']);
   });
 
+  test('retrying a slice whose repairs ran out starts a fresh repair window with no retries or routes used, rather than failing the same check again', async () => {
+    const e = await engine(project({ s1: 'in-place' }), { test: ['fail', 'fail', 'fail', 'fail', 'ok'] });
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => sliceRow(e.conn, ids.s1).hold?.code === 'escalation_exhausted');
+    expect(sliceRow(e.conn, ids.s1).step).toBe('test');
+    const held = e.calls.length;
+
+    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => state(e, 's1') === 'completed');
+    // both repairs the workflow allows, again: the ones used before the retry no longer count
+    expect(e.calls.slice(held)).toEqual(['repair', 'test', 'repair', 'test', 'merge']);
+    const tried = JSON.parse(String(runtimeRow(e.conn, ids.s1).tried_routes_json)) as { step: string }[];
+    // only what ran since the retry: the routes the exhausted test and repairs were tried on are free again
+    expect(tried.filter(({ step }) => step === 'test' || step === 'repair').map(({ step }) => step)).toEqual(['repair', 'test', 'repair', 'test']);
+  });
+
+  test('retrying a slice held at its step\'s budget cap gives the step a fresh budget, rather than holding it again at once', async () => {
+    const costly = { outcome: 'failed', summary: 'Broke', usage: { inputTokens: 10, outputTokens: 10, costUsd: 1.5 } } as const;
+    const e = await engine(project({ s1: 'capped' }), { build: [costly] });
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => sliceRow(e.conn, ids.s1).hold !== null);
+    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ step: 'build', hold: { code: 'escalation_exhausted', detail: { lastError: 'Budget cap 1 reached: spent 1.5' } } });
+
+    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => state(e, 's1') === 'completed');
+    expect(e.calls).toEqual(['build', 'build', 'test', 'merge']);
+  });
+
+  test('a replan no slot can run now waits on quota without being dispatched, and goes on by itself once the quota has room', async () => {
+    const e = await engine(project({ s1: 'replanning' }), { test: ['fail', 'fail', 'fail', 'ok'] });
+    await e.connect(100);
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => sliceRow(e.conn, ids.s1).hold !== null);
+    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ state: 'active', step: 'replan', hold: { code: 'quota' } });
+    expect(e.calls).toEqual(['build', 'test', 'repair', 'test', 'repair', 'test']);
+
+    await e.connect(0);
+    await until(() => state(e, 's1') === 'completed');
+    expect(e.calls.slice(6)).toEqual(['replan', 'build', 'test', 'merge']);
+  });
+
   test('revert adds a revert slice for a finished slice only', async () => {
     const e = await engine(project({ s1: 'docs', s2: 'docs' }));
     e.conn.prepare("UPDATE slices SET state = 'completed' WHERE id = ?").run(ids.s1);
@@ -596,9 +646,10 @@ describe('a merge with nothing to land', () => {
     await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
     await until(() => running(e, resumesAt));
     expect(e.calls).toEqual(['build', 'test', 'merge', resumesAt]);
+    const counters = e.conn.prepare('SELECT retry_count AS retries, merge_queue_seq AS seq FROM pipeline_runtime WHERE slice_id = ?').get(ids.s1);
+    // every retry starts with no retries used; only a rebuild gives up its merge-queue place
+    expect(counters).toMatchObject(resumesAt === 'merge' ? { retries: 0 } : { retries: 0, seq: null });
     if (resumesAt === 'merge') return;
-    expect(e.conn.prepare('SELECT retry_count AS retries, merge_queue_seq AS seq FROM pipeline_runtime WHERE slice_id = ?').get(ids.s1))
-      .toEqual({ retries: 0, seq: null });
     expect(e.conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE slice_id = ? AND kind = 'retry'").get(ids.s1))
       .toEqual({ data: JSON.stringify({ restartAt: 'build', from: 'merge', reason: NOTHING }) });
   });
