@@ -329,7 +329,7 @@ function useChatActions(socket: RelaySocket, projectId: string, sessionId: Sessi
       return sessionId;
     };
     return {
-      ...feedReads(socket, projectId),
+      ...feedReads(socket, projectId, sessionId),
       upload,
       answer: (answers) => socket.call('chat.send', { kind: 'answer', sessionId: open(), answers: { ...answers } }, projectId),
       release: (milestoneId) => socket.call('release.decide', { milestoneId, decision: 'go' }, projectId),

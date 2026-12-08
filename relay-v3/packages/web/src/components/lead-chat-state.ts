@@ -361,12 +361,16 @@ function followChat(socket: RelaySocket, projectId: string, sessionId: SessionId
   );
 }
 
-/** What any chat feed reads for its cards: a project file's URL, which files exist, and a slice's plan. */
-export function feedReads(socket: RelaySocket, projectId: string): FeedReads {
+/** What chat `sessionId`'s feed reads for its cards: a project file's URL, which files exist, a slice's plan and a cut-short tool output. */
+export function feedReads(socket: RelaySocket, projectId: string, sessionId: SessionId | null): FeedReads {
   return {
     fileUrl: (path) => `/api/file/${encodeURIComponent(projectId)}/${path.split('/').filter(Boolean).map(encodeURIComponent).join('/')}`,
     filesExist: async (paths) => (await socket.call('chat.files', { op: 'exists', paths: [...paths] }, projectId)).files.map((file) => file.path),
     loadSlicePlan: async (sliceId) => (await socket.call('roadmap.item', { target: 'slice', sliceId }, projectId)).plan,
+    loadItemBlob: async (itemId) => {
+      if (sessionId === null) throw new Error('This chat has not started yet');
+      return (await socket.call('chat.itemBlob', { sessionId, itemId }, projectId)).text;
+    },
   };
 }
 

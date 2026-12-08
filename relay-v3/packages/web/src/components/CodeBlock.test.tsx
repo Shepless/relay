@@ -121,7 +121,7 @@ const CLAUDE_OUTPUT = '\u001b[1;32m✓\u001b[0m contract  \u001b[2m(214 tests)\u
 test('an opened tool row shows its command and its real output in theme colours, no escape codes', () => {
   const host = document.body.appendChild(document.createElement('div'));
   const item = { kind: 'tool_call', id: 1, ordinal: 1, turnId: 1, at: 0, streaming: false, callId: 'c1', title: 'npm test', toolKind: 'execute', state: 'completed', output: CLAUDE_OUTPUT } as const;
-  act(() => createRoot(host).render(<WorkGroup items={[item]} live />));
+  act(() => createRoot(host).render(<WorkGroup items={[item]} live loadOutput={() => Promise.reject(new Error('not cut short'))} />));
 
   act(() => Array.from(host.querySelectorAll('button')).find((each) => each.textContent.includes('npm test'))?.click());
 

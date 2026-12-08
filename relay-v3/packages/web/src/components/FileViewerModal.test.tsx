@@ -78,6 +78,7 @@ const actions: ChatActions = {
   upload: () => Promise.resolve(''),
   fileUrl,
   filesExist: () => Promise.resolve([]),
+  loadItemBlob: () => Promise.resolve(''),
 };
 
 test('a file Lead shows is an inline card (name, type, size, Open) that opens the full-screen viewer with Copy path, Download and Open raw', async () => {

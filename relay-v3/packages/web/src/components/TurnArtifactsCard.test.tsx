@@ -49,6 +49,7 @@ const actions: ChatActions = {
   upload: () => Promise.resolve(''),
   fileUrl: (path) => `/api/file/p-a/${path}`,
   filesExist: () => Promise.resolve([]),
+  loadItemBlob: () => Promise.resolve(''),
 };
 
 /** The engine's `turn_artifact` notice for `artifact`, in turn 1. */

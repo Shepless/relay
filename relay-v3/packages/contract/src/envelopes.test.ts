@@ -146,7 +146,7 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
     answer,
     { type: 'rpc.error', callId: 7, error: { code: 'notFound', message: 'no such slice' } },
     { type: 'view.patch', subId: 'v1', rev: 0, view: { name: 'git', value: { branch: 'main', ahead: 0, behind: 0, dirty: [], stashes: [], worktrees: [] } } },
-    { type: 'stream.delta', subId: 's1', seq: 1, stream: { name: 'chat', chunk: { turns: [{ id: 1, author: 'agent', text: 'hi', at: 2 }], more: false } } },
+    { type: 'stream.delta', subId: 's1', seq: 1, stream: { name: 'chat', chunk: { items: [{ kind: 'assistant_message', id: 1, ordinal: 1, turnId: 1, at: 2, streaming: false, text: 'hi' }], more: false } } },
   ], [
     [{ ...answer, answer: { name: 'pipeline.baseline', output: { standing: 'unknown' } } }, '$.answer.output.checkedAt'],
     [{ type: 'lease.request', requestId: 'r1', kind: 'agent', runId: 'run-1' }, '$.runId'],

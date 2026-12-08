@@ -39,6 +39,7 @@ const actions: ChatActions = {
   upload: () => Promise.resolve(''),
   fileUrl: (path) => `/api/file/p-a/${path}`,
   filesExist: () => Promise.resolve([]),
+  loadItemBlob: () => Promise.resolve(''),
 };
 
 function draw(items: readonly ChatItem[], turns: readonly TurnMeta[]) {

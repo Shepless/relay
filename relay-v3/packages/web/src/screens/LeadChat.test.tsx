@@ -27,6 +27,7 @@ type Sent = {
   readonly type: string;
   readonly subId?: string;
   readonly callId?: number;
+  readonly projectId?: string;
   readonly call?: { readonly name: string; readonly input: unknown };
   readonly view?: { readonly name: string; readonly sliceId?: string };
   readonly stream?: { readonly after?: number };
@@ -92,7 +93,7 @@ async function openChat(screen: ReturnType<typeof renderLeadChat>, empty = false
   screen.chats('idle', 1);
   await screen.answer('chat.item', { chat: summary('idle'), options: { runner: 'claude', model: 'opus', effort: 'medium' } });
   const delta = (seq: number, items: object[], more: boolean) =>
-    screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq, stream: { name: 'chat', chunk: { items, turns: [], more } } });
+    screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq, stream: { name: 'chat', chunk: { items, more } } });
   delta(1, empty ? [] : [item(1, 'user_message', 'Plan it')], !empty);
   if (!empty) delta(2, [item(2, 'assistant_message', 'Planned.')], false);
   screen.flush();
@@ -213,7 +214,7 @@ test('Switch moves the open chat in place: the same session, one model-switch di
 
   // the server writes the switch into this chat's own stream, so its divider shows once in the same feed
   const moved = { kind: 'model_switch', id: 3, ordinal: 3, turnId: null, at: 0, streaming: false, fromRunner: 'claude', fromModel: 'opus', toRunner: 'codex', toModel: 'gpt-5.5', reason: 'you_chose', status: 'switched' };
-  screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 3, stream: { name: 'chat', chunk: { items: [moved], turns: [], more: false } } });
+  screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 3, stream: { name: 'chat', chunk: { items: [moved], more: false } } });
   screen.flush();
   expect(document.querySelectorAll('[data-model-switch]')).toHaveLength(1);
   expect(feedText()).toContain('Planned.');
@@ -267,7 +268,7 @@ test('messages queued while Lead replies wait in the Queued bar above the compos
   await openChat(screen);
   screen.chats('running', 2);
   const queued = (seq: number, messages: object[]) => {
-    screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq, stream: { name: 'chat', chunk: { items: [], turns: [], more: false, queued: messages } } });
+    screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq, stream: { name: 'chat', chunk: { items: [], more: false, queued: messages } } });
     screen.flush();
   };
   const bar = () => document.querySelector('section[aria-label="Queued"]');
@@ -329,7 +330,7 @@ test("while Lead replies the composer says whether Steer steers or interrupts th
   expect(composerHint()).not.toContain('Steers');
 
   const steered = (id: number, text: string) => ({ ...item(id, 'user_message', text), turnId: id, steered: true });
-  screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 3, stream: { name: 'chat', chunk: { items: [steered(3, 'Use the docs')], turns: [], more: false } } });
+  screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 3, stream: { name: 'chat', chunk: { items: [steered(3, 'Use the docs')], more: false } } });
   screen.flush();
   const bubble = (text: string) => Array.from(document.querySelectorAll('article')).find((article) => article.textContent?.includes(text))?.textContent ?? '';
   expect(bubble('Use the docs')).toContain('steered');
@@ -418,7 +419,7 @@ test('an opened empty chat with no model, its settings unreadable, starts on the
   const screen = renderLeadChat();
   screen.chats('idle', 1);
   await screen.answer('chat.item', { chat: summary('idle'), options: { runner: 'claude', model: '', effort: 'medium' } });
-  screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 1, stream: { name: 'chat', chunk: { items: [], turns: [], more: false } } });
+  screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 1, stream: { name: 'chat', chunk: { items: [], more: false } } });
   screen.flush();
   const settings = screen.callOf('global.settings.get');
   await act(async () => void screen.say({ type: 'rpc.error', callId: settings?.callId, error: { code: 'failed', message: 'unreadable' } }));
@@ -548,7 +549,7 @@ test("the rail's Running section lists Lead's working agents live from the chats
   // the worker asked a question still open, and its newest reply carries a handoff: both settled, nothing to press
   const asked = { id: 1, ordinal: 1, turnId: 1, at: 0, streaming: false, kind: 'question', title: 'Keep the old parser?', questionKind: 'choice', state: 'open', answer: null, options: [{ id: 'o0', label: 'Keep it' }] };
   const handoff = fenced({ type: 'handoff', from: { runner: 'claude', model: 'opus' }, to: { runner: 'codex', model: 'gpt-5.5' }, resetsAt: null });
-  const chunk = { items: [asked, item(2, 'assistant_message', `Parser fixed.\n\n${handoff}`)], turns: [], more: false };
+  const chunk = { items: [asked, item(2, 'assistant_message', `Parser fixed.\n\n${handoff}`)], more: false };
   screen.say({ type: 'stream.delta', subId: sub?.subId, seq: 1, stream: { name: 'chat', chunk } });
   screen.flush();
   expect(shown()).toContain('Parser fixed.');
@@ -625,7 +626,7 @@ async function roadmapTurn(screen: ReturnType<typeof renderLeadChat>) {
     fenced({ type: 'slice', sliceId: THIRD_SLICE, title: 'Older slice', summary: '' }),
     fenced({ type: 'decision', id: 'theme', question: 'Which theme first?', options: ['Dark'] }),
   ].join('\n\n');
-  screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 2, stream: { name: 'chat', chunk: { items: [item(1, 'user_message', 'Plan it'), changes, item(3, 'assistant_message', text)], turns: [], more: false } } });
+  screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 2, stream: { name: 'chat', chunk: { items: [item(1, 'user_message', 'Plan it'), changes, item(3, 'assistant_message', text)], more: false } } });
   screen.flush();
   const timing = { createdAt: 0, startedAt: null, endedAt: null, mergeMs: null, currentStepStartedAt: null };
   const live = (sliceId: string, position: number) => ({
@@ -669,7 +670,7 @@ test("live: a reply's footer shows its streamed turnMeta, unchanged by a later m
   /** The open chat's catch-up, its items and the `turnMeta` of the turns they ran on, drawn on the next frame. */
   const chunk = (seq: number, items: object[], turnMeta: object[] = []) => {
     const subId = latest((message) => message.type === 'stream.sub')?.subId;
-    screen.say({ type: 'stream.delta', subId, seq, stream: { name: 'chat', chunk: { items, turns: [], more: false, turnMeta } } });
+    screen.say({ type: 'stream.delta', subId, seq, stream: { name: 'chat', chunk: { items, more: false, turnMeta } } });
     screen.flush();
   };
   const open = async (rev: number) => {
@@ -731,7 +732,7 @@ test("live: the composer keeps each chat's context meter, Compact, sent history 
   };
   const caughtUp = (turnMeta: object[] = []) => {
     const subId = screen.sent.findLast((message) => message.type === 'stream.sub')?.subId;
-    screen.say({ type: 'stream.delta', subId, seq: 1, stream: { name: 'chat', chunk: { items: [item(1, 'user_message', 'Plan it')], turns: [], more: false, turnMeta } } });
+    screen.say({ type: 'stream.delta', subId, seq: 1, stream: { name: 'chat', chunk: { items: [item(1, 'user_message', 'Plan it')], more: false, turnMeta } } });
     screen.flush();
   };
 
@@ -785,7 +786,7 @@ test("live: the composer keeps each chat's context meter, Compact, sent history 
 /** The open chat's next stream chunk: its items and the `turnMeta` of their turns, drawn on the next frame. */
 function streamChunk(screen: ReturnType<typeof renderLeadChat>, seq: number, items: object[], turnMeta: object[] = []) {
   const subId = screen.sent.findLast((message) => message.type === 'stream.sub')?.subId;
-  screen.say({ type: 'stream.delta', subId, seq, stream: { name: 'chat', chunk: { items, turns: [], more: false, turnMeta } } });
+  screen.say({ type: 'stream.delta', subId, seq, stream: { name: 'chat', chunk: { items, more: false, turnMeta } } });
   screen.flush();
 }
 
@@ -1024,4 +1025,28 @@ test("the sidebar's Lead item carries a dot, and no other item does, while any L
   expect(dotted()).toEqual([]);
   act(() => root.unmount());
   window.location.hash = '';
+});
+
+test('expanding a truncated tool call in Lead Chat requests chat.itemBlob with its sessionId, itemId and projectId and renders the full output', async () => {
+  const screen = renderLeadChat();
+  await openChat(screen);
+  const cut = {
+    kind: 'tool_call', id: 4, ordinal: 4, turnId: 2, at: 0, streaming: false,
+    callId: 'c4', title: 'npm test', toolKind: 'execute', state: 'completed',
+    output: 'preview only', outputBlobHash: 'd'.repeat(64), outputTruncated: true,
+  };
+  screen.say({
+    type: 'stream.delta', subId: screen.subOf('chat'), seq: 3,
+    stream: { name: 'chat', chunk: { items: [inTurn(2, item(3, 'user_message', 'Run checks')), cut, inTurn(2, item(5, 'assistant_message', 'All green.'))], more: false } },
+  });
+  screen.flush();
+  act(() => textButton('1 step').click());
+  expect(screen.callOf('chat.itemBlob')).toBeUndefined();
+  act(() => textButton('Ran npm test').click());
+  const call = screen.callOf('chat.itemBlob');
+  expect(call).toMatchObject({ projectId: 'p-a', call: { name: 'chat.itemBlob', input: { sessionId: CHAT, itemId: 4 } } });
+  await screen.answerCall(call, { text: 'full test log output' });
+  expect(feedText()).toContain('full test log output');
+  expect(feedText()).not.toContain('preview only');
+  act(() => screen.root.unmount());
 });

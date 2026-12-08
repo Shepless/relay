@@ -144,8 +144,8 @@ test('a lost connection reopens with bounded backoff and resubscribes every foll
   const chat: string[] = [];
   socket.subscribeStream(CHAT, { onChunks: (chunks) => void chat.push(...chunks.map(({ seq }) => `delta ${seq}`)), onEnd: (message) => void chat.push(`end: ${message}`) });
   const chatId = sent.at(-1)?.['subId'];
-  say({ type: 'stream.delta', subId: chatId, seq: 1, stream: { name: 'chat', chunk: { items: [reply(7, 40, false), reply(8, 42, true), reply(9, 43, true)], turns: [], more: false } } });
-  say({ type: 'stream.delta', subId: chatId, seq: 2, stream: { name: 'chat', chunk: { items: [], appends: [{ id: 8, from: 2, append: ' there', at: 3, streaming: false }], turns: [], more: false } } });
+  say({ type: 'stream.delta', subId: chatId, seq: 1, stream: { name: 'chat', chunk: { items: [reply(7, 40, false), reply(8, 42, true), reply(9, 43, true)], more: false } } });
+  say({ type: 'stream.delta', subId: chatId, seq: 2, stream: { name: 'chat', chunk: { items: [], appends: [{ id: 8, from: 2, append: ' there', at: 3, streaming: false }], more: false } } });
   const logEnds: string[] = [];
   socket.subscribeStream(CHECK_LOG, { onChunks: () => undefined, onEnd: (message) => void logEnds.push(message) });
   const call = socket.call('health.get', {});

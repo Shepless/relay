@@ -51,6 +51,7 @@ const actions = (filesExist: ChatActions['filesExist']): ChatActions => ({
   upload: () => Promise.resolve(''),
   fileUrl: (path) => `/api/file/p-a/${path}`,
   filesExist,
+  loadItemBlob: () => Promise.resolve(''),
 });
 
 test('terminal output in a code block and a tool row shows colours and bold with no escape codes', async () => {

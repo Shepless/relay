@@ -41,7 +41,7 @@ const chatDelta = (subId: string, seq: number): EngineToServer => ({
   type: 'stream.delta',
   subId,
   seq,
-  stream: { name: 'chat', chunk: { turns: [], more: false } },
+  stream: { name: 'chat', chunk: { items: [], more: false } },
 });
 
 test('a stream delta reaches only the tab that subscribed, and unsubscribing stops every later delivery', async () => {

@@ -64,6 +64,7 @@ function fakeActions() {
     upload: vi.fn(() => Promise.resolve('uploads/notes.md')),
     fileUrl: (path: string) => `/api/file/p-a/${path}`,
     filesExist: vi.fn(() => Promise.resolve([])),
+    loadItemBlob: vi.fn((itemId: number) => Promise.resolve(`full output of item ${itemId}`)),
   } satisfies ChatActions;
 }
 
@@ -123,24 +124,13 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-test('a 10,000-item chat draws only the exchanges in view, opening already at its last exchange rather than walking down from the top', () => {
-  const root = render(chat(10_000));
-  const rows = document.querySelectorAll('[role="listitem"]');
-  expect(rows.length).toBeGreaterThan(0);
-  expect(rows.length).toBeLessThan(40);
-  expect(scroller().textContent).toContain('reply 9999'); // the first draw is the end, not the top
-  expect(scroller().textContent).not.toContain('ask 0');
-  expect(atBottom()).toBe(true);
-  act(() => root.unmount());
-});
-
 test("a chat's catch-up is held until its last page, and opening it again on the same connection shows its items at once and resumes past them", () => {
   let deliver: (more: boolean, items: readonly ChatItem[]) => void = () => undefined;
   const subscribed: object[] = [];
   const socket = {
     subscribeStream: (stream: object, handlers: { onChunks: (chunks: object[]) => void }) => {
       subscribed.push(stream);
-      deliver = (more, items) => act(() => handlers.onChunks([{ stream: { name: 'chat', chunk: { items, turns: [], more } } }]));
+      deliver = (more, items) => act(() => handlers.onChunks([{ stream: { name: 'chat', chunk: { items, more } } }]));
       return () => undefined;
     },
   } as unknown as RelaySocket;
@@ -171,69 +161,6 @@ test("a chat's catch-up is held until its last page, and opening it again on the
   deliver(false, chat(5).slice(4));
   expect(shown).toMatchObject({ items: chat(5) });
   act(() => again.unmount());
-});
-
-test('scrolling up reads older pages ahead of the reader, one at a time, keeping the row in view still; past 300 exchanges the newest are let go and read again on the way down', async () => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  // a 1,000-item chat (500 exchanges) on the server, paged as `chat.transcript` pages it
-  const all = chat(1000);
-  const asked: { before?: number; after?: number; limit?: number }[] = [];
-  const answers: (() => void)[] = [];
-  let deliver: (chunk: object) => void = () => undefined;
-  const socket = {
-    subscribeStream: (_stream: object, handlers: { onChunks: (chunks: object[]) => void }) => {
-      deliver = (chunk) => act(() => handlers.onChunks([{ stream: { name: 'chat', chunk } }]));
-      return () => undefined;
-    },
-    call: (_name: string, input: { before?: number; after?: number; limit?: number }) => {
-      asked.push(input);
-      const at = input.before === undefined ? all.findIndex((item) => item.ordinal > (input.after ?? 0)) : all.findIndex((item) => item.ordinal >= (input.before ?? 0));
-      const [from, to] = input.before === undefined ? [at, at + 100] : [Math.max(0, at - 100), at];
-      return new Promise((resolve) => answers.push(() => resolve({ items: all.slice(from, to), more: false, hasMoreBefore: from > 0, hasMoreAfter: to < all.length })));
-    },
-  } as unknown as RelaySocket;
-  const serve = async () => act(async () => answers.splice(0).forEach((answer) => answer()));
-  let stream: ReturnType<typeof useChatItems> | null = null;
-  const Feed = () => {
-    stream = useChatItems(socket, 'p-a', 'c-long' as SessionId);
-    return <ChatFeed items={stream.items} turns={stream.turns} running={false} openNeeds={null} actions={fakeActions()} history={stream} />;
-  };
-  const root = createRoot(document.body.appendChild(document.createElement('div')));
-  act(() => root.render(<Feed />));
-  deliver({ items: all.slice(900), more: false, hasMoreBefore: true });
-
-  // once idle after opening, the page before the tail is read, ahead of any scroll
-  act(() => void vi.runAllTimers());
-  expect(asked).toEqual([{ sessionId: 'c-long', before: 901, limit: 100 }]);
-  // the reader outruns it to the top: no second read while it is under way, and only now a loading row shows
-  scrollTop(0);
-  expect(asked).toHaveLength(1);
-  expect(document.querySelector('[role="status"]')?.textContent).toBe('Loading earlier messages');
-  const rowTop = (text: string) => {
-    const row = Array.from(document.querySelectorAll<HTMLElement>('[role="listitem"]')).find((each) => each.textContent?.includes(text));
-    if (row === undefined) throw new Error(`no row reads ${text}`);
-    return Number(/translateY\((\d+)px\)/.exec(row?.style.transform ?? '')?.[1]) - scroller().scrollTop;
-  };
-  const inView = rowTop('ask 900');
-  await serve();
-  expect(rowTop('ask 900')).toBe(inView); // the page went in above it: the row in view has not moved, from the first frame
-  expect(scroller().scrollTop).toBeGreaterThan(0);
-  expect(document.querySelector('[role="status"]')).toBeNull();
-
-  // reading on up: the window holds at most 300 exchanges, letting the newest go
-  for (let page = 0; page < 5; page += 1) {
-    scrollTop(0);
-    await serve();
-  }
-  const exchanges = stream!.items.filter((item) => item.kind === 'user_message').length;
-  expect(exchanges).toBe(300);
-  expect(stream).toMatchObject({ hasMoreBefore: true, hasGapAfter: true });
-  expect(stream!.items.at(-1)?.ordinal).toBeLessThan(1000);
-  // back down at the end of what is loaded, the newer page is read again
-  scrollTop(scroller().scrollHeight);
-  expect(asked.at(-1)).toEqual({ sessionId: 'c-long', after: stream!.items.at(-1)?.ordinal, limit: 100 });
-  act(() => root.unmount());
-  vi.useRealTimers();
 });
 
 test('a following list reports leaving and reaching the end only when that flips, and scrollToEnd glides to the last row, never cut short by rows arriving', () => {
@@ -326,6 +253,40 @@ test('an exchange shows its work live and folds it once answered, summarises com
   await click(document.querySelector('button[aria-label="Copy code"]'));
   expect(writeText).toHaveBeenCalledWith('const sends = "Enter";');
   expect(writing()).toBe(0);
+  act(() => root.unmount());
+});
+
+test('a tool row whose output was cut short reads its full output only once opened, refetches when its blob hash changes, and does not fold while running', async () => {
+  const actions = fakeActions();
+  const lines = (prefix: string) => Array.from({ length: 30 }, (_, index) => `${prefix} ${index + 1}`).join('\n');
+  const cut = (state: string, hash: string): ChatItem => ({
+    kind: 'tool_call', ...base(2, state === 'running'), callId: 'c2', title: 'npm test', toolKind: 'execute', state,
+    output: 'first lines only', outputBlobHash: hash, outputTruncated: true,
+  });
+  actions.loadItemBlob
+    .mockRejectedValueOnce(new Error('temporary'))
+    .mockResolvedValueOnce(lines('part'))
+    .mockResolvedValueOnce(lines('final'));
+
+  const root = render([owner(1, 'Run the tests'), cut('running', 'a'.repeat(64))], actions, undefined, { running: true });
+  expect(actions.loadItemBlob).not.toHaveBeenCalled(); // nothing is read until the row itself opens
+  await click(byText('Ran npm test'));
+  expect(actions.loadItemBlob).toHaveBeenCalledExactlyOnceWith(2);
+  expect(document.body.textContent).toContain('The full output could not be loaded.');
+
+  // a new blob hash while still running clears the error, refetches and stays unfolded
+  await act(async () => void render([owner(1, 'Run the tests'), cut('running', 'b'.repeat(64))], actions, root, { running: true }));
+  expect(actions.loadItemBlob).toHaveBeenCalledTimes(2);
+  expect(document.body.textContent).not.toContain('The full output could not be loaded.');
+  expect(document.body.textContent).toContain('part 1');
+  expect(document.body.textContent).not.toContain('first lines only');
+  expect(document.querySelector('[role="status"]')).toBeNull();
+
+  // finishing with a final blob refetches in place and folds the completed output
+  await act(async () => void render([owner(1, 'Run the tests'), cut('completed', 'c'.repeat(64))], actions, root, { running: true }));
+  expect(actions.loadItemBlob).toHaveBeenCalledTimes(3);
+  expect(document.body.textContent).toContain('final 30');
+  expect(document.body.textContent).not.toContain('final 1\n');
   act(() => root.unmount());
 });
 

@@ -27,8 +27,6 @@ const runningAgent = object({
   endedAt: nullable(timestamp),
 });
 
-const turn = object({ id: count, author: oneOf(['owner', 'agent', 'system']), text: string(), at: timestamp });
-
 /**
  * What every chat item carries: its row `id`, its place in the chat (`ordinal`, which a page or stream resumes from), the
  * turn it belongs to, when it last changed, and whether it is still `streaming` (its turn is running).
@@ -152,16 +150,15 @@ export const CHAT_PROCEDURES = {
   /**
    * A page of a chat's `items`, given in reading order: newest first before `before`, oldest first after `after`, or
    * centred on `around` (an item's ordinal each, as a search match jumps to). `hasMoreBefore` and `hasMoreAfter` say
-   * whether older or newer items lie past the page, whose ends are `oldestOrdinal` and `newestOrdinal`. `turns` are its
-   * messages in the older flat shape, optional while readers move onto `items`; a `chat` stream chunk leaves `turns`
-   * empty, and gives text added to an item it already sent as `appends`. `queued` is the chat's whole queue, oldest first
+   * whether older or newer items lie past the page, whose ends are `oldestOrdinal` and `newestOrdinal`. A `chat` stream
+   * chunk gives text added to an item it already sent as `appends`. `queued` is the chat's whole queue, oldest first
    * after any steer; a `chat` stream chunk carries it whenever it changed. `turnMeta` holds each turn of the page (or
    * chunk) once.
    */
   'chat.transcript': procedure(
     object({ sessionId, ...page, after: optional(count), around: optional(count) }),
     object({
-      items: optional(array(chatItem)), appends: optional(array(textAppend)), turns: optional(array(turn)), more: boolean(),
+      items: optional(array(chatItem)), appends: optional(array(textAppend)), more: boolean(),
       hasMoreBefore: optional(boolean()), hasMoreAfter: optional(boolean()),
       oldestOrdinal: optional(count), newestOrdinal: optional(count),
       queued: optional(array(queuedMessage)), turnMeta: optional(array(turnMeta)),

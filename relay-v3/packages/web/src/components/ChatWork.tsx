@@ -14,10 +14,14 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
 import { TerminalOutput } from './ansi';
 import { activityOf, toolSummary, workSummary, type ActivityItem, type WorkItem } from './chat-exchanges';
+
+/** Reads the full output of a tool call whose output the transcript cut short (`chat.itemBlob`), by its item id. */
+export type LoadOutput = (itemId: number) => Promise<string>;
+type ToolCallItem = Extract<WorkItem, { kind: 'tool_call' }>;
 
 /** Each ACP tool kind's icon; a kind not listed is a wrench. */
 const TOOL_ICONS: Readonly<Record<string, LucideIcon>> = {
@@ -95,7 +99,7 @@ export function ToolDetailRow({ name, summary, detail, streaming }: { readonly n
  * A run of Lead's work (thinking, tool calls, edits) as one block: open while it is being done, so the owner watches
  * it live, and folded to one summary line once the turn has answered. A click opens or folds it for good.
  */
-export function WorkGroup({ items, live }: { readonly items: readonly WorkItem[]; readonly live: boolean }) {
+export function WorkGroup({ items, live, loadOutput }: { readonly items: readonly WorkItem[]; readonly live: boolean; readonly loadOutput: LoadOutput }) {
   const [pinned, setPinned] = useState<boolean | null>(null);
   const open = pinned ?? live;
   return (
@@ -107,14 +111,14 @@ export function WorkGroup({ items, live }: { readonly items: readonly WorkItem[]
     >
       <div className="flex flex-col gap-0.5">
         {items.map((item) => (
-          <WorkRow key={item.id} item={item} />
+          <WorkRow key={item.id} item={item} loadOutput={loadOutput} />
         ))}
       </div>
     </Expandable>
   );
 }
 
-function WorkRow({ item }: { readonly item: WorkItem }) {
+function WorkRow({ item, loadOutput }: { readonly item: WorkItem; readonly loadOutput: LoadOutput }) {
   if (item.kind === 'reasoning') return <ThinkingRow text={item.text} />;
   if (item.kind === 'edits') {
     return (
@@ -144,9 +148,46 @@ function WorkRow({ item }: { readonly item: WorkItem }) {
     >
       <div className="flex min-w-0 flex-col gap-1">
         <p className="font-mono text-[11px] break-all text-muted-foreground">{item.title}</p>
-        {typeof item.output === 'string' && <TerminalOutput text={item.output} className={DETAIL} streaming={isRunning(item.state)} />}
+        {item.outputTruncated === true ? (
+          <FullOutput item={item} loadOutput={loadOutput} />
+        ) : (
+          typeof item.output === 'string' && <TerminalOutput text={item.output} className={DETAIL} streaming={isRunning(item.state)} />
+        )}
       </div>
     </Expandable>
+  );
+}
+
+type Loaded = { readonly text: string } | { readonly failed: true } | null;
+
+/**
+ * A cut-short tool output, drawn only once its row is opened: the preview the transcript carried shows at once, and the
+ * full text is read then (one `chat.itemBlob` call per opening, and again if a running call writes a newer blob) and
+ * drawn in its place.
+ */
+function FullOutput({ item, loadOutput }: { readonly item: ToolCallItem; readonly loadOutput: LoadOutput }) {
+  const [loaded, setLoaded] = useState<Loaded>(null);
+  useEffect(() => {
+    let current = true;
+    setLoaded((prev) => (prev !== null && 'failed' in prev ? null : prev));
+    loadOutput(item.id).then(
+      (text) => current && setLoaded({ text }),
+      () => current && setLoaded({ failed: true }),
+    );
+    return () => void (current = false);
+  }, [item.id, item.outputBlobHash, loadOutput]);
+  const text = loaded !== null && 'text' in loaded ? loaded.text : (item.output ?? '');
+  return (
+    <>
+      {text !== '' && <TerminalOutput text={text} className={DETAIL} streaming={isRunning(item.state)} />}
+      {loaded === null && (
+        <p role="status" className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+          <Loader2 className="size-3 animate-spin" />
+          Loading the full output
+        </p>
+      )}
+      {loaded !== null && 'failed' in loaded && <p className="text-[11px] text-destructive">The full output could not be loaded.</p>}
+    </>
   );
 }
 

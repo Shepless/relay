@@ -62,7 +62,7 @@ export function AgentTranscriptSlideOver({ projectId, agent, onClose }: AgentTra
 function TranscriptBody({ projectId, agent }: { readonly projectId: string; readonly agent: RunningAgent }) {
   const socket = useTransport();
   const stream = useChatItems(socket, projectId, agent.sessionId);
-  const reads = useMemo(() => feedReads(socket, projectId), [socket, projectId]);
+  const reads = useMemo(() => feedReads(socket, projectId, agent.sessionId), [socket, projectId, agent.sessionId]);
   const running = agent.state === 'running';
   const now = useNow(running);
   return (

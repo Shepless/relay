@@ -122,18 +122,18 @@ test('a chat stream opens on its tail without `after` (catches up past it with o
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Not streamed' });
   await settle();
 
-  // Each commit is its own delta, sent as soon as it is committed, with no flat `turns` beside its `items`. The queue
+  // Each commit is its own delta, sent as soon as it is committed. The queue
   // comes with the first delta and again once it changed: the steer waits there, out of the items, until taken.
   const shown = deltas(sent).map(({ subId, seq, stream }) => {
     const chunk = stream.name === 'chat' ? stream.chunk : null;
-    return { subId, seq, ordinals: chunk?.items?.map((item) => item.ordinal), turns: chunk?.turns, more: chunk?.more, queued: chunk?.queued?.map((q) => q.text) };
+    return { subId, seq, ordinals: chunk?.items?.map((item) => item.ordinal), more: chunk?.more, queued: chunk?.queued?.map((q) => q.text) };
   });
   expect(shown).toEqual([
-    { subId: 'all', seq: 0, ordinals: [1, 2, 3], turns: undefined, more: false, queued: [] },
-    { subId: 'none', seq: 0, ordinals: [], turns: undefined, more: false, queued: [] },
-    { subId: 's1', seq: 0, ordinals: [2, 3], turns: undefined, more: false, queued: [] },
-    { subId: 's1', seq: 1, ordinals: [], turns: undefined, more: false, queued: ['Shorter, please'] },
-    { subId: 's1', seq: 2, ordinals: [5, 6], queued: undefined, turns: undefined, more: false },
+    { subId: 'all', seq: 0, ordinals: [1, 2, 3], more: false, queued: [] },
+    { subId: 'none', seq: 0, ordinals: [], more: false, queued: [] },
+    { subId: 's1', seq: 0, ordinals: [2, 3], more: false, queued: [] },
+    { subId: 's1', seq: 1, ordinals: [], more: false, queued: ['Shorter, please'] },
+    { subId: 's1', seq: 2, ordinals: [5, 6], queued: undefined, more: false },
   ]);
   const last = deltas(sent).at(-1)?.stream;
   expect(last?.name === 'chat' && last.chunk.items?.map((item) => ('text' in item ? item.text : ''))).toEqual(['Done.', `Relay ${'z'.repeat(5000)}`]);
@@ -231,7 +231,6 @@ test('a long reply streams as text appends, >30x fewer bytes than resending it w
     if (delta.name !== 'chat') continue;
     const bytes = JSON.stringify(delta).length;
     sentBytes += bytes;
-    expect(delta.chunk.turns).toBeUndefined();
     for (const item of delta.chunk.items ?? []) {
       if (item.kind !== 'assistant_message') continue;
       texts.set(item.id, item.text);

@@ -30,6 +30,8 @@ export interface FeedReads {
   readonly fileUrl: (path: string) => string;
   /** Which of `paths` (from the project's root) exist: one batched `chat.files { op: 'exists' }` call. */
   readonly filesExist: (paths: readonly string[]) => Promise<readonly string[]>;
+  /** The full output of a tool call the transcript cut short: one `chat.itemBlob` call, made when its row is opened. */
+  readonly loadItemBlob: (itemId: number) => Promise<string>;
 }
 
 /** What the feed's cards do, given by the screen that knows the chat and the project. */
@@ -606,7 +608,7 @@ function Entry({ entry, live, highlight, inLiveCards, context }: EntryProps) {
       );
     }
     case 'work':
-      return <WorkGroup items={entry.items} live={live} />;
+      return <WorkGroup items={entry.items} live={live} loadOutput={context.actions.loadItemBlob} />;
     case 'switch':
       return <ModelSwitchDivider item={entry.item} />;
     case 'activity':
