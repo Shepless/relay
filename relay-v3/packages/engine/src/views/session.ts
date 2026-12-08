@@ -139,6 +139,8 @@ export interface EngineSessionOptions {
   /** Debounce window for `sync.summary` pushes after slice or release changes. */
   readonly summaryDebounceMs?: number;
   readonly now?: () => number;
+  /** Whether each message from the server, our own parent process, is checked in full (the default) or by its type alone. */
+  readonly checkInFull?: boolean;
 }
 
 /** Counts `/all` shows for the project, each read through an index: a held slice is in `needs`, never `active`. */
@@ -236,9 +238,9 @@ export class EngineSession {
     'host.error': (reply) => this.options.bridge?.receive(reply),
   };
 
-  /** Handles one message from the server; one that is not in the contract is refused with the reason. */
+  /** Handles one message from the server, checked in full unless `checkInFull` is false (then by its type alone); one that fails is refused with the reason. */
   async receive(raw: unknown): Promise<void> {
-    const message = serverToEngine.parse(raw);
+    const message = serverToEngine.parseTrusted(raw, this.options.checkInFull ?? true);
     if (this.draining && message.type !== 'lifecycle.shutdown') return; // the database is closing: nothing new starts
     await (this.on[message.type] as (message: ServerToEngine) => void | Promise<void>)(message);
   }

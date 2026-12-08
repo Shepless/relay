@@ -6,7 +6,8 @@ import { App } from './App';
 import { ThemePreference } from './components/theme-preference';
 import { browserWire, RelaySocket } from './transport/ws';
 
-const socket = new RelaySocket(browserWire());
+// Frames come from Relay's own server: a production build checks only each frame's type; dev and tests check it in full.
+const socket = new RelaySocket(browserWire(), { checkInFull: !(import.meta as ImportMeta & { readonly env: { readonly PROD: boolean } }).env.PROD });
 // index.html's head has already put this device's last theme on <html>; this validates it and follows the server's.
 const themePreference = new ThemePreference({ root: document.documentElement, storage: localStorage, rpc: socket });
 themePreference.loadFromServer().catch((error: unknown) => console.error('relay: could not read the saved theme', error));

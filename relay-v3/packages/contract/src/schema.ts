@@ -55,13 +55,23 @@ type ObjectOf<S extends Shape> = Flatten<
 const pass = <T>(value: T): SchemaResult<T> => ({ ok: true, value });
 const fail = <T>(path: string, message: string): SchemaResult<T> => ({ ok: false, issues: [{ path, message }] });
 
+/**
+ * The path every nested value is checked at. A container checks its items and fields at the root, so a valid value
+ * builds no path strings; only a failure has its issues moved under the container's own path by `under`.
+ */
+const ROOT = '$';
+
+/** A nested check's issues moved from the root to `at` (built only once a check has failed). */
+const under = (issues: readonly SchemaIssue[], at: string): SchemaIssue[] =>
+  issues.map((issue) => ({ path: at + issue.path.slice(ROOT.length), message: issue.message }));
+
 function make<T>(check: (input: unknown, path: string) => SchemaResult<T>, optional = false): Schema<T> {
   return {
     optional,
     check,
-    safeParse: (input) => check(input, '$'),
+    safeParse: (input) => check(input, ROOT),
     parse(input) {
-      const result = check(input, '$');
+      const result = check(input, ROOT);
       if (!result.ok) throw new SchemaError(result.issues);
       return result.value;
     },
@@ -119,17 +129,18 @@ export function array<T>(item: Schema<T>): Schema<readonly T[]> {
     const values: T[] = [];
     const issues: SchemaIssue[] = [];
     for (let index = 0; index < input.length; index++) {
-      const result = item.check(input[index], `${path}[${index}]`);
+      const result = item.check(input[index], ROOT);
       if (result.ok) values.push(result.value);
-      else issues.push(...result.issues);
+      else issues.push(...under(result.issues, `${path}[${index}]`));
     }
     return issues.length > 0 ? { ok: false, issues } : pass(values);
   });
 }
 
-/** Sets an own property, so a key such as `__proto__` is kept as data and never reaches the prototype. */
+/** Sets an own property; `__proto__` alone would hit the prototype setter, so it is defined as plain data. */
 function setOwn(target: Record<string, unknown>, key: string, value: unknown): void {
-  Object.defineProperty(target, key, { value, enumerable: true, configurable: true, writable: true });
+  if (key === '__proto__') Object.defineProperty(target, key, { value, enumerable: true, configurable: true, writable: true });
+  else target[key] = value;
 }
 
 /** The input's own value at `key` (undefined when it has none), never one inherited from `Object.prototype`. */
@@ -142,9 +153,9 @@ export function record<T>(value: Schema<T>): Schema<Readonly<Record<string, T>>>
     const values: Record<string, T> = {};
     const issues: SchemaIssue[] = [];
     for (const [key, element] of Object.entries(input)) {
-      const result = value.check(element, `${path}.${key}`);
+      const result = value.check(element, ROOT);
       if (result.ok) setOwn(values, key, result.value);
-      else issues.push(...result.issues);
+      else issues.push(...under(result.issues, `${path}.${key}`));
     }
     return issues.length > 0 ? { ok: false, issues } : pass(values);
   });
@@ -161,12 +172,17 @@ export function nullable<T>(inner: Schema<T>): Schema<T | null> {
 }
 
 /** Checks every field of the shape and refuses keys the shape does not name. */
-function checkFields<S extends Shape>(shape: S, input: Readonly<Record<string, unknown>>, path: string): SchemaResult<ObjectOf<S>> {
+function checkFields<S extends Shape>(
+  shape: S,
+  fields: readonly (readonly [string, Schema<unknown>])[],
+  input: Readonly<Record<string, unknown>>,
+  path: string,
+): SchemaResult<ObjectOf<S>> {
   const out: Record<string, unknown> = {};
   const issues: SchemaIssue[] = [];
-  for (const [key, field] of Object.entries(shape)) {
-    const result = field.check(own(input, key), `${path}.${key}`);
-    if (!result.ok) issues.push(...result.issues);
+  for (const [key, field] of fields) {
+    const result = field.check(own(input, key), ROOT);
+    if (!result.ok) issues.push(...under(result.issues, `${path}.${key}`));
     else if (result.value !== undefined) setOwn(out, key, result.value);
   }
   for (const key of Object.keys(input)) {
@@ -177,27 +193,52 @@ function checkFields<S extends Shape>(shape: S, input: Readonly<Record<string, u
 
 /** A strict object: every non-optional field present and valid, no other key. */
 export function object<const S extends Shape>(shape: S): ObjectSchema<S> {
+  const fields = Object.entries(shape);
   const schema = make<ObjectOf<S>>((input, path) =>
-    isRecord(input) ? checkFields(shape, input, path) : fail(path, `expected object, got ${describe(input)}`),
+    isRecord(input) ? checkFields(shape, fields, input, path) : fail(path, `expected object, got ${describe(input)}`),
   );
   return { ...schema, shape };
 }
 
 type Tagged<K extends string> = Schema<unknown> & { readonly shape: { readonly [P in K]: LiteralSchema<string> } };
 
+/** A union of objects told apart by one literal field. */
+export interface DiscriminatedSchema<T> extends Schema<T> {
+  /**
+   * Reads a value from a trusted sender (another part of Relay, over IPC or the server's socket): checked in full when
+   * `full`, otherwise only its tag, so a hot hop skips re-walking a payload its sender already built from the contract.
+   */
+  parseTrusted(input: unknown, full: boolean): T;
+}
+
 /** Objects told apart by one literal field: the option is picked by that field, so its issues are the ones reported. */
-export function discriminated<K extends string, const O extends readonly [Tagged<K>, ...Tagged<K>[]]>(key: K, ...options: O): Schema<Infer<O[number]>> {
+export function discriminated<K extends string, const O extends readonly [Tagged<K>, ...Tagged<K>[]]>(key: K, ...options: O): DiscriminatedSchema<Infer<O[number]>> {
+  type T = Infer<O[number]>;
   const byTag = new Map<unknown, Schema<unknown>>();
   for (const option of options) {
     const tag = option.shape[key].literal;
     if (byTag.has(tag)) throw new Error(`discriminated: duplicate ${key} ${JSON.stringify(tag)}`);
     byTag.set(tag, option);
   }
-  return make((input, path) => {
+  /** The option the input's tag picks, or why there is none. */
+  const pick = (input: unknown, path: string): SchemaResult<Schema<unknown>> => {
     if (!isRecord(input)) return fail(path, `expected object, got ${describe(input)}`);
     const option = byTag.get(own(input, key));
-    if (option === undefined) return fail(`${path}.${key}`, `expected one of ${[...byTag.keys()].join(', ')}`);
-    const result = option.check(input, path);
-    return result.ok ? pass(result.value as Infer<O[number]>) : result;
+    return option === undefined ? fail(`${path}.${key}`, `expected one of ${[...byTag.keys()].join(', ')}`) : pass(option);
+  };
+  const schema = make<T>((input, path) => {
+    const picked = pick(input, path);
+    if (!picked.ok) return picked;
+    const result = picked.value.check(input, path);
+    return result.ok ? pass(result.value as T) : result;
   });
+  return {
+    ...schema,
+    parseTrusted(input, full) {
+      if (full) return schema.parse(input);
+      const picked = pick(input, ROOT);
+      if (!picked.ok) throw new SchemaError(picked.issues);
+      return input as T;
+    },
+  };
 }

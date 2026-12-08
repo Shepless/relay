@@ -16,6 +16,11 @@ export interface BridgeOptions {
   readonly store: GlobalStore;
   readonly leases: Pick<LeaseArbiter, 'receive' | 'drop'>;
   readonly route: (projectId: string, message: Routed) => void;
+  /**
+   * Whether the frames the server only relays to browsers are checked in full (the default) or by their type alone;
+   * every message the server itself acts on is always checked in full.
+   */
+  readonly checkInFull?: boolean;
 }
 
 interface LinkEvents {
@@ -25,10 +30,14 @@ interface LinkEvents {
   leasesChanged(): void;
 }
 
+/** The hot frames the server only passes on to browsers, which check them again; the rest the server acts on itself. */
+const RELAYED: ReadonlySet<EngineToServer['type']> = new Set(['rpc.answer', 'rpc.error', 'view.patch', 'stream.delta']);
+
 type Handlers = { readonly [T in Handled['type']]: (message: Extract<Handled, { type: T }>) => void };
 
 /**
- * One running engine's side of the IPC: every message it sends is checked against the contract, its summary is
+ * One running engine's side of the IPC: every message it sends is checked against the contract (a relayed frame by its
+ * type alone when `checkInFull` is false; every message the server acts on, such as `host.call`, in full), its summary is
  * written to `global.db`, and its lease traffic goes to the host's arbiter. The link counts the concurrency leases
  * the engine holds (work under way keeps it awake), and gives them all back when the engine stops.
  */
@@ -91,7 +100,8 @@ export class EngineLink {
   private receive(raw: unknown): void {
     let message: EngineToServer;
     try {
-      message = engineToServer.parse(raw);
+      const tagged = engineToServer.parseTrusted(raw, false);
+      message = this.options.checkInFull === false && RELAYED.has(tagged.type) ? tagged : engineToServer.parse(raw);
     } catch (error) {
       console.error(`relay-server: refused a message from the engine of ${this.projectId}:`, error);
       return;

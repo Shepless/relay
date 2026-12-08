@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, expectTypeOf, test } from 'vitest';
-import { clientWatching, engineToServer, HTTP_ROUTES, LEAD_PARITY_EXCEPTIONS, RPC_CATALOG, SchemaError, TOOL_REGISTRY, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, readPlan, viewPatch, viewSub } from '../index';
+import { clientWatching, engineToServer, HTTP_ROUTES, LEAD_PARITY_EXCEPTIONS, RPC_CATALOG, SchemaError, serverToClient, TOOL_REGISTRY, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, readPlan, viewPatch, viewSub } from '../index';
 import { HOLD_CODES } from '../slice-status';
 import { holdCode } from './common';
 
@@ -172,6 +172,37 @@ test('the roadmap carries milestone code, purpose and status, and each slice its
     ok: false, issues: [{ path: '$.milestones[0].slices[0].checks.total' }],
   });
   expect(output.safeParse({ milestones: [{ ...milestone, status: 'paused' }] })).toMatchObject({ ok: false, issues: [{ path: '$.milestones[0].status' }] });
+});
+
+test('a 300-slice roadmap parses well inside 5 ms', () => {
+  const output = RPC_CATALOG['roadmap.get'].output;
+  const hex = (n: number) => n.toString(16).padStart(12, '0');
+  const sliceAt = (n: number) => ({
+    sliceId: `0b0f9d5e-2c1a-4f6e-9a7b-${hex(n)}`, title: `Slice ${n}`, state: 'active', hold: null, nextRetryAt: null, currentStep: 'build', workflowSlug: 'feature',
+    deps: [SLICE], outcome: 'Rows show a summary.', checks: { met: 1, total: 3 }, tasks: { done: 0, total: 2 }, updatedAt: 5, queuedSeq: null,
+  });
+  const milestones = Array.from({ length: 10 }, (_, m) => ({
+    milestoneId: `44444444-5555-4666-8777-${hex(m)}`, code: `M${m}`, title: 'M', purpose: '', status: 'active', slices: Array.from({ length: 30 }, (_, s) => sliceAt(m * 30 + s)),
+  }));
+  const plan = JSON.parse(JSON.stringify({ milestones })) as unknown;
+  expect(output.parse(plan)).toEqual(plan);
+  // the fastest of a few runs, so a busy machine's one slow run does not fail the budget
+  let best = Infinity;
+  for (let run = 0; run < 5; run++) {
+    const start = performance.now();
+    output.parse(plan);
+    best = Math.min(best, performance.now() - start);
+  }
+  expect(best).toBeLessThan(5);
+});
+
+test('a trusted frame is checked in full when asked, otherwise by its type alone', () => {
+  const deepBad = { type: 'view.patch', subId: 's', rev: 1, view: { name: 'roadmapScope', value: { milestones: 'not a list', slices: [] } } };
+  expect(serverToClient.parseTrusted(deepBad, false)).toBe(deepBad);
+  expect(() => serverToClient.parseTrusted(deepBad, true)).toThrow(SchemaError);
+  expect(() => serverToClient.parseTrusted({ type: 'nope' }, false)).toThrow('$.type');
+  expect(() => serverToClient.parseTrusted([], false)).toThrow(SchemaError);
+  expect(serverToClient.safeParse(deepBad)).toMatchObject({ ok: false, issues: [{ path: '$.view.value.milestones' }] });
 });
 
 test('every slice read requires the unified hold, its structured detail and next retry, and refuses the legacy hold fields', () => {

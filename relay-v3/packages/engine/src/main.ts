@@ -112,6 +112,8 @@ const loopback = await serveLoopback(tools);
 // Before anything is dispatched: what the last engine left running is ended as interrupted, and its worktrees tidied.
 let pendingMailedLeads = await pipeline.recover();
 const session: EngineSession = new EngineSession({
+  // The server is our own parent process: production checks only each message's type; dev and tests check it in full.
+  checkInFull: process.env['NODE_ENV'] !== 'production',
   conn,
   blobs,
   runner,

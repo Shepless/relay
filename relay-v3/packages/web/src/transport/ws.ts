@@ -1,4 +1,4 @@
-import { serverToClient, type clientWatching, type RpcInput, type RpcName, type RpcOutput, type ServerToClient, type SessionId, type ServerToEngine, type StreamDelta, type ViewPatch, type ViewSub } from '@relay-v3/contract';
+import { SchemaError, serverToClient, type clientWatching, type RpcInput, type RpcName, type RpcOutput, type ServerToClient, type SessionId, type ServerToEngine, type StreamDelta, type ViewPatch, type ViewSub } from '@relay-v3/contract';
 import { animationFrames, FrameBatcher, type FrameScheduler } from './raf-batcher';
 import { RpcClient, RpcFailure, type RpcCallMessage } from './rpc';
 import { Store } from './store';
@@ -67,6 +67,8 @@ interface SocketOptions {
   readonly timer?: Timer;
   /** Told about a message from the server that breaks the contract; it is dropped. */
   readonly onProtocolError?: (problem: string) => void;
+  /** Whether each frame from Relay's own server is checked in full (the default) or by its type alone. */
+  readonly checkInFull?: boolean;
 }
 
 const NOT_WATCHING: Watching = { type: 'client.watching', projectId: null, sessionId: null };
@@ -99,6 +101,7 @@ export class RelaySocket {
   private readonly frames: FrameScheduler;
   private readonly timer: Timer;
   private readonly onProtocolError: (problem: string) => void;
+  private readonly checkInFull: boolean;
   private nextSubId = 1;
   /** The live connection; none while waiting to reconnect or once closed, so nothing is sent on a dead wire. */
   private wire: Wire | undefined;
@@ -116,6 +119,7 @@ export class RelaySocket {
     this.frames = options.frames ?? animationFrames;
     this.timer = options.timer ?? browserTimer;
     this.onProtocolError = options.onProtocolError ?? ((problem) => console.error(`relay /ws: ${problem}`));
+    this.checkInFull = options.checkInFull ?? true;
     this.rpc = new RpcClient((message) => this.send(message));
     this.connect();
   }
@@ -297,9 +301,14 @@ export class RelaySocket {
     } catch {
       return this.onProtocolError('a message that is not JSON');
     }
-    const checked = serverToClient.safeParse(said);
-    if (!checked.ok) return this.refused(said, checked.issues.map((issue) => `${issue.path} ${issue.message}`).join('; '));
-    this.dispatch(checked.value);
+    let message: ServerToClient;
+    try {
+      message = serverToClient.parseTrusted(said, this.checkInFull);
+    } catch (error) {
+      if (!(error instanceof SchemaError)) throw error;
+      return this.refused(said, error.issues.map((issue) => `${issue.path} ${issue.message}`).join('; '));
+    }
+    this.dispatch(message);
   }
 
   private dispatch(message: ServerToClient): void {

@@ -150,6 +150,8 @@ const enginePath = join(dirname(fileURLToPath(import.meta.url)), 'relay-engine.m
 const supervisor: EngineSupervisor = new EngineSupervisor({
   store,
   leases,
+  // Frames only relayed to browsers are checked by type alone in production; dev and tests check them in full.
+  checkInFull: process.env['NODE_ENV'] !== 'production',
   catalog: () => subscriptions.catalog(),
   spawn: (project) => {
     const dataDir = projectDataDir(home, project.id);

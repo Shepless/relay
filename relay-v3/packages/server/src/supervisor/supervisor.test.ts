@@ -16,7 +16,7 @@ function fakeChild() {
   return { child: child as unknown as EngineChild, sent, exit, say: (message: EngineToServer) => void emitter.emit('message', message) };
 }
 
-function host() {
+function host(checkInFull = true) {
   const clock = { now: 1_000 };
   const store = controlStore(clock);
   const children = new Map<string, ReturnType<typeof fakeChild>[]>();
@@ -35,7 +35,8 @@ function host() {
     schedule: () => undefined,
     now: () => clock.now,
   });
-  const supervisor = new EngineSupervisor({ store, leases, spawn, route: vi.fn(), catalog: () => [], idleMs: IDLE_MS });
+  const route = vi.fn();
+  const supervisor = new EngineSupervisor({ store, leases, spawn, route, catalog: () => [], idleMs: IDLE_MS, checkInFull });
   /** The latest engine spawned for `projectId`. */
   const engine = (projectId: string) => children.get(projectId)!.at(-1)!;
   /** Holds `projectId` and lets its newest engine say it is ready. */
@@ -44,7 +45,7 @@ function host() {
     engine(projectId).say({ type: 'lifecycle.ready', version: '3.0.0' });
     return held;
   };
-  return { store, spawn, supervisor, engine, holdReady };
+  return { store, spawn, supervisor, engine, holdReady, route };
 }
 
 beforeEach(() => void vi.useFakeTimers());
@@ -68,6 +69,19 @@ test('a hibernated project serves its last synced summary from global.db with no
     { title: 'B', active: 0, queued: 0, needs: 0, releaseReady: 0, updatedAt: 1_000 },
   ]);
   expect(spawn).toHaveBeenCalledTimes(1);
+});
+
+test('checked by type alone, a relayed frame is passed on as it came, while a host call outside the allowlist is still refused', async () => {
+  const { engine, holdReady, route } = host(false);
+  const refused = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  await holdReady('p-a');
+  const deepBad = { type: 'view.patch', subId: 's', rev: 1, view: { name: 'roadmapScope', value: { milestones: 'not a list' } } };
+  engine('p-a').say(deepBad as unknown as EngineToServer);
+  engine('p-a').say({ type: 'host.call', callId: 'c-1', call: { name: 'global.server.act', input: { action: 'update' } } } as unknown as EngineToServer);
+
+  expect(route.mock.calls).toEqual([['p-a', deepBad]]);
+  expect(refused).toHaveBeenCalledWith(expect.stringContaining('refused a message from the engine of p-a'), expect.anything());
+  refused.mockRestore();
 });
 
 test('concurrent wakes spawn one engine, which gets every snapshot on wake and again on a mutation', async () => {
