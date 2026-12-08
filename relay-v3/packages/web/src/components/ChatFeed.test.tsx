@@ -573,7 +573,7 @@ test('owner-input panels (an ask_user wizard, an approval and a decision) stay o
   );
   expect(owned('Keep going')).toBe(before);
   expect(document.body.textContent).toContain('You chose Remove slice — removed.');
-  expect(document.body.textContent).toContain('You chose Which view? Needs.');
+  expect(document.body.textContent).toContain('You chose Needs.');
   expect(document.body.textContent).not.toMatch(/Answer: (Needs|Remove slice|Ctrl \+ Enter)/);
   expect(Array.from(document.querySelectorAll('[data-slot="card"]')).some((each) => each.textContent?.includes('Needs your answer'))).toBe(false);
   act(() => root.unmount());

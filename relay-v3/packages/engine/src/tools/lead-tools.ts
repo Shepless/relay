@@ -327,15 +327,19 @@ const notesOf = (packDir: string): Promise<string> => readFile(join(packDir, NOT
  */
 export async function settleQuestions(
   conn: SqlConnection, blobs: BlobStore, sessionId: string, turnId: number, now: () => number,
-  execute?: (sessionId: string, only: ReadonlySet<string>) => Promise<ApprovalsRun>,
+  execute?: (sessionId: string, only: ReadonlySet<number>) => Promise<ApprovalsRun>,
 ): Promise<ApprovalsRun> {
   const payloads = new ItemPayloads(conn, blobs, now);
   const messages = conn.prepare(TURN_MESSAGES).all(turnId) as { id: number }[];
-  const answers: Record<string, unknown> = Object.assign({}, ...messages.map(({ id }) => (JSON.parse(payloads.read(id) ?? '{}') as { answers?: Record<string, unknown> }).answers));
-  settleCards(conn, blobs, sessionId, answers, now);
-  // Only the cards this turn's own answers name run in it: a plain message's turn runs none, even one the owner approved meanwhile.
-  const named = new Set(Object.keys(answers));
-  return execute && named.size > 0 ? execute(sessionId, named) : { note: '', ran: [] };
+  const answering = new Set<number>();
+  for (const { id } of messages) {
+    const { answers } = JSON.parse(payloads.read(id) ?? '{}') as { answers?: Record<string, unknown> };
+    if (!answers || Object.keys(answers).length === 0) continue;
+    settleCards(conn, blobs, sessionId, answers, now, id);
+    answering.add(id);
+  }
+  // Only the cards this turn's own answer messages settled run in it: a plain message's turn runs none, even one the owner approved meanwhile.
+  return execute && answering.size > 0 ? execute(sessionId, answering) : { note: '', ran: [] };
 }
 
 /** Where every Lead tool reaches what it works on: the places of each of the six tool modules. */
@@ -362,7 +366,7 @@ interface LeadAssembly {
   drain(): Promise<void>;
   /** Kills the coordinated worker of a dispatch the watchdog reaped, and tells its coordinator. */
   abortDispatch(dispatchId: string, reason: string): void;
-  executeApproval(sessionId: string, only?: ReadonlySet<string>): Promise<ApprovalsRun>;
+  executeApproval(sessionId: string, only?: ReadonlySet<number>): Promise<ApprovalsRun>;
 }
 
 /** Composes the six Lead tool modules into one handler map, each reaching the host over the one `bridge`. */

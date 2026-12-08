@@ -94,7 +94,7 @@ function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => 
   });
   return new ChatRunner({
     ...(agents ? { agents: () => engine().session.snapshots.agents } : {}),
-    ...(repoDir ? { executeApproval: (sessionId: string, only?: ReadonlySet<string>) => executeApproval(approvals(repoDir), sessionId, only) } : {}),
+    ...(repoDir ? { executeApproval: (sessionId: string, only?: ReadonlySet<number>) => executeApproval(approvals(repoDir), sessionId, only) } : {}),
     ...(leases ? { leases } : {}),
     conn, blobs, spawn, cwd: '/project', now: () => 42, subscriptions: () => engine().session.snapshots.quota?.subscriptions ?? null,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },

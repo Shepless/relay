@@ -50,8 +50,11 @@ const ROUTE = `SELECT runner_kind AS runner, model_id AS model, EXISTS (SELECT 1
   FROM sessions AS s WHERE s.id = ?`;
 /** A chat with a turn queued or running: nothing may be retried or edited until it is answered. */
 const BUSY = "SELECT 1 AS yes FROM turns WHERE session_id = ? AND (state = 'queued' OR state = 'running') LIMIT 1";
-/** The chat's latest turn the owner asked (or retried): the only one Retry and Edit may replace. */
-const LATEST_ASKED = `SELECT id, replaced_kind AS replaced FROM turns WHERE session_id = ? AND source IN ('owner', 'retry', 'answer')
+/**
+ * The chat's latest turn the owner asked (or retried): the only one Retry and Edit may replace. A card's `answer` turn is none: the owner
+ * sees no message for it, so it neither hides the message before it from Retry and Edit nor can be retried or edited itself.
+ */
+const LATEST_ASKED = `SELECT id, replaced_kind AS replaced FROM turns WHERE session_id = ? AND source IN ('owner', 'retry')
   ORDER BY ordinal DESC LIMIT 1`;
 const REPLACE = 'UPDATE turns SET replaced_kind = ? WHERE id = ?';
 /** The turn just queued (the chat had none queued) runs as `source`, replacing turn `?`. */
@@ -174,8 +177,8 @@ export class ChatWrites {
     if (input.kind === 'answer') {
       const stored = this.queue.store({ text: formatAnswers(input.answers), answers: input.answers });
       // Answers are given in the question, not the message box: its draft stays.
-      this.conn.transaction(() => this.append(input.sessionId, stored, false, 'answer'));
-      this.queue.settle(input.sessionId, input.answers);
+      const { itemId } = this.conn.transaction(() => this.append(input.sessionId, stored, false, 'answer'));
+      this.queue.settle(input.sessionId, input.answers, itemId);
       return;
     }
     const stored = this.queue.store({ text: input.text, attachments: input.attachments }, input.kind === 'steer');
@@ -374,9 +377,9 @@ export class ChatWrites {
   }
 
   /** Queues a stored owner message; the owner writing lets the chat be woken again. */
-  private append(sessionId: string, stored: Stored, steer: boolean, source: 'owner' | 'answer' = 'owner'): void {
+  private append(sessionId: string, stored: Stored, steer: boolean, source: 'owner' | 'answer' = 'owner'): { turnId: number; itemId: number } {
     this.touch(sessionId, OWNER_SENT); // an unknown chat throws here, before anything is written for it
-    this.queue.append(sessionId, stored, steer, source);
+    return this.queue.append(sessionId, stored, steer, source);
   }
 
   /** Sets `assignments` on chat `sessionId` and marks it updated; an unknown chat throws. */

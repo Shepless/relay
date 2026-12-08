@@ -461,13 +461,15 @@ test('Retry and Edit replace only the latest asked turn, once nothing is queued 
   expect(conn.prepare('SELECT draft_text AS draft, (SELECT count(*) FROM turns WHERE session_id = s.id) AS turns FROM sessions AS s WHERE id = ?').get(sessionId))
     .toEqual({ draft: '', turns: 4 });
 
-  // Retrying an answer card keeps its answers, so what Lead is told of approvals still leaves the right ones out.
+  // A card's answer is a hidden turn of its own: it cannot be retried or edited, and the newest message the owner sees still can.
   answered();
   await rpc(engine, 'chat.send', { kind: 'answer', sessionId, answers: { 'Ship it?': 'Yes' } });
   answered();
-  const again = await rpc(engine, 'chat.retry', { sessionId, turnId: edited.turnId + 1 });
-  expect(conn.prepare("SELECT json_extract(payload_json, '$.answers') AS answers FROM items WHERE turn_id = ? AND kind = 'user_message'").get(again.turnId))
-    .toEqual({ answers: '{"Ship it?":"Yes"}' });
+  expect(turn(edited.turnId + 1)).toMatchObject({ source: 'answer' });
+  await expect(rpc(engine, 'chat.retry', { sessionId, turnId: edited.turnId + 1 })).rejects.toThrow('Only the latest message can be retried or edited');
+  await expect(rpc(engine, 'chat.edit', { sessionId, turnId: edited.turnId + 1, text: 'x', attachments: [] })).rejects.toThrow('Only the latest message can be retried or edited');
+  const again = await rpc(engine, 'chat.retry', { sessionId, turnId: edited.turnId });
+  expect(turn(again.turnId)).toMatchObject({ source: 'retry', supersedes: edited.turnId });
 });
 
 test('a draft is kept quietly until the owner sends, and sent history reads one chat in one indexed query', async () => {

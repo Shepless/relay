@@ -132,10 +132,11 @@ interface OpenCard { readonly id: number; readonly turnId: number | null; readon
  * sent, or skipped when it named the question but sent nothing. A question the card skipped (one asked in the same turn as one it answers,
  * which the owner stepped past) is skipped too, except an approval, which stays open to click later. Any other card stays open, so only the
  * owner's answer to a card ever settles it: a plain message, a steer, Relay's own wake or the answer to another card never does. Settling
- * twice changes nothing. Answers the titles it settled.
+ * twice changes nothing. Each card settled is marked `answeredBy` the answer message (item `by`) that settled it, so what it approved runs
+ * for that answer alone, whatever other card shares its title. Answers the titles it settled.
  */
 export function settleCards(
-  conn: SqlConnection, blobs: BlobStore, sessionId: string, answers: Readonly<Record<string, unknown>>, now: () => number,
+  conn: SqlConnection, blobs: BlobStore, sessionId: string, answers: Readonly<Record<string, unknown>>, now: () => number, by?: number,
 ): string[] {
   if (Object.keys(answers).length === 0) return [];
   const payloads = new ItemPayloads(conn, blobs, now);
@@ -148,7 +149,7 @@ export function settleCards(
   const settled = open.filter(({ title, turnId, card }) => named(title) || (turnId !== null && askedWith.has(turnId) && card.questionKind !== 'approval'));
   for (const { id, card, title } of settled) {
     const answer = answerTo(answers, title);
-    payloads.write(id, JSON.stringify({ ...card, state: answer === null ? 'skipped' : 'answered', answer }));
+    payloads.write(id, JSON.stringify({ ...card, state: answer === null ? 'skipped' : 'answered', answer, ...(by === undefined ? {} : { answeredBy: by }) }));
   }
   return settled.map(({ title }) => title);
 }
@@ -281,9 +282,9 @@ export class ChatQueue {
     return { turnId, itemId };
   }
 
-  /** Settles, on the cards themselves, chat `sessionId`'s open cards the owner's card `answers` names (`settleCards`), the moment it is sent. */
-  settle(sessionId: string, answers: Readonly<Record<string, unknown>>): string[] {
-    return settleCards(this.conn, this.blobs, sessionId, answers, this.now);
+  /** Settles, on the cards themselves, chat `sessionId`'s open cards the owner's card `answers` (message item `by`) names (`settleCards`), the moment it is sent. */
+  settle(sessionId: string, answers: Readonly<Record<string, unknown>>, by?: number): string[] {
+    return settleCards(this.conn, this.blobs, sessionId, answers, this.now, by);
   }
 
   /**

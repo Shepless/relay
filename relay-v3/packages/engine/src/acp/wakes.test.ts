@@ -291,7 +291,7 @@ test('a started worker is given its role, the rules and its role\'s packs, each 
   expect(woken[0]).toContain(`Task ${taskId} "Parse" completed`);
 });
 
-test('a queued system wake never folds with an owner turn, stays out of the owner queue, and leaves Retry and question settlement working', async () => {
+test('a queued system wake never folds with an owner turn, stays out of the owner queue, and leaves question settlement working', async () => {
   const live = heldRunner();
   const { engine, lead, queue } = await wiredLead(live.spawn);
 
@@ -318,7 +318,7 @@ test('a queued system wake never folds with an owner turn, stays out of the owne
   }
   expect(engine.conn.prepare("SELECT json_extract(payload_json, '$.state') AS state FROM items WHERE item_key = 'question:ship'").get()).toEqual({ state: 'answered' });
 
-  // Releasing runs the system wake and owner answer as two separate turns; the owner turn still settles the question and can be retried.
+  // Releasing runs the system wake and owner answer as two separate turns; the owner turn still settles the question.
   live.state.held = false;
   live.state.release();
   await settle(() => live.prompts.length === 3);
@@ -327,9 +327,8 @@ test('a queued system wake never folds with an owner turn, stays out of the owne
   expect(live.prompts[2]).toContain('Ship now?\nAnswer: Yes');
   expect(engine.conn.prepare("SELECT json_extract(payload_json, '$.state') AS state, json_extract(payload_json, '$.answer') AS answer FROM items WHERE item_key = 'question:ship'").get())
     .toEqual({ state: 'answered', answer: 'Yes' });
-  const retried = await rpc(engine, 'chat.retry', { sessionId: lead, turnId: ownerTurnId });
-  expect(retried.turnId).toBeGreaterThan(ownerTurnId);
-  await settle(() => live.prompts.length === 4);
+  // The answer's turn is hidden from the owner, so it is none they can retry.
+  await expect(rpc(engine, 'chat.retry', { sessionId: lead, turnId: ownerTurnId })).rejects.toThrow('Only the latest message can be retried or edited');
 });
 
 test('untaken wake turns are removed when delivery stops, and leftover queued system turns are purged on recover', async () => {

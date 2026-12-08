@@ -138,6 +138,7 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>) {
   return {
     session, sent, next, conn, bridge, lead, send: sendChat, stop: () => runner.stopped(lead), idle: () => runner.sent(lead), prompts, opened,
     tools: () => tools, pipeline: pipeline.calls,
+    approve: (only: ReadonlySet<number>) => assembled.executeApproval(lead, only),
   };
 }
 
@@ -717,6 +718,51 @@ test('owner-input cards (approval, ask_user wizard, decision) are never settled 
   ]);
   expect(await bubbles()).toEqual(['Tidy the views', 'Before that, what is left?', 'Keep going', 'And then this']);
   expect(await queued()).toEqual([]);
+
+  // The hidden answer turn is no message of the owner's: it cannot be retried or edited, and the newest message they see still can.
+  const turnOf = (where: string): number => (conn.prepare(`SELECT max(id) AS id FROM turns WHERE ${where}`).get() as { id: number }).id;
+  const answerTurn = turnOf("source = 'answer'");
+  const lastMessage = turnOf("source = 'owner'");
+  expect(answerTurn).toBeGreaterThan(lastMessage);
+  await expect(rpc(engine, 'chat.retry', { sessionId: lead, turnId: answerTurn })).rejects.toThrow('Only the latest message can be retried or edited');
+  await expect(rpc(engine, 'chat.edit', { sessionId: lead, turnId: answerTurn, text: 'x', attachments: [] })).rejects.toThrow('Only the latest message can be retried or edited');
+  await rpc(engine, 'chat.edit', { sessionId: lead, turnId: lastMessage, text: 'And then that', attachments: [] });
+  await engine.idle();
+  expect(engine.prompts.at(-1)).toBe('And then that');
+});
+
+test('an answer runs only the approval cards it settled itself, never another card of the same title', async () => {
+  let prompted = 0;
+  const engine = await leadEngine(async ({ tools, token }) => {
+    prompted += 1;
+    if (prompted > 1) return;
+    await tools.call(token, 'slice_remove', { sliceId: SLICE });
+    await tools.call(token, 'slice_remove', { sliceId: SLICE });
+  });
+  const roadmap = new RoadmapStore(engine.conn, () => 1);
+  roadmap.addMilestone({ id: OLD, title: 'Views', position: 1 });
+  roadmap.addSlice({ id: SLICE, milestoneId: OLD, title: 'Board', position: 1 });
+  const { conn } = engine;
+  await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Tidy the views' });
+  const ids = (conn.prepare("SELECT id FROM items WHERE kind = 'question' ORDER BY ordinal").all() as { id: number }[]).map(({ id }) => id);
+  const cards = () => conn.prepare(`SELECT json_extract(payload_json, '$.title') AS title, json_extract(payload_json, '$.answer') AS answer,
+    json_extract(payload_json, '$.approval.settledAt') IS NOT NULL AS claimed FROM items WHERE kind = 'question' ORDER BY ordinal`).all() as { title: string; answer: string; claimed: number }[];
+  expect(ids).toHaveLength(2);
+  expect(new Set(cards().map(({ title }) => title)).size).toBe(1);
+  // Both cards approved, each by its own answer message (901, 902), neither run yet.
+  const settle = conn.prepare("UPDATE items SET payload_json = json_set(payload_json, '$.state', 'answered', '$.answer', 'Remove slice', '$.answeredBy', ?) WHERE id = ?");
+  settle.run(901, ids[0] ?? 0);
+  settle.run(902, ids[1] ?? 0);
+
+  await expect(engine.approve(new Set([902]))).resolves.toMatchObject({ note: 'The owner approved, and Relay ran:\n- slice_remove: removed' });
+  expect(cards().map(({ answer, claimed }) => ({ answer, claimed }))).toEqual([
+    { answer: 'Remove slice', claimed: 0 },
+    { answer: 'Remove slice — removed', claimed: 1 },
+  ]);
+  // An answer that settled no card runs none; the first card still runs for its own.
+  await expect(engine.approve(new Set([903]))).resolves.toEqual({ note: '', ran: [] });
+  await engine.approve(new Set([901]));
+  expect(cards().map(({ claimed }) => claimed)).toEqual([1, 1]);
 });
 
 /** A value of a type other than `schema`'s, to see the check name the field and what it got. */

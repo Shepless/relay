@@ -682,14 +682,7 @@ function Questions({ items, context, resolveKey }: { readonly items: readonly Qu
     [items],
   );
   const open = !context.readOnly && items.some((item) => item.answer === null && item.state === 'open');
-  const answered = items
-    .flatMap((item, index) => {
-      const q = questions[index];
-      if (item.answer === null || q === undefined) return [];
-      const text = shownAnswer(q, item.answer);
-      return [questions.length === 1 ? text : `${q.title} ${text}`];
-    })
-    .join(' · ');
+  const answered = items.flatMap((item, index) => (item.answer === null || questions[index] === undefined ? [] : [shownAnswer(questions[index], item.answer)])).join(' · ');
   // Once the server settles the card (and updates it with an approval's execution outcome), prefer the authoritative answer over the optimistic local click hint.
   const resolved = !open && answered !== '' ? answered : (context.resolved[resolveKey] ?? (open ? undefined : answered));
   return (

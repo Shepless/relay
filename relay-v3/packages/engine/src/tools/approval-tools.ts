@@ -353,11 +353,11 @@ export interface ApprovalsRun {
 /**
  * Runs what chat `sessionId`'s settled approval cards approved, each at most once: a card whose answer is exactly its
  * approve label runs; one cancelled, skipped or answered otherwise is set aside. Each is claimed in `project.db` before
- * anything runs, so a second call, or one after a restart, finds nothing left to run. Given `only`, just the cards so titled are claimed: those
- * the turn's own answers name, so a card approved while Lead was still replying runs with its answer's turn. Answers a note of what ran, for
+ * anything runs, so a second call, or one after a restart, finds nothing left to run. Given `only`, just the cards those answer messages (item ids) settled are claimed: those
+ * the turn's own answers settled, not another card of the same title, so a card approved while Lead was still replying runs with its answer's turn. Answers a note of what ran, for
  * Lead's next prompt, and the cards that ran, whose answers Lead is then not sent; each card's answer says the outcome too.
  */
-export async function executeApproval(places: ApprovalPlaces, sessionId: string, only?: ReadonlySet<string>): Promise<ApprovalsRun> {
+export async function executeApproval(places: ApprovalPlaces, sessionId: string, only?: ReadonlySet<number>): Promise<ApprovalsRun> {
   const now = places.now ?? Date.now;
   const payloads = new ItemPayloads(places.conn, places.blobs, now);
   const known = actions(places);
@@ -381,11 +381,11 @@ export async function executeApproval(places: ApprovalPlaces, sessionId: string,
  * owner's answer was not exactly its approve label). Read and written with nothing between, by the one engine that
  * writes this project.db, so a card is claimed once.
  */
-function claim(payloads: ItemPayloads, id: number, at: number, only?: ReadonlySet<string>): PendingApproval | null {
-  const card = JSON.parse(payloads.read(id) ?? '{}') as { title?: unknown; state?: string; answer?: unknown; approval?: PendingApproval };
+function claim(payloads: ItemPayloads, id: number, at: number, only?: ReadonlySet<number>): PendingApproval | null {
+  const card = JSON.parse(payloads.read(id) ?? '{}') as { state?: string; answer?: unknown; answeredBy?: unknown; approval?: PendingApproval };
   const { approval } = card;
   if (!approval || approval.settledAt !== undefined || (card.state !== 'answered' && card.state !== 'skipped')) return null;
-  if (only && !only.has(String(card.title))) return null;
+  if (only && !(typeof card.answeredBy === 'number' && only.has(card.answeredBy))) return null;
   payloads.write(id, JSON.stringify({ ...card, approval: { ...approval, settledAt: at } }));
   return card.answer === approval.approveLabel ? approval : null;
 }
