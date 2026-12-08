@@ -2,6 +2,7 @@
 // only holder of the Docker socket) to back up, prune, update or restart, over its token-authenticated HTTP API.
 // `ProjectBackups` keeps up to 20 single-file snapshots of each project's `project.db` under
 // `<home>/project-backups/<projectId>/`, taken and checked by SQLite on a worker thread so the server's loop never blocks.
+import type { ReleaseJobOutput } from '@relay-v3/contract';
 import { constants } from 'node:fs';
 import { access, copyFile, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
@@ -30,6 +31,7 @@ const STATUS_MS = 5_000;
 const BACKUP_MS = 60_000;
 const PRUNE_MS = 120_000;
 const START_MS = 10_000;
+const RELEASE_JOB_MS = 15_000;
 
 const describe = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -74,6 +76,22 @@ export class UpdaterClient {
     await this.call('POST', '/restart', START_MS);
   }
 
+  /**
+   * Starts (or, for the same `idempotencyKey`, phase and commit, attaches to) a release job building or pushing
+   * `projectId`'s image. The project is a path segment the caller pins; nothing in `request` names one.
+   */
+  async startReleaseJob(projectId: string, request: ReleaseJobRequest): Promise<ReleaseJobOutput> {
+    return releaseJobOf(await this.call('POST', `/releases/${encodeURIComponent(projectId)}/jobs`, RELEASE_JOB_MS, request));
+  }
+
+  async pollReleaseJob(projectId: string, jobId: string): Promise<ReleaseJobOutput> {
+    return releaseJobOf(await this.call('GET', releaseJobPath(projectId, jobId), RELEASE_JOB_MS));
+  }
+
+  async cancelReleaseJob(projectId: string, jobId: string): Promise<ReleaseJobOutput> {
+    return releaseJobOf(await this.call('POST', `${releaseJobPath(projectId, jobId)}/cancel`, RELEASE_JOB_MS));
+  }
+
   private async readStatus(): Promise<UpdaterStatus | null> {
     if (this.options.token === '') return null;
     try {
@@ -90,20 +108,68 @@ export class UpdaterClient {
   }
 
   /** One request; throws the sidecar's own message for any answer but 2xx, and a plain one when it cannot be reached. */
-  private async call(method: 'GET' | 'POST', path: string, timeoutMs: number): Promise<unknown> {
+  private async call(method: 'GET' | 'POST', path: string, timeoutMs: number, json?: object): Promise<unknown> {
     if (this.options.token === '') throw new CodedError('failed', 'relay-updater is not configured: RELAY_UPDATER_TOKEN is not set.');
+    const headers: Record<string, string> = { 'x-updater-token': this.options.token };
+    if (json !== undefined) headers['content-type'] = 'application/json';
     let answer: Response;
     try {
-      answer = await fetch(`${this.baseUrl}${path}`, { method, headers: { 'x-updater-token': this.options.token }, signal: AbortSignal.timeout(timeoutMs) });
+      answer = await fetch(`${this.baseUrl}${path}`, {
+        method,
+        headers,
+        ...(json === undefined ? {} : { body: JSON.stringify(json) }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
     } catch (error) {
       throw new CodedError('failed', `relay-updater could not be reached: ${describe(error)}`);
     }
     const body = (await answer.json().catch(() => null)) as { message?: unknown } | null;
     if (answer.ok) return body ?? {};
     const message = typeof body?.message === 'string' ? body.message : `relay-updater answered ${answer.status}`;
-    throw new CodedError(answer.status === 409 ? 'conflict' : 'failed', message);
+    throw new CodedError(answer.status === 409 ? 'conflict' : answer.status === 404 ? 'notFound' : 'failed', message);
   }
 }
+
+/** What a release job is started with: the sidecar's `POST /releases/:id/jobs` body, never naming a project. */
+export interface ReleaseJobRequest {
+  readonly idempotencyKey: string;
+  readonly phase: 'build' | 'push';
+  readonly registry: string;
+  readonly image: string;
+  readonly version: string;
+  readonly commitId: string;
+  readonly dockerfile?: string;
+  readonly context?: string;
+}
+
+const releaseJobPath = (projectId: string, jobId: string): string =>
+  `/releases/${encodeURIComponent(projectId)}/jobs/${encodeURIComponent(jobId)}`;
+
+const JOB_STATES = new Set<ReleaseJobOutput['status']>(['queued', 'running', 'succeeded', 'failed', 'cancelled']);
+const text = (value: unknown): string => (typeof value === 'string' ? value : '');
+
+/** The sidecar's `{ job }` answer as the IPC contract's `ReleaseJobOutput`; a malformed one is refused, not guessed at. */
+function releaseJobOf(body: unknown): ReleaseJobOutput {
+  const job = ((body as { job?: unknown } | null)?.job ?? {}) as Record<string, unknown>;
+  const { phase, state: status } = job;
+  if (text(job['id']) === '' || text(job['image']) === '' || (phase !== 'build' && phase !== 'push') || !JOB_STATES.has(status as never)) {
+    throw new CodedError('failed', 'relay-updater answered a release job it could not describe');
+  }
+  const ended = status === 'failed' || status === 'cancelled';
+  return {
+    jobId: text(job['id']),
+    phase,
+    status: status as ReleaseJobOutput['status'],
+    image: text(job['image']),
+    digest: text(job['digest']) || null,
+    outputTail: text(job['output']),
+    error: ended ? text(job['message']) || null : null,
+    durationMs: durationOf(job['startedAt'], job['finishedAt']),
+  };
+}
+
+const durationOf = (startedAt: unknown, finishedAt: unknown): number | null =>
+  typeof startedAt === 'number' && typeof finishedAt === 'number' ? Math.max(0, Math.round(finishedAt - startedAt)) : null;
 
 /** One snapshot of a project's `project.db`. */
 export interface ProjectBackup {

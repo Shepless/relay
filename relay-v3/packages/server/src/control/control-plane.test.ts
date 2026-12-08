@@ -12,8 +12,8 @@ import { Multiplexer } from '../ws/multiplexer';
 import { systemViews, viewOfTable } from '../ws/system-views';
 import { engineArgs } from './engines';
 import { controlStore, fakeEngines, fakeTools, probeAnswer } from './fixture';
-import { answerHostCall, serverHandlers } from './rpcs';
-import { ProjectBackups } from './server-ops';
+import { answerHostCall, serverHandlers, type HostRoutes } from './rpcs';
+import { ProjectBackups, UpdaterClient } from './server-ops';
 
 /** What a probe recorded for `subscription`, to change one part of. */
 const probeRecordOf = (subscription: Subscription) => ({
@@ -26,6 +26,13 @@ function plane(active: string[], tools = fakeTools(), now: () => number = () => 
   const subscriptions = new SubscriptionService(store, engines, tools, now);
   return { store, engines, tools, subscriptions, rpc: globalHandlers({ store, engines, subscriptions }) };
 }
+
+/** Release jobs, for a test that never starts one. */
+const notReleases = {
+  startReleaseJob: () => Promise.reject(new Error('no release job here')),
+  pollReleaseJob: () => Promise.reject(new Error('no release job here')),
+  cancelReleaseJob: () => Promise.reject(new Error('no release job here')),
+};
 
 const sentTypes = (engines: ReturnType<typeof fakeEngines>) => engines.sent.map(([projectId, message]) => [projectId, message.type]);
 const customTool = { command: 'opencode', args: ['acp'], env: {} };
@@ -395,7 +402,7 @@ test("an engine's host calls reach only its own project: backups are pinned to i
   const engines = fakeEngines([]);
   const handlers = { ...globalHandlers({ store: h.store, engines, subscriptions: new SubscriptionService(h.store, engines, fakeTools()) }), ...h.rpc };
   const saveRecipe = vi.fn(async () => ({ ok: true as const }));
-  const routes = { handlers, project: { rpcs: { 'preview.saveRecipe': saveRecipe }, views: {}, streams: {} }, home: h.home };
+  const routes = { handlers, project: { rpcs: { 'preview.saveRecipe': saveRecipe }, views: {}, streams: {} }, home: h.home, releases: notReleases };
   let callId = 0;
   // each call is checked by the IPC contract first, as the engine's bridge checks it before the server routes it
   const answerOf = async (call: unknown) => {
@@ -448,7 +455,7 @@ test("a Lead's workflow_save and workflow_remove host calls persist, push snapsh
     throw new Error('not reached by a workflow change');
   };
   const ops = { 'global.projects.remove': notHere, 'global.projects.backups': notHere, 'global.server.status': notHere };
-  const routes = { handlers: { ...handlers, ...ops }, project: { rpcs: {}, views: {}, streams: {} }, home: '/nonexistent' };
+  const routes = { handlers: { ...handlers, ...ops }, project: { rpcs: {}, views: {}, streams: {} }, home: '/nonexistent', releases: notReleases };
   let callId = 0;
   /** The engine of p-a calls `call` over IPC, as the Lead's tool does through its bridge. */
   const hostCall = async (call: unknown) => {
@@ -472,4 +479,45 @@ test("a Lead's workflow_save and workflow_remove host calls persist, push snapsh
   expect(sentTypes(engines)).toEqual([['p-a', 'snapshot.workflows'], ['p-a', 'snapshot.workflows']]);
   expect(got).toHaveLength(3);
   expect(slugsIn(got[2])).toEqual(slugsIn(got[0]));
+});
+
+test("an engine's host.release.job reaches the updater for its own project only, field by field, and says plainly when no updater is configured", async () => {
+  const job = { jobId: 'j1', phase: 'build' as const, status: 'running' as const, image: 'reg:5000/app:1.2.0', digest: null, outputTail: '', error: null, durationMs: null };
+  const releases = {
+    startReleaseJob: vi.fn(async () => job),
+    pollReleaseJob: vi.fn(async () => ({ ...job, status: 'succeeded' as const, durationMs: 40 })),
+    cancelReleaseJob: vi.fn(async () => ({ ...job, status: 'cancelled' as const })),
+  };
+  const notHere = async (): Promise<never> => {
+    throw new Error('not reached by a release job');
+  };
+  const handlers = new Proxy({}, { get: () => notHere }) as HostRoutes['handlers'];
+  const routes: HostRoutes = { handlers, project: { rpcs: {}, views: {}, streams: {} }, home: '/nonexistent', releases };
+  let callId = 0;
+  const answerOf = async (input: unknown, to: HostRoutes = routes) => {
+    const message = engineToServer.parse({ type: 'host.call', callId: ++callId, call: { name: 'host.release.job', input } }) as Extract<EngineToServer, { type: 'host.call' }>;
+    const reply = await answerHostCall(to, 'p-a', message);
+    expect(serverToEngine.parse(reply)).toEqual(reply);
+    return reply;
+  };
+  const start = { op: 'start', idempotencyKey: 'rel-1', phase: 'build', registry: 'reg:5000', image: 'app', version: '1.2.0', commitId: 'abc123', dockerfile: 'Dockerfile' };
+
+  expect(await answerOf(start)).toEqual({ type: 'host.answer', callId: 1, answer: { name: 'host.release.job', output: job } });
+  // the project is the calling engine's, and only the job's own fields go on: no `op`, nor any project the engine might name
+  expect(releases.startReleaseJob).toHaveBeenCalledWith('p-a', {
+    idempotencyKey: 'rel-1', phase: 'build', registry: 'reg:5000', image: 'app', version: '1.2.0', commitId: 'abc123', dockerfile: 'Dockerfile',
+  });
+  // a stray project field is refused by the IPC contract before the server ever routes it
+  expect(() => engineToServer.parse({ type: 'host.call', callId: 99, call: { name: 'host.release.job', input: { ...start, projectId: 'p-b' } } })).toThrow();
+
+  expect(await answerOf({ op: 'poll', jobId: 'j1' })).toMatchObject({ answer: { output: { status: 'succeeded', durationMs: 40 } } });
+  expect(releases.pollReleaseJob).toHaveBeenCalledWith('p-a', 'j1');
+  expect(await answerOf({ op: 'cancel', jobId: 'j1' })).toMatchObject({ answer: { output: { status: 'cancelled' } } });
+  expect(releases.cancelReleaseJob).toHaveBeenCalledWith('p-a', 'j1');
+
+  // with no sidecar configured, the engine is told so as a host error, not left waiting
+  const unconfigured = new UpdaterClient({ baseUrl: 'http://127.0.0.1:1', token: '', now: () => 0 });
+  expect(await answerOf({ op: 'poll', jobId: 'j1' }, { ...routes, releases: unconfigured })).toMatchObject({
+    type: 'host.error', error: { code: 'failed', message: expect.stringMatching(/relay-updater is not configured/) },
+  });
 });

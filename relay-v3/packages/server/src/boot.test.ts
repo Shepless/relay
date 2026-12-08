@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { bootRecover, leaseCaps, resolveServerEnv } from './main';
+import { bootRecover, engineEnv, leaseCaps, resolveServerEnv } from './main';
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -55,4 +55,19 @@ test('a v2 host\'s RELAY_SERVER_PORT and RELAY_PREVIEW_HOST are read when PORT a
   // the image stamps an empty RELAY_VERSION when built without one
   expect(resolveServerEnv({ RELAY_VERSION: '' }).version).toBe(resolveServerEnv({}).version);
   expect(resolveServerEnv({}).version).not.toBe('');
+});
+
+test('a forked engine never holds the updater token under either name, but keeps the non-secret registry settings', () => {
+  const vars = {
+    PATH: '/usr/bin', HOME: '/home/relay', RELAY_UPDATER_TOKEN: 'secret-1', UPDATER_TOKEN: 'secret-2', RELAY_UPDATER_URL: 'http://127.0.0.1:4179',
+    RELAY_REGISTRY: 'registry.local:5000', RELAY_REGISTRY_NAMESPACE: 'team', UNSET: undefined,
+  };
+  const env = engineEnv(vars);
+  expect(env).toEqual({
+    PATH: '/usr/bin', HOME: '/home/relay', RELAY_UPDATER_URL: 'http://127.0.0.1:4179', RELAY_REGISTRY: 'registry.local:5000', RELAY_REGISTRY_NAMESPACE: 'team',
+  });
+  expect(Object.values(env)).not.toContain('secret-1');
+  expect(Object.values(env)).not.toContain('secret-2');
+  // the server's own environment is read, never changed
+  expect(vars.RELAY_UPDATER_TOKEN).toBe('secret-1');
 });

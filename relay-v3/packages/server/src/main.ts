@@ -107,6 +107,21 @@ export function resolveServerEnv(vars: EnvVars) {
   };
 }
 
+/** The host's secrets an engine never holds: only `relay-server` asks the sidecar, so the Docker socket stays out of agents' reach. */
+const ENGINE_WITHHELD = new Set(['RELAY_UPDATER_TOKEN', 'UPDATER_TOKEN']);
+
+/**
+ * The environment a forked `relay-engine` runs with: the server's own, less the updater's token under either name.
+ * Non-secret settings such as `RELAY_REGISTRY` and `RELAY_REGISTRY_NAMESPACE` pass through unchanged.
+ */
+export function engineEnv(vars: EnvVars): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(vars)) {
+    if (value !== undefined && !ENGINE_WITHHELD.has(key.toUpperCase())) env[key] = value;
+  }
+  return env;
+}
+
 function serverEnv() {
   return { ...resolveServerEnv(process.env), auth: authProvider(), leaseCaps: leaseCaps(availableParallelism(), process.env) };
 }
@@ -163,13 +178,13 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
   spawn: (project) => {
     const dataDir = projectDataDir(home, project.id);
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-    const child = fork(enginePath, engineArgs(dataDir, project.path), { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+    const child = fork(enginePath, engineArgs(dataDir, project.path), { env: engineEnv(process.env), stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
     watchEngine(project.id, child);
     return child;
   },
   route: (projectId, message) => {
     if (message.type === 'preview.command') void previews.answer(projectId, message).then((reply) => supervisor.send(projectId, reply));
-    else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, home }, projectId, message).then((reply) => supervisor.send(projectId, reply));
+    else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, home, releases: updater }, projectId, message).then((reply) => supervisor.send(projectId, reply));
     else if (message.type === 'notify.event') notifications.notify(projectId, message).catch((error: unknown) => console.error('relay-server: a notification could not be sent:', error));
     else if (!mux.fromEngine(projectId, message)) console.error(`relay-server: ${message.type} from an engine is not served yet`);
   },

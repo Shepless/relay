@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type RpcHandler, type RpcInput, type RpcOutput, type ServerToEngine } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, type EngineToServer, type ReleaseJobOutput, type RpcHandler, type RpcInput, type RpcOutput, type ServerToEngine } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { readFile, rm, writeFile } from 'node:fs/promises';
@@ -302,6 +302,8 @@ export interface HostRoutes {
   readonly handlers: { readonly [N in HostGlobalName]: RpcHandler<N> };
   readonly project: ProjectServices;
   readonly home: string;
+  /** The `relay-updater` sidecar's release jobs: a release image is built and pushed by it alone. */
+  readonly releases: Pick<UpdaterClient, 'startReleaseJob' | 'pollReleaseJob' | 'cancelReleaseJob'>;
 }
 
 /**
@@ -322,7 +324,7 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
     case 'host.appRules':
       return { name: call.name, output: await appRules(routes.home, call.input) };
     case 'host.release.job':
-      throw new CodedError('notFound', 'Release jobs are not served by this server yet');
+      return { name: call.name, output: await releaseJob(routes.releases, projectId, call.input) };
     case 'preview.saveRecipe': {
       const save = routes.project.rpcs['preview.saveRecipe'];
       if (!save) throw new CodedError('notFound', 'Saving a run recipe is not served by this server');
@@ -347,6 +349,31 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
 async function answerGlobal(routes: HostRoutes, call: Extract<HostCall, { name: HostGlobalName }>): Promise<HostAnswer> {
   const handler = routes.handlers[call.name] as (input: typeof call.input) => Promise<unknown>;
   return { name: call.name, output: await handler(call.input) } as HostAnswer;
+}
+
+/**
+ * A release job for the calling engine's project alone: the project is the one the IPC channel belongs to, and the
+ * fields sent on are named one by one, so nothing the engine sends can point the sidecar at another project.
+ */
+async function releaseJob(
+  releases: HostRoutes['releases'],
+  projectId: string,
+  input: Extract<HostCall, { name: 'host.release.job' }>['input'],
+): Promise<ReleaseJobOutput> {
+  switch (input.op) {
+    case 'start': {
+      const { idempotencyKey, phase, registry, image, version, commitId, dockerfile, context } = input;
+      return releases.startReleaseJob(projectId, {
+        idempotencyKey, phase, registry, image, version, commitId,
+        ...(dockerfile === undefined ? {} : { dockerfile }),
+        ...(context === undefined ? {} : { context }),
+      });
+    }
+    case 'poll':
+      return releases.pollReleaseJob(projectId, input.jobId);
+    case 'cancel':
+      return releases.cancelReleaseJob(projectId, input.jobId);
+  }
 }
 
 /** The host's own house rules, `<home>/rules.md`: none yet reads as empty. */

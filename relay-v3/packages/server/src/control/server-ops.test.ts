@@ -1,9 +1,9 @@
 import { chmodSync, copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import type { Server } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, onTestFinished, test } from 'vitest';
 import { Updater } from '../updater/apply';
 import { fakeClock, relayHome, scriptedDocker, testConfig, TOKEN } from '../updater/fixture';
 import { listenApi } from '../updater/http';
@@ -192,4 +192,43 @@ test('media tool probe detects present and missing binaries on PATH, prefers whi
   clock.now = 11_000;
   await cached.status();
   expect(checks).toBe(callsAfterFirst * 2);
+});
+
+test('release jobs are started, polled and cancelled on the sidecar under the pinned project, with the token, and read back as the IPC contract shapes them', async () => {
+  const seen: { method: string; url: string; token: string | undefined; body: unknown }[] = [];
+  const view = { id: 'j1', projectId: 'p/a', phase: 'push', state: 'running', image: 'reg:5000/app:1.2.0', version: '1.2.0', commitId: 'abc', idempotencyKey: 'k', skipped: false, digest: null, message: null, output: 'pushing', startedAt: 1_000, finishedAt: null };
+  const stub = createServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk: Buffer) => (raw += chunk.toString()));
+    req.on('end', () => {
+      seen.push({ method: req.method ?? '', url: req.url ?? '', token: req.headers['x-updater-token'] as string | undefined, body: raw === '' ? null : JSON.parse(raw) });
+      const [status, body] = req.url?.endsWith('/cancel')
+        ? [200, { ok: true, job: { ...view, state: 'cancelled', message: 'Cancelled', finishedAt: 1_250 } }]
+        : req.url?.includes('/jobs/gone') ? [404, { ok: false, message: 'No release job gone' }]
+        : req.method === 'GET' ? [200, { ok: true, job: { ...view, state: 'succeeded', digest: 'reg:5000/app@sha256:feed', finishedAt: 1_400 } }]
+        : [202, { ok: true, job: view }];
+      res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    });
+  });
+  await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
+  onTestFinished(() => new Promise<void>((resolve) => stub.close(() => resolve())));
+  const client = new UpdaterClient({ baseUrl: `http://127.0.0.1:${(stub.address() as AddressInfo).port}/`, token: TOKEN, now: () => 0 });
+
+  const request = { idempotencyKey: 'k', phase: 'push', registry: 'reg:5000', image: 'app', version: '1.2.0', commitId: 'abc' } as const;
+  expect(await client.startReleaseJob('p/a', request)).toEqual({
+    jobId: 'j1', phase: 'push', status: 'running', image: 'reg:5000/app:1.2.0', digest: null, outputTail: 'pushing', error: null, durationMs: null,
+  });
+  expect(await client.pollReleaseJob('p/a', 'j1')).toMatchObject({ status: 'succeeded', digest: 'reg:5000/app@sha256:feed', durationMs: 400, error: null });
+  expect(await client.cancelReleaseJob('p/a', 'j1')).toMatchObject({ status: 'cancelled', error: 'Cancelled', durationMs: 250 });
+  await expect(client.pollReleaseJob('p/a', 'gone')).rejects.toMatchObject({ code: 'notFound', message: 'No release job gone' });
+
+  // the project and job are path segments, escaped so neither can reach another route
+  expect(seen.map(({ method, url }) => `${method} ${url}`)).toEqual([
+    'POST /releases/p%2Fa/jobs', 'GET /releases/p%2Fa/jobs/j1', 'POST /releases/p%2Fa/jobs/j1/cancel', 'GET /releases/p%2Fa/jobs/gone',
+  ]);
+  expect(seen.every(({ token }) => token === TOKEN)).toBe(true);
+  expect(seen[0]!.body).toEqual(request);
+
+  await expect(new UpdaterClient({ baseUrl: 'http://127.0.0.1:1', token: '', now: () => 0 }).startReleaseJob('p-a', request)).rejects.toThrow(/not configured/);
+  expect(seen).toHaveLength(4);
 });
