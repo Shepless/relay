@@ -188,33 +188,40 @@ export function Agents({ projectId }: { readonly projectId: string | null }) {
   const [packs, setPacks] = useState<readonly string[]>(NO_PACKS);
   const agents = useAgents();
   const { builtIns, customs, current, shown, open, pending } = agents;
+  const empty = !agents.loading && current === null;
   return (
     <div className="flex h-full min-h-0 w-full min-w-0">
       {projectId !== null && <ProjectPacks key={projectId} projectId={projectId} onChange={setPacks} />}
-      <div className={cn('min-h-0 w-full shrink-0 flex-col gap-2 overflow-y-auto p-2 md:flex md:w-[248px] md:border-r', open ? 'hidden' : 'flex')}>
-        <Button variant="outline" size="sm" className="w-full" onClick={agents.startNew}>
-          <Plus /> New agent
-        </Button>
-        <AgentList builtIns={builtIns} customs={customs} loading={agents.loading} current={current} dirty={agents.dirty} onSelect={agents.select} />
-      </div>
-      <div className={cn('min-h-0 min-w-0 flex-1 flex-col md:flex', open ? 'flex' : 'hidden')}>
-        {shown === null ? (
-          <EditorFallback error={agents.error} onBack={agents.back} onRetry={agents.retry} />
-        ) : (
-          <AgentEditor
-            draft={shown.draft}
-            isNew={shown.saved === null}
-            dirty={agents.dirty}
-            busy={agents.busy}
-            error={agents.error}
-            packs={packs}
-            onChange={agents.change}
-            onSave={agents.save}
-            onDelete={agents.askDelete}
-            onBack={agents.back}
-          />
-        )}
-      </div>
+      {empty ? (
+        <NoAgents onNew={agents.startNew} />
+      ) : (
+        <>
+          <div className={cn('min-h-0 w-full shrink-0 flex-col gap-2 overflow-y-auto p-2 md:flex md:w-[248px] md:border-r', open ? 'hidden' : 'flex')}>
+            <Button variant="outline" size="sm" className="w-full" onClick={agents.startNew}>
+              <Plus /> New agent
+            </Button>
+            <AgentList builtIns={builtIns} customs={customs} loading={agents.loading} current={current} dirty={agents.dirty} onSelect={agents.select} />
+          </div>
+          <div className={cn('min-h-0 min-w-0 flex-1 flex-col md:flex', open ? 'flex' : 'hidden')}>
+            {shown === null ? (
+              <EditorFallback error={agents.error} onBack={agents.back} onRetry={agents.retry} />
+            ) : (
+              <AgentEditor
+                draft={shown.draft}
+                isNew={shown.saved === null}
+                dirty={agents.dirty}
+                busy={agents.busy}
+                error={agents.error}
+                packs={packs}
+                onChange={agents.change}
+                onSave={agents.save}
+                onDelete={agents.askDelete}
+                onBack={agents.back}
+              />
+            )}
+          </div>
+        </>
+      )}
       <NewAgentModal open={agents.creating} onOpenChange={agents.setCreating} taken={[...builtIns, ...customs].map((agent) => agent.name)} onCreate={agents.create} />
       <ConfirmModal open={pending !== null} {...confirmCopy(pending, current ?? '')} onConfirm={agents.confirm} onCancel={agents.cancel} />
     </div>
@@ -264,7 +271,7 @@ function AgentRow({ agent, selected, dirty, onSelect }: AgentRowProps) {
       aria-selected={selected}
       onClick={onSelect}
       className={cn(
-        'flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50',
+        'flex w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50',
         selected && 'bg-primary/14 hover:bg-primary/14',
       )}
     >
@@ -280,7 +287,20 @@ function AgentRow({ agent, selected, dirty, onSelect }: AgentRowProps) {
   );
 }
 
-/** The editor pane before the agent has been read, or when reading it failed. */
+/** The whole screen when the host has no agents at all: what is missing and the one way to add one. */
+function NoAgents({ onNew }: { readonly onNew: () => void }) {
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+      <Bot className="size-8 text-muted-foreground" />
+      <p className="text-sm text-muted-foreground">No agents yet</p>
+      <Button variant="outline" size="sm" onClick={onNew}>
+        <Plus /> New agent
+      </Button>
+    </div>
+  );
+}
+
+/** The editor pane while the list or the shown agent is being read, or when reading it failed. */
 function EditorFallback({ error, onBack, onRetry }: { readonly error: string | null; readonly onBack: () => void; readonly onRetry: () => void }) {
   return (
     <div className="flex items-center gap-2 p-3 md:p-4">

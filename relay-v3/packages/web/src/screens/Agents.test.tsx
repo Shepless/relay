@@ -152,3 +152,17 @@ test('All tools gives or clears every registry tool, the picker filters, Access 
   expect(screen.calls('global.agents.read').at(-1)).toEqual({ name: 'Coder' });
   act(() => screen.root.unmount());
 });
+
+test('with no agents listed the screen offers to create one instead of loading forever', () => {
+  const screen = renderAgents();
+  screen.show('agents', { agents: [] });
+  expect(document.body.textContent).toContain('No agents yet');
+  expect(document.body.textContent).not.toContain('Loading');
+  expect(screen.calls('global.agents.read')).toEqual([]);
+  click('New agent');
+  fill('Name', 'Helper');
+  click('Create');
+  expect(options()).toEqual(['Helper']);
+  expect(button('Save').disabled).toBe(false);
+  act(() => screen.root.unmount());
+});
