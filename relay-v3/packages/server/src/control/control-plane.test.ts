@@ -4,10 +4,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { engineToServer, serverToEngine, viewPatch, type EngineToServer, type ServerToEngine, type Subscription } from '@relay-v3/contract';
+import { engineToServer, serverToEngine, viewPatch, type EngineToServer, type ServerToEngine, type Subscription, type ViewPatch } from '@relay-v3/contract';
+import { openGlobalStore } from '@relay-v3/storage';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild } from '../index';
-import { systemViews } from '../ws/system-views';
+import { Multiplexer } from '../ws/multiplexer';
+import { systemViews, viewOfTable } from '../ws/system-views';
 import { engineArgs } from './engines';
 import { controlStore, fakeEngines, fakeTools, probeAnswer } from './fixture';
 import { answerHostCall, serverHandlers } from './rpcs';
@@ -404,4 +406,53 @@ test("an engine's host calls reach only its own project: backups are pinned to i
   await answerOf({ name: 'host.appRules', input: { op: 'set', content: '# Rules' } });
   expect(readFileSync(join(h.home, 'rules.md'), 'utf8')).toBe('# Rules');
   expect(await answerOf({ name: 'host.appRules', input: { op: 'get' } })).toMatchObject({ answer: { output: { content: '# Rules' } } });
+});
+
+test("a Lead's workflow_save and workflow_remove host calls persist, push snapshot.workflows to the engine and patch every workflows follower live", async () => {
+  const { store, conn } = openGlobalStore(':memory:', () => 1_000);
+  store.projects.add({ id: 'p-a', name: 'A', path: '/projects/a', position: 0 });
+  store.workflows.seedDefaults();
+  const engines = fakeEngines(['p-a']);
+  const handlers = globalHandlers({ store, engines, subscriptions: new SubscriptionService(store, engines, fakeTools()) });
+  // wired as main.ts wires it: a committed global.db write re-reads the view it changes for that view's followers
+  const mux = new Multiplexer({
+    global: handlers, readView: systemViews(store, () => 'active'), project: { rpcs: {}, views: {}, streams: {} },
+    engines: { hold: async () => () => undefined, send: () => undefined },
+  });
+  conn.onChange(({ table }) => {
+    const view = viewOfTable(table);
+    if (view) mux.changed(view);
+  });
+  const got: ViewPatch[] = [];
+  mux.connect({ send: (text) => void got.push(viewPatch.parse(JSON.parse(text))), close: () => undefined }).message(
+    JSON.stringify({ type: 'view.sub', subId: 'w', view: { name: 'workflows' } }),
+  );
+  const notHere = async (): Promise<never> => {
+    throw new Error('not reached by a workflow change');
+  };
+  const ops = { 'global.projects.remove': notHere, 'global.projects.backups': notHere, 'global.server.status': notHere };
+  const routes = { handlers: { ...handlers, ...ops }, project: { rpcs: {}, views: {}, streams: {} }, home: '/nonexistent' };
+  let callId = 0;
+  /** The engine of p-a calls `call` over IPC, as the Lead's tool does through its bridge. */
+  const hostCall = async (call: unknown) => {
+    const message = engineToServer.parse({ type: 'host.call', callId: ++callId, call }) as Extract<EngineToServer, { type: 'host.call' }>;
+    expect(await answerHostCall(routes, 'p-a', message)).toMatchObject({ type: 'host.answer' });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+  const slugsIn = (patch: ViewPatch | undefined) =>
+    patch?.view.name === 'workflows' ? patch.view.value.workflows.map(({ workflow }) => workflow.slug).sort() : null;
+  const feature = store.workflows.list().find(({ workflow }) => workflow.slug === 'feature')!.workflow;
+  const quick = { slug: 'quick', title: 'Quick', kind: feature.kind, usesWorktree: feature.usesWorktree, onFailure: feature.onFailure, steps: feature.steps };
+
+  await hostCall({ name: 'global.workflows.change', input: { op: 'save', workflow: quick } });
+  expect(store.workflows.list().some(({ workflow }) => workflow.slug === 'quick')).toBe(true);
+  expect(sentTypes(engines)).toEqual([['p-a', 'snapshot.workflows']]);
+  expect(got).toHaveLength(2);
+  expect(slugsIn(got[1])).toContain('quick');
+  expect(got[1]!.rev).toBeGreaterThan(got[0]!.rev);
+
+  await hostCall({ name: 'global.workflows.change', input: { op: 'remove', slug: 'quick' } });
+  expect(sentTypes(engines)).toEqual([['p-a', 'snapshot.workflows'], ['p-a', 'snapshot.workflows']]);
+  expect(got).toHaveLength(3);
+  expect(slugsIn(got[2])).toEqual(slugsIn(got[0]));
 });

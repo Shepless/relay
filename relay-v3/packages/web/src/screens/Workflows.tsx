@@ -147,16 +147,19 @@ export function Workflows() {
   const providers = useProviders(useTransport());
   const calls = useCalls();
   const [slug, setSlug] = useState<string | null>(null);
-  const { drop } = drafts;
-  // A workflow gone (deleted, or a new draft discarded) leaves the canvas only if it is still the one shown.
-  const onGone = useCallback((gone: string) => (drop(gone), setSlug((now) => (now === gone ? null : now))), [drop]);
-  const current = drafts.entries.find((entry) => entry.workflow.slug === slug) ?? drafts.entries[0];
+  const chosen = drafts.entries.find((entry) => entry.workflow.slug === slug);
+  // The workflow chosen is gone (deleted here or by Lead, or a new draft discarded): the choice goes with it, so the
+  // canvas never jumps back if a workflow of that slug comes again.
+  useEffect(() => {
+    if (slug !== null && rows !== null && chosen === undefined) setSlug(null);
+  }, [slug, rows, chosen]);
+  const current = chosen ?? drafts.entries[0];
   if (rows === null) return <p className="p-4 text-sm text-muted-foreground md:p-8">Loading workflows…</p>;
   if (current === undefined) return <p className="p-4 text-sm text-muted-foreground md:p-8">No workflows yet.</p>;
   // Keyed by workflow: switching one drops the other's selection, Undo, open dialog and panel with it.
   return (
     <WorkflowEditor
-      key={current.workflow.slug} {...drafts} {...calls} current={current} saved={globalRows} roles={roles} providers={providers} onSwitch={setSlug} onGone={onGone}
+      key={current.workflow.slug} {...drafts} {...calls} current={current} saved={globalRows} roles={roles} providers={providers} onSwitch={setSlug}
     />
   );
 }
@@ -174,13 +177,11 @@ interface WorkflowEditorProps extends Calls {
   readonly put: (workflow: WorkflowDefinition) => void;
   readonly drop: (slug: string) => void;
   readonly onSwitch: (slug: string) => void;
-  /** The workflow `slug` no longer exists: its draft goes, and the canvas leaves it if it is still shown. */
-  readonly onGone: (slug: string) => void;
 }
 
 /** One workflow being edited: its panel, header, notices, canvas, drawer and dialogs. */
 function WorkflowEditor(props: WorkflowEditorProps) {
-  const { entries, current, saved, roles, providers: { providers, onOpenChange: askProviders }, put, drop, onSwitch, onGone, socket, busy, error, run } = props;
+  const { entries, current, saved, roles, providers: { providers, onOpenChange: askProviders }, put, drop, onSwitch, socket, busy, error, run } = props;
   const [selection, setSelection] = useState<Selection | null>(null);
   const [undo, setUndo] = useState<{ readonly workflow: WorkflowDefinition; readonly text: string } | null>(null);
   const [dialog, setDialog] = useState<'replace' | 'new' | 'confirm' | null>(null);
@@ -210,8 +211,8 @@ function WorkflowEditor(props: WorkflowEditorProps) {
   const confirm = () => {
     setDialog(null);
     const { slug } = workflow;
-    if (!current.saved) return onGone(slug);
-    if (current.custom) return change({ op: 'remove', slug }, () => onGone(slug));
+    if (!current.saved) return drop(slug);
+    if (current.custom) return change({ op: 'remove', slug }, () => drop(slug));
     change({ op: 'reset', slug }, () => drop(slug));
   };
   const closeDialog = (open: boolean) => !open && setDialog(null);

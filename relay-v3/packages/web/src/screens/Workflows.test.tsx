@@ -220,3 +220,28 @@ test('notices are calm sentences with a count and fixes that clear them, a step 
   click(byText('Undo'));
   expect(byLabel('Model 1: sonnet')).not.toBeNull();
 });
+
+test("Lead's workflow changes reach the canvas and selector live, and a removed choice never pulls the canvas back when its slug returns", () => {
+  const screen = renderWorkflows([FEATURE, RESEARCH]);
+  openMenu(byLabel('Workflow: Feature'));
+  click(byText('Research1'));
+
+  // Lead adds Spike: it joins the selector and the canvas stays on what the owner is looking at.
+  screen.showWorkflows([FEATURE, RESEARCH, SPIKE]);
+  expect(byLabel('Workflow: Research')).not.toBeNull();
+  openMenu(byLabel('Workflow: Research'));
+  expect(byText('Spike' + 'Custom1')).not.toBeNull();
+  act(() => void document.querySelector('[role="menu"]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+
+  // Lead edits Research, which has no draft here: the canvas shows the new model in place, still saved.
+  const sonnet = { ...RESEARCH, steps: RESEARCH.steps.map((step) => ({ ...step, models: [{ runner: 'claude', model: 'sonnet' }] })) };
+  screen.showWorkflows([FEATURE, sonnet, SPIKE]);
+  expect([all('button[aria-label="Model 1: opus"]').length, all('button[aria-label="Model 1: sonnet"]').length]).toEqual([0, 1]);
+  expect((byText('Save') as HTMLButtonElement).disabled).toBe(true);
+
+  // Lead removes Research: the canvas falls back to the first workflow, and Research coming back later does not take it over.
+  screen.showWorkflows([FEATURE, SPIKE]);
+  expect(byLabel('Workflow: Feature')).not.toBeNull();
+  screen.showWorkflows([FEATURE, sonnet, SPIKE]);
+  expect(byLabel('Workflow: Feature')).not.toBeNull();
+});
