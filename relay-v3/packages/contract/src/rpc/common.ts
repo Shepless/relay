@@ -1,5 +1,5 @@
 import { isId, type DispatchId, type MilestoneId, type RunId, type SessionId, type SliceId } from '../ids';
-import { HOLD_KINDS, LIFECYCLE_STATES } from '../lifecycle';
+import { LIFECYCLE_STATES } from '../lifecycle';
 import {
   EFFORTS,
   FAILURE_POLICIES,
@@ -64,7 +64,6 @@ const stepType = oneOf(STEP_TYPES);
 export const standing = oneOf(['passing', 'failing', 'unknown']);
 
 export const lifecycleState = oneOf(LIFECYCLE_STATES);
-export const holdKind = nullable(oneOf(HOLD_KINDS));
 
 /** An action aimed at one slice, or at one milestone: a procedure with further targets adds them beside these two. */
 export const toSlice = object({ target: literal('slice'), sliceId });
@@ -117,21 +116,7 @@ export const modelAvailability = shared(object({ runner, model: name, available:
 /** An agent's role behaviour: what it is told, whether it may only look, its tools and knowledge packs. No model, tier or effort. */
 export const agentBehavior = { role: name, instructions: string(), readOnly: boolean(), tools: array(name), knowledgePacks: array(name) };
 
-/** Every code a held slice's reason can carry: the one list `holdReason` and the plan's `holdCode` share. */
-export const HOLD_REASON_CODES = [
-  'no_available_model',
-  'no_cross_family_reviewer',
-  'needs_decision',
-  'escalation_exhausted',
-  'quota_exhausted',
-  'baseline_failing',
-  'owner_requested',
-] as const;
-type HoldReasonCode = (typeof HOLD_REASON_CODES)[number];
-export const holdReasonCode = oneOf(HOLD_REASON_CODES);
-const reasonCode = <C extends HoldReasonCode>(code: C) => literal(code);
-
-/** What each structured hold carries beyond its code, shared by the legacy `holdReason` and the unified `holdDetail`. */
+/** What each structured hold carries beyond its code, for `holdDetail`. */
 const noModelFields = {
   workflowSlug: name,
   stepName: name,
@@ -143,18 +128,6 @@ const needsDecisionFields = { dispatchId, summary: string(), findings: array(str
 const escalationFields = { stepName: name, attempts: count, lastError: string() };
 const quotaFields = { runners: array(runner), earliestResetAt: nullable(timestamp) };
 const baselineFields = { commitId: name, summary: string() };
-
-/** Why a held slice waits, in a form a screen can act on (pick a model and resume, decide, or read the failure). */
-export const holdReason = discriminated(
-  'code',
-  object({ code: reasonCode('no_available_model'), ...noModelFields }),
-  object({ code: reasonCode('no_cross_family_reviewer'), ...noReviewerFields }),
-  object({ code: reasonCode('needs_decision'), ...needsDecisionFields }),
-  object({ code: reasonCode('escalation_exhausted'), ...escalationFields }),
-  object({ code: reasonCode('quota_exhausted'), ...quotaFields }),
-  object({ code: reasonCode('baseline_failing'), ...baselineFields }),
-  object({ code: reasonCode('owner_requested'), message: string() }),
-);
 
 /** Why a slice is held: one of the contract's `HOLD_CODES`. */
 export const holdCode = oneOf(HOLD_CODES);

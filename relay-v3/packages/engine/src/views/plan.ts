@@ -3,7 +3,7 @@
 // milestone. Untouched milestones and slices keep their objects, so an update copies nothing it did not change. A
 // milestone's status is derived from its slices, never stored.
 import {
-  readPlan, type HoldCode as UnifiedCode, type HoldKind, type LifecycleState, type MilestoneId, type RpcOutput, type SliceHold, type SliceId,
+  readPlan, type HoldCode as UnifiedCode, type LifecycleState, type MilestoneId, type RpcOutput, type SliceHold, type SliceId,
 } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
@@ -11,7 +11,6 @@ import type { Changes, ViewSource } from './hub';
 type Plan = RpcOutput<'roadmap.get'>;
 type MilestoneView = Plan['milestones'][number];
 type SliceView = MilestoneView['slices'][number];
-type HoldCode = SliceView['holdCode'];
 
 /** A slice's unified hold and due retry as stored: its hold columns and its `pipeline_runtime` row's `next_retry_at`. */
 export interface HoldColumns {
@@ -37,8 +36,6 @@ interface SliceRow extends HoldColumns {
   readonly milestoneId: string;
   readonly title: string;
   readonly state: LifecycleState;
-  readonly holdKind: HoldKind | null;
-  readonly holdCode: HoldCode;
   readonly currentStep: string | null;
   readonly workflowSlug: string;
   readonly depsJson: string;
@@ -63,8 +60,7 @@ type PlanRow = { readonly [K in Exclude<keyof SliceRow, 'milestoneId'>]: SliceRo
  * A slice's own columns (not its milestone's id, which the plan reads from `m`): its dependencies, acceptance checks and
  * tasks each counted through their `slice_id` index, inside the same statement.
  */
-const SLICE_COLUMNS = `s.id AS sliceId, s.title, s.state, s.hold_kind AS holdKind,
-    json_extract(s.hold_reason, '$.code') AS holdCode, ${HOLD_COLUMNS}, s.current_step AS currentStep,
+const SLICE_COLUMNS = `s.id AS sliceId, s.title, s.state, ${HOLD_COLUMNS}, s.current_step AS currentStep,
     coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug,
     (SELECT json_group_array(depends_on_id ORDER BY depends_on_id) FROM slice_dependencies WHERE slice_id = s.id) AS depsJson,
     s.spec_markdown AS plan, s.updated_at AS updatedAt,
@@ -88,8 +84,6 @@ function sliceView(row: SliceRow): SliceView {
     sliceId: row.sliceId as SliceId,
     title: row.title,
     state: row.state,
-    holdKind: row.holdKind,
-    holdCode: row.holdCode,
     hold: holdOf(row),
     nextRetryAt: row.nextRetryAt,
     currentStep: row.currentStep,
@@ -114,10 +108,10 @@ const sameSummary = (a: SliceView, b: SliceView): boolean =>
   a.outcome === b.outcome && a.updatedAt === b.updatedAt && sameCounts(a.checks, b.checks) && sameCounts(a.tasks, b.tasks);
 
 const sameHold = (a: SliceView['hold'], b: SliceView['hold']): boolean =>
-  a === b || (a != null && b != null && a.code === b.code && a.reason === b.reason && a.since === b.since);
+  a === b || (a !== null && b !== null && a.code === b.code && a.reason === b.reason && a.since === b.since);
 
 const sameSlice = (a: SliceView, b: SliceView): boolean =>
-  a.title === b.title && a.state === b.state && a.holdKind === b.holdKind && a.holdCode === b.holdCode
+  a.title === b.title && a.state === b.state
   && sameHold(a.hold, b.hold) && a.nextRetryAt === b.nextRetryAt
   && a.currentStep === b.currentStep && a.workflowSlug === b.workflowSlug
   && a.deps.length === b.deps.length && a.deps.every((dep, i) => dep === b.deps[i]) && sameSummary(a, b);

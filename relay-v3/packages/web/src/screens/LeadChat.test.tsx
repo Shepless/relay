@@ -460,7 +460,7 @@ const railSlice = (n: number) => `${n}b5c3a1e-7d2f-4e8a-9c6b-1a2b3c4d5e6f`;
 function feedRail(screen: ReturnType<typeof renderLeadChat>) {
   const needs = [{ id: 'n1', sessionId: CHAT, sliceId: null, title: 'Pick a theme', at: 0 }, { id: 'n2', sessionId: null, sliceId: railSlice(5), title: 'Approve the gate', at: 0 }];
   screen.say({ type: 'view.patch', subId: screen.subOf('needs'), rev: 1, view: { name: 'needs', value: { needs } } });
-  const stands = { holdKind: null, holdCode: null, hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', deps: [] };
+  const stands = { hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', deps: [] };
   const held = (code: string, reason: string) => ({ hold: { code, reason, since: 0 } });
   const slices = [
     { sliceId: SLICE, title: 'Composer', state: 'active' },
@@ -629,10 +629,10 @@ async function roadmapTurn(screen: ReturnType<typeof renderLeadChat>) {
   screen.flush();
   const timing = { createdAt: 0, startedAt: null, endedAt: null, mergeMs: null, currentStepStartedAt: null };
   const live = (sliceId: string, position: number) => ({
-    sliceId, milestoneId: MILESTONE, position, title: `Slice ${position}`, state: 'planned', holdKind: null, holdCode: null,
+    sliceId, milestoneId: MILESTONE, position, title: `Slice ${position}`, state: 'planned', hold: null, nextRetryAt: null,
     workflowSlug: 'feature', currentStep: null, outcome: '', steps: [], checks: { met: 0, total: 0 }, timing,
   });
-  const counts = { total: 2, planned: 2, queued: 0, active: 0, awaitingGate: 0, completed: 0, released: 0, heldOwner: 0 };
+  const counts = { total: 2, planned: 2, queued: 0, active: 0, waitingOwner: 0, stopped: 0, held: 0, completed: 0, released: 0 };
   const milestones = [{ milestoneId: MILESTONE, code: 'M6', title: 'M6', position: 1, status: 'active', stateCounts: counts }];
   screen.say({ type: 'view.patch', subId: screen.subOf('roadmapScope'), rev: 1, view: { name: 'roadmapScope', value: { milestones, slices: [live(SLICE, 0), live(OTHER_SLICE, 1)] } } });
 }

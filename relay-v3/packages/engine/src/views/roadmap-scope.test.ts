@@ -184,9 +184,7 @@ test('a card shows each slice\'s hold, due retry and gate wait, and its mileston
     { hold: { code: 'waiting_owner', reason: 'Why 5', since: 5 }, nextRetryAt: null, gate: 'waiting' },
     { hold: { code: 'needs_decision', reason: 'Why 6', since: 6 }, nextRetryAt: null, gate: 'pending' },
   ]);
-  const { awaitingGate, heldOwner, ...counts } = scope.milestones[0]?.stateCounts ?? { awaitingGate: -1, heldOwner: -1 };
-  expect(counts).toEqual({
+  expect(scope.milestones[0]?.stateCounts).toEqual({
     total: 10, planned: 1, queued: 1, active: 2, waitingOwner: 2, stopped: 1, held: 1, completed: 1, released: 1,
   });
-  expect({ awaitingGate, heldOwner }).toEqual({ awaitingGate: 0, heldOwner: 2 });
 });

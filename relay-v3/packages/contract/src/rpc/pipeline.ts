@@ -3,8 +3,6 @@ import {
   count,
   done,
   holdDetail,
-  holdKind,
-  holdReason,
   lifecycleState,
   milestoneId,
   name,
@@ -103,11 +101,9 @@ export const PIPELINE_PROCEDURES = {
     object({
       sliceId,
       state: lifecycleState,
-      holdKind,
-      holdReason: nullable(holdReason),
-      hold: optional(nullable(sliceHold)),
-      holdDetail: optional(nullable(holdDetail)),
-      nextRetryAt: optional(nullable(timestamp)),
+      hold: nullable(sliceHold),
+      holdDetail: nullable(holdDetail),
+      nextRetryAt: nullable(timestamp),
       /** The workflow this slice runs. */
       workflowSlug: name,
       currentStep: nullable(name),

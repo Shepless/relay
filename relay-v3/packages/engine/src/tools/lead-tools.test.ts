@@ -460,8 +460,8 @@ test('milestone_save and slice_save post one roadmap_changes item per turn: crea
   expect(() => viewSub.parse({ ...sub, view: { ...sub.view, sliceIds: ['not-an-id'] } })).toThrow();
   const scope = {
     milestones: [{ milestoneId: OLD, code: 'M7', title: 'Old', position: 1, status: 'active',
-      stateCounts: { total: 1, planned: 1, queued: 0, active: 0, awaitingGate: 0, completed: 0, released: 0, heldOwner: 0 } }],
-    slices: [{ sliceId: SLICE, milestoneId: OLD, position: 1, title: 'Board', state: 'planned', holdKind: null, holdCode: null, workflowSlug: 'feature',
+      stateCounts: { total: 1, planned: 1, queued: 0, active: 0, waitingOwner: 0, stopped: 0, held: 0, completed: 0, released: 0 } }],
+    slices: [{ sliceId: SLICE, milestoneId: OLD, position: 1, title: 'Board', state: 'planned', hold: null, nextRetryAt: null, workflowSlug: 'feature',
       currentStep: null, outcome: 'It works.', steps: [{ name: 'build', type: 'build', status: 'pending' }], checks: { met: 0, total: 2 },
       timing: { createdAt: 1, startedAt: null, endedAt: null, mergeMs: null, currentStepStartedAt: null } }],
   };

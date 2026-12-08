@@ -78,7 +78,7 @@ test('the plan view rebuilds the 300-slice project in 1 query under 15 ms, and a
 
   const [changed, ...others] = [after.milestones[2], ...after.milestones.filter((_, i) => i !== 2)];
   expect(changed?.slices[6]).toEqual({
-    sliceId: 'm03-s07', title: 'Slice 7', state: 'queued', holdKind: null, holdCode: null, hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', deps: ['m03-s06'],
+    sliceId: 'm03-s07', title: 'Slice 7', state: 'queued', hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', deps: ['m03-s06'],
     outcome: 'Slice 7 works.', checks: { met: 1, total: 1 }, tasks: { done: 1, total: 2 }, updatedAt: 2,
   });
   expect(changed?.status).toBe('active');

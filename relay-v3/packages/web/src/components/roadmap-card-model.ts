@@ -196,7 +196,7 @@ export function stepLabel(name: string): string {
 type Counts = ScopeMilestone['stateCounts'];
 type StatusKind = SliceStatus['kind'];
 /** A milestone's slices by where they stand, in the words of the slice badges; `running` counts retrying slices too. */
-const BREAKDOWN: readonly { readonly key: Exclude<keyof Counts, 'total' | 'awaitingGate' | 'heldOwner'>; readonly word: string; readonly kind: StatusKind }[] = [
+const BREAKDOWN: readonly { readonly key: Exclude<keyof Counts, 'total'>; readonly word: string; readonly kind: StatusKind }[] = [
   { key: 'planned', word: 'planned', kind: 'planned' },
   { key: 'queued', word: 'queued', kind: 'queued' },
   { key: 'active', word: 'running', kind: 'building' },

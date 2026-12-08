@@ -1,5 +1,5 @@
 import { RPC_CATALOG } from './rpc/catalog';
-import { count, holdKind, holdReasonCode, lifecycleState, milestoneId, name, sliceHold, sliceId, timestamp } from './rpc/common';
+import { count, lifecycleState, milestoneId, name, sliceHold, sliceId, timestamp } from './rpc/common';
 import { array, discriminated, literal, nullable, object, oneOf, optional, string, type Infer, type Schema } from './schema';
 
 /**
@@ -45,15 +45,14 @@ const server = systemView('server', RPC_CATALOG['global.server.status'].output);
 /** One step of a slice's workflow, with how it stands. */
 const scopeStep = object({ name, type: name, status: oneOf(['pending', 'running', 'succeeded', 'failed', 'waiting', 'skipped']) });
 const stateCounts = object({
-  total: count, planned: count, queued: count, active: count, awaitingGate: count, completed: count, released: count, heldOwner: count,
-  waitingOwner: optional(count), stopped: optional(count), held: optional(count),
+  total: count, planned: count, queued: count, active: count, waitingOwner: count, stopped: count, held: count, completed: count,
+  released: count,
 });
 const scopeMilestone = object({
   milestoneId, code: nullable(name), title: string(), position: count, status: oneOf(['scoped', 'active', 'shipped']), stateCounts,
 });
 const scopeSlice = object({
-  sliceId, milestoneId, position: count, title: string(), state: lifecycleState, holdKind, holdCode: nullable(holdReasonCode),
-  hold: optional(nullable(sliceHold)), nextRetryAt: optional(nullable(timestamp)),
+  sliceId, milestoneId, position: count, title: string(), state: lifecycleState, hold: nullable(sliceHold), nextRetryAt: nullable(timestamp),
   workflowSlug: name, currentStep: nullable(name),
   /** The plan's one-line outcome, never its whole Markdown. */
   outcome: string(),

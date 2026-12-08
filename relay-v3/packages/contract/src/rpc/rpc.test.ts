@@ -3,13 +3,15 @@ import { join } from 'node:path';
 import { expect, expectTypeOf, test } from 'vitest';
 import { clientWatching, engineToServer, HTTP_ROUTES, LEAD_PARITY_EXCEPTIONS, RPC_CATALOG, SchemaError, TOOL_REGISTRY, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, readPlan, viewPatch, viewSub } from '../index';
 import { HOLD_CODES } from '../slice-status';
-import { HOLD_REASON_CODES, holdCode, holdReasonCode } from './common';
+import { holdCode } from './common';
 
 const CONTRACT = join(import.meta.dirname, '..');
 const MATRIX = join(CONTRACT, '..', '..', '..', 'parity-matrix.json');
 const NAMESPACES = ['global', 'roadmap', 'pipeline', 'chat', 'git', 'preview', 'release', 'knowledge', 'efficiency', 'health'];
 
 const SLICE = '0b0f9d5e-2c1a-4f6e-9a7b-1c2d3e4f5a6b';
+/** `value` without its `key`: a payload missing one required field. */
+const omit = (value: object, key: string) => Object.fromEntries(Object.entries(value).filter(([name]) => name !== key));
 const RUN = '9e8d7c6b-5a49-4382-8170-6f5e4d3c2b1a';
 const SESSION = '11111111-2222-4333-8444-555555555555';
 
@@ -156,61 +158,40 @@ test('schemas round-trip valid payloads and reject malformed ones in all ten nam
   expect(JSON.parse(readFileSync(join(CONTRACT, '..', 'package.json'), 'utf8'))).not.toHaveProperty('dependencies');
 });
 
-test('a held slice carries a typed hold reason and its workflow, and a review may need the owner\'s decision', () => {
-  const DISPATCH = '22222222-3333-4444-8555-666666666666';
-  const slice = {
-    sliceId: SLICE, state: 'active', holdKind: 'owner', currentStep: 'review', steps: [], checks: [], evidence: [], tasksDone: [], events: [], more: false,
-    workflowSlug: 'feature',
-    holdReason: { code: 'needs_decision', dispatchId: DISPATCH, summary: 'Two designs fit', findings: ['A is simpler'] },
-    revisions: [{ n: 1, commit: null, at: 1, met: 0, total: 2, current: true, outcome: 'needs_decision', outcomeText: null }],
-  };
-  const output = RPC_CATALOG['pipeline.slice'].output;
-  expect(output.parse(slice)).toEqual(slice);
-  expect(output.parse({ ...slice, holdKind: null, holdReason: null })).toMatchObject({ holdReason: null });
-  expect(output.safeParse({ ...slice, holdReason: { code: 'needs_decision', summary: '', findings: [] } })).toMatchObject({ ok: false, issues: [{ path: '$.holdReason.dispatchId' }] });
-  expect(output.safeParse({ ...slice, holdReason: { code: 'tired' } })).toMatchObject({ ok: false, issues: [{ path: '$.holdReason.code' }] });
-  const noModel = { code: 'no_available_model', workflowSlug: 'feature', stepName: 'build', stepType: 'agent', missingSlots: [{ runner: 'codex', model: 'gpt-5', reason: 'over_quota' }] };
-  expect(output.parse({ ...slice, holdReason: noModel }).holdReason).toEqual(noModel);
-});
-
-test('the roadmap carries milestone code, purpose and status, and each slice its hold code, step, workflow, dependencies and summary', () => {
+test('the roadmap carries milestone code, purpose and status, and each slice its step, workflow, dependencies and summary', () => {
   const DEP = '33333333-4444-4555-8666-777777777777';
   const summary = { outcome: 'Rows show a summary.', checks: { met: 1, total: 3 }, tasks: { done: 0, total: 2 }, updatedAt: 5 };
-  const withoutSummary = { sliceId: SLICE, title: 'Plan view', state: 'active', holdKind: 'owner', holdCode: null, currentStep: 'review', workflowSlug: 'feature', deps: [DEP] };
+  const withoutSummary = { sliceId: SLICE, title: 'Plan view', state: 'active', hold: null, nextRetryAt: null, currentStep: 'review', workflowSlug: 'feature', deps: [DEP] };
   const slice = { ...withoutSummary, ...summary };
   const milestone = { milestoneId: '44444444-5555-4666-8777-888888888888', code: 'M6', title: 'Screens', purpose: 'Build the screens', status: 'active', slices: [slice] };
   const output = RPC_CATALOG['roadmap.get'].output;
-  for (const holdCode of [...HOLD_REASON_CODES, null]) {
-    const roadmap = { milestones: [{ ...milestone, slices: [{ ...slice, holdCode }] }] };
-    expect(output.parse(JSON.parse(JSON.stringify(roadmap))), String(holdCode)).toEqual(roadmap);
-  }
+  const roadmap = { milestones: [milestone] };
+  expect(output.parse(JSON.parse(JSON.stringify(roadmap)))).toEqual(roadmap);
   expect(output.parse({ milestones: [{ ...milestone, slices: [withoutSummary] }] }).milestones[0]?.slices[0]).toEqual(withoutSummary);
   expect(output.safeParse({ milestones: [{ ...milestone, slices: [{ ...slice, checks: { met: 1 } }] }] })).toMatchObject({
     ok: false, issues: [{ path: '$.milestones[0].slices[0].checks.total' }],
   });
-  expect(holdReasonCode.safeParse('tired')).toMatchObject({ ok: false });
   expect(output.safeParse({ milestones: [{ ...milestone, status: 'paused' }] })).toMatchObject({ ok: false, issues: [{ path: '$.milestones[0].status' }] });
-  expect(output.safeParse({ milestones: [{ ...milestone, slices: [{ ...slice, holdCode: 'tired' }] }] })).toMatchObject({
-    ok: false, issues: [{ path: '$.milestones[0].slices[0].holdCode' }],
-  });
 });
 
-test('every slice read carries the unified hold, its structured detail and next retry beside the legacy hold fields', () => {
+test('every slice read requires the unified hold, its structured detail and next retry, and refuses the legacy hold fields', () => {
   const MILESTONE = '44444444-5555-4666-8777-888888888888';
   const roadmap = RPC_CATALOG['roadmap.get'].output;
-  const legacy = { sliceId: SLICE, title: 'Plan view', state: 'active', holdKind: null, holdCode: null, currentStep: null, workflowSlug: 'feature', deps: [] };
+  const unheld = { sliceId: SLICE, title: 'Plan view', state: 'active', hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', deps: [] };
   const roadmapOf = (slice: object) => ({ milestones: [{ milestoneId: MILESTONE, code: null, title: 'M', purpose: '', status: 'active', slices: [slice] }] });
   for (const code of HOLD_CODES) {
-    const value = roadmapOf({ ...legacy, hold: { code, reason: `held: ${code}`, since: 1 }, nextRetryAt: null });
+    const value = roadmapOf({ ...unheld, hold: { code, reason: `held: ${code}`, since: 1 } });
     expect(roadmap.parse(value), code).toEqual(value);
   }
-  expect(roadmap.parse(roadmapOf(legacy))).toEqual(roadmapOf(legacy));
+  expect(roadmap.parse(roadmapOf(unheld))).toEqual(roadmapOf(unheld));
+  expect(roadmap.safeParse(roadmapOf(omit(unheld, 'hold')))).toMatchObject({ ok: false, issues: [{ path: '$.milestones[0].slices[0].hold' }] });
+  expect(roadmap.safeParse(roadmapOf({ ...unheld, holdCode: null }))).toMatchObject({ ok: false, issues: [{ path: '$.milestones[0].slices[0].holdCode' }] });
   for (const renamed of ['no_available_model', 'no_cross_family_reviewer', 'quota_exhausted']) expect(holdCode.safeParse(renamed), renamed).toMatchObject({ ok: false });
-  expect(roadmap.safeParse(roadmapOf({ ...legacy, hold: { code: 'tired', reason: 'x', since: 1 } }))).toMatchObject({ ok: false, issues: [{ path: '$.milestones[0].slices[0].hold.code' }] });
-  expect(roadmap.safeParse(roadmapOf({ ...legacy, hold: { code: 'quota', reason: '', since: 1 } }))).toMatchObject({ ok: false, issues: [{ path: '$.milestones[0].slices[0].hold.reason' }] });
+  expect(roadmap.safeParse(roadmapOf({ ...unheld, hold: { code: 'tired', reason: 'x', since: 1 } }))).toMatchObject({ ok: false, issues: [{ path: '$.milestones[0].slices[0].hold.code' }] });
+  expect(roadmap.safeParse(roadmapOf({ ...unheld, hold: { code: 'quota', reason: '', since: 1 } }))).toMatchObject({ ok: false, issues: [{ path: '$.milestones[0].slices[0].hold.reason' }] });
 
   const slice = RPC_CATALOG['pipeline.slice'].output;
-  const base = { sliceId: SLICE, state: 'active', holdKind: null, holdReason: null, workflowSlug: 'feature', currentStep: null, steps: [], checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false };
+  const base = { sliceId: SLICE, state: 'active', hold: null, holdDetail: null, nextRetryAt: null, workflowSlug: 'feature', currentStep: null, steps: [], checks: [], evidence: [], revisions: [{ n: 1, commit: null, at: 1, met: 0, total: 2, current: true, outcome: 'needs_decision', outcomeText: null }], tasksDone: [], events: [], more: false };
   const details = [
     { code: 'no_model', workflowSlug: 'feature', stepName: 'build', stepType: 'agent', missingSlots: [{ runner: 'codex', model: 'gpt-5', reason: 'over_quota' }] },
     { code: 'no_reviewer', workflowSlug: 'feature', stepName: 'review', builderFamily: 'claude', configuredCount: 1 },
@@ -226,15 +207,25 @@ test('every slice read carries the unified hold, its structured detail and next 
     expect(slice.parse(value), holdDetail.code).toEqual(value);
   }
   expect(slice.parse(base)).toEqual(base);
+  expect(slice.safeParse(omit(base, 'holdDetail'))).toMatchObject({ ok: false, issues: [{ path: '$.holdDetail' }] });
+  expect(slice.safeParse({ ...base, holdReason: null })).toMatchObject({ ok: false, issues: [{ path: '$.holdReason' }] });
+  expect(slice.safeParse({ ...base, holdDetail: { code: 'needs_decision', summary: '', findings: [] } })).toMatchObject({ ok: false, issues: [{ path: '$.holdDetail.dispatchId' }] });
   expect(slice.safeParse({ ...base, holdDetail: { code: 'stopped' } })).toMatchObject({ ok: false, issues: [{ path: '$.holdDetail.code' }] });
   expect(slice.safeParse({ ...base, holdDetail: { code: 'merge_failed', lastError: 'x' } })).toMatchObject({ ok: false, issues: [{ path: '$.holdDetail.files' }] });
 
-  const counts = { total: 3, planned: 0, queued: 0, active: 1, awaitingGate: 0, completed: 0, released: 0, heldOwner: 0 };
+  const counts = { total: 3, planned: 0, queued: 0, active: 1, waitingOwner: 1, stopped: 1, held: 0, completed: 0, released: 0 };
   const patchOf = (stateCounts: object) => ({
     type: 'view.patch', subId: 's', rev: 1,
     view: { name: 'roadmapScope', value: { milestones: [{ milestoneId: MILESTONE, code: null, title: 'M', position: 0, status: 'active', stateCounts }], slices: [] } },
   });
-  for (const stateCounts of [counts, { ...counts, waitingOwner: 1, stopped: 1, held: 0 }]) expect(viewPatch.parse(patchOf(stateCounts))).toEqual(patchOf(stateCounts));
+  expect(viewPatch.parse(patchOf(counts))).toEqual(patchOf(counts));
+  expect(viewPatch.safeParse(patchOf(omit(counts, 'held')))).toMatchObject({ ok: false, issues: [{ path: '$.view.value.milestones[0].stateCounts.held' }] });
+  const scopeSlice = { sliceId: SLICE, milestoneId: MILESTONE, position: 1, title: 'S', state: 'active', hold: null, nextRetryAt: null, workflowSlug: 'feature', currentStep: null,
+    outcome: '', steps: [], checks: { met: 0, total: 0 }, timing: { createdAt: 1, startedAt: null, endedAt: null, mergeMs: null, currentStepStartedAt: null } };
+  const patchWith = (slice: object) => ({ type: 'view.patch', subId: 's', rev: 1, view: { name: 'roadmapScope', value: { milestones: [], slices: [slice] } } });
+  expect(viewPatch.parse(patchWith(scopeSlice))).toEqual(patchWith(scopeSlice));
+  expect(viewPatch.safeParse(patchWith(omit(scopeSlice, 'nextRetryAt')))).toMatchObject({ ok: false, issues: [{ path: '$.view.value.slices[0].nextRetryAt' }] });
+  expect(viewPatch.safeParse(patchOf({ ...counts, heldOwner: 0 }))).toMatchObject({ ok: false, issues: [{ path: '$.view.value.milestones[0].stateCounts.heldOwner' }] });
   expect(viewPatch.safeParse(patchOf({ ...counts, held: -1 }))).toMatchObject({ ok: false, issues: [{ path: '$.view.value.milestones[0].stateCounts.held' }] });
 });
 

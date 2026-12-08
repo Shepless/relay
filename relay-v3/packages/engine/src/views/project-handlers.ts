@@ -25,9 +25,9 @@ const SHIPPED_PAGE = 50;
 const PACK_FILE = 'pack.md';
 const ITEM = { slice: 'SELECT title, spec_markdown AS plan, revision FROM slices WHERE id = ?',
   milestone: 'SELECT title, goal AS plan, revision FROM milestones WHERE id = ?' } as const;
-const SLICE = `SELECT s.id AS sliceId, s.state, s.hold_kind AS holdKind, s.hold_reason AS holdReason, s.hold_detail_json AS holdDetail,
+const SLICE = `SELECT s.id AS sliceId, s.state, s.hold_detail_json AS holdDetail,
     ${HOLD_COLUMNS}, coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug, s.current_step AS currentStep FROM slices AS s ${RUNTIME_JOIN} WHERE s.id = ?`;
-type SliceRow = Omit<SliceDetail, 'holdReason' | 'holdDetail'> & HoldColumns & Record<'holdReason' | 'holdDetail', string | null>;
+type SliceRow = Omit<SliceDetail, 'hold' | 'holdDetail'> & HoldColumns & { readonly holdDetail: string | null };
 const parsed = <T>(json: string | null): T | null => (json === null ? null : JSON.parse(json) as T);
 const TASKS_DONE = 'SELECT position FROM slice_checklist WHERE slice_id = ? AND done = 1 ORDER BY position';
 const TASK = 'SELECT c.id, s.revision FROM slice_checklist AS c JOIN slices AS s ON s.id = c.slice_id WHERE c.slice_id = ? AND c.position = ?';
@@ -130,8 +130,8 @@ function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, before, li
     : conn.prepare(EVENTS_BEFORE).all(sliceId, before, limit + 1)) as unknown as SliceDetail['events'];
   const checks = sliceChecks(conn, sliceId);
   return {
-    sliceId: row.sliceId, state: row.state, holdKind: row.holdKind, hold: holdOf(row), nextRetryAt: row.nextRetryAt,
-    holdReason: parsed(row.holdReason), holdDetail: parsed(row.holdDetail), workflowSlug: row.workflowSlug, currentStep: row.currentStep,
+    sliceId: row.sliceId, state: row.state, hold: holdOf(row), holdDetail: parsed(row.holdDetail), nextRetryAt: row.nextRetryAt,
+    workflowSlug: row.workflowSlug, currentStep: row.currentStep,
     steps: latest === null ? [] : (conn.prepare(STEPS).all(latest) as { name: string; type: string; status: string }[])
       .map(({ name, type, status }) => ({ name, type, status })),
     checks, evidence: sliceEvidence(conn, sliceId, latest, blobs), revisions: sliceRevisions(conn, sliceId, checks.length),

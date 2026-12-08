@@ -26,11 +26,11 @@ const sliceChange = (n: number, milestone: number, op: 'created' | 'edited' | 'r
 const milestoneChange = (n: number, op: 'created' | 'edited' | 'removed' = 'created') => ({ milestoneId: mid(n), op, code: `M${n}`, title: `Milestone ${n}` });
 
 const live = (n: number, milestone: number, over: Partial<LiveSlice> = {}): LiveSlice => ({
-  sliceId: sid(n), milestoneId: mid(milestone), position: n, title: `Slice ${n}`, state: 'planned', holdKind: null, holdCode: null,
+  sliceId: sid(n), milestoneId: mid(milestone), position: n, title: `Slice ${n}`, state: 'planned', hold: null, nextRetryAt: null,
   workflowSlug: 'feature', currentStep: null, outcome: '', steps: [], checks: { met: 0, total: 0 },
   timing: { createdAt: 0, startedAt: null, endedAt: null, mergeMs: null, currentStepStartedAt: null }, ...over,
 });
-const counts = { total: 0, planned: 0, queued: 0, active: 0, awaitingGate: 0, completed: 0, released: 0, heldOwner: 0 };
+const counts = { total: 0, planned: 0, queued: 0, active: 0, waitingOwner: 0, stopped: 0, held: 0, completed: 0, released: 0 };
 const liveMilestone = (n: number, over: Partial<LiveMilestone> = {}): LiveMilestone =>
   ({ milestoneId: mid(n), code: `M${n}`, title: `Milestone ${n}`, position: n, status: 'active', stateCounts: counts, ...over });
 

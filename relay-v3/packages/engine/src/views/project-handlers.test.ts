@@ -38,9 +38,9 @@ const settle = (): Promise<void> => new Promise(setImmediate);
  * and now run again, approved it.
  */
 const SEED = `INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'Views', 1, 1, 1);
-  INSERT INTO slices (id, milestone_id, title, position, state, hold_kind, hold_reason, spec_markdown, created_at, updated_at)
-    VALUES ('${SLICE}', 'm1', 'Chats', 1, 'active', 'owner', '{"code":"owner_requested","message":"Check the copy"}', '# Chats', 1, 1),
-      ('${SPARE}', 'm1', 'Spare', 2, 'planned', NULL, NULL, '', 1, 1);
+  INSERT INTO slices (id, milestone_id, title, position, state, spec_markdown, created_at, updated_at)
+    VALUES ('${SLICE}', 'm1', 'Chats', 1, 'active', '# Chats', 1, 1),
+      ('${SPARE}', 'm1', 'Spare', 2, 'planned', '', 1, 1);
   UPDATE slices SET hold_code = 'check_did_not_run', hold_message = 'The tests did not run', hold_since = 7,
     hold_detail_json = '{"code":"check_did_not_run","stepName":"tests","lastError":"npm missing"}' WHERE id = '${SLICE}';
   INSERT INTO pipeline_runtime (slice_id, next_retry_at, updated_at) VALUES ('${SLICE}', 40, 1);
@@ -72,8 +72,7 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
   expect(await rpc(engine, 'roadmap.item', { target: 'slice', sliceId: SLICE })).toEqual({ title: 'Chats', plan: '# Chats' });
   await rpc(engine, 'roadmap.tick', { sliceId: SLICE, task: 2, done: true });
   expect(await rpc(engine, 'pipeline.slice', { sliceId: SLICE, limit: 1 })).toEqual({
-    sliceId: SLICE, state: 'active', holdKind: 'owner', holdReason: { code: 'owner_requested', message: 'Check the copy' },
-    hold: { code: 'check_did_not_run', reason: 'The tests did not run', since: 7 },
+    sliceId: SLICE, state: 'active', hold: { code: 'check_did_not_run', reason: 'The tests did not run', since: 7 },
     holdDetail: { code: 'check_did_not_run', stepName: 'tests', lastError: 'npm missing' }, nextRetryAt: 40,
     workflowSlug: 'feature', currentStep: null,
     steps: [{ name: 'build', type: 'agent', status: 'succeeded' }, { name: 'review', type: 'review', status: 'running' }],

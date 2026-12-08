@@ -25,16 +25,16 @@ const [A, B, C, D, E, OUTSIDE] = [id(1), id(2), id(3), id(4), id(5), id(9)] as [
 const MILESTONE = id(100) as MilestoneId;
 
 const slice = (sliceId: SliceId, title: string, over: Partial<Milestone['slices'][number]> = {}): Milestone['slices'][number] => ({
-  sliceId, title, state: 'planned', holdKind: null, holdCode: null, currentStep: null, workflowSlug: 'feature', deps: [], ...over,
+  sliceId, title, state: 'planned', hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', deps: [], ...over,
 });
 const MILESTONE_ROW: Milestone = {
   milestoneId: MILESTONE, code: 'M6', title: 'Work screen', purpose: '', status: 'active',
   slices: [
     slice(A, 'Contract', { state: 'completed' }),
     slice(B, 'Engine', { state: 'active', deps: [A] }),
-    slice(C, 'Screen', { holdKind: 'owner', holdCode: 'needs_decision', hold: { code: 'needs_decision', reason: 'Two ways', since: 1 }, deps: [B, OUTSIDE] }),
+    slice(C, 'Screen', { hold: { code: 'needs_decision', reason: 'Two ways', since: 1 }, deps: [B, OUTSIDE] }),
     slice(D, 'Docs', { state: 'awaiting_gate', workflowSlug: 'docs' }), // the runner enters a gate with no hold: it still waits on the owner
-    slice(E, 'Halt', { state: 'active', currentStep: 'review', holdKind: 'stopped', hold: { code: 'stopped', reason: 'Stopped by you', since: 1 } }),
+    slice(E, 'Halt', { state: 'active', currentStep: 'review', hold: { code: 'stopped', reason: 'Stopped by you', since: 1 } }),
   ],
 };
 

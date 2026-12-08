@@ -2,7 +2,7 @@
 // four statements whatever the card's size, each seeking an index through the card's own ids; a commit that touches
 // nothing the card shows costs no reload. Ids that no longer exist are left out, never an error.
 import {
-  DEFAULT_WORKFLOW_TEMPLATES, readPlan, sliceStatusOf, type HoldKind, type LifecycleState, type MilestoneId, type SliceId, type SliceStatus,
+  DEFAULT_WORKFLOW_TEMPLATES, readPlan, sliceStatusOf, type LifecycleState, type MilestoneId, type SliceId, type SliceStatus,
   type ViewPatch, type WorkflowStep,
 } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
@@ -18,8 +18,7 @@ type ScopeStep = ScopeSlice['steps'][number];
 type KnownWorkflows = () => readonly { readonly slug: string; readonly steps: readonly WorkflowStep[] }[] | null;
 
 /** Each named slice with its check counts (a check met by its latest run, else by its stored mark) and its latest run. */
-const SLICES = `SELECT s.id AS sliceId, s.milestone_id AS milestoneId, s.position, s.title, s.state, s.hold_kind AS holdKind,
-    json_extract(s.hold_reason, '$.code') AS holdCode, ${HOLD_COLUMNS}, s.current_step AS currentStep,
+const SLICES = `SELECT s.id AS sliceId, s.milestone_id AS milestoneId, s.position, s.title, s.state, ${HOLD_COLUMNS}, s.current_step AS currentStep,
     coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug, s.created_at AS createdAt, s.spec_markdown AS plan,
     (SELECT count(*) FROM acceptance_checks WHERE slice_id = s.id) AS checkTotal,
     (SELECT count(*) FROM acceptance_checks AS a
@@ -65,8 +64,6 @@ interface SliceRow extends HoldColumns {
   readonly position: number;
   readonly title: string;
   readonly state: LifecycleState;
-  readonly holdKind: HoldKind | null;
-  readonly holdCode: ScopeSlice['holdCode'];
   readonly currentStep: string | null;
   readonly workflowSlug: string;
   readonly createdAt: number;
@@ -82,7 +79,7 @@ type MilestoneRow = Omit<ScopeMilestone, 'status' | 'stateCounts'> & {
   readonly retrying: number;
   readonly n: number;
 };
-type StateCounts = { -readonly [K in keyof ScopeMilestone['stateCounts']]-?: number };
+type StateCounts = { -readonly [K in keyof ScopeMilestone['stateCounts']]: number };
 interface RunRow { readonly runId: string; readonly workflow: string; readonly startedAt: number; readonly endedAt: number | null }
 interface Attempt {
   readonly runId: string;
@@ -160,8 +157,6 @@ function sliceView(row: SliceRow, run: RunRow | undefined, attempts: ReadonlyMap
     position: row.position,
     title: row.title,
     state: row.state,
-    holdKind: row.holdKind,
-    holdCode: row.holdCode,
     hold,
     nextRetryAt: row.nextRetryAt,
     workflowSlug: row.workflowSlug,
@@ -188,13 +183,9 @@ const COUNTED: Readonly<Record<SliceStatus['kind'], keyof StateCounts>> = {
 
 const noCounts = (): StateCounts => ({
   total: 0, planned: 0, queued: 0, active: 0, waitingOwner: 0, stopped: 0, held: 0, completed: 0, released: 0,
-  awaitingGate: 0, heldOwner: 0,
 });
 
-/**
- * Each milestone's counts, its groups each classified once by `sliceStatusOf`. The legacy `awaitingGate` and
- * `heldOwner` stay until the web reads the unified counts: a gate is an owner hold now, so `heldOwner` is `waitingOwner`.
- */
+/** Each milestone's counts, its groups each classified once by `sliceStatusOf`. */
 function milestoneViews(rows: readonly MilestoneRow[]): ScopeMilestone[] {
   const byId = new Map<string, { row: MilestoneRow; counts: StateCounts }>();
   for (const row of rows) {
@@ -205,10 +196,8 @@ function milestoneViews(rows: readonly MilestoneRow[]): ScopeMilestone[] {
     const key = COUNTED[sliceStatusOf({ state: row.state, hold, nextRetryAt: row.retrying ? 1 : null }).kind];
     entry.counts[key] += row.n;
     entry.counts.total += row.n;
-    if (row.state === 'awaiting_gate') entry.counts.awaitingGate += row.n;
   }
-  return [...byId.values()].map(({ row: { milestoneId, code, title, position }, counts }) => {
-    const stateCounts = { ...counts, heldOwner: counts.waitingOwner };
+  return [...byId.values()].map(({ row: { milestoneId, code, title, position }, counts: stateCounts }) => {
     // None started is `scoped`, every one released is `shipped`, anything between is `active`.
     const status = stateCounts.total > 0 && stateCounts.released === stateCounts.total ? 'shipped'
       : stateCounts.planned === stateCounts.total ? 'scoped' : 'active';

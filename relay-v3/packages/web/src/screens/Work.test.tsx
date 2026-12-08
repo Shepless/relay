@@ -28,7 +28,7 @@ const [M1, M2] = [id(101), id(102)] as [MilestoneId, MilestoneId];
 const HOUR = 3_600_000;
 
 const slice = (sliceId: SliceId, title: string, over: Partial<Slice> = {}): Slice => ({
-  sliceId, title, state: 'planned', holdKind: null, holdCode: null, currentStep: null, workflowSlug: 'feature', deps: [], ...over,
+  sliceId, title, state: 'planned', hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', deps: [], ...over,
 });
 const hold = (code: HoldCode) => ({ hold: { code, reason: code, since: 1 } });
 const PLAN: Plan = {
@@ -42,9 +42,9 @@ const PLAN: Plan = {
         slice(RUNNING, 'Engine', { state: 'active', currentStep: 'build', checks: { met: 2, total: 4 }, tasks: { done: 3, total: 3 } }),
         slice(QUEUED, 'Tests', { state: 'queued', workflowSlug: 'bugfix' }),
         slice(GATE, 'Gate card', { state: 'awaiting_gate' }),
-        slice(DECIDE, 'Pick a path', { state: 'active', currentStep: 'plan', holdKind: 'owner', holdCode: 'needs_decision', ...hold('needs_decision') }),
-        slice(STOPPED, 'Halted', { state: 'active', currentStep: 'review', holdKind: 'stopped', ...hold('stopped') }),
-        slice(QUOTA, 'Out of quota', { state: 'active', holdKind: 'usage', ...hold('quota') }),
+        slice(DECIDE, 'Pick a path', { state: 'active', currentStep: 'plan', ...hold('needs_decision') }),
+        slice(STOPPED, 'Halted', { state: 'active', currentStep: 'review', ...hold('stopped') }),
+        slice(QUOTA, 'Out of quota', { state: 'active', ...hold('quota') }),
         slice(RETRY, 'Flaky', { state: 'active', currentStep: 'test', nextRetryAt: Date.now() + HOUR }),
       ],
     },
@@ -101,7 +101,7 @@ const card = (sliceId: SliceId) => document.querySelector<HTMLElement>(`[data-sl
 const footOf = (sliceId: SliceId) => card(sliceId).querySelector(':scope > span:last-child')?.textContent ?? '';
 const titlesIn = (label: string) => Array.from(lane(label)?.querySelectorAll('[data-slice] > span:first-child') ?? []).map((each) => each.textContent);
 const dialog = () => document.querySelector('[role="dialog"]');
-const DETAIL = { holdKind: null, holdReason: null, workflowSlug: 'feature', currentStep: null, steps: [], checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false };
+const DETAIL = { hold: null, holdDetail: null, nextRetryAt: null, workflowSlug: 'feature', currentStep: null, steps: [], checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false };
 
 test('Roadmap is the first and default tab, and main tests show as a quiet dot, a failing popover that runs them again, or nothing; never as "Baseline"', async () => {
   const screen = await render();
