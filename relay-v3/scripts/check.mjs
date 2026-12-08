@@ -1,15 +1,26 @@
 #!/usr/bin/env node
-// `npm run check`: runs the independent v3 gates at once, and `test` as soon as `build` is done
-// (tests run the built programs). Each gate's output is printed whole when it ends; exits 1 if any gate fails.
+// `npm run check`: runs every v3 gate within a bounded CPU budget (see check-budget.mjs), and `test` once `build`
+// is done (tests run the built programs). Each gate takes one slot of the budget; `test` takes as many slots as it
+// has Vitest workers, so it never runs at full width on top of the compilers and linters. Each gate's output is
+// printed whole when it ends; exits 1 if any gate fails.
 import { spawn } from 'node:child_process';
+import { checkBudget, slotPool } from './check-budget.mjs';
 
-const INDEPENDENT = ['typecheck', 'lint', 'knip', 'check:m0', 'check:fitness'];
+// `build` first: `test` waits on it, so it should not queue behind the others.
+const INDEPENDENT = ['typecheck', 'lint', 'knip', 'check:fitness', 'check:m0'];
+const { budget, workers } = checkBudget();
+const pool = slotPool(budget);
+// Every child sees the same budget, so a nested tool that reads it stays inside it too.
+const env = { ...process.env, RELAY_CPU_BUDGET: String(budget), VITEST_MAX_WORKERS: String(workers) };
 
 /** Runs one npm script with its output captured, and prints it as one block when it ends. */
-function gate(script) {
+function gate(script, args = []) {
   const started = performance.now();
   return new Promise((resolve) => {
-    const child = spawn('npm', ['run', '--silent', script], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn('npm', ['run', '--silent', script, ...(args.length ? ['--', ...args] : [])], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env,
+    });
     let output = '';
     child.stdout.on('data', (chunk) => (output += chunk));
     child.stderr.on('data', (chunk) => (output += chunk));
@@ -23,10 +34,13 @@ function gate(script) {
   });
 }
 
+console.log(`v3 check: CPU budget ${budget}, Vitest workers ${workers} (RELAY_CPU_BUDGET / VITEST_MAX_WORKERS to change)`);
 const started = performance.now();
+const vitestArgs = [`--maxWorkers=${workers}`, '--minWorkers=1'];
 const results = await Promise.all([
-  ...INDEPENDENT.map(gate),
-  gate('build').then((built) => (built ? gate('test') : (console.log('\n── test: skipped, build failed ──'), false))),
+  pool.run(1, () => gate('build')).then((built) =>
+    built ? pool.run(workers, () => gate('test', vitestArgs)) : (console.log('\n── test: skipped, build failed ──'), false)),
+  ...INDEPENDENT.map((script) => pool.run(1, () => gate(script))),
 ]);
 const seconds = ((performance.now() - started) / 1000).toFixed(1);
 const ok = results.every(Boolean);
