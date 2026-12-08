@@ -91,7 +91,6 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   ask_user: change(ANY),
   chat_history: look(ANY, ['chat.transcript', 'chat.search']),
   propose_note: change(ANY),
-  propose_knowledge: change(ANY),
   knowledge_get: look(ANY, ['knowledge.read']),
   // Coordination: runs, tasks, workers and mail
   run_create: change(LEAD),
@@ -149,13 +148,9 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   git_tidy: destroy(LEAD, ['git.commit', 'git.remove']),
   relay_health: change(ANY, ['health.get', 'health.act', 'health.logs', 'global.server.status']),
   efficiency_report: look(ANY, ['efficiency.runMeasures', 'efficiency.stepRankings']),
-  efficiency_suggestions: look(ANY),
   // Knowledge topics
   knowledge_status: change(ANY, ['knowledge.list', 'knowledge.proposals', 'knowledge.upkeep']),
   topic_save: change(LEAD, ['knowledge.save']),
-  topic_write: destroy(LEAD, ['knowledge.save']),
-  topic_merge: destroy(LEAD),
-  topic_split: change(LEAD),
   topic_remove: card(LEAD, ['knowledge.remove'], true),
   // Agents and chats
   agent_read: look(LEAD, ['global.agents.list', 'global.agents.read']),

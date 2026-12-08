@@ -1,11 +1,11 @@
 // Lead's tools over the project's knowledge topics, git and Relay's own health: how each topic stands (and the refresh
-// it would take), topics added, written, merged and split as v3 `pack.md` folders `loadPacks` reads, what git holds
-// and tidying it (only copies Relay made, only stashes by name, a first commit only where there is none), what the
-// steps cost and suggestions for spending less from the efficiency rollups, and what Relay noticed going wrong.
+// it would take), topics added and written as v3 `pack.md` folders `loadPacks` reads, what git holds and tidying it
+// (only copies Relay made, only stashes by name, a first commit only where there is none), what the steps cost with
+// suggestions for spending less from the efficiency rollups, and what Relay noticed going wrong.
 import { RPC_CATALOG, type RpcInput } from '@relay-v3/contract';
 import { EfficiencyStore, type SqlConnection } from '@relay-v3/storage';
 import { existsSync, readFileSync } from 'node:fs';
-import { appendFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { adviseEfficiency } from '../efficiency/advisor';
 import { stepTimes } from '../efficiency/rollups';
@@ -108,8 +108,6 @@ function markdownFile(file: string): void {
   if (!file.endsWith('.md')) throw new Error(`file "${file}" must be a Markdown (.md) file`);
 }
 
-const union = (a: readonly string[], b: readonly string[]): string[] => [...new Set([...a, ...b])];
-
 export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
   const { conn, knowledge } = places;
   const now = places.now ?? Date.now;
@@ -193,44 +191,6 @@ export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
     return { ...saved, ...await writeTopicFile(saved?.topic ?? text(args, 'topic'), file, text(args, 'text')) };
   };
 
-  /** Moves `files` of topic `from` into topic `into`, each added to a file of the same name there when one exists. */
-  const moveFiles = async (from: string, into: string, files: readonly string[]): Promise<void> => {
-    for (const file of files) {
-      const target = join(dir(into), file);
-      if (existsSync(target)) await appendFile(target, `\n\n${await readFile(join(dir(from), file), 'utf8')}`);
-      else await rename(join(dir(from), file), target);
-    }
-  };
-
-  const topicMerge: ToolHandler = async (args) => {
-    const from = topic(text(args, 'from'));
-    const into = topic(text(args, 'into'));
-    if (from.name === into.name) throw new Error('a topic cannot be merged into itself');
-    const files = (await readdir(dir(from.name))).filter((file) => file.endsWith('.md') && file !== PACK_FILE);
-    await moveFiles(from.name, into.name, files);
-    const body = packBody(from.name).trim();
-    if (body !== '') {
-      await writeFile(join(dir(from.name), `${from.name}.md`), `${body}\n`);
-      await moveFiles(from.name, into.name, [`${from.name}.md`]);
-    }
-    const head: Head = { ...headOf(into), paths: union(into.paths, from.paths), roles: union(into.roles, from.roles), everyone: into.everyone || from.everyone };
-    await writeHead(into.name, head, packBody(into.name));
-    await rm(dir(from.name), { recursive: true, force: true });
-    return { topic: into.name, merged: from.name };
-  };
-
-  const topicSplit: ToolHandler = async (args) => {
-    const from = topic(text(args, 'from'));
-    const name = nameOf(text(args, 'title'));
-    if (existsSync(dir(name))) throw new Error(`There is already a topic "${name}"`);
-    const files = [...new Set((Array.isArray(args.files) ? (args.files as string[]) : []).map((file) => plain(file, 'file')))];
-    const missing = files.filter((file) => file === PACK_FILE || !file.endsWith('.md') || !existsSync(join(dir(from.name), file)));
-    if (files.length === 0 || missing.length > 0) throw new Error(`topic "${from.name}" has no files to split out named ${missing.join(', ') || '(none)'}`);
-    await writeHead(name, { title: text(args, 'title'), paths: [], roles: [], everyone: false, verified: null }, `\n${text(args, 'description').trim()}\n`);
-    await moveFiles(from.name, name, files);
-    return { topic: name, from: from.name, files };
-  };
-
   const gitStatus: ToolHandler = async (args) => {
     const sliceId = optionalId(args, 'sliceId', 'slice');
     if (sliceId !== undefined) {
@@ -305,9 +265,6 @@ export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
   return {
     knowledge_status: knowledgeStatus,
     topic_save: topicSave,
-    topic_write: (args) => writeTopicFile(text(args, 'topic'), text(args, 'file'), text(args, 'text')),
-    topic_merge: topicMerge,
-    topic_split: topicSplit,
     git_status: gitStatus,
     git_tidy: (args) => {
       const act = tidy[text(args, 'do')];
@@ -317,10 +274,6 @@ export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
     efficiency_report: (args) => {
       const { includeSuggestions, ...filter } = args;
       return efficiency(RPC_CATALOG['efficiency.stepRankings'].input.parse(filter) as RpcInput<'efficiency.stepRankings'>, includeSuggestions !== false);
-    },
-    efficiency_suggestions: async (args) => {
-      const { since, until, suggestions } = await efficiency(args as RpcInput<'efficiency.stepRankings'>, true);
-      return { since, until, suggestions };
     },
     relay_health: relayHealth,
   };

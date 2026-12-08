@@ -188,6 +188,12 @@ const REFUSED_CALLS = [
 /** The tools that take no arguments; none does now, and one that did would publish an explicit empty, strict object. */
 const NO_ARGUMENTS: string[] = [];
 
+/** The tools retired in M6/16e and M6/16f: merged into another tool or unused. */
+const RETIRED_TOOLS = [
+  'consult', 'gate_create', 'gate_resolve', 'check_start', 'status',
+  'topic_merge', 'topic_split', 'topic_write', 'propose_knowledge', 'efficiency_suggestions',
+];
+
 /** Every tool the registry gives a Lead: the set a Lead session's relay-mcp must list, no more and no fewer. */
 const LEAD_SET = Object.entries(TOOL_REGISTRY).filter(([, tool]) => tool.audiences.includes('lead')).map(([name]) => name).sort();
 
@@ -241,6 +247,8 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
   const chat = tools.list(tools.grant({ role: 'chat', readOnly: false, sessionId: 'c', dispatchId: null }))?.map((tool) => tool.name);
   expect(chat?.filter((name) => TOOL_REGISTRY[name]?.audiences.includes('chat') !== true)).toEqual([]);
   expect(chat).toEqual(expect.not.arrayContaining(['run_create', 'command_run', 'agent_save']));
+  // The tools M6/16e and M6/16f retired are in no session's list (TOOL_SCHEMAS is keyed by the registry's names).
+  for (const list of [names, chat, worker(false)]) expect(list?.filter((name) => RETIRED_TOOLS.includes(name))).toEqual([]);
 });
 
 test('every Lead session, new or loaded, is given relay-mcp with its own token and logs its Relay tools without it; only the fresh thread is told Lead\'s role', async () => {

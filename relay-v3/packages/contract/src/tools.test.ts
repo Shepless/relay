@@ -5,13 +5,13 @@ import { authorizeTool, engineToServer, LEAD_PARITY_EXCEPTIONS, RPC_CATALOG, ser
 
 const MATRIX = join(import.meta.dirname, '..', '..', '..', 'parity-matrix.json');
 const NEW_V3_TOOLS = [
-  'efficiency_suggestions', 'preview_status', 'preview_logs', 'preview_snapshot', 'preview_exec',
+  'preview_status', 'preview_logs', 'preview_snapshot', 'preview_exec',
   'workflow_save', 'workflow_remove', 'subscription_change', 'subscription_probe',
 ];
 
 /** The tools that only look: every other tool sends, saves, starts, stops or removes something. */
 const LOOK_ONLY = [
-  'agent_read', 'ai_tools', 'chat_history', 'efficiency_report', 'efficiency_suggestions', 'git_status', 'inbox', 'knowledge_get',
+  'agent_read', 'ai_tools', 'chat_history', 'efficiency_report', 'git_status', 'inbox', 'knowledge_get',
   'preview_logs', 'preview_snapshot', 'preview_status', 'roadmap_item', 'roadmap_status', 'worker_read',
 ];
 
@@ -63,7 +63,7 @@ test('removing a milestone, slice, topic, agent or project, and the other owner 
 test('the registry declares exactly the active parity-matrix tools plus the new v3 tools, and imports only the contract\'s own modules', () => {
   const { entries } = JSON.parse(readFileSync(MATRIX, 'utf8')) as { entries: { status: string; v3?: { surface: string; target: string } }[] };
   const active = entries.filter((entry) => entry.status === 'active' && entry.v3?.surface === 'tool').map((entry) => entry.v3!.target);
-  expect(active).toHaveLength(67);
+  expect(active).toHaveLength(63);
   expect(Object.keys(TOOL_REGISTRY).sort()).toEqual([...active, ...NEW_V3_TOOLS].sort());
   expect(tools.filter(([, tool]) => tool.audiences.length === 0).map(([name]) => name)).toEqual([]);
 
@@ -76,7 +76,7 @@ test('the registry declares exactly the active parity-matrix tools plus the new 
 
 test('every tool names its fields, and a tool whose fields are all optional takes none and refuses any it does not name', () => {
   expect(tools.filter(([, tool]) => Object.keys(tool.inputSchema.properties).length === 0).map(([name]) => name)).toEqual([]);
-  for (const name of ['ai_tools', 'efficiency_suggestions', 'inbox', 'preview_status', 'roadmap_status']) expect(validateToolArgs(name, {}), name).toBeNull();
+  for (const name of ['ai_tools', 'inbox', 'preview_status', 'roadmap_status']) expect(validateToolArgs(name, {}), name).toBeNull();
   expect(validateToolArgs('ai_tools', { do: 'list' })).toBe('do: unknown field');
   expect(validateToolArgs('ai_tools', { include: ['presets', 'registry'] })).toBeNull();
   expect(validateToolArgs('ai_tools', { include: ['agents'] })).toBe('include[0]: expected one of subscriptions, workflows, presets, registry, got "agents"');

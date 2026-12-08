@@ -190,7 +190,6 @@ function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
       return searchChat(conn, input('chat.search', { sessionId: caller.sessionId, query, ...(limit === undefined ? {} : { limit }) }));
     },
     knowledge_get: (args) => { const { pack, file } = input('knowledge.read', args); return readPack(pack, file); },
-    propose_knowledge: proposeFile,
     /** Proposes a whole pack file (`file`, `summary`, `content`), or the pack's notes with `note` added as their last line. */
     propose_note: async (args, caller) => {
       if (args.note === undefined) return proposeFile(args, caller);

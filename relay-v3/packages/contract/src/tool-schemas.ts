@@ -125,7 +125,6 @@ export const TOOL_SCHEMAS = {
     note: str('The note, added as the last line of the pack\'s notes.'), file: str('The pack file proposed, e.g. "pack.md".'),
     summary: str('What the proposed file is, in one line.'), content: str('The proposed file\'s whole text.'),
   }),
-  propose_knowledge: tool('Propose a knowledge pack file.', { pack: str(), file: str(), summary: str(), content: str() }),
   knowledge_get: tool('Read a knowledge pack, or one file of it.', { pack: str() }, { file: str() }),
   // Coordination: runs, tasks, workers and mail
   run_create: tool('Start a run you will coordinate by giving tasks to other agents.', { objective: str() }, { specPath: str() }),
@@ -227,9 +226,6 @@ export const TOOL_SCHEMAS = {
     workflowSlug: str(), workflowKind: choice(WORKFLOW_KINDS), stepName: str(), sliceKind: choice(SLICE_KINDS),
     since: int('Epoch milliseconds.'), until: int('Epoch milliseconds.'), includeSuggestions: bool('Add suggestions for spending less (default true).'),
   }),
-  efficiency_suggestions: tool('Suggestions for spending less on the slices; the last 30 days by default.', {}, {
-    since: int('Epoch milliseconds.'), until: int('Epoch milliseconds.'), workflowSlug: str('Only this workflow.'),
-  }),
   // Knowledge topics
   knowledge_status: tool('The knowledge topics and how each stands.', {}, { refresh: str(), deep: bool(), check: bool() }),
   topic_save: tool('Add a knowledge topic, or change one; with "file" and "text", write one Markdown file of an existing topic.', {}, {
@@ -237,9 +233,6 @@ export const TOOL_SCHEMAS = {
     minEffort: choice(['none', 'low', 'medium', 'high']), reviewers: texts,
     file: str('A Markdown (.md) file of the topic to write; pack.md must keep a head that reads.'), text: str('The file\'s whole text.'),
   }),
-  topic_write: tool('Write one file of a knowledge topic.', { topic: str(), file: str(), text: str() }),
-  topic_merge: tool('Merge one knowledge topic into another.', { from: str(), into: str() }),
-  topic_split: tool('Split files out of a knowledge topic into a new one.', { from: str(), files: texts, title: str(), description: str() }),
   topic_remove: tool('Ask the owner to remove knowledge topics.', { topics: texts }),
   // Agents and chats
   agent_read: tool('Every agent (name, role, whether it only looks), or one agent in full.', {}, { name: str('The agent to read in full.') }),
