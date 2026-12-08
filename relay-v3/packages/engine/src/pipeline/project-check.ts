@@ -2,34 +2,24 @@
 // on the repository as the baseline of the commit it checked (what the `baseline` view shows). One run of the
 // repository at a time: a caller that asks while one is running waits for that run's answer.
 import type { SqlConnection } from '@relay-v3/storage';
-import { spawn } from 'node:child_process';
 import { revParse } from '../git/git';
+import { runCommand, type CommandClassification, type TestCounts } from './run-command';
 
-/** How much of a check's output is kept to say why it failed. */
-const OUTPUT_TAIL = 4_000;
-
-/** How one run of the project check ended: its exit, its output's tail, and how long it took. */
+/** How one run of the project check ended: its exit, how it is classified, its output and how long it took. */
 export interface CheckResult {
   readonly passed: boolean;
   readonly output: string;
   readonly durationMs: number;
+  readonly exitCode?: number | null;
+  readonly signal?: NodeJS.Signals | null;
+  readonly classification?: CommandClassification;
+  readonly counts?: TestCounts | null;
 }
 
-/** Runs `command` through the shell in `cwd`; `signal` kills it. Resolves however it exits. */
-export function runCheck(command: string, cwd: string, signal?: AbortSignal): Promise<CheckResult> {
-  const started = Date.now();
-  return new Promise((resolve) => {
-    let output = '';
-    const keep = (chunk: Buffer): void => {
-      output = (output + chunk.toString('utf8')).slice(-OUTPUT_TAIL);
-    };
-    const child = spawn('sh', ['-c', command], { cwd, signal, stdio: ['ignore', 'pipe', 'pipe'] });
-    child.stdout.on('data', keep);
-    child.stderr.on('data', keep);
-    const end = (passed: boolean, why = ''): void => resolve({ passed, output: `${output}${why}`.slice(-OUTPUT_TAIL), durationMs: Date.now() - started });
-    child.once('error', (error) => end(false, `\n${error.message}`));
-    child.once('close', (code) => end(code === 0));
-  });
+/** Runs `command` through the shared runner in `cwd`; `signal` kills its whole process group. Resolves however it exits. */
+export async function runCheck(command: string, cwd: string, signal?: AbortSignal): Promise<CheckResult> {
+  const { passed, output, durationMs, exitCode, signal: killedBy, classification, counts } = await runCommand({ command, cwd, signal, checkDeps: true });
+  return { passed, output, durationMs, exitCode, signal: killedBy, classification, counts };
 }
 
 const CHECK_COMMAND = 'SELECT check_command AS command FROM project_settings WHERE id = 1';
