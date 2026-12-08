@@ -4,7 +4,7 @@ import { openGlobalStore } from '@relay-v3/storage';
 import { fork, type ChildProcess } from 'node:child_process';
 import { mkdirSync, statfsSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { freemem, homedir } from 'node:os';
+import { cpus, freemem, homedir, loadavg, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloudflareAccessProvider } from './auth/cloudflare';
@@ -61,9 +61,16 @@ const teamDomain = process.env['RELAY_CF_TEAM_DOMAIN'];
 const audience = process.env['RELAY_CF_AUDIENCE'];
 const auth = teamDomain && audience ? cloudflareAccessProvider({ teamDomain, audience }) : localProvider();
 
-const freeDiskBytes = (): number => {
+const diskSpace = () => {
   const disk = statfsSync(home);
-  return disk.bavail * disk.bsize;
+  return { freeBytes: disk.bavail * disk.bsize, totalBytes: disk.blocks * disk.bsize };
+};
+const freeDiskBytes = (): number => diskSpace().freeBytes;
+/** Every core's busy and idle time since boot, summed: the server takes the percent from the change between two asks. */
+const cpuTimes = () => {
+  const cores = cpus();
+  const sum = (pick: (times: (typeof cores)[number]['times']) => number) => cores.reduce((total, core) => total + pick(core.times), 0);
+  return { idleMs: sum((t) => t.idle), totalMs: sum((t) => t.user + t.nice + t.sys + t.idle + t.irq), cores: cores.length, load1m: loadavg()[0] ?? 0 };
 };
 const updaterUrl = process.env['RELAY_UPDATER_URL'] ?? 'http://127.0.0.1:4179';
 const updaterToken = process.env['RELAY_UPDATER_TOKEN'] ?? '';
@@ -144,7 +151,9 @@ const handlers = {
     home,
     version: process.env['RELAY_VERSION'] || VERSION,
     uptimeMs: () => Math.floor(process.uptime() * 1000),
-    diskFreeBytes: freeDiskBytes,
+    cpu: cpuTimes,
+    memory: () => ({ totalBytes: totalmem(), freeBytes: freemem(), rssBytes: process.memoryUsage.rss() }),
+    disk: diskSpace,
     // without the sidecar, the server stops once this answer is sent, and whatever runs it starts it again
     restart: async () => (updaterToken === '' ? void setImmediate(() => void stop()) : updater.restart()),
   }),

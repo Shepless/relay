@@ -2,7 +2,7 @@
 import { DEFAULT_VERSION, EMPTY_CAPABILITIES } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, expect, onTestFinished, test, vi } from 'vitest';
 import { ThemePreference } from '../components/theme-preference';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
@@ -217,7 +217,7 @@ test('the Server tab shows status, takes a backup at once, and asks before an up
   const screen = renderSettings();
   click('Server');
   await screen.answer('global.server.status', { version: '3.0.1', uptimeMs: 90_000_000, updateAvailable: '3.1.0', diskFreeBytes: 42_000_000_000 });
-  expect(Array.from(document.querySelectorAll('dd')).map((cell) => cell.textContent)).toEqual(['3.0.1', '1d 1h', '42.0 GB']);
+  expect(Array.from(document.querySelectorAll('dd')).map((cell) => cell.textContent)).toEqual(['3.0.1', '1d 1h', '—']);
   expect(region('Server')?.textContent).toContain('Update available · 3.1.0');
 
   click('Take backup');
@@ -244,4 +244,36 @@ test('the Server tab shows status, takes a backup at once, and asks before an up
   expect(screen.calls('global.server.act')).toEqual([{ action: 'backup' }, { action: 'update' }, { action: 'dockerPrune' }, { action: 'restart' }]);
   await screen.fail('global.server.act', 'updater offline');
   expect(region('Server')?.querySelector('[role="alert"]')?.textContent).toBe('Restart failed: updater offline');
+});
+
+test('the Server tab shows live CPU, memory and disk with bars, toned by load, and asks again every 5 s only while open', async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  const screen = renderSettings();
+  click('Server');
+  await screen.answer('global.server.status', {
+    version: '3.0.1', uptimeMs: 60_000, updateAvailable: null, diskFreeBytes: 20e9,
+    cpu: { percent: 23.4, load1m: 1.5, cores: 4 }, memory: { usedBytes: 12e9, totalBytes: 16e9, rssBytes: 2e8 },
+    disk: { freeBytes: 20e9, totalBytes: 200e9, usedBytes: 180e9 }, engines: { active: 1, total: 3 },
+  });
+  expect(Array.from(document.querySelectorAll('dd')).map((cell) => cell.textContent)).toEqual(['3.0.1', '1m', '1 of 3']);
+  const meter = (label: string) => document.querySelector(`[role="group"][aria-label="${label}"]`);
+  const bar = (label: string) => meter(label)?.querySelector('[role="progressbar"]');
+  expect(meter('CPU usage')?.textContent).toBe('CPU usage23%4 cores · load 1.50');
+  expect(meter('Memory usage')?.textContent).toBe('Memory usage12.0 / 16.0 GBRelay 200 MB');
+  expect(meter('Free disk')?.textContent).toBe('Free disk20.0 GB180.0 of 200.0 GB used');
+  expect(['CPU usage', 'Memory usage', 'Free disk'].map((label) => [bar(label)?.getAttribute('aria-valuenow'), bar(label)?.firstElementChild?.className])).toEqual([
+    ['23', expect.stringContaining('bg-primary')],
+    ['75', expect.stringContaining('bg-warning')],
+    ['90', expect.stringContaining('bg-destructive')],
+  ]);
+
+  await act(async () => vi.advanceTimersByTime(5_000));
+  expect(screen.calls('global.server.status')).toHaveLength(2);
+  await screen.answer('global.server.status', { version: '3.0.1', uptimeMs: 65_000, updateAvailable: null, diskFreeBytes: 20e9, cpu: { percent: 80, load1m: 3, cores: 4 } });
+  expect(meter('CPU usage')?.textContent).toContain('80%');
+
+  click('General');
+  await act(async () => vi.advanceTimersByTime(10_000));
+  expect(screen.calls('global.server.status')).toHaveLength(2);
 });

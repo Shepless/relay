@@ -55,6 +55,11 @@ export class Projects {
     return (this.conn.prepare(`SELECT ${COLUMNS} FROM projects ORDER BY position, id`).all() as unknown as ProjectRow[]).map(toProject);
   }
 
+  /** How many projects this host manages, counted by SQLite. */
+  count(): number {
+    return (this.conn.prepare('SELECT COUNT(*) AS n FROM projects').get() as { n: number }).n;
+  }
+
   /** Stores the summary an engine sent; true when the project exists. */
   setSummary(id: string, summary: ProjectSummary): boolean {
     return writeOne(

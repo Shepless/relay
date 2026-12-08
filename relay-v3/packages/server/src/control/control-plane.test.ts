@@ -284,9 +284,11 @@ function host() {
   const supervisor = new EngineSupervisor({ store, leases, spawn, route: () => undefined, catalog: () => [] });
   const updater = { status: vi.fn(async () => null), backup: vi.fn(async () => undefined), dockerPrune: vi.fn(async () => undefined), apply: vi.fn(async () => undefined) };
   const restart = vi.fn(async () => undefined);
+  const cpu = { idleMs: 300, totalMs: 400, cores: 4, load1m: 1.5 };
   const rpc = serverHandlers({
     store, engines: supervisor, updater, backups: new ProjectBackups({ home, now: () => Date.UTC(2026, 11, 7) }), home,
-    version: '3.0.0', uptimeMs: () => 42, diskFreeBytes: () => 7, restart,
+    version: '3.0.0', uptimeMs: () => 42, restart, cpu: () => cpu,
+    memory: () => ({ totalBytes: 16e9, freeBytes: 4e9, rssBytes: 2e8 }), disk: () => ({ freeBytes: 7, totalBytes: 10 }),
   });
   const dataDir = join(home, 'projects', 'p-a');
   mkdirSync(dataDir, { recursive: true });
@@ -301,7 +303,7 @@ function host() {
       live.close();
     }
   };
-  return { store, home, dataDir, hooks, spawned, supervisor, updater, restart, rpc, notes };
+  return { store, home, dataDir, hooks, spawned, supervisor, updater, restart, rpc, notes, cpu };
 }
 
 test('restartEngine drains the running engine and resolves once a fresh one is active; the projects view carries each path', async () => {
@@ -364,7 +366,19 @@ test('backups are listed, taken and restored with the engine kept stopped during
 
 test('server status answers without the sidecar, and each maintenance action reaches its own operation', async () => {
   const h = host();
-  expect(await h.rpc['global.server.status']({})).toEqual({ version: '3.0.0', uptimeMs: 42, diskFreeBytes: 7, updateAvailable: null });
+  expect(await h.rpc['global.server.status']({})).toEqual({
+    version: '3.0.0', uptimeMs: 42, diskFreeBytes: 7, updateAvailable: null,
+    cpu: { percent: 25, load1m: 1.5, cores: 4 },
+    memory: { usedBytes: 12e9, totalBytes: 16e9, rssBytes: 2e8 },
+    disk: { freeBytes: 7, totalBytes: 10, usedBytes: 3 },
+    engines: { active: 0, total: h.store.projects.list().length },
+  });
+  // the next ask measures only what the cores did since the last one: 90 of 100 ms busy
+  Object.assign(h.cpu, { idleMs: 310, totalMs: 500 });
+  await h.supervisor.hold('p-a');
+  expect(await h.rpc['global.server.status']({})).toMatchObject({ cpu: { percent: 90 }, engines: { active: 1 } });
+  // asked again within the same OS tick, the cores have not moved: the last reading stands rather than dropping to 0
+  expect(await h.rpc['global.server.status']({})).toMatchObject({ cpu: { percent: 90 } });
   h.updater.status.mockResolvedValueOnce({ image: 'relay:latest', latestDigest: 'sha256:0123456789abcdef0123', updateAvailable: true, busy: false } as never);
   expect((await h.rpc['global.server.status']({})).updateAvailable).toBe('sha256:0123456789ab');
 

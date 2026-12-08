@@ -117,9 +117,19 @@ export const GLOBAL_PROCEDURES = {
     ),
     object({ backups: array(object({ id: name, at: timestamp, bytes: count })) }),
   ),
+  /** The server's version, uptime and update, and the host's live load: CPU since the last ask, memory, disk and engines. */
   'global.server.status': procedure(
     none,
-    object({ version: name, uptimeMs: count, updateAvailable: nullable(name), diskFreeBytes: count }),
+    object({
+      version: name,
+      uptimeMs: count,
+      updateAvailable: nullable(name),
+      diskFreeBytes: count,
+      cpu: optional(object({ percent: number({ min: 0, max: 100 }), load1m: number({ min: 0 }), cores: count })),
+      memory: optional(object({ usedBytes: count, totalBytes: count, rssBytes: count })),
+      disk: optional(object({ freeBytes: count, totalBytes: count, usedBytes: count })),
+      engines: optional(object({ active: count, total: count })),
+    }),
   ),
   'global.server.act': procedure(object({ action: oneOf(['backup', 'dockerPrune', 'restart', 'update']) }), done),
   'global.settings.get': procedure(none, object({ settings })),

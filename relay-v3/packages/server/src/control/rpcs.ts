@@ -43,6 +43,7 @@ type ServerName = 'global.server.status' | 'global.server.act' | 'global.project
 
 /** What `serverHandlers` needs of the engine supervisor. */
 interface EngineControl {
+  active(): readonly string[];
   restart(projectId: string): Promise<void>;
   whileStopped<T>(projectId: string, work: () => Promise<T>): Promise<T>;
 }
@@ -56,7 +57,10 @@ interface ServerPlane {
   readonly home: string;
   readonly version: string;
   readonly uptimeMs: () => number;
-  readonly diskFreeBytes: () => number;
+  /** CPU time every core has spent, and of it idle, since boot (ms), with the core count and 1-minute load average. */
+  readonly cpu: () => { readonly idleMs: number; readonly totalMs: number; readonly cores: number; readonly load1m: number };
+  readonly memory: () => { readonly totalBytes: number; readonly freeBytes: number; readonly rssBytes: number };
+  readonly disk: () => { readonly freeBytes: number; readonly totalBytes: number };
   /** Restarts this server: through the sidecar when there is one, else by stopping (its supervisor starts it again). */
   readonly restart: () => Promise<void>;
 }
@@ -124,9 +128,25 @@ function projectHandlers({ store }: ControlPlane) {
   };
 }
 
+/**
+ * Busy CPU percent between one reading of the cores' summed times and the next (the first, since boot): what the host
+ * did while the owner watched, not a lifetime average.
+ */
+function cpuSampler(): (idleMs: number, totalMs: number) => number {
+  let last = { idleMs: 0, totalMs: 0, percent: 0 };
+  return (idleMs, totalMs) => {
+    const [idle, total] = [idleMs - last.idleMs, totalMs - last.totalMs];
+    // asked again within the same OS tick, the cores have not moved: the last reading still stands
+    if (total <= 0) return last.percent;
+    last = { idleMs, totalMs, percent: Math.round(Math.min(100, Math.max(0, (1 - idle / total) * 100)) * 10) / 10 };
+    return last.percent;
+  };
+}
+
 /** The host's own operations; nothing here reads more than the one project it names. */
 export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]: RpcHandler<N> } {
   const { store, engines, updater, backups, home } = plane;
+  const cpuPercent = cpuSampler();
   const projectOf = (projectId: string) => {
     const project = store.projects.get(projectId);
     if (!project) throw new CodedError('notFound', `No project ${projectId}`);
@@ -135,11 +155,16 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
   return {
     'global.server.status': async () => {
       const sidecar = await updater.status();
+      const [cpu, memory, disk] = [plane.cpu(), plane.memory(), plane.disk()];
       return {
         version: plane.version,
         uptimeMs: plane.uptimeMs(),
-        diskFreeBytes: plane.diskFreeBytes(),
+        diskFreeBytes: disk.freeBytes,
         updateAvailable: sidecar?.updateAvailable ? sidecar.latestDigest?.slice(0, 19) || sidecar.image || null : null,
+        cpu: { percent: cpuPercent(cpu.idleMs, cpu.totalMs), load1m: Math.max(0, cpu.load1m), cores: cpu.cores },
+        memory: { usedBytes: Math.max(0, memory.totalBytes - memory.freeBytes), totalBytes: memory.totalBytes, rssBytes: memory.rssBytes },
+        disk: { freeBytes: disk.freeBytes, totalBytes: disk.totalBytes, usedBytes: Math.max(0, disk.totalBytes - disk.freeBytes) },
+        engines: { active: engines.active().length, total: store.projects.count() },
       };
     },
     'global.server.act': async ({ action }: RpcInput<'global.server.act'>) => {

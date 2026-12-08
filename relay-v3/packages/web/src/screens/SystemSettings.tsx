@@ -15,6 +15,7 @@ import { Checkbox } from '../ui/checkbox';
 import { cn } from '../ui/cn';
 import { Input } from '../ui/input';
 import { Modal } from '../ui/modal';
+import { Progress } from '../ui/progress';
 import { Slider } from '../ui/slider';
 import { Switch } from '../ui/switch';
 
@@ -311,17 +312,33 @@ function uptime(ms: number): string {
   return days > 0 ? `${days}d ${hours}h` : hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
 }
 
-/** The server's version, uptime and free disk, its update, and upkeep through `relay-updater`; risky actions ask first. */
+const STATUS_REFRESH_MS = 5_000;
+const gb = (bytes: number): string => (bytes / 1e9).toFixed(1);
+/** A share of a whole as a percent; nothing of nothing is 0. */
+const share = (part: number, whole: number): number => (whole > 0 ? (part / whole) * 100 : 0);
+
+/** The server's version, uptime, engines and live load, its update, and upkeep through `relay-updater`; risky actions ask first. */
 function Server() {
   const socket = useTransport();
   const [status, setStatus] = useState<ServerStatus | 'loading' | 'unreachable'>('loading');
   const [confirming, setConfirming] = useState<keyof typeof CONFIRM | null>(null);
   const [busy, setBusy] = useState<ServerAction | null>(null);
   const [outcome, setOutcome] = useState<{ readonly ok: boolean; readonly text: string } | null>(null);
+  // asked again every few seconds while the tab is open: its readings are live
   useEffect(() => {
     let live = true;
-    socket.call('global.server.status', {}).then((answer) => live && setStatus(answer), () => live && setStatus('unreachable'));
-    return () => void (live = false);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // one ask in flight at a time, the next 5 s after it settles, so a slow answer never overtakes a newer one
+    const ask = (): void =>
+      void socket
+        .call('global.server.status', {})
+        .then((answer) => live && setStatus(answer), () => live && setStatus('unreachable'))
+        .finally(() => live && (timer = setTimeout(ask, STATUS_REFRESH_MS)));
+    ask();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
   }, [socket]);
   const act = (action: ServerAction) => {
     setConfirming(null);
@@ -340,6 +357,7 @@ function Server() {
   return (
     <Section title="Server" titled={false}>
       <StatusStrip status={status} />
+      {known !== null && <Load status={known} />}
       {known !== null && <UpdateRow version={known.updateAvailable} disabled={!idle} onApply={() => setConfirming('update')} />}
       <div className="flex flex-wrap gap-2 border-t px-3.5 py-3 sm:px-5">
         <Button size="sm" variant="outline" disabled={!idle} onClick={() => act('backup')}>{busy === 'backup' ? 'Taking backup…' : 'Take backup'}</Button>
@@ -356,10 +374,11 @@ function Server() {
   );
 }
 
-/** Version, uptime and free disk in three equal cells; a grey bar while asked, a dash when the server could not say. */
+/** Version, uptime and engines in three equal cells; a grey bar while asked, a dash when the server could not say. */
 function StatusStrip({ status }: { readonly status: ServerStatus | 'loading' | 'unreachable' }) {
   const known = typeof status === 'object' ? status : null;
-  const cells = [['Version', known?.version], ['Uptime', known && uptime(known.uptimeMs)], ['Free disk', known && `${(known.diskFreeBytes / 1e9).toFixed(1)} GB`]];
+  const engines = known?.engines && `${known.engines.active} of ${known.engines.total}`;
+  const cells = [['Version', known?.version], ['Uptime', known && uptime(known.uptimeMs)], ['Active engines', engines]];
   return (
     <dl className="grid grid-cols-3 border-t">
       {cells.map(([label, value]) => (
@@ -369,6 +388,42 @@ function StatusStrip({ status }: { readonly status: ServerStatus | 'loading' | '
         </div>
       ))}
     </dl>
+  );
+}
+
+/** CPU, memory and free disk, each as its value, a bar of how much is in use and a detail line; a server too old to say has none. */
+function Load({ status: { cpu, memory, disk, diskFreeBytes } }: { readonly status: ServerStatus }) {
+  const meters: readonly MeterProps[] = [
+    ...(cpu ? [{ label: 'CPU usage', value: `${Math.round(cpu.percent)}%`, used: cpu.percent, detail: `${cpu.cores} cores · load ${cpu.load1m.toFixed(2)}` }] : []),
+    ...(memory ? [{ label: 'Memory usage', value: `${gb(memory.usedBytes)} / ${gb(memory.totalBytes)} GB`, used: share(memory.usedBytes, memory.totalBytes), detail: `Relay ${Math.round(memory.rssBytes / 1e6)} MB` }] : []),
+    disk
+      ? { label: 'Free disk', value: `${gb(disk.freeBytes)} GB`, used: share(disk.usedBytes, disk.totalBytes), detail: `${gb(disk.usedBytes)} of ${gb(disk.totalBytes)} GB used` }
+      : { label: 'Free disk', value: `${gb(diskFreeBytes)} GB` },
+  ];
+  return (
+    <div className="grid divide-y border-t sm:auto-cols-fr sm:grid-flow-col sm:divide-x sm:divide-y-0">
+      {meters.map((meter) => <Meter key={meter.label} {...meter} />)}
+    </div>
+  );
+}
+
+interface MeterProps {
+  readonly label: string;
+  readonly value: string;
+  /** Percent in use: amber from 75, red from 90. */
+  readonly used?: number;
+  readonly detail?: string;
+}
+
+function Meter({ label, value, used, detail }: MeterProps) {
+  const tone = used === undefined || used < 75 ? 'default' : used < 90 ? 'warning' : 'destructive';
+  return (
+    <div role="group" aria-label={label} className="flex min-w-0 flex-col gap-1.5 px-3.5 py-3 sm:px-5">
+      <span className="text-xs text-muted-foreground">{label}</span>
+      <span className="truncate font-mono text-sm tabular-nums">{value}</span>
+      {used !== undefined && <Progress aria-label={`${label} bar`} value={used} tone={tone} />}
+      {detail !== undefined && <span className="truncate text-xs text-muted-foreground">{detail}</span>}
+    </div>
   );
 }
 
