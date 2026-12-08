@@ -8,15 +8,20 @@
  * checks `relay-v3/parity-matrix.json` against it. It exits 1, listing the ids, when an item is missing from the
  * matrix, is in the matrix twice, is in the matrix but no longer in v2, has a bad or missing field, is active with
  * no v3 target, or is retired outside the agreed groups, or when a window request or preload message is not
- * classified in v2's owner-actions file. It exits 0 otherwise. Plain Node, no dependencies;
- * it only reads.
+ * classified in v2's owner-actions file. It also re-reads v3's source, so every active entry is accounted for: a
+ * verified one must be there (its RPC procedure, agent tool or HTTP route in the contract catalogs and wired to a
+ * handler, not a "not served yet" stub, in the server or engine source; its screen or window
+ * in `v3.source` under packages/web/src, which holds `v3.anchor`), an unverified one must say why it is `deferred`, and
+ * a retired tool must not be a v3 tool. It exits 0 otherwise. Plain Node, no dependencies; it only reads.
  */
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MATRIX = join(ROOT, 'relay-v3', 'parity-matrix.json');
+const WEB = 'relay-v3/packages/web/src';
+const UI_SURFACES = ['screen', 'window'];
 
 const KINDS = ['screen', 'ownerAction', 'tool', 'httpRoute'];
 const SURFACES = ['rpc', 'http', 'tool', 'screen', 'window'];
@@ -122,14 +127,87 @@ function inventory() {
   return [...screens(), ...ownerActions(), ...tools(), ...httpRoutes()];
 }
 
+/** The non-test, non-fixture TypeScript under `dir`, recursively, as one text. */
+function runtimeText(dir) {
+  const walk = (folder) =>
+    readdirSync(join(ROOT, folder), { withFileTypes: true }).flatMap((item) => {
+      const path = `${folder}/${item.name}`;
+      if (item.isDirectory()) return walk(path);
+      return /\.ts$/.test(item.name) && !/\.test\.ts$|^fixture\.ts$/.test(item.name) ? [read(path)] : [];
+    });
+  return walk(dir).join('\n');
+}
+
+/** The `'ns.name':` handler keys in `text`, but for a stub: a handler whose own line says it is not served yet. */
+const wiredRpcKeys = (text) =>
+  new Set(text.split('\n').flatMap((line) => {
+    const key = /^\s+'([a-z]+\.[\w.]+)':/.exec(line)?.[1];
+    return key && !/not served yet/.test(line) ? [key] : [];
+  }));
+
+/**
+ * What v3 serves: each RPC procedure (`'ns.name': procedure(` in the contract), agent tool (a key of `ACCESS` in
+ * tools.ts) and HTTP route (a key of `HTTP_ROUTES`) that the running server or engine also wires a handler for (a
+ * stub that answers "not served yet" is not one), so a contract-only declaration is never taken as served; and a
+ * reader for a web source file, null when there is none. `server` and `engine` are their runtime source, read by default.
+ */
+export function v3Inventory({
+  server = runtimeText('relay-v3/packages/server/src'),
+  engine = runtimeText('relay-v3/packages/engine/src'),
+} = {}) {
+  const contract = 'relay-v3/packages/contract/src';
+  const keys = (file, pattern) => new Set([...read(file).matchAll(pattern)].map((match) => match[1]));
+  const declared = sourceFiles(`${contract}/rpc`, /\.ts$/).flatMap((file) => [...keys(file, /^ {2}'([a-z]+\.[\w.]+)': procedure\(/gm)]);
+  const wired = wiredRpcKeys(`${server}\n${engine}`);
+  const rpc = new Set(declared.filter((name) => wired.has(name)));
+  const toolKeys = new Set([...engine.matchAll(/(?:^\s+|[{,] )([a-z][a-z_]*)(?:: |\()/gm)].map((match) => match[1]));
+  const declaredTools = keys(`${contract}/tools.ts`, /^ {2}([a-z_]+): (?:look|change|card|destroy)\(/gm);
+  const declaredRoutes = keys(`${contract}/rpc/http.ts`, /^ {2}'([^']+)': (?:json|raw)\(/gm);
+  const files = new Map();
+  const webFile = (source) => {
+    if (!files.has(source)) {
+      const path = join(ROOT, WEB, source);
+      files.set(source, !source.includes('..') && existsSync(path) ? readFileSync(path, 'utf8') : null);
+    }
+    return files.get(source);
+  };
+  return {
+    rpc,
+    tool: new Set([...declaredTools].filter((name) => toolKeys.has(name))),
+    declaredTool: declaredTools,
+    http: new Set([...declaredRoutes].filter((path) => server.includes(`'${path}'`))),
+    webFile,
+  };
+}
+
+/** Why a verified active entry is not where it says in v3, as short phrases (none when it is). */
+function v3Faults({ surface, target, source, anchor }, served) {
+  if (UI_SURFACES.includes(surface)) {
+    if (typeof source !== 'string' || typeof anchor !== 'string' || !anchor) return [`verified ${surface} needs v3 { source, anchor }`];
+    const text = served.webFile(source);
+    if (text === null) return [`v3 source ${WEB}/${source} does not exist`];
+    return text.includes(anchor) ? [] : [`v3 source ${source} does not hold ${JSON.stringify(anchor)}`];
+  }
+  return served[surface].has(target) ? [] : [`verified, but v3 has no ${surface} ${target}`];
+}
+
+/** Whether an active entry is verified in v3 or deferred with a reason, as short phrases (none when it is). */
+function accountFaults(entry, served) {
+  const deferred = 'deferred' in entry;
+  if (deferred && (typeof entry.deferred !== 'string' || !entry.deferred.trim())) return ['deferred with no reason'];
+  if (entry.verified && deferred) return ['verified entry carries deferred'];
+  if (!entry.verified && !deferred) return ['unverified: verify it in v3 or say why it is deferred'];
+  return entry.verified ? v3Faults(entry.v3, served) : [];
+}
+
 /** `namespace.procedure[.more]`: a known namespace and at least one non-empty segment after it, none empty. */
 function isRpcTarget(target) {
   const [namespace, ...rest] = target.split('.');
   return RPC_NAMESPACES.includes(namespace) && rest.length > 0 && rest.every((segment) => segment.trim() !== '');
 }
 
-/** What is wrong with one matrix entry, as short phrases (none when it is sound). */
-function entryFaults(entry) {
+/** What is wrong with one matrix entry, checked against what v3 serves, as short phrases (none when it is sound). */
+export function entryFaults(entry, served) {
   if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return ['entry is not an object'];
   const faults = [];
   if (typeof entry.id !== 'string' || !entry.id) faults.push('no id');
@@ -142,10 +220,13 @@ function entryFaults(entry) {
     if (!v3 || !SURFACES.includes(v3.surface) || typeof v3.target !== 'string' || !v3.target.trim()) faults.push('unmapped: active needs v3 { surface, target }');
     else if (v3.surface === 'rpc' && !isRpcTarget(v3.target)) faults.push(`rpc target must be <${RPC_NAMESPACES.join('|')}>.<procedure>`);
     if ('retiredGroup' in entry || 'reason' in entry) faults.push('active entry carries retiredGroup or reason');
+    if (faults.length === 0) faults.push(...accountFaults(entry, served));
   } else if (entry.status === 'retired') {
     if (!RETIRED_GROUPS.includes(entry.retiredGroup)) faults.push(`retired outside ${RETIRED_GROUPS.join(', ')}`);
     if (typeof entry.reason !== 'string' || !entry.reason.trim()) faults.push('retired with no reason');
     if ('v3' in entry) faults.push('retired entry carries v3');
+    if (entry.verified || 'deferred' in entry) faults.push('retired entry is verified or deferred');
+    if (entry.kind === 'tool' && served.declaredTool.has(String(entry.id).slice('tool:'.length))) faults.push('retired, but still a v3 tool');
   } else {
     faults.push('status must be active or retired');
   }
@@ -164,9 +245,10 @@ function check() {
 
   const problems = [];
   const byId = new Map();
+  const served = v3Inventory();
   for (const entry of entries) {
     const id = typeof entry?.id === 'string' && entry.id ? entry.id : null;
-    for (const fault of entryFaults(entry)) problems.push(`${id ?? '(no id)'}: ${fault}`);
+    for (const fault of entryFaults(entry, served)) problems.push(`${id ?? '(no id)'}: ${fault}`);
     if (id === null) continue;
     if (byId.has(id)) problems.push(`${id}: duplicated`);
     byId.set(id, entry);
@@ -187,13 +269,23 @@ function check() {
     if (!sourceIds.has(id)) problems.push(`${id}: in the matrix but not found in the v2 source`);
   }
   const counts = Object.fromEntries(KINDS.map((kind) => [kind, source.filter((item) => item.id.startsWith(`${kind}:`)).length]));
-  return { problems, counts, retired: entries.filter((entry) => entry?.status === 'retired').length };
+  const tally = (test) => entries.filter((entry) => typeof entry === 'object' && entry !== null && test(entry)).length;
+  return {
+    problems,
+    counts,
+    verified: tally((entry) => entry.status === 'active' && entry.verified === true),
+    deferred: tally((entry) => entry.status === 'active' && 'deferred' in entry),
+    retired: tally((entry) => entry.status === 'retired'),
+  };
 }
 
-const { problems, counts, retired } = check();
-if (problems.length > 0) {
-  console.error(`parity-check: ${problems.length} problem(s)`);
-  for (const problem of problems) console.error(`  ${problem}`);
-  process.exit(1);
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const { problems, counts, verified, deferred, retired } = check();
+  if (problems.length > 0) {
+    console.error(`parity-check: ${problems.length} problem(s)`);
+    for (const problem of problems) console.error(`  ${problem}`);
+    process.exit(1);
+  }
+  console.log(`parity-check: ok. screens ${counts.screen}, owner actions ${counts.ownerAction}, tools ${counts.tool}, HTTP routes ${counts.httpRoute}; `
+    + `${verified} verified in v3, ${deferred} deferred, ${retired} retired`);
 }
-console.log(`parity-check: ok. screens ${counts.screen}, owner actions ${counts.ownerAction}, tools ${counts.tool}, HTTP routes ${counts.httpRoute}; ${retired} retired`);
