@@ -7,9 +7,11 @@
 import { LIFECYCLE_STATES } from './lifecycle';
 import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_KINDS, SPEEDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
 
-/** The part of JSON Schema the tools use. Objects are strict: a key their `properties` do not name is refused. */
+type JsonType = 'object' | 'array' | 'string' | 'integer' | 'number' | 'boolean' | 'null';
+
+/** The part of JSON Schema the tools use. Objects are strict: a key their `properties` do not name is refused. A field that may be cleared with null names both types. */
 export interface JsonSchema {
-  readonly type: 'object' | 'array' | 'string' | 'integer' | 'number' | 'boolean';
+  readonly type: JsonType | readonly JsonType[];
   readonly description?: string;
   readonly enum?: readonly string[];
   readonly properties?: Readonly<Record<string, JsonSchema>>;
@@ -32,6 +34,8 @@ type Fields = Readonly<Record<string, JsonSchema>>;
 
 const described = (description?: string) => (description === undefined ? {} : { description });
 const str = (description?: string): JsonSchema => ({ type: 'string', ...described(description) });
+/** A string that null clears. */
+const strOrNull = (description?: string): JsonSchema => ({ type: ['string', 'null'], ...described(description) });
 const int = (description?: string): JsonSchema => ({ type: 'integer', ...described(description) });
 const num = (description?: string): JsonSchema => ({ type: 'number', ...described(description) });
 const bool = (description?: string): JsonSchema => ({ type: 'boolean', ...described(description) });
@@ -169,7 +173,7 @@ export const TOOL_SCHEMAS = {
   milestone_remove: tool('Ask the owner to remove a milestone.', { milestoneId }),
   slice_save: tool(SLICE_SAVE_DESCRIPTION, { title: str(), plan: str('The plan, in Markdown.') }, {
     kind: choice(SLICE_KINDS), sliceId, milestoneId: str('The milestone a new slice belongs to.'),
-    workflowSlug: str('The workflow the slice is built with, when not the one its kind names.'),
+    workflowSlug: strOrNull('The workflow the slice is built with, when not the one its kind names; null or "" for that one.'),
     deps: list(str('A slice id.'), 'The slices that must be merged before this one is built.'),
   }),
   slice_remove: tool('Ask the owner to remove a slice.', { sliceId }),
@@ -268,8 +272,10 @@ export type ToolName = keyof typeof TOOL_SCHEMAS;
 const kindOf = (value: unknown): string =>
   value === null ? 'null' : Array.isArray(value) ? 'array' : Number.isInteger(value) ? 'integer' : typeof value;
 
-function matchesType(schema: JsonSchema, value: unknown): boolean {
-  switch (schema.type) {
+const typesOf = (schema: JsonSchema): readonly JsonType[] => (typeof schema.type === 'string' ? [schema.type] : schema.type);
+
+function matchesType(type: JsonType, value: unknown): boolean {
+  switch (type) {
     case 'object':
       return typeof value === 'object' && value !== null && !Array.isArray(value);
     case 'array':
@@ -278,8 +284,10 @@ function matchesType(schema: JsonSchema, value: unknown): boolean {
       return Number.isInteger(value);
     case 'number':
       return typeof value === 'number' && Number.isFinite(value);
+    case 'null':
+      return value === null;
     default:
-      return typeof value === schema.type;
+      return typeof value === type;
   }
 }
 
@@ -303,10 +311,11 @@ function countIssues(schema: JsonSchema, length: number, field: string): string[
 /** Every way `value` breaks `schema`, each naming its field: `questions: expected array, got string`. */
 function issuesOf(schema: JsonSchema, value: unknown, path: string): string[] {
   const field = path === '' ? 'arguments' : path;
-  if (!matchesType(schema, value)) return [`${field}: expected ${schema.type}, got ${kindOf(value)}`];
+  const types = typesOf(schema);
+  if (!types.some((type) => matchesType(type, value))) return [`${field}: expected ${types.join(' or ')}, got ${kindOf(value)}`];
   if (schema.enum && !schema.enum.includes(value as string)) return [`${field}: expected one of ${schema.enum.join(', ')}, got ${JSON.stringify(value)}`];
   if (Array.isArray(value)) return [...countIssues(schema, value.length, field), ...(schema.items ? value.flatMap((item, index) => issuesOf(schema.items as JsonSchema, item, `${path}[${index}]`)) : [])];
-  return schema.type === 'object' ? objectIssues(schema, value as Readonly<Record<string, unknown>>, path) : [];
+  return types.includes('object') && value !== null ? objectIssues(schema, value as Readonly<Record<string, unknown>>, path) : [];
 }
 
 /** Why `args` do not fit tool `name`'s schema (every issue, joined), or null when they do. */

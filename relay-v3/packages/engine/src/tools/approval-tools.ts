@@ -60,6 +60,8 @@ const UNCLAIMED = `SELECT id FROM items WHERE session_id = ? AND item_key >= 'qu
     AND json_extract(payload_json, '$.approval.settledAt') IS NULL AND json_extract(payload_json, '$.state') IN ('answered', 'skipped')))
   ORDER BY ordinal`;
 const SLICE = 'SELECT title, hold_code AS code FROM slices WHERE id = ?';
+/** A slice the owner may be asked to remove: `removable` only while planned and never run (runs.slice_id is ON DELETE RESTRICT). */
+const REMOVABLE = "SELECT title, state, state = 'planned' AND NOT EXISTS (SELECT 1 FROM runs WHERE slice_id = s.id) AS removable FROM slices AS s WHERE id = ?";
 const MILESTONE = 'SELECT title FROM milestones WHERE id = ?';
 const MILESTONE_CODE = 'SELECT code, title FROM milestones WHERE id = ?';
 /** The turn chat `?1` is taking as an approval runs: what the approval changed is shown in it. */
@@ -217,6 +219,13 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
     if (!row) throw new Error(`No ${kind} ${id}`);
     return row.title;
   };
+  /** Slice `id`'s title, when it may still be removed: checked as the card goes up and again as it is approved. */
+  const removableSlice = (id: string): string => {
+    const slice = conn.prepare(REMOVABLE).get(id) as { title: string; state: string; removable: number } | undefined;
+    if (!slice) throw new Error(`No slice ${id}`);
+    if (slice.removable !== 1) throw new Error(`Slice ${id} is ${slice.state === 'planned' ? 'planned but has run' : slice.state}: only a planned slice never run can be removed`);
+    return slice.title;
+  };
   const agents = (wanted: readonly string[]): void => {
     const known = places.snapshots().agents;
     if (known === null) throw new Error('the host has not sent its agents yet');
@@ -243,8 +252,8 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       run: (args, sessionId) => removeMilestone(places, project, milestoneIdOf(args), sessionId),
     },
     slice_remove: {
-      card: (args) => ({ title: `Remove slice "${titleOf(SLICE, 'slice', sliceIdOf(args))}"?`, approveLabel: 'Remove slice' }),
-      run: async (args) => (await project['roadmap.remove']({ target: 'slice', sliceId: sliceIdOf(args) }), 'removed'),
+      card: (args) => ({ title: `Remove slice "${removableSlice(sliceIdOf(args))}"?`, approveLabel: 'Remove slice' }),
+      run: async (args) => (removableSlice(sliceIdOf(args)), await project['roadmap.remove']({ target: 'slice', sliceId: sliceIdOf(args) }), 'removed'),
     },
     failure_settle: {
       card: (args) => failureCard(conn, args),

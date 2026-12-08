@@ -5,8 +5,10 @@
 import { isId, type EngineToServer, type Id, type MilestoneId, type RpcHandlerMap, type RpcInput, type SessionId, type SliceId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
+import type { RoadmapChange } from '../acp/stream';
 import { loadPacks } from '../knowledge/packs';
 import { checkCommand, checkRepository, recordCheck, runCheck } from '../pipeline/project-check';
+import { RELEASED } from '../pipeline/revert';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { ToolHandler } from './server';
 
@@ -37,6 +39,8 @@ interface PipelineToolPlaces {
   /** Workers running now, which `chat_manage` steers and stops as it does chats; none where nothing coordinates workers. */
   readonly workers?: LiveWorkers;
   readonly host: HostCall;
+  /** Writes `update` into chat `sessionId`'s turn in flight (false when it has none): a roadmap change shows there as a card. */
+  readonly post?: (sessionId: string, update: RoadmapChange) => boolean;
   readonly now?: () => number;
 }
 
@@ -54,6 +58,21 @@ function toolCheckCommand(conn: SqlConnection): string {
 }
 
 export const optionalText = (args: Args, key: string): string | undefined => (args[key] === undefined ? undefined : text(args, key));
+
+/**
+ * `workflowSlug` as `slice_save` takes it: undefined when not given (the slice keeps its own), '' for null or '' (back
+ * to the workflow its kind names), else a workflow the host last sent; refused otherwise.
+ */
+export function workflowSlugOf({ workflowSlug }: Args, sent: { readonly workflows: readonly { readonly slug: string }[] } | null): string | undefined {
+  if (workflowSlug === undefined) return undefined;
+  if (workflowSlug === null || workflowSlug === '') return '';
+  if (typeof workflowSlug !== 'string') throw new Error('workflowSlug must be a workflow slug, or "" for the one its kind names');
+  if (sent === null) throw new Error('the host has not sent its workflows yet');
+  if (!sent.workflows.some((workflow) => workflow.slug === workflowSlug)) {
+    throw new Error(`No workflow ${workflowSlug}: give one of ${sent.workflows.map((workflow) => workflow.slug).join(', ')}, or "" for the one its kind names`);
+  }
+  return workflowSlug;
+}
 
 type IdKind = Parameters<typeof isId>[0];
 
@@ -110,6 +129,13 @@ const SHIFT = 'UPDATE slices SET position = position + 1, updated_at = ? WHERE m
 const MOVE = 'UPDATE slices SET milestone_id = ?, position = ?, revision = revision + 1, updated_at = ? WHERE id = ?';
 const MILESTONE = 'SELECT 1 FROM milestones WHERE id = ?';
 const SLICE_STATE = 'SELECT state FROM slices WHERE id = ?';
+/** Whether milestone row `m` is shipped: released, or every one of its slices is. Nothing is moved into or out of it. */
+const SHIPPED = `(${RELEASED('m')} OR (EXISTS (SELECT 1 FROM slices WHERE milestone_id = m.id)
+  AND NOT EXISTS (SELECT 1 FROM slices WHERE milestone_id = m.id AND state <> 'released')))`;
+const MOVING = `SELECT s.milestone_id AS milestoneId, s.state, ${SHIPPED} AS shipped FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id WHERE s.id = ?`;
+const TARGET = `SELECT ${SHIPPED} AS shipped FROM milestones AS m WHERE m.id = ?`;
+/** A slice as a roadmap card names it, by primary key. */
+const CARD_SLICE = 'SELECT milestone_id AS milestoneId, title, coalesce(workflow_slug, slice_kind) AS workflowSlug FROM slices WHERE id = ?';
 
 const SETUP_CONSENTS = "SELECT key, value FROM standing_consents WHERE key >= 'setup:' AND key < 'setup;'";
 const SAVE_CONSENT = `INSERT INTO standing_consents (key, label, value, created_at) VALUES (?, ?, ?, ?)
@@ -119,7 +145,7 @@ const SETUP_ITEMS = { check: 'The project check', release: 'How the project is r
 type SetupId = keyof typeof SETUP_ITEMS;
 
 export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHandler> {
-  const { conn, repoDir, pipeline, chats, workers = NO_WORKERS, host } = places;
+  const { conn, repoDir, pipeline, chats, workers = NO_WORKERS, host, post = () => false } = places;
   const now = places.now ?? Date.now;
   const settings = settingsHandlers(conn, repoDir);
 
@@ -161,15 +187,24 @@ export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHa
     });
   };
 
+  /** Slice `sliceId`'s place, when it may move into milestone `to`: it is planned, and neither milestone is shipped. */
+  const movable = (sliceId: SliceId, to: MilestoneId): { milestoneId: string } => {
+    const slice = conn.prepare(MOVING).get(sliceId) as { milestoneId: string; state: string; shipped: number } | undefined;
+    if (!slice) throw new Error(`No slice ${sliceId}`);
+    if (slice.state !== 'planned') throw new Error(`Slice ${sliceId} is ${slice.state}: only a planned slice can be moved`);
+    const target = conn.prepare(TARGET).get(to) as { shipped: number } | undefined;
+    if (!target) throw new Error(`No milestone ${to}`);
+    if (slice.shipped === 1 || target.shipped === 1) throw new Error(`Milestone ${slice.shipped === 1 ? slice.milestoneId : to} is shipped: no slice moves into or out of it`);
+    return slice;
+  };
+
   /** Moves a slice into milestone `to`, after slice `after` or last, making room in one statement. */
   const sliceMove: ToolHandler = (args) => {
     const sliceId = idOf(args, 'sliceId', 'slice');
     const to = idOf(args, 'to', 'milestone');
     const after = optionalId(args, 'after', 'slice');
     return conn.transaction(() => {
-      const slice = conn.prepare(SLICE_PLACE).get(sliceId) as { milestoneId: string } | undefined;
-      if (!slice) throw new Error(`No slice ${sliceId}`);
-      if (conn.prepare(MILESTONE).get(to) === undefined) throw new Error(`No milestone ${to}`);
+      const slice = movable(sliceId, to);
       const anchor = after === undefined ? undefined : conn.prepare(SLICE_PLACE).get(after) as { milestoneId: string; position: number } | undefined;
       if (after !== undefined && anchor?.milestoneId !== to) throw new Error(`Slice ${after} is not in milestone ${to}`);
       const position = anchor === undefined ? (conn.prepare(LAST_POSITION).get(to) as { n: number }).n + 1 : anchor.position + 1;
@@ -260,7 +295,13 @@ export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHa
       const queued = (conn.prepare(SLICE_STATE).get(sliceId) as { state: string } | undefined)?.state === 'queued';
       return pipeline['pipeline.stop']({ target: 'slice', sliceId, ...(queued ? { unqueue: true } : {}), actor: 'lead' });
     },
-    slice_revert: (args) => pipeline['pipeline.revert']({ sliceId: idOf(args, 'sliceId', 'slice') }),
+    /** Adds the revert slice, shown as a roadmap card in the caller's turn as any slice Lead adds is. */
+    slice_revert: async (args, caller) => {
+      const { sliceId } = await pipeline['pipeline.revert']({ sliceId: idOf(args, 'sliceId', 'slice') });
+      const added = conn.prepare(CARD_SLICE).get(sliceId) as { milestoneId: string; title: string; workflowSlug: string } | undefined;
+      if (added) post(caller.sessionId, { sessionUpdate: 'roadmap_change', entity: 'slice', op: 'created', sliceId, ...added });
+      return { sliceId };
+    },
     slice_mark: (args) => pipeline['pipeline.putBack']({ sliceId: idOf(args, 'sliceId', 'slice'), reason: text(args, 'reason') }),
     try_again: (args) => {
       const target = sliceOrMilestone(args);

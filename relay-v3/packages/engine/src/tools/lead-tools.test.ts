@@ -1,8 +1,8 @@
 import {
-  DEFAULT_VERSION, EMPTY_CAPABILITIES, RPC_CATALOG, TOOL_REGISTRY, validateToolArgs, viewPatch, viewSub, type EngineToServer, type JsonSchema, type RpcHandlerMap, type SessionId,
+  DEFAULT_VERSION, EMPTY_CAPABILITIES, RPC_CATALOG, TOOL_REGISTRY, validatePlan, validateToolArgs, viewPatch, viewSub, type EngineToServer, type JsonSchema, type RpcHandlerMap, type SessionId,
   type Subscription, type Workflow,
 } from '@relay-v3/contract';
-import { BlobStore, openProjectDatabase, RoadmapExporter, RoadmapStore } from '@relay-v3/storage';
+import { BlobStore, openProjectDatabase, RoadmapExporter, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,6 +15,7 @@ import type { SessionRecords } from '../acp/records';
 import type { RunnerProcess } from '../acp/session';
 import { TurnStream, type RoadmapChange } from '../acp/stream';
 import { ChatRunner, EngineSession, serveLoopback, ToolServer } from '../index';
+import { addRevertSlice } from '../pipeline/revert';
 import { rpc } from '../views/fixture';
 import { assembleLeadTools } from './lead-tools';
 import { HostBridge } from './preview';
@@ -43,15 +44,16 @@ interface Turn {
   readonly peer: JsonRpcPeer;
 }
 
-/** The pipeline's procedures, as the coordinator's would answer them; each call kept. */
-function pipelineCalls(): { handlers: Partial<RpcHandlerMap>; calls: string[] } {
+/** The pipeline's procedures, as the coordinator's would answer them (a revert adds its slice to `conn` as it does); each call kept. */
+function pipelineCalls(conn: SqlConnection): { handlers: Partial<RpcHandlerMap>; calls: string[] } {
   const calls: string[] = [];
   const ok = (name: string) => () => {
     calls.push(name);
     return Promise.resolve({ ok: true as const });
   };
-  const names = ['pipeline.stop', 'pipeline.retry', 'pipeline.putBack', 'pipeline.revert', 'pipeline.resolve', 'release.decide'];
-  return { calls, handlers: { ...Object.fromEntries(names.map((name) => [name, ok(name)])), 'pipeline.build': () => Promise.resolve({ queued: [] }) } };
+  const names = ['pipeline.stop', 'pipeline.retry', 'pipeline.putBack', 'pipeline.resolve', 'release.decide'];
+  const revert: RpcHandlerMap['pipeline.revert'] = ({ sliceId }) => (calls.push('pipeline.revert'), Promise.resolve({ sliceId: addRevertSlice(conn, () => 42, sliceId) }));
+  return { calls, handlers: { ...Object.fromEntries(names.map((name) => [name, ok(name)])), 'pipeline.build': () => Promise.resolve({ queued: [] }), 'pipeline.revert': revert } };
 }
 
 /**
@@ -101,7 +103,7 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>) {
     conn, blobs, spawn: spawnRunner, cwd: '/project', now: () => 42, subscriptions: () => null, tools: mcp,
     agents: () => session.snapshots.agents, executeApproval: (sessionId) => assembled.executeApproval(sessionId),
   });
-  const pipeline = pipelineCalls();
+  const pipeline = pipelineCalls(conn);
   const assembled = assembleLeadTools({
     conn, blobs, knowledge, recordsDir: join(dir, 'records'), post: (sessionId, update) => runner.post(sessionId, update),
     snapshots: () => session.snapshots, now: () => 42, bridge, projectId: 'p1', procedures: { answer: (name, input) => session.answer(name, input) },
@@ -397,6 +399,10 @@ test('slice_save keeps only a valid plan of a planned slice, syncing its checks 
   });
 
   await expect(save({ plan: '## Outcome\nIt works.' })).rejects.toThrow(/The plan is not saved: .*Acceptance.*Simpler because/);
+  // A workflow is one the host has sent, or none is saved.
+  await expect(save({ plan: PLAN, workflowSlug: 'docs' })).rejects.toThrow('the host has not sent its workflows yet');
+  await engine.session.receive({ type: 'snapshot.workflows', workflows: [DELIVERY, { ...DELIVERY, id: 'wf-docs', slug: 'docs' }], catalog: [] });
+  await expect(save({ plan: PLAN, workflowSlug: 'nope' })).rejects.toThrow('No workflow nope: give one of delivery, docs');
   expect(engine.conn.prepare('SELECT count(*) AS n FROM slices').get()).toEqual({ n: 0 });
 
   const { sliceId, checks, tasks } = await save({ plan: plan(['a', 'b'], ['Read', 'Write']), workflowSlug: 'docs' }) as { sliceId: string; checks: number; tasks: number };
@@ -410,8 +416,15 @@ test('slice_save keeps only a valid plan of a planned slice, syncing its checks 
     checks: [{ id: first.checks[1]?.id, key: 'b', position: 1 }, { id: expect.any(Number), key: 'c', position: 2 }],
     tasks: [{ text: 'Read', done: 1 }, { text: 'Rewrite', done: 0 }, { text: 'Ship', done: 0 }],
   });
-  // The workflow it was given stands through an edit that names none.
-  expect(engine.conn.prepare('SELECT workflow_slug AS slug FROM slices WHERE id = ?').get(sliceId)).toEqual({ slug: 'docs' });
+  // The workflow it was given stands through an edit that names none, and '' puts it back to its kind's.
+  const workflow = () => engine.conn.prepare('SELECT workflow_slug AS slug FROM slices WHERE id = ?').get(sliceId);
+  expect(workflow()).toEqual({ slug: 'docs' });
+  await save({ sliceId, plan: plan(['b', 'c'], ['Read', 'Rewrite', 'Ship']), workflowSlug: '' });
+  expect(workflow()).toEqual({ slug: null });
+  // null, through the tool's schema, clears it as '' does.
+  await save({ sliceId, plan: plan(['b', 'c'], ['Read', 'Rewrite', 'Ship']), workflowSlug: 'docs' });
+  await save({ sliceId, plan: plan(['b', 'c'], ['Read', 'Rewrite', 'Ship']), workflowSlug: null });
+  expect(workflow()).toEqual({ slug: null });
 
   engine.conn.prepare("UPDATE slices SET state = 'queued' WHERE id = ?").run(sliceId);
   await expect(save({ sliceId, plan: plan(['d'], []) })).rejects.toThrow(/is queued: only a planned slice can be changed/);
@@ -469,6 +482,54 @@ test('milestone_save and slice_save post one roadmap_changes item per turn: crea
   expect(viewPatch.parse(patch)).toEqual(patch);
   const broken = { ...scope, slices: [{ ...scope.slices[0], steps: [{ name: 'build', type: 'build', status: 'bogus' }] }] };
   expect(() => viewPatch.parse({ ...patch, view: { name: 'roadmapScope', value: broken } })).toThrow();
+});
+
+test('slice_revert adds a valid plan with its checks and tasks, shown as a created slice on the turn\'s roadmap card', async () => {
+  let revert = '';
+  const engine = await leadEngine(async ({ tools, token }) => {
+    const outcome = await tools.call(token, 'slice_revert', { sliceId: SLICE });
+    revert = outcome.ok ? (outcome.value as { sliceId: string }).sliceId : String(outcome.error);
+  });
+  new RoadmapStore(engine.conn, () => 1).addMilestone({ id: OLD, code: 'M7', title: 'Old', position: 1 });
+  new RoadmapStore(engine.conn, () => 1).addSlice({ id: SLICE, milestoneId: OLD, title: 'Board', position: 1 });
+  engine.conn.db.exec(`UPDATE slices SET state = 'completed', landed_from = 'aaa111', landed_to = 'bbb222', landed_paths_json = '["web/board.ts"]' WHERE id = '${SLICE}'`);
+
+  await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Revert the board' });
+
+  const added = engine.conn.prepare('SELECT spec_markdown AS plan, lanes_json AS lanes FROM slices WHERE id = ?').get(revert) as { plan: string; lanes: string };
+  expect(validatePlan(added.plan)).toEqual({ ok: true, checks: 2, tasks: 2 });
+  expect(added.plan).toContain('## Lanes\n\nIt landed on main as aaa111..bbb222, changing:\n- web/board.ts');
+  expect(added.lanes).toBe('["web/board.ts"]');
+  expect(engine.conn.prepare('SELECT check_key AS key, proof FROM acceptance_checks WHERE slice_id = ? ORDER BY position').all(revert))
+    .toEqual([{ key: 'reverted', proof: 'tests' }, { key: 'check-passes', proof: 'tests' }]);
+  expect(engine.conn.prepare('SELECT text FROM slice_checklist WHERE slice_id = ? ORDER BY position').all(revert))
+    .toEqual([{ text: 'Revert aaa111..bbb222, keeping the work merged since' }, { text: 'Run the project check' }]);
+  const cards = RPC_CATALOG['chat.transcript'].output.parse(await rpc(engine, 'chat.transcript', { sessionId: engine.lead })).items?.filter((item) => item.kind === 'roadmap_changes');
+  expect(cards).toEqual([expect.objectContaining({
+    milestones: [], slices: [{ sliceId: revert, milestoneId: OLD, op: 'created', title: 'Revert: Board', workflowSlug: 'revert' }],
+  })]);
+});
+
+test('slice_move moves only a planned slice, and never into or out of a shipped milestone', async () => {
+  const engine = await leadEngine(async () => undefined);
+  const roadmap = new RoadmapStore(engine.conn, () => 1);
+  const NEW = '00000000-0000-4000-8000-0000000000a2';
+  roadmap.addMilestone({ id: OLD, code: 'M7', title: 'Old', position: 1 });
+  roadmap.addMilestone({ id: NEW, code: 'M8', title: 'New', position: 2 });
+  roadmap.addSlice({ id: SLICE, milestoneId: OLD, title: 'Shipped', position: 1 });
+  roadmap.addSlice({ id: NO_SLICE, milestoneId: NEW, title: 'Next', position: 1 });
+  const move = (sliceId: string, to: string) => asLead(engine, 'slice_move', { sliceId, to });
+  const place = () => engine.conn.prepare('SELECT milestone_id AS m FROM slices ORDER BY id').all();
+
+  engine.conn.db.exec(`UPDATE slices SET state = 'queued' WHERE id = '${NO_SLICE}'`);
+  await expect(move(NO_SLICE, OLD)).rejects.toThrow(`Slice ${NO_SLICE} is queued: only a planned slice can be moved`);
+  engine.conn.db.exec(`UPDATE slices SET state = 'released' WHERE id = '${SLICE}'; UPDATE slices SET state = 'planned' WHERE id = '${NO_SLICE}'`);
+  await expect(move(NO_SLICE, OLD)).rejects.toThrow(`Milestone ${OLD} is shipped`);
+  // A released milestone gives none up either, a planned slice put in it before its release included.
+  engine.conn.db.exec(`UPDATE slices SET state = 'planned' WHERE id = '${SLICE}';
+    INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at, released_at) VALUES ('rel1', '${OLD}', 'k1', 'v1', 'git-tag', 'done', 1, 1, 1)`);
+  await expect(move(SLICE, NEW)).rejects.toThrow(`Milestone ${OLD} is shipped`);
+  expect(place()).toEqual([{ m: OLD }, { m: NEW }]);
 });
 
 test('a turn nets each entity\'s roadmap changes: created then removed is dropped, edited then removed is removed, removed then created is edited', () => {
@@ -558,7 +619,7 @@ test('a steer while an approved card runs is folded into the turn it approved, w
 });
 
 /** A value of a type other than `schema`'s, to see the check name the field and what it got. */
-const wrongFor = (schema: JsonSchema): unknown => (schema.type === 'string' ? 7 : 'text');
+const wrongFor = (schema: JsonSchema): unknown => ([schema.type].flat().includes('string') ? 7 : 'text');
 
 test('every registered tool publishes a strict object schema with its fields, and validateToolArgs holds calls to exactly that schema', () => {
   const tools = Object.entries(TOOL_REGISTRY);
@@ -573,7 +634,7 @@ test('every registered tool publishes a strict object schema with its fields, an
     expect(validateToolArgs(name, []), name).toBe('arguments: expected object, got array');
     expect(validateToolArgs(name, { nope: 1 }), name).toContain('nope: unknown field');
     for (const [field, schema] of fields) {
-      expect(validateToolArgs(name, { [field]: wrongFor(schema) }), `${name}.${field}`).toContain(`${field}: expected ${schema.type}, got `);
+      expect(validateToolArgs(name, { [field]: wrongFor(schema) }), `${name}.${field}`).toContain(`${field}: expected ${[schema.type].flat().join(' or ')}, got `);
     }
   }
   expect(validateToolArgs('ask_user', { questions: [{ question: 'Go?', options: 'Yes' }] })).toBe('questions[0].options: expected array, got string');

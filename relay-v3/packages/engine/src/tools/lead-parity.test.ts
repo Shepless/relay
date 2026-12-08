@@ -110,7 +110,7 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
 };
 /** What the pipeline and chat procedures answer, as the engine session would. */
 const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
-  'pipeline.build': { queued: [] }, 'chat.list': { chats: [] }, 'chat.inbox': { needs: [{ id: `chat:${LEAD}`, sessionId: LEAD, sliceId: null, title: 'Lead', at: 1 }] },
+  'pipeline.build': { queued: [] }, 'pipeline.revert': { sliceId: S1 }, 'chat.list': { chats: [] }, 'chat.inbox': { needs: [{ id: `chat:${LEAD}`, sessionId: LEAD, sliceId: null, title: 'Lead', at: 1 }] },
 };
 /** A read of an RPC that also writes: it never counts as parity for a tool that changes something. */
 const READS = new Set(['get', 'list']);

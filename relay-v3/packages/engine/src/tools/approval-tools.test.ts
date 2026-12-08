@@ -119,20 +119,33 @@ test('each approval tool refuses a missing target, else asks on an approval card
   expect(p.conn.prepare('SELECT count(*) AS n FROM milestones').get()).toEqual({ n: 0 });
 });
 
-test('milestone_remove refuses a milestone with a slice past planned or ever run, or a release, before any card is put up', async () => {
+test('milestone_remove and slice_remove refuse a slice past planned or ever run (and a milestone a release), before any card is put up', async () => {
   const p = project();
   seed(p.conn, p.dir);
   const refusal = (kept: number, releases: number) => `has ${kept} slices past planned or run and ${releases} releases`;
   p.conn.db.exec(`UPDATE slices SET state = 'active' WHERE id = '${SLICE}'`);
   await expect(p.tools.milestone_remove?.({ milestoneId: MILESTONE }, LEAD)).rejects.toThrow(refusal(1, 0));
+  await expect(p.tools.slice_remove?.({ sliceId: SLICE }, LEAD)).rejects.toThrow(`Slice ${SLICE} is active: only a planned slice never run can be removed`);
   // Built and put back: planned again, but its run holds it (runs.slice_id is ON DELETE RESTRICT).
   p.conn.db.exec(`UPDATE slices SET state = 'planned' WHERE id = '${SLICE}';
     INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at, ended_at) VALUES ('run1', '${SLICE}', 'x', '{}', 'ended', 1, 1, 1)`);
   await expect(p.tools.milestone_remove?.({ milestoneId: MILESTONE }, LEAD)).rejects.toThrow(refusal(1, 0));
+  await expect(p.tools.slice_remove?.({ sliceId: SLICE }, LEAD)).rejects.toThrow(`Slice ${SLICE} is planned but has run`);
   p.conn.db.exec(`DELETE FROM runs; INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at)
     VALUES ('rel1', '${MILESTONE}', 'k1', 'v1', 'git-tag', 'pending', 1, 1)`);
   await expect(p.tools.milestone_remove?.({ milestoneId: MILESTONE }, LEAD)).rejects.toThrow(refusal(0, 1));
   expect(p.cards()).toEqual([]);
+});
+
+test('an approved slice_remove card whose slice was queued since it went up removes nothing', async () => {
+  const p = project();
+  seed(p.conn, p.dir);
+  const { card } = (await p.tools.slice_remove?.({ sliceId: SLICE }, LEAD)) as { card: string };
+  p.conn.db.exec(`UPDATE slices SET state = 'queued' WHERE id = '${SLICE}'`);
+  p.answer({ [card]: 'Remove slice' });
+
+  expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain(`- slice_remove: failed: Slice ${SLICE} is queued`);
+  expect(p.conn.prepare('SELECT count(*) AS n FROM slices').get()).toEqual({ n: 1 });
 });
 
 test('milestone_remove takes a milestone with its planned slices and decisions on one approval card, shown as a roadmap card in the chat', async () => {

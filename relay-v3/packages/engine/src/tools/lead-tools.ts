@@ -20,7 +20,7 @@ import { approvalTools, executeApproval, type ApprovalsRun } from './approval-to
 import { coordTools } from './coord-tools';
 import { hostTools } from './host-tools';
 import { opsTools } from './ops-tools';
-import { optionalId, optionalText, pipelineTools, text, type Args, type HostCall } from './pipeline-tools';
+import { optionalId, optionalText, pipelineTools, text, workflowSlugOf, type Args, type HostCall } from './pipeline-tools';
 import type { HostBridge } from './preview';
 import type { ToolCaller, ToolHandler } from './server';
 
@@ -64,13 +64,13 @@ const NEXT_MILESTONE = 'SELECT coalesce(max(position), 0) + 1 AS n FROM mileston
 const NEXT_CODE = "SELECT coalesce(max(CAST(substr(code, 2) AS INTEGER)), 0) + 1 AS n FROM milestones WHERE code GLOB 'M[0-9]*'";
 const CURRENT = { slice: 'SELECT state, milestone_id AS milestoneId FROM slices WHERE id = ?', milestone: 'SELECT revision, code FROM milestones WHERE id = ?' } as const;
 interface Current { slice: { state: string; milestoneId: string }; milestone: { revision: number; code: string | null } }
-/** A slice's plan with its acceptance checks (kept by `check_key`, so their runs stay theirs), its tasks (one whose text changed starts
- * undone) and its dependencies, written in one transaction: `?1` the slice, `?2` its parts as JSON. Each part statement returns the rows it wrote. */
+/** A slice's plan with its workflow (`?7`: null keeps it, '' clears it), acceptance checks (kept by `check_key`, so their runs stay theirs), tasks (one whose
+ * text changed starts undone) and dependencies, written in one transaction: `?1` the slice, `?2` its parts as JSON. Each part statement returns the rows it wrote. */
 const SAVE = {
   add: `INSERT INTO slices (id, milestone_id, title, position, slice_kind, spec_markdown, workflow_slug, created_at, updated_at)
-    VALUES (?1, ?2, ?3, (SELECT coalesce(max(position), 0) + 1 FROM slices WHERE milestone_id = ?2), coalesce(?4, 'feature'), ?5, ?7, ?6, ?6)
+    VALUES (?1, ?2, ?3, (SELECT coalesce(max(position), 0) + 1 FROM slices WHERE milestone_id = ?2), coalesce(?4, 'feature'), ?5, nullif(?7, ''), ?6, ?6)
     RETURNING coalesce(workflow_slug, slice_kind) AS slug`,
-  edit: `UPDATE slices SET title = ?3, slice_kind = coalesce(?4, slice_kind), spec_markdown = ?5, workflow_slug = coalesce(?7, workflow_slug),
+  edit: `UPDATE slices SET title = ?3, slice_kind = coalesce(?4, slice_kind), spec_markdown = ?5, workflow_slug = iif(?7 IS NULL, workflow_slug, nullif(?7, '')),
     revision = revision + 1, updated_at = ?6 WHERE id = ?1 RETURNING coalesce(workflow_slug, slice_kind) AS slug`,
   dropChecks: "DELETE FROM acceptance_checks WHERE slice_id = ?1 AND check_key NOT IN (SELECT value ->> 'id' FROM json_each(?2)) RETURNING id",
   keepChecks: `INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof)
@@ -188,7 +188,7 @@ function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
       if (!showArtifact(caller, { type: 'file', path, ...(line === undefined ? {} : { line: Number(line) }) })) throw new Error('show_file is only for a chat turn under way');
       return { shown };
     },
-    ...roadmapTools(conn, places.blobs, now, (caller, change) => void places.post(caller.sessionId, change)),
+    ...roadmapTools(conn, places.blobs, now, (caller, change) => void places.post(caller.sessionId, change), () => places.snapshots().workflows),
     write_report: (args, caller) => keep('report', args, caller), save_design: (args, caller) => keep('design', args, caller),
     chat_history: (args, caller) => {
       const query = optionalText(args, 'query');
@@ -221,10 +221,10 @@ function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
   };
 }
 
-/** The roadmap tools: the plan (filtered as asked), one slice or milestone in full, and milestones, slices and decisions saved. A new milestone takes
- * the next `M<n>` code; a slice's plan must be valid and its `deps` exist and make no cycle, or nothing is written. Each save (by id: an edit) is
- * posted to the caller's turn as a `roadmap_change`: nowhere outside one, the write standing. */
-function roadmapTools(conn: SqlConnection, blobs: BlobStore, now: () => number, changed: (caller: ToolCaller, change: RoadmapChange) => void): Record<string, ToolHandler> {
+/** The roadmap tools: the plan (filtered as asked), one slice or milestone in full, and milestones, slices and decisions saved. A new milestone takes the next
+ * `M<n>` code; a slice's plan must be valid, its workflow one the host has, its `deps` exist and make no cycle, or nothing is written. Each save (by id: an
+ * edit) is posted to the caller's turn as a `roadmap_change`: nowhere outside one, the write standing. */
+function roadmapTools(conn: SqlConnection, blobs: BlobStore, now: () => number, changed: (caller: ToolCaller, change: RoadmapChange) => void, workflows: () => Snapshots['workflows']): Record<string, ToolHandler> {
   const roadmap = new RoadmapStore(conn, now);
   const project = projectHandlers(conn, now, blobs);
   const count = (sql: string, ...params: string[]): number => (conn.prepare(sql).get(...params) as { n: number }).n;
@@ -286,8 +286,7 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, now: () => number, 
       if (kind !== null && !(SLICE_KINDS as readonly string[]).includes(kind)) throw new Error(`kind must be one of ${SLICE_KINDS.join(', ')}`);
       const valid = validatePlan(plan);
       if (!valid.ok) throw new Error(`The plan is not saved: ${valid.errors.join(' ')}`);
-      const { checkItems, tasks } = readPlan(plan);
-      const deps = depsOf(args);
+      const [{ checkItems, tasks }, deps, workflow] = [readPlan(plan), depsOf(args), workflowSlugOf(args, workflows())];
       const existing = optionalId(args, 'sliceId', 'slice');
       const sliceId = existing ?? randomUUID();
       const { milestoneId, slug } = conn.transaction(() => {
@@ -296,7 +295,7 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, now: () => number, 
         const owner = was?.milestoneId ?? optionalId(args, 'milestoneId', 'milestone');
         if (owner === undefined) throw new Error('a new slice needs the milestoneId it belongs to');
         if (deps !== undefined) checkDeps(sliceId, deps);
-        const saved = conn.prepare(was ? SAVE.edit : SAVE.add).get(sliceId, owner, title, kind, plan, now(), optionalText(args, 'workflowSlug') ?? null) as { slug: string };
+        const saved = conn.prepare(was ? SAVE.edit : SAVE.add).get(sliceId, owner, title, kind, plan, now(), workflow ?? null) as { slug: string };
         saveParts('acceptance_checks', sliceId, checkItems, SAVE.dropChecks, SAVE.keepChecks);
         saveParts('slice_checklist', sliceId, tasks, SAVE.dropTasks, SAVE.addTasks);
         if (deps !== undefined) saveParts('slice_dependencies', sliceId, deps, SAVE.dropDeps, SAVE.addDeps);
@@ -388,7 +387,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
   return {
     handlers: {
       ...leadTools(places),
-      ...pipelineTools({ conn, repoDir, knowledgeDir: knowledge.dir, pipeline: procedures, chats: procedures, workers: coord, host, now }),
+      ...pipelineTools({ conn, repoDir, knowledgeDir: knowledge.dir, pipeline: procedures, chats: procedures, workers: coord, host, post: places.post, now }),
       ...opsTools({ conn, knowledge, worktrees, host, snapshots, now }),
       ...coord.handlers,
       ...hostTools({ conn, bridge, projectId, repoDir, snapshots, now }),

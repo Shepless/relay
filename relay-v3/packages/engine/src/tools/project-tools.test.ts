@@ -91,6 +91,8 @@ test('the 13 pipeline tools work the real pipeline, roadmap, settings, chats and
   await expect(call(tools, 'slice_revert', { sliceId: S3 })).rejects.toThrow();
   await expect(call(tools, 'slice_build', { sliceId: S1, milestoneId: M1 })).rejects.toThrow('either sliceId or milestoneId');
 
+  // Only a planned slice moves: S1, still queued, is put back first.
+  await call(tools, 'slice_mark', { sliceId: S1, as: 'not_done', reason: 'Moving it' });
   // A slice moved into M2 after S3, then to the front of M1's end: both milestones are re-numbered in one transaction.
   expect(await call(tools, 'slice_move', { sliceId: S1, to: M2, after: S3 })).toEqual({ sliceId: S1, milestoneId: M2, position: 2 });
   await call(tools, 'slice_move', { sliceId: S2, to: M2, after: S3 });
