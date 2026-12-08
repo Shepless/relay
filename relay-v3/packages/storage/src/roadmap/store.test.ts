@@ -10,9 +10,10 @@ test('row-level CRUD on the five roadmap tables writes only its own rows and ann
   const clock = () => 7;
 
   // No statement may scan a table. 16 edits: BEGIN and COMMIT round each, one statement per row it writes (a part
-  // edit also advances its slice), one read of the milestone a moving slice leaves, and one read of a removed
-  // slice's dependents.
-  await withinBudget(db, { maxQueries: 55 }, (counted) => {
+  // edit also advances its slice), one read of the milestone a moving slice leaves, one read of a removed slice's
+  // dependents, and a removed milestone's five: its releases, its slices, their outside dependents, the records its
+  // delete cascades to, and the delete of its slices.
+  await withinBudget(db, { maxQueries: 60 }, (counted) => {
     const store = new RoadmapStore(plainConnection(counted, announced), clock);
     store.addMilestone({ id: 'm11', code: 'M11', title: 'Export', position: 11, goal: 'Write records' });
     expect(store.updateMilestone('m11', 1, { title: 'Exports' })).toBe(2);

@@ -96,6 +96,17 @@ function assignments<P extends object>(patch: P, columns: Record<keyof P, string
 
 const setSql = (set: readonly Assignment[]): string => set.map(([column]) => `${column} = ?, `).join('');
 
+const MILESTONE_RELEASES = 'SELECT title, (SELECT count(*) FROM releases WHERE milestone_id = ?1) AS releases FROM milestones WHERE id = ?1';
+/** A milestone's slices in roadmap order, each `kept` when it is past planned or has run. */
+const MILESTONE_SLICES = `SELECT s.id, s.title, (s.state <> 'planned' OR EXISTS (SELECT 1 FROM runs WHERE slice_id = s.id)) AS kept
+  FROM slices AS s WHERE s.milestone_id = ? ORDER BY s.position, s.id`;
+/** Slices of other milestones depending on one of milestone `?1`'s: those dependencies go with it, so they change too. */
+const OUTSIDE_DEPENDENTS = `SELECT DISTINCT d.slice_id AS id FROM slices AS s JOIN slice_dependencies AS d ON d.depends_on_id = s.id
+  JOIN slices AS dependent ON dependent.id = d.slice_id WHERE s.milestone_id = ?1 AND dependent.milestone_id <> ?1`;
+/** The decisions and investigations a milestone's removal takes by cascade. */
+const MILESTONE_RECORDS = `SELECT 'decisions' AS tableName, id FROM decisions WHERE milestone_id = ?1
+  UNION ALL SELECT 'investigations', id FROM investigations WHERE milestone_id = ?1`;
+
 /**
  * Row-level writes to the roadmap tables: each edit touches only its own rows, in one `BEGIN IMMEDIATE` transaction,
  * and never deletes and rewrites a table. Milestones and slices carry a revision: every edit names the revision it
@@ -131,11 +142,37 @@ export class RoadmapStore {
     });
   }
 
-  /** Removes a milestone that has no slices left (its slices restrict the delete). */
-  removeMilestone(id: string, revision: number): void {
-    this.conn.transaction(() => {
+  /**
+   * The slices milestone `id` would take with it when removed: all of them, as each must still be planned and never
+   * run (a run restricts its slice's delete). Throws, saying why, when one is not, or when the milestone has a release.
+   */
+  removableSlices(id: string): { id: string; title: string }[] {
+    const milestone = this.conn.prepare(MILESTONE_RELEASES).get(id) as { title: string; releases: number } | undefined;
+    if (!milestone) throw new Error(`No milestone ${id}`);
+    const slices = this.conn.prepare(MILESTONE_SLICES).all(id) as { id: string; title: string; kept: number }[];
+    const kept = slices.filter((slice) => slice.kept === 1).length;
+    if (kept > 0 || milestone.releases > 0) {
+      throw new Error(`Milestone "${milestone.title}" has ${kept} slices past planned or run and ${milestone.releases} releases: only a milestone whose slices are all planned and never run can be removed`);
+    }
+    return slices.map(({ id: sliceId, title }) => ({ id: sliceId, title }));
+  }
+
+  /**
+   * Removes milestone `id` with its slices, all planned and never run ({@link removableSlices}, checked inside the same
+   * transaction); its decisions and investigations go by cascade, as do other milestones' slices' dependencies on its
+   * slices. Each row that went or changed is announced. Returns the slices removed.
+   */
+  removeMilestone(id: string, revision: number): { id: string; title: string }[] {
+    return this.conn.transaction(() => {
+      const slices = this.removableSlices(id);
+      const dependents = this.conn.prepare(OUTSIDE_DEPENDENTS).all(id) as { id: string }[];
+      const records = this.conn.prepare(MILESTONE_RECORDS).all(id) as { tableName: string; id: string }[];
+      this.conn.prepare('DELETE FROM slices WHERE milestone_id = ?').run(id);
       this.remove('milestones', id, revision);
+      for (const slice of [...slices, ...dependents]) this.conn.changed('slices', slice.id);
+      for (const record of records) this.conn.changed(record.tableName, record.id);
       this.conn.changed('milestones', id);
+      return slices;
     });
   }
 

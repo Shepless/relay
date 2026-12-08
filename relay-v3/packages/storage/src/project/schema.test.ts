@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LIFECYCLE_STATES } from '@relay-v3/contract';
+import { isId, LIFECYCLE_STATES } from '@relay-v3/contract';
 import { afterEach, expect, test } from 'vitest';
 import { plainConnection } from '../global/fixture';
 import { migrate, openProjectDatabase, PROJECT_MIGRATIONS } from '../index';
@@ -34,6 +34,7 @@ test('project.db migrates once, idempotently, into 26 strict tables and one FTS5
     { version: 3, name: 'turns_active_index' },
     { version: 4, name: 'lead_chat_features' },
     { version: 5, name: 'project_settings_and_releases' },
+    { version: 6, name: 'normalize_decision_ids' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -108,7 +109,7 @@ test('002 carries a 001 project over: the tier goes, workflow, verdict, heartbea
   seedProject(db);
   db.exec("UPDATE step_dispatches SET tier = 'deep' WHERE id = 'd1'");
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(4); // 002, then 003, 004 and 005
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(5); // 002, then 003 to 006
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const columns = (table: string): string[] => (db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[]).map((c) => c.name);
@@ -149,7 +150,7 @@ test('004 carries a 003 project over: cursors, turn provenance and lineage arriv
     (5, 'w', 1, 'i5', 5, 'tool', '{"text":"queue tool"}', 0, 1, 1),
     (6, 'w', 1, 'i6', 6, 'user_message', 'not json', 0, 1, 1)`);
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(2);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(3);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const indexed = (): number[] => (db.prepare("SELECT rowid FROM items_fts WHERE items_fts MATCH 'queue' ORDER BY rowid").all() as { rowid: number }[]).map((r) => r.rowid);
@@ -209,6 +210,25 @@ const HOT_LOOKUPS: readonly (readonly [sql: string, index: string])[] = [
   [`SELECT count(*) FROM step_dispatches WHERE ${RANKED_WINDOW} GROUP BY workflow_slug, step_name`, 'step_dispatches_efficiency_time'],
   [`SELECT count(*) FROM step_dispatches WHERE ${RANKED_WINDOW} AND workflow_slug = ? AND step_name = ? GROUP BY model_id`, 'step_dispatches_efficiency_workflow'],
 ];
+
+test('006 carries a 005 project over: a legacy decision id takes a UUID, keeping its number, and an uncoded milestone takes the next M<n>', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 5));
+  seedProject(db); // milestone m1 has no code
+  db.exec(`INSERT INTO milestones (id, code, title, position, created_at, updated_at) VALUES ('m27', 'M27', 'Legacy', 2, 1, 1), ('m3', NULL, 'Later', 3, 1, 1);
+    INSERT INTO decisions (id, milestone_id, n, sentence, reason, created_at) VALUES ('M27/d1', 'm27', 1, 'Keep it', 'v2', 1);`);
+  const canonical = '00000000-0000-4000-8000-0000000000d2';
+  db.exec(`INSERT INTO decisions (id, milestone_id, n, sentence, reason, created_at) VALUES ('${canonical}', 'm27', 2, 'Already new', 'v3', 1)`);
+
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(1);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  const decisions = db.prepare('SELECT id, milestone_id AS milestoneId, n FROM decisions ORDER BY milestone_id, n').all() as { id: string; milestoneId: string; n: number }[];
+  expect(decisions.map(({ milestoneId, n }) => ({ milestoneId, n }))).toEqual([{ milestoneId: 'm1', n: 1 }, { milestoneId: 'm27', n: 1 }, { milestoneId: 'm27', n: 2 }]);
+  expect(decisions.every(({ id }) => isId('milestone', id))).toBe(true); // a decision id has no kind of its own: any kind checks the canonical form
+  expect(decisions.find(({ n, milestoneId }) => milestoneId === 'm27' && n === 2)?.id).toBe(canonical);
+  expect(new Set(decisions.map(({ id }) => id)).size).toBe(3);
+  expect(db.prepare('SELECT id, code FROM milestones ORDER BY position').all()).toEqual([{ id: 'm1', code: 'M28' }, { id: 'm27', code: 'M27' }, { id: 'm3', code: 'M29' }]);
+  db.close();
+});
 
 test('hot lookups use their index with no table scan, every foreign key is indexed, and no table has a project column', () => {
   const db = migratedProjectDb();

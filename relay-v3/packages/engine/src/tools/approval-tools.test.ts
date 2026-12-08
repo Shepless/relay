@@ -1,10 +1,11 @@
-import type { EngineToServer } from '@relay-v3/contract';
+import { RPC_CATALOG, type EngineToServer } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { SessionRecords } from '../acp/records';
+import { ChatReads } from '../views/chat-reads';
 import { LEAD_CHAT } from '../views/fixture';
 import { approvalTools, executeApproval } from './approval-tools';
 import { settleQuestions } from './lead-tools';
@@ -14,6 +15,7 @@ import type { ToolCaller } from './server';
 const MILESTONE = '00000000-0000-4000-8000-0000000000a1';
 const SLICE = '00000000-0000-4000-8000-0000000000b1';
 const OTHER = '00000000-0000-4000-8000-0000000000b9';
+const DECISION = '00000000-0000-4000-8000-0000000000d1';
 const LEAD: ToolCaller = { role: 'lead', readOnly: false, sessionId: LEAD_CHAT, dispatchId: null };
 const now = (): number => 42;
 
@@ -117,11 +119,43 @@ test('each approval tool refuses a missing target, else asks on an approval card
   expect(p.conn.prepare('SELECT count(*) AS n FROM milestones').get()).toEqual({ n: 0 });
 });
 
-test('milestone_remove refuses a milestone that still has slices, before any card is put up', async () => {
+test('milestone_remove refuses a milestone with a slice past planned or ever run, or a release, before any card is put up', async () => {
   const p = project();
   seed(p.conn, p.dir);
-  await expect(p.tools.milestone_remove?.({ milestoneId: MILESTONE }, LEAD)).rejects.toThrow('only an empty milestone can be removed');
+  const refusal = (kept: number, releases: number) => `has ${kept} slices past planned or run and ${releases} releases`;
+  p.conn.db.exec(`UPDATE slices SET state = 'active' WHERE id = '${SLICE}'`);
+  await expect(p.tools.milestone_remove?.({ milestoneId: MILESTONE }, LEAD)).rejects.toThrow(refusal(1, 0));
+  // Built and put back: planned again, but its run holds it (runs.slice_id is ON DELETE RESTRICT).
+  p.conn.db.exec(`UPDATE slices SET state = 'planned' WHERE id = '${SLICE}';
+    INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at, ended_at) VALUES ('run1', '${SLICE}', 'x', '{}', 'ended', 1, 1, 1)`);
+  await expect(p.tools.milestone_remove?.({ milestoneId: MILESTONE }, LEAD)).rejects.toThrow(refusal(1, 0));
+  p.conn.db.exec(`DELETE FROM runs; INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at)
+    VALUES ('rel1', '${MILESTONE}', 'k1', 'v1', 'git-tag', 'pending', 1, 1)`);
+  await expect(p.tools.milestone_remove?.({ milestoneId: MILESTONE }, LEAD)).rejects.toThrow(refusal(0, 1));
   expect(p.cards()).toEqual([]);
+});
+
+test('milestone_remove takes a milestone with its planned slices and decisions on one approval card, shown as a roadmap card in the chat', async () => {
+  const p = project();
+  seed(p.conn, p.dir);
+  new RoadmapStore(p.conn, now).addSlice({ id: OTHER, milestoneId: MILESTONE, title: 'Inbox', position: 2 });
+  p.conn.db.exec(`INSERT INTO decisions (id, milestone_id, n, sentence, reason, created_at) VALUES ('${DECISION}', '${MILESTONE}', 1, 'Keep it', 'v2', 1)`);
+
+  const { card } = (await p.tools.milestone_remove?.({ milestoneId: MILESTONE }, LEAD)) as { card: string };
+  expect({ card, cards: p.cards().length }).toEqual({ card: 'Remove milestone "Views" and its 2 planned slices?', cards: 1 });
+  p.answer({ [card]: 'Remove milestone' });
+  // As in the engine: approvals run as the owner's turn is taken, before its stream opens, so nothing can be posted.
+  const settling = { ...p.places, post: () => false };
+
+  expect(await executeApproval(settling, LEAD_CHAT)).toBe('The owner approved, and Relay ran:\n- milestone_remove: removed with 2 planned slices');
+  const left = p.conn.prepare('SELECT (SELECT count(*) FROM milestones) AS milestones, (SELECT count(*) FROM slices) AS slices, (SELECT count(*) FROM decisions) AS decisions').get();
+  expect(left).toEqual({ milestones: 0, slices: 0, decisions: 0 });
+  const transcript = RPC_CATALOG['chat.transcript'].output.parse(new ChatReads(p.conn, (hash) => p.places.blobs.read(hash)).transcript(LEAD_CHAT, undefined));
+  const removed = { op: 'removed', milestoneId: MILESTONE } as const;
+  expect(transcript.items?.filter((item) => item.kind === 'roadmap_changes')).toEqual([expect.objectContaining({
+    milestones: [{ ...removed, code: null, title: 'Views' }],
+    slices: [{ ...removed, sliceId: SLICE, title: 'Board' }, { ...removed, sliceId: OTHER, title: 'Inbox' }],
+  })]);
 });
 
 test('only the exact approve answer runs, once: Cancel, a skip or other words run nothing, and settling again runs nothing', async () => {

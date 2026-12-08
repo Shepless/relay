@@ -5,6 +5,7 @@
 // instead of breaking a foreign key.
 import { DEFAULT_WORKFLOW_TEMPLATES, SLICE_KINDS } from '@relay-v3/contract';
 import type { DatabaseSync } from 'node:sqlite';
+import { canonicalId } from './roadmap';
 import { runnerSql } from './workflows';
 
 /** A slice kind's workflow kind, read from the built-in workflow of the same slug (one rule, kept in the contract). */
@@ -106,7 +107,7 @@ const RECORDS = `
       i.created_at, i.answered_at
     FROM v2.investigations AS i JOIN main.milestones AS ms ON ms.code = i.milestone WHERE i.n >= 1 AND i.question <> '' ORDER BY i.created_at, i.id;
   INSERT INTO decisions (id, milestone_id, n, sentence, reason, investigation_id, created_at)
-    SELECT d.id, ms.id, d.n, d.sentence, d.reason, inv.id, d.created_at
+    SELECT canonical_decision_id(d.id), ms.id, d.n, d.sentence, d.reason, inv.id, d.created_at
     FROM v2.decisions AS d JOIN main.milestones AS ms ON ms.code = d.milestone LEFT JOIN main.investigations AS inv ON inv.id = d.investigation_id
     WHERE d.n >= 1 AND d.sentence <> '' ORDER BY d.created_at, d.id;
   INSERT INTO proposals (id, kind, agent, session_id, payload_json, state, created_at, resolved_at)
@@ -123,5 +124,6 @@ export const WORK_TABLES = ['sessions', 'project_chats', 'runs', 'tasks', 'dispa
 
 /** Writes the project's execution history, leaving `temp.dispatch_window` for the turn report. */
 export function migrateWork(db: DatabaseSync): void {
+  db.function('canonical_decision_id', { deterministic: true }, (id) => canonicalId('decision', String(id)));
   for (const sql of [SESSIONS, RUNS, DISPATCHES, SESSION_DISPATCH, DISPATCH_WINDOWS, TURN_MAP, TURNS, ITEMS, MAIL, EVENTS, RECORDS]) db.exec(sql);
 }

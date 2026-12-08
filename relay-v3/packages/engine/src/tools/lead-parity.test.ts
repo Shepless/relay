@@ -142,9 +142,10 @@ function leadParity() {
     if (update.sessionUpdate !== 'question') return true;
     const [approveLabel] = update.options as { label: string }[];
     const card = JSON.stringify({ ...update, state: 'answered', answer: approveLabel?.label });
-    ordinal += 1;
-    conn.prepare("INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES (?, ?, ?, 'question', ?, 42, 42)")
-      .run(sessionId, `question:${ordinal}`, ordinal, card);
+    ordinal += 1; // a key apart; the item is numbered next in the chat, as the turn's records number it
+    conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+      VALUES (?1, ?2, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1), 'question', ?3, 42, 42)`)
+      .run(sessionId, `question:${ordinal}`, card);
     return true;
   };
   const snapshots: Snapshots = { workflows: { workflows: [FEATURE], catalog: [] }, agents: [CODER], quota: { subscriptions: [] }, config: null };
@@ -196,7 +197,7 @@ const PLAN: Readonly<Record<string, Plan>> = {
       .toEqual([['parity'], { packs: ['parity'], models: [SLOT] }]),
   },
   topic_remove: { calls: one({ topics: ['parity'] }), proves: (_, p) => expect(existsSync(join(p.knowledgeDir, 'parity'))).toBe(false) },
-  milestone_remove: { calls: one({ milestoneId: M2 }) },
+  milestone_remove: { calls: one({ milestoneId: M2 }), proves: (_, p) => expect(count(p, 'SELECT count(*) AS n FROM milestones WHERE id = ?', M2)).toBe(0) },
   chat_history: { calls: () => [{}, { query: 'milestone' }], proves: ([transcript]) => expect(JSON.stringify(transcript)).toContain('Remove milestone') },
   roadmap_status: { calls: one(), proves: ([plan]) => expect((plan as { milestones: { code: string }[] }).milestones.map((m) => m.code)).toEqual(['M1']) },
   roadmap_item: { calls: one({ target: 'slice', sliceId: S1 }) },

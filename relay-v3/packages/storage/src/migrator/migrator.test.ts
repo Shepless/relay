@@ -107,12 +107,13 @@ describe('v2 → v3 migrator core', () => {
       expect.stringMatching(/^AI tool "Loose Args" skipped: /)]));
 
     // One canonical id per milestone (its v2 code kept) and slice (the UUID once built, else one derived from the plan's
-    // hex id), each slice linked by folder to its milestone and released; every milestone link joins by that id.
+    // hex id), each slice linked by folder to its milestone and released; every milestone link joins by that id. A v2
+    // decision id (`M19/d1`) is hashed to its canonical one, the same on every re-run.
     const ids = rows(project, ROADMAP_IDS) as { kind: 'milestone' | 'slice'; id: string; code: string }[];
     expect(ids.every((row) => isId(row.kind, row.id))).toBe(true);
     expect(ids.map((row) => row.code)).toEqual(['M1', 'M19', 'M1', 'M1', 'M19']);
     expect(rows(project, MILESTONE_LINKS)).toEqual([
-      { kind: 'decision', id: 'M19/d1', code: 'M19' }, { kind: 'investigation', id: 'M19/i1', code: 'M19' }, { kind: 'release', id: 'rel-1', code: 'M1' },
+      { kind: 'decision', id: '7ea6088a-d143-8670-b808-79d3a12fa943', code: 'M19' }, { kind: 'investigation', id: 'M19/i1', code: 'M19' }, { kind: 'release', id: 'rel-1', code: 'M1' },
     ]);
     const planned = ids.find((row) => row.kind === 'slice' && row.code === 'M1' && row.id !== '5dd9ae54-baa8-4e04-b8fa-b8c4316f2c49')?.id;
     expect(rows(project, `SELECT s.id, m.code, s.slice_kind, s.state, s.release_id FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id

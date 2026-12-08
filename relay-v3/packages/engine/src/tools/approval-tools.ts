@@ -3,7 +3,7 @@
 // The action runs later, at most once, and only when the owner's answer is exactly the approve label: the card is
 // claimed in `project.db` before it runs, so neither a second settle nor an engine restart runs it again.
 import { isId, type MilestoneId, type RpcHandlerMap, type SliceId } from '@relay-v3/contract';
-import { ItemPayloads, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
 import { realpathSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -48,8 +48,8 @@ interface PendingApproval {
 interface ApprovalAction {
   /** Checks the target is there and words the card; throws to refuse before the owner is asked. */
   card(args: Args): Promise<{ title: string; approveLabel: string }> | { title: string; approveLabel: string };
-  /** Runs the approved action; answers a short summary of what it did. */
-  run(args: Args): Promise<string>;
+  /** Runs the approved action for chat `sessionId`; answers a short summary of what it did. */
+  run(args: Args, sessionId: string): Promise<string>;
 }
 
 const CANCEL = 'Cancel';
@@ -61,7 +61,12 @@ const UNCLAIMED = `SELECT id FROM items WHERE session_id = ? AND item_key >= 'qu
   ORDER BY ordinal`;
 const SLICE = 'SELECT title, hold_kind AS holdKind FROM slices WHERE id = ?';
 const MILESTONE = 'SELECT title FROM milestones WHERE id = ?';
-const MILESTONE_USED = 'SELECT (SELECT count(*) FROM slices WHERE milestone_id = ?1) AS slices, (SELECT count(*) FROM releases WHERE milestone_id = ?1) AS releases';
+const MILESTONE_CODE = 'SELECT code, title FROM milestones WHERE id = ?';
+/** The turn chat `?1` is taking as an approval runs: what the approval changed is shown in it. */
+const TAKING = "SELECT id FROM turns WHERE session_id = ? AND state = 'running' ORDER BY id DESC LIMIT 1";
+/** A roadmap card in the chat's timeline, keyed apart from the turn stream's own; its payload is written next. */
+const ADD_ROADMAP_ITEM = `INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, created_at, updated_at)
+  VALUES (?1, ?2, ?3, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1), 'roadmap_changes', ?4, ?4) RETURNING id`;
 const BUSY = "SELECT count(*) AS n FROM slices WHERE state IN ('queued', 'active', 'awaiting_gate')";
 /** A knowledge topic's folder name: one plain name, never a path. */
 const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -139,6 +144,31 @@ function failureCard(conn: SqlConnection, args: Args): { title: string; approveL
     : { title: `Try "${slice.title}" again?`, approveLabel: 'Try again' };
 }
 
+/**
+ * Removes milestone `id` with its planned slices through the one roadmap procedure, then shows what went as a roadmap
+ * card in the turn chat `sessionId` is taking: an approval runs before that turn's stream opens, so the card is written
+ * as its own item. What it names is read before the removal, which takes it.
+ */
+async function removeMilestone(places: ApprovalPlaces, project: Pick<RpcHandlerMap, 'roadmap.remove'>, id: MilestoneId, sessionId: string): Promise<string> {
+  const { conn } = places;
+  const now = places.now ?? Date.now;
+  const milestone = conn.prepare(MILESTONE_CODE).get(id) as { code: string | null; title: string } | undefined;
+  if (!milestone) throw new Error(`No milestone ${id}`);
+  const slices = new RoadmapStore(conn, now).removableSlices(id);
+  await project['roadmap.remove']({ target: 'milestone', milestoneId: id });
+  const itemId = conn.transaction(() => {
+    const turn = conn.prepare(TAKING).get(sessionId) as { id: number } | undefined;
+    return (conn.prepare(ADD_ROADMAP_ITEM).get(sessionId, turn?.id ?? null, `roadmap_changes:approval:${id}`, now()) as { id: number }).id;
+  });
+  const payload = {
+    sessionUpdate: 'roadmap_changes',
+    milestones: [{ milestoneId: id, op: 'removed', code: milestone.code, title: milestone.title }],
+    slices: slices.map((slice) => ({ sliceId: slice.id, milestoneId: id, op: 'removed', title: slice.title })),
+  };
+  new ItemPayloads(conn, places.blobs, now).write(itemId, JSON.stringify(payload));
+  return slices.length === 0 ? 'removed' : `removed with ${slices.length} planned slices`;
+}
+
 /** The folder `cwd` names inside `repoDir` (the repository itself when absent), wherever its links lead. */
 function insideRepo(repoDir: string, cwd: string | undefined): string {
   const root = realpathSync(repoDir);
@@ -190,13 +220,11 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       card: (args) => {
         const id = milestoneIdOf(args);
         const title = titleOf(MILESTONE, 'milestone', id);
-        const used = conn.prepare(MILESTONE_USED).get(id) as { slices: number; releases: number };
-        if (used.slices > 0 || used.releases > 0) {
-          throw new Error(`Milestone "${title}" still has ${used.slices} slices and ${used.releases} releases: only an empty milestone can be removed`);
-        }
-        return { title: `Remove milestone "${title}"?`, approveLabel: 'Remove milestone' };
+        const planned = new RoadmapStore(conn).removableSlices(id).length;
+        const slices = planned === 0 ? '' : ` and its ${planned} planned slice${planned === 1 ? '' : 's'}`;
+        return { title: `Remove milestone "${title}"${slices}?`, approveLabel: 'Remove milestone' };
       },
-      run: async (args) => (await project['roadmap.remove']({ target: 'milestone', milestoneId: milestoneIdOf(args) }), 'removed'),
+      run: (args, sessionId) => removeMilestone(places, project, milestoneIdOf(args), sessionId),
     },
     slice_remove: {
       card: (args) => ({ title: `Remove slice "${titleOf(SLICE, 'slice', sliceIdOf(args))}"?`, approveLabel: 'Remove slice' }),
@@ -306,7 +334,7 @@ export async function executeApproval(places: ApprovalPlaces, sessionId: string)
     const approved = claim(payloads, id, now());
     const action = approved && Object.hasOwn(known, approved.tool) ? known[approved.tool] : undefined;
     if (!approved || !action) continue;
-    const outcome = await runApproved(action, approved.args);
+    const outcome = await runApproved(action, approved.args, sessionId);
     const latest = JSON.parse(payloads.read(id) ?? '{}') as Record<string, unknown>;
     payloads.write(id, JSON.stringify({ ...latest, answer: `${approved.approveLabel} — ${outcome}` }));
     notes.push(`${approved.tool}: ${outcome}`);
@@ -328,9 +356,9 @@ function claim(payloads: ItemPayloads, id: number, at: number): PendingApproval 
 }
 
 /** What running an approved action did, or why it failed. */
-async function runApproved(action: ApprovalAction, args: Args): Promise<string> {
+async function runApproved(action: ApprovalAction, args: Args, sessionId: string): Promise<string> {
   try {
-    return await action.run(args);
+    return await action.run(args, sessionId);
   } catch (error) {
     return `failed: ${error instanceof Error ? error.message : String(error)}`;
   }

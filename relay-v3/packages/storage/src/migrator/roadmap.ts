@@ -57,11 +57,12 @@ const SELECT_PLAN = `SELECT p.list_path, p.position, p.slice_id AS hex_id, p.spe
   ORDER BY p.list_path, p.position`;
 
 /**
- * v3 ids are canonical lowercase UUIDs; v2 named milestones by code (`M27`) and unbuilt slices by a hex id. A canonical
- * id is kept; any other is hashed with its kind into a UUID (version 8), so every re-run derives the same one.
+ * v3 ids are canonical lowercase UUIDs; v2 named milestones by code (`M27`), unbuilt slices by a hex id and decisions by
+ * `<milestone>/dN`. A canonical id is kept; any other is hashed with its kind into a UUID (version 8), so every re-run
+ * derives the same one. (A decision has no id kind of its own: every kind checks the same canonical form.)
  */
-function canonicalId(kind: 'milestone' | 'slice', value: string): string {
-  if (isId(kind, value)) return value;
+export function canonicalId(kind: 'milestone' | 'slice' | 'decision', value: string): string {
+  if (isId('milestone', value)) return value;
   const hex = createHash('sha256').update(`relay-v2:${kind}:${value}`).digest('hex');
   const variant = ((parseInt(hex[16] ?? '0', 16) & 0x3) | 0x8).toString(16);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
