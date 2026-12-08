@@ -19,6 +19,18 @@
   --provider-claude: #d97757;
   --provider-agy: #4c8df6;
   --provider-codex: #10a37f;
+  /*
+   * Chart series, the same on every tint and highlight and never a status colour: each reads at >= 4.5:1 on every
+   * tint's `--card`, and every pair stays apart under deuteranopia, protanopia and tritanopia (checked by tokens.test.ts).
+   */
+  --series-1: #5fa194;
+  --series-2: #c3a6f6;
+  --series-3: #b78934;
+  --series-4: #7de8ee;
+  --series-5: #ad7eb8;
+  --series-6: #b4e2bc;
+  --series-7: #8b9a5e;
+  --series-8: #d9db7f;
 }
 
 /* Reduced motion: overlays appear and go at once, with no slide or fade. */

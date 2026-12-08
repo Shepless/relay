@@ -18,11 +18,14 @@ const ruleBlock = (attribute: 'tint' | 'highlight', value: string) =>
   css.match(new RegExp(String.raw`:root\[data-${attribute}='${value}'\]\s*\{([^}]*)\}`))?.[1] ?? '';
 const tintBlock = (tint: string) => ruleBlock('tint', tint);
 const token = (block: string, name: string) => block.match(new RegExp(String.raw`--${name}:\s*(#[0-9a-f]{6})`))?.[1];
-const luminance = (hex: string) => {
-  const [r, g, b] = [1, 3, 5].map((at) => {
+/** sRGB channels as linear light. */
+const linear = (hex: string) =>
+  [1, 3, 5].map((at) => {
     const channel = parseInt(hex.slice(at, at + 2), 16) / 255;
-    return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
   });
+const luminance = (hex: string) => {
+  const [r, g, b] = linear(hex);
   return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
 };
 const contrast = (a: string, b: string) => {
@@ -65,6 +68,56 @@ test('every highlight is muted and reads at WCAG AA (>= 4.5:1) on the cards it c
     expect(saturation(colour!), `${name} saturation`).toBeLessThanOrEqual(0.55);
     expect(contrast(colour!, ink!), `${name} on its text`).toBeGreaterThanOrEqual(4.5);
     for (const card of on) expect(contrast(colour!, card), `${name} on ${card}`).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
+const rootBlock = css.match(/:root\s*\{([^}]*)\}/)?.[1] ?? '';
+const SERIES = Array.from({ length: 8 }, (_, index) => `series-${index + 1}`);
+const STATUSES = ['warning', 'destructive', 'success', 'info'];
+
+// Machado, Oliveira & Fernandes (2009) full-severity dichromacy matrices, applied in linear RGB.
+const VISIONS = {
+  typical: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+  deuteranopia: [[0.367322, 0.860646, -0.227968], [0.280085, 0.672501, 0.047413], [-0.01182, 0.04294, 0.968881]],
+  protanopia: [[0.152286, 1.052583, -0.204868], [0.114503, 0.786281, 0.099216], [-0.003882, -0.048116, 1.051998]],
+  tritanopia: [[1.255528, -0.076749, -0.178779], [-0.078411, 0.930809, 0.147602], [0.004733, 0.691367, 0.3039]],
+} as const;
+/** The colour as a viewer with `vision` sees it, in CIELAB (D65), so distances are perceptual (delta E 1976). */
+const seenAs = (hex: string, vision: keyof typeof VISIONS) => {
+  const rgb = linear(hex);
+  const [r, g, b] = VISIONS[vision].map((row) => Math.min(1, Math.max(0, row[0] * rgb[0]! + row[1] * rgb[1]! + row[2] * rgb[2]!)));
+  const f = (t: number) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  const [x, y, z] = [(0.4124 * r! + 0.3576 * g! + 0.1805 * b!) / 0.95047, 0.2126 * r! + 0.7152 * g! + 0.0722 * b!, (0.0193 * r! + 0.1192 * g! + 0.9505 * b!) / 1.08883].map(f);
+  return [116 * y! - 16, 500 * (x! - y!), 200 * (y! - z!)];
+};
+const deltaE = (a: readonly number[], b: readonly number[]) => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
+
+test('the chart series palette is one set on :root that reads on every tint’s card and is never a status colour', () => {
+  const series = SERIES.map((name) => token(rootBlock, name));
+  expect(series.every(Boolean), 'every --series-1..8 on :root').toBe(true);
+  for (const tint of TINTS) {
+    const block = tintBlock(tint);
+    expect(block, `${tint} redefines no series`).not.toMatch(/--series-/);
+    const card = token(block, 'card')!;
+    for (const [index, colour] of series.entries()) {
+      expect(contrast(colour!, card), `--series-${index + 1} on ${tint}`).toBeGreaterThanOrEqual(4.5);
+      for (const status of STATUSES) {
+        const statusColour = token(block, status)!;
+        expect(colour, `--series-${index + 1} vs ${tint} --${status}`).not.toBe(statusColour);
+        expect(deltaE(seenAs(colour!, 'typical'), seenAs(statusColour, 'typical')), `--series-${index + 1} vs ${tint} --${status}`).toBeGreaterThanOrEqual(15);
+      }
+    }
+  }
+});
+
+test('every pair of chart series stays apart for typical vision and under deuteranopia, protanopia and tritanopia', () => {
+  const series = SERIES.map((name) => token(rootBlock, name)!);
+  for (const vision of Object.keys(VISIONS) as (keyof typeof VISIONS)[]) {
+    for (let a = 0; a < series.length; a++) {
+      for (let b = a + 1; b < series.length; b++) {
+        expect(deltaE(seenAs(series[a]!, vision), seenAs(series[b]!, vision)), `--series-${a + 1} vs --series-${b + 1}, ${vision}`).toBeGreaterThanOrEqual(15);
+      }
+    }
   }
 });
 
