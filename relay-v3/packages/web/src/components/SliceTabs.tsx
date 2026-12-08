@@ -8,7 +8,7 @@ import { ButtonGroup } from '../ui/button-group';
 import { Checkbox } from '../ui/checkbox';
 import { cn } from '../ui/cn';
 import { ChatMarkdown } from './ChatMarkdown';
-import { duration, type Run } from './SliceStepTrack';
+import { duration } from './SliceStepTrack';
 import { messageOf } from './WorkReleases';
 import { SliceStatusBadge } from './WorkTypeBadge';
 
@@ -19,6 +19,7 @@ import { SliceStatusBadge } from './WorkTypeBadge';
 
 type Detail = RpcOutput<'pipeline.slice'>;
 type Plan = ReturnType<typeof readPlan>;
+export type Run = RpcOutput<'pipeline.runs'>['runs'][number];
 
 /** A slice this one waits on: its place on the roadmap and where it stands. */
 export interface SliceDep {
@@ -214,19 +215,24 @@ export function FailureTail({ text }: { readonly text: string }) {
   return <pre aria-label="Failure output" className="max-h-48 overflow-auto rounded-md bg-muted/40 p-2 font-mono text-[11px] break-words whitespace-pre-wrap">{text.trimEnd().split('\n').slice(-TAIL_LINES).join('\n')}</pre>;
 }
 
-/** The newest evidence's output shown open when it failed (a later pass closes it); every piece, in full, behind its disclosure. */
+/** A review's findings, one line each. */
+const Findings = ({ findings }: { readonly findings: readonly string[] | undefined }) =>
+  findings !== undefined && findings.length > 0 && <ul aria-label="Findings" className="list-disc pl-5 text-[12px]">{findings.map((finding, at) => <li key={at}>{finding}</li>)}</ul>;
+
+/** The newest evidence's output (and findings) shown open when it failed (a later pass closes it); every piece, in full, behind its disclosure. */
 function Evidence({ items }: { readonly items: readonly Detail['evidence'][number][] }) {
   if (items.length === 0) return null;
   // items come newest first, so on a tie in time the first one seen stays the newest
   const latest = items.reduce((newest, each) => (each.at > newest.at ? each : newest));
   return (
     <>
-      {latest.result === 'failed' && <FailureTail text={latest.text} />}
+      {latest.result === 'failed' && <><FailureTail text={latest.text} /><Findings findings={latest.findings} /></>}
       <Disclosure summary="Evidence">
         <ul className="flex flex-col gap-2">
           {items.map((each) => (
             <li key={each.id} className="flex flex-col gap-1">
               <pre className="font-mono text-[11px] break-words whitespace-pre-wrap">{each.text}</pre>
+              <Findings findings={each.findings} />
               {each.files.length > 0 && <span className="flex flex-wrap gap-1">{each.files.map((file) => <span key={file} className="rounded border border-border px-1 font-mono text-[10.5px] text-muted-foreground">{file}</span>)}</span>}
             </li>
           ))}

@@ -5,8 +5,8 @@ import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Sheet, SheetContent, SheetTitle } from '../ui/sheet';
 import { Textarea } from '../ui/textarea';
-import { SliceStepTrack, type Run } from './SliceStepTrack';
-import { FailureTail, SliceTabs, type SliceDep } from './SliceTabs';
+import { SliceStepTrack } from './SliceStepTrack';
+import { FailureTail, SliceTabs, type Run, type SliceDep } from './SliceTabs';
 import { NoteAction, messageOf } from './WorkReleases';
 import { SliceStatusBadge, WorkTypeBadge } from './WorkTypeBadge';
 
@@ -61,7 +61,7 @@ function useRead<T>(read: () => Promise<T>): { readonly value: T | null; readonl
   return state;
 }
 
-/** The slice's runs, read again whenever it moves (status, hold, step), so the track's timings follow it. */
+/** The slice's runs, read again whenever it moves (status, hold, step), so its timing and activity follow it. */
 function useRuns(projectId: string, shown: Shown | null): { readonly runs: readonly Run[] | null; readonly error: string | null } {
   const socket = useTransport();
   const [state, setState] = useState<{ runs: readonly Run[] | null; error: string | null }>({ runs: null, error: null });
@@ -123,7 +123,7 @@ function SliceBody({ projectId, sliceId, place, deps = [], queuePosition, onOpen
   return (
     <>
       <SliceHeader title={item.value?.title} shown={shown} place={place} failed={failed} actions={actions} />
-      {shown !== null && <SliceStepTrack {...shown} runs={runs.runs} />}
+      {shown !== null && <SliceStepTrack {...shown} />}
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 text-[13px]">
         {shown !== null ? (
           <>
@@ -173,8 +173,8 @@ type Act = 'Build' | 'Unqueue' | 'Stop' | 'Retry' | 'Revert' | 'Put back';
  * header does not offer it again: a stopped slice is retried from its card, a decision puts itself back.
  */
 const STATUS_ACTS: Readonly<Record<SliceStatus['kind'], readonly Act[]>> = {
-  planned: ['Build'], queued: ['Unqueue', 'Put back'], building: ['Stop', 'Put back'], retrying: ['Retry', 'Put back'],
-  waiting_owner: ['Stop', 'Put back'], held: ['Stop', 'Put back'], stopped: ['Put back'], merged: ['Revert'], released: [],
+  planned: ['Build'], queued: ['Unqueue', 'Put back'], building: ['Stop', 'Put back'], retrying: ['Retry', 'Stop', 'Put back'],
+  waiting_owner: ['Stop', 'Put back'], held: ['Stop', 'Put back'], stopped: ['Put back'], merged: ['Revert'], released: ['Revert'],
 };
 
 /** A hold met before the build started (a preflight hold) leaves the slice queued, with nothing running to stop: it is unqueued. */

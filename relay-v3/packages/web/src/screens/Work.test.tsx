@@ -157,6 +157,17 @@ test('the Board lanes slices by status from Needs you to Done, Held only while s
   await click(button('Approve', dialog() as HTMLElement));
   expect(screen.calls('pipeline.resolve')).toEqual([{ of: 'gate', sliceId: GATE, approve: true }]);
 
+  // the Queued lane follows the queue's own places, not update times; slices without a place go first (as the coordinator starts them), oldest update first
+  const [FIRST, SECOND, OLD, OLDER] = [sid(21), sid(22), sid(23), sid(24)];
+  await screen.show('plan', { milestones: [{ ...PLAN.milestones[0], slices: [
+    slice(OLD, 'Old', { state: 'queued', updatedAt: 20, queuedSeq: null }),
+    slice(SECOND, 'Second', { state: 'queued', updatedAt: 2, queuedSeq: 8 }),
+    slice(FIRST, 'First', { state: 'queued', updatedAt: 3, queuedSeq: 7 }),
+    slice(OLDER, 'Older', { state: 'queued', updatedAt: 10, queuedSeq: null }),
+  ] }] });
+  expect(titlesIn('Queued')).toEqual(['Older', 'Old', 'First', 'Second']);
+  expect(footOf(OLDER)).toBe('FeatureM6 · 04#1 in queue');
+
   await screen.show('plan', { milestones: [{ ...PLAN.milestones[1], slices: [] }] });
   expect(lane('Needs you')).toBeNull();
   expect(lane('Held')).toBeNull();
@@ -199,6 +210,9 @@ test('the Roadmap rail picks a milestone whose two-line rows carry both badges, 
   expect(card(RUNNING).textContent).toContain('2/4 checks · 3/3 tasks');
   expect(card(DECIDE).textContent).toContain('FeatureNeeds decision');
   expect(card(STOPPED).textContent).toContain('FeatureStoppedRetryat review');
+  // a held slice is retried in place, never stopped: nothing of it is running
+  await click(button('Retry', card(QUOTA)));
+  expect(screen.calls('pipeline.retry')).toEqual([{ target: 'slice', sliceId: QUOTA }]);
   expect(card(READY).getAttribute('role')).toBe('button');
   expect(card(READY).className).toContain('cursor-pointer');
 
@@ -216,12 +230,13 @@ test('the Roadmap rail picks a milestone whose two-line rows carry both badges, 
   expect(dialog()?.textContent).toContain('M6 · 04');
   await click(button('Close', dialog() as HTMLElement));
 
-  await click(button('Build ready · 1'));
+  // a milestone's Build ready queues every planned slice in it, a later wave too (Docs waits on Engine)
+  await click(button('Build ready · 2'));
   expect(screen.calls('pipeline.build').at(-1)).toEqual({ target: 'ready', milestoneId: M1 });
   await click(Array.from(nav.querySelectorAll('button')).find((each) => each.textContent?.includes('Cutover')) as HTMLButtonElement);
   expect(document.querySelector('section h2')?.textContent).toBe('Cutover');
   expect(card(LATER).textContent).toContain('Waits onM6 · 02'); // another milestone's slice is named with it
-  expect(document.body.textContent).not.toContain('Build ready');
+  expect(button('Build ready · 1')).not.toBeNull(); // queued behind the slice it waits on, as the engine does
 
   await click(button('Graph'));
   expect(document.querySelector('[aria-label="Cutover dependency graph"]')).not.toBeNull();

@@ -104,7 +104,8 @@ export function WorkRoadmap({ projectId, plan, index, onOpen, initialMilestoneId
   const highlighting = highlightSliceIds.size > 0 || highlightMilestoneIds.size > 0;
   const milestone = plan.milestones.find((each) => each.milestoneId === chosen) ?? firstShown(plan);
   if (milestone === undefined) return <p className="text-[13px] text-muted-foreground">The roadmap has no milestones yet.</p>;
-  const readyHere = milestone.slices.filter((slice) => isReady(slice, index.entries)).length;
+  // a milestone's Build ready queues every planned slice in it, each wave behind the one it waits on
+  const readyHere = milestone.slices.filter((slice) => index.entries.get(slice.sliceId)?.status.kind === 'planned').length;
   return (
     <div ref={shell} className="flex min-w-0 flex-col gap-3 md:grid md:min-h-0 md:flex-1 md:grid-cols-[280px_minmax(0,1fr)] md:gap-0 md:overflow-hidden md:rounded-[14px] md:border md:border-border">
       <nav aria-label="Milestones" className="flex flex-col gap-1 overflow-auto border-r border-border bg-card/25 p-2.5 max-md:hidden">
@@ -182,12 +183,12 @@ function SliceRows({ projectId, milestone, index, onOpen, highlighted }: RowsPro
 
 type Quick = 'Build' | 'Stop' | 'Retry';
 
-/** The one change a row offers in place: build it when ready, retry it when stopped or between retries, stop it while it runs. */
+/** The one change a row offers in place: build it when ready, retry it when stopped, held or between retries, stop it while it runs. */
 function quickOf({ slice, status }: Entry, index: PlanIndex): Quick | null {
   if (isReady(slice, index.entries)) return 'Build';
-  if (status.kind === 'stopped' || status.kind === 'retrying') return 'Retry';
+  if (status.kind === 'stopped' || status.kind === 'retrying' || status.kind === 'held') return 'Retry';
   if (status.kind === 'building') return 'Stop';
-  return (status.kind === 'waiting_owner' || status.kind === 'held') && !status.queued ? 'Stop' : null;
+  return status.kind === 'waiting_owner' && !status.queued ? 'Stop' : null;
 }
 
 const QUICK_RPC = { Build: 'pipeline.build', Stop: 'pipeline.stop', Retry: 'pipeline.retry' } as const;

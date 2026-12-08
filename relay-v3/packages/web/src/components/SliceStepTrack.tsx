@@ -4,12 +4,11 @@ import { cn } from '../ui/cn';
 
 /**
  * A slice's latest run as a horizontal track: one column per step it has reached, each with how it stands (done,
- * running, held, failed, still to come) and how long it took, read from the slice's runs.
+ * running, held, failed, still to come) and how long its latest attempt took, as the engine measured it.
  */
 
 type Detail = RpcOutput<'pipeline.slice'>;
 type Step = Detail['steps'][number];
-export type Run = RpcOutput<'pipeline.runs'>['runs'][number];
 type Mark = 'done' | 'active' | 'held' | 'failed' | 'pending';
 
 const MARK_OF: Readonly<Record<string, Mark>> = {
@@ -45,29 +44,23 @@ function markOf(step: Step, status: SliceStatus): Mark {
   return status.kind === 'building' ? mark : 'held';
 }
 
-/** The step's time, from its newest run: how long it took, how long it has run, or how long it has waited. */
-function timing(mark: Mark, run: Run | undefined, now: number): string {
+/** The step's own time: how long its latest attempt took once it ended; a held step that has not ended says so. */
+function timing(mark: Mark, step: Step): string {
   if (mark === 'pending') return '';
-  if (run === undefined) return mark === 'held' ? 'held' : '';
-  const took = duration((run.endedAt ?? now) - run.startedAt);
-  return mark === 'held' ? `waiting ${took}` : mark === 'active' || run.endedAt !== null ? took : '';
+  if (step.durationMs != null) return duration(step.durationMs);
+  return mark === 'held' ? 'held' : '';
 }
 
 interface SliceStepTrackProps {
   readonly detail: Detail;
   /** Where the slice stands, from `sliceStatusOf`. */
   readonly status: SliceStatus;
-  /** The slice's runs, newest first, or null while they are read. */
-  readonly runs: readonly Run[] | null;
 }
 
-export function SliceStepTrack({ detail, status, runs }: SliceStepTrackProps) {
+export function SliceStepTrack({ detail, status }: SliceStepTrackProps) {
   // a repair step is drawn only once it has run
   const steps = detail.steps.map((step) => ({ step, mark: markOf(step, status) })).filter(({ step, mark }) => !(step.type === 'repair' && mark === 'pending'));
   if (steps.length === 0) return null;
-  const now = Date.now();
-  const newestRun = new Map<string | null, Run>();
-  for (const run of runs ?? []) if (!newestRun.has(run.step)) newestRun.set(run.step, run); // runs come newest first
   return (
     <ol aria-label="Steps" className="flex shrink-0 items-start overflow-x-auto border-b border-border px-4 py-3">
       {steps.map(({ step, mark }, at) => (
@@ -78,7 +71,7 @@ export function SliceStepTrack({ detail, status, runs }: SliceStepTrackProps) {
               {ICON[mark].glyph}
             </span>
             <span className="text-[11.5px] font-medium">{step.name}</span>
-            <span className="font-mono text-[10.5px] text-muted-foreground">{timing(mark, newestRun.get(step.name), now)}</span>
+            <span className="font-mono text-[10.5px] text-muted-foreground">{timing(mark, step)}</span>
           </li>
         </Fragment>
       ))}

@@ -27,13 +27,16 @@ export interface Entry {
 
 export interface PlanIndex {
   readonly entries: ReadonlyMap<SliceId, Entry>;
-  /** Each queued, unheld slice's place in the build queue (1 is next), in the coordinator's order: oldest update first. */
+  /** Each queued, unheld slice's place in the build queue (1 is next), in the coordinator's order: its queue place, then oldest update. */
   readonly queue: ReadonlyMap<SliceId, number>;
 }
 
 /** A plan slice's one display status, from `sliceStatusOf`; its queue position when the caller knows it. */
 export const statusOf = (slice: Slice, queuePosition?: number): SliceStatus =>
   sliceStatusOf(slice, queuePosition === undefined ? {} : { queuePosition });
+
+/** A queued slice's queue place; one without a place (queued before places were kept) goes first, as SQLite sorts NULLs in the coordinator's `ORDER BY queued_seq`. */
+const queueOrder = (slice: Slice): number => slice.queuedSeq ?? -1;
 
 /** Built once per plan, so nothing below searches the plan or works out a status per slice again. */
 export function indexOf(plan: Plan | null): PlanIndex {
@@ -44,10 +47,10 @@ export function indexOf(plan: Plan | null): PlanIndex {
       placed.push({ slice, milestone, code, place: `${milestone.code ?? milestone.title} · ${code}` });
     });
   }
-  // Array sort is stable: equal (or unknown) update times keep roadmap order
+  // as the coordinator starts them: by queue place, then oldest update; the sort is stable, so ties keep roadmap order
   const queued = placed
     .filter(({ slice }) => sliceStatusOf(slice).kind === 'queued')
-    .sort((a, b) => (a.slice.updatedAt ?? 0) - (b.slice.updatedAt ?? 0));
+    .sort((a, b) => queueOrder(a.slice) - queueOrder(b.slice) || (a.slice.updatedAt ?? 0) - (b.slice.updatedAt ?? 0));
   const queue = new Map(queued.map(({ slice }, at) => [slice.sliceId, at + 1]));
   const entries = new Map(placed.map((entry) => [entry.slice.sliceId, { ...entry, status: statusOf(entry.slice, queue.get(entry.slice.sliceId)) }]));
   return { entries, queue };
@@ -132,10 +135,11 @@ const LANE_OF = Object.fromEntries(LANES.flatMap((lane) => lane.kinds.map((kind)
 const SAID_BY_LANE = new Set<SliceStatus['kind']>(['planned', 'queued', 'building', 'merged']);
 const DONE_SHOWN = 4;
 
-/** Each slice in exactly one lane by its status, in roadmap order; Done newest first. */
+/** Each slice in exactly one lane by its status, in roadmap order; Queued in queue order; Done newest first. */
 function lanesOf(index: PlanIndex): Readonly<Record<LaneId, Entry[]>> {
   const lanes: Record<LaneId, Entry[]> = { needs: [], planned: [], queued: [], running: [], held: [], done: [] };
   for (const entry of index.entries.values()) lanes[LANE_OF[entry.status.kind].id].push(entry);
+  lanes.queued.sort((a, b) => (index.queue.get(a.slice.sliceId) ?? 0) - (index.queue.get(b.slice.sliceId) ?? 0));
   // newest merge first; without update times, later in the roadmap first (the sort is stable)
   lanes.done.reverse().sort((a, b) => (b.slice.updatedAt ?? 0) - (a.slice.updatedAt ?? 0));
   return lanes;

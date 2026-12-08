@@ -103,9 +103,10 @@ test('the wide drawer states title, work type, state and place once, offers only
     [{ state: 'planned' }, ['Build']],
     [{ state: 'queued' }, ['Unqueue', 'Put back']],
     [{ state: 'active' }, ['Stop', 'Put back']],
-    [{ state: 'active', nextRetryAt: 5 }, ['Retry', 'Put back']],
+    [{ state: 'active', nextRetryAt: 5 }, ['Retry', 'Stop', 'Put back']],
     [{ state: 'active', ...held('stopped', 'Stopped by you') }, ['Put back']], // its card retries
     [{ state: 'completed' }, ['Revert']],
+    [{ state: 'released' }, ['Revert']],
   ];
   const seen: string[][] = [];
   for (const [over] of shown) {
@@ -195,18 +196,21 @@ test('every hold but the gate shows its plain reason, what it carries and the co
   expect(document.querySelector('[role="dialog"] section h3')).toBeNull();
 });
 
-test('the step track marks each step, times it from the runs, and leaves out a repair step that never ran', async () => {
+test('the step track marks each step, times each from its own duration, and leaves out a repair step that never ran', async () => {
   const screen = await open();
   await screen.show(detail({ steps: [
-    { name: 'build', type: 'agent', status: 'succeeded' },
-    { name: 'review', type: 'review', status: 'running' },
+    { name: 'build', type: 'agent', status: 'succeeded', durationMs: 240_000 },
+    { name: 'review', type: 'review', status: 'running', durationMs: null },
     { name: 'repair', type: 'repair', status: 'pending' },
-    { name: 'test', type: 'tests', status: 'failed' },
+    { name: 'test', type: 'tests', status: 'failed', durationMs: 40_000 },
+    { name: 'merge', type: 'merge', status: 'pending' },
   ] }));
-  await screen.answer('pipeline.runs', { runs: [run({ step: 'build', status: 'succeeded', startedAt: 0, endedAt: 240_000 })], more: false });
+  // the whole run's time is not a step's time
+  await screen.answer('pipeline.runs', { runs: [run({ step: 'merge', status: 'succeeded', startedAt: 0, endedAt: 3_600_000 })], more: false });
   const marks = () => Array.from(document.querySelectorAll('[aria-label="Steps"] [data-step]'), (each) => `${each.getAttribute('data-step')}:${each.getAttribute('data-mark')}`);
-  expect(marks()).toEqual(['build:done', 'review:active', 'test:failed']);
-  expect(document.querySelector('[data-step="build"]')?.textContent).toBe('✓build4m');
+  expect(marks()).toEqual(['build:done', 'review:active', 'test:failed', 'merge:pending']);
+  const times = () => Array.from(document.querySelectorAll('[aria-label="Steps"] [data-step] > span:last-child'), (each) => each.textContent);
+  expect(times()).toEqual(['4m', '', '40s', '']);
   expect(document.querySelector('[data-step="review"] [role="img"]')?.className).toContain('motion-safe:animate-pulse');
 
   await screen.show(detail({ ...held('waiting_owner', 'Waiting at the review gate'), steps: [{ name: 'review', type: 'review', status: 'running' }] }));
@@ -261,6 +265,21 @@ test('a one-task slice with `tasksDone: [1]` shows its only task ticked and unti
   expect(screen.calls('roadmap.tick')).toEqual([{ sliceId: SLICE, task: 1, done: false }]);
 });
 
+test('a failed review shows its findings open right below its failure output, and again inside the Evidence disclosure', async () => {
+  const screen = await open();
+  await screen.show(detail({
+    checks: [{ checkId: 'gate-check', n: 1, status: 'not-met', reason: null, evidence: [], ruledBy: 'review', ruledAt: 1 }],
+    evidence: [{ id: 3, checkId: 'gate-check', kind: 'review', result: 'failed', text: 'Needs a test', files: [], by: 'review', at: 3, current: true, findings: ['No test for the gate'] }],
+  }));
+  click('Checks & Evidence 1');
+  const check = document.querySelector('[data-check="gate-check"]') as HTMLElement;
+  const tail = check.querySelector('pre[aria-label="Failure output"]') as HTMLElement;
+  expect(tail.textContent).toBe('Needs a test');
+  expect(tail.nextElementSibling?.matches('ul[aria-label="Findings"]')).toBe(true);
+  expect(tail.nextElementSibling?.closest('details')).toBeNull();
+  expect(check.querySelector('details ul[aria-label="Findings"]')?.textContent).toBe('No test for the gate');
+});
+
 test('Checks & Evidence shows the verdict and each check with its evidence; Activity groups events and runs by revision and pages older', async () => {
   const screen = await open();
   await screen.show(detail({
@@ -269,7 +288,10 @@ test('Checks & Evidence shows the verdict and each check with its evidence; Acti
       { n: 1, commit: 'abcdef1234', at: 100, met: 0, total: 1, current: false, outcome: 'changes', outcomeText: 'Add a test' },
       { n: 2, commit: null, at: 250, met: 0, total: 1, current: true, outcome: null, outcomeText: null },
     ],
-    evidence: [{ id: 1, checkId: 'gate-check', kind: 'tests', result: 'failed', text: 'gate.test.ts failed', files: ['gate.test.ts'], by: 'tests', at: 1, current: true }],
+    evidence: [
+      { id: 1, checkId: 'gate-check', kind: 'tests', result: 'failed', text: 'gate.test.ts failed', files: ['gate.test.ts'], by: 'tests', at: 1, current: true },
+      { id: 2, checkId: null, kind: 'review', result: 'passed', text: 'Looks right', files: [], by: 'review', at: 2, current: true, findings: ['Name the helper', 'Drop the log'] },
+    ],
     events: [{ at: 300, kind: 'step', detail: 'review started' }], more: true,
   }));
   await screen.answer('pipeline.runs', { runs: [run({ step: 'build', status: 'succeeded', startedAt: 260, endedAt: 280 })], more: false });
@@ -280,6 +302,10 @@ test('Checks & Evidence shows the verdict and each check with its evidence; Acti
   expect(check?.textContent).toContain('Not metThe gate resolvesNo test yet');
   expect(check?.querySelector('pre[aria-label="Failure output"]')?.textContent).toBe('gate.test.ts failed'); // the failure is open to read
   expect(check?.querySelector('details pre')?.textContent).toBe('gate.test.ts failed');
+  // a review's findings are a list in its evidence, not spliced into its text
+  const loose = document.querySelector('section[aria-label="Slice evidence"]');
+  expect(Array.from(loose?.querySelectorAll('details ul[aria-label="Findings"] li') ?? [], (each) => each.textContent)).toEqual(['Name the helper', 'Drop the log']);
+  expect(loose?.querySelector('details pre')?.textContent).toBe('Looks right');
 
   click('Activity');
   const rows = () => Array.from(document.querySelectorAll('[aria-label="Activity"] > li'), (row) => row.textContent ?? '');
