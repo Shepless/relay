@@ -1,0 +1,553 @@
+// Assembled-engine delivery workflow exit gate suite (M40/11): proves the real assembled engine components
+// (`Worktrees` + `worktree-setup`, `liveAdapters`, `MergeQueue`, `WorkflowRunner`, `PipelineCoordinator`, `ToolServer`,
+// `ChatRunner`, `WakeScheduler`, `coordTools`) end-to-end on real temp git repositories with a fast in-memory ACP runner.
+import type { SliceId, Workflow, WorkflowStep } from '@relay-v3/contract';
+import { BlobStore, openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
+import { spawn as spawnChild } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { afterEach, expect, test } from 'vitest';
+import { mockRunner } from '../acp/fixture';
+import type { AcpSessionOptions } from '../acp/session';
+import { commit, read, sh, tempRepo } from '../git/fixture';
+import { ChatRunner, ToolServer, verdictTool, WakeScheduler, Worktrees } from '../index';
+import { subscription } from '../routing/fixture';
+import { coordTools } from '../tools/coord-tools';
+import type { ToolCaller, ToolOutcome } from '../tools/server';
+import { ChatQueue } from '../views/chat-queue';
+import { wakeDelivery } from '../views/chat-writes';
+import type { Snapshots } from '../views/session';
+import { liveAdapters } from './adapters';
+import { PipelineCoordinator } from './coordinator';
+import { sliceRow, workflow } from './fixture';
+import { isPidAlive } from './watchdog';
+
+const [OPUS, GEMINI] = [{ runner: 'claude', model: 'opus' }, { runner: 'claude', model: 'gemini' }] as const;
+const CATALOG = [OPUS, GEMINI].map((slot) => ({ ...slot, available: true }));
+const LEAD_CALLER: ToolCaller = { role: 'lead', readOnly: false, sessionId: 'lead', dispatchId: null };
+
+interface TurnContext {
+  readonly cwd: string;
+  readonly prompt: string;
+  readonly token: string;
+  say(text: string): void;
+  callTool(name: string, args: unknown): Promise<ToolOutcome>;
+}
+
+type TurnHandler = (ctx: TurnContext) => Promise<void> | void;
+
+interface AssembledEngine {
+  readonly conn: SqlConnection;
+  readonly blobs: BlobStore;
+  readonly worktrees: Worktrees;
+  readonly tools: ToolServer;
+  readonly chat: ChatRunner;
+  readonly queue: ChatQueue;
+  readonly scheduler: WakeScheduler;
+  readonly coordinator: PipelineCoordinator;
+  readonly leadToken: string;
+  close(): Promise<void>;
+  crashClose(): void;
+}
+
+const cleanups: (() => Promise<void> | void)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+async function waitUntil(ready: () => boolean, timeoutMs = 12_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!ready()) {
+    if (Date.now() > deadline) throw new Error(`waitUntil timed out after ${timeoutMs}ms`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+function writeIn(dir: string, relPath: string, content: string): void {
+  mkdirSync(dirname(join(dir, relPath)), { recursive: true });
+  writeFileSync(join(dir, relPath), content);
+}
+
+/** Extracts `RELAY_TOOL_TOKEN` from `session/new`'s `mcpServers` payload. */
+function tokenFromNew(params: unknown): string {
+  const servers = (params as { mcpServers?: { env?: { name: string; value: string }[] }[] })?.mcpServers ?? [];
+  for (const server of servers) {
+    const found = server.env?.find((entry) => entry.name === 'RELAY_TOOL_TOKEN');
+    if (found) return found.value;
+  }
+  return '';
+}
+
+function twoFamilyFlow(slug: 'docs' | 'feature', stepOverrides: Record<string, Partial<WorkflowStep>> = {}): Workflow {
+  const base = workflow(slug);
+  return {
+    ...base,
+    steps: base.steps.map((step) => ({
+      ...step,
+      models: step.role ? [OPUS, GEMINI] : [],
+      ...stepOverrides[step.step_name],
+    })),
+  };
+}
+
+function seedProject(conn: SqlConnection, checkCommand: string | null = null): void {
+  conn.db.exec(`INSERT OR IGNORE INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'Delivery', 1, 1, 1);
+    INSERT OR IGNORE INTO decisions (id, milestone_id, n, sentence, reason, created_at) VALUES ('d1', 'm1', 1, 'Clean delivery', 'Exit gate', 1);
+    INSERT OR IGNORE INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at)
+      VALUES ('lead', 'Lead', 'claude', 'opus', 1, 'idle', 1, 1);`);
+  if (checkCommand !== null) conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run(checkCommand);
+}
+
+function addPlannedSlice(conn: SqlConnection, id: string, kind: 'docs' | 'feature', spec = 'Deliver cleanly.'): void {
+  conn.prepare(`INSERT INTO slices (id, milestone_id, title, position, slice_kind, workflow_slug, spec_markdown, state, created_at, updated_at)
+    VALUES (?, 'm1', ?, (SELECT count(*) FROM slices) + 1, ?, ?, ?, 'planned', 1, 1)`).run(id, `Slice ${id}`, kind, kind, spec);
+}
+
+function assembleEngine(options: {
+  readonly root: string;
+  readonly repo: string;
+  readonly dbPath?: string;
+  readonly workflows?: readonly Workflow[];
+  readonly runnerPid?: () => number | undefined;
+  readonly onTurn: TurnHandler;
+}): AssembledEngine {
+  const conn = openProjectDatabase(options.dbPath ?? join(options.root, 'project.db'));
+  conn.db.exec('PRAGMA synchronous = OFF');
+  const blobs = new BlobStore(join(options.root, 'blobs'));
+  const worktrees = new Worktrees(conn, { repoDir: options.repo, mainBranch: 'main', worktreeRoot: join(options.root, 'worktrees') });
+  const flows = options.workflows ?? [twoFamilyFlow('docs'), twoFamilyFlow('feature')];
+  const snapshots = (): Snapshots => ({
+    workflows: { workflows: flows, catalog: CATALOG },
+    quota: { subscriptions: [subscription('claude', 0)] },
+    agents: null,
+    config: null,
+  });
+
+  let nextSession = 1;
+  const spawn: AcpSessionOptions['spawn'] = () => {
+    let cwd = options.repo;
+    let token = '';
+    const sessionNum = nextSession++;
+    const runner = mockRunner(0, {
+      notification: () => undefined,
+      request: async (method, params) => {
+        if (method === 'initialize') return { agentCapabilities: { loadSession: true } };
+        if (method === 'session/new') {
+          cwd = (params as { cwd: string }).cwd;
+          token = tokenFromNew(params);
+          return { sessionId: `t-${sessionNum}`, configOptions: [{ id: 'model', category: 'model' }] };
+        }
+        if (method !== 'session/prompt') return {};
+        const prompt = (params as { prompt: { text: string }[] }).prompt[0]?.text ?? '';
+        const say = (text: string): void => {
+          runner.peer.notify('session/update', { sessionId: `t-${sessionNum}`, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } });
+        };
+        await options.onTurn({ cwd, prompt, token, say, callTool: (name, args) => tools.call(token, name, args) });
+        return { stopReason: 'end_turn', usage: { inputTokens: 12, outputTokens: 18 } };
+      },
+    });
+    return { ...runner.child, pid: options.runnerPid?.() };
+  };
+
+  const mcp: AcpSessionOptions['tools'] = {
+    get server(): ToolServer { return tools; },
+    url: 'http://127.0.0.1:1',
+    mcpCommand: ['relay-mcp'],
+  };
+  const chat = new ChatRunner({
+    conn, blobs, spawn, cwd: options.repo,
+    subscriptions: () => snapshots().quota?.subscriptions ?? null,
+    tools: mcp, defaultRoute: () => OPUS, agents: () => null,
+    onIdle: (sessionId) => scheduler.notify(sessionId),
+  });
+  const queue = new ChatQueue(conn, blobs, Date.now);
+  const scheduler = new WakeScheduler(conn, { busy: (id) => chat.busy(id), deliver: wakeDelivery(conn, queue, chat) }, blobs);
+  const coord = coordTools({
+    conn, blobs, repoDir: options.repo, worktrees, spawn, tools: mcp, snapshots,
+    onMail: (sessionId) => scheduler.notify(sessionId),
+  });
+  const tools = new ToolServer({ ...coord.handlers, verdict: verdictTool(conn) });
+  const leadToken = tools.grant(LEAD_CALLER);
+  const adapters = liveAdapters({
+    conn, blobs, worktrees, spawn, tools: mcp, snapshots, now: Date.now,
+    recipe: () => Promise.resolve({ kind: 'none' }),
+  });
+  const coordinator = new PipelineCoordinator({ conn, worktrees, snapshots, ...adapters });
+  return {
+    conn, blobs, worktrees, tools, chat, queue, scheduler, coordinator, leadToken,
+    async close() {
+      await coordinator.close();
+      await coord.drain();
+      await chat.close();
+      if (conn.db.isOpen) conn.db.close();
+    },
+    crashClose() {
+      if (conn.db.isOpen) conn.db.close();
+    },
+  };
+}
+
+test('golden docs slice runs build -> docs-scoped check -> merge unattended in <= 15 s with commit SHAs and worktree cleanup', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
+  const mainBefore = sh(repo, 'rev-parse', 'HEAD');
+  const engine = assembleEngine({
+    root, repo,
+    onTurn({ cwd, say }) {
+      writeIn(cwd, 'docs/guide.md', '# Guide\n\nShipped cleanly.\n');
+      say('Wrote docs/guide.md.');
+    },
+  });
+  cleanups.push(() => engine.close());
+  // Failing check command proves docs-scoped check skipped the full project check.
+  seedProject(engine.conn, 'exit 99');
+  addPlannedSlice(engine.conn, 's-docs', 'docs', 'Write docs/guide.md');
+
+  const started = performance.now();
+  await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-docs' as SliceId });
+  await waitUntil(() => sliceRow(engine.conn, 's-docs').state === 'completed');
+  const elapsedMs = performance.now() - started;
+
+  expect(elapsedMs).toBeLessThanOrEqual(15_000);
+  expect(read(repo, 'docs/guide.md')).toBe('# Guide\n\nShipped cleanly.\n');
+  const mainAfter = sh(repo, 'rev-parse', 'HEAD');
+  expect(mainAfter).not.toBe(mainBefore);
+  expect(engine.conn.prepare('SELECT landed_from, landed_to FROM slices WHERE id = ?').get('s-docs'))
+    .toEqual({ landed_from: mainBefore, landed_to: mainAfter });
+
+  const build = engine.conn.prepare("SELECT head_commit AS head, outcome FROM step_dispatches WHERE step_name = 'build'").get() as { head: string; outcome: string };
+  expect(build.outcome).toBe('succeeded');
+  expect(build.head).toMatch(/^[0-9a-f]{40}$/);
+  expect(engine.conn.prepare('SELECT command, outcome FROM check_runs WHERE slice_id = ?').all('s-docs'))
+    .toEqual([{ command: 'docs-scoped-check', outcome: 'passed' }]);
+
+  const wt = engine.conn.prepare('SELECT path, state, removed_at FROM worktrees').get() as { path: string; state: string; removed_at: number | null };
+  expect(wt.state).toBe('merged');
+  expect(wt.removed_at).not.toBeNull();
+  expect(existsSync(wt.path)).toBe(false);
+});
+
+test('feature slice runs build -> failing test -> single repair -> passing test -> review verdict + check rulings -> merge, and missing tool holds immediately as check_did_not_run', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
+  commit(repo, {
+    '.gitignore': 'node_modules/\n',
+    'package.json': '{"name":"demo","version":"1.0.0"}\n',
+    'package-lock.json': '{"name":"demo","lockfileVersion":3}\n',
+  }, 'add manifest');
+  writeIn(repo, 'node_modules/pkg/index.js', 'module.exports = 1;\n');
+
+  const checkScript = `node -e "const fs=require('fs'); const s=fs.readFileSync('app.js','utf8'); if(s.includes('BROKEN')){ console.log('Tests  1 failed | 1 passed (2)'); process.exit(1); } console.log('Tests  2 passed (2)');"`;
+  const engine = assembleEngine({
+    root, repo,
+    async onTurn({ cwd, prompt, say, callTool }) {
+      if (prompt.includes('Review the change')) {
+        const res = await callTool('verdict', {
+          verdict: 'approve',
+          summary: 'Clean fix with passing tests',
+          findings: [{ text: 'Looks solid', file: 'app.js', line: 1, severity: 'small' }],
+          checks: [{ checkId: 'code-clean', met: true }],
+        });
+        expect(res).toEqual({ ok: true, value: { verdict: 'approve' } });
+        say('Approved.');
+        return;
+      }
+      if (prompt.includes('Repair this slice')) {
+        expect(prompt).toContain('The project check');
+        writeIn(cwd, 'app.js', 'export const status = "FIXED";\n');
+        say('Fixed app.js.');
+        return;
+      }
+      writeIn(cwd, 'app.js', 'export const status = "BROKEN";\n');
+      say('Initial build.');
+    },
+  });
+  cleanups.push(() => engine.close());
+  seedProject(engine.conn, checkScript);
+  addPlannedSlice(engine.conn, 's-feat', 'feature', 'Implement app.js');
+  engine.conn.prepare(`INSERT INTO acceptance_checks (slice_id, position, check_key, text, proof, met) VALUES
+    ('s-feat', 1, 'tests-pass', 'Tests pass', 'tests', 0),
+    ('s-feat', 2, 'code-clean', 'Code is clean', 'review', 0)`).run();
+
+  await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-feat' as SliceId });
+  await waitUntil(() => sliceRow(engine.conn, 's-feat').state === 'completed');
+
+  const dispatches = engine.conn.prepare('SELECT step_name, outcome, verdict, findings_json FROM step_dispatches ORDER BY rowid').all() as {
+    step_name: string; outcome: string; verdict: string | null; findings_json: string | null;
+  }[];
+  expect(dispatches.map((d) => [d.step_name, d.outcome])).toEqual([
+    ['build', 'succeeded'], ['test', 'failed'], ['repair', 'succeeded'], ['test', 'succeeded'], ['review', 'succeeded'], ['merge', 'succeeded'],
+  ]);
+  expect(dispatches[4]?.verdict).toBe('approve');
+  expect(JSON.parse(dispatches[4]?.findings_json ?? '[]')).toEqual(['[small] app.js:1 Looks solid']);
+
+  const checks = engine.conn.prepare('SELECT outcome, exit_code, classification, counts_known, passed, failed, output_hash FROM check_runs WHERE slice_id = ? ORDER BY id').all('s-feat') as {
+    outcome: string; exit_code: number; classification: string; counts_known: number; passed: number; failed: number; output_hash: string | null;
+  }[];
+  expect(checks).toHaveLength(2);
+  expect(checks[0]).toMatchObject({ outcome: 'failed', exit_code: 1, classification: 'tests_failed', counts_known: 1, passed: 1, failed: 1 });
+  expect(checks[0]?.output_hash).toBeTruthy();
+  expect(engine.blobs.read(checks[0]!.output_hash!)).toContain('1 failed | 1 passed');
+  expect(checks[1]).toMatchObject({ outcome: 'passed', exit_code: 0, classification: 'passed', counts_known: 1, passed: 2, failed: 0 });
+  expect(engine.conn.prepare('SELECT check_key, met FROM acceptance_checks WHERE slice_id = ? ORDER BY check_key').all('s-feat'))
+    .toEqual([{ check_key: 'code-clean', met: 1 }, { check_key: 'tests-pass', met: 1 }]);
+  expect(read(repo, 'app.js')).toBe('export const status = "FIXED";\n');
+
+  // Part 2: missing-tool fault holds immediately as `check_did_not_run` with 0 repair dispatches.
+  engine.conn.prepare("UPDATE project_settings SET check_command = 'nonexistent_relay_exit_gate_tool --check' WHERE id = 1").run();
+  addPlannedSlice(engine.conn, 's-missing', 'feature', 'Missing tool slice');
+  await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-missing' as SliceId });
+  await waitUntil(() => sliceRow(engine.conn, 's-missing').hold?.code === 'check_did_not_run');
+
+  expect(engine.conn.prepare("SELECT count(*) AS n FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id WHERE r.slice_id = 's-missing' AND d.step_type = 'repair'").get())
+    .toEqual({ n: 0 });
+  expect(engine.conn.prepare("SELECT classification, exit_code FROM check_runs WHERE slice_id = 's-missing'").get())
+    .toEqual({ classification: 'did_not_run', exit_code: 127 });
+});
+
+test('omitted verdict and omitted report_done preserve last assistant text cleanly', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
+  const engine = assembleEngine({
+    root, repo,
+    workflows: [twoFamilyFlow('feature', { review: { max_retries: 0 } })],
+    onTurn({ cwd, prompt, say }) {
+      if (prompt.includes('Review the change')) {
+        say('Reviewer noticed a subtle boundary condition.');
+        return; // deliberately omits `verdict`
+      }
+      if (prompt.includes('Silent check')) {
+        say('Worker finished investigation without calling report_done.');
+        return; // deliberately omits `report_done`
+      }
+      writeIn(cwd, 'file.txt', 'hello\n');
+    },
+  });
+  cleanups.push(() => engine.close());
+  seedProject(engine.conn, 'true');
+  addPlannedSlice(engine.conn, 's-noverdict', 'feature');
+
+  await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-noverdict' as SliceId });
+  await waitUntil(() => sliceRow(engine.conn, 's-noverdict').hold !== null);
+  const reviewDispatch = engine.conn.prepare("SELECT last_error FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid DESC LIMIT 1").get() as { last_error: string };
+  expect(reviewDispatch.last_error).toContain('The reviewer gave no verdict. Its last words: Reviewer noticed a subtle boundary condition.');
+
+  const runRes = await engine.tools.call(engine.leadToken, 'run_create', { objective: 'Check fallback' });
+  expect(runRes.ok).toBe(true);
+  const runId = (runRes.ok ? (runRes.value as { runId: string }).runId : '');
+  const taskRes = await engine.tools.call(engine.leadToken, 'task_create', { runId, title: 'Silent check', spec: 'Investigate silently', role: 'other' });
+  expect(taskRes.ok).toBe(true);
+  const taskId = (taskRes.ok ? (taskRes.value as { taskId: string }).taskId : '');
+  const started = await engine.tools.call(engine.leadToken, 'worker_start', { taskId, agent: 'Researcher', worktree: 'current' });
+  expect(started.ok).toBe(true);
+
+  await waitUntil(() => (engine.conn.prepare("SELECT count(*) AS n FROM agent_mail WHERE recipient_session_id = 'lead'").get() as { n: number }).n >= 1);
+  const mail = engine.conn.prepare("SELECT body FROM agent_mail WHERE recipient_session_id = 'lead' ORDER BY id DESC LIMIT 1").get() as { body: string };
+  expect(mail.body).toContain('Worker finished investigation without calling report_done.');
+});
+
+test('main moving triggers rebase + retest preserving node_modules, and real conflict holds as merge_failed while releasing queue slot', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
+  commit(repo, {
+    '.gitignore': 'node_modules/\n',
+    'package.json': '{"name":"demo","version":"1.0.0"}\n',
+    'package-lock.json': '{"name":"demo","lockfileVersion":3}\n',
+  }, 'add manifest');
+  writeIn(repo, 'node_modules/pkg/index.js', 'module.exports = 42;\n');
+
+  const checkDeps = `node -e "const fs=require('fs'); if(!fs.existsSync('node_modules/pkg/index.js')) process.exit(2);"`;
+  let movedMainForRebase = false;
+  let movedMainForConflict = false;
+  const engine = assembleEngine({
+    root, repo,
+    workflows: [twoFamilyFlow('docs'), twoFamilyFlow('feature', { review: { enabled: false } })],
+    onTurn({ cwd, prompt }) {
+      if (prompt.includes('Slice s-rebase')) {
+        writeIn(cwd, 'rebased.txt', 'from s-rebase\n');
+        if (!movedMainForRebase) {
+          movedMainForRebase = true;
+          commit(repo, { 'main-move.txt': 'main moved cleanly\n' }, 'main moves non-conflicting');
+        }
+        return;
+      }
+      if (prompt.includes('Slice s-conflict')) {
+        writeIn(cwd, 'shared.txt', 'slice-conflict-line\ntwo\nthree\n');
+        if (!movedMainForConflict) {
+          movedMainForConflict = true;
+          commit(repo, { 'shared.txt': 'main-conflict-line\ntwo\nthree\n' }, 'main moves conflicting');
+        }
+        return;
+      }
+      writeIn(cwd, 'after.txt', 'merged after conflict\n');
+    },
+  });
+  cleanups.push(() => engine.close());
+  seedProject(engine.conn, checkDeps);
+  // Save `recipe:build` with a failing `npm ci` to prove the hardlink fast path skipped it.
+  engine.conn.prepare("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('recipe:build', 'Build', ?, 1)")
+    .run(JSON.stringify({ install: ['npm ci'], link: [], copy: [] }));
+
+  // 1. Non-conflicting move on main -> rebase + retest preserving hardlinked node_modules -> lands cleanly.
+  addPlannedSlice(engine.conn, 's-rebase', 'feature');
+  await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-rebase' as SliceId });
+  await waitUntil(() => sliceRow(engine.conn, 's-rebase').state === 'completed');
+  expect(read(repo, 'rebased.txt')).toBe('from s-rebase\n');
+  expect(read(repo, 'main-move.txt')).toBe('main moved cleanly\n');
+  expect(engine.conn.prepare("SELECT count(*) AS n FROM check_runs WHERE slice_id = 's-rebase' AND outcome = 'passed'").get()).toEqual({ n: 2 });
+
+  // 2. Conflicting move on main -> holds immediately as `merge_failed`, preserves node_modules, releases queue slot for `s-after`.
+  addPlannedSlice(engine.conn, 's-conflict', 'feature');
+  addPlannedSlice(engine.conn, 's-after', 'feature');
+  await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-conflict' as SliceId });
+  await waitUntil(() => sliceRow(engine.conn, 's-conflict').hold?.code === 'merge_failed');
+
+  const conflictWt = engine.conn.prepare("SELECT w.path FROM worktrees AS w JOIN runs AS r ON r.id = w.run_id WHERE r.slice_id = 's-conflict'").get() as { path: string };
+  expect(existsSync(join(conflictWt.path, 'node_modules/pkg/index.js'))).toBe(true);
+  expect(engine.conn.prepare("SELECT merge_queue_seq FROM pipeline_runtime WHERE slice_id = 's-conflict'").get()).toEqual({ merge_queue_seq: null });
+
+  await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-after' as SliceId });
+  await waitUntil(() => sliceRow(engine.conn, 's-after').state === 'completed');
+  expect(read(repo, 'after.txt')).toBe('merged after conflict\n');
+
+  // Verify parity-matrix.json records worktree dependency setup parity.
+  const matrix = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', '..', '..', 'parity-matrix.json'), 'utf8')) as {
+    entries: { id: string; verified: boolean }[];
+    capabilities?: { id: string; verified: boolean; v3?: { target: string } }[];
+  };
+  expect(matrix.entries.find((e) => e.id === 'tool:build_recipe_save')?.verified).toBe(true);
+  expect(matrix.capabilities?.find((c) => c.id === 'capability:worktree-dependency-setup')).toMatchObject({ verified: true });
+});
+
+test('simulated engine restart mid-step recovers without stuck slices, orphaned processes, or duplicate agents', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
+  const dbPath = join(root, 'project.db');
+  const orphan = spawnChild(process.execPath, ['-e', 'setInterval(() => {}, 60_000)'], { detached: true, stdio: 'ignore' });
+  orphan.unref();
+  const orphanPid = orphan.pid!;
+  cleanups.push(() => {
+    try { process.kill(-orphanPid, 'SIGKILL'); } catch { /* already reaped */ }
+  });
+  let reachedBuild = false;
+  const engine1 = assembleEngine({
+    root, repo, dbPath,
+    runnerPid: () => orphanPid,
+    onTurn() {
+      reachedBuild = true;
+      return new Promise<never>(() => {}); // hangs mid-build until crash
+    },
+  });
+  seedProject(engine1.conn, 'true');
+  addPlannedSlice(engine1.conn, 's-crash', 'docs');
+  await engine1.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-crash' as SliceId });
+  await waitUntil(() => reachedBuild);
+  expect(isPidAlive(orphanPid)).toBe(true);
+  expect(engine1.conn.prepare('SELECT pid FROM active_processes').all()).toEqual([{ pid: orphanPid }]);
+  const oldDispatch = engine1.conn.prepare('SELECT id, run_id FROM step_dispatches WHERE ended_at IS NULL').get() as { id: string; run_id: string };
+  engine1.crashClose();
+
+  const engine2 = assembleEngine({
+    root, repo, dbPath,
+    onTurn({ cwd }) {
+      writeIn(cwd, 'docs/recovered.md', '# Recovered\n');
+    },
+  });
+  cleanups.push(() => engine2.close());
+  await engine2.coordinator.recover();
+  expect(isPidAlive(orphanPid)).toBe(false);
+  expect(engine2.conn.prepare('SELECT count(*) AS n FROM active_processes').get()).toEqual({ n: 0 });
+  expect(engine2.conn.prepare("SELECT count(*) AS n FROM sessions WHERE is_primary_lead = 0 AND state <> 'closed'").get()).toEqual({ n: 0 });
+  expect(engine2.conn.prepare("SELECT count(*) AS n FROM turns WHERE state = 'running'").get()).toEqual({ n: 0 });
+
+  engine2.coordinator.resume();
+  await waitUntil(() => sliceRow(engine2.conn, 's-crash').state === 'completed');
+
+  expect(engine2.conn.prepare('SELECT count(*) AS n FROM active_processes').get()).toEqual({ n: 0 });
+  expect(engine2.conn.prepare("SELECT count(*) AS n FROM turns WHERE state = 'running'").get()).toEqual({ n: 0 });
+  expect(engine2.conn.prepare('SELECT outcome, ended_at IS NOT NULL AS ended FROM step_dispatches WHERE id = ?').get(oldDispatch.id))
+    .toEqual({ outcome: 'interrupted', ended: 1 });
+  expect(engine2.conn.prepare("SELECT attempt, outcome FROM step_dispatches WHERE step_name = 'build' ORDER BY attempt").all())
+    .toEqual([{ attempt: 1, outcome: 'interrupted' }, { attempt: 2, outcome: 'succeeded' }]);
+  expect(engine2.conn.prepare('SELECT count(*) AS n FROM step_dispatches WHERE ended_at IS NULL').get()).toEqual({ n: 0 });
+  expect(engine2.conn.prepare("SELECT count(*) AS n FROM runs WHERE slice_id = 's-crash'").get()).toEqual({ n: 1 });
+  expect(read(repo, 'docs/recovered.md')).toBe('# Recovered\n');
+});
+
+test('worker report_done wakes an idle Lead immediately and a busy Lead once its turn ends', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
+  const leadPrompts: string[] = [];
+  let releaseLeadTurn: (() => void) | null = null;
+  let holdNextLeadTurn = false;
+
+  let task1 = '';
+  let task2 = '';
+  let dispatch1 = '';
+  let dispatch2 = '';
+
+  const engine = assembleEngine({
+    root, repo,
+    async onTurn({ prompt, callTool }) {
+      if (prompt.includes('Do worker task 1')) {
+        await waitUntil(() => dispatch1 !== '');
+        const r = await callTool('report_done', { taskId: task1, dispatchId: dispatch1, outcome: 'succeeded', summary: 'Task 1 finished cleanly' });
+        expect(r.ok).toBe(true);
+        return;
+      }
+      if (prompt.includes('Do worker task 2')) {
+        await waitUntil(() => dispatch2 !== '');
+        const r = await callTool('report_done', { taskId: task2, dispatchId: dispatch2, outcome: 'succeeded', summary: 'Task 2 finished while busy' });
+        expect(r.ok).toBe(true);
+        return;
+      }
+      leadPrompts.push(prompt);
+      if (holdNextLeadTurn) {
+        holdNextLeadTurn = false;
+        await new Promise<void>((resolve) => { releaseLeadTurn = resolve; });
+      }
+    },
+  });
+  cleanups.push(() => engine.close());
+  seedProject(engine.conn, 'true');
+
+  const runRes = await engine.tools.call(engine.leadToken, 'run_create', { objective: 'Wake check' });
+  const runId = (runRes.ok ? (runRes.value as { runId: string }).runId : '');
+  const t1 = await engine.tools.call(engine.leadToken, 'task_create', { runId, title: 'Do worker task 1', spec: 'Run task 1', role: 'other' });
+  const t2 = await engine.tools.call(engine.leadToken, 'task_create', { runId, title: 'Do worker task 2', spec: 'Run task 2', role: 'other' });
+  expect(t1.ok && t2.ok).toBe(true);
+  task1 = (t1.ok ? (t1.value as { taskId: string }).taskId : '');
+  task2 = (t2.ok ? (t2.value as { taskId: string }).taskId : '');
+
+  const unreadLeadMail = (): number =>
+    (engine.conn.prepare("SELECT count(*) AS n FROM agent_mail WHERE recipient_session_id = 'lead' AND read_at IS NULL").get() as { n: number }).n;
+
+  // Case A: Lead is idle -> report_done wakes Lead immediately once.
+  const w1 = await engine.tools.call(engine.leadToken, 'worker_start', { taskId: task1, agent: 'Researcher', worktree: 'current' });
+  expect(w1.ok).toBe(true);
+  dispatch1 = (w1.ok ? (w1.value as { dispatchId: string }).dispatchId : '');
+  await waitUntil(() => leadPrompts.length === 1 && unreadLeadMail() === 0 && !engine.chat.busy('lead'));
+  expect(leadPrompts[0]).toContain('Task 1 finished cleanly');
+  expect(unreadLeadMail()).toBe(0);
+
+  // Case B: Lead is busy -> report_done queues unread mail, wakes Lead only after its turn ends.
+  holdNextLeadTurn = true;
+  const stored = engine.queue.store({ text: 'Owner talking to Lead' }, false, 'owner');
+  engine.conn.transaction(() => engine.queue.append('lead', stored, false, 'owner'));
+  const ownerTurn = engine.chat.sent('lead');
+  await waitUntil(() => releaseLeadTurn !== null && engine.chat.busy('lead'));
+
+  const w2 = await engine.tools.call(engine.leadToken, 'worker_start', { taskId: task2, agent: 'Researcher', worktree: 'current' });
+  expect(w2.ok).toBe(true);
+  dispatch2 = (w2.ok ? (w2.value as { dispatchId: string }).dispatchId : '');
+  await waitUntil(() => unreadLeadMail() === 1);
+  // Flush two setImmediate ticks (WakeScheduler defers via setImmediate) to confirm busy Lead was not woken.
+  await new Promise<void>((resolve) => setImmediate(() => setImmediate(resolve)));
+  expect(leadPrompts).toHaveLength(2); // 1st wake + owner turn; no wake yet while busy
+
+  releaseLeadTurn!();
+  await ownerTurn;
+  await waitUntil(() => leadPrompts.length === 3 && unreadLeadMail() === 0 && !engine.chat.busy('lead'));
+  expect(leadPrompts[2]).toContain('Task 2 finished while busy');
+  expect(unreadLeadMail()).toBe(0);
+});

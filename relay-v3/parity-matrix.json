@@ -296,7 +296,7 @@
     {"id":"tool:product_services","kind":"tool","v2Source":"src/runtime/orchestration/productTools.ts","status":"active","verified":false,"v3":{"surface":"tool","target":"product_services"}},
     {"id":"tool:product_backup","kind":"tool","v2Source":"src/runtime/orchestration/productTools.ts","status":"active","verified":false,"v3":{"surface":"tool","target":"product_backup"}},
     {"id":"tool:run_recipe_save","kind":"tool","v2Source":"src/runtime/orchestration/productTools.ts","status":"active","verified":false,"v3":{"surface":"tool","target":"run_recipe_save"}},
-    {"id":"tool:build_recipe_save","kind":"tool","v2Source":"src/runtime/orchestration/productTools.ts","status":"active","verified":false,"v3":{"surface":"tool","target":"build_recipe_save"}},
+    {"id":"tool:build_recipe_save","kind":"tool","v2Source":"src/runtime/orchestration/productTools.ts","status":"active","verified":true,"v3":{"surface":"tool","target":"build_recipe_save"}},
     {"id":"tool:slice_stop","kind":"tool","v2Source":"src/runtime/orchestration/productTools.ts","status":"active","verified":false,"v3":{"surface":"tool","target":"slice_stop"}},
     {"id":"tool:slice_revert","kind":"tool","v2Source":"src/runtime/orchestration/productTools.ts","status":"active","verified":false,"v3":{"surface":"tool","target":"slice_revert"}},
     {"id":"tool:project_setting_set","kind":"tool","v2Source":"src/runtime/orchestration/productTools.ts","status":"active","verified":false,"v3":{"surface":"tool","target":"project_setting_set"}},
@@ -368,5 +368,8 @@
     {"id":"httpRoute:/api/uploads/:id/chunk","kind":"httpRoute","v2Source":"src/server/apiUploadPushRoutes.ts","status":"active","verified":false,"v3":{"surface":"http","target":"/api/uploads/:id/chunk"}},
     {"id":"httpRoute:/api/uploads/:id/complete","kind":"httpRoute","v2Source":"src/server/apiUploadPushRoutes.ts","status":"active","verified":false,"v3":{"surface":"http","target":"/api/uploads/:id/complete"}},
     {"id":"httpRoute:/api/uploads/:id","kind":"httpRoute","v2Source":"src/server/apiUploadPushRoutes.ts","status":"active","verified":false,"v3":{"surface":"http","target":"/api/uploads/:id"}}
+  ],
+  "capabilities": [
+    {"id":"capability:worktree-dependency-setup","kind":"capability","v2Source":"src/runtime/orchestration/productTools.ts","status":"active","verified":true,"v3":{"surface":"engine","target":"worktree-setup (recipe:build + hardlink fast path)"}}
   ]
 }
