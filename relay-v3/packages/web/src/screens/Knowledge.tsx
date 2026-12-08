@@ -139,7 +139,13 @@ function Said({ alert = false, children }: { readonly alert?: boolean; readonly 
   );
 }
 
-const STANDING: Readonly<Record<Pack['standing'], BadgeVariant>> = { fresh: 'success', stale: 'warning', missing: 'destructive' };
+const STANDING: Readonly<Record<Pack['standing'], { readonly variant: BadgeVariant; readonly label: string }>> = {
+  fresh: { variant: 'success', label: 'Fresh' },
+  stale: { variant: 'warning', label: 'Stale' },
+  unverified: { variant: 'secondary', label: 'Unverified' },
+  orphaned: { variant: 'warning', label: 'Orphaned' },
+  missing: { variant: 'destructive', label: 'Missing' },
+};
 
 /** A list item: tinted with the highlight when chosen, so a badge inside stays legible. */
 function Choice({ chosen, onClick, children }: { readonly chosen: boolean; readonly onClick: () => void; readonly children: ReactNode }) {
@@ -168,7 +174,7 @@ function Packs({ projectId, packs }: { readonly projectId: string; readonly pack
         {packs.map((each) => (
           <Choice key={each.pack} chosen={each.pack === pack.pack} onClick={() => setChosen({ pack: each.pack, file: each.files[0] ?? '' })}>
             <span className="min-w-0 truncate">{each.title}</span>
-            <Badge variant={STANDING[each.standing]}>{each.standing}</Badge>
+            <Badge variant={STANDING[each.standing].variant}>{STANDING[each.standing].label}</Badge>
           </Choice>
         ))}
       </nav>

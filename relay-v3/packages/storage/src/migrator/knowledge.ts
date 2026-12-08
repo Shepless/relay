@@ -55,21 +55,27 @@ function pathsOf(name: string, include: readonly string[], report: MigrationRepo
   return paths;
 }
 
+/** A front matter's commit id, under `verified` or `verified_at_commit`; a date or anything else is not one. */
+function commitOf(meta: Readonly<Record<string, string>>): string | undefined {
+  return [meta['verified'], meta['verified_at_commit']].find((value) => value !== undefined && COMMIT.test(value));
+}
+
 /**
  * A v2 README as a v3 `pack.md`: `include` becomes `paths`; a pack for no paths and not everyone's goes to Lead; only a
- * commit id is kept as `verified`; the description stays in the body v2 wrote it into; the contents list is dropped.
+ * commit id is kept as `verified`, the README's or else `topicCommit()`; the description stays in the body v2 wrote it
+ * into; the contents list is dropped.
  */
-function packFromReadme(name: string, readme: string, report: MigrationReport): string {
+function packFromReadme(name: string, readme: string, topicCommit: () => string | undefined, report: MigrationReport): string {
   const { meta, body } = readReadme(readme);
   const paths = pathsOf(name, listOf(meta['include']), report);
   const everyone = TRUE.test(meta['everyone'] ?? '');
-  const verified = meta['verified'] ?? '';
+  const verified = commitOf(meta) ?? topicCommit();
   const title = (meta['title'] ?? '').replace(/\s+/g, ' ').trim() || name;
   const head = [`title: ${title}`];
   if (paths.length > 0) head.push(`paths: [${paths.join(', ')}]`);
   if (everyone) head.push('everyone: true');
   else if (paths.length === 0) head.push('roles: [lead]');
-  if (COMMIT.test(verified)) head.push(`verified: ${verified}`);
+  if (verified !== undefined) head.push(`verified: ${verified}`);
   const marked = body.indexOf(CONTENTS_MARK);
   const text = (marked >= 0 ? body.slice(0, marked) : body).trim();
   return ['---', ...head, '---', ...(text ? [text] : [])].join('\n') + '\n';
@@ -78,19 +84,29 @@ function packFromReadme(name: string, readme: string, report: MigrationReport): 
 /** Migrates one v2 area folder into the v3 pack folder `to`; returns the v2 entries it does not carry. */
 function migratePack(from: string, to: string, name: string, report: MigrationReport): string[] {
   mkdirSync(to, { recursive: true });
-  const entries = readdirSync(from, { withFileTypes: true });
-  if (existsSync(join(from, PACK_FILE))) copyFileSync(join(from, PACK_FILE), join(to, PACK_FILE));
-  else {
-    const readme = existsSync(join(from, README)) ? readFileSync(join(from, README), 'utf8') : '';
-    writeFileSync(join(to, PACK_FILE), packFromReadme(name, readme, report));
-  }
+  const entries = readdirSync(from, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
+  const topics: string[] = [];
   const skipped: string[] = [];
   for (const entry of entries) {
     if (entry.name === PACK_FILE || entry.name === README) continue;
-    if (entry.isFile() && entry.name.endsWith('.md')) copyFileSync(join(from, entry.name), join(to, entry.name));
+    if (entry.isFile() && entry.name.endsWith('.md')) topics.push(entry.name);
     else skipped.push(entry.name);
   }
-  return skipped.sort();
+  for (const topic of topics) copyFileSync(join(from, topic), join(to, topic));
+  if (existsSync(join(from, PACK_FILE))) copyFileSync(join(from, PACK_FILE), join(to, PACK_FILE));
+  else {
+    const readme = existsSync(join(from, README)) ? readFileSync(join(from, README), 'utf8') : '';
+    // The first topic, in name order, whose front matter holds a commit id; read only when the README has none.
+    const topicCommit = (): string | undefined => {
+      for (const topic of topics) {
+        const commit = commitOf(readReadme(readFileSync(join(from, topic), 'utf8')).meta);
+        if (commit !== undefined) return commit;
+      }
+      return undefined;
+    };
+    writeFileSync(join(to, PACK_FILE), packFromReadme(name, readme, topicCommit, report));
+  }
+  return skipped;
 }
 
 /**

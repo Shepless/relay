@@ -68,6 +68,8 @@ function setup(): { v2: string; v3: string; repo: string; head: string; records:
   writeV2Packs(join(records, 'knowledge'), {
     ...V2_PACKS, 'v3-architecture': { 'README.md': V3_ARCHITECTURE, 'architecture.md': '# Architecture\n' },
     fresh: { 'README.md': `---\ntitle: Fresh\ninclude: [src]\nverified: ${head}\n---\n# Fresh\n` },
+    pinned: { 'README.md': `---\ntitle: Pinned\ninclude: [src]\nverified_at_commit: ${head}\n---\n# Pinned\n` },
+    topical: { 'README.md': '---\ntitle: Topical\ninclude: [src]\n---\n# Topical\n', 'a.md': '---\nverified: 2026-12-02\n---\n# A\n', 'b.md': `---\nverified: ${head}\n---\n# B\n` },
   });
   const store = new DatabaseSync(join(v2, 'projects', 'p1', 'relay.db'));
   store.exec(`${PROJECT_STATE} ${BASELINES}`);
@@ -92,9 +94,13 @@ test('imports the house rules, packs, check and recipes read-only, marking unver
   expect(consents).toEqual({ 'import:v2': '5000', 'recipe:run': JSON.stringify(RUN), 'recipe:build': JSON.stringify(BUILD) });
 
   const knowledge = join(v3, 'projects', 'p1', 'knowledge');
-  expect(readdirSync(knowledge).sort()).toEqual(['checked', 'dated', 'foundation-register', 'fresh', 'layers', 'v3-architecture']);
+  expect(readdirSync(knowledge).sort()).toEqual(['checked', 'dated', 'foundation-register', 'fresh', 'layers', 'pinned', 'topical', 'v3-architecture']);
   expect(readFileSync(join(knowledge, 'v3-architecture', 'pack.md'), 'utf8')).toBe('---\ntitle: v3-architecture\npaths: [relay-v3]\neveryone: true\n---\n# v3-architecture\n\nRelay v3\'s locked architecture.\nverified: 0114675\n');
   expect(readFileSync(join(knowledge, 'fresh', 'pack.md'), 'utf8')).toContain(`verified: ${head}\n`);
+  // v2's `verified_at_commit`, or failing a README commit the first topic front matter's, carries; a date never does.
+  expect(readFileSync(join(knowledge, 'pinned', 'pack.md'), 'utf8')).toBe(`---\ntitle: Pinned\npaths: [src]\nverified: ${head}\n---\n# Pinned\n`);
+  expect(readFileSync(join(knowledge, 'topical', 'pack.md'), 'utf8')).toBe(`---\ntitle: Topical\npaths: [src]\nverified: ${head}\n---\n# Topical\n`);
+  expect(readFileSync(join(knowledge, 'dated', 'pack.md'), 'utf8')).not.toContain('verified');
   expect(readFileSync(join(knowledge, 'checked', 'pack.md'), 'utf8')).toBe('---\ntitle: Checked\npaths: [src]\n---\n# Checked\n');
 
   expect(existsSync(join(v3, 'agents')) || existsSync(join(v3, 'global.db')) || existsSync(join(v3, 'vapid.json'))).toBe(false);

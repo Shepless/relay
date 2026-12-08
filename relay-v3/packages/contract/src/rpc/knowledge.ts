@@ -11,11 +11,15 @@ const upkeep = discriminated(
   object({ op: literal('refresh'), pack: optional(name), slot: optional(stepSlotConfig) }),
 );
 
-/** Knowledge packs, their files and proposals. */
+/**
+ * Knowledge packs, their files and proposals. A pack's `standing`: `fresh` (verified at a commit, its paths unchanged
+ * since), `stale` (its covered paths changed since the verified commit), `unverified` (content but no commit), `orphaned` (its
+ * verified commit is no longer in the repository); `missing` stays only until the engine stops sending it (M6/15p).
+ */
 export const KNOWLEDGE_PROCEDURES = {
   'knowledge.list': procedure(
     object({ sliceId: optional(sliceId) }),
-    object({ packs: array(object({ pack: name, title: string(), standing: oneOf(['fresh', 'stale', 'missing']), files: array(name) })) }),
+    object({ packs: array(object({ pack: name, title: string(), standing: oneOf(['fresh', 'stale', 'unverified', 'orphaned', 'missing']), files: array(name) })) }),
   ),
   'knowledge.read': procedure(object({ pack: name, file: optional(name) }), object({ pack: name, text: string(), links: array(name) })),
   'knowledge.save': procedure(

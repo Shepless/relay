@@ -75,6 +75,8 @@ const PACKS = {
   packs: [
     { pack: 'arch', title: 'Architecture', standing: 'fresh', files: ['pack.md', 'notes.md'] },
     { pack: 'ui', title: 'UI kit', standing: 'stale', files: ['pack.md'] },
+    { pack: 'new', title: 'New pack', standing: 'unverified', files: ['pack.md', 'notes.md'] },
+    { pack: 'old', title: 'Old pack', standing: 'orphaned', files: ['pack.md'] },
   ],
 };
 const PROPOSALS = { proposals: [{ id: 'k1', pack: 'db', summary: 'Database rules', at: 1_796_637_600_000 }, { id: 'k2', pack: 'arch', summary: 'Spam', at: 1_796_637_600_000 }] };
@@ -85,8 +87,13 @@ test('shows the tabs and the packs with their standing, rendering the chosen pac
   await screen.answer('knowledge.proposals', PROPOSALS);
   expect(tabs()).toEqual(['Packs', 'Proposals 2', 'Reports & Designs']);
   await screen.answer('knowledge.list', PACKS);
-  expect(button('Architecture').textContent).toContain('fresh');
-  expect(button('UI kit').textContent).toContain('stale');
+  const badge = (title: string) => button(title).querySelector('[data-slot="badge"]');
+  expect([badge('Architecture')?.textContent, badge('UI kit')?.textContent]).toEqual(['Fresh', 'Stale']);
+  // A pack with content but no commit is calmly unverified, one whose verified commit is gone is orphaned: neither is missing.
+  expect(badge('New pack')?.textContent).toBe('Unverified');
+  expect(badge('New pack')?.className).toContain('bg-secondary');
+  expect(badge('Old pack')?.textContent).toBe('Orphaned');
+  expect(badge('Old pack')?.className).toContain('text-warning');
   expect(screen.calls('knowledge.read')).toEqual([{ pack: 'arch', file: 'pack.md' }]);
   click('notes.md');
   expect(screen.calls('knowledge.read').at(-1)).toEqual({ pack: 'arch', file: 'notes.md' });
@@ -120,7 +127,7 @@ test('accepting a proposal resolves it and reads the packs again; dismissing one
   expect(document.body.textContent).toContain('No proposals are waiting.');
 
   click('Packs');
-  expect(button('Database').textContent).toContain('fresh'); // the accepted proposal's pack is listed
+  expect(button('Database').textContent).toContain('Fresh'); // the accepted proposal's pack is listed
 });
 
 test('lists reports and designs newest first; a report opens as Markdown and a design only in the sandboxed frame', async () => {
