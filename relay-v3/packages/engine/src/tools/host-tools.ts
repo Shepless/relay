@@ -2,6 +2,7 @@
 // recipes, its settings (the project's own in `project.db`, the host's over the bridge), the host's agents, and the
 // host's AI tools and workflows. Reads of what the host last pushed come from the snapshots at once; everything else
 // goes over `HostBridge`, so the engine never opens `global.db` or touches Docker.
+import { workflowWarnings } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { Snapshots } from '../views/session';
@@ -16,6 +17,7 @@ type AgentSave = Omit<Extract<HostInput<'global.agents.change'>, { op: 'save' }>
 type Workflow = Extract<HostInput<'global.workflows.change'>, { op: 'save' }>['workflow'];
 type WorkflowStep = Workflow['steps'][number];
 type SubscriptionChange = HostInput<'global.subscriptions.change'>;
+type Subscriptions = NonNullable<Snapshots['quota']>['subscriptions'];
 
 interface HostToolPlaces {
   readonly conn: SqlConnection;
@@ -220,13 +222,26 @@ export function hostTools(places: HostToolPlaces): Record<string, ToolHandler> {
       if (renameTo !== name) await bridge.host('global.agents.change', { op: 'remove', name });
       return saved;
     },
-    /** The host's subscriptions and workflows as it last pushed them, and what a subscription can be added from. */
-    ai_tools: async () => ({ ...listed(places.snapshots()), ...(await bridge.host('global.subscriptions.registry', {})) }),
-    /** Saves a whole workflow, or resets a built-in one: exactly one of the two. */
-    workflow_save: (args) => {
+    /** The host's subscriptions and workflows as it last pushed them; what a subscription can be added from only when asked. */
+    ai_tools: async (args) => {
+      const include = (args.include as readonly string[] | undefined) ?? ['subscriptions', 'workflows'];
+      const fromHost = include.includes('presets') || include.includes('registry') ? await bridge.host('global.subscriptions.registry', {}) : null;
+      const parts: Record<string, unknown> = { ...listed(places.snapshots()), ...fromHost };
+      return { ...Object.fromEntries(include.map((part) => [part, parts[part]])), ...(fromHost === null ? {} : { fetchedAt: fromHost.fetchedAt }) };
+    },
+    /** Saves a whole workflow, or resets a built-in one: exactly one of the two. A save answers what looks wrong in it. */
+    workflow_save: async (args) => {
       if ((args.workflow === undefined) === (args.reset === undefined)) throw new Error('give either workflow or reset');
       const scope = scopeOf(args, projectId);
-      if (args.reset === undefined) return bridge.host('global.workflows.change', { op: 'save', workflow: withNulls(args.workflow as Workflow), ...scope });
+      if (args.reset === undefined) {
+        const workflow = withNulls(args.workflow as Workflow);
+        const { quota, agents } = places.snapshots();
+        const problems = effortProblems(workflow, quota?.subscriptions ?? []);
+        if (problems.length > 0) throw new Error(problems.join('; '));
+        const saved = await bridge.host('global.workflows.change', { op: 'save', workflow, ...scope });
+        const warnings = workflowWarnings(workflow, agents ?? []);
+        return warnings.length === 0 ? saved : { ...saved, warnings };
+      }
       // Resetting a project override removes it, which only the owner may approve.
       if (scope.projectId !== undefined) throw new Error('A project override is reset by removing it: use workflow_remove with projectScoped');
       return bridge.host('global.workflows.change', { op: 'reset', slug: text(args, 'reset') });
@@ -239,11 +254,29 @@ export function hostTools(places: HostToolPlaces): Record<string, ToolHandler> {
 /** A workflow change's scope: this project's override when asked, else the host's own. */
 export const scopeOf = (args: Args, projectId: string): { projectId?: string } => (args.projectScoped === true ? { projectId } : {});
 
-/** `workflow` as the host takes it: a step's role, adapter or idle limit left out is none (null). */
+/**
+ * `workflow` as the host takes it: a step's role, adapter or idle limit left out is none (null), and a model's effort
+ * `default` (the runner's own) is stored as none, as the workflow editor stores it.
+ */
 function withNulls(workflow: Workflow): Workflow {
+  const slot = ({ effort, ...rest }: WorkflowStep['models'][number]) => (effort === undefined || effort === 'default' ? rest : { ...rest, effort });
   const step = (each: Partial<WorkflowStep> & Omit<WorkflowStep, 'role' | 'adapter' | 'idle_timeout_ms'>): WorkflowStep =>
-    ({ ...each, role: each.role ?? null, adapter: each.adapter ?? null, idle_timeout_ms: each.idle_timeout_ms ?? null });
+    ({ ...each, models: each.models.map(slot), role: each.role ?? null, adapter: each.adapter ?? null, idle_timeout_ms: each.idle_timeout_ms ?? null });
   return { ...workflow, steps: workflow.steps.map(step) };
+}
+
+/**
+ * Each slot whose effort its subscription does not offer, as its `thought_level` option advertises it: `default` (the
+ * runner's own) always is, and a subscription not probed yet, or advertising no effort values, is not held to any.
+ */
+function effortProblems(workflow: Workflow, subscriptions: Subscriptions): string[] {
+  return workflow.steps.flatMap((step) => step.models.flatMap((slot, index) => {
+    if (slot.effort === undefined || slot.effort === 'default') return [];
+    const subscription = subscriptions.find((each) => each.id === slot.runner);
+    const offered = subscription?.options.find((option) => option.category === 'thought_level')?.values.map((value) => value.id) ?? [];
+    if (offered.length === 0 || offered.some((id) => id.toLowerCase() === slot.effort)) return [];
+    return [`${step.step_name} model ${index}: ${slot.runner} offers effort ${offered.join(', ')}, not ${slot.effort}`];
+  }));
 }
 
 /** `subscription_change`: one change to a subscription, or signing in to it, over the bridge. */

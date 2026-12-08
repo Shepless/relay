@@ -135,7 +135,7 @@ test('Effort and Speed show only what the slot\'s subscription advertises', () =
   const tuning = Array.from(byLabel('Models')?.querySelectorAll('li') ?? []).map((row) =>
     Array.from(row.querySelectorAll('[data-slot="button-group"]')).map((group) => group.getAttribute('aria-label')));
   expect(tuning).toEqual([['Effort', 'Speed'], ['Effort', 'Speed'], ['Effort']]); // ChatGPT Pro advertises no fast mode
-  expect(options('Effort').slice(-3)).toEqual(['Default', 'Low', 'High']); // its advertised efforts a slot can store
+  expect(options('Effort').slice(-4)).toEqual(['Default', 'Low', 'High', 'Extra high']); // Default, then exactly what it advertises
 });
 
 test('Effort and Speed are button groups whose chosen item carries the primary highlight', () => {

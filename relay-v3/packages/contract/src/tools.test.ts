@@ -74,17 +74,12 @@ test('the registry declares exactly the active parity-matrix tools plus the new 
   }
 });
 
-/** The tools that take no arguments: each publishes an explicit empty, strict object; every other names its fields. */
-const ZERO_ARG = ['ai_tools'];
-
-test('only the zero-arg tools publish empty properties, and those refuse any argument; the rest name their fields', () => {
-  expect(tools.filter(([, tool]) => Object.keys(tool.inputSchema.properties).length === 0).map(([name]) => name)).toEqual(ZERO_ARG);
-  for (const name of ZERO_ARG) {
-    expect(TOOL_REGISTRY[name]?.inputSchema, name).toEqual({ type: 'object', properties: {}, additionalProperties: false });
-    expect(validateToolArgs(name, {}), name).toBeNull();
-    expect(validateToolArgs(name, { do: 'list' }), name).toBe('do: unknown field');
-  }
-  for (const name of ['efficiency_suggestions', 'inbox', 'preview_status', 'roadmap_status']) expect(validateToolArgs(name, {}), name).toBeNull();
+test('every tool names its fields, and a tool whose fields are all optional takes none and refuses any it does not name', () => {
+  expect(tools.filter(([, tool]) => Object.keys(tool.inputSchema.properties).length === 0).map(([name]) => name)).toEqual([]);
+  for (const name of ['ai_tools', 'efficiency_suggestions', 'inbox', 'preview_status', 'roadmap_status']) expect(validateToolArgs(name, {}), name).toBeNull();
+  expect(validateToolArgs('ai_tools', { do: 'list' })).toBe('do: unknown field');
+  expect(validateToolArgs('ai_tools', { include: ['presets', 'registry'] })).toBeNull();
+  expect(validateToolArgs('ai_tools', { include: ['agents'] })).toBe('include[0]: expected one of subscriptions, workflows, presets, registry, got "agents"');
   expect(validateToolArgs('milestone_save', { title: 'Screens', purpose: 'Build the screens' })).toBeNull();
   expect(validateToolArgs('milestone_save', { title: 'Screens', goal: 'Build the screens' })).toBe('goal: unknown field');
   expect(validateToolArgs('slice_save', { title: 'Board', plan: '# Board', deps: ['s-1', 's-2'] })).toBeNull();
@@ -100,8 +95,11 @@ test('workflow_save holds a workflow\'s nested steps to their roles, models (eff
   expect(validateToolArgs('workflow_save', { workflow, projectScoped: true })).toBeNull();
   expect(validateToolArgs('workflow_save', { reset: 'feature' })).toBeNull();
   expect(validateToolArgs('workflow_save', { workflow: { ...workflow, steps: [] } })).toBe('workflow.steps: expected at least 1 items, got 0');
-  expect(validateToolArgs('workflow_save', { workflow: { ...workflow, steps: [{ ...step, models: [{ runner: 'claude', model: 'opus', effort: 'max' }] }] } }))
-    .toBe('workflow.steps[0].models[0].effort: expected one of low, medium, high, got "max"');
+  for (const effort of ['default', 'xhigh', 'max']) {
+    expect(validateToolArgs('workflow_save', { workflow: { ...workflow, steps: [{ ...step, models: [{ runner: 'claude', model: 'opus', effort }] }] } }), effort).toBeNull();
+  }
+  expect(validateToolArgs('workflow_save', { workflow: { ...workflow, steps: [{ ...step, models: [{ runner: 'claude', model: 'opus', effort: 'ultra' }] }] } }))
+    .toBe('workflow.steps[0].models[0].effort: expected one of default, low, medium, high, xhigh, max, got "ultra"');
   expect(validateToolArgs('workflow_save', { workflow: { ...workflow, steps: [{ ...step, timeout_ms: '10m' }] } }))
     .toBe('workflow.steps[0].timeout_ms: expected integer, got string');
   expect(validateToolArgs('workflow_save', { workflow: { ...workflow, steps: [{ ...step, step_type: undefined }] } })).toBe('workflow.steps[0].step_type: missing');

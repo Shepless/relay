@@ -234,7 +234,7 @@ const PLAN: Readonly<Record<string, Plan>> = {
   product_backup: { calls: one({ do: 'list' }) },
   backup_restore: { calls: one({ backup: 'b1' }) },
   run_recipe_save: { calls: one({ start: 'npm start' }) },
-  ai_tools: { calls: one(), proves: ([tools]) => expect((tools as { workflows: unknown }).workflows).toEqual([FEATURE]) },
+  ai_tools: { calls: () => [{}, { include: ['presets', 'registry'] }], proves: ([tools]) => expect((tools as { workflows: unknown }).workflows).toEqual([FEATURE]) },
   agent_read: {
     calls: () => [{}, { name: 'Coder' }],
     proves: ([all, coder]) => expect([(all as { agents: { name: string }[] }).agents.map((a) => a.name), coder]).toEqual([['Coder'], CODER]),

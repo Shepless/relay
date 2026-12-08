@@ -68,7 +68,8 @@ const finding = obj({ text: str('What is wrong and what to do about it.') }, { s
 
 /** One ordered fallback model of a workflow step, as `global.workflows.change` takes it. */
 const stepModel = obj({ runner: str('The subscription it runs on.'), model: str('The model id.') }, {
-  effort: choice(EFFORTS, 'How hard it thinks (default: the runner\'s).'), speed: choice(SPEEDS, 'Default: the runner\'s.'),
+  effort: choice(EFFORTS, 'How hard it thinks: "default" (or none) is the runner\'s own; the rest must be one its subscription '
+    + 'advertises (its thought_level option in ai_tools), as "xhigh" and "max" are only on some runners.'), speed: choice(SPEEDS, 'Default: the runner\'s.'),
 });
 /** One workflow step: what runs it (a role and its models, or an adapter) and its limits. Absent role, adapter or idle limit: none. */
 const workflowStep = obj({
@@ -201,7 +202,9 @@ export const TOOL_SCHEMAS = {
   project_setup: tool('The project\'s set-up items: list them, or act on one.', {
     do: choice(['list', 'fix', 'note', 'not_now', 'hide', 'forget']),
   }, { id: str(), action: str(), value: str() }),
-  ai_tools: tool('The host\'s AI tools (subscriptions), the presets and registry agents one can be added from, and its workflows.'),
+  ai_tools: tool('The host\'s AI tools (subscriptions) and its workflows; the presets and registry agents one can be added from only when asked.', {}, {
+    include: list(choice(['subscriptions', 'workflows', 'presets', 'registry']), 'What to list (default: subscriptions and workflows).'),
+  }),
   workflow_save: tool('Add a workflow or change one (given whole), or reset a built-in one to its default.', {}, {
     workflow, reset: str('The slug of a built-in workflow to reset, instead of "workflow".'), projectScoped,
   }),

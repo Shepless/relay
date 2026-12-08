@@ -32,7 +32,14 @@ const WORKFLOWS = [
 /** What the host answers a call: its registry and workflows, or done. */
 const hostOutput = (name: string): unknown =>
   name === 'global.subscriptions.registry' ? REGISTRY : name === 'global.workflows.list' ? { workflows: WORKFLOWS } : { ok: true };
+/** A subscription as the host pushes it in `snapshot.quota`, advertising `efforts` as its thought_level option. */
+const subscription = (id: string, efforts: string[]) => ({
+  id, options: [{ id: 'effort', category: 'thought_level', label: 'Effort', current: null, values: efforts.map((effort) => ({ id: effort, label: effort })) }],
+});
+const SUBSCRIPTIONS = [subscription('claude', ['low', 'medium', 'high', 'xhigh', 'max']), subscription('agy', ['low', 'high'])];
 const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', readOnly: false, tools: [], knowledgePacks: ['v3'] };
+/** The host's agents: two writers (one only by its own role) and a read-only one. */
+const AGENTS = [CODER, { ...CODER, name: 'Reviewer' }, { ...CODER, name: 'Fixer', role: 'mender' }, { ...CODER, name: 'Researcher', role: 'researcher', readOnly: true }];
 
 /** The host tools on a fresh project, behind the ToolServer as Lead calls them, with a server that answers every call it is sent. */
 function lead() {
@@ -49,7 +56,7 @@ function lead() {
       queueMicrotask(() => bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: message.call.name, output: hostOutput(message.call.name) } as never }));
     }
   });
-  const snapshots = { workflows: null, config: null, agents: [CODER, { ...CODER, name: 'Reviewer' }], quota: { subscriptions: [] } } as never;
+  const snapshots = { workflows: null, config: null, agents: AGENTS, quota: { subscriptions: SUBSCRIPTIONS } } as never;
   const server = new ToolServer(hostTools({ conn, bridge, projectId: 'p1', snapshots: () => snapshots, now: () => 5 }));
   const token = server.grant({ role: 'lead', readOnly: false, sessionId: LEAD_CHAT, dispatchId: null });
   /** Calls `tool` and answers its value, with what it sent over IPC (the preview command or host call alone). */
@@ -136,8 +143,9 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
     value: { state: 'running', url: STATUS.url, pinned: false, adapter: 'web-compose', target: null, services: [{ name: 'db', state: 'running' }] },
     sent: [{ tool: 'status', input: {} }],
   });
-  expect(await call('ai_tools', {})).toEqual({
-    value: { subscriptions: [], workflows: null, ...REGISTRY }, sent: [{ name: 'global.subscriptions.registry', input: {} }],
+  expect(await call('ai_tools', {})).toEqual({ value: { subscriptions: SUBSCRIPTIONS, workflows: null }, sent: [] });
+  expect(await call('ai_tools', { include: ['workflows', 'presets'] })).toEqual({
+    value: { workflows: null, presets: [], fetchedAt: null }, sent: [{ name: 'global.subscriptions.registry', input: {} }],
   });
   await expect(call('ai_tools', { section: 'subscriptions' })).rejects.toThrow('section: unknown field');
   await expect(call('workflow_save', { workflow: QUICK, reset: 'feature' })).rejects.toThrow('give either workflow or reset');
@@ -151,6 +159,31 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
     { key: 'recipe:build', value: JSON.stringify({ install: ['npm ci'], test: 'npm test' }) },
     { key: 'recipe:run', value: JSON.stringify({ start: 'npm run dev', url: 'http://localhost:5173' }) },
   ]);
+});
+
+test('workflow_save holds each model\'s effort to what its subscription advertises, and warns when a writer has no worktree', async () => {
+  const { call } = lead();
+  const slot = (runner: string, effort?: string) => ({ runner, model: 'm', ...(effort === undefined ? {} : { effort }) });
+  const withModels = (models: unknown[]) => ({ ...QUICK, steps: [{ ...STEP, models }] });
+
+  for (const models of [[slot('claude', 'xhigh'), slot('claude', 'max')], [slot('agy', 'default')], [slot('codex', 'max')]]) {
+    expect((await call('workflow_save', { workflow: withModels(models) })).value, JSON.stringify(models)).toEqual({ ok: true });
+  }
+  const { sent } = await call('workflow_save', { workflow: withModels([slot('agy', 'default'), slot('agy', 'low')]) });
+  const saved = sent[0] as unknown as { input: { workflow: { steps: { models: unknown[] }[] } } };
+  expect(saved.input.workflow.steps[0]?.models).toEqual([slot('agy'), slot('agy', 'low')]);
+  await expect(call('workflow_save', { workflow: withModels([slot('claude', 'low'), slot('agy', 'max')]) }))
+    .rejects.toThrow('build model 1: agy offers effort low, high, not max');
+
+  const research = { slug: 'look', title: 'Look', kind: 'thinking', usesWorktree: false, onFailure: 'pause_owner' };
+  const step = (step_name: string, role: string, enabled = true) => ({ ...STEP, step_name, role, enabled });
+  const steps = [step('build', 'coder'), step('reviewing', 'Reviewer'), step('off', 'Coder', false), step('reading', 'researcher'), step('mending', 'mender')];
+  expect((await call('workflow_save', { workflow: { ...research, steps } })).value).toEqual({ ok: true, warnings: [
+    'build: coder changes files, but this workflow has no worktree, so it would write to the main checkout',
+    'reviewing: Reviewer changes files, but this workflow has no worktree, so it would write to the main checkout',
+    'mending: mender changes files, but this workflow has no worktree, so it would write to the main checkout',
+  ] });
+  expect((await call('workflow_save', { workflow: { ...research, usesWorktree: true, steps } })).value).toEqual({ ok: true });
 });
 
 test('workflow_remove checks the workflow can be removed, asks the owner on a card, and removes it only on their approval', async () => {

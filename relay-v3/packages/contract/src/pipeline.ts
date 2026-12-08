@@ -12,7 +12,11 @@ export function isValidRunnerId(value: unknown): value is RunnerKind {
   return typeof value === 'string' && RUNNER_ID_PATTERN.test(value);
 }
 
-export const EFFORTS = ['low', 'medium', 'high'] as const;
+/**
+ * How hard a model thinks: `default` is the runner's own; which of the rest a runner takes is what its subscription
+ * advertises as its `thought_level` option (Claude and Codex offer `xhigh` and `max` on some models; others fewer).
+ */
+export const EFFORTS = ['default', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export const SPEEDS = ['standard', 'fast'] as const;
 
 /** What a workflow step does. Flat rows, no scripting: the engine's table runner gives each type its meaning. */
@@ -150,7 +154,9 @@ const includes = (values: readonly string[], value: unknown): boolean => typeof 
 const isBlank = (value: string | null): boolean => value === null || value.trim() === '';
 const isPositiveInteger = (n: number): boolean => Number.isInteger(n) && n > 0;
 
-const slotKey = (slot: StepSlotConfig): string => `${slot.runner}/${slot.model}/${slot.effort ?? ''}/${slot.speed ?? ''}`;
+/** A slot's identity: effort `default` is the runner's own, the same as none. */
+const slotKey = (slot: StepSlotConfig): string =>
+  `${slot.runner}/${slot.model}/${slot.effort === 'default' ? '' : (slot.effort ?? '')}/${slot.speed ?? ''}`;
 
 /** `slots` without a repeat of an earlier one, in order: the one rule for when two slots are the same. */
 export function withoutRepeatedSlots(slots: readonly StepSlotConfig[]): StepSlotConfig[] {
@@ -264,6 +270,30 @@ const KIND_PROBLEMS: Readonly<Record<WorkflowKind, (workflow: WorkflowDefinition
   thinking: thinkingProblems,
   release: releaseProblems,
 };
+
+/** What a warning needs to know of an agent: whether it may change files. */
+interface AgentAccess {
+  readonly name: string;
+  readonly role?: string;
+  readonly readOnly: boolean;
+}
+
+/** Whether a step's `role` may change files: the `coder` role, or an agent of that name or role that is not read-only. */
+function writes(role: string, agents: readonly AgentAccess[]): boolean {
+  const key = role.trim().toLowerCase();
+  return key === 'coder' || agents.some((agent) => !agent.readOnly && (agent.name.toLowerCase() === key || agent.role?.toLowerCase() === key));
+}
+
+/**
+ * What is allowed but probably wrong with a valid workflow, as plain messages: an enabled model step whose role writes
+ * files in a workflow without a worktree, which would write straight to the main checkout.
+ */
+export function workflowWarnings(workflow: Pick<WorkflowDefinition, 'usesWorktree' | 'steps'>, agents: readonly AgentAccess[] = []): string[] {
+  if (workflow.usesWorktree) return [];
+  return workflow.steps.flatMap((step) => (step.enabled && isModelStepType(step.step_type) && step.role !== null && writes(step.role, agents)
+    ? [`${step.step_name}: ${step.role} changes files, but this workflow has no worktree, so it would write to the main checkout`]
+    : []));
+}
 
 /** What is wrong with a workflow, as plain messages; empty when it is valid. */
 export function workflowProblems(workflow: WorkflowDefinition): string[] {

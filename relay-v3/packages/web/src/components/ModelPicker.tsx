@@ -50,8 +50,11 @@ interface ModelPickerProps {
   readonly onOpenChange: (open: boolean) => void;
 }
 
-/** Relay's own effort values, offered by a subscription that advertises none of its own. */
-export const STANDARD_EFFORTS: readonly AcpOptionValue[] = EFFORTS.map((effort) => ({ id: effort, label: effort }));
+/**
+ * Relay's own effort values, offered by a subscription that advertises none of its own: the ones every runner takes.
+ * `default` is the picker's own choice, and `xhigh` and `max` show only where a subscription advertises them.
+ */
+export const STANDARD_EFFORTS: readonly AcpOptionValue[] = EFFORTS.filter((effort) => ['low', 'medium', 'high'].includes(effort)).map((effort) => ({ id: effort, label: effort }));
 
 /** How many of a provider's models show before "Show more", when not searching. */
 const FOLDED = 5;

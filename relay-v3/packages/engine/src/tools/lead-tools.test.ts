@@ -185,8 +185,8 @@ const REFUSED_CALLS = [
   { kind: 'other', title: 'relay status' },
 ];
 
-/** The tools that take no arguments: each publishes an explicit empty, strict object; every other names its fields. */
-const NO_ARGUMENTS = ['ai_tools'];
+/** The tools that take no arguments; none does now, and one that did would publish an explicit empty, strict object. */
+const NO_ARGUMENTS: string[] = [];
 
 /** Every tool the registry gives a Lead: the set a Lead session's relay-mcp must list, no more and no fewer. */
 const LEAD_SET = Object.entries(TOOL_REGISTRY).filter(([, tool]) => tool.audiences.includes('lead')).map(([name]) => name).sort();
@@ -215,11 +215,6 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
   await engine.session.receive({ type: 'snapshot.quota', quota: { subscriptions: [CLAUDE] } });
   await engine.session.receive({ type: 'snapshot.workflows', workflows: [DELIVERY], catalog: [] });
   await engine.session.receive({ type: 'snapshot.agents', agents: [LEAD_AGENT] });
-  // ai_tools reads the add-from registry from the host, which answers it here as the server would.
-  const registry = { presets: [], registry: [], fetchedAt: null };
-  void engine.next('host.call').then((message) => engine.session.receive({
-    type: 'host.answer', callId: (message as { callId: number }).callId, answer: { name: 'global.subscriptions.registry', output: registry },
-  }));
 
   await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Plan the views' });
 
@@ -231,7 +226,8 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
   // relay-mcp publishes each tool's registry schema verbatim, so the runner sees what its calls are checked against
   for (const { name, description, inputSchema } of listed) expect({ description, inputSchema }, name).toEqual({ description: TOOL_REGISTRY[name]?.description, inputSchema: TOOL_REGISTRY[name]?.inputSchema });
   expect(badQuestions).toEqual({ error: 'questions: expected array, got string' });
-  expect(hostTools).toEqual({ subscriptions: [CLAUDE], workflows: [DELIVERY], ...registry });
+  // ai_tools answers from the host's pushes alone: the add-from registry is read only when asked for
+  expect(hostTools).toEqual({ subscriptions: [CLAUDE], workflows: [DELIVERY] });
   expect(agents).toEqual({ agents: [{ name: 'Lead', role: 'lead', readOnly: false }] });
   expect(allowed).toEqual(allowed.map(() => 'yes'));
   expect(refused).toEqual(REFUSED_CALLS.map(() => 'no'));
