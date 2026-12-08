@@ -137,7 +137,7 @@ function rowOf(change: SliceChange, live: ScopeSlice | undefined, milestoneCode:
   return {
     sliceId: change.sliceId, title: live?.title ?? change.title, mark: markOf(change.op, live, loaded), code,
     workflowSlug: live?.workflowSlug ?? change.workflowSlug ?? null, live: live ?? null,
-    status: live === undefined ? null : sliceStatusOf({ state: live.state, hold: live.hold ?? null, nextRetryAt: live.nextRetryAt ?? null }),
+    status: live === undefined ? null : sliceStatusOf(live),
   };
 }
 

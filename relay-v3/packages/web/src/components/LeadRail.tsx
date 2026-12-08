@@ -22,7 +22,7 @@ function railSlicesOf(plan: RpcOutput<'roadmap.get'> | null): RailSlices {
   const held: RailSlice[] = [];
   for (const milestone of plan?.milestones ?? []) {
     for (const slice of milestone.slices) {
-      const status = sliceStatusOf({ state: slice.state, hold: slice.hold ?? null, nextRetryAt: slice.nextRetryAt ?? null });
+      const status = sliceStatusOf(slice);
       if (needsOwner(status)) owner.push({ slice, status });
       else if (isInFlight(status)) active.push({ slice, status });
       else if (status.kind === 'stopped' || status.kind === 'held') held.push({ slice, status });
@@ -136,7 +136,7 @@ function RailBody({ projectId, needs, leadChats, runningAgents, opened, onOpenCh
               key={slice.sliceId}
               icon={<CirclePause />}
               label={slice.title}
-              detail={heldReason(slice, status)}
+              detail={heldReason(status)}
               status={<SliceStatusBadge status={status} className={CUE} />}
               onClick={openSlice(slice.sliceId)}
             />
@@ -162,8 +162,8 @@ function RailBody({ projectId, needs, leadChats, runningAgents, opened, onOpenCh
 }
 
 /** A held slice's own words on why, shown only when they say more than its badge. */
-function heldReason(slice: PlanSlice, status: SliceStatus): ReactNode {
-  const reason = slice.hold?.reason.trim();
+function heldReason(status: SliceStatus): ReactNode {
+  const reason = 'reason' in status ? status.reason.trim() : '';
   return reason && reason !== status.label ? <span className="min-w-0 truncate">{reason}</span> : undefined;
 }
 

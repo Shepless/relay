@@ -242,7 +242,7 @@ test('rows read where each slice stands from its hold and retry: stopped, at gat
     milestones: [liveMilestone(1)],
     slices: [
       live(1, 1, { state: 'active', ...hold('stopped') }),
-      live(2, 1, { state: 'awaiting_gate' }), // an unheld gate reads as the gate hold
+      live(2, 1, { state: 'active', ...hold('waiting_owner') }),
       live(3, 1, { state: 'active', nextRetryAt: 5 }),
       live(4, 1, { state: 'active', ...hold('quota') }),
       live(5, 1, { state: 'completed', ...hold('merge_failed') }), // merged wins over a stale hold

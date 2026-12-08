@@ -33,7 +33,7 @@ const MILESTONE_ROW: Milestone = {
     slice(A, 'Contract', { state: 'completed' }),
     slice(B, 'Engine', { state: 'active', deps: [A] }),
     slice(C, 'Screen', { hold: { code: 'needs_decision', reason: 'Two ways', since: 1 }, deps: [B, OUTSIDE] }),
-    slice(D, 'Docs', { state: 'awaiting_gate', workflowSlug: 'docs' }), // the runner enters a gate with no hold: it still waits on the owner
+    slice(D, 'Docs', { state: 'active', hold: { code: 'waiting_owner', reason: 'Waiting for review', since: 1 }, workflowSlug: 'docs' }),
     slice(E, 'Halt', { state: 'active', currentStep: 'review', hold: { code: 'stopped', reason: 'Stopped by you', since: 1 } }),
   ],
 };

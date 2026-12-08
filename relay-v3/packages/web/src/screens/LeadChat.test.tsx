@@ -468,7 +468,7 @@ function feedRail(screen: ReturnType<typeof renderLeadChat>) {
     { sliceId: OTHER_SLICE, title: 'Done one', state: 'completed' },
     { sliceId: railSlice(3), title: 'Retry one', state: 'active', nextRetryAt: 5 },
     { sliceId: railSlice(4), title: 'Stopped one', state: 'active', ...held('stopped', 'Stopped by the owner') },
-    { sliceId: railSlice(5), title: 'Gated one', state: 'awaiting_gate', ...held('waiting_owner', 'Ready for review') },
+    { sliceId: railSlice(5), title: 'Gated one', state: 'active', ...held('waiting_owner', 'Ready for review') },
     { sliceId: railSlice(6), title: 'Merge one', state: 'active', ...held('merge_failed', 'Main moved under it') },
     { sliceId: railSlice(7), title: 'Quota one', state: 'queued', ...held('quota', 'Out of quota until 3pm') },
   ].map((slice) => ({ ...stands, ...slice }));
