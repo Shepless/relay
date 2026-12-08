@@ -206,9 +206,16 @@ test('Releases offers Dismiss only at the gate or once held, and a running relea
   await screen.show('releases', { releases: [release('awaiting_gate')] });
   expect([hasDismiss(), status()]).toEqual([true, null]);
   await click(button('Dismiss'));
+  expect([button('Release it').disabled, button('Dismiss').disabled]).toEqual([true, true]);
   expect(screen.calls('release.decide')).toEqual([{ milestoneId: M1, decision: 'dismiss' }]);
-  await screen.show('releases', { releases: [{ ...release('held'), lastError: 'docker push: denied' }] });
+  await screen.fail('release.decide', 'already dismissed');
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('already dismissed');
+  expect([button('Release it').disabled, button('Dismiss').disabled]).toEqual([false, false]);
+
+  await screen.show('releases', { releases: [{ ...release('held', 'push'), lastError: 'docker push: denied' }] });
+  expect([hasDismiss(), status()]).toEqual([true, null]);
   await click(button('Dismiss'));
+  expect([button('Retry release').disabled, button('Dismiss').disabled]).toEqual([true, true]);
   expect(screen.calls('release.decide')).toEqual([{ milestoneId: M1, decision: 'dismiss' }, { milestoneId: M1, decision: 'dismiss' }]);
 
   const phases: [('build' | 'git' | 'push' | null), string | null][] = [['build', 'Building image…'], ['git', 'Tagging & pushing git…'], ['push', 'Pushing image…'], [null, null]];
@@ -216,6 +223,8 @@ test('Releases offers Dismiss only at the gate or once held, and a running relea
     await screen.show('releases', { releases: [release('running', phase)] });
     expect([hasDismiss(), status()]).toEqual([false, label]);
   }
+  await screen.show('releases', { releases: [release('pending')] });
+  expect([hasDismiss(), status()]).toEqual([false, null]);
   await screen.show('releases', { releases: [release('released')] });
   expect(hasDismiss()).toBe(false);
 });

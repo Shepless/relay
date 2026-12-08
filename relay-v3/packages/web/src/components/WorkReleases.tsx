@@ -139,35 +139,35 @@ function PreparedRelease({ projectId, release, pulls }: { readonly projectId: st
   );
 }
 
-/** A release a failed step held: why it failed, and the owner's retry from that step (`pipeline.retry`). */
+/** A release a failed step held: why it failed, and the owner's retry from that step (`pipeline.retry`) or `Dismiss`. */
 function HeldRelease({ projectId, release }: { readonly projectId: string; readonly release: Release }) {
   const socket = useTransport();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const retry = async () => {
+  const act = async (call: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
-    await socket.call('pipeline.retry', { target: 'milestone', milestoneId: release.milestoneId }, projectId).catch((failure: unknown) => setError(messageOf(failure)));
+    await call().catch((failure: unknown) => setError(messageOf(failure)));
     setBusy(false);
   };
   return (
     <>
       <p className="text-destructive">{`Release failed: ${release.lastError?.trim() || 'no reason was recorded'}`}</p>
       <div className="flex flex-wrap items-start gap-1.5">
-        <Button size="sm" className="cursor-pointer" disabled={busy} onClick={() => void retry()}>Retry release</Button>
-        <Dismiss projectId={projectId} release={release} busy={busy} onError={setError} />
+        <Button size="sm" className="cursor-pointer" disabled={busy} onClick={() => void act(() => socket.call('pipeline.retry', { target: 'milestone', milestoneId: release.milestoneId }, projectId))}>Retry release</Button>
+        <Button size="sm" variant="ghost" className="cursor-pointer" disabled={busy} onClick={() => void act(() => socket.call('release.decide', { milestoneId: release.milestoneId, decision: 'dismiss' }, projectId))}>Dismiss</Button>
       </div>
       {error !== null && <p role="alert" className="text-xs text-destructive">{error}</p>}
     </>
   );
 }
 
-/** The owner's go, or a hold with an optional note; once held, only the go is left. */
+/** The owner's go, hold with an optional note, or dismiss; once held back, go and dismiss remain. */
 function Decision({ projectId, release }: { readonly projectId: string; readonly release: Release }) {
   const socket = useTransport();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const decide = async (decision: 'go' | 'notYet', note = '') => {
+  const decide = async (decision: 'go' | 'notYet' | 'dismiss', note = '') => {
     setBusy(true);
     setError(null);
     await socket
@@ -180,24 +180,11 @@ function Decision({ projectId, release }: { readonly projectId: string; readonly
       <div className="flex flex-wrap items-start gap-1.5">
         <Button size="sm" className="cursor-pointer" disabled={busy} onClick={() => void decide('go')}>Release it</Button>
         {!release.notYet && <NoteAction label="Not yet" confirm="Hold it back" prompt="Why not yet (optional)" optional busy={busy} onSend={(note) => void decide('notYet', note)} />}
-        <Dismiss projectId={projectId} release={release} busy={busy} onError={setError} />
+        <Button size="sm" variant="ghost" className="cursor-pointer" disabled={busy} onClick={() => void decide('dismiss')}>Dismiss</Button>
       </div>
       {error !== null && <p role="alert" className="text-xs text-destructive">{error}</p>}
     </>
   );
-}
-
-/** Drops an open release the owner no longer wants (`release.decide` with `dismiss`); only offered at the gate or once held. */
-function Dismiss({ projectId, release, busy, onError }: { readonly projectId: string; readonly release: Release; readonly busy: boolean; readonly onError: (error: string | null) => void }) {
-  const socket = useTransport();
-  const [dismissing, setDismissing] = useState(false);
-  const dismiss = async () => {
-    setDismissing(true);
-    onError(null);
-    await socket.call('release.decide', { milestoneId: release.milestoneId, decision: 'dismiss' }, projectId).catch((failure: unknown) => onError(messageOf(failure)));
-    setDismissing(false);
-  };
-  return <Button size="sm" variant="ghost" className="cursor-pointer" disabled={busy || dismissing} onClick={() => void dismiss()}>Dismiss</Button>;
 }
 
 interface NoteActionProps {
