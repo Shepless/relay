@@ -1,7 +1,7 @@
 import { sliceStatusOf, type SliceHold } from '@relay-v3/contract';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, test } from 'vitest';
-import { SLICE_STATUS_DOT, SliceStateBadge, SliceStatusBadge, sliceStateOf, statusCueOf, workTypeOf } from './WorkTypeBadge';
+import { SLICE_STATUS_DOT, SliceStatusBadge, statusCueOf, workTypeOf } from './WorkTypeBadge';
 
 test('a workflow reads by its slug when built in, by its title and kind when custom', () => {
   const read = (type: Parameters<typeof workTypeOf>[0]) => { const { word, variant } = workTypeOf(type); return `${word}:${variant}`; };
@@ -18,21 +18,6 @@ test('a workflow reads by its slug when built in, by its title and kind when cus
     read({ slug: 'unknown' }),
     read({ slug: 'constructor' }), // never an inherited key
   ]).toEqual(['Hotfix:highlight', 'Deep dive:secondary', 'Ship it:success', 'unknown:outline', 'constructor:outline']);
-});
-
-test('a slice reads by its state, its gate and owner holds first, then system holds', () => {
-  const read = (state: Parameters<typeof sliceStateOf>[0]['state'], holdKind: Parameters<typeof sliceStateOf>[0]['holdKind'] = null) => {
-    const { word, variant } = sliceStateOf({ state, holdKind });
-    return `${word}:${variant}`;
-  };
-  expect([read('planned'), read('queued'), read('active'), read('awaiting_gate'), read('completed'), read('released')]).toEqual([
-    'Planned:outline', 'Queued:info', 'Running:highlight', 'At gate:warning', 'Merged:success', 'Released:success',
-  ]);
-  expect([read('awaiting_gate', 'owner'), read('active', 'owner'), read('active', 'stopped'), read('queued', 'usage'), read('awaiting_gate', 'baseline')]).toEqual([
-    'At gate:warning', 'Needs you:warning', 'Stopped:secondary', 'Stopped:secondary', 'Stopped:secondary',
-  ]);
-  // the badge shows that word in that variant's tint
-  expect(renderToStaticMarkup(<SliceStateBadge state="active" holdKind="owner" />)).toMatch(/class="[^"]*bg-warning\/12[^"]*">Needs you</);
 });
 
 test('every slice status reads by its one label in a calm colour, and only a slice being built pulses', () => {

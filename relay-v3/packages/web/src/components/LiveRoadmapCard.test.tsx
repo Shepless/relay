@@ -234,3 +234,26 @@ test('rows sort by milestone then slice position, and a long title is kept to on
   expect(tinted.length).toBeGreaterThan(3);
   expect(tinted.every((badge) => /\bbg-(primary|destructive|warning|success|info)\/12\b/.test(badge.className))).toBe(true);
 });
+
+test('rows read where each slice stands from its hold and retry: stopped, at gate, retrying, held, each with its own dot', async () => {
+  const hold = (code: NonNullable<LiveSlice['hold']>['code']) => ({ hold: { code, reason: code, since: 0 } });
+  const card = mount([item(1, [], [1, 2, 3, 4, 5].map((n) => sliceChange(n, 1)))]);
+  await card.show({
+    milestones: [liveMilestone(1)],
+    slices: [
+      live(1, 1, { state: 'active', ...hold('stopped') }),
+      live(2, 1, { state: 'awaiting_gate' }), // an unheld gate reads as the gate hold
+      live(3, 1, { state: 'active', nextRetryAt: 5 }),
+      live(4, 1, { state: 'active', ...hold('quota') }),
+      live(5, 1, { state: 'completed', ...hold('merge_failed') }), // merged wins over a stale hold
+    ],
+  });
+  const row = (n: number) => document.querySelector<HTMLElement>(`[data-slice="${sid(n)}"]`);
+  const badge = (n: number) => row(n)?.querySelector('[data-slot="badge"]:last-child')?.textContent;
+  const dot = (n: number) => row(n)?.querySelector('span.rounded-full')?.className ?? '';
+  expect([1, 2, 3, 4, 5].map(badge)).toEqual(['Stopped', 'At gate', 'Retrying', 'Waiting for quota', 'Merged']);
+  expect([dot(1), dot(2), dot(3), dot(4), dot(5)].map((cls) => /bg-(muted-foreground|warning|success)/.exec(cls)?.[1])).toEqual([
+    'muted-foreground', 'warning', 'muted-foreground', 'muted-foreground', 'success',
+  ]);
+  expect(text()).toContain('1 of 5 merged');
+});

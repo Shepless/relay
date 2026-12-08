@@ -1,4 +1,4 @@
-import { DEFAULT_WORKFLOW_TEMPLATES, type HoldKind, type LifecycleState, type SliceStatus, type WorkflowDefinition } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, type SliceStatus, type WorkflowDefinition } from '@relay-v3/contract';
 import { Badge, type BadgeVariant } from '../ui/badge';
 
 /**
@@ -40,44 +40,6 @@ export function WorkTypeBadge({ className, ...type }: WorkType & { readonly clas
   const { word, variant } = workTypeOf(type);
   return <Badge variant={variant} className={className}>{word}</Badge>;
 }
-
-interface Standing { readonly state: LifecycleState; readonly holdKind: HoldKind | null }
-
-/** At its gate for the owner: the runner enters a gate with no hold, and an owner hold there is the same wait. */
-const atGate = ({ state, holdKind }: Standing): boolean => state === 'awaiting_gate' && (holdKind === null || holdKind === 'owner');
-
-const STATE: Readonly<Record<LifecycleState, Tone>> = {
-  planned: { word: 'Planned', variant: 'outline' },
-  queued: { word: 'Queued', variant: 'info' },
-  active: { word: 'Running', variant: 'highlight' },
-  awaiting_gate: { word: 'At gate', variant: 'warning' },
-  completed: { word: 'Merged', variant: 'success' },
-  released: { word: 'Released', variant: 'success' },
-};
-
-/** Where a slice stands as one word and colour: at its gate, else held for the owner, else held by the system (stopped, out of quota), else its state. */
-export function sliceStateOf(standing: Standing): Tone {
-  const { state, holdKind } = standing;
-  if (atGate(standing)) return STATE.awaiting_gate;
-  if (holdKind === 'owner') return { word: 'Needs you', variant: 'warning' };
-  if (holdKind !== null) return { word: 'Stopped', variant: 'secondary' };
-  return STATE[state];
-}
-
-export function SliceStateBadge({ className, ...standing }: Standing & { readonly className?: string }) {
-  const { word, variant } = sliceStateOf(standing);
-  return <Badge variant={variant} className={className}>{word}</Badge>;
-}
-
-/** A state as a small dot, in the same colours as its badge. */
-export const SLICE_STATE_DOT: Readonly<Record<LifecycleState, string>> = {
-  planned: 'border border-muted-foreground bg-transparent',
-  queued: 'bg-info',
-  active: 'bg-primary',
-  awaiting_gate: 'bg-warning',
-  completed: 'bg-success',
-  released: 'bg-success ring-2 ring-success/35',
-};
 
 type StatusKind = SliceStatus['kind'];
 

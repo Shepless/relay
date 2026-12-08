@@ -1,4 +1,4 @@
-import type { LifecycleState, MilestoneId, SliceId } from '@relay-v3/contract';
+import { isDone, sliceStatusOf, type MilestoneId, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import type { ViewValue } from '../transport/ws';
 import type { RoadmapItem } from './chat-exchanges';
 
@@ -84,6 +84,8 @@ export interface Row {
   readonly workflowSlug: string | null;
   /** The slice as it stands now; null while loading or once it is gone. */
   readonly live: ScopeSlice | null;
+  /** Where it stands, from `sliceStatusOf`; null exactly when `live` is. */
+  readonly status: SliceStatus | null;
 }
 
 export interface Group {
@@ -135,6 +137,7 @@ function rowOf(change: SliceChange, live: ScopeSlice | undefined, milestoneCode:
   return {
     sliceId: change.sliceId, title: live?.title ?? change.title, mark: markOf(change.op, live, loaded), code,
     workflowSlug: live?.workflowSlug ?? change.workflowSlug ?? null, live: live ?? null,
+    status: live === undefined ? null : sliceStatusOf({ state: live.state, hold: live.hold ?? null, nextRetryAt: live.nextRetryAt ?? null }),
   };
 }
 
@@ -154,12 +157,10 @@ export function summaryLine({ milestones, slices }: Changes): string {
   ].filter((part): part is string => part !== false).join(' · ');
 }
 
-const merged = (state: LifecycleState): boolean => state === 'completed' || state === 'released';
-
 /** How many of the card's live slices are merged: `20 of 20 merged`; null when none is live. */
 export function mergedLine(rows: readonly Row[]): string | null {
-  const live = rows.flatMap((row) => (row.live === null ? [] : [row.live]));
-  return live.length === 0 ? null : `${live.filter((slice) => merged(slice.state)).length} of ${live.length} merged`;
+  const statuses = rows.flatMap((row) => (row.status === null ? [] : [row.status]));
+  return statuses.length === 0 ? null : `${statuses.filter(isDone).length} of ${statuses.length} merged`;
 }
 
 /** A span of time in words: `9 s`, `10 min`, `2 h`, `3 d`. */
@@ -173,8 +174,8 @@ function span(ms: number): string {
 }
 
 /** How long a slice took or has run: `Plan to merged in 10 min · merging took 9 s`; null before it starts. */
-export function timingLine({ state, timing }: ScopeSlice, now: number): string | null {
-  if (merged(state) && timing.endedAt !== null) {
+export function timingLine({ timing }: ScopeSlice, status: SliceStatus, now: number): string | null {
+  if (isDone(status) && timing.endedAt !== null) {
     const took = `Plan to merged in ${span(timing.endedAt - timing.createdAt)}`;
     return timing.mergeMs === null ? took : `${took} · merging took ${span(timing.mergeMs)}`;
   }
@@ -193,21 +194,23 @@ export function stepLabel(name: string): string {
 }
 
 type Counts = ScopeMilestone['stateCounts'];
-/** A milestone's slices by where they stand, in the words and dot colours of the slice badges. */
-const BREAKDOWN: readonly { readonly key: Exclude<keyof Counts, 'total'>; readonly word: string; readonly state: LifecycleState | null }[] = [
-  { key: 'planned', word: 'planned', state: 'planned' },
-  { key: 'queued', word: 'queued', state: 'queued' },
-  { key: 'active', word: 'running', state: 'active' },
-  { key: 'awaitingGate', word: 'at gate', state: 'awaiting_gate' },
-  { key: 'heldOwner', word: 'need you', state: null },
-  { key: 'completed', word: 'merged', state: 'completed' },
-  { key: 'released', word: 'released', state: 'released' },
+type StatusKind = SliceStatus['kind'];
+/** A milestone's slices by where they stand, in the words of the slice badges; `running` counts retrying slices too. */
+const BREAKDOWN: readonly { readonly key: Exclude<keyof Counts, 'total' | 'awaitingGate' | 'heldOwner'>; readonly word: string; readonly kind: StatusKind }[] = [
+  { key: 'planned', word: 'planned', kind: 'planned' },
+  { key: 'queued', word: 'queued', kind: 'queued' },
+  { key: 'active', word: 'running', kind: 'building' },
+  { key: 'waitingOwner', word: 'need you', kind: 'waiting_owner' },
+  { key: 'held', word: 'held', kind: 'held' },
+  { key: 'stopped', word: 'stopped', kind: 'stopped' },
+  { key: 'completed', word: 'merged', kind: 'merged' },
+  { key: 'released', word: 'released', kind: 'released' },
 ];
 
-/** The non-zero parts of a milestone's live state, in lifecycle order. */
-export function stateBreakdown(counts: Counts): readonly { readonly label: string; readonly state: LifecycleState | null }[] {
-  return BREAKDOWN.flatMap(({ key, word, state }) => {
+/** The non-zero parts of a milestone's live status counts, in lifecycle order. */
+export function stateBreakdown(counts: Counts): readonly { readonly label: string; readonly kind: StatusKind }[] {
+  return BREAKDOWN.flatMap(({ key, word, kind }) => {
     const n = counts[key] ?? 0;
-    return n > 0 ? [{ label: `${n} ${word}`, state }] : [];
+    return n > 0 ? [{ label: `${n} ${word}`, kind }] : [];
   });
 }
