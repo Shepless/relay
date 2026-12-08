@@ -229,6 +229,27 @@ test("an agent's chat may edit only as its agent is defined (an unknown one only
   expect(live.calls).toHaveLength(3); // each change of access started a fresh runner; the same access kept it
 });
 
+test('a turn a refused tool call left without a reply says so in a notice, and Retry runs it again on a fresh runner thread', async () => {
+  const options = [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }];
+  const live = runners(async ({ ask, update }) => {
+    await ask('session/request_permission', { sessionId: 'thread-1', toolCall: { toolCallId: 'e1', kind: 'edit', title: 'Edit plan.ts' }, options });
+    if (live.prompts.length > 1) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'I can only look.' } });
+    return { stopReason: 'end_turn' };
+  });
+  const engine = await liveEngine(live.spawn);
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: engine.lead, text: 'Edit plan.ts' });
+  await engine.runner.sent(engine.lead);
+  const blocked = 'notice:A tool call was blocked and this turn ended without a reply. Retry it, or say how to go on.';
+  expect(await kinds(engine, engine.lead)).toEqual(['user_message:Edit plan.ts', 'tool_call', blocked]);
+
+  // Retry clears the thread, so the live runner is ended and a new one opens a new thread; a turn with a reply gets no notice.
+  await rpc(engine, 'chat.retry', { sessionId: engine.lead, turnId: 1 });
+  await engine.runner.sent(engine.lead);
+  expect(live.calls.map((asked) => asked.filter((method) => method === 'session/new' || method === 'session/load'))).toEqual([['session/new'], ['session/new']]);
+  expect(live.ended).toEqual(new Set([1]));
+  expect((await kinds(engine, engine.lead)).filter((kind) => kind === blocked)).toHaveLength(1);
+});
+
 test('Stop cancels the turn and ends its runner, keeping what was queued until the next message, which runs with it; a drain interrupts the rest', async () => {
   const live = runners(async ({ text, update, cancelled }) => {
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `On ${text}` } });

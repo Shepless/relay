@@ -4,7 +4,7 @@
 import { RUNNERS, type EngineToServer, type RpcInput, type SessionId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { addModelSwitch, messageOf, type ReadBlob } from './chat-items';
+import { addModelSwitch, messageOf, payloadOf, type ReadBlob } from './chat-items';
 import { formatAnswers, type ChatQueue, type Stored } from './chat-queue';
 
 type Conn = Pick<SqlConnection, 'prepare' | 'transaction' | 'changed'>;
@@ -15,6 +15,18 @@ type Update = RpcInput<'chat.update'>;
 type Move = Extract<Update, { set: 'move' }>;
 type Retry = RpcInput<'chat.retry'>;
 type Edit = RpcInput<'chat.edit'>;
+/** Messages taken together as one turn (payloads as stored), as one message: their texts, attachments and answers, in order. */
+function asOne(stored: readonly (string | null)[]): Record<string, unknown> {
+  const messages = stored.map((raw) => ({ ...messageOf(raw), answers: payloadOf(raw).answers }));
+  const attachments = messages.flatMap((m) => m.attachments);
+  const answers = Object.assign({}, ...messages.map((m) => (typeof m.answers === 'object' && m.answers !== null ? m.answers : {}))) as Record<string, unknown>;
+  return {
+    text: messages.map((m) => m.text).filter((text) => text !== '').join('\n\n'),
+    ...(attachments.length > 0 ? { attachments } : {}),
+    ...(Object.keys(answers).length > 0 ? { answers } : {}),
+  };
+}
+
 /** A notification for the owner, sent to the server as `notify.event`. */
 export type NotifyEvent = Omit<Extract<EngineToServer, { type: 'notify.event' }>, 'type'>;
 
@@ -233,12 +245,17 @@ export class ChatWrites {
   }
 
   /**
-   * Runs the latest turn the owner asked again, as a new turn, from a hidden copy of its prompt (no second bubble); the
-   * old turn and its reply stay, marked retried.
+   * Runs the latest turn the owner asked again, as a new turn, from a hidden copy of its messages, attachments and
+   * answers kept (no second bubble), on a fresh runner thread so the old prompt is not left in it twice; the old turn
+   * and its reply stay, marked retried.
    */
   retry({ sessionId, turnId }: Retry): { turnId: number } {
-    const stored = this.queue.store({ text: this.queue.prompt(turnId) });
-    return this.conn.transaction(() => this.replace(sessionId, turnId, 'retried', stored));
+    const stored = this.queue.store(asOne(this.queue.messages(turnId)));
+    return this.conn.transaction(() => {
+      const retried = this.replace(sessionId, turnId, 'retried', stored);
+      this.setSession(sessionId, 'external_thread_id = NULL', []);
+      return retried;
+    });
   }
 
   /** Runs the owner's edited latest message as a new turn; the old message and its reply stay, marked edited. */

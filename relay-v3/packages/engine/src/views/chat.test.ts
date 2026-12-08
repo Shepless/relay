@@ -402,15 +402,18 @@ test('Retry and Edit replace only the latest asked turn, once nothing is queued 
     (SELECT json_group_array(json_object('text', json_extract(payload_json, '$.text'), 'hidden', hidden)) FROM items WHERE turn_id = turns.id) AS messages
     FROM turns WHERE id = ?`).get(id);
   await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'First' });
-  await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Plan it' });
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Plan it', attachments: ['/uploads/brief.pdf'] });
   await expect(rpc(engine, 'chat.retry', { sessionId, turnId: 2 })).rejects.toThrow('Wait until'); // still queued
   answered();
   await expect(rpc(engine, 'chat.retry', { sessionId, turnId: 1 })).rejects.toThrow('Only the latest');
 
-  // Retry runs the same prompt from a hidden copy, so the chat shows no second bubble once it has run.
+  // Retry runs the same message, its attachments kept, from a hidden copy (no second bubble once it has run), on a fresh runner thread.
+  conn.prepare("UPDATE sessions SET external_thread_id = 'old-thread' WHERE id = ?").run(sessionId);
   const retried = await rpc(engine, 'chat.retry', { sessionId, turnId: 2 });
   expect(turn(2)).toMatchObject({ replaced: 'retried', supersedes: null });
   expect(turn(retried.turnId)).toEqual({ source: 'retry', state: 'queued', replaced: null, supersedes: 2, messages: '[{"text":"Plan it","hidden":1}]' });
+  expect(new ChatQueue(conn, engine.blobs, Date.now).prompt(retried.turnId)).toBe('Plan it\n\nAttached files:\n/uploads/brief.pdf');
+  expect(conn.prepare('SELECT external_thread_id AS thread FROM sessions WHERE id = ?').get(sessionId)).toEqual({ thread: null });
   answered();
   const said = (await rpc(engine, 'chat.transcript', { sessionId })).items?.flatMap((item) => (item.kind === 'user_message' ? [item.text] : []));
   expect(said).toEqual(['First', 'Plan it']);
@@ -423,6 +426,14 @@ test('Retry and Edit replace only the latest asked turn, once nothing is queued 
   expect(turn(edited.turnId)).toEqual({ source: 'owner', state: 'queued', replaced: null, supersedes: retried.turnId, messages: '[{"text":"Plan it better","hidden":0}]' });
   expect(conn.prepare('SELECT draft_text AS draft, (SELECT count(*) FROM turns WHERE session_id = s.id) AS turns FROM sessions AS s WHERE id = ?').get(sessionId))
     .toEqual({ draft: '', turns: 4 });
+
+  // Retrying an answer card keeps its answers, so what Lead is told of approvals still leaves the right ones out.
+  answered();
+  await rpc(engine, 'chat.send', { kind: 'answer', sessionId, answers: { 'Ship it?': 'Yes' } });
+  answered();
+  const again = await rpc(engine, 'chat.retry', { sessionId, turnId: edited.turnId + 1 });
+  expect(conn.prepare("SELECT json_extract(payload_json, '$.answers') AS answers FROM items WHERE turn_id = ? AND kind = 'user_message'").get(again.turnId))
+    .toEqual({ answers: '{"Ship it?":"Yes"}' });
 });
 
 test('a draft is kept quietly until the owner sends, and sent history reads one chat in one indexed query', async () => {

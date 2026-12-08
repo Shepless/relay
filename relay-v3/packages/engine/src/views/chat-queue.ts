@@ -78,6 +78,11 @@ const END_TURN = `UPDATE turns SET state = ?1, stop_reason = coalesce(stop_reaso
 const ADD_NOTICE = `INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
   VALUES (?1, ?2, ?3, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1), 'notice', ?4, ?5, ?5)
   ON CONFLICT (session_id, item_key) DO NOTHING RETURNING id`;
+/** Turn `?` ended done with no reply, after Relay refused one of its tool calls. */
+const BLOCKED_BLANK = `SELECT 1 AS yes FROM turns AS t WHERE t.id = ? AND t.state = 'done'
+  AND EXISTS (SELECT 1 FROM items WHERE turn_id = t.id AND kind = 'tool_call' AND json_extract(payload_json, '$.relayBlockedReason') IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM items WHERE turn_id = t.id AND kind IN ('assistant_message', 'agent_message_chunk'))`;
+const BLOCKED_TEXT = 'A tool call was blocked and this turn ended without a reply. Retry it, or say how to go on.';
 /** An open chat nobody dispatched (a chat, not a step's session). */
 const OPEN_CHAT = 'ended_at IS NULL AND parent_session_id IS NULL AND dispatch_id IS NULL';
 /** The turns a chat was running when the engine last stopped: through the chats left `running`, never every turn. */
@@ -270,6 +275,16 @@ export class ChatQueue {
     return promptOf(this.conn.prepare(TURN_MESSAGES).all(turnId) as unknown as Row[], this.readBlob, omit);
   }
 
+  /** The owner's messages in turn `turnId`, their payloads as stored (text, attachments, answers), to run them again. */
+  messages(turnId: number): (string | null)[] {
+    return (this.conn.prepare(TURN_MESSAGES).all(turnId) as unknown as Row[]).map((row) => raw(this.readBlob, row));
+  }
+
+  /** Says so in a notice when turn `turnId` ended blank because Relay refused a tool call it made, rather than leaving it silently empty. */
+  noticeIfBlockedBlank(sessionId: string, turnId: number): void {
+    this.conn.transaction(() => this.conn.prepare(BLOCKED_BLANK).get(turnId) && this.notice(sessionId, turnId, 'blocked', BLOCKED_TEXT, this.now()));
+  }
+
   /**
    * The steers waiting in chat `sessionId`, as one prompt, or null when there is none. Their messages are moved to the
    * end of the chat (still queued, so still unseen) before they are given to the turn in flight, so what the runner
@@ -345,8 +360,13 @@ export class ChatQueue {
   private endTurn(sessionId: string, turnId: number, ending: Ending, at: number): void {
     if (!this.conn.prepare(END_TURN).get(ending.state, ending.reason, at, turnId)) return;
     this.conn.changed('turns', turnId);
-    const payload = JSON.stringify({ noticeKind: ending.noticeKind, text: ending.text });
-    const added = this.conn.prepare(ADD_NOTICE).get(sessionId, turnId, `${ending.noticeKind}:${turnId}`, payload, at) as { id: number } | undefined;
+    this.notice(sessionId, turnId, ending.noticeKind, ending.text, at);
+  }
+
+  /** Adds turn `turnId`'s notice of kind `noticeKind`, once, inside the caller's transaction. */
+  private notice(sessionId: string, turnId: number, noticeKind: string, text: string, at: number): void {
+    const payload = JSON.stringify({ noticeKind, text });
+    const added = this.conn.prepare(ADD_NOTICE).get(sessionId, turnId, `${noticeKind}:${turnId}`, payload, at) as { id: number } | undefined;
     if (added) this.conn.changed('items', Number(added.id));
   }
 

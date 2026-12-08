@@ -246,6 +246,7 @@ export class ChatRunner {
         if (!(await this.stillRunning(sessionId, turnId, acp))) return; // stopped or steered while its prompt was made
         const end = await acp.prompt(sent, 'owner', turnId);
         if (end.state === 'failed') this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed');
+        else this.queue.noticeIfBlockedBlank(sessionId, turnId);
       });
     } catch (error) {
       this.fail(sessionId, turnId, reasonOf(error));
@@ -351,7 +352,7 @@ export class ChatRunner {
   }
 
   /** The chat's runner on `route`, started (carrying on its conversation) when it has none or one on another route or launch; a chat whose tool can no longer
-   * be started has its runner ended, and this fails. A stop or drain while it starts ends it, and this fails too. */
+   * be started has its runner ended, and this fails. A stop or drain while it starts ends it, and this fails too. A chat whose thread was cleared (a retry) gets a new one. */
   private async sessionFor(sessionId: string, chat: ChatRoute, route: StepSlotConfig, deferThreadSave = false): Promise<AcpSession> {
     const runner = runnerLaunch(route.runner, this.options.subscriptions());
     const live = this.live.get(sessionId);
@@ -359,7 +360,7 @@ export class ChatRunner {
     const { launch, providerKey } = runner, readOnly = looksOnly(chat, this.options.agents);
     const env = Object.entries(launch.env).sort(([a], [b]) => a.localeCompare(b));
     const key = JSON.stringify([route.runner, route.model, route.effort ?? null, providerKey, launch.command, launch.args, env, readOnly]);
-    if (live?.route === key) return live.acp;
+    if (live?.route === key && chat.thread !== null) return live.acp;
     const starting = new AbortController();
     this.starting.set(sessionId, starting);
     try {
