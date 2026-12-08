@@ -25,7 +25,7 @@ const [A, B, C, D, OUTSIDE] = [id(1), id(2), id(3), id(4), id(9)] as [SliceId, S
 const MILESTONE = id(100) as MilestoneId;
 
 const slice = (sliceId: SliceId, title: string, over: Partial<Milestone['slices'][number]> = {}): Milestone['slices'][number] => ({
-  sliceId, title, state: 'planned', holdKind: null, holdCode: null, currentStep: null, workflowSlug: 'delivery', deps: [], ...over,
+  sliceId, title, state: 'planned', holdKind: null, holdCode: null, currentStep: null, workflowSlug: 'feature', deps: [], ...over,
 });
 const MILESTONE_ROW: Milestone = {
   milestoneId: MILESTONE, code: 'M6', title: 'Work screen', purpose: '', status: 'active',
@@ -33,7 +33,7 @@ const MILESTONE_ROW: Milestone = {
     slice(A, 'Contract', { state: 'completed' }),
     slice(B, 'Engine', { state: 'active', deps: [A] }),
     slice(C, 'Screen', { holdKind: 'owner', holdCode: 'needs_decision', deps: [B, OUTSIDE] }),
-    slice(D, 'Docs', { state: 'awaiting_gate' }), // the runner enters a gate with no hold: it still waits on the owner
+    slice(D, 'Docs', { state: 'awaiting_gate', workflowSlug: 'docs' }), // the runner enters a gate with no hold: it still waits on the owner
   ],
 };
 
@@ -74,7 +74,12 @@ test('the graph draws one node per slice and an edge per dependency inside the m
   const opened: SliceId[] = [];
   render(<RoadmapGraph milestone={MILESTONE_ROW} onOpen={(sliceId) => void opened.push(sliceId)} />);
   const node = (sliceId: SliceId) => document.querySelector<HTMLElement>(`.react-flow__node[data-id="${sliceId}"]`);
-  expect([A, B, C, D].map((each) => node(each)?.textContent)).toEqual(['ContractMerged', 'EngineRunning', 'ScreenDecide', 'DocsApprove gate']);
+  expect([A, B, C, D].map((each) => node(each)?.textContent)).toEqual(['ContractFeatureMerged', 'EngineFeatureRunning', 'ScreenFeatureDecide', 'DocsDocsApprove gate']);
+  // the shared colour code: work type as its badge tint, state as its dot, and a pointer on what opens
+  const look = (sliceId: SliceId, selector: string) => node(sliceId)?.querySelector(selector)?.className ?? '';
+  expect([look(A, '[data-slot="badge"]'), look(D, '[data-slot="badge"]')].map((tint) => /bg-(primary|info)\/12/.exec(tint)?.[1])).toEqual(['primary', 'info']);
+  expect([look(A, 'span[aria-hidden]'), look(B, 'span[aria-hidden]')].map((dot) => /bg-(success|primary)\b/.exec(dot)?.[1])).toEqual(['success', 'primary']);
+  expect(look(A, '[role="button"]')).toContain('cursor-pointer');
   // by dependency depth: each slice one column right of what it waits on
   const x = (sliceId: SliceId) => Number(/translate\(([-\d.]+)px/.exec(node(sliceId)?.style.transform ?? '')?.[1]);
   expect(x(A) < x(B) && x(B) < x(C)).toBe(true);
@@ -101,6 +106,8 @@ test('a prepared release goes or is held back with a note, shows open pull reque
   const card = document.querySelector('[aria-label="M6 · Work screen"]');
   expect(card?.querySelectorAll('li')).toHaveLength(5 + 1 + 1); // five note bullets, one step, one pull request
   expect(card?.querySelector('a[href="https://example.test/pr/42"]')?.textContent).toBe('#42');
+  expect(card?.querySelector('[data-slot="badge"]')?.className).toContain('bg-success/12'); // the release work type, coloured as everywhere
+  expect(Array.from(card?.querySelectorAll('button') ?? []).every((button) => button.className.includes('cursor-pointer'))).toBe(true);
   expect(document.querySelector('section[aria-label="Shipped"]')?.textContent).toContain('M5 · Settings');
 
   click('Not yet');

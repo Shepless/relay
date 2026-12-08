@@ -7,6 +7,7 @@ import { Card } from '../ui/card';
 import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
 import { ChatMarkdown } from './ChatMarkdown';
+import { WorkTypeBadge } from './WorkTypeBadge';
 
 /**
  * The Releases view of Work: each prepared release with its notes, steps and the owner's `Release it` / `Not yet`
@@ -109,6 +110,7 @@ function PreparedRelease({ projectId, release, pulls }: { readonly projectId: st
       <header className="flex flex-wrap items-center gap-2">
         {release.milestoneCode !== null && <span className="font-mono text-xs text-muted-foreground">{release.milestoneCode}</span>}
         <h3 className="min-w-0 flex-1 truncate text-base font-medium">{release.milestoneTitle}</h3>
+        <WorkTypeBadge slug="release" />
         {release.version !== null && <Badge variant="secondary" className="font-mono">{release.version}</Badge>}
       </header>
       {preview !== '' && <ChatMarkdown text={preview} streaming={false} renderCard={() => null} />}
@@ -146,7 +148,7 @@ function Decision({ projectId, release }: { readonly projectId: string; readonly
   return (
     <>
       <div className="flex flex-wrap items-start gap-1.5">
-        <Button size="sm" disabled={busy} onClick={() => void decide('go')}>Release it</Button>
+        <Button size="sm" className="cursor-pointer" disabled={busy} onClick={() => void decide('go')}>Release it</Button>
         {!release.notYet && <NoteAction label="Not yet" confirm="Hold it back" prompt="Why not yet (optional)" optional busy={busy} onSend={(note) => void decide('notYet', note)} />}
       </div>
       {error !== null && <p role="alert" className="text-xs text-destructive">{error}</p>}
@@ -170,14 +172,14 @@ interface NoteActionProps {
 export function NoteAction({ label, confirm, prompt, optional = false, busy, onSend }: NoteActionProps) {
   const [asking, setAsking] = useState(false);
   const [note, setNote] = useState('');
-  if (!asking) return <Button size="sm" variant="outline" disabled={busy} onClick={() => setAsking(true)}>{label}</Button>;
+  if (!asking) return <Button size="sm" variant="outline" className="cursor-pointer" disabled={busy} onClick={() => setAsking(true)}>{label}</Button>;
   const trimmed = note.trim();
   return (
     <div className="flex w-full flex-col gap-1.5">
       <Textarea aria-label={prompt} placeholder={prompt} rows={2} value={note} onChange={(event) => setNote(event.target.value)} />
       <div className="flex gap-1.5">
-        <Button size="sm" disabled={busy || (!optional && trimmed === '')} onClick={() => onSend(trimmed)}>{confirm}</Button>
-        <Button size="sm" variant="ghost" onClick={() => setAsking(false)}>Cancel</Button>
+        <Button size="sm" className="cursor-pointer" disabled={busy || (!optional && trimmed === '')} onClick={() => onSend(trimmed)}>{confirm}</Button>
+        <Button size="sm" variant="ghost" className="cursor-pointer" onClick={() => setAsking(false)}>Cancel</Button>
       </div>
     </div>
   );

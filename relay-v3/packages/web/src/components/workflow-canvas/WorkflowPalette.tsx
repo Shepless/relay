@@ -7,6 +7,7 @@ import { cn } from '../../ui/cn';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '../../ui/dropdown-menu';
+import { KIND_VARIANT } from '../WorkTypeBadge';
 import { STEP_DRAG_TYPE } from './WorkflowCanvas';
 import type { PaletteId } from './WorkflowNodes';
 import { stepPalette } from './workflow-model';
@@ -41,10 +42,9 @@ interface WorkflowPaletteProps {
 }
 
 const KIND_LABEL: Readonly<Record<Kind, string>> = { delivery: 'Delivery', thinking: 'Thinking', release: 'Release' };
-const KIND_TONE: Readonly<Record<Kind, string>> = { delivery: 'border-info/35 text-info', thinking: 'border-primary/35 text-primary', release: 'border-success/35 text-success' };
-
+/** A kind in the same colours as its workflows' `WorkTypeBadge`. */
 export const KindBadge = ({ kind, className }: { readonly kind: Kind; readonly className?: string }) => (
-  <Badge variant="outline" className={cn(KIND_TONE[kind], className)}>{KIND_LABEL[kind]}</Badge>
+  <Badge variant={KIND_VARIANT[kind]} className={className}>{KIND_LABEL[kind]}</Badge>
 );
 
 /** What each card shows: its name, the mono type it adds, its icon and its group. */
@@ -75,7 +75,7 @@ function WorkflowSwitcher({ entries, current, onSwitch }: Pick<WorkflowPalettePr
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button type="button" variant="outline" aria-label={`Workflow: ${current.workflow.title}`} className="h-9 w-full justify-start gap-2 px-2">
+        <Button type="button" variant="outline" aria-label={`Workflow: ${current.workflow.title}`} className="h-9 w-full cursor-pointer justify-start gap-2 px-2">
           <span className="min-w-0 flex-1 truncate text-left">{current.workflow.title}</span>
           <Dots entry={current} />
           <KindBadge kind={current.workflow.kind} />
@@ -89,7 +89,7 @@ function WorkflowSwitcher({ entries, current, onSwitch }: Pick<WorkflowPalettePr
               {index > 0 && <DropdownMenuSeparator />}
               <DropdownMenuLabel className="text-xs text-muted-foreground">{KIND_LABEL[kind]}</DropdownMenuLabel>
               {ofKind.map((entry) => (
-                <DropdownMenuRadioItem key={entry.workflow.slug} value={entry.workflow.slug}>
+                <DropdownMenuRadioItem key={entry.workflow.slug} value={entry.workflow.slug} className="cursor-pointer">
                   <span className="min-w-0 flex-1 truncate">{entry.workflow.title}</span>
                   {entry.custom && <span className="text-[11px] text-muted-foreground">Custom</span>}
                   <Dots entry={entry} />

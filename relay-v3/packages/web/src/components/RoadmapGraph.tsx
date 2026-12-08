@@ -1,8 +1,11 @@
-import type { RpcOutput, SliceId } from '@relay-v3/contract';
+import { LIFECYCLE_STATES, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { Handle, Position, ReactFlow, type Edge, type Node, type NodeHandle, type NodeProps } from '@xyflow/react';
 import '@xyflow/react/dist/base.css';
 import { createContext, useContext, useMemo, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from 'react';
 import { cn } from '../ui/cn';
+import { SLICE_STATE_DOT, WorkTypeBadge, atGate, sliceStateOf } from './WorkTypeBadge';
+
+export { atGate };
 
 /**
  * A milestone's slices as a read-only dependency graph on `@xyflow/react`: laid out by dependency depth (left→right,
@@ -37,22 +40,11 @@ export const OWNER_CUE: Readonly<Record<string, string>> = {
 };
 
 /** A state as the owner reads it: `completed` is merged work. */
-export const STATE_WORD: Readonly<Record<PlanSlice['state'], string>> = {
-  planned: 'Planned', queued: 'Queued', active: 'Running', awaiting_gate: 'At gate', completed: 'Merged', released: 'Released',
-};
-
-const DOT: Readonly<Record<PlanSlice['state'], string>> = {
-  planned: 'border border-muted-foreground bg-transparent',
-  queued: 'bg-info',
-  active: 'bg-primary',
-  awaiting_gate: 'bg-warning',
-  completed: 'bg-success',
-  released: 'bg-success ring-2 ring-success/35',
-};
+export const STATE_WORD = Object.fromEntries(
+  LIFECYCLE_STATES.map((state) => [state, sliceStateOf({ state, holdKind: null }).word]),
+) as Readonly<Record<PlanSlice['state'], string>>;
 
 type Standing = Pick<PlanSlice, 'state' | 'holdKind'>;
-/** At its gate for the owner: the runner enters a gate with no hold, and an owner hold there is the same wait. */
-export const atGate = ({ state, holdKind }: Standing): boolean => state === 'awaiting_gate' && (holdKind === null || holdKind === 'owner');
 export const waitsOnOwner = (slice: Standing): boolean => slice.holdKind === 'owner' || atGate(slice);
 
 /** The one cue a node carries: what the owner must do, else the step it is on, else where it stands. */
@@ -151,10 +143,13 @@ function SliceGraphNode({ data }: NodeProps<SliceNode>) {
       )}
     >
       <Handle type="target" id="in" position={vertical ? Position.Top : Position.Left} isConnectable={false} className="size-px border-0 opacity-0" style={HANDLE} />
-      <span aria-hidden className={cn('size-2 shrink-0 rounded-full', owner ? 'bg-primary ring-2 ring-primary/35' : DOT[slice.state])} />
+      <span aria-hidden className={cn('size-2 shrink-0 rounded-full', owner ? 'bg-primary ring-2 ring-primary/35' : SLICE_STATE_DOT[slice.state])} />
       <span className="flex min-w-0 flex-col">
         <span className="truncate text-[13px] font-medium text-foreground">{slice.title}</span>
-        <span className={cn('truncate font-mono text-[11px]', owner ? 'text-primary' : 'text-muted-foreground')}>{cueOf(slice)}</span>
+        <span className="flex min-w-0 items-center gap-1.5">
+          <WorkTypeBadge slug={slice.workflowSlug} className="px-1 py-0 text-[10px]" />
+          <span className={cn('truncate font-mono text-[11px]', owner ? 'text-primary' : 'text-muted-foreground')}>{cueOf(slice)}</span>
+        </span>
       </span>
       <Handle type="source" id="out" position={vertical ? Position.Bottom : Position.Right} isConnectable={false} className="size-px border-0 opacity-0" style={HANDLE} />
     </div>
