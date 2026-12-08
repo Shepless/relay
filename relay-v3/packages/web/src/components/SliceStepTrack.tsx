@@ -1,4 +1,4 @@
-import type { RpcOutput } from '@relay-v3/contract';
+import type { RpcOutput, SliceStatus } from '@relay-v3/contract';
 import { Fragment } from 'react';
 import { cn } from '../ui/cn';
 
@@ -37,12 +37,12 @@ export function duration(ms: number): string {
   return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
 }
 
-/** How a step stands: a running step of a stopped slice has failed there; of one that waits (held or at its gate), is held. */
-function markOf(step: Step, detail: Detail): Mark {
+/** How a step stands: a running step of a stopped slice has failed there; of one that waits (held, at its gate, or between retries), is held. */
+function markOf(step: Step, status: SliceStatus): Mark {
   const mark = MARK_OF[step.status] ?? 'pending';
   if (mark !== 'active') return mark;
-  if (detail.holdKind === 'stopped') return 'failed';
-  return detail.holdKind !== null || detail.state === 'awaiting_gate' ? 'held' : mark;
+  if (status.kind === 'stopped') return 'failed';
+  return status.kind === 'building' ? mark : 'held';
 }
 
 /** The step's time, from its newest run: how long it took, how long it has run, or how long it has waited. */
@@ -55,13 +55,15 @@ function timing(mark: Mark, run: Run | undefined, now: number): string {
 
 interface SliceStepTrackProps {
   readonly detail: Detail;
+  /** Where the slice stands, from `sliceStatusOf`. */
+  readonly status: SliceStatus;
   /** The slice's runs, newest first, or null while they are read. */
   readonly runs: readonly Run[] | null;
 }
 
-export function SliceStepTrack({ detail, runs }: SliceStepTrackProps) {
+export function SliceStepTrack({ detail, status, runs }: SliceStepTrackProps) {
   // a repair step is drawn only once it has run
-  const steps = detail.steps.map((step) => ({ step, mark: markOf(step, detail) })).filter(({ step, mark }) => !(step.type === 'repair' && mark === 'pending'));
+  const steps = detail.steps.map((step) => ({ step, mark: markOf(step, status) })).filter(({ step, mark }) => !(step.type === 'repair' && mark === 'pending'));
   if (steps.length === 0) return null;
   const now = Date.now();
   const newestRun = new Map<string | null, Run>();

@@ -1,4 +1,4 @@
-import type { MilestoneId, SliceId } from '@relay-v3/contract';
+import { sliceStatusOf, type MilestoneId, type SliceId } from '@relay-v3/contract';
 import { useMemo, useState } from 'react';
 import { WorkBoard, ago, indexOf, isReady, type PlanIndex } from '../components/WorkBoard';
 import { SliceSlideOver } from '../components/SliceSlideOver';
@@ -98,7 +98,10 @@ function OpenedSlice({ projectId, sliceId, index, onOpen }: { readonly projectId
   const entry = sliceId === null ? undefined : index.entries.get(sliceId);
   const deps = useMemo<readonly SliceDep[]>(() => (entry?.slice.deps ?? []).flatMap((dep) => {
     const found = index.entries.get(dep);
-    return found === undefined ? [] : [{ sliceId: dep, place: found.place, state: found.slice.state }];
+    if (found === undefined) return [];
+    const queuePosition = index.queue.get(dep);
+    const status = sliceStatusOf({ state: found.slice.state, hold: found.slice.hold ?? null, nextRetryAt: found.slice.nextRetryAt ?? null }, queuePosition === undefined ? {} : { queuePosition });
+    return [{ sliceId: dep, place: found.place, status }];
   }), [entry, index]);
   return (
     <SliceSlideOver

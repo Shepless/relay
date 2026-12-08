@@ -1,4 +1,4 @@
-import type { RpcOutput, SliceId } from '@relay-v3/contract';
+import { sliceStatusOf, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Badge } from '../ui/badge';
@@ -6,9 +6,9 @@ import { Button } from '../ui/button';
 import { Sheet, SheetContent, SheetTitle } from '../ui/sheet';
 import { Textarea } from '../ui/textarea';
 import { SliceStepTrack, type Run } from './SliceStepTrack';
-import { SliceTabs, type SliceDep } from './SliceTabs';
+import { FailureTail, SliceTabs, type SliceDep } from './SliceTabs';
 import { NoteAction, messageOf } from './WorkReleases';
-import { SliceStateBadge, WorkTypeBadge, atGate } from './WorkTypeBadge';
+import { SliceStatusBadge, WorkTypeBadge } from './WorkTypeBadge';
 
 /**
  * One slice in the contextual slide-over: a header that stays put (its title, work type, state, place and the actions
@@ -17,8 +17,9 @@ import { SliceStateBadge, WorkTypeBadge, atGate } from './WorkTypeBadge';
  */
 
 type Detail = RpcOutput<'pipeline.slice'>;
-type State = Detail['state'];
-type HoldReason = NonNullable<Detail['holdReason']>;
+type HoldDetail = NonNullable<Detail['holdDetail']>;
+/** Every hold with a reason card: all but the gate, which has its own. */
+type CardCode = Exclude<Extract<SliceStatus, { readonly code: string }>['code'], 'waiting_owner'>;
 
 interface SliceSlideOverProps {
   readonly projectId: string;
@@ -60,12 +61,12 @@ function useRead<T>(read: () => Promise<T>): { readonly value: T | null; readonl
   return state;
 }
 
-/** The slice's runs, read again whenever it moves (state, step or hold), so the track's timings follow it. */
-function useRuns(projectId: string, detail: Detail | null): { readonly runs: readonly Run[] | null; readonly error: string | null } {
+/** The slice's runs, read again whenever it moves (status, hold, step), so the track's timings follow it. */
+function useRuns(projectId: string, shown: Shown | null): { readonly runs: readonly Run[] | null; readonly error: string | null } {
   const socket = useTransport();
   const [state, setState] = useState<{ runs: readonly Run[] | null; error: string | null }>({ runs: null, error: null });
-  const sliceId = detail?.sliceId;
-  const moved = detail === null ? null : [detail.state, detail.currentStep, detail.holdKind, detail.steps.map((step) => step.status).join()].join('|');
+  const sliceId = shown?.detail.sliceId;
+  const moved = shown === null ? null : movedKey(shown);
   useEffect(() => {
     if (sliceId === undefined || moved === null) return undefined;
     let live = true;
@@ -76,26 +77,33 @@ function useRuns(projectId: string, detail: Detail | null): { readonly runs: rea
   return state;
 }
 
+/** The slice and its status, once the view has it. */
+interface Shown { readonly detail: Detail; readonly status: SliceStatus }
+
+/** What changes as the slice moves: its status and hold, its step, and each step's state. */
+const movedKey = ({ detail, status }: Shown): string =>
+  [status.kind, 'code' in status ? status.code : '', detail.currentStep, detail.steps.map((step) => step.status).join()].join('|');
+
 interface SliceHeaderProps {
   /** Empty until the plan is read. */
   readonly title: string | undefined;
-  readonly detail: Detail | null;
+  readonly shown: Shown | null;
   readonly place: string | undefined;
   readonly failed: string | null;
   readonly actions: Actions;
 }
 
 /** Stays put while the body scrolls: the title, then work type, state, place and actions on one line, and a failure once. */
-function SliceHeader({ title, detail, place, failed, actions }: SliceHeaderProps) {
+function SliceHeader({ title, shown, place, failed, actions }: SliceHeaderProps) {
   return (
     <header className="flex shrink-0 flex-col gap-2 border-b border-border p-4 pb-3">
       <SheetTitle className="pr-10 text-base leading-snug font-semibold">{title}</SheetTitle>
-      {detail !== null && (
+      {shown !== null && (
         <div className="flex flex-wrap items-center gap-1.5">
-          <WorkTypeBadge slug={detail.workflowSlug} />
-          <SliceStateBadge state={detail.state} holdKind={detail.holdKind} />
+          <WorkTypeBadge slug={shown.detail.workflowSlug} />
+          <SliceStatusBadge status={shown.status} />
           {place !== undefined && <span className="rounded-md border border-border px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">{place}</span>}
-          <StateActions detail={detail} actions={actions} />
+          <StateActions {...shown} actions={actions} />
         </div>
       )}
       {failed !== null && <p role="alert" className="text-xs text-destructive">{failed}</p>}
@@ -108,24 +116,32 @@ function SliceBody({ projectId, sliceId, place, deps = [], queuePosition, onOpen
   const entry = useView({ name: 'slice', projectId, sliceId });
   const detail = useLastReady(entry);
   const item = useRead(() => socket.call('roadmap.item', { target: 'slice', sliceId }, projectId));
-  const runs = useRuns(projectId, detail);
+  const shown = detail === null ? null : { detail, status: statusOf(detail, queuePosition) };
+  const runs = useRuns(projectId, shown);
   const actions = useActions(projectId, sliceId, onOpenSlice);
   const failed = entry.status === 'error' && detail === null ? entry.message : (item.error ?? actions.error ?? runs.error);
   return (
     <>
-      <SliceHeader title={item.value?.title} detail={detail} place={place} failed={failed} actions={actions} />
-      {detail !== null && <SliceStepTrack detail={detail} runs={runs.runs} />}
+      <SliceHeader title={item.value?.title} shown={shown} place={place} failed={failed} actions={actions} />
+      {shown !== null && <SliceStepTrack {...shown} runs={runs.runs} />}
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 text-[13px]">
-        {detail !== null ? (
+        {shown !== null ? (
           <>
-            <HoldCard detail={detail} actions={actions} />
-            <SliceTabs projectId={projectId} detail={detail} plan={item.error === null ? item.value?.plan : ''} runs={runs.runs} deps={deps} queuePosition={queuePosition} onOpenSlice={onOpenSlice} onError={actions.fail} />
+            <HoldCard {...shown} actions={actions} />
+            <SliceTabs projectId={projectId} {...shown} plan={planOf(item)} runs={runs.runs} deps={deps} onOpenSlice={onOpenSlice} onError={actions.fail} />
           </>
         ) : entry.status !== 'error' && <p className="text-muted-foreground">Loading the slice…</p>}
       </div>
     </>
   );
 }
+
+/** The plan once read; empty when it could not be, so the tabs stop waiting for it. */
+const planOf = (item: { readonly value: { readonly plan: string } | null; readonly error: string | null }): string | undefined => (item.error === null ? item.value?.plan : '');
+
+/** The slice's one status, worked out once for the header, the track, the hold card and the tabs. */
+const statusOf = (detail: Detail, queuePosition: number | undefined): SliceStatus =>
+  sliceStatusOf({ state: detail.state, hold: detail.hold ?? null, nextRetryAt: detail.nextRetryAt ?? null }, queuePosition === undefined ? {} : { queuePosition });
 
 /** Every change the slide-over makes to its slice: one at a time, a failure said once in its header. */
 function useActions(projectId: string, sliceId: SliceId, onOpenSlice: (sliceId: SliceId) => void) {
@@ -151,27 +167,27 @@ function useActions(projectId: string, sliceId: SliceId, onOpenSlice: (sliceId: 
 type Resolve = { of: 'gate'; approve: boolean; note?: string } | { of: 'failure'; settle: 'retry' | 'accept' | 'putBack' };
 type Actions = ReturnType<typeof useActions>;
 
-/** The hold cards that carry their own way on (a resume or a settle), so the header does not offer it again. */
-const carded = (detail: Detail): HoldReason['code'] | 'gate' | null =>
-  atGate(detail) ? 'gate' : detail.holdKind === 'owner' ? (detail.holdReason?.code ?? null) : null;
-
 type Act = 'Build' | 'Unqueue' | 'Stop' | 'Retry' | 'Revert' | 'Put back';
-const STATE_ACTS: Readonly<Record<State, readonly Act[]>> = {
-  planned: ['Build'], queued: ['Unqueue', 'Put back'], active: ['Stop', 'Put back'], awaiting_gate: ['Stop', 'Put back'], completed: ['Revert'], released: [],
+/**
+ * The actions each status allows, each once. A hold's card carries its own way on (resume, retry, settle), so the
+ * header does not offer it again: a stopped slice is retried from its card, a decision puts itself back.
+ */
+const STATUS_ACTS: Readonly<Record<SliceStatus['kind'], readonly Act[]>> = {
+  planned: ['Build'], queued: ['Unqueue', 'Put back'], building: ['Stop', 'Put back'], retrying: ['Retry', 'Put back'],
+  waiting_owner: ['Stop', 'Put back'], held: ['Stop', 'Put back'], stopped: ['Put back'], merged: ['Revert'], released: [],
 };
 
-/** The actions the slice's state allows, each once: a stopped slice is retried, not stopped; a decision card puts back itself. */
-function allowed(detail: Detail): readonly Act[] {
-  const halted = detail.holdKind === 'stopped' || detail.holdKind === 'retrying';
-  const decision = carded(detail) === 'needs_decision';
-  return STATE_ACTS[detail.state].flatMap((act) => (act === 'Stop' && halted ? ['Retry' as const] : act === 'Put back' && decision ? [] : [act]));
-}
+/** A hold met before the build started (a preflight hold) leaves the slice queued, with nothing running to stop: it is unqueued. */
+const allowed = ({ detail, status }: Shown): readonly Act[] => {
+  const acts = status.kind === 'waiting_owner' && status.code === 'needs_decision' ? ['Stop' as const] : STATUS_ACTS[status.kind];
+  return detail.state === 'queued' ? acts.map((act) => (act === 'Stop' ? 'Unqueue' : act)) : acts;
+};
 
 /** The one way forward is filled with the highlight; the others are outlined. */
 const FORWARD: ReadonlySet<Act> = new Set(['Build', 'Retry']);
 
-function StateActions({ detail, actions }: { readonly detail: Detail; readonly actions: Actions }) {
-  const acts = allowed(detail);
+function StateActions({ actions, ...shown }: Shown & { readonly actions: Actions }) {
+  const acts = allowed(shown);
   const run: Readonly<Record<Exclude<Act, 'Put back'>, () => Promise<void>>> = {
     Build: actions.build, Unqueue: () => actions.stop(true), Stop: () => actions.stop(false), Retry: actions.retry, Revert: actions.revert,
   };
@@ -193,57 +209,123 @@ function Hold({ heading, children, actions }: { readonly heading: string; readon
   );
 }
 
-/** What the slice waits on the owner for, with the one way on that resolves it. */
-function HoldCard({ detail, actions }: { readonly detail: Detail; readonly actions: Actions }) {
-  const card = carded(detail);
-  if (card === 'gate') return <GateCard actions={actions} />;
-  return card === null || detail.holdReason === null ? null : <ReasonCard reason={detail.holdReason} actions={actions} />;
+/** What holds the slice, with the way on that resolves it: the gate's own card, else the hold's reason and its controls. */
+function HoldCard({ detail, status, actions }: { readonly detail: Detail; readonly status: SliceStatus; readonly actions: Actions }) {
+  if (!('code' in status)) return null;
+  const { code } = status;
+  if (code === 'waiting_owner') return <GateCard actions={actions} />;
+  const found = detail.holdDetail;
+  return <ReasonCard code={code} reason={detail.hold?.reason.trim() || status.label} detail={found?.code === code ? found : null} actions={actions} />;
 }
 
 const go = (href: string, label: string) => <a key={href} href={href} className="text-xs text-primary underline-offset-2 hover:underline">{label}</a>;
 const muted = (text: string) => <p className="text-muted-foreground">{text}</p>;
+const of = <C extends HoldDetail['code']>(detail: HoldDetail | null, code: C) => (detail?.code === code ? (detail as Extract<HoldDetail, { code: C }>) : null);
 
-function ReasonCard({ reason, actions }: { readonly reason: HoldReason; readonly actions: Actions }) {
+interface ReasonCardProps {
+  readonly code: CardCode;
+  /** The hold's plain words for the owner. */
+  readonly reason: string;
+  /** What the hold carries beyond its words, when it has any. */
+  readonly detail: HoldDetail | null;
+  readonly actions: Actions;
+}
+
+/** The controls a card can offer: a resolve or resume on the slide-over's actions. */
+interface Controls {
+  readonly again: (label: 'Resume' | 'Retry') => ReactNode;
+  readonly settle: (label: string, settle: 'retry' | 'accept' | 'putBack', variant: 'default' | 'outline') => ReactNode;
+  /** The card's heading, so its body does not say it again. */
+  readonly reason: string;
+}
+interface Way { readonly body?: ReactNode; readonly controls: ReactNode }
+
+/** A summary beyond the heading: empty when the engine gave the hold the same words. */
+const beyond = (text: string | undefined, reason: string): string => (text === undefined || text.trim() === reason ? '' : text);
+
+const decide = (detail: HoldDetail | null, { settle, reason }: Controls): Way => {
+  const decision = of(detail, 'needs_decision');
+  const summary = beyond(decision?.summary, reason);
+  return {
+    controls: [settle('Accept as is', 'accept', 'default'), settle('Fix and retry', 'retry', 'outline'), settle('Put back', 'putBack', 'outline')],
+    body: decision !== null && (
+      <>
+        {summary !== '' && <p>{summary}</p>}
+        {decision.findings.length > 0 && <ul className="list-disc pl-5 text-muted-foreground">{decision.findings.map((finding, at) => <li key={at}>{finding}</li>)}</ul>}
+      </>
+    ),
+  };
+};
+
+const noModel = (detail: HoldDetail | null, { again }: Controls): Way => {
+  const slots = of(detail, 'no_model')?.missingSlots ?? [];
+  return {
+    controls: [go('#/subscriptions', 'Open Subscriptions'), again('Resume')],
+    body: slots.length > 0 && (
+      <ul className="flex flex-col gap-1">
+        {slots.map((slot) => (
+          <li key={`${slot.runner}/${slot.model}`} className="flex items-center justify-between gap-2">
+            <span className="font-mono text-xs">{slot.model}</span>
+            <Badge variant="warning">{SLOT_REASON[slot.reason]}</Badge>
+          </li>
+        ))}
+      </ul>
+    ),
+  };
+};
+
+const noReviewer = (detail: HoldDetail | null, { again }: Controls): Way => {
+  const reviewer = of(detail, 'no_reviewer');
+  return { controls: [go('#/workflows', 'Edit workflow'), again('Resume')], body: reviewer !== null && muted(`${reviewer.configuredCount} configured, all from the ${reviewer.builderFamily} family.`) };
+};
+
+const mergeFailed = (detail: HoldDetail | null, { again }: Controls): Way => {
+  const merge = of(detail, 'merge_failed');
+  return {
+    controls: again('Retry'),
+    body: merge !== null && (
+      <>
+        {merge.files.length > 0 && <span className="flex flex-wrap gap-1">{merge.files.map((file) => <span key={file} className="rounded border border-border px-1 font-mono text-[10.5px] text-muted-foreground">{file}</span>)}</span>}
+        <FailureTail text={merge.lastError} />
+      </>
+    ),
+  };
+};
+
+const quota = (detail: HoldDetail | null, { again }: Controls): Way => {
+  const resetAt = of(detail, 'quota')?.earliestResetAt ?? null;
+  return { controls: again('Resume'), body: resetAt !== null && muted(`Resets ${when(resetAt)}.`) };
+};
+
+/** A failure's output, when the hold carries one. */
+const failure = (text: string | undefined): ReactNode => <FailureTail text={text ?? ''} />;
+
+/** Each hold's way on: what its card shows beyond the reason, and the controls that move the slice on. */
+const WAYS: Readonly<Record<CardCode, (detail: HoldDetail | null, controls: Controls) => Way>> = {
+  needs_decision: decide,
+  no_model: noModel,
+  no_reviewer: noReviewer,
+  escalation_exhausted: (detail, { again }) => ({ controls: again('Retry'), body: failure(of(detail, 'escalation_exhausted')?.lastError) }),
+  check_did_not_run: (detail, { again }) => ({ controls: again('Retry'), body: failure(of(detail, 'check_did_not_run')?.lastError) }),
+  merge_failed: mergeFailed,
+  quota,
+  baseline_failing: (detail, { again, reason }) => ({ controls: again('Retry'), body: failure(beyond(of(detail, 'baseline_failing')?.summary, reason)) }),
+  owner_requested: (_, { again }) => ({ controls: again('Resume') }),
+  stopped: (_, { again }) => ({ controls: again('Retry') }),
+};
+
+/** Any hold but the gate, and a stop: its plain reason as the heading, what it carries, and the controls that move it on. */
+function ReasonCard({ code, reason, detail, actions }: ReasonCardProps) {
   const act = (label: string, onClick: () => void, variant: 'default' | 'outline') => (
     <Button key={label} size="sm" variant={variant} className="cursor-pointer" disabled={actions.busy} onClick={onClick}>{label}</Button>
   );
-  const again = (label: 'Resume' | 'Retry') => act(label, () => void actions.retry(), 'default');
-  switch (reason.code) {
-    case 'needs_decision':
-      return (
-        <Hold heading="A decision is needed" actions={[
-          act('Accept as is', () => void actions.resolve({ of: 'failure', settle: 'accept' }), 'default'),
-          act('Fix and retry', () => void actions.resolve({ of: 'failure', settle: 'retry' }), 'outline'),
-          act('Put back', () => void actions.resolve({ of: 'failure', settle: 'putBack' }), 'outline'),
-        ]}>
-          <p>{reason.summary}</p>
-          {reason.findings.length > 0 && <ul className="list-disc pl-5 text-muted-foreground">{reason.findings.map((finding, at) => <li key={at}>{finding}</li>)}</ul>}
-        </Hold>
-      );
-    case 'no_available_model':
-      return (
-        <Hold heading={`No model is available for ${reason.stepName}`} actions={[go('#/subscriptions', 'Open Subscriptions'), again('Resume')]}>
-          <ul className="flex flex-col gap-1">
-            {reason.missingSlots.map((slot) => (
-              <li key={`${slot.runner}/${slot.model}`} className="flex items-center justify-between gap-2">
-                <span className="font-mono text-xs">{slot.model}</span>
-                <Badge variant="warning">{SLOT_REASON[slot.reason]}</Badge>
-              </li>
-            ))}
-          </ul>
-        </Hold>
-      );
-    case 'no_cross_family_reviewer':
-      return <Hold heading={`No reviewer outside the ${reason.builderFamily} family for ${reason.stepName}`} actions={[go('#/workflows', 'Edit workflow'), again('Resume')]}>{muted(`${reason.configuredCount} configured, all from the builder's family.`)}</Hold>;
-    case 'escalation_exhausted':
-      return <Hold heading={`${reason.stepName} failed after ${reason.attempts} attempts`} actions={again('Retry')}>{muted(reason.lastError)}</Hold>;
-    case 'quota_exhausted':
-      return <Hold heading={`Out of quota on ${reason.runners.join(', ')}`} actions={again('Resume')}>{reason.earliestResetAt !== null && muted(`Resets ${when(reason.earliestResetAt)}.`)}</Hold>;
-    case 'baseline_failing':
-      return <Hold heading="The baseline is failing" actions={again('Retry')}>{muted(reason.summary)}</Hold>;
-    case 'owner_requested':
-      return <Hold heading="Held for you" actions={again('Resume')}><p>{reason.message}</p></Hold>;
-  }
+  const controls: Controls = {
+    again: (label) => act(label, () => void actions.retry(), 'default'),
+    settle: (label, settle, variant) => act(label, () => void actions.resolve({ of: 'failure', settle }), variant),
+    reason,
+  };
+  const way = WAYS[code](detail, controls);
+  return <Hold heading={reason} actions={way.controls}>{way.body}</Hold>;
 }
 
 const SLOT_REASON = { unconfigured: 'Not set up', signed_out: 'Signed out', unavailable: 'Unavailable', over_quota: 'Over quota' } as const;

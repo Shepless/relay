@@ -1,4 +1,4 @@
-import { readPlan, type LifecycleState, type RpcOutput, type SliceId } from '@relay-v3/contract';
+import { readPlan, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { useMemo, useState, type ReactNode } from 'react';
 import { optimistic } from '../transport/rpc';
 import { useTransport } from '../transport/react';
@@ -10,7 +10,7 @@ import { cn } from '../ui/cn';
 import { ChatMarkdown } from './ChatMarkdown';
 import { duration, type Run } from './SliceStepTrack';
 import { messageOf } from './WorkReleases';
-import { SLICE_STATE_DOT } from './WorkTypeBadge';
+import { SliceStatusBadge } from './WorkTypeBadge';
 
 /**
  * A slice's body in three tabs: Overview (outcome, the facts strip, tasks, the rest of the plan), Checks & Evidence
@@ -24,25 +24,26 @@ type Plan = ReturnType<typeof readPlan>;
 export interface SliceDep {
   readonly sliceId: SliceId;
   readonly place: string;
-  readonly state: LifecycleState;
+  readonly status: SliceStatus;
 }
 
 interface SliceTabsProps {
   readonly projectId: string;
   readonly detail: Detail;
+  /** Where the slice stands, from `sliceStatusOf`. */
+  readonly status: SliceStatus;
   /** The slice's plan Markdown, until it is read undefined (empty when it could not be read). */
   readonly plan: string | undefined;
   /** The slice's runs, newest first, or null while they are read. */
   readonly runs: readonly Run[] | null;
   readonly deps: readonly SliceDep[];
-  readonly queuePosition: number | undefined;
   readonly onOpenSlice: (sliceId: SliceId) => void;
   readonly onError: (message: string) => void;
 }
 
 type Tab = 'overview' | 'checks' | 'activity';
 
-export function SliceTabs({ projectId, detail, plan, runs, deps, queuePosition, onOpenSlice, onError }: SliceTabsProps) {
+export function SliceTabs({ projectId, detail, status, plan, runs, deps, onOpenSlice, onError }: SliceTabsProps) {
   const [tab, setTab] = useState<Tab>('overview');
   const read = useMemo(() => (plan === undefined ? null : readPlan(plan)), [plan]);
   const tabs = [
@@ -57,7 +58,7 @@ export function SliceTabs({ projectId, detail, plan, runs, deps, queuePosition, 
       {tab === 'overview' && read !== null && (
         <>
           <Outcome text={read.outcome} />
-          <FactStrip detail={detail} runs={runs} deps={deps} queuePosition={queuePosition} onOpenSlice={onOpenSlice} onChecks={() => setTab('checks')} />
+          <FactStrip detail={detail} status={status} runs={runs} deps={deps} onOpenSlice={onOpenSlice} onChecks={() => setTab('checks')} />
           <Tasks projectId={projectId} detail={detail} tasks={read.tasks} onError={onError} />
           <PlanNotes sections={read.extraSections} />
         </>
@@ -80,10 +81,10 @@ const Outcome = ({ text }: { readonly text: string }) =>
 const ago = (at: number): string => `${duration(Date.now() - at)} ago`;
 
 /** When the slice ran, by where it stands: its place in the queue, when it merged, when its newest run started. */
-function timingOf(detail: Detail, runs: readonly Run[] | null, queuePosition: number | undefined): string {
-  if (detail.state === 'queued' && queuePosition !== undefined) return `#${queuePosition} in queue`;
+function timingOf(status: SliceStatus, runs: readonly Run[] | null): string {
+  if (status.kind === 'queued' && status.queuePosition !== null) return `#${status.queuePosition} in queue`;
   const newest = runs?.[0];
-  if (detail.state === 'completed' || detail.state === 'released') return newest?.endedAt == null ? 'Merged' : `Merged ${ago(newest.endedAt)}`;
+  if (status.kind === 'merged' || status.kind === 'released') return newest?.endedAt == null ? 'Merged' : `Merged ${ago(newest.endedAt)}`;
   return newest === undefined ? 'Not started' : `Started ${ago(newest.startedAt)}`;
 }
 
@@ -94,11 +95,11 @@ const revisionName = (revision: Revision): string => [`Rev ${revision.n}`, ...(r
 
 const pill = 'cursor-pointer rounded-md border border-border px-1.5 py-0.5 font-mono text-[11px] hover:border-muted-foreground/60';
 
-interface FactStripProps extends Pick<SliceTabsProps, 'detail' | 'runs' | 'deps' | 'queuePosition' | 'onOpenSlice'> {
+interface FactStripProps extends Pick<SliceTabsProps, 'detail' | 'status' | 'runs' | 'deps' | 'onOpenSlice'> {
   readonly onChecks: () => void;
 }
 
-function FactStrip({ detail, runs, deps, queuePosition, onOpenSlice, onChecks }: FactStripProps) {
+function FactStrip({ detail, status, runs, deps, onOpenSlice, onChecks }: FactStripProps) {
   const revision = newest(detail.revisions);
   const met = detail.checks.filter((check) => check.status === 'met').length;
   const total = detail.checks.length;
@@ -108,8 +109,8 @@ function FactStrip({ detail, runs, deps, queuePosition, onOpenSlice, onChecks }:
   return (
     <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-border md:grid-cols-4">
       {cell('Depends on', deps.length === 0 ? 'None' : deps.map((dep) => (
-        <button key={dep.sliceId} type="button" className={cn(pill, 'flex items-center gap-1')} onClick={() => onOpenSlice(dep.sliceId)}>
-          <span aria-hidden className={cn('size-1.5 rounded-full', SLICE_STATE_DOT[dep.state])} />{dep.place}
+        <button key={dep.sliceId} type="button" className={cn(pill, 'flex max-w-full flex-wrap items-center gap-1.5')} onClick={() => onOpenSlice(dep.sliceId)}>
+          {dep.place}<SliceStatusBadge status={dep.status} className="font-sans" />
         </button>
       )))}
       {cell('Revision', revision === null ? 'Not built yet'
@@ -117,7 +118,7 @@ function FactStrip({ detail, runs, deps, queuePosition, onOpenSlice, onChecks }:
       {cell('Checks', total === 0 ? 'None' : (
         <button type="button" className={cn(pill, met === total && 'border-success/40 text-success')} onClick={onChecks}>{`${met} / ${total} met`}</button>
       ))}
-      {cell('Timing', timingOf(detail, runs, queuePosition))}
+      {cell('Timing', timingOf(status, runs))}
     </dl>
   );
 }
@@ -203,19 +204,32 @@ function ChecksTab({ detail, checks }: { readonly detail: Detail; readonly check
   );
 }
 
+/** The last lines of a failure's output, open to read; the full text stays behind the Evidence disclosure. */
+const TAIL_LINES = 12;
+export function FailureTail({ text }: { readonly text: string }) {
+  if (text.trim() === '') return null;
+  return <pre aria-label="Failure output" className="max-h-48 overflow-auto rounded-md bg-muted/40 p-2 font-mono text-[11px] break-words whitespace-pre-wrap">{text.trimEnd().split('\n').slice(-TAIL_LINES).join('\n')}</pre>;
+}
+
+/** The newest evidence's output shown open when it failed (a later pass closes it); every piece, in full, behind its disclosure. */
 function Evidence({ items }: { readonly items: readonly Detail['evidence'][number][] }) {
   if (items.length === 0) return null;
+  // items come newest first, so on a tie in time the first one seen stays the newest
+  const latest = items.reduce((newest, each) => (each.at > newest.at ? each : newest));
   return (
-    <Disclosure summary="Evidence">
-      <ul className="flex flex-col gap-2">
-        {items.map((each) => (
-          <li key={each.id} className="flex flex-col gap-1">
-            <pre className="font-mono text-[11px] break-words whitespace-pre-wrap">{each.text}</pre>
-            {each.files.length > 0 && <span className="flex flex-wrap gap-1">{each.files.map((file) => <span key={file} className="rounded border border-border px-1 font-mono text-[10.5px] text-muted-foreground">{file}</span>)}</span>}
-          </li>
-        ))}
-      </ul>
-    </Disclosure>
+    <>
+      {latest.result === 'failed' && <FailureTail text={latest.text} />}
+      <Disclosure summary="Evidence">
+        <ul className="flex flex-col gap-2">
+          {items.map((each) => (
+            <li key={each.id} className="flex flex-col gap-1">
+              <pre className="font-mono text-[11px] break-words whitespace-pre-wrap">{each.text}</pre>
+              {each.files.length > 0 && <span className="flex flex-wrap gap-1">{each.files.map((file) => <span key={file} className="rounded border border-border px-1 font-mono text-[10.5px] text-muted-foreground">{file}</span>)}</span>}
+            </li>
+          ))}
+        </ul>
+      </Disclosure>
+    </>
   );
 }
 

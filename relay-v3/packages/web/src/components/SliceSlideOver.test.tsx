@@ -22,6 +22,12 @@ const PLAN = [
   '## Notes', '', 'Keep the **gate** copy short.',
 ].join('\r\n');
 
+/** A slice held for `code`, with the plain words the engine gives it. */
+const held = (code: NonNullable<Detail['hold']>['code'], reason: string, holdDetail: Detail['holdDetail'] = null): Partial<Detail> =>
+  ({ hold: { code, reason, since: 1 }, holdDetail });
+const card = (heading: string) => document.querySelector(`section[aria-label="${heading}"]`);
+const badges = () => Array.from(document.querySelectorAll('[role="dialog"] header [data-slot="badge"]'), (each) => each.textContent);
+
 const detail = (over: Partial<Detail> = {}): Detail => ({
   sliceId: SLICE, state: 'active', holdKind: null, holdReason: null, workflowSlug: 'feature', currentStep: 'build',
   steps: [], checks: [], evidence: [], revisions: [], tasksDone: [1], events: [], more: false, ...over,
@@ -49,7 +55,7 @@ async function open() {
   roots.push(root);
   act(() => root.render(
     <TransportProvider socket={socket}>
-      <SliceSlideOver projectId="p1" sliceId={SLICE} place="M6 · 11c" deps={[{ sliceId: DEP, place: 'M6 · 11a', state: 'completed' }]}
+      <SliceSlideOver projectId="p1" sliceId={SLICE} place="M6 · 11c" deps={[{ sliceId: DEP, place: 'M6 · 11a', status: { kind: 'merged', label: 'Merged' } }]}
         onClose={() => undefined} onOpenSlice={(id) => void opened.push(id)} />
     </TransportProvider>,
   ));
@@ -80,7 +86,7 @@ const type = (label: string, text: string) =>
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(input, text);
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
-const actionsOf = () => buttons().filter((text) => ['Build', 'Unqueue', 'Stop', 'Retry', 'Put back', 'Revert'].includes(text));
+const actionsOf = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] header button'), (each) => each.textContent?.trim() ?? '').filter((text) => ['Build', 'Unqueue', 'Stop', 'Retry', 'Put back', 'Revert'].includes(text));
 
 test('the wide drawer states title, work type, state and place once, offers only what the state allows, and Revert opens the slice it made', async () => {
   const screen = await open();
@@ -97,7 +103,8 @@ test('the wide drawer states title, work type, state and place once, offers only
     [{ state: 'planned' }, ['Build']],
     [{ state: 'queued' }, ['Unqueue', 'Put back']],
     [{ state: 'active' }, ['Stop', 'Put back']],
-    [{ state: 'active', holdKind: 'stopped' }, ['Retry', 'Put back']],
+    [{ state: 'active', nextRetryAt: 5 }, ['Retry', 'Put back']],
+    [{ state: 'active', holdKind: 'stopped', ...held('stopped', 'Stopped by you') }, ['Put back']], // its card retries
     [{ state: 'completed' }, ['Revert']],
   ];
   const seen: string[][] = [];
@@ -113,7 +120,9 @@ test('the wide drawer states title, work type, state and place once, offers only
   expect(screen.calls('pipeline.revert')).toEqual([{ sliceId: SLICE }]);
   expect(screen.opened).toEqual([REVERTED]);
 
-  await screen.show(detail({ state: 'queued' }));
+  // a preflight hold leaves the slice queued with nothing running: it is unqueued, never stopped
+  await screen.show(detail({ state: 'queued', ...held('no_model', 'No model is available for build') }));
+  expect(actionsOf()).toEqual(['Unqueue', 'Put back']);
   click('Unqueue');
   expect(screen.calls('pipeline.stop')).toEqual([{ target: 'slice', sliceId: SLICE, unqueue: true }]);
   await screen.fail('pipeline.stop', 'Already running');
@@ -122,7 +131,7 @@ test('the wide drawer states title, work type, state and place once, offers only
 
 test('a gate needs a note to send back, and each owner hold resolves through its own card without repeating the header', async () => {
   const screen = await open();
-  await screen.show(detail({ state: 'awaiting_gate', holdKind: null })); // the runner enters a gate with no hold
+  await screen.show(detail({ holdKind: 'owner', ...held('waiting_owner', 'Waiting at the review gate') })); // the runner's gate hold
   click('Changes needed');
   expect(document.querySelector('textarea[aria-label="Note"]')?.getAttribute('aria-invalid')).toBe('true');
   expect(screen.calls('pipeline.resolve')).toEqual([]);
@@ -136,25 +145,55 @@ test('a gate needs a note to send back, and each owner hold resolves through its
   ]);
   await screen.answer('pipeline.resolve', { ok: true });
 
-  await screen.show(detail({ holdKind: 'owner', holdReason: { code: 'needs_decision', dispatchId: '33333333-3333-4333-8333-333333333333' as never, summary: 'Review disagrees', findings: ['No test'] } }));
+  await screen.show(detail({ holdKind: 'owner', ...held('needs_decision', 'The review and the tests disagree', { code: 'needs_decision', dispatchId: '33333333-3333-4333-8333-333333333333' as never, summary: 'The review and the tests disagree', findings: ['No test'] }) }));
+  expect(card('The review and the tests disagree')?.textContent).toContain('The review and the tests disagreeNo test'); // the summary is the heading, said once
   expect(buttons().filter((text) => text === 'Put back')).toHaveLength(1); // the card's settle, not the header's too
   click('Accept as is');
   expect(screen.calls('pipeline.resolve').at(-1)).toEqual({ sliceId: SLICE, of: 'failure', settle: 'accept' });
 
   await screen.show(detail({
     holdKind: 'owner',
-    holdReason: { code: 'no_available_model', workflowSlug: 'delivery', stepName: 'review', stepType: 'review', missingSlots: [{ runner: 'codex', model: 'gpt-5.5', reason: 'signed_out' }] },
+    ...held('no_model', 'No model is available for review', { code: 'no_model', workflowSlug: 'delivery', stepName: 'review', stepType: 'review', missingSlots: [{ runner: 'codex', model: 'gpt-5.5', reason: 'signed_out' }] }),
   }));
-  expect(document.querySelector('section[aria-label="No model is available for review"]')?.textContent).toContain('gpt-5.5');
+  expect(card('No model is available for review')?.textContent).toContain('gpt-5.5');
   expect(document.querySelector('a[href="#/subscriptions"]')).not.toBeNull();
   await screen.answer('pipeline.resolve', { ok: true });
   click('Resume');
   expect(screen.calls('pipeline.retry')).toEqual([{ target: 'slice', sliceId: SLICE }]);
   await screen.answer('pipeline.retry', { ok: true });
 
-  await screen.show(detail({ holdKind: 'owner', holdReason: { code: 'no_cross_family_reviewer', workflowSlug: 'delivery', stepName: 'review', builderFamily: 'claude', configuredCount: 2 } }));
-  expect(document.querySelector('section[aria-label="No reviewer outside the claude family for review"]')?.textContent).toContain('2 configured');
+  await screen.show(detail({ holdKind: 'owner', ...held('no_reviewer', 'No reviewer outside the claude family for review', { code: 'no_reviewer', workflowSlug: 'delivery', stepName: 'review', builderFamily: 'claude', configuredCount: 2 }) }));
+  expect(card('No reviewer outside the claude family for review')?.textContent).toContain('2 configured, all from the claude family.');
   expect(document.querySelector('a[href="#/workflows"]')).not.toBeNull();
+});
+
+test('every hold but the gate shows its plain reason, what it carries and the control that moves it on; retrying has no card', async () => {
+  const screen = await open();
+  const log = Array.from({ length: 20 }, (_, at) => `line ${at + 1}`).join('\n');
+  const shown: [Partial<Detail>, string, string, string, string][] = [
+    [{ state: 'awaiting_gate', holdKind: 'owner', ...held('owner_requested', 'Changes asked for at the gate: split the card') }, 'Needs you', 'Changes asked for at the gate: split the card', '', 'Resume'],
+    [{ holdKind: 'owner', ...held('check_did_not_run', 'The tests did not run', { code: 'check_did_not_run', stepName: 'test', lastError: log }) }, 'Check not run', 'The tests did not run', 'line 9', 'Retry'],
+    [{ holdKind: 'owner', ...held('merge_failed', 'Merging into main failed', { code: 'merge_failed', files: ['src/a.ts'], lastError: 'CONFLICT (content): src/a.ts' }) }, 'Merge failed', 'Merging into main failed', 'src/a.tsCONFLICT (content): src/a.ts', 'Retry'],
+    [{ holdKind: 'usage', ...held('quota', 'Out of quota on codex', { code: 'quota', runners: ['codex'], earliestResetAt: null }) }, 'Waiting for quota', 'Out of quota on codex', '', 'Resume'],
+    [{ holdKind: 'stopped', ...held('stopped', 'Stopped by you') }, 'Stopped', 'Stopped by you', '', 'Retry'],
+  ];
+  for (const [over, label, reason, body, control] of shown) {
+    await screen.show(detail(over));
+    expect(badges()).toEqual(['Feature', label]);
+    const section = card(reason);
+    expect(section?.querySelector('h3')?.textContent).toBe(reason);
+    expect([section?.textContent?.startsWith(`${reason}${body}`), section?.textContent?.endsWith(control)]).toEqual([true, true]);
+    expect(document.querySelector('textarea[aria-label="Note"]')).toBeNull(); // a refused gate is not the gate
+  }
+  await screen.show(detail(shown[1]?.[0]));
+  expect(document.querySelector('pre[aria-label="Failure output"]')?.textContent).toBe(log.split('\n').slice(-12).join('\n'));
+  click('Retry');
+  expect(screen.calls('pipeline.retry')).toEqual([{ target: 'slice', sliceId: SLICE }]);
+  await screen.answer('pipeline.retry', { ok: true });
+
+  await screen.show(detail({ state: 'active', nextRetryAt: 5 }));
+  expect(badges()).toEqual(['Feature', 'Retrying']);
+  expect(document.querySelector('[role="dialog"] section h3')).toBeNull();
 });
 
 test('the step track marks each step, times it from the runs, and leaves out a repair step that never ran', async () => {
@@ -176,7 +215,7 @@ test('the step track marks each step, times it from the runs, and leaves out a r
   expect(marks()).toEqual(['review:held']);
   expect(document.querySelector('[data-step="review"]')?.textContent).toBe('!reviewheld');
 
-  await screen.show(detail({ holdKind: 'stopped', steps: [{ name: 'review', type: 'review', status: 'running' }, { name: 'repair', type: 'repair', status: 'interrupted' }] }));
+  await screen.show(detail({ holdKind: 'stopped', ...held('stopped', 'Stopped by you'), steps: [{ name: 'review', type: 'review', status: 'running' }, { name: 'repair', type: 'repair', status: 'interrupted' }] }));
   expect(marks()).toEqual(['review:failed', 'repair:failed']);
   expect(document.querySelector('[data-step="review"] [role="img"]')?.textContent).toBe('×');
 });
@@ -188,8 +227,8 @@ test('Overview shows the outcome, the facts strip, tickable tasks and the rest o
     revisions: [{ n: 2, commit: 'e0a3aa61ff', at: 1, met: 1, total: 1, current: true, outcome: null, outcomeText: null }],
   }));
   expect(document.querySelector('section[aria-label="Outcome"]')?.textContent).toBe('OutcomeGates resolve from the slide-over.');
-  expect(Array.from(document.querySelectorAll('[role="dialog"] dl > div'), (cell) => cell.textContent)).toEqual(['Depends onM6 · 11a', 'RevisionRev 2 · e0a3aa6', 'Checks1 / 1 met', 'TimingNot started']);
-  click('M6 · 11a');
+  expect(Array.from(document.querySelectorAll('[role="dialog"] dl > div'), (cell) => cell.textContent)).toEqual(['Depends onM6 · 11aMerged', 'RevisionRev 2 · e0a3aa6', 'Checks1 / 1 met', 'TimingNot started']);
+  click('M6 · 11aMerged');
   expect(screen.opened).toEqual([DEP]);
   const notes = document.querySelector('[role="dialog"] details');
   expect(notes?.querySelector('summary')?.textContent).toBe('Full plan notes');
@@ -226,6 +265,7 @@ test('Checks & Evidence shows the verdict and each check with its evidence; Acti
   expect(verdict).toBe('ChangesRev 1 · abcdef1Add a test');
   const check = document.querySelector('[data-check="gate-check"]');
   expect(check?.textContent).toContain('Not metThe gate resolvesNo test yet');
+  expect(check?.querySelector('pre[aria-label="Failure output"]')?.textContent).toBe('gate.test.ts failed'); // the failure is open to read
   expect(check?.querySelector('details pre')?.textContent).toBe('gate.test.ts failed');
 
   click('Activity');
@@ -245,4 +285,14 @@ test('Checks & Evidence shows the verdict and each check with its evidence; Acti
   await screen.answer('pipeline.slice', detail({ events: [{ at: 50, kind: 'step', detail: 'planned' }], more: false }));
   expect(rows().map((row) => row.replace(/(run|started|queued|planned).*$/, '$1'))).toEqual(['REVISION 2stepreview started', 'succeededbuild run', 'REVISION 1stepqueued', 'stepplanned']);
   expect(buttons()).not.toContain('Load older');
+
+  // the newest evidence rules: a later pass, newest first even at the same time, closes the open failure
+  const passed = { id: 2, checkId: 'gate-check', kind: 'tests', result: 'passed', text: 'gate.test.ts passed', files: [], by: 'tests', at: 1, current: true } as const;
+  await screen.show(detail({
+    checks: [{ checkId: 'gate-check', n: 1, status: 'met', reason: null, evidence: [], ruledBy: 'tests', ruledAt: 2 }],
+    evidence: [passed, { ...passed, id: 1, result: 'failed', text: 'gate.test.ts failed' }],
+  }));
+  click('Checks & Evidence 1');
+  expect(document.querySelector('[data-check="gate-check"] details')).not.toBeNull();
+  expect(document.querySelector('pre[aria-label="Failure output"]')).toBeNull();
 });
