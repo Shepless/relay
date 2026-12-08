@@ -9,6 +9,7 @@ import { queuedMessages } from './chat-queue';
 
 type Conn = Pick<SqlConnection, 'prepare'>;
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
+type RunningAgent = NonNullable<RpcOutput<'chat.list'>['running']>[number];
 type Need = RpcOutput<'chat.inbox'>['needs'][number];
 type Transcript = RpcOutput<'chat.transcript'>;
 type TurnMeta = NonNullable<Transcript['turnMeta']>[number];
@@ -93,6 +94,24 @@ const SENT_ALL = paged(ITEM_SELECT, TYPED, 'i.id', 'ORDER BY i.id DESC LIMIT ?')
 const SENT_IN = paged(ITEM_SELECT, `i.session_id = ? AND ${TYPED}`, 'i.id', 'ORDER BY i.id DESC LIMIT ?');
 
 /**
+ * The live agent sessions of Lead's work, newest first, at most `?`: each worker of an open coordinated run (no slice:
+ * slice builds show on the board) through `runs_open`, its state its dispatch's, kept once ended until the run
+ * finishes; each consult still answering and each open side chat with another agent than Lead, through `sessions_open`.
+ * `CROSS JOIN` (runs first) and the unary `+`s keep SQLite on those open-row indexes, never on ones that grow with every
+ * run and chat ever kept.
+ */
+const RUNNING = `SELECT s.id AS sessionId, s.agent_name AS agent, coalesce(nullif(s.title, ''), s.agent_name) AS title, 'worker' AS kind,
+    CASE WHEN d.ended_at IS NULL THEN 'running' WHEN d.outcome = 'succeeded' THEN 'done' ELSE 'failed' END AS state,
+    d.created_at AS startedAt, d.ended_at AS endedAt
+  FROM runs AS r CROSS JOIN step_dispatches AS d ON d.run_id = r.id CROSS JOIN sessions AS s ON s.dispatch_id = d.id
+  WHERE r.ended_at IS NULL AND +r.slice_id IS NULL AND +r.release_id IS NULL
+  UNION ALL
+  SELECT id, agent_name, coalesce(nullif(title, ''), agent_name), CASE WHEN parent_session_id IS NULL THEN 'chat' ELSE 'consult' END,
+    'running', created_at, NULL FROM sessions
+  WHERE ended_at IS NULL AND +dispatch_id IS NULL AND is_primary_lead = 0 AND lower(agent_name) <> 'lead'
+  ORDER BY startedAt DESC, sessionId LIMIT ?`;
+
+/**
  * What needs the owner: an open chat waiting on them (through the open-sessions index) and a slice held for them
  * (through the held-slices index). The id says which, so `chat.inbox` dismisses the right one.
  */
@@ -122,12 +141,17 @@ export class ChatReads {
     private readonly readBlob: ReadBlob,
   ) {}
 
-  /** A page of chats, newest first (`before` an update time). Chats are not filed in folders here, so a folder holds none. */
+  /**
+   * A page of chats, newest first (`before` an update time), the first page with the live agent sessions when any. Chats are not
+   * filed in folders here, so a folder holds none.
+   */
   list(input: RpcInput<'chat.list'>): RpcOutput<'chat.list'> {
     if (input.folder !== undefined) return { chats: [], folders: [], more: false };
     const limit = input.limit ?? PAGE;
     const rows = page(this.conn, input.includeDone ? LIST_ALL : LIST_OPEN, [], input.before, limit) as unknown as SummaryRow[];
-    return { chats: rows.slice(0, limit).map(summary), folders: [], more: rows.length > limit };
+    const chats = { chats: rows.slice(0, limit).map(summary), folders: [], more: rows.length > limit };
+    const running = input.before === undefined ? this.conn.prepare(RUNNING).all(PAGE) as unknown as RunningAgent[] : [];
+    return running.length > 0 ? { ...chats, running } : chats;
   }
 
   /** One chat with the options it runs on; an unknown chat throws. */

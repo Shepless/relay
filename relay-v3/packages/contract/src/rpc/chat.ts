@@ -13,6 +13,20 @@ const chatSummary = object({
   unread: optional(boolean()),
 });
 
+/**
+ * A live agent session of Lead's work: a worker of an open coordinated run (kept, `done` or `failed`, until the run
+ * finishes), a consult still answering, or an open side chat with an agent other than Lead.
+ */
+const runningAgent = object({
+  sessionId,
+  agent: name,
+  title: string(),
+  kind: oneOf(['worker', 'consult', 'chat']),
+  state: oneOf(['running', 'done', 'failed']),
+  startedAt: timestamp,
+  endedAt: nullable(timestamp),
+});
+
 const turn = object({ id: count, author: oneOf(['owner', 'agent', 'system']), text: string(), at: timestamp });
 
 /**
@@ -113,10 +127,13 @@ const queuedMessage = object({ turnId: count, text: string(), attachments: array
 
 /** Chats: Lead and agent sessions, their transcripts, the owner's inbox of needs, and files read from a chat. */
 export const CHAT_PROCEDURES = {
-  /** The latest chats, newest first (`before` an update time), and the folders they are filed in. */
+  /**
+   * The latest chats, newest first (`before` an update time), and the folders they are filed in; the first page also
+   * says which agent sessions are live (`running`).
+   */
   'chat.list': procedure(
     object({ folder: optional(name), includeDone: optional(boolean()), ...page }),
-    object({ chats: array(chatSummary), folders: array(name), more: boolean() }),
+    object({ chats: array(chatSummary), folders: array(name), more: boolean(), running: optional(array(runningAgent)) }),
   ),
   /** One chat: its summary, picker options, the owner's unsent draft, and how full its context window is when known. */
   'chat.item': procedure(

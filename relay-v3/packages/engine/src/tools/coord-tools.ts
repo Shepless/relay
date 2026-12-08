@@ -42,7 +42,6 @@ interface AgentTurn {
   readonly sessionId: string; readonly dispatchId: string | null; readonly agent: string; readonly route: StepSlotConfig;
   readonly readOnly: boolean; readonly cwd: string; readonly prompt: string; readonly resume: string | null;
 }
-
 const MAIL_PAGE = 50;
 /** A task or gate id names its run: `<runId>/t<n>`, `<runId>/g<n>`, so finding one is one primary-key read. */
 const CHILD_ID = /^([0-9a-f-]{36})\/([tg])\d+$/;
@@ -58,9 +57,9 @@ const ADD_DISPATCH = `INSERT INTO step_dispatches (id, run_id, step_name, step_t
   VALUES (?, ?, ?, 'agent', ?, ?, ?, ?, ?, 'running', ?, ?, ?)`;
 const END_DISPATCH = `UPDATE step_dispatches SET state = 'ended', outcome = ?1, last_error = ?2, updated_at = ?3, ended_at = ?3 WHERE id = ?4 AND ended_at IS NULL`;
 const DISPATCH_ENDED = 'SELECT ended_at AS endedAt FROM step_dispatches WHERE id = ?';
-const ADD_SESSION = "INSERT INTO sessions (id, agent_name, runner_kind, model_id, effort, dispatch_id, parent_session_id, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)";
+const ADD_SESSION = "INSERT INTO sessions (id, agent_name, runner_kind, model_id, effort, dispatch_id, parent_session_id, title, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)";
 /** A finished worker session of the caller's, taken up again by a new dispatch: never one whose dispatch still runs. */
-const FOLLOW_UP = `UPDATE sessions SET dispatch_id = ?, state = 'open', updated_at = ?, ended_at = NULL WHERE id = ? AND parent_session_id = ?
+const FOLLOW_UP = `UPDATE sessions SET dispatch_id = ?, title = ?, state = 'open', updated_at = ?, ended_at = NULL WHERE id = ? AND parent_session_id = ?
   AND NOT EXISTS (SELECT 1 FROM step_dispatches AS d WHERE d.id = sessions.dispatch_id AND d.ended_at IS NULL) RETURNING external_thread_id AS thread`;
 /** The run's shared copy, once git has made it: on the run's own branch, never a worker's private copy. */
 const SHARED_COPY = "SELECT path FROM worktrees WHERE run_id = ? AND kind = 'build' AND branch = ? AND state <> 'creating' AND removed_at IS NULL LIMIT 1";
@@ -77,6 +76,7 @@ const ALL_MAIL = 'SELECT id, kind, body, sender_session_id AS sender, created_at
 const MARK_READ = 'UPDATE agent_mail SET read_at = ? WHERE id IN (SELECT value FROM json_each(?)) AND read_at IS NULL';
 
 const fail = (message: string): never => { throw new Error(message); };
+const oneLine = (value: string): string => value.replace(/\s+/g, ' ').trim();
 /** A turn that never ran, and why. */
 const failure = (error: unknown): { ok: false; reason: string } => ({ ok: false, reason: error instanceof Error ? error.message : String(error) });
 /** `limit` (an integer, as its schema checks), which must be at least 1. */
@@ -225,8 +225,8 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
       startable(plan, task, task.dispatchId !== null && (conn.prepare(DISPATCH_ENDED).get(task.dispatchId) as { endedAt: number | null }).endedAt === null);
       const { n } = conn.prepare(NEXT_ATTEMPT).get(runId, taskId) as { n: number };
       conn.prepare(ADD_DISPATCH).run(dispatchId, runId, taskId, task.role, n, route.runner, route.model, route.effort ?? null, at, at, at);
-      if (followUp === undefined) conn.prepare(ADD_SESSION).run(sessionId, agent, route.runner, route.model, route.effort ?? null, dispatchId, caller.sessionId, at, at);
-      const followed = followUp === undefined ? null : conn.prepare(FOLLOW_UP).get(dispatchId, at, followUp, caller.sessionId) as { thread: string | null } | undefined;
+      if (followUp === undefined) conn.prepare(ADD_SESSION).run(sessionId, agent, route.runner, route.model, route.effort ?? null, dispatchId, caller.sessionId, oneLine(task.title), at, at);
+      const followed = followUp === undefined ? null : conn.prepare(FOLLOW_UP).get(dispatchId, oneLine(task.title), at, followUp, caller.sessionId) as { thread: string | null } | undefined;
       if (followed === undefined) throw new Error(`No finished worker session ${followUp} of yours: one still working must end or be stopped first`);
       const resume = followed?.thread ?? null;
       task.state = 'running';
@@ -261,7 +261,7 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     const route = routeOf(caller);
     const sessionId = randomUUID();
     const at = now();
-    conn.transaction(() => (conn.prepare(ADD_SESSION).run(sessionId, agent, route.runner, route.model, route.effort ?? null, null, caller.sessionId, at, at), conn.changed('sessions', sessionId)));
+    conn.transaction(() => (conn.prepare(ADD_SESSION).run(sessionId, agent, route.runner, route.model, route.effort ?? null, null, caller.sessionId, oneLine(question), at, at), conn.changed('sessions', sessionId)));
     track(sessionId, async (signal) => {
       const ended = await runAgent({ sessionId, dispatchId: null, agent, route, readOnly: true, cwd: places.repoDir, prompt: promptFor(agent, question), resume: null }, signal)
         .catch(failure);

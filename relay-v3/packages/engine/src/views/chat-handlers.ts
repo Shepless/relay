@@ -108,7 +108,7 @@ function reread<V>(tables: readonly string[], read: () => V): ViewSource<V> {
 
 export function chatViews(reads: ChatReads): Pick<ViewSources, 'chats' | 'needs'> {
   return {
-    chats: () => reread(['sessions'], () => reads.list({})),
+    chats: () => reread(['sessions', 'runs', 'step_dispatches'], () => reads.list({})),
     needs: () => reread(['sessions', 'slices'], () => reads.needs()),
   };
 }
