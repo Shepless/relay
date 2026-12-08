@@ -19,6 +19,7 @@ import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import { idOf, optionalText, text, type Args, type LiveWorkers } from './pipeline-tools';
 import { fail, reportOf, runOf, startable, stepFor, taskIn, type Plan, type Task, type TaskState } from './coord-plan';
 import type { ToolCaller, ToolHandler } from './server';
+import { readDispatch } from './worker-read';
 
 interface CoordToolPlaces {
   readonly conn: SqlConnection;
@@ -335,13 +336,8 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     },
     worker_start: workerStart,
     worker_stop: workerStop,
-    worker_read: (args, caller) => {
-      const dispatchId = idOf(args, 'dispatchId', 'dispatch');
-      const worker = conn.prepare(WORKER).get(dispatchId, caller.sessionId) as { sessionId: string; endedAt: number | null; outcome: string | null } | undefined;
-      if (!worker) throw new Error(`No worker ${dispatchId} of yours`);
-      const { items } = reads.transcript(worker.sessionId, undefined, limitOf(args));
-      return { dispatchId, state: worker.endedAt === null ? 'running' : worker.outcome, items: items ?? [] };
-    },
+    // read-only, any dispatch of this project: a worker of any chat's, or a pipeline slice or release step
+    worker_read: (args) => readDispatch({ conn, blobs: places.blobs, reads }, idOf(args, 'dispatchId', 'dispatch'), args),
     run_finish: async (args, caller) => {
       const runId = idOf(args, 'runId', 'run');
       const outcome = text(args, 'outcome');

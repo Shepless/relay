@@ -152,7 +152,9 @@ export const TOOL_SCHEMAS = {
     worktree: choice(['run', 'current', 'new']), sessionId: str('For a follow-up: the session of a worker that knows the work.'),
   }),
   worker_stop: tool('Stop a worker of yours.', { dispatchId }),
-  worker_read: tool('Read what a worker of yours said and did, most recent last.', { dispatchId }, { limit: int() }),
+  worker_read: tool('Read any step dispatch of this project, read-only: a worker\'s, or a pipeline slice or release step (its route, outcome, findings, transcript most recent last, and newest check runs).', { dispatchId }, {
+    limit: int('At most this many transcript items, 1 to 200 (default 50).'), before: int('Only items before this ordinal: the `more.before` of the page read last.'),
+  }),
   run_finish: tool('Record your run as finished.', { runId, outcome: choice(['completed', 'failed']) }, { summary: str() }),
   send: tool('Send a message to a worker of yours (by dispatch id) or to "coordinator".', { to: str(), subject: str(), body: str() }),
   reply: tool('Answer a message you received.', { messageId: str(), body: str() }),

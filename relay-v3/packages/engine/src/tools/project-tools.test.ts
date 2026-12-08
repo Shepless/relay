@@ -303,7 +303,9 @@ test('the coordination tools keep runs, tasks, workers and mail in project.db, b
   expect(row(conn, 'SELECT agent_name AS agent, parent_session_id AS parent, dispatch_id AS dispatch, state FROM sessions WHERE id = ?', worker))
     .toEqual({ agent: 'Coder', parent: LEAD, dispatch: dispatchId, state: 'closed' });
   expect(await call(tools, 'worker_read', { dispatchId, limit: 5 })).toMatchObject({ state: 'succeeded', items: [{ kind: 'assistant_message', text: 'Built it.' }] });
-  await expect(call(tools, 'worker_read', { dispatchId }, { ...lead, sessionId: worker })).rejects.toThrow('of yours');
+  // Another chat reads it (read-only, any dispatch of the project) but cannot stop it: that stays with its coordinator.
+  expect(await call(tools, 'worker_read', { dispatchId }, { ...lead, sessionId: worker })).toMatchObject({ kind: 'worker', state: 'succeeded' });
+  await expect(call(tools, 'worker_stop', { dispatchId }, { ...lead, sessionId: worker })).rejects.toThrow('of yours');
 
   // Mail: the report unread once, then read; a message to the worker, its answer to its coordinator, and a reply.
   const inbox = await call(tools, 'inbox') as { messages: { id: number; kind: string; body: string }[] };
