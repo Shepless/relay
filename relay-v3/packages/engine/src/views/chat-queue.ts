@@ -6,6 +6,8 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import { upsertItemSearch, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { messageOf, payloadOf, type ReadBlob } from './chat-items';
 
 type Blobs = Pick<BlobStore, 'put' | 'read'>;
@@ -84,12 +86,48 @@ const WAITING = `SELECT id FROM sessions AS s WHERE ${OPEN_CHAT} AND s.stopped_b
 
 const raw = (blobs: ReadBlob, row: Row): string | null => (row.hash === null ? row.payload : blobs(row.hash));
 
-/** The prompt messages make together: each one's text, and the files attached to it. */
+/** The prompt messages make together: each one's text, and the files attached to it with what was extracted from them. */
 function promptOf(rows: readonly Row[], blobs: ReadBlob): string {
   return rows.map((row) => {
     const { text, attachments } = messageOf(raw(blobs, row));
-    return attachments.length === 0 ? text : `${text}\n\nAttached files:\n${attachments.join('\n')}`;
+    const files = attachments.flatMap((path) => [path, ...mediaLines(path)]);
+    return attachments.length === 0 ? text : `${text}\n\nAttached files:\n${files.join('\n')}`;
   }).join('\n\n');
+}
+
+/**
+ * What the server extracted from uploaded video or audio file `path` (`<path>.relay-media/summary.json`, written by
+ * the server's `media.ts`), as indented lines to read beside it: its length and size, its keyframes, its transcript,
+ * and plainly what could not be extracted. None for a file without one.
+ */
+function mediaLines(path: string): string[] {
+  if (!isAbsolute(path)) return [];
+  const dir = `${path}.relay-media`;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(join(dir, 'summary.json'), 'utf8'));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? [] : UNREADABLE;
+  }
+  return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? describeMedia(parsed as Readonly<Record<string, unknown>>, dir) : UNREADABLE;
+}
+
+const UNREADABLE = ['  Its media summary could not be read.'];
+
+function describeMedia(summary: Readonly<Record<string, unknown>>, dir: string): string[] {
+  const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []);
+  const seconds = typeof summary.durationSeconds === 'number' ? `${Number(summary.durationSeconds.toFixed(1))} s` : 'length unknown';
+  const size = typeof summary.width === 'number' && typeof summary.height === 'number' ? `, ${summary.width}x${summary.height}` : '';
+  const frames = strings(summary.frames).map((name) => join(dir, name));
+  const transcript = typeof summary.transcript === 'string' && summary.transcript !== '' ? summary.transcript : null;
+  const unavailable = strings(summary.unavailable);
+  return [
+    `  ${summary.kind === 'video' ? 'Video' : 'Audio'}: ${seconds}${size}`,
+    ...(frames.length > 0 ? [`  Keyframes: ${frames.join(', ')}`] : []),
+    ...(transcript === null ? [] : [`  Transcript: ${transcript}`]),
+    ...(unavailable.length > 0 ? [`  Not available: ${unavailable.join('; ')}`] : []),
+  ];
 }
 
 /** Chat `sessionId`'s queue in the order it is taken. */
@@ -197,12 +235,13 @@ export class ChatQueue {
    * answers them with reads after them.
    */
   steers(sessionId: string): { turnIds: number[]; prompt: string } | null {
-    return this.conn.transaction(() => {
+    const rows = this.conn.transaction(() => {
       const rows = (this.conn.prepare(QUEUE).all(sessionId) as unknown as Row[]).filter((row) => row.steer === 1);
-      if (rows.length === 0) return null;
-      this.toEnd(sessionId, rows);
-      return { turnIds: rows.map((row) => row.turnId), prompt: promptOf(rows, this.readBlob) };
+      if (rows.length > 0) this.toEnd(sessionId, rows);
+      return rows;
     });
+    // Read after the write lock is released: the prompt reads attachment files and blobs.
+    return rows.length === 0 ? null : { turnIds: rows.map((row) => row.turnId), prompt: promptOf(rows, this.readBlob) };
   }
 
   /** Steers `turnIds`, which turn `into` takes in (while it runs, or with its prompt), become part of it, where they stand. */

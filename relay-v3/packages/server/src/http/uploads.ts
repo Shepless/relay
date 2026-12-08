@@ -1,11 +1,13 @@
 // Chunked uploads: a file arrives in pieces (`PUT /api/uploads/:id/chunk`) into its own folder under the server's
 // home, kept per project (`uploads/<projectId>/<uuid>/`), so a restart or a dropped connection loses nothing already
-// received and one project's uploads are listed without looking at any other's; `complete` moves it into the project.
+// received and one project's uploads are listed without looking at any other's; `complete` moves it into the project,
+// with what a runner cannot see in a video or audio file put beside it (`media.ts`).
 import { randomUUID } from 'node:crypto';
 import { link, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { isTransferId, listOrNone, reapAbandoned, receiveChunk, Serial } from './chunks';
 import { projectDataDir, uploadsDir } from './layout';
+import { extractMediaSidecar } from './media';
 import { HttpError, json, type RouteHandlers } from './router';
 
 interface Meta {
@@ -81,6 +83,7 @@ export function uploadRoutes(home: string, hasProject: (projectId: string) => bo
         await mkdir(target, { recursive: true });
         const path = await place(data, target, meta.name, id);
         await rm(upload.dir, { recursive: true, force: true });
+        await extractMediaSidecar(path); // a video's frames or an audio's transcript, ready before the file is attached
         return { uploadId: id, path };
       });
     },
