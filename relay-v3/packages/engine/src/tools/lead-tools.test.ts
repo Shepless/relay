@@ -1,5 +1,5 @@
 import {
-  DEFAULT_VERSION, EMPTY_CAPABILITIES, TOOL_REGISTRY, validateToolArgs, type EngineToServer, type JsonSchema, type RpcHandlerMap, type SessionId,
+  DEFAULT_VERSION, EMPTY_CAPABILITIES, RPC_CATALOG, TOOL_REGISTRY, validateToolArgs, viewPatch, viewSub, type EngineToServer, type JsonSchema, type RpcHandlerMap, type SessionId,
   type Subscription, type Workflow,
 } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase, RoadmapExporter, RoadmapStore } from '@relay-v3/storage';
@@ -11,7 +11,9 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, expect, test, vi } from 'vitest';
 import { mockRunner } from '../acp/fixture';
 import { JsonRpcPeer } from '../acp/rpc';
+import type { SessionRecords } from '../acp/records';
 import type { RunnerProcess } from '../acp/session';
+import { TurnStream, type RoadmapChange } from '../acp/stream';
 import { ChatRunner, EngineSession, serveLoopback, ToolServer } from '../index';
 import { rpc } from '../views/fixture';
 import { assembleLeadTools } from './lead-tools';
@@ -376,6 +378,75 @@ test('the roadmap tools number new milestones M<n>, keep deps existing and acycl
   expect(await codes({ milestoneId: OLD })).toEqual(['M7']);
   expect(await codes({ state: 'released', includeShipped: true })).toEqual(['M7']);
   expect(await codes({ state: 'planned' })).toEqual(['M8']);
+});
+
+test('milestone_save and slice_save post one roadmap_changes item per turn: created stays created, saving by id is an edit, outside a turn the write stands', async () => {
+  const ids: Record<string, string> = {};
+  const engine = await leadEngine(async ({ tools, token }) => {
+    const call = async (name: string, args: Readonly<Record<string, unknown>>) => {
+      const outcome = await tools.call(token, name, args);
+      if (!outcome.ok) throw new Error(outcome.error);
+      return outcome.value as { milestoneId?: string; sliceId?: string };
+    };
+    ids.views = (await call('milestone_save', { title: 'Views' })).milestoneId ?? '';
+    await call('milestone_save', { milestoneId: ids.views, title: 'Views v2' });
+    await call('milestone_save', { milestoneId: OLD, title: 'Old renamed' });
+    ids.a = (await call('slice_save', { title: 'A', milestoneId: ids.views, plan: 'x' })).sliceId ?? '';
+    await call('slice_save', { sliceId: ids.a, title: 'A2', kind: 'docs', plan: 'x' });
+    await call('slice_save', { sliceId: SLICE, title: 'Board v2', plan: 'x' });
+  });
+  new RoadmapStore(engine.conn, () => 1).addMilestone({ id: OLD, code: 'M7', title: 'Old', position: 1 });
+  new RoadmapStore(engine.conn, () => 1).addSlice({ id: SLICE, milestoneId: OLD, title: 'Board', position: 1 });
+  const cards = async () => RPC_CATALOG['chat.transcript'].output.parse(await rpc(engine, 'chat.transcript', { sessionId: engine.lead })).items
+    ?.filter((item) => item.kind === 'roadmap_changes');
+
+  await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Plan the views' });
+
+  expect(await cards()).toEqual([expect.objectContaining({
+    kind: 'roadmap_changes',
+    milestones: [
+      { milestoneId: ids.views, op: 'created', code: 'M8', title: 'Views v2' },
+      { milestoneId: OLD, op: 'edited', code: 'M7', title: 'Old renamed' },
+    ],
+    slices: [
+      { sliceId: ids.a, milestoneId: ids.views, op: 'created', title: 'A2', workflowSlug: 'docs' },
+      { sliceId: SLICE, milestoneId: OLD, op: 'edited', title: 'Board v2', workflowSlug: 'feature' },
+    ],
+  })]);
+  await expect(asLead(engine, 'slice_save', { sliceId: SLICE, title: 'Later', plan: 'x' })).resolves.toEqual({ sliceId: SLICE });
+  expect(engine.conn.prepare('SELECT title FROM slices WHERE id = ?').get(SLICE)).toEqual({ title: 'Later' });
+  expect(await cards()).toHaveLength(1);
+  // A card's live view names exactly the ids its item lists.
+  const sub = { type: 'view.sub', subId: 's1', view: { name: 'roadmapScope', projectId: 'p1', sliceIds: [SLICE], milestoneIds: [OLD] } };
+  expect(viewSub.parse(sub)).toEqual(sub);
+  expect(() => viewSub.parse({ ...sub, view: { ...sub.view, sliceIds: ['not-an-id'] } })).toThrow();
+  const scope = {
+    milestones: [{ milestoneId: OLD, code: 'M7', title: 'Old', position: 1, status: 'active',
+      stateCounts: { total: 1, planned: 1, queued: 0, active: 0, awaitingGate: 0, completed: 0, released: 0, heldOwner: 0 } }],
+    slices: [{ sliceId: SLICE, milestoneId: OLD, position: 1, title: 'Board', state: 'planned', holdKind: null, holdCode: null, workflowSlug: 'feature',
+      currentStep: null, outcome: 'It works.', steps: [{ name: 'build', type: 'build', status: 'pending' }], checks: { met: 0, total: 2 },
+      timing: { createdAt: 1, startedAt: null, endedAt: null, mergeMs: null, currentStepStartedAt: null } }],
+  };
+  const patch = { type: 'view.patch', subId: 's1', rev: 1, view: { name: 'roadmapScope', value: scope } };
+  expect(viewPatch.parse(patch)).toEqual(patch);
+  const broken = { ...scope, slices: [{ ...scope.slices[0], steps: [{ name: 'build', type: 'build', status: 'bogus' }] }] };
+  expect(() => viewPatch.parse({ ...patch, view: { name: 'roadmapScope', value: broken } })).toThrow();
+});
+
+test('a turn nets each entity\'s roadmap changes: created then removed is dropped, edited then removed is removed, removed then created is edited', () => {
+  const written: { key: string; payload: unknown }[] = [];
+  const records = { item: (_turn: number, key: string, _kind: string, payload: unknown) => void written.push({ key, payload }) } as unknown as SessionRecords;
+  const stream = new TurnStream(records, 7, () => 0);
+  const slice = (sliceId: string, op: RoadmapChange['op'], title: string): RoadmapChange =>
+    ({ sessionUpdate: 'roadmap_change', entity: 'slice', sliceId, milestoneId: OLD, op, title });
+  for (const change of [slice('x', 'created', 'X'), slice('y', 'edited', 'Y'), slice('z', 'removed', 'Z'), slice('x', 'removed', 'X'),
+    slice('y', 'removed', 'Y'), slice('z', 'created', 'Z2')]) stream.update(change);
+
+  expect(new Set(written.map(({ key }) => key))).toEqual(new Set(['roadmap_changes:7']));
+  expect(written.at(-1)?.payload).toEqual({
+    sessionUpdate: 'roadmap_changes', milestones: [],
+    slices: [expect.objectContaining({ sliceId: 'y', op: 'removed', title: 'Y' }), expect.objectContaining({ sliceId: 'z', op: 'edited', title: 'Z2' })],
+  });
 });
 
 test('an approval card runs once, on the owner\'s click, and Lead\'s next turn is told how it went; the session settles host calls and its drain refuses those waiting', async () => {

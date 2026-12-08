@@ -1,7 +1,7 @@
 // A chat's `items` rows turned into the contract's `ChatItem`s, and the flat transcript turn its messages still give
 // until the web client reads items (M6/05b). A payload is read inline, or from `blobs/` when it was too large to keep
 // inline; what each kind shows is picked from it field by field, so a payload with more (or less) never breaks a read.
-import type { RpcOutput } from '@relay-v3/contract';
+import { isId, type Id, type RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 
@@ -41,6 +41,25 @@ type Base = 'id' | 'ordinal' | 'turnId' | 'at' | 'streaming';
 type Fields = ChatItem extends infer I ? (I extends ChatItem ? Omit<I, Base> : never) : never;
 
 const REASONS = ['rate_limit', 'you_chose', 'compacted'] as const;
+const ROADMAP_OPS = ['created', 'edited', 'removed'] as const;
+const named = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null);
+
+/** A turn's roadmap changes, each kept only when it names a real id and op, so a stored payload never breaks the contract. */
+function roadmapChanges(p: Payload): Fields {
+  const opOf = (change: Payload) => ROADMAP_OPS.find((op) => op === change.op);
+  const id = <K extends 'milestone' | 'slice'>(kind: K, value: unknown): value is Id<K> => typeof value === 'string' && isId(kind, value);
+  const milestones = records(p.milestones).flatMap((m) => {
+    const op = opOf(m);
+    return op && id('milestone', m.milestoneId) ? [{ milestoneId: m.milestoneId, op, code: named(m.code), title: text(m.title) }] : [];
+  });
+  const slices = records(p.slices).flatMap((s) => {
+    const op = opOf(s);
+    const workflowSlug = named(s.workflowSlug);
+    if (!op || !id('slice', s.sliceId) || !id('milestone', s.milestoneId)) return [];
+    return [{ sliceId: s.sliceId, milestoneId: s.milestoneId, op, title: text(s.title), ...(workflowSlug === null ? {} : { workflowSlug }) }];
+  });
+  return { kind: 'roadmap_changes', milestones, slices } as Fields;
+}
 
 /** What a `model_switch` item records: the route the chat left and the one it took, why, and whether it has run there yet. */
 interface ModelSwitch {
@@ -163,6 +182,7 @@ const SHOWN_AS: Readonly<Record<string, (p: Payload) => Fields>> = {
     kind: 'model_switch', fromRunner: textOrNull(p.fromRunner), fromModel: textOrNull(p.fromModel), toRunner: text(p.toRunner),
     toModel: textOrNull(p.toModel), reason: REASONS.find((reason) => reason === p.reason) ?? 'you_chose', status: p.status === 'switched' ? 'switched' : 'pending',
   }) as Fields,
+  roadmap_changes: roadmapChanges,
 };
 
 /** The `items.kind` values a chat shows, as an SQL list. */

@@ -1,8 +1,8 @@
 // The Relay tools the engine serves to its chats' agents through the ToolServer (which still decides, default-deny,
 // who may call which): questions put to the owner as cards in the chat, the roadmap read and planned, decisions,
-// reports, designs, files shown, knowledge read and proposed, chat history and efficiency, and the host's agents
-// as it last pushed them. Each answers through the store, procedure or snapshot that already owns
-// its data; the owner's next message to the chat settles its open questions, and runs the approval cards it approved.
+// reports, designs, files shown, knowledge read and proposed, chat history and efficiency, and the host's agents as it
+// last pushed them. Each answers through the store, procedure or snapshot that already owns its data; the owner's next
+// message to the chat settles its open questions, and runs the approval cards it approved.
 // `assembleLeadTools` composes these with the pipeline, ops, coordination, host and approval tools: every Lead tool.
 import { isId, RPC_CATALOG, SLICE_KINDS, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AcpSessionOptions } from '../acp/session';
+import type { RoadmapChange } from '../acp/stream';
 import type { Worktrees } from '../git/worktrees';
 import { KnowledgeProposals } from '../knowledge/proposals';
 import { ChatReads, searchChat } from '../views/chat-reads';
@@ -63,7 +64,11 @@ const NEXT_SLICE = 'SELECT coalesce(max(position), 0) + 1 AS n FROM slices WHERE
 const NEXT_MILESTONE = 'SELECT coalesce(max(position), 0) + 1 AS n FROM milestones';
 /** The next `M<n>` code: one past the highest `M`-number in use, read through the code's unique index. */
 const NEXT_CODE = "SELECT coalesce(max(CAST(substr(code, 2) AS INTEGER)), 0) + 1 AS n FROM milestones WHERE code GLOB 'M[0-9]*'";
-const REVISION = { slice: 'SELECT revision FROM slices WHERE id = ?', milestone: 'SELECT revision FROM milestones WHERE id = ?' } as const;
+const CURRENT = { slice: 'SELECT revision, milestone_id AS milestoneId, workflow_slug AS workflowSlug, slice_kind AS kind FROM slices WHERE id = ?', milestone: 'SELECT revision, code FROM milestones WHERE id = ?' } as const;
+interface Current { slice: { revision: number; milestoneId: string; workflowSlug: string | null; kind: string }; milestone: { revision: number; code: string | null } }
+/** A slice save's op and workflow: saving slice `was` by id edits it (whatever the turn did to it before), else one is created. */
+const sliceChange = (was: Current['slice'] | undefined, kind: string | undefined) =>
+  (was ? { op: 'edited', workflowSlug: was.workflowSlug ?? kind ?? was.kind } as const : { op: 'created', workflowSlug: kind ?? 'feature' } as const);
 const ADD_DECISION = `INSERT INTO decisions (id, milestone_id, n, sentence, reason, investigation_id, created_at)
   SELECT ?1, ?2, coalesce(max(n), 0) + 1, ?3, ?4, ?5, ?6 FROM decisions WHERE milestone_id = ?2 RETURNING id, n`;
 const DECISIONS = `SELECT id AS decisionId, n, sentence, reason, investigation_id AS investigationId, created_at AS at
@@ -109,10 +114,7 @@ function questionOf(raw: unknown, at: number): Update {
   };
 }
 
-/**
- * The questions `args` asks: one to MOST_QUESTIONS (as `questions`, or one alone as `question` beside its `options`),
- * each told apart by its wording, which its answer comes back under.
- */
+/** The questions `args` asks: 1 to MOST_QUESTIONS (`questions`, or one as `question` beside its `options`), each told apart by its wording. */
 function questionsOf(args: Args): Update[] {
   const asked = args.questions ?? (args.question !== undefined ? [args] : undefined);
   if (!Array.isArray(asked) || asked.length === 0 || asked.length > MOST_QUESTIONS) {
@@ -123,10 +125,7 @@ function questionsOf(args: Args): Update[] {
   return questions;
 }
 
-/**
- * `prompt` as a fresh Lead thread's first: Lead's framing, then agent `agentName`'s own instructions as the host last
- * pushed them (none when it has not, or has no such agent).
- */
+/** `prompt` as a fresh Lead thread's first: Lead's framing, then agent `agentName`'s own instructions as the host last pushed them (if any). */
 export function withLeadRole(prompt: string, agentName: string, agents: Snapshots['agents']): string {
   const own = agents?.find((agent) => agent.name.toLowerCase() === agentName.toLowerCase())?.instructions.trim();
   return [LEAD_FRAMING, ...(own ? [own] : []), prompt].join('\n\n');
@@ -180,7 +179,7 @@ function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
       if (!showArtifact(caller, { type: 'file', path, ...(line === undefined ? {} : { line: Number(line) }) })) throw new Error('show_file is only for a chat turn under way');
       return { shown };
     },
-    ...roadmapTools(conn, now),
+    ...roadmapTools(conn, now, (caller, change) => void places.post(caller.sessionId, change)),
     write_report: (args, caller) => keep('report', args, caller),
     save_design: (args, caller) => keep('design', args, caller),
     chat_history: (args, caller) => {
@@ -218,16 +217,16 @@ function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
 /**
  * The roadmap tools: the plan (filtered as asked), one slice or milestone in full, and milestones, slices and decisions
  * saved. A new milestone takes the next `M<n>` code; a slice's `deps` are checked to exist and to make no cycle before
- * anything is written.
+ * anything is written. Each save (by id: an edit) is posted to the caller's turn as a `roadmap_change`: nowhere outside one, the write standing.
  */
-function roadmapTools(conn: SqlConnection, now: () => number): Record<string, ToolHandler> {
+function roadmapTools(conn: SqlConnection, now: () => number, changed: (caller: ToolCaller, change: RoadmapChange) => void): Record<string, ToolHandler> {
   const roadmap = new RoadmapStore(conn, now);
   const project = projectHandlers(conn, now);
   const count = (sql: string, ...params: string[]): number => (conn.prepare(sql).get(...params) as { n: number }).n;
-  const revision = (kind: 'slice' | 'milestone', of: string): number => {
-    const row = conn.prepare(REVISION[kind]).get(of) as { revision: number } | undefined;
+  const current = <K extends keyof Current>(kind: K, of: string): Current[K] => {
+    const row = conn.prepare(CURRENT[kind]).get(of) as Current[K] | undefined;
     if (!row) throw new Error(`No ${kind} ${of}`);
-    return row.revision;
+    return row;
   };
   /** Milestone `of` as the plan shows it, read alone through the plan's own milestone read; undefined when there is none. */
   const milestone = (of: string): Milestone | undefined =>
@@ -240,10 +239,10 @@ function roadmapTools(conn: SqlConnection, now: () => number): Record<string, To
   };
   /** Makes slice `sliceId` depend on exactly `deps`: what is missing is added, what is no longer named removed. */
   const syncDeps = (sliceId: string, deps: readonly string[]): void => {
-    const current = (conn.prepare(DEPS).all(sliceId) as { id: string }[]).map((row) => row.id);
-    let at = revision('slice', sliceId);
-    for (const dep of deps) if (!current.includes(dep)) at = roadmap.addDependency(sliceId, at, dep);
-    for (const dep of current) if (!deps.includes(dep)) at = roadmap.removeDependency(sliceId, at, dep);
+    const held = (conn.prepare(DEPS).all(sliceId) as { id: string }[]).map((row) => row.id);
+    let at = current('slice', sliceId).revision;
+    for (const dep of deps) if (!held.includes(dep)) at = roadmap.addDependency(sliceId, at, dep);
+    for (const dep of held) if (!deps.includes(dep)) at = roadmap.removeDependency(sliceId, at, dep);
   };
 
   return {
@@ -266,20 +265,19 @@ function roadmapTools(conn: SqlConnection, now: () => number): Record<string, To
       if (!found) throw new Error(`No milestone ${target.milestoneId}`);
       return { ...found, decisions: conn.prepare(DECISIONS).all(target.milestoneId) };
     },
-    milestone_save: (args) => {
+    milestone_save: (args, caller) => {
       const title = text(args, 'title');
       const goal = optionalText(args, 'purpose');
       const existing = optionalId(args, 'milestoneId', 'milestone');
-      if (existing !== undefined) {
-        roadmap.updateMilestone(existing, revision('milestone', existing), { title, ...(goal === undefined ? {} : { goal }) });
-        return { milestoneId: existing };
-      }
-      const milestoneId = randomUUID();
-      const code = `M${count(NEXT_CODE)}`;
-      roadmap.addMilestone({ id: milestoneId, code, title, position: count(NEXT_MILESTONE), ...(goal === undefined ? {} : { goal }) });
-      return { milestoneId, code };
+      const milestoneId = existing ?? randomUUID();
+      const was = existing === undefined ? undefined : current('milestone', existing);
+      const code = was ? was.code : `M${count(NEXT_CODE)}`;
+      if (was) roadmap.updateMilestone(milestoneId, was.revision, { title, ...(goal === undefined ? {} : { goal }) });
+      else roadmap.addMilestone({ id: milestoneId, ...(code === null ? {} : { code }), title, position: count(NEXT_MILESTONE), ...(goal === undefined ? {} : { goal }) });
+      changed(caller, { sessionUpdate: 'roadmap_change', entity: 'milestone', milestoneId, op: was ? 'edited' : 'created', code, title });
+      return was ? { milestoneId } : { milestoneId, code };
     },
-    slice_save: (args) => {
+    slice_save: (args, caller) => {
       const title = text(args, 'title');
       const specMarkdown = text(args, 'plan');
       const kind = optionalText(args, 'kind');
@@ -290,10 +288,13 @@ function roadmapTools(conn: SqlConnection, now: () => number): Record<string, To
       const milestoneId = optionalId(args, 'milestoneId', 'milestone');
       const sliceId = existing ?? randomUUID();
       if (deps !== undefined) checkDeps(sliceId, deps);
-      if (existing !== undefined) roadmap.updateSlice(existing, revision('slice', existing), patch);
-      else if (milestoneId !== undefined) roadmap.addSlice({ id: sliceId, milestoneId, position: count(NEXT_SLICE, milestoneId), ...patch });
-      else throw new Error('a new slice needs the milestoneId it belongs to');
+      const was = existing === undefined ? undefined : current('slice', existing);
+      const owner = was ? was.milestoneId : milestoneId;
+      if (owner === undefined) throw new Error('a new slice needs the milestoneId it belongs to');
+      if (was) roadmap.updateSlice(sliceId, was.revision, patch);
+      else roadmap.addSlice({ id: sliceId, milestoneId: owner, position: count(NEXT_SLICE, owner), ...patch });
       if (deps !== undefined) syncDeps(sliceId, deps);
+      changed(caller, { sessionUpdate: 'roadmap_change', entity: 'slice', sliceId, milestoneId: owner, title, ...sliceChange(was, kind) });
       return { sliceId };
     },
     decision_save: (args) => {

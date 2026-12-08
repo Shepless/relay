@@ -24,6 +24,12 @@ const text = string();
 /** Free-form state words the runtime writes (a tool call's `running`, a question's `open`): shown, not branched on. */
 const state = string();
 
+/** What one Lead turn did to a roadmap entity, its same-turn changes netted (created then edited stays created). */
+const roadmapOp = oneOf(['created', 'edited', 'removed']);
+const roadmapMilestoneChange = object({ milestoneId, op: roadmapOp, code: nullable(name), title: string() });
+/** `workflowSlug`: the slice's workflow when it changed, shown only once the slice itself is gone. */
+const roadmapSliceChange = object({ sliceId, milestoneId, op: roadmapOp, title: string(), workflowSlug: optional(name) });
+
 /**
  * One item of a chat as `project.db` holds it, its payload read from `blobs/` when kept there. A revised item (a tool
  * call finishing, a question answered) is sent again whole, under the same `id`; text streaming in is sent as appends.
@@ -48,6 +54,8 @@ const chatItem = discriminated(
     fromRunner: nullable(runner), fromModel: nullable(string()), toRunner: runner, toModel: nullable(string()),
     reason: oneOf(['rate_limit', 'you_chose', 'compacted']), status: oneOf(['pending', 'switched']),
   }),
+  /** The milestones and slices Lead's roadmap tools saved or removed in this turn: one item per turn, revised as it goes. */
+  object({ kind: literal('roadmap_changes'), ...itemBase, milestones: array(roadmapMilestoneChange), slices: array(roadmapSliceChange) }),
 );
 
 /**

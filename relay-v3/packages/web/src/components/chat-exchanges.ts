@@ -193,6 +193,8 @@ function append(entries: Building[], item: Exclude<ChatItem, Of<'user_message'> 
     entries.push({ type: 'switch', key: item.id, item });
   } else if (item.kind === 'notice' && appendArtifact(entries, item)) {
     return;
+  } else if (item.kind === 'roadmap_changes') {
+    return; // shown as the turn's LiveRoadmapCard once M6/12c groups it here
   } else {
     entries.push({ type: 'activity', key: item.id, item });
   }

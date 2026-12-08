@@ -4,6 +4,7 @@
 // when it ends, is the one that goes to `blobs/` if it is large, so a long reply is one blob, not one per revision.
 // Tool calls are one item each, revised as they progress, and each file a tool call's diff touches is counted once as a file change of the turn,
 // when the call completes: a call announced but then refused, failed or never finished changed nothing.
+// The roadmap changes Lead's tools post (`roadmap_change`) are netted per entity into the turn's one `roadmap_changes` item.
 import type { SessionRecords } from './records';
 
 type Update = Readonly<Record<string, unknown>>;
@@ -55,6 +56,19 @@ function diffsOf(update: Update): Diff[] {
   });
 }
 
+type RoadmapOp = 'created' | 'edited' | 'removed';
+
+/** One milestone or slice a Lead roadmap tool changed, as `lead-tools` posts it into the turn in flight. */
+export type RoadmapChange = { readonly sessionUpdate: 'roadmap_change'; readonly op: RoadmapOp; readonly title: string } & (
+  | { readonly entity: 'milestone'; readonly milestoneId: string; readonly code: string | null }
+  | { readonly entity: 'slice'; readonly sliceId: string; readonly milestoneId: string; readonly workflowSlug?: string });
+
+/** What an entity changed `prior` and then `next` in one turn nets to; null when the two cancel out (created, then removed). */
+function netOp(prior: RoadmapOp | undefined, next: RoadmapOp): RoadmapOp | null {
+  if (prior === 'created') return next === 'removed' ? null : 'created';
+  return prior === 'removed' && next === 'created' ? 'edited' : next;
+}
+
 export class TurnStream {
   private buffered: TextRun | null = null;
   private segments = 0;
@@ -62,6 +76,8 @@ export class TurnStream {
   private readonly pending = new Map<string, Map<string, Diff>>();
   /** Tool calls that have ended, so a diff repeated in a later update is neither held nor counted again. */
   private readonly ended = new Set<string>();
+  /** The turn's roadmap changes so far, netted per milestone and slice id. */
+  private readonly roadmap = { milestone: new Map<string, RoadmapChange>(), slice: new Map<string, RoadmapChange>() };
 
   constructor(private readonly records: SessionRecords, private readonly turnId: number, private readonly now: () => number) {}
 
@@ -70,6 +86,7 @@ export class TurnStream {
     if (kind.endsWith('_chunk')) return this.chunk(kind, update);
     this.flush();
     if (kind === 'tool_call' || kind === 'tool_call_update') return this.toolCall(update);
+    if (kind === 'roadmap_change') return this.roadmapChange(update as RoadmapChange);
     const key = kind === 'plan' ? `plan:${this.turnId}` : `${kind}:${this.turnId}:${++this.segments}`;
     this.records.item(this.turnId, key, kind, update);
   }
@@ -96,6 +113,21 @@ export class TurnStream {
   private write(run: TextRun, streaming: boolean): void {
     run.writtenAt = this.now();
     this.records.textRun(this.turnId, run.key, run.kind, run.text, streaming);
+  }
+
+  /** Nets `change` into the turn's changes, and writes them all as the turn's one `roadmap_changes` item. */
+  private roadmapChange(change: RoadmapChange): void {
+    // A runner's notification is outside our control: anything but a milestone or slice with an id is ignored.
+    const changes = change.entity === 'milestone' ? this.roadmap.milestone : change.entity === 'slice' ? this.roadmap.slice : null;
+    const id = change.entity === 'milestone' ? change.milestoneId : change.entity === 'slice' ? change.sliceId : null;
+    if (changes === null || typeof id !== 'string' || id === '') return;
+    const prior = changes.get(id);
+    const op = netOp(prior?.op, change.op);
+    if (op === null) changes.delete(id);
+    else changes.set(id, { ...prior, ...change, op } as RoadmapChange); // the latest fields, a removal keeping what it does not name
+    const { milestone, slice } = this.roadmap;
+    const payload = { sessionUpdate: 'roadmap_changes', milestones: [...milestone.values()], slices: [...slice.values()] };
+    this.records.item(this.turnId, `roadmap_changes:${this.turnId}`, 'roadmap_changes', payload);
   }
 
   private toolCall(update: Update): void {

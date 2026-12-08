@@ -1,6 +1,6 @@
 import { RPC_CATALOG } from './rpc/catalog';
-import { count, name, sliceId, timestamp } from './rpc/common';
-import { array, discriminated, literal, object, oneOf, optional, string, type Infer, type Schema } from './schema';
+import { count, holdKind, holdReasonCode, lifecycleState, milestoneId, name, sliceId, timestamp } from './rpc/common';
+import { array, discriminated, literal, nullable, object, oneOf, optional, string, type Infer, type Schema } from './schema';
 
 /**
  * Typed Views: state a screen subscribes to by name, pushed to subscribed sockets only. A view's value is what its
@@ -42,20 +42,45 @@ const workflows = systemView('workflows', RPC_CATALOG['global.workflows.list'].o
 const subscriptions = systemView('subscriptions', RPC_CATALOG['global.subscriptions.list'].output);
 const health = systemView('health', RPC_CATALOG['health.get'].output);
 const server = systemView('server', RPC_CATALOG['global.server.status'].output);
+/** One step of a slice's workflow, with how it stands. */
+const scopeStep = object({ name, type: name, status: oneOf(['pending', 'running', 'succeeded', 'failed', 'waiting', 'skipped']) });
+const stateCounts = object({
+  total: count, planned: count, queued: count, active: count, awaitingGate: count, completed: count, released: count, heldOwner: count,
+});
+const scopeMilestone = object({
+  milestoneId, code: nullable(name), title: string(), position: count, status: oneOf(['scoped', 'active', 'shipped']), stateCounts,
+});
+const scopeSlice = object({
+  sliceId, milestoneId, position: count, title: string(), state: lifecycleState, holdKind, holdCode: nullable(holdReasonCode),
+  workflowSlug: name, currentStep: nullable(name),
+  /** The plan's one-line outcome, never its whole Markdown. */
+  outcome: string(),
+  /** The workflow's enabled steps (a repair step only once it ran), each with its live status. */
+  steps: array(scopeStep),
+  checks: object({ met: count, total: count }),
+  timing: object({
+    createdAt: timestamp, startedAt: nullable(timestamp), endedAt: nullable(timestamp), mergeMs: nullable(count), currentStepStartedAt: nullable(timestamp),
+  }),
+});
+/** Only the milestones and slices named, live: what a Lead turn's roadmap card shows, its cost growing with the card alone. */
+const roadmapScope = projectView(
+  'roadmapScope', { sliceIds: array(sliceId), milestoneIds: array(milestoneId) },
+  object({ milestones: array(scopeMilestone), slices: array(scopeSlice) }),
+);
 /** Served by the server's preview manager, yet scoped by project: each project's preview runs on its own. */
 const preview = projectView('preview', {}, RPC_CATALOG['preview.status'].output);
 
 /** Which view a subscription asks for, with what it is scoped to. */
 const viewRef = discriminated(
   'name',
-  plan.ref, slice.ref, chats.ref, needs.ref, git.ref, knowledge.ref, baseline.ref, releases.ref, preview.ref,
+  plan.ref, slice.ref, roadmapScope.ref, chats.ref, needs.ref, git.ref, knowledge.ref, baseline.ref, releases.ref, preview.ref,
   all.ref, agents.ref, workflows.ref, subscriptions.ref, health.ref, server.ref,
 );
 
 /** A view's name with its current value. */
 const viewValue = discriminated(
   'name',
-  plan.value, slice.value, chats.value, needs.value, git.value, knowledge.value, baseline.value, releases.value, preview.value,
+  plan.value, slice.value, roadmapScope.value, chats.value, needs.value, git.value, knowledge.value, baseline.value, releases.value, preview.value,
   all.value, agents.value, workflows.value, subscriptions.value, health.value, server.value,
 );
 
