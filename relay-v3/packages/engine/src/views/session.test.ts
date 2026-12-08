@@ -46,10 +46,12 @@ test('an idle drain flushes dirty records, maintains and closes the database, an
   const roadmap = new RoadmapStore(conn, () => 1);
   roadmap.addMilestone({ id: 'm1', title: 'Engine', position: 1 });
   roadmap.addSlice({ id: 's1', milestoneId: 'm1', title: 'Drain', position: 1 });
-  // One running slice, and active slices held at a gate, for a decision, for quota and stopped: only the owner's count as needs.
-  const holds = [null, 'waiting_owner', 'needs_decision', 'quota', 'stopped'];
+  // A queued slice; active slices running, retrying (no hold, a due retry), held at a gate, for a decision, at the owner's
+  // request, for quota and stopped: only unheld ones count as active, and only the owner's holds count as needs.
+  const holds = [null, null, 'waiting_owner', 'needs_decision', 'owner_requested', 'quota', 'stopped'];
   holds.forEach((_, i) => roadmap.addSlice({ id: `a${i}`, milestoneId: 'm1', title: 'Held', position: i + 2 }));
   conn.db.exec(`UPDATE slices SET state = 'queued' WHERE id = 's1'; UPDATE slices SET state = 'active' WHERE id <> 's1';
+    INSERT INTO pipeline_runtime (slice_id, next_retry_at, updated_at) VALUES ('a1', 99, 1);
     ${holds.map((code, i) => code && `UPDATE slices SET hold_code = '${code}', hold_message = 'why', hold_since = 1 WHERE id = 'a${i}';`).join(' ')}`);
   const seen: string[] = [];
   const prepare = conn.prepare.bind(conn);
@@ -61,7 +63,7 @@ test('an idle drain flushes dirty records, maintains and closes the database, an
   expect(conn.db.isOpen).toBe(false);
   expect(closed()).toBe(true);
   expect(sent.slice(-2)).toEqual([
-    { type: 'sync.summary', summary: { title: '', active: 1, queued: 1, needs: 2, releaseReady: 0, updatedAt: 42 } },
+    { type: 'sync.summary', summary: { title: '', active: 2, queued: 1, needs: 3, releaseReady: 0, updatedAt: 42 } },
     { type: 'lifecycle.drained' },
   ]);
   // Its counts each seek an index (running and queued slices through `slices_active`, held ones through `slices_held`).

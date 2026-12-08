@@ -41,6 +41,9 @@ const SEED = `INSERT INTO milestones (id, title, position, created_at, updated_a
   INSERT INTO slices (id, milestone_id, title, position, state, hold_kind, hold_reason, spec_markdown, created_at, updated_at)
     VALUES ('${SLICE}', 'm1', 'Chats', 1, 'active', 'owner', '{"code":"owner_requested","message":"Check the copy"}', '# Chats', 1, 1),
       ('${SPARE}', 'm1', 'Spare', 2, 'planned', NULL, NULL, '', 1, 1);
+  UPDATE slices SET hold_code = 'check_did_not_run', hold_message = 'The tests did not run', hold_since = 7,
+    hold_detail_json = '{"code":"check_did_not_run","stepName":"tests","lastError":"npm missing"}' WHERE id = '${SLICE}';
+  INSERT INTO pipeline_runtime (slice_id, next_retry_at, updated_at) VALUES ('${SLICE}', 40, 1);
   INSERT INTO slice_checklist (slice_id, position, text) VALUES ('${SLICE}', 1, 'Read'), ('${SLICE}', 2, 'Write');
   INSERT INTO acceptance_checks (id, slice_id, check_key, position, text) VALUES (1, '${SLICE}', 'c1', 1, 'Reads'), (2, '${SLICE}', 'c2', 2, 'Writes');
   INSERT INTO pipeline_events (slice_id, kind, to_state, at) VALUES ('${SLICE}', 'move', 'queued', 5), ('${SLICE}', 'move', 'active', 6);
@@ -61,6 +64,8 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
   await rpc(engine, 'roadmap.tick', { sliceId: SLICE, task: 2, done: true });
   expect(await rpc(engine, 'pipeline.slice', { sliceId: SLICE, limit: 1 })).toEqual({
     sliceId: SLICE, state: 'active', holdKind: 'owner', holdReason: { code: 'owner_requested', message: 'Check the copy' },
+    hold: { code: 'check_did_not_run', reason: 'The tests did not run', since: 7 },
+    holdDetail: { code: 'check_did_not_run', stepName: 'tests', lastError: 'npm missing' }, nextRetryAt: 40,
     workflowSlug: 'feature', currentStep: null,
     steps: [{ name: 'build', type: 'agent', status: 'succeeded' }, { name: 'review', type: 'review', status: 'running' }],
     checks: [
