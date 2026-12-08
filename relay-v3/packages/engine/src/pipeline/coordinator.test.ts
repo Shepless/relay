@@ -28,8 +28,11 @@ const WORKFLOWS = [docs, gated, reviewed, workflow('research'), workflow('releas
 
 const dirs: string[] = [];
 const sessions: EngineSession[] = [];
+/** Crashed engines' exporters: never drained, so cleanup waits for any write they still have in flight. */
+const crashed: RoadmapExporter[] = [];
 afterEach(async () => {
   for (const session of sessions.splice(0)) await session.drain();
+  for (const exporter of crashed.splice(0)) await exporter.flush();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -160,10 +163,11 @@ async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0
   const pipeline = new PipelineCoordinator({ conn, snapshots, ...wired });
   await pipeline.recover();
   const sent: EngineToServer[] = [];
+  const exporter = new RoadmapExporter(conn, join(dir, 'records'), (error) => { throw error; });
   const session: EngineSession = new EngineSession({
     conn, blobs, send: (message) => sent.push(message), handlers: pipeline.handlers, pipeline,
     onCarryOn: (subscriptionId) => pipeline.carryOn(subscriptionId),
-    exporter: new RoadmapExporter(conn, join(dir, 'records'), (error) => { throw error; }), version: '3.0.0', onClosed: () => undefined,
+    exporter, version: '3.0.0', onClosed: () => undefined,
   });
   sessions.push(session);
   /** The host's catalog and claude subscription (`used` percent full until an hour from now), as the server pushes them. */
@@ -180,7 +184,10 @@ async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0
     return patch?.type === 'view.patch' ? patch.view.value : undefined;
   };
   /** The engine dies where it stands: its step never answers, and it is never drained. */
-  const crash = (): void => void sessions.splice(sessions.indexOf(session), 1);
+  const crash = (): void => {
+    sessions.splice(sessions.indexOf(session), 1);
+    crashed.push(exporter);
+  };
   return { conn, session, sent, calls, published, connect, view, crash, repo: wired.repo, heard: wired.heard };
 }
 

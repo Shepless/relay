@@ -171,16 +171,21 @@ test('each engine is started with its data folder and its git repository', () =>
   expect(engineArgs('/data/p-a', '/projects/a')).toEqual(['--project-dir', '/data/p-a', '--repo-dir', '/projects/a']);
 });
 
-test('agent changes push snapshot.agents to active engines only, and a refused reset changes nothing', async () => {
-  const { engines, rpc } = plane(['p-a']);
+test('agent changes push snapshot.agents to active engines only; reset restores a built-in and refuses a custom agent', async () => {
+  const { store, engines, rpc } = plane(['p-a']);
+  const shipped = await rpc['global.agents.read']({ name: 'Reviewer' });
 
   await rpc['global.agents.change']({ op: 'save', name: 'Scout', instructions: 'Look around.' });
+  await rpc['global.agents.change']({ op: 'save', name: 'Reviewer', instructions: 'Wave it through.', readOnly: false });
+  await rpc['global.agents.change']({ op: 'reset', name: 'Reviewer' });
   await expect(rpc['global.agents.change']({ op: 'reset', name: 'Scout' })).rejects.toThrow('cannot be reset');
 
-  expect(engines.sent.map(([projectId, message]) => [projectId, serverToEngine.parse(message)])).toEqual([
-    ['p-a', { type: 'snapshot.agents', agents: [{ name: 'Scout', role: 'Scout', instructions: 'Look around.', readOnly: false, tools: [], knowledgePacks: [] }] }],
-  ]);
+  await expect(rpc['global.agents.read']({ name: 'Reviewer' })).resolves.toEqual(shipped);
   await expect(rpc['global.agents.read']({ name: 'Scout' })).resolves.toMatchObject({ instructions: 'Look around.' });
+  expect(engines.sent.map(([projectId, message]) => [projectId, serverToEngine.parse(message).type])).toEqual(Array(3).fill(['p-a', 'snapshot.agents']));
+  const last = serverToEngine.parse(engines.sent.at(-1)![1]);
+  expect(last.type === 'snapshot.agents' && last.agents.map(({ name }) => name)).toEqual(store.agents.list().map(({ name }) => name));
+  expect(last.type === 'snapshot.agents' && last.agents.find(({ name }) => name === 'Reviewer')?.instructions).toBe(shipped.instructions);
 });
 
 test('the first successful probe fills every empty built-in model step, never one the owner filled', async () => {

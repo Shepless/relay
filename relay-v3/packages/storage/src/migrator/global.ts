@@ -4,6 +4,7 @@ import { launchConfigProblems, RPC_CATALOG, type LaunchConfig } from '@relay-v3/
 import { existsSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
+import { DEFAULT_AGENTS } from '../global/default-agents';
 import { openGlobalStore, type GlobalStore } from '../global/store';
 import { builtInSubscription, type QuotaWindowInput, type SubscriptionInput } from '../global/subscriptions';
 import { groupBy } from '../group-by';
@@ -31,9 +32,6 @@ const TIER_SETTING = /^modelTiers\./;
 
 /** Front-matter keys that chose a model; v3 agents name none, so they are stripped and reported. */
 const ROUTING_KEYS = ['tier', 'effort', 'model', 'agent', 'runner', 'fallbacks'];
-
-/** The agents v2 shipped (`resources/team-defaults/`); any other agent is the owner's own. */
-const SHIPPED_AGENTS = new Set(['Architect', 'Coder', 'Lead', 'Researcher', 'Reviewer', 'Security', 'UIDesigner', 'Writer']);
 
 const V2_SPILL_DEFAULT = 95;
 const V3_SPILL_DEFAULT = 80;
@@ -104,7 +102,7 @@ function saveAgent(store: GlobalStore, { meta, instructions }: AgentFile, report
     name, role, instructions, readOnly,
     tools: listOf(meta['tools']),
     knowledgePacks: listOf(meta['knowledge']),
-    custom: !SHIPPED_AGENTS.has(name),
+    custom: !Object.hasOwn(DEFAULT_AGENTS, name),
   });
 }
 

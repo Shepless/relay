@@ -186,8 +186,7 @@ function agentHandlers({ store, engines }: ControlPlane) {
       const stored = store.agents.read(input.name);
       if (input.op === 'save') store.agents.save(agentToSave(input, stored));
       else if (input.op === 'remove') removeAgent(store, input.name, stored);
-      // the stored row is a built-in agent's only definition: there are no defaults yet to put it back to
-      else throw new Error(`${input.name} cannot be reset: built-in agent defaults are not served yet`);
+      else resetAgent(store, input.name);
       pushAgents(store, engines);
       return DONE;
     },
@@ -201,6 +200,13 @@ function removeAgent(store: GlobalStore, name: string, stored: Agent | undefined
   if (!stored) throw new Error(`No agent ${name}`);
   if (!stored.custom) throw new Error(`${name} cannot be removed: it is built in`);
   store.agents.remove(name);
+}
+
+/** A built-in agent goes back to the definition Relay ships; a custom one has none to go back to. */
+function resetAgent(store: GlobalStore, name: string): void {
+  const shipped = store.agents.defaultFor(name);
+  if (!shipped) throw new Error(`${name} cannot be reset: it is not built in`);
+  store.agents.save(shipped);
 }
 
 /** The saved agent: what the change gives, the stored definition for what it leaves out, and plain defaults for a new one. */

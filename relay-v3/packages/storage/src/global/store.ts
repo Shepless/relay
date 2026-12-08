@@ -35,17 +35,20 @@ export class GlobalStore {
 }
 
 /**
- * Opens `global.db` at `path`, brings it up to the newest migration and wraps it in a {@link GlobalStore}.
+ * Opens `global.db` at `path`, brings it up to the newest migration, adds any built-in agent it lacks and wraps it in a
+ * {@link GlobalStore}.
  * Returns the connection beside the store: its owner listens on `conn.onChange`, runs `conn.maintain()` when idle and
- * closes `conn.db` on shutdown. A failed migration closes the file before it throws.
+ * closes `conn.db` on shutdown. A failed migration or seeding closes the file before it throws.
  */
 export function openGlobalStore(path: string, now: () => number = Date.now): { conn: ReturnType<typeof openConnection>; store: GlobalStore } {
   const conn = openConnection(path);
   try {
     migrate(conn, GLOBAL_MIGRATIONS, now);
+    const store = new GlobalStore(conn, now);
+    store.agents.seedDefaults();
+    return { conn, store };
   } catch (error) {
     conn.db.close();
     throw error;
   }
-  return { conn, store: new GlobalStore(conn, now) };
 }

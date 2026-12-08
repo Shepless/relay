@@ -1,5 +1,6 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '../migrations/runner';
+import { DEFAULT_AGENTS } from './default-agents';
 import { flag, writeOne } from './write';
 
 /** An agent's role behaviour, exactly as `global.agents.read` answers it: no model, tier or effort. */
@@ -16,6 +17,13 @@ interface AgentRow {
   knowledge_packs_json: string;
   custom: number;
 }
+
+const INSERT = `INSERT INTO agents (name, role, instructions, read_only, tools_json, knowledge_packs_json, custom, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
+const UPSERT = `${INSERT} ON CONFLICT (name) DO UPDATE SET role = excluded.role, instructions = excluded.instructions,
+  read_only = excluded.read_only, tools_json = excluded.tools_json, knowledge_packs_json = excluded.knowledge_packs_json,
+  custom = excluded.custom, updated_at = excluded.updated_at`;
+const INSERT_MISSING = `${INSERT} ON CONFLICT (name) DO NOTHING`;
 
 /** The `agents` table: global agent definitions, keyed by name. */
 export class Agents {
@@ -52,24 +60,26 @@ export class Agents {
 
   /** Creates the agent or replaces its definition. */
   save(agent: Agent): void {
-    writeOne(
-      this.conn,
-      'agents',
-      agent.name,
-      `INSERT INTO agents (name, role, instructions, read_only, tools_json, knowledge_packs_json, custom, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (name) DO UPDATE SET role = excluded.role, instructions = excluded.instructions,
-          read_only = excluded.read_only, tools_json = excluded.tools_json, knowledge_packs_json = excluded.knowledge_packs_json,
-          custom = excluded.custom, updated_at = excluded.updated_at`,
-      agent.name,
-      agent.role,
-      agent.instructions,
-      flag(agent.readOnly),
-      JSON.stringify(agent.tools),
-      JSON.stringify(agent.knowledgePacks),
-      flag(agent.custom),
-      this.now(),
-    );
+    this.conn.transaction(() => this.write(UPSERT, agent));
+  }
+
+  /** Adds each built-in agent the host does not have yet, in one transaction; never touches one it has. Returns how many it added. */
+  seedDefaults(): number {
+    return this.conn.transaction(() => Object.values(DEFAULT_AGENTS).filter((agent) => this.write(INSERT_MISSING, agent)).length);
+  }
+
+  /** The shipped definition of a built-in agent; undefined for any other name. */
+  defaultFor(name: string): Agent | undefined {
+    return Object.hasOwn(DEFAULT_AGENTS, name) ? DEFAULT_AGENTS[name] : undefined;
+  }
+
+  /** Runs `sql` for `agent` inside the caller's transaction, announcing the row when it changed. */
+  private write(sql: string, agent: Agent): boolean {
+    const { name, role, instructions, readOnly, tools, knowledgePacks, custom } = agent;
+    const params = [name, role, instructions, flag(readOnly), JSON.stringify(tools), JSON.stringify(knowledgePacks), flag(custom), this.now()];
+    const changed = Number(this.conn.prepare(sql).run(...params).changes) > 0;
+    if (changed) this.conn.changed('agents', name);
+    return changed;
   }
 
   remove(name: string): boolean {

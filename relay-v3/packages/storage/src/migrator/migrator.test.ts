@@ -78,10 +78,12 @@ describe('v2 → v3 migrator core', () => {
     expect(report.droppedSettings).toHaveLength(6 + 5);
 
     // Agents keep their behaviour and lose every model-routing key; the freshest usage reading wins.
-    expect(rows(global, 'SELECT name, read_only, knowledge_packs_json AS packs, custom FROM agents ORDER BY name')).toEqual([
-      { name: 'Auditor', read_only: 1, packs: '["security","v3-architecture"]', custom: 1 },
-      { name: 'Coder', read_only: 0, packs: '[]', custom: 0 },
-    ]);
+    // Every built-in is seeded; a migrated one keeps its v2 text over the shipped default.
+    const agents = rows(global, 'SELECT name, read_only, knowledge_packs_json AS packs, custom, instructions FROM agents ORDER BY name') as Record<string, unknown>[];
+    expect(agents.map((agent) => agent['name'])).toEqual(['Architect', 'Auditor', 'Coder', 'Lead', 'Researcher', 'Reviewer', 'Security', 'UIDesigner', 'Writer']);
+    expect(agents.filter((agent) => agent['custom'] === 1).map((agent) => agent['name'])).toEqual(['Auditor']);
+    expect(agents.find((agent) => agent['name'] === 'Auditor')).toMatchObject({ read_only: 1, packs: '["security","v3-architecture"]' });
+    expect(agents.find((agent) => agent['name'] === 'Coder')).toMatchObject({ read_only: 0, packs: '[]', instructions: 'You are the Coder.' });
     expect(report.strippedAgentKeys).toEqual({ Auditor: ['tier', 'model', 'agent', 'fallbacks'], Coder: ['tier', 'effort'] });
     // v2's AI tools become subscriptions: a built-in by its runner keeping the launch v2 pinned, a custom ACP tool by a
     // free slug with its own launch (one v3 would refuse, or one not shaped as a launch, is reported); a runner with
