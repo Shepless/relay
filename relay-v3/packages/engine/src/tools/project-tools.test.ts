@@ -14,6 +14,7 @@ import { PipelineCoordinator } from '../pipeline/coordinator';
 import { scriptedAdapters } from '../pipeline/fixture';
 import { VITEST_FAILED } from '../pipeline/run-command.fixture';
 import { chatHandlers } from '../views/chat-handlers';
+import { projectHandlers } from '../views/project-handlers';
 import { ChatQueue } from '../views/chat-queue';
 import { ChatReads } from '../views/chat-reads';
 import { ChatWrites } from '../views/chat-writes';
@@ -212,6 +213,9 @@ test('the ops tools keep valid v3 topics, read and tidy real git, advise from th
   expect(await call(tools, 'efficiency_report', { stepName: 'review' })).toMatchObject({ rows: [], suggestions: [] });
   expect(await call(tools, 'efficiency_report', { includeSuggestions: false })).not.toHaveProperty('suggestions');
   expect(await call(tools, 'efficiency_report', { workflowSlug: 'feature' })).toMatchObject({ rows: [], suggestions: [] });
+  // The tool is the efficiency.report procedure itself: over the same pinned window, the same report.
+  const pinned = { since: 0, until: 101 * day };
+  expect(await call(tools, 'efficiency_report', pinned)).toEqual(await projectHandlers(conn, () => 0)['efficiency.report'](pinned));
 
   // Health: a dispatch quiet for an hour, a slice held for the owner, the baseline, the server; dismissed and remembered.
   conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES ('quiet', '${M1}', 'review', 'review', 'running', ${100 * day - 3_600_000}, 1);

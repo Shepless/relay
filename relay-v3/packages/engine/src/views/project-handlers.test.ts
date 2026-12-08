@@ -76,7 +76,7 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
     sliceId: SLICE, state: 'active', hold: { code: 'check_did_not_run', reason: 'The tests did not run', since: 7 },
     holdDetail: { code: 'check_did_not_run', stepName: 'tests', lastError: 'npm missing' }, nextRetryAt: 40,
     workflowSlug: 'feature', currentStep: null,
-    steps: [{ name: 'build', type: 'agent', status: 'succeeded', durationMs: 10 }, { name: 'review', type: 'review', status: 'running', durationMs: null }],
+    steps: [{ name: 'build', type: 'agent', status: 'succeeded', durationMs: 10, dispatchId: 'd1' }, { name: 'review', type: 'review', status: 'running', durationMs: null, dispatchId: 'd2' }],
     checks: [
       { checkId: 'c1', n: 1, status: 'met', reason: null, evidence: ['npm test'], ruledBy: 'build', ruledAt: 15 },
       { checkId: 'c2', n: 2, status: 'unknown', reason: null, evidence: [], ruledBy: 'tests', ruledAt: 0 },
@@ -148,7 +148,7 @@ test('a slice tells its events from what they recorded, its reviews\' summaries 
   // A clock stepped back never gives a negative duration.
   engine.conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at, ended_at)
       VALUES ('d3', '${HELD_RUN}', 'build', 'agent', 1, 'stopped', 30, 30, 28);`);
-  expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE })).steps).toEqual([{ name: 'build', type: 'agent', status: 'stopped', durationMs: 0 }]);
+  expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE })).steps).toEqual([{ name: 'build', type: 'agent', status: 'stopped', durationMs: 0, dispatchId: 'd3' }]);
   for (const state of ['planned', 'queued']) {
     engine.conn.db.exec(`UPDATE slices SET state = '${state}' WHERE id = '${SLICE}'`);
     expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE })).steps).toEqual([]);

@@ -1,5 +1,5 @@
 // Efficiency rollups over finished step dispatches. Workflow x Step x Model + Effort rankings and one run's measures
-// are storage's (`EfficiencyStore`); this adds the Workflow x Step split-time rollup the advisor ranks bottlenecks by,
+// are storage's (`EfficiencyStore`); this adds the Workflow x Step split-time rollup over every finished step (model, command, merge) the advisor ranks bottlenecks by,
 // read in one query on the same partial time index, narrowed by the same filters as the rankings.
 import type { RpcInput, RpcOutput } from '@relay-v3/contract';
 import { EfficiencyStore, type SqlConnection } from '@relay-v3/storage';
@@ -35,15 +35,15 @@ const FILTERS = [
 ] as const satisfies readonly (readonly [keyof StepFilter, string])[];
 
 /**
- * The same finished-and-ranked predicate as storage's rankings, through `step_dispatches_efficiency_time`, named since
- * project.db 015's `step_dispatches_step_time` leads with `created_at` too.
+ * Every finished dispatch with a workflow step, model steps and runner-less `command` and `merge` steps alike, through
+ * project.db 015's `step_dispatches_step_time` (it holds every finished dispatch and leads with `created_at`), so a slow
+ * check or merge ranks as a bottleneck beside the model steps.
  */
 const stepTimesSql = (pinned: readonly (readonly [string, string])[]): string => `SELECT workflow_slug AS workflowSlug,
     step_name AS stepName, count(*) AS dispatches,
     total(active_ms) AS activeMs, total(wait_ms) AS waitMs, total(held_ms) AS heldMs, total(cost_usd) AS costUsd
-  FROM step_dispatches INDEXED BY step_dispatches_efficiency_time
-  WHERE ended_at IS NOT NULL AND runner_kind IS NOT NULL
-    AND workflow_slug IS NOT NULL AND workflow_kind IS NOT NULL AND model_id IS NOT NULL
+  FROM step_dispatches INDEXED BY step_dispatches_step_time
+  WHERE ended_at IS NOT NULL AND workflow_slug IS NOT NULL
     AND created_at >= ? AND created_at < ?${pinned.map(([, column]) => ` AND ${column} = ?`).join('')}
   GROUP BY workflow_slug, step_name
   ORDER BY activeMs + waitMs + heldMs DESC, workflow_slug, step_name`;

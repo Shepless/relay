@@ -1,6 +1,6 @@
 // The project's roadmap, pipeline, efficiency and knowledge procedures and its `slice` and `releases` views, answered from `project.db`
 // (and the knowledge folder) through indexed, bounded reads; `roadmap.answers`, `roadmap.setup`, `roadmap.sliceFollowUp` and owner knowledge edits stay unanswered.
-import type { RpcHandlerMap, RpcInput, RpcOutput, SliceId, Workflow } from '@relay-v3/contract';
+import type { DispatchId, RpcHandlerMap, RpcInput, RpcOutput, SliceId, Workflow } from '@relay-v3/contract';
 import { EfficiencyStore, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -123,7 +123,7 @@ const LATEST_RUN = 'SELECT id FROM runs WHERE slice_id = ? ORDER BY created_at D
 /** A dispatch's standing: running until it ends, then how it ended. */
 const DISPATCH_STATUS = "CASE WHEN ended_at IS NULL THEN 'running' ELSE coalesce(outcome, state) END";
 /** The latest attempt at each step of one run, in the order the steps first ran: each a seek on the unique `(run_id, step_name, attempt)` key. */
-const STEPS = `SELECT d.step_name AS name, d.step_type AS type, ${DISPATCH_STATUS} AS status,
+const STEPS = `SELECT d.id AS dispatchId, d.step_name AS name, d.step_type AS type, ${DISPATCH_STATUS} AS status,
     CASE WHEN d.ended_at IS NOT NULL THEN max(0, d.ended_at - d.created_at) END AS durationMs FROM step_dispatches AS d
   WHERE d.run_id = ?1 AND d.attempt = (SELECT max(attempt) FROM step_dispatches WHERE run_id = ?1 AND step_name = d.step_name)
   ORDER BY (SELECT created_at FROM step_dispatches WHERE run_id = ?1 AND step_name = d.step_name ORDER BY attempt LIMIT 1), d.step_name`;
@@ -158,6 +158,7 @@ const REVISIONS = `SELECT r.id, r.created_at AS at,
 const RUN_COUNT = 'SELECT count(*) AS n, (SELECT landed_to FROM slices WHERE id = ?1) AS landedTo FROM runs WHERE slice_id = ?1';
 
 type Check = SliceDetail['checks'][number];
+type StepRow = { dispatchId: string; name: string; type: string; status: string; durationMs: number | null };
 type Evidence = SliceDetail['evidence'][number];
 type Revision = SliceDetail['revisions'][number];
 
@@ -181,8 +182,8 @@ function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, before, li
     sliceId: row.sliceId, state: row.state, hold: holdOf(row), holdDetail: parsed(row.holdDetail), nextRetryAt: row.nextRetryAt,
     workflowSlug: row.workflowSlug, currentStep: row.currentStep,
     // A slice put back to planned (or queued again) waits to be built afresh: its stopped run's steps are not its track.
-    steps: latest === null || row.state === 'planned' || row.state === 'queued' ? [] : (conn.prepare(STEPS).all(latest) as { name: string; type: string; status: string; durationMs: number | null }[])
-      .map(({ name, type, status, durationMs }) => ({ name, type, status, durationMs })),
+    steps: latest === null || row.state === 'planned' || row.state === 'queued' ? [] : (conn.prepare(STEPS).all(latest) as StepRow[])
+      .map(({ dispatchId, name, type, status, durationMs }) => ({ name, type, status, durationMs, dispatchId: dispatchId as DispatchId })),
     checks, evidence: sliceEvidence(conn, sliceId, latest, blobs), revisions: sliceRevisions(conn, sliceId, checks),
     tasksDone: tasks.map((task) => task.position),
     events: events.slice(0, limit).map((event) => ({ at: event.at, kind: event.kind, detail: eventDetail(event) })), more: events.length > limit,

@@ -1,5 +1,7 @@
-// The Efficiency Advisor behind `efficiency_suggestions`: fixed rules over the rollups, no model call, so the same
-// history always gives the same suggestions in the same order.
+// The Efficiency Advisor behind `efficiency.report`: fixed rules over the rollups, check stats and runner aborts, no
+// model call, so the same history always gives the same suggestions in the same order.
+import type { RpcOutput } from '@relay-v3/contract';
+import type { EfficiencyStore } from '@relay-v3/storage';
 import type { StepRanking, StepTime } from './rollups';
 
 /** Fewest dispatches a route needs before a rule judges it. */
@@ -13,22 +15,44 @@ const CHEAPER_SHARE = 0.6;
 /** How many of the slowest steps are named as bottlenecks. */
 const TOP_BOTTLENECKS = 3;
 
-type SuggestionKind = 'cache_bleed' | 'over_provisioned' | 'false_economy' | 'bottleneck';
+type Report = RpcOutput<'efficiency.report'>;
+type Suggestion = NonNullable<Report['suggestions']>[number];
+type CheckStat = Report['checkStats'][number];
+type RunnerAbortStat = ReturnType<EfficiencyStore['runnerAbortStats']>[number];
 
-interface Suggestion {
-  readonly kind: SuggestionKind;
-  readonly workflowSlug: string;
-  readonly stepName: string;
-  /** The route the suggestion is about (`runner/model@effort:speed`); null for a step-wide bottleneck. */
-  readonly route: string | null;
-  /** The route to use instead, when there is one. */
-  readonly instead: string | null;
-  readonly detail: string;
+/** Fewest measured runs of a check before a resource rule (CPU, lease wait, memory) judges it. */
+const MIN_MEASURED_RUNS = 3;
+/** Fewest runs of a check before the duration and timeout rules judge it. */
+const MIN_CHECK_RUNS = 3;
+/** A check is oversubscribed when its CPU time over wall time exceeds its CPU budget by this factor. */
+const OVERSUBSCRIBED_BY = 1.5;
+/** A check is contended when it waits at least this long on average for its lease... */
+const CONTENTION_WAIT_MS = 30_000;
+/** ...and that wait is at least this share of how long it then runs. */
+const CONTENTION_SHARE = 0.5;
+/** A check flakes on timeouts when at least this share of its runs time out while others pass. */
+const FLAKY_TIMEOUT_SHARE = 0.2;
+/** Fewest timed-out runs before a check is called flaky. */
+const MIN_TIMEOUTS = 2;
+/** A check whose processes peak at this much resident memory is a memory hog. */
+const HIGH_MEMORY_MB = 4_096;
+/** A check that takes this long on average is slow. */
+const SLOW_CHECK_MS = 5 * 60_000;
+/** Fewest finished dispatches on a runner and model before its abort rate is judged. */
+const MIN_ABORT_DISPATCHES = 5;
+/** A runner and model that abort at least this share of their dispatches are unreliable. */
+const ABORT_RATE_AT = 0.2;
+
+/** The bad-actor rules' inputs: each check command's stats and each runner and model's aborts over the report's window. */
+export interface BadActorStats {
+  readonly checkStats: readonly CheckStat[];
+  readonly runnerAborts: readonly RunnerAbortStat[];
 }
 
 const routeOf = (row: StepRanking): string =>
   `${row.runner}/${row.model}${row.effort ? `@${row.effort}` : ''}${row.speed ? `:${row.speed}` : ''}`;
 const percent = (rate: number): string => `${Math.round(rate * 100)}%`;
+const seconds = (ms: number): string => `${Math.round(ms / 1000)}s`;
 const usd = (amount: number): string => `$${amount.toFixed(2)}`;
 const judged = (row: StepRanking): boolean => row.dispatches >= MIN_DISPATCHES;
 
@@ -115,11 +139,73 @@ function bottlenecks(steps: readonly StepTime[]): Suggestion[] {
   }));
 }
 
+/** A suggestion about one check command. */
+const aboutCheck = (kind: Suggestion['kind'], check: CheckStat, detail: string): Suggestion =>
+  ({ kind, workflowSlug: null, stepName: null, route: null, instead: null, command: check.command, detail });
+
+/** The checks `keep` picks, worst (`measure` highest) first, ties by command, each turned into a suggestion. */
+function worstChecks(checks: readonly CheckStat[], keep: (check: CheckStat) => boolean, measure: (check: CheckStat) => number,
+  advise: (check: CheckStat) => Suggestion): Suggestion[] {
+  return checks.filter(keep).sort((a, b) => measure(b) - measure(a) || compareText(a.command, b.command)).map(advise);
+}
+
+/** CPU over wall time above its lease's budget: the check spawns more workers than it was given and slows its neighbours. */
+const oversubscription = (check: CheckStat): number => (check.cpuParallelism ?? 0) / (check.avgCpuBudget ?? 1);
+const checkOversubscribed = (checks: readonly CheckStat[]): Suggestion[] => worstChecks(checks,
+  (check) => check.measuredRuns >= MIN_MEASURED_RUNS && check.cpuParallelism !== null && check.avgCpuBudget !== null
+    && check.avgCpuBudget > 0 && check.cpuParallelism > check.avgCpuBudget * OVERSUBSCRIBED_BY,
+  oversubscription,
+  (check) => aboutCheck('check_oversubscribed', check,
+    `Runs ${(check.cpuParallelism ?? 0).toFixed(1)} CPUs in parallel on a budget of ${(check.avgCpuBudget ?? 0).toFixed(1)}: cap its workers to RELAY_CPU_BUDGET (e.g. VITEST_MAX_WORKERS, PYTEST_XDIST_WORKERS) instead of a hard-coded count`));
+
+const checkContention = (checks: readonly CheckStat[]): Suggestion[] => worstChecks(checks,
+  (check) => check.measuredRuns >= MIN_MEASURED_RUNS && check.avgLeaseWaitMs !== null && check.avgLeaseWaitMs >= CONTENTION_WAIT_MS
+    && check.avgLeaseWaitMs >= check.avgDurationMs * CONTENTION_SHARE,
+  (check) => check.avgLeaseWaitMs ?? 0,
+  (check) => aboutCheck('check_contention', check,
+    `Waits ${seconds(check.avgLeaseWaitMs ?? 0)} on average (up to ${seconds(check.maxLeaseWaitMs ?? 0)}) for a test lease before a ${seconds(check.avgDurationMs)} run${check.maxHostLoadPeak === null ? '' : `, host load peaking at ${check.maxHostLoadPeak.toFixed(1)}`}: run fewer slices at once or move it to a cheaper, narrower check`));
+
+const timeoutShare = (check: CheckStat): number => (check.runs > 0 ? check.timedOut / check.runs : 0);
+const checkFlakyTimeouts = (checks: readonly CheckStat[]): Suggestion[] => worstChecks(checks,
+  (check) => check.runs >= MIN_CHECK_RUNS && check.timedOut >= MIN_TIMEOUTS && check.passed > 0 && timeoutShare(check) >= FLAKY_TIMEOUT_SHARE,
+  timeoutShare,
+  (check) => aboutCheck('check_flaky_timeouts', check,
+    `Timed out ${check.timedOut} of ${check.runs} runs yet passed ${check.passed}: a timeout that comes and goes is load, a hang or a race, not the change; find the slow test or raise its timeout rather than repairing code`));
+
+const checkHighMemory = (checks: readonly CheckStat[]): Suggestion[] => worstChecks(checks,
+  (check) => check.measuredRuns >= MIN_MEASURED_RUNS && check.peakRssMb !== null && check.peakRssMb >= HIGH_MEMORY_MB,
+  (check) => check.peakRssMb ?? 0,
+  (check) => aboutCheck('check_high_memory', check,
+    `Peaks at ${check.peakRssMb ?? 0} MB resident${check.peakProcs === null ? '' : ` across ${check.peakProcs} processes`}: fewer workers or a heap cap (NODE_OPTIONS=--max-old-space-size) keeps it from starving other slices`));
+
+const checkSlow = (checks: readonly CheckStat[]): Suggestion[] => worstChecks(checks,
+  (check) => check.runs >= MIN_CHECK_RUNS && check.avgDurationMs >= SLOW_CHECK_MS,
+  (check) => check.avgDurationMs,
+  (check) => aboutCheck('check_slow', check,
+    `Takes ${seconds(check.avgDurationMs)} on average (longest ${seconds(check.maxDurationMs)}) over ${check.runs} runs, ${seconds(check.totalDurationMs)} in all: run only the affected tests on repair, or split the suite`));
+
+function runnerAbortRate(aborts: readonly RunnerAbortStat[]): Suggestion[] {
+  const label = (row: RunnerAbortStat): string => (row.model === null ? row.runner : `${row.runner}/${row.model}`);
+  return aborts
+    .filter((row) => row.dispatches >= MIN_ABORT_DISPATCHES && row.abortRate >= ABORT_RATE_AT)
+    .sort((a, b) => b.abortRate - a.abortRate || b.dispatches - a.dispatches || compareText(label(a), label(b)))
+    .map((row) => ({
+      kind: 'runner_abort_rate', workflowSlug: null, stepName: null, route: label(row), instead: null, command: null,
+      detail: `Aborted ${row.aborts} of ${row.dispatches} dispatches (${percent(row.abortRate)}: ${row.noVerdict} without a verdict, ${row.runnerError} runner errors, ${row.toolBlockedBlank} blocked blank): move it down the step's slot list or check its connector`,
+    }));
+}
+
 /**
- * Suggestions from `rankings` (as `EfficiencyStore.stepRankings` orders them) and `steps` (in any order): cache bleed,
- * over-provisioned routes, false-economy routes, then the top bottlenecks.
+ * Suggestions from `rankings` (as `EfficiencyStore.stepRankings` orders them), `steps` (in any order) and, when given,
+ * the bad-actor stats: cache bleed, over-provisioned routes, false-economy routes, the top bottlenecks, then
+ * oversubscribed, contended, flaky-timeout, memory-hungry and slow checks, then unreliable runners, each worst first.
  */
-export function adviseEfficiency(rankings: readonly StepRanking[], steps: readonly StepTime[]): Suggestion[] {
+export function adviseEfficiency(rankings: readonly StepRanking[], steps: readonly StepTime[], bad?: BadActorStats): Suggestion[] {
   const grouped = byStep(rankings);
-  return [...cacheBleed(rankings), ...overProvisioned(grouped), ...falseEconomy(grouped), ...bottlenecks(steps)];
+  const checks = bad?.checkStats ?? [];
+  return [
+    ...cacheBleed(rankings), ...overProvisioned(grouped), ...falseEconomy(grouped), ...bottlenecks(steps),
+    ...checkOversubscribed(checks), ...checkContention(checks), ...checkFlakyTimeouts(checks), ...checkHighMemory(checks),
+    ...checkSlow(checks), ...runnerAbortRate(bad?.runnerAborts ?? []),
+  ];
 }
