@@ -36,8 +36,15 @@ beforeEach(() => {
   );
 });
 
-afterEach(() => {
+/** Every root `render` mounted: unmounted before the page is cleared, so no feed observer outlives its test. */
+const roots: Root[] = [];
+const clear = () => {
+  act(() => roots.splice(0).forEach((root) => root.unmount()));
   document.body.innerHTML = '';
+};
+
+afterEach(() => {
+  clear();
   vi.unstubAllGlobals();
 });
 
@@ -64,11 +71,11 @@ const cards = () => Array.from(document.querySelectorAll<HTMLElement>('[data-slo
 const button = (text: string, within: ParentNode = document) => Array.from(within.querySelectorAll<HTMLElement>('button')).find((each) => each.textContent?.includes(text));
 const closeDialog = () => act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
 
-async function render(items: readonly ChatItem[], artifactActions: ArtifactActions | null = null): Promise<Root> {
+async function render(items: readonly ChatItem[], artifactActions: ArtifactActions | null = null): Promise<void> {
   const root = createRoot(document.body.appendChild(document.createElement('div')));
+  roots.push(root);
   act(() => root.render(<ChatFeed turns={new Map()} items={items} running={false} openNeeds={null} actions={actions} artifactActions={artifactActions} />));
   await settle();
-  return root;
 }
 
 test('one file shown is its own File card; several in a turn are one "Files" card, each row opening the viewer at its line', async () => {
@@ -81,19 +88,19 @@ test('one file shown is its own File card; several in a turn are one "Files" car
   await settle();
   expect(dialog()?.querySelector('[aria-current="true"]')?.textContent).toBe('7line 7');
   closeDialog();
-  document.body.innerHTML = '';
+  clear();
 
   // a lone code file is a File card, never "Text": its name at its line, then its folder path
   await render([artifact(1, { type: 'file', path: 'src/screens/App.tsx', line: 12 })]);
   const badges = Array.from(cards()[0]?.querySelectorAll('[data-slot="badge"]') ?? []).map((each) => each.textContent);
   expect(badges).toEqual(['File']);
   expect(cards()[0]?.textContent).toContain('App.tsx:12src/screens/App.tsx');
-  document.body.innerHTML = '';
+  clear();
 
   // a lone file at the project's top is named once: no path line repeating it
   await render([artifact(1, { type: 'file', path: 'README.md' })]);
   expect(cards()[0]?.textContent?.match(/README\.md/g)).toHaveLength(1);
-  document.body.innerHTML = '';
+  clear();
 
   // a reply between them does not split the turn's card; the same file shown twice is two rows, each keyed by its own notice
   const keyClash = vi.spyOn(console, 'error');
@@ -162,10 +169,9 @@ test('a turn that shows a file, keeps a report and a design, and proposes knowle
 test('a proposal answered before (its notice\'s server state) shows the answer, not buttons, when the chat is opened again', async () => {
   const resolveProposal = vi.fn<ArtifactActions['resolveProposal']>(() => Promise.resolve());
   const shown = { type: 'proposal', id: 'prop-3', pack: 'notes', file: 'notes.md', summary: 'Use tokens' };
-  const root = await render([artifact(1, shown, 'pending')], { recordUrl: (path) => path, resolveProposal });
+  await render([artifact(1, shown, 'pending')], { recordUrl: (path) => path, resolveProposal });
   expect(button('Accept')).toBeDefined();
-  act(() => root.unmount());
-  document.body.innerHTML = '';
+  clear();
 
   await render([artifact(1, shown, 'dismissed')], { recordUrl: (path) => path, resolveProposal });
   expect(button('Accept')).toBeUndefined();
@@ -177,7 +183,7 @@ test('a proposal the owner cannot answer here offers no buttons, and a failed an
   const proposal = artifact(1, { type: 'proposal', id: 'prop-2', pack: 'notes', file: 'notes.md', summary: 'Use tokens' });
   await render([proposal]);
   expect(button('Accept')).toBeUndefined();
-  document.body.innerHTML = '';
+  clear();
 
   await render([proposal], { recordUrl: (path) => path, resolveProposal: () => Promise.reject(new Error('No pending knowledge proposal "prop-2"')) });
   await act(async () => button('Dismiss')?.click());

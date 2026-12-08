@@ -87,10 +87,16 @@ const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 /** Which of `texts` the open dialog shows. */
 const dialogShows = (...texts: string[]) => texts.map((text) => (dialog()?.textContent ?? '').includes(text));
 const banner = (role: string) => document.querySelector<HTMLElement>(`section[role="${role}"]`);
+/** The editor's left panel: remounted per workflow, so read afresh each time. */
+const panel = () => document.querySelector('aside[aria-label="Workflow editor panel"]') as HTMLElement;
+/** Picks the workflow `option` (its menu text) from the switcher now titled `current`. */
+const switchTo = (current: string, option: string) => {
+  openMenu(byLabel(`Workflow: ${current}`));
+  click(byText(option));
+};
 
-test('loads the host workflows into the left panel, switches between kinds, adds from the palette, opens one drawer per entity and saves, resets, creates and replaces models', async () => {
+test('loads the host workflows into the left panel, opens one drawer per entity and switches to a Thinking palette', () => {
   const screen = renderWorkflows([FEATURE, RESEARCH, RELEASE, SPIKE]);
-  const panel = () => document.querySelector('aside[aria-label="Workflow editor panel"]') as HTMLElement; // remounted per workflow
   expect(screen.calls('global.workflows.list')).toEqual([]); // read from the `workflows` view, never per call
   expect(byLabel('Workflow: Feature')).not.toBeNull();
   expect(all('[aria-label^="Add "]', panel()).map((each) => each.getAttribute('aria-label'))).toEqual(['Add Agent step', 'Add Review', 'Add Test / Check', 'Add Human gate']);
@@ -113,7 +119,11 @@ test('loads the host workflows into the left panel, switches between kinds, adds
   expect(byLabel('Workflow: Research')).not.toBeNull();
   expect(byLabel('Merge: Delivery only').disabled).toBe(true);
   expect(all('[aria-label*="Release gate"], [aria-label*="Publish"]', panel())).toEqual([]);
+});
 
+test('adds from the palette, edits a model slot, saves to the server, stays saved on the stored echo and resets a built-in', async () => {
+  const screen = renderWorkflows([FEATURE, RESEARCH, RELEASE, SPIKE]);
+  switchTo('Feature', 'Research1');
   const save = byText('Save') as HTMLButtonElement;
   expect(save.disabled).toBe(true);
   click(byLabel('Add Test / Check'));
@@ -140,19 +150,20 @@ test('loads the host workflows into the left panel, switches between kinds, adds
   click(byText('Reset', dialog() as HTMLElement));
   expect(screen.calls('global.workflows.change')[1]).toEqual({ op: 'reset', slug: 'research' });
   await screen.answer('global.workflows.change', { ok: true });
+});
 
+test('a Release palette holds no Merge, and a custom workflow is deleted, created and has its model replaced on the server', async () => {
+  const screen = renderWorkflows([FEATURE, RESEARCH, RELEASE, SPIKE]);
   // A Release workflow's palette holds the Release gate in place of the Human gate, and never a Merge.
-  openMenu(byLabel('Workflow: Research'));
-  click(byText('Release5'));
+  switchTo('Feature', 'Release5');
   expect(all('[aria-label^="Add "]', panel()).map((each) => each.getAttribute('aria-label'))).toEqual(['Add Agent step', 'Add Review', 'Add Repair', 'Add Test / Check', 'Add Release gate']);
   expect(all('[aria-label^="Merge"]', panel())).toEqual([]);
 
   // Deleting a saved custom workflow removes it on the server, host-wide, and the canvas moves off it only once that ends.
-  openMenu(byLabel('Workflow: Release'));
-  click(byText('Spike' + 'Custom1'));
+  switchTo('Release', 'Spike' + 'Custom1');
   click(byText('Delete'));
   click(byText('Delete', dialog() as HTMLElement));
-  expect(screen.calls('global.workflows.change')[2]).toEqual({ op: 'remove', slug: 'spike' });
+  expect(screen.calls('global.workflows.change')[0]).toEqual({ op: 'remove', slug: 'spike' });
   await screen.answer('global.workflows.change', { ok: true });
   screen.showWorkflows([FEATURE, RESEARCH, RELEASE]);
   expect(byLabel('Workflow: Feature')).not.toBeNull();
