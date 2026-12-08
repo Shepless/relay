@@ -2,8 +2,9 @@ import { openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { testEngine } from './fixture';
+import { withLease } from './session';
 
 const made: { remove: () => void | Promise<void> }[] = [];
 afterEach(async () => {
@@ -105,4 +106,79 @@ test("the owner's carry-on reaches the engine, naming the subscription it is for
   await session.receive({ type: 'quota.carryOn', subscriptionId: 'claude-work' });
   await session.receive({ type: 'quota.carryOn' });
   expect(carried).toEqual(['claude-work', undefined]);
+});
+
+function lastRequest(sent: readonly { type: string; requestId?: string }[], type: 'lease.request' | 'lease.renew'): string {
+  const msg = sent.at(-1);
+  if (msg?.type !== type || !msg.requestId) throw new Error(`expected ${type}`);
+  return msg.requestId;
+}
+
+test('withLease acquires, renews, re-acquires after lease.deny on renewal, and releases on finish', async () => {
+  vi.useFakeTimers();
+  try {
+    const { session, sent } = engine();
+    let releaseWork = (): void => undefined;
+    const work = new Promise<string>((resolve) => (releaseWork = () => resolve('done')));
+    const running = withLease(session, 'agent', 'run-1', () => work, undefined, 1_000);
+
+    await session.receive({ type: 'lease.grant', requestId: lastRequest(sent, 'lease.request'), leaseId: 'agent:1' });
+
+    // Renewal is denied (expired) -> first re-acquire transiently denied (memory) -> next tick retries and succeeds.
+    await vi.advanceTimersByTimeAsync(1_000);
+    await session.receive({ type: 'lease.deny', requestId: lastRequest(sent, 'lease.renew'), reason: 'expired' });
+    await Promise.resolve();
+    const req2 = lastRequest(sent, 'lease.request');
+    await session.receive({ type: 'lease.deny', requestId: req2, reason: 'memory' });
+    await Promise.resolve();
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    const req2b = lastRequest(sent, 'lease.request');
+    expect(req2b).not.toBe(req2);
+    await session.receive({ type: 'lease.grant', requestId: req2b, leaseId: 'agent:2' });
+
+    // Renewal denied again and work finishes while re-acquire is still pending -> pending re-acquire is aborted and late grant released.
+    await vi.advanceTimersByTimeAsync(1_000);
+    await session.receive({ type: 'lease.deny', requestId: lastRequest(sent, 'lease.renew'), reason: 'expired' });
+    await Promise.resolve();
+    const reqPending = lastRequest(sent, 'lease.request');
+    expect(reqPending).not.toBe(req2b);
+
+    releaseWork();
+    expect(await running).toBe('done');
+    await session.receive({ type: 'lease.grant', requestId: reqPending, leaseId: 'agent:late-reacquire' });
+    expect(sent.at(-1)).toEqual({ type: 'lease.release', leaseId: 'agent:late-reacquire' });
+
+    // Aborting while waiting for a grant releases any late grant so no slot leaks.
+    const ac = new AbortController();
+    const aborted = session.requestLease('test', 'run-2', ac.signal);
+    const req3 = lastRequest(sent, 'lease.request');
+    ac.abort();
+    expect(await aborted).toEqual({ granted: false, reason: 'expired' });
+    await session.receive({ type: 'lease.grant', requestId: req3, leaseId: 'test:late' });
+    expect(sent.at(-1)).toEqual({ type: 'lease.release', leaseId: 'test:late' });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('EngineSession emits a debounced sync.summary on slice and release changes', async () => {
+  vi.useFakeTimers();
+  try {
+    const { conn, sent } = engine();
+    const roadmap = new RoadmapStore(conn, () => 1);
+    roadmap.addMilestone({ id: 'm1', title: 'M1', position: 1 });
+    roadmap.addSlice({ id: 's1', milestoneId: 'm1', title: 'S1', position: 1 });
+    conn.transaction(() => {
+      conn.db.exec("UPDATE slices SET state = 'queued' WHERE id = 's1'");
+      conn.changed('slices', 's1');
+    });
+    expect(sent.filter((m) => m.type === 'sync.summary')).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(300);
+    const summaries = sent.filter((m) => m.type === 'sync.summary');
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0]).toEqual({ type: 'sync.summary', summary: { title: '', active: 0, queued: 1, needs: 0, releaseReady: 0, updatedAt: 42 } });
+  } finally {
+    vi.useRealTimers();
+  }
 });

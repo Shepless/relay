@@ -47,6 +47,8 @@ export interface AcpSessionOptions {
   readonly tools: { readonly server: ToolServer; readonly url: string; readonly mcpCommand: readonly string[] };
   /** The runner's own id of a conversation to carry on (`sessions.external_thread_id`), loaded when the runner can. */
   readonly resume?: string | null;
+  /** When true, `external_thread_id` is not persisted during `open()` until the caller invokes `saveThread()`. */
+  readonly deferThreadSave?: boolean;
   /** The global lease the session's work holds, renewed over IPC while it streams. */
   readonly lease?: { readonly leaseId: string; readonly kind: 'agent' | 'test'; readonly send: (message: EngineToServer) => void };
   /** Told when a turn ends, so a waiting wake can be delivered. */
@@ -256,6 +258,11 @@ export class AcpSession {
     if (this.threadId !== null) this.peer.notify('session/cancel', { sessionId: this.threadId });
   }
 
+  /** Persists the opened runner thread id (`sessions.external_thread_id`) after a deferred handoff turn succeeds. */
+  saveThread(): void {
+    if (this.threadId !== null) this.records.threadStarted(this.threadId);
+  }
+
   private async open(): Promise<void> {
     const { tools, cwd, resume } = this.options;
     const init = (await this.peer.request('initialize', {
@@ -275,7 +282,7 @@ export class AcpSession {
       const sessionId = (opened as { sessionId?: unknown } | null)?.sessionId;
       if (typeof sessionId !== 'string') throw new Error('the runner opened no session');
       this.threadId = sessionId;
-      this.records.threadStarted(sessionId);
+      if (!this.options.deferThreadSave) this.records.threadStarted(sessionId);
     }
     await this.configure(parseAcpOptions(opened));
   }

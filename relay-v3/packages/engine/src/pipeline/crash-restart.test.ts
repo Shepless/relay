@@ -388,3 +388,51 @@ test('per-project lock prevents concurrent engines from opening the same project
   const next = await acquireProjectLock(projectDir, { waitMs: 50, pollMs: 10 });
   next.release();
 });
+
+test('reconcileAfterRestart closes orphaned non-chat running turns, closes worker sessions, updates runs.pipeline_json, and mails Lead', () => {
+  const conn = testProject();
+  const plan = {
+    coordinated: true,
+    specPath: null,
+    tasks: [
+      { id: 'r-coord/t1', title: 'Build API', spec: 'Do it', role: 'build', dependsOn: [], state: 'running', dispatchId: 'd-worker' },
+      { id: 'r-coord/t2', title: 'Write docs', spec: 'Doc it', role: 'build', dependsOn: [], state: 'ready', dispatchId: null },
+    ],
+  };
+  conn.db.exec(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at)
+      VALUES ('rel-1', 'm1', 'm1:1', 'M1', 'none', 'running', 1, 1);
+    INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at)
+      VALUES ('lead-1', 'lead', 'claude', 'opus', 'idle', 1, 1);
+    INSERT INTO runs (id, slice_id, release_id, lead_session_id, objective, pipeline_json, state, created_at, updated_at)
+      VALUES ('r-coord', NULL, NULL, 'lead-1', 'Coord', '${JSON.stringify(plan)}', 'running', 1, 1),
+             ('r-rel', NULL, 'rel-1', NULL, 'Release', '{"steps":[]}', 'active', 1, 1);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, state, created_at, updated_at)
+      VALUES ('d-worker', 'r-coord', 'r-coord/t1', 'agent', 'build', 1, 'running', 1, 1),
+             ('d-rel', 'r-rel', 'release_notes', 'agent', 'build', 1, 'running', 1, 1);
+    INSERT INTO sessions (id, agent_name, runner_kind, model_id, dispatch_id, parent_session_id, state, created_at, updated_at)
+      VALUES ('worker-1', 'coder', 'claude', 'opus', 'd-worker', 'lead-1', 'open', 1, 1);
+    INSERT INTO turns (id, session_id, dispatch_id, ordinal, source, state, created_at, started_at)
+      VALUES (10, 'worker-1', 'd-worker', 1, 'task', 'running', 1, 1),
+             (11, 'lead-1', NULL, 1, 'owner', 'running', 1, 1);`);
+
+  const mailed: string[] = [];
+  reconcileAfterRestart(conn, 500, (sessionId) => mailed.push(sessionId));
+
+  expect(mailed).toEqual(['lead-1']);
+  expect(conn.prepare("SELECT state, outcome FROM step_dispatches WHERE id = 'd-worker'").get()).toEqual({ state: 'ended', outcome: 'interrupted' });
+  expect(conn.prepare("SELECT state, outcome FROM step_dispatches WHERE id = 'd-rel'").get()).toEqual({ state: 'ended', outcome: 'interrupted' });
+  expect(conn.prepare("SELECT pipeline_json AS p FROM runs WHERE id = 'r-rel'").get()).toEqual({ p: '{"steps":[]}' });
+  expect(conn.prepare('SELECT state, ended_at AS endedAt FROM turns WHERE id = 10').get()).toEqual({ state: 'stopped', endedAt: 500 });
+  // Chat turns are untouched by pipeline reconciliation (ChatQueue.recover handles them).
+  expect(conn.prepare('SELECT state, ended_at AS endedAt FROM turns WHERE id = 11').get()).toEqual({ state: 'running', endedAt: null });
+  expect(conn.prepare("SELECT state, ended_at AS endedAt FROM sessions WHERE id = 'worker-1'").get()).toEqual({ state: 'closed', endedAt: 500 });
+  const updatedPlan = JSON.parse((conn.prepare("SELECT pipeline_json AS p FROM runs WHERE id = 'r-coord'").get() as { p: string }).p) as typeof plan;
+  expect(updatedPlan.tasks.map((t) => ({ id: t.id, state: t.state }))).toEqual([
+    { id: 'r-coord/t1', state: 'stopped' },
+    { id: 'r-coord/t2', state: 'ready' },
+  ]);
+  expect(conn.prepare("SELECT recipient_session_id AS recipient, kind, body FROM agent_mail WHERE run_id = 'r-coord'").all()).toEqual([
+    { recipient: 'lead-1', kind: 'report', body: expect.stringContaining('r-coord/t1 "Build API" interrupted') },
+  ]);
+  conn.db.close();
+});

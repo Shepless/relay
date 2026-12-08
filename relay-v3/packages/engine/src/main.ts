@@ -16,6 +16,7 @@ import { assembleLeadTools } from './tools/lead-tools';
 import { HostBridge } from './tools/preview';
 import { ChatQueue } from './views/chat-queue';
 import { wakeDelivery } from './views/chat-writes';
+import type { LeaseClient } from './views/session';
 import { settingsHandlers } from './views/settings-handlers';
 
 const ENGINE_VERSION = '3.0.0';
@@ -51,6 +52,11 @@ const mcp = {
   get url(): string { return loopback.url; },
   mcpCommand: relayMcpCommand(fileURLToPath(import.meta.url)),
 };
+const leases: LeaseClient = {
+  requestLease: (kind, runId, signal) => session.requestLease(kind, runId, signal),
+  renewLease: (leaseId, kind) => session.renewLease(leaseId, kind),
+  releaseLease: (leaseId) => session.releaseLease(leaseId),
+};
 const runner = new ChatRunner({
   conn, blobs, spawn: spawnRunner, cwd: repoDir,
   // Each chat's runner starts on its subscription's launch, as the host last pushed them.
@@ -63,6 +69,7 @@ const runner = new ChatRunner({
   // The owner's click on an approval card runs its action as their message is taken, and Lead is told how it went.
   executeApproval: (sessionId) => lead.executeApproval(sessionId),
   assemble,
+  leases,
   // A chat with no turn left to take is woken by the mail kept for it meanwhile.
   onIdle: (sessionId) => scheduler.notify(sessionId),
 });
@@ -84,7 +91,7 @@ const pipeline = new PipelineCoordinator({
   conn, worktrees, snapshots: () => session.snapshots,
   ...liveAdapters({
     conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, now: Date.now,
-    recipe: async () => (await recipe({ op: 'get' })).recipe, assemble,
+    recipe: async () => (await recipe({ op: 'get' })).recipe, assemble, leases,
   }),
 });
 // Every Lead tool (the registry gives each session only those its role may call), and a reviewer's `verdict`. A tool
@@ -100,7 +107,7 @@ const lead = assembleLeadTools({
 const tools = new ToolServer({ ...lead.handlers, verdict: verdictTool(conn) });
 const loopback = await serveLoopback(tools);
 // Before anything is dispatched: what the last engine left running is ended as interrupted, and its worktrees tidied.
-await pipeline.recover();
+let pendingMailedLeads = await pipeline.recover();
 const session: EngineSession = new EngineSession({
   conn,
   blobs,
@@ -108,6 +115,11 @@ const session: EngineSession = new EngineSession({
   pipeline,
   handlers: pipeline.handlers,
   onCarryOn: (subscriptionId) => pipeline.carryOn(subscriptionId),
+  // Deliver crash-interruption wakes only after the server has pushed initial host snapshots (config, workflows, agents, quota).
+  onQuota: () => {
+    for (const sessionId of pendingMailedLeads) scheduler.notify(sessionId);
+    pendingMailedLeads = [];
+  },
   // Knowledge packs are kept in the project folder and checked against the repository.
   knowledge,
   exporter: new RoadmapExporter(conn, join(projectDir, 'records'), fail('exporting the records')),

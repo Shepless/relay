@@ -9,6 +9,7 @@ import type { Worktrees } from '../git/worktrees';
 import { promptAssembler } from '../knowledge/deliver';
 import { subscription } from '../routing/fixture';
 import { ToolServer } from '../tools/server';
+import type { LeaseClient } from '../views/session';
 import { liveAdapters, routeOf } from './adapters';
 import { workflow } from './fixture';
 
@@ -84,4 +85,41 @@ test('a review step is prompted with the rules and the packs for the slice\'s la
   // The pack given is recorded against the step's own session.
   expect(conn.prepare('SELECT s.agent_name AS agent, k.pack_name AS pack FROM knowledge_deliveries AS k JOIN sessions AS s ON s.id = k.session_id').all())
     .toEqual([{ agent: 'reviewer', pack: 'engine' }]);
+});
+
+test('liveAdapters acquires and releases agent leases for model steps and test leases for command checks', async () => {
+  const conn = reviewRun();
+  const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-lease-'));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  conn.prepare("UPDATE project_settings SET check_command = 'true' WHERE id = 1").run();
+  const events: string[] = [];
+  let seq = 0;
+  const leases: LeaseClient = {
+    requestLease: async (kind) => { const id = `${kind}:${++seq}`; events.push(`req:${id}`); return { granted: true, leaseId: id }; },
+    renewLease: async () => 'granted',
+    releaseLease: (id) => { events.push(`rel:${id}`); },
+  };
+  const adapters = liveAdapters({
+    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, recipe: () => Promise.resolve({ kind: 'none' }),
+    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir }) } as unknown as Worktrees,
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
+    leases,
+    spawn: () => mockRunner(8, {
+      notification: () => undefined,
+      request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : { stopReason: 'end_turn' }),
+    }).child,
+  });
+
+  await adapters.steps.review.run({
+    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: review, attempt: 1, triedRoutes: [], mergeQueueSeq: null,
+    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined,
+  });
+  const testStep = workflow('feature').steps.find((s) => s.step_type === 'command') as WorkflowStep;
+  const checked = await adapters.steps.command.run({
+    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: testStep, attempt: 1, triedRoutes: [], mergeQueueSeq: null,
+    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined,
+  });
+  expect(checked.outcome).toBe('succeeded');
+  expect(events).toEqual(['req:agent:1', 'rel:agent:1', 'req:test:2', 'rel:test:2']);
 });

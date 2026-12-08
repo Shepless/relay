@@ -193,7 +193,7 @@ async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0
     sessions.splice(sessions.indexOf(session), 1);
     crashed.push({ exporter, conn });
   };
-  return { conn, session, sent, calls, published, connect, view, crash, repo: wired.repo, heard: wired.heard };
+  return { conn, session, pipeline, sent, calls, published, connect, view, crash, repo: wired.repo, heard: wired.heard };
 }
 
 /**
@@ -421,5 +421,14 @@ describe('liveAdapters', () => {
     await expect(release.publish.publish({ idempotencyKey: 'k', version: '1.0.0', notes: '', signal: new AbortController().signal }))
       .rejects.toThrow(/built by relay-updater/);
     conn.db.close();
+  });
+
+  test('PipelineCoordinator.recover() returns mailed Lead session ids for interrupted worker tasks', async () => {
+    const e = await engine(project({}));
+    const plan = JSON.stringify({ coordinated: true, specPath: null, tasks: [{ id: 'r-c/t1', title: 'Task 1', spec: 'Do', role: 'build', dependsOn: [], state: 'running', dispatchId: 'd-c' }] });
+    e.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at) VALUES ('lead-rec', 'lead', 'claude', 'opus', 'idle', 1, 1);
+      INSERT INTO runs (id, slice_id, lead_session_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r-c', NULL, 'lead-rec', 'Coord', '${plan}', 'running', 1, 1);
+      INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, state, created_at, updated_at) VALUES ('d-c', 'r-c', 'r-c/t1', 'agent', 'build', 1, 'running', 1, 1);`);
+    expect(await e.pipeline.recover()).toEqual(['lead-rec']);
   });
 });

@@ -1,11 +1,11 @@
 // The `relay-server` program: one per host. It opens `global.db`, supervises the project engines, and serves the
 // HTTP routes and the `/ws` multiplexer behind the host's sign-in.
-import { openGlobalStore } from '@relay-v3/storage';
+import { openGlobalStore, type GlobalStore, type SqlConnection } from '@relay-v3/storage';
 import { fork, type ChildProcess } from 'node:child_process';
-import { mkdirSync, statfsSync } from 'node:fs';
+import { mkdirSync, realpathSync, statfsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { cpus, freemem, homedir, loadavg, totalmem } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloudflareAccessProvider } from './auth/cloudflare';
 import { localProvider } from './auth/provider';
@@ -41,25 +41,71 @@ const positiveOr = (value: number, fallback: number): number => (Number.isFinite
 /** How often idle previews are looked for. */
 const PREVIEW_SWEEP_MS = 60_000;
 
-const globalDbPath = process.env['RELAY_GLOBAL_DB'] ?? join(homedir(), '.relay-v3', 'global.db');
-const home = dirname(globalDbPath);
-const port = Number(process.env['PORT'] ?? 8080);
-/** The built web app, beside this bundle in `dist/`. */
-const webDir = process.env['RELAY_WEB_DIR'] || join(dirname(fileURLToPath(import.meta.url)), 'web');
-
-let opened;
-try {
-  mkdirSync(home, { recursive: true, mode: 0o700 });
-  opened = openGlobalStore(globalDbPath);
-} catch (error) {
-  process.stderr.write(`relay-server: cannot open ${globalDbPath}: ${error instanceof Error ? error.message : String(error)}\n`);
-  process.exit(1);
+/**
+ * Server boot recovery: purges stale `concurrency_leases` left by a prior server instance, then wakes every project
+ * whose last synced summary shows active, queued, or release-ready work. Returns the woken project ids.
+ */
+export function bootRecover(
+  conn: Pick<SqlConnection, 'prepare' | 'transaction' | 'changed'>,
+  store: Pick<GlobalStore, 'projects'>,
+  supervisor: Pick<EngineSupervisor, 'wake'>,
+): string[] {
+  conn.transaction(() => {
+    const stale = conn.prepare('DELETE FROM concurrency_leases RETURNING id').all() as { id: number }[];
+    for (const { id } of stale) conn.changed('concurrency_leases', id);
+  });
+  const woken: string[] = [];
+  for (const project of store.projects.list()) {
+    const { active, queued, releaseReady } = project.summary;
+    if (active + queued + releaseReady <= 0) continue;
+    woken.push(project.id);
+    void supervisor.wake(project.id).catch((error: unknown) => {
+      console.error(`relay-server: could not wake project ${project.id} on boot:`, error);
+    });
+  }
+  return woken;
 }
-const { conn, store } = opened;
 
-const teamDomain = process.env['RELAY_CF_TEAM_DOMAIN'];
-const audience = process.env['RELAY_CF_AUDIENCE'];
-const auth = teamDomain && audience ? cloudflareAccessProvider({ teamDomain, audience }) : localProvider();
+const envOr = (key: string, fallback: string): string => process.env[key] || fallback;
+
+function authProvider() {
+  const teamDomain = process.env['RELAY_CF_TEAM_DOMAIN'];
+  const audience = process.env['RELAY_CF_AUDIENCE'];
+  return teamDomain && audience ? cloudflareAccessProvider({ teamDomain, audience }) : localProvider();
+}
+
+function serverEnv() {
+  const globalDbPath = envOr('RELAY_GLOBAL_DB', join(homedir(), '.relay-v3', 'global.db'));
+  return {
+    globalDbPath,
+    home: dirname(globalDbPath),
+    port: Number(envOr('PORT', '8080')),
+    webDir: envOr('RELAY_WEB_DIR', join(dirname(fileURLToPath(import.meta.url)), 'web')),
+    auth: authProvider(),
+    updaterUrl: envOr('RELAY_UPDATER_URL', 'http://127.0.0.1:4179'),
+    updaterToken: process.env['RELAY_UPDATER_TOKEN'] ?? '',
+    agentCap: Number(envOr('RELAY_AGENT_CAP', '4')),
+    testCap: Number(envOr('RELAY_TEST_CAP', '2')),
+    previewDomain: process.env['RELAY_PREVIEW_DOMAIN']?.trim() || null,
+    previewIdleMs: positiveOr(Number(process.env['RELAY_PREVIEW_IDLE_MS']), 30 * 60_000),
+    version: envOr('RELAY_VERSION', VERSION),
+  };
+}
+
+function openStoreOrExit(globalDbPath: string, home: string) {
+  try {
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    return openGlobalStore(globalDbPath);
+  } catch (error) {
+    process.stderr.write(`relay-server: cannot open ${globalDbPath}: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.exit(1);
+  }
+}
+
+async function startServer(): Promise<void> {
+const env = serverEnv();
+const { home, port, webDir, auth, updaterUrl, updaterToken } = env;
+const { conn, store } = openStoreOrExit(env.globalDbPath, home);
 
 const diskSpace = () => {
   const disk = statfsSync(home);
@@ -72,12 +118,10 @@ const cpuTimes = () => {
   const sum = (pick: (times: (typeof cores)[number]['times']) => number) => cores.reduce((total, core) => total + pick(core.times), 0);
   return { idleMs: sum((t) => t.idle), totalMs: sum((t) => t.user + t.nice + t.sys + t.idle + t.irq), cores: cores.length, load1m: loadavg()[0] ?? 0 };
 };
-const updaterUrl = process.env['RELAY_UPDATER_URL'] ?? 'http://127.0.0.1:4179';
-const updaterToken = process.env['RELAY_UPDATER_TOKEN'] ?? '';
 const updater = new UpdaterClient({ baseUrl: updaterUrl, token: updaterToken, now: Date.now });
 
 const leases = new LeaseArbiter(store, {
-  caps: { agent: Number(process.env['RELAY_AGENT_CAP'] ?? 4), test: Number(process.env['RELAY_TEST_CAP'] ?? 2) },
+  caps: { agent: env.agentCap, test: env.testCap },
   ttlMs: 120_000,
   room: {
     freeMemoryBytes: freemem,
@@ -133,8 +177,8 @@ const previews = new PreviewManager({
     webProcesses,
   ],
   targets: gitWorktrees,
-  domain: process.env['RELAY_PREVIEW_DOMAIN']?.trim() || null,
-  idleMs: positiveOr(Number(process.env['RELAY_PREVIEW_IDLE_MS']), 30 * 60_000),
+  domain: env.previewDomain,
+  idleMs: env.previewIdleMs,
   now: Date.now,
 });
 const previewSweep = setInterval(() => void previews.stopIdle(), PREVIEW_SWEEP_MS);
@@ -149,7 +193,7 @@ const handlers = {
     updater,
     backups: new ProjectBackups({ home, now: Date.now }),
     home,
-    version: process.env['RELAY_VERSION'] || VERSION,
+    version: env.version,
     uptimeMs: () => Math.floor(process.uptime() * 1000),
     cpu: cpuTimes,
     memory: () => ({ totalBytes: totalmem(), freeBytes: freemem(), rssBytes: process.memoryUsage.rss() }),
@@ -219,6 +263,7 @@ const server = createServer(guardedHandler({ db: conn.db, auth, version: VERSION
 const upgrade = guardedUpgrade(auth, (req, socket, head) => acceptWebSocket(req, socket, head, (peer) => mux.connect(peer)));
 server.on('upgrade', (req, socket, head) => void upgrade(req, socket, head));
 server.listen(port, () => process.stdout.write(`relay-server listening on ${port}\n`));
+bootRecover(conn, store, supervisor);
 
 let stopping = false;
 const stop = async (): Promise<void> => {
@@ -232,3 +277,12 @@ const stop = async (): Promise<void> => {
 };
 process.on('SIGTERM', () => void stop());
 process.on('SIGINT', () => void stop());
+}
+
+const isEntry = (): boolean => {
+  const arg = process.argv[1];
+  if (!arg) return false;
+  try { return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(arg)); }
+  catch { return fileURLToPath(import.meta.url) === resolve(arg); }
+};
+if (isEntry()) void startServer();

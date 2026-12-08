@@ -7,6 +7,11 @@ import { EngineLifecycles, type EngineState } from './lifecycle';
 const DEFAULT_IDLE_MS = 15 * 60_000;
 /** How long a draining engine may take to exit before it is killed. */
 const DRAIN_GRACE_MS = 30_000;
+/** Exponential backoff bounds for restarting an unexpectedly crashed engine with active work. */
+const BASE_BACKOFF_MS = 1_000;
+const MAX_BACKOFF_MS = 60_000;
+const MAX_CRASH_RESTARTS = 5;
+const STABLE_MS = 60_000;
 
 interface SupervisorOptions extends BridgeOptions {
   /** Starts `project`'s engine: `relay-engine` forked with an IPC channel. */
@@ -21,8 +26,10 @@ interface Running {
   readonly link: EngineLink;
   readonly exited: Promise<void>;
   readonly markExited: () => void;
+  intentionalStop?: boolean;
   idleTimer?: ReturnType<typeof setTimeout> | undefined;
   drainTimer?: ReturnType<typeof setTimeout>;
+  stableTimer?: ReturnType<typeof setTimeout>;
 }
 
 /**
@@ -37,6 +44,10 @@ export class EngineSupervisor implements ActiveEngines {
   private readonly holds = new Map<string, number>();
   /** Projects whose engine is kept stopped while work on its files runs (`whileStopped`); a wake waits for it. */
   private readonly barriers = new Map<string, Promise<void>>();
+  /** Consecutive unexpected crash count per project, cleared once an engine stays active for `STABLE_MS` or is stopped intentionally. */
+  private readonly crashes = new Map<string, number>();
+  /** Pending bounded-backoff restart timers after unexpected crashes. */
+  private readonly restartTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Set by `shutdown`: no engine starts after it. */
   private stopping = false;
 
@@ -57,6 +68,7 @@ export class EngineSupervisor implements ActiveEngines {
   /** Resolves once the project's engine is active. */
   wake(projectId: string): Promise<void> {
     if (this.stopping) return Promise.reject(new Error('The server is shutting down'));
+    this.clearRestart(projectId);
     return this.lifecycle.wake(projectId, () => this.start(projectId));
   }
 
@@ -113,6 +125,9 @@ export class EngineSupervisor implements ActiveEngines {
   /** The server is stopping: every engine is asked to shut down, and this resolves once all have exited. */
   async shutdown(): Promise<void> {
     this.stopping = true;
+    for (const timer of this.restartTimers.values()) clearTimeout(timer);
+    this.restartTimers.clear();
+    this.crashes.clear();
     await Promise.all([...this.running.keys()].map((projectId) => this.drain(projectId, { type: 'lifecycle.shutdown' })));
   }
 
@@ -144,6 +159,10 @@ export class EngineSupervisor implements ActiveEngines {
             return;
           }
           this.lifecycle.move(projectId, 'active');
+          if (this.crashes.has(projectId)) {
+            run.stableTimer = setTimeout(() => { this.crashes.delete(projectId); }, STABLE_MS);
+            run.stableTimer.unref();
+          }
           this.checkIdle(projectId);
           resolve();
         },
@@ -152,8 +171,11 @@ export class EngineSupervisor implements ActiveEngines {
       const run: Running = { child, link, exited, markExited };
       this.running.set(projectId, run);
       child.on('exit', () => {
+        if (this.running.get(projectId) !== run) return;
+        const unexpected = !this.stopping && !this.barriers.has(projectId) && !run.intentionalStop && this.state(projectId) !== 'draining';
         this.stopped(projectId, run);
         reject(new Error(`The engine of ${project.name} exited before it was ready`));
+        if (unexpected) this.scheduleRestart(projectId);
       });
       child.on('error', (error) => {
         console.error(`relay-server: the engine of ${project.name} failed:`, error);
@@ -180,8 +202,11 @@ export class EngineSupervisor implements ActiveEngines {
 
   /** Asks an active engine to finish and exit (killing it past the grace), or stops one still starting; resolves at exit. */
   private drain(projectId: string, message: ServerToEngine): Promise<void> {
+    this.clearRestart(projectId);
+    this.crashes.delete(projectId);
     const run = this.running.get(projectId);
     if (!run) return Promise.resolve();
+    run.intentionalStop = true;
     const state = this.state(projectId);
     if (state === 'starting') run.child.kill();
     if (state !== 'active') return run.exited;
@@ -200,8 +225,36 @@ export class EngineSupervisor implements ActiveEngines {
     this.running.delete(projectId);
     clearTimeout(run.idleTimer);
     clearTimeout(run.drainTimer);
+    clearTimeout(run.stableTimer);
     run.link.close();
     this.lifecycle.move(projectId, 'cold');
     run.markExited();
+  }
+
+  private hasActiveWork(projectId: string): boolean {
+    const summary = this.options.store.projects.get(projectId)?.summary;
+    return summary !== undefined && summary.active + summary.queued + summary.releaseReady > 0;
+  }
+
+  private clearRestart(projectId: string): void {
+    clearTimeout(this.restartTimers.get(projectId));
+    this.restartTimers.delete(projectId);
+  }
+
+  /** Restarts an unexpectedly exited engine with bounded exponential backoff while the project has active work. */
+  private scheduleRestart(projectId: string): void {
+    if (!this.hasActiveWork(projectId)) return;
+    const attempts = (this.crashes.get(projectId) ?? 0) + 1;
+    if (attempts > MAX_CRASH_RESTARTS) return;
+    this.crashes.set(projectId, attempts);
+    const delay = Math.min(BASE_BACKOFF_MS * 2 ** (attempts - 1), MAX_BACKOFF_MS);
+    this.clearRestart(projectId);
+    const timer = setTimeout(() => {
+      this.restartTimers.delete(projectId);
+      if (this.stopping || this.barriers.has(projectId) || this.state(projectId) !== 'cold' || !this.hasActiveWork(projectId)) return;
+      void this.wake(projectId).catch(() => undefined);
+    }, delay);
+    timer.unref();
+    this.restartTimers.set(projectId, timer);
   }
 }

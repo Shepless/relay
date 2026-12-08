@@ -125,3 +125,42 @@ test('an engine drains once idle, held off by its leases; one that crashes gives
   expect(supervisor.active()).toEqual(['p-b']);
   expect(engine('p-b').sent.at(-1)).toMatchObject({ type: 'lease.grant', requestId: 'r3' });
 });
+
+test('unexpectedly crashed engines restart with bounded backoff while active work exists, and stop after the cap', async () => {
+  const { store, spawn, supervisor, engine, holdReady } = host();
+  store.projects.setSummary('p-a', { ...summary, title: 'A' });
+  const releaseA = await holdReady('p-a');
+  releaseA();
+
+  // Crash #1 -> restarts after 1s, #2 -> 2s, #3 -> 4s, #4 -> 8s, #5 -> 16s, #6 -> capped (no restart).
+  const delays = [1_000, 2_000, 4_000, 8_000, 16_000];
+  for (const [i, delay] of delays.entries()) {
+    engine('p-a').exit();
+    expect(supervisor.state('p-a')).toBe('cold');
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(spawn).toHaveBeenCalledTimes(i + 1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(spawn).toHaveBeenCalledTimes(i + 2);
+  }
+  engine('p-a').exit();
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(spawn).toHaveBeenCalledTimes(6); // 1 initial + 5 bounded restarts, never more
+
+  // A project with no active work does not auto-restart on unexpected crash.
+  const releaseB = await holdReady('p-b');
+  releaseB();
+  const spawnsBeforeB = spawn.mock.calls.length;
+  engine('p-b').exit();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(spawn).toHaveBeenCalledTimes(spawnsBeforeB);
+
+  // Stopping a starting engine intentionally does not trigger auto-restart even when active work exists.
+  const spawnsBeforeStop = spawn.mock.calls.length;
+  const waking = supervisor.wake('p-a');
+  expect(supervisor.state('p-a')).toBe('starting');
+  await supervisor.stop('p-a');
+  await expect(waking).rejects.toThrow();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(spawn).toHaveBeenCalledTimes(spawnsBeforeStop + 1);
+  expect(supervisor.state('p-a')).toBe('cold');
+});

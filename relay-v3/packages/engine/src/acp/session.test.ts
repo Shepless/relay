@@ -1,6 +1,6 @@
 import type { EngineToServer, Subscription } from '@relay-v3/contract';
 import { BlobStore } from '@relay-v3/storage';
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
@@ -301,4 +301,31 @@ test('a runner is spawned without a shell, its launch env over the engine\'s own
   await new Promise<void>((resolve) => child.once('exit', () => resolve()));
   expect(out).toBe('a;b $(c)|set|string');
   expect(() => spawnRunner(process.execPath, [], tmpdir(), { NODE_OPTIONS: '--require /x.js' })).toThrow(/NODE_OPTIONS may not be set/);
+});
+
+test('deferThreadSave withholds external_thread_id persistence until saveThread() is called', async () => {
+  const conn = dispatchProject('chat');
+  const dir = mkdtempSync(join(tmpdir(), 'relay-acp-defer-'));
+  try {
+    conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, external_thread_id, state, created_at, updated_at)
+      VALUES ('s-defer', 'lead', 'claude', 'opus', 'old-thread', 'idle', 1, 1)`);
+    const acp = await AcpSession.start({
+      conn, blobs: new BlobStore(join(dir, 'blobs')), dialect: dialectFor('claude'), route: { runner: 'claude', model: 'opus' },
+      agentName: 'lead', cwd: dir, command: ['claude'], resume: null, deferThreadSave: true,
+      caller: { role: 'lead', readOnly: true, sessionId: 's-defer', dispatchId: null },
+      tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+      spawn: () => mockRunner(9, {
+        notification: () => undefined,
+        request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 'new-thread', configOptions: [{ id: 'model', category: 'model' }] } : {}),
+      }).child,
+    });
+    expect(conn.prepare("SELECT external_thread_id AS thread FROM sessions WHERE id = 's-defer'").get()).toEqual({ thread: 'old-thread' });
+    acp.saveThread();
+    expect(conn.prepare("SELECT external_thread_id AS thread FROM sessions WHERE id = 's-defer'").get()).toEqual({ thread: 'new-thread' });
+    acp.kill();
+    await acp.exited;
+  } finally {
+    conn.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

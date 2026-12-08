@@ -1,6 +1,6 @@
 // The engine's side of the server IPC: every message the server sends is checked against the contract and answered
 // here, and the idle drain that leaves `project.db` and the Markdown records complete before the process exits.
-import { serverToEngine, type EngineToServer, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type ServerToEngine } from '@relay-v3/contract';
+import { isId, serverToEngine, type EngineToServer, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type RunId, type ServerToEngine } from '@relay-v3/contract';
 import { backfillBlobSearch, backfillToolCallSummaries, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { chatFileHandlers } from './chat-files';
@@ -21,6 +21,68 @@ type RpcCall = Extract<ServerToEngine, { type: 'rpc.call' }>;
 type RpcAnswer = Extract<EngineToServer, { type: 'rpc.answer' }>['answer'];
 type LeaseKind = Extract<EngineToServer, { type: 'lease.renew' }>['kind'];
 type LeaseDenial = Extract<ServerToEngine, { type: 'lease.deny' }>['reason'];
+export type LeaseAnswer = { readonly granted: true; readonly leaseId: string } | { readonly granted: false; readonly reason: LeaseDenial };
+
+/** Global concurrency lease client backed by `EngineSession` IPC. */
+export interface LeaseClient {
+  requestLease(kind: LeaseKind, runId: string, signal?: AbortSignal): Promise<LeaseAnswer>;
+  renewLease(leaseId: string, kind: LeaseKind): Promise<'granted' | LeaseDenial>;
+  releaseLease(leaseId: string): void;
+}
+
+const LEASE_RENEW_MS = 30_000;
+const SUMMARY_DEBOUNCE_MS = 250;
+
+/**
+ * Acquires a global `kind` lease, renews it on an interval while `work` runs (re-acquiring if a renewal is denied,
+ * retrying on subsequent ticks if re-acquire is transiently denied, so the supervisor never idles the engine mid-work),
+ * and releases it when `work` settles.
+ */
+export async function withLease<T>(
+  leases: LeaseClient | undefined,
+  kind: LeaseKind,
+  runId: string,
+  work: () => Promise<T>,
+  signal?: AbortSignal,
+  renewMs = LEASE_RENEW_MS,
+): Promise<T> {
+  if (!leases) return work();
+  const acquired = await leases.requestLease(kind, runId, signal);
+  if (!acquired.granted) throw new Error(`Could not acquire ${kind} lease (${acquired.reason})`);
+  let leaseId: string | null = acquired.leaseId;
+  let active = true;
+  let renewing = false;
+  const reacquireStop = new AbortController();
+  const onCallerAbort = (): void => reacquireStop.abort();
+  signal?.addEventListener('abort', onCallerAbort, { once: true });
+  const timer = setInterval(() => {
+    if (!active || renewing || signal?.aborted) return;
+    renewing = true;
+    const step = async (): Promise<void> => {
+      if (leaseId !== null) {
+        const answer = await leases.renewLease(leaseId, kind);
+        if (!active || answer === 'granted') return;
+        leaseId = null;
+      }
+      if (!active || reacquireStop.signal.aborted) return;
+      const reacquired = await leases.requestLease(kind, runId, reacquireStop.signal);
+      if (!reacquired.granted) return;
+      if (active) leaseId = reacquired.leaseId;
+      else leases.releaseLease(reacquired.leaseId);
+    };
+    void step().catch(() => undefined).finally(() => { renewing = false; });
+  }, renewMs);
+  timer.unref();
+  try {
+    return await work();
+  } finally {
+    active = false;
+    reacquireStop.abort();
+    signal?.removeEventListener('abort', onCallerAbort);
+    clearInterval(timer);
+    if (leaseId !== null) leases.releaseLease(leaseId);
+  }
+}
 type Handlers = { readonly [T in ServerToEngine['type']]: (message: Extract<ServerToEngine, { type: T }>) => void | Promise<void> };
 type BridgeReply = Extract<ServerToEngine, { type: 'preview.answer' | 'preview.error' | 'host.answer' | 'host.error' }>;
 
@@ -70,8 +132,12 @@ export interface EngineSessionOptions {
   readonly tools?: { drain(): Promise<void> };
   /** Told when the owner carries on past a quota limit: for `subscriptionId`, or for every subscription when absent. */
   readonly onCarryOn?: (subscriptionId?: string) => void;
+  /** Told whenever the host's quota snapshot arrives (after config, workflows and agents on wake). */
+  readonly onQuota?: () => void;
   /** Called once the drain has closed the database: the process may exit. */
   readonly onClosed: () => void;
+  /** Debounce window for `sync.summary` pushes after slice or release changes. */
+  readonly summaryDebounceMs?: number;
   readonly now?: () => number;
 }
 
@@ -87,12 +153,14 @@ export class EngineSession {
   private readonly hub: ViewHub;
   private readonly streams: ChatStreams;
   private readonly handlers: Partial<RpcHandlerMap>;
-  private readonly leases = new Map<string, (answer: 'granted' | LeaseDenial) => void>();
+  private readonly leases = new Map<string, (answer: LeaseAnswer) => void>();
+  private readonly abandonedLeases = new Set<string>();
   /** RPC calls still being answered: the drain waits for them before it closes the database. */
   private readonly calls = new Set<Promise<void>>();
   /** Aborted when the drain starts: stops long calls (a run of the project check) so the drain need not wait them out. */
   private readonly stopCalls = new AbortController();
   private readonly stopExport: () => void;
+  private summaryTimer: NodeJS.Timeout | undefined;
   private draining: Promise<void> | null = null;
   private readonly now: () => number;
 
@@ -125,7 +193,10 @@ export class EngineSession {
       ...(options.knowledge ? chatFileHandlers(options.knowledge.repoDir) : {}),
       ...options.handlers,
     };
-    this.stopExport = conn.onChange(options.exporter.noteChange);
+    this.stopExport = conn.onChange((change) => {
+      options.exporter.noteChange(change);
+      if (change.table === 'slices' || change.table === 'releases') this.scheduleSummary();
+    });
     options.runner?.onNotify((event) => send({ type: 'notify.event', ...event }));
     send({ type: 'lifecycle.ready', version: options.version });
   }
@@ -143,11 +214,12 @@ export class EngineSession {
       this.snapshots.quota = quota;
       this.options.runner?.resume();
       this.options.pipeline?.resume();
+      this.options.onQuota?.();
     },
     'snapshot.config': ({ config }) => void (this.snapshots.config = config),
     'quota.carryOn': ({ subscriptionId }) => this.options.onCarryOn?.(subscriptionId),
-    'lease.grant': ({ requestId }) => this.answerLease(requestId, 'granted'),
-    'lease.deny': ({ requestId, reason }) => this.answerLease(requestId, reason),
+    'lease.grant': ({ requestId, leaseId }) => this.answerLease(requestId, { granted: true, leaseId }),
+    'lease.deny': ({ requestId, reason }) => this.answerLease(requestId, { granted: false, reason }),
     'rpc.call': (message) => this.track(this.call(message)),
     'view.sub': ({ subId, view }) => this.subscribe(subId, view),
     'view.unsub': ({ subId }) => this.hub.unsubscribe(subId),
@@ -181,6 +253,26 @@ export class EngineSession {
     return answered;
   }
 
+  /** Asks the server for a global concurrency lease; if aborted while waiting, releases any late grant so no slot leaks. */
+  requestLease(kind: LeaseKind, runId: string, signal?: AbortSignal): Promise<LeaseAnswer> {
+    if (this.draining || signal?.aborted) return Promise.resolve({ granted: false, reason: 'expired' });
+    const requestId = randomUUID();
+    const id = isId('run', runId) ? runId : (randomUUID() as RunId);
+    return new Promise((resolve) => {
+      const onAbort = (): void => {
+        if (!this.leases.delete(requestId)) return;
+        this.abandonedLeases.add(requestId);
+        resolve({ granted: false, reason: 'expired' });
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.leases.set(requestId, (answer) => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve(answer);
+      });
+      this.options.send({ type: 'lease.request', requestId, kind, runId: id });
+    });
+  }
+
   /**
    * Asks the server to keep a lease alive; answers `granted`, or why it was refused (`expired` once it lapsed). Once
    * the engine drains no answer can arrive, so the lease is `expired`.
@@ -189,9 +281,14 @@ export class EngineSession {
     if (this.draining) return Promise.resolve('expired');
     const requestId = randomUUID();
     return new Promise((resolve) => {
-      this.leases.set(requestId, resolve);
+      this.leases.set(requestId, (answer) => resolve(answer.granted ? 'granted' : answer.reason));
       this.options.send({ type: 'lease.renew', requestId, leaseId, kind });
     });
+  }
+
+  /** Releases a previously granted global concurrency lease back to the server. */
+  releaseLease(leaseId: string): void {
+    if (!this.draining) this.options.send({ type: 'lease.release', leaseId });
   }
 
   /**
@@ -210,8 +307,11 @@ export class EngineSession {
    */
   private async close(): Promise<void> {
     const { conn, exporter, send } = this.options;
-    for (const answer of this.leases.values()) answer('expired'); // their grants are no longer received
+    clearTimeout(this.summaryTimer);
+    this.summaryTimer = undefined;
+    for (const answer of this.leases.values()) answer({ granted: false, reason: 'expired' }); // their grants are no longer received
     this.leases.clear();
+    this.abandonedLeases.clear();
     this.stopCalls.abort();
     this.options.bridge?.close(new Error('The engine is draining')); // nor are the host's answers
     try {
@@ -242,9 +342,23 @@ export class EngineSession {
     return call.finally(() => this.calls.delete(call));
   }
 
-  private answerLease(requestId: string, answer: 'granted' | LeaseDenial): void {
+  private answerLease(requestId: string, answer: LeaseAnswer): void {
+    if (this.abandonedLeases.delete(requestId)) {
+      if (answer.granted && !this.draining) this.options.send({ type: 'lease.release', leaseId: answer.leaseId });
+      return;
+    }
     this.leases.get(requestId)?.(answer);
     this.leases.delete(requestId);
+  }
+
+  private scheduleSummary(): void {
+    if (this.draining) return;
+    clearTimeout(this.summaryTimer);
+    this.summaryTimer = setTimeout(() => {
+      this.summaryTimer = undefined;
+      if (!this.draining && this.options.conn.db.isOpen) this.options.send({ type: 'sync.summary', summary: this.summary() });
+    }, this.options.summaryDebounceMs ?? SUMMARY_DEBOUNCE_MS);
+    this.summaryTimer.unref();
   }
 
   private summary(): Extract<EngineToServer, { type: 'sync.summary' }>['summary'] {

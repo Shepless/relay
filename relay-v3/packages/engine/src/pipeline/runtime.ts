@@ -149,6 +149,22 @@ const DECISIONS = 'SELECT n, sentence, reason FROM decisions WHERE milestone_id 
 
 const ACTIVE_SLICES = "SELECT id FROM slices WHERE state = 'active' AND hold_code IS NULL ORDER BY updated_at";
 
+const ORPHAN_WORKER_DISPATCHES = `SELECT d.id AS dispatchId, d.run_id AS runId, d.step_name AS taskId,
+    r.lead_session_id AS leadSessionId, r.pipeline_json AS plan, s.id AS sessionId
+  FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id LEFT JOIN sessions AS s ON s.dispatch_id = d.id
+  WHERE d.ended_at IS NULL AND r.slice_id IS NULL AND r.release_id IS NULL`;
+const SAVE_RUN_PLAN = 'UPDATE runs SET pipeline_json = ?, updated_at = ? WHERE id = ?';
+const MAIL_LEAD = "INSERT INTO agent_mail (run_id, sender_session_id, recipient_session_id, kind, body, created_at) VALUES (?, ?, ?, 'report', ?, ?) RETURNING id";
+const CLOSE_NON_CHAT_TURNS = `UPDATE turns SET state = 'stopped', stop_reason = coalesce(stop_reason, 'The engine restarted while this turn ran'),
+    ended_at = coalesce(ended_at, ?1)
+  WHERE state = 'running' AND EXISTS (
+    SELECT 1 FROM sessions AS s WHERE s.id = turns.session_id AND (s.dispatch_id IS NOT NULL OR s.parent_session_id IS NOT NULL)
+  )
+  RETURNING id`;
+const CLOSE_NON_CHAT_SESSIONS = `UPDATE sessions SET state = 'closed', updated_at = ?1, ended_at = coalesce(ended_at, ?1)
+  WHERE ended_at IS NULL AND (dispatch_id IS NOT NULL OR parent_session_id IS NOT NULL) AND state <> 'closed'
+  RETURNING id`;
+
 /** Reads and writes one `project.db`'s pipeline runtime; each method is one indexed statement. */
 export class RuntimeStore {
   constructor(private readonly conn: SqlConnection) {}
@@ -266,15 +282,65 @@ export class RuntimeStore {
   }
 }
 
+interface OrphanWorkerRow {
+  readonly dispatchId: string;
+  readonly runId: string;
+  readonly taskId: string;
+  readonly leadSessionId: string | null;
+  readonly plan: string;
+  readonly sessionId: string | null;
+}
+
+/** Marks interrupted worker tasks in `runs.pipeline_json` as `stopped` and mails Lead the interruption. */
+function reconcileWorkerRuns(conn: SqlConnection, at: number, mailedLeads: Set<string>): void {
+  const workerRows = conn.prepare(ORPHAN_WORKER_DISPATCHES).all() as unknown as OrphanWorkerRow[];
+  const byRun = new Map<string, OrphanWorkerRow[]>();
+  for (const row of workerRows) byRun.set(row.runId, [...(byRun.get(row.runId) ?? []), row]);
+  for (const [runId, rows] of byRun) {
+    const plan = JSON.parse(rows[0]!.plan) as { tasks?: { id: string; title?: string; state: string; dispatchId: string | null }[] };
+    const tasks = Array.isArray(plan.tasks) ? plan.tasks : [];
+    for (const row of rows) reconcileWorkerTask(conn, runId, row, tasks, at, mailedLeads);
+    if (tasks.length > 0) {
+      conn.prepare(SAVE_RUN_PLAN).run(JSON.stringify(plan), at, runId);
+      conn.changed('runs', runId);
+    }
+  }
+}
+
+function reconcileWorkerTask(
+  conn: SqlConnection,
+  runId: string,
+  row: OrphanWorkerRow,
+  tasks: { id: string; title?: string; state: string; dispatchId: string | null }[],
+  at: number,
+  mailedLeads: Set<string>,
+): void {
+  const task = tasks.find((t) => t.id === row.taskId);
+  if (task && (task.dispatchId === row.dispatchId || task.state === 'running')) task.state = 'stopped';
+  if (row.leadSessionId === null) return;
+  const title = task?.title ? ` "${task.title}"` : '';
+  const body = `Task ${row.taskId}${title} interrupted: the engine restarted while this worker ran. Dispatch ${row.dispatchId}.`;
+  const { id } = conn.prepare(MAIL_LEAD).get(runId, row.sessionId, row.leadSessionId, body, at) as { id: number };
+  conn.changed('agent_mail', id);
+  mailedLeads.add(row.leadSessionId);
+}
+
 /**
  * Crash-restart reconciliation, run once when the engine starts at `at`: every dispatch still running had its process
  * die with the old engine (whatever its timestamps say, so a clock stepped back across the restart misses none), so it ends as `interrupted` (not a failure: no counter moves, the step runs again as its
- * next attempt). Backoffs, tried routes, counters and merge positions are already in `pipeline_runtime`. Returns the
- * slices to resume.
+ * next attempt). Also closes orphaned non-chat running turns and open worker sessions, marks interrupted worker tasks
+ * in `runs.pipeline_json` as `stopped`, and mails Lead the interruption. Returns the slices to resume.
  */
-export function reconcileAfterRestart(conn: SqlConnection, at: number): string[] {
+export function reconcileAfterRestart(conn: SqlConnection, at: number, onMail?: (sessionId: string) => void): string[] {
   const store = new RuntimeStore(conn);
   const orphans = new EfficiencyStore(conn).findStaleDispatches(Number.MAX_SAFE_INTEGER).map((dispatch) => dispatch.id);
-  conn.transaction(() => store.endDispatches(orphans, 'interrupted', 'The engine restarted while this step ran', at));
+  const mailedLeads = new Set<string>();
+  conn.transaction(() => {
+    reconcileWorkerRuns(conn, at, mailedLeads);
+    store.endDispatches(orphans, 'interrupted', 'The engine restarted while this step ran', at);
+    for (const { id } of conn.prepare(CLOSE_NON_CHAT_TURNS).all(at) as { id: number }[]) conn.changed('turns', id);
+    for (const { id } of conn.prepare(CLOSE_NON_CHAT_SESSIONS).all(at) as { id: string }[]) conn.changed('sessions', id);
+  });
+  for (const sessionId of mailedLeads) onMail?.(sessionId);
   return store.activeSlices();
 }

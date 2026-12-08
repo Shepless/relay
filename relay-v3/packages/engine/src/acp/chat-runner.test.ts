@@ -7,6 +7,7 @@ import { ChatRunner, defaultLeadRoute, ToolServer } from '../index';
 import { executeApproval } from '../tools/approval-tools';
 import { HostBridge } from '../tools/preview';
 import { rpc, testEngine } from '../views/fixture';
+import type { LeaseClient } from '../views/session';
 import { CAPTURED, mockRunner } from './fixture';
 import type { AcpSessionOptions, RunnerProcess } from './session';
 
@@ -86,7 +87,7 @@ type Engine = ReturnType<typeof testEngine>;
  * A chat runner on `spawn` over an engine's database, as `main.ts` starts one (given its agents when `agents`, and running
  * approved cards' commands in `repoDir` when given); `engine` is read once it runs.
  */
-function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn'], agents = false, repoDir?: string): ChatRunner {
+function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => Engine, spawn: AcpSessionOptions['spawn'], agents = false, repoDir?: string, leases?: LeaseClient): ChatRunner {
   const approvals = (dir: string) => ({
     conn, blobs, bridge: new HostBridge(() => undefined), projectId: 'p1', repoDir: dir, knowledgeDir: dir, pipeline: {} as never,
     post: () => false, snapshots: () => engine().session.snapshots,
@@ -94,6 +95,7 @@ function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => 
   return new ChatRunner({
     ...(agents ? { agents: () => engine().session.snapshots.agents } : {}),
     ...(repoDir ? { executeApproval: (sessionId: string) => executeApproval(approvals(repoDir), sessionId) } : {}),
+    ...(leases ? { leases } : {}),
     conn, blobs, spawn, cwd: '/project', now: () => 42, subscriptions: () => engine().session.snapshots.quota?.subscriptions ?? null,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
     defaultRoute: () => defaultLeadRoute(engine().session.snapshots),
@@ -101,9 +103,9 @@ function chatRunner(conn: Engine['conn'], blobs: Engine['blobs'], engine: () => 
 }
 
 /** An engine whose chats run on `spawn`, with its primary Lead chat open on `model` (none: the host's default), running approved commands in `repoDir`. */
-async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus', agents = false, repoDir?: string) {
+async function liveEngine(spawn: AcpSessionOptions['spawn'], model: string | null = 'opus', agents = false, repoDir?: string, leases?: LeaseClient) {
   let runner: ChatRunner | null = null;
-  const engine = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => engine, spawn, agents, repoDir)));
+  const engine = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => engine, spawn, agents, repoDir, leases)));
   made.push(engine);
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
   if (model !== null) await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: model });
@@ -568,4 +570,108 @@ test('compacting runs the runner\'s own /compact when advertised, else hands the
       expect(live.ended).toEqual(new Set([1]));
     }
   }
+});
+
+test('ChatRunner acquires and releases global agent leases for chat turns and defers external_thread_id persistence until compact handoff succeeds', async () => {
+  const events: string[] = [];
+  let seq = 0;
+  const leases: LeaseClient = {
+    requestLease: async (kind) => { const id = `${kind}:${++seq}`; events.push(`req:${id}`); return { granted: true, leaseId: id }; },
+    renewLease: async () => 'granted',
+    releaseLease: (id) => { events.push(`rel:${id}`); },
+  };
+  let threadSeq = 0;
+  let failHandoff = true;
+  const spawn = (): RunnerProcess => {
+    const id = `thread-${++threadSeq}`;
+    return mockRunner(6000 + threadSeq, {
+      notification: () => undefined,
+      request: (method) => {
+        if (method === 'initialize') return Promise.resolve({ agentCapabilities: { loadSession: true } });
+        if (method === 'session/new') return Promise.resolve({ sessionId: id, configOptions: [{ id: 'model', category: 'model' }] });
+        if (method === 'session/load') return Promise.resolve({ configOptions: [{ id: 'model', category: 'model' }] });
+        if (method === 'session/prompt') {
+          if (id === 'thread-2' && failHandoff) return Promise.reject(new Error('handoff boom'));
+          return Promise.resolve({ stopReason: 'end_turn' });
+        }
+        return Promise.resolve({});
+      },
+    }).child;
+  };
+  const engine = await liveEngine(spawn, 'opus', false, undefined, leases);
+  const { lead, read } = engine;
+
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Hello' });
+  await engine.runner.sent(lead);
+  expect(read('SELECT external_thread_id AS thread FROM sessions WHERE id = ?')).toEqual({ thread: 'thread-1' });
+  expect(events).toEqual(['req:agent:1', 'rel:agent:1']);
+
+  // First compact handoff fails: external_thread_id must remain 'thread-1' (never overwritten by 'thread-2').
+  await rpc(engine, 'chat.compact', { sessionId: lead });
+  await engine.runner.sent(lead);
+  expect(read('SELECT external_thread_id AS thread FROM sessions WHERE id = ?')).toEqual({ thread: 'thread-1' });
+  expect(events).toEqual(['req:agent:1', 'rel:agent:1', 'req:agent:2', 'rel:agent:2']);
+
+  // Second compact handoff succeeds: external_thread_id is now updated to the fresh handoff thread.
+  failHandoff = false;
+  await rpc(engine, 'chat.compact', { sessionId: lead });
+  await engine.runner.sent(lead);
+  expect(read('SELECT external_thread_id AS thread FROM sessions WHERE id = ?')).toEqual({ thread: 'thread-4' });
+  expect(events).toEqual(['req:agent:1', 'rel:agent:1', 'req:agent:2', 'rel:agent:2', 'req:agent:3', 'rel:agent:3']);
+});
+
+test('stopping a chat cancels a pending agent lease wait without spawning and a cancelled compact handoff preserves external_thread_id', async () => {
+  // 1. Stopping while waiting on a blocked agent lease aborts the wait immediately and spawns no runner.
+  let aborted = false;
+  let spawnCount = 0;
+  const blockedLeases: LeaseClient = {
+    requestLease: (_kind, _runId, signal) => new Promise((resolve) => {
+      signal?.addEventListener('abort', () => { aborted = true; resolve({ granted: false, reason: 'expired' }); }, { once: true });
+    }),
+    renewLease: async () => 'granted',
+    releaseLease: () => undefined,
+  };
+  const blockedLive = runners(() => Promise.resolve({ stopReason: 'end_turn' }));
+  const blockedEngine = await liveEngine((...args) => { spawnCount += 1; return blockedLive.spawn(...args); }, 'opus', false, undefined, blockedLeases);
+  await rpc(blockedEngine, 'chat.send', { kind: 'message', sessionId: blockedEngine.lead, text: 'Wait for slot' });
+  await until(() => blockedEngine.runner.busy(blockedEngine.lead));
+  await rpc(blockedEngine, 'chat.end', { how: 'stop', sessionId: blockedEngine.lead });
+  expect(aborted).toBe(true);
+  expect(spawnCount).toBe(0);
+
+  // 2. Stopping a compact handoff mid-turn (session/cancel resolves stopReason: 'cancelled') keeps the previous thread and records no compacted divider.
+  let threadSeq = 0;
+  let handoffPrompted = false;
+  const spawn = (): RunnerProcess => {
+    const id = `thread-${++threadSeq}`;
+    let cancel = (): void => undefined;
+    return mockRunner(7000 + threadSeq, {
+      notification: (method) => { if (method === 'session/cancel') cancel(); },
+      request: (method) => {
+        if (method === 'initialize') return Promise.resolve({ agentCapabilities: { loadSession: true } });
+        if (method === 'session/new') return Promise.resolve({ sessionId: id, configOptions: [{ id: 'model', category: 'model' }] });
+        if (method === 'session/load') return Promise.resolve({ configOptions: [{ id: 'model', category: 'model' }] });
+        if (method === 'session/prompt') {
+          if (id === 'thread-2') {
+            handoffPrompted = true;
+            return new Promise((resolve) => { cancel = () => resolve({ stopReason: 'cancelled' }); });
+          }
+          return Promise.resolve({ stopReason: 'end_turn' });
+        }
+        return Promise.resolve({});
+      },
+    }).child;
+  };
+  const engine = await liveEngine(spawn, 'opus');
+  const { lead, read } = engine;
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'First' });
+  await engine.runner.sent(lead);
+  expect(read('SELECT external_thread_id AS thread FROM sessions WHERE id = ?')).toEqual({ thread: 'thread-1' });
+
+  await rpc(engine, 'chat.compact', { sessionId: lead });
+  await until(() => handoffPrompted);
+  await rpc(engine, 'chat.end', { how: 'stop', sessionId: lead });
+  await engine.runner.sent(lead);
+  expect(read('SELECT external_thread_id AS thread FROM sessions WHERE id = ?')).toEqual({ thread: 'thread-1' });
+  expect(await switches(engine, lead)).toEqual([]);
 });

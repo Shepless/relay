@@ -17,7 +17,7 @@ import { commandPublisher, gitTagPublisher, type PublishAdapter } from '../relea
 import type { ReleaseAdapters } from '../release/runner';
 import { routeStep, type Availability, type StepRoute } from '../routing/router';
 import { ChatReads } from '../views/chat-reads';
-import type { Snapshots } from '../views/session';
+import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { UnifiedHold } from './fsm';
 import type { FailureKind } from './policy';
 import { runCommand, type CommandResult } from './run-command';
@@ -39,6 +39,8 @@ export interface LiveDeps {
   readonly now: () => number;
   /** Makes each model step's prompt from the rules and the packs for its role and the slice's lanes; without it, the step gets only its agent's instructions. */
   readonly assemble?: PromptAssembler;
+  /** Global concurrency leases (`agent`/`test`) kept over IPC so active work never idles the engine. */
+  readonly leases?: LeaseClient;
 }
 
 /** What the live pipeline runs on: one adapter per step type (the merge queue for `merge`) and the release steps, and `settled`, which resolves once
@@ -170,12 +172,12 @@ interface CheckRecord {
 
 /** Runs the project check in `cwd` (a project with none set passes; a missing install does not run); its output beats `heartbeat` at most every
  * `HEARTBEAT_EVERY_MS`. With `record`, it runs within the step's limits and is kept. */
-async function runCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, cwd: string, signal: AbortSignal, heartbeat: () => void, record?: CheckRecord): Promise<CheckRun> {
+async function runCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'now' | 'leases'>, cwd: string, signal: AbortSignal, heartbeat: () => void, record?: CheckRecord): Promise<CheckRun> {
   const { command } = deps.conn.prepare(CHECK_COMMAND).get() as { command: string | null };
   if (command === null || command.trim() === '') return { passed: true, summary: 'No project check is set' };
   let beat = deps.now();
   const idle = record?.step.idle_timeout_ms;
-  const ran = await runCommand({
+  const ran = await withLease(deps.leases, 'test', record?.dispatchId ?? '', () => runCommand({
     command, cwd, signal, checkDeps: true,
     ...(record ? { timeoutMs: record.step.timeout_ms } : {}), ...(idle ? { idleTimeoutMs: idle } : {}),
     onOutput: () => {
@@ -184,7 +186,7 @@ async function runCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, cwd: str
       beat = at;
       heartbeat();
     },
-  });
+  }), signal);
   if (record) recordCheck(deps, record, command, ran);
   if (ran.passed) return { passed: true, summary: 'The project check passed' };
   return { passed: false, failureKind: ran.classification as FailureKind, summary: `The project check: ${ran.summary}\n${ran.outputTail.trim().slice(-OUTPUT_TAIL)}` };
@@ -237,7 +239,7 @@ function modelStep(deps: LiveDeps): StepAdapter {
       const routed = routeModelStep(deps, context);
       if ('outcome' in routed) return routed;
       try {
-        return await runTurn(deps, context, routed);
+        return await withLease(deps.leases, 'agent', context.runId, () => runTurn(deps, context, routed), context.signal);
       } catch (error) {
         // A worktree that could not be set up is the environment's fault, never the code's: it is not repaired.
         return failed(reasonOf(error), routed.route, error instanceof WorktreeSetupError ? 'did_not_run' : undefined);
@@ -382,18 +384,14 @@ function releaseNotes(conn: SqlConnection, releaseId: string): { notes: string; 
 function publisherFor({ worktrees }: LiveDeps, recipe: Recipe): PublishAdapter {
   const { project } = worktrees;
   switch (recipe.kind) {
-    case 'none':
-      return { publish: async ({ version }) => ({ version, commitId: await worktrees.mainHead() }) };
-    case 'tag':
-      return gitTagPublisher(project);
+    case 'none': return { publish: async ({ version }) => ({ version, commitId: await worktrees.mainHead() }) };
+    case 'tag': return gitTagPublisher(project);
     case 'command':
       return commandPublisher(async (command, env, signal) => {
         const ran = await runCommand({ command, cwd: project.repoDir, env, signal });
         return { exitCode: ran.exitCode ?? 1, output: ran.outputTail };
       }, recipe.command);
     case 'registry':
-      return {
-        publish: () => Promise.reject(new Error('A registry release is built by relay-updater, which this engine cannot reach: publish it from the server')),
-      };
+      return { publish: () => Promise.reject(new Error('A registry release is built by relay-updater, which this engine cannot reach: publish it from the server')) };
   }
 }
