@@ -3,11 +3,11 @@
 import type { Subscription } from '@relay-v3/contract';
 import { open, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { cliUpdateCheck, packageUpdateCheck, preferInstalled, runsProgram } from './acp';
+import { ADAPTER_PACKAGES, cliUpdateCheck, packageUpdateCheck, preferInstalled, runsProgram } from './acp';
 import type { ProviderPlugin, ProviderTools, UsageReadResult } from './types';
 import { parseCodexRateLimits } from './usage-parsers';
 
-const ADAPTER_PACKAGE = '@zed-industries/codex-acp';
+const ADAPTER_PACKAGE = ADAPTER_PACKAGES['codex-acp']!;
 /** How much of a session file's end is read first: its last rate-limit event is near the end. */
 const TAIL_BYTES = 64 * 1024;
 

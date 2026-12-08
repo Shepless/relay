@@ -39,6 +39,29 @@ test('updates check the ACP Registry first, then npm or PyPI, and a CLI its own 
   expect(fetched.sort()).toEqual(['https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json', 'https://pypi.org/pypi/fast-agent-acp/json', 'https://registry.npmjs.org/@google%2Fgemini-cli/latest']);
 });
 
+test('a probe checks for updates at once, an installed built-in adapter against its npm package', async () => {
+  const fetched: string[] = [];
+  const tools = fakeTools({
+    fetchJson: async (url) => {
+      fetched.push(url);
+      if (url.includes('claude-agent-acp')) return { version: '0.115.1' };
+      if (url.includes('codex-acp')) return { version: '0.9.0' };
+      throw new Error('offline');
+    },
+  });
+  tools.probe.mockResolvedValue(probeAnswer(['opus'], { agentVersion: '0.115.0' }));
+  const { store, service } = updating(tools);
+  service.add({ op: 'add', id: 'cl', providerKey: 'claude', label: 'Claude', launch: { command: 'claude-agent-acp', args: [], env: {} } });
+  service.add({ op: 'add', id: 'cx', providerKey: 'codex', label: 'Codex', launch: { command: '/usr/local/bin/codex-acp', args: [], env: {} } });
+
+  await service.probe('cl', true);
+  expect(store.subscriptions.get('cl')!.version).toMatchObject({ current: '0.115.0', available: '0.115.1', packageName: '@agentclientprotocol/claude-agent-acp', updateKind: 'own' });
+
+  await service.probe('cx', true);
+  expect(store.subscriptions.get('cx')!.version).toMatchObject({ current: '0.115.0', available: null, packageName: '@zed-industries/codex-acp', updateKind: 'own' });
+  expect(fetched).toContain('https://registry.npmjs.org/@zed-industries%2Fcodex-acp/latest');
+});
+
 test('a package update switches the launch only after the candidate version answered over ACP, and can be undone the same way', async () => {
   const { store, service, tools } = updating();
   const launchOf = () => store.subscriptions.get('oc')!.launch.args;

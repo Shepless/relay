@@ -5,14 +5,26 @@ import type { ProviderPlugin, ProviderTools, UpdateCheckResult } from './types';
 import { resolveBinaryOnPath } from './launch';
 import { latestPublished, parsePackageSpec, programOf, readCliVersion } from './version';
 
+/** The npm package each built-in ACP adapter's installed program ships as. */
+export const ADAPTER_PACKAGES: Readonly<Record<string, string>> = {
+  'claude-agent-acp': '@agentclientprotocol/claude-agent-acp',
+  'codex-acp': '@zed-industries/codex-acp',
+};
+
 /**
  * The versions of a launch's `npx`/`uvx` package: the pinned (else last probed) one, and the newest the ACP Registry
- * lists, else npm's or PyPI's. A launch running no package is the owner's to update (`own`), its probed version shown.
+ * lists, else npm's or PyPI's. A launch running no package is the owner's to update (`own`), its probed version shown,
+ * with the newest of its npm package when it runs a built-in adapter's installed program.
  */
 export async function packageUpdateCheck(tools: ProviderTools, subscription: Subscription, listed: ReadonlyMap<string, string>): Promise<UpdateCheckResult> {
   const spec = parsePackageSpec(subscription.launch);
   const probed = subscription.version.current;
-  if (!spec) return { current: probed, available: null, packageName: null, updateKind: 'own' };
+  if (!spec) {
+    const program = programOf(subscription.launch.command);
+    const adapter = Object.hasOwn(ADAPTER_PACKAGES, program) ? ADAPTER_PACKAGES[program]! : null;
+    const available = adapter === null ? null : (listed.get(adapter) ?? (await latestPublished(tools, 'npm', adapter)));
+    return { current: probed, available, packageName: adapter, updateKind: 'own' };
+  }
   const available = listed.get(spec.packageName) ?? (await latestPublished(tools, spec.kind, spec.packageName));
   return { current: spec.version ?? probed, available, packageName: spec.packageName, updateKind: spec.kind };
 }

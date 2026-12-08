@@ -85,6 +85,20 @@ test('a session stamps its turns with their dispatch, route, timing, usage and c
   expect(await session.prompt('Again', 'step')).toMatchObject({ state: 'failed' });
 });
 
+/** Relay tool calls a runner asks for under a command kind: Antigravity's `call_mcp_tool` and Codex's quoted MCP title. */
+const RELAY_ON_ANY_KIND = [
+  { toolCallId: 'm1', kind: 'execute', title: 'MCP Tool ai_tools', rawInput: { ServerName: 'relay', ToolName: 'ai_tools' } },
+  { toolCallId: 'm2', kind: 'execute', title: 'MCP Tool slice_save', rawInput: { serverName: 'relay', toolName: 'slice_save' } },
+  { toolCallId: 'm3', kind: 'execute', title: 'mcp "relay/ask_user"' },
+  { toolCallId: 'm4', kind: 'execute', title: 'mcp__relay__ask_user', _meta: { claudeCode: { toolName: 'mcp__relay__ask_user' } } },
+];
+/** Shell commands, refused whatever they say they are: one naming another server, two only starting like a quoted MCP title. */
+const SHELL = [
+  { toolCallId: 'b1', kind: 'execute', title: 'relay/ask_user', rawInput: { ServerName: 'github', ToolName: 'ask_user', command: 'rm -rf /' } },
+  { toolCallId: 'b2', kind: 'execute', title: 'mcp "relay/ask_user"; rm -rf /' },
+  { toolCallId: 'b3', kind: 'execute', title: 'mcp "relay/ask_user"\nrm -rf /' },
+];
+
 test('a look-only session (a reviewer, whose Relay tools may still record its verdict) is refused every permission but looking, and a refused or failed edit leaves no file change', async () => {
   const conn = dispatchProject();
   const answers: unknown[] = [];
@@ -97,7 +111,7 @@ test('a look-only session (a reviewer, whose Relay tools may still record its ve
       const update = (body: Record<string, unknown>): void => runner.peer.notify('session/update', { sessionId: 'thread-1', update: body });
       const diff = { type: 'diff', path: 'src/a.ts', oldText: 'one', newText: 'two' };
       update({ sessionUpdate: 'tool_call', toolCallId: 'e1', kind: 'edit', status: 'pending', content: [diff] });
-      for (const toolCall of [{ toolCallId: 'e1', kind: 'edit' }, { toolCallId: 'x1' }, { toolCallId: 'x2', kind: 'other' }, { toolCallId: 'r1', kind: 'read' }]) {
+      for (const toolCall of [{ toolCallId: 'e1', kind: 'edit' }, { toolCallId: 'x1' }, { toolCallId: 'x2', kind: 'other' }, { toolCallId: 'r1', kind: 'read' }, ...RELAY_ON_ANY_KIND, ...SHELL]) {
         answers.push(await runner.peer.request('session/request_permission', { sessionId: 'thread-1', toolCall, options }));
       }
       update({ sessionUpdate: 'tool_call_update', toolCallId: 'e1', status: 'failed' });
@@ -115,7 +129,8 @@ test('a look-only session (a reviewer, whose Relay tools may still record its ve
 
   await session.prompt('Review it', 'step');
   const refused = { outcome: { outcome: 'selected', optionId: 'no' } };
-  expect(answers).toEqual([refused, refused, refused, { outcome: { outcome: 'selected', optionId: 'yes' } }]);
+  const allowed = { outcome: { outcome: 'selected', optionId: 'yes' } };
+  expect(answers).toEqual([refused, refused, refused, allowed, ...RELAY_ON_ANY_KIND.map(() => allowed), ...SHELL.map(() => refused)]);
   expect(conn.prepare('SELECT count(*) AS n FROM file_changes').get()).toEqual({ n: 0 });
   session.kill();
   await session.exited;

@@ -159,10 +159,14 @@ export class SubscriptionService {
     this.publish();
   }
 
-  /** Asks the tool of `id` (or of every subscription) what it offers; a recent probe that found models is reused unless forced. */
+  /**
+   * Asks the tool of `id` (or of every subscription) what it offers, then checks its connector for a newer version; a
+   * recent probe that found models is reused unless forced. A failed update check is logged: it never fails the probe.
+   */
   async probe(id?: string, force = false): Promise<RpcOutput<'global.subscriptions.probe'>> {
     const targets = id === undefined ? this.store.subscriptions.list() : [this.require(id)];
-    await Promise.all(targets.map((subscription) => this.probeOne(subscription, force)));
+    const listed = this.registryClient.listedVersions(); // read while the tools are probed
+    await Promise.all(targets.map((subscription) => this.probeOne(subscription, force).then(() => this.checkAfterProbe(subscription.id, listed))));
     this.publish();
     const subscriptions = id === undefined ? this.store.subscriptions.list() : [this.require(id)];
     return { models: [...new Set(subscriptions.flatMap((subscription) => subscription.models.map((model) => model.id)))], subscriptions };
@@ -251,6 +255,15 @@ export class SubscriptionService {
     await this.updating.get(id)?.catch(() => undefined);
     const subscription = this.store.subscriptions.get(id);
     if (subscription) await this.updater.check(subscription, listed);
+  }
+
+  /** Checks the connector of `id` for updates against the version its probe just recorded; a failure is logged. */
+  private async checkAfterProbe(id: string, listed: Promise<ReadonlyMap<string, string>>): Promise<void> {
+    try {
+      await this.checkOne(id, await listed);
+    } catch (error) {
+      console.error(`relay-server: update check of ${id}: ${messageOf(error)}`);
+    }
   }
 
   private probeOne(subscription: Subscription, force: boolean): Promise<void> {
