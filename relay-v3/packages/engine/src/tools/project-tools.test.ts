@@ -151,12 +151,18 @@ test('the 9 ops tools keep valid v3 topics, read and tidy real git, advise from 
   const { call: hostCall } = host();
   const tools = opsTools({ conn, knowledge: { dir: knowledgeDir, repoDir: repo }, worktrees, host: hostCall, snapshots: () => NO_SNAPSHOTS, now: () => 100 * 86_400_000 });
 
-  // A topic for paths, one for no one in particular (given to Lead), a file written, and a pack.md that would not read refused.
+  // A topic for paths, one for no one in particular (given to Lead), a file written, and a pack.md that would not read refused
+  // and put back as it was; a bad file name or a pack.md given both whole and by its fields is refused before anything is written.
   expect(await call(tools, 'topic_save', { title: 'Storage Rules', covers: ['*.sql', 'packages/storage/**'], description: 'Tables.', reviewers: ['Ann'] }))
     .toEqual({ topic: 'storage-rules', created: true, notKept: ['reviewers'] });
   await call(tools, 'topic_save', { topic: 'reference', title: 'Reference', description: 'On demand.' });
-  await call(tools, 'topic_write', { topic: 'reference', file: 'tables.md', text: '# Tables\n' });
-  await expect(call(tools, 'topic_write', { topic: 'reference', file: 'pack.md', text: 'no head' })).rejects.toThrow('no frontmatter');
+  expect(await call(tools, 'topic_save', { topic: 'reference', file: 'tables.md', text: '# Tables\n' })).toEqual({ topic: 'reference', file: 'tables.md' });
+  const referenceHead = readFileSync(join(knowledgeDir, 'reference', 'pack.md'), 'utf8');
+  await expect(call(tools, 'topic_save', { topic: 'reference', file: 'pack.md', text: 'no head' })).rejects.toThrow('no frontmatter');
+  await expect(call(tools, 'topic_save', { topic: 'reference', title: 'Renamed', file: 'pack.md', text: referenceHead })).rejects.toThrow('not both');
+  expect(readFileSync(join(knowledgeDir, 'reference', 'pack.md'), 'utf8')).toBe(referenceHead);
+  await expect(call(tools, 'topic_save', { title: 'Loose', file: 'notes.txt', text: 'x' })).rejects.toThrow('Markdown (.md)');
+  expect(existsSync(join(knowledgeDir, 'loose'))).toBe(false);
   await expect(call(tools, 'topic_write', { topic: '../escape', file: 'x.md', text: 'x' })).rejects.toThrow('plain name');
   await expect(call(tools, 'topic_save', { topic: 'storage-rules', covers: ['*.sql\nroles: x'] })).rejects.toThrow('one non-empty line');
   await expect(call(tools, 'topic_split', { from: 'reference', files: ['pack.md'], title: 'Head', description: 'x' })).rejects.toThrow('no files to split out');
@@ -208,11 +214,17 @@ test('the 9 ops tools keep valid v3 topics, read and tidy real git, advise from 
   const freshTools = opsTools({ conn, knowledge: { dir: knowledgeDir, repoDir: fresh }, worktrees, host: hostCall, snapshots: () => NO_SNAPSHOTS });
   expect(await call(freshTools, 'git_tidy', { do: 'commit_first', message: 'Start' })).toEqual({ commit: sh(fresh, 'rev-parse', 'HEAD') });
 
-  // Efficiency: the slowest step in the window, for its workflow only when one is named.
+  // Efficiency: the steps ranked with the slowest step in the window (up to and including now), both narrowed by the same filter;
+  // suggestions unless asked not to.
   const day = 86_400_000;
-  conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, runner_kind, model_id, workflow_slug, workflow_kind, state, outcome, active_ms, created_at, updated_at, ended_at)
-    VALUES ('done', '${M1}', 'build', 'agent', 'claude', 'opus', 'docs', 'delivery', 'ended', 'succeeded', 60000, ${99 * day}, ${99 * day}, ${99 * day})`);
-  expect(await call(tools, 'efficiency_suggestions')).toMatchObject({ suggestions: [{ kind: 'bottleneck', workflowSlug: 'docs', stepName: 'build' }] });
+  conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, runner_kind, model_id, workflow_slug, workflow_kind, state, outcome, active_ms, created_at, updated_at, ended_at)
+    VALUES ('done', '${M1}', 'build', 'agent', 1, 'claude', 'opus', 'docs', 'delivery', 'ended', 'succeeded', 60000, ${99 * day}, ${99 * day}, ${99 * day}),
+      ('now', '${M1}', 'build', 'agent', 2, 'claude', 'opus', 'docs', 'delivery', 'ended', 'succeeded', 1000, ${100 * day}, ${100 * day}, ${100 * day})`);
+  const bottleneck = { kind: 'bottleneck', workflowSlug: 'docs', stepName: 'build' };
+  expect(await call(tools, 'efficiency_report')).toMatchObject({ rows: [{ stepName: 'build', model: 'opus', dispatches: 2 }], suggestions: [bottleneck] });
+  expect(await call(tools, 'efficiency_report', { stepName: 'review' })).toMatchObject({ rows: [], suggestions: [] });
+  expect(await call(tools, 'efficiency_report', { includeSuggestions: false })).not.toHaveProperty('suggestions');
+  expect(await call(tools, 'efficiency_suggestions')).toMatchObject({ suggestions: [bottleneck] });
   expect(await call(tools, 'efficiency_suggestions', { workflowSlug: 'feature' })).toMatchObject({ suggestions: [] });
 
   // Health: a dispatch quiet for an hour, a slice held for the owner, the baseline, the server; dismissed and remembered.
@@ -227,18 +239,28 @@ test('the 9 ops tools keep valid v3 topics, read and tidy real git, advise from 
   expect(readFileSync(join(knowledgeDir, 'tables', 'pack.md'), 'utf8')).toMatch(/^---\ntitle: Tables\nroles:\n {2}- 'lead'\n---\n/);
 });
 
-/** An ACP runner in memory: it opens a session, and each prompt answers `reply` (or never answers, when `hang`); it keeps where each ran. */
+/**
+ * An ACP runner in memory that offers steering: it opens a session, and each prompt answers `reply` (or never answers,
+ * when `hang`); it keeps where each ran and what it was steered with, and `prompting` settles once it is prompted.
+ */
 function runner(reply: string, hang = false) {
   const prompted: string[] = [];
+  const steered: string[] = [];
   const cwds: string[] = [];
+  let wasPrompted: () => void = () => undefined;
+  const prompting = new Promise<void>((resolve) => (wasPrompted = resolve));
+  const textOf = (params: unknown): string => ((params as { prompt: { text: string }[] }).prompt[0] as { text: string }).text;
   const spawn = (_program: string, _args: readonly string[], cwd: string) => {
     cwds.push(cwd);
     const live = mockRunner(7, {
       notification: () => undefined,
       request: async (method, params) => {
+        if (method === 'initialize') return { agentCapabilities: {}, _meta: { steering: { supported: true } } };
+        if (method === '_session/steering') return (steered.push(textOf(params)), { outcome: 'injected' });
         if (method === 'session/new') return { sessionId: 'thread-1', configOptions: [{ id: 'model', category: 'model' }] };
         if (method !== 'session/prompt') return {};
-        prompted.push(((params as { prompt: { text: string }[] }).prompt[0] as { text: string }).text);
+        prompted.push(textOf(params));
+        wasPrompted();
         if (hang) return new Promise(() => {});
         live.peer.notify('session/update', { sessionId: 'thread-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } } });
         await new Promise((resolve) => setImmediate(resolve));
@@ -247,7 +269,7 @@ function runner(reply: string, hang = false) {
     });
     return live.child;
   };
-  return { spawn, prompted, cwds };
+  return { spawn, prompted, steered, cwds, prompting };
 }
 
 /** Lead's coordination tools over `spawn`, drained after the test; `mailed` counts each mail kept. */
@@ -363,4 +385,39 @@ test('workers started together share the run\'s one copy, a new copy stays a wor
   expect(row(conn, 'SELECT dispatch_id AS dispatch, state, ended_at AS endedAt FROM sessions WHERE id = ?', alone.sessionId)).toEqual({ dispatch: again.dispatchId, state: 'open', endedAt: null });
   await expect(call(hanging, 'worker_start', { taskId: tasks[4], agent: 'Coder', worktree: 'current', sessionId: alone.sessionId })).rejects.toThrow('still working');
   expect(row(conn, 'SELECT dispatch_id AS dispatch FROM sessions WHERE id = ?', alone.sessionId)).toEqual({ dispatch: again.dispatchId });
+});
+
+test('chat_manage reads, steers mid-turn and stops a worker by its session, from its start, and never wakes a worker\'s session as a chat', async () => {
+  const places = project();
+  const { conn, blobs, repo, knowledgeDir } = places;
+  const hang = runner('', true);
+  const workers = coordinator(places, hang.spawn, () => undefined);
+  const queue = new ChatQueue(conn, blobs, () => 5);
+  const chats = chatHandlers(new ChatReads(conn, (hash) => blobs.read(hash)), new ChatWrites(conn, queue, () => 5), queue);
+  const tools = pipelineTools({ conn, repoDir: repo, knowledgeDir, pipeline: {} as never, chats, workers, host: host().call });
+  const { runId } = await call(workers.handlers, 'run_create', { objective: 'Steer' }) as { runId: string };
+  const [first, second] = [await call(workers.handlers, 'task_create', { runId, title: 'One', spec: 'One' }), await call(workers.handlers, 'task_create', { runId, title: 'Two', spec: 'Two' })] as { taskId: string }[];
+  const manage = async (act: string, session: string, more: Record<string, unknown> = {}) =>
+    ((await call(tools, 'chat_manage', { do: act, chats: [session], ...more })) as { results: { result: unknown }[] }).results[0]?.result;
+  const session = (id: string) => row(conn, 'SELECT s.state, d.outcome FROM sessions AS s JOIN step_dispatches AS d ON d.id = s.dispatch_id WHERE s.id = ?', id);
+
+  // Mid-turn: steered through its runner, read as a chat is, then stopped through its runner.
+  const { sessionId: worker } = await call(workers.handlers, 'worker_start', { taskId: first?.taskId, agent: 'Coder', worktree: 'current' }) as { sessionId: string };
+  await hang.prompting;
+  expect(await manage('steer', worker, { text: 'Use tabs' })).toEqual({ steered: true });
+  expect(hang.steered).toEqual(['Use tabs']);
+  expect(await manage('read', worker)).toHaveProperty('items');
+  expect(await manage('stop', worker)).toEqual({ stopped: true });
+  expect(session(worker)).toEqual({ state: 'closed', outcome: 'stopped' });
+
+  // Once it has ended, neither act reaches it, and its session is never reopened or woken as a chat.
+  expect([await manage('steer', worker, { text: 'More' }), await manage('stop', worker)]).toEqual([{ steered: false }, { stopped: false }]);
+  expect(session(worker)).toEqual({ state: 'closed', outcome: 'stopped' });
+  expect(row(conn, "SELECT count(*) AS n FROM turns WHERE session_id = ? AND state = 'queued'", worker)).toEqual({ n: 0 });
+
+  // A worker still making its copy is stopped before its runner ever starts.
+  const { sessionId: starting } = await call(workers.handlers, 'worker_start', { taskId: second?.taskId, agent: 'Coder', worktree: 'new' }) as { sessionId: string };
+  expect(await manage('stop', starting)).toEqual({ stopped: true });
+  expect(session(starting)).toEqual({ state: 'closed', outcome: 'stopped' });
+  expect(hang.prompted).toHaveLength(1);
 });

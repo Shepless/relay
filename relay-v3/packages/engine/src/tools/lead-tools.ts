@@ -1,6 +1,6 @@
 // The Relay tools the engine serves to its chats' agents through the ToolServer (which still decides, default-deny,
 // who may call which): questions put to the owner as cards in the chat, the roadmap read and planned, decisions,
-// reports, designs, files shown, knowledge read and proposed, chat history and efficiency, and the host's agents as it
+// reports, designs, files shown, knowledge read and proposed, chat history, and the host's agents as it
 // last pushed them. Each answers through the store, procedure or snapshot that already owns its data; the owner's next
 // message to the chat settles its open questions, and runs the approval cards it approved.
 // `assembleLeadTools` composes these with the pipeline, ops, coordination, host and approval tools: every Lead tool.
@@ -134,7 +134,6 @@ export function withLeadRole(prompt: string, agentName: string, agents: Snapshot
 function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
   const { conn, knowledge } = places;
   const now = places.now ?? Date.now;
-  const project = projectHandlers(conn, now);
   const packs = knowledgeHandlers(conn, knowledge, now);
   const proposals = new KnowledgeProposals(conn, now);
   const reads = new ChatReads(conn, (hash) => places.blobs.read(hash));
@@ -163,6 +162,7 @@ function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
     showArtifact(caller, { type: 'proposal', id, pack: proposal.pack, file: proposal.file, summary: proposal.summary }, { state: 'pending', proposalId: id });
     return { id };
   };
+  const proposeFile: ToolHandler = (args, caller) => propose(caller, { pack: text(args, 'pack'), file: text(args, 'file'), summary: text(args, 'summary'), content: text(args, 'content') });
 
   return {
     /** Puts the questions to the owner as one card in the chat, and marks the chat as needing them. */
@@ -190,17 +190,17 @@ function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
       return searchChat(conn, input('chat.search', { sessionId: caller.sessionId, query, ...(limit === undefined ? {} : { limit }) }));
     },
     knowledge_get: (args) => { const { pack, file } = input('knowledge.read', args); return readPack(pack, file); },
-    propose_knowledge: (args, caller) =>
-      propose(caller, { pack: text(args, 'pack'), file: text(args, 'file'), summary: text(args, 'summary'), content: text(args, 'content') }),
-    /** Proposes the pack's notes with `note` added as their last line. */
+    propose_knowledge: proposeFile,
+    /** Proposes a whole pack file (`file`, `summary`, `content`), or the pack's notes with `note` added as their last line. */
     propose_note: async (args, caller) => {
+      if (args.note === undefined) return proposeFile(args, caller);
+      if (['file', 'summary', 'content'].some((key) => args[key] !== undefined)) throw new Error('propose_note takes a note, or a file with its summary and content: not both');
       const note = text(args, 'note').trim();
       // Only a pack that exists is named, so its folder is one `loadPacks` found.
       const { pack } = await readPack(text(args, 'pack'));
       const notes = (await notesOf(join(knowledge.dir, pack))).trimEnd();
       return propose(caller, { pack, file: NOTES_FILE, summary: note, content: `${notes}${notes === '' ? '' : '\n'}- ${note}\n` });
     },
-    efficiency_report: (args) => project['efficiency.stepRankings'](input('efficiency.stepRankings', args)),
     /** Every agent (name, role, whether it only looks), or agent `name` in full. */
     agent_read: (args) => {
       const agents = places.snapshots().agents;
@@ -388,7 +388,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
   return {
     handlers: {
       ...leadTools(places),
-      ...pipelineTools({ conn, repoDir, knowledgeDir: knowledge.dir, pipeline: procedures, chats: procedures, host, now }),
+      ...pipelineTools({ conn, repoDir, knowledgeDir: knowledge.dir, pipeline: procedures, chats: procedures, workers: coord, host, now }),
       ...opsTools({ conn, knowledge, worktrees, host, snapshots, now }),
       ...coord.handlers,
       ...hostTools({ conn, bridge, projectId, repoDir, snapshots, now }),

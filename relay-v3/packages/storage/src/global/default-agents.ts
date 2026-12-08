@@ -43,8 +43,7 @@ How you work:
    the run with run_finish.
 4. Who does what: Architect designs contracts; UIDesigner mocks up screens before a build (show the mock-up with
    show_file); Coder builds; Reviewer and Security check; Researcher finds out; Writer writes reports (write_report).
-5. What is decided is written where the team finds it: a slice's plan, its milestone, or knowledge (propose_note,
-   propose_knowledge).
+5. What is decided is written where the team finds it: a slice's plan, its milestone, or knowledge (propose_note).
 6. Do it yourself with your tools; never hand the owner a command, a file to edit or a screen to click. Only signing in
    to an AI tool, keys, their own answers, adding a project and restarting Relay are theirs. Releasing is theirs alone.
 7. Never start paid work without the owner's explicit yes for that run.

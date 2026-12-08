@@ -17,6 +17,16 @@ export type HostCall = (call: Extract<EngineToServer, { type: 'host.call' }>['ca
 type PipelineProcedures = Pick<RpcHandlerMap, 'pipeline.build' | 'pipeline.stop' | 'pipeline.retry' | 'pipeline.putBack' | 'pipeline.revert'>;
 type ChatProcedures = Pick<RpcHandlerMap, 'chat.list' | 'chat.transcript' | 'chat.inbox' | 'chat.open' | 'chat.send' | 'chat.end' | 'chat.update'>;
 
+/** The worker and consult sessions Lead's coordination started, steered mid-turn or stopped by session id: false when none runs so. */
+export interface LiveWorkers {
+  steerSession(sessionId: string, text: string): Promise<boolean>;
+  stopSession(sessionId: string): Promise<boolean>;
+}
+
+const NO_WORKERS: LiveWorkers = { steerSession: () => Promise.resolve(false), stopSession: () => Promise.resolve(false) };
+/** A worker's or consult's session (`sessions` by primary key): steered and stopped only through its runner, never as a chat. */
+const AGENT_SESSION = 'SELECT 1 AS found FROM sessions WHERE id = ? AND (parent_session_id IS NOT NULL OR dispatch_id IS NOT NULL)';
+
 interface PipelineToolPlaces {
   readonly conn: SqlConnection;
   /** The project's repository: where the check runs on the project as it is. */
@@ -24,6 +34,8 @@ interface PipelineToolPlaces {
   readonly knowledgeDir: string;
   readonly pipeline: PipelineProcedures;
   readonly chats: ChatProcedures;
+  /** Workers running now, which `chat_manage` steers and stops as it does chats; none where nothing coordinates workers. */
+  readonly workers?: LiveWorkers;
   readonly host: HostCall;
   readonly now?: () => number;
 }
@@ -107,7 +119,7 @@ const SETUP_ITEMS = { check: 'The project check', release: 'How the project is r
 type SetupId = keyof typeof SETUP_ITEMS;
 
 export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHandler> {
-  const { conn, repoDir, pipeline, chats, host } = places;
+  const { conn, repoDir, pipeline, chats, workers = NO_WORKERS, host } = places;
   const now = places.now ?? Date.now;
   const settings = settingsHandlers(conn, repoDir);
 
@@ -259,7 +271,7 @@ export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHa
     house_rules: houseRules,
     release_recipe_save: releaseRecipeSave,
     project_setup: projectSetup,
-    chat_manage: chatManage(chats, pipeline),
+    chat_manage: chatManage(conn, chats, pipeline, workers),
     needs_dismiss: async (args) => {
       const chat = text(args, 'chat');
       const question = optionalText(args, 'question');
@@ -273,8 +285,12 @@ export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHa
 
 type ChatAct = (sessionId: SessionId, args: Args) => Promise<unknown>;
 
-/** `chat_manage`: one act per `do`, each one chat procedure, on every chat named in `chats`. */
-function chatManage(chats: ChatProcedures, pipeline: PipelineProcedures): ToolHandler {
+/**
+ * `chat_manage`: one act per `do`, each one chat procedure, on every chat named in `chats`. A worker's or consult's
+ * session is steered mid-turn and stopped through its runner (never woken as a chat), and read as any chat is.
+ */
+function chatManage(conn: SqlConnection, chats: ChatProcedures, pipeline: PipelineProcedures, workers: LiveWorkers): ToolHandler {
+  const agentSession = (id: SessionId): boolean => conn.prepare(AGENT_SESSION).get(id) !== undefined;
   const sessionId = (value: string): SessionId => {
     if (!isId('session', value)) throw new Error(`${value} is not a chat id`);
     return value;
@@ -283,9 +299,12 @@ function chatManage(chats: ChatProcedures, pipeline: PipelineProcedures): ToolHa
   const resume = (mode: 'resume' | 'continue' | 'fresh'): ChatAct => (id) => chats['chat.open']({ kind: 'resume', sessionId: id, mode });
   const acts: Record<string, ChatAct> = {
     read: (id) => chats['chat.transcript']({ sessionId: id }),
-    stop: (id) => chats['chat.end']({ how: 'stop', sessionId: id }),
+    stop: async (id) => (agentSession(id) ? { stopped: await workers.stopSession(id) } : chats['chat.end']({ how: 'stop', sessionId: id })),
     close: (id) => chats['chat.end']({ how: 'close', sessionId: id }),
-    steer: (id, args) => chats['chat.send']({ kind: 'steer', sessionId: id, text: text(args, 'text') }),
+    steer: async (id, args) => {
+      const words = text(args, 'text');
+      return agentSession(id) ? { steered: await workers.steerSession(id, words) } : chats['chat.send']({ kind: 'steer', sessionId: id, text: words });
+    },
     tell: (id, args) => chats['chat.send']({ kind: 'message', sessionId: id, text: text(args, 'text') }),
     fresh: resume('fresh'),
     resume: resume('resume'),

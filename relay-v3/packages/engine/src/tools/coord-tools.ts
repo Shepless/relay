@@ -13,7 +13,8 @@ import type { Worktrees } from '../git/worktrees';
 import { ChatReads } from '../views/chat-reads';
 import type { Snapshots } from '../views/session';
 import { recordCheck, runCheck } from '../pipeline/project-check';
-import { idOf, optionalText, text, toolCheckCommand, type Args } from './pipeline-tools';
+import { idOf, optionalText, text, toolCheckCommand, type Args, type LiveWorkers } from './pipeline-tools';
+import { fail, runOf, startable, taskIn, type Gate, type Plan, type Task, type TaskState } from './coord-plan';
 import type { ToolCaller, ToolHandler } from './server';
 
 interface CoordToolPlaces {
@@ -31,20 +32,14 @@ interface CoordToolPlaces {
   readonly now?: () => number;
 }
 
-/** The coordination tools, and the drain that ends every worker, consult and check they started. */
-interface CoordTools { readonly handlers: Record<string, ToolHandler>; drain(): Promise<void> }
-type TaskState = 'ready' | 'running' | 'completed' | 'failed' | 'stopped';
-interface Task { readonly id: string; readonly title: string; readonly spec: string; readonly role: string; readonly dependsOn: readonly string[]; state: TaskState; dispatchId: string | null }
-interface Gate { readonly id: string; readonly taskId: string; readonly question: string; readonly options: readonly string[]; readonly raisedBy: string; resolution: string | null }
-interface Plan { readonly coordinated: true; readonly specPath: string | null; readonly tasks: Task[]; readonly gates: Gate[]; summary?: string }
+/** The coordination tools, the workers running now (steered or stopped by session), and the drain that ends every worker, consult and check they started. */
+interface CoordTools extends LiveWorkers { readonly handlers: Record<string, ToolHandler>; drain(): Promise<void> }
 /** One agent turn to run: whose session, for which dispatch (none for a consult), on what route, where, and what it is asked. */
 interface AgentTurn {
   readonly sessionId: string; readonly dispatchId: string | null; readonly agent: string; readonly route: StepSlotConfig;
   readonly readOnly: boolean; readonly cwd: string; readonly prompt: string; readonly resume: string | null;
 }
 const MAIL_PAGE = 50;
-/** A task or gate id names its run: `<runId>/t<n>`, `<runId>/g<n>`, so finding one is one primary-key read. */
-const CHILD_ID = /^([0-9a-f-]{36})\/([tg])\d+$/;
 
 const ADD_RUN = "INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, created_at, updated_at) VALUES (?, ?, ?, ?, 'running', ?, ?)";
 const RUN = 'SELECT lead_session_id AS lead, pipeline_json AS plan, ended_at AS endedAt FROM runs WHERE id = ? AND slice_id IS NULL';
@@ -75,7 +70,6 @@ const UNREAD = 'SELECT id, kind, body, sender_session_id AS sender, created_at A
 const ALL_MAIL = 'SELECT id, kind, body, sender_session_id AS sender, created_at AS at, read_at AS readAt FROM agent_mail WHERE recipient_session_id = ? ORDER BY id DESC LIMIT ?';
 const MARK_READ = 'UPDATE agent_mail SET read_at = ? WHERE id IN (SELECT value FROM json_each(?)) AND read_at IS NULL';
 
-const fail = (message: string): never => { throw new Error(message); };
 const oneLine = (value: string): string => value.replace(/\s+/g, ' ').trim();
 /** A turn that never ran, and why. */
 const failure = (error: unknown): { ok: false; reason: string } => ({ ok: false, reason: error instanceof Error ? error.message : String(error) });
@@ -88,19 +82,8 @@ function lastWords(reads: ChatReads, sessionId: string): string {
   return last && 'text' in last ? last.text.trim() : '';
 }
 
-/** The run a task or gate id names. */
-const runOf = (childId: string): string => CHILD_ID.exec(childId)?.[1] ?? fail(`${childId} is not a task or gate id`);
 /** The branch of run `runId`'s shared copy. */
 const sharedBranch = (runId: string): string => `relay/run-${runId.slice(0, 8)}`;
-const taskIn = (plan: Plan, taskId: string): Task => plan.tasks.find((each) => each.id === taskId) ?? fail(`No task ${taskId}`);
-
-/** Throws unless `task` may be given to a worker now: not done, no worker on it (`busy`), its dependencies done, no gate open. */
-function startable(plan: Plan, task: Task, busy: boolean): void {
-  if (task.state === 'completed' || busy) throw new Error(`Task ${task.id} is ${task.state}`);
-  const unmet = task.dependsOn.filter((dependency) => taskIn(plan, dependency).state !== 'completed');
-  if (unmet.length > 0) throw new Error(`Task ${task.id} waits for ${unmet.join(', ')}`);
-  if (plan.gates.some((gate) => gate.taskId === task.id && gate.resolution === null)) throw new Error(`Task ${task.id} waits on an open decision gate`);
-}
 
 export function coordTools(places: CoordToolPlaces): CoordTools {
   const { conn } = places;
@@ -108,6 +91,8 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
   const reads = new ChatReads(conn, (hash) => places.blobs.read(hash));
   /** Each runner or check running now, by its dispatch, session or `check:` run, and the work it is. */
   const running = new Map<string, { readonly abort: AbortController; readonly done: Promise<void> }>();
+  /** Each worker or consult session whose work runs now: the `running` key it is stopped by, and its runner while one is up. */
+  const live = new Map<string, { readonly key: string; acp: AcpSession | null }>();
   /** Each run's shared copy git is making now, so workers started together wait for the one copy. */
   const making = new Map<string, Promise<string>>();
   let draining = false;
@@ -141,14 +126,20 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
 
   /** Refuses new work once the engine drains, before anything of it is written. */
   const open = (): void => void (draining && fail('The engine is draining: nothing new is started'));
-  /** Runs `work` in the background, aborted by `drain()`, its failure logged rather than left to end the engine. */
-  const track = (key: string, work: (signal: AbortSignal) => Promise<void>): void => {
+  /** Runs `work` in the background (as agent session `sessionId`'s, from now until it ends), aborted by `drain()`, its failure logged rather than left to end the engine. */
+  const track = (key: string, work: (signal: AbortSignal) => Promise<void>, sessionId?: string): void => {
     const abort = new AbortController();
+    if (sessionId !== undefined) live.set(sessionId, { key, acp: null });
     const done = work(abort.signal)
       .catch((error: unknown) => console.error(`relay-engine: coordinated work ${key}:`, error))
-      .finally(() => running.get(key)?.abort === abort && running.delete(key));
+      .finally(() => {
+        if (running.get(key)?.abort === abort) running.delete(key);
+        if (sessionId !== undefined && live.get(sessionId)?.key === key) live.delete(sessionId);
+      });
     running.set(key, { abort, done });
   };
+  /** Aborts the work `key` names and waits for it to end; false when none runs. */
+  const stop = async (key: string): Promise<boolean> => { const work = running.get(key); work?.abort.abort(); await work?.done; return work !== undefined; };
 
   /** One turn of agent `agent` on the caller's route, in `cwd`: what its runner ended with, or why it never started. */
   const runAgent = async (spec: AgentTurn, signal: AbortSignal): Promise<{ ok: boolean; reason: string | null }> => {
@@ -159,13 +150,16 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
       dialect: dialectFor(runner.providerKey), agentName: spec.agent, command: [runner.launch.command, ...runner.launch.args], resume: spec.resume,
       caller: { role: 'worker', readOnly: spec.readOnly, sessionId: spec.sessionId, dispatchId: spec.dispatchId as ToolCaller['dispatchId'] },
     }, signal);
-    const stop = (): void => acp.kill();
-    signal.addEventListener('abort', stop, { once: true });
+    const kill = (): void => void acp.kill();
+    signal.addEventListener('abort', kill, { once: true });
+    const worker = live.get(spec.sessionId);
+    if (worker) worker.acp = acp;
     try {
       const end = await acp.prompt(spec.prompt, 'task');
       return { ok: end.state === 'done' && !signal.aborted, reason: end.state === 'done' ? null : end.stopReason };
     } finally {
-      signal.removeEventListener('abort', stop);
+      signal.removeEventListener('abort', kill);
+      if (worker) worker.acp = null;
       acp.kill();
       await acp.exited;
     }
@@ -240,17 +234,14 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
       const ended = await cwdFor(where, runId, dispatchId).then((cwd) => runAgent({ sessionId, dispatchId, agent, route, readOnly, cwd, prompt, resume }, signal)).catch(failure);
       const outcome = signal.aborted ? 'stopped' : ended.ok ? 'completed' : 'failed';
       finishWorker(runId, task, dispatchId, sessionId, caller.sessionId, outcome, signal.aborted ? 'Stopped' : ended.reason);
-    });
+    }, sessionId);
     return { dispatchId, sessionId, next: 'End your turn now: the worker\'s report arrives as a message.' };
   };
 
   const workerStop: ToolHandler = async (args, caller) => {
     const dispatchId = idOf(args, 'dispatchId', 'dispatch');
     if (conn.prepare(WORKER).get(dispatchId, caller.sessionId) === undefined) throw new Error(`No worker ${dispatchId} of yours`);
-    const live = running.get(dispatchId);
-    live?.abort.abort();
-    await live?.done;
-    return { stopped: dispatchId, wasRunning: live !== undefined };
+    return { stopped: dispatchId, wasRunning: await stop(dispatchId) };
   };
 
   /** Asks `agent` one question in a look-only session; its answer is mailed back to the caller. */
@@ -268,7 +259,7 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
       conn.transaction(() => (conn.prepare(END_SESSION).run(now(), sessionId), conn.changed('sessions', sessionId)));
       const answer = ended.ok ? lastWords(reads, sessionId) : '';
       mail(null, sessionId, caller.sessionId, 'consult', answer !== '' ? `${agent} answers "${question}":\n\n${answer}` : `${agent} could not answer "${question}": ${ended.reason ?? 'it said nothing'}`);
-    });
+    }, sessionId);
     return { consulting: agent, sessionId, next: 'End your turn now: the answer arrives as a message.' };
   };
 
@@ -390,6 +381,8 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
 
   return {
     handlers,
+    steerSession: async (sessionId, words) => (await live.get(sessionId)?.acp?.steer(words)) ?? false,
+    stopSession: async (sessionId) => { const worker = live.get(sessionId); return worker !== undefined && stop(worker.key); },
     async drain(): Promise<void> {
       draining = true;
       const work = [...running.values()];

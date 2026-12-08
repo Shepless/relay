@@ -1,19 +1,20 @@
 // Lead's tools over the project's knowledge topics, git and Relay's own health: how each topic stands (and the refresh
 // it would take), topics added, written, merged and split as v3 `pack.md` folders `loadPacks` reads, what git holds
-// and tidying it (only copies Relay made, only stashes by name, a first commit only where there is none), suggestions
-// for spending less from the efficiency rollups, and what Relay noticed going wrong.
+// and tidying it (only copies Relay made, only stashes by name, a first commit only where there is none), what the
+// steps cost and suggestions for spending less from the efficiency rollups, and what Relay noticed going wrong.
+import { RPC_CATALOG, type RpcInput } from '@relay-v3/contract';
 import { EfficiencyStore, type SqlConnection } from '@relay-v3/storage';
 import { existsSync, readFileSync } from 'node:fs';
 import { appendFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { adviseEfficiency } from '../efficiency/advisor';
-import { readEfficiency } from '../efficiency/rollups';
+import { stepTimes } from '../efficiency/rollups';
 import { currentBranch, gitTest, runGit } from '../git/git';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import { loadPacks, type KnowledgePack } from '../knowledge/packs';
 import { KnowledgeProposals } from '../knowledge/proposals';
 import { checkPacks, planRefresh } from '../knowledge/upkeep';
-import type { KnowledgePlaces } from '../views/project-handlers';
+import { projectHandlers, type KnowledgePlaces } from '../views/project-handlers';
 import type { Snapshots } from '../views/session';
 import { optionalId, optionalText, text, type Args, type HostCall } from './pipeline-tools';
 import type { ToolHandler } from './server';
@@ -35,6 +36,8 @@ const PLAIN_NAME = /^(?!\.{1,2}$)[A-Za-z0-9._-]+$/;
 const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
 /** The fields of v2's topics that v3's `pack.md` has no place for: said back as not kept, never silently dropped. */
 const V2_ONLY = ['reviewEvery', 'minEffort', 'reviewers'];
+/** The `topic_save` fields that change a topic's head, beside the file it may write. */
+const HEAD_FIELDS = ['title', 'description', 'covers', 'everyone', ...V2_ONLY];
 const DAY_MS = 86_400_000;
 /** A running dispatch with no sign of life for this long is one Relay names as stuck. */
 const QUIET_MS = 10 * 60_000;
@@ -99,11 +102,18 @@ function savedHead(args: Args, title: string | undefined, existing: KnowledgePac
   return { ...headOf(existing), title: title ?? existing.title, paths: covers ?? existing.paths, everyone: everyone ?? existing.everyone };
 }
 
+/** Throws unless `file` is a plain Markdown file name a topic may hold. */
+function markdownFile(file: string): void {
+  plain(file, 'file');
+  if (!file.endsWith('.md')) throw new Error(`file "${file}" must be a Markdown (.md) file`);
+}
+
 const union = (a: readonly string[], b: readonly string[]): string[] => [...new Set([...a, ...b])];
 
 export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
   const { conn, knowledge } = places;
   const now = places.now ?? Date.now;
+  const rankings = projectHandlers(conn, now)['efficiency.stepRankings'];
   const dir = (topic: string): string => join(knowledge.dir, plain(topic, 'topic'));
   /** Topic `name`, read whole; throws when there is none or its head is wrong. */
   const topic = (name: string): KnowledgePack => {
@@ -140,7 +150,8 @@ export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
     return { refresh: planRefresh({ op: 'refresh', ...(refresh === 'all' ? {} : { pack: refresh }) }, packs, workflows) };
   };
 
-  const topicSave: ToolHandler = async (args) => {
+  /** Adds or changes a topic's head; returns its name and whether it is new. */
+  const saveHead = async (args: Args): Promise<{ topic: string; created: boolean }> => {
     const title = optionalText(args, 'title');
     const name = optionalText(args, 'topic') ?? (title === undefined ? undefined : nameOf(title));
     if (name === undefined) throw new Error('give the topic, or a title to name a new one by');
@@ -150,18 +161,16 @@ export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
     const body = description !== undefined ? `\n${description.trim()}\n` : existing ? packBody(name) : '';
     await writeHead(name, savedHead(args, title, existing), body);
     topic(name);
-    return { topic: name, created: existing === null, notKept: V2_ONLY.filter((key) => args[key] !== undefined) };
+    return { topic: name, created: existing === null };
   };
 
-  /** Writes one file of a topic; a `pack.md` whose head would no longer read is put back as it was, and refused. */
-  const topicWrite: ToolHandler = async (args) => {
-    const name = text(args, 'topic');
+  /** Writes one Markdown file of topic `name`; a `pack.md` whose head would no longer read is put back as it was, and refused. */
+  const writeTopicFile = async (name: string, file: string, source: string): Promise<{ topic: string; file: string }> => {
+    markdownFile(file);
     topic(name);
-    const file = plain(text(args, 'file'), 'file');
-    if (!file.endsWith('.md')) throw new Error(`file "${file}" must be a Markdown (.md) file`);
     const path = join(dir(name), file);
     const before = existsSync(path) ? await readFile(path, 'utf8') : null;
-    await writeFile(path, text(args, 'text'));
+    await writeFile(path, source);
     if (file !== PACK_FILE) return { topic: name, file };
     try {
       topic(name);
@@ -170,6 +179,18 @@ export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
       throw error;
     }
     return { topic: name, file };
+  };
+
+  /** A topic's head added or changed, and (`file` with `text`) one file of it written; a file alone leaves the head as it is. */
+  const topicSave: ToolHandler = async (args) => {
+    const file = optionalText(args, 'file');
+    if ((file === undefined) !== (args.text === undefined)) throw new Error('file and text are given together: the file and what it says');
+    const changesHead = file === undefined || HEAD_FIELDS.some((key) => args[key] !== undefined);
+    if (file !== undefined) markdownFile(file);
+    if (file === PACK_FILE && changesHead) throw new Error(`${PACK_FILE} is written whole with text, or its head changed by its fields: not both`);
+    const saved = changesHead ? { ...await saveHead(args), notKept: V2_ONLY.filter((key) => args[key] !== undefined) } : null;
+    if (file === undefined) return saved;
+    return { ...saved, ...await writeTopicFile(saved?.topic ?? text(args, 'topic'), file, text(args, 'text')) };
   };
 
   /** Moves `files` of topic `from` into topic `into`, each added to a file of the same name there when one exists. */
@@ -253,13 +274,13 @@ export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
     },
   };
 
-  const efficiencySuggestions: ToolHandler = (args) => {
-    const until = typeof args.until === 'number' ? args.until : now();
-    const since = typeof args.since === 'number' ? args.since : until - 30 * DAY_MS;
-    const slug = optionalText(args, 'workflowSlug');
-    const { rankings, steps } = readEfficiency(conn, { since, until });
-    const mine = <T extends { workflowSlug: string }>(rows: readonly T[]): T[] => (slug === undefined ? [...rows] : rows.filter((row) => row.workflowSlug === slug));
-    return { since, until, suggestions: adviseEfficiency(mine(rankings), mine(steps)) };
+  /** The step rankings `filter` asks for (the last 30 days by default), with what to spend less on when `withSuggestions`. */
+  const efficiency = async (filter: RpcInput<'efficiency.stepRankings'>, withSuggestions: boolean) => {
+    const until = filter.until ?? now() + 1;
+    const since = filter.since ?? Math.max(0, until - 30 * DAY_MS);
+    const { rows } = await rankings({ ...filter, since, until });
+    if (!withSuggestions) return { since, until, rows };
+    return { since, until, rows, suggestions: adviseEfficiency(rows, stepTimes(conn, { ...filter, since, until })) };
   };
 
   const relayHealth: ToolHandler = async (args) => {
@@ -284,7 +305,7 @@ export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
   return {
     knowledge_status: knowledgeStatus,
     topic_save: topicSave,
-    topic_write: topicWrite,
+    topic_write: (args) => writeTopicFile(text(args, 'topic'), text(args, 'file'), text(args, 'text')),
     topic_merge: topicMerge,
     topic_split: topicSplit,
     git_status: gitStatus,
@@ -293,7 +314,14 @@ export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
       if (!act) throw new Error(`do must be one of ${Object.keys(tidy).join(', ')}`);
       return act(args);
     },
-    efficiency_suggestions: efficiencySuggestions,
+    efficiency_report: (args) => {
+      const { includeSuggestions, ...filter } = args;
+      return efficiency(RPC_CATALOG['efficiency.stepRankings'].input.parse(filter) as RpcInput<'efficiency.stepRankings'>, includeSuggestions !== false);
+    },
+    efficiency_suggestions: async (args) => {
+      const { since, until, suggestions } = await efficiency(args as RpcInput<'efficiency.stepRankings'>, true);
+      return { since, until, suggestions };
+    },
     relay_health: relayHealth,
   };
 }

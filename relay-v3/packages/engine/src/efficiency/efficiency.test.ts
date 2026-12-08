@@ -2,6 +2,7 @@ import { withinBudget } from '@relay-v3/storage/testing';
 import { expect, test } from 'vitest';
 import { plainConnection, testProject } from '../pipeline/fixture';
 import { adviseEfficiency, readEfficiency } from '../index';
+import { stepTimes } from './rollups';
 
 const WINDOW = { since: 0, until: 1_000 };
 
@@ -53,7 +54,8 @@ const read = (conn: ReturnType<typeof testProject>) =>
   withinBudget(conn.db, { maxQueries: 2 }, (db) => readEfficiency(plainConnection(db), WINDOW));
 
 test('rollups split time and cost by workflow step and rank models with a cache hit rate over full telemetry only, in two indexed queries', async () => {
-  const { rankings, steps } = await read(history());
+  const conn = history();
+  const { rankings, steps } = await read(conn);
 
   expect(steps).toEqual([
     { workflowSlug: 'feature', stepName: 'build', dispatches: 8, activeMs: 360_000, waitMs: 20_000, heldMs: 4_000, costUsd: 16 },
@@ -64,6 +66,9 @@ test('rollups split time and cost by workflow step and rank models with a cache 
   expect(route('build', 'mini')).toMatchObject({ dispatches: 4, firstPassCount: 1, firstPassRate: 0.25, repairRate: 0.75, avgCostUsd: 1 });
   expect(route('review', 'opus')?.cacheHitRate).toBeNull();
   expect(route('review', 'sonnet')?.cacheHitRate).toBe(0.1);
+  // The step times narrow by the rankings' own filters, in one query.
+  expect(await withinBudget(conn.db, { maxQueries: 1 }, (db) => stepTimes(plainConnection(db), { ...WINDOW, stepName: 'review', sliceKind: 'feature' }))).toEqual([steps[1]]);
+  expect(await withinBudget(conn.db, { maxQueries: 1 }, (db) => stepTimes(plainConnection(db), { ...WINDOW, workflowKind: 'release' }))).toEqual([]);
 });
 
 test('the advisor flags cache bleed, an over-provisioned model, a false-economy model and the top bottlenecks, from the rollups alone', async () => {

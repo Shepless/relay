@@ -123,7 +123,10 @@ export const TOOL_SCHEMAS = {
   chat_history: tool('Read back this chat: its latest messages, or those matching words.', {}, {
     query: str('Words to search for; none reads the latest.'), limit: int('At most this many, 1 or more.'),
   }),
-  propose_note: tool('Add a note to a knowledge pack\'s notes.', { pack: str(), note: str() }),
+  propose_note: tool('Propose a note for a knowledge pack\'s notes ("note"), or a whole pack file ("file", "summary" and "content").', { pack: str() }, {
+    note: str('The note, added as the last line of the pack\'s notes.'), file: str('The pack file proposed, e.g. "pack.md".'),
+    summary: str('What the proposed file is, in one line.'), content: str('The proposed file\'s whole text.'),
+  }),
   propose_knowledge: tool('Propose a knowledge pack file.', { pack: str(), file: str(), summary: str(), content: str() }),
   knowledge_get: tool('Read a knowledge pack, or one file of it.', { pack: str() }, { file: str() }),
   // Coordination: runs, tasks, workers, mail, gates and checks
@@ -225,18 +228,19 @@ export const TOOL_SCHEMAS = {
     stash: str(), copy: str(), message: str(),
   }),
   relay_health: tool('What Relay noticed going wrong with itself.', {}, { dismiss: bool() }),
-  efficiency_report: tool('What the steps cost, ranked by model.', {}, {
+  efficiency_report: tool('What the steps cost, ranked by model, and suggestions for spending less; the last 30 days by default.', {}, {
     workflowSlug: str(), workflowKind: choice(WORKFLOW_KINDS), stepName: str(), sliceKind: choice(SLICE_KINDS),
-    since: int('Epoch milliseconds.'), until: int('Epoch milliseconds.'),
+    since: int('Epoch milliseconds.'), until: int('Epoch milliseconds.'), includeSuggestions: bool('Add suggestions for spending less (default true).'),
   }),
   efficiency_suggestions: tool('Suggestions for spending less on the slices; the last 30 days by default.', {}, {
     since: int('Epoch milliseconds.'), until: int('Epoch milliseconds.'), workflowSlug: str('Only this workflow.'),
   }),
   // Knowledge topics
   knowledge_status: tool('The knowledge topics and how each stands.', {}, { refresh: str(), deep: bool(), check: bool() }),
-  topic_save: tool('Add a knowledge topic, or change one.', {}, {
+  topic_save: tool('Add a knowledge topic, or change one; with "file" and "text", write one Markdown file of an existing topic.', {}, {
     topic: str(), title: str(), description: str(), covers: texts, everyone: bool(), reviewEvery: str(),
     minEffort: choice(['none', 'low', 'medium', 'high']), reviewers: texts,
+    file: str('A Markdown (.md) file of the topic to write; pack.md must keep a head that reads.'), text: str('The file\'s whole text.'),
   }),
   topic_write: tool('Write one file of a knowledge topic.', { topic: str(), file: str(), text: str() }),
   topic_merge: tool('Merge one knowledge topic into another.', { from: str(), into: str() }),
@@ -253,7 +257,7 @@ export const TOOL_SCHEMAS = {
   chat_manage: tool('List, read or act on chats.', {
     do: choice(['list', 'read', 'stop', 'steer', 'tell', 'fresh', 'move', 'option', 'title', 'done', 'reopen', 'close', 'resume',
       'continue', 'keep', 'undo', 'delete', 'stop_run']),
-  }, { chats: texts, text: str(), runner: str(), model: str(), option: str(), value: str(), path: str(), run: runId }),
+  }, { chats: list(str(), 'Chat ids, or the session ids of running workers (read, steer, stop).'), text: str(), runner: str(), model: str(), option: str(), value: str(), path: str(), run: runId }),
   needs_dismiss: tool('Dismiss what a chat needs from the owner.', { chat: str() }, { question: str() }),
 } satisfies Readonly<Record<string, ToolSchema>>;
 
