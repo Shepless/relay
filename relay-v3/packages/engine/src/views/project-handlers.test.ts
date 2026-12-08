@@ -76,7 +76,7 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
     sliceId: SLICE, state: 'active', hold: { code: 'check_did_not_run', reason: 'The tests did not run', since: 7 },
     holdDetail: { code: 'check_did_not_run', stepName: 'tests', lastError: 'npm missing' }, nextRetryAt: 40,
     workflowSlug: 'feature', currentStep: null,
-    steps: [{ name: 'build', type: 'agent', status: 'succeeded' }, { name: 'review', type: 'review', status: 'running' }],
+    steps: [{ name: 'build', type: 'agent', status: 'succeeded', durationMs: 10 }, { name: 'review', type: 'review', status: 'running', durationMs: null }],
     checks: [
       { checkId: 'c1', n: 1, status: 'met', reason: null, evidence: ['npm test'], ruledBy: 'build', ruledAt: 15 },
       { checkId: 'c2', n: 2, status: 'unknown', reason: null, evidence: [], ruledBy: 'tests', ruledAt: 0 },
@@ -112,6 +112,47 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
 
   await rpc(engine, 'roadmap.remove', { target: 'slice', sliceId: SPARE });
   await expect(rpc(engine, 'roadmap.item', { target: 'slice', sliceId: SPARE })).rejects.toThrow(`No slice ${SPARE}`);
+});
+
+test('a slice tells its events from what they recorded, its reviews\' summaries and findings, its persisted check rulings, and none of a put-back run\'s steps', async () => {
+  const engine = engineOf();
+  engine.conn.db.exec(`${SEED}
+    INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('${HELD_RUN}', '${SLICE}', 'Chats', '{}', 'running', 30, 30);
+    UPDATE runs SET state = 'failed', ended_at = 29 WHERE id = '${RUN}';
+    UPDATE step_dispatches SET summary = 'Reads work; writes are missing.', findings_json = '["[high] src/chats.ts:4 No write path"]' WHERE id = 'd2';
+    UPDATE acceptance_checks SET met = 1, ruled_by = 'build', ruled_at = 21 WHERE id = 1;
+    UPDATE acceptance_checks SET met = 0, ruled_reason = 'Nothing is written', ruled_by = 'review', ruled_at = 31 WHERE id = 2;
+    INSERT INTO pipeline_events (slice_id, kind, to_state, data_json, at) VALUES
+      ('${SLICE}', 'start', 'active', '{"workflow":"feature"}', 7), ('${SLICE}', 'dispatch', 'active', '{"step":"review","attempt":2}', 8),
+      ('${SLICE}', 'retry_scheduled', 'active', '{"until":0}', 9), ('${SLICE}', 'retry', 'active', '{"restartAt":"build","from":"review","reason":"Uncommitted work"}', 10),
+      ('${SLICE}', 'move', 'active', '{"text":"Imported from v2"}', 11), ('${SLICE}', 'move', 'active', 'not json', 12),
+      ('${SLICE}', 'move', 'active', '{"hold":{"code":"no_slot","reason":"No slot is free"}}', 13),
+      ('${SLICE}', 'move', 'active', '{"holdReason":"Waiting on M1","reason":"Waiting on M1"}', 14), ('${SLICE}', 'retry_scheduled', 'active', '{"until":1e300}', 15);`);
+
+  const detail = await rpc(engine, 'pipeline.slice', { sliceId: SLICE, limit: 11 });
+
+  // A hold tells why once; a time out of range tells the state, never throws.
+  expect(detail.events.map((event) => event.detail)).toEqual(['active', 'Waiting on M1', 'No slot is free', 'active', 'Imported from v2', 'restarts at build · Uncommitted work',
+    'until 1970-01-01T00:00:00.000Z', 'review (attempt 2)', 'workflow feature', 'active', 'queued']);
+  expect(detail.evidence[0]).toMatchObject({ kind: 'review', text: 'review: approved\nReads work; writes are missing.', findings: ['[high] src/chats.ts:4 No write path'] });
+  expect(detail.checks).toEqual([
+    { checkId: 'c1', n: 1, status: 'met', reason: null, evidence: ['npm test'], ruledBy: 'build', ruledAt: 21 },
+    { checkId: 'c2', n: 2, status: 'not-met', reason: 'Nothing is written', evidence: [], ruledBy: 'review', ruledAt: 31 },
+  ]);
+  // The new run stands as the checks do now; the stopped one counts the check ruled met while it ran.
+  expect(detail.revisions.map(({ n, met, total, outcome, outcomeText }) => ({ n, met, total, outcome, outcomeText }))).toEqual([
+    { n: 2, met: 1, total: 2, outcome: null, outcomeText: null },
+    { n: 1, met: 1, total: 2, outcome: 'approved', outcomeText: 'Reads work; writes are missing.' },
+  ]);
+
+  // A clock stepped back never gives a negative duration.
+  engine.conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at, ended_at)
+      VALUES ('d3', '${HELD_RUN}', 'build', 'agent', 1, 'stopped', 30, 30, 28);`);
+  expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE })).steps).toEqual([{ name: 'build', type: 'agent', status: 'stopped', durationMs: 0 }]);
+  for (const state of ['planned', 'queued']) {
+    engine.conn.db.exec(`UPDATE slices SET state = '${state}' WHERE id = '${SLICE}'`);
+    expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE })).steps).toEqual([]);
+  }
 });
 
 test('migration 005 adds the settings columns and the release and run indexes, with no orphans and no table scans', () => {
@@ -322,11 +363,25 @@ test('baseline, slice and releases views push their changes live, and migrated v
     expect.objectContaining({ releaseId: 'rel-1', state: 'running' }), expect.objectContaining({ releaseId: 'r2' }),
   ]);
 
+  // A reviewer's ruling and a ticked task each reach the slice view on their own.
+  conn.transaction(() => {
+    conn.prepare("UPDATE acceptance_checks SET met = 1, ruled_by = 'review', ruled_at = 41 WHERE id = 2").run();
+    conn.changed('acceptance_checks', 2);
+  });
+  await settle();
+  conn.transaction(() => {
+    const { id } = conn.prepare('UPDATE slice_checklist SET done = 1 WHERE slice_id = ? AND position = 1 RETURNING id').get(SLICE) as { id: number };
+    conn.changed('slice_checklist', id);
+  });
+  await settle();
+  const live = patches(sent, 'slice') as RpcOutput<'pipeline.slice'>[];
+  expect(live.slice(2).map((slice) => [slice.checks[1]?.status, slice.tasksDone])).toEqual([['met', []], ['met', [1]]]);
+
   // Removing a watched slice leaves its view as last read, and never reloads another slice: nothing more is pushed.
   await rpc(engine, 'roadmap.remove', { target: 'slice', sliceId: SPARE });
   await settle();
   expect(patches(sent, 'spare')).toHaveLength(1);
-  expect(patches(sent, 'slice')).toHaveLength(2);
+  expect(patches(sent, 'slice')).toHaveLength(4);
 });
 
 test('knowledge procedures list and read the project\'s packs and its pending proposals', async () => {

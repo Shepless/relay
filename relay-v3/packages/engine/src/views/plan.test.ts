@@ -73,13 +73,14 @@ test('the plan view rebuilds the 300-slice project in 1 query under 15 ms, and a
   expect(before.milestones[2]).toMatchObject({ milestoneId: 'm03', code: 'M3', title: 'Milestone 3', purpose: 'Goal 3', status: 'scoped' });
 
   queue(plainConnection(conn.db), 'm03-s07');
+  conn.db.exec("UPDATE slices SET queued_seq = 3 WHERE id = 'm03-s07'"); // its place in the queue, as the coordinator keeps it
   const changes = new Map([['slices', new Set(['m03-s07'])]]);
   const after = await counted(1, { json_each: 'walks only the changed slice ids' }, () => source.update(before, changes));
 
   const [changed, ...others] = [after.milestones[2], ...after.milestones.filter((_, i) => i !== 2)];
   expect(changed?.slices[6]).toEqual({
     sliceId: 'm03-s07', title: 'Slice 7', state: 'queued', hold: null, nextRetryAt: null, currentStep: null, workflowSlug: 'feature', deps: ['m03-s06'],
-    outcome: 'Slice 7 works.', checks: { met: 1, total: 1 }, tasks: { done: 1, total: 2 }, updatedAt: 2,
+    outcome: 'Slice 7 works.', checks: { met: 1, total: 1 }, tasks: { done: 1, total: 2 }, updatedAt: 2, queuedSeq: 3,
   });
   expect(changed?.status).toBe('active');
   expect(others.every((milestone) => before.milestones.includes(milestone))).toBe(true);

@@ -29,6 +29,8 @@ export const ROADMAP_PROCEDURES = {
               checks: optional(object({ met: count, total: count })),
               tasks: optional(object({ done: count, total: count })),
               updatedAt: optional(timestamp),
+              /** Its place in the build queue while it is queued. */
+              queuedSeq: optional(nullable(count)),
             }),
           ),
         }),

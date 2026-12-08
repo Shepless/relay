@@ -41,6 +41,7 @@ interface SliceRow extends HoldColumns {
   readonly depsJson: string;
   readonly plan: string;
   readonly updatedAt: number;
+  readonly queuedSeq: number | null;
   readonly checksMet: number;
   readonly checksTotal: number;
   readonly tasksDone: number;
@@ -63,7 +64,7 @@ type PlanRow = { readonly [K in Exclude<keyof SliceRow, 'milestoneId'>]: SliceRo
 const SLICE_COLUMNS = `s.id AS sliceId, s.title, s.state, ${HOLD_COLUMNS}, s.current_step AS currentStep,
     coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug,
     (SELECT json_group_array(depends_on_id ORDER BY depends_on_id) FROM slice_dependencies WHERE slice_id = s.id) AS depsJson,
-    s.spec_markdown AS plan, s.updated_at AS updatedAt,
+    s.spec_markdown AS plan, s.updated_at AS updatedAt, s.queued_seq AS queuedSeq,
     (SELECT count(*) FROM acceptance_checks WHERE slice_id = s.id AND met = 1) AS checksMet,
     (SELECT count(*) FROM acceptance_checks WHERE slice_id = s.id) AS checksTotal,
     (SELECT count(*) FROM slice_checklist WHERE slice_id = s.id AND done = 1) AS tasksDone,
@@ -93,6 +94,7 @@ function sliceView(row: SliceRow): SliceView {
     checks: row.checksTotal > 0 ? { met: row.checksMet, total: row.checksTotal } : { met: 0, total: plan.checks.size },
     tasks: row.tasksTotal > 0 ? { done: row.tasksDone, total: row.tasksTotal } : { done: 0, total: plan.tasks.length },
     updatedAt: row.updatedAt,
+    queuedSeq: row.queuedSeq,
   };
 }
 
@@ -105,7 +107,7 @@ const sameCounts = (a: Counts, b: Counts): boolean =>
   a === b || (a !== undefined && b !== undefined && Object.keys(a).every((key) => a[key] === b[key]));
 
 const sameSummary = (a: SliceView, b: SliceView): boolean =>
-  a.outcome === b.outcome && a.updatedAt === b.updatedAt && sameCounts(a.checks, b.checks) && sameCounts(a.tasks, b.tasks);
+  a.outcome === b.outcome && a.updatedAt === b.updatedAt && a.queuedSeq === b.queuedSeq && sameCounts(a.checks, b.checks) && sameCounts(a.tasks, b.tasks);
 
 const sameHold = (a: SliceView['hold'], b: SliceView['hold']): boolean =>
   a === b || (a !== null && b !== null && a.code === b.code && a.reason === b.reason && a.since === b.since);

@@ -51,6 +51,8 @@ const evidence = object({
   by: name,
   at: timestamp,
   current: boolean(),
+  /** A review's findings, one line each. */
+  findings: optional(array(string())),
 });
 
 /** One revision of a slice's work put up for its checks, with the owner's review of it. */
@@ -109,7 +111,8 @@ export const PIPELINE_PROCEDURES = {
       /** The workflow this slice runs. */
       workflowSlug: name,
       currentStep: nullable(name),
-      steps: array(object({ name, type: name, status: name })),
+      /** Each step of the latest run as its latest attempt stands; `durationMs` once that attempt ended. */
+      steps: array(object({ name, type: name, status: name, durationMs: optional(nullable(count)) })),
       checks: array(check),
       evidence: array(evidence),
       revisions: array(revision),
