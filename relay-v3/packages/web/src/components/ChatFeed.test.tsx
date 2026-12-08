@@ -103,12 +103,15 @@ const press = (key: string) => act(() => void document.activeElement?.dispatchEv
 // jsdom lays nothing out: the list gets a 600 px viewport and each row measures 100 px, as a browser would draw them.
 vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
 vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(100);
-// a scroller is as tall as the rows it holds; jsdom has no smooth scroll, so a call is only recorded
+// a scroller is as tall as the rows it holds; an instant scroll lands at once, as a browser's does, while jsdom has no
+// smooth scroll, so that call is only recorded
 vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
   return Number.parseFloat((this.firstElementChild as HTMLElement | null)?.style.height ?? '') || 0;
 });
-const scrollTo = vi.fn();
-HTMLElement.prototype.scrollTo = scrollTo;
+const scrollTo = vi.fn(function (this: HTMLElement, to: ScrollToOptions) {
+  if (to.behavior !== 'smooth' && to.top !== undefined) this.scrollTop = to.top;
+});
+HTMLElement.prototype.scrollTo = scrollTo as unknown as HTMLElement['scrollTo'];
 
 const scroller = () => document.querySelector<HTMLElement>('[role="list"]') as HTMLElement;
 const atBottom = () => scroller().scrollTop === scroller().scrollHeight;
@@ -152,7 +155,7 @@ test("a chat's catch-up is held until its last page, and opening it again on the
     return root;
   };
   const first = mount();
-  expect(subscribed.at(-1)).not.toHaveProperty('after'); // nothing kept: the whole chat is read
+  expect(subscribed.at(-1)).toEqual({ name: 'chat', projectId: 'p-a', sessionId: 'c1', tail: 100 }); // nothing kept: only the newest page is read
   deliver(true, chat(2));
   expect(shown).toMatchObject({ caughtUp: false, items: [] }); // a part-delivered chat is never shown
   deliver(false, chat(4).slice(2));
@@ -168,6 +171,69 @@ test("a chat's catch-up is held until its last page, and opening it again on the
   deliver(false, chat(5).slice(4));
   expect(shown).toMatchObject({ items: chat(5) });
   act(() => again.unmount());
+});
+
+test('scrolling up reads older pages ahead of the reader, one at a time, keeping the row in view still; past 300 exchanges the newest are let go and read again on the way down', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  // a 1,000-item chat (500 exchanges) on the server, paged as `chat.transcript` pages it
+  const all = chat(1000);
+  const asked: { before?: number; after?: number; limit?: number }[] = [];
+  const answers: (() => void)[] = [];
+  let deliver: (chunk: object) => void = () => undefined;
+  const socket = {
+    subscribeStream: (_stream: object, handlers: { onChunks: (chunks: object[]) => void }) => {
+      deliver = (chunk) => act(() => handlers.onChunks([{ stream: { name: 'chat', chunk } }]));
+      return () => undefined;
+    },
+    call: (_name: string, input: { before?: number; after?: number; limit?: number }) => {
+      asked.push(input);
+      const at = input.before === undefined ? all.findIndex((item) => item.ordinal > (input.after ?? 0)) : all.findIndex((item) => item.ordinal >= (input.before ?? 0));
+      const [from, to] = input.before === undefined ? [at, at + 100] : [Math.max(0, at - 100), at];
+      return new Promise((resolve) => answers.push(() => resolve({ items: all.slice(from, to), more: false, hasMoreBefore: from > 0, hasMoreAfter: to < all.length })));
+    },
+  } as unknown as RelaySocket;
+  const serve = async () => act(async () => answers.splice(0).forEach((answer) => answer()));
+  let stream: ReturnType<typeof useChatItems> | null = null;
+  const Feed = () => {
+    stream = useChatItems(socket, 'p-a', 'c-long' as SessionId);
+    return <ChatFeed items={stream.items} turns={stream.turns} running={false} openNeeds={null} actions={fakeActions()} history={stream} />;
+  };
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  act(() => root.render(<Feed />));
+  deliver({ items: all.slice(900), more: false, hasMoreBefore: true });
+
+  // once idle after opening, the page before the tail is read, ahead of any scroll
+  act(() => void vi.runAllTimers());
+  expect(asked).toEqual([{ sessionId: 'c-long', before: 901, limit: 100 }]);
+  // the reader outruns it to the top: no second read while it is under way, and only now a loading row shows
+  scrollTop(0);
+  expect(asked).toHaveLength(1);
+  expect(document.querySelector('[role="status"]')?.textContent).toBe('Loading earlier messages');
+  const rowTop = (text: string) => {
+    const row = Array.from(document.querySelectorAll<HTMLElement>('[role="listitem"]')).find((each) => each.textContent?.includes(text));
+    if (row === undefined) throw new Error(`no row reads ${text}`);
+    return Number(/translateY\((\d+)px\)/.exec(row?.style.transform ?? '')?.[1]) - scroller().scrollTop;
+  };
+  const inView = rowTop('ask 900');
+  await serve();
+  expect(rowTop('ask 900')).toBe(inView); // the page went in above it: the row in view has not moved, from the first frame
+  expect(scroller().scrollTop).toBeGreaterThan(0);
+  expect(document.querySelector('[role="status"]')).toBeNull();
+
+  // reading on up: the window holds at most 300 exchanges, letting the newest go
+  for (let page = 0; page < 5; page += 1) {
+    scrollTop(0);
+    await serve();
+  }
+  const exchanges = stream!.items.filter((item) => item.kind === 'user_message').length;
+  expect(exchanges).toBe(300);
+  expect(stream).toMatchObject({ hasMoreBefore: true, hasGapAfter: true });
+  expect(stream!.items.at(-1)?.ordinal).toBeLessThan(1000);
+  // back down at the end of what is loaded, the newer page is read again
+  scrollTop(scroller().scrollHeight);
+  expect(asked.at(-1)).toEqual({ sessionId: 'c-long', after: stream!.items.at(-1)?.ordinal, limit: 100 });
+  act(() => root.unmount());
+  vi.useRealTimers();
 });
 
 test('a following list reports leaving and reaching the end only when that flips, and scrollToEnd glides to the last row, never cut short by rows arriving', () => {

@@ -851,6 +851,63 @@ test('Ctrl+F searches this chat once typing pauses, counts and lists its matches
   act(() => screen.root.unmount());
 });
 
+test('a match not loaded is jumped to by reading only the page around it, scrolled into view and ringed, then paged both ways from there, while live replies keep streaming and Scroll to latest returns to them', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  // the feed scrolls as a browser's would: an instant scroll lands at once, and it is as tall as its rows
+  (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo = function scrollTo(this: HTMLElement, { top }: { top: number }) {
+    this.scrollTop = top;
+  };
+  const scrollHeight = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return Number.parseFloat((this.firstElementChild as HTMLElement | null)?.style.height ?? '') || 0;
+  });
+  const screen = renderLeadChat();
+  screen.chats('idle', 1);
+  await screen.answer('chat.item', { chat: summary('idle'), options: { runner: 'claude', model: 'opus', effort: 'medium' } });
+  // a long chat opens on its tail of 30 exchanges, ordinals 843 to 902, older ones left on the server; the reader is at its
+  // end, far below where the page around a match will reach
+  const tail = Array.from({ length: 29 }, (_, index) => [item(843 + 2 * index, 'user_message', `Ask ${index}`), item(844 + 2 * index, 'assistant_message', `Late ${index}`)]).flat();
+  const subId = screen.subOf('chat');
+  screen.say({ type: 'stream.delta', subId, seq: 1, stream: { name: 'chat', chunk: { items: [...tail, item(901, 'user_message', 'Ask late'), item(902, 'assistant_message', 'Reply late')], more: false, hasMoreBefore: true } } });
+  screen.flush();
+
+  act(() => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true })));
+  const box = document.querySelector('input[aria-label="Search messages"]') as HTMLInputElement;
+  act(() => (Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(box, 'parser'), box.dispatchEvent(new Event('input', { bubbles: true }))));
+  act(() => void vi.advanceTimersByTime(150));
+  await screen.answer('chat.search', { matches: [{ itemId: 12, ordinal: 12, turnId: 1, kind: 'assistant_message', at: 0, snippet: 'Fix the parser' }], total: 1 });
+  act(() => void box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+
+  // only the page around the match is read: nothing walks the history between it and the tail
+  const transcripts = () => screen.sent.filter((message) => message.call?.name === 'chat.transcript').map((message) => message.call?.input);
+  const aroundCall = screen.sent.find((message) => (message.call?.input as { around?: number } | undefined)?.around === 12);
+  expect(aroundCall?.call?.input).toEqual({ sessionId: CHAT, around: 12, limit: 100 });
+  expect(transcripts().every((input) => (input as { around?: number }).around === 12 || (input as { before?: number }).before === 843)).toBe(true);
+  // the page around it: 10 exchanges (ordinals 1 to 20), the match in the 6th
+  const page = Array.from({ length: 10 }, (_, index) => [item(1 + 2 * index, 'user_message', `Ask ${index}`), item(2 + 2 * index, 'assistant_message', index === 5 ? 'Fix the parser' : `Reply ${index}`)]).flat();
+  await screen.answerCall(aroundCall, { items: page, more: false, hasMoreBefore: true, hasMoreAfter: true });
+  const ringed = document.querySelector<HTMLElement>('.ring-2');
+  expect(ringed?.textContent).toBe('Fix the parser');
+  expect(feedText()).not.toContain('Reply late');
+  // the feed is scrolled to the match: its row sits inside the 600 px view
+  const feed = document.querySelector<HTMLElement>('[role="list"]')!;
+  const rowTop = Number(/translateY\((\d+)px\)/.exec(ringed?.closest<HTMLElement>('[role="listitem"]')?.style.transform ?? '')?.[1]) - feed.scrollTop;
+  expect(feed.scrollTop).toBeGreaterThan(0);
+  expect(rowTop).toBeGreaterThanOrEqual(0);
+  expect(rowTop).toBeLessThan(600);
+  // and paged both ways from where it landed: the page before the window and the page after it are read at once
+  expect(transcripts()).toEqual(expect.arrayContaining([{ sessionId: CHAT, before: 1, limit: 100 }, { sessionId: CHAT, after: 20, limit: 100 }]));
+
+  // a reply streams in meanwhile: kept past the gap, and shown once the reader goes back to the latest
+  streamChunk(screen, 2, [item(903, 'assistant_message', 'Later')]);
+  expect(feedText()).not.toContain('Later');
+  act(() => button('Scroll to latest').click());
+  expect(feedText()).toContain('Later');
+  delete (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo;
+  scrollHeight.mockRestore();
+  vi.useRealTimers();
+  act(() => screen.root.unmount());
+});
+
 test('Retry re-runs the latest reply and Edit sends the latest message edited; the replaced turns stay in the feed, muted and marked', async () => {
   const screen = renderLeadChat();
   await openChat(screen);

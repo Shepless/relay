@@ -12,8 +12,8 @@ interface ChatSearchBarProps {
   readonly search: (query: string) => Promise<ChatSearchResult>;
   /** Counts each time search is asked for: the cursor goes (back) into the box, its text selected. */
   readonly focus: number;
-  /** Shows the message a match is in. */
-  readonly onJump: (itemId: number) => void;
+  /** Shows the message a match is in, by its id, loading the items around its ordinal when they are not loaded. */
+  readonly onJump: (match: Pick<Match, 'itemId' | 'ordinal'>) => void;
   readonly onClose: () => void;
 }
 
@@ -38,7 +38,7 @@ export function ChatSearchBar({ search, focus, onJump, onClose }: ChatSearchBarP
     const match = matches[index];
     if (match === undefined) return;
     setAt(index);
-    onJump(match.itemId);
+    onJump(match);
   };
   const step = (by: 1 | -1) => go(at === null ? 0 : (at + by + matches.length) % matches.length);
   const onEnter = (event: KeyboardEvent<HTMLInputElement>) => {

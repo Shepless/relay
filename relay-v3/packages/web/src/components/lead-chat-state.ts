@@ -3,50 +3,72 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { mergeItems, type ChatItem, type TurnMeta } from './chat-exchanges';
-import type { FeedReads } from './ChatFeed';
+import { ChatTailCache, opensExchange, tailOf, type ChatTail } from './chat-tail-cache';
+import type { FeedHistory, FeedReads } from './ChatFeed';
 import type { ContextUse } from './ContextMeter';
 import { sameRoute, STANDARD_EFFORTS, type LeadRoute, type Provider } from './ModelPicker';
 
 /** An owner message waiting while Lead replies, out of the feed until it is taken. */
 export type QueuedMessage = RpcOutput<'chat.queue'>['queued'][number];
 
+/** A page of a chat's items as `chat.transcript` reads it, or a `chat` stream delta (the same shape). */
+type ChatDelta = Extract<StreamDelta['stream'], { name: 'chat' }>['chunk'];
+
+/** One chat's loaded items: a window onto its transcript, at its newest end unless `hasGapAfter`. */
 interface ChatStream {
   readonly items: readonly ChatItem[];
   /** The chat's whole queue as the stream last carried it: steers first, then the rest oldest first. */
   readonly queued: readonly QueuedMessage[];
   /** Each turn's model, effort and telemetry, by turn id, as the stream last carried it: what that turn actually ran on. */
   readonly turns: ReadonlyMap<number, TurnMeta>;
-  /** The catch-up items have all arrived, so an empty chat is empty, not loading. */
+  /** The opening items have all arrived, so an empty chat is empty, not loading. */
   readonly caughtUp: boolean;
   /** Why the stream ended (the server ended it), until `retry`. */
   readonly ended: string | null;
+  /** Older items lie before the first loaded one. */
+  readonly hasMoreBefore: boolean;
+  /** Newer items lie past the last loaded one (the window was moved back), so live items wait beyond it. */
+  readonly hasGapAfter: boolean;
+  readonly loadingOlder: boolean;
+  readonly loadingNewer: boolean;
+  /** Why the last page of older or newer items could not be read, until one is. */
+  readonly pageError: string | null;
+  /** The chat's newest item as the stream last carried it, whatever the window shows: what is unread is measured against it. */
+  readonly newest: ChatItem | undefined;
 }
 
-const START: ChatStream = { items: [], queued: [], turns: new Map(), caughtUp: false, ended: null };
-
-/** How many chats' items are kept after their screen closes. */
-const CACHED_CHATS = 8;
-type Kept = Pick<ChatStream, 'items' | 'queued' | 'turns'>;
-/**
- * The last caught-up items of the chats each connection read lately, newest last, so a chat opened again shows at once
- * where it was while its stream catches up behind it (catch-up items replace the kept ones by id, so nothing doubles).
- */
-const caches = new WeakMap<RelaySocket, Map<string, Kept>>();
-
-function cached(socket: RelaySocket, chat: string): ChatStream {
-  const kept = caches.get(socket)?.get(chat);
-  return kept === undefined ? START : { ...START, ...kept, caughtUp: true };
+/** What a feed pages a chat with, and a search jump: the items around a match loaded in place of the window. */
+export interface ChatHistory extends FeedHistory {
+  /** Loads the items around ordinal `ordinal` in place of the window, unless it is loaded already. */
+  readonly jumpToItem: (ordinal: number) => Promise<void>;
 }
 
-function remember(socket: RelaySocket, chat: string, { items, queued, turns }: ChatStream): void {
+const START: ChatStream = {
+  items: [], queued: [], turns: new Map(), caughtUp: false, ended: null,
+  hasMoreBefore: false, hasGapAfter: false, loadingOlder: false, loadingNewer: false, pageError: null, newest: undefined,
+};
+
+/** How many items the stream opens with, and how many a page reads. */
+const PAGE_ITEMS = 100;
+/** How many exchanges stay loaded: past it, those furthest from where the reader is are dropped (and read again if wanted). */
+const WINDOW_EXCHANGES = 300;
+
+/** Each connection's chat tails: the socket is one per app, and tests' sockets keep their own. */
+const caches = new WeakMap<RelaySocket, ChatTailCache>();
+function tailCache(socket: RelaySocket): ChatTailCache {
   let cache = caches.get(socket);
-  if (cache === undefined) caches.set(socket, (cache = new Map()));
-  cache.delete(chat);
-  cache.set(chat, { items, queued, turns });
-  if (cache.size > CACHED_CHATS) cache.delete(cache.keys().next().value as string);
+  if (cache === undefined) caches.set(socket, (cache = new ChatTailCache()));
+  return cache;
 }
 
-type ChatDelta = Extract<StreamDelta['stream'], { name: 'chat' }>['chunk'];
+const turnsOf = (meta: readonly TurnMeta[]): Map<number, TurnMeta> => new Map(meta.map((turn) => [turn.turnId, turn]));
+
+/** A chat opening on its kept tail (already caught up, so it paints at once), or on nothing yet. */
+const opening = (tail: ChatTail | undefined): ChatStream =>
+  tail === undefined ? START : { ...START, items: tail.items, turns: turnsOf(tail.turnMeta), hasMoreBefore: tail.hasMoreBefore, caughtUp: true, newest: tail.items.at(-1) };
+
+/** `now` emptied for a stream that opens on the chat's own tail: what was kept is replaced by it, never joined to it. */
+const reopened = (now: ChatStream): ChatStream => ({ ...opening(undefined), queued: now.queued, caughtUp: now.caughtUp, ended: now.ended });
 
 /** The turns shown with each delta's `turnMeta` laid over them, by turn id; unchanged (the same map) when none carries any. */
 function mergeTurns(shown: ReadonlyMap<number, TurnMeta>, deltas: readonly ChatDelta[]): ReadonlyMap<number, TurnMeta> {
@@ -54,6 +76,12 @@ function mergeTurns(shown: ReadonlyMap<number, TurnMeta>, deltas: readonly ChatD
   const merged = new Map(shown);
   for (const delta of deltas) for (const meta of delta.turnMeta ?? []) merged.set(meta.turnId, meta);
   return merged;
+}
+
+/** The tail `live` with the stream's `deltas` added; with no `live`, the deltas are the stream's own tail and say whether older items remain. */
+function advance(live: ChatTail | null, deltas: readonly ChatDelta[]): ChatTail {
+  const hasMoreBefore = live?.hasMoreBefore ?? deltas.find((delta) => delta.hasMoreBefore !== undefined)?.hasMoreBefore ?? false;
+  return tailOf(mergeItems(live?.items ?? [], deltas), mergeTurns(turnsOf(live?.turnMeta ?? []), deltas), hasMoreBefore);
 }
 
 /**
@@ -69,7 +97,7 @@ const mayChange = (item: ChatItem): boolean =>
 
 /**
  * Where a kept chat's stream resumes: past its furthest item, but just before the earliest one that may still change,
- * since the server resends only items past `after`. Nothing kept, or the very first item still changing, reads the whole chat.
+ * since the server resends only items past `after`. Nothing kept, or the very first item still changing, opens on the tail.
  */
 function resumeAfter(items: readonly ChatItem[]): number | undefined {
   let after = items.at(-1)?.ordinal;
@@ -78,54 +106,259 @@ function resumeAfter(items: readonly ChatItem[]): number | undefined {
   return after < 0 ? undefined : after;
 }
 
+/** `deltas` cut to revisions of items up to ordinal `newest`: what a window moved back takes of the live stream. */
+const revisionsUpTo = (deltas: readonly ChatDelta[], newest: number): ChatDelta[] =>
+  deltas.map((delta) => ({ ...delta, items: (delta.items ?? []).filter((item) => item.ordinal <= newest) }));
+
+/** Where to cut `items` to keep its newest `max` exchanges (0: all of them). */
+function newestExchangesFrom(items: readonly ChatItem[], max: number): number {
+  for (let index = items.length - 1, starts = 0; index > 0; index -= 1) {
+    if (opensExchange(items[index] as ChatItem) && ++starts === max) return index;
+  }
+  return 0;
+}
+
+/** Where to cut `items` to keep its oldest `max` exchanges (its length: all of them). */
+function oldestExchangesTo(items: readonly ChatItem[], max: number): number {
+  for (let index = 0, starts = 0; index < items.length; index += 1) {
+    if (opensExchange(items[index] as ChatItem) && ++starts > max) return index;
+  }
+  return items.length;
+}
+
+/** `turns` cut to those of `items` and of the live tail, so paging never keeps every turn it passed. */
+function keptTurns(turns: ReadonlyMap<number, TurnMeta>, items: readonly ChatItem[], live: ChatTail | null): ReadonlyMap<number, TurnMeta> {
+  const used = new Set([...items, ...(live?.items ?? [])].flatMap((item) => (item.turnId === null ? [] : [item.turnId])));
+  return used.size === turns.size ? turns : new Map([...turns].filter(([turnId]) => used.has(turnId)));
+}
+
+/** The window reading back: its oldest exchanges past the window dropped, so it says older items remain. */
+function dropOldest(now: ChatStream, live: ChatTail | null): ChatStream {
+  const from = newestExchangesFrom(now.items, WINDOW_EXCHANGES);
+  if (from === 0) return now;
+  const items = now.items.slice(from);
+  return { ...now, items, turns: keptTurns(now.turns, items, live), hasMoreBefore: true };
+}
+
+/** The window reading forward: its newest exchanges past the window dropped, so live items wait past a gap. */
+function dropNewest(now: ChatStream, live: ChatTail | null): ChatStream {
+  const to = oldestExchangesTo(now.items, WINDOW_EXCHANGES);
+  if (to === now.items.length) return now;
+  const items = now.items.slice(0, to);
+  return { ...now, items, turns: keptTurns(now.turns, items, live), hasGapAfter: true };
+}
+
+/** `now` with the live tail's items past its last joined on, closing the gap: the window is at the newest end again. */
+function joinLive(now: ChatStream, live: ChatTail | null): ChatStream {
+  const last = now.items.at(-1)?.ordinal ?? -1;
+  const newer = (live?.items ?? []).filter((item) => item.ordinal > last);
+  const turns = mergeTurns(now.turns, [{ more: false, turnMeta: [...(live?.turnMeta ?? [])] }]);
+  return dropOldest({ ...now, items: newer.length === 0 ? now.items : [...now.items, ...newer], turns, hasGapAfter: false }, live);
+}
+
+/** The page before the window put in front of it. */
+function prepend(now: ChatStream, page: ChatDelta, live: ChatTail | null): ChatStream {
+  const first = now.items[0]?.ordinal ?? Number.POSITIVE_INFINITY;
+  const older = (page.items ?? []).filter((item) => item.ordinal < first);
+  const items = [...older, ...now.items];
+  return dropNewest({ ...now, items, turns: mergeTurns(now.turns, [page]), hasMoreBefore: page.hasMoreBefore ?? false, pageError: null }, live);
+}
+
+/** The page past the window put after it, reaching the live tail when the page reaches the newest end. */
+function append(now: ChatStream, page: ChatDelta, live: ChatTail | null): ChatStream {
+  const last = now.items.at(-1)?.ordinal ?? -1;
+  const newer = (page.items ?? []).filter((item) => item.ordinal > last);
+  const next = { ...now, items: [...now.items, ...newer], turns: mergeTurns(now.turns, [page]), pageError: null };
+  return page.hasMoreAfter === true ? dropOldest(next, live) : joinLive(next, live);
+}
+
+/** A page around a search match in place of the window. */
+function around(now: ChatStream, page: ChatDelta, live: ChatTail | null): ChatStream {
+  const items = page.items ?? [];
+  const next = { ...now, items, turns: keptTurns(mergeTurns(now.turns, [page]), items, live), hasMoreBefore: page.hasMoreBefore ?? false, hasGapAfter: true, pageError: null };
+  return page.hasMoreAfter === true ? next : joinLive(next, live);
+}
+
+/** The newest items, as the live tail keeps them, in place of the window. */
+function latest(now: ChatStream, live: ChatTail | null): ChatStream {
+  if (live === null) return { ...now, hasGapAfter: false };
+  const turns = keptTurns(mergeTurns(now.turns, [{ more: false, turnMeta: [...live.turnMeta] }]), live.items, live);
+  return { ...now, items: live.items, turns, hasMoreBefore: live.hasMoreBefore, hasGapAfter: false, loadingOlder: false, loadingNewer: false };
+}
+
+/** The chat's newest item: the live tail's last, else what `now` last knew. */
+const newestOf = (live: ChatTail | null, now: ChatStream): ChatItem | undefined => live?.items.at(-1) ?? now.newest;
+
+/** The stream's `deltas` shown: added at the newest end, or only as revisions when the window was moved back. */
+function showLive(now: ChatStream, deltas: readonly ChatDelta[], live: ChatTail | null, caughtUp: boolean, ended: string | undefined): ChatStream {
+  // each chunk that carries the queue carries all of it, so the last one is the queue as it now is
+  const queued = deltas.findLast((delta) => delta.queued !== undefined)?.queued ?? now.queued;
+  const next = { ...now, turns: mergeTurns(now.turns, deltas), queued, caughtUp: now.caughtUp || caughtUp, ended: ended ?? now.ended, newest: newestOf(live, now) };
+  if (now.hasGapAfter) return { ...next, items: mergeItems(now.items, revisionsUpTo(deltas, now.items.at(-1)?.ordinal ?? -1)) };
+  // a chat opening on the stream's own tail learns from it whether older items remain
+  const hasMoreBefore = now.items.length === 0 ? (live?.hasMoreBefore ?? now.hasMoreBefore) : now.hasMoreBefore;
+  return dropOldest({ ...next, items: mergeItems(now.items, deltas), hasMoreBefore }, live);
+}
+
+/** Per chat opened: whether a page is being read each way, and which window a page is for (a jump starts a new one). */
+interface Paging {
+  readonly scope: string;
+  older: boolean;
+  newer: boolean;
+  window: number;
+}
+
+const messageOf = (failure: unknown): string => (failure instanceof Error ? failure.message : String(failure));
+
 /**
- * One chat's structured items from its scoped `chat` stream, once a frame: catch-up first, then each item as it is
- * written or revised (text streaming in added as it comes), each turn's `turnMeta` as it changes, and its queue whenever a chunk carries it. They are kept with the chat they belong to, so a newly opened chat never shows the last one's.
- * A chat read before starts from its kept items, already caught up.
+ * One chat's structured items from its scoped `chat` stream, once a frame: it opens on the chat's tail (the newest
+ * `PAGE_ITEMS`, or the tail kept from a visit before, shown at once while the stream resumes past it), then each item as
+ * it is written or revised (text streaming in added as it comes), each turn's `turnMeta` as it changes, and its queue
+ * whenever a chunk carries it. Older and newer pages are read with `chat.transcript`, one at a time each way, and at most
+ * `WINDOW_EXCHANGES` exchanges stay loaded. They are kept with the chat they belong to, so a newly opened chat never shows the last one's.
  */
-export function useChatItems(socket: RelaySocket, projectId: string, sessionId: SessionId | null): ChatStream & { readonly retry: () => void } {
+export function useChatItems(socket: RelaySocket, projectId: string, sessionId: SessionId | null): ChatStream & ChatHistory & { readonly retry: () => void } {
   const [attempt, setAttempt] = useState(0);
   const chat = `${projectId}/${sessionId}`;
   const scope = `${chat}/${attempt}`;
-  const [state, setState] = useState<ChatStream & { readonly scope: string }>(() => ({ ...cached(socket, chat), scope }));
+  const cache = tailCache(socket);
+  const [state, setState] = useState<ChatStream & { readonly scope: string }>(() => ({ ...opening(cache.peek(chat)), scope }));
+  /** The chat's newest items as the stream carries them, whatever the window shows. */
+  const live = useRef<ChatTail | null>(null);
+  const paging = useRef<Paging>({ scope, older: false, newer: false, window: 0 });
+  if (paging.current.scope !== scope) paging.current = { scope, older: false, newer: false, window: 0 };
+  const shown = state.scope === scope ? state : { ...opening(cache.peek(chat)), scope };
+  const now = useRef(shown);
+  now.current = shown;
+  const update = useCallback(
+    (change: (now: ChatStream) => ChatStream) => setState((was) => (was.scope === scope ? { ...change(was), scope } : was)),
+    [scope],
+  );
+  /** A new window: pages read for the one it replaces are dropped when they come. */
+  const replaceWindow = useCallback(() => {
+    paging.current = { ...paging.current, older: false, newer: false, window: paging.current.window + 1 };
+  }, []);
   useEffect(() => {
-    const start = cached(socket, chat);
-    setState((now) => (now.scope === scope ? now : { ...start, scope }));
+    const kept = cache.peek(chat);
+    setState((was) => (was.scope === scope ? was : { ...opening(kept), scope }));
+    live.current = kept ?? null;
     if (sessionId === null) return undefined;
-    const update = (change: (now: ChatStream) => ChatStream) => setState((now) => (now.scope === scope ? { ...change(now), scope } : now));
-    const show = (deltas: readonly ChatDelta[], caughtUp: boolean, ended?: string) => {
-      // each chunk that carries the queue carries all of it, so the last one is the queue as it now is
-      const queued = deltas.findLast((delta) => delta.queued !== undefined)?.queued;
-      update((now) => ({ ...now, items: mergeItems(now.items, deltas), turns: mergeTurns(now.turns, deltas), queued: queued ?? now.queued, caughtUp: now.caughtUp || caughtUp, ended: ended ?? now.ended }));
+    let stop: (() => void) | null = null;
+    let left = false;
+    const follow = (tail: ChatTail | undefined) => {
+      if (left) return;
+      live.current = tail ?? null;
+      if (tail !== undefined && kept === undefined) update(() => opening(tail));
+      const after = tail === undefined ? undefined : resumeAfter(tail.items);
+      // a stream that cannot resume past the kept tail opens on the chat's own: its first items replace what was kept
+      let replaces = after === undefined;
+      stop = followChat(socket, projectId, sessionId, after, {
+        show: (deltas, caughtUp, ended) => {
+          const replacing = replaces && deltas.length > 0;
+          if (replacing) {
+            replaces = false;
+            replaceWindow();
+          }
+          const next = deltas.length === 0 ? live.current : advance(replacing ? null : live.current, deltas);
+          live.current = next;
+          if (next !== null && deltas.length > 0) cache.write(chat, next, !next.items.some((item) => item.streaming));
+          update((was) => showLive(replacing ? reopened(was) : was, deltas, next, caughtUp, ended));
+        },
+      });
     };
-    // Catch-up pages are held until the last one arrives and shown in one render, never as a half-read chat.
-    let held: ChatDelta[] | null = [];
-    const after = resumeAfter(start.items);
-    return socket.subscribeStream(
-      { name: 'chat', projectId, sessionId, ...(after === undefined ? {} : { after }) },
-      {
-        onChunks: (chunks) => {
-          const deltas = chunks.flatMap((chunk) => (chunk.stream.name === 'chat' ? [chunk.stream.chunk] : []));
-          if (held === null) return show(deltas, true);
-          held.push(...deltas);
-          if (deltas.every((delta) => delta.more)) return undefined;
-          const caughtUp = held;
-          held = null;
-          return show(caughtUp, true);
-        },
-        onEnd: (message) => {
-          const unshown = held ?? [];
-          held = null;
-          show(unshown, false, message);
-        },
-      },
-    );
-  }, [socket, projectId, sessionId, chat, scope]);
-  useEffect(() => {
-    if (sessionId !== null && state.scope === scope && state.caughtUp) remember(socket, chat, state);
-  }, [socket, sessionId, chat, scope, state]);
+    if (kept !== undefined || !cache.persists) follow(kept);
+    else void cache.read(chat).then(follow, () => follow(undefined));
+    return () => {
+      left = true;
+      stop?.();
+      if (live.current !== null) cache.write(chat, live.current, true);
+    };
+  }, [socket, cache, projectId, sessionId, chat, scope, update, replaceWindow]);
+
+  const page = useCallback(
+    (way: 'older' | 'newer', input: { readonly before: number } | { readonly after: number }, put: (was: ChatStream, page: ChatDelta) => ChatStream) => {
+      if (sessionId === null || paging.current[way]) return;
+      const flight = paging.current;
+      const window = flight.window;
+      flight[way] = true;
+      const loading = way === 'older' ? 'loadingOlder' : 'loadingNewer';
+      update((was) => ({ ...was, [loading]: true }));
+      // the way is free again before the page shows, so the list settling on it may read the next one at once
+      const land = (change: (was: ChatStream) => ChatStream) => {
+        if (paging.current !== flight || flight.window !== window) return;
+        flight[way] = false;
+        update(change);
+      };
+      socket.call('chat.transcript', { sessionId, ...input, limit: PAGE_ITEMS }, projectId).then(
+        (read) => land((was) => ({ ...put(was, read), [loading]: false })),
+        (failure: unknown) => land((was) => ({ ...was, [loading]: false, pageError: messageOf(failure) })),
+      );
+    },
+    [socket, projectId, sessionId, update],
+  );
+  const loadOlder = useCallback(() => {
+    const first = now.current.items[0];
+    if (now.current.hasMoreBefore && first !== undefined) page('older', { before: first.ordinal }, (was, read) => prepend(was, read, live.current));
+  }, [page]);
+  const loadNewer = useCallback(() => {
+    const last = now.current.items.at(-1);
+    if (!now.current.hasGapAfter || last === undefined) return;
+    // the live tail reaches back into the window: nothing to read
+    if ((live.current?.items[0]?.ordinal ?? Number.POSITIVE_INFINITY) <= last.ordinal) update((was) => joinLive(was, live.current));
+    else page('newer', { after: last.ordinal }, (was, read) => append(was, read, live.current));
+  }, [page, update]);
+  const jumpToItem = useCallback(
+    async (ordinal: number) => {
+      if (sessionId === null) return;
+      // every jump supersedes the one before, even one to a message already loaded
+      replaceWindow();
+      const window = paging.current.window;
+      update((was) => ({ ...was, loadingOlder: false, loadingNewer: false }));
+      if (now.current.items.some((item) => item.ordinal === ordinal)) return;
+      const read = await socket.call('chat.transcript', { sessionId, around: ordinal, limit: PAGE_ITEMS }, projectId);
+      if (paging.current.window === window) update((was) => around(was, read, live.current));
+    },
+    [socket, projectId, sessionId, update, replaceWindow],
+  );
+  const showLatest = useCallback(() => {
+    if (!now.current.hasGapAfter) return;
+    replaceWindow();
+    update((was) => latest(was, live.current));
+  }, [update, replaceWindow]);
   const retry = useCallback(() => setAttempt((count) => count + 1), []);
-  return { ...(state.scope === scope ? state : cached(socket, chat)), retry };
+  return { ...shown, loadOlder, loadNewer, jumpToItem, showLatest, retry };
+}
+
+interface FollowListener {
+  /** Deltas to show; `caughtUp` once the opening ones are all in, `ended` when the server ended the stream. */
+  readonly show: (deltas: readonly ChatDelta[], caughtUp: boolean, ended?: string) => void;
+}
+
+/**
+ * Follows chat `sessionId`'s stream: past ordinal `after` (where a kept tail resumes), or, without one, from the chat's
+ * own tail. Catch-up pages are held until the last one arrives and shown in one render, never as a half-read chat.
+ */
+function followChat(socket: RelaySocket, projectId: string, sessionId: SessionId, after: number | undefined, listener: FollowListener): () => void {
+  let held: ChatDelta[] | null = [];
+  return socket.subscribeStream(
+    { name: 'chat', projectId, sessionId, ...(after === undefined ? { tail: PAGE_ITEMS } : { after }) },
+    {
+      onChunks: (chunks) => {
+        const deltas = chunks.flatMap((chunk) => (chunk.stream.name === 'chat' ? [chunk.stream.chunk] : []));
+        if (held === null) return listener.show(deltas, true);
+        held.push(...deltas);
+        if (deltas.every((delta) => delta.more)) return undefined;
+        const caughtUp = held;
+        held = null;
+        return listener.show(caughtUp, true);
+      },
+      onEnd: (message) => {
+        const unshown = held ?? [];
+        held = null;
+        listener.show(unshown, false, message);
+      },
+    },
+  );
 }
 
 /** What any chat feed reads for its cards: a project file's URL, which files exist, and a slice's plan. */

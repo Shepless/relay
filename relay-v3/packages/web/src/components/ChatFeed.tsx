@@ -1,6 +1,6 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
 import { ArrowDown, Loader2, Pencil, RotateCcw, Sparkles, Zap } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { WorkTarget } from '../layouts/nav';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -61,6 +61,24 @@ export interface RoadmapOpens {
   readonly openRoadmap: (target: WorkTarget) => void;
 }
 
+/**
+ * Paging a long chat as the reader scrolls: what lies past the items loaded, and how to read it. Older items are read
+ * ahead of the reader (two viewports before the top, and once on idle after opening); newer ones when a window moved
+ * back (a search jump) is read forward.
+ */
+export interface FeedHistory {
+  readonly hasMoreBefore: boolean;
+  /** Newer items lie past the last loaded one: the feed is not at the chat's newest end. */
+  readonly hasGapAfter: boolean;
+  readonly loadingOlder: boolean;
+  readonly loadOlder: () => void;
+  readonly loadNewer: () => void;
+  /** The chat's newest item, whatever is loaded: anything newer than when the reader left the end is unread. */
+  readonly newest: ChatItem | undefined;
+  /** Puts the feed back on the chat's newest items. */
+  readonly showLatest: () => void;
+}
+
 /** A search's jump to one message: a new object for each jump, so the same message can be gone to again. */
 export interface FeedJump {
   readonly itemId: number;
@@ -84,6 +102,8 @@ interface FeedProps {
   readonly jump?: FeedJump | null;
   /** Each turn's roadmap changes as one live card, and slices opened live; without it, neither is drawn. */
   readonly roadmap?: RoadmapOpens | null;
+  /** Older and newer pages read as the reader scrolls; without it, the feed shows only the items it is given. */
+  readonly history?: FeedHistory | null;
 }
 
 /** A feed the owner acts in, given what its cards do; or a read-only one, given only what they read, its cards all settled. */
@@ -142,7 +162,11 @@ function feedAccess(props: ChatFeedProps): FeedAccess {
  * end. Scrolled up, a "Scroll to latest" button floats above the composer, marked once anything new arrives.
  */
 export function ChatFeed(props: ChatFeedProps) {
-  const { items, turns, running, openNeeds, author = 'Lead', jump = null, roadmap = null } = props;
+  const { items, turns, running, openNeeds, author = 'Lead', jump = null, roadmap = null, history = null } = props;
+  const list = useRef<VirtualListHandle>(null);
+  const paging = useFeedPaging(history, items, list);
+  // a feed moved back from the newest end (a search jump) shows none of the newest exchange's live state or offers
+  const { atLive } = paging;
   const { readOnly, writes, turnActions, resolveProposal } = feedAccess(props);
   const reads = props.actions;
   const actions = useMemo<ChatActions>(() => writes ?? { ...reads, ...UNOFFERED }, [writes, reads]);
@@ -150,7 +174,7 @@ export function ChatFeed(props: ChatFeedProps) {
   const onResolve = useCallback((key: string, choice: string) => setResolved((all) => ({ ...all, [key]: choice })), []);
   const grouped = useRef<readonly Exchange[]>([]);
   const exchanges = useMemo(() => (grouped.current = groupExchanges(items, grouped.current)), [items]);
-  const newestAnswer = useMemo(() => items.findLast((item) => item.kind === 'assistant_message')?.id, [items]);
+  const newestAnswer = useMemo(() => (atLive ? items.findLast((item) => item.kind === 'assistant_message')?.id : undefined), [items, atLive]);
   const [opened, setOpened] = useState<OpenedFile | null>(null);
   const { existing, checkFiles } = useFileChecks(actions.filesExist);
   const { fileUrl } = actions;
@@ -163,25 +187,16 @@ export function ChatFeed(props: ChatFeedProps) {
     [newestAnswer, openNeeds, readOnly, author, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, resolveProposal, roadmap],
   );
   const last = exchanges.at(-1);
-  const offers = useMemo(() => (turnActions === null ? null : offersFor(last, turns, running, turnActions)), [last, turns, running, turnActions]);
-  const list = useRef<VirtualListHandle>(null);
-  const jumped = useMemo(() => (jump === null ? -1 : exchanges.findIndex((exchange) => exchange.items.some((item) => item.id === jump.itemId))), [jump, exchanges]);
-  const jumpedAt = useRef(jumped);
-  jumpedAt.current = jumped;
-  // only a new jump scrolls: the feed growing afterwards leaves the reader where the jump put them
-  useEffect(() => {
-    if (jumpedAt.current !== -1) list.current?.scrollToIndex(jumpedAt.current, 'center');
-  }, [jump]);
-  // The items as they were when the reader scrolled up (null at the end): any newer items are unread.
-  const [leftAt, setLeftAt] = useState<readonly ChatItem[] | null>(null);
+  const offers = useMemo(() => (turnActions === null || !atLive ? null : offersFor(last, turns, running, turnActions)), [last, turns, running, turnActions, atLive]);
+  const jumped = useJumpScroll(jump, exchanges, list);
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
+      {paging.outrun && <LoadingOlder />}
       <VirtualList
         ref={list}
         label="Chat"
         className="min-h-0 flex-1"
-        followEnd
-        onAtEndChange={(atEnd) => setLeftAt(atEnd ? null : items)}
+        {...paging.edges}
         items={exchanges}
         estimateSize={160}
         getKey={(exchange) => exchange.key}
@@ -190,7 +205,7 @@ export function ChatFeed(props: ChatFeedProps) {
             <ExchangeView
               exchange={exchange}
               turns={turns}
-              live={exchange.streaming || (running && exchange === last)}
+              live={exchange.streaming || (running && atLive && exchange === last)}
               offers={exchange === last ? offers : null}
               highlight={jump !== null && exchange === exchanges[jumped] ? jump.itemId : null}
               context={context}
@@ -198,7 +213,7 @@ export function ChatFeed(props: ChatFeedProps) {
           </div>
         )}
       />
-      {leftAt !== null && <ScrollToLatest unread={leftAt !== items} onClick={() => list.current?.scrollToEnd()} />}
+      {paging.latest !== null && <ScrollToLatest unread={paging.latest.unread} onClick={paging.latest.go} />}
       {opened !== null && <OpenedFileViewer key={`${opened.url}:${opened.line ?? ''}`} file={opened} onClose={() => setOpened(null)} />}
     </div>
   );
@@ -242,6 +257,74 @@ function OpenedFileViewer({ file, onClose }: { readonly file: OpenedFile; readon
   }
   if (state.status === 'loading') return null;
   return <FileViewerModal open onOpenChange={(open) => !open && onClose()} path={file.path} url={url} meta={state.meta} line={file.line} />;
+}
+
+/**
+ * The row a search jumped to, by index (-1 until its message is loaded). Only a new jump scrolls, once its message is
+ * loaded (at once, or when the page around it arrives): the feed growing afterwards leaves the reader where the jump put
+ * them. Before paint, so the feed never shows elsewhere first.
+ */
+function useJumpScroll(jump: FeedJump | null, exchanges: readonly Exchange[], list: RefObject<VirtualListHandle | null>): number {
+  const jumped = useMemo(() => (jump === null ? -1 : exchanges.findIndex((exchange) => exchange.items.some((item) => item.id === jump.itemId))), [jump, exchanges]);
+  const scrolledTo = useRef<FeedJump | null>(null);
+  useLayoutEffect(() => {
+    if (jump === null || scrolledTo.current === jump || jumped === -1) return;
+    scrolledTo.current = jump;
+    list.current?.scrollToIndex(jumped, 'center');
+  }, [jump, jumped, list]);
+  return jumped;
+}
+
+/**
+ * How the feed follows and pages the chat: it follows the end only at the chat's newest end (`atLive`), reads older
+ * pages near the top and newer ones near the end of a window moved back, shows the loading row only once the reader
+ * has outrun the older page being read, and offers Scroll to latest while scrolled up or moved back.
+ */
+function useFeedPaging(history: FeedHistory | null, items: readonly ChatItem[], list: RefObject<VirtualListHandle | null>) {
+  const atLive = history?.hasGapAfter !== true;
+  useIdlePrefetch(history?.loadOlder);
+  const [atStart, setAtStart] = useState(false);
+  // The chat's newest item (not the window's, which paging trims and moves) as it was when the reader scrolled up (null
+  // at the end): anything newer, or it revised, is unread; older items read in above, or newer ones let go, are not.
+  const newest = history === null ? items.at(-1) : history.newest;
+  const [leftAt, setLeftAt] = useState<{ readonly newest: ChatItem | undefined } | null>(null);
+  // moved back, the newest items replace the window and the list, following again, opens at their end at once
+  const go = () => (atLive ? list.current?.scrollToEnd() : history?.showLatest());
+  return {
+    atLive,
+    outrun: history?.loadingOlder === true && atStart,
+    edges: {
+      followEnd: atLive,
+      onAtEndChange: (atEnd: boolean) => setLeftAt(atEnd ? null : { newest }),
+      onAtStartChange: setAtStart,
+      onNearStart: history?.loadOlder,
+      onNearEnd: atLive ? undefined : history?.loadNewer,
+    },
+    latest: leftAt === null && atLive ? null : { unread: leftAt !== null && leftAt.newest !== newest, go },
+  };
+}
+
+/** Reads the page before the first loaded item once the browser is idle after the feed opens, ahead of any scroll. */
+function useIdlePrefetch(loadOlder: (() => void) | undefined) {
+  useEffect(() => {
+    if (loadOlder === undefined) return undefined;
+    if (typeof window.requestIdleCallback === 'function') {
+      const idle = window.requestIdleCallback(loadOlder);
+      return () => window.cancelIdleCallback(idle);
+    }
+    const soon = window.setTimeout(loadOlder, 0);
+    return () => window.clearTimeout(soon);
+  }, [loadOlder]);
+}
+
+/** Shown over the top of the feed only while the reader has outrun the older items being read: it takes no row, so nothing moves. */
+function LoadingOlder() {
+  return (
+    <div role="status" className="pointer-events-none absolute top-2 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 rounded-full border bg-background px-3 py-1 text-xs text-muted-foreground shadow-sm">
+      <Loader2 className="size-3.5 animate-spin" />
+      Loading earlier messages
+    </div>
+  );
 }
 
 /** A round down-arrow centred at the foot of the feed, just above the composer; a dot marks what arrived while scrolled up. */

@@ -77,16 +77,18 @@ function TranscriptBody({ projectId, agent }: { readonly projectId: string; read
       </SheetHeader>
       <div className="flex min-h-0 flex-1 flex-col">
         {stream.items.length > 0 ? (
-          <ChatFeed items={stream.items} turns={stream.turns} running={running} openNeeds={NO_OPEN_NEEDS} author={agent.agent} readOnly actions={reads} />
+          <ChatFeed items={stream.items} turns={stream.turns} running={running} openNeeds={NO_OPEN_NEEDS} author={agent.agent} readOnly actions={reads} history={stream} />
         ) : (
           <p className="p-4 text-sm text-muted-foreground">{stream.caughtUp || stream.ended !== null ? 'Nothing said yet' : 'Loading…'}</p>
         )}
-        {stream.ended !== null && (
+        {(stream.ended ?? stream.pageError) !== null && (
           <div role="alert" className="flex items-center gap-2 border-t p-3 text-sm text-muted-foreground">
-            <span className="min-w-0 flex-1">{stream.ended}</span>
-            <Button size="sm" variant="outline" onClick={stream.retry}>
-              Reconnect
-            </Button>
+            <span className="min-w-0 flex-1">{stream.ended ?? stream.pageError}</span>
+            {stream.ended !== null && (
+              <Button size="sm" variant="outline" onClick={stream.retry}>
+                Reconnect
+              </Button>
+            )}
           </div>
         )}
       </div>

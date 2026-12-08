@@ -61,7 +61,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const sessionFor = useNewChat(socket, projectId, thread, picked);
   const { draft, savedDraft, history, context, compact } = useComposerChat(socket, projectId, opened, picked.item, stream.turns, fail, clearError);
   const editing = useEditing(opened, stream.turns);
-  const search = useChatSearch(socket, projectId, opened);
+  const search = useChatSearch(socket, projectId, opened, stream.jumpToItem, fail);
   useWatchPresence(socket, projectId, thread, fail);
 
   // while Lead replies a message is queued, and taken once it is done; a steer interrupts the reply; an edit replaces the last message
@@ -108,9 +108,9 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         {!ready || stream.items.length === 0 ? (
           <EmptyState loading={!thread.known || (opened !== null && !ready)} />
         ) : (
-          <ChatFeed key={opened} items={stream.items} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} jump={search.jump} roadmap={slice.roadmap} />
+          <ChatFeed key={opened} items={stream.items} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} jump={search.jump} roadmap={slice.roadmap} history={stream} />
         )}
-        <ChatAlert message={error ?? stream.ended} onReconnect={stream.ended === null ? null : stream.retry} />
+        <ChatAlert message={error ?? stream.ended ?? stream.pageError} onReconnect={stream.ended === null ? null : stream.retry} />
         <Composer
           running={running}
           onSend={send}
@@ -223,9 +223,16 @@ function useWatchPresence(socket: RelaySocket, projectId: string, { opened, summ
 
 /**
  * Search in the open chat: Ctrl/Cmd + F (or the header's Search) opens it, or puts the cursor back in its box when open;
- * each query is one `chat.search`, and a match picked is the feed's jump. Leaving the chat closes it.
+ * each query is one `chat.search`, and a match picked is the feed's jump, the items around it loaded first when they are
+ * not (`jumpToItem`, never the whole history before it). Leaving the chat closes it.
  */
-function useChatSearch(socket: RelaySocket, projectId: string, opened: SessionId | null) {
+function useChatSearch(
+  socket: RelaySocket,
+  projectId: string,
+  opened: SessionId | null,
+  jumpToItem: (ordinal: number) => Promise<void>,
+  fail: (failure: unknown) => void,
+) {
   const [state, setState] = useState<{ readonly chat: SessionId; readonly jump: FeedJump | null; readonly focus: number } | null>(null);
   if (state !== null && state.chat !== opened) setState(null);
   const open = useMemo(
@@ -256,7 +263,10 @@ function useChatSearch(socket: RelaySocket, projectId: string, opened: SessionId
     focus: shown?.focus ?? 0,
     open,
     run,
-    jumpTo: (itemId: number) => setState((now) => (now === null ? now : { ...now, jump: { itemId } })),
+    jumpTo: ({ itemId, ordinal }: { readonly itemId: number; readonly ordinal: number }) => {
+      setState((now) => (now === null ? now : { ...now, jump: { itemId } }));
+      jumpToItem(ordinal).catch(fail);
+    },
     close: () => setState(null),
   };
 }
