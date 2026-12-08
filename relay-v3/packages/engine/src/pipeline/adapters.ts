@@ -5,11 +5,13 @@
 import type { RpcOutput, StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { AcpSession, type AcpSessionOptions } from '../acp/session';
 import { runnerLaunch, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
 import { revParse } from '../git/git';
-import { MergeQueue } from '../git/merge-queue';
+import { MergeQueue, sliceCommitMessage } from '../git/merge-queue';
 import { WorktreeSetupError } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import type { AgentPrompt, PromptAssembler } from '../knowledge/deliver';
@@ -57,6 +59,10 @@ const OUTPUT_TAIL = 4_000;
 const HEARTBEAT_EVERY_MS = 5_000;
 const MODEL_STEPS = new Set<WorkflowStep['step_type']>(['agent', 'review', 'repair']);
 const DOC_FILE = /\.(md|mdx|txt|rst)$/i;
+/** A proof a docs-scoped check can rule: the paths it names in the diff (`diff`, `git`) or on disk (`file`, `docs`). */
+const PATH_PROOF = /\b(?:(diff|git)|files?|docs?|markdown)\b/i;
+/** A doc path a check names, relative and inside the worktree: no segment starts with `.`, so no `..`, and never absolute. */
+const DOC_PATH = /(?<![\w./-])(?:\.\/)?((?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.(?:md|mdx|txt|rst))\b/gi;
 const RUN_WORKFLOW = 'SELECT workflow_slug AS slug FROM runs WHERE id = ?';
 
 /** What a model step runs from: its run's workflow and whether it builds in a worktree, and its slice's plan. */
@@ -77,6 +83,9 @@ const RECORD_CHECK = `INSERT INTO check_runs (slice_id, dispatch_id, command, ou
     passed, failed, duration_ms, output_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`;
 /** A passing check proves the slice's checks whose proof is its tests. */
 const MEET_TESTS = "UPDATE acceptance_checks SET met = 1 WHERE slice_id = ? AND proof = 'tests' AND met = 0 RETURNING id";
+/** The slice's other unruled checks, which a docs-scoped check may rule from the doc paths they name. */
+const UNRULED_NON_TEST = "SELECT id, text, proof FROM acceptance_checks WHERE slice_id = ? AND proof <> 'tests' AND met = 0";
+const MARK_CHECK_MET = 'UPDATE acceptance_checks SET met = 1 WHERE id = ?';
 /** A release's milestone and the slices it ships, in plan order, in one statement. */
 const RELEASE_SOURCE = `SELECT m.id AS milestoneId, nullif(m.code, '') AS code, m.title, r.idempotency_key AS releaseKey,
     (SELECT group_concat('- ' || s.title, char(10) ORDER BY s.position) FROM slices AS s
@@ -160,7 +169,7 @@ interface CheckRun { readonly passed: boolean; readonly summary: string; readonl
 /** The check run a `command` step keeps as the slice's evidence, and the step's own limits on it. */
 interface CheckRecord { readonly sliceId: string; readonly runId: string; readonly dispatchId: string; readonly step: WorkflowStep; readonly worktree: Worktree }
 
-/** Skips the full project check for `docs` workflow slices whose changed files are all documentation. */
+/** Skips the full project check for `docs` workflow slices whose changed files are all documentation, and rules the doc paths their checks name. */
 async function docsFastCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'worktrees' | 'now'>, record: CheckRecord): Promise<CheckRun | null> {
   if ((deps.conn.prepare(RUN_WORKFLOW).get(record.runId) as { slug: string | null } | undefined)?.slug !== 'docs') return null;
   const started = deps.now();
@@ -172,7 +181,23 @@ async function docsFastCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'worktrees'
     output: summary, outputTail: summary, counts: null, durationMs: Math.max(0, deps.now() - started), summary,
   };
   recordCheck(deps, record, 'docs-scoped-check', ran);
+  ruleDocsProofs(deps.conn, record.sliceId, record.worktree.path, changed);
   return { passed: true, summary };
+}
+
+/** Rules met each unruled check with a path proof that names doc paths, every one of them in the diff (diff proofs) or on disk; any other stays for the owner. */
+function ruleDocsProofs(conn: SqlConnection, sliceId: string, root: string, changed: readonly string[]): void {
+  const inDiff = new Set(changed);
+  const mark = conn.prepare(MARK_CHECK_MET);
+  conn.transaction(() => {
+    for (const { id, text, proof } of conn.prepare(UNRULED_NON_TEST).all(sliceId) as { id: number; text: string; proof: string }[]) {
+      const kind = PATH_PROOF.exec(proof);
+      const refs = [...`${proof} ${text}`.matchAll(DOC_PATH)].map((match) => match[1]!);
+      if (!kind || refs.length === 0 || !refs.every((ref) => (kind[1] ? inDiff.has(ref) : existsSync(join(root, ref))))) continue;
+      mark.run(id);
+      conn.changed('acceptance_checks', id);
+    }
+  });
 }
 
 /** Runs the project check in `cwd` (or fast-passes docs-only `docs` workflow slices); beats `heartbeat` at most every `HEARTBEAT_EVERY_MS`. */
@@ -283,7 +308,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
     const usage = turnUsage(deps.conn, context.dispatchId, route.model, end.usage);
     if (end.state === 'failed') return { ...failed(end.stopReason ?? 'The runner failed', route), usage };
     const said = lastWords(new ChatReads(deps.conn, (hash) => deps.blobs.read(hash)), sessionId);
-    return { ...withLastWords(builds ? await commitBuild(deps.worktrees, builds, context) : verdictOf(deps.conn, context), said), route, usage };
+    return { ...withLastWords(builds ? await commitBuild(deps.worktrees, builds, context, source.title) : verdictOf(deps.conn, context), said), route, usage };
   } finally {
     context.signal.removeEventListener('abort', stop);
     acp.kill();
@@ -325,10 +350,10 @@ async function workplace({ worktrees }: LiveDeps, context: StepContext, source: 
 }
 
 /** A delivery build or repair: refused when it changed nothing, else its work committed, so the branch tip is what it built. */
-async function commitBuild(worktrees: Worktrees, build: Worktree, { sliceId, step }: StepContext): Promise<Pick<StepResult, 'outcome' | 'summary' | 'headCommit' | 'worktreeId'>> {
+async function commitBuild(worktrees: Worktrees, build: Worktree, { sliceId, step }: StepContext, title: string): Promise<Pick<StepResult, 'outcome' | 'summary' | 'headCommit' | 'worktreeId'>> {
   const changed = await worktrees.changedFiles(build);
   if (changed.length === 0) return { outcome: 'failed', summary: `Step ${step.step_name} made no changes: an empty build is not a build` };
-  await worktrees.commitPending(build, `Relay: ${step.step_name} of ${sliceId}`);
+  await worktrees.commitPending(build, sliceCommitMessage(title, sliceId));
   const headCommit = await revParse(build.path, 'HEAD');
   return { outcome: 'succeeded', summary: `${changed.length} files changed, committed at ${headCommit.slice(0, 12)}`, headCommit, worktreeId: build.id };
 }

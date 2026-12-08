@@ -123,3 +123,60 @@ test('liveAdapters acquires and releases agent leases for model steps and test l
   expect(checked.outcome).toBe('succeeded');
   expect(events).toEqual(['req:agent:1', 'rel:agent:1', 'req:test:2', 'rel:test:2']);
 });
+
+test('docs-scoped check rules test and deterministic docs/file/diff proofs without spawning an agent, leaving checks it cannot verify unruled', async () => {
+  const conn = reviewRun();
+  conn.db.exec(`UPDATE runs SET workflow_slug = 'docs' WHERE id = 'r1';
+    INSERT INTO acceptance_checks (slice_id, position, check_key, text, proof, met) VALUES
+      ('s1', 1, 'tests-pass', 'Docs check passes', 'tests', 0),
+      ('s1', 2, 'guide-diff', 'Updated docs/guide.md in diff', 'git diff', 0),
+      ('s1', 3, 'readme-file', 'README.md exists in worktree', 'file', 0),
+      ('s1', 4, 'docs-general', 'Docs updated cleanly', 'docs', 0),
+      ('s1', 5, 'missing-doc', 'docs/missing.md exists', 'file', 0),
+      ('s1', 6, 'needs-review', 'Tone checked by human', 'review', 0),
+      ('s1', 7, 'code-file', 'src/config.ts exists', 'file', 0),
+      ('s1', 8, 'outside', '../outside.md exists', 'file', 0),
+      ('s1', 9, 'readme-diff', 'README.md updated', 'git diff', 0);`);
+  const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-docs-'));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  // The worktree sits in `dir`, with a doc beside it that a check must not reach through `..`.
+  const root = join(dir, 'wt');
+  mkdirSync(join(root, 'docs'), { recursive: true });
+  mkdirSync(join(root, 'src'));
+  writeFileSync(join(root, 'docs', 'guide.md'), '# Guide\n');
+  writeFileSync(join(root, 'README.md'), '# Readme\n');
+  writeFileSync(join(root, 'src', 'config.ts'), 'export {};\n');
+  writeFileSync(join(dir, 'outside.md'), '# Outside\n');
+  let spawned = 0;
+  const adapters = liveAdapters({
+    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, recipe: () => Promise.resolve({ kind: 'none' }),
+    worktrees: {
+      project: { repoDir: root },
+      buildFor: () => ({ id: 'w1', path: root }),
+      changedFiles: async () => ['docs/guide.md'],
+    } as unknown as Worktrees,
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('docs')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
+    spawn: () => { spawned += 1; throw new Error('must not spawn an agent'); },
+  });
+
+  const testStep = workflow('docs').steps.find((s) => s.step_type === 'command') as WorkflowStep;
+  const result = await adapters.steps.command.run({
+    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: testStep, attempt: 1, triedRoutes: [], mergeQueueSeq: null,
+    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined,
+  });
+
+  expect(result.outcome).toBe('succeeded');
+  expect(spawned).toBe(0);
+  expect(conn.prepare("SELECT check_key AS key, met FROM acceptance_checks WHERE slice_id = 's1' ORDER BY position").all()).toEqual([
+    { key: 'tests-pass', met: 1 },
+    { key: 'guide-diff', met: 1 },
+    { key: 'readme-file', met: 1 },
+    { key: 'docs-general', met: 0 },
+    { key: 'missing-doc', met: 0 },
+    { key: 'needs-review', met: 0 },
+    { key: 'code-file', met: 0 },
+    { key: 'outside', met: 0 },
+    { key: 'readme-diff', met: 0 },
+  ]);
+});

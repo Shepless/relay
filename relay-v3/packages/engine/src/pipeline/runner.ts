@@ -69,6 +69,7 @@ export type Advance =
 const REPLAN = 'replan';
 const BACKOFF_BASE_MS = 30_000;
 const BACKOFF_MAX_MS = 15 * 60_000;
+const UNRULED_CHECKS = "SELECT group_concat(check_key || ' (' || text || ')', '; ' ORDER BY position) AS unruled FROM acceptance_checks WHERE slice_id = ? AND met = 0";
 
 const backoff = (retry: number): number => Math.min(BACKOFF_BASE_MS * 2 ** retry, BACKOFF_MAX_MS);
 
@@ -154,7 +155,7 @@ export class WorkflowRunner {
     const rt = step.step_type === 'merge' ? this.mergeTurn(loaded) : loaded;
     if (!rt) return { status: 'waiting', until: null };
     const breach = this.budgetBreach(rt, step);
-    if (breach) return this.hold(rt, holdOf(breach));
+    if (breach) return this.conn.transaction(() => this.hold(rt, rt, holdOf(breach), this.now()));
     return (await this.dispatch(rt, step)) ? { status: 'progressed' } : { status: 'waiting', until: null };
   }
 
@@ -237,12 +238,10 @@ export class WorkflowRunner {
     return { code: 'escalation_exhausted', stepName: step.step_name, attempts: spend.dispatches, lastError: `Budget cap ${cap} reached: spent ${used}` };
   }
 
-  private hold(rt: SliceRuntime, hold: UnifiedHold): Advance {
-    const at = this.now();
-    this.conn.transaction(() => {
-      writeMove(this.conn, { sliceId: rt.sliceId, event: 'hold', runId: rt.runId, at, hold });
-      this.store.saveCounters(rt.sliceId, { ...rt, mergeQueueSeq: null, nextRetryAt: null }, at);
-    });
+  /** Holds the slice for the owner, out of the merge queue with no retry due (inside a transaction); `on` names the step or dispatch it holds at. */
+  private hold(rt: SliceRuntime, counters: Counters, hold: UnifiedHold, at: number, on: { step?: string; dispatchId?: DispatchId } = {}): Advance {
+    this.store.saveCounters(rt.sliceId, { ...counters, mergeQueueSeq: null, nextRetryAt: null }, at);
+    writeMove(this.conn, { sliceId: rt.sliceId, event: 'hold', runId: rt.runId, at, hold, ...on });
     return { status: 'held' };
   }
 
@@ -333,7 +332,7 @@ export class WorkflowRunner {
     const settled = { ...counters, retryCount: 0, mergeQueueSeq: step.step_type === 'merge' ? null : counters.mergeQueueSeq };
     if (step.step_type === 'repair') {
       const recheck = recheckStep(rt.workflow, this.store.fixedReview(rt.runId));
-      this.moveTo(rt, settled, recheck?.step_name ?? null, at);
+      this.moveTo(rt, settled, recheck ?? null, at);
       return;
     }
     this.moveOn(rt, settled, step.step_name, at);
@@ -342,18 +341,23 @@ export class WorkflowRunner {
   /** Moves to the step after `after` (past a review whose fixes were applied), or completes the slice when there is none. */
   private moveOn(rt: SliceRuntime, counters: Counters, after: string | null, at: number): void {
     const next = nextStep(rt.workflow, after, this.store.fixedReview(rt.runId) !== null);
-    this.moveTo(rt, counters, next?.step_name ?? null, at);
+    this.moveTo(rt, counters, next ?? null, at);
   }
 
-  /** Moves to `stepName`, lifting any hold, or completes the slice when it is null. */
-  private moveTo(rt: SliceRuntime, counters: Counters, stepName: string | null, at: number): void {
+  /** Moves to `next`, lifting any hold, or completes the slice when it is null; holds instead before a merge or completion while any acceptance check is unruled (listed as `key (text)` in plan order). */
+  private moveTo(rt: SliceRuntime, counters: Counters, next: WorkflowStep | null, at: number): void {
+    const { unruled } = next === null || next.step_type === 'merge' ? this.conn.prepare(UNRULED_CHECKS).get(rt.sliceId) as { unruled: string | null } : { unruled: null };
+    if (unruled !== null) {
+      this.hold(rt, counters, { code: 'owner_requested', reason: `Checks not ruled: ${unruled}` }, at, next ? { step: next.step_name } : {});
+      return;
+    }
     this.store.saveCounters(rt.sliceId, counters, at);
-    if (stepName === null) {
+    if (next === null) {
       this.store.endRun(rt.runId, 'completed', at);
       writeMove(this.conn, { sliceId: rt.sliceId, event: 'complete', to: 'completed', step: null, runId: rt.runId, at });
       return;
     }
-    writeMove(this.conn, { sliceId: rt.sliceId, event: 'step', to: 'active', step: stepName, runId: rt.runId, at });
+    writeMove(this.conn, { sliceId: rt.sliceId, event: 'step', to: 'active', step: next.step_name, runId: rt.runId, at });
   }
 
   /** After the one replan: a fresh run on the same workflow snapshot, from its first step; counters carry over. */
@@ -392,8 +396,7 @@ export class WorkflowRunner {
         writeMove(this.conn, { ...base, event: action.kind, step: action.kind === 'repair' ? action.step.step_name : REPLAN });
         return;
       case 'owner':
-        this.store.saveCounters(rt.sliceId, { ...counters, mergeQueueSeq: null, nextRetryAt: null }, at);
-        writeMove(this.conn, { ...base, event: 'hold', hold: action.hold });
+        this.hold(rt, counters, action.hold, at, { dispatchId: failure.dispatchId });
     }
   }
 }

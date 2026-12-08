@@ -42,6 +42,13 @@ interface MergeQueueOptions {
 
 const RELEASE = 'UPDATE pipeline_runtime SET merge_queue_seq = NULL WHERE slice_id = ?';
 const HEAD_SLICE = 'SELECT slice_id AS sliceId FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL ORDER BY merge_queue_seq LIMIT 1';
+const SLICE_TITLE = 'SELECT title FROM slices WHERE id = ?';
+
+/** Commit message for a slice's work: its title as the subject line and its id in the body. */
+export function sliceCommitMessage(title: string | null | undefined, sliceId: string): string {
+  const subject = title?.trim().replace(/\s+/g, ' ') || `Relay: ${sliceId}`;
+  return `${subject}\n\nSlice: ${sliceId}`;
+}
 
 const failed = (summary: string, failureKind?: FailureKind): StepResult => ({ outcome: 'failed', summary, ...(failureKind ? { failureKind } : {}) });
 const ALREADY_MERGED: StepResult = { outcome: 'succeeded', summary: 'Already merged before a restart' };
@@ -112,7 +119,8 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
    */
   private async testedTip(build: Worktree, branch: string, context: StepContext): Promise<string> {
     if ((await currentBranch(build.path, context.signal)) === `refs/heads/${branch}`) {
-      await this.options.worktrees.commitPending(build, `Relay: ${context.sliceId}`);
+      const row = this.options.conn.prepare(SLICE_TITLE).get(context.sliceId) as { title: string } | undefined;
+      await this.options.worktrees.commitPending(build, sliceCommitMessage(row?.title, context.sliceId));
     } else {
       await this.backToBranch(build, branch, context.signal);
     }

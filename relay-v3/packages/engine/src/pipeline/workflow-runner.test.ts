@@ -109,6 +109,37 @@ describe('workflow shapes', () => {
     expect(() => runner.resolveGate('s1', true)).toThrow('not waiting at a gate');
     expect(sliceRow(conn, 's1')).toMatchObject({ step: 'human_gate', hold: { code: 'stopped' } });
   });
+
+  test('blocks completion and merge when acceptance checks remain unruled, holding as owner_requested with the unruled checks listed', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const { adapters, calls } = scriptedAdapters();
+    const runner = testRunner(conn, adapters, clock);
+    addSlice(conn, 's1');
+    conn.prepare(`INSERT INTO acceptance_checks (slice_id, check_key, position, text, proof, met) VALUES
+      ('s1', 'tests-ok', 1, 'Tests pass', 'tests', 1),
+      ('s1', 'docs-ok', 2, 'Docs updated', 'review', 0),
+      ('s1', 'manual-ok', 3, 'Owner verified', 'manual', 0)`).run();
+    runner.start('s1', workflow('feature'));
+
+    expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
+    expect(calls).toEqual(['build', 'test', 'review']);
+    expect(sliceRow(conn, 's1')).toMatchObject({
+      state: 'active',
+      step: 'merge',
+      hold: {
+        code: 'owner_requested',
+        reason: 'Checks not ruled: docs-ok (Docs updated); manual-ok (Owner verified)',
+      },
+    });
+
+    // Once the unruled checks are met and the hold is lifted, the slice merges and completes.
+    conn.prepare("UPDATE acceptance_checks SET met = 1 WHERE slice_id = 's1'").run();
+    conn.transaction(() => writeMove(conn, { sliceId: 's1', event: 'carry_on', at: clock.now(), hold: null }));
+    expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+    expect(sliceRow(conn, 's1')).toMatchObject({ state: 'completed', step: null, hold: null });
+    expect(calls).toEqual(['build', 'test', 'review', 'merge']);
+  });
 });
 
 describe('live model steps', () => {
@@ -157,6 +188,8 @@ describe('live delivery steps', () => {
       const check = conn.prepare('SELECT outcome, exit_code AS exitCode, classification, counts_known AS known, passed, failed, length(output_hash) AS hash FROM check_runs').all();
       expect(check).toEqual([{ outcome: 'passed', exitCode: 0, classification: 'passed', known: 1, passed: 2, failed: 0, hash: 64 }]);
       expect(conn.prepare('SELECT met FROM acceptance_checks').all()).toEqual([{ met: 1 }]);
+      expect(sh(repo, 'log', '-1', '--format=%s')).toBe('Slice s1');
+      expect(sh(repo, 'log', '-1', '--format=%b').trim()).toBe('Slice: s1');
     } finally {
       cleanup();
     }

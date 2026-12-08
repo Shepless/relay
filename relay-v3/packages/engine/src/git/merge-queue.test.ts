@@ -157,6 +157,20 @@ test('a build with no commits is refused, and a shutdown mid-merge keeps the sli
   expect(landed.map(({ sliceId }) => sliceId)).toEqual(['s1']);
 });
 
+test('work left uncommitted in a build lands under the slice\'s title, with its id in the body', async () => {
+  const conn = testProject();
+  const clock = testClock();
+  const worktrees = testWorktrees(conn, repo.root, repo.repo);
+  const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge: testQueue(conn, worktrees).queue }, clock);
+  await startBuilds(conn, runner, worktrees, { s1: { 'a.txt': 'a' } });
+  conn.prepare("UPDATE slices SET title = '  Ship   clean commits ' WHERE id = 's1'").run();
+  writeFileSync(join(worktrees.buildFor(String(runtimeRow(conn, 's1').run_id))!.path, 'pending.txt'), 'uncommitted\n');
+
+  expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+  expect(sh(repo.repo, 'log', '-1', '--format=%s', 'main')).toBe('Ship clean commits');
+  expect(sh(repo.repo, 'log', '-1', '--format=%b', 'main').trim()).toBe('Slice: s1');
+});
+
 test('a re-test is kept as the merge dispatch\'s check run; a failing one retries, one that did not run holds at once', async () => {
   const conn = testProject();
   const clock = testClock();
