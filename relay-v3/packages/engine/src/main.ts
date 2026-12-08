@@ -1,15 +1,17 @@
 // The `relay-engine` program: owns its project's `project.db`, answers the server over IPC through one
 // `EngineSession`, runs its chats live through the installed AI tools (each given relay-mcp, which reaches this
-// engine's ToolServer on loopback), builds and releases its slices live through one `PipelineCoordinator`, and exits once the session has drained, ended every runner, closed the
+// engine's ToolServer and every Lead tool on loopback), builds and releases its slices live through one `PipelineCoordinator`, and exits once the session has drained, ended every runner, closed the
 // database and stopped listening.
+import type { EngineToServer } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase, RoadmapExporter } from '@relay-v3/storage';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { currentBranch } from './git/git';
 import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpCommand, serveLoopback, spawnRunner, ToolServer, verdictTool, Worktrees } from './index';
 import { liveAdapters } from './pipeline/adapters';
 import { PipelineCoordinator } from './pipeline/coordinator';
-import { leadTools } from './tools/lead-tools';
+import { assembleLeadTools } from './tools/lead-tools';
+import { HostBridge } from './tools/preview';
 import { settingsHandlers } from './views/settings-handlers';
 
 const ENGINE_VERSION = '3.0.0';
@@ -22,18 +24,19 @@ const { projectDir, repoDir } = parseEngineArgs(process.argv.slice(2));
 const conn = openProjectDatabase(join(projectDir, 'project.db'));
 const blobs = new BlobStore(join(projectDir, 'blobs'));
 const knowledge = { dir: join(projectDir, 'knowledge'), repoDir };
-// Chats' Relay tools: the registry gives each session only those its role may call (Lead's change Relay's records).
-// A tool that writes into a chat's turn reaches it through the runner, read once a call comes. A reviewer gives its
-// verdict through `verdict`.
-const tools = new ToolServer({
-  ...leadTools({
-    conn, blobs, knowledge, recordsDir: join(projectDir, 'records'), post: (sessionId, update): boolean => runner.post(sessionId, update),
-    snapshots: () => session.snapshots,
-  }),
-  verdict: verdictTool(conn),
-});
-const loopback = await serveLoopback(tools);
-const mcp = { server: tools, url: loopback.url, mcpCommand: relayMcpCommand(fileURLToPath(import.meta.url)) };
+// Once the server has gone, `process.send` throws: what it would have been told is dropped, and the drain still closes.
+const send = (message: EngineToServer): void => {
+  if (process.connected) process.send?.(message);
+};
+// Agents' tools reach the host (previews, `global.db`, Docker) only over IPC, each call paired with its answer.
+const bridge = new HostBridge(send);
+// The tool server serves the runners the pipeline and Lead's own tools start: each reads it as its runner starts, once
+// it is made below from those very tools.
+const mcp = {
+  get server(): ToolServer { return tools; },
+  get url(): string { return loopback.url; },
+  mcpCommand: relayMcpCommand(fileURLToPath(import.meta.url)),
+};
 const runner = new ChatRunner({
   conn, blobs, spawn: spawnRunner, cwd: repoDir,
   // Each chat's runner starts on its subscription's launch, as the host last pushed them.
@@ -43,6 +46,8 @@ const runner = new ChatRunner({
   defaultRoute: () => defaultLeadRoute(session.snapshots),
   // A fresh Lead thread is told its role, with the Lead agent's instructions as the host last pushed them.
   agents: () => session.snapshots.agents,
+  // The owner's click on an approval card runs its action as their message is taken, and Lead is told how it went.
+  executeApproval: (sessionId) => lead.executeApproval(sessionId),
 });
 // Slices build in worktrees made from the branch the repository is on; a folder that is no git repository has none
 // (said in the log), and a build there fails at its worktree with git's own error.
@@ -59,6 +64,18 @@ const pipeline = new PipelineCoordinator({
     recipe: async () => (await recipe({ op: 'get' })).recipe,
   }),
 });
+// Every Lead tool (the registry gives each session only those its role may call), and a reviewer's `verdict`. A tool
+// that writes into a chat's turn reaches it through the runner; one that acts on the pipeline or chats goes through the
+// session's own procedures, as the owner's window does. The engine's data folder is named after its project (`projectDataDir`).
+const lead = assembleLeadTools({
+  conn, blobs, knowledge, recordsDir: join(projectDir, 'records'), post: (sessionId, update): boolean => runner.post(sessionId, update),
+  snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), procedures: { answer: (name, input) => session.answer(name, input) },
+  worktrees, spawn: spawnRunner, tools: mcp,
+  // Mail is kept in project.db and read with `inbox`; nothing wakes its recipient yet.
+  onMail: () => undefined,
+});
+const tools = new ToolServer({ ...lead.handlers, verdict: verdictTool(conn) });
+const loopback = await serveLoopback(tools);
 // Before anything is dispatched: what the last engine left running is ended as interrupted, and its worktrees tidied.
 await pipeline.recover();
 const session: EngineSession = new EngineSession({
@@ -71,10 +88,9 @@ const session: EngineSession = new EngineSession({
   // Knowledge packs are kept in the project folder and checked against the repository.
   knowledge,
   exporter: new RoadmapExporter(conn, join(projectDir, 'records'), fail('exporting the records')),
-  // Once the server has gone, `process.send` throws: what it would have been told is dropped, and the drain still closes.
-  send: (message) => {
-    if (process.connected) process.send?.(message);
-  },
+  send,
+  bridge,
+  tools: lead,
   version: ENGINE_VERSION,
   onClosed: () => {
     loopback.close().catch(fail('closing the tool listener'));

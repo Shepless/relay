@@ -1,16 +1,21 @@
 import {
-  DEFAULT_VERSION, EMPTY_CAPABILITIES, TOOL_REGISTRY, validateToolArgs, type JsonSchema, type SessionId, type Subscription, type Workflow,
+  DEFAULT_VERSION, EMPTY_CAPABILITIES, TOOL_REGISTRY, validateToolArgs, type EngineToServer, type JsonSchema, type RpcHandlerMap, type SessionId,
+  type Subscription, type Workflow,
 } from '@relay-v3/contract';
+import { BlobStore, openProjectDatabase, RoadmapExporter, RoadmapStore } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, test, vi } from 'vitest';
 import { mockRunner } from '../acp/fixture';
 import { JsonRpcPeer } from '../acp/rpc';
 import type { RunnerProcess } from '../acp/session';
-import { ChatRunner, serveLoopback, ToolServer } from '../index';
-import { rpc, testEngine } from '../views/fixture';
-import { leadTools } from './lead-tools';
+import { ChatRunner, EngineSession, serveLoopback, ToolServer } from '../index';
+import { rpc } from '../views/fixture';
+import { assembleLeadTools } from './lead-tools';
+import { HostBridge } from './preview';
 
 /** The built relay-mcp program (`dist/`, made by `npm run build` before the tests in `npm run check`). */
 const RELAY_MCP = join(dirname(fileURLToPath(import.meta.url)), '../../../../dist/relay-mcp.mjs');
@@ -34,13 +39,24 @@ interface Turn {
   readonly peer: JsonRpcPeer;
 }
 
+/** The pipeline's procedures, as the coordinator's would answer them; each call kept. */
+function pipelineCalls(): { handlers: Partial<RpcHandlerMap>; calls: string[] } {
+  const calls: string[] = [];
+  const ok = (name: string) => () => {
+    calls.push(name);
+    return Promise.resolve({ ok: true as const });
+  };
+  const names = ['pipeline.stop', 'pipeline.retry', 'pipeline.putBack', 'pipeline.revert', 'pipeline.resolve', 'release.decide'];
+  return { calls, handlers: { ...Object.fromEntries(names.map((name) => [name, ok(name)])), 'pipeline.build': () => Promise.resolve({ queued: [] }) } };
+}
+
 /**
- * An engine whose chats run in memory with the ToolServer `main.ts` builds (`leadTools`, served on loopback), its
- * primary Lead chat open on `opus`. Each runner keeps the relay-mcp server it is given in `session/new` (and its token),
- * as the real one does, records each prompt it is sent and runs it through `onPrompt`.
+ * An engine wired as `main.ts` wires it: every Lead tool (`assembleLeadTools`) served on loopback, its host reached
+ * over a `HostBridge` the session routes replies to, approved cards run as the owner's message is taken. Its chats run
+ * in memory, its primary Lead chat open on `opus`. Each runner keeps the relay-mcp server it is given in `session/new`
+ * (and its token), as the real one does, records each prompt it is sent and runs it through `onPrompt`.
  */
 async function leadEngine(onPrompt: (turn: Turn) => Promise<void>) {
-  let runner: ChatRunner | null = null;
   const prompts: string[] = [];
   const opened: { method: string; relayMcp: McpServer }[] = [];
   const spawnRunner = (): RunnerProcess => {
@@ -57,38 +73,58 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>) {
         if (method !== 'session/prompt') return {};
         prompts.push((params as { prompt: { text: string }[] }).prompt[0]?.text ?? '');
         const token = relayMcp.env.find((entry) => entry.name === 'RELAY_TOOL_TOKEN')?.value ?? '';
-        await onPrompt({ tools: toolsAt.server as ToolServer, token, relayMcp, peer: live.peer });
+        await onPrompt({ tools, token, relayMcp, peer: live.peer });
         return { stopReason: 'end_turn' };
       },
     });
     return live.child;
   };
-  const toolsAt: { server: ToolServer | null; url: string; mcpCommand: string[] } = { server: null, url: '', mcpCommand: [process.execPath, RELAY_MCP] };
-  const engine = testEngine({}, undefined, (conn, blobs) => {
-    const knowledge = { dir: '/no-knowledge', repoDir: '/no-repo' };
-    const post = (sessionId: string, update: Readonly<Record<string, unknown>>): boolean => (runner as unknown as ChatRunner).post(sessionId, update);
-    toolsAt.server = new ToolServer(leadTools({
-      conn, blobs, knowledge, recordsDir: '/no-records', post, snapshots: () => engine.session.snapshots, now: () => 42,
-    }));
-    runner = new ChatRunner({
-      conn, blobs, spawn: spawnRunner, cwd: '/project', now: () => 42, subscriptions: () => null,
-      tools: toolsAt as { server: ToolServer; url: string; mcpCommand: string[] }, agents: () => engine.session.snapshots.agents,
-    });
-    return runner;
+  const dir = mkdtempSync(join(tmpdir(), 'relay-lead-'));
+  const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
+  const blobs = new BlobStore(join(dir, 'blobs'));
+  const sent: EngineToServer[] = [];
+  let waiting: { type: EngineToServer['type']; resolve: (message: EngineToServer) => void }[] = [];
+  const send = (message: EngineToServer): void => {
+    sent.push(message);
+    waiting = waiting.filter((each) => (each.type === message.type ? (each.resolve(message), false) : true));
+  };
+  /** The next message of `type` the engine sends to the server. */
+  const next = (type: EngineToServer['type']): Promise<EngineToServer> => new Promise((resolve) => void waiting.push({ type, resolve }));
+  const bridge = new HostBridge(send);
+  const knowledge = { dir: join(dir, 'knowledge'), repoDir: dir };
+  const mcp = { get server(): ToolServer { return tools; }, url: '', mcpCommand: [process.execPath, RELAY_MCP] };
+  const runner: ChatRunner = new ChatRunner({
+    conn, blobs, spawn: spawnRunner, cwd: '/project', now: () => 42, subscriptions: () => null, tools: mcp,
+    agents: () => session.snapshots.agents, executeApproval: (sessionId) => assembled.executeApproval(sessionId),
   });
-  made.push(engine);
-  const loopback = await serveLoopback(toolsAt.server as unknown as ToolServer);
-  toolsAt.url = loopback.url;
+  const pipeline = pipelineCalls();
+  const assembled = assembleLeadTools({
+    conn, blobs, knowledge, recordsDir: join(dir, 'records'), post: (sessionId, update) => runner.post(sessionId, update),
+    snapshots: () => session.snapshots, now: () => 42, bridge, projectId: 'p1', procedures: { answer: (name, input) => session.answer(name, input) },
+    worktrees: { createBuild: () => Promise.reject(new Error('no copies here')), remove: () => Promise.resolve() }, spawn: spawnRunner, tools: mcp,
+    onMail: () => undefined,
+  });
+  const tools = new ToolServer(assembled.handlers);
+  const session: EngineSession = new EngineSession({
+    conn, blobs, knowledge, send, runner, bridge, tools: assembled, handlers: pipeline.handlers, version: '3.0.0', onClosed: () => undefined, now: () => 42,
+    exporter: new RoadmapExporter(conn, join(dir, 'records'), (error) => { throw error; }),
+  });
+  made.push({ remove: () => rmSync(dir, { recursive: true, force: true }) });
+  const loopback = await serveLoopback(tools);
+  mcp.url = loopback.url;
   made.push({ remove: () => void loopback.close() });
+  const engine = { session, sent };
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
   await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: 'opus' });
   const lead = sessionId as SessionId;
-  const send = async (input: Parameters<typeof rpc<'chat.send'>>[2]): Promise<void> => {
+  const sendChat = async (input: Parameters<typeof rpc<'chat.send'>>[2]): Promise<void> => {
     await rpc(engine, 'chat.send', input);
-    await (runner as unknown as ChatRunner).sent(lead);
+    await runner.sent(lead);
   };
-  const stop = (): Promise<void> => (runner as unknown as ChatRunner).stopped(lead);
-  return { ...engine, lead, send, stop, prompts, opened, tools: () => toolsAt.server as ToolServer };
+  return {
+    session, sent, next, conn, bridge, lead, send: sendChat, stop: () => runner.stopped(lead), idle: () => runner.sent(lead), prompts, opened,
+    tools: () => tools, pipeline: pipeline.calls,
+  };
 }
 
 /** relay-mcp started as a runner starts the server `session/new` named, spoken to over its stdio; ended with the test. */
@@ -137,8 +173,8 @@ const REFUSED_CALLS = [
   { kind: 'other', title: 'relay status' },
 ];
 
-const LEAD_TOOLS = ['ai_tools', 'agent_read', 'ask_user', 'roadmap_status', 'roadmap_item', 'slice_save', 'milestone_save', 'decision_save', 'chat_history', 'show_file',
-  'write_report', 'save_design', 'propose_note', 'propose_knowledge', 'knowledge_get', 'efficiency_report'];
+/** Every tool the registry gives a Lead: the set a Lead session's relay-mcp must list, no more and no fewer. */
+const LEAD_SET = Object.entries(TOOL_REGISTRY).filter(([, tool]) => tool.audiences.includes('lead')).map(([name]) => name).sort();
 
 test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves the host\'s AI tools, while its runner may still only look', async () => {
   let listed: { name: string; description: string; inputSchema: JsonSchema }[] = [];
@@ -167,7 +203,11 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
 
   await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Plan the views' });
 
-  expect(listed.map((tool) => tool.name).sort()).toEqual([...LEAD_TOOLS].sort());
+  const names = listed.map((tool) => tool.name);
+  expect({ missing: LEAD_SET.filter((name) => !names.includes(name)), extra: names.filter((name) => !LEAD_SET.includes(name)) }).toEqual({ missing: [], extra: [] });
+  expect(names.sort()).toEqual(LEAD_SET);
+  expect(LEAD_SET).toHaveLength(72);
+  expect(listed.filter(({ inputSchema }) => Object.keys(inputSchema.properties ?? {}).length === 0).map(({ name }) => name)).toEqual([]);
   // relay-mcp publishes each tool's registry schema verbatim, so the runner sees what its calls are checked against
   for (const { name, description, inputSchema } of listed) expect({ description, inputSchema }, name).toEqual({ description: TOOL_REGISTRY[name]?.description, inputSchema: TOOL_REGISTRY[name]?.inputSchema });
   expect(badQuestions).toEqual({ error: 'questions: expected array, got string' });
@@ -180,8 +220,12 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
   // Default-deny still holds for everyone else: a worker gets neither the chat-only tools nor, looking only, any change.
   const tools = engine.tools();
   const worker = (readOnly: boolean) => tools.list(tools.grant({ role: 'worker', readOnly, sessionId: 'w', dispatchId: null }))?.map((tool) => tool.name);
-  expect(worker(false)).toEqual(expect.not.arrayContaining(['slice_save', 'milestone_save', 'decision_save', 'show_file']));
-  expect(worker(true)?.sort()).toEqual(['chat_history', 'efficiency_report', 'knowledge_get', 'roadmap_item', 'roadmap_status']);
+  const chatOnly = ['slice_save', 'milestone_save', 'decision_save', 'show_file', 'run_create', 'slice_remove', 'command_run', 'agent_save'];
+  expect(worker(false)?.filter((name) => chatOnly.includes(name))).toEqual([]);
+  expect(worker(true)?.filter((name) => !TOOL_REGISTRY[name]?.annotations.readOnlyHint)).toEqual([]);
+  const chat = tools.list(tools.grant({ role: 'chat', readOnly: false, sessionId: 'c', dispatchId: null }))?.map((tool) => tool.name);
+  expect(chat?.filter((name) => TOOL_REGISTRY[name]?.audiences.includes('chat') !== true)).toEqual([]);
+  expect(chat).toEqual(expect.not.arrayContaining(['run_create', 'command_run', 'agent_save']));
 });
 
 test('every Lead session, new or loaded, is given relay-mcp with its own token and logs its Relay tools without it; only the fresh thread is told Lead\'s role', async () => {
@@ -259,6 +303,131 @@ test('ask_user puts a live question card in the chat, the chat needs the owner, 
     { title: 'Any pictures?', kind: 'text', state: 'answered', answer: 'Attached files:\nuploads/a.png' },
   ]);
   expect((await rpc(engine, 'chat.inbox', { op: 'list' })).needs).toEqual([]);
+});
+
+const OLD = '00000000-0000-4000-8000-0000000000a1';
+const SLICE = '00000000-0000-4000-8000-000000000001';
+const NO_SLICE = '00000000-0000-4000-8000-000000000009';
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/** Calls tool `name` as Lead does through the ToolServer; answers its value, or throws its error. */
+async function asLead(engine: Awaited<ReturnType<typeof leadEngine>>, name: string, args: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
+  const tools = engine.tools();
+  const outcome = await tools.call(tools.grant({ role: 'lead', readOnly: false, sessionId: engine.lead, dispatchId: null }), name, args);
+  if (!outcome.ok) throw new Error(outcome.error);
+  return outcome.value as Record<string, unknown>;
+}
+
+test('the roadmap tools number new milestones M<n>, keep deps existing and acyclic, give a milestone in full, decisions UUIDs, and filter the plan', async () => {
+  const engine = await leadEngine(async () => undefined);
+  const save = (args: Record<string, unknown>) => asLead(engine, 'slice_save', { plan: '## Outcome\nIt works.', ...args });
+  // A milestone kept as v2 numbered it, with one slice already released.
+  new RoadmapStore(engine.conn, () => 1).addMilestone({ id: OLD, code: 'M7', title: 'Old', position: 1 });
+  new RoadmapStore(engine.conn, () => 1).addSlice({ id: SLICE, milestoneId: OLD, title: 'Shipped', position: 1 });
+  engine.conn.db.exec(`UPDATE slices SET state = 'released' WHERE id = '${SLICE}'`);
+
+  const views = await asLead(engine, 'milestone_save', { title: 'Views', purpose: 'Show the plan' });
+  const board = await asLead(engine, 'milestone_save', { title: 'Board' });
+  expect([views.code, board.code]).toEqual(['M8', 'M9']);
+  expect(await asLead(engine, 'milestone_save', { milestoneId: views.milestoneId, title: 'Views', purpose: 'Show all of it' })).toEqual({ milestoneId: views.milestoneId });
+
+  const { sliceId: a } = await save({ title: 'A', milestoneId: views.milestoneId });
+  const { sliceId: b } = await save({ title: 'B', milestoneId: views.milestoneId, deps: [a] });
+  const { sliceId: c } = await save({ title: 'C', milestoneId: views.milestoneId, deps: [b] });
+  await expect(save({ sliceId: a, title: 'A', deps: [c] })).rejects.toThrow(`deps would make slice ${String(a)} depend on itself`);
+  await expect(save({ sliceId: a, title: 'A', deps: [a] })).rejects.toThrow('depend on itself');
+  await expect(save({ title: 'D', milestoneId: views.milestoneId, deps: [NO_SLICE] })).rejects.toThrow(`deps name no slice of this project: ${NO_SLICE}`);
+  await save({ sliceId: c, title: 'C', deps: [a] }); // replaces C's deps: B is dropped, A added
+
+  const first = await asLead(engine, 'decision_save', { milestoneId: views.milestoneId, sentence: 'Cards, not rows', reason: 'Scans faster' });
+  const second = await asLead(engine, 'decision_save', { milestoneId: views.milestoneId, sentence: 'Dark only', reason: 'One theme' });
+  expect([first.decisionId, second.decisionId]).toEqual([expect.stringMatching(UUID), expect.stringMatching(UUID)]);
+  expect([first.n, second.n]).toEqual([1, 2]);
+
+  expect(await asLead(engine, 'roadmap_item', { target: 'milestone', milestoneId: views.milestoneId })).toMatchObject({
+    code: 'M8', title: 'Views', purpose: 'Show all of it', status: 'scoped',
+    slices: [{ sliceId: a, state: 'planned', deps: [] }, { sliceId: b, state: 'planned', deps: [a] }, { sliceId: c, state: 'planned', deps: [a] }],
+    decisions: [
+      { decisionId: first.decisionId, n: 1, sentence: 'Cards, not rows', reason: 'Scans faster', investigationId: null },
+      { decisionId: second.decisionId, n: 2, sentence: 'Dark only', reason: 'One theme', investigationId: null },
+    ],
+  });
+  const codes = async (args: Record<string, unknown>) => ((await asLead(engine, 'roadmap_status', args)).milestones as { code: string }[]).map((m) => m.code);
+  expect(await codes({})).toEqual(['M8', 'M9']);
+  expect(await codes({ includeShipped: true })).toEqual(['M7', 'M8', 'M9']);
+  expect(await codes({ milestoneId: OLD })).toEqual(['M7']);
+  expect(await codes({ state: 'released', includeShipped: true })).toEqual(['M7']);
+  expect(await codes({ state: 'planned' })).toEqual(['M8']);
+});
+
+test('an approval card runs once, on the owner\'s click, and Lead\'s next turn is told how it went; the session settles host calls and its drain refuses those waiting', async () => {
+  let asked: unknown = null;
+  const engine = await leadEngine(async ({ tools, token }) => {
+    asked ??= await tools.call(token, 'slice_remove', { sliceId: SLICE });
+  });
+  new RoadmapStore(engine.conn, () => 1).addMilestone({ id: OLD, title: 'Views', position: 1 });
+  new RoadmapStore(engine.conn, () => 1).addSlice({ id: SLICE, milestoneId: OLD, title: 'Board', position: 1 });
+  const slices = () => engine.conn.prepare('SELECT id FROM slices').all();
+
+  await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Drop the board' });
+  expect(asked).toMatchObject({ ok: true, value: { awaitingOwner: true } });
+  expect(slices()).toHaveLength(1);
+  const card = engine.conn.prepare("SELECT json_extract(payload_json, '$.title') AS title FROM items WHERE kind = 'question'").get() as { title: string };
+
+  await engine.send({ kind: 'answer', sessionId: engine.lead, answers: { [card.title]: 'Remove slice' } });
+  expect(slices()).toEqual([]);
+  expect(engine.prompts[1]).toMatch(/^The owner approved, and Relay ran:\n- slice_remove: removed\n\n/);
+  await engine.send({ kind: 'message', sessionId: engine.lead, text: 'What next?' });
+  expect(engine.prompts[2]).toBe('What next?');
+
+  // A host-backed tool sends its call at once and waits for the server's reply, which the session hands to the bridge by callId.
+  const reply = async (type: 'host.call' | 'preview.command', call: () => Promise<unknown>, answer: (callId: number) => unknown): Promise<unknown> => {
+    const sent = engine.next(type);
+    const outcome = call().catch((error: unknown) => ({ error: (error as Error).message }));
+    const { callId } = (await sent) as { callId: number };
+    await engine.session.receive(answer(callId));
+    return outcome;
+  };
+  const failed = { code: 'failed', message: 'no' };
+  const status = { state: 'running', url: null, pinned: false, services: [], adapter: 'web-process', target: null, targets: [] };
+  expect(await reply('host.call', () => asLead(engine, 'product_backup', { do: 'list' }),
+    (callId) => ({ type: 'host.answer', callId, answer: { name: 'global.projects.backups', output: { backups: [] } } }))).toEqual({ backups: [] });
+  expect(await reply('host.call', () => asLead(engine, 'product_backup', { do: 'list' }), (callId) => ({ type: 'host.error', callId, error: failed })))
+    .toEqual({ error: expect.stringContaining('no') });
+  expect(await reply('preview.command', () => asLead(engine, 'preview_status', {}),
+    (callId) => ({ type: 'preview.answer', callId, answer: { tool: 'status', output: status } }))).toMatchObject({ state: 'running' });
+  expect(await reply('preview.command', () => asLead(engine, 'preview_status', {}), (callId) => ({ type: 'preview.error', callId, error: failed })))
+    .toEqual({ error: expect.stringContaining('no') });
+  const waiting = asLead(engine, 'preview_status', {});
+  const refused = expect(waiting).rejects.toThrow('The engine is draining');
+  await engine.session.drain();
+  await refused;
+  // Once draining, Lead's tools reach no procedure: the database is closing.
+  await expect(engine.session.answer('chat.inbox', { op: 'list' })).rejects.toThrow('The engine is draining');
+});
+
+test('a steer while an approved card runs is folded into the turn it approved, which then prompts Lead once with both', async () => {
+  let asked = false;
+  const engine = await leadEngine(async ({ tools, token }) => {
+    if (!asked) asked = (await tools.call(token, 'project_remove', { work: 'later', data: 'keep' })).ok;
+  });
+  await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Remove the project' });
+  const card = engine.conn.prepare("SELECT json_extract(payload_json, '$.title') AS title FROM items WHERE kind = 'question'").get() as { title: string };
+
+  // The owner's click runs the removal on the host; while it waits, the owner steers.
+  const removing = engine.next('host.call');
+  await rpc(engine, 'chat.send', { kind: 'answer', sessionId: engine.lead, answers: { [card.title]: 'Remove project' } });
+  const { callId } = (await removing) as { callId: number };
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: engine.lead, text: 'Also tidy up' });
+  const [steer] = (await rpc(engine, 'chat.queue', { op: 'list', sessionId: engine.lead })).queued;
+  await rpc(engine, 'chat.queue', { op: 'steerNow', sessionId: engine.lead, turnId: steer?.turnId ?? 0 });
+  await new Promise(setImmediate); // the steer is settled before the host answers
+  await engine.session.receive({ type: 'host.answer', callId, answer: { name: 'global.projects.remove', output: { ok: true } } });
+  await engine.idle();
+
+  expect(engine.prompts).toHaveLength(2);
+  expect(engine.prompts[1]).toMatch(/^The owner approved, and Relay ran:\n- project_remove: removed\n\n[\s\S]*Also tidy up/);
+  expect(engine.conn.prepare('SELECT state FROM turns WHERE session_id = ? ORDER BY ordinal').all(engine.lead)).toEqual([{ state: 'done' }, { state: 'done' }]);
 });
 
 /** The tools that take no arguments: none, as every tool's schema names the fields it takes. */

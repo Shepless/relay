@@ -32,6 +32,8 @@ interface ChatRunnerOptions {
   readonly defaultRoute?: () => StepSlotConfig | null;
   /** The host's agents (`snapshot.agents`, null until sent): when given, a fresh Lead thread is first told Lead's role and instructions. */
   readonly agents?: () => Snapshots['agents'];
+  /** Runs what chat `sessionId`'s settled approval cards approved, at most once each; answers a note of what ran for the next prompt. */
+  readonly executeApproval?: (sessionId: string) => Promise<string>;
   readonly now?: () => number;
 }
 
@@ -155,7 +157,6 @@ export class ChatRunner {
       this.pumps.set(sessionId, this.pump(sessionId, work));
     });
   }
-
   onNotify(notify: (event: NotifyEvent) => void): void { this.notify = notify; }
 
   /** Ends every runner, starting or running, cancelling turns in flight, and waits for each chat's turns to settle. */
@@ -204,7 +205,6 @@ export class ChatRunner {
   }
 
   private held(sessionId: string): Promise<void> | undefined { return this.retiring.get(sessionId) ?? this.steering.get(sessionId); }
-
   private async halt(sessionId: string): Promise<void> {
     this.starting.get(sessionId)?.abort();
     const live = this.live.get(sessionId);
@@ -242,7 +242,9 @@ export class ChatRunner {
       const route = routeOf(this.withDefaultRoute(sessionId, chat));
       if (typeof route === 'string') throw new Error(route);
       const acp = await this.sessionFor(sessionId, chat, route);
-      // Stopped as it was taken: nothing is sent; its runner is ended as the stop would have.
+      // The owner's message answers what was asked; what their click approved runs now (a steer meanwhile is folded in), and Lead is told how it went first.
+      const ran = await settleQuestions(conn, this.options.blobs, sessionId, turnId, this.now, this.options.executeApproval);
+      // Stopped as it was taken or while its approval ran: nothing is sent; its runner is ended as the stop would have.
       if (!conn.prepare(STILL_RUNNING).get(turnId)) {
         if (this.closed || this.retiring.has(sessionId)) await this.retire(sessionId, acp);
         return;
@@ -250,8 +252,7 @@ export class ChatRunner {
       // From here a steer is given to the runner, not folded into the prompt, which is read now with every steer folded so far.
       const flight = this.inFlight.get(sessionId);
       if (flight?.turnId === turnId) flight.prompted = true;
-      settleQuestions(conn, this.options.blobs, sessionId, turnId, this.now); // the owner's message answers what was asked
-      const prompt = withHandOver(conn, this.readBlob, { sessionId, turnId, fresh: chat.thread === null, at: this.now() }, this.queue.prompt(turnId));
+      const prompt = [ran, withHandOver(conn, this.readBlob, { sessionId, turnId, fresh: chat.thread === null, at: this.now() }, this.queue.prompt(turnId))].filter((part) => part !== '').join('\n\n');
       const end = await acp.prompt(framed(chat, prompt, this.options.agents), 'owner', turnId);
       if (end.state === 'failed') this.fail(sessionId, turnId, end.stopReason ?? 'the turn failed');
     } catch (error) {
@@ -359,7 +360,6 @@ export class ChatRunner {
       this.starting.delete(sessionId);
     }
   }
-
   /** Writes `update` into chat `sessionId`'s turn in flight (`AcpSession.post`); false when it has none. */
   post(sessionId: string, update: Readonly<Record<string, unknown>>): boolean { return this.live.get(sessionId)?.acp.post(update) ?? false; }
 

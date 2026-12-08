@@ -1,21 +1,34 @@
 // The Relay tools the engine serves to its chats' agents through the ToolServer (which still decides, default-deny,
 // who may call which): questions put to the owner as cards in the chat, the roadmap read and planned, decisions,
-// reports, designs, files shown, knowledge read and proposed, chat history and efficiency, and the host's AI tools,
-// workflows and agents as it last pushed them. Each answers through the store, procedure or snapshot that already owns
-// its data; the owner's next message to the chat settles its open questions.
-import { isId, RPC_CATALOG, SLICE_KINDS, type RpcInput, type RpcName } from '@relay-v3/contract';
+// reports, designs, files shown, knowledge read and proposed, chat history and efficiency, and the host's agents
+// as it last pushed them. Each answers through the store, procedure or snapshot that already owns
+// its data; the owner's next message to the chat settles its open questions, and runs the approval cards it approved.
+// `assembleLeadTools` composes these with the pipeline, ops, coordination, host and approval tools: every Lead tool.
+import { isId, RPC_CATALOG, SLICE_KINDS, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { AcpSessionOptions } from '../acp/session';
+import type { Worktrees } from '../git/worktrees';
 import { KnowledgeProposals } from '../knowledge/proposals';
 import { ChatReads, searchChat } from '../views/chat-reads';
 import { planSource } from '../views/plan';
 import { knowledgeHandlers, projectHandlers, type KnowledgePlaces } from '../views/project-handlers';
 import type { Snapshots } from '../views/session';
+import { approvalTools, executeApproval } from './approval-tools';
+import { coordTools } from './coord-tools';
+import { hostTools } from './host-tools';
+import { opsTools } from './ops-tools';
+import { optionalId, optionalText, pipelineTools, text, type Args, type HostCall } from './pipeline-tools';
+import type { HostBridge } from './preview';
 import type { ToolCaller, ToolHandler } from './server';
 
-type Args = Readonly<Record<string, unknown>>;
+type Milestone = RpcOutput<'roadmap.get'>['milestones'][number];
+/** The pipeline and chat procedures Lead's tools act through, as the owner's window calls them. */
+const PROCEDURES = ['pipeline.build', 'pipeline.stop', 'pipeline.retry', 'pipeline.putBack', 'pipeline.revert', 'pipeline.resolve', 'release.decide',
+  'chat.list', 'chat.transcript', 'chat.inbox', 'chat.open', 'chat.send', 'chat.end', 'chat.update'] as const;
+type Procedures = Pick<RpcHandlerMap, (typeof PROCEDURES)[number]>;
 /** An item for the turn in flight (`AcpSession.post`), shaped as an ACP `session/update`. */
 type Update = Readonly<Record<string, unknown>> & { readonly sessionUpdate: string };
 
@@ -44,28 +57,30 @@ const NOTES_FILE = 'notes.md';
 const NEEDS_OWNER = "UPDATE sessions SET state = 'needs_user', updated_at = ? WHERE id = ? AND ended_at IS NULL";
 const NEXT_SLICE = 'SELECT coalesce(max(position), 0) + 1 AS n FROM slices WHERE milestone_id = ?';
 const NEXT_MILESTONE = 'SELECT coalesce(max(position), 0) + 1 AS n FROM milestones';
+/** The next `M<n>` code: one past the highest `M`-number in use, read through the code's unique index. */
+const NEXT_CODE = "SELECT coalesce(max(CAST(substr(code, 2) AS INTEGER)), 0) + 1 AS n FROM milestones WHERE code GLOB 'M[0-9]*'";
 const REVISION = { slice: 'SELECT revision FROM slices WHERE id = ?', milestone: 'SELECT revision FROM milestones WHERE id = ?' } as const;
 const ADD_DECISION = `INSERT INTO decisions (id, milestone_id, n, sentence, reason, investigation_id, created_at)
-  SELECT ?1 || '/d' || n, ?1, n, ?2, ?3, ?4, ?5 FROM (SELECT coalesce(max(n), 0) + 1 AS n FROM decisions WHERE milestone_id = ?1)
-  RETURNING id`;
+  SELECT ?1, ?2, coalesce(max(n), 0) + 1, ?3, ?4, ?5, ?6 FROM decisions WHERE milestone_id = ?2 RETURNING id, n`;
+const DECISIONS = `SELECT id AS decisionId, n, sentence, reason, investigation_id AS investigationId, created_at AS at
+  FROM decisions WHERE milestone_id = ? ORDER BY n`;
+const DEPS = 'SELECT depends_on_id AS id FROM slice_dependencies WHERE slice_id = ?';
+const MISSING_SLICES = 'SELECT value AS id FROM json_each(?) WHERE value NOT IN (SELECT id FROM slices)';
+/** Whether slice `?2` is reached from the slices `?1` lists, following what each depends on: a cycle if it became their dependent. */
+const REACHES = `WITH RECURSIVE reach(id) AS (SELECT value FROM json_each(?1)
+  UNION SELECT d.depends_on_id FROM slice_dependencies AS d JOIN reach AS r ON d.slice_id = r.id) SELECT 1 AS yes FROM reach WHERE id = ?2 LIMIT 1`;
 /** The owner's messages in turn `?`, through `items_turn`. */
 const TURN_MESSAGES = "SELECT id FROM items WHERE turn_id = ? AND kind = 'user_message' ORDER BY ordinal";
 /** Chat `?`'s questions still open (or held in `blobs/`, read to tell), through its item keys, which all begin `question:`. */
 const OPEN_QUESTIONS = `SELECT id FROM items WHERE session_id = ? AND item_key >= 'question:' AND item_key < 'question;'
   AND (payload_json IS NULL OR coalesce(json_extract(payload_json, '$.state'), 'open') = 'open') ORDER BY ordinal`;
 
-function text(args: Args, key: string): string {
-  const value = args[key];
-  if (typeof value !== 'string' || value.trim() === '') throw new Error(`${key} must be a non-empty string`);
-  return value;
-}
-
-const optionalText = (args: Args, key: string): string | undefined => (args[key] === undefined ? undefined : text(args, key));
-
-function id(args: Args, key: string, kind: 'slice' | 'milestone'): string | undefined {
-  const value = optionalText(args, key);
-  if (value !== undefined && !isId(kind, value)) throw new Error(`${key} must be a ${kind} id`);
-  return value;
+/** `deps` as `slice_save` takes it: absent, or a list of distinct slice ids. */
+function depsOf(args: Args): string[] | undefined {
+  const { deps } = args;
+  if (deps === undefined) return undefined;
+  if (!Array.isArray(deps) || !deps.every((dep) => typeof dep === 'string' && isId('slice', dep))) throw new Error('deps must be a list of slice ids');
+  return [...new Set(deps as string[])];
 }
 
 /** `args` checked as procedure `name` takes them, so a tool and the owner's screen accept the same thing. */
@@ -113,21 +128,13 @@ export function withLeadRole(prompt: string, agentName: string, agents: Snapshot
   return [LEAD_FRAMING, ...(own ? [own] : []), prompt].join('\n\n');
 }
 
-export function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
+function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
   const { conn, knowledge } = places;
   const now = places.now ?? Date.now;
-  const roadmap = new RoadmapStore(conn, now);
   const project = projectHandlers(conn, now);
   const packs = knowledgeHandlers(conn, knowledge, now);
   const proposals = new KnowledgeProposals(conn, now);
   const reads = new ChatReads(conn, (hash) => places.blobs.read(hash));
-  const plan = planSource(conn);
-  const count = (sql: string, ...params: string[]): number => (conn.prepare(sql).get(...params) as { n: number }).n;
-  const revision = (kind: 'slice' | 'milestone', of: string): number => {
-    const row = conn.prepare(REVISION[kind]).get(of) as { revision: number } | undefined;
-    if (!row) throw new Error(`No ${kind} ${of}`);
-    return row.revision;
-  };
   const readPack = (pack: string, file?: string) => {
     const read = packs['knowledge.read'];
     if (!read) throw new Error('this engine has no knowledge packs');
@@ -163,51 +170,7 @@ export function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
       }
       return { shown: path };
     },
-    roadmap_status: () => plan.load(),
-    roadmap_item: async (args) => {
-      const target = input('roadmap.item', args);
-      const item = await project['roadmap.item'](target);
-      return target.target === 'slice' ? { ...item, ...(await project['pipeline.slice']({ sliceId: target.sliceId })) } : item;
-    },
-    milestone_save: (args) => {
-      const title = text(args, 'title');
-      const goal = optionalText(args, 'purpose');
-      const existing = id(args, 'milestoneId', 'milestone');
-      if (existing !== undefined) {
-        roadmap.updateMilestone(existing, revision('milestone', existing), { title, ...(goal === undefined ? {} : { goal }) });
-        return { milestoneId: existing };
-      }
-      const milestoneId = randomUUID();
-      roadmap.addMilestone({ id: milestoneId, title, position: count(NEXT_MILESTONE), ...(goal === undefined ? {} : { goal }) });
-      return { milestoneId };
-    },
-    slice_save: (args) => {
-      const title = text(args, 'title');
-      const specMarkdown = text(args, 'plan');
-      const kind = optionalText(args, 'kind');
-      if (kind !== undefined && !(SLICE_KINDS as readonly string[]).includes(kind)) throw new Error(`kind must be one of ${SLICE_KINDS.join(', ')}`);
-      const patch = { title, specMarkdown, ...(kind === undefined ? {} : { kind }) };
-      const existing = id(args, 'sliceId', 'slice');
-      if (existing !== undefined) {
-        roadmap.updateSlice(existing, revision('slice', existing), patch);
-        return { sliceId: existing };
-      }
-      const milestoneId = id(args, 'milestoneId', 'milestone');
-      if (milestoneId === undefined) throw new Error('a new slice needs the milestoneId it belongs to');
-      const sliceId = randomUUID();
-      roadmap.addSlice({ id: sliceId, milestoneId, position: count(NEXT_SLICE, milestoneId), ...patch });
-      return { sliceId };
-    },
-    decision_save: (args) => {
-      const milestoneId = id(args, 'milestoneId', 'milestone');
-      if (milestoneId === undefined) throw new Error('milestoneId is needed');
-      const investigationId = optionalText(args, 'investigationId') ?? null;
-      return conn.transaction(() => {
-        const row = conn.prepare(ADD_DECISION).get(milestoneId, text(args, 'sentence'), text(args, 'reason'), investigationId, now()) as { id: string };
-        conn.changed('decisions', row.id);
-        return { decisionId: row.id };
-      });
-    },
+    ...roadmapTools(conn, now),
     write_report: (args) => keep('reports', fileName(text(args, 'title'), 'md'), text(args, 'markdown')),
     save_design: (args) => keep('designs', fileName(text(args, 'title'), 'html'), text(args, 'html')),
     chat_history: (args, caller) => {
@@ -232,11 +195,6 @@ export function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
       return propose(caller, { pack, file: NOTES_FILE, summary: note, content: `${notes}${notes === '' ? '' : '\n'}- ${note}\n` });
     },
     efficiency_report: (args) => project['efficiency.stepRankings'](input('efficiency.stepRankings', args)),
-    /** The host's AI tools (subscriptions) and its effective workflows; null for one the host has not pushed yet. */
-    ai_tools: () => {
-      const { quota, workflows } = places.snapshots();
-      return { subscriptions: quota?.subscriptions ?? null, workflows: workflows?.workflows ?? null };
-    },
     /** Every agent (name, role, whether it only looks), or agent `name` in full. */
     agent_read: (args) => {
       const agents = places.snapshots().agents;
@@ -246,6 +204,100 @@ export function leadTools(places: LeadToolPlaces): Record<string, ToolHandler> {
       const agent = agents.find((each) => each.name === name);
       if (!agent) throw new Error(`No agent ${name}`);
       return agent;
+    },
+  };
+}
+
+/**
+ * The roadmap tools: the plan (filtered as asked), one slice or milestone in full, and milestones, slices and decisions
+ * saved. A new milestone takes the next `M<n>` code; a slice's `deps` are checked to exist and to make no cycle before
+ * anything is written.
+ */
+function roadmapTools(conn: SqlConnection, now: () => number): Record<string, ToolHandler> {
+  const roadmap = new RoadmapStore(conn, now);
+  const project = projectHandlers(conn, now);
+  const count = (sql: string, ...params: string[]): number => (conn.prepare(sql).get(...params) as { n: number }).n;
+  const revision = (kind: 'slice' | 'milestone', of: string): number => {
+    const row = conn.prepare(REVISION[kind]).get(of) as { revision: number } | undefined;
+    if (!row) throw new Error(`No ${kind} ${of}`);
+    return row.revision;
+  };
+  /** Milestone `of` as the plan shows it, read alone through the plan's own milestone read; undefined when there is none. */
+  const milestone = (of: string): Milestone | undefined =>
+    planSource(conn).update({ milestones: [] }, new Map([['milestones', new Set([of])]])).milestones[0];
+  /** Refuses `deps` naming a slice that does not exist, or one that already depends (at any depth) on `sliceId`. */
+  const checkDeps = (sliceId: string, deps: readonly string[]): void => {
+    const missing = (conn.prepare(MISSING_SLICES).all(JSON.stringify(deps)) as { id: string }[]).map((row) => row.id);
+    if (missing.length > 0) throw new Error(`deps name no slice of this project: ${missing.join(', ')}`);
+    if (conn.prepare(REACHES).get(JSON.stringify(deps), sliceId)) throw new Error(`deps would make slice ${sliceId} depend on itself`);
+  };
+  /** Makes slice `sliceId` depend on exactly `deps`: what is missing is added, what is no longer named removed. */
+  const syncDeps = (sliceId: string, deps: readonly string[]): void => {
+    const current = (conn.prepare(DEPS).all(sliceId) as { id: string }[]).map((row) => row.id);
+    let at = revision('slice', sliceId);
+    for (const dep of deps) if (!current.includes(dep)) at = roadmap.addDependency(sliceId, at, dep);
+    for (const dep of current) if (!deps.includes(dep)) at = roadmap.removeDependency(sliceId, at, dep);
+  };
+
+  return {
+    /** The plan; only milestone `milestoneId`, or only slices in `state`, when asked; released milestones only when asked or named. */
+    roadmap_status: (args) => {
+      const only = optionalId(args, 'milestoneId', 'milestone');
+      const state = optionalText(args, 'state');
+      const found = only === undefined ? planSource(conn).load().milestones : [milestone(only)].filter((each) => each !== undefined);
+      const shown = found
+        .filter((each) => only !== undefined || args.includeShipped === true || each.status !== 'shipped')
+        .map((each) => (state === undefined ? each : { ...each, slices: each.slices.filter((slice) => slice.state === state) }))
+        .filter((each) => state === undefined || each.slices.length > 0);
+      return { milestones: shown };
+    },
+    /** A slice's plan with where it stands; a milestone with its code, purpose, status, slices and decisions. */
+    roadmap_item: async (args) => {
+      const target = input('roadmap.item', args);
+      if (target.target === 'slice') return { ...(await project['roadmap.item'](target)), ...(await project['pipeline.slice']({ sliceId: target.sliceId })) };
+      const found = milestone(target.milestoneId);
+      if (!found) throw new Error(`No milestone ${target.milestoneId}`);
+      return { ...found, decisions: conn.prepare(DECISIONS).all(target.milestoneId) };
+    },
+    milestone_save: (args) => {
+      const title = text(args, 'title');
+      const goal = optionalText(args, 'purpose');
+      const existing = optionalId(args, 'milestoneId', 'milestone');
+      if (existing !== undefined) {
+        roadmap.updateMilestone(existing, revision('milestone', existing), { title, ...(goal === undefined ? {} : { goal }) });
+        return { milestoneId: existing };
+      }
+      const milestoneId = randomUUID();
+      const code = `M${count(NEXT_CODE)}`;
+      roadmap.addMilestone({ id: milestoneId, code, title, position: count(NEXT_MILESTONE), ...(goal === undefined ? {} : { goal }) });
+      return { milestoneId, code };
+    },
+    slice_save: (args) => {
+      const title = text(args, 'title');
+      const specMarkdown = text(args, 'plan');
+      const kind = optionalText(args, 'kind');
+      if (kind !== undefined && !(SLICE_KINDS as readonly string[]).includes(kind)) throw new Error(`kind must be one of ${SLICE_KINDS.join(', ')}`);
+      const deps = depsOf(args);
+      const patch = { title, specMarkdown, ...(kind === undefined ? {} : { kind }) };
+      const existing = optionalId(args, 'sliceId', 'slice');
+      const milestoneId = optionalId(args, 'milestoneId', 'milestone');
+      const sliceId = existing ?? randomUUID();
+      if (deps !== undefined) checkDeps(sliceId, deps);
+      if (existing !== undefined) roadmap.updateSlice(existing, revision('slice', existing), patch);
+      else if (milestoneId !== undefined) roadmap.addSlice({ id: sliceId, milestoneId, position: count(NEXT_SLICE, milestoneId), ...patch });
+      else throw new Error('a new slice needs the milestoneId it belongs to');
+      if (deps !== undefined) syncDeps(sliceId, deps);
+      return { sliceId };
+    },
+    decision_save: (args) => {
+      const milestoneId = optionalId(args, 'milestoneId', 'milestone');
+      if (milestoneId === undefined) throw new Error('milestoneId is needed');
+      const investigationId = optionalText(args, 'investigationId') ?? null;
+      return conn.transaction(() => {
+        const row = conn.prepare(ADD_DECISION).get(randomUUID(), milestoneId, text(args, 'sentence'), text(args, 'reason'), investigationId, now()) as { id: string; n: number };
+        conn.changed('decisions', row.id);
+        return { decisionId: row.id, n: row.n };
+      });
     },
   };
 }
@@ -272,14 +324,19 @@ function answerTo(answers: Readonly<Record<string, unknown>>, title: string): st
 /**
  * The owner's message in turn `turnId` (being taken) settles chat `sessionId`'s open questions: each is answered with
  * what the owner's card sent under its wording (and the files beside it), or skipped when the card sent nothing for it.
+ * Then `execute` runs what the chat's settled approval cards approved (each at most once, a restart's left-overs too);
+ * answers its note of what ran, for Lead's prompt ('' when nothing did).
  */
-export function settleQuestions(conn: SqlConnection, blobs: BlobStore, sessionId: string, turnId: number, now: () => number): void {
+export async function settleQuestions(
+  conn: SqlConnection, blobs: BlobStore, sessionId: string, turnId: number, now: () => number, execute?: (sessionId: string) => Promise<string>,
+): Promise<string> {
   const payloads = new ItemPayloads(conn, blobs, now);
   const open = conn.prepare(OPEN_QUESTIONS).all(sessionId) as { id: number }[];
-  if (open.length === 0) return;
   const answers: Record<string, unknown> = {};
-  for (const { id: itemId } of conn.prepare(TURN_MESSAGES).all(turnId) as { id: number }[]) {
-    Object.assign(answers, (JSON.parse(payloads.read(itemId) ?? '{}') as { answers?: Record<string, unknown> }).answers);
+  if (open.length > 0) {
+    for (const { id: itemId } of conn.prepare(TURN_MESSAGES).all(turnId) as { id: number }[]) {
+      Object.assign(answers, (JSON.parse(payloads.read(itemId) ?? '{}') as { answers?: Record<string, unknown> }).answers);
+    }
   }
   for (const { id: itemId } of open) {
     const question = JSON.parse(payloads.read(itemId) ?? '{}') as { title?: unknown; state?: unknown };
@@ -287,4 +344,49 @@ export function settleQuestions(conn: SqlConnection, blobs: BlobStore, sessionId
     const answer = answerTo(answers, String(question.title));
     payloads.write(itemId, JSON.stringify({ ...question, state: answer === null ? 'skipped' : 'answered', answer }));
   }
+  return execute ? execute(sessionId) : '';
+}
+
+/** Where every Lead tool reaches what it works on: the places of each of the six tool modules. */
+interface LeadAssemblyPlaces extends LeadToolPlaces {
+  readonly bridge: HostBridge;
+  /** The project this engine serves. */
+  readonly projectId: string;
+  /** Answers a procedure as the server's call would be (`EngineSession.answer`): the pipeline's and the chats'. */
+  readonly procedures: { answer<N extends RpcName>(name: N, input: RpcInput<N>): Promise<RpcOutput<N>> };
+  readonly worktrees: Pick<Worktrees, 'createBuild' | 'remove'>;
+  readonly spawn: AcpSessionOptions['spawn'];
+  readonly tools: AcpSessionOptions['tools'];
+  /** Told once mail for a session is kept. */
+  readonly onMail: (sessionId: string) => void;
+}
+
+/** Every Lead tool, the drain that ends the workers, consults and checks they started, and the run of approved cards. */
+interface LeadAssembly {
+  readonly handlers: Record<string, ToolHandler>;
+  drain(): Promise<void>;
+  executeApproval(sessionId: string): Promise<string>;
+}
+
+/** Composes the six Lead tool modules into one handler map, each reaching the host over the one `bridge`. */
+export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
+  const { conn, blobs, knowledge, bridge, projectId, worktrees, snapshots } = places;
+  const now = places.now ?? Date.now;
+  const host: HostCall = (call) => bridge.host(call.name, call.input as never);
+  const repoDir = knowledge.repoDir;
+  const procedures = Object.fromEntries(PROCEDURES.map((name) => [name, (input: never) => places.procedures.answer(name, input)])) as Procedures;
+  const approvals = { conn, blobs, bridge, projectId, repoDir, knowledgeDir: knowledge.dir, pipeline: procedures, post: places.post, snapshots, now };
+  const coord = coordTools({ conn, blobs, repoDir, worktrees, spawn: places.spawn, tools: places.tools, snapshots, onMail: places.onMail, now });
+  return {
+    handlers: {
+      ...leadTools(places),
+      ...pipelineTools({ conn, repoDir, knowledgeDir: knowledge.dir, pipeline: procedures, chats: procedures, host, now }),
+      ...opsTools({ conn, knowledge, worktrees, host, snapshots, now }),
+      ...coord.handlers,
+      ...hostTools({ conn, bridge, projectId, repoDir, snapshots, now }),
+      ...approvalTools(approvals),
+    },
+    drain: () => coord.drain(),
+    executeApproval: (sessionId) => executeApproval(approvals, sessionId),
+  };
 }

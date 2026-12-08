@@ -1,6 +1,6 @@
 // The engine's side of the server IPC: every message the server sends is checked against the contract and answered
 // here, and the idle drain that leaves `project.db` and the Markdown records complete before the process exits.
-import { serverToEngine, type EngineToServer, type RpcHandlerMap, type ServerToEngine } from '@relay-v3/contract';
+import { serverToEngine, type EngineToServer, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type ServerToEngine } from '@relay-v3/contract';
 import { backfillBlobSearch, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { chatFileHandlers } from './chat-files';
@@ -21,6 +21,7 @@ type RpcAnswer = Extract<EngineToServer, { type: 'rpc.answer' }>['answer'];
 type LeaseKind = Extract<EngineToServer, { type: 'lease.renew' }>['kind'];
 type LeaseDenial = Extract<ServerToEngine, { type: 'lease.deny' }>['reason'];
 type Handlers = { readonly [T in ServerToEngine['type']]: (message: Extract<ServerToEngine, { type: T }>) => void | Promise<void> };
+type BridgeReply = Extract<ServerToEngine, { type: 'preview.answer' | 'preview.error' | 'host.answer' | 'host.error' }>;
 
 /** The host's latest pushes: null until the server has sent each one. */
 export interface Snapshots {
@@ -59,6 +60,13 @@ export interface EngineSessionOptions {
    * the chats' runners, before the database). Its procedures come in through `handlers`.
    */
   readonly pipeline?: { resume(): void; close(): Promise<void> };
+  /**
+   * The agents' one hop to the host (`HostBridge`): given every preview and host reply, and closed first by the drain,
+   * so a tool call still waiting on the host is refused rather than left hanging.
+   */
+  readonly bridge?: { receive(reply: BridgeReply): void; close(reason: Error): void };
+  /** The agents' tools: the drain ends the workers, consults and checks they started (after the chats' runners). */
+  readonly tools?: { drain(): Promise<void> };
   /** Told when the owner carries on past a quota limit: for `subscriptionId`, or for every subscription when absent. */
   readonly onCarryOn?: (subscriptionId?: string) => void;
   /** Called once the drain has closed the database: the process may exit. */
@@ -143,11 +151,11 @@ export class EngineSession {
     // The contract has no stream error to send: a stream this engine does not serve is the server's to route elsewhere.
     'stream.sub': ({ subId, stream }) => (this.streams.serves(stream) ? this.streams.subscribe(subId, stream) : undefined),
     'stream.unsub': ({ subId }) => this.streams.unsubscribe(subId),
-    // Preview tool and host calls have no caller in this engine yet, so nothing waits on these.
-    'preview.answer': () => undefined,
-    'preview.error': () => undefined,
-    'host.answer': () => undefined,
-    'host.error': () => undefined,
+    // Each settles the agent's tool call that waits on it; a reply for none is dropped by the bridge.
+    'preview.answer': (reply) => this.options.bridge?.receive(reply),
+    'preview.error': (reply) => this.options.bridge?.receive(reply),
+    'host.answer': (reply) => this.options.bridge?.receive(reply),
+    'host.error': (reply) => this.options.bridge?.receive(reply),
   };
 
   /** Handles one message from the server; one that is not in the contract is refused with the reason. */
@@ -155,6 +163,16 @@ export class EngineSession {
     const message = serverToEngine.parse(raw);
     if (this.draining && message.type !== 'lifecycle.shutdown') return; // the database is closing: nothing new starts
     await (this.on[message.type] as (message: ServerToEngine) => void | Promise<void>)(message);
+  }
+
+  /** Answers procedure `name` as a server call would be, for the engine's own tools, which act through the same procedures; refused once draining. */
+  answer<N extends RpcName>(name: N, input: RpcInput<N>): Promise<RpcOutput<N>> {
+    if (this.draining) return Promise.reject(new Error('The engine is draining'));
+    const handler = this.handlers[name] as ((input: RpcInput<N>) => Promise<RpcOutput<N>>) | undefined;
+    if (!handler) return Promise.reject(new Error(`This engine does not answer ${name}`));
+    const answered = handler(input);
+    void this.track(answered.then(() => undefined, () => undefined)); // the drain waits for it before the database closes
+    return answered;
   }
 
   /**
@@ -188,9 +206,11 @@ export class EngineSession {
     const { conn, exporter, send } = this.options;
     for (const answer of this.leases.values()) answer('expired'); // their grants are no longer received
     this.leases.clear();
+    this.options.bridge?.close(new Error('The engine is draining')); // nor are the host's answers
     try {
       try {
         await this.options.runner?.close();
+        await this.options.tools?.drain();
         await this.options.pipeline?.close();
         await Promise.allSettled(this.calls);
         this.hub.flush();
