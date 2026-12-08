@@ -186,7 +186,8 @@ type Quick = 'Build' | 'Stop' | 'Retry';
 function quickOf({ slice, status }: Entry, index: PlanIndex): Quick | null {
   if (isReady(slice, index.entries)) return 'Build';
   if (status.kind === 'stopped' || status.kind === 'retrying') return 'Retry';
-  return slice.state === 'active' || slice.state === 'awaiting_gate' ? 'Stop' : null;
+  if (status.kind === 'building') return 'Stop';
+  return (status.kind === 'waiting_owner' || status.kind === 'held') && !status.queued ? 'Stop' : null;
 }
 
 const QUICK_RPC = { Build: 'pipeline.build', Stop: 'pipeline.stop', Retry: 'pipeline.retry' } as const;
@@ -199,7 +200,7 @@ function SliceRow({ projectId, entry, index, onOpen, highlighted }: Omit<RowsPro
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { slice, code, status } = entry;
-  const deps = slice.state === 'planned' ? openDepsOf(slice, index.entries) : [];
+  const deps = status.kind === 'planned' ? openDepsOf(slice, index.entries) : [];
   const cue = deps.length > 0 ? null : cueOf(entry, index);
   const quick = quickOf(entry, index);
   const run = async (act: Quick) => {
@@ -275,9 +276,9 @@ function DepPills({ deps, here, onOpen }: { readonly deps: readonly Entry[]; rea
 }
 
 /** Checks met and tasks done; before a build only the tasks, as nothing has been checked yet. */
-function Counts({ entry: { slice } }: { readonly entry: Entry }) {
+function Counts({ entry: { slice, status } }: { readonly entry: Entry }) {
   const parts = [
-    slice.state !== 'planned' && slice.checks !== undefined && slice.checks.total > 0 ? `${slice.checks.met}/${slice.checks.total} checks` : null,
+    status.kind !== 'planned' && slice.checks !== undefined && slice.checks.total > 0 ? `${slice.checks.met}/${slice.checks.total} checks` : null,
     slice.tasks !== undefined && slice.tasks.total > 0 ? `${slice.tasks.done}/${slice.tasks.total} tasks` : null,
   ].filter((part) => part !== null);
   return parts.length === 0 ? null : <span className="ml-auto shrink-0 font-mono text-[11px]">{parts.join(' · ')}</span>;

@@ -33,7 +33,7 @@ export interface PlanIndex {
 
 /** A plan slice's one display status, from `sliceStatusOf`; its queue position when the caller knows it. */
 export const statusOf = (slice: Slice, queuePosition?: number): SliceStatus =>
-  sliceStatusOf({ state: slice.state, hold: slice.hold ?? null, nextRetryAt: slice.nextRetryAt ?? null }, queuePosition === undefined ? {} : { queuePosition });
+  sliceStatusOf(slice, queuePosition === undefined ? {} : { queuePosition });
 
 /** Built once per plan, so nothing below searches the plan or works out a status per slice again. */
 export function indexOf(plan: Plan | null): PlanIndex {
@@ -46,7 +46,7 @@ export function indexOf(plan: Plan | null): PlanIndex {
   }
   // Array sort is stable: equal (or unknown) update times keep roadmap order
   const queued = placed
-    .filter(({ slice }) => slice.state === 'queued' && (slice.hold ?? null) === null)
+    .filter(({ slice }) => sliceStatusOf(slice).kind === 'queued')
     .sort((a, b) => (a.slice.updatedAt ?? 0) - (b.slice.updatedAt ?? 0));
   const queue = new Map(queued.map(({ slice }, at) => [slice.sliceId, at + 1]));
   const entries = new Map(placed.map((entry) => [entry.slice.sliceId, { ...entry, status: statusOf(entry.slice, queue.get(entry.slice.sliceId)) }]));

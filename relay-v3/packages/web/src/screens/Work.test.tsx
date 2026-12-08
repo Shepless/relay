@@ -41,7 +41,7 @@ const PLAN: Plan = {
         slice(BLOCKED, 'Docs', { deps: [RUNNING], workflowSlug: 'docs' }),
         slice(RUNNING, 'Engine', { state: 'active', currentStep: 'build', checks: { met: 2, total: 4 }, tasks: { done: 3, total: 3 } }),
         slice(QUEUED, 'Tests', { state: 'queued', workflowSlug: 'bugfix' }),
-        slice(GATE, 'Gate card', { state: 'awaiting_gate' }),
+        slice(GATE, 'Gate card', { state: 'active', ...hold('waiting_owner') }),
         slice(DECIDE, 'Pick a path', { state: 'active', currentStep: 'plan', ...hold('needs_decision') }),
         slice(STOPPED, 'Halted', { state: 'active', currentStep: 'review', ...hold('stopped') }),
         slice(QUOTA, 'Out of quota', { state: 'active', ...hold('quota') }),
@@ -153,7 +153,7 @@ test('the Board lanes slices by status from Needs you to Done, Held only while s
   expect(screen.calls('pipeline.build')).toEqual([{ target: 'ready' }]);
 
   await click(card(GATE));
-  await screen.show('slice', { ...DETAIL, sliceId: GATE, state: 'awaiting_gate' });
+  await screen.show('slice', { ...DETAIL, sliceId: GATE, state: 'active', ...hold('waiting_owner') });
   await click(button('Approve', dialog() as HTMLElement));
   expect(screen.calls('pipeline.resolve')).toEqual([{ of: 'gate', sliceId: GATE, approve: true }]);
 

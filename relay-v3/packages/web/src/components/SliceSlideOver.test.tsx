@@ -170,7 +170,7 @@ test('every hold but the gate shows its plain reason, what it carries and the co
   const screen = await open();
   const log = Array.from({ length: 20 }, (_, at) => `line ${at + 1}`).join('\n');
   const shown: [Partial<Detail>, string, string, string, string][] = [
-    [{ state: 'awaiting_gate', ...held('owner_requested', 'Changes asked for at the gate: split the card') }, 'Needs you', 'Changes asked for at the gate: split the card', '', 'Resume'],
+    [{ ...held('owner_requested', 'Changes asked for at the gate: split the card') }, 'Needs you', 'Changes asked for at the gate: split the card', '', 'Resume'],
     [{ ...held('check_did_not_run', 'The tests did not run', { code: 'check_did_not_run', stepName: 'test', lastError: log }) }, 'Check not run', 'The tests did not run', 'line 9', 'Retry'],
     [{ ...held('merge_failed', 'Merging into main failed', { code: 'merge_failed', files: ['src/a.ts'], lastError: 'CONFLICT (content): src/a.ts' }) }, 'Merge failed', 'Merging into main failed', 'src/a.tsCONFLICT (content): src/a.ts', 'Retry'],
     [{ ...held('quota', 'Out of quota on codex', { code: 'quota', runners: ['codex'], earliestResetAt: null }) }, 'Waiting for quota', 'Out of quota on codex', '', 'Resume'],
@@ -209,7 +209,7 @@ test('the step track marks each step, times it from the runs, and leaves out a r
   expect(document.querySelector('[data-step="build"]')?.textContent).toBe('✓build4m');
   expect(document.querySelector('[data-step="review"] [role="img"]')?.className).toContain('motion-safe:animate-pulse');
 
-  await screen.show(detail({ state: 'awaiting_gate', steps: [{ name: 'review', type: 'review', status: 'running' }] }));
+  await screen.show(detail({ ...held('waiting_owner', 'Waiting at the review gate'), steps: [{ name: 'review', type: 'review', status: 'running' }] }));
   expect(screen.calls('pipeline.runs')).toHaveLength(2); // read again as the slice moves
   expect(marks()).toEqual(['review:held']);
   expect(document.querySelector('[data-step="review"]')?.textContent).toBe('!reviewheld');

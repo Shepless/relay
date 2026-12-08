@@ -103,7 +103,7 @@ function SliceHeader({ title, shown, place, failed, actions }: SliceHeaderProps)
           <WorkTypeBadge slug={shown.detail.workflowSlug} />
           <SliceStatusBadge status={shown.status} />
           {place !== undefined && <span className="rounded-md border border-border px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">{place}</span>}
-          <StateActions {...shown} actions={actions} />
+          <StateActions status={shown.status} actions={actions} />
         </div>
       )}
       {failed !== null && <p role="alert" className="text-xs text-destructive">{failed}</p>}
@@ -141,7 +141,7 @@ const planOf = (item: { readonly value: { readonly plan: string } | null; readon
 
 /** The slice's one status, worked out once for the header, the track, the hold card and the tabs. */
 const statusOf = (detail: Detail, queuePosition: number | undefined): SliceStatus =>
-  sliceStatusOf({ state: detail.state, hold: detail.hold ?? null, nextRetryAt: detail.nextRetryAt ?? null }, queuePosition === undefined ? {} : { queuePosition });
+  sliceStatusOf(detail, queuePosition === undefined ? {} : { queuePosition });
 
 /** Every change the slide-over makes to its slice: one at a time, a failure said once in its header. */
 function useActions(projectId: string, sliceId: SliceId, onOpenSlice: (sliceId: SliceId) => void) {
@@ -178,16 +178,16 @@ const STATUS_ACTS: Readonly<Record<SliceStatus['kind'], readonly Act[]>> = {
 };
 
 /** A hold met before the build started (a preflight hold) leaves the slice queued, with nothing running to stop: it is unqueued. */
-const allowed = ({ detail, status }: Shown): readonly Act[] => {
+const allowed = (status: SliceStatus): readonly Act[] => {
   const acts = status.kind === 'waiting_owner' && status.code === 'needs_decision' ? ['Stop' as const] : STATUS_ACTS[status.kind];
-  return detail.state === 'queued' ? acts.map((act) => (act === 'Stop' ? 'Unqueue' : act)) : acts;
+  return 'queued' in status && status.queued ? acts.map((act) => (act === 'Stop' ? 'Unqueue' : act)) : acts;
 };
 
 /** The one way forward is filled with the highlight; the others are outlined. */
 const FORWARD: ReadonlySet<Act> = new Set(['Build', 'Retry']);
 
-function StateActions({ actions, ...shown }: Shown & { readonly actions: Actions }) {
-  const acts = allowed(shown);
+function StateActions({ status, actions }: { readonly status: SliceStatus; readonly actions: Actions }) {
+  const acts = allowed(status);
   const run: Readonly<Record<Exclude<Act, 'Put back'>, () => Promise<void>>> = {
     Build: actions.build, Unqueue: () => actions.stop(true), Stop: () => actions.stop(false), Retry: actions.retry, Revert: actions.revert,
   };
@@ -215,7 +215,7 @@ function HoldCard({ detail, status, actions }: { readonly detail: Detail; readon
   const { code } = status;
   if (code === 'waiting_owner') return <GateCard actions={actions} />;
   const found = detail.holdDetail;
-  return <ReasonCard code={code} reason={detail.hold?.reason.trim() || status.label} detail={found?.code === code ? found : null} actions={actions} />;
+  return <ReasonCard code={code} reason={status.reason.trim() || status.label} detail={found?.code === code ? found : null} actions={actions} />;
 }
 
 const go = (href: string, label: string) => <a key={href} href={href} className="text-xs text-primary underline-offset-2 hover:underline">{label}</a>;
