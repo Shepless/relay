@@ -59,7 +59,7 @@ const UNCLAIMED = `SELECT id FROM items WHERE session_id = ? AND item_key >= 'qu
   AND (payload_json IS NULL OR (json_extract(payload_json, '$.approval') IS NOT NULL
     AND json_extract(payload_json, '$.approval.settledAt') IS NULL AND json_extract(payload_json, '$.state') IN ('answered', 'skipped')))
   ORDER BY ordinal`;
-const SLICE = 'SELECT title, hold_code AS holdCode FROM slices WHERE id = ?';
+const SLICE = 'SELECT title, hold_code AS code FROM slices WHERE id = ?';
 const MILESTONE = 'SELECT title FROM milestones WHERE id = ?';
 const MILESTONE_CODE = 'SELECT code, title FROM milestones WHERE id = ?';
 /** The turn chat `?1` is taking as an approval runs: what the approval changed is shown in it. */
@@ -136,9 +136,9 @@ function failureCard(conn: SqlConnection, args: Args): { title: string; approveL
     return { title: `Try the failed slices of "${milestone.title}" again?`, approveLabel: 'Try again' };
   }
   const sliceId = sliceIdOf(args);
-  const slice = conn.prepare(SLICE).get(sliceId) as { title: string; holdCode: string | null } | undefined;
+  const slice = conn.prepare(SLICE).get(sliceId) as { title: string; code: string | null } | undefined;
   if (!slice) throw new Error(`No slice ${sliceId}`);
-  if (slice.holdCode === null || slice.holdCode === 'waiting_owner') throw new Error(`Slice ${sliceId} is not held, so there is no failure to settle`);
+  if (slice.code === null || slice.code === 'waiting_owner') throw new Error(`Slice ${sliceId} is not held, so there is no failure to settle`);
   return action === 'allow'
     ? { title: `Accept "${slice.title}" as it is, despite its failure?`, approveLabel: 'Accept it' }
     : { title: `Try "${slice.title}" again?`, approveLabel: 'Try again' };

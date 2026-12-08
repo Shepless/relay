@@ -59,9 +59,9 @@ interface SliceStatusOptions {
 export type SliceStatus =
   | { readonly kind: 'released' | 'merged' | 'building' | 'retrying' | 'planned'; readonly label: string }
   | { readonly kind: 'queued'; readonly label: string; readonly queuePosition: number | null }
-  | { readonly kind: 'waiting_owner'; readonly label: string; readonly code: OwnerHoldCode }
-  | { readonly kind: 'held'; readonly label: string; readonly code: SystemHoldCode }
-  | { readonly kind: 'stopped'; readonly label: string; readonly code: 'stopped' };
+  | { readonly kind: 'waiting_owner'; readonly label: string; readonly code: OwnerHoldCode; readonly reason: string; readonly queued: boolean }
+  | { readonly kind: 'held'; readonly label: string; readonly code: SystemHoldCode; readonly reason: string; readonly queued: boolean }
+  | { readonly kind: 'stopped'; readonly label: string; readonly code: 'stopped'; readonly reason: string; readonly queued: boolean };
 
 const HOLD_LABELS: Readonly<Record<HoldCode, string>> = {
   waiting_owner: 'At gate',
@@ -77,11 +77,11 @@ const HOLD_LABELS: Readonly<Record<HoldCode, string>> = {
   stopped: 'Stopped',
 };
 
-function heldStatus(code: HoldCode): SliceStatus {
+function heldStatus(code: HoldCode, reason: string, queued: boolean): SliceStatus {
   const label = HOLD_LABELS[code];
-  if (code === 'stopped') return { kind: 'stopped', label, code };
-  if (isSystemHoldCode(code)) return { kind: 'held', label, code };
-  return { kind: 'waiting_owner', label, code };
+  if (code === 'stopped') return { kind: 'stopped', label, code, reason, queued };
+  if (isSystemHoldCode(code)) return { kind: 'held', label, code, reason, queued };
+  return { kind: 'waiting_owner', label, code, reason, queued };
 }
 
 /**
@@ -91,9 +91,9 @@ function heldStatus(code: HoldCode): SliceStatus {
 export function sliceStatusOf(slice: SliceStatusInput, options: SliceStatusOptions = {}): SliceStatus {
   if (slice.state === 'released') return { kind: 'released', label: 'Released' };
   if (slice.state === 'completed') return { kind: 'merged', label: 'Merged' };
-  if (slice.hold !== null) return heldStatus(slice.hold.code);
+  if (slice.hold !== null) return heldStatus(slice.hold.code, slice.hold.reason, slice.state === 'queued');
   // Transitional: an unheld `awaiting_gate` slice reads as the gate hold until migration folds the state away.
-  if (slice.state === 'awaiting_gate') return heldStatus('waiting_owner');
+  if (slice.state === 'awaiting_gate') return heldStatus('waiting_owner', '', false);
   if (slice.state === 'active') {
     return slice.nextRetryAt != null ? { kind: 'retrying', label: 'Retrying' } : { kind: 'building', label: 'Running' };
   }

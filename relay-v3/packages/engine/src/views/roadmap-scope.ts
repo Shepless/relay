@@ -32,7 +32,7 @@ const SLICES = `SELECT s.id AS sliceId, s.milestone_id AS milestoneId, s.positio
  * standing, never with the slices.
  */
 const MILESTONES = `SELECT m.id AS milestoneId, m.code, m.title, m.position,
-    s.state, s.hold_code AS holdCode, pr.next_retry_at IS NOT NULL AS retrying, count(s.id) AS n
+    s.state, s.hold_code AS unifiedCode, pr.next_retry_at IS NOT NULL AS retrying, count(s.id) AS n
   FROM milestones AS m LEFT JOIN slices AS s ON s.milestone_id = m.id ${RUNTIME_JOIN}
   WHERE m.id IN (SELECT value FROM json_each(?)) GROUP BY m.id, s.state, s.hold_code, retrying ORDER BY m.position, m.id`;
 /** The latest runs: the workflow each started on and when it ran. */
@@ -75,7 +75,7 @@ interface SliceRow extends HoldColumns {
 /** One group of a milestone's slices: those sharing a state, a hold code and whether a retry is due. */
 type MilestoneRow = Omit<ScopeMilestone, 'status' | 'stateCounts'> & {
   readonly state: LifecycleState | null;
-  readonly holdCode: HoldColumns['unifiedCode'];
+  readonly unifiedCode: HoldColumns['unifiedCode'];
   readonly retrying: number;
   readonly n: number;
 };
@@ -192,7 +192,7 @@ function milestoneViews(rows: readonly MilestoneRow[]): ScopeMilestone[] {
     const entry = byId.get(row.milestoneId) ?? { row, counts: noCounts() };
     byId.set(row.milestoneId, entry);
     if (row.state === null) continue;
-    const hold = row.holdCode === null ? null : { code: row.holdCode, reason: '', since: 0 };
+    const hold = row.unifiedCode === null ? null : { code: row.unifiedCode, reason: '', since: 0 };
     const key = COUNTED[sliceStatusOf({ state: row.state, hold, nextRetryAt: row.retrying ? 1 : null }).kind];
     entry.counts[key] += row.n;
     entry.counts.total += row.n;
