@@ -1,5 +1,5 @@
 // Test-only: never imported by a program.
-import { DEFAULT_WORKFLOW_TEMPLATES, type HoldKind, type ReviewVerdict, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { DEFAULT_WORKFLOW_TEMPLATES, type HoldCode, type HoldKind, type ReviewVerdict, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
 import type { DatabaseSync } from 'node:sqlite';
 import type { HoldReason } from './fsm';
@@ -87,11 +87,17 @@ export async function drive(runner: WorkflowRunner, clock: ReturnType<typeof tes
   }
 }
 
-/** The slice's lifecycle row, with its hold reason parsed. */
-export function sliceRow(conn: SqlConnection, id: string): { state: string; step: string | null; holdKind: HoldKind | null; holdReason: HoldReason | null } {
-  const row = conn.prepare('SELECT state, current_step AS step, hold_kind AS holdKind, hold_reason AS reason FROM slices WHERE id = ?')
-    .get(id) as { state: string; step: string | null; holdKind: HoldKind | null; reason: string | null };
-  return { state: row.state, step: row.step, holdKind: row.holdKind, holdReason: row.reason === null ? null : JSON.parse(row.reason) as HoldReason };
+/** The slice's lifecycle row: its unified hold, and the legacy mirror with its reason parsed. */
+export function sliceRow(conn: SqlConnection, id: string): {
+  state: string; step: string | null; hold: { code: HoldCode; reason: string } | null; holdKind: HoldKind | null; holdReason: HoldReason | null;
+} {
+  const row = conn.prepare(`SELECT state, current_step AS step, hold_code AS code, hold_message AS message, hold_kind AS holdKind,
+      hold_reason AS reason FROM slices WHERE id = ?`)
+    .get(id) as { state: string; step: string | null; code: HoldCode | null; message: string | null; holdKind: HoldKind | null; reason: string | null };
+  return {
+    state: row.state, step: row.step, hold: row.code === null ? null : { code: row.code, reason: row.message ?? '' },
+    holdKind: row.holdKind, holdReason: row.reason === null ? null : JSON.parse(row.reason) as HoldReason,
+  };
 }
 
 /** The slice's `pipeline_runtime` row, as stored. */

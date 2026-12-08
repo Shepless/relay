@@ -1,6 +1,6 @@
 import { withinBudget } from '@relay-v3/storage/testing';
 import { expect, test } from 'vitest';
-import { addSlice, MINUTE, plainConnection, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
+import { addSlice, MINUTE, plainConnection, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
 import { sweepStaleDispatches } from '../index';
 
 /** A feature slice whose build (60 min wall, 10 min idle) hangs, so only the watchdog can end it. */
@@ -48,5 +48,6 @@ test.each([
   await settled;
 
   expect(conn.prepare("SELECT outcome FROM step_dispatches WHERE step_name = 'build'").all()).toEqual([{ outcome: 'timed_out' }]);
-  expect(sliceRow(conn, 's1')).toMatchObject({ state: 'active', step: 'build', holdKind: 'retrying' });
+  expect(sliceRow(conn, 's1')).toMatchObject({ state: 'active', step: 'build', hold: null });
+  expect(runtimeRow(conn, 's1')).toMatchObject({ next_retry_at: expect.any(Number) });
 });

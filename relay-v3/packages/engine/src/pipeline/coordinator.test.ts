@@ -289,7 +289,7 @@ describe('Work mutations run live through relay-engine', () => {
     const e = await engine(project({ s1: 'gated', s2: 'docs' }), { test: ['ok', 'fail', 'fail', 'fail'] });
     await e.connect();
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
-    await until(() => state(e, 's1') === 'awaiting_gate');
+    await until(() => sliceRow(e.conn, ids.s1).hold?.code === 'waiting_owner');
 
     await rpc(e, 'pipeline.resolve', { of: 'gate', sliceId: ids.s1 as never, approve: true });
     await until(() => state(e, 's1') === 'completed');

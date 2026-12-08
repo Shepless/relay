@@ -2,7 +2,7 @@
 // adapter, every move committed with its runtime in one `BEGIN IMMEDIATE` so a restart resumes where it stopped.
 import type { DispatchId, ReviewVerdict, StepSlotConfig, Workflow, WorkflowStep } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
-import { writeMove, type Hold, type HoldReason } from './fsm';
+import { holdOf, writeMove, type HoldDetail, type UnifiedHold } from './fsm';
 import { onFailure, repairStep } from './policy';
 import { RuntimeStore, type Counters, type Decision, type DispatchEnd, type SliceRuntime } from './runtime';
 
@@ -137,22 +137,22 @@ export class WorkflowRunner {
     const blocked = this.blocked(loaded);
     if (blocked) return blocked;
     const step = this.currentStep(loaded);
-    if (step.step_type === 'gate') return this.enterGate(loaded);
+    if (step.step_type === 'gate') return this.enterGate(loaded, step);
     const rt = step.step_type === 'merge' ? this.mergeTurn(loaded) : loaded;
     if (!rt) return { status: 'waiting', until: null };
     const breach = this.budgetBreach(rt, step);
-    if (breach) return this.hold(rt, breach);
+    if (breach) return this.hold(rt, holdOf(breach));
     return (await this.dispatch(rt, step)) ? { status: 'progressed' } : { status: 'waiting', until: null };
   }
 
-  /** The owner's answer at a gate: approve moves on (or completes); refuse holds the slice for the owner. */
+  /** The owner's answer at a gate: approve lifts the hold and moves on (or completes); refuse holds it for the owner. */
   resolveGate(sliceId: string, approve: boolean, note?: string): void {
     const rt = this.load(sliceId);
-    if (rt.state !== 'awaiting_gate') throw new Error(`Slice ${sliceId} is not waiting at a gate`);
+    if (rt.hold?.code !== 'waiting_owner') throw new Error(`Slice ${sliceId} is not waiting at a gate`);
     const at = this.now();
     this.conn.transaction(() => {
       if (approve) this.moveOn(rt, { ...rt, retryCount: 0 }, rt.currentStep, at);
-      else writeMove(this.conn, { sliceId, event: 'gate_refused', runId: rt.runId, at, hold: ownerHold({ code: 'owner_requested', message: note ?? 'The gate was refused' }) });
+      else writeMove(this.conn, { sliceId, event: 'gate_refused', runId: rt.runId, at, hold: { code: 'owner_requested', reason: note ?? 'The gate was refused' } });
     });
   }
 
@@ -180,7 +180,7 @@ export class WorkflowRunner {
 
   private blocked(rt: SliceRuntime): Advance | null {
     if (rt.state === 'completed' || rt.state === 'released') return { status: 'done' };
-    if (rt.holdKind !== null && rt.holdKind !== 'retrying') return { status: 'held' };
+    if (rt.hold !== null) return { status: 'held' };
     if (rt.state !== 'active') return { status: 'waiting', until: null };
     if (rt.nextRetryAt !== null && this.now() < rt.nextRetryAt) return { status: 'waiting', until: rt.nextRetryAt };
     return null;
@@ -193,10 +193,12 @@ export class WorkflowRunner {
     throw new Error(`Slice ${rt.sliceId} is on step ${String(rt.currentStep)}, which its workflow does not have`);
   }
 
-  private enterGate(rt: SliceRuntime): Advance {
+  /** Holds the slice, still active, until the owner answers at the gate. */
+  private enterGate(rt: SliceRuntime, step: WorkflowStep): Advance {
     const at = this.now();
-    this.conn.transaction(() => writeMove(this.conn, { sliceId: rt.sliceId, event: 'gate', to: 'awaiting_gate', runId: rt.runId, at }));
-    return { status: 'waiting', until: null };
+    const hold: UnifiedHold = { code: 'waiting_owner', reason: `Waiting for approval at ${step.step_name}` };
+    this.conn.transaction(() => writeMove(this.conn, { sliceId: rt.sliceId, event: 'gate', runId: rt.runId, at, hold }));
+    return { status: 'held' };
   }
 
   /** Takes a merge queue position on first reaching the merge step; the slice holding it when it is its turn, else null. */
@@ -211,8 +213,8 @@ export class WorkflowRunner {
     });
   }
 
-  /** The hold for a step whose spend has reached its cap, or null while it is under (or has no cap). */
-  private budgetBreach(rt: SliceRuntime, step: WorkflowStep): HoldReason | null {
+  /** The hold detail for a step whose spend has reached its cap, or null while it is under (or has no cap). */
+  private budgetBreach(rt: SliceRuntime, step: WorkflowStep): HoldDetail | null {
     const cap = step.token_or_cost_cap;
     if (cap === undefined) return null;
     const spend = this.store.spent(rt.runId, step.step_name);
@@ -222,10 +224,10 @@ export class WorkflowRunner {
     return { code: 'escalation_exhausted', stepName: step.step_name, attempts: spend.dispatches, lastError: `Budget cap ${cap} reached: spent ${used}` };
   }
 
-  private hold(rt: SliceRuntime, reason: HoldReason): Advance {
+  private hold(rt: SliceRuntime, hold: UnifiedHold): Advance {
     const at = this.now();
     this.conn.transaction(() => {
-      writeMove(this.conn, { sliceId: rt.sliceId, event: 'hold', runId: rt.runId, at, hold: ownerHold(reason) });
+      writeMove(this.conn, { sliceId: rt.sliceId, event: 'hold', runId: rt.runId, at, hold });
       this.store.saveCounters(rt.sliceId, { ...rt, mergeQueueSeq: null, nextRetryAt: null }, at);
     });
     return { status: 'held' };
@@ -320,7 +322,7 @@ export class WorkflowRunner {
     this.moveTo(rt, counters, nextStep(rt.workflow, after)?.step_name ?? null, at);
   }
 
-  /** Moves to `stepName` (back to active from a gate), or completes the slice when it is null. */
+  /** Moves to `stepName`, lifting any hold, or completes the slice when it is null. */
   private moveTo(rt: SliceRuntime, counters: Counters, stepName: string | null, at: number): void {
     this.store.saveCounters(rt.sliceId, counters, at);
     if (stepName === null) {
@@ -355,13 +357,13 @@ export class WorkflowRunner {
     });
     // A step over its budget is not tried again by any route: the owner decides at once, with no backoff first.
     const breach = proposed.kind === 'owner' ? null : this.budgetBreach(rt, step);
-    const action = breach ? { kind: 'owner' as const, reason: breach } : proposed;
+    const action = breach ? { kind: 'owner' as const, hold: holdOf(breach) } : proposed;
     const base = { sliceId: rt.sliceId, runId: rt.runId, dispatchId: failure.dispatchId, at };
     switch (action.kind) {
       case 'retry': {
         const retrying = { ...counters, retryCount: rt.retryCount + 1, lastRetryAt: at, nextRetryAt: at + backoff(rt.retryCount) };
         this.store.saveCounters(rt.sliceId, retrying, at);
-        writeMove(this.conn, { ...base, event: 'retry_scheduled', hold: { kind: 'retrying', reason: null }, data: { until: retrying.nextRetryAt } });
+        writeMove(this.conn, { ...base, event: 'retry_scheduled', hold: null, data: { until: retrying.nextRetryAt } });
         return;
       }
       case 'repair':
@@ -372,9 +374,7 @@ export class WorkflowRunner {
         return;
       case 'owner':
         this.store.saveCounters(rt.sliceId, { ...counters, mergeQueueSeq: null, nextRetryAt: null }, at);
-        writeMove(this.conn, { ...base, event: 'hold', hold: ownerHold(action.reason) });
+        writeMove(this.conn, { ...base, event: 'hold', hold: action.hold });
     }
   }
 }
-
-const ownerHold = (reason: HoldReason): Hold => ({ kind: 'owner', reason });

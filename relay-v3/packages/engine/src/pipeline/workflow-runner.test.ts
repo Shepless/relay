@@ -8,7 +8,7 @@ import type { Worktrees } from '../git/worktrees';
 import { subscription } from '../routing/fixture';
 import { ToolServer, type ToolCaller } from '../tools/server';
 import { liveAdapters } from './adapters';
-import { addSlice, drive, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
+import { addSlice, drive, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
 import { holdOf, writeMove } from './fsm';
 import { onFailure } from './policy';
 import { RuntimeStore } from './runtime';
@@ -26,31 +26,45 @@ describe('workflow shapes', () => {
     runner.start('s1', flow);
 
     let result = await drive(runner, clock, 's1');
-    while (result.status === 'waiting' && sliceRow(conn, 's1').state === 'awaiting_gate') {
+    while (result.status === 'held' && sliceRow(conn, 's1').hold?.code === 'waiting_owner') {
       runner.resolveGate('s1', true);
       result = await drive(runner, clock, 's1');
     }
 
     expect(result).toEqual({ status: 'done' });
-    expect(sliceRow(conn, 's1')).toMatchObject({ state: 'completed', step: null, holdKind: null });
+    expect(sliceRow(conn, 's1')).toMatchObject({ state: 'completed', step: null, hold: null });
     const dispatched = flow.steps.filter((s) => s.enabled && s.step_type !== 'repair' && s.step_type !== 'gate');
     expect(calls).toEqual(dispatched.map((s) => s.step_name));
     expect(calls.includes('merge')).toBe(flow.kind === 'delivery');
   });
 
-  test('a refused gate holds the slice for the owner at the gate', async () => {
+  test('a gate holds the active slice for the owner; a refusal keeps it held and only a gate hold can be answered', async () => {
     const conn = testProject();
     const runner = testRunner(conn, scriptedAdapters().adapters);
     addSlice(conn, 's1');
     runner.start('s1', workflow('feature', {}, { human_gate: { enabled: true } }));
-    expect(await runner.run('s1')).toEqual({ status: 'waiting', until: null });
+    expect(await runner.run('s1')).toEqual({ status: 'held' });
+    expect(sliceRow(conn, 's1')).toMatchObject({
+      state: 'active', step: 'human_gate', hold: { code: 'waiting_owner', reason: 'Waiting for approval at human_gate' },
+    });
 
     runner.resolveGate('s1', false, 'Not yet');
 
-    expect(sliceRow(conn, 's1')).toMatchObject({
-      state: 'awaiting_gate', step: 'human_gate', holdKind: 'owner', holdReason: { code: 'owner_requested', message: 'Not yet' },
-    });
+    expect(sliceRow(conn, 's1')).toMatchObject({ state: 'active', step: 'human_gate', hold: { code: 'owner_requested', reason: 'Not yet' } });
     expect(await runner.run('s1')).toEqual({ status: 'held' });
+    expect(() => runner.resolveGate('s1', true)).toThrow('not waiting at a gate');
+  });
+
+  test('a stopped slice cannot be answered at its gate', async () => {
+    const conn = testProject();
+    const runner = testRunner(conn, scriptedAdapters().adapters);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature', {}, { human_gate: { enabled: true } }));
+    await runner.run('s1');
+    conn.transaction(() => writeMove(conn, { sliceId: 's1', event: 'stop', at: 1, hold: { code: 'stopped', reason: 'Stopped by the owner' } }));
+
+    expect(() => runner.resolveGate('s1', true)).toThrow('not waiting at a gate');
+    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'human_gate', hold: { code: 'stopped' } });
   });
 });
 
@@ -118,7 +132,8 @@ describe('onFailure policies', () => {
     expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
 
     for (const [step, times] of Object.entries(expected)) expect(calls.filter((c) => c === step), step).toHaveLength(times);
-    expect(sliceRow(conn, 's1')).toMatchObject({ state: 'active', holdKind: 'owner', holdReason: { code: 'escalation_exhausted' } });
+    expect(sliceRow(conn, 's1')).toMatchObject({ state: 'active', hold: { code: 'escalation_exhausted' } });
+    expect(runtimeRow(conn, 's1')).toMatchObject({ next_retry_at: null });
   });
 
   test('a review asking for changes is repaired and the checks run again before the merge', async () => {
@@ -150,7 +165,7 @@ describe('onFailure policies', () => {
     const review = contexts[2];
     expect(review?.decisions).toEqual([{ n: 1, sentence: 'Six states only', reason: 'Spec' }]);
     expect(sliceRow(conn, 's1')).toMatchObject({
-      holdKind: 'owner', step: 'review',
+      hold: { code: 'needs_decision' }, step: 'review',
       holdReason: { code: 'needs_decision', dispatchId: review?.dispatchId, summary: 'Reviewer: needs_decision', findings: ['One finding'] },
     });
   });
@@ -169,7 +184,8 @@ describe('onFailure policies', () => {
 
     expect(calls).toEqual(['build']);
     expect(sliceRow(conn, 's1')).toMatchObject({
-      holdKind: 'owner', holdReason: { code: 'escalation_exhausted', stepName: 'build', lastError: 'Budget cap 1 reached: spent 1.5' },
+      hold: { code: 'escalation_exhausted', reason: 'The build step failed after 1 attempts' },
+      holdReason: { code: 'escalation_exhausted', stepName: 'build', lastError: 'Budget cap 1 reached: spent 1.5' },
     });
   });
 });

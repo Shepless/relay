@@ -90,7 +90,7 @@ test('a crash at every dispatch resumes from pipeline_runtime with nothing lost 
 
     const resumed = testRunner(after, crashing.resume, clock);
     expect(await drive(resumed, clock, 's1'), `crash ${crashAt}`).toEqual({ status: 'done' });
-    expect(sliceRow(after, 's1')).toMatchObject({ state: 'completed', holdKind: null });
+    expect(sliceRow(after, 's1')).toMatchObject({ state: 'completed', hold: null });
     expect(runtimeRow(after, 's1')).toMatchObject({ merge_queue_seq: null });
     expect(succeededSteps(after), `crash ${crashAt}`).toEqual(expected);
     after.db.close();
@@ -117,11 +117,12 @@ test('a restart during a retry backoff keeps the backoff, and the step waits it 
   expect(runtimeRow(after, 's1')).toEqual(runtime);
   expect(await resumed.run('s1')).toEqual(waiting);
   expect(calls).toEqual([]);
-  expect(sliceRow(after, 's1')).toMatchObject({ holdKind: 'retrying', step: 'build' });
+  expect(sliceRow(after, 's1')).toMatchObject({ hold: null, step: 'build' });
+  expect(runtime).toMatchObject({ next_retry_at: waiting.status === 'waiting' ? waiting.until : -1 });
   if (waiting.status === 'waiting' && waiting.until !== null) clock.set(waiting.until);
   expect(await drive(resumed, clock, 's1')).toEqual({ status: 'done' });
   expect(calls[0]).toBe('build');
-  expect(runtimeRow(after, 's1')).toMatchObject({ failure_count: 1 });
+  expect(runtimeRow(after, 's1')).toMatchObject({ failure_count: 1, next_retry_at: null });
   after.db.close();
 });
 
