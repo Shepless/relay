@@ -20,8 +20,8 @@ const card = (value: object) => fence('card', JSON.stringify(value));
 const base = (id: number, streaming = false) => ({ id, ordinal: id, turnId: 1, at: 0, streaming });
 const owner = (id: number, text: string): ChatItem => ({ kind: 'user_message', ...base(id), text, source: 'owner', attachments: [] });
 const answer = (id: number, text: string, streaming = false): ChatItem => ({ kind: 'assistant_message', ...base(id, streaming), text });
-const question = (id: number, title: string, labels: readonly string[]): ChatItem => ({
-  kind: 'question', ...base(id), title, questionKind: 'choice', state: 'open', answer: null,
+const question = (id: number, title: string, labels: readonly string[], questionKind = 'choice'): ChatItem => ({
+  kind: 'question', ...base(id), title, questionKind, state: 'open', answer: null,
   options: labels.map((label, index) => ({ id: `o${index}`, label })),
 });
 
@@ -90,6 +90,14 @@ function byText(text: string, selector = 'button'): HTMLElement {
 }
 
 const click = async (element: Element | null) => act(async () => (element as HTMLElement).click());
+/** Types `text` into a textarea as React sees it. */
+function type(box: Element | null, text: string) {
+  const area = box as HTMLTextAreaElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(area, text);
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
 const press = (key: string) => act(() => void document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })));
 
 // jsdom lays nothing out: the list gets a 600 px viewport and each row measures 100 px, as a browser would draw them.
@@ -415,5 +423,38 @@ test('the feed clips sideways overflow at its one scroller: rows, bubbles, cards
     expect(reply?.contains(wide as Element)).toBe(true);
   }
   expect(reply?.querySelector('iframe')?.getAttribute('sandbox')).toBe('allow-scripts'); // the HTML preview stays inside the reply
+  act(() => root.unmount());
+});
+
+test('a multi-select question ticks several options and an Other answer, sending them together from its one Next; a question without options opens its answer box at once', async () => {
+  const actions = fakeActions();
+  const root = render([owner(1, 'Set it up'), question(2, 'Which checks?', ['Types', 'Lint', 'Tests'], 'multi'), question(3, 'Anything else?', [], 'choice')], actions);
+  const submits = () => Array.from(document.querySelectorAll('button')).filter((button) => /^(Next|Send)/.test(button.textContent?.trim() ?? '')).length;
+  await click(byText('Types', 'label').querySelector('[role="checkbox"]'));
+  await click(byText('Tests', 'label'));
+  expect(document.body.textContent).toContain('1 of 2'); // a tick does not advance
+  expect(byText('Tests', 'label').className).toContain('border-primary');
+  await click(byText('Other…'));
+  type(document.querySelector('[aria-label="Your answer"]'), 'Knip');
+  expect(submits()).toBe(1);
+  await click(byText('Next'));
+  expect(document.body.textContent).toContain('2 of 2');
+  expect(document.body.textContent).not.toContain('Other…'); // no options, no Other row: the box is already open
+  expect(submits()).toBe(1);
+  await click(byText('Back')); // the written answer is still there, and Next sends it again
+  expect(document.querySelector<HTMLTextAreaElement>('[aria-label="Your answer"]')?.value).toBe('Knip');
+  await click(byText('Next'));
+  type(document.querySelector('[aria-label="Your answer"]'), 'No');
+  await click(byText('Send answers'));
+  expect(actions.answer).toHaveBeenCalledWith({ 'Which checks?': 'Types, Tests, Knip', 'Anything else?': 'No' });
+  act(() => root.unmount());
+});
+
+test('an approval question offers only its own options, with no Other row', async () => {
+  const actions = fakeActions();
+  const root = render([owner(1, 'Ship it'), question(2, 'Release M6?', ['Approve', 'Cancel'], 'approval')], actions);
+  expect(document.body.textContent).not.toContain('Other');
+  await click(byText('Approve'));
+  expect(actions.answer).toHaveBeenCalledWith({ 'Release M6?': 'Approve' });
   act(() => root.unmount());
 });

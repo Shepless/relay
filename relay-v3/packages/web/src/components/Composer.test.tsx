@@ -84,12 +84,15 @@ test('files dropped anywhere on the composer light it up while dragged, upload a
   expect(onSend).toHaveBeenCalledWith('Read this', ['uploads/notes.md'], false);
 });
 
-test("a question's written answer takes dropped files the same way, and text dragged into it is left to the browser", async () => {
+test("a question's built-in Other row opens a written answer that takes dropped files the same way, sending the text with them; text dragged into it is left to the browser", async () => {
+  const answer = vi.fn(async () => undefined);
   const host = render(
-    <ApprovalCard questions={[{ key: 'q', title: 'Which?', options: [{ label: 'A', description: '' }] }]} open resolved={undefined} onResolved={() => {}} answer={async () => undefined} upload={upload} />,
+    <ApprovalCard questions={[{ key: 'q', title: 'Which?', options: [{ label: 'A', description: '' }] }]} open resolved={undefined} onResolved={() => {}} answer={answer} upload={upload} />,
   );
-  act(() => Array.from(host.querySelectorAll('button')).find((button) => button.textContent?.includes('Other'))!.click());
-  const box = host.querySelector('[aria-label="Your answer"]')!;
+  const other = Array.from(host.querySelectorAll('button')).find((button) => button.textContent?.includes('Other'))!;
+  expect(other.className).toContain('cursor-pointer');
+  act(() => other.click());
+  const box = host.querySelector<HTMLTextAreaElement>('[aria-label="Your answer"]')!;
   const area = box.parentElement!;
 
   expect(drag(box, 'dragover', [])).toBe(true);
@@ -104,6 +107,10 @@ test("a question's written answer takes dropped files the same way, and text dra
   expect(area.className).not.toContain('border-primary');
   expect(upload).toHaveBeenCalledWith(file);
   expect(host.querySelector('[aria-label="Remove plan.md"]')).not.toBeNull();
+
+  type(box, '  Neither  ');
+  await act(async () => Array.from(host.querySelectorAll('button')).find((button) => button.textContent === 'Send answer')!.click());
+  expect(answer).toHaveBeenCalledWith({ q: 'Neither', 'q.files': 'uploads/plan.md' });
 });
 
 const meta = (turnId: number, contextUsed: number | null, contextSize: number | null): TurnMeta => ({

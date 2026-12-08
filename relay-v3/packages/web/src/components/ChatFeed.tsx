@@ -5,7 +5,7 @@ import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { VirtualList, type VirtualListHandle } from '../ui/virtual-list';
-import { ApprovalCard, type WizardQuestion } from './ApprovalCard';
+import { ApprovalCard, asQuestionKind, type WizardQuestion } from './ApprovalCard';
 import { attachmentUrl, SentAttachments, type Upload } from './attachments';
 import { groupExchanges, type ActivityItem, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem, type TurnMeta } from './chat-exchanges';
 import type { ChatCard, ModelRoute } from './chat-text';
@@ -473,7 +473,13 @@ const isShownFile = (item: ActivityItem): item is Extract<ActivityItem, { kind: 
  */
 function Questions({ items, context, resolveKey }: { readonly items: readonly QuestionItem[]; readonly context: FeedContext; readonly resolveKey: string }) {
   const questions = useMemo<WizardQuestion[]>(
-    () => items.map((item) => ({ key: item.title || String(item.id), title: item.title, options: item.options.map((option) => ({ label: option.label, description: '' })) })),
+    () =>
+      items.map((item) => ({
+        key: item.title || String(item.id),
+        title: item.title,
+        options: item.options.map((option) => ({ label: option.label, description: '' })),
+        questionKind: asQuestionKind(item.questionKind),
+      })),
     [items],
   );
   const open = items.some((item) => item.answer === null && item.state === 'open');

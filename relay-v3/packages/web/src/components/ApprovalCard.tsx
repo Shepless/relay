@@ -1,18 +1,34 @@
 import { Check, ChevronLeft, CircleHelp, PenLine, Upload as UploadIcon } from 'lucide-react';
 import { useState, type KeyboardEvent } from 'react';
 import { Button } from '../ui/button';
+import { Checkbox } from '../ui/checkbox';
 import { cn } from '../ui/cn';
 import { Textarea } from '../ui/textarea';
 import { AttachmentChips, useAttachments, useFileDrop, useFilePicker, type Attachments, type Upload } from './attachments';
 import type { DecisionOption } from './chat-text';
 import { CardError, cardHead, InlineCard, useCardAction } from './InlineCard';
 
-/** One question of a wizard: the key its answer is sent under, what it asks, and its options. */
+/**
+ * How a question is answered: one option or a written answer (`choice`), several options and a written one (`multi`),
+ * only in writing (`text`), or strictly one of its options, with nothing written (`approval`).
+ */
+type QuestionKind = 'choice' | 'multi' | 'text' | 'approval';
+const KINDS: readonly string[] = ['choice', 'multi', 'text', 'approval'] satisfies QuestionKind[];
+
+/** `value` as a question kind; anything else is none, so the question's options decide. */
+export const asQuestionKind = (value: string): QuestionKind | undefined => (KINDS.includes(value) ? (value as QuestionKind) : undefined);
+
+/** One question of a wizard: the key its answer is sent under, what it asks, its options, and how it is answered. */
 export interface WizardQuestion {
   readonly key: string;
   readonly title: string;
   readonly options: readonly DecisionOption[];
+  /** Without one: `choice`. With no options, only `approval` stays itself: anything else is answered in writing. */
+  readonly questionKind?: QuestionKind | undefined;
 }
+
+const kindOf = (question: WizardQuestion | undefined): QuestionKind =>
+  question?.questionKind === 'approval' ? 'approval' : question?.options.length === 0 ? 'text' : (question?.questionKind ?? 'choice');
 
 interface ApprovalCardProps {
   readonly questions: readonly WizardQuestion[];
@@ -32,48 +48,16 @@ const SHORTCUTS = 4;
 /**
  * Questions Lead needs answered, one step at a time (`1 of N`, Back, Next, Skip): a click on an option row (or its
  * number key, 1–4) answers the step and moves on, and the last step sends every answer together. Other opens a written
- * answer with files dropped or picked beside it; their uploaded paths go under `<key>.files`, one per line.
+ * answer with files dropped or picked beside it; their uploaded paths go under `<key>.files`, one per line. A `multi`
+ * step ticks options instead, sent together with any written answer as one comma-separated answer; a `text` step
+ * opens its written answer at once; an `approval` step offers only its options. Each step has one Next (or Send)
+ * button, which sends what the step shows: its ticks, written answer and files.
  */
 export function ApprovalCard({ questions, open, resolved, onResolved, answer, upload }: ApprovalCardProps) {
-  const action = useCardAction();
-  const attachments = useAttachments(upload);
-  const [step, setStep] = useState(0);
-  const [picks, setPicks] = useState<Readonly<Record<string, string>>>({});
-  const [other, setOther] = useState(false);
-  const question = questions[step];
-  const last = step === questions.length - 1;
+  const wizard = useWizard(questions, open, answer, onResolved, upload);
+  const { question, step } = wizard;
   const decided = resolved !== undefined || open === false;
   const closed = decided || question === undefined;
-  const blocked = action.pending || attachments.uploading || open !== true;
-
-  const submit = (all: Readonly<Record<string, string>>) => action.run(() => answer(all), () => onResolved(summaryOf(questions, all)));
-  /** Moves to the next step (or sends, on the last); files attached to this step's written answer stay with it. */
-  const advance = (all: Readonly<Record<string, string>>) => {
-    setPicks(all);
-    setOther(false);
-    attachments.clear();
-    if (last) submit(all);
-    else setStep(step + 1);
-  };
-  const choose = (choice: string) => question !== undefined && !blocked && advance({ ...without(picks, question.key), [question.key]: choice });
-  /** A written answer: the files dropped beside it go with it, under its question's key. */
-  const write = (text: string) => {
-    if (question === undefined || blocked) return;
-    const files = attachments.paths.length > 0 ? { [`${question.key}.files`]: attachments.paths.join('\n') } : {};
-    advance({ ...without(picks, question.key), [question.key]: text, ...files });
-  };
-  const onKeyDown = (event: KeyboardEvent) => {
-    const option = shortcutOf(event, question);
-    if (option === null) return;
-    event.preventDefault();
-    choose(option);
-  };
-  const back = () => {
-    setOther(false);
-    attachments.clear();
-    setStep(step - 1);
-  };
-
   return (
     <InlineCard
       icon={<CircleHelp />}
@@ -87,34 +71,116 @@ export function ApprovalCard({ questions, open, resolved, onResolved, answer, up
           </p>
         ))
       ) : (
-        <div className="flex flex-col gap-3" onKeyDown={onKeyDown}>
-          <p className="text-sm font-medium break-words">{question.title}</p>
-          <div role="group" aria-label={question.title} className="flex flex-col gap-1.5">
-            {question.options.map((option, index) => (
-              <OptionRow key={option.label} option={option} index={index} picked={picks[question.key] === option.label} disabled={blocked} onPick={choose} />
-            ))}
-          </div>
-          {other ? (
-            <AnswerBox key={question.key} attachments={attachments} blocked={blocked} last={last} onSend={write} />
-          ) : (
-            <Button variant="ghost" size="sm" className="self-start text-muted-foreground" onClick={() => setOther(true)}>
-              <PenLine /> Other…
-            </Button>
-          )}
-          <WizardNav
-            step={step}
-            last={last}
-            blocked={blocked}
-            picked={picks[question.key] !== undefined}
-            skippable={!last || Object.keys(without(picks, question.key)).length > 0}
-            onBack={back}
-            onNext={() => advance(picks)}
-            onSkip={() => advance(without(picks, question.key))}
-          />
-        </div>
+        <OpenStep wizard={wizard} question={question} lone={questions.length === 1} />
       )}
-      <CardError error={action.error} />
+      <CardError error={wizard.action.error} />
     </InlineCard>
+  );
+}
+
+/** What the owner has done on one step so far, kept across Back: its ticked options, written answer and whether Other is open. */
+interface StepDraft {
+  readonly ticks: readonly string[];
+  readonly text: string;
+  readonly other: boolean;
+}
+const NO_DRAFT: StepDraft = { ticks: [], text: '', other: false };
+
+/** The wizard's state across its steps, and what each control on a step does. */
+function useWizard(questions: readonly WizardQuestion[], open: boolean | null, answer: ApprovalCardProps['answer'], onResolved: (summary: string) => void, upload: Upload) {
+  const action = useCardAction();
+  const attachments = useAttachments(upload);
+  const [step, setStep] = useState(0);
+  const [picks, setPicks] = useState<Readonly<Record<string, string>>>({});
+  const [drafts, setDrafts] = useState<Readonly<Record<string, StepDraft>>>({});
+  const question = questions[step];
+  const key = question?.key ?? '';
+  const kind = kindOf(question);
+  const draft = drafts[key] ?? NO_DRAFT;
+  const writing = draft.other || kind === 'text';
+  const last = step === questions.length - 1;
+  const blocked = action.pending || attachments.uploading || open !== true;
+  const live = liveAnswer(question, kind, draft, writing, picks);
+  const files = writing ? attachments.paths : [];
+  const ready = live !== '' || files.length > 0;
+
+  const edit = (change: Partial<StepDraft>) => setDrafts({ ...drafts, [key]: { ...draft, ...change } });
+  const submit = (all: Readonly<Record<string, string>>) => action.run(() => answer(all), () => onResolved(summaryOf(questions, all)));
+  /** Moves to the next step (or sends, on the last); files attached on this step went with its answer. */
+  const advance = (all: Readonly<Record<string, string>>) => {
+    setPicks(all);
+    attachments.clear();
+    if (last) submit(all);
+    else setStep(step + 1);
+  };
+  const choose = (choice: string) => {
+    if (question === undefined || blocked) return;
+    edit({ other: false });
+    advance({ ...without(picks, key), [key]: choice });
+  };
+  const tick = (label: string) => question !== undefined && !blocked && edit({ ticks: toggled(draft.ticks, label) });
+  /** Sends what the step shows; an answer left as it was keeps the files sent with it before Back. */
+  const next = () => {
+    if (question === undefined || blocked || !ready) return;
+    const kept = files.length === 0 && live === picks[key] ? (picks[`${key}.files`]?.split('\n') ?? []) : files;
+    advance({ ...without(picks, key), [key]: live, ...filesOf(key, kept) });
+  };
+  /** Closing Other lets go of the files dropped beside it, so nothing hidden is sent. */
+  const toggleOther = () => {
+    if (draft.other) attachments.clear();
+    edit({ other: !draft.other });
+  };
+  const skip = () => {
+    setDrafts(without(drafts, key));
+    advance(without(picks, key));
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    const option = shortcutOf(event, question);
+    if (option === null) return;
+    event.preventDefault();
+    if (kind === 'multi') tick(option);
+    else choose(option);
+  };
+  const back = () => {
+    attachments.clear();
+    setStep(step - 1);
+  };
+  return { action, attachments, step, question, kind, draft, writing, picks, last, blocked, ready, edit, choose, tick, next, toggleOther, skip, onKeyDown, back };
+}
+
+type Wizard = ReturnType<typeof useWizard>;
+
+/** The answer a step's controls show now: its ticks and written answer, or the option picked before Back; empty for none. */
+function liveAnswer(question: WizardQuestion | undefined, kind: QuestionKind, draft: StepDraft, writing: boolean, picks: Readonly<Record<string, string>>): string {
+  if (question === undefined) return '';
+  const typed = writing ? draft.text.trim() : '';
+  if (kind === 'multi') return [...draft.ticks, typed].filter(Boolean).join(', ');
+  if (writing) return typed;
+  const picked = picks[question.key];
+  return question.options.some((option) => option.label === picked) ? (picked ?? '') : '';
+}
+
+/** The step being answered: its question, choices, written answer and its one Next or Send button. */
+function OpenStep({ wizard, question, lone }: { readonly wizard: Wizard; readonly question: WizardQuestion; readonly lone: boolean }) {
+  const { kind, draft, writing, picks, blocked, last } = wizard;
+  return (
+    <div className="flex flex-col gap-3" onKeyDown={wizard.onKeyDown}>
+      <p className="text-sm font-medium break-words">{question.title}</p>
+      <Choices question={question} kind={kind} picked={picks[question.key]} ticks={draft.ticks} other={draft.other} blocked={blocked} onPick={wizard.choose} onTick={wizard.tick} onOther={wizard.toggleOther} />
+      {writing && <AnswerBox attachments={wizard.attachments} text={draft.text} onText={(text) => wizard.edit({ text })} />}
+      <WizardNav
+        step={wizard.step}
+        lone={lone}
+        last={last}
+        blocked={blocked}
+        ready={wizard.ready}
+        sends={kind === 'multi' || writing}
+        skippable={!last || Object.keys(without(picks, question.key)).length > 0}
+        onBack={wizard.back}
+        onNext={wizard.next}
+        onSkip={wizard.skip}
+      />
+    </div>
   );
 }
 
@@ -125,13 +191,52 @@ function shortcutOf(event: KeyboardEvent, question: WizardQuestion | undefined):
   return index < SHORTCUTS ? (question?.options[index]?.label ?? null) : null;
 }
 
-/** The answers without one question's: its pick or written answer, and the files sent with it. */
-function without(picks: Readonly<Record<string, string>>, key: string): Readonly<Record<string, string>> {
+/** The uploaded paths of files sent with question `key`'s written answer, one per line under `<key>.files`; none, nothing. */
+const filesOf = (key: string, paths: readonly string[]): Readonly<Record<string, string>> => (paths.length > 0 ? { [`${key}.files`]: paths.join('\n') } : {});
+
+const toggled = (ticks: readonly string[], label: string): readonly string[] => (ticks.includes(label) ? ticks.filter((each) => each !== label) : [...ticks, label]);
+
+interface ChoicesProps {
+  readonly question: WizardQuestion;
+  readonly kind: QuestionKind;
+  readonly picked: string | undefined;
+  readonly ticks: readonly string[];
+  readonly other: boolean;
+  readonly blocked: boolean;
+  readonly onPick: (label: string) => void;
+  readonly onTick: (label: string) => void;
+  readonly onOther: () => void;
+}
+
+/** A step's option rows (ticked on a `multi` step) and its built-in Other row; none on a `text` step, no Other on an `approval` one. */
+function Choices({ question, kind, picked, ticks, other, blocked, onPick, onTick, onOther }: ChoicesProps) {
+  if (kind === 'text') return null;
+  return (
+    <div role="group" aria-label={question.title} className="flex flex-col gap-1.5">
+      {question.options.map((option, index) =>
+        kind === 'multi' ? (
+          <TickRow key={option.label} option={option} ticked={ticks.includes(option.label)} disabled={blocked} onTick={onTick} />
+        ) : (
+          <OptionRow key={option.label} option={option} index={index} picked={picked === option.label} disabled={blocked} onPick={onPick} />
+        ),
+      )}
+      {kind !== 'approval' && <OtherRow open={other} disabled={blocked} onToggle={onOther} />}
+    </div>
+  );
+}
+
+/** The answers (or drafts) without one question's: its pick or written answer, and the files sent with it. */
+function without<T>(picks: Readonly<Record<string, T>>, key: string): Readonly<Record<string, T>> {
   const rest = { ...picks };
   delete rest[key];
   delete rest[`${key}.files`];
   return rest;
 }
+
+/** Every option row's frame: a full-width bordered button that shows it can be clicked. */
+const ROW =
+  'flex w-full min-w-0 cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 text-left outline-none transition-colors hover:border-ring/60 hover:bg-accent/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50';
+const PICKED = 'border-primary bg-primary/5';
 
 const summaryOf = (questions: readonly WizardQuestion[], picks: Readonly<Record<string, string>>): string =>
   questions.length === 1 ? (picks[questions[0]?.key ?? ''] ?? '') : questions.flatMap((q) => (picks[q.key] === undefined ? [] : [`${q.title} ${picks[q.key]}`])).join(' · ');
@@ -156,25 +261,54 @@ function OptionRow({
       disabled={disabled}
       aria-keyshortcuts={shortcut}
       onClick={() => onPick(option.label)}
-      className={cn(
-        'flex w-full min-w-0 items-start gap-3 rounded-lg border px-3 py-2.5 text-left outline-none transition-colors hover:border-ring/60 hover:bg-accent/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50',
-        picked && 'border-primary bg-primary/5',
-      )}
+      className={cn(ROW, picked && PICKED)}
     >
       <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded border font-mono text-[10px] text-muted-foreground">{shortcut ?? '·'}</span>
-      <span className="flex min-w-0 flex-col gap-0.5">
-        <span className="text-sm font-medium break-words">{option.label}</span>
-        {option.description !== '' && <span className="text-xs text-muted-foreground">{option.description}</span>}
+      <OptionText option={option} />
+    </button>
+  );
+}
+
+function OptionText({ option }: { readonly option: DecisionOption }) {
+  return (
+    <span className="flex min-w-0 flex-col gap-0.5">
+      <span className="text-sm font-medium break-words">{option.label}</span>
+      {option.description !== '' && <span className="text-xs text-muted-foreground">{option.description}</span>}
+    </span>
+  );
+}
+
+/** An option of a `multi` step: its row ticks or unticks it, highlighted while ticked. */
+function TickRow({ option, ticked, disabled, onTick }: { readonly option: DecisionOption; readonly ticked: boolean; readonly disabled: boolean; readonly onTick: (label: string) => void }) {
+  return (
+    <label className={cn(ROW, ticked && PICKED, disabled && 'pointer-events-none opacity-50')}>
+      <Checkbox className="mt-0.5 cursor-pointer" checked={ticked} disabled={disabled} onCheckedChange={() => onTick(option.label)} />
+      <OptionText option={option} />
+    </label>
+  );
+}
+
+/** The built-in last option: it opens (or closes) the written answer. */
+function OtherRow({ open, disabled, onToggle }: { readonly open: boolean; readonly disabled: boolean; readonly onToggle: () => void }) {
+  return (
+    <button type="button" disabled={disabled} aria-expanded={open} onClick={onToggle} className={cn(ROW, open && PICKED)}>
+      <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded border text-muted-foreground">
+        <PenLine className="size-3" />
       </span>
+      <span className="text-sm font-medium">Other…</span>
     </button>
   );
 }
 
 interface WizardNavProps {
   readonly step: number;
+  readonly lone: boolean;
   readonly last: boolean;
   readonly blocked: boolean;
-  readonly picked: boolean;
+  /** The step's controls hold an answer to send. */
+  readonly ready: boolean;
+  /** The step is sent by its button, not by a click on an option: it ticks options or has a written answer open. */
+  readonly sends: boolean;
   /** False on the last step when nothing else was answered: skipping it would send an empty answer. */
   readonly skippable: boolean;
   readonly onBack: () => void;
@@ -183,11 +317,17 @@ interface WizardNavProps {
 }
 
 /**
- * Back, Skip and Next; one question alone has none, since picking an option or writing an answer sends it. Skipping the
- * last step sends what was answered, so with nothing answered at all it is not offered.
+ * Back, Skip and the step's one Next (Send answers, on the last). One question alone has only its Send answer, and that
+ * only when picking an option does not already send it. Skipping the last step sends what was answered, so with nothing
+ * answered at all it is not offered.
  */
-function WizardNav({ step, last, blocked, picked, skippable, onBack, onNext, onSkip }: WizardNavProps) {
-  if (step === 0 && last) return null;
+function WizardNav({ step, lone, last, blocked, ready, sends, skippable, onBack, onNext, onSkip }: WizardNavProps) {
+  const send = (
+    <Button size="sm" className={cn(lone && 'self-end')} disabled={blocked || !ready} onClick={onNext}>
+      {lone ? 'Send answer' : last ? 'Send answers' : 'Next'}
+    </Button>
+  );
+  if (lone) return sends ? send : null;
   return (
     <div className="flex items-center gap-2 border-t pt-3">
       <Button variant="ghost" size="sm" disabled={step === 0 || blocked} onClick={onBack}>
@@ -197,9 +337,7 @@ function WizardNav({ step, last, blocked, picked, skippable, onBack, onNext, onS
       <Button variant="ghost" size="sm" disabled={blocked || !skippable} onClick={onSkip}>
         Skip
       </Button>
-      <Button size="sm" disabled={blocked || !picked} onClick={onNext}>
-        {last ? 'Send answers' : 'Next'}
-      </Button>
+      {send}
     </div>
   );
 }
@@ -222,26 +360,24 @@ function Answered({ summary }: { readonly summary: string | undefined }) {
   );
 }
 
-/** A written answer, with files dropped or picked beside it; files alone are an answer too. */
-function AnswerBox({ attachments, blocked, last, onSend }: { readonly attachments: Attachments; readonly blocked: boolean; readonly last: boolean; readonly onSend: (text: string) => void }) {
-  const [text, setText] = useState('');
+interface AnswerBoxProps {
+  readonly attachments: Attachments;
+  readonly text: string;
+  readonly onText: (text: string) => void;
+}
+
+/** A written answer, with files dropped or picked beside it; files alone are an answer too. The step's button sends it. */
+function AnswerBox({ attachments, text, onText }: AnswerBoxProps) {
   const drop = useFileDrop(attachments.add);
   const picker = useFilePicker(attachments.add);
-  const written = text.trim();
   return (
     <div {...drop.handlers} className={cn('flex flex-col gap-2 rounded-lg border border-dashed p-2', drop.highlight)}>
-      <Textarea aria-label="Your answer" placeholder="Write your answer…" value={text} onChange={(event) => setText(event.target.value)} className="min-h-12 resize-none" />
+      <Textarea aria-label="Your answer" placeholder="Write your answer…" value={text} onChange={(event) => onText(event.target.value)} className="min-h-12 resize-none" />
       <AttachmentChips attachments={attachments} />
-      <div className="flex flex-wrap items-center gap-2">
-        {picker.element}
-        <Button variant="ghost" size="sm" onClick={picker.open}>
-          <UploadIcon /> Drop files or browse
-        </Button>
-        <div className="flex-1" />
-        <Button size="sm" disabled={blocked || (written === '' && attachments.paths.length === 0)} onClick={() => onSend(written)}>
-          {last ? 'Send answer' : 'Next'}
-        </Button>
-      </div>
+      {picker.element}
+      <Button variant="ghost" size="sm" className="self-start" onClick={picker.open}>
+        <UploadIcon /> Drop files or browse
+      </Button>
     </div>
   );
 }
