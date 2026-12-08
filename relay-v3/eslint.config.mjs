@@ -22,13 +22,66 @@ const SRC = (pkg) => `packages/${pkg}/src/**/*.{ts,tsx}`;
 const TESTS = ['**/*.test.{ts,tsx}'];
 const isTest = (name) => /\.test\.tsx?$/.test(name);
 
+const WEB_BANNED_STATUS_IMPORTS = [
+  'LIFECYCLE_STATES', 'LifecycleState', 'isLifecycleState',
+  'HOLD_CODES', 'OWNER_HOLD_CODES', 'SYSTEM_HOLD_CODES', 'isHoldCode', 'isOwnerHoldCode',
+];
+
+const LEGACY_HOLD_SELECTORS = [
+  {
+    selector: 'MemberExpression[computed=false][property.name=/^(holdKind|holdCode|holdReason)$/]',
+    message: 'Legacy hold member access (.holdKind/.holdCode/.holdReason) is retired; use sliceStatusOf() or unified hold.',
+  },
+  {
+    selector: 'MemberExpression[computed=true][property.value=/^(holdKind|holdCode|holdReason)$/]',
+    message: 'Legacy hold member access (.holdKind/.holdCode/.holdReason) is retired; use sliceStatusOf() or unified hold.',
+  },
+];
+
+const sliceStateComparison = (literalExpr, excludeObject) => {
+  const notObj = excludeObject ? `[object.name!='${excludeObject}']` : '';
+  const member = `MemberExpression[computed=false][property.name='state']${notObj}`;
+  const stateExpr = `:matches(${member}, ChainExpression[expression.type='MemberExpression'][expression.computed=false][expression.property.name='state']${excludeObject ? `[expression.object.name!='${excludeObject}']` : ''})`;
+  return [
+    `BinaryExpression[operator=/^[!=]==?$/]:has(> ${stateExpr}.left):has(> Literal[${literalExpr}].right)`,
+    `BinaryExpression[operator=/^[!=]==?$/]:has(> Literal[${literalExpr}].left):has(> ${stateExpr}.right)`,
+  ];
+};
+
+const WEB_SLICE_STATUS_SELECTORS = [
+  {
+    selector: 'MemberExpression[computed=false][property.name=/^(hold|nextRetryAt)$/]',
+    message: 'Web code must not read .hold or .nextRetryAt directly; call sliceStatusOf(slice).',
+  },
+  {
+    selector: 'MemberExpression[computed=true][property.value=/^(hold|nextRetryAt)$/]',
+    message: 'Web code must not read .hold or .nextRetryAt directly; call sliceStatusOf(slice).',
+  },
+  {
+    selector: 'ObjectPattern > Property[computed=false][key.name=/^(hold|nextRetryAt)$/]',
+    message: 'Web code must not destructure hold or nextRetryAt; call sliceStatusOf(slice).',
+  },
+  ...[
+    ...sliceStateComparison('value=/^(planned|active|completed)$/', null),
+    ...sliceStateComparison("value='released'", 'release'),
+    ...sliceStateComparison("value='queued'", 'meta'),
+  ].map((selector) => ({
+    selector,
+    message: 'Web code must not compare slice .state directly; call sliceStatusOf(slice).',
+  })),
+];
+
 function packageOrder(pkg) {
   const { may, why, also = [] } = ALLOWED[pkg];
   const banned = PACKAGES.filter((other) => other !== pkg && !may.includes(other));
+  const paths = pkg === 'web'
+    ? [{ name: '@relay-v3/contract', importNames: WEB_BANNED_STATUS_IMPORTS, message: 'Web code reads slice status via sliceStatusOf(), never raw lifecycle states or hold codes.' }]
+    : [];
   return {
     files: [SRC(pkg)],
     rules: {
       'no-restricted-imports': ['error', {
+        paths,
         patterns: [{ group: [...banned.map((other) => `@relay-v3/${other}`), ...also], message: `Package order: ${why}.` }],
       }],
     },
@@ -75,6 +128,14 @@ export default defineConfig(
     },
   },
   ...PACKAGES.map(packageOrder),
+  {
+    files: ['packages/*/src/**/*.{ts,tsx}'],
+    rules: { 'no-restricted-syntax': ['error', ...LEGACY_HOLD_SELECTORS] },
+  },
+  {
+    files: [SRC('web')],
+    rules: { 'no-restricted-syntax': ['error', ...LEGACY_HOLD_SELECTORS, ...WEB_SLICE_STATUS_SELECTORS] },
+  },
   {
     // contract and web run anywhere a browser or the engine does: no Node modules (contract has no DOM types either).
     files: [SRC('contract'), SRC('web')],

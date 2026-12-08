@@ -49,10 +49,10 @@ test('project.db migrates once, idempotently, into 26 strict tables and one FTS5
   expect(db.prepare('SELECT id, worker_retention_days FROM project_settings').all()).toEqual([{ id: 1, worker_retention_days: 14 }]);
   expect(() => db.prepare('INSERT INTO project_settings (id) VALUES (2)').run()).toThrow(/CHECK/);
 
-  // The frozen state CHECK names exactly the contract's states: a state the contract adds needs a numbered migration.
+  // The frozen 001 state CHECK still lists retired `awaiting_gate` (folded into `active` by 007) alongside the 5 contract states.
   const slicesSql = (db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'slices'").get() as { sql: string }).sql;
   const checked = (/CHECK \(state IN \(([^)]*)\)\)/.exec(slicesSql)?.[1] ?? '').split(', ').map((state) => state.slice(1, -1));
-  expect(checked).toEqual([...LIFECYCLE_STATES]);
+  expect(checked.filter((state) => state !== 'awaiting_gate')).toEqual([...LIFECYCLE_STATES]);
 
   // A path is unique among live worktrees only: a removed one's path may be taken again.
   const addWorktree = "INSERT INTO worktrees (id, kind, path, base_commit, state, created_at) VALUES ('w2', 'build', '/wt/1', 'abc', 'ready', 2)";

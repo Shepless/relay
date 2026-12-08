@@ -53,7 +53,7 @@ test('status follows strict precedence: terminal > hold > retry > building > que
   expect(sliceStatusOf({ state: 'planned', hold: null })).toEqual({ kind: 'planned', label: 'Planned' });
 });
 
-test('helpers classify every status kind, and an unheld awaiting_gate reads as the gate hold', () => {
+test('helpers classify every status kind', () => {
   const at = (state: LifecycleState, code: HoldCode | null = null, nextRetryAt: number | null = null) =>
     sliceStatusOf({ state, hold: code === null ? null : hold(code), nextRetryAt });
   const cases: Array<[SliceStatus, { inFlight: boolean; owner: boolean; done: boolean }]> = [
@@ -71,8 +71,4 @@ test('helpers classify every status kind, and an unheld awaiting_gate reads as t
   for (const [status, want] of cases) {
     expect({ inFlight: isInFlight(status), owner: needsOwner(status), done: isDone(status) }, status.kind).toEqual(want);
   }
-  const gate = at('awaiting_gate');
-  expect(gate).toEqual({ kind: 'waiting_owner', label: 'At gate', code: 'waiting_owner', reason: '', queued: false });
-  expect(needsOwner(gate)).toBe(true);
-  expect(at('awaiting_gate', 'baseline_failing')).toMatchObject({ kind: 'held', reason: 'held: baseline_failing', queued: false });
 });

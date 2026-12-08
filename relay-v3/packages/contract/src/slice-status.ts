@@ -92,8 +92,6 @@ export function sliceStatusOf(slice: SliceStatusInput, options: SliceStatusOptio
   if (slice.state === 'released') return { kind: 'released', label: 'Released' };
   if (slice.state === 'completed') return { kind: 'merged', label: 'Merged' };
   if (slice.hold !== null) return heldStatus(slice.hold.code, slice.hold.reason, slice.state === 'queued');
-  // Transitional: an unheld `awaiting_gate` slice reads as the gate hold until migration folds the state away.
-  if (slice.state === 'awaiting_gate') return heldStatus('waiting_owner', '', false);
   if (slice.state === 'active') {
     return slice.nextRetryAt != null ? { kind: 'retrying', label: 'Retrying' } : { kind: 'building', label: 'Running' };
   }
