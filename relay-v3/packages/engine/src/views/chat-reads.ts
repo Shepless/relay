@@ -4,7 +4,7 @@
 // is not in it yet: it is given in the chat's queue instead (`ChatQueue`).
 import { OWNER_HOLD_CODES, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import { searchChatItems, type SqlConnection } from '@relay-v3/storage';
-import { chatItem, chunkOf, ITEM_COLUMNS, SHOWN_KINDS, type ItemRow, type ReadBlob } from './chat-items';
+import { blobText, chatItem, chunkOf, ITEM_COLUMNS, SHOWN_KINDS, type ItemRow, type ReadBlob } from './chat-items';
 import { queuedMessages } from './chat-queue';
 
 type Conn = Pick<SqlConnection, 'prepare'>;
@@ -17,6 +17,10 @@ type ChatContext = RpcOutput<'chat.item'>['context'];
 
 /** How many rows a page holds when the caller names no `limit`. */
 const PAGE = 50;
+/** How many items a transcript page (or a stream's tail) holds when the caller names no `limit`. */
+const TRANSCRIPT_PAGE = 100;
+/** At most how many items a tail reaches further back to start at the beginning of an exchange. */
+const ALIGN_REACH = 100;
 
 /** A page query twice over: its first page, and the page before cursor `?` (the second-to-last parameter). */
 interface Paged {
@@ -65,6 +69,14 @@ const ITEMS_AFTER = `${ITEM_SELECT} WHERE ${visible('?1')} AND i.ordinal > ?2 OR
 const ITEMS_SINCE = `SELECT * FROM (${ITEM_SELECT} WHERE ${visible('?1')} AND i.ordinal > ?2 ORDER BY i.ordinal LIMIT ?4)
   UNION SELECT * FROM (${ITEM_SELECT} WHERE i.id IN (SELECT value FROM json_each(?3)) AND +${visible('?1')})
   ORDER BY ordinal LIMIT ?4`;
+/** Whether chat `?1` shows an item before (`OLDER`) or past (`NEWER`) ordinal `?2`: one seek, stopping at the first. */
+const beyond = (op: '<' | '>'): string => `SELECT EXISTS (SELECT 1 FROM items AS i LEFT JOIN turns AS t ON t.id = i.turn_id
+  WHERE ${visible('?1')} AND i.ordinal ${op} ?2) AS yes`;
+const OLDER = beyond('<');
+const NEWER = beyond('>');
+/** The blob of item `?1` in chat `?2`, by rowid, when the chat shows the item. */
+const BLOB_OF = `SELECT i.kind AS kind, b.hash AS hash FROM items AS i JOIN item_blobs AS b ON b.item_id = i.id
+  WHERE i.id = ?1 AND i.session_id = ?2 AND i.hidden = 0`;
 /** The chat of each item committed (ids `?1`) or in a turn changed (ids `?2`): by rowid, and through `items_turn`. */
 const REVISED = `SELECT id, session_id AS sessionId FROM items WHERE id IN (SELECT value FROM json_each(?1))
   UNION SELECT id, session_id FROM items WHERE turn_id IN (SELECT value FROM json_each(?2))`;
@@ -131,6 +143,23 @@ interface SummaryRow extends Omit<ChatSummary, 'done' | 'unread'> {
 
 const summary = ({ done, unread, ...row }: SummaryRow): ChatSummary => ({ ...row, done: done === 1, unread: unread === 1 });
 
+/** Where a transcript page lies: before, after or centred on an ordinal (the newest page without any), and its size. */
+type Cursor = { readonly [K in 'before' | 'after' | 'around' | 'limit']?: RpcInput<'chat.transcript'>[K] | undefined };
+
+/**
+ * How many of `rows` (newest first, `limit` of them and up to ALIGN_REACH more) a tail keeps, so it starts where an
+ * exchange does: at an owner's message, or at the first item of a turn. Past the reach it starts where the reach ends.
+ */
+function tailLength(rows: readonly ItemRow[], limit: number): number {
+  const starts = (item: ItemRow, older: ItemRow): boolean => item.kind === 'user_message' || item.turnId === null || item.turnId !== older.turnId;
+  let kept = Math.min(limit, rows.length);
+  for (; kept > 0 && kept < rows.length && kept < limit + ALIGN_REACH; kept += 1) {
+    const [item, older] = [rows[kept - 1], rows[kept]];
+    if (item && older && starts(item, older)) break;
+  }
+  return kept;
+}
+
 /** Up to `limit + 1` rows of `query` (the extra one says more remain), before cursor `before` when one is given. */
 function page(conn: Conn, query: Paged, args: readonly (string | number)[], before: number | undefined, limit: number): unknown[] {
   return before === undefined
@@ -169,11 +198,63 @@ export class ChatReads {
     return { chat: summary(chat), options, draftText, context };
   }
 
-  /** The newest items before `before` (an ordinal), in reading order, and whether older ones remain; the first page has the queue. */
-  transcript(sessionId: string, before: number | undefined, limit = PAGE): RpcOutput<'chat.transcript'> {
-    const rows = page(this.conn, ITEMS_BEFORE, [sessionId], before, limit) as unknown as ItemRow[];
-    const chunk = this.withTurnMeta(chunkOf(rows.slice(0, limit).reverse(), this.readBlob, rows.length > limit));
-    return before === undefined ? { ...chunk, queued: this.queue(sessionId) } : chunk;
+  /**
+   * A page of chat `sessionId`'s items in reading order: the newest `limit` before `before`, the oldest past `after`, or
+   * half before and half from `around`; without a cursor its tail (`tailItems`), with the queue. Each through bounded
+   * `(session_id, ordinal)` seeks, `more` saying whether the page's own direction holds more.
+   */
+  transcriptPage(sessionId: string, { before, after, around, limit = TRANSCRIPT_PAGE }: Cursor): Transcript {
+    if (around !== undefined) {
+      const half = Math.floor(limit / 2);
+      const older = this.conn.prepare(ITEMS_BEFORE.before).all(sessionId, around, half + 1) as unknown as ItemRow[];
+      const newer = this.conn.prepare(ITEMS_AFTER).all(sessionId, around - 1, limit - half + 1) as unknown as ItemRow[];
+      const rows = [...older.slice(0, half).reverse(), ...newer.slice(0, limit - half)];
+      return this.pageOf(rows, older.length > half, newer.length > limit - half, older.length > half);
+    }
+    if (after !== undefined) {
+      const rows = this.conn.prepare(ITEMS_AFTER).all(sessionId, after, limit + 1) as unknown as ItemRow[];
+      const page = rows.slice(0, limit);
+      return this.pageOf(page, this.shows(OLDER, sessionId, page[0]?.ordinal ?? after + 1), rows.length > limit, rows.length > limit);
+    }
+    if (before !== undefined) {
+      const rows = this.conn.prepare(ITEMS_BEFORE.before).all(sessionId, before, limit + 1) as unknown as ItemRow[];
+      const page = rows.slice(0, limit).reverse();
+      return this.pageOf(page, rows.length > limit, this.shows(NEWER, sessionId, page.at(-1)?.ordinal ?? before - 1), rows.length > limit);
+    }
+    const tail = this.tailItems(sessionId, limit);
+    return { ...tail, more: tail.hasMoreBefore === true, queued: this.queue(sessionId) };
+  }
+
+  /** `transcriptPage` before ordinal `before` (the tail without it), as the agents' chat tools read it. */
+  transcript(sessionId: string, before?: number, limit?: number): Transcript {
+    return this.transcriptPage(sessionId, { before, limit });
+  }
+
+  /**
+   * Chat `sessionId`'s newest `limit` items, reaching back to where their exchange starts (`tailLength`), in one bounded
+   * read; `more` is false, `hasMoreBefore` says whether older ones remain.
+   */
+  tailItems(sessionId: string, limit = TRANSCRIPT_PAGE): Transcript {
+    const rows = this.conn.prepare(ITEMS_BEFORE.first).all(sessionId, limit + ALIGN_REACH + 1) as unknown as ItemRow[];
+    const kept = tailLength(rows, limit);
+    return this.pageOf(rows.slice(0, kept).reverse(), rows.length > kept, false, false);
+  }
+
+  /** The full text of item `itemId` of chat `sessionId` kept in `blobs/`, read only now; an item with none throws. */
+  itemBlob(sessionId: string, itemId: number): RpcOutput<'chat.itemBlob'> {
+    const row = this.conn.prepare(BLOB_OF).get(itemId, sessionId) as { kind: string; hash: string } | undefined;
+    if (!row) throw new Error(`Chat ${sessionId} keeps no blob for item ${itemId}`);
+    return { text: blobText(row.kind, this.readBlob(row.hash)) };
+  }
+
+  /** Whether chat `sessionId` shows an item on the far side of ordinal `ordinal` (`OLDER` or `NEWER`). */
+  private shows(query: string, sessionId: string, ordinal: number): boolean {
+    return (this.conn.prepare(query).get(sessionId, ordinal) as { yes: number }).yes === 1;
+  }
+
+  /** `rows` (in reading order) as a page with its ends, what lies past them, and its turns' meta. */
+  private pageOf(rows: readonly ItemRow[], hasMoreBefore: boolean, hasMoreAfter: boolean, more: boolean): Transcript {
+    return this.withTurnMeta({ ...chunkOf(rows, this.readBlob, more), hasMoreBefore, hasMoreAfter });
   }
 
   /** Chat `sessionId`'s queued messages, in the order they are taken. */
@@ -214,7 +295,7 @@ export class ChatReads {
     const scoped = input.sessionId === undefined ? page(this.conn, SENT_ALL, [], input.before, limit) : page(this.conn, SENT_IN, [input.sessionId], input.before, limit);
     const rows = scoped as unknown as ItemRow[];
     const typed = rows.slice(0, limit).flatMap((row) => {
-      const item = chatItem(row, this.readBlob)?.item;
+      const item = chatItem(row, this.readBlob);
       return item?.kind === 'user_message' && item.source === 'owner' ? [item.text] : [];
     });
     return { messages: typed, more: rows.length > limit };

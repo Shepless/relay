@@ -9,7 +9,7 @@ import type { ChatWrites, NotifyEvent } from './chat-writes';
 import type { ViewSource, ViewSources } from './hub';
 
 type ChatProcedures = Pick<RpcHandlerMap,
-  'chat.list' | 'chat.item' | 'chat.transcript' | 'chat.inbox' | 'chat.open' | 'chat.send' | 'chat.end' | 'chat.update' | 'chat.rewind'
+  'chat.list' | 'chat.item' | 'chat.transcript' | 'chat.itemBlob' | 'chat.inbox' | 'chat.open' | 'chat.send' | 'chat.end' | 'chat.update' | 'chat.rewind'
   | 'chat.sentHistory' | 'chat.queue' | 'chat.compact' | 'chat.retry' | 'chat.edit'>;
 
 const DONE = { ok: true } as const;
@@ -39,7 +39,8 @@ export function chatHandlers(reads: ChatReads, writes: ChatWrites, queue: ChatQu
   return {
     'chat.list': (input) => Promise.resolve(reads.list(input)),
     'chat.item': ({ sessionId }) => Promise.resolve(reads.item(sessionId)),
-    'chat.transcript': ({ sessionId, before, limit }) => Promise.resolve(reads.transcript(sessionId, before, limit)),
+    'chat.transcript': ({ sessionId, ...cursor }) => Promise.resolve(reads.transcriptPage(sessionId, cursor)),
+    'chat.itemBlob': ({ sessionId, itemId }) => Promise.resolve(reads.itemBlob(sessionId, itemId)),
     'chat.sentHistory': (input) => Promise.resolve(reads.sent(input)),
     'chat.inbox': (input) => {
       if (input.op === 'dismiss') writes.dismiss(input.needId);

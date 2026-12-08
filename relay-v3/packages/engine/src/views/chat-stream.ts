@@ -1,16 +1,17 @@
-// The `chat` stream: a subscriber is sent the items of one chat past the last it showed, first as catch-up (`more`
-// while catch-up is still to come), then as soon as a commit writes or revises items: new ones, and revised ones again
+// The `chat` stream: a subscriber is sent the items of one chat past the last it showed (without one, only the chat's
+// tail, older items paged in with `chat.transcript`), first as catch-up (`more` while catch-up is still to come), then as soon as a commit writes or revises items: new ones, and revised ones again
 // whole (a tool call finishing, a question answered, its turn ending), except text streaming into an item it was sent,
 // which goes as just the text added. The commits of one synchronous run are read once, for the followers of the chats
 // they touched, in the microtask right after them: no timer or poll. A chat's queue is sent with the first delta and
 // again, whole, in the next delta after it changed. Each chunk carries the `turnMeta` of the turns its items belong to
-// (a turn's change resends its items, so its telemetry follows). A stream chunk never carries the flat `turns`.
+// (a turn's change resends its items, so its telemetry follows).
 import type { ServerToEngine, StreamDelta } from '@relay-v3/contract';
 import type { ChatReads } from './chat-reads';
 
 type StreamRef = Extract<ServerToEngine, { type: 'stream.sub' }>['stream'];
 type Queue = ReturnType<ChatReads['queue']>;
 type Chunk = ReturnType<ChatReads['itemsSince']>;
+type ChatRef = Extract<StreamRef, { name: 'chat' }>;
 type ChatItem = NonNullable<Chunk['items']>[number];
 type TextAppend = NonNullable<Chunk['appends']>[number];
 
@@ -54,6 +55,12 @@ function compact(follower: Follower, items: readonly ChatItem[]): { items: ChatI
 /** No item is numbered below this, so a subscriber past it is sent every item of the chat. */
 const BEFORE_FIRST = -1;
 
+/** `chunk` as `follower` is sent it: its streaming text as appends, with `queued` when that is to go too. */
+function delta(follower: Follower, chunk: Chunk, queued: Queue | null): Chunk {
+  const { items: whole, appends } = compact(follower, chunk.items ?? []);
+  return { ...chunk, items: whole, ...(appends.length > 0 ? { appends } : {}), ...(queued === null ? {} : { queued }) };
+}
+
 export class ChatStreams {
   /** The followers of each chat, by chat and then subscription. */
   private readonly chats = new Map<string, Map<string, Follower>>();
@@ -65,7 +72,7 @@ export class ChatStreams {
 
   constructor(
     bus: { onChange(listener: (change: { readonly table: string; readonly entityId: string | number }) => void): () => void },
-    private readonly reads: Pick<ChatReads, 'itemsSince' | 'revisedByChat' | 'queue'>,
+    private readonly reads: Pick<ChatReads, 'itemsSince' | 'tailItems' | 'revisedByChat' | 'queue'>,
     private readonly send: (delta: StreamDelta) => void,
   ) {
     // A turn's change is its items' too: whether they are still `streaming` is read from their turn. Every change to a
@@ -78,22 +85,31 @@ export class ChatStreams {
   }
 
   /** Whether this engine serves the stream `ref` names. */
-  serves(ref: StreamRef): ref is Extract<StreamRef, { name: 'chat' }> {
+  serves(ref: StreamRef): ref is ChatRef {
     return ref.name === 'chat';
   }
 
   /**
-   * Follows chat `ref.sessionId` for `subId`: every item past `ref.after` (without `after`, every item of the chat) is
-   * sent now, the last delta with `more: false` even when there is none, so the subscriber knows it has caught up.
+   * Follows chat `ref.sessionId` for `subId`. With `after`, every item past it is sent now, the last delta with
+   * `more: false` even when there is none, so the subscriber knows it has caught up. Without, one delta brings the
+   * chat's tail (`ref.tail` items, reaching back to where their exchange starts) and says whether older ones remain.
    */
-  subscribe(subId: string, ref: Extract<StreamRef, { name: 'chat' }>): void {
+  subscribe(subId: string, ref: ChatRef): void {
     this.unsubscribe(subId);
     const follower: Follower = { sessionId: ref.sessionId, last: ref.after ?? BEFORE_FIRST, seq: 0, queue: null, texts: new Map() };
     const followers = this.chats.get(ref.sessionId) ?? new Map<string, Follower>();
     followers.set(subId, follower);
     this.chats.set(ref.sessionId, followers);
     this.chatOf.set(subId, ref.sessionId);
-    this.catchUp(subId, follower, [], this.reads.queue(ref.sessionId), true);
+    const queue = this.reads.queue(ref.sessionId);
+    if (ref.after !== undefined) {
+      this.catchUp(subId, follower, [], queue, true);
+      return;
+    }
+    const tail = this.reads.tailItems(ref.sessionId, ref.tail);
+    follower.last = tail.newestOrdinal ?? BEFORE_FIRST;
+    follower.queue = JSON.stringify(queue);
+    this.send({ type: 'stream.delta', subId, seq: follower.seq++, stream: { name: 'chat', chunk: delta(follower, tail, queue) } });
   }
 
   unsubscribe(subId: string): void {
@@ -155,11 +171,7 @@ export class ChatStreams {
       const sent = new Set(items.map((item) => item.id));
       pending = pending.filter((id) => !sent.has(id));
       follower.last = Math.max(follower.last, ...items.map((item) => item.ordinal));
-      const { items: whole, appends } = compact(follower, items);
-      const sending: Chunk = {
-        items: whole, ...(appends.length > 0 ? { appends } : {}), turns: [], more: chunk.more,
-        ...(queued === null ? {} : { queued }), ...(chunk.turnMeta ? { turnMeta: chunk.turnMeta } : {}),
-      };
+      const sending = delta(follower, chunk, queued);
       queued = null;
       this.send({ type: 'stream.delta', subId, seq: follower.seq++, stream: { name: 'chat', chunk: sending } });
       if (!chunk.more) return;

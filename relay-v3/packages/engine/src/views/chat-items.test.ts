@@ -1,5 +1,6 @@
 import { RPC_CATALOG, type EngineToServer, type SessionId } from '@relay-v3/contract';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
+import { ChatReads } from './chat-reads';
 import { LEAD_CHAT, rpc, seedMigratedChat, testEngine } from './fixture';
 
 const made: { remove: () => void | Promise<void> }[] = [];
@@ -61,7 +62,43 @@ test('a transcript gives every item kind of a migrated chat as structured items,
     { kind: 'user_message', id: 11, ordinal: 11, ...ended, at: 14, text: 'Shorter', source: 'owner', attachments: [], steered: true },
     { kind: 'tool_call', id: 12, ordinal: 12, ...ended, at: 14, callId: 'c12', title: 'git push', toolKind: 'execute', state: 'failed', output: 'Blocked by Relay.' },
   ]);
-  expect(transcript.turns?.map((turn) => turn.id)).toEqual([1, 3, 11]);
+  expect(transcript).not.toHaveProperty('turns');
+});
+
+test('a tool call past 4 KB pages from its inline summary without reading its blob (one with none, from its blob cut to a preview), one within 4 KB whole, and itemBlob reads only shown items', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  seedMigratedChat(engine.conn, engine.blobs, 'Planned.');
+  const output = `${CLAUDE_OUTPUT}\n${'fail\n'.repeat(3000)}`;
+  const long = engine.blobs.put(JSON.stringify({ toolCallId: 'c9', title: 'npm test', kind: 'execute', status: 'failed', rawOutput: { output } }));
+  const summary = JSON.stringify({ callId: 'c9', title: 'npm test', toolKind: 'execute', state: 'failed', rawOutput: CLAUDE_OUTPUT });
+  const short = engine.blobs.put(JSON.stringify({ toolCallId: 'c10', title: 'Read a.ts', kind: 'read', status: 'completed', rawOutput: 'ok' }));
+  const item = engine.conn.prepare(`INSERT INTO items (id, session_id, turn_id, item_key, ordinal, kind, payload_json, hidden, created_at, updated_at)
+    VALUES (?, ?, 1, ?, ?, 'tool_call', ?, ?, 13, 13)`);
+  const blob = engine.conn.prepare('INSERT INTO item_blobs (item_id, hash, size_bytes) VALUES (?, ?, ?)');
+  const rows: [number, string | null, number, typeof long][] = [[4, summary, 0, long], [5, null, 0, short], [6, null, 1, long], [7, null, 0, long]];
+  rows.forEach(([id, inline, hidden, { hash, sizeBytes }]) => {
+    item.run(id, lead, `k${id}`, id, inline, hidden);
+    blob.run(id, hash, sizeBytes);
+  });
+  const read = vi.fn((hash: string) => engine.blobs.read(hash));
+
+  const page = new ChatReads(engine.conn, read).transcriptPage(lead, { after: 3, limit: 2 });
+  expect(page.items).toEqual([
+    { kind: 'tool_call', id: 4, ordinal: 4, ...ended, at: 13, callId: 'c9', title: 'npm test', toolKind: 'execute', state: 'failed',
+      output: CLAUDE_OUTPUT, outputBlobHash: long.hash, outputTruncated: true },
+    { kind: 'tool_call', id: 5, ordinal: 5, ...ended, at: 13, callId: 'c10', title: 'Read a.ts', toolKind: 'read', state: 'completed', output: 'ok' },
+  ]);
+  expect(read.mock.calls).toEqual([[short.hash]]);
+  // A long call written before summaries were kept reads its blob, its output cut to the preview.
+  const unsummarised = new ChatReads(engine.conn, read).transcriptPage(lead, { after: 6 }).items?.[0];
+  expect(unsummarised).toMatchObject({ id: 7, callId: 'c9', title: 'npm test', toolKind: 'execute', state: 'failed', outputBlobHash: long.hash, outputTruncated: true });
+  const preview = unsummarised?.kind === 'tool_call' ? unsummarised.output ?? '' : '';
+  expect([preview.startsWith(CLAUDE_OUTPUT), preview.endsWith('…'), Buffer.byteLength(preview, 'utf8') <= 512]).toEqual([true, true, true]);
+  expect(RPC_CATALOG['chat.transcript'].output.parse(JSON.parse(JSON.stringify(page)))).toEqual(page);
+  expect(await rpc(engine, 'chat.itemBlob', { sessionId: lead, itemId: 4 })).toEqual({ text: output });
+  await expect(rpc(engine, 'chat.itemBlob', { sessionId: lead, itemId: 6 })).rejects.toThrow('keeps no blob');
+  await expect(rpc(engine, 'chat.itemBlob', { sessionId: lead, itemId: 1 })).rejects.toThrow('keeps no blob');
 });
 
 test('each commit that writes or revises an item reaches the chat stream at once, a revised item again whole or as the text it added', async () => {

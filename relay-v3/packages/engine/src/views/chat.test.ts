@@ -44,14 +44,17 @@ test('chats and needs views patch from project.db, and chat RPCs answer and chan
   expect(await rpc(engine, 'chat.item', { sessionId: lead })).toEqual({ chat: summary, options: { runner: 'claude' }, draftText: '', context: null });
   expect(await rpc(engine, 'chat.open', { kind: 'lead' })).toEqual({ sessionId: lead });
   const transcript = await rpc(engine, 'chat.transcript', { sessionId: lead });
-  expect(transcript.turns).toEqual([{ id: 1, author: 'owner', text: 'Plan the views', at: 10 }, { id: 3, author: 'agent', text: answer, at: 12 }]);
+  expect(transcript).not.toHaveProperty('turns');
   expect(transcript.items?.map((item) => item.kind)).toEqual(['user_message', 'reasoning', 'assistant_message']);
+  expect(transcript.items?.at(-1)).toMatchObject({ text: answer }); // a message in blobs/ is read whole
 
-  // The owner's message waits in the chat's queue, out of the transcript, and may be taken back until it is sent.
+  // The owner's message waits in the chat's queue, out of the transcript, and may be taken back until it is sent. A
+  // page of the newest item alone reaches back to where its exchange starts.
   const queued = async (): Promise<number> => (await rpc(engine, 'chat.queue', { op: 'list', sessionId: lead })).queued[0]?.turnId ?? 0;
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Add a needs view' });
   expect(await rpc(engine, 'chat.transcript', { sessionId: lead, limit: 1 })).toMatchObject({
-    turns: [{ id: 3, author: 'agent' }], more: true, queued: [{ turnId: 2, text: 'Add a needs view', attachments: [], at: 42, steer: false }],
+    items: [{ ordinal: 1 }, { ordinal: 2 }, { ordinal: 3 }], more: false, hasMoreBefore: false, oldestOrdinal: 1, newestOrdinal: 3,
+    queued: [{ turnId: 2, text: 'Add a needs view', attachments: [], at: 42, steer: false }],
   });
   expect(await rpc(engine, 'chat.sentHistory', {})).toEqual({ messages: ['Add a needs view', 'Plan the views'], more: false });
   expect(await rpc(engine, 'chat.rewind', { sessionId: lead, turnId: 2 })).toEqual({ text: 'Add a needs view' });
@@ -95,7 +98,7 @@ test('chats and needs views patch from project.db, and chat RPCs answer and chan
   expect(await rpc(engine, 'chat.list', {})).toMatchObject({ chats: [{ sessionId: fresh, title: 'Fix the stream', role: 'Coder' }] });
 });
 
-test('a chat stream catches up (from the start without `after`), follows new items of every author, and stops on unsub', async () => {
+test('a chat stream opens on its tail without `after` (catches up past it with one), follows new items of every author, and stops on unsub', async () => {
   const engine = migrated();
   const { session, sent } = engine;
   const { sessionId: empty } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder' });
@@ -126,11 +129,11 @@ test('a chat stream catches up (from the start without `after`), follows new ite
     return { subId, seq, ordinals: chunk?.items?.map((item) => item.ordinal), turns: chunk?.turns, more: chunk?.more, queued: chunk?.queued?.map((q) => q.text) };
   });
   expect(shown).toEqual([
-    { subId: 'all', seq: 0, ordinals: [1, 2, 3], turns: [], more: false, queued: [] },
-    { subId: 'none', seq: 0, ordinals: [], turns: [], more: false, queued: [] },
-    { subId: 's1', seq: 0, ordinals: [2, 3], turns: [], more: false, queued: [] },
-    { subId: 's1', seq: 1, ordinals: [], turns: [], more: false, queued: ['Shorter, please'] },
-    { subId: 's1', seq: 2, ordinals: [5, 6], queued: undefined, turns: [], more: false },
+    { subId: 'all', seq: 0, ordinals: [1, 2, 3], turns: undefined, more: false, queued: [] },
+    { subId: 'none', seq: 0, ordinals: [], turns: undefined, more: false, queued: [] },
+    { subId: 's1', seq: 0, ordinals: [2, 3], turns: undefined, more: false, queued: [] },
+    { subId: 's1', seq: 1, ordinals: [], turns: undefined, more: false, queued: ['Shorter, please'] },
+    { subId: 's1', seq: 2, ordinals: [5, 6], queued: undefined, turns: undefined, more: false },
   ]);
   const last = deltas(sent).at(-1)?.stream;
   expect(last?.name === 'chat' && last.chunk.items?.map((item) => ('text' in item ? item.text : ''))).toEqual(['Done.', `Relay ${'z'.repeat(5000)}`]);
@@ -228,7 +231,7 @@ test('a long reply streams as text appends, >30x fewer bytes than resending it w
     if (delta.name !== 'chat') continue;
     const bytes = JSON.stringify(delta).length;
     sentBytes += bytes;
-    expect(delta.chunk.turns).toEqual([]);
+    expect(delta.chunk.turns).toBeUndefined();
     for (const item of delta.chunk.items ?? []) {
       if (item.kind !== 'assistant_message') continue;
       texts.set(item.id, item.text);
@@ -303,6 +306,49 @@ test('a chat page reads one bounded seek whatever the chat holds, its turns\' me
   expect(byChat).toEqual(new Map([[lead, [7]]]));
 });
 
+test('a 600-item chat opens tail-first at its exchange start, then pages before, after and around in bounded seeks', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const { conn, session, sent } = engine;
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder' });
+  // 200 exchanges of three items: the owner's message, reasoning, the answer.
+  const turn = conn.db.prepare(`INSERT INTO turns (id, session_id, ordinal, source, state, created_at) VALUES (?, '${sessionId}', ?, 'owner', 'done', 1)`);
+  const item = conn.db.prepare(`INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES ('${sessionId}', ?, ?, ?, ?, '{"text":"x"}', 1, 1)`);
+  const KINDS = ['assistant_message', 'user_message', 'reasoning'];
+  for (let n = 1; n <= 200; n += 1) turn.run(n, n);
+  for (let n = 1; n <= 600; n += 1) item.run(Math.ceil(n / 3), `k${n}`, n, KINDS[n % 3] ?? '');
+  const reads = (db: typeof conn.db) => new ChatReads({ prepare: (sql) => db.prepare(sql) }, () => '');
+  const allowScans = { json_each: 'walks only the page\'s turn ids' }; // any SCAN of items fails the budget
+  const ordinals = (page: Transcript) => page.items?.map((shown) => shown.ordinal) ?? [];
+  const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+  // The newest 100 begin mid-exchange (ordinal 501 is turn 167's answer): the tail reaches back to its message, 499.
+  const tail = await withinBudget(conn.db, { maxQueries: 2, allowScans }, (db) => reads(db).tailItems(sessionId, 100));
+  expect([ordinals(tail), tail.hasMoreBefore, tail.oldestOrdinal, tail.newestOrdinal]).toEqual([range(499, 600), true, 499, 600]);
+  const before = await withinBudget(conn.db, { maxQueries: 3, allowScans }, (db) => reads(db).transcriptPage(sessionId, { before: 499 }));
+  expect([ordinals(before), before.hasMoreBefore, before.hasMoreAfter, before.more]).toEqual([range(399, 498), true, true, true]);
+  const after = await withinBudget(conn.db, { maxQueries: 3, allowScans }, (db) => reads(db).transcriptPage(sessionId, { after: 550, limit: 100 }));
+  expect([ordinals(after), after.hasMoreBefore, after.hasMoreAfter]).toEqual([range(551, 600), true, false]);
+  const around = await withinBudget(conn.db, { maxQueries: 3, allowScans }, (db) => reads(db).transcriptPage(sessionId, { around: 300, limit: 10 }));
+  expect([ordinals(around), around.hasMoreBefore, around.hasMoreAfter]).toEqual([range(295, 304), true, true]);
+  const first = await withinBudget(conn.db, { maxQueries: 3, allowScans }, (db) => reads(db).transcriptPage(sessionId, { around: 2, limit: 10 }));
+  expect([ordinals(first), first.hasMoreBefore, first.oldestOrdinal]).toEqual([range(1, 6), false, 1]);
+  // The same cursors reach the reads through `chat.transcript`.
+  const viaRpc = await Promise.all([{ after: 550 }, { around: 300, limit: 10 }].map((cursor) => rpc(engine, 'chat.transcript', { sessionId, ...cursor })));
+  expect(viaRpc.map(ordinals)).toEqual([range(551, 600), range(295, 304)]);
+
+  // The stream, naming no tail, sends the newest 100 (aligned back to 499) in one delta, then only what is written past it.
+  await session.receive({ type: 'stream.sub', subId: 'tail', stream: { name: 'chat', projectId: 'p1', sessionId } });
+  conn.transaction(() => {
+    item.run(200, 'k601', 601, 'assistant_message');
+    conn.changed('items', Number((conn.db.prepare('SELECT max(id) AS id FROM items').get() as { id: number }).id));
+  });
+  await settle();
+  const chunks = deltas(sent).flatMap(({ stream }) => (stream.name === 'chat' ? [stream.chunk] : []));
+  expect(chunks.map((chunk) => [ordinals(chunk).length, chunk.more, chunk.hasMoreBefore, chunk.oldestOrdinal])).toEqual([[102, false, true, 499], [1, false, undefined, 601]]);
+});
+
 test('Needs You lists every slice held for the owner, a gate wait among them, through the held-slices index, never a system hold or a stop', async () => {
   const conn = openProjectDatabase(':memory:', () => 1);
   const codes = [...OWNER_HOLD_CODES, ...SYSTEM_HOLD_CODES, 'stopped'];
@@ -367,7 +413,8 @@ test('Retry and Edit replace only the latest asked turn, once nothing is queued 
   expect(turn(2)).toMatchObject({ replaced: 'retried', supersedes: null });
   expect(turn(retried.turnId)).toEqual({ source: 'retry', state: 'queued', replaced: null, supersedes: 2, messages: '[{"text":"Plan it","hidden":1}]' });
   answered();
-  expect((await rpc(engine, 'chat.transcript', { sessionId })).turns?.map(({ text }) => text)).toEqual(['First', 'Plan it']);
+  const said = (await rpc(engine, 'chat.transcript', { sessionId })).items?.flatMap((item) => (item.kind === 'user_message' ? [item.text] : []));
+  expect(said).toEqual(['First', 'Plan it']);
   await expect(rpc(engine, 'chat.edit', { sessionId, turnId: 2, text: 'Again', attachments: [] })).rejects.toThrow('Only the latest');
 
   // Edit runs the new text as a visible message; the retried turn stays, marked edited, and the unsent draft goes.

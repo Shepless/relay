@@ -1,32 +1,32 @@
-// A chat's `items` rows turned into the contract's `ChatItem`s, and the flat transcript turn its messages still give
-// until the web client reads items (M6/05b). A payload is read inline, or from `blobs/` when it was too large to keep
-// inline; what each kind shows is picked from it field by field, so a payload with more (or less) never breaks a read.
+// A chat's `items` rows turned into the contract's `ChatItem`s. A payload is read inline, or from `blobs/` when it was
+// too large to keep inline, except a tool call's past 4 KB: it shows its inline summary, and its long output stays in
+// `blobs/` until it is opened (`chat.itemBlob`).
+// What each kind shows is picked from its payload field by field, so a payload with more (or less) never breaks a read.
 import { isId, type Id, type RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 
 type Transcript = RpcOutput<'chat.transcript'>;
 type ChatItem = NonNullable<Transcript['items']>[number];
-type Turn = NonNullable<Transcript['turns']>[number];
 type Payload = Readonly<Record<string, unknown>>;
 
 /** Reads a payload kept in `blobs/` by its hash. */
 export type ReadBlob = (hash: string) => string;
 
 /** The columns `ItemRow` reads, from `items AS i` joined to its blob `b` and turn `t`. */
-export const ITEM_COLUMNS = `i.id AS id, i.ordinal AS ordinal, i.turn_id AS turnId, i.created_at AS createdAt, i.updated_at AS at,
-  i.kind AS kind, i.payload_json AS payload, b.hash AS hash, coalesce(t.state = 'running', 0) AS streaming
+export const ITEM_COLUMNS = `i.id AS id, i.ordinal AS ordinal, i.turn_id AS turnId, i.updated_at AS at,
+  i.kind AS kind, i.payload_json AS payload, b.hash AS hash, b.size_bytes AS blobSize, coalesce(t.state = 'running', 0) AS streaming
   FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id LEFT JOIN turns AS t ON t.id = i.turn_id`;
 
 export interface ItemRow {
   readonly id: number;
   readonly ordinal: number;
   readonly turnId: number | null;
-  readonly createdAt: number;
   readonly at: number;
   readonly kind: string;
   readonly payload: string | null;
   readonly hash: string | null;
+  readonly blobSize: number | null;
   readonly streaming: number;
 }
 
@@ -153,6 +153,12 @@ function toolOutput(p: Payload): { output?: string } {
   return texts.length > 0 ? { output: texts.join('\n') } : {};
 }
 
+/** A tool call as its payload (or the summary kept inline for one held in `blobs/`) says. */
+const toolCall = (p: Payload): Fields => ({
+  kind: 'tool_call', callId: text(p.callId ?? p.toolCallId), title: text(p.title),
+  toolKind: textOrNull(p.toolKind ?? p.kind), state: text(p.state ?? p.status) || 'pending', ...toolOutput(p),
+});
+
 /**
  * How each stored kind a chat shows is picked from its payload: v2's own kinds, and the ACP text runs the engine writes
  * (`agent_message_chunk`, `agent_thought_chunk`) shown as the messages and reasoning they are.
@@ -165,10 +171,7 @@ const SHOWN_AS: Readonly<Record<string, (p: Payload) => Fields>> = {
   agent_message_chunk: message('assistant_message'),
   reasoning: message('reasoning'),
   agent_thought_chunk: message('reasoning'),
-  tool_call: (p) => ({
-    kind: 'tool_call', callId: text(p.callId ?? p.toolCallId), title: text(p.title),
-    toolKind: textOrNull(p.toolKind ?? p.kind), state: text(p.state ?? p.status) || 'pending', ...toolOutput(p),
-  }),
+  tool_call: toolCall,
   edits: (p) => ({
     kind: 'edits',
     files: records(p.files).flatMap((file) =>
@@ -190,33 +193,45 @@ const SHOWN_AS: Readonly<Record<string, (p: Payload) => Fields>> = {
 /** The `items.kind` values a chat shows, as an SQL list. */
 export const SHOWN_KINDS = `(${Object.keys(SHOWN_AS).map((kind) => `'${kind}'`).join(', ')})`;
 
-/** One stored item as the chat shows it, with the flat turn it gives when it is a message; null for a kind not shown. */
-export function chatItem(row: ItemRow, readBlob: ReadBlob): { item: ChatItem; turn: Turn | null } | null {
+/** Past how many bytes a tool call held in `blobs/` is paged without reading its blob, and how long its output preview is. */
+const LAZY_BYTES = 4 * 1024;
+const PREVIEW_BYTES = 512;
+
+type ToolCall = Extract<Fields, { kind: 'tool_call' }>;
+
+/**
+ * A tool call whose payload in `blobs/` is past LAZY_BYTES (its output is what makes it long), named by `outputBlobHash`
+ * for `chat.itemBlob` to read in full when opened. It shows the summary kept inline beside it (its call id, title, kind,
+ * state, any reason Relay refused it, and a short preview of its output as `rawOutput`) without reading the blob; one
+ * written before summaries were kept has none, so its blob is read once more, its output cut to the same preview.
+ */
+function lazyToolCall(summary: string | null, hash: string, readBlob: ReadBlob): Fields {
+  const call = toolCall(payloadOf(summary ?? readBlob(hash))) as ToolCall;
+  const preview = call.output === undefined ? {} : { output: clip(call.output, PREVIEW_BYTES) };
+  return { ...call, ...preview, outputBlobHash: hash, outputTruncated: true } as Fields;
+}
+
+/** One stored item as the chat shows it; null for a kind not shown. Reads `blobs/` for any blob-held payload but a summarised long tool call's. */
+export function chatItem(row: ItemRow, readBlob: ReadBlob): ChatItem | null {
   const pick = Object.hasOwn(SHOWN_AS, row.kind) ? SHOWN_AS[row.kind] : undefined;
   if (pick === undefined) return null;
-  const payload = payloadOf(row.hash === null ? row.payload : readBlob(row.hash));
-  const item = { id: row.id, ordinal: row.ordinal, turnId: row.turnId, at: row.at, streaming: row.streaming === 1, ...pick(payload) } as ChatItem;
-  return { item, turn: turnOf(item, row.createdAt) };
+  const lazy = row.hash !== null && row.kind === 'tool_call' && (row.blobSize ?? 0) > LAZY_BYTES;
+  const fields = lazy ? lazyToolCall(row.payload, row.hash as string, readBlob) : pick(payloadOf(row.hash === null ? row.payload : readBlob(row.hash)));
+  return { id: row.id, ordinal: row.ordinal, turnId: row.turnId, at: row.at, streaming: row.streaming === 1, ...fields } as ChatItem;
 }
 
-/** The flat turn a message item gives: who wrote it, its text, numbered by its ordinal. */
-function turnOf(item: ChatItem, at: number): Turn | null {
-  if (item.kind === 'assistant_message') return { id: item.ordinal, author: 'agent', text: item.text, at };
-  if (item.kind === 'user_message') return { id: item.ordinal, author: item.source === 'system' ? 'system' : 'owner', text: item.text, at };
-  return null;
+/** The full text a blob-held item shows when opened: a tool call's output, any other item's text. */
+export function blobText(kind: string, raw: string): string {
+  const payload = payloadOf(raw);
+  return kind === 'tool_call' ? toolOutput(payload).output ?? '' : text(payload.text);
 }
 
-/** A transcript chunk from item rows in reading order. */
+/** A transcript chunk from item rows in reading order, with the ordinals of its first and last item when it has any. */
 export function chunkOf(rows: readonly ItemRow[], readBlob: ReadBlob, more: boolean): Transcript {
-  const items: ChatItem[] = [];
-  const turns: Turn[] = [];
-  for (const row of rows) {
-    const shown = chatItem(row, readBlob);
-    if (!shown) continue;
-    items.push(shown.item);
-    if (shown.turn) turns.push(shown.turn);
-  }
-  return { items, turns, more };
+  const items = rows.flatMap((row) => chatItem(row, readBlob) ?? []);
+  const first = rows[0];
+  const last = rows.at(-1);
+  return first && last ? { items, more, oldestOrdinal: first.ordinal, newestOrdinal: last.ordinal } : { items, more };
 }
 
 /**
