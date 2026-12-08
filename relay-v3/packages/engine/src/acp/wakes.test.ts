@@ -396,3 +396,20 @@ test('an owner steer never folds into a starting or streaming system wake turn, 
       { id: wake2, source: 'system', state: 'stopped', reason: 'steered' },
     ]);
 });
+
+test('a large blob-backed mail body is resolved from BlobStore and delivered in full on wake', async () => {
+  const live = heldRunner();
+  const { engine, blobs, lead, notify, unread } = await wiredLead(live.spawn);
+  const largeBody = `Report start\n${'x'.repeat(4000)}\nReport end`;
+  const { hash } = blobs.put(largeBody);
+  engine.conn.prepare("INSERT INTO agent_mail (recipient_session_id, kind, body, body_hash, created_at) VALUES (?, 'report', ?, ?, 1)")
+    .run(lead, `${largeBody.slice(0, 200)}…`, hash);
+
+  notify();
+  await settle(() => live.prompts.length === 1);
+  await settle();
+
+  expect(live.prompts).toHaveLength(1);
+  expect(live.prompts[0]).toContain(largeBody);
+  expect(unread()).toEqual({ n: 0 });
+});

@@ -158,8 +158,9 @@ function leadParity() {
   };
   const snapshots: Snapshots = { workflows: { workflows: [FEATURE], catalog: [] }, agents: [CODER], quota: { subscriptions: [] }, config: null };
   const knowledge = { dir: join(root, 'knowledge'), repoDir: repo };
+  const blobs = new BlobStore(join(root, 'blobs'));
   const assembled = assembleLeadTools({
-    conn, blobs: new BlobStore(join(root, 'blobs')), knowledge, recordsDir: join(root, 'records'), post: approve, snapshots: () => snapshots,
+    conn, blobs, knowledge, recordsDir: join(root, 'records'), post: approve, snapshots: () => snapshots,
     now: () => 42, bridge, projectId: 'p1',
     procedures: { answer: (name, input) => (reached.push({ name, input }), Promise.resolve((PROCEDURE_OUTPUT[name] ?? { ok: true }) as never)) },
     worktrees: { createBuild: () => Promise.reject(new Error('no copies here')), remove: () => Promise.resolve(), removeForRun: (runId) => (removed.push(runId), Promise.resolve()) },
@@ -177,7 +178,7 @@ function leadParity() {
     if (!outcome.ok) throw new Error(`${tool} ${JSON.stringify(args)}: ${outcome.error}`);
     return outcome.value;
   };
-  return { conn, repo, knowledgeDir: knowledge.dir, server, removed, call, executeApproval: () => assembled.executeApproval(LEAD) };
+  return { conn, blobs, repo, knowledgeDir: knowledge.dir, server, removed, call, executeApproval: () => assembled.executeApproval(LEAD) };
 }
 
 type Parity = ReturnType<typeof leadParity>;
@@ -396,4 +397,26 @@ test('a worker reports, asks and ticks its tasks, and a finished run\'s copies a
     mail: { mail: `question: Which file? | report: Task ${taskId} completed. Dispatch ${DISPATCH}.\n\nCoded.\n\nDoes now: It codes.` },
     removed: [runId],
   });
+});
+
+test('large agent mail bodies (> 3 KB) are stored in BlobStore with body_hash and resolved in full by inbox', async () => {
+  const parity = leadParity();
+  await made(parity);
+  const worker = parity.server.grant({ role: 'worker', readOnly: false, sessionId: WORKER, dispatchId: DISPATCH as never });
+  const largeBody = `Start\n${'a'.repeat(3500)}\nEnd`;
+  const smallBody = 'Short status update';
+
+  expect(await parity.server.call(worker, 'send', { to: 'coordinator', subject: 'Large report', body: largeBody })).toMatchObject({ ok: true });
+  expect(await parity.server.call(worker, 'send', { to: 'coordinator', subject: 'Small note', body: smallBody })).toMatchObject({ ok: true });
+
+  const rows = parity.conn.prepare('SELECT body, body_hash AS bodyHash FROM agent_mail WHERE recipient_session_id = ? ORDER BY id').all(LEAD) as { body: string; bodyHash: string | null }[];
+  expect(rows).toHaveLength(2);
+  expect(rows[0]!.bodyHash).toMatch(/^[0-9a-f]{64}$/);
+  expect(Buffer.byteLength(rows[0]!.body)).toBeLessThan(1024);
+  expect(parity.blobs.read(rows[0]!.bodyHash!)).toBe(`Large report\n\n${largeBody}`);
+  expect(rows[1]).toEqual({ body: `Small note\n\n${smallBody}`, bodyHash: null });
+
+  const { messages } = (await parity.call('inbox', {})) as { messages: { body: string; bodyHash?: unknown }[] };
+  expect(messages.map((m) => m.body)).toEqual([`Large report\n\n${largeBody}`, `Small note\n\n${smallBody}`]);
+  expect(messages.every((m) => !('bodyHash' in m))).toBe(true);
 });
