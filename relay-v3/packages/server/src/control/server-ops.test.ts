@@ -221,6 +221,8 @@ test('release jobs are started, polled and cancelled on the sidecar under the pi
   expect(await client.pollReleaseJob('p/a', 'j1')).toMatchObject({ status: 'succeeded', digest: 'reg:5000/app@sha256:feed', durationMs: 400, error: null });
   expect(await client.cancelReleaseJob('p/a', 'j1')).toMatchObject({ status: 'cancelled', error: 'Cancelled', durationMs: 250 });
   await expect(client.pollReleaseJob('p/a', 'gone')).rejects.toMatchObject({ code: 'notFound', message: 'No release job gone' });
+  await expect(client.pollReleaseJob('p/a', '..')).rejects.toMatchObject({ code: 'invalid' });
+  await expect(client.startReleaseJob('..', request)).rejects.toMatchObject({ code: 'invalid' });
 
   // the project and job are path segments, escaped so neither can reach another route
   expect(seen.map(({ method, url }) => `${method} ${url}`)).toEqual([

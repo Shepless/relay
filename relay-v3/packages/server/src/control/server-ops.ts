@@ -81,7 +81,7 @@ export class UpdaterClient {
    * `projectId`'s image. The project is a path segment the caller pins; nothing in `request` names one.
    */
   async startReleaseJob(projectId: string, request: ReleaseJobRequest): Promise<ReleaseJobOutput> {
-    return releaseJobOf(await this.call('POST', `/releases/${encodeURIComponent(projectId)}/jobs`, RELEASE_JOB_MS, request));
+    return releaseJobOf(await this.call('POST', `/releases/${safeSegment(projectId, 'project id')}/jobs`, RELEASE_JOB_MS, request));
   }
 
   async pollReleaseJob(projectId: string, jobId: string): Promise<ReleaseJobOutput> {
@@ -126,7 +126,8 @@ export class UpdaterClient {
     const body = (await answer.json().catch(() => null)) as { message?: unknown } | null;
     if (answer.ok) return body ?? {};
     const message = typeof body?.message === 'string' ? body.message : `relay-updater answered ${answer.status}`;
-    throw new CodedError(answer.status === 409 ? 'conflict' : answer.status === 404 ? 'notFound' : 'failed', message);
+    const code = answer.status === 409 ? 'conflict' : answer.status === 404 ? 'notFound' : answer.status === 400 ? 'invalid' : 'failed';
+    throw new CodedError(code, message);
   }
 }
 
@@ -142,8 +143,13 @@ export interface ReleaseJobRequest {
   readonly context?: string;
 }
 
+const safeSegment = (value: string, label: string): string => {
+  if (value === '' || value === '.' || value === '..') throw new CodedError('invalid', `Invalid ${label}`);
+  return encodeURIComponent(value);
+};
+
 const releaseJobPath = (projectId: string, jobId: string): string =>
-  `/releases/${encodeURIComponent(projectId)}/jobs/${encodeURIComponent(jobId)}`;
+  `/releases/${safeSegment(projectId, 'project id')}/jobs/${safeSegment(jobId, 'release job id')}`;
 
 const JOB_STATES = new Set<ReleaseJobOutput['status']>(['queued', 'running', 'succeeded', 'failed', 'cancelled']);
 const text = (value: unknown): string => (typeof value === 'string' ? value : '');
