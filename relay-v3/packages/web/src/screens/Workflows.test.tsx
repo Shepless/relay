@@ -30,7 +30,10 @@ const row = (workflow: object) => ({ workflow, scope: 'global', overridden: fals
 const CLAUDE = {
   id: 'claude', label: 'Claude', providerKey: 'acp', launch: { command: 'npx', args: [], env: {} }, status: 'ready', lastError: null, lastProbedAt: null,
   auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] }, capabilities: EMPTY_CAPABILITIES,
-  options: [{ id: 'fast_mode', category: 'other', label: 'Fast mode', current: 'off', values: [{ id: 'on', label: 'on' }, { id: 'off', label: 'off' }] }],
+  options: [
+    { id: 'effort', category: 'thought_level', label: 'Effort', current: 'high', values: ['low', 'medium', 'high', 'xhigh'].map((id) => ({ id, label: id })) },
+    { id: 'fast_mode', category: 'other', label: 'Fast mode', current: 'off', values: [{ id: 'on', label: 'on' }, { id: 'off', label: 'off' }] },
+  ],
   models: [{ id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet' }], version: DEFAULT_VERSION, quotaWindows: [],
 };
 
@@ -244,4 +247,30 @@ test("Lead's workflow changes reach the canvas and selector live, and a removed 
   expect(byLabel('Workflow: Feature')).not.toBeNull();
   screen.showWorkflows([FEATURE, sonnet, SPIKE]);
   expect(byLabel('Workflow: Feature')).not.toBeNull();
+});
+
+test("Lead's effort change on the workflow in view reaches the open canvas and drawer live, with or without a draft cleared before", () => {
+  const withEffort = (effort: string) => ({ ...FEATURE, steps: FEATURE.steps.map((step) => (step.step_name === 'build' ? { ...step, models: [{ runner: 'claude', model: 'opus', effort }] } : step)) });
+  const screen = renderWorkflows([withEffort('high')]);
+  const caption = () => byLabel('Model 1: opus').parentElement?.textContent ?? '';
+  const effort = () => choice('Effort', 'High').closest('[data-slot="button-group"]')?.querySelector('[aria-checked="true"]')?.textContent;
+  // A draft made and undone first: cleared, it must never hide what Lead saves next.
+  click(byLabel('Delete Test'));
+  click(byText('Undo'));
+  click(byLabel('Model 1: opus'));
+  expect([caption(), effort()]).toEqual([expect.stringContaining('high'), 'High']);
+  for (const [next, shown] of [['medium', 'Medium'], ['xhigh', 'Xhigh']] as const) {
+    screen.showWorkflows([withEffort(next)]);
+    expect([caption(), effort()]).toEqual([expect.stringContaining(next), shown]);
+  }
+});
+
+test('a write-capable role in a workflow without a worktree shows a calm warning that never blocks saving', () => {
+  // Research runs without a worktree; its step given the coder role would write straight to the main checkout.
+  renderWorkflows([{ ...RESEARCH, steps: RESEARCH.steps.map((step) => ({ ...step, role: 'coder' })) }]);
+  const warning = document.querySelector<HTMLElement>('section[aria-label="Worktree warning"]');
+  expect(warning?.textContent).toContain('investigate: coder changes files, but this workflow has no worktree');
+  expect(banner('alert')).toBeNull();
+  click(byLabel('Add Test / Check'));
+  expect((byText('Save') as HTMLButtonElement).disabled).toBe(false);
 });
