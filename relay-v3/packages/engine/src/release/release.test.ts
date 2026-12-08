@@ -258,9 +258,15 @@ test('a failed image build leaves git untouched; a crash in the git or push phas
   sh(repo, 'tag', '--delete', 'v1.0.0');
   expect(await gitTagAndPush(project, { ...request(), commitId })).toBe(commitId);
   expect(sh(repo, 'rev-parse', 'refs/tags/v1.0.0')).toBe(tag);
+
+  // Crash right after creating the local annotated tag, before pushing to remote: retry pushes the existing tag untouched.
+  sh(remote, 'update-ref', '-d', 'refs/tags/v1.0.0');
+  expect(await gitTagAndPush(project, { ...request(), commitId })).toBe(commitId);
+  expect(sh(repo, 'rev-parse', 'refs/tags/v1.0.0')).toBe(tag);
+  expect(sh(remote, 'rev-parse', 'refs/tags/v1.0.0')).toBe(tag);
 });
 
-test('a tag publish pins its commit, pushes main and the tag, and refuses a foreign tag on the remote', async () => {
+test('a tag publish pins its commit, pushes main and the tag, and refuses a foreign or lightweight tag', async () => {
   const { repo, remote } = repoWithRemote();
   const project = { repoDir: repo, mainBranch: 'main' };
   const pinned = sh(repo, 'rev-parse', 'main');
@@ -288,9 +294,15 @@ test('a tag publish pins its commit, pushes main and the tag, and refuses a fore
   sh(other, 'push', '--quiet', 'origin', 'v1.2.0');
   await expect(gitTagPublisher(project).publish({ ...request({ idempotencyKey: 'm3:1', version: 'v1.2.0' }) }))
     .rejects.toThrow("Tag v1.2.0 on origin is not this release's");
+
+  // A lightweight tag pointing to a commit whose message mentions the trailer is still not an annotated release tag.
+  sh(repo, 'commit', '--allow-empty', '-m', 'Spoofed\n\nRelay-Release: m4:1');
+  sh(repo, 'tag', 'v1.3.0');
+  await expect(gitTagPublisher(project).publish({ ...request({ idempotencyKey: 'm4:1', version: 'v1.3.0' }) }))
+    .rejects.toThrow("Tag v1.3.0 already exists and is not this release's");
 });
 
-test('aborting a registry publish cancels its sidecar job', async () => {
+test('aborting a registry publish cancels its sidecar job, and an already-aborted signal starts none', async () => {
   const { repo } = repoWithRemote();
   const { jobs, calls } = sidecar(undefined, () => 'hang');
   const controller = new AbortController();
@@ -301,6 +313,13 @@ test('aborting a registry publish cancels its sidecar job', async () => {
   await expect(publishing).rejects.toThrow('reaped');
   expect(calls.at(-1)).toEqual({ op: 'cancel', jobId: `build:${sh(repo, 'rev-parse', 'main')}:1` });
   expect(sh(repo, 'tag', '--list')).toBe('');
+
+  const aborted = new AbortController();
+  aborted.abort(new Error('already stopped'));
+  const before = calls.length;
+  await expect(registryPublisher(jobs, { repoDir: repo, mainBranch: 'main' }, TARGET, 1).publish({ ...request(), signal: aborted.signal }))
+    .rejects.toThrow('already stopped');
+  expect(calls).toHaveLength(before);
 });
 
 /** Milestone `m1` complete, its release opened and run to its gate on a stub publish. */
@@ -338,19 +357,24 @@ test('dismissing an open release ends its run and deletes it, keeping its runs a
   expect(busy.conn.prepare('SELECT count(*) AS n FROM releases').get()).toEqual({ n: 1 });
 });
 
-test('a restart demotes open running or awaiting_gate releases with no open run to pending, and leaves the rest', () => {
+test('a restart demotes open running or awaiting_gate releases with no open run to pending, clears stale publishPhase, and leaves the rest', () => {
   const conn = testProject();
   conn.db.exec(`INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m2', 'Two', 2, 1, 1), ('m3', 'Three', 3, 1, 1), ('m4', 'Four', 4, 1, 1);
-    INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at) VALUES
-      ('r1', 'm1', 'm1:1', 'One', 'tag', 'running', 1, 1), ('r2', 'm2', 'm2:1', 'Two', 'tag', 'awaiting_gate', 1, 1),
-      ('r3', 'm3', 'm3:1', 'Three', 'tag', 'awaiting_gate', 1, 1), ('r4', 'm4', 'm4:1', 'Four', 'tag', 'held', 1, 1);
+    INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, data_json, created_at, updated_at) VALUES
+      ('r1', 'm1', 'm1:1', 'One', 'tag', 'running', '{"publishPhase":"build","notYet":true}', 1, 1),
+      ('r2', 'm2', 'm2:1', 'Two', 'tag', 'awaiting_gate', '{}', 1, 1),
+      ('r3', 'm3', 'm3:1', 'Three', 'tag', 'awaiting_gate', '{"publishPhase":"git"}', 1, 1),
+      ('r4', 'm4', 'm4:1', 'Four', 'tag', 'held', '{"publishPhase":"push"}', 1, 1);
     INSERT INTO runs (id, objective, pipeline_json, state, release_id, created_at, updated_at, ended_at) VALUES
       ('u1', 'Release', '{}', 'stopped', 'r1', 1, 1, 2), ('u3', 'Release', '{}', 'active', 'r3', 1, 1, NULL);`);
   const changes: unknown[] = [];
   conn.onChange((change) => changes.push(change));
   reconcileAfterRestart(conn, 50);
-  expect(conn.prepare('SELECT id, state FROM releases ORDER BY id').all()).toEqual([
-    { id: 'r1', state: 'pending' }, { id: 'r2', state: 'pending' }, { id: 'r3', state: 'awaiting_gate' }, { id: 'r4', state: 'held' },
+  expect(conn.prepare("SELECT id, state, data_json ->> '$.publishPhase' AS phase, data_json ->> '$.notYet' AS notYet FROM releases ORDER BY id").all()).toEqual([
+    { id: 'r1', state: 'pending', phase: null, notYet: 1 },
+    { id: 'r2', state: 'pending', phase: null, notYet: null },
+    { id: 'r3', state: 'awaiting_gate', phase: 'git', notYet: null },
+    { id: 'r4', state: 'held', phase: 'push', notYet: null },
   ]);
   expect(changes).toEqual(expect.arrayContaining([{ table: 'releases', entityId: 'r1' }, { table: 'releases', entityId: 'r2' }]));
 });

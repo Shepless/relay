@@ -67,6 +67,15 @@ export interface TagRequest {
   readonly signal: AbortSignal;
 }
 
+/** Whether `ref` is an annotated tag carrying this release's `Relay-Release` trailer (a lightweight tag never qualifies). */
+async function isOwnTag(repoDir: string, ref: string, idempotencyKey: string, signal?: AbortSignal): Promise<boolean> {
+  const out = await runGit(repoDir, ['for-each-ref', '--format=%(objecttype)%0a%(contents)', ref], signal);
+  const split = out.indexOf('\n');
+  const kind = (split === -1 ? out : out.slice(0, split)).trim();
+  const message = split === -1 ? '' : out.slice(split + 1);
+  return kind === 'tag' && carriesKey(message, idempotencyKey);
+}
+
 /**
  * Tags `commitId` with an annotated tag named `version` carrying the release's `Relay-Release` trailer, then pushes the
  * main branch and the tag to the release remote (when the repository has one). A tag of that name with this release's
@@ -86,8 +95,7 @@ export async function gitTagAndPush(project: TagProject, request: TagRequest): P
     local = true;
   }
   if (local) {
-    const message = await runGit(repoDir, ['for-each-ref', '--format=%(contents)', ref], signal);
-    if (!carriesKey(message, idempotencyKey)) throw new Error(`Tag ${version} already exists and is not this release's`);
+    if (!(await isOwnTag(repoDir, ref, idempotencyKey, signal))) throw new Error(`Tag ${version} already exists and is not this release's`);
   } else {
     const message = `${notes.trim() || version}\n\n${keyTrailer(idempotencyKey)}`;
     await runGit(repoDir, ['tag', '--annotate', version, commitId, '--message', message], signal);
@@ -145,11 +153,15 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** Sidecar job statuses that have already settled and need no cancel call on abort. */
+const TERMINAL_JOB_STATUS = new Set<ReleaseJobOutput['status']>(['succeeded', 'failed', 'cancelled']);
+
 /**
  * Starts one sidecar job (a repeated start attaches to the same job: it is named by the project, key, phase and commit)
  * and polls it to its end, beating `heartbeat` on each tick. An abort cancels the job on the sidecar.
  */
 async function runJob(jobs: ReleaseJobs, start: Extract<HostInput<'host.release.job'>, { op: 'start' }>, signal: AbortSignal, heartbeat: () => void, pollMs: number): Promise<ReleaseJobOutput> {
+  signal.throwIfAborted();
   let job = await jobs(start);
   try {
     for (;;) {
@@ -163,7 +175,7 @@ async function runJob(jobs: ReleaseJobs, start: Extract<HostInput<'host.release.
       job = await jobs({ op: 'poll', jobId: job.jobId });
     }
   } catch (error) {
-    if (signal.aborted) await jobs({ op: 'cancel', jobId: job.jobId }).catch(() => undefined);
+    if (signal.aborted && !TERMINAL_JOB_STATUS.has(job.status)) await jobs({ op: 'cancel', jobId: job.jobId }).catch(() => undefined);
     throw error;
   }
 }
@@ -177,6 +189,7 @@ async function runJob(jobs: ReleaseJobs, start: Extract<HostInput<'host.release.
 export function registryPublisher(jobs: ReleaseJobs, project: TagProject, target: RegistryTarget, pollMs = RELEASE_POLL_MS): PublishAdapter {
   return {
     async publish({ idempotencyKey, version, notes, signal, commitId, heartbeat, onPhase }) {
+      signal.throwIfAborted();
       const commit = await pinned(project, commitId);
       const beat = heartbeat ?? ((): void => undefined);
       const job = (phase: 'build' | 'push') => ({
@@ -185,8 +198,10 @@ export function registryPublisher(jobs: ReleaseJobs, project: TagProject, target
       });
       onPhase?.('build');
       await runJob(jobs, job('build'), signal, beat, pollMs);
+      signal.throwIfAborted();
       onPhase?.('git');
       const tagged = await gitTagAndPush(project, { idempotencyKey, version, notes, commitId: commit, signal });
+      signal.throwIfAborted();
       onPhase?.('push');
       await runJob(jobs, job('push'), signal, beat, pollMs);
       return { version, commitId: tagged };

@@ -390,6 +390,10 @@ test('baseline, slice and releases views push their changes live, releases.state
   await settle();
   expect(patches(sent, 'spare')).toHaveLength(1);
   expect(patches(sent, 'slice')).toHaveLength(4);
+
+  // `releasesSource` exposes `releases.state` verbatim (no legacy v2 remapping) and normalizes unknown publish phases to null.
+  conn.db.exec(`UPDATE releases SET state = 'ready', data_json = '{"publishPhase":"unknown"}' WHERE id = 'rel-1';`);
+  expect(releasesSource(conn).load().releases.find((r) => r.releaseId === 'rel-1')).toMatchObject({ state: 'ready', publishPhase: null });
 });
 
 test('knowledge procedures list and read the project\'s packs and its pending proposals', async () => {

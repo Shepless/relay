@@ -259,6 +259,22 @@ describe('Work mutations run live through relay-engine', () => {
     expect(e.published).toEqual(['1.0.0']);
   });
 
+  test('release.decide dismiss removes an open release at its gate while keeping completed slices and stopped runs', async () => {
+    const e = await engine(project({ s1: 'docs' }));
+    await e.connect();
+    await e.session.receive({ type: 'view.sub', subId: 'releases', view: { name: 'releases', projectId: 'p1' } });
+
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => releaseState(e) === 'awaiting_gate');
+
+    await rpc(e, 'release.decide', { milestoneId: M1 as never, decision: 'dismiss' });
+    expect(releaseState(e)).toBeUndefined();
+    expect(state(e, 's1')).toBe('completed');
+    expect(e.conn.prepare("SELECT state, release_id AS releaseId FROM runs WHERE workflow_kind = 'release'").all())
+      .toEqual([{ state: 'stopped', releaseId: null }]);
+    await until(() => (e.view('releases') as { releases: unknown[] } | undefined)?.releases.length === 0);
+  });
+
   test('a slice waiting on unfinished dependencies is refused alone; building its milestone queues every wave, each starting once its dependencies merge', async () => {
     const e = await engine(project({ s1: 'docs', s2: 'docs', s3: 'research' }, [['s2', 's1'], ['s3', 's2']]));
 
