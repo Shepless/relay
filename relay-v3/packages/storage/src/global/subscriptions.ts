@@ -1,4 +1,4 @@
-import { modelsFromOptions, type LaunchConfig, type QuotaWindow, type Subscription } from '@relay-v3/contract';
+import { modelsFromOptions, quotaWindowsFor, type LaunchConfig, type QuotaWindow, type Subscription } from '@relay-v3/contract';
 import { groupBy } from '../group-by';
 import type { SqlConnection } from '../migrations/runner';
 import { flag, writeOne } from './write';
@@ -139,7 +139,7 @@ function subscriptionOf(row: SubscriptionRow, windows: readonly WindowRow[]): Su
       trying: row.trying,
       note: row.noteJson === null ? null : parse(row.noteJson),
     },
-    quotaWindows: windows.map(windowOf),
+    quotaWindows: quotaWindowsFor(row.providerKey, windows).map(windowOf),
   };
 }
 
@@ -174,31 +174,42 @@ export class SubscriptionsStore {
     return builtInSubscription(providerKey);
   }
 
-  /** Adds the subscription or edits its label, provider and launch; its probe results and windows are kept. */
+  /**
+   * Adds the subscription or edits its label, provider and launch; its probe results are kept, and its windows too, but
+   * those its provider does not count (`quotaWindowsFor`), in one transaction.
+   */
   save(input: SubscriptionInput): void {
     const { id, label, providerKey, launch } = input;
-    writeOne(
-      this.conn,
-      TABLE,
-      id,
-      `INSERT INTO subscriptions (id, label, provider_key, launch_command, launch_args_json, launch_env_json, sign_in_command,
+    this.conn.transaction(() => {
+      this.conn.prepare(`INSERT INTO subscriptions (id, label, provider_key, launch_command, launch_args_json, launch_env_json, sign_in_command,
         version_package_name, version_update_kind, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, COALESCE(?9, 'own'), ?10, ?10)
       ON CONFLICT (id) DO UPDATE SET label = ?2, provider_key = ?3, launch_command = ?4, launch_args_json = ?5,
         launch_env_json = ?6, sign_in_command = COALESCE(?7, sign_in_command),
         version_package_name = CASE WHEN ?11 = 1 THEN ?8 ELSE version_package_name END,
-        version_update_kind = COALESCE(?9, version_update_kind), updated_at = ?10`,
-      id,
-      label,
-      providerKey,
-      launch.command,
-      JSON.stringify(launch.args),
-      JSON.stringify(launch.env),
-      input.signInCommand ?? null,
-      input.version?.packageName ?? null,
-      input.version?.updateKind ?? null,
-      this.now(),
-      flag(input.version !== undefined),
-    );
+        version_update_kind = COALESCE(?9, version_update_kind), updated_at = ?10`).run(
+        id,
+        label,
+        providerKey,
+        launch.command,
+        JSON.stringify(launch.args),
+        JSON.stringify(launch.env),
+        input.signInCommand ?? null,
+        input.version?.packageName ?? null,
+        input.version?.updateKind ?? null,
+        this.now(),
+        flag(input.version !== undefined),
+      );
+      this.dropUncounted(id, providerKey);
+      this.conn.changed(TABLE, id);
+    });
+  }
+
+  /** Deletes the windows of `id` that `providerKey` does not count, such as a Claude window left on one edited to Antigravity. */
+  private dropUncounted(id: string, providerKey: string): void {
+    const stored = this.conn.prepare('SELECT window_key AS id, scope FROM subscription_quota_windows WHERE subscription_id = ?').all(id) as unknown as Pick<QuotaWindow, 'id' | 'scope'>[];
+    const counted = new Set(quotaWindowsFor(providerKey, stored));
+    const remove = this.conn.prepare('DELETE FROM subscription_quota_windows WHERE subscription_id = ? AND window_key = ?');
+    for (const window of stored) if (!counted.has(window)) remove.run(id, window.id);
   }
 
   /** Moves the subscription to `status`; `trying` is the version an update is trying, cleared when not given. */
@@ -266,18 +277,18 @@ export class SubscriptionsStore {
   }
 
   /**
-   * Puts `windows` in place of every window the subscription had, and its sign-in when given, in one transaction with
+   * Puts `windows` (those its provider counts) in place of every window the subscription had, and its sign-in when given, in one transaction with
    * one change. False (and nothing written) when there is no such subscription.
    */
   replaceQuotaWindows(id: string, windows: readonly QuotaWindowInput[], polledAt: number, signedIn?: boolean): boolean {
     return this.conn.transaction(() => {
       const touched = this.conn
-        .prepare('UPDATE subscriptions SET signed_in = COALESCE(?, signed_in), updated_at = ? WHERE id = ?')
-        .run(signedIn === undefined ? null : flag(signedIn), this.now(), id);
-      if (Number(touched.changes) === 0) return false;
+        .prepare('UPDATE subscriptions SET signed_in = COALESCE(?, signed_in), updated_at = ? WHERE id = ? RETURNING provider_key AS providerKey')
+        .get(signedIn === undefined ? null : flag(signedIn), this.now(), id) as { providerKey: string } | undefined;
+      if (!touched) return false;
       this.conn.prepare('DELETE FROM subscription_quota_windows WHERE subscription_id = ?').run(id);
       const insert = this.conn.prepare(INSERT_WINDOW);
-      for (const window of windows) insert.run(...windowValues(id, window, polledAt));
+      for (const window of quotaWindowsFor(touched.providerKey, windows)) insert.run(...windowValues(id, window, polledAt));
       this.conn.changed(TABLE, id);
       return true;
     });

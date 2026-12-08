@@ -1,5 +1,6 @@
 // Pure readers of what a tool says about its own usage: the `/usage` text Claude Code and Antigravity print, and the
 // rate-limit events Codex writes to its session files. No model call is ever needed to produce either.
+import { quotaWindowsFor } from '@relay-v3/contract';
 import { asObject, type Json } from './json';
 import type { UsageReadResult } from './types';
 
@@ -131,9 +132,10 @@ function agyReset(text: string | undefined): number | null {
 
 /**
  * The windows `agy -p /usage` prints: rows of model group, limit, percentage and reset, its columns split by tabs or
- * aligned with two or more spaces. A `… Remaining` limit gives what is left, so what is used is the rest of 100.
+ * aligned with two or more spaces. A `… Remaining` limit gives what is left, so what is used is the rest of 100. Only the
+ * Gemini rows are kept: Relay runs no Claude or GPT model through Antigravity.
  */
-export function parseAntigravityUsage(text: string): Window[] {
+export function parseAntigravityUsage(text: string): readonly Window[] {
   const windows: Window[] = [];
   for (const line of text.split(/\r?\n/)) {
     const [group, limit, percent, reset] = line.trim().split(/\s*\t\s*|\s{2,}/).map((cell) => cell.trim());
@@ -145,7 +147,7 @@ export function parseAntigravityUsage(text: string): Window[] {
     const usedPercent = /remaining$/i.test(limit) ? Math.max(0, Math.round((100 - shown) * 10) / 10) : shown;
     windows.push({ id: freeId(slug(label), windows), label, scope, usedPercent, resetsAt: agyReset(reset), status: null });
   }
-  return windows;
+  return quotaWindowsFor('agy', windows);
 }
 
 const asNumber = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);

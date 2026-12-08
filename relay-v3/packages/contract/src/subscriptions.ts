@@ -219,3 +219,17 @@ export function earliestQuotaReset(windows: readonly QuotaWindow[], now: number,
     .flatMap((window) => (window.resetsAt !== null && window.resetsAt > now ? [window.resetsAt] : []));
   return resets.length === 0 ? null : Math.min(...resets);
 }
+
+/** Whether `scope` names Gemini models and no Claude or GPT ones (Antigravity's only usage Relay counts). */
+function geminiOnly(scope: string | null): boolean {
+  const name = scope?.toLowerCase() ?? '';
+  return name.includes('gemini') && !name.includes('claude') && !name.includes('gpt');
+}
+
+/**
+ * The windows that count for a subscription of `providerKey`: Antigravity (`agy`) keeps only its Gemini windows, since
+ * Relay runs no Claude or GPT model through it; every other provider keeps all of them.
+ */
+export function quotaWindowsFor<W extends Pick<QuotaWindow, 'scope'>>(providerKey: string, windows: readonly W[]): readonly W[] {
+  return providerKey === 'agy' ? windows.filter((window) => geminiOnly(window.scope)) : windows;
+}

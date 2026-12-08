@@ -1,7 +1,7 @@
 // The host's one subscription service: it serves every `global.subscriptions.*` procedure, probes tools and reads their
 // usage (one run per subscription at a time, at most 4 tool processes at once), updates connectors safely, and pushes
 // what changed to the engines that are running. `global.db` holds every fact, so a restart loses nothing.
-import { launchConfigProblems, type LaunchConfig, type RpcInput, type RpcOutput, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
+import { launchConfigProblems, quotaWindowsFor, type LaunchConfig, type RpcInput, type RpcOutput, type StepSlotConfig, type Subscription } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { messageOf } from '../providers/json';
 import { validateLaunch } from '../providers/launch';
@@ -49,11 +49,11 @@ function versionFor(launch: LaunchConfig, builtIn: BuiltIn): { packageName: stri
 }
 
 /**
- * Whether the subscription can do nothing until well after `now`: a window over all models, or every window, is full
- * and resets later than that. Reading its usage again would only say so again. A full window of one model is not enough.
+ * Whether the subscription can do nothing until well after `now`: a window over all models, or every window its provider
+ * counts, is full and resets later than that. Reading its usage again would only say so again. A full window of one model is not enough.
  */
 function exhausted(subscription: Subscription, now: number): boolean {
-  const windows = subscription.quotaWindows;
+  const windows = quotaWindowsFor(subscription.providerKey, subscription.quotaWindows);
   const blocked = windows.filter((window) => window.usedPercent >= 100 && window.resetsAt !== null && window.resetsAt - RESET_APPROACH_MS > now);
   return blocked.some((window) => window.scope === null) || (windows.length > 0 && blocked.length === windows.length);
 }
@@ -320,7 +320,8 @@ export class SubscriptionService {
 
   private async readUsageNow(subscription: Subscription): Promise<void> {
     const usage = await this.providers.get(subscription.providerKey).readUsage(subscription);
-    if (usage.supported) this.store.subscriptions.replaceQuotaWindows(subscription.id, usage.windows, this.now(), usage.signedIn);
+    if (!usage.supported) return;
+    this.store.subscriptions.replaceQuotaWindows(subscription.id, quotaWindowsFor(subscription.providerKey, usage.windows), this.now(), usage.signedIn);
   }
 
   /** Pushes running engines the subscriptions, and their workflows when the model catalog changed. */

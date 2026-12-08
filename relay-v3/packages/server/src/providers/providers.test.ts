@@ -1,9 +1,10 @@
-import { DEFAULT_VERSION, EMPTY_CAPABILITIES, type LaunchConfig, type Subscription } from '@relay-v3/contract';
+import { DEFAULT_VERSION, EMPTY_CAPABILITIES, quotaWindowsFor, type LaunchConfig, type Subscription } from '@relay-v3/contract';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, expect, test } from 'vitest';
-import { fakeTools, probeAnswer } from '../control/fixture';
+import { afterAll, expect, test, vi } from 'vitest';
+import { SubscriptionService } from '../control/subscriptions';
+import { controlStore, fakeEngines, fakeTools, probeAnswer } from '../control/fixture';
 import { probeAcp } from './acp-probe';
 import { ProviderRegistry } from './registry';
 import { parseAntigravityUsage, parseClaudeUsage } from './usage-parsers';
@@ -145,14 +146,44 @@ test('Claude Code /usage is read in each shape it prints, with scope, percent us
   ]);
 });
 
-test('Antigravity /usage rows, tab- or space-aligned, give what is used from what remains, and an unset reset as none', () => {
-  const output = [
-    'Model Group       Limit                       Remaining   Resets',
-    'Gemini Models     Weekly Limit Remaining      95%         2026-12-11 17:00 UTC',
-    'Claude and GPT models\tFive Hour Limit Remaining\t40.5%\t1970-01-01 00:00 UTC',
-  ].join('\n');
-  expect(parseAntigravityUsage(output)).toEqual([
+const AGY_USAGE = [
+  'Model Group       Limit                       Remaining   Resets',
+  'Gemini Models     Weekly Limit Remaining      95%         2026-12-11 17:00 UTC',
+  'Gemini Models\tFive Hour Limit Remaining\t40.5%\t1970-01-01 00:00 UTC',
+  'Claude and GPT models\tFive Hour Limit Remaining\t0%\t2026-12-11 17:00 UTC',
+].join('\n');
+
+test('Antigravity /usage rows, tab- or space-aligned, give what is used from what remains, an unset reset as none, and only Gemini rows', () => {
+  expect(parseAntigravityUsage(AGY_USAGE)).toEqual([
     { id: 'gemini-weekly-limit', label: 'Gemini · Weekly limit', scope: 'Gemini', usedPercent: 5, resetsAt: Date.parse('2026-12-11T17:00:00Z'), status: null },
-    { id: 'claude-gpt-5-hour-limit', label: 'Claude & GPT · 5-hour limit', scope: 'Claude & GPT', usedPercent: 59.5, resetsAt: null, status: null },
+    { id: 'gemini-5-hour-limit', label: 'Gemini · 5-hour limit', scope: 'Gemini', usedPercent: 59.5, resetsAt: null, status: null },
   ]);
+});
+
+test('Antigravity counts only Gemini windows, never Claude, GPT or all-model ones; every other provider counts all it reports', () => {
+  const scopes = ['Gemini', 'gemini 3 pro', 'Claude & GPT', 'Claude', 'GPT', 'Gemini & GPT', null].map((scope) => ({ scope }));
+  expect(quotaWindowsFor('agy', scopes)).toEqual([{ scope: 'Gemini' }, { scope: 'gemini 3 pro' }]);
+  expect(quotaWindowsFor('claude', scopes)).toEqual(scopes);
+});
+
+test('a tool edited into Antigravity loses its Claude windows, and a full Claude window never stops its usage being read', async () => {
+  const tools = fakeTools({ run: vi.fn(async () => ({ code: 0, stdout: AGY_USAGE })) });
+  const store = controlStore({ now: 1_000 });
+  const service = new SubscriptionService(store, fakeEngines([]), tools, () => 1_000);
+  const full = (id: string, scope: string) => ({ id, label: id, scope, usedPercent: 100, resetsAt: 1_000 + 86_400_000, status: null });
+  service.add({ op: 'add', id: 'oc', providerKey: 'acp', label: 'OpenCode', launch: { command: 'agy', args: ['acp'], env: {} } });
+  store.subscriptions.replaceQuotaWindows('oc', [full('claude', 'Claude & GPT'), full('gemini', 'Gemini')], 1_000);
+
+  service.edit({ op: 'edit', id: 'oc', providerKey: 'agy' });
+  expect(store.subscriptions.get('oc')!.quotaWindows).toMatchObject([{ id: 'gemini' }]);
+  // its one counted window is full: the read is skipped
+  await service.refreshUsage('oc');
+  expect(tools.run).not.toHaveBeenCalled();
+
+  // only a full Claude window: Antigravity is not exhausted, so its usage is read, and only the Gemini rows stored
+  store.subscriptions.replaceQuotaWindows('oc', [], 1_000);
+  store.subscriptions.upsertQuotaWindow('oc', full('claude', 'Claude & GPT'), 1_000);
+  await service.refreshUsage('oc');
+  expect(tools.run).toHaveBeenCalledTimes(1);
+  expect(store.subscriptions.get('oc')!.quotaWindows.map((window) => window.scope)).toEqual(['Gemini', 'Gemini']);
 });

@@ -93,20 +93,20 @@ test('registry answers the presets and the listed agents, asks again only after 
 });
 
 test('a usage read is skipped while a window over all models is full well before it resets, never for a full window of one model', async () => {
-  const tools = fakeTools({ run: vi.fn(async () => ({ code: 0, stdout: '' })) });
+  const tools = fakeTools({ probe: vi.fn(async () => probeAnswer([], { transcript: '' })) });
   const { store, subscriptions } = plane([], tools);
-  subscriptions.add({ op: 'add', providerKey: 'agy', label: 'Antigravity' });
+  subscriptions.add({ op: 'add', providerKey: 'claude', label: 'Claude Code' });
   const full = (scope: string | null) => ({ id: scope ?? 'all', label: 'Week', scope, usedPercent: 100, resetsAt: 1_000 + 86_400_000, status: null });
 
-  store.subscriptions.replaceQuotaWindows('agy', [full('Opus'), { ...full(null), usedPercent: 7 }], 1_000);
+  store.subscriptions.replaceQuotaWindows('claude', [full('Opus'), { ...full(null), usedPercent: 7 }], 1_000);
   await subscriptions.refreshUsage();
-  expect(tools.run).toHaveBeenCalledTimes(1);
+  expect(tools.probe).toHaveBeenCalledTimes(1);
 
-  store.subscriptions.replaceQuotaWindows('agy', [full(null)], 1_000);
+  store.subscriptions.replaceQuotaWindows('claude', [full(null)], 1_000);
   await subscriptions.refreshUsage();
-  expect(tools.run).toHaveBeenCalledTimes(1);
-  await subscriptions.refreshUsage('agy', true);
-  expect(tools.run).toHaveBeenCalledTimes(2);
+  expect(tools.probe).toHaveBeenCalledTimes(1);
+  await subscriptions.refreshUsage('claude', true);
+  expect(tools.probe).toHaveBeenCalledTimes(2);
 });
 
 test('concurrent probes of one subscription join one run, at most 4 tool processes run at once, and a fresh probe is reused', async () => {
