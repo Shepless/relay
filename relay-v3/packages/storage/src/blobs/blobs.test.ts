@@ -64,6 +64,11 @@ test('large payloads go to deduplicated blobs named by item_blobs, and the sweep
   expect(blobs.list().sort()).toEqual([checkOutput, mailBody, blobs.put(LARGE).hash].sort());
   expect(blobs.list()).not.toContain(stray);
 
+  // Removing the mail reference frees its blob on the next sweep while check_runs and item_blobs keep theirs.
+  db.exec('DELETE FROM agent_mail WHERE id = 1');
+  expect(sweepOrphanBlobs(plainConnection(db), blobs)).toBe(1);
+  expect(blobs.list().sort()).toEqual([checkOutput, blobs.put(LARGE).hash].sort());
+
   // The project's limit decides: 3000 bytes stays inline under the default 4096 and goes to a blob under 2048.
   const middling = JSON.stringify({ text: 'm'.repeat(3000) });
   payloads.write(10, middling);
