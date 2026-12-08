@@ -6,6 +6,7 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { probeGitHub, refused, runCommand, type RunCommand } from '../git/github';
+import { detectReleaseRecipe, normalizeImage, normalizeRegistry } from '../release/detect';
 import { checkCommand, checkRepository, type CheckBlobs } from '../pipeline/project-check';
 import type { ViewSource } from './hub';
 import { resultOf } from './project-handlers';
@@ -40,7 +41,8 @@ type SettingsProcedures = Pick<RpcHandlerMap,
  * output, what stops it (the session's drain) and the clock its outcome is kept by; without it, the check cannot run.
  */
 export function settingsHandlers(conn: SqlConnection, repoDir: string | undefined, run: RunCommand = runCommand,
-  check?: { readonly blobs: CheckBlobs; readonly signal?: AbortSignal; readonly now?: () => number }): SettingsProcedures {
+  check?: { readonly blobs: CheckBlobs; readonly signal?: AbortSignal; readonly now?: () => number },
+  env: Readonly<Record<string, string | undefined>> = process.env): SettingsProcedures {
   const read = (sql: string): string | null => (conn.prepare(sql).get() as { value: string | null }).value;
   const write = (column: 'house_rules' | 'check_command' | 'release_target', value: string | null): void => {
     conn.prepare(`UPDATE project_settings SET ${column} = ? WHERE id = 1`).run(value);
@@ -69,12 +71,16 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
       }
       return { command: read(SETTING.check), standing: readBaseline(conn).standing };
     },
-    'release.recipe': (input) => {
+    'release.recipe': async (input) => {
       if (input.op === 'save') {
-        checkDockerfile(input.recipe, repoDir);
-        write('release_target', input.recipe.kind === 'none' ? null : JSON.stringify(input.recipe));
+        const recipe = validRecipe(input.recipe, repoDir);
+        write('release_target', JSON.stringify(recipe));
+        return { recipe };
       }
-      return Promise.resolve({ recipe: parseRecipe(read(SETTING.recipe)) });
+      // A saved recipe (`{"kind":"none"}` too) is one primary-key read; only a project that never saved one is looked at.
+      const stored = read(SETTING.recipe);
+      if (stored !== null) return { recipe: parseRecipe(stored) };
+      return { recipe: repoDir === undefined ? { kind: 'none' } : await detectReleaseRecipe(repoDir, env) };
     },
     'release.settings': async (input) => {
       if (input.op === 'set') {
@@ -124,11 +130,12 @@ function repositoryRules(repoDir: string | undefined): string {
 const recipeSchema = RPC_CATALOG['release.recipe'].output;
 
 /**
- * The stored recipe: a typed recipe as JSON, a bare kind (`none`, `tag`) or a plain command as an earlier setting kept
- * it. Nothing set releases by the merge alone; stored JSON that is not a recipe is refused rather than run as a command.
+ * The stored recipe: a typed recipe as JSON (`{"kind":"none"}` when the owner said not to release), a bare kind
+ * (`none`, `tag`) or a plain command as an earlier setting kept it. Stored JSON that is not a recipe is refused rather
+ * than run as a command.
  */
-function parseRecipe(stored: string | null): Recipe {
-  if (stored === null || stored === '' || stored === 'none') return { kind: 'none' };
+function parseRecipe(stored: string): Recipe {
+  if (stored === '' || stored === 'none') return { kind: 'none' };
   if (stored === 'tag') return { kind: 'tag' };
   if (!stored.startsWith('{')) return { kind: 'command', command: stored };
   try {
@@ -138,12 +145,28 @@ function parseRecipe(stored: string | null): Recipe {
   }
 }
 
-/** A registry recipe's Dockerfile must be a file inside the repository, wherever its links lead. */
-function checkDockerfile(recipe: Recipe, repoDir: string | undefined): void {
-  if (recipe.kind !== 'registry' || recipe.dockerfile === undefined) return;
-  if (repoDir === undefined) throw new Error('This engine was not told where the repository is, so the Dockerfile cannot be checked');
-  const path = resolve(repoDir, recipe.dockerfile);
-  if (statSync(path, { throwIfNoEntry: false })?.isFile() !== true) throw new Error(`The repository has no file ${recipe.dockerfile}`);
-  const inside = relative(realpathSync(repoDir), realpathSync(path));
-  if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) throw new Error(`The Dockerfile ${recipe.dockerfile} is not inside the repository`);
+/**
+ * The recipe as it is saved: a registry recipe's registry normalized to `host[:port]` and its image to a repository
+ * path, its Dockerfile a file and its build context a folder inside the repository, wherever their links lead.
+ */
+function validRecipe(recipe: Recipe, repoDir: string | undefined): Recipe {
+  if (recipe.kind !== 'registry') return recipe;
+  const { dockerfile, context } = recipe;
+  if (dockerfile !== undefined) checkInside(repoDir, dockerfile, 'file', 'Dockerfile');
+  if (context !== undefined) checkInside(repoDir, context, 'folder', 'build context');
+  return {
+    kind: 'registry', registry: normalizeRegistry(recipe.registry), image: normalizeImage(recipe.image),
+    ...(dockerfile === undefined ? {} : { dockerfile }), ...(context === undefined ? {} : { context }),
+  };
+}
+
+/** `path` must be a relative `kind` inside the repository, wherever its links lead. */
+function checkInside(repoDir: string | undefined, path: string, kind: 'file' | 'folder', what: string): void {
+  if (repoDir === undefined) throw new Error(`This engine was not told where the repository is, so the ${what} cannot be checked`);
+  if (isAbsolute(path)) throw new Error(`The ${what} ${path} is not inside the repository`);
+  const full = resolve(repoDir, path);
+  const stat = statSync(full, { throwIfNoEntry: false });
+  if ((kind === 'file' ? stat?.isFile() : stat?.isDirectory()) !== true) throw new Error(`The repository has no ${kind} ${path}`);
+  const inside = relative(realpathSync(repoDir), realpathSync(full));
+  if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) throw new Error(`The ${what} ${path} is not inside the repository`);
 }

@@ -2,7 +2,7 @@ import type { EngineToServer, RpcOutput, SliceId } from '@relay-v3/contract';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { loadPacks } from '../knowledge/packs';
 import { KnowledgeProposals } from '../knowledge/proposals';
 import { sh, tempRepo } from '../git/fixture';
@@ -175,6 +175,9 @@ test('migration 005 adds the settings columns and the release and run indexes, w
 });
 
 test('settings procedures keep house rules, the check, the release recipe and release settings on project_settings', async () => {
+  // The repository has a Dockerfile: with no local registry configured, nothing suggests a registry release.
+  vi.stubEnv('RELAY_REGISTRY', '');
+  made.push({ remove: () => { vi.unstubAllEnvs(); } });
   const engine = engineOf();
   mkdirSync(join(engine.dir, '.relay'));
   writeFileSync(join(engine.dir, '.relay', 'rules.md'), 'Repository rules.');
@@ -199,7 +202,7 @@ test('settings procedures keep house rules, the check, the release recipe and re
   await expect(rpc(engine, 'release.recipe', { op: 'save', recipe: { ...registry, dockerfile: 'Linked' } })).rejects.toThrow('not inside the repository');
   await expect(rpc(engine, 'release.recipe', { op: 'save', recipe: { ...registry, dockerfile: '.relay' } })).rejects.toThrow('has no file');
   expect(await rpc(engine, 'release.recipe', { op: 'save', recipe: { kind: 'none' } })).toEqual({ recipe: { kind: 'none' } });
-  expect(engine.conn.db.prepare('SELECT release_target FROM project_settings').get()).toEqual({ release_target: null });
+  expect(engine.conn.db.prepare('SELECT release_target FROM project_settings').get()).toEqual({ release_target: '{"kind":"none"}' });
   // Recipes as earlier settings kept them: a bare kind, nothing, or a plain command.
   for (const [stored, recipe] of [['tag', { kind: 'tag' }], ['', { kind: 'none' }], ['npm run release', { kind: 'command', command: 'npm run release' }]] as const) {
     engine.conn.db.prepare('UPDATE project_settings SET release_target = ?').run(stored);

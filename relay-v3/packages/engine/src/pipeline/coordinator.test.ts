@@ -469,7 +469,11 @@ describe('liveAdapters', () => {
   test('a registry release is refused, left for relay-updater to build on the server', async () => {
     const dir = project({});
     const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
-    const { release } = live(conn, new BlobStore(join(dir, 'blobs')), dir, { kind: 'registry', registry: 'ghcr.io', image: 'relay' },
+    const recipe = { kind: 'registry', registry: 'ghcr.io', image: 'relay' } as const;
+    // The recipe the release pinned when it was prepared is the one published, not whatever is saved now.
+    conn.prepare("INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('r1', ?, 'k', 'R', ?, 'pending', 1, 1)")
+      .run(M1, JSON.stringify(recipe));
+    const { release } = live(conn, new BlobStore(join(dir, 'blobs')), dir, { kind: 'none' },
       () => ({ workflows: null, agents: null, quota: null, config: null }));
     await expect(release.publish.publish({ idempotencyKey: 'k', version: '1.0.0', notes: '', signal: new AbortController().signal }))
       .rejects.toThrow(/built by relay-updater/);

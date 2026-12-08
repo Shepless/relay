@@ -1,0 +1,142 @@
+// How a project looks to be released, found read-only from its repository (no AI, nothing written), used only while
+// the owner has saved no recipe (`release_target IS NULL`). Once one is saved, including `{ kind: 'none' }`, nothing
+// here runs. Precedence, first match wins: `.relay/release.json` -> `package.json` `relay.registry` -> `RELAY_REGISTRY`
+// with a root `Dockerfile` -> a release script or Makefile target -> semver git tags -> none.
+import { RPC_CATALOG, type RpcOutput } from '@relay-v3/contract';
+import { existsSync, readFileSync } from 'node:fs';
+import { isAbsolute, join, normalize, sep } from 'node:path';
+import { runGit } from '../git/git';
+
+type Recipe = RpcOutput<'release.recipe'>['recipe'];
+type RegistryRecipe = Extract<Recipe, { kind: 'registry' }>;
+
+/** A registry `host[:port]`: an optional `http(s)://` and trailing slashes are dropped. */
+const REGISTRY = /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?$/;
+/** A Docker repository path (`team/app`), lower case, with no tag or digest. */
+const IMAGE = /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:\/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$/;
+const SEMVER_TAG = /^v?\d+\.\d+\.\d+$/;
+const SCRIPTS = ['scripts/release.sh', 'release.sh', 'bin/release', 'scripts/release'] as const;
+
+/** The registry as `host[:port]`, or why it is not one. */
+export function normalizeRegistry(raw: string): string {
+  const registry = raw.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  if (!REGISTRY.test(registry)) throw new Error(`The registry must be a host[:port], like 10.99.0.1:5000, not ${JSON.stringify(raw)}`);
+  return registry;
+}
+
+/** The image as a repository path, or why it is not one. */
+export function normalizeImage(raw: string): string {
+  const image = raw.trim().replace(/^\/+|\/+$/g, '');
+  if (!IMAGE.test(image)) throw new Error(`The image must be a lower-case repository path with no :tag or @digest, like team/app, not ${JSON.stringify(raw)}`);
+  return image;
+}
+
+/** A relative path that stays inside the repository on its face (links are checked when a recipe is saved). */
+const insideRepo = (path: string): boolean => {
+  const normal = normalize(path);
+  return path.trim() !== '' && !isAbsolute(normal) && normal !== '..' && !normal.startsWith(`..${sep}`);
+};
+
+const readJson = (file: string): unknown => {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8')) as unknown;
+  } catch {
+    return undefined;
+  }
+};
+
+const text = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined);
+
+/** A config object's non-empty string fields. */
+function fieldsOf(raw: unknown): Record<'registry' | 'image' | 'dockerfile' | 'context', string | undefined> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const config = raw as Record<string, unknown>;
+  return { registry: text(config['registry']), image: text(config['image']), dockerfile: text(config['dockerfile']), context: text(config['context']) };
+}
+
+/** A registry recipe from a config object (`registry` falling back to `RELAY_REGISTRY`), or undefined when it is not a valid one. */
+function registryFrom(raw: unknown, fallbackRegistry: string | undefined): RegistryRecipe | undefined {
+  const fields = fieldsOf(raw);
+  const registry = fields?.registry ?? fallbackRegistry;
+  if (fields?.image === undefined || registry === undefined) return undefined;
+  const { image, dockerfile, context } = fields;
+  if (![dockerfile, context].every((path) => path === undefined || insideRepo(path))) return undefined;
+  try {
+    return {
+      kind: 'registry', registry: normalizeRegistry(registry), image: normalizeImage(image),
+      ...(dockerfile === undefined ? {} : { dockerfile }), ...(context === undefined ? {} : { context }),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+const recipeSchema = RPC_CATALOG['release.recipe'].output;
+
+/** `.relay/release.json`: a whole recipe (`{ kind, ... }`) or a registry config (`{ registry?, image, dockerfile?, context? }`). */
+function releaseJson(repoDir: string, fallbackRegistry: string | undefined): Recipe | undefined {
+  const raw = readJson(join(repoDir, '.relay', 'release.json'));
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (!('kind' in obj) || obj['kind'] === 'registry') return registryFrom(obj, fallbackRegistry);
+  try {
+    return recipeSchema.parse({ recipe: obj }).recipe;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The image a repository with only a Dockerfile is pushed as: its package name (else folder name), under `RELAY_REGISTRY_NAMESPACE` when set. */
+function defaultImage(repoDir: string, manifest: Record<string, unknown> | undefined, env: Readonly<Record<string, string | undefined>>): string {
+  const named = text(manifest?.['name'])?.split('/').pop() ?? repoDir.split(/[\\/]/).filter(Boolean).pop() ?? 'app';
+  const slug = named.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/[._-]{2,}/g, '-').replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '') || 'app';
+  const namespace = text(env['RELAY_REGISTRY_NAMESPACE'])?.toLowerCase().replace(/^\/+|\/+$/g, '');
+  return namespace ? `${namespace}/${slug}` : slug;
+}
+
+/** The project's own release command: `npm run release`, a release script, or `make release`. */
+function releaseCommand(repoDir: string, manifest: Record<string, unknown> | undefined): string | undefined {
+  const scripts = manifest?.['scripts'];
+  if (scripts && typeof scripts === 'object' && typeof (scripts as Record<string, unknown>)['release'] === 'string') return 'npm run release';
+  const script = SCRIPTS.find((path) => existsSync(join(repoDir, path)));
+  if (script !== undefined) return `./${script}`;
+  try {
+    if (/^release\s*:/m.test(readFileSync(join(repoDir, 'Makefile'), 'utf8'))) return 'make release';
+  } catch {
+    // no Makefile
+  }
+  return undefined;
+}
+
+/** Whether any of the repository's 50 highest tags is a semver version. */
+async function hasVersionTags(repoDir: string): Promise<boolean> {
+  try {
+    const tags = await runGit(repoDir, ['for-each-ref', '--count=50', '--sort=-v:refname', '--format=%(refname:short)', 'refs/tags']);
+    return tags.split('\n').some((tag) => SEMVER_TAG.test(tag.trim()));
+  } catch {
+    return false;
+  }
+}
+
+/** A registry recipe the repository configures or (with `RELAY_REGISTRY`) its root Dockerfile implies, else undefined. */
+function registryRecipe(repoDir: string, manifest: Record<string, unknown> | undefined, env: Readonly<Record<string, string | undefined>>): Recipe | undefined {
+  const envRegistry = text(env['RELAY_REGISTRY']);
+  const fromFile = releaseJson(repoDir, envRegistry);
+  if (fromFile) return fromFile;
+  const relay = manifest?.['relay'];
+  const fromManifest = relay && typeof relay === 'object' ? registryFrom((relay as Record<string, unknown>)['registry'], envRegistry) : undefined;
+  if (fromManifest) return fromManifest;
+  if (envRegistry === undefined || !existsSync(join(repoDir, 'Dockerfile'))) return undefined;
+  return registryFrom({ image: defaultImage(repoDir, manifest, env), dockerfile: 'Dockerfile' }, envRegistry);
+}
+
+/** The recipe the repository suggests, in the precedence above; `{ kind: 'none' }` when it suggests none. */
+export async function detectReleaseRecipe(repoDir: string, env: Readonly<Record<string, string | undefined>>): Promise<Recipe> {
+  const raw = readJson(join(repoDir, 'package.json'));
+  const manifest = raw && typeof raw === 'object' ? raw as Record<string, unknown> : undefined;
+  const registry = registryRecipe(repoDir, manifest, env);
+  if (registry) return registry;
+  const command = releaseCommand(repoDir, manifest);
+  if (command !== undefined) return { kind: 'command', command };
+  return (await hasVersionTags(repoDir)) ? { kind: 'tag' } : { kind: 'none' };
+}

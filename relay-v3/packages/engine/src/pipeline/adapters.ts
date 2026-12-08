@@ -15,6 +15,7 @@ import { MergeQueue, sliceCommitMessage } from '../git/merge-queue';
 import { WorktreeSetupError } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import type { AgentPrompt, PromptAssembler } from '../knowledge/deliver';
+import { ensureVersionFree, nextReleaseVersion } from '../release/version';
 import { commandPublisher, gitTagPublisher, type PublishAdapter } from '../release/publish';
 import type { ReleaseAdapters } from '../release/runner';
 import { routeStep, type Availability, type StepRoute } from '../routing/router';
@@ -97,7 +98,7 @@ const MEET_TESTS = `UPDATE acceptance_checks SET met = 1, ruled_by = ?, ruled_at
 const UNRULED_NON_TEST = `SELECT id, text, proof FROM acceptance_checks WHERE slice_id = ? AND NOT ${TEST_PROOF} AND met = 0`;
 const MARK_CHECK_MET = 'UPDATE acceptance_checks SET met = 1, ruled_by = ?, ruled_at = ?, ruled_reason = NULL WHERE id = ?';
 /** A release's milestone and the slices it ships, in plan order, in one statement. */
-const RELEASE_SOURCE = `SELECT m.id AS milestoneId, nullif(m.code, '') AS code, m.title, r.idempotency_key AS releaseKey,
+const RELEASE_SOURCE = `SELECT m.id AS milestoneId, m.title, r.idempotency_key AS releaseKey,
     (SELECT group_concat('- ' || s.title, char(10) ORDER BY s.position) FROM slices AS s
       WHERE s.milestone_id = m.id AND s.state IN ('completed', 'released')) AS shipped
   FROM releases AS r JOIN milestones AS m ON m.id = r.milestone_id WHERE r.id = ?`;
@@ -419,23 +420,46 @@ function lastFailure(conn: SqlConnection, runId: string): { why: string; finding
 function releaseAdapters(deps: LiveDeps): ReleaseAdapters {
   const { conn, worktrees } = deps;
   return {
-    notes: ({ releaseId }) => Promise.resolve(releaseNotes(conn, releaseId)),
+    notes: async ({ releaseId, signal }) => {
+      await pinRecipe(deps, releaseId);
+      return releaseNotes(conn, worktrees.project.repoDir, releaseId, signal);
+    },
     async check({ signal, heartbeat }) {
       const ran = await runCheck(deps, worktrees.project.repoDir, signal, heartbeat);
       if (!ran.passed) throw new Error(ran.summary);
     },
-    publish: { publish: async (request) => publisherFor(deps, await deps.recipe()).publish(request) },
+    publish: { publish: async (request) => publisherFor(deps, pinnedRecipe(conn, request.idempotencyKey)).publish(request) },
   };
 }
 
-/** The release's notes, listing the slices it ships, and its version: the milestone's code (else the start of its id) and the release's number, so every
- * release of every milestone has its own. */
-function releaseNotes(conn: SqlConnection, releaseId: string): { notes: string; version: string } {
+/**
+ * Resolves the project's recipe once, when the release is prepared (before its gate), and keeps it as the release's
+ * `target`: the publish runs that recipe, whatever the repository holds by then.
+ */
+async function pinRecipe(deps: LiveDeps, releaseId: string): Promise<void> {
+  const row = deps.conn.prepare('SELECT target FROM releases WHERE id = ?').get(releaseId) as { target: string } | undefined;
+  if (!row || row.target.startsWith('{')) return;
+  deps.conn.prepare('UPDATE releases SET target = ? WHERE id = ?').run(JSON.stringify(await deps.recipe()), releaseId);
+}
+
+/** The recipe a release pinned; a release that never pinned one (opened before this) publishes nothing beyond its version. */
+function pinnedRecipe(conn: SqlConnection, idempotencyKey: string): Recipe {
+  const row = conn.prepare('SELECT target FROM releases WHERE idempotency_key = ?').get(idempotencyKey) as { target: string } | undefined;
+  try {
+    return row?.target.startsWith('{') ? (JSON.parse(row.target) as Recipe) : { kind: 'none' };
+  } catch {
+    return { kind: 'none' };
+  }
+}
+
+/** The release's notes, listing the slices it ships, and its semver version (`nextReleaseVersion`), moved past one
+ * something else already took; a tag this release itself made before a crash keeps its version. */
+async function releaseNotes(conn: SqlConnection, repoDir: string, releaseId: string, signal: AbortSignal): Promise<{ notes: string; version: string }> {
   const row = conn.prepare(RELEASE_SOURCE).get(releaseId) as
-    { milestoneId: string; code: string | null; title: string; releaseKey: string; shipped: string | null } | undefined;
+    { milestoneId: string; title: string; releaseKey: string; shipped: string | null } | undefined;
   if (!row) throw new Error(`No release ${releaseId}`);
-  const number = row.releaseKey.slice(row.releaseKey.lastIndexOf(':') + 1);
-  const version = `${row.code ?? row.milestoneId.slice(0, 8)}.${number}`;
+  const next = await nextReleaseVersion(conn, repoDir, row.milestoneId, signal);
+  const version = await ensureVersionFree(conn, repoDir, next, { releaseId, idempotencyKey: row.releaseKey }, signal);
   return { version, notes: `${row.title}\n\n${row.shipped ?? ''}`.trim() };
 }
 

@@ -234,14 +234,20 @@ export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHa
 
   const releaseRecipeSave: ToolHandler = async (args) => {
     const how = text(args, 'how');
-    if (how === 'found') return settings['release.recipe']({ op: 'get' });
+    if (how === 'found') {
+      // What the repository suggests (or the recipe already saved), saved so later reads never look again.
+      const { recipe: found } = await settings['release.recipe']({ op: 'get' });
+      return found.kind === 'none' ? { recipe: found } : settings['release.recipe']({ op: 'save', recipe: found });
+    }
     const dockerfile = optionalText(args, 'dockerfile');
+    const context = optionalText(args, 'context');
     const recipes: Record<string, () => RpcInput<'release.recipe'> & { op: 'save' }> = {
       none: () => ({ op: 'save', recipe: { kind: 'none' } }),
       tag: () => ({ op: 'save', recipe: { kind: 'tag' } }),
       command: () => ({ op: 'save', recipe: { kind: 'command', command: text(args, 'command') } }),
       registry: () => ({
-        op: 'save', recipe: { kind: 'registry', registry: text(args, 'registry'), image: text(args, 'image'), ...(dockerfile === undefined ? {} : { dockerfile }) },
+        op: 'save', recipe: { kind: 'registry', registry: text(args, 'registry'), image: text(args, 'image'),
+          ...(dockerfile === undefined ? {} : { dockerfile }), ...(context === undefined ? {} : { context }) },
       }),
     };
     const recipe = recipes[how];

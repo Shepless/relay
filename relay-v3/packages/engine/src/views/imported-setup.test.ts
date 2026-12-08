@@ -3,18 +3,21 @@
 // the imported rules (`house_rules`, both scopes) and packs (`knowledge_status`, `knowledge_get`), and a worker's
 // prompt is assembled from what they give, in spec order.
 import { importV2Setup } from '@relay-v3/storage';
-import { writeV2Home, writeV2Packs } from '@relay-v3/storage/testing';
+import { withinBudget, writeV2Home, writeV2Packs } from '@relay-v3/storage/testing';
 import type { EngineToServer } from '@relay-v3/contract';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { sh, tempRepo } from '../git/fixture';
+import { commit, sh, tempRepo } from '../git/fixture';
+import { plainConnection } from '../pipeline/fixture';
 import { assemblePrompt, loadPacks, matchPacks } from '../index';
 import { assembleLeadTools } from '../tools/lead-tools';
 import { HostBridge } from '../tools/preview';
 import type { ToolCaller, ToolHandler } from '../tools/server';
 import { rpc, testEngine } from './fixture';
+import { settingsHandlers } from './settings-handlers';
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -27,11 +30,14 @@ const PROJECT_RULES = '# Rules for relay\n\n- v3 lives only in relay-v3/.\n';
 const v3Architecture = (head: string): string => '---\ntitle: v3-architecture\ndescription: "Relay v3\'s locked architecture."\n'
   + `include: [relay-v3]\neveryone: true\nverified: ${head}\n---\n# v3-architecture\n\n<!-- Contents below are kept up to date by Relay -->\n\n## Contents\n`;
 // The live v2 `project_state` schema, with a release recipe row as v2 keeps it.
-const PROJECT_STATE = `CREATE TABLE project_state (key TEXT PRIMARY KEY, json TEXT NOT NULL, at INTEGER NOT NULL);
-INSERT INTO project_state VALUES ('release.recipe:/home/relay/Development/relay', '{"recipe":{"kind":"tag"},"from":"Lead set it","savedAt":1}', 1);`;
+const PROJECT_STATE = (recipe: string): string => `CREATE TABLE project_state (key TEXT PRIMARY KEY, json TEXT NOT NULL, at INTEGER NOT NULL);
+INSERT INTO project_state VALUES ('release.recipe:/home/relay/Development/relay', '{"recipe":${recipe},"from":"Lead set it","savedAt":1}', 1);`;
 
-/** A v2 home with project `p1`'s rules and two packs, one verified at a commit the repository does not have, imported. */
-function imported(): { v3: string; repo: string } {
+/**
+ * A v2 home with project `p1`'s rules, two packs (one verified at a commit the repository does not have) and release
+ * recipe `recipe` (none saved when null), imported.
+ */
+function imported(recipe: string | null = '{"kind":"tag"}'): { v3: string; repo: string } {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
   const v2 = writeV2Home(root);
@@ -43,7 +49,7 @@ function imported(): { v3: string; repo: string } {
   });
   writeFileSync(join(records, 'rules.md'), PROJECT_RULES);
   const store = new DatabaseSync(join(v2, 'projects', 'p1', 'relay.db'));
-  store.exec(PROJECT_STATE);
+  if (recipe !== null) store.exec(PROJECT_STATE(recipe));
   store.close();
   const v3 = join(root, 'v3');
   importV2Setup({ v2Home: v2, v3Home: v3, projectId: 'p1', repoDir: repo, now: () => 5000 });
@@ -100,4 +106,85 @@ test('Lead\'s tools give the imported rules and packs, and a worker prompt is as
   const order = ['You are the Coder.', '- Be plain.', '- v3 lives only in relay-v3/.', '## Knowledge: engine-notes', '## Knowledge: v3-architecture', '# Task']
     .map((part) => prompt.text.indexOf(part));
   expect(order.every((at, index) => at >= 0 && (index === 0 || at > (order[index - 1] ?? -1)))).toBe(true);
+});
+
+/** The imported project's engine, with no local registry configured unless a test sets one. */
+function importedEngine(recipe: string | null): { v3: string; repo: string; engine: ReturnType<typeof testEngine>; tools: Record<string, ToolHandler> } {
+  const { v3, repo } = imported(recipe);
+  const engine = testEngine({}, undefined, undefined, undefined, join(v3, 'projects', 'p1'));
+  cleanups.push(engine.remove);
+  return { v3, repo, engine, tools: leadToolsOver(v3, repo, engine) };
+}
+
+/** Lead's `release_recipe_save`. */
+const saver = (tools: Record<string, ToolHandler>) => async (args: Record<string, unknown>): Promise<unknown> => {
+  const handler = tools['release_recipe_save'];
+  if (!handler) throw new Error('Lead has no release_recipe_save');
+  return (await handler(args, lead)) as unknown;
+};
+
+const storedRecipe = (engine: ReturnType<typeof testEngine>): unknown =>
+  (engine.conn.db.prepare('SELECT release_target AS target FROM project_settings').get() as { target: string | null }).target;
+
+test('an explicit none, imported or saved, is kept as {"kind":"none"} and suppresses detection; only NULL detects', async () => {
+  const { repo, engine, tools } = importedEngine('{"kind":"none"}');
+  // The repository suggests a release command and has a version tag, but the owner said none.
+  commit(repo, { 'package.json': JSON.stringify({ name: 'app', scripts: { release: 'ship' } }) });
+  sh(repo, 'tag', 'v1.0.0');
+  const settings = settingsHandlers(engine.conn, repo, undefined, undefined, {});
+  expect(storedRecipe(engine)).toBe('{"kind":"none"}');
+  expect(await settings['release.recipe']({ op: 'get' })).toEqual({ recipe: { kind: 'none' } });
+
+  // Nothing saved: the repository's own release script is found, every read, and saving it as `found` keeps it.
+  engine.conn.db.exec('UPDATE project_settings SET release_target = NULL');
+  expect(await settings['release.recipe']({ op: 'get' })).toEqual({ recipe: { kind: 'command', command: 'npm run release' } });
+  expect(storedRecipe(engine)).toBeNull();
+  const save = saver(tools);
+  expect(await save({ how: 'found' })).toEqual({ recipe: { kind: 'command', command: 'npm run release' } });
+  expect(storedRecipe(engine)).toBe('{"kind":"command","command":"npm run release"}');
+
+  expect(await save({ how: 'none' })).toEqual({ recipe: { kind: 'none' } });
+  expect(storedRecipe(engine)).toBe('{"kind":"none"}');
+  expect(await settings['release.recipe']({ op: 'get' })).toEqual({ recipe: { kind: 'none' } });
+
+  // A v2 project that saved no recipe stays NULL, so it is detected.
+  const fresh = importedEngine(null);
+  expect(storedRecipe(fresh.engine)).toBeNull();
+});
+
+test('release_recipe_save validates a registry recipe\'s registry, image, Dockerfile and build context against the repository', async () => {
+  const { repo, engine, tools } = importedEngine('{"kind":"tag"}');
+  commit(repo, { 'api/Dockerfile': 'FROM node\n', 'api/index.js': '' });
+  const outside = mkdtempSync(join(tmpdir(), 'relay-outside-'));
+  cleanups.push(() => rmSync(outside, { recursive: true, force: true }));
+  mkdirSync(join(outside, 'ctx'));
+  symlinkSync(join(outside, 'ctx'), join(repo, 'linked'));
+  const save = saver(tools);
+  const registry = { how: 'registry', registry: 'https://10.99.0.1:5000/', image: '/team/api/' };
+
+  expect(await save({ ...registry, dockerfile: 'api/Dockerfile', context: 'api' }))
+    .toEqual({ recipe: { kind: 'registry', registry: '10.99.0.1:5000', image: 'team/api', dockerfile: 'api/Dockerfile', context: 'api' } });
+  expect(JSON.parse(storedRecipe(engine) as string)).toEqual({ kind: 'registry', registry: '10.99.0.1:5000', image: 'team/api', dockerfile: 'api/Dockerfile', context: 'api' });
+
+  await expect(save({ ...registry, context: 'linked' })).rejects.toThrow('build context linked is not inside the repository');
+  await expect(save({ ...registry, context: join(repo, 'api') })).rejects.toThrow('is not inside the repository');
+  await expect(save({ ...registry, context: 'api/Dockerfile' })).rejects.toThrow('has no folder api/Dockerfile');
+  await expect(save({ ...registry, context: 'missing' })).rejects.toThrow('has no folder missing');
+  await expect(save({ ...registry, dockerfile: 'api' })).rejects.toThrow('has no file api');
+  await expect(save({ ...registry, registry: 'reg.local/team' })).rejects.toThrow('host[:port]');
+  await expect(save({ ...registry, image: 'team/api:latest' })).rejects.toThrow('repository path');
+  await expect(save({ how: 'registry', image: 'team/api' })).rejects.toThrow('registry');
+  // Nothing refused was written.
+  expect(JSON.parse(storedRecipe(engine) as string)).toMatchObject({ context: 'api' });
+});
+
+test('reading a saved recipe is one primary-key query and touches neither the repository nor git', async () => {
+  const { engine } = importedEngine('{"kind":"tag"}');
+  // A repository that does not exist: any fs or git call would fail or find nothing.
+  const gone = join(engine.dir, 'no-such-repository');
+  const read = (): Promise<unknown> => withinBudget(engine.conn.db, { maxQueries: 1 }, (db) =>
+    settingsHandlers(plainConnection(db), gone, undefined, undefined, { RELAY_REGISTRY: '10.99.0.1:5000' })['release.recipe']({ op: 'get' }));
+  expect(await read()).toEqual({ recipe: { kind: 'tag' } });
+  engine.conn.db.exec(`UPDATE project_settings SET release_target = '{"kind":"none"}'`);
+  expect(await read()).toEqual({ recipe: { kind: 'none' } });
 });

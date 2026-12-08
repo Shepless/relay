@@ -1,0 +1,76 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, expect, test } from 'vitest';
+import { commit, sh, tempRepo } from '../git/fixture';
+import { addSlice, testProject } from '../pipeline/fixture';
+import { computeNextVersion, ensureVersionFree, nextReleaseVersion } from './version';
+
+const cleanups: (() => void)[] = [];
+afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
+
+function repo(): string {
+  const made = tempRepo();
+  cleanups.push(made.cleanup);
+  return made.repo;
+}
+
+test('computeNextVersion: patch for non-feature, minor for feature, package.json only when strictly higher, v0.1.0 with nothing', () => {
+  const tagged = { tags: ['v3.0.0', 'v2.9.9', 'nightly', 'v3.1.0-rc.1'], released: [], packageVersion: '2.2.0' };
+  expect(computeNextVersion({ ...tagged, feature: false })).toBe('v3.0.1');
+  expect(computeNextVersion({ ...tagged, feature: true })).toBe('v3.1.0');
+  expect(computeNextVersion({ ...tagged, packageVersion: '4.0.0', feature: true })).toBe('v4.0.0');
+  expect(computeNextVersion({ ...tagged, packageVersion: '3.0.0', feature: false })).toBe('v3.0.1');
+  expect(computeNextVersion({ tags: [], released: ['v3.2.0', null, 'M1.1'], feature: false })).toBe('v3.2.1');
+  expect(computeNextVersion({ tags: [], released: [], feature: true })).toBe('v0.1.0');
+  expect(computeNextVersion({ tags: [], released: [], packageVersion: '0.0.0', feature: false })).toBe('v0.1.0');
+});
+
+test('nextReleaseVersion reads tags, shipped releases, package.json and the milestone\'s unshipped slice kinds', async () => {
+  const dir = repo();
+  commit(dir, { 'package.json': JSON.stringify({ name: 'app', version: '2.2.0' }) });
+  sh(dir, 'tag', 'v3.0.0');
+  const conn = testProject();
+  conn.db.exec("INSERT INTO milestones (id, code, title, position, created_at, updated_at) VALUES ('side-requests', 'side-requests', 'Side', 0, 1, 1)");
+  addSlice(conn, 's1', 'completed');
+  conn.prepare("INSERT INTO slices (id, milestone_id, title, position, state, created_at, updated_at) VALUES ('s9', 'side-requests', 'Fix', 1, 'completed', 1, 1)").run();
+
+  expect(await nextReleaseVersion(conn, dir, 'm1')).toBe('v3.1.0');
+  expect(await nextReleaseVersion(conn, dir, 'side-requests')).toBe('v3.0.1');
+  conn.prepare("UPDATE slices SET slice_kind = 'bugfix' WHERE id = 's1'").run();
+  expect(await nextReleaseVersion(conn, dir, 'm1')).toBe('v3.0.1');
+  conn.prepare("UPDATE slices SET slice_kind = 'feature', workflow_slug = 'my-feature' WHERE id = 's1'").run(); // a custom feature workflow still ships a feature
+  expect(await nextReleaseVersion(conn, dir, 'm1')).toBe('v3.1.0');
+
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ version: '4.0.0' }));
+  expect(await nextReleaseVersion(conn, dir, 'm1')).toBe('v4.0.0');
+
+  const empty = repo();
+  expect(await nextReleaseVersion(testProject(), empty, 'm1')).toBe('v0.1.0');
+});
+
+const release = (conn: ReturnType<typeof testProject>, id: string, version: string, releasedAt: number | null): void => {
+  conn.prepare(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, version, created_at, updated_at, released_at)
+    VALUES (?, 'm1', ?, 'Engine', 'tag', 'running', ?, 1, 1, ?)`).run(id, `m1:${id}`, version, releasedAt);
+};
+
+test('ensureVersionFree bumps past a version another release or tag took, and keeps a tag carrying this release\'s trailer', async () => {
+  const dir = repo();
+  const conn = testProject();
+  const claim = { releaseId: 'r1', idempotencyKey: 'm1:1' };
+  expect(await ensureVersionFree(conn, dir, 'v1.0.0', claim)).toBe('v1.0.0');
+
+  release(conn, 'r0', 'v1.0.0', 5);
+  release(conn, 'r2', 'v1.0.1', null);
+  expect(await ensureVersionFree(conn, dir, 'v1.0.0', claim)).toBe('v1.0.2');
+
+  sh(dir, 'tag', '--annotate', 'v1.0.2', '--message', 'Someone else');
+  expect(await ensureVersionFree(conn, dir, 'v1.0.0', claim)).toBe('v1.0.3');
+
+  // A crash-resumed release: the tag it made before the crash is its own, so the version stands.
+  sh(dir, 'tag', '--annotate', 'v1.0.3', '--message', 'Engine\n\nRelay-Release: m1:1');
+  expect(await ensureVersionFree(conn, dir, 'v1.0.0', claim)).toBe('v1.0.3');
+  // The same tag is taken for a different release, even one whose key is a prefix of it.
+  expect(await ensureVersionFree(conn, dir, 'v1.0.3', { releaseId: 'r3', idempotencyKey: 'm1:' })).toBe('v1.0.4');
+  // This release's own row never counts against it.
+  expect(await ensureVersionFree(conn, dir, 'v1.0.1', { releaseId: 'r2', idempotencyKey: 'm1:r2' })).toBe('v1.0.1');
+});
