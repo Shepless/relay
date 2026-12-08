@@ -104,7 +104,7 @@ export class EngineSession {
     const queue = new ChatQueue(conn, options.blobs, this.now);
     this.hub = new ViewHub(conn, {
       plan: () => planSource(conn),
-      slice: ({ sliceId }) => sliceSource(conn, sliceId),
+      slice: ({ sliceId }) => sliceSource(conn, sliceId, options.blobs),
       roadmapScope: (scope) => roadmapScopeSource(conn, scope, () => this.snapshots.workflows?.workflows ?? null),
       baseline: () => baselineSource(conn),
       releases: () => releasesSource(conn),
@@ -118,7 +118,7 @@ export class EngineSession {
       'release.list': () => Promise.resolve(this.hub.value({ name: 'releases' })),
       ...chatHandlers(reads, new ChatWrites(conn, queue, this.now), queue, options.runner),
       'chat.search': (input) => Promise.resolve(searchChat(conn, input)),
-      ...projectHandlers(conn, this.now),
+      ...projectHandlers(conn, this.now, options.blobs),
       ...settingsHandlers(conn, options.knowledge?.repoDir, undefined, { signal: this.stopCalls.signal, now: this.now }),
       ...knowledgeHandlers(conn, options.knowledge, this.now),
       ...(options.knowledge ? chatFileHandlers(options.knowledge.repoDir) : {}),

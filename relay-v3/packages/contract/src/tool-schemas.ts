@@ -160,6 +160,7 @@ export const TOOL_SCHEMAS = {
   milestone_remove: tool('Ask the owner to remove a milestone.', { milestoneId }),
   slice_save: tool('Add a slice to a milestone, or change one by its id.', { title: str(), plan: str('The plan, in Markdown.') }, {
     kind: choice(SLICE_KINDS), sliceId, milestoneId: str('The milestone a new slice belongs to.'),
+    workflowSlug: str('The workflow the slice is built with, when not the one its kind names.'),
     deps: list(str('A slice id.'), 'The slices that must be merged before this one is built.'),
   }),
   slice_remove: tool('Ask the owner to remove a slice.', { sliceId }),

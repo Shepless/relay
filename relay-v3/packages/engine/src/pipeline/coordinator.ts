@@ -1,7 +1,6 @@
-// The live pipeline: the Work screen's mutations (`pipeline.build/stop/retry/putBack/revert/resolve`, `release.decide`)
-// run here over one `WorkflowRunner`, `MergeQueue`, `Worktrees` and the milestones' `Releases`. Every move is a lifecycle write in
-// `project.db`, so the `plan`, `slice` and `releases` views follow by themselves. What runs now (each slice or release
-// being driven, each retry timer) lives only here; a restart rebuilds it from the database (`recover`, then `resume`).
+// The live pipeline: the Work screen's mutations (`pipeline.*`, `release.decide`) run here over one `WorkflowRunner`, `MergeQueue`, `Worktrees`
+// and the milestones' `Releases`. Every move is a lifecycle write in `project.db`, so the `plan`, `slice` and `releases` views follow by themselves.
+// What runs now (each slice or release being driven, each retry timer) lives only here; a restart rebuilds it from the database (`recover`, then `resume`).
 import type { RpcHandlerMap, SliceId, Workflow } from '@relay-v3/contract';
 import { EfficiencyStore, type SqlConnection } from '@relay-v3/storage';
 import type { MergeQueue } from '../git/merge-queue';
@@ -31,38 +30,47 @@ export interface CoordinatorOptions {
   readonly now?: () => number;
 }
 
-type PipelineHandlers = Pick<RpcHandlerMap,
-  'pipeline.build' | 'pipeline.stop' | 'pipeline.retry' | 'pipeline.putBack' | 'pipeline.revert' | 'pipeline.resolve' | 'release.decide'>;
+type OnUsage = { id: string; detail: string | null; slug: string };
+type Availability = NonNullable<ReturnType<typeof availabilityOf>>;
+type PipelineHandlers = Pick<RpcHandlerMap, 'pipeline.build' | 'pipeline.stop' | 'pipeline.retry' | 'pipeline.putBack' | 'pipeline.revert' | 'pipeline.resolve' | 'release.decide'>;
 
-/** Slices built at once; more wait queued. The same as the host's default agent lease cap. */
-const BUILDING_AT_ONCE = 4;
+const BUILDING_AT_ONCE = 4; // slices built at once, as the host's default agent lease cap; more wait queued
 
 const UNMET_DEPENDENCIES = `SELECT d.depends_on_id AS id FROM slice_dependencies AS d JOIN slices AS o ON o.id = d.depends_on_id
   WHERE d.slice_id = ? AND o.state NOT IN ('completed', 'released')`;
 const DEPENDENCIES_MET = `NOT EXISTS (SELECT 1 FROM slice_dependencies AS d JOIN slices AS o ON o.id = d.depends_on_id
   WHERE d.slice_id = s.id AND o.state NOT IN ('completed', 'released'))`;
-const READY = `SELECT s.id FROM slices AS s WHERE s.state = 'planned' AND s.hold_code IS NULL AND ${DEPENDENCIES_MET}`;
-const READY_ALL = `${READY} ORDER BY s.milestone_id, s.position`;
-const READY_IN = `${READY} AND s.milestone_id = ? ORDER BY s.position`;
+const PLANNED = "SELECT s.id FROM slices AS s WHERE s.state = 'planned' AND s.hold_code IS NULL";
+const READY_ALL = `${PLANNED} AND ${DEPENDENCIES_MET} ORDER BY s.milestone_id, s.position`;
+const PLANNED_IN = `${PLANNED} AND s.milestone_id = ? ORDER BY s.position`;
+/** A slice's place at the back of the queue: queued slices start in the order they were queued. */
+const [NEXT_PLACE, QUEUE_PLACE] = ["SELECT coalesce(max(queued_seq), 0) + 1 AS n FROM slices WHERE state = 'queued'", 'UPDATE slices SET queued_seq = ? WHERE id = ?'];
 const BUILDING = "SELECT count(*) AS n FROM slices WHERE state = 'active' AND hold_code IS NULL";
 const STARTABLE = `SELECT s.id, coalesce(s.workflow_slug, s.slice_kind) AS slug FROM slices AS s
-  WHERE s.state = 'queued' AND s.hold_code IS NULL AND ${DEPENDENCIES_MET} ORDER BY s.updated_at LIMIT ?`;
+  WHERE s.state = 'queued' AND s.hold_code IS NULL AND ${DEPENDENCIES_MET} ORDER BY s.queued_seq, s.updated_at LIMIT ?`;
 const RUNNING_OF_SLICE = `SELECT d.id FROM pipeline_runtime AS p JOIN step_dispatches AS d ON d.run_id = p.run_id
   WHERE p.slice_id = ? AND d.ended_at IS NULL`;
 const SLICE_OF_RUN = 'SELECT slice_id AS sliceId FROM runs WHERE id = ?';
 /** Held slices a retry lifts; one waiting at its gate is the owner's to pass, not a failure to retry. */
 const HELD_IN = "SELECT id FROM slices WHERE milestone_id = ? AND hold_code IS NOT NULL AND hold_code <> 'waiting_owner'";
-const ON_USAGE = "SELECT id, hold_detail_json AS detail FROM slices WHERE hold_code = 'quota'";
+const ON_USAGE = "SELECT id, hold_detail_json AS detail, coalesce(workflow_slug, slice_kind) AS slug FROM slices WHERE hold_code = 'quota'";
 const STOP_RUN = "UPDATE runs SET state = 'stopped', updated_at = ?1, ended_at = ?1 WHERE id = ?2 AND ended_at IS NULL";
 const FORGET_RUNTIME = 'DELETE FROM pipeline_runtime WHERE slice_id = ?';
-
 const DONE = { ok: true } as const;
+const runnersOf = (detail: string | null): string[] => (detail === null ? [] : (JSON.parse(detail) as { runners?: string[] }).runners ?? []);
 const fail = (what: string) => (error: unknown): void => console.error(`relay-engine: ${what}:`, error);
 
 /** The first enabled happy-path step after `after` (a repair or replan included), as the runner moves on. */
 function stepAfter(workflow: Workflow, after: string | null): string | null {
   const from = workflow.steps.findIndex((step) => step.step_name === after) + 1;
   return workflow.steps.slice(from).find((step) => step.enabled && step.step_type !== 'repair')?.step_name ?? null;
+}
+
+/** Why a queued slice cannot start on `workflow`: none by that name, no step it would run, or no slot to run it now; null when it can. */
+function startHold(workflow: Workflow | undefined, slug: string, availability: Availability): UnifiedHold | null {
+  if (!workflow) return { code: 'owner_requested', reason: `This project has no workflow "${slug}" to build the slice with` };
+  if (stepAfter(workflow, null) === null) return { code: 'owner_requested', reason: `Workflow "${slug}" has no enabled step to build the slice with` };
+  return preflight(workflow, availability);
 }
 
 export class PipelineCoordinator {
@@ -94,7 +102,8 @@ export class PipelineCoordinator {
       'pipeline.build': (input) => Promise.resolve(input.target === 'slice' ? this.build(input.sliceId, input.whenReady === true) : this.buildReady(input.milestoneId)),
       'pipeline.stop': async (input) => {
         const sliceId = input.target === 'slice' ? input.sliceId : this.sliceOfRun(input.runId);
-        await (input.target === 'slice' && input.unqueue ? this.unqueue(sliceId) : this.stop(sliceId));
+        const unqueue = () => this.conn.transaction(() => writeMove(this.conn, { sliceId, event: 'unqueued', from: 'queued', to: 'planned', at: this.now() }));
+        await (input.target === 'slice' && input.unqueue ? unqueue() : this.stop(sliceId));
         return DONE;
       },
       'pipeline.retry': (input) => {
@@ -127,12 +136,16 @@ export class PipelineCoordinator {
     await this.options.worktrees.recover();
   }
 
-  /**
-   * Once the host has sent both its workflows and its quota (and again each time either arrives): the merge queue's
-   * head, slices being built and open releases carry on, and queued slices start.
-   */
+  /** Once the host has sent both its workflows and its quota (and again each time either arrives), everything waiting on them goes on. */
   resume(): void {
-    if (this.closed || !availabilityOf(this.options.snapshots(), this.now())) return;
+    const availability = availabilityOf(this.options.snapshots(), this.now());
+    if (this.closed || !availability) return;
+    // Slices held on a quota that a slot can run again go on by themselves, as a carry-on takes them (driven below).
+    const workflows = this.options.snapshots().workflows?.workflows ?? [];
+    this.lift(({ id, slug }) => {
+      const rt = this.runtime.load(id);
+      return (rt ? routeHold(this.conn, rt, availability) : startHold(workflows.find((each) => each.slug === slug), slug, availability)) === null;
+    });
     this.options.mergeQueue.resume();
     for (const sliceId of this.runtime.activeSlices()) this.drive(sliceId);
     // A release v2 left `ready`, `releasing` or `failed` has no run to drive on.
@@ -145,21 +158,19 @@ export class PipelineCoordinator {
 
   /** The owner carries on past a quota limit: slices waiting on `subscriptionId`'s usage (or any, when absent) go on. */
   carryOn(subscriptionId?: string): void {
-    const waiting = this.conn.prepare(ON_USAGE).all() as { id: string; detail: string | null }[];
-    const freed = waiting.filter(({ detail }) => {
-      const runners = detail === null ? undefined : (JSON.parse(detail) as { runners?: string[] }).runners;
-      return subscriptionId === undefined || runners?.includes(subscriptionId) === true;
-    });
-    // A slice held at preflight is still queued, for `pump` to start; one held mid-run is driven on.
-    const started = this.conn.transaction(() => freed.filter(({ id }) => writeMove(this.conn, { sliceId: id, event: 'carry_on', at: this.now(), hold: null }) !== 'queued'));
-    for (const { id } of started) this.drive(id);
+    for (const { id } of this.lift(({ detail }) => subscriptionId === undefined || runnersOf(detail).includes(subscriptionId))) this.drive(id);
     this.pump();
   }
 
-  /**
-   * Stops driving: retry timers are cancelled and dispatches in flight end as interrupted (as a restart ends them: no
-   * failure counted, run again by the next engine), then their settling and their adapters' ending are awaited.
-   */
+  /** Lifts the quota holds `freeable` picks: one held at preflight is still queued, for `pump` to start; answers those held mid-run, to drive on. */
+  private lift(freeable: (held: OnUsage) => boolean): OnUsage[] {
+    const freed = (this.conn.prepare(ON_USAGE).all() as OnUsage[]).filter(freeable);
+    if (freed.length === 0) return [];
+    return this.conn.transaction(() => freed.filter(({ id }) => writeMove(this.conn, { sliceId: id, event: 'carry_on', at: this.now(), hold: null }) !== 'queued'));
+  }
+
+  /** Stops driving: retry timers are cancelled and dispatches in flight end as interrupted (as a restart ends them: no failure counted,
+   * run again by the next engine), then their settling and their adapters' ending are awaited. */
   async close(): Promise<void> {
     this.closed = true;
     for (const timer of this.timers.values()) clearTimeout(timer);
@@ -176,7 +187,7 @@ export class PipelineCoordinator {
     this.conn.transaction(() => {
       const waiting = (this.conn.prepare(UNMET_DEPENDENCIES).all(sliceId) as { id: string }[]).map(({ id }) => id);
       if (waiting.length > 0 && !whenReady) throw new Error(`Slice ${sliceId} waits on ${waiting.join(', ')}: build it when they are done`);
-      writeMove(this.conn, { sliceId, event: 'queued', from: 'planned', to: 'queued', at: this.now() });
+      this.enqueue([sliceId]);
     });
     this.pump();
     return { queued: [sliceId] };
@@ -184,17 +195,22 @@ export class PipelineCoordinator {
 
   private buildReady(milestoneId: string | undefined): { queued: SliceId[] } {
     const queued = this.conn.transaction(() => {
-      const ready = milestoneId === undefined ? this.conn.prepare(READY_ALL).all() : this.conn.prepare(READY_IN).all(milestoneId);
+      const ready = milestoneId === undefined ? this.conn.prepare(READY_ALL).all() : this.conn.prepare(PLANNED_IN).all(milestoneId);
       const ids = (ready as { id: SliceId }[]).map(({ id }) => id);
-      for (const sliceId of ids) writeMove(this.conn, { sliceId, event: 'queued', from: 'planned', to: 'queued', at: this.now() });
+      this.enqueue(ids);
       return ids;
     });
     this.pump();
     return { queued };
   }
 
-  private unqueue(sliceId: string): void {
-    this.conn.transaction(() => writeMove(this.conn, { sliceId, event: 'unqueued', from: 'queued', to: 'planned', at: this.now() }));
+  /** Queues planned slices at the back of the queue, in the order given; inside the caller's transaction. */
+  private enqueue(sliceIds: readonly string[]): void {
+    let place = (this.conn.prepare(NEXT_PLACE).get() as { n: number }).n;
+    for (const sliceId of sliceIds) {
+      writeMove(this.conn, { sliceId, event: 'queued', from: 'planned', to: 'queued', at: this.now() });
+      this.conn.prepare(QUEUE_PLACE).run(place++, sliceId);
+    }
   }
 
   /** Aborts the slice's dispatch and holds it as stopped once that has settled; only a slice being built stops. */
@@ -293,25 +309,27 @@ export class PipelineCoordinator {
     return row.sliceId;
   }
 
-  /** Starts queued slices whose dependencies are done, while fewer than `BUILDING_AT_ONCE` are being built. */
+  /** Starts queued slices whose dependencies are done, in queue order, while fewer than `BUILDING_AT_ONCE` are being built. */
   private pump(): void {
     const workflows = this.options.snapshots().workflows?.workflows;
     const availability = availabilityOf(this.options.snapshots(), this.now());
     if (this.closed || !workflows || !availability) return;
     const room = BUILDING_AT_ONCE - (this.conn.prepare(BUILDING).get() as { n: number }).n;
     if (room <= 0) return;
+    let held = false;
     for (const { id, slug } of this.conn.prepare(STARTABLE).all(room) as { id: string; slug: string }[]) {
       if (this.halting.has(id)) continue;
       const workflow = workflows.find((candidate) => candidate.slug === slug);
-      const hold: UnifiedHold | null = workflow
-        ? preflight(workflow, availability)
-        : { code: 'owner_requested', reason: `This project has no workflow "${slug}" to build the slice with` };
+      const hold = startHold(workflow, slug, availability);
+      held ||= hold !== null;
       if (hold) this.conn.transaction(() => writeMove(this.conn, { sliceId: id, event: 'hold', at: this.now(), hold }));
       else if (workflow) {
         this.runner.start(id, workflow);
         this.drive(id);
       }
     }
+    // A held slice leaves the queue: those behind it start in its place.
+    if (held) this.pump();
   }
 
   private drive(sliceId: string): void {
@@ -341,11 +359,9 @@ export class PipelineCoordinator {
     this.driving.set(key, running);
   }
 
-  /**
-   * Advances the slice one dispatch at a time until it waits, is held or is done; a backoff wakes it again. Nothing is
-   * dispatched before the host's snapshots are in (`resume` drives it then), nor on a model step no slot can run now,
-   * which holds it as the router says. One the owner completed (accepted, or passed at its gate) needs neither.
-   */
+  /** Advances the slice one dispatch at a time until it waits, is held or is done; a backoff wakes it again. Nothing is dispatched before
+   * the host's snapshots are in (`resume` drives it then), nor on a model step no slot can run now, which holds it as the router says.
+   * One the owner completed (accepted, or passed at its gate) needs neither. */
   private async advance(sliceId: string): Promise<void> {
     while (!this.closed && !this.halting.has(sliceId)) {
       if (this.runtime.load(sliceId)?.state === 'completed') return this.completed(sliceId);
@@ -361,7 +377,7 @@ export class PipelineCoordinator {
     }
   }
 
-  private heldOnRoute(sliceId: string, availability: NonNullable<ReturnType<typeof availabilityOf>>): boolean {
+  private heldOnRoute(sliceId: string, availability: Availability): boolean {
     const rt = this.runtime.load(sliceId);
     if (!rt || rt.state !== 'active' || rt.hold !== null) return false;
     const hold = routeHold(this.conn, rt, availability);

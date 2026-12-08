@@ -331,6 +331,10 @@ test('ask_user puts a live question card in the chat, the chat needs the owner, 
 const OLD = '00000000-0000-4000-8000-0000000000a1';
 const SLICE = '00000000-0000-4000-8000-000000000001';
 const NO_SLICE = '00000000-0000-4000-8000-000000000009';
+/** A plan `slice_save` takes: an outcome, proved checks, tasks and a `Simpler because:` line. */
+const plan = (checks: string[], tasks: string[]): string => ['# A slice', '## Outcome', 'It works.', 'Simpler because: reuses the one path.', '## Acceptance',
+  ...checks.map((id) => `- [ ] ${id} holds (proof: tests | id: ${id})`), '## Tasks', ...tasks.map((task) => `- [ ] ${task}`)].join('\n');
+const PLAN = plan(['works'], ['Build it']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 /** Calls tool `name` as Lead does through the ToolServer; answers its value, or throws its error. */
@@ -343,7 +347,7 @@ async function asLead(engine: Awaited<ReturnType<typeof leadEngine>>, name: stri
 
 test('the roadmap tools number new milestones M<n>, keep deps existing and acyclic, give a milestone in full, decisions UUIDs, and filter the plan', async () => {
   const engine = await leadEngine(async () => undefined);
-  const save = (args: Record<string, unknown>) => asLead(engine, 'slice_save', { plan: '## Outcome\nIt works.', ...args });
+  const save = (args: Record<string, unknown>) => asLead(engine, 'slice_save', { plan: PLAN, ...args });
   // A milestone kept as v2 numbered it, with one slice already released.
   new RoadmapStore(engine.conn, () => 1).addMilestone({ id: OLD, code: 'M7', title: 'Old', position: 1 });
   new RoadmapStore(engine.conn, () => 1).addSlice({ id: SLICE, milestoneId: OLD, title: 'Shipped', position: 1 });
@@ -383,6 +387,37 @@ test('the roadmap tools number new milestones M<n>, keep deps existing and acycl
   expect(await codes({ state: 'planned' })).toEqual(['M8']);
 });
 
+test('slice_save keeps only a valid plan of a planned slice, syncing its checks (by key) and tasks with it in one write', async () => {
+  const engine = await leadEngine(async () => undefined);
+  new RoadmapStore(engine.conn, () => 1).addMilestone({ id: OLD, code: 'M7', title: 'Old', position: 1 });
+  const save = (args: Record<string, unknown>) => asLead(engine, 'slice_save', { title: 'A', milestoneId: OLD, ...args });
+  const parts = (sliceId: string) => ({
+    checks: engine.conn.prepare('SELECT id, check_key AS key, position FROM acceptance_checks WHERE slice_id = ? ORDER BY position').all(sliceId) as { id: number; key: string }[],
+    tasks: engine.conn.prepare('SELECT text, done FROM slice_checklist WHERE slice_id = ? ORDER BY position').all(sliceId),
+  });
+
+  await expect(save({ plan: '## Outcome\nIt works.' })).rejects.toThrow(/The plan is not saved: .*Acceptance.*Simpler because/);
+  expect(engine.conn.prepare('SELECT count(*) AS n FROM slices').get()).toEqual({ n: 0 });
+
+  const { sliceId, checks, tasks } = await save({ plan: plan(['a', 'b'], ['Read', 'Write']), workflowSlug: 'docs' }) as { sliceId: string; checks: number; tasks: number };
+  expect([checks, tasks]).toEqual([2, 2]);
+  const first = parts(sliceId);
+  engine.conn.prepare("UPDATE slice_checklist SET done = 1 WHERE slice_id = ?").run(sliceId);
+
+  // Check b moves first and keeps its row (its runs stay its own), a goes, c comes; the changed task starts undone.
+  await save({ sliceId, plan: plan(['b', 'c'], ['Read', 'Rewrite', 'Ship']) });
+  expect(parts(sliceId)).toEqual({
+    checks: [{ id: first.checks[1]?.id, key: 'b', position: 1 }, { id: expect.any(Number), key: 'c', position: 2 }],
+    tasks: [{ text: 'Read', done: 1 }, { text: 'Rewrite', done: 0 }, { text: 'Ship', done: 0 }],
+  });
+  // The workflow it was given stands through an edit that names none.
+  expect(engine.conn.prepare('SELECT workflow_slug AS slug FROM slices WHERE id = ?').get(sliceId)).toEqual({ slug: 'docs' });
+
+  engine.conn.prepare("UPDATE slices SET state = 'queued' WHERE id = ?").run(sliceId);
+  await expect(save({ sliceId, plan: plan(['d'], []) })).rejects.toThrow(/is queued: only a planned slice can be changed/);
+  expect(parts(sliceId).checks.map((check) => check.key)).toEqual(['b', 'c']);
+});
+
 test('milestone_save and slice_save post one roadmap_changes item per turn: created stays created, saving by id is an edit, outside a turn the write stands', async () => {
   const ids: Record<string, string> = {};
   const engine = await leadEngine(async ({ tools, token }) => {
@@ -394,9 +429,9 @@ test('milestone_save and slice_save post one roadmap_changes item per turn: crea
     ids.views = (await call('milestone_save', { title: 'Views' })).milestoneId ?? '';
     await call('milestone_save', { milestoneId: ids.views, title: 'Views v2' });
     await call('milestone_save', { milestoneId: OLD, title: 'Old renamed' });
-    ids.a = (await call('slice_save', { title: 'A', milestoneId: ids.views, plan: 'x' })).sliceId ?? '';
-    await call('slice_save', { sliceId: ids.a, title: 'A2', kind: 'docs', plan: 'x' });
-    await call('slice_save', { sliceId: SLICE, title: 'Board v2', plan: 'x' });
+    ids.a = (await call('slice_save', { title: 'A', milestoneId: ids.views, plan: PLAN })).sliceId ?? '';
+    await call('slice_save', { sliceId: ids.a, title: 'A2', kind: 'docs', plan: PLAN });
+    await call('slice_save', { sliceId: SLICE, title: 'Board v2', plan: PLAN });
   });
   new RoadmapStore(engine.conn, () => 1).addMilestone({ id: OLD, code: 'M7', title: 'Old', position: 1 });
   new RoadmapStore(engine.conn, () => 1).addSlice({ id: SLICE, milestoneId: OLD, title: 'Board', position: 1 });
@@ -416,7 +451,7 @@ test('milestone_save and slice_save post one roadmap_changes item per turn: crea
       { sliceId: SLICE, milestoneId: OLD, op: 'edited', title: 'Board v2', workflowSlug: 'feature' },
     ],
   })]);
-  await expect(asLead(engine, 'slice_save', { sliceId: SLICE, title: 'Later', plan: 'x' })).resolves.toEqual({ sliceId: SLICE });
+  await expect(asLead(engine, 'slice_save', { sliceId: SLICE, title: 'Later', plan: PLAN })).resolves.toEqual({ sliceId: SLICE, checks: 1, tasks: 1 });
   expect(engine.conn.prepare('SELECT title FROM slices WHERE id = ?').get(SLICE)).toEqual({ title: 'Later' });
   expect(await cards()).toHaveLength(1);
   // A card's live view names exactly the ids its item lists.

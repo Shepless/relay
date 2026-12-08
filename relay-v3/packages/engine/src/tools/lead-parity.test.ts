@@ -209,7 +209,7 @@ const PLAN: Readonly<Record<string, Plan>> = {
   roadmap_status: { calls: one(), proves: ([plan]) => expect((plan as { milestones: { code: string }[] }).milestones.map((m) => m.code)).toEqual(['M1']) },
   roadmap_item: { calls: one({ target: 'slice', sliceId: S1 }) },
   slice_save: {
-    calls: one({ title: 'Follow-up', plan: 'Do it.', milestoneId: M1 }),
+    calls: one({ title: 'Follow-up', plan: '## Outcome\nDone.\nSimpler because: reuses a path.\n## Acceptance\n- [ ] Done (proof: tests | id: done)', milestoneId: M1 }),
     proves: (_, p) => expect(count(p, "SELECT count(*) AS n FROM slices WHERE title = 'Follow-up' AND milestone_id = ?", M1)).toBe(1),
   },
   slice_remove: { calls: one({ sliceId: S2 }) },

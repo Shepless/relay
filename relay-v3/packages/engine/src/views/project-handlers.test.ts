@@ -54,11 +54,20 @@ const SEED = `INSERT INTO milestones (id, title, position, created_at, updated_a
       ('d0', '${RUN}', 'review', 'review', 1, NULL, NULL, 'feature', 'delivery', 'succeeded', 0, 0, 'done', NULL, 22, 24, 24),
       ('d2', '${RUN}', 'review', 'review', 2, NULL, NULL, 'feature', 'delivery', NULL, 0, 0, 'running', 'approve', 25, 25, NULL);
   INSERT INTO check_runs (id, slice_id, dispatch_id, acceptance_check_id, command, outcome, passed, failed, created_at)
-    VALUES (1, '${SLICE}', 'd1', 1, 'npm test', 'passed', 3, 0, 15);`;
+    VALUES (1, '${SLICE}', 'd1', 1, 'npm test', 'passed', 3, 0, 15);
+  UPDATE step_dispatches SET head_commit = 'b1d0c0de' WHERE id = 'd1';`;
+
+/** A later check run of the slice that failed with exit code 1, its counts read and its output kept as a blob. */
+function seedFailedCheck({ conn, blobs }: ReturnType<typeof testEngine>): void {
+  const { hash } = blobs.put(`${'noise\n'.repeat(1_000)}FAIL views/chats.test.ts\n`);
+  conn.prepare(`INSERT INTO check_runs (id, slice_id, dispatch_id, command, outcome, exit_code, counts_known, passed, failed, output_hash, created_at)
+    VALUES (2, ?, 'd1', 'npm test', 'failed', 1, 1, 2, 1, ?, 16)`).run(SLICE, hash);
+}
 
 test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer from project.db', async () => {
   const engine = engineOf();
   engine.conn.db.exec(SEED);
+  seedFailedCheck(engine);
 
   expect(await rpc(engine, 'roadmap.item', { target: 'slice', sliceId: SLICE })).toEqual({ title: 'Chats', plan: '# Chats' });
   await rpc(engine, 'roadmap.tick', { sliceId: SLICE, task: 2, done: true });
@@ -72,15 +81,23 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
       { checkId: 'c1', n: 1, status: 'met', reason: null, evidence: ['npm test'], ruledBy: 'build', ruledAt: 15 },
       { checkId: 'c2', n: 2, status: 'unknown', reason: null, evidence: [], ruledBy: 'tests', ruledAt: 0 },
     ],
-    // Reviews and check runs, newest first, with odd and even ids that never collide.
+    // Reviews and check runs, newest first, with odd and even ids that never collide. A check run says how it truly ended: counts
+    // never read are unknown, never 0/0, and a failure shows the end of its kept output.
     evidence: [
       { id: 7, checkId: null, kind: 'review', result: 'passed', text: 'review: approved', files: [], by: 'review', at: 25, current: true },
       { id: 5, checkId: null, kind: 'review', result: 'unknown', text: 'review: succeeded', files: [], by: 'review', at: 24, current: true },
-      { id: 2, checkId: 'c1', kind: 'tests', result: 'passed', text: 'npm test: 3 passed, 0 failed', files: [], by: 'build', at: 15, current: true },
+      { id: 4, checkId: null, kind: 'tests', result: 'failed', text: expect.stringMatching(/^npm test: exited 1, 2 passed, 1 failed\n[a-z]*\n(noise\n)+FAIL views\/chats\.test\.ts$/),
+        files: [], by: 'build', at: 16, current: true },
+      { id: 2, checkId: 'c1', kind: 'tests', result: 'passed', text: 'npm test: exit code unknown, counts unknown', files: [], by: 'build', at: 15, current: true },
     ],
-    revisions: [{ n: 1, commit: null, at: 1, met: 1, total: 2, current: true, outcome: 'approved', outcomeText: null }],
+    // The commit its steps left, until it lands.
+    revisions: [{ n: 1, commit: 'b1d0c0de', at: 1, met: 1, total: 2, current: true, outcome: 'approved', outcomeText: null }],
     tasksDone: [2], events: [{ at: 6, kind: 'move', detail: 'active' }], more: true,
   });
+  const detail = await rpc(engine, 'pipeline.slice', { sliceId: SLICE, limit: 1 });
+  expect(detail.evidence.find((item) => item.id === 4)?.text.length).toBeLessThanOrEqual(2_000 + 'npm test: exited 1, 2 passed, 1 failed\n'.length);
+  engine.conn.db.exec(`UPDATE slices SET landed_to = 'feedface' WHERE id = '${SLICE}'`);
+  expect((await rpc(engine, 'pipeline.slice', { sliceId: SLICE, limit: 1 })).revisions.map((revision) => revision.commit)).toEqual(['feedface']);
   const run = { runId: RUN, sliceId: SLICE, sessionId: null, step: 'review', status: 'running', startedAt: 1, endedAt: null };
   expect(await rpc(engine, 'pipeline.runs', { scope: 'list', sliceId: SLICE })).toEqual({ runs: [run], more: false });
   expect(await rpc(engine, 'pipeline.runs', { scope: 'list', limit: 1 })).toEqual({ runs: [run], more: false });
@@ -223,14 +240,16 @@ test('pipeline.tests run keeps no baseline when main moved under it, and the dra
 });
 
 test('the slice and releases views read within a fixed number of indexed statements', async () => {
-  const { conn } = engineOf();
+  const engine = engineOf();
+  const { conn, blobs } = engine;
   conn.db.exec(`${SEED}
     INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, notes, data_json, created_at, updated_at, released_at)
       VALUES ('r1', 'm1', 'm1:1', 'Views', 'tag', 'awaiting_gate', '', '{}', 1, 3, NULL), ('r0', 'm1', 'm1:0', 'Old', 'tag', 'released', '', '{}', 1, 2, 2);
     INSERT INTO runs (id, objective, pipeline_json, state, release_id, created_at, updated_at)
       VALUES ('${RELEASE_RUN}', 'Release', '{"steps":[{"step_name":"release_gate","step_type":"gate","enabled":true}]}', 'active', 'r1', 3, 3);`);
+  seedFailedCheck(engine);
   const allowScans = { json_each: 'walks only the changed ids' };
-  const source = (db: typeof conn.db) => sliceSource({ prepare: (sql) => db.prepare(sql) }, SLICE);
+  const source = (db: typeof conn.db) => sliceSource({ prepare: (sql) => db.prepare(sql) }, SLICE, blobs);
   const current = await withinBudget(conn.db, { maxQueries: 10 }, (db) => source(db).load());
   // A change that touches the slice: up to three probes, then the one reload.
   const touching: Changes = new Map<string, ReadonlySet<string | number>>([['runs', new Set([RUN])], ['step_dispatches', new Set(['d1'])], ['check_runs', new Set([1])]]);

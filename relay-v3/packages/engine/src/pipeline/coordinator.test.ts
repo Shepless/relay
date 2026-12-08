@@ -24,7 +24,9 @@ const HUMAN_GATE = DEFAULT_WORKFLOW_TEMPLATES.feature.steps.find((step) => step.
 const gated: Workflow = { ...docs, id: 'wf-gated', slug: 'gated', steps: [...docs.steps.slice(0, 3), { ...HUMAN_GATE, enabled: true }, ...docs.steps.slice(3)] };
 /** Bug fix, reviewed on another family than its build's. */
 const reviewed = workflow('bugfix', {}, { review: { models: [{ runner: 'codex', model: 'gpt-5' }] } });
-const WORKFLOWS = [docs, gated, reviewed, workflow('research'), workflow('release')];
+/** A workflow with no step a build would run. */
+const empty: Workflow = { ...docs, id: 'wf-empty', slug: 'empty', steps: docs.steps.map((step) => ({ ...step, enabled: false })) };
+const WORKFLOWS = [docs, gated, reviewed, empty, workflow('research'), workflow('release')];
 
 const dirs: string[] = [];
 const sessions: EngineSession[] = [];
@@ -247,16 +249,28 @@ describe('Work mutations run live through relay-engine', () => {
     expect(e.published).toEqual(['1.0.0']);
   });
 
-  test('build waits on unfinished dependencies: refused alone, queued when ready, and ready builds only what can start', async () => {
-    const e = await engine(project({ s1: 'docs', s2: 'docs', s3: 'research' }, [['s2', 's1']]));
+  test('a slice waiting on unfinished dependencies is refused alone; building its milestone queues every wave, each starting once its dependencies merge', async () => {
+    const e = await engine(project({ s1: 'docs', s2: 'docs', s3: 'research' }, [['s2', 's1'], ['s3', 's2']]));
 
     await expect(rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never })).rejects.toThrow(/waits on/);
-    expect(await rpc(e, 'pipeline.build', { target: 'ready', milestoneId: M1 as never })).toEqual({ queued: [ids.s1, ids.s3] });
-    expect(await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never, whenReady: true })).toEqual({ queued: [ids.s2] });
+    expect(await rpc(e, 'pipeline.build', { target: 'ready', milestoneId: M1 as never })).toEqual({ queued: [ids.s1, ids.s2, ids.s3] });
     await e.connect();
     await until(() => releaseState(e) === 'awaiting_gate');
 
     expect([state(e, 's1'), state(e, 's2'), state(e, 's3')]).toEqual(['completed', 'completed', 'completed']);
+  });
+
+  test('queued slices start in the order they were queued, and one whose workflow has nothing to run is held without blocking those behind it', async () => {
+    // Research slices do not merge, so none waits on another's merge place.
+    const e = await engine(project({ s1: 'research', s2: 'empty', s3: 'research' }));
+    for (const name of ['s3', 's2', 's1'] as const) await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids[name] as never });
+    // Later edits leave their queue places as they were.
+    e.conn.prepare('UPDATE slices SET updated_at = position').run();
+    await e.connect();
+    await until(() => state(e, 's1') === 'completed' && state(e, 's3') === 'completed');
+
+    expect(e.conn.prepare('SELECT slice_id AS id FROM runs ORDER BY rowid').all()).toEqual([{ id: ids.s3 }, { id: ids.s1 }]);
+    expect(sliceRow(e.conn, ids.s2)).toMatchObject({ state: 'queued', hold: { code: 'owner_requested', reason: 'Workflow "empty" has no enabled step to build the slice with' } });
   });
 
   test('stop holds a building slice and retry carries it on; unqueue and put back return slices to planned', async () => {
@@ -314,14 +328,13 @@ describe('Work mutations run live through relay-engine', () => {
     await expect(rpc(e, 'pipeline.revert', { sliceId: ids.s2 as never })).rejects.toThrow(/only a finished slice/);
   });
 
-  test('slices waiting on usage start when the owner carries on', async () => {
+  test('slices waiting on usage go on by themselves once the quota has room again', async () => {
     const e = await engine(project({ s1: 'docs' }));
     await e.connect(100);
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
     expect(sliceRow(e.conn, ids.s1)).toMatchObject({ state: 'queued', hold: { code: 'quota' } });
 
     await e.connect(0);
-    await e.session.receive({ type: 'quota.carryOn', subscriptionId: 'claude' });
     await until(() => state(e, 's1') === 'completed');
   });
 

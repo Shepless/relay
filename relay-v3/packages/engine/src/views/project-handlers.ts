@@ -1,8 +1,7 @@
-// The project's roadmap, pipeline, efficiency and knowledge procedures and its `slice` and `releases` views, answered
-// from `project.db` (and the knowledge folder) through indexed, bounded reads. Procedures whose runtime this engine does
-// not hold yet (`roadmap.answers`, `roadmap.setup`, `roadmap.sliceFollowUp`, building, gates, owner knowledge edits) stay unanswered.
+// The project's roadmap, pipeline, efficiency and knowledge procedures and its `slice` and `releases` views, answered from `project.db`
+// (and the knowledge folder) through indexed, bounded reads; `roadmap.answers`, `roadmap.setup`, `roadmap.sliceFollowUp` and owner knowledge edits stay unanswered.
 import type { RpcHandlerMap, RpcInput, RpcOutput, SliceId, Workflow } from '@relay-v3/contract';
-import { EfficiencyStore, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
+import { EfficiencyStore, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadPacks } from '../knowledge/packs';
@@ -12,6 +11,8 @@ import type { Changes, ViewSource } from './hub';
 import { HOLD_COLUMNS, holdOf, RUNTIME_JOIN, type HoldColumns } from './plan';
 
 type Target = RpcInput<'roadmap.item'>;
+/** Where a check run's output is kept; without it a failed check shows the failure its step recorded. */
+type Blobs = Pick<BlobStore, 'read'> | undefined;
 type SliceDetail = RpcOutput<'pipeline.slice'>;
 
 const DONE = { ok: true } as const;
@@ -22,10 +23,8 @@ const [EVIDENCE_PAGE, REVISION_PAGE] = [50, 20];
 /** How many shipped releases the release list shows beside the open ones; a pack's opening file. */
 const SHIPPED_PAGE = 50;
 const PACK_FILE = 'pack.md';
-const ITEM = {
-  slice: 'SELECT title, spec_markdown AS plan, revision FROM slices WHERE id = ?',
-  milestone: 'SELECT title, goal AS plan, revision FROM milestones WHERE id = ?',
-} as const;
+const ITEM = { slice: 'SELECT title, spec_markdown AS plan, revision FROM slices WHERE id = ?',
+  milestone: 'SELECT title, goal AS plan, revision FROM milestones WHERE id = ?' } as const;
 const SLICE = `SELECT s.id AS sliceId, s.state, s.hold_kind AS holdKind, s.hold_reason AS holdReason, s.hold_detail_json AS holdDetail,
     ${HOLD_COLUMNS}, coalesce(s.workflow_slug, s.slice_kind) AS workflowSlug, s.current_step AS currentStep FROM slices AS s ${RUNTIME_JOIN} WHERE s.id = ?`;
 type SliceRow = Omit<SliceDetail, 'holdReason' | 'holdDetail'> & HoldColumns & Record<'holdReason' | 'holdDetail', string | null>;
@@ -40,7 +39,7 @@ const EVENTS_BEFORE = `${EVENTS_SELECT} WHERE slice_id = ? AND at < ? ORDER BY i
 type ProjectProcedures = Pick<RpcHandlerMap, 'roadmap.item' | 'roadmap.remove' | 'roadmap.tick' | 'pipeline.slice' | 'pipeline.runs'
   | 'efficiency.stepRankings' | 'efficiency.runMeasures'>;
 
-export function projectHandlers(conn: SqlConnection, now: () => number): ProjectProcedures {
+export function projectHandlers(conn: SqlConnection, now: () => number, blobs?: Blobs): ProjectProcedures {
   const roadmap = new RoadmapStore(conn, now);
   const efficiency = new EfficiencyStore(conn, now);
   const item = (target: Target): { title: string; plan: string; revision: number } => {
@@ -50,10 +49,7 @@ export function projectHandlers(conn: SqlConnection, now: () => number): Project
     return row;
   };
   return {
-    'roadmap.item': (target) => {
-      const { title, plan } = item(target);
-      return Promise.resolve({ title, plan });
-    },
+    'roadmap.item': (target) => { const { title, plan } = item(target); return Promise.resolve({ title, plan }); },
     'roadmap.remove': (target) => {
       const { revision } = item(target);
       if (target.target === 'slice') roadmap.removeSlice(target.sliceId, revision);
@@ -66,7 +62,7 @@ export function projectHandlers(conn: SqlConnection, now: () => number): Project
       roadmap.updateChecklistItem(sliceId, row.revision, row.id, { done });
       return Promise.resolve(DONE);
     },
-    'pipeline.slice': (input) => Promise.resolve(existingSlice(conn, input)),
+    'pipeline.slice': (input) => Promise.resolve(existingSlice(conn, input, blobs)),
     'pipeline.runs': (input) => Promise.resolve(listRuns(conn, input)),
     'efficiency.stepRankings': (filter) => Promise.resolve({ rows: efficiency.stepRankings(filter) }),
     'efficiency.runMeasures': ({ runId }) => Promise.resolve(efficiency.runMeasures(runId)),
@@ -75,8 +71,7 @@ export function projectHandlers(conn: SqlConnection, now: () => number): Project
 
 type Result = SliceDetail['evidence'][number]['result'];
 /** How a check run or baseline ended, spelled as the pipeline records it; anything else is unknown. */
-const PASSED = 'passed';
-const FAILED = 'failed';
+const [PASSED, FAILED] = ['passed', 'failed'] as const;
 export const resultOf = (outcome: string | null): Result => (outcome === PASSED || outcome === FAILED ? outcome : 'unknown');
 
 /** The slice's latest run, through `runs_slice`. */
@@ -94,9 +89,9 @@ const CHECKS = `SELECT a.check_key AS checkId, a.position AS n, a.met, a.proof, 
   LEFT JOIN check_runs AS c ON c.id = (SELECT max(id) FROM check_runs WHERE acceptance_check_id = a.id)
   LEFT JOIN step_dispatches AS d ON d.id = c.dispatch_id
   WHERE a.slice_id = ? ORDER BY a.position`;
-/** The slice's newest check runs (`check_runs_slice`), each with its check and the run it was part of. */
-const TESTS = `SELECT c.id * 2 AS id, a.check_key AS checkId, c.outcome, c.command, c.passed, c.failed, c.created_at AS at,
-    d.step_name AS step, d.run_id AS runId
+/** The slice's newest check runs (`check_runs_slice`), each with its check, the run it was part of, its kept output and its step's failure. */
+const TESTS = `SELECT c.id * 2 AS id, a.check_key AS checkId, c.outcome, c.command, c.exit_code AS exitCode, c.counts_known AS countsKnown,
+    c.passed, c.failed, c.created_at AS at, d.step_name AS step, d.run_id AS runId, c.output_hash AS outputHash, d.last_error AS failure
   FROM check_runs AS c LEFT JOIN acceptance_checks AS a ON a.id = c.acceptance_check_id
   LEFT JOIN step_dispatches AS d ON d.id = c.dispatch_id WHERE c.slice_id = ? ORDER BY c.id DESC LIMIT ${EVIDENCE_PAGE}`;
 /** The slice's newest finished or ruled reviews, through `runs_slice` and the dispatch key; odd ids, never colliding with check runs' even ones. */
@@ -105,13 +100,14 @@ const REVIEWS = `SELECT d.rowid * 2 + 1 AS id, d.verdict, d.outcome, d.step_name
   FROM runs AS r JOIN step_dispatches AS d ON d.run_id = r.id
   WHERE r.slice_id = ? AND d.step_type = 'review' AND (d.ended_at IS NOT NULL OR d.verdict IS NOT NULL)
   ORDER BY at DESC, d.rowid DESC LIMIT ${EVIDENCE_PAGE}`;
-/** The slice's newest runs (`runs_slice`), each with the checks it met and its latest review verdict. */
+/** The slice's newest runs (`runs_slice`), each with the checks it met, its latest review verdict and the newest commit its steps left. */
 const REVISIONS = `SELECT r.id, r.created_at AS at,
+    (SELECT head_commit FROM step_dispatches WHERE run_id = r.id AND head_commit IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1) AS head,
     (SELECT count(DISTINCT c.acceptance_check_id) FROM step_dispatches AS d JOIN check_runs AS c ON c.dispatch_id = d.id
       WHERE d.run_id = r.id AND c.outcome = '${PASSED}') AS met,
     (SELECT verdict FROM step_dispatches WHERE run_id = r.id AND verdict IS NOT NULL ORDER BY created_at DESC, rowid DESC LIMIT 1) AS verdict
   FROM runs AS r WHERE r.slice_id = ? ORDER BY r.created_at DESC, r.id DESC LIMIT ${REVISION_PAGE}`;
-const RUN_COUNT = 'SELECT count(*) AS n FROM runs WHERE slice_id = ?';
+const RUN_COUNT = 'SELECT count(*) AS n, (SELECT landed_to FROM slices WHERE id = ?1) AS landedTo FROM runs WHERE slice_id = ?1';
 
 type Check = SliceDetail['checks'][number];
 type Evidence = SliceDetail['evidence'][number];
@@ -122,11 +118,9 @@ const REVIEW_OUTCOME: Record<string, Revision['outcome']> = {
   approve: 'approved', approve_with_fixes: 'approved_with_fixes', changes_needed: 'changes', needs_decision: 'needs_decision',
 };
 
-/**
- * Where one slice stands: its latest run's steps, its checks with their rulings, its newest evidence and revisions,
- * its ticked tasks and a page of its events. A fixed number of statements, each through an index, each bounded.
- */
-function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, before, limit = EVENT_PAGE }: RpcInput<'pipeline.slice'>): SliceDetail | null {
+/** Where one slice stands: its latest run's steps, its checks with their rulings, its newest evidence and revisions, its ticked tasks and
+ * a page of its events. A fixed number of statements, each through an index, each bounded. */
+function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, before, limit = EVENT_PAGE }: RpcInput<'pipeline.slice'>, blobs: Blobs): SliceDetail | null {
   const row = conn.prepare(SLICE).get(sliceId) as SliceRow | undefined;
   if (!row) return null;
   const latest = (conn.prepare(LATEST_RUN).get(sliceId) as { id: string } | undefined)?.id ?? null;
@@ -140,14 +134,14 @@ function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, before, li
     holdReason: parsed(row.holdReason), holdDetail: parsed(row.holdDetail), workflowSlug: row.workflowSlug, currentStep: row.currentStep,
     steps: latest === null ? [] : (conn.prepare(STEPS).all(latest) as { name: string; type: string; status: string }[])
       .map(({ name, type, status }) => ({ name, type, status })),
-    checks, evidence: sliceEvidence(conn, sliceId, latest), revisions: sliceRevisions(conn, sliceId, checks.length),
+    checks, evidence: sliceEvidence(conn, sliceId, latest, blobs), revisions: sliceRevisions(conn, sliceId, checks.length),
     tasksDone: tasks.map((task) => task.position), events: events.slice(0, limit), more: events.length > limit,
   };
 }
 
 /** `sliceDetail` of a slice that must exist. */
-function existingSlice(conn: Pick<SqlConnection, 'prepare'>, input: RpcInput<'pipeline.slice'>): SliceDetail {
-  const detail = sliceDetail(conn, input);
+function existingSlice(conn: Pick<SqlConnection, 'prepare'>, input: RpcInput<'pipeline.slice'>, blobs: Blobs): SliceDetail {
+  const detail = sliceDetail(conn, input, blobs);
   if (detail === null) throw new Error(`No slice ${input.sliceId}`);
   return detail;
 }
@@ -156,13 +150,8 @@ function existingSlice(conn: Pick<SqlConnection, 'prepare'>, input: RpcInput<'pi
 function sliceChecks(conn: Pick<SqlConnection, 'prepare'>, sliceId: string): Check[] {
   type Row = { checkId: string; n: number; met: number; proof: string; outcome: string | null; command: string | null; ruledAt: number | null; step: string | null };
   return (conn.prepare(CHECKS).all(sliceId) as Row[]).map((row) => ({
-    checkId: row.checkId,
-    n: row.n,
-    status: row.outcome === null ? (row.met === 1 ? 'met' : 'unknown') : CHECK_STATUS[resultOf(row.outcome)],
-    reason: null,
-    evidence: row.command === null ? [] : [row.command],
-    ruledBy: row.step ?? row.proof,
-    ruledAt: row.ruledAt ?? 0,
+    checkId: row.checkId, n: row.n, status: row.outcome === null ? (row.met === 1 ? 'met' : 'unknown') : CHECK_STATUS[resultOf(row.outcome)],
+    reason: null, evidence: row.command === null ? [] : [row.command], ruledBy: row.step ?? row.proof, ruledAt: row.ruledAt ?? 0,
   }));
 }
 
@@ -171,13 +160,27 @@ const VERDICT_RESULT: Readonly<Record<string, Result>> = {
   approve: 'passed', approve_with_fixes: 'passed', changes_needed: 'failed', needs_decision: 'failed',
 };
 
+type Test = { id: number; checkId: string | null; outcome: string; command: string; exitCode: number | null; countsKnown: number; passed: number;
+  failed: number; at: number; step: string | null; runId: string | null; outputHash: string | null; failure: string | null };
+/** How much of a failed check's output its evidence shows: the end, where a failure is told. */
+const TAIL_CHARS = 2_000;
+/** The end of a check run's kept output (its blob is kept while the run references it); null when it kept none or no store is given. */
+const outputTail = (blobs: Blobs, hash: string | null): string | null => (blobs && hash !== null ? blobs.read(hash).trim().slice(-TAIL_CHARS) || null : null);
+
+/** A check run as it ended: its exit code, its counts only when they were read (never a made-up 0/0), then a failure's output tail. */
+function testText(row: Test, blobs: Blobs): string {
+  const ended = `${row.command}: ${row.exitCode === null ? 'exit code unknown' : `exited ${row.exitCode}`}, ${
+    row.countsKnown === 1 ? `${row.passed} passed, ${row.failed} failed` : 'counts unknown'}`;
+  const output = row.outcome === FAILED ? outputTail(blobs, row.outputHash) ?? row.failure : null;
+  return output ? `${ended}\n${output}` : ended;
+}
+
 /** The slice's newest check runs and reviews, newest first; those of its latest run are current. */
-function sliceEvidence(conn: Pick<SqlConnection, 'prepare'>, sliceId: string, latest: string | null): Evidence[] {
-  type Test = { id: number; checkId: string | null; outcome: string; command: string; passed: number; failed: number; at: number; step: string | null; runId: string | null };
+function sliceEvidence(conn: Pick<SqlConnection, 'prepare'>, sliceId: string, latest: string | null, blobs: Blobs): Evidence[] {
   type Review = { id: number; verdict: string | null; outcome: string | null; step: string; at: number; runId: string };
   const tests = (conn.prepare(TESTS).all(sliceId) as Test[]).map((row): Evidence => ({
     id: row.id, checkId: row.checkId, kind: 'tests', result: resultOf(row.outcome),
-    text: `${row.command}: ${row.passed} passed, ${row.failed} failed`, files: [], by: row.step ?? 'tests', at: row.at,
+    text: testText(row, blobs), files: [], by: row.step ?? 'tests', at: row.at,
     current: row.runId !== null && row.runId === latest,
   }));
   const reviews = (conn.prepare(REVIEWS).all(sliceId) as Review[]).map((row): Evidence => ({
@@ -189,21 +192,19 @@ function sliceEvidence(conn: Pick<SqlConnection, 'prepare'>, sliceId: string, la
   return [...tests, ...reviews].sort((a, b) => b.at - a.at || b.id - a.id).slice(0, EVIDENCE_PAGE);
 }
 
-/** The slice's newest runs as revisions, numbered from its first run; the newest is current. */
+/** The slice's newest runs as revisions, numbered from its first run; the newest is current, its commit the one it landed when it did. */
 function sliceRevisions(conn: Pick<SqlConnection, 'prepare'>, sliceId: string, total: number): Revision[] {
-  const rows = conn.prepare(REVISIONS).all(sliceId) as { id: string; at: number; met: number; verdict: string | null }[];
+  const rows = conn.prepare(REVISIONS).all(sliceId) as { id: string; at: number; head: string | null; met: number; verdict: string | null }[];
   if (rows.length === 0) return [];
-  const { n } = conn.prepare(RUN_COUNT).get(sliceId) as { n: number };
+  const { n, landedTo } = conn.prepare(RUN_COUNT).get(sliceId) as { n: number; landedTo: string | null };
   return rows.map((row, index) => ({
-    n: n - index, commit: null, at: row.at, met: row.met, total, current: index === 0,
+    n: n - index, commit: (index === 0 ? landedTo : null) ?? row.head, at: row.at, met: row.met, total, current: index === 0,
     outcome: row.verdict === null ? null : REVIEW_OUTCOME[row.verdict] ?? null, outcomeText: null,
   }));
 }
 
-/**
- * Which of a slice's rows a batch of changes touched, by table: its own row, its runs, its runs' dispatches and its
- * check runs. Each a single indexed probe; changes to other slices never reload it.
- */
+/** Which of a slice's rows a batch of changes touched, by table: its own row, its runs, its runs' dispatches and its check runs.
+ * Each a single indexed probe; changes to other slices never reload it. */
 const TOUCHES: Readonly<Record<string, string>> = {
   runs: 'SELECT 1 FROM runs WHERE id IN (SELECT value FROM json_each(?1)) AND slice_id = ?2 LIMIT 1',
   step_dispatches: `SELECT 1 FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id
@@ -211,11 +212,9 @@ const TOUCHES: Readonly<Record<string, string>> = {
   check_runs: 'SELECT 1 FROM check_runs WHERE id IN (SELECT value FROM json_each(?1)) AND slice_id = ?2 LIMIT 1',
 };
 
-/**
- * The `slice` view: the slice's detail with its first page of events, re-read only when a change touched it. Once the
- * slice is removed it stands as last read, until its watcher lets it go.
- */
-export function sliceSource(conn: Pick<SqlConnection, 'prepare'>, sliceId: SliceId): ViewSource<SliceDetail> {
+/** The `slice` view: the slice's detail with its first page of events, re-read only when a change touched it. Once the slice is
+ * removed it stands as last read, until its watcher lets it go. */
+export function sliceSource(conn: Pick<SqlConnection, 'prepare'>, sliceId: SliceId, blobs?: Blobs): ViewSource<SliceDetail> {
   const touched = (changes: Changes): boolean => [...changes].some(([table, ids]) => {
     if (table === 'slices') return ids.has(sliceId);
     const sql = TOUCHES[table];
@@ -223,9 +222,9 @@ export function sliceSource(conn: Pick<SqlConnection, 'prepare'>, sliceId: Slice
   });
   return {
     tables: new Set(['slices', ...Object.keys(TOUCHES)]),
-    load: () => existingSlice(conn, { sliceId }),
+    load: () => existingSlice(conn, { sliceId }, blobs),
     update: (current, changes) => {
-      const next = touched(changes) ? sliceDetail(conn, { sliceId }) : null;
+      const next = touched(changes) ? sliceDetail(conn, { sliceId }, blobs) : null;
       return next === null ? current : same(current, next);
     },
   };
