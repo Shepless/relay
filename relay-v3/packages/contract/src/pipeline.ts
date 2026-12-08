@@ -31,6 +31,20 @@ type WorkflowKind = (typeof WORKFLOW_KINDS)[number];
 export const FAILURE_POLICIES = ['repair_then_replan', 'repair_only', 'pause_owner'] as const;
 type FailurePolicy = (typeof FAILURE_POLICIES)[number];
 
+/**
+ * How a failed dispatch failed, as `step_dispatches.failure_kind` records it (project.db 015 checks exactly these):
+ * a check that failed, did not run or timed out; a merge that conflicted or found nothing to build; a repair that
+ * strayed out of scope; and a runner that ended with no verdict, errored, or was blocked blank. The last three are
+ * runner aborts: they say nothing of the code, so a review that ends that way switches route instead of repairing.
+ */
+export const FAILURE_KINDS = [
+  'tests_failed', 'did_not_run', 'timed_out', 'merge_conflict', 'empty_build', 'scope_violation',
+  'no_verdict', 'runner_error', 'tool_blocked_blank',
+] as const;
+export type StepFailureKind = (typeof FAILURE_KINDS)[number];
+/** The failure kinds that are a runner aborting, not a verdict on the work. */
+export const RUNNER_ABORT_KINDS = ['no_verdict', 'runner_error', 'tool_blocked_blank'] as const satisfies readonly StepFailureKind[];
+
 /** Slice kinds, 1:1 with the built-in slice-capable workflow slugs (four delivery workflows and `spike`). */
 export const SLICE_KINDS = ['feature', 'bugfix', 'docs', 'revert', 'spike'] as const;
 

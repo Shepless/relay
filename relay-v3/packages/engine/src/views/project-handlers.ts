@@ -4,6 +4,7 @@ import type { RpcHandlerMap, RpcInput, RpcOutput, SliceId, Workflow } from '@rel
 import { EfficiencyStore, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { efficiencyReport } from '../efficiency/report';
 import { loadPacks } from '../knowledge/packs';
 import { KnowledgeProposals } from '../knowledge/proposals';
 import { checkPacks } from '../knowledge/upkeep';
@@ -79,7 +80,7 @@ function eventDetail({ data, toState }: Pick<EventRow, 'data' | 'toState'>): str
 }
 
 type ProjectProcedures = Pick<RpcHandlerMap, 'roadmap.item' | 'roadmap.remove' | 'roadmap.tick' | 'pipeline.slice' | 'pipeline.runs'
-  | 'efficiency.stepRankings' | 'efficiency.runMeasures'>;
+  | 'efficiency.stepRankings' | 'efficiency.runMeasures' | 'efficiency.report'>;
 
 export function projectHandlers(conn: SqlConnection, now: () => number, blobs?: Blobs): ProjectProcedures {
   const roadmap = new RoadmapStore(conn, now);
@@ -108,6 +109,7 @@ export function projectHandlers(conn: SqlConnection, now: () => number, blobs?: 
     'pipeline.runs': (input) => Promise.resolve(listRuns(conn, input)),
     'efficiency.stepRankings': (filter) => Promise.resolve({ rows: efficiency.stepRankings(filter) }),
     'efficiency.runMeasures': ({ runId }) => Promise.resolve(efficiency.runMeasures(runId)),
+    'efficiency.report': (input) => Promise.resolve(efficiencyReport(conn, now, input)),
   };
 }
 

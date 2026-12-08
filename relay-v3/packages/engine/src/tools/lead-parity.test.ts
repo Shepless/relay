@@ -65,7 +65,7 @@ const KNOWN_PARITY_GAPS: Readonly<Record<string, readonly string[]>> = {
   roadmap_status: ['release.list'],
   roadmap_item: ['pipeline.runs'],
   project_setting_set: ['global.settings.get'],
-  efficiency_report: ['efficiency.runMeasures'],
+  efficiency_report: ['efficiency.runMeasures', 'efficiency.stepRankings'], // efficiency.report reads the rankings itself
   relay_health: ['health.get', 'health.act', 'health.logs'],
   product_backup: ['preview.backup'], // calls global.projects.backups instead
   backup_restore: ['preview.backup'], // calls global.projects.backups instead

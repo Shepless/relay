@@ -147,7 +147,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   git_status: look(ANY, ['git.view', 'git.graph', 'git.show', 'git.preview', 'git.job', 'git.changes', 'git.fileHistory', 'release.pullRequests']),
   git_tidy: destroy(LEAD, ['git.commit', 'git.remove']),
   relay_health: change(ANY, ['health.get', 'health.act', 'health.logs', 'global.server.status']),
-  efficiency_report: look(ANY, ['efficiency.runMeasures', 'efficiency.stepRankings']),
+  efficiency_report: look(ANY, ['efficiency.report', 'efficiency.runMeasures', 'efficiency.stepRankings']),
   // Knowledge topics
   knowledge_status: change(ANY, ['knowledge.list', 'knowledge.proposals', 'knowledge.upkeep']),
   topic_save: change(LEAD, ['knowledge.save']),

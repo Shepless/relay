@@ -331,7 +331,7 @@ describe('open v2 releases', () => {
     expect(plans.filter((detail) => detail.startsWith('SCAN') && !/USING (COVERING )?INDEX/.test(detail))).toEqual([]);
     expect(plans.filter((detail) => / releases\b/.test(detail)).every((detail) => detail.includes('releases_open') || detail.includes('PRIMARY KEY'))).toBe(true);
 
-    expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(1);
+    expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(2); // 014, then 015
 
     expect(rows(db, `SELECT id, state, version, json_extract(data_json, '$.notYet') AS notYet, json_extract(data_json, '$.notYetNote') AS note, released_at AS releasedAt FROM releases ORDER BY id`)).toEqual([
       { id: 'ended-run', state: 'pending', version: null, notYet: null, note: null, releasedAt: null },

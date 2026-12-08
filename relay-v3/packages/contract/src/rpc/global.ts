@@ -1,8 +1,30 @@
 import { array, boolean, discriminated, literal, nullable, number, object, oneOf, optional, string } from '../schema';
-import { agentBehavior, count, done, name, none, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
+import { agentBehavior, count, done, name, none, pressureLevel, procedure, runner, stepSlotConfig, timestamp, workflowDefinition, workflowSchema } from './common';
 import { launchConfigSchema, registryAgentSchema, subscriptionPresetSchema, subscriptionSchema } from './subscriptions';
 
 const notify = optional(boolean());
+
+/**
+ * The server's resource governor as it stands: how pressed the host is, the cores it partitions (headroom kept for the
+ * server and engines, disjoint `test` slots, the shared `agent` pool), each lease kind's held, waiting and cap, and the
+ * projects that held or waited on leases in the last hour, from a bounded in-memory window (never `project.db`).
+ */
+const governor = object({
+  pressure: pressureLevel,
+  usableCores: count,
+  reservedCores: count,
+  testSlots: count,
+  leases: array(object({ kind: oneOf(['agent', 'chat', 'test']), active: count, waiting: count, cap: count })),
+  projects: array(object({
+    projectId: name,
+    activeLeases: count,
+    waitingLeases: count,
+    /** Lease time held, waited and the wait timeouts over the last hour. */
+    heldMs1h: count,
+    waitMs1h: count,
+    waitTimeouts1h: count,
+  })),
+});
 
 /**
  * Relay's own settings, one typed object: what `get` answers and what `set` changes (a field left out is left as it is).
@@ -130,6 +152,7 @@ export const GLOBAL_PROCEDURES = {
       disk: optional(object({ freeBytes: count, totalBytes: count, usedBytes: count })),
       engines: optional(object({ active: count, total: count })),
       mediaTools: optional(object({ ffmpeg: boolean(), ffprobe: boolean(), transcriber: nullable(name) })),
+      governor: optional(governor),
     }),
   ),
   'global.server.act': procedure(object({ action: oneOf(['backup', 'dockerPrune', 'restart', 'update']) }), done),

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { expect, expectTypeOf, test } from 'vitest';
 import { clientWatching, engineToServer, HTTP_ROUTES, LEAD_PARITY_EXCEPTIONS, RPC_CATALOG, SchemaError, serverToClient, TOOL_REGISTRY, validateToolArgs, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, readPlan, viewPatch, viewSub } from '../index';
 import { HOLD_CODES } from '../slice-status';
+import { TOOL_SCHEMAS } from '../tool-schemas';
 import { holdCode } from './common';
 
 const CONTRACT = join(import.meta.dirname, '..');
@@ -59,7 +60,7 @@ test('every active rpc and http entry in the parity matrix maps to a declared pr
   expect(unmappedRpc).toEqual([]);
   expect(unmappedHttp).toEqual([]);
   expect(names.length).toBeGreaterThanOrEqual(65);
-  expect(names.length).toBeLessThanOrEqual(89);
+  expect(names.length).toBeLessThanOrEqual(90);
   expect(new Set(names.map((rpc) => rpc.split('.')[0]))).toEqual(new Set(NAMESPACES));
 });
 
@@ -87,6 +88,23 @@ const TURN_META = {
 const QUEUED = { turnId: 9, text: 'then the needs view', attachments: ['uploads/b.png'], at: 3, steer: false };
 
 /** For each namespace: one procedure, a valid input and output, and a malformed input with the path it fails at. */
+/** One check command's stats, measured, and one never measured: its measures unknown, not zero. */
+const CHECK_STAT = {
+  command: 'npm test', runs: 4, passed: 3, failed: 1, timedOut: 1, didNotRun: 0, totalDurationMs: 4000, avgDurationMs: 1000, maxDurationMs: 1300,
+  measuredRuns: 4, avgLeaseWaitMs: 20, maxLeaseWaitMs: 50, avgCpuBudget: 2, cpuMs: 12_400, cpuParallelism: 3.1, peakRssMb: 900, peakProcs: 12,
+  avgHostLoadBefore: 1.5, maxHostLoadPeak: 7.25,
+};
+const UNMEASURED_CHECK = {
+  ...CHECK_STAT, command: 'make lint', measuredRuns: 0, avgLeaseWaitMs: null, maxLeaseWaitMs: null, avgCpuBudget: null, cpuMs: null,
+  cpuParallelism: null, peakRssMb: null, peakProcs: null, avgHostLoadBefore: null, maxHostLoadPeak: null,
+};
+/** The server's governor on a 20-core host under load, with one project holding test leases. */
+const GOVERNOR = {
+  pressure: 'saturated', usableCores: 20, reservedCores: 2, testSlots: 4,
+  leases: [{ kind: 'test', active: 4, waiting: 2, cap: 4 }, { kind: 'agent', active: 3, waiting: 0, cap: 8 }, { kind: 'chat', active: 1, waiting: 0, cap: 6 }],
+  projects: [{ projectId: 'relay', activeLeases: 4, waitingLeases: 2, heldMs1h: 600_000, waitMs1h: 30_000, waitTimeouts1h: 1 }],
+};
+
 const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; bad: unknown; badPath: string }[] = [
   { name: 'global.projects.add', input: { op: 'init', path: '/w/new', name: 'New' }, output: { projectId: 'p1', said: null }, bad: { op: 'init', name: 'New' }, badPath: '$.path' },
   { name: 'roadmap.tick', input: { sliceId: SLICE, task: 2, done: true }, output: { ok: true }, bad: { sliceId: 'S-1', task: 2, done: true }, badPath: '$.sliceId' },
@@ -134,6 +152,23 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     }] },
     bad: { workflowKind: 'chore' },
     badPath: '$.workflowKind',
+  },
+  {
+    name: 'efficiency.report',
+    input: { since: 0, until: 10, includeSuggestions: false },
+    output: { since: 0, until: 10, rows: [], checkStats: [CHECK_STAT, UNMEASURED_CHECK], suggestions: [
+      { kind: 'check_oversubscribed', workflowSlug: null, stepName: null, route: null, instead: null, command: 'npm test', detail: 'Runs on 3.1 cores of a 2-core budget' },
+      { kind: 'cache_bleed', workflowSlug: 'feature', stepName: 'build', route: 'claude/opus@high', instead: null, detail: 'Only 10% of prompt tokens came from cache' },
+    ] },
+    bad: { includeSuggestions: 'yes' },
+    badPath: '$.includeSuggestions',
+  },
+  {
+    name: 'global.server.status',
+    input: {},
+    output: { version: '3.0.0', uptimeMs: 1, updateAvailable: null, diskFreeBytes: 1, governor: GOVERNOR },
+    bad: { verbose: true },
+    badPath: '$.verbose',
   },
   { name: 'health.logs', input: { source: 'project', projectId: 'relay' }, output: { lines: ['up'] }, bad: { source: 'ops', lines: 1.5 }, badPath: '$.lines' },
 ];
@@ -260,6 +295,40 @@ test('every slice read requires the unified hold, its structured detail and next
   expect(viewPatch.safeParse(patchWith(omit(scopeSlice, 'nextRetryAt')))).toMatchObject({ ok: false, issues: [{ path: '$.view.value.slices[0].nextRetryAt' }] });
   expect(viewPatch.safeParse(patchOf({ ...counts, heldOwner: 0 }))).toMatchObject({ ok: false, issues: [{ path: '$.view.value.milestones[0].stateCounts.heldOwner' }] });
   expect(viewPatch.safeParse(patchOf({ ...counts, held: -1 }))).toMatchObject({ ok: false, issues: [{ path: '$.view.value.milestones[0].stateCounts.held' }] });
+});
+
+test('M43: a slice step names its dispatch, the server status carries the governor when it has one, and efficiency_report reaches efficiency.report', () => {
+  const slice = RPC_CATALOG['pipeline.slice'].output;
+  const base = { sliceId: SLICE, state: 'active', hold: null, holdDetail: null, nextRetryAt: null, workflowSlug: 'feature', currentStep: 'review', checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false };
+  const step = { name: 'review', type: 'review', status: 'running', durationMs: null };
+  const withDispatch = { ...base, steps: [{ ...step, dispatchId: '22222222-3333-4444-8555-666666666666' }] };
+  expect(slice.parse(withDispatch)).toEqual(withDispatch);
+  expect(slice.parse({ ...base, steps: [step] })).toEqual({ ...base, steps: [step] }); // older engines leave it out
+  expect(slice.safeParse({ ...base, steps: [{ ...step, dispatchId: 'd1' }] })).toMatchObject({ ok: false, issues: [{ path: '$.steps[0].dispatchId' }] });
+
+  const status = RPC_CATALOG['global.server.status'].output;
+  const plain = { version: '3.0.0', uptimeMs: 1, updateAvailable: null, diskFreeBytes: 1 };
+  expect(status.parse(plain)).toEqual(plain); // a server with no governor degrades to no governor
+  expect(status.safeParse({ ...plain, governor: { ...GOVERNOR, pressure: 'calm' } })).toMatchObject({ ok: false, issues: [{ path: '$.governor.pressure' }] });
+  expect(status.safeParse({ ...plain, governor: { ...GOVERNOR, leases: [{ kind: 'build', active: 0, waiting: 0, cap: 1 }] } }))
+    .toMatchObject({ ok: false, issues: [{ path: '$.governor.leases[0].kind' }] });
+  expect(status.safeParse({ ...plain, governor: omit(GOVERNOR, 'projects') })).toMatchObject({ ok: false, issues: [{ path: '$.governor.projects' }] });
+
+  const report = RPC_CATALOG['efficiency.report'];
+  const answer = { since: 0, until: 1, rows: [], checkStats: [CHECK_STAT] };
+  expect(report.output.parse(answer)).toEqual(answer); // suggestions left out when not asked for
+  expect(report.output.safeParse(omit(answer, 'checkStats'))).toMatchObject({ ok: false, issues: [{ path: '$.checkStats' }] });
+  expect(report.output.safeParse({ ...answer, checkStats: [{ ...CHECK_STAT, cpuMs: -1 }] })).toMatchObject({ ok: false, issues: [{ path: '$.checkStats[0].cpuMs' }] });
+  expect(report.output.safeParse({ ...answer, suggestions: [{ kind: 'vibes', workflowSlug: null, stepName: null, route: null, instead: null, detail: '' }] }))
+    .toMatchObject({ ok: false, issues: [{ path: '$.suggestions[0].kind' }] });
+  expect(report.input.parse({ workflowSlug: 'feature', stepName: 'build', includeSuggestions: true })).toEqual({ workflowSlug: 'feature', stepName: 'build', includeSuggestions: true });
+
+  // The Lead tool reaches the report, and takes exactly the report's input fields.
+  expect(TOOL_REGISTRY.efficiency_report?.rpc).toContain('efficiency.report');
+  expect(validateToolArgs('efficiency_report', { since: 0, until: 1, includeSuggestions: false })).toBeNull();
+  const fields = ['workflowSlug', 'workflowKind', 'stepName', 'sliceKind', 'since', 'until', 'includeSuggestions'];
+  expect(Object.keys(TOOL_SCHEMAS.efficiency_report.inputSchema.properties ?? {}).sort()).toEqual([...fields].sort());
+  expect(report.input.parse(Object.fromEntries(fields.map((field) => [field, ({ workflowKind: 'delivery', sliceKind: 'feature', since: 0, until: 1, includeSuggestions: true } as Record<string, unknown>)[field] ?? 'x'])))).toBeTruthy();
 });
 
 test('settings and agents carry no model tier, effort or background knowledge upkeep', () => {

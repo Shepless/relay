@@ -1,10 +1,31 @@
-import type { RpcInput, RpcOutput } from '@relay-v3/contract';
+import { RUNNER_ABORT_KINDS, type RpcInput, type RpcOutput } from '@relay-v3/contract';
 import type { SQLInputValue } from 'node:sqlite';
 import type { SqlConnection } from '../migrations/runner';
 
 type RankingFilter = RpcInput<'efficiency.stepRankings'>;
 type StepRanking = RpcOutput<'efficiency.stepRankings'>['rows'][number];
 type RunMeasures = RpcOutput<'efficiency.runMeasures'>;
+type CheckStat = RpcOutput<'efficiency.report'>['checkStats'][number];
+
+/** A half-open time window `[since, until)`, epoch ms. */
+interface Window {
+  readonly since: number;
+  readonly until: number;
+}
+
+/** How often one runner and model ended a finished dispatch by aborting (no verdict, an error, blocked blank). */
+interface RunnerAbortStat {
+  readonly runner: string;
+  /** Null for a dispatch that ran on a runner but recorded no model. */
+  readonly model: string | null;
+  readonly dispatches: number;
+  readonly aborts: number;
+  readonly noVerdict: number;
+  readonly runnerError: number;
+  readonly toolBlockedBlank: number;
+  /** `aborts / dispatches`. */
+  readonly abortRate: number;
+}
 
 /** A dispatch still running whose last sign of life is older than the watchdog's cut-off. */
 interface StaleDispatch {
@@ -124,6 +145,60 @@ const RANKING_COLUMNS = `workflow_slug AS workflowSlug, workflow_kind AS workflo
 const GROUPING = 'workflow_slug, workflow_kind, step_name, runner_kind, model_id, effort, speed';
 
 /**
+ * Since project.db 015 a second partial index leads with `created_at` (`step_dispatches_step_time`, every finished
+ * step), so a read over the ranked dispatches names the index it walks: by workflow when one is pinned, else by time.
+ */
+const RANKED_BY_TIME = 'step_dispatches INDEXED BY step_dispatches_efficiency_time';
+const RANKED_BY_WORKFLOW = 'step_dispatches INDEXED BY step_dispatches_efficiency_workflow';
+
+/**
+ * Each check command's runs in a window, read through `check_runs_created` (a seek on `created_at`, then one sort to
+ * group). Averages of integer measures are rounded; a measure no run recorded is NULL. `cpuParallelism` is CPU time
+ * over the wall time of the runs that measured CPU, so unmeasured runs never dilute it. Longest in all first.
+ */
+const SELECT_CHECK_STATS = `SELECT command,
+    count(*) AS runs,
+    count(CASE WHEN outcome = 'passed' THEN 1 END) AS passed,
+    count(CASE WHEN outcome <> 'passed' THEN 1 END) AS failed,
+    count(CASE WHEN classification = 'timed_out' THEN 1 END) AS timedOut,
+    count(CASE WHEN classification = 'did_not_run' THEN 1 END) AS didNotRun,
+    sum(max(duration_ms, 0)) AS totalDurationMs,
+    CAST(round(avg(max(duration_ms, 0))) AS INTEGER) AS avgDurationMs,
+    max(max(duration_ms, 0)) AS maxDurationMs,
+    count(cpu_ms) AS measuredRuns,
+    CAST(round(avg(lease_wait_ms)) AS INTEGER) AS avgLeaseWaitMs,
+    max(lease_wait_ms) AS maxLeaseWaitMs,
+    avg(cpu_budget) AS avgCpuBudget,
+    sum(cpu_ms) AS cpuMs,
+    CAST(sum(cpu_ms) AS REAL) / nullif(sum(CASE WHEN cpu_ms IS NOT NULL THEN max(duration_ms, 0) END), 0) AS cpuParallelism,
+    max(peak_rss_mb) AS peakRssMb,
+    max(peak_procs) AS peakProcs,
+    avg(host_load_before) AS avgHostLoadBefore,
+    max(host_load_peak) AS maxHostLoadPeak
+  FROM check_runs INDEXED BY check_runs_created
+  WHERE created_at >= ? AND created_at < ?
+  GROUP BY command
+  ORDER BY totalDurationMs DESC, command`;
+
+const ABORTED = `failure_kind IN (${RUNNER_ABORT_KINDS.map((kind) => `'${kind}'`).join(', ')})`;
+
+/**
+ * Each runner and model's finished dispatches in a window and how many of them aborted, read through
+ * `step_dispatches_efficiency_time` (every row it holds ran on a runner). Highest abort rate first.
+ */
+const SELECT_RUNNER_ABORTS = `SELECT runner_kind AS runner, model_id AS model,
+    count(*) AS dispatches,
+    count(CASE WHEN ${ABORTED} THEN 1 END) AS aborts,
+    count(CASE WHEN failure_kind = 'no_verdict' THEN 1 END) AS noVerdict,
+    count(CASE WHEN failure_kind = 'runner_error' THEN 1 END) AS runnerError,
+    count(CASE WHEN failure_kind = 'tool_blocked_blank' THEN 1 END) AS toolBlockedBlank,
+    CAST(count(CASE WHEN ${ABORTED} THEN 1 END) AS REAL) / count(*) AS abortRate
+  FROM ${RANKED_BY_TIME}
+  WHERE ended_at IS NOT NULL AND runner_kind IS NOT NULL AND created_at >= ? AND created_at < ?
+  GROUP BY runner_kind, model_id
+  ORDER BY abortRate DESC, dispatches DESC, runner_kind, model_id`;
+
+/**
  * The watchdog's sweep: running dispatches that last beat before the cut-off, and those that never beat and were
  * created before it. Each half searches the heartbeat index, which holds running dispatches only.
  */
@@ -194,12 +269,23 @@ export class EfficiencyStore {
     const until = filter.until ?? this.now() + 1;
     const since = filter.since ?? until - DEFAULT_WINDOW_MS;
     const pinned = FILTERS.filter(([key]) => filter[key] !== undefined);
-    const sql = `SELECT ${RANKING_COLUMNS} FROM step_dispatches
+    const source = filter.workflowSlug === undefined ? RANKED_BY_TIME : RANKED_BY_WORKFLOW;
+    const sql = `SELECT ${RANKING_COLUMNS} FROM ${source}
       WHERE ${RANKED}${pinned.map(([, column]) => ` AND ${column} = ?`).join('')}
       GROUP BY ${GROUPING}
       ORDER BY workflow_slug, step_name, firstPassRate DESC NULLS LAST, avgCostUsd, runner_kind, model_id, effort, speed`;
     const values: SQLInputValue[] = [since, until, ...pinned.map(([key]) => filter[key] ?? null)];
     return this.conn.prepare(sql).all(...values) as unknown as StepRanking[];
+  }
+
+  /** Each check command's runs created in `[since, until)`: outcomes, durations and resource measures, longest in all first. */
+  checkStats(window: Window): CheckStat[] {
+    return this.conn.prepare(SELECT_CHECK_STATS).all(window.since, window.until) as unknown as CheckStat[];
+  }
+
+  /** Each runner and model's finished dispatches created in `[since, until)` and how many aborted, highest rate first. */
+  runnerAbortStats(window: Window): RunnerAbortStat[] {
+    return this.conn.prepare(SELECT_RUNNER_ABORTS).all(window.since, window.until) as unknown as RunnerAbortStat[];
   }
 
   /** What one run's dispatches spent in all; zeros for a run with none. */

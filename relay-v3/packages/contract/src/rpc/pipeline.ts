@@ -1,6 +1,7 @@
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
 import {
   count,
+  dispatchId,
   done,
   holdDetail,
   lifecycleState,
@@ -111,8 +112,8 @@ export const PIPELINE_PROCEDURES = {
       /** The workflow this slice runs. */
       workflowSlug: name,
       currentStep: nullable(name),
-      /** Each step of the latest run as its latest attempt stands; `durationMs` once that attempt ended. */
-      steps: array(object({ name, type: name, status: name, durationMs: optional(nullable(count)) })),
+      /** Each step of the latest run as its latest attempt stands; `durationMs` once that attempt ended; `dispatchId`: that attempt. */
+      steps: array(object({ name, type: name, status: name, durationMs: optional(nullable(count)), dispatchId: optional(dispatchId) })),
       checks: array(check),
       evidence: array(evidence),
       revisions: array(revision),

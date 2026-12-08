@@ -34,11 +34,14 @@ const FILTERS = [
   ['sliceKind', 'slice_kind'],
 ] as const satisfies readonly (readonly [keyof StepFilter, string])[];
 
-/** The same finished-and-ranked predicate as storage's rankings, so the planner uses `step_dispatches_efficiency_time`. */
+/**
+ * The same finished-and-ranked predicate as storage's rankings, through `step_dispatches_efficiency_time`, named since
+ * project.db 015's `step_dispatches_step_time` leads with `created_at` too.
+ */
 const stepTimesSql = (pinned: readonly (readonly [string, string])[]): string => `SELECT workflow_slug AS workflowSlug,
     step_name AS stepName, count(*) AS dispatches,
     total(active_ms) AS activeMs, total(wait_ms) AS waitMs, total(held_ms) AS heldMs, total(cost_usd) AS costUsd
-  FROM step_dispatches
+  FROM step_dispatches INDEXED BY step_dispatches_efficiency_time
   WHERE ended_at IS NOT NULL AND runner_kind IS NOT NULL
     AND workflow_slug IS NOT NULL AND workflow_kind IS NOT NULL AND model_id IS NOT NULL
     AND created_at >= ? AND created_at < ?${pinned.map(([, column]) => ` AND ${column} = ?`).join('')}

@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { HOLD_CODES, isId, LIFECYCLE_STATES } from '@relay-v3/contract';
+import { FAILURE_KINDS, HOLD_CODES, isId, LIFECYCLE_STATES } from '@relay-v3/contract';
 import { afterEach, expect, test } from 'vitest';
 import { plainConnection } from '../global/fixture';
 import { migrate, openProjectDatabase, PROJECT_MIGRATIONS } from '../index';
@@ -43,6 +43,7 @@ test('project.db migrates once, idempotently, into 26 strict tables and one FTS5
     { version: 12, name: 'check_rulings' },
     { version: 13, name: 'hot_query_indexes' },
     { version: 14, name: 'reconcile_releases' },
+    { version: 15, name: 'governor_and_efficiency' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -117,7 +118,7 @@ test('002 carries a 001 project over: the tier goes, workflow, verdict, heartbea
   seedProject(db);
   db.exec("UPDATE step_dispatches SET tier = 'deep' WHERE id = 'd1'");
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(13); // 002, then 003 to 014
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(14); // 002, then 003 to 015
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const columns = (table: string): string[] => (db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[]).map((c) => c.name);
@@ -158,7 +159,7 @@ test('004 carries a 003 project over: cursors, turn provenance and lineage arriv
     (5, 'w', 1, 'i5', 5, 'tool', '{"text":"queue tool"}', 0, 1, 1),
     (6, 'w', 1, 'i6', 6, 'user_message', 'not json', 0, 1, 1)`);
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(11);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(12);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const indexed = (): number[] => (db.prepare("SELECT rowid FROM items_fts WHERE items_fts MATCH 'queue' ORDER BY rowid").all() as { rowid: number }[]).map((r) => r.rowid);
@@ -182,7 +183,10 @@ test('004 carries a 003 project over: cursors, turn provenance and lineage arriv
   db.close();
 });
 
-/** The rankings' predicate, as `EfficiencyStore` writes it, so the planner may use the efficiency indexes. */
+/**
+ * The rankings' predicate, as `EfficiencyStore` writes it, so the efficiency indexes hold every row it reads. Since 015
+ * the step-time index leads with `created_at` too, so each read names the index it walks.
+ */
 const RANKED_WINDOW = `ended_at IS NOT NULL AND runner_kind IS NOT NULL AND workflow_slug IS NOT NULL AND workflow_kind IS NOT NULL
   AND model_id IS NOT NULL AND created_at >= ? AND created_at < ?`;
 
@@ -222,8 +226,11 @@ const HOT_LOOKUPS: readonly (readonly [sql: string, index: string])[] = [
   // EfficiencyStore: the watchdog sweep's halves, and the rankings by time window and by workflow and step.
   ['SELECT id FROM step_dispatches WHERE ended_at IS NULL AND last_heartbeat_at < ?', 'step_dispatches_heartbeat'],
   ['SELECT id FROM step_dispatches WHERE ended_at IS NULL AND last_heartbeat_at IS NULL AND created_at < ?', 'step_dispatches_heartbeat'],
-  [`SELECT count(*) FROM step_dispatches WHERE ${RANKED_WINDOW} GROUP BY workflow_slug, step_name`, 'step_dispatches_efficiency_time'],
-  [`SELECT count(*) FROM step_dispatches WHERE ${RANKED_WINDOW} AND workflow_slug = ? AND step_name = ? GROUP BY model_id`, 'step_dispatches_efficiency_workflow'],
+  [`SELECT count(*) FROM step_dispatches INDEXED BY step_dispatches_efficiency_time WHERE ${RANKED_WINDOW} GROUP BY workflow_slug, step_name`, 'step_dispatches_efficiency_time'],
+  [`SELECT count(*) FROM step_dispatches INDEXED BY step_dispatches_efficiency_workflow WHERE ${RANKED_WINDOW} AND workflow_slug = ? AND step_name = ? GROUP BY model_id`, 'step_dispatches_efficiency_workflow'],
+  // 015: every finished step by time window (model, command and merge steps alike), and check runs by time window.
+  ['SELECT count(*) FROM step_dispatches WHERE ended_at IS NOT NULL AND created_at >= ? AND created_at < ? GROUP BY workflow_slug, step_name', 'step_dispatches_step_time'],
+  ['SELECT count(*) FROM check_runs WHERE created_at >= ? AND created_at < ? GROUP BY command', 'check_runs_created'],
 ];
 
 test('006 carries a 005 project over: a legacy decision id takes a UUID, keeping its number, and an uncoded milestone takes the next M<n>', () => {
@@ -234,7 +241,7 @@ test('006 carries a 005 project over: a legacy decision id takes a UUID, keeping
   const canonical = '00000000-0000-4000-8000-0000000000d2';
   db.exec(`INSERT INTO decisions (id, milestone_id, n, sentence, reason, created_at) VALUES ('${canonical}', 'm27', 2, 'Already new', 'v3', 1)`);
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(9);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(10);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const decisions = db.prepare('SELECT id, milestone_id AS milestoneId, n FROM decisions ORDER BY milestone_id, n').all() as { id: string; milestoneId: string; n: number }[];
   expect(decisions.map(({ milestoneId, n }) => ({ milestoneId, n }))).toEqual([{ milestoneId: 'm1', n: 1 }, { milestoneId: 'm27', n: 1 }, { milestoneId: 'm27', n: 2 }]);
@@ -267,7 +274,7 @@ test('007 carries a 006 project over: every legacy hold becomes one checked hold
   db.exec(legacy.map(([id, state, hold], i) => `INSERT INTO slices (id, milestone_id, title, position, state, hold_kind, hold_reason, created_at, updated_at)
     VALUES ('${id}', 'm1', '${id}', ${i + 10}, '${state}', ${hold}, 1, ${i + 100});`).join('\n'));
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(8);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(9);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const rows = db.prepare(`SELECT id, state, hold_code AS code, hold_message AS message, hold_since AS since, hold_detail_json ->> '$.code' AS detail
@@ -311,7 +318,7 @@ test('008 carries a 007 project over: provenance columns arrive unknown, counts 
   const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 7));
   seedProject(db);
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(7); // 008 to 014
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(8); // 008 to 015
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   expect(db.prepare('SELECT exit_code, classification, counts_known FROM check_runs WHERE id = 1').get())
@@ -329,6 +336,39 @@ test('008 carries a 007 project over: provenance columns arrive unknown, counts 
   // 009: existing mail stays inline, and a body's blob is named by a whole hash
   expect(db.prepare('SELECT body, body_hash AS hash FROM agent_mail').get()).toEqual({ body: 'Done', hash: null });
   expect(() => db.exec("UPDATE agent_mail SET body_hash = 'abc'")).toThrow(/CHECK/);
+  db.close();
+});
+
+test('015 carries a 014 project over: governor and efficiency columns arrive unknown, failure kinds are exactly the contract\'s', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 14));
+  seedProject(db);
+
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(1);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(db.prepare(`SELECT lease_wait_ms, cpu_budget, cpu_ms, peak_rss_mb, peak_procs, host_load_before, host_load_peak
+    FROM check_runs WHERE id = 1`).get()).toEqual({
+    lease_wait_ms: null, cpu_budget: null, cpu_ms: null, peak_rss_mb: null, peak_procs: null, host_load_before: null, host_load_peak: null,
+  });
+  expect(db.prepare("SELECT failure_kind FROM step_dispatches WHERE id = 'd1'").get()).toEqual({ failure_kind: null });
+  expect(db.prepare("SELECT conflict_resolutions FROM pipeline_runtime WHERE slice_id = 's1'").get()).toEqual({ conflict_resolutions: 0 });
+  const indexes = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'index' AND name IN ('check_runs_created', 'step_dispatches_step_time') ORDER BY name").all();
+  expect(indexes).toEqual([{ name: 'check_runs_created' }, { name: 'step_dispatches_step_time' }]);
+
+  // Every contract failure kind is accepted, and nothing else; the measures are never negative.
+  for (const kind of FAILURE_KINDS) db.exec(`UPDATE step_dispatches SET failure_kind = '${kind}' WHERE id = 'd1'`);
+  expect(() => db.exec("UPDATE step_dispatches SET failure_kind = 'flaky' WHERE id = 'd1'")).toThrow(/CHECK/);
+  db.exec('UPDATE check_runs SET lease_wait_ms = 0, cpu_budget = 2, cpu_ms = 10, peak_rss_mb = 64, peak_procs = 3, host_load_before = 0.5, host_load_peak = 1.5 WHERE id = 1');
+  for (const bad of ['lease_wait_ms = -1', 'cpu_budget = 0', 'cpu_ms = -1', 'peak_rss_mb = -1', 'peak_procs = -1', 'host_load_before = -0.1', 'host_load_peak = -1']) {
+    expect(() => db.exec(`UPDATE check_runs SET ${bad} WHERE id = 1`), bad).toThrow(/CHECK/);
+  }
+  expect(() => db.exec('UPDATE check_runs SET cpu_ms = 1.5 WHERE id = 1')).toThrow(/cannot store REAL value in INTEGER column/);
+  expect(() => db.exec("UPDATE pipeline_runtime SET conflict_resolutions = -1 WHERE slice_id = 's1'")).toThrow(/CHECK/);
+
+  // The CHECK lists the contract's kinds, in its order, so the two can never drift apart.
+  const sql = (db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'step_dispatches'").get() as { sql: string }).sql;
+  const listed = /failure_kind TEXT CHECK \(failure_kind IS NULL OR failure_kind IN \(([^)]*)\)\)/.exec(sql)?.[1] ?? '';
+  expect(listed.split(',').map((kind) => kind.trim().slice(1, -1))).toEqual([...FAILURE_KINDS]);
   db.close();
 });
 

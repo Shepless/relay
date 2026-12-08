@@ -240,7 +240,7 @@ export const TOOL_SCHEMAS = {
     stash: str(), copy: str(), message: str(),
   }),
   relay_health: tool('What Relay noticed going wrong with itself.', {}, { dismiss: bool() }),
-  efficiency_report: tool('What the steps cost, ranked by model, and suggestions for spending less; the last 30 days by default.', {}, {
+  efficiency_report: tool('What the steps cost, ranked by model, how each check command ran, and suggestions for spending less; the last 30 days by default.', {}, {
     workflowSlug: str(), workflowKind: choice(WORKFLOW_KINDS), stepName: str(), sliceKind: choice(SLICE_KINDS),
     since: int('Epoch milliseconds.'), until: int('Epoch milliseconds.'), includeSuggestions: bool('Add suggestions for spending less (default true).'),
   }),

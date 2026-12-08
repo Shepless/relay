@@ -28,13 +28,16 @@ export const sliceId = branded('slice id', (value: string): value is SliceId => 
 export const milestoneId = branded('milestone id', (value: string): value is MilestoneId => isId('milestone', value));
 export const runId = branded('run id', (value: string): value is RunId => isId('run', value));
 export const sessionId = branded('session id', (value: string): value is SessionId => isId('session', value));
-const dispatchId = branded('dispatch id', (value: string): value is DispatchId => isId('dispatch', value));
+export const dispatchId = branded('dispatch id', (value: string): value is DispatchId => isId('dispatch', value));
 
 /** A name, path or other text that may not be empty. */
 export const name = string(1);
 /** Epoch milliseconds. */
 export const timestamp = number({ integer: true, min: 0 });
 export const count = number({ integer: true, min: 0 });
+/** How hard the host is pressed, from idle headroom to a hard floor. */
+const PRESSURE_LEVELS = ['normal', 'elevated', 'saturated', 'critical'] as const;
+export const pressureLevel = oneOf(PRESSURE_LEVELS);
 /** How many rows a read may answer with at most. */
 export const limit = number({ integer: true, min: 1 });
 

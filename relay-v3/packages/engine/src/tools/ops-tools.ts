@@ -7,8 +7,6 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { adviseEfficiency } from '../efficiency/advisor';
-import { stepTimes } from '../efficiency/rollups';
 import { currentBranch, gitTest, runGit } from '../git/git';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import { loadPacks, type KnowledgePack } from '../knowledge/packs';
@@ -39,7 +37,6 @@ const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
 const V2_ONLY = ['reviewEvery', 'minEffort', 'reviewers'];
 /** The `topic_save` fields that change a topic's head, beside the file it may write. */
 const HEAD_FIELDS = ['title', 'description', 'covers', 'everyone', ...V2_ONLY];
-const DAY_MS = 86_400_000;
 const STASH = /^stash@\{\d+\}$/;
 /** At most this many `git status` lines are answered. */
 const STATUS_LINES = 200;
@@ -144,7 +141,7 @@ function markdownFile(file: string): void {
 export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
   const { conn, knowledge } = places;
   const now = places.now ?? Date.now;
-  const rankings = projectHandlers(conn, now)['efficiency.stepRankings'];
+  const report = projectHandlers(conn, now)['efficiency.report'];
   const dir = (topic: string): string => join(knowledge.dir, plain(topic, 'topic'));
   /** Topic `name`, read whole; throws when there is none or its head is wrong. */
   const topic = (name: string): KnowledgePack => {
@@ -267,15 +264,6 @@ export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
     },
   };
 
-  /** The step rankings `filter` asks for (the last 30 days by default), with what to spend less on when `withSuggestions`. */
-  const efficiency = async (filter: RpcInput<'efficiency.stepRankings'>, withSuggestions: boolean) => {
-    const until = filter.until ?? now() + 1;
-    const since = filter.since ?? Math.max(0, until - 30 * DAY_MS);
-    const { rows } = await rankings({ ...filter, since, until });
-    if (!withSuggestions) return { since, until, rows };
-    return { since, until, rows, suggestions: adviseEfficiency(rows, stepTimes(conn, { ...filter, since, until })) };
-  };
-
   const relayHealth: ToolHandler = async (args) => {
     const at = now();
     if (args.dismiss === true) {
@@ -314,10 +302,8 @@ export function opsTools(places: OpsToolPlaces): Record<string, ToolHandler> {
       if (!act) throw new Error(`do must be one of ${Object.keys(tidy).join(', ')}`);
       return act(args);
     },
-    efficiency_report: (args) => {
-      const { includeSuggestions, ...filter } = args;
-      return efficiency(RPC_CATALOG['efficiency.stepRankings'].input.parse(filter) as RpcInput<'efficiency.stepRankings'>, includeSuggestions !== false);
-    },
+    /** The same report as the `efficiency.report` procedure; suggestions unless `includeSuggestions` is false. */
+    efficiency_report: (args) => report(RPC_CATALOG['efficiency.report'].input.parse(args) as RpcInput<'efficiency.report'>),
     relay_health: relayHealth,
   };
 }

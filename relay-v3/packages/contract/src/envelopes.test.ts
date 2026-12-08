@@ -100,6 +100,9 @@ test('view and stream envelopes round-trip, refuse malformed payloads and type e
   expect([wrongValue, wrongChunk]).toHaveLength(2);
 });
 
+/** A test lease's budget under load: two pinned cores, a memory cap, lowered CPU and I/O priority. */
+const BUDGET = { cpuCores: 2, cpuSet: '2-3', memoryMb: 2048, nice: 10, ioniceClass: 'idle', hostLoad1m: 3.5, hostCpuPercent: 72.5, pressure: 'elevated' } as const;
+
 test('server-engine IPC and server-to-tab envelopes round-trip each message kind (sub.error included), the workflow and agent snapshots and lease renewal, and type relayed RPC by procedure', () => {
   const call: ServerToEngine = { type: 'rpc.call', callId: 7, call: { name: 'roadmap.tick', input: { sliceId: SLICE, task: 1, done: true } } };
   roundTrips(serverToEngine, [
@@ -115,6 +118,9 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
     { type: 'lease.grant', requestId: 'r1', leaseId: 'l1' },
     { type: 'lease.deny', requestId: 'r2', reason: 'memory' },
     { type: 'lease.deny', requestId: 'r3', reason: 'expired' },
+    { type: 'lease.deny', requestId: 'r4', reason: 'wait_timeout' },
+    { type: 'lease.grant', requestId: 'r5', leaseId: 'l2', resourceBudget: BUDGET },
+    { type: 'lease.grant', requestId: 'r6', leaseId: 'l3', resourceBudget: { cpuCores: 1, nice: 0, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' } },
     { type: 'preview.answer', callId: 3, answer: { tool: 'exec', output: { exitCode: 1, output: 'no such table' } } },
     { type: 'preview.error', callId: 4, error: { code: 'failed', message: 'preview is stopped' } },
     call,
@@ -130,6 +136,13 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
     [{ type: 'snapshot.config', config: { settings: { spillWatermarkPercent: 101 } } }, '$.config.settings.spillWatermarkPercent'],
     [{ type: 'snapshot.agents', agents: [{ name: 'Coder', role: 'coder', instructions: '', readOnly: false, tools: [], knowledgePacks: [], tier: 'deep' }] }, '$.agents[0].tier'],
     [{ type: 'lease.deny', requestId: 'r2' }, '$.reason'],
+    [{ type: 'lease.deny', requestId: 'r2', reason: 'timeout' }, '$.reason'],
+    [{ type: 'lease.grant', requestId: 'r5', leaseId: 'l2', resourceBudget: { ...BUDGET, cpuCores: 0 } }, '$.resourceBudget.cpuCores'],
+    [{ type: 'lease.grant', requestId: 'r5', leaseId: 'l2', resourceBudget: { ...BUDGET, nice: -5 } }, '$.resourceBudget.nice'],
+    [{ type: 'lease.grant', requestId: 'r5', leaseId: 'l2', resourceBudget: { ...BUDGET, ioniceClass: 'realtime' } }, '$.resourceBudget.ioniceClass'],
+    [{ type: 'lease.grant', requestId: 'r5', leaseId: 'l2', resourceBudget: { ...BUDGET, pressure: 'calm' } }, '$.resourceBudget.pressure'],
+    [{ type: 'lease.grant', requestId: 'r5', leaseId: 'l2', resourceBudget: { ...BUDGET, hostCpuPercent: 101 } }, '$.resourceBudget.hostCpuPercent'],
+    [{ type: 'lease.grant', requestId: 'r5', leaseId: 'l2', resourceBudget: { cpuCores: 2, nice: 0, hostLoad1m: 1, hostCpuPercent: 5 } }, '$.resourceBudget.pressure'],
     [{ type: 'preview.answer', callId: 3, answer: { tool: 'logs', output: { exitCode: 0 } } }, '$.answer.output.lines'],
   ]);
 

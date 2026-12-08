@@ -1,5 +1,5 @@
 import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
-import { agentBehavior, count, modelAvailability, name, runId, sessionId, workflowSchema } from './rpc/common';
+import { agentBehavior, count, modelAvailability, name, pressureLevel, runId, sessionId, workflowSchema } from './rpc/common';
 import { array, discriminated, literal, nullable, number, object, oneOf, optional, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
 import { streamDelta, streamSub, streamUnsub } from './streams';
 import { projectSummary, viewPatch, viewSub, viewUnsub } from './views';
@@ -41,6 +41,22 @@ const rpcRefused = object({ type: literal('rpc.error'), callId, error: rpcError 
 
 /** Which cross-project cap a lease counts against. */
 const leaseKind = oneOf(['agent', 'chat', 'test']);
+
+/**
+ * What a granted lease may use, as the server's governor sized it: whole cores (and which, for `taskset -c`), an
+ * optional memory cap, the `nice` (0–19, unprivileged) and `ionice` class to run at, and the host's load when granted.
+ */
+const resourceBudget = object({
+  cpuCores: number({ integer: true, min: 1 }),
+  /** A CPU list as `taskset -c` takes it (`0-3,6`). */
+  cpuSet: optional(string(1)),
+  memoryMb: optional(number({ integer: true, min: 1 })),
+  nice: number({ integer: true, min: 0, max: 19 }),
+  ioniceClass: optional(oneOf(['best-effort', 'idle'])),
+  hostLoad1m: number({ min: 0 }),
+  hostCpuPercent: number({ min: 0, max: 100 }),
+  pressure: pressureLevel,
+});
 
 /**
  * An agent's `preview_*` tool call, which the engine forwards to the server's preview manager. Each tool takes its
@@ -167,9 +183,13 @@ export const serverToEngine = discriminated(
   /** The project's effective workflows (its overrides over the host's), with the host's model catalog for preflight. */
   object({ type: literal('snapshot.workflows'), workflows: array(workflowSchema), catalog: array(modelAvailability) }),
   object({ type: literal('snapshot.agents'), agents: array(object({ name, ...agentBehavior })) }),
-  object({ type: literal('lease.grant'), requestId: name, leaseId: name }),
-  /** `expired`: a renewal came after the lease had lapsed, so the slot it held is gone. */
-  object({ type: literal('lease.deny'), requestId: name, reason: oneOf(['cap', 'memory', 'disk', 'expired']) }),
+  /** `resourceBudget`: what the job may use, when the server's governor sized it. */
+  object({ type: literal('lease.grant'), requestId: name, leaseId: name, resourceBudget: optional(resourceBudget) }),
+  /**
+   * `expired`: a renewal came after the lease had lapsed, so the slot it held is gone. `wait_timeout`: the request
+   * waited in the queue longer than the governor allows.
+   */
+  object({ type: literal('lease.deny'), requestId: name, reason: oneOf(['cap', 'memory', 'disk', 'expired', 'wait_timeout']) }),
   object({ type: literal('preview.answer'), callId, answer: previewAnswer }),
   object({ type: literal('preview.error'), callId, error: rpcError }),
   object({ type: literal('host.answer'), callId, answer: hostAnswer }),
