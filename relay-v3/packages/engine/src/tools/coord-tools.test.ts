@@ -20,8 +20,8 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-/** What the worker does after its edit is refused: ends silent, writes a reply, or reports done. */
-type Then = 'blank' | 'reply' | 'report';
+/** What the worker does after its edit is refused: ends silent, writes whitespace only, writes a reply, or reports done. */
+type Then = 'blank' | 'whitespace' | 'reply' | 'report';
 
 /** Lead's coordination tools over a runner that tries an edit (refused: a review worker only looks), then does `then`. */
 function setup(then: Then) {
@@ -47,6 +47,7 @@ function setup(then: Then) {
         await live.peer.request('session/request_permission', {
           sessionId: 'thread-1', toolCall: { toolCallId: 'e1', kind: 'edit', title: 'Edit a.ts' }, options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }],
         });
+        if (then === 'whitespace') live.peer.notify('session/update', { sessionId: 'thread-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' \n\t ' } } });
         if (then === 'reply') live.peer.notify('session/update', { sessionId: 'thread-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Looked: it is fine.' } } });
         if (then === 'report') await server.call(token, 'report_done', { outcome: 'succeeded', summary: 'Reviewed, no change needed' });
         await new Promise((resolve) => setImmediate(resolve));
@@ -84,11 +85,13 @@ async function runWorker(then: Then) {
 }
 
 test('a worker whose turn ends blank after Relay blocked a tool call fails, and Lead is mailed why', async () => {
-  const { dispatch, task, blocked, messages } = await runWorker('blank');
-  expect(blocked).toBe(1);
-  expect(dispatch).toEqual({ outcome: 'failed', error: REASON });
-  expect(task).toBe('failed');
-  expect(messages).toMatchObject([{ kind: 'report', body: expect.stringContaining(`failed: ${REASON}`) }]);
+  for (const then of ['blank', 'whitespace'] as const) {
+    const { dispatch, task, blocked, messages } = await runWorker(then);
+    expect(blocked).toBe(1);
+    expect(dispatch).toEqual({ outcome: 'failed', error: REASON });
+    expect(task).toBe('failed');
+    expect(messages).toMatchObject([{ kind: 'report', body: expect.stringContaining(`failed: ${REASON}`) }]);
+  }
 });
 
 test('a worker that replies after a blocked tool call, or reports done, still completes', async () => {

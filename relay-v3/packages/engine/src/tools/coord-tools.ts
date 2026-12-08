@@ -158,6 +158,11 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
   /** Aborts the work `key` names and waits for it to end; false when none runs. */
   const stop = async (key: string): Promise<boolean> => { const work = running.get(key); work?.abort.abort(); await work?.done; return work !== undefined; };
 
+  /** Whether dispatch `dispatchId` has not yet settled (via `report_done`) and its last turn ended blank after Relay blocked a tool call. */
+  const blockedBlank = (dispatchId: string): boolean =>
+    (conn.prepare(DISPATCH_ENDED).get(dispatchId) as { endedAt: number | null } | undefined)?.endedAt === null
+    && dispatchEndedBlockedBlank(conn, dispatchId);
+
   /** One turn of agent `agent` on the caller's route, in `cwd`: what its runner ended with, or why it never started. */
   const runAgent = async (spec: AgentTurn, signal: AbortSignal): Promise<{ ok: boolean; reason: string | null }> => {
     const runner = runnerLaunch(spec.route.runner, places.snapshots().quota?.subscriptions ?? null);
@@ -173,9 +178,10 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     if (worker) worker.acp = acp;
     try {
       const end = await acp.prompt(spec.prompt, 'task');
-      // Ended blank after Relay refused a tool call: the worker stopped short, it did not finish (one that reported has settled already).
-      if (end.state === 'done' && !signal.aborted && dispatchEndedBlockedBlank(conn, spec.dispatchId)) return { ok: false, reason: BLOCKED_BLANK };
-      return { ok: end.state === 'done' && !signal.aborted, reason: end.state === 'done' ? null : end.stopReason };
+      if (end.state !== 'done') return { ok: false, reason: end.stopReason };
+      // Ended blank after Relay refused a tool call without calling report_done: the worker stopped short, it did not finish.
+      if (!signal.aborted && blockedBlank(spec.dispatchId)) return { ok: false, reason: BLOCKED_BLANK };
+      return { ok: !signal.aborted, reason: null };
     } finally {
       signal.removeEventListener('abort', kill);
       if (worker) worker.acp = null;
