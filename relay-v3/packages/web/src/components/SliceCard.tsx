@@ -10,20 +10,22 @@ type SliceCardData = Extract<ChatCard, { type: 'slice' }>;
 
 interface SliceCardProps {
   readonly card: SliceCardData;
-  /** Reads the slice's plan when the owner opens it, not before. */
+  /** Reads the slice's plan when the owner opens it, not before; used only without `onOpen`. */
   readonly loadPlan: (sliceId: SliceId) => Promise<string>;
+  /** Opens the slice in the screen's live slice slide-over; without it, Open shows the plan alone. */
+  readonly onOpen?: ((sliceId: SliceId) => void) | null | undefined;
 }
 
 /** Opens a slice's plan in the one contextual slide-over, read when it opens. */
-export function useOpenSlice(loadPlan: (sliceId: SliceId) => Promise<string>) {
+function useOpenSlice(loadPlan: (sliceId: SliceId) => Promise<string>) {
   const slideOver = useSlideOver();
   return (sliceId: SliceId, title: string) => slideOver.open({ title, description: sliceId, body: <SlicePlan sliceId={sliceId} loadPlan={loadPlan} /> });
 }
 
-/** A compact slice card in the feed; Open shows its plan in the one contextual slide-over. */
-export function SliceCard({ card, loadPlan }: SliceCardProps) {
-  const openSlice = useOpenSlice(loadPlan);
-  const open = () => openSlice(card.sliceId, card.title);
+/** A compact slice card in the feed; Open shows the slice in the screen's slide-over. */
+export function SliceCard({ card, loadPlan, onOpen = null }: SliceCardProps) {
+  const openPlan = useOpenSlice(loadPlan);
+  const open = () => (onOpen === null ? openPlan(card.sliceId, card.title) : onOpen(card.sliceId));
   return (
     <InlineCard icon={<SquareKanban />} {...cardHead('highlight', 'Slice')}>
       <div className="flex flex-wrap items-start justify-between gap-3">

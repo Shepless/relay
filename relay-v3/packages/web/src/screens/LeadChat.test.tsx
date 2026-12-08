@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { DEFAULT_VERSION, EMPTY_CAPABILITIES, type SessionId } from '@relay-v3/contract';
+import { DEFAULT_VERSION, EMPTY_CAPABILITIES, type MilestoneId, type SessionId, type SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi, type MockInstance } from 'vitest';
 import { App } from '../App';
 import { ThemePreference } from '../components/theme-preference';
+import { useHashParams, useRoute, workHref } from '../layouts/nav';
 import { SlideOverProvider } from '../layouts/slide-over';
 import type { FrameScheduler } from '../transport/raf-batcher';
 import { TransportProvider } from '../transport/react';
@@ -27,7 +28,7 @@ type Sent = {
   readonly subId?: string;
   readonly callId?: number;
   readonly call?: { readonly name: string; readonly input: unknown };
-  readonly view?: { readonly name: string };
+  readonly view?: { readonly name: string; readonly sliceId?: string };
   readonly stream?: { readonly after?: number };
 };
 
@@ -476,7 +477,7 @@ test('on a wide screen the Lead rail is docked open beside the chat, lists what 
   act(() => screen.root.unmount());
 });
 
-test('at phone width the Lead rail reads nothing until opened, then slides over, and an active slice opens its plan', async () => {
+test('at phone width the Lead rail reads nothing until opened, then slides over, and an active slice opens in the slice slide-over', async () => {
   screenWidth(false);
   const screen = renderLeadChat();
   await openChat(screen);
@@ -487,8 +488,75 @@ test('at phone width the Lead rail reads nothing until opened, then slides over,
   expect(rail()?.getAttribute('role')).toBe('dialog');
   expect(railSections()).toEqual(['Needs you', 'Active slices', 'Side chats', 'Earlier chats']);
   act(() => textButton('Composer').click());
+  expect(screen.subOf('slice')).toBeDefined();
   expect(screen.callOf('roadmap.item')?.call?.input).toEqual({ target: 'slice', sliceId: SLICE });
   act(() => screen.root.unmount());
+});
+
+test('a Work link names its page whatever it carries after `?`, and its parameters follow the hash', () => {
+  const Probe = () => {
+    const params = useHashParams();
+    return <p>{[useRoute(), params.get('tab'), params.get('milestone'), params.get('hl'), params.get('hlm')].join('|')}</p>;
+  };
+  const go = (hash: string) => act(() => void ((window.location.hash = hash), window.dispatchEvent(new HashChangeEvent('hashchange'))));
+  go(workHref({ sliceIds: [SLICE as SliceId, OTHER_SLICE as SliceId], milestoneIds: [MILESTONE as MilestoneId] }));
+  const probe = createRoot(document.body.appendChild(document.createElement('div')));
+  act(() => probe.render(<Probe />));
+  expect(document.body.textContent).toBe(`work|roadmap|${MILESTONE}|${SLICE},${OTHER_SLICE}|${MILESTONE}`);
+  go('#/work');
+  expect(document.body.textContent).toBe('work||||');
+  go('');
+  act(() => probe.unmount());
+});
+
+const THIRD_SLICE = '2b5c3a1e-7d2f-4e8a-9c6b-1a2b3c4d5e6f';
+const fenced = (card: object) => `\`\`\`card\n${JSON.stringify(card)}\n\`\`\``;
+
+/** A turn that added two slices, and whose answer names one of them, another slice and a decision as cards; then the card's live view. */
+async function roadmapTurn(screen: ReturnType<typeof renderLeadChat>) {
+  await openChat(screen, true);
+  const changes = { kind: 'roadmap_changes', id: 2, ordinal: 2, turnId: 1, at: 0, streaming: false, milestones: [], slices: [SLICE, OTHER_SLICE].map((sliceId, n) => ({ sliceId, milestoneId: MILESTONE, op: 'created', title: `Slice ${n}` })) };
+  const text = [
+    fenced({ type: 'slice', sliceId: SLICE, title: 'Static twin', summary: '' }),
+    fenced({ type: 'slice', sliceId: THIRD_SLICE, title: 'Older slice', summary: '' }),
+    fenced({ type: 'decision', id: 'theme', question: 'Which theme first?', options: ['Dark'] }),
+  ].join('\n\n');
+  screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 2, stream: { name: 'chat', chunk: { items: [item(1, 'user_message', 'Plan it'), changes, item(3, 'assistant_message', text)], turns: [], more: false } } });
+  screen.flush();
+  const timing = { createdAt: 0, startedAt: null, endedAt: null, mergeMs: null, currentStepStartedAt: null };
+  const live = (sliceId: string, position: number) => ({
+    sliceId, milestoneId: MILESTONE, position, title: `Slice ${position}`, state: 'planned', holdKind: null, holdCode: null,
+    workflowSlug: 'feature', currentStep: null, outcome: '', steps: [], checks: { met: 0, total: 0 }, timing,
+  });
+  const counts = { total: 2, planned: 2, queued: 0, active: 0, awaitingGate: 0, completed: 0, released: 0, heldOwner: 0 };
+  const milestones = [{ milestoneId: MILESTONE, code: 'M6', title: 'M6', position: 1, status: 'active', stateCounts: counts }];
+  screen.say({ type: 'view.patch', subId: screen.subOf('roadmapScope'), rev: 1, view: { name: 'roadmapScope', value: { milestones, slices: [live(SLICE, 0), live(OTHER_SLICE, 1)] } } });
+}
+
+test("a turn's roadmap changes show as one live card, and a slice card that card already shows is not drawn again; others stay", async () => {
+  const screen = renderLeadChat();
+  await roadmapTurn(screen);
+  expect(screen.sent.filter((message) => message.view?.name === 'roadmapScope')).toHaveLength(1);
+  expect(Array.from(document.querySelectorAll('[data-slice]')).map((row) => row.getAttribute('data-slice'))).toEqual([SLICE, OTHER_SLICE]);
+  expect(feedText()).not.toContain('Static twin');
+  expect(feedText()).toContain('Older slice');
+  expect(feedText()).toContain('Which theme first?');
+  act(() => screen.root.unmount());
+});
+
+test('a live card row and a slice card open the slice slide-over in Lead Chat, and Open in Roadmap goes to exactly the card\'s items', async () => {
+  const screen = renderLeadChat();
+  await roadmapTurn(screen);
+  act(() => textButton('Open in Roadmap').click());
+  expect(window.location.hash).toBe(`#/work?tab=roadmap&milestone=${MILESTONE}&hl=${SLICE}%2C${OTHER_SLICE}&hlm=${MILESTONE}`);
+  act(() => (document.querySelector(`[data-slice="${OTHER_SLICE}"] button`) as HTMLButtonElement).click());
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  expect(screen.callOf('roadmap.item')?.call?.input).toEqual({ target: 'slice', sliceId: OTHER_SLICE });
+  act(() => textButton('Open slice').click());
+  expect(screen.callOf('roadmap.item')?.call?.input).toEqual({ target: 'slice', sliceId: THIRD_SLICE });
+  expect(screen.sent.some((message) => message.view?.name === 'slice' && message.view.sliceId === THIRD_SLICE)).toBe(true); // the live slide-over, not the plan-only fallback
+  act(() => screen.root.unmount());
+  window.location.hash = '';
 });
 
 test("live: a reply's footer shows its streamed turnMeta, unchanged by a later model pick, and a switch pending when the chat was left resumes to switched", async () => {

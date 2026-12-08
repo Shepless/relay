@@ -1,6 +1,7 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
 import { ArrowDown, Loader2, Pencil, RotateCcw, Sparkles, Zap } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { WorkTarget } from '../layouts/nav';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
@@ -15,8 +16,10 @@ import { CopyButton } from './CodeBlock';
 import { useFileMeta } from './FileCard';
 import { FileViewerModal } from './FileViewerModal';
 import { HandoffCard, ReleaseCard, ReplanCard } from './InlineCard';
+import { LiveRoadmapCard } from './LiveRoadmapCard';
 import { ModelSwitchDivider } from './ModelSwitchDivider';
 import { ReplyFooter } from './ReplyFooter';
+import { netChanges, scopeIds } from './roadmap-card-model';
 import { SliceCard } from './SliceCard';
 import { TurnArtifactsCard, type ArtifactActions } from './TurnArtifactsCard';
 
@@ -41,6 +44,15 @@ export interface TurnActions {
   readonly edit: (turnId: number, prompt: { readonly text: string; readonly attachments: readonly string[] }) => void;
 }
 
+/** What a turn's live roadmap card opens, given by the screen that holds the slice slide-over and knows the project. */
+export interface RoadmapOpens {
+  readonly projectId: string;
+  /** Opens a slice in the screen's live slice slide-over: from the live card, its rows and a static slice card alike. */
+  readonly openSlice: (sliceId: SliceId) => void;
+  /** Goes to the Roadmap on exactly the items a card names. */
+  readonly openRoadmap: (target: WorkTarget) => void;
+}
+
 /** A search's jump to one message: a new object for each jump, so the same message can be gone to again. */
 export interface FeedJump {
   readonly itemId: number;
@@ -61,6 +73,8 @@ interface ChatFeedProps {
   readonly artifactActions?: ArtifactActions | null;
   /** The message a search last went to: scrolled to the middle of the feed and ringed. */
   readonly jump?: FeedJump | null;
+  /** Each turn's roadmap changes as one live card, and slices opened live; without it, neither is drawn. */
+  readonly roadmap?: RoadmapOpens | null;
 }
 
 /**
@@ -84,6 +98,7 @@ interface FeedContext {
   /** Opens a kept report or design in the viewer; null without `artifactActions`. */
   readonly openRecord: ((path: string) => void) | null;
   readonly resolveProposal: ArtifactActions['resolveProposal'] | null;
+  readonly roadmap: RoadmapOpens | null;
 }
 
 /** A file opened in the viewer: a project file a reply referenced, at its line, or a sent attachment. */
@@ -97,7 +112,7 @@ interface OpenedFile {
  * The chat as one row per exchange, virtualized: a 10,000-item thread draws only the exchanges in view, and follows the
  * end. Scrolled up, a "Scroll to latest" button floats above the composer, marked once anything new arrives.
  */
-export function ChatFeed({ items, turns, running, openNeeds, actions, turnActions = null, artifactActions = null, jump = null }: ChatFeedProps) {
+export function ChatFeed({ items, turns, running, openNeeds, actions, turnActions = null, artifactActions = null, jump = null, roadmap = null }: ChatFeedProps) {
   const [resolved, setResolved] = useState<Resolved>({});
   const onResolve = useCallback((key: string, choice: string) => setResolved((all) => ({ ...all, [key]: choice })), []);
   const grouped = useRef<readonly Exchange[]>([]);
@@ -112,8 +127,8 @@ export function ChatFeed({ items, turns, running, openNeeds, actions, turnAction
   const openRecord = useMemo(() => (recordUrl === undefined ? null : (path: string) => setOpened({ path, url: recordUrl(path), line: null })), [recordUrl]);
   const resolveProposal = artifactActions?.resolveProposal ?? null;
   const context = useMemo<FeedContext>(
-    () => ({ newestAnswer, openNeeds, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, resolveProposal }),
-    [newestAnswer, openNeeds, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, resolveProposal],
+    () => ({ newestAnswer, openNeeds, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, resolveProposal, roadmap }),
+    [newestAnswer, openNeeds, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, resolveProposal, roadmap],
   );
   const last = exchanges.at(-1);
   const offers = useMemo(() => (turnActions === null ? null : offersFor(last, turns, running, turnActions)), [last, turns, running, turnActions]);
@@ -307,8 +322,9 @@ const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers,
   const waiting = live && (replies.length === 0 || turns.get(replies.at(-1)?.turn ?? -1)?.replacedKind != null);
   const shown = waiting ? [...replies, { turn: null, answerTurn: null, entries: [] }] : replies;
   const lastEntry = entries.at(-1);
+  const inLiveCards = useMemo(() => (context.roadmap === null ? NO_LIVE_SLICES : liveSlicesByTurn(exchange.entries)), [context.roadmap, exchange.entries]);
   const entryView = (entry: ExchangeEntry) => (
-    <Entry key={`${entry.type}:${entry.key}`} entry={entry} live={live && entry === lastEntry} highlight={highlight} context={context} />
+    <Entry key={`${entry.type}:${entry.key}`} entry={entry} live={live && entry === lastEntry} highlight={highlight} inLiveCards={inLiveCards} context={context} />
   );
   const { prompt } = exchange;
   // the message is edited when its turn was, or the retry of it that ran last
@@ -346,6 +362,18 @@ const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers,
     </article>
   );
 });
+
+type LiveSlices = ReadonlyMap<number | null, ReadonlySet<SliceId>>;
+const NO_LIVE_SLICES: LiveSlices = new Map();
+
+/** The slices each turn's live roadmap card names, by turn: a static slice card of the same turn would say it twice. */
+function liveSlicesByTurn(entries: readonly ExchangeEntry[]): LiveSlices {
+  const byTurn = new Map<number | null, ReadonlySet<SliceId>>();
+  for (const entry of entries) {
+    if (entry.type === 'roadmap') byTurn.set(entry.items[0]?.turnId ?? null, new Set(scopeIds(netChanges(entry.items)).sliceIds));
+  }
+  return byTurn;
+}
 
 interface ReplyViewProps {
   /** How its turn was replaced: a retried reply says so; an edited one is muted under its "Edited" message. */
@@ -440,9 +468,26 @@ function CardFrame({ children }: { readonly children: ReactNode }) {
   return <div className={cn('max-w-full min-w-0', WRAP)}>{children}</div>;
 }
 
+interface EntryProps {
+  readonly entry: ExchangeEntry;
+  readonly live: boolean;
+  readonly highlight: number | null;
+  /** The slices the exchange's live roadmap cards name, by turn. */
+  readonly inLiveCards: LiveSlices;
+  readonly context: FeedContext;
+}
+
 /** One entry of an exchange; `live` only for the last entry of a live exchange, as the turn has moved past the others. */
-function Entry({ entry, live, highlight, context }: { readonly entry: ExchangeEntry; readonly live: boolean; readonly highlight: number | null; readonly context: FeedContext }) {
+function Entry({ entry, live, highlight, inLiveCards, context }: EntryProps) {
   switch (entry.type) {
+    case 'roadmap': {
+      const { roadmap } = context;
+      return roadmap === null ? null : (
+        <CardFrame>
+          <LiveRoadmapCard projectId={roadmap.projectId} items={entry.items} onOpenSlice={roadmap.openSlice} onOpenRoadmap={roadmap.openRoadmap} />
+        </CardFrame>
+      );
+    }
     case 'work':
       return <WorkGroup items={entry.items} live={live} />;
     case 'switch':
@@ -470,21 +515,25 @@ function Entry({ entry, live, highlight, context }: { readonly entry: ExchangeEn
           <Questions items={entry.items} context={context} resolveKey={`q:${entry.key}`} />
         </CardFrame>
       );
-    case 'answer':
+    case 'answer': {
+      const shownLive = inLiveCards.get(entry.item.turnId);
       return (
         <div className={cn('min-w-0 rounded-md break-words', entry.item.id === highlight && HIGHLIGHT)}>
           <ChatMarkdown
             text={entry.item.text}
             streaming={live}
             files={context.files}
-            renderCard={(card, index) => (
-              <CardFrame>
-                <InlineChatCard card={card} newest={entry.item.id === context.newestAnswer} resolveKey={`${entry.item.id}:${index}`} context={context} />
-              </CardFrame>
-            )}
+            renderCard={(card, index) =>
+              card.type === 'slice' && shownLive?.has(card.sliceId) === true ? null : (
+                <CardFrame>
+                  <InlineChatCard card={card} newest={entry.item.id === context.newestAnswer} resolveKey={`${entry.item.id}:${index}`} context={context} />
+                </CardFrame>
+              )
+            }
           />
         </div>
       );
+    }
   }
 }
 
@@ -523,7 +572,7 @@ function InlineChatCard({ card, newest, resolveKey, context }: { readonly card: 
   const onResolved = (choice: string) => context.onResolve(resolveKey, choice);
   switch (card.type) {
     case 'slice':
-      return <SliceCard card={card} loadPlan={actions.loadSlicePlan} />;
+      return <SliceCard card={card} loadPlan={actions.loadSlicePlan} onOpen={context.roadmap?.openSlice} />;
     case 'decision':
       return (
         <ApprovalCard

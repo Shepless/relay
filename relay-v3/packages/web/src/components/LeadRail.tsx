@@ -5,7 +5,6 @@ import { useLastReady, useView } from '../transport/react';
 import { Badge } from '../ui/badge';
 import { cn } from '../ui/cn';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../ui/sheet';
-import { useOpenSlice } from './SliceCard';
 
 type ChatSummary = RpcOutput<'chat.list'>['chats'][number];
 type Need = RpcOutput<'chat.inbox'>['needs'][number];
@@ -40,7 +39,8 @@ interface LeadRailProps {
   readonly sideChats: readonly ChatSummary[];
   readonly opened: SessionId | null;
   readonly onOpenChat: (sessionId: SessionId) => void;
-  readonly loadSlicePlan: (sliceId: SliceId) => Promise<string>;
+  /** Opens a slice in the screen's live slice slide-over. */
+  readonly onOpenSlice: (sliceId: SliceId) => void;
 }
 
 /** The Lead rail: Needs you, Active slices, Side chats and Earlier chats, docked on a wide screen or slid over a narrow one. */
@@ -68,8 +68,7 @@ export function LeadRail(props: LeadRailProps) {
   );
 }
 
-function RailBody({ projectId, needs, leadChats, sideChats, opened, onOpenChat, loadSlicePlan, onNavigate }: LeadRailProps & { readonly onNavigate: () => void }) {
-  const openSlice = useOpenSlice(loadSlicePlan);
+function RailBody({ projectId, needs, leadChats, sideChats, opened, onOpenChat, onOpenSlice, onNavigate }: LeadRailProps & { readonly onNavigate: () => void }) {
   const leadIds = useMemo(() => new Set(leadChats.map((chat) => chat.sessionId)), [leadChats]);
   const go = (action: () => void) => () => {
     action();
@@ -79,7 +78,7 @@ function RailBody({ projectId, needs, leadChats, sideChats, opened, onOpenChat, 
   const openNeed = (need: Need): (() => void) | undefined => {
     const { sessionId, sliceId } = need;
     if (sessionId !== null && leadIds.has(sessionId)) return go(() => onOpenChat(sessionId));
-    if (sliceId !== null) return go(() => openSlice(sliceId, need.title));
+    if (sliceId !== null) return go(() => onOpenSlice(sliceId));
     return undefined;
   };
   return (
@@ -89,7 +88,7 @@ function RailBody({ projectId, needs, leadChats, sideChats, opened, onOpenChat, 
           <Row key={need.id} icon={<CircleAlert className="text-warning" />} label={need.title} onClick={openNeed(need)} />
         ))}
       </Section>
-      <ActiveSlices projectId={projectId} onOpen={(sliceId, title) => go(() => openSlice(sliceId, title))()} />
+      <ActiveSlices projectId={projectId} onOpen={(sliceId) => go(() => onOpenSlice(sliceId))()} />
       <Section title="Side chats" count={sideChats.length} empty="No other agents are talking">
         {sideChats.map((chat) => (
           <Row key={chat.sessionId} icon={<Bot />} label={chat.title || 'Untitled chat'} hint={chat.role} live={chat.state === 'running'} />
@@ -115,7 +114,7 @@ function RailBody({ projectId, needs, leadChats, sideChats, opened, onOpenChat, 
 const ACTIVE = new Set(['active', 'awaiting_gate']);
 
 /** The slices being built now, read from the roadmap only while the rail shows. */
-function ActiveSlices({ projectId, onOpen }: { readonly projectId: string; readonly onOpen: (sliceId: SliceId, title: string) => void }) {
+function ActiveSlices({ projectId, onOpen }: { readonly projectId: string; readonly onOpen: (sliceId: SliceId) => void }) {
   const plan = useLastReady(useView({ name: 'plan', projectId }));
   const slices = useMemo(() => (plan === null ? [] : plan.milestones.flatMap((milestone) => milestone.slices.filter((slice) => ACTIVE.has(slice.state)))), [plan]);
   return (
@@ -127,7 +126,7 @@ function ActiveSlices({ projectId, onOpen }: { readonly projectId: string; reado
           label={slice.title}
           hint={slice.state === 'awaiting_gate' ? 'checking' : undefined}
           live={slice.state === 'active'}
-          onClick={() => onOpen(slice.sliceId, slice.title)}
+          onClick={() => onOpen(slice.sliceId)}
         />
       ))}
     </Section>

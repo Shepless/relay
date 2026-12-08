@@ -1,15 +1,17 @@
-import type { SessionId } from '@relay-v3/contract';
+import type { SessionId, SliceId } from '@relay-v3/contract';
 import { PanelRight, Plus, Search, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { TurnMeta } from '../components/chat-exchanges';
-import { ChatFeed, type ChatActions, type FeedJump, type TurnActions } from '../components/ChatFeed';
+import { ChatFeed, type ChatActions, type FeedJump, type RoadmapOpens, type TurnActions } from '../components/ChatFeed';
 import { ChatSearchBar } from '../components/ChatSearchBar';
 import { Composer, QueuedBar, useDraftSaver, useSentHistory, type EditingMessage } from '../components/Composer';
 import { ContextMeter, latestContext } from '../components/ContextMeter';
 import { DEFAULT_ROUTE, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders } from '../components/lead-chat-state';
 import { LeadRail, useLeadRail } from '../components/LeadRail';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
+import { SliceSlideOver } from '../components/SliceSlideOver';
 import type { ArtifactActions } from '../components/TurnArtifactsCard';
+import { workHref } from '../layouts/nav';
 import { useTransport } from '../transport/react';
 import { useStore } from '../transport/store';
 import { uploadFile } from '../transport/uploads';
@@ -94,6 +96,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const artifactActions = useArtifactActions(socket, projectId);
   const turnActions = useTurnActions(socket, projectId, opened, editing, fail, clearError);
   const queue = useQueueActions(socket, projectId, opened, fail, clearError);
+  const slice = useSliceOpener(projectId);
   return (
     <div className="flex h-full min-h-0">
       <div className="flex min-w-0 flex-1 flex-col">
@@ -103,7 +106,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         {!ready || stream.items.length === 0 ? (
           <EmptyState loading={!thread.known || (opened !== null && !ready)} />
         ) : (
-          <ChatFeed key={opened} items={stream.items} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} jump={search.jump} />
+          <ChatFeed key={opened} items={stream.items} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} jump={search.jump} roadmap={slice.roadmap} />
         )}
         <ChatAlert message={error ?? stream.ended} onReconnect={stream.ended === null ? null : stream.retry} />
         <Composer
@@ -131,8 +134,9 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         sideChats={thread.sideChats}
         opened={opened}
         onOpenChat={thread.select}
-        loadSlicePlan={actions.loadSlicePlan}
+        onOpenSlice={slice.roadmap.openSlice}
       />
+      <SliceSlideOver projectId={projectId} sliceId={slice.shown} onClose={slice.close} onOpenSlice={slice.roadmap.openSlice} />
     </div>
   );
 }
@@ -323,6 +327,20 @@ function useChatActions(socket: RelaySocket, projectId: string, sessionId: Sessi
       },
     };
   }, [socket, projectId, sessionId, upload, setRoute]);
+}
+
+/**
+ * The one slice shown in the live slice slide-over, opened from the feed's cards and the rail alike; and the Roadmap,
+ * opened on exactly the items a card names.
+ */
+function useSliceOpener(projectId: string) {
+  const [shown, setShown] = useState<SliceId | null>(null);
+  const close = useCallback(() => setShown(null), []);
+  const roadmap = useMemo<RoadmapOpens>(
+    () => ({ projectId, openSlice: setShown, openRoadmap: (target) => void (window.location.hash = workHref(target)) }),
+    [projectId],
+  );
+  return { shown, close, roadmap };
 }
 
 /** A turn card's reports and designs, opened from the project's records folder, and its proposals answered. */

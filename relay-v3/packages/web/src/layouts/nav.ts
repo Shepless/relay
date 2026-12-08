@@ -1,5 +1,6 @@
+import type { MilestoneId, SliceId } from '@relay-v3/contract';
 import { Activity, BookOpen, Bot, Gauge, KeyRound, MessagesSquare, MonitorPlay, Settings, SlidersHorizontal, SquareKanban, Workflow, type LucideIcon } from 'lucide-react';
-import { useSyncExternalStore } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 
 interface NavItem {
   readonly id: string;
@@ -33,8 +34,33 @@ const ROUTES = new Map<string, RouteId>([...PROJECT_NAV, ...SYSTEM_NAV].map((ite
 
 export const hrefOf = (route: RouteId): string => (route === 'home' ? '#/' : `#/${route}`);
 
-/** The route a location hash names (`#/work`); anything unknown is home. */
-const routeOf = (hash: string): RouteId => ROUTES.get(hash.replace(/^#\/?/, '')) ?? 'home';
+/** A location hash split at its `?`: the page it names and the parameters it carries. */
+const partsOf = (hash: string): { readonly path: string; readonly query: string } => {
+  const shown = hash.replace(/^#\/?/, '');
+  const at = shown.indexOf('?');
+  return at === -1 ? { path: shown, query: '' } : { path: shown.slice(0, at), query: shown.slice(at + 1) };
+};
+
+/** The route a location hash names (`#/work`, `#/work?tab=roadmap`); anything unknown is home. */
+const routeOf = (hash: string): RouteId => ROUTES.get(partsOf(hash).path) ?? 'home';
+
+/** The roadmap items a link opens the Work screen on. */
+export interface WorkTarget {
+  readonly sliceIds: readonly SliceId[];
+  readonly milestoneIds: readonly MilestoneId[];
+}
+
+/**
+ * The Work screen's Roadmap opened on exactly `target`: its first milestone selected, its slices (`hl`) and milestones
+ * (`hlm`) highlighted.
+ */
+export function workHref({ sliceIds, milestoneIds }: WorkTarget): string {
+  const params = new URLSearchParams({ tab: 'roadmap' });
+  if (milestoneIds[0] !== undefined) params.set('milestone', milestoneIds[0]);
+  if (sliceIds.length > 0) params.set('hl', sliceIds.join(','));
+  if (milestoneIds.length > 0) params.set('hlm', milestoneIds.join(','));
+  return `${hrefOf('work')}?${params.toString()}`;
+}
 
 const onHashChange = (listener: () => void): (() => void) => {
   window.addEventListener('hashchange', listener);
@@ -44,4 +70,10 @@ const onHashChange = (listener: () => void): (() => void) => {
 /** The page the location hash names, following back and forward. */
 export function useRoute(): RouteId {
   return useSyncExternalStore(onHashChange, () => routeOf(window.location.hash), () => 'home');
+}
+
+/** The parameters the location hash carries after its `?`, following back and forward. */
+export function useHashParams(): URLSearchParams {
+  const query = useSyncExternalStore(onHashChange, () => partsOf(window.location.hash).query, () => '');
+  return useMemo(() => new URLSearchParams(query), [query]);
 }

@@ -51,8 +51,11 @@ export function ChatMarkdown({ text, streaming, renderCard, files }: ChatMarkdow
               return <ThinkingRow key={index} text={block.text} />;
             case 'tool':
               return <ToolDetailRow key={index} name={block.name} summary={block.summary} detail={block.detail} streaming={growing} />;
-            case 'card':
-              return <div key={index}>{renderCard(block.card, index)}</div>;
+            case 'card': {
+              // a card the screen draws elsewhere returns null: no empty wrapper to add a gap
+              const card = renderCard(block.card, index);
+              return card === null ? null : <div key={index}>{card}</div>;
+            }
           }
         })}
         {streaming && <span aria-label="Writing" className="-mt-2 inline-block h-4 w-1.5 animate-pulse rounded-sm bg-primary/70" />}
