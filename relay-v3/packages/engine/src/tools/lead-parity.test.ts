@@ -51,13 +51,11 @@ const DIRECT_BY_DESIGN: Readonly<Record<string, readonly string[]>> = {
   chat_history: ['chat.transcript', 'chat.search'], // ChatReads and searchChat over project.db
   knowledge_status: ['knowledge.list', 'knowledge.proposals', 'knowledge.upkeep'], // the knowledge folder and proposals table
   topic_save: ['knowledge.save'], // writes the topic's pack.md
-  topic_write: ['knowledge.save'], // writes one topic file
   topic_remove: ['knowledge.remove'], // removes the topic folder
   git_status: ['git.view', 'git.graph', 'git.show', 'git.preview', 'git.job', 'git.changes', 'git.fileHistory', 'release.pullRequests'], // git itself
   git_tidy: ['git.commit', 'git.remove'], // git and the project's copies
   tests_run: ['pipeline.baseline', 'pipeline.tests'], // runs the check and records it
   worker_read: ['pipeline.runs'], // the worker's own session transcript
-  gate_resolve: ['pipeline.resolve'], // the coordinator's run plan in project.db
   project_setup: ['roadmap.setup'], // the set-up items over the settings procedures
 };
 
@@ -65,13 +63,24 @@ const DIRECT_BY_DESIGN: Readonly<Record<string, readonly string[]>> = {
 const KNOWN_PARITY_GAPS: Readonly<Record<string, readonly string[]>> = {
   roadmap_status: ['release.list'],
   roadmap_item: ['pipeline.runs'],
-  chat_manage: ['chat.item', 'chat.changes', 'chat.queue', 'chat.compact', 'chat.retry', 'chat.edit'],
   project_setting_set: ['global.settings.get'],
   efficiency_report: ['efficiency.runMeasures'],
   relay_health: ['health.get', 'health.act', 'health.logs'],
   product_backup: ['preview.backup'], // calls global.projects.backups instead
   backup_restore: ['preview.backup'], // calls global.projects.backups instead
 };
+
+/**
+ * Mappings M6/16e and M6/16f retire: whole tools merged into another (`topic_write` into `topic_save`) or dropped
+ * (`gate_resolve`), and the `chat_manage` acts beyond list, read, steer and stop. None is run here, so removing them
+ * from the registry needs no change below; once removed, each entry here maps nothing and is deleted.
+ */
+const RETIRING: Readonly<Record<string, readonly string[]>> = {
+  topic_write: ['knowledge.save'],
+  gate_resolve: ['pipeline.resolve'],
+  chat_manage: ['chat.item', 'chat.changes', 'chat.open', 'chat.update', 'chat.queue', 'chat.compact', 'chat.retry', 'chat.edit'],
+};
+const retiring = (tool: string, rpc: string): boolean => RETIRING[tool]?.includes(rpc) === true;
 
 const M1 = '00000000-0000-4000-8000-0000000000a1';
 const M2 = '00000000-0000-4000-8000-0000000000a2';
@@ -171,13 +180,11 @@ function leadParity() {
 }
 
 type Parity = ReturnType<typeof leadParity>;
-/** What a gate and a worker of Lead's are known by, made before the tools run. */
-interface Made { readonly gateId: string }
 interface Plan {
   /** The calls that reach each mapped RPC, run in turn. */
-  readonly calls: (made: Made) => readonly Readonly<Record<string, unknown>>[];
+  readonly calls: () => readonly Readonly<Record<string, unknown>>[];
   /** For a tool working directly: what it really answered or changed, given each call's answer. */
-  readonly proves?: (answers: readonly unknown[], parity: Parity, made: Made) => void | Promise<void>;
+  readonly proves?: (answers: readonly unknown[], parity: Parity) => void | Promise<void>;
 }
 
 const one = (args: Readonly<Record<string, unknown>> = {}) => () => [args];
@@ -185,10 +192,9 @@ const count = (parity: Parity, sql: string, ...params: string[]): number => (par
 
 /** Every mapped Lead tool, run in this order (topics are made before they are read and removed last). */
 const PLAN: Readonly<Record<string, Plan>> = {
-  topic_save: { calls: one({ title: 'Parity' }), proves: (_, p) => expect(existsSync(join(p.knowledgeDir, 'parity', 'pack.md'))).toBe(true) },
-  topic_write: {
-    calls: one({ topic: 'parity', file: 'rules.md', text: '# Rules' }),
-    proves: (_, p) => expect(readFileSync(join(p.knowledgeDir, 'parity', 'rules.md'), 'utf8')).toBe('# Rules'),
+  topic_save: {
+    calls: () => [{ title: 'Parity' }, { topic: 'parity', file: 'rules.md', text: '# Rules' }],
+    proves: (_, p) => expect([existsSync(join(p.knowledgeDir, 'parity', 'pack.md')), readFileSync(join(p.knowledgeDir, 'parity', 'rules.md'), 'utf8')]).toEqual([true, '# Rules']),
   },
   knowledge_get: { calls: one({ pack: 'parity' }) },
   knowledge_status: {
@@ -253,25 +259,13 @@ const PLAN: Readonly<Record<string, Plan>> = {
   relay_health: { calls: one() },
   efficiency_report: { calls: one() },
   worker_read: { calls: one({ dispatchId: DISPATCH }), proves: ([worker]) => expect(worker).toMatchObject({ dispatchId: DISPATCH, state: 'running' }) },
-  gate_resolve: {
-    calls: ({ gateId }) => [{ gateId, resolution: 'Yes' }],
-    // the resolution is kept in the run's plan: a second answer to the same gate is refused
-    proves: async (_, p, { gateId }) => expect(p.call('gate_resolve', { gateId, resolution: 'No' })).rejects.toThrow('already resolved'),
-  },
-  chat_manage: {
-    calls: () => [
-      { do: 'list' }, { do: 'read', chats: [LEAD] }, { do: 'stop', chats: [LEAD] }, { do: 'tell', chats: [LEAD], text: 'Hi' },
-      { do: 'resume', chats: [LEAD] }, { do: 'title', chats: [LEAD], text: 'Plan' },
-    ],
-  },
+  chat_manage: { calls: () => [{ do: 'list' }, { do: 'read', chats: [LEAD] }, { do: 'steer', chats: [LEAD], text: 'Hi' }, { do: 'stop', chats: [LEAD] }] },
   needs_dismiss: { calls: one({ chat: LEAD }), proves: ([dismissed]) => expect(dismissed).toEqual({ dismissed: 1 }) },
 };
 
-/** A run of Lead's with a gate raised on its task, and a worker of Lead's still running in it. */
-async function made(parity: Parity): Promise<Made> {
+/** A run of Lead's with a worker of Lead's still running in it, and a stash in the repository. */
+async function made(parity: Parity): Promise<void> {
   const { runId } = (await parity.call('run_create', { objective: 'Parity' })) as { runId: string };
-  const { taskId } = (await parity.call('task_create', { runId, title: 'Look', spec: 'Look around.' })) as { taskId: string };
-  const { gateId } = (await parity.call('gate_create', { taskId, question: 'Go?', options: ['Yes', 'No'] })) as { gateId: string };
   parity.conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, role, attempt, runner_kind, model_id, effort, state, created_at, updated_at, last_heartbeat_at)
       VALUES ('${DISPATCH}', '${runId}', 'task', 'agent', 'coder', 1, 'claude', 'opus', NULL, 'running', 1, 1, 1);
     INSERT INTO sessions (id, agent_name, runner_kind, model_id, dispatch_id, parent_session_id, state, created_at, updated_at)
@@ -279,18 +273,17 @@ async function made(parity: Parity): Promise<Made> {
   // a stash for git_status to list and git_tidy to drop
   writeFileSync(join(parity.repo, 'shared.txt'), 'changed\n');
   execFileSync('git', ['stash', '--quiet'], { cwd: parity.repo });
-  return { gateId };
 }
 
 const pairs = (map: Readonly<Record<string, readonly string[]>>): string[] => Object.entries(map).flatMap(([tool, rpcs]) => rpcs.map((rpc) => `${tool} → ${rpc}`));
 
 /** Runs every planned call (approving each card) and its proof; answers the RPCs each tool was seen reaching. */
-async function runPlan(parity: Parity, gate: Made): Promise<Map<string, Set<string>>> {
+async function runPlan(parity: Parity): Promise<Map<string, Set<string>>> {
   const seen = new Map<string, Set<string>>();
   for (const [tool, plan] of Object.entries(PLAN)) {
     const answers: unknown[] = [];
     const from = reached.length;
-    for (const args of plan.calls(gate)) {
+    for (const args of plan.calls()) {
       answers.push(await parity.call(tool, args));
       // an owner's card only asks: the owner's approval runs it, once
       if (TOOL_REGISTRY[tool]?.approval !== 'owner') continue;
@@ -302,19 +295,21 @@ async function runPlan(parity: Parity, gate: Made): Promise<Map<string, Set<stri
     for (const call of calls) if ('input' in call && Object.hasOwn(RPC_CATALOG, call.name)) RPC_CATALOG[call.name as keyof typeof RPC_CATALOG].input.parse(call.input);
     const changes = TOOL_REGISTRY[tool]?.annotations.readOnlyHint === false;
     seen.set(tool, new Set(calls.filter(({ input }) => !changes || !READS.has(String((input as { op?: unknown } | undefined)?.op))).map(({ name }) => name)));
-    await plan.proves?.(answers, parity, gate);
+    await plan.proves?.(answers, parity);
   }
   return seen;
 }
 
 test('every mapped Lead tool, run as Lead runs it, reaches each RPC it maps on a real boundary, or is named direct by design or a known gap', async () => {
-  const mapped = Object.entries(TOOL_REGISTRY).filter(([, tool]) => tool.audiences.includes('lead') && tool.rpc.length > 0).map(([name]) => name);
+  const mapped = Object.entries(TOOL_REGISTRY)
+    .filter(([name, tool]) => tool.audiences.includes('lead') && tool.rpc.some((rpc) => !retiring(name, rpc))).map(([name]) => name);
   expect(Object.keys(PLAN).sort()).toEqual([...mapped].sort());
   const parity = leadParity();
-  const seen = await runPlan(parity, await made(parity));
+  await made(parity);
+  const seen = await runPlan(parity);
 
   const listed = new Set([...pairs(DIRECT_BY_DESIGN), ...pairs(KNOWN_PARITY_GAPS)]);
-  const mappedPairs = mapped.flatMap((tool) => (TOOL_REGISTRY[tool]?.rpc ?? []).map((rpc) => ({ pair: `${tool} → ${rpc}`, hit: seen.get(tool)?.has(rpc) === true })));
+  const mappedPairs = mapped.flatMap((tool) => (TOOL_REGISTRY[tool]?.rpc ?? []).filter((rpc) => !retiring(tool, rpc)).map((rpc) => ({ pair: `${tool} → ${rpc}`, hit: seen.get(tool)?.has(rpc) === true })));
   expect({
     unreached: mappedPairs.filter(({ pair, hit }) => !hit && !listed.has(pair)).map(({ pair }) => pair),
     reachedButListed: mappedPairs.filter(({ pair, hit }) => hit && listed.has(pair)).map(({ pair }) => pair),

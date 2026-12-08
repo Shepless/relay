@@ -132,21 +132,15 @@ test('the 13 pipeline tools work the real pipeline, roadmap, settings, chats and
   await call(tools, 'project_setup', { do: 'forget', id: 'knowledge' });
   expect(row(conn, "SELECT count(*) AS n FROM standing_consents WHERE key LIKE 'setup:%'")).toEqual({ n: 0 });
 
-  // Chats: renamed, told, read, marked done; a need it raised dismissed.
-  await call(tools, 'chat_manage', { do: 'title', chats: [LEAD], text: 'Planning' });
-  await call(tools, 'chat_manage', { do: 'tell', chats: [LEAD], text: 'Carry on' });
-  await call(tools, 'chat_manage', { do: 'done', chats: [LEAD] });
-  const listed = await call(tools, 'chat_manage', { do: 'list' }) as { chats: { title: string }[] };
-  expect(listed.chats.map((chat) => chat.title)).toEqual([]);
-  await call(tools, 'chat_manage', { do: 'reopen', chats: [LEAD] });
-  expect(((await call(tools, 'chat_manage', { do: 'list' })) as { chats: { title: string }[] }).chats.map((chat) => chat.title)).toEqual(['Planning']);
-  await expect(call(tools, 'chat_manage', { do: 'keep', chats: [LEAD] })).rejects.toThrow('cannot keep');
+  // Chats: listed and read through the chat procedures (a worker's are steered and stopped below); a need one raised dismissed.
+  expect(((await call(tools, 'chat_manage', { do: 'list' })) as { chats: { sessionId: string }[] }).chats.map((chat) => chat.sessionId)).toEqual([LEAD]);
+  expect(await call(tools, 'chat_manage', { do: 'read', chats: [LEAD] })).toMatchObject({ results: [{ chat: LEAD, result: { items: [] } }] });
   conn.db.exec(`UPDATE sessions SET state = 'needs_user' WHERE id = '${LEAD}'`);
   expect(await call(tools, 'needs_dismiss', { chat: LEAD })).toEqual({ dismissed: 1 });
   expect(row(conn, 'SELECT state FROM sessions WHERE id = ?', LEAD)).toEqual({ state: 'idle' });
 });
 
-test('the 9 ops tools keep valid v3 topics, read and tidy real git, advise from the rollups and report Relay\'s health', async () => {
+test('the ops tools keep valid v3 topics, read and tidy real git, advise from the rollups and report Relay\'s health', async () => {
   const { conn, repo, root, knowledgeDir, worktrees } = project();
   const { call: hostCall } = host();
   const tools = opsTools({ conn, knowledge: { dir: knowledgeDir, repoDir: repo }, worktrees, host: hostCall, snapshots: () => NO_SNAPSHOTS, now: () => 100 * 86_400_000 });
@@ -163,9 +157,8 @@ test('the 9 ops tools keep valid v3 topics, read and tidy real git, advise from 
   expect(readFileSync(join(knowledgeDir, 'reference', 'pack.md'), 'utf8')).toBe(referenceHead);
   await expect(call(tools, 'topic_save', { title: 'Loose', file: 'notes.txt', text: 'x' })).rejects.toThrow('Markdown (.md)');
   expect(existsSync(join(knowledgeDir, 'loose'))).toBe(false);
-  await expect(call(tools, 'topic_write', { topic: '../escape', file: 'x.md', text: 'x' })).rejects.toThrow('plain name');
+  await expect(call(tools, 'topic_save', { topic: '../escape', file: 'x.md', text: 'x' })).rejects.toThrow('plain name');
   await expect(call(tools, 'topic_save', { topic: 'storage-rules', covers: ['*.sql\nroles: x'] })).rejects.toThrow('one non-empty line');
-  await expect(call(tools, 'topic_split', { from: 'reference', files: ['pack.md'], title: 'Head', description: 'x' })).rejects.toThrow('no files to split out');
   expect(loadPacks(knowledgeDir)).toMatchObject({
     invalid: [],
     packs: [
@@ -173,21 +166,10 @@ test('the 9 ops tools keep valid v3 topics, read and tidy real git, advise from 
       { name: 'storage-rules', title: 'Storage Rules', paths: ['*.sql', 'packages/storage/**'], roles: [] },
     ],
   });
-
-  // Split a file out into a new topic, then merge the reference topic into the storage one.
-  expect(await call(tools, 'topic_split', { from: 'reference', files: ['tables.md', 'tables.md'], title: 'Tables', description: 'Every table.' }))
-    .toEqual({ topic: 'tables', from: 'reference', files: ['tables.md'] });
-  await call(tools, 'topic_merge', { from: 'reference', into: 'storage-rules' });
-  const { packs } = loadPacks(knowledgeDir);
-  expect(packs.map((pack) => [pack.name, pack.roles, pack.text])).toEqual([
-    ['storage-rules', ['lead'], 'Tables.\n\nOn demand.'],
-    ['tables', ['lead'], 'Every table.\n\n# Tables'],
-  ]);
-  expect(existsSync(join(knowledgeDir, 'reference'))).toBe(false);
   const status = await call(tools, 'knowledge_status', { check: true, deep: true }) as { topics: unknown[]; invalid: unknown[] };
   expect(status.topics).toEqual([
-    { topic: 'storage-rules', title: 'Storage Rules', paths: ['*.sql', 'packages/storage/**'], roles: ['lead'], everyone: false, standing: 'unverified', changed: [], files: ['pack.md', 'reference.md'] },
-    { topic: 'tables', title: 'Tables', paths: [], roles: ['lead'], everyone: false, standing: 'unverified', changed: [], files: ['pack.md', 'tables.md'] },
+    { topic: 'reference', title: 'Reference', paths: [], roles: ['lead'], everyone: false, standing: 'unverified', changed: [], files: ['pack.md', 'tables.md'] },
+    { topic: 'storage-rules', title: 'Storage Rules', paths: ['*.sql', 'packages/storage/**'], roles: [], everyone: false, standing: 'unverified', changed: [], files: ['pack.md'] },
   ]);
   await expect(call(tools, 'knowledge_status', { refresh: 'all' })).rejects.toThrow('No model is set for knowledge refresh');
 
@@ -224,8 +206,7 @@ test('the 9 ops tools keep valid v3 topics, read and tidy real git, advise from 
   expect(await call(tools, 'efficiency_report')).toMatchObject({ rows: [{ stepName: 'build', model: 'opus', dispatches: 2 }], suggestions: [bottleneck] });
   expect(await call(tools, 'efficiency_report', { stepName: 'review' })).toMatchObject({ rows: [], suggestions: [] });
   expect(await call(tools, 'efficiency_report', { includeSuggestions: false })).not.toHaveProperty('suggestions');
-  expect(await call(tools, 'efficiency_suggestions')).toMatchObject({ suggestions: [bottleneck] });
-  expect(await call(tools, 'efficiency_suggestions', { workflowSlug: 'feature' })).toMatchObject({ suggestions: [] });
+  expect(await call(tools, 'efficiency_report', { workflowSlug: 'feature' })).toMatchObject({ rows: [], suggestions: [] });
 
   // Health: a dispatch quiet for an hour, a slice held for the owner, the baseline, the server; dismissed and remembered.
   conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES ('quiet', '${M1}', 'review', 'review', 'running', ${100 * day - 3_600_000}, 1);
@@ -236,7 +217,7 @@ test('the 9 ops tools keep valid v3 topics, read and tidy real git, advise from 
   });
   await call(tools, 'relay_health', { dismiss: true });
   expect(await call(tools, 'relay_health')).toMatchObject({ dismissedAt: 100 * day });
-  expect(readFileSync(join(knowledgeDir, 'tables', 'pack.md'), 'utf8')).toMatch(/^---\ntitle: Tables\nroles:\n {2}- 'lead'\n---\n/);
+  expect(readFileSync(join(knowledgeDir, 'reference', 'pack.md'), 'utf8')).toMatch(/^---\ntitle: Reference\nroles:\n {2}- 'lead'\n---\n/);
 });
 
 /**
@@ -284,7 +265,7 @@ function coordinator(places: Pick<ReturnType<typeof project>, 'conn' | 'blobs' |
   return tools;
 }
 
-test('the 13 coordination tools keep runs, tasks, gates, workers and mail in project.db, bound the inbox and abort workers on drain', async () => {
+test('the coordination tools keep runs, tasks, workers and mail in project.db, bound the inbox and abort workers on drain', async () => {
   const { conn, blobs, repo, worktrees } = project();
   const mailed: string[] = [];
   let arrived: () => void = () => undefined;
@@ -324,32 +305,21 @@ test('the 13 coordination tools keep runs, tasks, gates, workers and mail in pro
   expect(await call(tools, 'inbox', {}, asWorker)).toMatchObject({ messages: [{ kind: 'message', body: 'Next\n\nAdd tests' }, { kind: 'reply', body: 'Vitest' }] });
   expect(mailed).toEqual([LEAD, worker, LEAD, worker]);
 
-  // A gate a worker raises blocks its task until Lead resolves it; the state lives in project.db, so a new instance sees it.
-  const { gateId } = await call(tools, 'gate_create', { taskId: review, question: 'Strict mode?', options: ['Yes', 'No'] }, asWorker) as { gateId: string };
-  await expect(call(tools, 'worker_start', { taskId: review, agent: 'Coder' })).rejects.toThrow('open decision gate');
+  // A worker that never ends is stopped; one still running when the engine drains is aborted, and both are recorded; the
+  // run and its tasks live in project.db, so a new instance takes them up.
   const { handlers: restarted } = coordinate(runner('', true).spawn);
-  expect(await call(restarted, 'gate_resolve', { gateId, resolution: 'Yes' })).toEqual({ gateId, resolution: 'Yes' });
-  await expect(call(restarted, 'gate_resolve', { gateId, resolution: 'No' })).rejects.toThrow('already resolved');
-
-  // A worker that never ends is stopped; one still running when the engine drains is aborted, and both are recorded.
   const stopped = await call(restarted, 'worker_start', { taskId: review, agent: 'Coder', worktree: 'current' }) as { dispatchId: string };
   await expect(call(restarted, 'run_finish', { runId, outcome: 'completed' })).rejects.toThrow('still has workers running');
   expect(await call(restarted, 'worker_stop', { dispatchId: stopped.dispatchId })).toEqual({ stopped: stopped.dispatchId, wasRunning: true });
   expect(row(conn, 'SELECT outcome FROM step_dispatches WHERE id = ?', stopped.dispatchId)).toEqual({ outcome: 'stopped' });
   const hanging = coordinate(runner('', true).spawn);
-  const consulted = await call(hanging.handlers, 'consult', { agent: 'Coder', question: 'Is it safe?' }) as { sessionId: string };
-  const again = await call(hanging.handlers, 'worker_start', { taskId: review, agent: 'Coder', worktree: 'current' }) as { dispatchId: string };
+  const again = await call(hanging.handlers, 'worker_start', { taskId: review, agent: 'Coder', worktree: 'current' }) as { dispatchId: string; sessionId: string };
   await hanging.drain();
   expect(row(conn, 'SELECT outcome FROM step_dispatches WHERE id = ?', again.dispatchId)).toEqual({ outcome: 'stopped' });
-  expect(row(conn, 'SELECT state FROM sessions WHERE id = ?', consulted.sessionId)).toEqual({ state: 'closed' });
-  expect(row(conn, "SELECT body FROM agent_mail WHERE kind = 'consult'")).toEqual({ body: expect.stringContaining('Coder could not answer "Is it safe?"') });
-  await expect(call(hanging.handlers, 'consult', { agent: 'Coder', question: 'More?' })).rejects.toThrow('draining');
+  expect(row(conn, 'SELECT state FROM sessions WHERE id = ?', again.sessionId)).toEqual({ state: 'closed' });
+  await expect(call(hanging.handlers, 'worker_start', { taskId: review, agent: 'Coder', worktree: 'current' })).rejects.toThrow('draining');
 
-  // The project check on the run's copy (here the repository), its result mailed; then the run finishes.
-  const checked = mail();
-  expect(await call(tools, 'check_start', { runId })).toMatchObject({ started: 'test -f shared.txt', where: 'project' });
-  await checked;
-  expect(row(conn, "SELECT body FROM agent_mail WHERE kind = 'check'")).toEqual({ body: expect.stringContaining('The project check passed') });
+  // The run finishes once no worker of it runs, and then takes no new task.
   expect(await call(tools, 'run_finish', { runId, outcome: 'completed', summary: 'Parser shipped' })).toEqual({ runId, outcome: 'completed' });
   expect(row(conn, "SELECT state, ended_at AS endedAt, json_extract(pipeline_json, '$.summary') AS summary FROM runs WHERE id = ?", runId))
     .toEqual({ state: 'completed', endedAt: 50, summary: 'Parser shipped' });

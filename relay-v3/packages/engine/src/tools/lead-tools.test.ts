@@ -221,7 +221,6 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
   const names = listed.map((tool) => tool.name);
   expect({ missing: LEAD_SET.filter((name) => !names.includes(name)), extra: names.filter((name) => !LEAD_SET.includes(name)) }).toEqual({ missing: [], extra: [] });
   expect(names.sort()).toEqual(LEAD_SET);
-  expect(LEAD_SET).toHaveLength(76);
   expect(listed.filter(({ inputSchema }) => Object.keys(inputSchema.properties ?? {}).length === 0).map(({ name }) => name)).toEqual(NO_ARGUMENTS);
   // relay-mcp publishes each tool's registry schema verbatim, so the runner sees what its calls are checked against
   for (const { name, description, inputSchema } of listed) expect({ description, inputSchema }, name).toEqual({ description: TOOL_REGISTRY[name]?.description, inputSchema: TOOL_REGISTRY[name]?.inputSchema });
@@ -515,8 +514,6 @@ test('a steer while an approved card runs is folded into the turn it approved, w
   expect(engine.conn.prepare('SELECT state FROM turns WHERE session_id = ? ORDER BY ordinal').all(engine.lead)).toEqual([{ state: 'done' }, { state: 'done' }]);
 });
 
-
-
 /** A value of a type other than `schema`'s, to see the check name the field and what it got. */
 const wrongFor = (schema: JsonSchema): unknown => (schema.type === 'string' ? 7 : 'text');
 
@@ -539,7 +536,7 @@ test('every registered tool publishes a strict object schema with its fields, an
   expect(validateToolArgs('ask_user', { questions: [{ question: 'Go?', options: 'Yes' }] })).toBe('questions[0].options: expected array, got string');
 });
 
-test('show_file, write_report, save_design, propose_knowledge and propose_note (a note, or a whole file) put canonical turn_artifact notices in the turn, and an answered proposal\'s notice keeps its answer', async () => {
+test('show_file, write_report, save_design and propose_note (a note, or a whole file) put canonical turn_artifact notices in the turn, and an answered proposal\'s notice keeps its answer', async () => {
   const ids: string[] = [];
   let turn = true;
   const engine = await leadEngine(async ({ tools, token }) => {
@@ -554,7 +551,7 @@ test('show_file, write_report, save_design, propose_knowledge and propose_note (
     await call('show_file', { path: 'README.md' });
     await call('write_report', { title: 'Audit', markdown: '# Audit' });
     await call('save_design', { title: 'Home page', html: '<h1>Home</h1>' });
-    ids.push((await call('propose_knowledge', { pack: 'house', file: 'pack.md', summary: 'A house pack', content: 'Be brief.' })).id ?? '');
+    ids.push((await call('propose_note', { pack: 'house', file: 'pack.md', summary: 'A house pack', content: 'Be brief.' })).id ?? '');
     await rpc(engine, 'knowledge.resolveProposal', { id: ids[0] ?? '', accept: true }); // the pack now exists, for a note on it
     ids.push((await call('propose_note', { pack: 'house', note: 'Keep replies short' })).id ?? '');
     ids.push((await call('propose_note', { pack: 'house', file: 'style.md', summary: 'House style', content: 'Use tabs.' })).id ?? '');
@@ -580,7 +577,7 @@ test('show_file, write_report, save_design, propose_knowledge and propose_note (
   await expect(asLead(engine, 'show_file', { path: 'README.md' })).rejects.toThrow('show_file is only for a chat turn under way');
   await expect(asLead(engine, 'write_report', { title: 'Later', markdown: 'x' })).resolves.toEqual({ path: 'reports/later.md' });
   await expect(asLead(engine, 'save_design', { title: 'Later', html: 'x' })).resolves.toEqual({ path: 'designs/later.html' });
-  await expect(asLead(engine, 'propose_knowledge', { pack: 'house', file: 'more.md', summary: 'More', content: 'x' })).resolves.toEqual({ id: expect.stringMatching(UUID) });
+  await expect(asLead(engine, 'propose_note', { pack: 'house', file: 'more.md', summary: 'More', content: 'x' })).resolves.toEqual({ id: expect.stringMatching(UUID) });
   await expect(asLead(engine, 'propose_note', { pack: 'house', note: 'x', file: 'more.md' })).rejects.toThrow('not both');
   expect(notices()).toHaveLength(7);
 });
