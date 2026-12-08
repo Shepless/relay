@@ -14,4 +14,4 @@ export { validateToolArgs, type JsonSchema } from './tool-schemas';
 export { clientWatching, engineToServer, serverToClient, serverToEngine, type EngineToServer, type ServerToClient, type ServerToEngine } from './ipc';
 export type { AcpConfigValue, RunnerDialect } from './dialect';
 export type { PreviewAdapter, PreviewAdapterKind, PreviewStart, PreviewTarget } from './preview';
-export { readPlan } from './plan-parser';
+export { readPlan, validatePlan } from './plan-parser';

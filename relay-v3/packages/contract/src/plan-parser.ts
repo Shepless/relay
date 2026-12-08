@@ -1,5 +1,16 @@
 // A slice plan's Markdown read into its parts. Pure: the roadmap view and the Slice Drawer read plans through it alone.
 
+interface CheckItem {
+  readonly id: string;
+  readonly text: string;
+  /** How the check is proved, e.g. `tests`, `in the product`, `by hand`. */
+  readonly proof: string;
+}
+
+type PlanValidation =
+  | { readonly ok: true; readonly checks: number; readonly tasks: number }
+  | { readonly ok: false; readonly errors: readonly string[] };
+
 interface ReadPlan {
   /** `## Outcome` prose, else whatever precedes the first `##` heading, less the plan's leading `#` title. */
   readonly outcome: string;
@@ -7,6 +18,10 @@ interface ReadPlan {
   readonly outcomeLine: string;
   /** Each `## Acceptance` item's text by its `id:`. */
   readonly checks: ReadonlyMap<string, string>;
+  /** Every `## Acceptance` item carrying `(proof: ... | id: ...)`, in order, duplicates of an id included. */
+  readonly checkItems: readonly CheckItem[];
+  /** True when the plan has a `## Outcome` heading. */
+  readonly hasOutcomeSection: boolean;
   /** Each `## Tasks` item's text, in order. */
   readonly tasks: readonly string[];
   /** Every other `##` section, in order. */
@@ -14,7 +29,8 @@ interface ReadPlan {
 }
 
 const OUTCOME_LINE_MAX = 140;
-const CHECK = /^(.*?)\s*\(proof: [^|]*\| id: ([^)]+)\)$/;
+const CHECK = /^(.*?)\s*\(proof: ([^|]*)\| id: ([^)]+)\)$/;
+const SIMPLER = /^[ \t]*Simpler because:[ \t]*\S/m;
 
 const HEADING = /^##[ \t]+(.*\S)[ \t]*$/gm;
 /** The plan's leading `# ...` title line(s) and the blank lines around them. */
@@ -45,25 +61,53 @@ function sectionsOf(plan: string): { preamble: string; sections: { heading: stri
   return { preamble: plan.slice(0, headings[0]?.index ?? plan.length).replace(TITLE, '').trim(), sections };
 }
 
+const normalized = (plan: string): string => (plan.includes('\r') ? plan.replace(/\r\n?/g, '\n') : plan);
+
 export function readPlan(plan: string): ReadPlan {
-  const { preamble, sections } = sectionsOf(plan.includes('\r') ? plan.replace(/\r\n?/g, '\n') : plan);
+  return readNormalized(normalized(plan));
+}
+
+function readNormalized(plan: string): ReadPlan {
+  const { preamble, sections } = sectionsOf(plan);
   let outcome: string | null = null;
-  const checks = new Map<string, string>();
+  const checkItems: CheckItem[] = [];
   let tasks: string[] = [];
   const extraSections: { heading: string; body: string }[] = [];
   for (const section of sections) {
     const name = section.heading.toLowerCase();
     if (name === 'outcome') outcome ??= section.body;
     else if (name === 'tasks') tasks = itemsOf(section.body);
-    else if (name === 'acceptance') for (const text of itemsOf(section.body)) addCheck(checks, text);
+    else if (name === 'acceptance') for (const text of itemsOf(section.body)) addCheck(checkItems, text);
     else extraSections.push(section);
   }
   const text = outcome ?? preamble;
-  return { outcome: text, outcomeLine: oneLine(text), checks, tasks, extraSections };
+  const checks = new Map(checkItems.map((item) => [item.id, item.text]));
+  return { outcome: text, outcomeLine: oneLine(text), checks, checkItems, hasOutcomeSection: outcome !== null, tasks, extraSections };
 }
 
-/** Adds an acceptance item to `checks` by its `id:`; an item without one is not a check. */
-function addCheck(checks: Map<string, string>, text: string): void {
-  const [, check, key] = CHECK.exec(text) ?? [];
-  if (check !== undefined && key !== undefined) checks.set(key.trim(), check);
+/** Adds an acceptance item to `checkItems` when it carries `(proof: ... | id: ...)`; an item without one is not a check. */
+function addCheck(checkItems: CheckItem[], item: string): void {
+  const [, text, proof, id] = CHECK.exec(item) ?? [];
+  if (text !== undefined && proof !== undefined && id !== undefined) checkItems.push({ id: id.trim(), text, proof: proof.trim() });
+}
+
+/** Whether `plan` has the canonical structure: a non-empty `## Outcome`, at least one proved `## Acceptance` check, unique check ids and a `Simpler because:` line. */
+export function validatePlan(plan: string): PlanValidation {
+  const text = normalized(plan);
+  const read = readNormalized(text);
+  const errors: string[] = [];
+  if (!read.hasOutcomeSection || read.outcome === '') errors.push('The plan needs a non-empty "## Outcome" section.');
+  if (read.checkItems.length === 0) errors.push('The plan needs at least one "## Acceptance" item ending "(proof: ... | id: ...)".');
+  const duplicates = read.checkItems.length === read.checks.size ? [] : repeatedIds(read.checkItems);
+  if (duplicates.length > 0) errors.push(`Check ids must be unique; repeated: ${duplicates.join(', ')}.`);
+  if (!SIMPLER.test(text)) errors.push('The plan needs a non-empty "Simpler because:" line.');
+  return errors.length > 0 ? { ok: false, errors } : { ok: true, checks: read.checkItems.length, tasks: read.tasks.length };
+}
+
+/** Each id that appears on more than one check, once. */
+function repeatedIds(checkItems: readonly CheckItem[]): string[] {
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const { id } of checkItems) (seen.has(id) ? repeated : seen).add(id);
+  return [...repeated];
 }
