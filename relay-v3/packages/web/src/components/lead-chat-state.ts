@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLastReady, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { mergeItems, type ChatItem, type TurnMeta } from './chat-exchanges';
+import type { FeedReads } from './ChatFeed';
 import type { ContextUse } from './ContextMeter';
 import { sameRoute, STANDARD_EFFORTS, type LeadRoute, type Provider } from './ModelPicker';
 
@@ -127,17 +128,47 @@ export function useChatItems(socket: RelaySocket, projectId: string, sessionId: 
   return { ...(state.scope === scope ? state : cached(socket, chat)), retry };
 }
 
+/** What any chat feed reads for its cards: a project file's URL, which files exist, and a slice's plan. */
+export function feedReads(socket: RelaySocket, projectId: string): FeedReads {
+  return {
+    fileUrl: (path) => `/api/file/${encodeURIComponent(projectId)}/${path.split('/').filter(Boolean).map(encodeURIComponent).join('/')}`,
+    filesExist: async (paths) => (await socket.call('chat.files', { op: 'exists', paths: [...paths] }, projectId)).files.map((file) => file.path),
+    loadSlicePlan: async (sliceId) => (await socket.call('roadmap.item', { target: 'slice', sliceId }, projectId)).plan,
+  };
+}
+
+/** A live agent session of Lead's work (a worker, a consult or a side chat), as the `chats` view lists it under `running`. */
+export type RunningAgent = NonNullable<RpcOutput<'chat.list'>['running']>[number];
+const NONE_RUNNING: readonly RunningAgent[] = [];
+
+/**
+ * The agent whose transcript is open, kept as the `chats` view last listed it: synced to each newer listing while it is
+ * listed, and once it drops off (`run_finish`, or a side chat or consult ending) left as it last stood, or marked ended
+ * now if it was last listed running. Null while no transcript is open.
+ */
+export function useWatchedAgent(runningAgents: readonly RunningAgent[]) {
+  const [watched, setWatched] = useState<RunningAgent | null>(null);
+  if (watched !== null) {
+    const listed = runningAgents.find((agent) => agent.sessionId === watched.sessionId);
+    if (listed !== undefined && listed !== watched) setWatched(listed);
+    else if (listed === undefined && watched.state === 'running') setWatched({ ...watched, state: 'done', endedAt: Date.now() });
+  }
+  const close = useCallback(() => setWatched(null), []);
+  return { watched, open: setWatched, close };
+}
+
 /** Which Lead chat is open: chosen from history, a new one not started yet (`new`), or, before the list is read, `latest`. */
 type Selection = { readonly kind: 'latest' } | { readonly kind: 'chosen'; readonly sessionId: SessionId } | { readonly kind: 'new' };
 
 /**
  * The open Lead chat. It starts as the newest one, pinned the moment the chat list is first read: a dropped
  * connection, or another Lead chat becoming newest, never swaps the chat being read. `known` is false until then.
+ * `runningAgents` are the agent sessions live beside it, as the same view patch carries them.
  */
 export function useLeadThread(projectId: string) {
   const chats = useLastReady(useView({ name: 'chats', projectId }));
   const leadChats = useMemo(() => (chats === null ? [] : chats.chats.filter((chat) => chat.role === 'lead')), [chats]);
-  const sideChats = useMemo(() => (chats === null ? [] : chats.chats.filter((chat) => chat.role !== 'lead')), [chats]);
+  const runningAgents = chats?.running ?? NONE_RUNNING;
   const [selection, setSelection] = useState<Selection>({ kind: 'latest' });
   if (selection.kind === 'latest' && chats !== null) {
     const newest = leadChats[0]?.sessionId;
@@ -148,7 +179,7 @@ export function useLeadThread(projectId: string) {
   const select = useCallback((sessionId: SessionId) => setSelection({ kind: 'chosen', sessionId }), []);
   const startNew = useCallback(() => setSelection({ kind: 'new' }), []);
   const title = summary?.title || (opened === null ? 'New chat' : 'Lead');
-  return { leadChats, sideChats, opened, known: selection.kind !== 'latest', summary, title, select, startNew };
+  return { leadChats, runningAgents, opened, known: selection.kind !== 'latest', summary, title, select, startNew };
 }
 
 /** What still waits on the owner, from the `needs` view, and their ids (the decisions still open); null until it is first read. */

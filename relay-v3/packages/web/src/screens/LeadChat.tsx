@@ -2,11 +2,12 @@ import type { SessionId, SliceId } from '@relay-v3/contract';
 import { PanelRight, Plus, Search, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { TurnMeta } from '../components/chat-exchanges';
+import { AgentTranscriptSlideOver } from '../components/AgentTranscriptSlideOver';
 import { ChatFeed, type ChatActions, type FeedJump, type RoadmapOpens, type TurnActions } from '../components/ChatFeed';
 import { ChatSearchBar } from '../components/ChatSearchBar';
 import { Composer, QueuedBar, useDraftSaver, useSentHistory, type EditingMessage } from '../components/Composer';
 import { ContextMeter, latestContext } from '../components/ContextMeter';
-import { DEFAULT_ROUTE, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders } from '../components/lead-chat-state';
+import { DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders, useWatchedAgent } from '../components/lead-chat-state';
 import { LeadRail, useLeadRail } from '../components/LeadRail';
 import { ModelPicker, type LeadRoute, type Provider } from '../components/ModelPicker';
 import { SliceSlideOver } from '../components/SliceSlideOver';
@@ -97,6 +98,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const turnActions = useTurnActions(socket, projectId, opened, editing, fail, clearError);
   const queue = useQueueActions(socket, projectId, opened, fail, clearError);
   const slice = useSliceOpener(projectId);
+  const agent = useWatchedAgent(thread.runningAgents);
   return (
     <div className="flex h-full min-h-0">
       <div className="flex min-w-0 flex-1 flex-col">
@@ -131,12 +133,14 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         rail={rail}
         needs={needs.list}
         leadChats={thread.leadChats}
-        sideChats={thread.sideChats}
+        runningAgents={thread.runningAgents}
         opened={opened}
         onOpenChat={thread.select}
+        onOpenAgent={agent.open}
         onOpenSlice={slice.roadmap.openSlice}
       />
       <SliceSlideOver projectId={projectId} sliceId={slice.shown} onClose={slice.close} onOpenSlice={slice.roadmap.openSlice} />
+      <AgentTranscriptSlideOver projectId={projectId} agent={agent.watched} onClose={agent.close} />
     </div>
   );
 }
@@ -315,11 +319,9 @@ function useChatActions(socket: RelaySocket, projectId: string, sessionId: Sessi
       return sessionId;
     };
     return {
+      ...feedReads(socket, projectId),
       upload,
-      fileUrl: (path) => `/api/file/${encodeURIComponent(projectId)}/${path.split('/').filter(Boolean).map(encodeURIComponent).join('/')}`,
-      filesExist: async (paths) => (await socket.call('chat.files', { op: 'exists', paths: [...paths] }, projectId)).files.map((file) => file.path),
       answer: (answers) => socket.call('chat.send', { kind: 'answer', sessionId: open(), answers: { ...answers } }, projectId),
-      loadSlicePlan: async (sliceId) => (await socket.call('roadmap.item', { target: 'slice', sliceId }, projectId)).plan,
       release: (milestoneId) => socket.call('release.decide', { milestoneId, decision: 'go' }, projectId),
       move: async (to) => {
         await socket.call('chat.update', { set: 'move', sessionId: open(), runner: to.runner, model: to.model }, projectId);

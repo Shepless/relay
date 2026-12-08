@@ -23,18 +23,26 @@ import { netChanges, scopeIds } from './roadmap-card-model';
 import { SliceCard } from './SliceCard';
 import { TurnArtifactsCard, type ArtifactActions } from './TurnArtifactsCard';
 
-/** What the feed's cards do, given by the screen that knows the chat and the project. */
-export interface ChatActions {
-  readonly answer: (answers: Readonly<Record<string, string>>) => Promise<unknown>;
+/** What any feed's cards read: a slice's plan, a project file's URL and which files exist. */
+export interface FeedReads {
   readonly loadSlicePlan: (sliceId: SliceId) => Promise<string>;
-  readonly release: (milestoneId: MilestoneId) => Promise<unknown>;
-  readonly move: (route: ModelRoute) => Promise<unknown>;
-  readonly upload: Upload;
   /** The file route's URL for a project file, by its path from the project's root. */
   readonly fileUrl: (path: string) => string;
   /** Which of `paths` (from the project's root) exist: one batched `chat.files { op: 'exists' }` call. */
   readonly filesExist: (paths: readonly string[]) => Promise<readonly string[]>;
 }
+
+/** What the feed's cards do, given by the screen that knows the chat and the project. */
+export interface ChatActions extends FeedReads {
+  readonly answer: (answers: Readonly<Record<string, string>>) => Promise<unknown>;
+  readonly release: (milestoneId: MilestoneId) => Promise<unknown>;
+  readonly move: (route: ModelRoute) => Promise<unknown>;
+  readonly upload: Upload;
+}
+
+const unoffered = (): Promise<never> => Promise.reject(new Error('This chat is read-only'));
+/** A read-only feed draws every card settled, so none of these is ever offered: they stand in only for the cards' types. */
+const UNOFFERED: Omit<ChatActions, keyof FeedReads> = { answer: unoffered, release: unoffered, move: unoffered, upload: unoffered };
 
 /** What the newest exchange's Retry and Edit do, given by the screen that can send and edit. */
 export interface TurnActions {
@@ -58,7 +66,7 @@ export interface FeedJump {
   readonly itemId: number;
 }
 
-interface ChatFeedProps {
+interface FeedProps {
   readonly items: readonly ChatItem[];
   /** Each turn's `turnMeta` by turn id: a reply's footer shows the turn it ran on, never the route picked now. */
   readonly turns: ReadonlyMap<number, TurnMeta>;
@@ -66,7 +74,8 @@ interface ChatFeedProps {
   readonly running: boolean;
   /** The decisions the server still treats as open (the `needs` view); null until read. Any other decision card is answered. */
   readonly openNeeds: ReadonlySet<string> | null;
-  readonly actions: ChatActions;
+  /** Who replies in this chat, named over each reply. */
+  readonly author?: string;
   /** Retry and Edit on the newest exchange; without them, neither is offered. */
   readonly turnActions?: TurnActions | null;
   /** Opening kept reports and designs, and answering proposals, from a turn's card; without them, neither is offered. */
@@ -76,6 +85,9 @@ interface ChatFeedProps {
   /** Each turn's roadmap changes as one live card, and slices opened live; without it, neither is drawn. */
   readonly roadmap?: RoadmapOpens | null;
 }
+
+/** A feed the owner acts in, given what its cards do; or a read-only one, given only what they read, its cards all settled. */
+type ChatFeedProps = FeedProps & ({ readonly readOnly?: false; readonly actions: ChatActions } | { readonly readOnly: true; readonly actions: FeedReads });
 
 /**
  * What the owner did on a card in this feed, by a key stable for the card, so a row scrolled out of view and back still
@@ -87,6 +99,9 @@ type Resolved = Readonly<Record<string, string>>;
 interface FeedContext {
   readonly newestAnswer: number | undefined;
   readonly openNeeds: ReadonlySet<string> | null;
+  /** Nothing in the feed can be acted on: every question, decision, release and handoff shows settled. */
+  readonly readOnly: boolean;
+  readonly author: string;
   readonly resolved: Resolved;
   readonly onResolve: (key: string, choice: string) => void;
   readonly actions: ChatActions;
@@ -108,11 +123,29 @@ interface OpenedFile {
   readonly line: number | null;
 }
 
+interface FeedAccess {
+  readonly readOnly: boolean;
+  /** What the feed's cards do; null in a read-only feed. */
+  readonly writes: ChatActions | null;
+  readonly turnActions: TurnActions | null;
+  readonly resolveProposal: ArtifactActions['resolveProposal'] | null;
+}
+
+/** What a feed lets the owner do: nothing beyond reading in a read-only one. */
+function feedAccess(props: ChatFeedProps): FeedAccess {
+  if (props.readOnly === true) return { readOnly: true, writes: null, turnActions: null, resolveProposal: null };
+  return { readOnly: false, writes: props.actions, turnActions: props.turnActions ?? null, resolveProposal: props.artifactActions?.resolveProposal ?? null };
+}
+
 /**
  * The chat as one row per exchange, virtualized: a 10,000-item thread draws only the exchanges in view, and follows the
  * end. Scrolled up, a "Scroll to latest" button floats above the composer, marked once anything new arrives.
  */
-export function ChatFeed({ items, turns, running, openNeeds, actions, turnActions = null, artifactActions = null, jump = null, roadmap = null }: ChatFeedProps) {
+export function ChatFeed(props: ChatFeedProps) {
+  const { items, turns, running, openNeeds, author = 'Lead', jump = null, roadmap = null } = props;
+  const { readOnly, writes, turnActions, resolveProposal } = feedAccess(props);
+  const reads = props.actions;
+  const actions = useMemo<ChatActions>(() => writes ?? { ...reads, ...UNOFFERED }, [writes, reads]);
   const [resolved, setResolved] = useState<Resolved>({});
   const onResolve = useCallback((key: string, choice: string) => setResolved((all) => ({ ...all, [key]: choice })), []);
   const grouped = useRef<readonly Exchange[]>([]);
@@ -123,12 +156,11 @@ export function ChatFeed({ items, turns, running, openNeeds, actions, turnAction
   const { fileUrl } = actions;
   const files = useMemo<FileLinks>(() => ({ existing, openFile: (path, line) => setOpened({ path, url: fileUrl(path), line }) }), [existing, fileUrl]);
   const openAttachment = useCallback((path: string) => setOpened({ path, url: attachmentUrl(path, fileUrl), line: null }), [fileUrl]);
-  const recordUrl = artifactActions?.recordUrl;
+  const recordUrl = props.artifactActions?.recordUrl;
   const openRecord = useMemo(() => (recordUrl === undefined ? null : (path: string) => setOpened({ path, url: recordUrl(path), line: null })), [recordUrl]);
-  const resolveProposal = artifactActions?.resolveProposal ?? null;
   const context = useMemo<FeedContext>(
-    () => ({ newestAnswer, openNeeds, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, resolveProposal, roadmap }),
-    [newestAnswer, openNeeds, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, resolveProposal, roadmap],
+    () => ({ newestAnswer, openNeeds, readOnly, author, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, resolveProposal, roadmap }),
+    [newestAnswer, openNeeds, readOnly, author, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, resolveProposal, roadmap],
   );
   const last = exchanges.at(-1);
   const offers = useMemo(() => (turnActions === null ? null : offersFor(last, turns, running, turnActions)), [last, turns, running, turnActions]);
@@ -350,6 +382,7 @@ const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers,
           <ReplyView
             key={reply.entries[0]?.key ?? 'live'}
             replaced={replaced}
+            author={context.author}
             live={live && newest}
             meta={reply.answerTurn === null ? undefined : turns.get(reply.answerTurn)}
             entries={reply.entries}
@@ -378,6 +411,7 @@ function liveSlicesByTurn(entries: readonly ExchangeEntry[]): LiveSlices {
 interface ReplyViewProps {
   /** How its turn was replaced: a retried reply says so; an edited one is muted under its "Edited" message. */
   readonly replaced: 'retried' | 'edited' | null;
+  readonly author: string;
   readonly live: boolean;
   readonly meta: TurnMeta | undefined;
   readonly entries: readonly ExchangeEntry[];
@@ -385,15 +419,15 @@ interface ReplyViewProps {
   readonly onRetry: (() => void) | null;
 }
 
-/** Lead's reply under its header, then, once finished, Copy (and Retry, on the newest) and its footer. */
-function ReplyView({ replaced, live, meta, entries, entryView, onRetry }: ReplyViewProps) {
+/** A reply under its author's header, then, once finished, Copy (and Retry, on the newest) and its footer. */
+function ReplyView({ replaced, author, live, meta, entries, entryView, onRetry }: ReplyViewProps) {
   return (
     <div className={cn('flex min-w-0 flex-col gap-2.5', replaced !== null && 'opacity-75')}>
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
         <span className="flex size-5 items-center justify-center rounded-md bg-primary/15 text-primary">
           <Sparkles className="size-3" />
         </span>
-        <span className="font-medium text-foreground">Lead</span>
+        <span className="font-medium text-foreground">{author}</span>
         {live && <Loader2 aria-label="Replying" className="size-3 animate-spin" />}
         {replaced === 'retried' && <Badge variant="secondary">Retried</Badge>}
       </div>
@@ -552,7 +586,7 @@ function Questions({ items, context, resolveKey }: { readonly items: readonly Qu
       })),
     [items],
   );
-  const open = items.some((item) => item.answer === null && item.state === 'open');
+  const open = !context.readOnly && items.some((item) => item.answer === null && item.state === 'open');
   const answered = items.flatMap((item, index) => (item.answer === null || questions[index] === undefined ? [] : [shownAnswer(questions[index], item.answer)])).join(' · ');
   return (
     <ApprovalCard
@@ -567,7 +601,8 @@ function Questions({ items, context, resolveKey }: { readonly items: readonly Qu
 }
 
 function InlineChatCard({ card, newest, resolveKey, context }: { readonly card: ChatCard; readonly newest: boolean; readonly resolveKey: string; readonly context: FeedContext }) {
-  const { actions, openNeeds } = context;
+  const { actions, openNeeds, readOnly } = context;
+  const live = newest && !readOnly;
   const resolved = context.resolved[resolveKey];
   const onResolved = (choice: string) => context.onResolve(resolveKey, choice);
   switch (card.type) {
@@ -577,7 +612,7 @@ function InlineChatCard({ card, newest, resolveKey, context }: { readonly card: 
       return (
         <ApprovalCard
           questions={[{ key: card.id, title: card.question, options: card.options }]}
-          open={openNeeds === null ? null : openNeeds.has(card.id)}
+          open={readOnly ? false : openNeeds === null ? null : openNeeds.has(card.id)}
           resolved={resolved}
           onResolved={onResolved}
           answer={actions.answer}
@@ -587,8 +622,8 @@ function InlineChatCard({ card, newest, resolveKey, context }: { readonly card: 
     case 'replan':
       return <ReplanCard card={card} />;
     case 'release':
-      return <ReleaseCard card={card} live={newest} resolved={resolved} onResolved={onResolved} release={actions.release} />;
+      return <ReleaseCard card={card} live={live} resolved={resolved} onResolved={onResolved} release={actions.release} />;
     case 'handoff':
-      return <HandoffCard card={card} live={newest} resolved={resolved} onResolved={onResolved} move={actions.move} />;
+      return <HandoffCard card={card} live={live} resolved={resolved} onResolved={onResolved} move={actions.move} />;
   }
 }

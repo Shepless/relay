@@ -461,13 +461,13 @@ function feedRail(screen: ReturnType<typeof renderLeadChat>) {
   screen.say({ type: 'view.patch', subId: screen.subOf('plan'), rev: 1, view: { name: 'plan', value: { milestones: [milestone] } } });
 }
 
-test('on a wide screen the Lead rail is docked open beside the chat, lists what needs the owner, active slices, side chats and earlier chats, and folds with one click', async () => {
+test('on a wide screen the Lead rail is docked open beside the chat, lists what needs the owner, active slices, running agents and earlier chats, and folds with one click', async () => {
   screenWidth(true);
   const screen = renderLeadChat();
   await openChat(screen);
   feedRail(screen);
   expect(rail()?.tagName).toBe('ASIDE');
-  expect(railSections()).toEqual(['Needs you', 'Active slices', 'Side chats', 'Earlier chats']);
+  expect(railSections()).toEqual(['Needs you', 'Active slices', 'Running', 'Earlier chats']);
   const listed = rail()?.textContent ?? '';
   expect(listed).toContain('Pick a theme');
   expect(listed).toContain('Composer');
@@ -486,10 +486,96 @@ test('at phone width the Lead rail reads nothing until opened, then slides over,
   act(() => button('Lead panel').click());
   feedRail(screen);
   expect(rail()?.getAttribute('role')).toBe('dialog');
-  expect(railSections()).toEqual(['Needs you', 'Active slices', 'Side chats', 'Earlier chats']);
+  expect(railSections()).toEqual(['Needs you', 'Active slices', 'Running', 'Earlier chats']);
   act(() => textButton('Composer').click());
   expect(screen.subOf('slice')).toBeDefined();
   expect(screen.callOf('roadmap.item')?.call?.input).toEqual({ target: 'slice', sliceId: SLICE });
+  act(() => screen.root.unmount());
+});
+
+const WORKER = '22222222-3333-4444-8555-666666666666' as SessionId;
+const SIDE = '33333333-4444-4555-8666-777777777777' as SessionId;
+const worker = (state: string, endedAt: number | null = null) => ({ sessionId: WORKER, agent: 'Coder', title: 'Fix the parser', kind: 'worker', state, startedAt: 1_000, endedAt });
+const sideChat = { sessionId: SIDE, agent: 'Architect', title: 'Where should caching live', kind: 'chat', state: 'running', startedAt: 2_000, endedAt: null };
+
+/** The `chats` view as a patch carries it: the open Lead chat, and the agent sessions live beside it (none when `running` is left out). */
+function runningPatch(screen: ReturnType<typeof renderLeadChat>, rev: number, running?: readonly object[]) {
+  const value = { chats: [summary('idle')], folders: [], more: false, ...(running === undefined ? {} : { running }) };
+  screen.say({ type: 'view.patch', subId: screen.subOf('chats'), rev, view: { name: 'chats', value } });
+}
+const runningSection = () => rail()?.querySelector('section[aria-label="Running"]');
+const runningRow = (title: string) => {
+  const found = Array.from(runningSection()?.querySelectorAll('button') ?? []).find((each) => each.textContent?.includes(title));
+  if (found === undefined) throw new Error(`no Running row for ${title}`);
+  return found;
+};
+const transcript = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((each) => each.textContent?.includes('Fix the parser') || each.textContent?.includes('Where should caching live'));
+const shown = () => transcript()?.textContent ?? '';
+const inTranscript = (selector: string) => Array.from(transcript()?.querySelectorAll(selector) ?? []).map((each) => each.textContent ?? '');
+
+test("the rail's Running section lists Lead's working agents live from the chats view, and a row opens its transcript read-only, kept done until the run finishes", async () => {
+  screenWidth(true);
+  const screen = renderLeadChat();
+  await openChat(screen);
+  expect(runningSection()?.textContent).toContain('No agents are working');
+
+  runningPatch(screen, 2, [worker('running'), sideChat]);
+  expect(runningRow('Fix the parser').textContent).toContain('Coder');
+  expect(runningRow('Fix the parser').querySelector('[aria-label="Running"]')).not.toBeNull();
+  expect(runningRow('Where should caching live').textContent).toContain('Architect');
+
+  act(() => runningRow('Fix the parser').click());
+  const sub = screen.sent.findLast((message) => message.type === 'stream.sub' && (message.stream as { sessionId?: string } | undefined)?.sessionId === WORKER);
+  expect(sub).toBeDefined();
+  // the worker asked a question still open, and its newest reply carries a handoff: both settled, nothing to press
+  const asked = { id: 1, ordinal: 1, turnId: 1, at: 0, streaming: false, kind: 'question', title: 'Keep the old parser?', questionKind: 'choice', state: 'open', answer: null, options: [{ id: 'o0', label: 'Keep it' }] };
+  const handoff = fenced({ type: 'handoff', from: { runner: 'claude', model: 'opus' }, to: { runner: 'codex', model: 'gpt-5.5' }, resetsAt: null });
+  const chunk = { items: [asked, item(2, 'assistant_message', `Parser fixed.\n\n${handoff}`)], turns: [], more: false };
+  screen.say({ type: 'stream.delta', subId: sub?.subId, seq: 1, stream: { name: 'chat', chunk } });
+  screen.flush();
+  expect(shown()).toContain('Parser fixed.');
+  expect(shown()).toContain('Keep the old parser?');
+  expect(inTranscript('textarea')).toEqual([]);
+  expect(inTranscript('button').filter((text) => /Keep it|Other|Send|Move chat|Wait/.test(text))).toEqual([]);
+  // the worker's replies are named for it, not for Lead
+  expect(inTranscript('article span.font-medium')).toContain('Coder');
+
+  // the worker reports: still listed, marked done, in the rail and the open transcript alike
+  runningPatch(screen, 3, [worker('done', 61_000), sideChat]);
+  expect(runningRow('Fix the parser').textContent).toContain('done');
+  expect(runningRow('Fix the parser').textContent).toContain('1m');
+  expect(shown()).toContain('done');
+
+  // run_finish drops the worker and the ended side chat leaves: the rail empties, the open transcript stays as last listed
+  runningPatch(screen, 4);
+  expect(runningSection()?.textContent).toContain('No agents are working');
+  expect(shown()).toContain('Parser fixed.');
+  expect(shown()).toContain('done');
+  expect(inTranscript('[aria-label="Running"]')).toEqual([]);
+  expect(screen.sent.some((message) => message.call?.name === 'chat.list')).toBe(false);
+
+  // a worker that fails is marked so in its row
+  runningPatch(screen, 5, [worker('failed', 61_000)]);
+  expect(runningRow('Fix the parser').textContent).toContain('failed');
+  act(() => screen.root.unmount());
+});
+
+test("at phone width a Running row closes the rail's slide-over and opens the agent's transcript in its place", async () => {
+  screenWidth(false);
+  const screen = renderLeadChat();
+  await openChat(screen);
+  runningPatch(screen, 2, [sideChat]);
+  act(() => button('Lead panel').click());
+  act(() => runningRow('Where should caching live').click());
+  expect(rail()?.querySelector('section[aria-label="Running"]')).toBeFalsy();
+  expect(shown()).toContain('Architect');
+  expect(inTranscript('textarea')).toEqual([]);
+  expect(inTranscript('[aria-label="Running"]')).toHaveLength(1);
+
+  // the side chat ends and drops off the view: its open transcript stops showing it running
+  runningPatch(screen, 3);
+  expect(inTranscript('[aria-label="Running"]')).toEqual([]);
+  expect(shown()).toContain('done');
   act(() => screen.root.unmount());
 });
 
