@@ -557,12 +557,53 @@ test('owner-input panels (an ask_user wizard, an approval and a decision) stay o
   expect(document.body.textContent).toContain('You chose Remove slice.');
   expect(document.body.textContent).toContain('You chose Ctrl + Enter.');
 
-  // The stream brings the cards back settled, and no owner message repeating an answer: the engine keeps those off the transcript.
+  // The stream brings the cards back settled (including an approval's execution outcome), and no owner message repeating an answer: the engine keeps those off the transcript.
   const before = owned('Keep going');
-  render(replying.map((item) => (item.kind === 'question' && item.id !== 3 ? { ...item, state: 'answered', answer: item.id === 5 ? 'Remove slice' : 'Needs' } : item.id === 3 ? { ...item, state: 'skipped' } : item)), actions, root, { running: true });
+  render(
+    replying.map((item) =>
+      item.kind === 'question' && item.id !== 3
+        ? { ...item, state: 'answered', answer: item.id === 5 ? 'Remove slice — removed' : 'Needs' }
+        : item.id === 3
+          ? { ...item, state: 'skipped' }
+          : item,
+    ),
+    actions,
+    root,
+    { running: true },
+  );
   expect(owned('Keep going')).toBe(before);
+  expect(document.body.textContent).toContain('You chose Remove slice — removed.');
+  expect(document.body.textContent).toContain('You chose Which view? Needs.');
   expect(document.body.textContent).not.toMatch(/Answer: (Needs|Remove slice|Ctrl \+ Enter)/);
   expect(Array.from(document.querySelectorAll('[data-slot="card"]')).some((each) => each.textContent?.includes('Needs your answer'))).toBe(false);
+  act(() => root.unmount());
+});
+
+test('release and handoff panels remain actionable after the owner sends a plain message while Lead has not answered yet, and settle cleanly on the card', async () => {
+  const actions = fakeActions();
+  const inTurn = (item: ChatItem, turnId: number): ChatItem => ({ ...item, turnId });
+  const offered = [
+    inTurn(owner(1, 'Check release'), 1),
+    inTurn(
+      answer(
+        2,
+        [
+          card({ type: 'release', milestoneId: MILESTONE, title: 'M6 · Web shell', stats: [] }),
+          card({ type: 'handoff', from: { runner: 'claude', model: 'opus' }, to: { runner: 'codex', model: 'gpt-5.5' }, resetsAt: null }),
+        ].join('\n\n'),
+      ),
+      1,
+    ),
+    inTurn(owner(3, 'One quick question first'), 2),
+  ];
+  const root = render(offered, actions, undefined, { running: true });
+  await click(byText('Release'));
+  expect(actions.release).toHaveBeenCalledExactlyOnceWith(MILESTONE);
+  expect(document.body.textContent).toContain('Release started for M6 · Web shell');
+  await click(byText('Move chat to codex · gpt-5.5'));
+  expect(actions.move).toHaveBeenCalledExactlyOnceWith({ runner: 'codex', model: 'gpt-5.5' });
+  expect(document.body.textContent).toContain('You moved this chat from claude · opus to codex · gpt-5.5.');
+  expect(actions.answer).not.toHaveBeenCalled();
   act(() => root.unmount());
 });
 

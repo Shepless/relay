@@ -101,7 +101,7 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>) {
   const mcp = { get server(): ToolServer { return tools; }, url: '', mcpCommand: [process.execPath, RELAY_MCP] };
   const runner: ChatRunner = new ChatRunner({
     conn, blobs, spawn: spawnRunner, cwd: '/project', now: () => 42, subscriptions: () => null, tools: mcp,
-    agents: () => session.snapshots.agents, executeApproval: (sessionId) => assembled.executeApproval(sessionId),
+    agents: () => session.snapshots.agents, executeApproval: (sessionId, only) => assembled.executeApproval(sessionId, only),
   });
   const pipeline = pipelineCalls(conn);
   const assembled = assembleLeadTools({

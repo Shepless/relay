@@ -1050,3 +1050,42 @@ test('expanding a truncated tool call in Lead Chat requests chat.itemBlob with i
   expect(feedText()).not.toContain('preview only');
   act(() => screen.root.unmount());
 });
+
+test('answering an owner-input panel mid-turn settles on the card, never surfaces in the Queued bar alongside queued prose, and updates with the true server outcome', async () => {
+  const screen = renderLeadChat();
+  await openChat(screen);
+  screen.chats('running', 2);
+  const approval = {
+    kind: 'question', id: 4, ordinal: 4, turnId: 1, at: 0, streaming: false,
+    title: 'Remove slice "Board"?', questionKind: 'approval', state: 'open', answer: null,
+    options: [{ id: '1', label: 'Remove slice' }, { id: '2', label: 'Cancel' }],
+  };
+  const queued = [{ turnId: 7, text: 'Then check docs', attachments: [], at: 0, steer: false }];
+  screen.say({
+    type: 'stream.delta', subId: screen.subOf('chat'), seq: 3,
+    stream: { name: 'chat', chunk: { items: [approval, inTurn(2, item(5, 'user_message', 'Keep going'))], more: false, queued } },
+  });
+  screen.flush();
+  const bar = () => document.querySelector('section[aria-label="Queued"]');
+  expect(bar()?.textContent).toContain('Then check docs');
+  expect(feedText()).toContain('Needs your answer');
+
+  const option = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.includes('Remove slice'));
+  act(() => option?.click());
+  const sendCall = screen.callOf('chat.send');
+  expect(sendCall?.call?.input).toEqual({ kind: 'answer', sessionId: CHAT, answers: { 'Remove slice "Board"?': 'Remove slice' } });
+  await screen.answerCall(sendCall, { ok: true });
+  expect(feedText()).toContain('You chose Remove slice.');
+
+  // Engine streams the settled card (and later its execution outcome) with no answer turn in queued and no duplicate user_message bubble.
+  screen.say({
+    type: 'stream.delta', subId: screen.subOf('chat'), seq: 4,
+    stream: { name: 'chat', chunk: { items: [{ ...approval, state: 'answered', answer: 'Remove slice — removed' }], more: false, queued } },
+  });
+  screen.flush();
+  expect(bar()?.textContent).toContain('Then check docs');
+  expect(bar()?.textContent).not.toContain('Remove slice');
+  expect(feedText()).toContain('You chose Remove slice — removed.');
+  expect(feedText()).not.toContain('Answer: Remove slice');
+  act(() => screen.root.unmount());
+});
