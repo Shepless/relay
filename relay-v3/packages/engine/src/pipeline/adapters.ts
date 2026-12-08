@@ -1,7 +1,7 @@
 // The live adapters the pipeline runs on: a model step (`agent`, `review`, `repair`) routed over its own slots and run in one ACP session in the slice's
 // build worktree; a `command` step running the project check there and recording it in `check_runs`; the merge queue, re-testing with the same check,
 // recorded the same way; and the release steps (notes from the milestone, the check on the repository, the publish through the project's recipe). The engine
-// never runs Docker and never holds `UPDATER_TOKEN`: a registry release is refused here, for `relay-updater` to build.
+// never runs Docker and never holds `UPDATER_TOKEN`: a registry release's image is built and pushed by `relay-updater`, over `host.release.job`.
 import type { RpcOutput, StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
@@ -16,9 +16,11 @@ import { WorktreeSetupError } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
 import type { AgentPrompt, PromptAssembler } from '../knowledge/deliver';
 import { ensureVersionFree, nextReleaseVersion } from '../release/version';
-import { commandPublisher, gitTagPublisher, type PublishAdapter } from '../release/publish';
+import { commandPublisher, gitTagPublisher, registryPublisher, type PublishAdapter, type PublishRequest } from '../release/publish';
 import type { ReleaseAdapters } from '../release/runner';
+import { ReleaseStore } from '../release/store';
 import { routeStep, type Availability, type StepRoute } from '../routing/router';
+import type { HostBridge } from '../tools/preview';
 import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { UnifiedHold } from './fsm';
@@ -45,6 +47,10 @@ export interface LiveDeps {
   readonly assemble?: PromptAssembler;
   /** Global concurrency leases (`agent`/`test`) kept over IPC so active work never idles the engine. */
   readonly leases?: LeaseClient;
+  /** The engine's hop to its host: a registry release's image jobs go to `relay-updater` over it (`host.release.job`). */
+  readonly bridge?: Pick<HostBridge, 'host'>;
+  /** How often a registry release's sidecar job is polled; 2 s unless a test says otherwise. */
+  readonly releasePollMs?: number;
 }
 
 /** The live adapters: model steps, command check, merge queue, release steps, and `settled` to await in-flight work. */
@@ -97,10 +103,10 @@ const MEET_TESTS = `UPDATE acceptance_checks SET met = 1, ruled_by = ?, ruled_at
 /** The slice's other unruled checks, which a docs-scoped check may rule from the doc paths they name. */
 const UNRULED_NON_TEST = `SELECT id, text, proof FROM acceptance_checks WHERE slice_id = ? AND NOT ${TEST_PROOF} AND met = 0`;
 const MARK_CHECK_MET = 'UPDATE acceptance_checks SET met = 1, ruled_by = ?, ruled_at = ?, ruled_reason = NULL WHERE id = ?';
-/** A release's milestone and the slices it ships, in plan order, in one statement. */
+/** A release's milestone and the slices it ships (completed, not yet released by an earlier release), in plan order, in one statement. */
 const RELEASE_SOURCE = `SELECT m.id AS milestoneId, m.title, r.idempotency_key AS releaseKey,
     (SELECT group_concat('- ' || s.title, char(10) ORDER BY s.position) FROM slices AS s
-      WHERE s.milestone_id = m.id AND s.state IN ('completed', 'released')) AS shipped
+      WHERE s.milestone_id = m.id AND s.state = 'completed') AS shipped
   FROM releases AS r JOIN milestones AS m ON m.id = r.milestone_id WHERE r.id = ?`;
 
 const failed = (summary: string, route?: StepSlotConfig, failureKind?: FailureKind): StepResult =>
@@ -156,7 +162,11 @@ export function liveAdapters(deps: LiveDeps): LiveAdapters {
     release: {
       notes: (context) => calls.track(`release:${context.releaseId}`, release.notes(context)),
       check: (context) => calls.track(`release:${context.releaseId}`, release.check(context)),
-      publish: { publish: (request) => calls.track('release:publish', release.publish.publish(request)) },
+      // A publish holds a `test` lease (it builds and pushes), kept by the dispatch's heartbeats while the sidecar works.
+      publish: { publish: (request) => {
+        const key = request.releaseId ?? request.idempotencyKey;
+        return calls.track(`release:${key}`, withLease(deps.leases, 'test', key, () => release.publish.publish(request), request.signal));
+      } },
     },
     settled: (key) => calls.settled(key),
   };
@@ -428,8 +438,32 @@ function releaseAdapters(deps: LiveDeps): ReleaseAdapters {
       const ran = await runCheck(deps, worktrees.project.repoDir, signal, heartbeat);
       if (!ran.passed) throw new Error(ran.summary);
     },
-    publish: { publish: async (request) => publisherFor(deps, pinnedRecipe(conn, request.idempotencyKey)).publish(request) },
+    publish: { publish: (request) => publishRelease(deps, request) },
   };
+}
+
+const RELEASE_OF_KEY = 'SELECT id, version, commit_id AS commitId FROM releases WHERE idempotency_key = ?';
+
+/**
+ * Publishes the release through the recipe it pinned: its version checked free once more (`ensureVersionFree`) and its
+ * commit pinned (the main branch's head, the first time), each kept on the release before anything is published, so a
+ * resume publishes the same version from the same commit. Each phase it enters is recorded (`publishPhase`) and cleared
+ * once the publish succeeds.
+ */
+async function publishRelease(deps: LiveDeps, request: PublishRequest): Promise<{ version: string; commitId: string | null }> {
+  const { conn, worktrees, now } = deps;
+  const row = conn.prepare(RELEASE_OF_KEY).get(request.idempotencyKey) as { id: string; version: string | null; commitId: string | null } | undefined;
+  if (!row) throw new Error(`No release ${request.idempotencyKey}`);
+  const store = new ReleaseStore(conn);
+  const recipe = pinnedRecipe(conn, request.idempotencyKey);
+  const version = await ensureVersionFree(conn, worktrees.project.repoDir, request.version, { releaseId: row.id, idempotencyKey: request.idempotencyKey }, request.signal);
+  const pinsCommit = recipe.kind === 'tag' || recipe.kind === 'registry';
+  const commitId = pinsCommit ? row.commitId ?? await worktrees.mainHead() : row.commitId;
+  conn.transaction(() => store.pin(row.id, { version, ...(commitId ? { commitId } : {}) }, now()));
+  const onPhase = (phase: string | null): void => conn.transaction(() => store.setPhase(row.id, phase, now()));
+  const published = await publisherFor(deps, recipe).publish({ ...request, version, commitId, releaseId: row.id, onPhase });
+  onPhase(null);
+  return published;
 }
 
 /**
@@ -452,9 +486,9 @@ function pinnedRecipe(conn: SqlConnection, idempotencyKey: string): Recipe {
   }
 }
 
-/** The release's notes, listing the slices it ships, and its semver version (`nextReleaseVersion`), moved past one
+/** The release's notes, listing the completed slices it ships, and its semver version (`nextReleaseVersion`), moved past one
  * something else already took; a tag this release itself made before a crash keeps its version. */
-async function releaseNotes(conn: SqlConnection, repoDir: string, releaseId: string, signal: AbortSignal): Promise<{ notes: string; version: string }> {
+export async function releaseNotes(conn: Pick<SqlConnection, 'prepare'>, repoDir: string, releaseId: string, signal: AbortSignal): Promise<{ notes: string; version: string }> {
   const row = conn.prepare(RELEASE_SOURCE).get(releaseId) as
     { milestoneId: string; title: string; releaseKey: string; shipped: string | null } | undefined;
   if (!row) throw new Error(`No release ${releaseId}`);
@@ -464,7 +498,7 @@ async function releaseNotes(conn: SqlConnection, repoDir: string, releaseId: str
 }
 
 /** The publish the recipe names. */
-function publisherFor({ worktrees }: LiveDeps, recipe: Recipe): PublishAdapter {
+function publisherFor({ worktrees, bridge, releasePollMs }: LiveDeps, recipe: Recipe): PublishAdapter {
   const { project } = worktrees;
   switch (recipe.kind) {
     case 'none': return { publish: async ({ version }) => ({ version, commitId: await worktrees.mainHead() }) };
@@ -474,7 +508,11 @@ function publisherFor({ worktrees }: LiveDeps, recipe: Recipe): PublishAdapter {
         const ran = await runCommand({ command, cwd: project.repoDir, env, signal });
         return { exitCode: ran.exitCode ?? 1, output: ran.outputTail };
       }, recipe.command);
-    case 'registry':
-      return { publish: () => Promise.reject(new Error('A registry release is built by relay-updater, which this engine cannot reach: publish it from the server')) };
+    case 'registry': {
+      if (!bridge) return { publish: () => Promise.reject(new Error('A registry release is built by relay-updater, which this engine cannot reach')) };
+      const { registry, image, dockerfile, context } = recipe;
+      const target = { registry, image, ...(dockerfile ? { dockerfile } : {}), ...(context ? { context } : {}) };
+      return registryPublisher((input) => bridge.host('host.release.job', input), project, target, releasePollMs);
+    }
   }
 }

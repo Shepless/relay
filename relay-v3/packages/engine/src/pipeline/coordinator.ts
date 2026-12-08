@@ -165,7 +165,6 @@ export class PipelineCoordinator {
         return DONE;
       },
       'release.decide': ({ milestoneId, decision, note }) => {
-        if (decision === 'dismiss') return Promise.reject(new Error('Dismissing a release is not served by this engine yet'));
         const releaseId = this.releases.decide(milestoneId, decision, note);
         if (releaseId) this.driveRelease(releaseId);
         return Promise.resolve(DONE);

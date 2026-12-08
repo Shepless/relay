@@ -49,8 +49,8 @@ export class Releases {
     return true;
   }
 
-  /** The owner's answer at the milestone's release gate; on go, the release to drive on. */
-  decide(milestoneId: string, decision: 'go' | 'notYet', note?: string): string | null {
+  /** The owner's answer at the milestone's release gate (or their dismissal of its open release); on go, the release to drive on. */
+  decide(milestoneId: string, decision: 'go' | 'notYet' | 'dismiss', note?: string): string | null {
     this.runner.decide(milestoneId, decision, note);
     return decision === 'go' ? this.store.openFor(milestoneId) : null;
   }

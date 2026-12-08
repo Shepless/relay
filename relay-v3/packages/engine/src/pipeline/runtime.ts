@@ -186,6 +186,14 @@ const CLOSE_NON_CHAT_TURNS = `UPDATE turns SET state = 'stopped', stop_reason = 
     SELECT 1 FROM sessions AS s WHERE s.id = turns.session_id AND (s.dispatch_id IS NOT NULL OR s.parent_session_id IS NOT NULL)
   )
   RETURNING id`;
+/**
+ * Open releases `running` or `awaiting_gate` with no open run have nothing to drive them (their run was dismissed or
+ * closed under them): they wait again as `pending`, to be prepared afresh. Through `releases_open` and `runs_release`.
+ */
+const RUNLESS_RELEASES = `UPDATE releases SET state = 'pending', updated_at = ?1
+  WHERE released_at IS NULL AND state IN ('running', 'awaiting_gate')
+    AND NOT EXISTS (SELECT 1 FROM runs AS u WHERE u.release_id = releases.id AND u.ended_at IS NULL)
+  RETURNING id`;
 const CLOSE_NON_CHAT_SESSIONS = `UPDATE sessions SET state = 'closed', updated_at = ?1, ended_at = coalesce(ended_at, ?1)
   WHERE ended_at IS NULL AND (dispatch_id IS NOT NULL OR parent_session_id IS NOT NULL) AND state <> 'closed'
   RETURNING id`;
@@ -390,7 +398,8 @@ function reconcileWorkerTask(
  * Crash-restart reconciliation, run once when the engine starts at `at`: every dispatch still running had its process
  * die with the old engine (whatever its timestamps say, so a clock stepped back across the restart misses none), so it ends as `interrupted` (not a failure: no counter moves, the step runs again as its
  * next attempt). Also closes orphaned non-chat running turns and open worker sessions, marks interrupted worker tasks
- * in `runs.pipeline_json` as `stopped`, and mails Lead the interruption (a large body kept in `blobs`). Returns the slices to resume.
+ * in `runs.pipeline_json` as `stopped`, mails Lead the interruption (a large body kept in `blobs`), and demotes open releases
+ * left `running` or `awaiting_gate` without an open run to `pending`. Returns the slices to resume.
  */
 export function reconcileAfterRestart(conn: SqlConnection, at: number, onMail?: (sessionId: string) => void, blobs?: Pick<BlobStore, 'put'>): string[] {
   const store = new RuntimeStore(conn);
@@ -401,6 +410,7 @@ export function reconcileAfterRestart(conn: SqlConnection, at: number, onMail?: 
     store.endDispatches(orphans, 'interrupted', 'The engine restarted while this step ran', at);
     for (const { id } of conn.prepare(CLOSE_NON_CHAT_TURNS).all(at) as { id: number }[]) conn.changed('turns', id);
     for (const { id } of conn.prepare(CLOSE_NON_CHAT_SESSIONS).all(at) as { id: string }[]) conn.changed('sessions', id);
+    for (const { id } of conn.prepare(RUNLESS_RELEASES).all(at) as { id: string }[]) conn.changed('releases', id);
   });
   for (const sessionId of mailedLeads) onMail?.(sessionId);
   return store.activeSlices();

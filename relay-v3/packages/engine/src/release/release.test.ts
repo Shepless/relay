@@ -1,8 +1,12 @@
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
-import { sh, tempRepo } from '../git/fixture';
+import type { ReleaseJobOutput } from '@relay-v3/contract';
+import { join } from 'node:path';
+import { commit, sh, tempRepo } from '../git/fixture';
 import { commandPublisher, gitTagPublisher, reconcileAfterRestart, registryPublisher, ReleaseRunner, ReleaseStore, type ReleaseAdapters } from '../index';
 import { addSlice, plainConnection, testClock, testProject, workflow } from '../pipeline/fixture';
+import type { HostInput } from '../tools/preview';
+import { gitTagAndPush, type PublishPhase, type ReleaseJobs } from './publish';
 
 const repos: { cleanup: () => void }[] = [];
 afterEach(() => repos.splice(0).forEach((repo) => repo.cleanup()));
@@ -140,7 +144,12 @@ test("a git tag of the release's version carrying another release's key, even a 
 test.each([
   {
     target: 'local-registry, through the relay-updater sidecar',
-    publisher: (jobs: string[]) => registryPublisher({ publish: ({ idempotencyKey, version }) => (jobs.push(idempotencyKey), Promise.resolve({ version, commitId: null })) }),
+    publisher: (jobs: string[]) => {
+      const repo = tempRepo();
+      repos.push(repo);
+      return registryPublisher(sidecar((input) => (input.op === 'start' && input.phase === 'build' ? jobs.push(input.idempotencyKey) : 0)).jobs,
+        { repoDir: repo.repo, mainBranch: 'main' }, TARGET, 1);
+    },
   },
   {
     target: 'a custom command',
@@ -150,4 +159,198 @@ test.each([
   const jobs: string[] = [];
   await interruptThenResume(publisher(jobs));
   expect(jobs).toEqual(['m1:1', 'm1:1']);
+});
+
+const TARGET = { registry: '10.99.0.1:5000', image: 'relay' };
+type JobInput = HostInput<'host.release.job'>;
+
+/**
+ * A fake `relay-updater`: each started job runs for one poll, then ends as `outcome(phase, starts)` says (succeeded by
+ * default; `hang` never ends). Every call is kept in `calls`; `seen` is told each one as it comes.
+ */
+function sidecar(seen: (input: JobInput) => unknown = () => undefined, outcome: (phase: 'build' | 'push', starts: number) => ReleaseJobOutput['status'] | 'hang' = () => 'succeeded') {
+  const calls: JobInput[] = [];
+  const jobs = new Map<string, { phase: 'build' | 'push'; polls: number; end: ReleaseJobOutput['status'] | 'hang' }>();
+  const starts = { build: 0, push: 0 };
+  const view = (jobId: string, status: ReleaseJobOutput['status']): ReleaseJobOutput => ({
+    jobId, phase: jobs.get(jobId)!.phase, status, image: 'relay', digest: null, outputTail: '', error: status === 'failed' ? 'docker said no' : null, durationMs: null,
+  });
+  const run: ReleaseJobs = (input) => {
+    calls.push(input);
+    seen(input);
+    if (input.op === 'start') {
+      starts[input.phase] += 1;
+      const jobId = `${input.phase}:${input.commitId}:${starts[input.phase]}`;
+      jobs.set(jobId, { phase: input.phase, polls: 0, end: outcome(input.phase, starts[input.phase]) });
+      return Promise.resolve(view(jobId, 'running'));
+    }
+    const job = jobs.get(input.jobId)!;
+    if (input.op === 'cancel') return Promise.resolve(view(input.jobId, 'cancelled'));
+    job.polls += 1;
+    return Promise.resolve(view(input.jobId, job.end === 'hang' ? 'running' : job.end));
+  };
+  return { jobs: run, calls };
+}
+
+/** A repository on `main` with a bare `origin` it has pushed `main` to. */
+function repoWithRemote(): { repo: string; remote: string } {
+  const repo = tempRepo();
+  repos.push(repo);
+  const remote = join(repo.root, 'remote.git');
+  sh(repo.root, 'init', '--quiet', '--bare', '-b', 'main', remote);
+  sh(repo.repo, 'remote', 'add', 'origin', remote);
+  sh(repo.repo, 'push', '--quiet', 'origin', 'main');
+  return { repo: repo.repo, remote };
+}
+
+const request = (overrides: Partial<Parameters<typeof gitTagAndPush>[1]> = {}) =>
+  ({ idempotencyKey: 'm1:1', version: 'v1.0.0', notes: 'Engine', signal: new AbortController().signal, ...overrides });
+
+test('a registry release builds, then tags and pushes main and the tag, then pushes the image, beating its heartbeat on each poll', async () => {
+  const { repo, remote } = repoWithRemote();
+  const pinned = sh(repo, 'rev-parse', 'main');
+  const ahead = commit(repo, { 'later.txt': 'after the pin\n' });
+  const { jobs, calls } = sidecar();
+  const phases: PublishPhase[] = [];
+  let beats = 0;
+  const published = await registryPublisher(jobs, { repoDir: repo, mainBranch: 'main' }, TARGET, 1).publish({
+    ...request(), commitId: pinned, heartbeat: () => (beats += 1), onPhase: (phase) => phases.push(phase),
+  });
+
+  expect(phases).toEqual(['build', 'git', 'push']);
+  expect(calls.map((call) => (call.op === 'start' ? `start:${call.phase}:${call.commitId === pinned}` : call.op))).toEqual(['start:build:true', 'poll', 'start:push:true', 'poll']);
+  expect(calls[0]).toMatchObject({ idempotencyKey: 'm1:1', registry: TARGET.registry, image: 'relay', version: 'v1.0.0' });
+  expect(beats).toBe(2);
+  expect(published).toEqual({ version: 'v1.0.0', commitId: pinned });
+  // The tag names the pinned commit and carries the release's key; main and the tag are both on the remote.
+  expect(sh(repo, 'rev-parse', 'v1.0.0^{commit}')).toBe(pinned);
+  expect(sh(repo, 'for-each-ref', '--format=%(contents)', 'refs/tags/v1.0.0')).toContain('Relay-Release: m1:1');
+  expect(sh(remote, 'rev-parse', 'refs/heads/main')).toBe(ahead);
+  expect(sh(remote, 'rev-parse', 'refs/tags/v1.0.0')).toBe(sh(repo, 'rev-parse', 'refs/tags/v1.0.0'));
+});
+
+test('a failed image build leaves git untouched; a crash in the git or push phase resumes without re-tagging', async () => {
+  const { repo, remote } = repoWithRemote();
+  const project = { repoDir: repo, mainBranch: 'main' };
+  const commitId = sh(repo, 'rev-parse', 'main');
+
+  const broken = sidecar(undefined, (phase) => (phase === 'build' ? 'failed' : 'succeeded'));
+  const phases: PublishPhase[] = [];
+  await expect(registryPublisher(broken.jobs, project, TARGET, 1).publish({ ...request(), commitId, onPhase: (phase) => phases.push(phase) }))
+    .rejects.toThrow('The image build failed: docker said no');
+  expect(phases).toEqual(['build']);
+  expect(sh(repo, 'tag', '--list')).toBe('');
+  expect(sh(remote, 'tag', '--list')).toBe('');
+
+  // The image push fails once, after the tag was made and pushed: the retry keeps the very same tag object.
+  const flaky = sidecar(undefined, (phase, starts) => (phase === 'push' && starts === 1 ? 'failed' : 'succeeded'));
+  const publisher = registryPublisher(flaky.jobs, project, TARGET, 1);
+  await expect(publisher.publish({ ...request(), commitId })).rejects.toThrow('The image push failed');
+  const tag = sh(repo, 'rev-parse', 'refs/tags/v1.0.0');
+  expect(sh(remote, 'rev-parse', 'refs/tags/v1.0.0')).toBe(tag);
+  commit(repo, { 'more.txt': 'main moved\n' });
+  expect(await publisher.publish({ ...request(), commitId })).toEqual({ version: 'v1.0.0', commitId });
+  expect(sh(repo, 'rev-parse', 'refs/tags/v1.0.0')).toBe(tag);
+  expect(sh(repo, 'tag', '--list')).toBe('v1.0.0');
+  expect(flaky.calls.filter((call) => call.op === 'start').map((call) => call.op === 'start' && call.phase)).toEqual(['build', 'push', 'build', 'push']);
+
+  // The local tag lost after it was pushed (a crash mid-phase 2 on another checkout): fetched back and kept, never re-made.
+  sh(repo, 'tag', '--delete', 'v1.0.0');
+  expect(await gitTagAndPush(project, { ...request(), commitId })).toBe(commitId);
+  expect(sh(repo, 'rev-parse', 'refs/tags/v1.0.0')).toBe(tag);
+});
+
+test('a tag publish pins its commit, pushes main and the tag, and refuses a foreign tag on the remote', async () => {
+  const { repo, remote } = repoWithRemote();
+  const project = { repoDir: repo, mainBranch: 'main' };
+  const pinned = sh(repo, 'rev-parse', 'main');
+  const head = commit(repo, { 'next.txt': 'next\n' });
+  const phases: PublishPhase[] = [];
+  expect(await gitTagPublisher(project).publish({ ...request(), commitId: pinned, onPhase: (phase) => phases.push(phase) }))
+    .toEqual({ version: 'v1.0.0', commitId: pinned });
+  expect(phases).toEqual(['git']);
+  expect(sh(remote, 'rev-parse', 'refs/heads/main')).toBe(head);
+  expect(sh(remote, 'rev-parse', 'v1.0.0^{commit}')).toBe(pinned);
+
+  // Someone else's v1.1.0 is on the remote only: it is fetched, read and refused, and nothing is pushed over it.
+  const other = join(repo, '..', 'other');
+  sh(join(repo, '..'), 'clone', '--quiet', remote, other);
+  sh(other, '-c', 'user.name=Other', '-c', 'user.email=o@x.invalid', 'tag', '--annotate', 'v1.1.0', '--message', 'Theirs');
+  sh(other, 'push', '--quiet', 'origin', 'v1.1.0');
+  const theirs = sh(remote, 'rev-parse', 'refs/tags/v1.1.0');
+  await expect(gitTagPublisher(project).publish({ ...request({ idempotencyKey: 'm2:1', version: 'v1.1.0' }) }))
+    .rejects.toThrow("Tag v1.1.0 already exists and is not this release's");
+  expect(sh(remote, 'rev-parse', 'refs/tags/v1.1.0')).toBe(theirs);
+
+  // A local tag of ours whose remote twin is a different tag object is refused rather than overwritten.
+  sh(repo, 'tag', '--annotate', 'v1.2.0', pinned, '--message', 'Ours\n\nRelay-Release: m3:1');
+  sh(other, '-c', 'user.name=Other', '-c', 'user.email=o@x.invalid', 'tag', '--annotate', 'v1.2.0', '--message', 'Theirs too');
+  sh(other, 'push', '--quiet', 'origin', 'v1.2.0');
+  await expect(gitTagPublisher(project).publish({ ...request({ idempotencyKey: 'm3:1', version: 'v1.2.0' }) }))
+    .rejects.toThrow("Tag v1.2.0 on origin is not this release's");
+});
+
+test('aborting a registry publish cancels its sidecar job', async () => {
+  const { repo } = repoWithRemote();
+  const { jobs, calls } = sidecar(undefined, () => 'hang');
+  const controller = new AbortController();
+  let beats = 0;
+  const publishing = registryPublisher(jobs, { repoDir: repo, mainBranch: 'main' }, TARGET, 1).publish({
+    ...request(), signal: controller.signal, heartbeat: () => ((beats += 1) === 3 ? controller.abort(new Error('reaped')) : undefined),
+  });
+  await expect(publishing).rejects.toThrow('reaped');
+  expect(calls.at(-1)).toEqual({ op: 'cancel', jobId: `build:${sh(repo, 'rev-parse', 'main')}:1` });
+  expect(sh(repo, 'tag', '--list')).toBe('');
+});
+
+/** Milestone `m1` complete, its release opened and run to its gate on a stub publish. */
+async function atGate(): Promise<{ conn: ReturnType<typeof testProject>; releaseId: string; runner: ReleaseRunner }> {
+  const conn = milestone('completed');
+  const releaseId = conn.transaction(() => new ReleaseStore(conn).sync('s2', 'git-tag', 1));
+  if (releaseId === null) throw new Error('the milestone should be ready to release');
+  const runner = new ReleaseRunner({ conn, now: testClock().now, adapters: {
+    notes: () => Promise.resolve({ notes: 'Engine release', version: 'v1.0.0' }),
+    check: () => Promise.resolve(),
+    publish: { publish: ({ version }) => Promise.resolve({ version, commitId: null }) },
+  } });
+  runner.start(releaseId, workflow('release'));
+  expect(await runner.run(releaseId)).toEqual({ status: 'waiting' });
+  return { conn, releaseId, runner };
+}
+
+test('dismissing an open release ends its run and deletes it, keeping its runs and slices; one being published or none is refused', async () => {
+  const { conn, releaseId, runner } = await atGate();
+  const changes: unknown[] = [];
+  conn.onChange((change) => changes.push(change));
+  const runId = (conn.prepare('SELECT id FROM runs WHERE release_id = ?').get(releaseId) as { id: string }).id;
+
+  runner.decide('m1', 'dismiss');
+  expect(conn.prepare('SELECT count(*) AS n FROM releases').get()).toEqual({ n: 0 });
+  expect(conn.prepare('SELECT state, release_id AS releaseId, ended_at IS NOT NULL AS ended FROM runs WHERE id = ?').get(runId))
+    .toEqual({ state: 'stopped', releaseId: null, ended: 1 });
+  expect(conn.prepare('SELECT id, state FROM slices ORDER BY id').all()).toEqual([{ id: 's1', state: 'completed' }, { id: 's2', state: 'completed' }]);
+  expect(changes).toContainEqual({ table: 'releases', entityId: releaseId });
+  expect(() => runner.decide('m1', 'dismiss')).toThrow('Milestone m1 has no open release to dismiss');
+
+  const busy = await atGate();
+  busy.conn.prepare("UPDATE releases SET state = 'running'").run();
+  expect(() => busy.runner.decide('m1', 'dismiss')).toThrow('is being published and cannot be dismissed now');
+  expect(busy.conn.prepare('SELECT count(*) AS n FROM releases').get()).toEqual({ n: 1 });
+});
+
+test('a restart demotes open running or awaiting_gate releases with no open run to pending, and leaves the rest', () => {
+  const conn = testProject();
+  conn.db.exec(`INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m2', 'Two', 2, 1, 1), ('m3', 'Three', 3, 1, 1), ('m4', 'Four', 4, 1, 1);
+    INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at) VALUES
+      ('r1', 'm1', 'm1:1', 'One', 'tag', 'running', 1, 1), ('r2', 'm2', 'm2:1', 'Two', 'tag', 'awaiting_gate', 1, 1),
+      ('r3', 'm3', 'm3:1', 'Three', 'tag', 'awaiting_gate', 1, 1), ('r4', 'm4', 'm4:1', 'Four', 'tag', 'held', 1, 1);
+    INSERT INTO runs (id, objective, pipeline_json, state, release_id, created_at, updated_at, ended_at) VALUES
+      ('u1', 'Release', '{}', 'stopped', 'r1', 1, 1, 2), ('u3', 'Release', '{}', 'active', 'r3', 1, 1, NULL);`);
+  const changes: unknown[] = [];
+  conn.onChange((change) => changes.push(change));
+  reconcileAfterRestart(conn, 50);
+  expect(conn.prepare('SELECT id, state FROM releases ORDER BY id').all()).toEqual([
+    { id: 'r1', state: 'pending' }, { id: 'r2', state: 'pending' }, { id: 'r3', state: 'awaiting_gate' }, { id: 'r4', state: 'held' },
+  ]);
+  expect(changes).toEqual(expect.arrayContaining([{ table: 'releases', entityId: 'r1' }, { table: 'releases', entityId: 'r2' }]));
 });

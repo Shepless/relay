@@ -85,6 +85,18 @@ const MARK_NOT_YET = `UPDATE releases SET data_json = json_set(${DATA}, '$.notYe
 const CLEAR_NOT_YET = `UPDATE releases SET data_json = json_remove(data_json, '$.notYet', '$.notYetNote'), updated_at = ?1
   WHERE id = ?2 AND json_valid(data_json)`;
 
+/** The publish phase a release is in (`$.publishPhase`), or none once it is cleared. */
+const SET_PHASE = `UPDATE releases SET data_json = CASE WHEN ?1 IS NULL THEN json_remove(${DATA}, '$.publishPhase')
+    ELSE json_set(${DATA}, '$.publishPhase', ?1) END, updated_at = ?2 WHERE id = ?3`;
+
+/** Pins what the publish ships: its version and its commit, each kept once set unless given anew. */
+const PIN = 'UPDATE releases SET version = coalesce(?1, version), commit_id = coalesce(?2, commit_id), updated_at = ?3 WHERE id = ?4';
+
+/** A dismissed release's open dispatches end interrupted, and its open runs stopped. */
+const END_OPEN_DISPATCHES = `UPDATE step_dispatches SET state = 'ended', outcome = 'interrupted', last_error = 'The owner dismissed the release',
+    updated_at = ?1, ended_at = ?1 WHERE ended_at IS NULL AND run_id IN (SELECT id FROM runs WHERE release_id = ?2 AND ended_at IS NULL) RETURNING id`;
+const STOP_OPEN_RUNS = "UPDATE runs SET state = 'stopped', updated_at = ?1, ended_at = ?1 WHERE release_id = ?2 AND ended_at IS NULL RETURNING id";
+
 const RELEASE_SLICES = `UPDATE slices SET state = 'released', release_id = ?1, updated_at = ?2
   WHERE milestone_id = ?3 AND state = 'completed' RETURNING id`;
 
@@ -167,13 +179,44 @@ export class ReleaseStore {
     this.conn.changed('releases', releaseId);
   }
 
+  /** Records the publish phase the release is in; null clears it. */
+  setPhase(releaseId: string, phase: string | null, at: number): void {
+    this.conn.prepare(SET_PHASE).run(phase, at, releaseId);
+    this.conn.changed('releases', releaseId);
+  }
+
+  /** Pins the version and commit the release publishes, without moving its state. */
+  pin(releaseId: string, pinned: { readonly version?: string; readonly commitId?: string }, at: number): void {
+    this.conn.prepare(PIN).run(pinned.version ?? null, pinned.commitId ?? null, at, releaseId);
+    this.conn.changed('releases', releaseId);
+  }
+
+  /**
+   * The owner dismisses the milestone's open release: its open run (and any open dispatch) ends and the release row is
+   * deleted; the runs and slices that named it keep their rows (`ON DELETE SET NULL`). A release being published
+   * (`running`) or already out is refused. Answers the dismissed release's id. Inside a transaction.
+   */
+  dismiss(milestoneId: string, at: number): string {
+    const releaseId = this.openFor(milestoneId);
+    const release = releaseId === null ? undefined : this.load(releaseId);
+    if (!release) throw new Error(`Milestone ${milestoneId} has no open release to dismiss`);
+    if (release.state === 'running') throw new Error(`Release ${release.id} is being published and cannot be dismissed now`);
+    if (release.state === 'released') throw new Error(`Release ${release.id} is already released`);
+    for (const { id } of this.conn.prepare(END_OPEN_DISPATCHES).all(at, release.id) as { id: string }[]) this.conn.changed('step_dispatches', id);
+    for (const { id } of this.conn.prepare(STOP_OPEN_RUNS).all(at, release.id) as { id: string }[]) this.conn.changed('runs', id);
+    this.conn.prepare('DELETE FROM releases WHERE id = ?').run(release.id);
+    this.conn.changed('releases', release.id);
+    return release.id;
+  }
+
   /** Ends the run and the release, and moves every completed slice of its milestone to `released`, linked to it. */
   release(release: ReleaseRow, runId: string, at: number): void {
     assertTransition('completed', 'released');
     const moved = this.conn.prepare(RELEASE_SLICES).all(release.id, at, release.milestoneId) as { id: string }[];
     this.conn.prepare(RELEASE_EVENTS).run(JSON.stringify(moved.map(({ id }) => id)), runId, at);
     for (const { id } of moved) this.conn.changed('slices', id);
-    this.conn.prepare("UPDATE releases SET state = 'released', released_at = ?1, updated_at = ?1 WHERE id = ?2").run(at, release.id);
+    this.conn.prepare(`UPDATE releases SET state = 'released', released_at = ?1, updated_at = ?1,
+      data_json = json_remove(${DATA}, '$.publishPhase') WHERE id = ?2`).run(at, release.id);
     this.conn.prepare("UPDATE runs SET state = 'completed', ended_at = ?1, updated_at = ?1 WHERE id = ?2").run(at, runId);
     this.conn.changed('releases', release.id);
   }

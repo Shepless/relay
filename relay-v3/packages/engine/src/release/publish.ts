@@ -1,13 +1,26 @@
 // The swappable ways a release is published. Each one is idempotent by the release's `idempotency_key`: run again
 // after a crash mid-publish, it finds its own earlier publish and answers with it instead of publishing twice.
+import type { ReleaseJobOutput } from '@relay-v3/contract';
 import { gitTest, revParse, runGit, type GitProject } from '../git/git';
+import type { HostInput } from '../tools/preview';
+
+/** Where a registry release's publish stands: building the image, tagging and pushing in git, or pushing the image. */
+export type PublishPhase = 'build' | 'git' | 'push';
 
 /** One publish of one release; `version` and `notes` were stored before the publish began, so a resume repeats them. */
-interface PublishRequest {
+export interface PublishRequest {
   readonly idempotencyKey: string;
   readonly version: string;
   readonly notes: string;
   readonly signal: AbortSignal;
+  /** The commit the release was pinned to; without one, the main branch's head as the publish starts. */
+  readonly commitId?: string | null;
+  /** The release being published. */
+  readonly releaseId?: string;
+  /** A sign of life, beaten while a long publish waits, so the idle watchdog leaves it be. */
+  readonly heartbeat?: () => void;
+  /** Called as the publish enters each phase. */
+  readonly onPhase?: (phase: PublishPhase) => void;
 }
 
 /** What was published: the version and the commit it was published from (null when the target has no commit). */
@@ -22,42 +35,163 @@ export interface PublishAdapter {
 
 /** The trailer an annotated release tag carries, so a resumed publish knows the tag is its own. */
 const keyTrailer = (key: string): string => `Relay-Release: ${key}`;
+/** A whole line, so key `m1:1` never claims the tag of `m1:10`. */
+const carriesKey = (message: string, key: string): boolean => message.split(/\r?\n/).some((line) => line.trim() === keyTrailer(key));
+
+type TagProject = Pick<GitProject, 'repoDir' | 'mainBranch'>;
+
+/** The remote releases are pushed to: the main branch's own, else `origin`, else the only one; null when there is none. */
+async function releaseRemote(project: TagProject, signal?: AbortSignal): Promise<string | null> {
+  const remotes = (await runGit(project.repoDir, ['remote'], signal)).split('\n').map((line) => line.trim()).filter(Boolean);
+  if (remotes.length === 0) return null;
+  const tracked = (await runGit(project.repoDir, ['config', '--default', '', '--get', `branch.${project.mainBranch}.remote`], signal)).trim();
+  if (remotes.includes(tracked)) return tracked;
+  return remotes.includes('origin') ? 'origin' : remotes[0]!;
+}
+
+/** The object id `ref` names on `remote`, or null when it has none. */
+async function remoteRef(repoDir: string, remote: string, ref: string, signal?: AbortSignal): Promise<string | null> {
+  const out = await runGit(repoDir, ['ls-remote', '--tags', remote, ref], signal);
+  // `sha<TAB>ref` per line; an annotated tag's peeled `ref^{}` line is skipped.
+  const match = out.split('\n').map((line) => line.trim().split(/\s+/)).find(([, name]) => name === ref);
+  return match?.[0] ?? null;
+}
+
+/** What `gitTagAndPush` is given. */
+export interface TagRequest {
+  readonly idempotencyKey: string;
+  readonly version: string;
+  readonly notes: string;
+  /** The pinned commit the tag names. */
+  readonly commitId: string;
+  readonly signal: AbortSignal;
+}
 
 /**
- * Tags the main branch's head with an annotated tag named `version`. A tag of that name carrying this release's key is
- * this release's own earlier publish and is answered as done; one without it belongs to something else and is refused,
- * never moved.
+ * Tags `commitId` with an annotated tag named `version` carrying the release's `Relay-Release` trailer, then pushes the
+ * main branch and the tag to the release remote (when the repository has one). A tag of that name with this release's
+ * trailer, here or on the remote, is this release's own earlier publish and is kept as it is; one without it belongs to
+ * something else and is refused, never moved or overwritten. Answers the commit the tag names.
  */
-export function gitTagPublisher(project: Pick<GitProject, 'repoDir' | 'mainBranch'>): PublishAdapter {
+export async function gitTagAndPush(project: TagProject, request: TagRequest): Promise<string> {
+  const { repoDir } = project;
+  const { idempotencyKey, version, notes, commitId, signal } = request;
+  const ref = `refs/tags/${version}`;
+  const remote = await releaseRemote(project, signal);
+  const remoteTag = remote === null ? null : await remoteRef(repoDir, remote, ref, signal);
+  let local = await gitTest(repoDir, ['rev-parse', '--verify', '--quiet', ref], signal);
+  if (!local && remote !== null && remoteTag !== null) {
+    // Only on the remote (an earlier publish whose local tag is gone, or someone else's): fetched to read its trailer.
+    await runGit(repoDir, ['fetch', '--no-tags', remote, `${ref}:${ref}`], signal);
+    local = true;
+  }
+  if (local) {
+    const message = await runGit(repoDir, ['for-each-ref', '--format=%(contents)', ref], signal);
+    if (!carriesKey(message, idempotencyKey)) throw new Error(`Tag ${version} already exists and is not this release's`);
+  } else {
+    const message = `${notes.trim() || version}\n\n${keyTrailer(idempotencyKey)}`;
+    await runGit(repoDir, ['tag', '--annotate', version, commitId, '--message', message], signal);
+  }
+  const tagged = await revParse(repoDir, ref);
+  if (remote === null) return tagged;
+  const localTag = (await runGit(repoDir, ['rev-parse', '--verify', ref], signal)).trim();
+  if (remoteTag !== null && remoteTag !== localTag) throw new Error(`Tag ${version} on ${remote} is not this release's`);
+  await runGit(repoDir, ['push', '--porcelain', remote, `refs/heads/${project.mainBranch}:refs/heads/${project.mainBranch}`, `${ref}:${ref}`], signal);
+  return tagged;
+}
+
+/** The commit a publish is pinned to: the one the release pinned, else the main branch's head now. */
+const pinned = async (project: TagProject, commitId: string | null | undefined): Promise<string> =>
+  commitId ?? revParse(project.repoDir, `refs/heads/${project.mainBranch}`);
+
+/** Tags (and pushes) the release's pinned commit, through `gitTagAndPush`. */
+export function gitTagPublisher(project: TagProject): PublishAdapter {
   return {
-    async publish({ idempotencyKey, version, notes, signal }) {
-      const ref = `refs/tags/${version}`;
-      if (await gitTest(project.repoDir, ['rev-parse', '--verify', '--quiet', ref], signal)) {
-        const message = await runGit(project.repoDir, ['for-each-ref', '--format=%(contents)', ref], signal);
-        // A whole line, so key `m1:1` never claims the tag of `m1:10`.
-        const ours = message.split(/\r?\n/).some((line) => line.trim() === keyTrailer(idempotencyKey));
-        if (!ours) throw new Error(`Tag ${version} already exists and is not this release's`);
-        return { version, commitId: await revParse(project.repoDir, ref) };
-      }
-      const commitId = await revParse(project.repoDir, project.mainBranch);
-      const message = `${notes.trim() || version}\n\n${keyTrailer(idempotencyKey)}`;
-      await runGit(project.repoDir, ['tag', '--annotate', version, commitId, '--message', message], signal);
-      return { version, commitId };
+    async publish({ idempotencyKey, version, notes, signal, commitId, onPhase }) {
+      onPhase?.('git');
+      const tagged = await gitTagAndPush(project, { idempotencyKey, version, notes, commitId: await pinned(project, commitId), signal });
+      return { version, commitId: tagged };
     },
   };
 }
 
-/**
- * The `relay-updater` sidecar: the only process that builds, pushes and swaps container images. The engine hands it
- * the job and its key; the sidecar answers a key it has already done with that job's result.
- */
-interface RegistrySidecar {
-  publish(job: { readonly idempotencyKey: string; readonly version: string }, signal: AbortSignal): Promise<Published>;
+/** One call to the sidecar's release jobs, over the engine's `host.release.job`. */
+export type ReleaseJobs = (input: HostInput<'host.release.job'>) => Promise<ReleaseJobOutput>;
+
+/** The registry and image a registry release builds, as its recipe names them. */
+export interface RegistryTarget {
+  readonly registry: string;
+  readonly image: string;
+  readonly dockerfile?: string;
+  readonly context?: string;
 }
 
-/** Publishes to the local registry through the sidecar; the engine itself never runs Docker. */
-export function registryPublisher(sidecar: RegistrySidecar): PublishAdapter {
-  return { publish: ({ idempotencyKey, version, signal }) => sidecar.publish({ idempotencyKey, version }, signal) };
+/** How often a sidecar job is polled (and the dispatch's heartbeat beaten). */
+const RELEASE_POLL_MS = 2_000;
+
+/** Waits `ms`, or rejects at once with the abort's reason. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason as Error);
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(signal.reason as Error);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * Starts one sidecar job (a repeated start attaches to the same job: it is named by the project, key, phase and commit)
+ * and polls it to its end, beating `heartbeat` on each tick. An abort cancels the job on the sidecar.
+ */
+async function runJob(jobs: ReleaseJobs, start: Extract<HostInput<'host.release.job'>, { op: 'start' }>, signal: AbortSignal, heartbeat: () => void, pollMs: number): Promise<ReleaseJobOutput> {
+  let job = await jobs(start);
+  try {
+    for (;;) {
+      if (job.status === 'succeeded') return job;
+      if (job.status === 'failed' || job.status === 'cancelled') {
+        throw new Error(`The image ${start.phase} ${job.status}: ${job.error ?? job.outputTail.trim().slice(-500)}`);
+      }
+      await pause(pollMs, signal);
+      heartbeat();
+      signal.throwIfAborted();
+      job = await jobs({ op: 'poll', jobId: job.jobId });
+    }
+  } catch (error) {
+    if (signal.aborted) await jobs({ op: 'cancel', jobId: job.jobId }).catch(() => undefined);
+    throw error;
+  }
+}
+
+/**
+ * Publishes to the local registry in three phases, the engine itself never running Docker: (1) `build`, the image built
+ * by `relay-updater` from the pinned commit (a failure leaves git untouched); (2) `git`, the annotated tag made and
+ * pushed with the main branch (`gitTagAndPush`); (3) `push`, the image pushed to the registry. Each phase is idempotent
+ * by the release's key and commit, so a resume after a crash in any phase repeats nothing already done.
+ */
+export function registryPublisher(jobs: ReleaseJobs, project: TagProject, target: RegistryTarget, pollMs = RELEASE_POLL_MS): PublishAdapter {
+  return {
+    async publish({ idempotencyKey, version, notes, signal, commitId, heartbeat, onPhase }) {
+      const commit = await pinned(project, commitId);
+      const beat = heartbeat ?? ((): void => undefined);
+      const job = (phase: 'build' | 'push') => ({
+        op: 'start' as const, idempotencyKey, phase, registry: target.registry, image: target.image, version, commitId: commit,
+        ...(target.dockerfile ? { dockerfile: target.dockerfile } : {}), ...(target.context ? { context: target.context } : {}),
+      });
+      onPhase?.('build');
+      await runJob(jobs, job('build'), signal, beat, pollMs);
+      onPhase?.('git');
+      const tagged = await gitTagAndPush(project, { idempotencyKey, version, notes, commitId: commit, signal });
+      onPhase?.('push');
+      await runJob(jobs, job('push'), signal, beat, pollMs);
+      return { version, commitId: tagged };
+    },
+  };
 }
 
 /** Runs one shell command for the project and reports how it exited. */

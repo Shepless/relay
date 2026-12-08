@@ -10,8 +10,12 @@ import { promptAssembler } from '../knowledge/deliver';
 import { subscription } from '../routing/fixture';
 import { ToolServer } from '../tools/server';
 import type { LeaseClient } from '../views/session';
-import { liveAdapters, routeOf } from './adapters';
-import { workflow } from './fixture';
+import type { ReleaseJobOutput } from '@relay-v3/contract';
+import { withinBudget } from '@relay-v3/storage/testing';
+import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
+import type { HostBridge, HostInput } from '../tools/preview';
+import { liveAdapters, releaseNotes, routeOf } from './adapters';
+import { addSlice, testProject, workflow } from './fixture';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
@@ -188,4 +192,104 @@ test('a docs-only revert (docs, .relay records, .gitignore) takes the docs-scope
   ]);
   // the slice's plan view hears of both rulings: the test proofs' and the docs proofs'
   expect(seen.filter((event) => event === 'slices:s1')).toHaveLength(2);
+});
+
+type JobInput = HostInput<'host.release.job'>;
+
+/** Milestone `m1` with one completed slice and release `r1` pinned to a registry recipe, over a repository with an `origin`. */
+function registryRelease(): { conn: ReturnType<typeof testProject>; repo: string; root: string } {
+  const repo = tempRepo();
+  cleanups.push(repo.cleanup);
+  const remote = join(repo.root, 'remote.git');
+  sh(repo.root, 'init', '--quiet', '--bare', '-b', 'main', remote);
+  sh(repo.repo, 'remote', 'add', 'origin', remote);
+  sh(repo.repo, 'push', '--quiet', 'origin', 'main');
+  const conn = testProject();
+  addSlice(conn, 's1', 'completed');
+  conn.prepare(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, version, created_at, updated_at)
+    VALUES ('r1', 'm1', 'm1:1', 'Engine', ?, 'running', 'v1.0.0', 1, 1)`).run(JSON.stringify({ kind: 'registry', registry: '10.99.0.1:5000', image: 'relay' }));
+  return { conn, repo: repo.repo, root: repo.root };
+}
+
+/** The live adapters over `conn` and the repository, with a fake sidecar behind the bridge and leases logged in `events`. */
+function releaseLive(conn: SqlConnection, root: string, repo: string, sidecar: (input: JobInput) => ReleaseJobOutput, events: string[]) {
+  let seq = 0;
+  const leases: LeaseClient = {
+    requestLease: async (kind, runId) => { const id = `${kind}:${++seq}`; events.push(`req:${id}:${runId}`); return { granted: true, leaseId: id }; },
+    renewLease: async () => 'granted',
+    releaseLease: (id) => { events.push(`rel:${id}`); },
+  };
+  const bridge = { host: (_name: string, input: JobInput) => Promise.resolve(sidecar(input)) } as unknown as Pick<HostBridge, 'host'>;
+  return liveAdapters({
+    conn, blobs: new BlobStore(join(root, 'blobs')), now: () => 5, recipe: () => Promise.resolve({ kind: 'none' }),
+    worktrees: testWorktrees(conn, root, repo), tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    snapshots: () => ({ workflows: null, quota: null, agents: null, config: null }), leases, bridge, releasePollMs: 1,
+    spawn: () => { throw new Error('a release publish spawns no runner'); },
+  });
+}
+
+const phaseOf = (conn: SqlConnection): unknown => (conn.prepare("SELECT data_json ->> '$.publishPhase' AS phase FROM releases WHERE id = 'r1'").get() as { phase: unknown }).phase;
+
+test('a live registry publish holds a test lease, beats on every poll, records each phase until it is done, and moves past a version taken meanwhile', async () => {
+  const { conn, repo, root } = registryRelease();
+  // Someone tagged v1.0.0 after the notes chose it: the publish moves to v1.0.1 before anything is built.
+  sh(repo, 'tag', '--annotate', 'v1.0.0', '--message', 'Not Relay\'s');
+  const pinned = sh(repo, 'rev-parse', 'main');
+  const events: string[] = [];
+  const seen: string[] = [];
+  const adapters = releaseLive(conn, root, repo, (input) => {
+    seen.push(`${input.op}${input.op === 'start' ? `:${input.phase}:${input.version}:${input.commitId === pinned}` : ''}@${String(phaseOf(conn))}`);
+    const phase = input.op === 'start' ? input.phase : input.jobId as 'build' | 'push';
+    return { jobId: phase, phase, status: input.op === 'start' ? 'running' : 'succeeded', image: 'relay', digest: null, outputTail: '', error: null, durationMs: null };
+  }, events);
+  let beats = 0;
+  const published = await adapters.release.publish.publish({
+    idempotencyKey: 'm1:1', version: 'v1.0.0', notes: 'Engine', signal: new AbortController().signal, releaseId: 'r1', heartbeat: () => (beats += 1),
+  });
+  await adapters.settled('release:r1');
+
+  expect(published).toEqual({ version: 'v1.0.1', commitId: pinned });
+  expect(seen).toEqual(['start:build:v1.0.1:true@build', 'poll@build', 'start:push:v1.0.1:true@push', 'poll@push']);
+  expect(beats).toBe(2);
+  expect(events).toEqual(['req:test:1:r1', 'rel:test:1']);
+  expect(phaseOf(conn)).toBeNull();
+  expect(conn.prepare("SELECT version, commit_id AS commitId FROM releases WHERE id = 'r1'").get()).toEqual({ version: 'v1.0.1', commitId: pinned });
+  expect(sh(join(root, 'remote.git'), 'rev-parse', 'v1.0.1^{commit}')).toBe(pinned);
+});
+
+test('an aborted live registry publish cancels its sidecar job, releases its lease and keeps the phase it stopped in', async () => {
+  const { conn, repo, root } = registryRelease();
+  const events: string[] = [];
+  const ops: string[] = [];
+  const adapters = releaseLive(conn, root, repo, (input) => {
+    ops.push(input.op);
+    return { jobId: 'job-1', phase: 'build', status: input.op === 'cancel' ? 'cancelled' : 'running', image: 'relay', digest: null, outputTail: '', error: null, durationMs: null };
+  }, events);
+  const controller = new AbortController();
+  let beats = 0;
+  await expect(adapters.release.publish.publish({
+    idempotencyKey: 'm1:1', version: 'v1.0.0', notes: '', signal: controller.signal, releaseId: 'r1',
+    heartbeat: () => ((beats += 1) === 2 ? controller.abort(new Error('reaped by the watchdog')) : undefined),
+  })).rejects.toThrow('reaped by the watchdog');
+  expect(ops).toEqual(['start', 'poll', 'cancel']);
+  expect(events).toEqual(['req:test:1:r1', 'rel:test:1']);
+  expect(phaseOf(conn)).toBe('build');
+  expect(sh(repo, 'tag', '--list')).toBe('');
+});
+
+test('release notes list only the completed slices, at a constant query cost on 300 slices of which 200 are released', async () => {
+  const { conn, repo } = registryRelease();
+  commit(repo, { 'package.json': '{"name":"x"}' });
+  conn.db.exec(`WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < 300)
+    INSERT INTO slices (id, milestone_id, title, position, state, created_at, updated_at)
+    SELECT 's' || i, 'm1', 'Slice s' || i, i, CASE WHEN i <= 201 THEN 'released' ELSE 'completed' END, 1, 1 FROM n;`);
+  // The open-version check reads `releases_open`, a partial index holding only the open releases, every one of which it needs.
+  const allowScans = { releases: 'the partial releases_open index holds only the open releases' };
+  const notes = await withinBudget(conn.db, { maxQueries: 5, allowScans }, (db) =>
+    releaseNotes({ prepare: (sql) => db.prepare(sql) }, repo, 'r1', new AbortController().signal));
+  const listed = notes.notes.split('\n').filter((line) => line.startsWith('- '));
+  expect(listed).toHaveLength(100);
+  expect(listed[0]).toBe('- Slice s1');
+  expect(listed).not.toContain('- Slice s2');
+  expect(notes.version).toBe('v0.1.0');
 });

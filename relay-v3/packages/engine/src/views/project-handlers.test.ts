@@ -307,7 +307,7 @@ test('the slice and releases views read within a fixed number of indexed stateme
   await withinBudget(conn.db, { maxQueries: 3, allowScans: releaseScans }, (db) => releasesSource({ prepare: (sql) => db.prepare(sql) }).load());
 });
 
-test('baseline, slice and releases views push their changes live, and migrated v2 release states read as v3 ones', async () => {
+test('baseline, slice and releases views push their changes live, releases.state shown as stored, with the publish phase a release is in', async () => {
   const engine = engineOf();
   const { conn, session, sent } = engine;
   const workflow = { steps: [
@@ -318,10 +318,10 @@ test('baseline, slice and releases views push their changes live, and migrated v
   conn.db.exec(`${SEED}
     INSERT INTO milestones (id, code, title, position, created_at, updated_at) VALUES ('m2', 'M2', 'Ship', 2, 1, 1), ('m0', NULL, 'Old', 0, 1, 1), ('m3', 'M3', 'Publish', 3, 1, 1);
     INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, notes, data_json, created_at, updated_at, released_at) VALUES
-      ('rel-1', 'm1', 'v2-release:rel-1', 'Views', 'v2', 'ready', 'Notes', '{"runs":[]}', 1, 3, NULL),
+      ('rel-1', 'm1', 'v2-release:rel-1', 'Views', 'v2', 'awaiting_gate', 'Notes', '{"runs":[]}', 1, 3, NULL),
       ('rel-0', 'm0', 'v2-release:rel-0', 'Old', 'v2', 'released', '', '{"runs":[]}', 1, 2, 2),
       ('r2', 'm2', 'm2:1', 'Ship', 'tag', 'awaiting_gate', '', '{"notYet":true,"notYetNote":"After lunch"}', 1, 4, NULL),
-      ('r3', 'm3', 'm3:1', 'Publish', 'tag', 'held', '', '{}', 1, 2, NULL);
+      ('r3', 'm3', 'm3:1', 'Publish', 'tag', 'held', '', '{"publishPhase":"push"}', 1, 2, NULL);
     INSERT INTO runs (id, objective, pipeline_json, state, release_id, created_at, updated_at)
       VALUES ('${RELEASE_RUN}', 'Release m2:1', '${JSON.stringify(workflow)}', 'active', 'r2', 3, 3),
         ('${HELD_RUN}', 'Release m3:1', '${JSON.stringify(workflow)}', 'active', 'r3', 3, 3);
@@ -337,19 +337,19 @@ test('baseline, slice and releases views push their changes live, and migrated v
 
   const releases = (await rpc(engine, 'release.list', {})).releases;
   // a held release carries why its latest failed or timed-out step ended (newest row on a tie); any other, nothing
-  expect(releases.map(({ releaseId, state, notYet, notYetNote, steps, lastError }) => ({ releaseId, state, notYet, notYetNote, steps, lastError }))).toEqual([
-    { releaseId: 'r2', state: 'awaiting_gate', notYet: true, notYetNote: 'After lunch', lastError: null, steps: [
+  expect(releases.map(({ releaseId, state, notYet, notYetNote, steps, lastError, publishPhase }) => ({ releaseId, state, notYet, notYetNote, steps, lastError, publishPhase }))).toEqual([
+    { releaseId: 'r2', state: 'awaiting_gate', notYet: true, notYetNote: 'After lunch', lastError: null, publishPhase: null, steps: [
       { name: 'release_notes', type: 'agent', status: 'succeeded' },
       { name: 'release_gate', type: 'gate', status: 'waiting' },
       { name: 'release_publish', type: 'adapter', status: 'pending' },
     ] },
-    { releaseId: 'rel-1', state: 'awaiting_gate', notYet: false, notYetNote: null, lastError: null, steps: [] },
-    { releaseId: 'r3', state: 'held', notYet: false, notYetNote: null, lastError: 'step timed out', steps: [
+    { releaseId: 'rel-1', state: 'awaiting_gate', notYet: false, notYetNote: null, lastError: null, publishPhase: null, steps: [] },
+    { releaseId: 'r3', state: 'held', notYet: false, notYetNote: null, lastError: 'step timed out', publishPhase: 'push', steps: [
       { name: 'release_notes', type: 'agent', status: 'pending' },
       { name: 'release_gate', type: 'gate', status: 'pending' },
       { name: 'release_publish', type: 'adapter', status: 'failed' },
     ] },
-    { releaseId: 'rel-0', state: 'released', notYet: false, notYetNote: null, lastError: null, steps: [] },
+    { releaseId: 'rel-0', state: 'released', notYet: false, notYetNote: null, lastError: null, publishPhase: null, steps: [] },
   ]);
   expect(releases[0]).toMatchObject({ milestoneCode: 'M2', milestoneTitle: 'Ship', releasedAt: null });
 
@@ -358,7 +358,7 @@ test('baseline, slice and releases views push their changes live, and migrated v
     conn.changed('baselines', id);
     conn.prepare("INSERT INTO check_runs (id, slice_id, acceptance_check_id, command, outcome, created_at) VALUES (2, ?, 2, 'npm test', 'failed', 16)").run(SLICE);
     conn.changed('check_runs', 2);
-    conn.prepare("UPDATE releases SET state = 'releasing', updated_at = 5 WHERE id = 'rel-1'").run();
+    conn.prepare("UPDATE releases SET state = 'running', data_json = json_set(data_json, '$.publishPhase', 'build'), updated_at = 5 WHERE id = 'rel-1'").run();
     conn.changed('releases', 'rel-1');
   });
   await settle();
@@ -368,7 +368,7 @@ test('baseline, slice and releases views push their changes live, and migrated v
   expect(slices.map((slice) => slice.checks.map((check) => check.status))).toEqual([['met', 'unknown'], ['met', 'not-met']]);
   const lists = patches(sent, 'releases') as RpcOutput<'release.list'>[];
   expect(lists.at(-1)?.releases.slice(0, 2)).toEqual([
-    expect.objectContaining({ releaseId: 'rel-1', state: 'running' }), expect.objectContaining({ releaseId: 'r2' }),
+    expect.objectContaining({ releaseId: 'rel-1', state: 'running', publishPhase: 'build' }), expect.objectContaining({ releaseId: 'r2' }),
   ]);
 
   // A reviewer's ruling and a ticked task each reach the slice view on their own.

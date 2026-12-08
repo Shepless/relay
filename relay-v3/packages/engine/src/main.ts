@@ -94,7 +94,7 @@ const pipeline = new PipelineCoordinator({
   abortDispatch: (dispatchId, reason) => lead.abortDispatch(dispatchId, reason),
   ...liveAdapters({
     conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, now: Date.now,
-    recipe: async () => (await recipe({ op: 'get' })).recipe, assemble, leases,
+    recipe: async () => (await recipe({ op: 'get' })).recipe, assemble, leases, bridge,
   }),
 });
 // Every Lead tool (the registry gives each session only those its role may call), and a reviewer's `verdict`. A tool

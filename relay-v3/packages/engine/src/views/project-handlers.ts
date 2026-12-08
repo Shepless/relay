@@ -335,7 +335,7 @@ type ReleaseStep = Release['steps'][number];
 const releaseData = (path: string): string => `CASE WHEN json_valid(r.data_json) THEN json_extract(r.data_json, '${path}') END`;
 const RELEASE_COLUMNS = `SELECT r.id AS releaseId, r.milestone_id AS milestoneId, nullif(m.code, '') AS milestoneCode,
     m.title AS milestoneTitle, nullif(r.version, '') AS version, r.state, r.notes, coalesce(${releaseData('$.notYet')}, 0) AS notYet,
-    ${releaseData('$.notYetNote')} AS notYetNote, r.released_at AS releasedAt, u.id AS runId, u.pipeline_json AS workflow, (SELECT d.last_error FROM step_dispatches AS d
+    ${releaseData('$.notYetNote')} AS notYetNote, ${releaseData('$.publishPhase')} AS publishPhase, r.released_at AS releasedAt, u.id AS runId, u.pipeline_json AS workflow, (SELECT d.last_error FROM step_dispatches AS d
     WHERE d.run_id = u.id AND d.ended_at IS NOT NULL AND d.outcome NOT IN ('succeeded', 'interrupted') ORDER BY d.ended_at DESC, d.rowid DESC LIMIT 1) AS lastError
   FROM releases AS r JOIN milestones AS m ON m.id = r.milestone_id
   LEFT JOIN runs AS u ON u.release_id = r.id AND u.ended_at IS NULL`;
@@ -348,13 +348,10 @@ export const RELEASES = {
 const RELEASE_ATTEMPTS = `SELECT run_id AS runId, step_name AS name, ${DISPATCH_STATUS} AS status, max(attempt) AS attempt
   FROM step_dispatches WHERE run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id, step_name`;
 
-/** A release state as v2 kept it (`ready`, `releasing`, `failed`) or v3 does; any other is held until shipped. */
-const RELEASE_STATE: Readonly<Record<string, Release['state']>> = {
-  pending: 'pending', running: 'running', awaiting_gate: 'awaiting_gate', held: 'held', released: 'released',
-  ready: 'awaiting_gate', releasing: 'running', failed: 'held',
-};
+/** A release's publish phase as it was recorded; anything else is none. */
+const PUBLISH_PHASES = new Set<string>(['build', 'git', 'push']);
 
-type ReleaseRow = Omit<Release, 'state' | 'notYet' | 'steps'> & { state: string; notYet: number; runId: string | null; workflow: string | null };
+type ReleaseRow = Omit<Release, 'notYet' | 'steps' | 'publishPhase'> & { notYet: number; publishPhase: string | null; runId: string | null; workflow: string | null };
 
 /** The `releases` view (what `release.list` answers): open releases, then the newest shipped ones, at most three reads. */
 export function releasesSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource<Releases> {
@@ -364,10 +361,11 @@ export function releasesSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource
     const attempts = runIds.length === 0 ? [] : conn.prepare(RELEASE_ATTEMPTS).all(JSON.stringify(runIds)) as { runId: string; name: string; status: string }[];
     const byRun = new Map<string, Map<string, string>>();
     for (const { runId, name, status } of attempts) byRun.set(runId, (byRun.get(runId) ?? new Map<string, string>()).set(name, status));
-    return { releases: rows.map(({ runId, workflow, ...row }) => {
-      const state = RELEASE_STATE[row.state] ?? (row.releasedAt === null ? 'held' : 'released');
-      const steps = workflow === null ? [] : releaseSteps(JSON.parse(workflow) as Workflow, byRun.get(runId ?? '') ?? new Map(), state);
-      return { ...row, state, notYet: row.notYet === 1, steps };
+    // `releases.state` is the one truth (migration 014 healed every v2 state): it is shown as it is stored.
+    return { releases: rows.map(({ runId, workflow, publishPhase, ...row }) => {
+      const steps = workflow === null ? [] : releaseSteps(JSON.parse(workflow) as Workflow, byRun.get(runId ?? '') ?? new Map(), row.state);
+      const phase = publishPhase !== null && PUBLISH_PHASES.has(publishPhase) ? publishPhase as NonNullable<Release['publishPhase']> : null;
+      return { ...row, notYet: row.notYet === 1, publishPhase: phase, steps };
     }) };
   };
   // A new release arrives as a `releases` change; a milestone change matters only to a release shown.

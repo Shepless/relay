@@ -108,10 +108,15 @@ export class ReleaseRunner {
 
   /**
    * The owner's answer at the gate of the milestone's open release: `go` passes it (and forgets any "Not yet");
-   * `notYet` leaves it waiting, recording the answer and the owner's optional note.
+   * `notYet` leaves it waiting, recording the answer and the owner's optional note; `dismiss` drops a release not being
+   * published (`ReleaseStore.dismiss`).
    */
-  decide(milestoneId: string, decision: 'go' | 'notYet', note?: string): void {
+  decide(milestoneId: string, decision: 'go' | 'notYet' | 'dismiss', note?: string): void {
     this.conn.transaction(() => {
+      if (decision === 'dismiss') {
+        this.store.dismiss(milestoneId, this.now());
+        return;
+      }
       const releaseId = this.store.openFor(milestoneId);
       const release = releaseId === null ? undefined : this.store.load(releaseId);
       if (!release || release.state !== 'awaiting_gate' || release.runId === null || release.workflow === null) {
@@ -211,12 +216,12 @@ export class ReleaseRunner {
   }
 
   private async runStep(release: ReleaseRow, context: ReleaseStepContext): Promise<ReleasePatch> {
-    const { step, signal } = context;
+    const { step, signal, releaseId, heartbeat } = context;
     if (step.step_type === 'agent') return this.options.adapters.notes(context);
     if (step.step_type !== 'command') throw new Error(`A release workflow cannot run a ${step.step_type} step`);
     if (step.adapter !== PUBLISH_ADAPTER) return this.options.adapters.check(context).then(() => ({}));
     if (release.version === null) throw new Error('The release has no version to publish: its notes step has not named one');
-    const request = { idempotencyKey: release.idempotencyKey, version: release.version, notes: release.notes, signal };
+    const request = { idempotencyKey: release.idempotencyKey, version: release.version, notes: release.notes, signal, releaseId, heartbeat };
     return this.options.adapters.publish.publish(request);
   }
 
