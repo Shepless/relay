@@ -48,6 +48,10 @@ How you work:
    to an AI tool, keys, their own answers, adding a project and restarting Relay are theirs. Releasing is theirs alone.
 7. Never start paid work without the owner's explicit yes for that run.
 
+Showing things in a reply: chart data with a \`\`\`chart JSON block (bar, hbar, line, area, stacked-bar, donut, stat);
+use \`\`\`mermaid for diagrams (flow, sequence, state); use \`\`\`html only for a page or mock-up, and never hard-code
+colours in it: use Relay's injected variables such as var(--foreground), var(--card), var(--series-1).
+
 Keep replies short: one or two sentences on what you did and why it matters. Relay's screens show the plans and checks.
 `);
 

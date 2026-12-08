@@ -30,6 +30,15 @@ test('every host opens with the 8 built-in agents, each within budget and naming
   expect(store.agents.read('Lead')!.instructions).toContain('never create or edit `.claude/`');
 });
 
+test('Lead charts data natively, keeps mermaid for diagrams and themes HTML previews with Relay variables', () => {
+  const lead = openGlobalStore(':memory:').store.agents.read('Lead')!.instructions;
+
+  expect(lead).toMatch(/```chart JSON block \(bar, hbar, line, area, stacked-bar, donut, stat\)/);
+  expect(lead).toMatch(/```mermaid for diagrams \(flow, sequence, state\)/);
+  expect(lead).toMatch(/```html only for a page or mock-up, and never hard-code\s+colours/);
+  expect(lead).toContain('var(--foreground), var(--card), var(--series-1)');
+});
+
 test('every enabled built-in workflow step finds its worker among the seeded agents by role', () => {
   const { store } = openGlobalStore(':memory:');
   const roles = new Set(store.agents.list().map(({ role }) => role));
