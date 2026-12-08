@@ -90,6 +90,18 @@ function contextOf(update: Readonly<Record<string, unknown>>, before: TurnContex
 /** The params each ACP config call takes its value as. */
 const VALUE_KEY = { 'session/set_config_option': 'value', 'session/set_model': 'modelId', 'session/set_mode': 'modeId' } as const;
 
+/**
+ * The call that puts a look-only runner back on its `default` permission mode when it offers one and is elsewhere: a
+ * host setting such as Claude Code's `defaultMode: "auto"` would otherwise approve shell and edit calls itself, never
+ * asking Relay through `session/request_permission`. A legacy `modes` list is set with `session/set_mode` by the
+ * contract's one rule.
+ */
+function defaultModeCalls(advertised: readonly AcpConfigOption[]): ReturnType<typeof resolveAcpConfigValues> {
+  const mode = advertised.find((option) => option.category === 'mode');
+  if (!mode || mode.current === 'default' || !mode.values.some((value) => value.id === 'default')) return [];
+  return resolveAcpConfigValues({ model: '' }, advertised, undefined, 'default');
+}
+
 export class AcpSession {
   /** Resolves once the runner has exited and its process row is gone. */
   readonly exited: Promise<void>;
@@ -280,7 +292,11 @@ export class AcpSession {
   private async configure(initial: readonly AcpConfigOption[]): Promise<void> {
     const { route, dialect } = this.options;
     const extra: Parameters<typeof resolveAcpConfigValues>[2] = (choice, advertised) => dialect.extraConfig?.(choice, advertised) ?? [];
-    let pending = resolveAcpConfigValues(route, initial, extra);
+    // The mode is chosen once, from what `session/new` advertised: a `set_config_option` answer lists only
+    // `configOptions`, so a legacy `modes` list would vanish from it and the mode call with it.
+    const modeCalls = this.looksOnly() ? defaultModeCalls(initial) : [];
+    const resolve = (advertised: readonly AcpConfigOption[]) => [...resolveAcpConfigValues(route, advertised, extra), ...modeCalls];
+    let pending = resolve(initial);
     const models = initial.find((option) => option.category === 'model');
     if (!models) throw new Error(`${route.runner} offers no model option to set ${route.model} with`);
     if (!pending.some((call) => call.configId === models.id)) throw new Error(`${route.runner} does not offer the model ${route.model}`);
@@ -290,7 +306,7 @@ export class AcpSession {
       const updated = await this.peer.request(call.method, { sessionId: this.threadId, ...target, [VALUE_KEY[call.method]]: call.value });
       sent.add(call.configId);
       const advertised = parseAcpOptions(updated);
-      pending = (advertised.length > 0 ? resolveAcpConfigValues(route, advertised, extra) : pending).filter((next) => !sent.has(next.configId));
+      pending = (advertised.length > 0 ? resolve(advertised) : pending).filter((next) => !sent.has(next.configId));
     }
   }
 
@@ -347,10 +363,15 @@ export class AcpSession {
    * so, as does the answer (in ACP's `_meta`): never the runner's "user denied".
    */
   private refused(call: AskedTool): string | null {
-    const { role, readOnly } = this.options.caller;
-    const refusal = (this.options.looksOnly ?? (role === 'lead' || readOnly)) ? refusalOf(call) : null;
+    const refusal = this.looksOnly() ? refusalOf(call) : null;
     if (refusal !== null && typeof call.toolCallId === 'string' && call.toolCallId !== '') this.stream?.markBlocked(call.toolCallId, refusal);
     return refusal;
+  }
+
+  /** Whether the runner may only look: by default a Lead's or a read-only caller's session. */
+  private looksOnly(): boolean {
+    const { role, readOnly } = this.options.caller;
+    return this.options.looksOnly ?? (role === 'lead' || readOnly);
   }
 
   /** A sign of life from the runner: beats the dispatch's heartbeat and renews the lease, each at most so often. */

@@ -151,14 +151,16 @@ function extraAllowed(extra: AcpConfigValue, advertised: readonly AcpConfigOptio
 /**
  * The calls that put a session on `choice`: the advertised `model` and `thought_level` options first, by category so no
  * option id is written down; then the provider's own `extra` values for anything non-standard (such as a speed),
- * each only when the tool advertises that option and value. A value the tool does not offer is never sent.
+ * each only when the tool advertises that option and value. A value the tool does not offer is never sent. A `mode`,
+ * when given, selects the advertised `mode` option last.
  */
 export function resolveAcpConfigValues(
   choice: ModelChoice,
   advertised: readonly AcpConfigOption[],
   extra?: (choice: ModelChoice, advertised: readonly AcpConfigOption[]) => readonly AcpConfigValue[],
+  mode?: string,
 ): readonly ResolvedAcpConfig[] {
-  const resolved = [...standard(advertised, 'model', choice.model), ...standard(advertised, 'thought_level', choice.effort)];
+  const resolved = [...standard(advertised, 'model', choice.model), ...standard(advertised, 'thought_level', choice.effort), ...standard(advertised, 'mode', mode)];
   const emitted = new Set(resolved.map((call) => call.configId));
   for (const value of extra?.(choice, advertised) ?? []) {
     if (!extraAllowed(value, advertised, emitted)) continue;

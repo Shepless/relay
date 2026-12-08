@@ -1,7 +1,7 @@
 // A slice plan's Markdown read into its parts. Pure: the roadmap view and the Slice Drawer read plans through it alone.
 
 interface ReadPlan {
-  /** `## Outcome` prose, else whatever precedes the first `##` heading. */
+  /** `## Outcome` prose, else whatever precedes the first `##` heading, less the plan's leading `#` title. */
   readonly outcome: string;
   /** The outcome's first sentence on one line, cut at a word to at most `OUTCOME_LINE_MAX` characters. */
   readonly outcomeLine: string;
@@ -17,6 +17,8 @@ const OUTCOME_LINE_MAX = 140;
 const CHECK = /^(.*?)\s*\(proof: [^|]*\| id: ([^)]+)\)$/;
 
 const HEADING = /^##[ \t]+(.*\S)[ \t]*$/gm;
+/** The plan's leading `# ...` title line(s) and the blank lines around them. */
+const TITLE = /^(?:\s*#[ \t][^\n]*(?:\n|$))+/;
 const ITEM = /^[ \t]*- \[[ xX]\] (.+)$/gm;
 
 /** Each `- [ ]` / `- [x]` list item's text in `body`, in order. */
@@ -33,14 +35,14 @@ function oneLine(text: string): string {
   return `${(space > 0 ? cut.slice(0, space) : cut.slice(0, OUTCOME_LINE_MAX - 1)).replace(/[\s,;:]+$/, '')}…`;
 }
 
-/** The text under each `##` heading, found in one scan of the whole plan; what precedes the first heading is the preamble. */
+/** The text under each `##` heading, found in one scan of the whole plan; what precedes the first heading, past the title, is the preamble. */
 function sectionsOf(plan: string): { preamble: string; sections: { heading: string; body: string }[] } {
   const headings = [...plan.matchAll(HEADING)];
   const sections = headings.map((match, i) => {
     const start = match.index + match[0].length;
     return { heading: match[1] ?? '', body: plan.slice(start, headings[i + 1]?.index ?? plan.length).trim() };
   });
-  return { preamble: plan.slice(0, headings[0]?.index ?? plan.length).trim(), sections };
+  return { preamble: plan.slice(0, headings[0]?.index ?? plan.length).replace(TITLE, '').trim(), sections };
 }
 
 export function readPlan(plan: string): ReadPlan {

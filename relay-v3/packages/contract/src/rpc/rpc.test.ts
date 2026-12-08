@@ -302,5 +302,7 @@ test('readPlan splits a plan into its outcome line, checks by id, tasks and ever
   expect(read.tasks).toEqual(['Write it', 'Export it']);
   expect(read.extraSections).toEqual([{ heading: 'Risks', body: 'None known.' }]);
   expect(readPlan('Just prose before any heading.\n## Tasks\n- [ ] One').outcome).toBe('Just prose before any heading.');
+  const titled = readPlan('# T2/01 · Throwaway slice\n\nDocs-only placeholder.');
+  expect([titled.outcome, titled.outcomeLine]).toEqual(['Docs-only placeholder.', 'Docs-only placeholder.']);
   expect(readPlan(`## Outcome\n${'x'.repeat(200)}`).outcomeLine).toBe(`${'x'.repeat(139)}…`);
 });

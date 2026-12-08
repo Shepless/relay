@@ -207,7 +207,7 @@ test("Lead's framing states its shell rule and what to use instead, and to say p
 });
 
 /** Opens a session on a runner whose `session/new` answers `opened`, and gives back each config call it was sent. */
-async function configured(opened: Record<string, unknown>, route: Parameters<typeof AcpSession.start>[0]['route'], provider = route.runner) {
+async function configured(opened: Record<string, unknown>, route: Parameters<typeof AcpSession.start>[0]['route'], provider = route.runner, role: 'worker' | 'lead' = 'worker') {
   const calls: unknown[][] = [];
   const runner = mockRunner(PID, {
     notification: () => undefined,
@@ -215,12 +215,13 @@ async function configured(opened: Record<string, unknown>, route: Parameters<typ
       if (method === 'session/new') return { sessionId: 'thread-1', ...opened };
       const { sessionId, ...rest } = params as Record<string, unknown>;
       if (method.startsWith('session/set_') && sessionId === 'thread-1') calls.push([method, rest]);
-      return {};
+      // as ACP's SetSessionConfigOptionResponse: the options again, never the legacy `models`/`modes` lists
+      return method === 'session/set_config_option' ? { configOptions: opened['configOptions'] ?? [] } : {};
     },
   });
   const session = await AcpSession.start({
     conn: dispatchProject(), blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), spawn: () => runner.child, dialect: dialectFor(provider),
-    route, agentName: 'Coder', caller: { role: 'worker', readOnly: false, sessionId: 'w', dispatchId: null }, cwd: '/wt', command: ['tool'],
+    route, agentName: 'Coder', caller: { role, readOnly: false, sessionId: 'w', dispatchId: null }, cwd: '/wt', command: ['tool'],
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
   });
   session.kill();
@@ -253,6 +254,17 @@ test('a session finds model and effort by ACP category, falls back to legacy set
   // nor is a session run on a tool's own default when it offers no way to set the model at all
   await expect(configured({ configOptions: [{ id: 'effort', category: 'thought_level' }] }, { runner: 'opencode', model: 'z', effort: 'high' }))
     .rejects.toThrow('opencode offers no model option to set z with');
+});
+
+test("a Lead's runner is put back from a host's auto mode on default, so every command asks Relay first; a worker's is left alone", async () => {
+  const modes = (current: string) => ({ configOptions: [{ id: 'model', category: 'model' }, { id: 'mode', category: 'mode', currentValue: current, options: [{ value: 'default', name: 'Default' }, { value: 'auto', name: 'Auto' }] }] });
+  const route = { runner: 'claude-work', model: 'opus' } as const;
+  const model = ['session/set_config_option', { configId: 'model', value: 'opus' }];
+  expect(await configured(modes('auto'), route, 'claude', 'lead')).toEqual([model, ['session/set_config_option', { configId: 'mode', value: 'default' }]]);
+  expect(await configured({ modes: { currentModeId: 'auto', availableModes: [{ id: 'default' }, { id: 'auto' }] }, configOptions: [{ id: 'model', category: 'model' }] }, route, 'claude', 'lead'))
+    .toEqual([model, ['session/set_mode', { modeId: 'default' }]]);
+  expect(await configured(modes('default'), route, 'claude', 'lead')).toEqual([model]);
+  expect(await configured(modes('auto'), route, 'claude')).toEqual([model]);
 });
 
 /** A subscription `id` of `providerKey`, started by `launch`. */
