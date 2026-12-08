@@ -4,8 +4,10 @@ import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { testEngine } from './fixture';
 
-const made: { remove: () => void }[] = [];
-afterEach(() => made.splice(0).forEach((engine) => engine.remove()));
+const made: { remove: () => void | Promise<void> }[] = [];
+afterEach(async () => {
+  for (const entry of made.splice(0).reverse()) await entry.remove();
+});
 
 const engine: typeof testEngine = (...args) => {
   const built = testEngine(...args);

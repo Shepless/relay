@@ -17,22 +17,23 @@ interface TestEngine {
   readonly dir: string;
   readonly sent: EngineToServer[];
   readonly closed: () => boolean;
-  /** Removes the project folder. */
-  readonly remove: () => void;
+  /** Drains the session (settling its exports and closing the database), then removes the project folder if it made it. */
+  readonly remove: () => Promise<void>;
 }
 
 /**
  * An engine session on a fresh project folder, with every message it sends and whether it has closed. `goneBy`: the
- * message the IPC channel has closed by, which then throws like `process.send` does. `runner`: what runs its chats. `onCarryOn`: told of the owner's carry-ons. `dir`: an
- * existing project folder to open again, as a restarted engine does.
+ * message the IPC channel has closed by, which then throws like `process.send` does. `runner`: what runs its chats. `onCarryOn`: told of the owner's carry-ons. `existingDir`: an
+ * existing project folder to open again, as a restarted engine does; its owner removes it.
  */
 export function testEngine(
   handlers: Partial<RpcHandlerMap> = {},
   goneBy?: EngineToServer['type'],
   runner?: (conn: ReturnType<typeof openProjectDatabase>, blobs: BlobStore) => ChatTurns,
   onCarryOn?: (subscriptionId?: string) => void,
-  dir = mkdtempSync(join(tmpdir(), 'relay-engine-')),
+  existingDir?: string,
 ): TestEngine {
+  const dir = existingDir ?? mkdtempSync(join(tmpdir(), 'relay-engine-'));
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
   const blobs = new BlobStore(join(dir, 'blobs'));
   const sent: EngineToServer[] = [];
@@ -47,7 +48,13 @@ export function testEngine(
     conn, exporter, blobs, knowledge, send, handlers, ...(onCarryOn ? { onCarryOn } : {}), ...(runner ? { runner: runner(conn, blobs) } : {}),
     version: '3.0.0', onClosed: () => (closed = true), now: () => 42,
   });
-  return { session, conn, blobs, dir, sent, closed: () => closed, remove: () => rmSync(dir, { recursive: true, force: true }) };
+  const remove = async (): Promise<void> => {
+    await session.drain().catch(() => undefined); // a `goneBy` session's drain throws once its channel has closed
+    await exporter.flush().catch(() => undefined); // a test that closed the database itself left its export unwritten
+    if (conn.db.isOpen) conn.db.close();
+    if (existingDir === undefined) rmSync(dir, { recursive: true, force: true });
+  };
+  return { session, conn, blobs, dir, sent, closed: () => closed, remove };
 }
 
 let nextCall = 1000;

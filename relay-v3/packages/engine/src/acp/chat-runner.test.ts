@@ -5,8 +5,10 @@ import { rpc, testEngine } from '../views/fixture';
 import { CAPTURED, mockRunner } from './fixture';
 import type { AcpSessionOptions, RunnerProcess } from './session';
 
-const made: { remove: () => void }[] = [];
-afterEach(() => made.splice(0).forEach((engine) => engine.remove()));
+const made: { remove: () => void | Promise<void> }[] = [];
+afterEach(async () => {
+  for (const entry of made.splice(0).reverse()) await entry.remove();
+});
 
 /** Lets the in-memory pipes, the change bus and the chat stream run until `ready` holds (no timers). */
 async function until(ready: () => boolean): Promise<void> {
@@ -384,6 +386,7 @@ test('a restart mid-reply marks the cut reply interrupted and runs the queue it 
   const live = runners(() => Promise.resolve({ stopReason: 'end_turn' }));
   let runner: ChatRunner | null = null;
   const after = testEngine({}, undefined, (conn, blobs) => (runner = chatRunner(conn, blobs, () => after, live.spawn)), undefined, before.dir);
+  made.push(after);
   const claude: Subscription = {
     id: 'claude', label: 'Claude', providerKey: 'claude', launch: { command: 'claude-code-acp', args: [], env: {} }, status: 'ready',
     lastError: null, lastProbedAt: null, auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] },

@@ -11,8 +11,10 @@ import { ChatQueue, queuedMessages } from './chat-queue';
 import { ChatReads } from './chat-reads';
 import { LEAD_CHAT, rpc, seedMigratedChat, testEngine } from './fixture';
 
-const made: { remove: () => void }[] = [];
-afterEach(() => made.splice(0).forEach((engine) => engine.remove()));
+const made: { remove: () => void | Promise<void> }[] = [];
+afterEach(async () => {
+  for (const entry of made.splice(0).reverse()) await entry.remove();
+});
 
 /** An engine whose `project.db` holds the migrated Lead chat; its answer is past the inline limit, so in `blobs/`. */
 function migrated(): ReturnType<typeof testEngine> & { answer: string } {

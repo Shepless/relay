@@ -20,8 +20,10 @@ import { HostBridge } from './preview';
 /** The built relay-mcp program (`dist/`, made by `npm run build` before the tests in `npm run check`). */
 const RELAY_MCP = join(dirname(fileURLToPath(import.meta.url)), '../../../../dist/relay-mcp.mjs');
 
-const made: { remove: () => void }[] = [];
-afterEach(() => made.splice(0).forEach((engine) => engine.remove()));
+const made: { remove: () => void | Promise<void> }[] = [];
+afterEach(async () => {
+  for (const entry of made.splice(0).reverse()) await entry.remove();
+});
 
 /** The MCP server a runner is told to start in `session/new`, as ACP gives it. */
 interface McpServer {
@@ -105,14 +107,22 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>) {
     onMail: () => undefined,
   });
   const tools = new ToolServer(assembled.handlers);
+  const exporter = new RoadmapExporter(conn, join(dir, 'records'), (error) => { throw error; });
   const session: EngineSession = new EngineSession({
     conn, blobs, knowledge, send, runner, bridge, tools: assembled, handlers: pipeline.handlers, version: '3.0.0', onClosed: () => undefined, now: () => 42,
-    exporter: new RoadmapExporter(conn, join(dir, 'records'), (error) => { throw error; }),
+    exporter,
   });
-  made.push({ remove: () => rmSync(dir, { recursive: true, force: true }) });
+  made.push({
+    remove: async () => {
+      await session.drain().catch(() => undefined); // a test may have drained or closed the database already
+      await exporter.flush().catch(() => undefined); // a failed drain may leave an export in flight
+      if (conn.db.isOpen) conn.db.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  });
   const loopback = await serveLoopback(tools);
   mcp.url = loopback.url;
-  made.push({ remove: () => void loopback.close() });
+  made.push({ remove: () => loopback.close() });
   const engine = { session, sent };
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
   await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: 'opus' });
@@ -131,7 +141,7 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>) {
 function startMcp(server: McpServer): JsonRpcPeer {
   const env = { ...process.env, ...Object.fromEntries(server.env.map(({ name, value }) => [name, value])) };
   const child = spawn(server.command, server.args, { env, stdio: ['pipe', 'pipe', 'inherit'] });
-  made.push({ remove: () => child.kill() });
+  made.push({ remove: () => void child.kill() });
   return new JsonRpcPeer(child.stdout, child.stdin, { request: () => null, notification: () => undefined });
 }
 

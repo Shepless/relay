@@ -12,8 +12,10 @@ import type { Changes } from './hub';
 import { RELEASES, RUNS, releasesSource, sliceSource } from './project-handlers';
 import { settingsHandlers } from './settings-handlers';
 
-const made: { remove: () => void }[] = [];
-afterEach(() => made.splice(0).forEach((engine) => engine.remove()));
+const made: { remove: () => void | Promise<void> }[] = [];
+afterEach(async () => {
+  for (const entry of made.splice(0).reverse()) await entry.remove();
+});
 
 const SLICE = '00000000-0000-4000-8000-0000000000a1' as SliceId;
 const SPARE = '00000000-0000-4000-8000-0000000000a2' as SliceId;
@@ -178,6 +180,7 @@ test('pipeline.tests run checks the repository, keeps HEAD\'s baseline and pushe
   const { repo, cleanup } = tempRepo();
   made.push({ remove: cleanup });
   const engine = testEngine({}, undefined, undefined, undefined, repo);
+  made.push(engine);
   await engine.session.receive({ type: 'view.sub', subId: 'baseline', view: { name: 'baseline', projectId: 'p1' } });
   await expect(rpc(engine, 'pipeline.tests', { op: 'run' })).rejects.toThrow('The project has no check command: set one in Project settings');
 
@@ -201,6 +204,7 @@ test('pipeline.tests run keeps no baseline when main moved under it, and the dra
   const { repo, cleanup } = tempRepo();
   made.push({ remove: cleanup });
   const engine = testEngine({}, undefined, undefined, undefined, repo);
+  made.push(engine);
   await rpc(engine, 'pipeline.tests', { op: 'set', command: 'git commit --allow-empty -q -m landed' });
   await expect(rpc(engine, 'pipeline.tests', { op: 'run' })).rejects.toThrow('Main moved while the tests ran: run them again');
   expect(engine.conn.prepare('SELECT count(*) AS n FROM check_runs').get()).toEqual({ n: 1 });

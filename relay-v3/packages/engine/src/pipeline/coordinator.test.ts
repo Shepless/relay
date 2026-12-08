@@ -28,11 +28,14 @@ const WORKFLOWS = [docs, gated, reviewed, workflow('research'), workflow('releas
 
 const dirs: string[] = [];
 const sessions: EngineSession[] = [];
-/** Crashed engines' exporters: never drained, so cleanup waits for any write they still have in flight. */
-const crashed: RoadmapExporter[] = [];
+/** Crashed engines: never drained, so cleanup waits for any export they still have in flight and closes their database. */
+const crashed: { exporter: RoadmapExporter; conn: ReturnType<typeof openProjectDatabase> }[] = [];
 afterEach(async () => {
   for (const session of sessions.splice(0)) await session.drain();
-  for (const exporter of crashed.splice(0)) await exporter.flush();
+  for (const { exporter, conn } of crashed.splice(0)) {
+    await exporter.flush();
+    if (conn.db.isOpen) conn.db.close();
+  }
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -186,7 +189,7 @@ async function engine(dir: string, script: Parameters<typeof scriptedAdapters>[0
   /** The engine dies where it stands: its step never answers, and it is never drained. */
   const crash = (): void => {
     sessions.splice(sessions.indexOf(session), 1);
-    crashed.push(exporter);
+    crashed.push({ exporter, conn });
   };
   return { conn, session, sent, calls, published, connect, view, crash, repo: wired.repo, heard: wired.heard };
 }

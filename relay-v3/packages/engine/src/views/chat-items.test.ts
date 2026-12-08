@@ -2,8 +2,10 @@ import { RPC_CATALOG, type EngineToServer, type SessionId } from '@relay-v3/cont
 import { afterEach, expect, test } from 'vitest';
 import { LEAD_CHAT, rpc, seedMigratedChat, testEngine } from './fixture';
 
-const made: { remove: () => void }[] = [];
-afterEach(() => made.splice(0).forEach((engine) => engine.remove()));
+const made: { remove: () => void | Promise<void> }[] = [];
+afterEach(async () => {
+  for (const entry of made.splice(0).reverse()) await entry.remove();
+});
 
 const lead = LEAD_CHAT as SessionId;
 const ended = { turnId: 1, streaming: false } as const;

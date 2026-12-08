@@ -4,8 +4,10 @@ import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { rpc, testEngine } from './fixture';
 
-const made: { remove: () => void }[] = [];
-afterEach(() => made.splice(0).forEach((engine) => engine.remove()));
+const made: { remove: () => void | Promise<void> }[] = [];
+afterEach(async () => {
+  for (const entry of made.splice(0).reverse()) await entry.remove();
+});
 
 test('chat.files checks many paths in one call (each once), reads and searches the repository, and refuses traversal and skipped folders', async () => {
   // The engine's own folder is its repository here: source, version control, dependencies, and a link out.
