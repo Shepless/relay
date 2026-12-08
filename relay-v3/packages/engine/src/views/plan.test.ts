@@ -44,13 +44,17 @@ function benchmarkProject(): ReturnType<typeof openProjectDatabase> {
 const queue = (conn: SqlConnection, id: string): void =>
   void conn.transaction(() => writeMove(conn, { sliceId: id, event: 'queue', from: 'planned', to: 'queued', at: 2 }));
 
-/** The fastest of 5 warm runs of `work`, after 1 warm-up: one scheduler preemption cannot fail a latency budget. */
+/**
+ * The fastest of 5 warm runs of `work`, after 1 warm-up, each timed by the CPU this test's own thread spent on it: the
+ * time other processes (a parallel check's other worktrees) or this process's GC threads kept it waiting never counts.
+ */
 function warmMs(work: () => unknown): number {
   work();
   return Math.min(...Array.from({ length: 5 }, () => {
-    const started = performance.now();
+    const started = process.threadCpuUsage();
     work();
-    return performance.now() - started;
+    const { user, system } = process.threadCpuUsage(started);
+    return (user + system) / 1000;
   }));
 }
 

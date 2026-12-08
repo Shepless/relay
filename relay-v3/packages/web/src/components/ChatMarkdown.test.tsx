@@ -201,7 +201,7 @@ test('a 10 KB reply with no raw HTML streams in under 5 ms a frame: only its tra
   expect(host.querySelectorAll('h2')).toHaveLength(reply.match(/^## /gm)?.length ?? 0);
   expect(host.querySelectorAll('table')).toHaveLength(host.querySelectorAll('h2').length);
   expect(host.querySelector('ul > li:nth-child(2)')?.textContent).toContain('still item two'); // a loose list item is never split off
-}, 30_000); // frames are judged by CPU time above; the wall clock only waits out a loaded full-suite run
+}, 15_000); // eight 10 KB streams take ~4.6 s alone, so the 5 s default trips under a parallel check's CPU load
 
 test('prose splits only at blank lines outside fences: a finished paragraph is never parsed again, a fence line with an info string stays code, and inline code never opens a fence', () => {
   const { host, show } = draw('First', true);

@@ -186,12 +186,14 @@ test('a 300-slice roadmap parses well inside 5 ms', () => {
   }));
   const plan = JSON.parse(JSON.stringify({ milestones })) as unknown;
   expect(output.parse(plan)).toEqual(plan);
-  // the fastest of a few runs, so a busy machine's one slow run does not fail the budget
+  // the fastest of a few warm runs, each timed by the CPU this test's own thread spent on it: never the time a busy
+  // machine's other processes (a parallel check's other worktrees) kept it waiting
   let best = Infinity;
   for (let run = 0; run < 5; run++) {
-    const start = performance.now();
+    const started = process.threadCpuUsage();
     output.parse(plan);
-    best = Math.min(best, performance.now() - start);
+    const { user, system } = process.threadCpuUsage(started);
+    best = Math.min(best, (user + system) / 1000);
   }
   expect(best).toBeLessThan(5);
 });

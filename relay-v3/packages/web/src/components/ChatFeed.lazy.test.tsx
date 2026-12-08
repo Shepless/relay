@@ -162,7 +162,7 @@ test('scrolling up at fling speed prepends each older page ahead of the reader, 
   expect(server.asked.length).toBeGreaterThanOrEqual(4);
   expect(server.asked.every((cursor) => cursor.before !== undefined)).toBe(true);
   act(() => root.unmount());
-});
+}, 15_000); // ~3.1 s of DOM streaming alone, so the 5 s default trips under a parallel check's CPU load
 
 test('dragged to the top before the older page lands, a loading row shows over the feed, then the page goes in with no jump; past 300 exchanges the newest are let go and read again on the way down', async () => {
   const server = fakeServer();
