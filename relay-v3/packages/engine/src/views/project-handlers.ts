@@ -1,9 +1,9 @@
 // The project's roadmap, pipeline, efficiency and knowledge procedures and its `slice` and `releases` views, answered
 // from `project.db` (and the knowledge folder) through indexed, bounded reads. Procedures whose runtime this engine does
-// not hold yet (`roadmap.answers`, `roadmap.setup`, `roadmap.sliceFollowUp`, building, gates, knowledge edits) stay unanswered.
+// not hold yet (`roadmap.answers`, `roadmap.setup`, `roadmap.sliceFollowUp`, building, gates, owner knowledge edits) stay unanswered.
 import type { RpcHandlerMap, RpcInput, RpcOutput, SliceId, Workflow } from '@relay-v3/contract';
 import { EfficiencyStore, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadPacks } from '../knowledge/packs';
 import { KnowledgeProposals } from '../knowledge/proposals';
@@ -66,11 +66,7 @@ export function projectHandlers(conn: SqlConnection, now: () => number): Project
       roadmap.updateChecklistItem(sliceId, row.revision, row.id, { done });
       return Promise.resolve(DONE);
     },
-    'pipeline.slice': (input) => {
-      const detail = sliceDetail(conn, input);
-      if (detail === null) throw new Error(`No slice ${input.sliceId}`);
-      return Promise.resolve(detail);
-    },
+    'pipeline.slice': (input) => Promise.resolve(existingSlice(conn, input)),
     'pipeline.runs': (input) => Promise.resolve(listRuns(conn, input)),
     'efficiency.stepRankings': (filter) => Promise.resolve({ rows: efficiency.stepRankings(filter) }),
     'efficiency.runMeasures': ({ runId }) => Promise.resolve(efficiency.runMeasures(runId)),
@@ -146,21 +142,21 @@ function sliceDetail(conn: Pick<SqlConnection, 'prepare'>, { sliceId, before, li
     : conn.prepare(EVENTS_BEFORE).all(sliceId, before, limit + 1)) as unknown as SliceDetail['events'];
   const checks = sliceChecks(conn, sliceId);
   return {
-    sliceId: row.sliceId,
-    state: row.state,
-    holdKind: row.holdKind,
+    sliceId: row.sliceId, state: row.state, holdKind: row.holdKind,
     holdReason: row.holdReason === null ? null : JSON.parse(row.holdReason) as SliceDetail['holdReason'],
-    workflowSlug: row.workflowSlug,
-    currentStep: row.currentStep,
+    workflowSlug: row.workflowSlug, currentStep: row.currentStep,
     steps: latest === null ? [] : (conn.prepare(STEPS).all(latest) as { name: string; type: string; status: string }[])
       .map(({ name, type, status }) => ({ name, type, status })),
-    checks,
-    evidence: sliceEvidence(conn, sliceId, latest),
-    revisions: sliceRevisions(conn, sliceId, checks.length),
-    tasksDone: tasks.map((task) => task.position),
-    events: events.slice(0, limit),
-    more: events.length > limit,
+    checks, evidence: sliceEvidence(conn, sliceId, latest), revisions: sliceRevisions(conn, sliceId, checks.length),
+    tasksDone: tasks.map((task) => task.position), events: events.slice(0, limit), more: events.length > limit,
   };
+}
+
+/** `sliceDetail` of a slice that must exist. */
+function existingSlice(conn: Pick<SqlConnection, 'prepare'>, input: RpcInput<'pipeline.slice'>): SliceDetail {
+  const detail = sliceDetail(conn, input);
+  if (detail === null) throw new Error(`No slice ${input.sliceId}`);
+  return detail;
 }
 
 /** Each check as last ruled by a check run; one never run stands as its stored `met` flag, ruled by its proof. */
@@ -206,14 +202,8 @@ function sliceRevisions(conn: Pick<SqlConnection, 'prepare'>, sliceId: string, t
   if (rows.length === 0) return [];
   const { n } = conn.prepare(RUN_COUNT).get(sliceId) as { n: number };
   return rows.map((row, index) => ({
-    n: n - index,
-    commit: null,
-    at: row.at,
-    met: row.met,
-    total,
-    current: index === 0,
-    outcome: row.verdict === null ? null : REVIEW_OUTCOME[row.verdict] ?? null,
-    outcomeText: null,
+    n: n - index, commit: null, at: row.at, met: row.met, total, current: index === 0,
+    outcome: row.verdict === null ? null : REVIEW_OUTCOME[row.verdict] ?? null, outcomeText: null,
   }));
 }
 
@@ -240,11 +230,7 @@ export function sliceSource(conn: Pick<SqlConnection, 'prepare'>, sliceId: Slice
   });
   return {
     tables: new Set(['slices', ...Object.keys(TOUCHES)]),
-    load: () => {
-      const detail = sliceDetail(conn, { sliceId });
-      if (detail === null) throw new Error(`No slice ${sliceId}`);
-      return detail;
-    },
+    load: () => existingSlice(conn, { sliceId }),
     update: (current, changes) => {
       const next = touched(changes) ? sliceDetail(conn, { sliceId }) : null;
       return next === null ? current : same(current, next);
@@ -353,22 +339,41 @@ export interface KnowledgePlaces {
   readonly repoDir: string;
 }
 
-type KnowledgeProcedures = Pick<RpcHandlerMap, 'knowledge.list' | 'knowledge.read' | 'knowledge.proposals'>;
+type KnowledgeProcedures = Pick<RpcHandlerMap, 'knowledge.list' | 'knowledge.read' | 'knowledge.proposals' | 'knowledge.resolveProposal'>;
 
 /** A pack's Markdown files, `pack.md` first, then the rest alphabetically, as `loadPacks` reads them. */
 const packFiles = (dir: string, pack: string): string[] =>
   [PACK_FILE, ...readdirSync(join(dir, pack)).filter((file) => file.endsWith('.md') && file !== PACK_FILE).sort()];
 
-/**
- * The knowledge procedures: `knowledge.proposals` from `project.db`, and `knowledge.list` and `knowledge.read` from the
- * packs in `places` when this engine is told where they are.
- */
+const README = 'README.md'; // a v2 pack's opening file, v3's `pack.md`
+/** The head of a pack proposed from nothing: valid, so `loadPacks` reads it at once, and Lead's until its paths are set. */
+const newPackHead = (pack: string): string => `---\ntitle: ${pack}\nroles: [lead]\n---\n`;
+
+/** Writes an accepted proposal into its pack, giving a pack that has no `pack.md` yet a valid one. */
+function writeProposed(dir: string, { pack, file, content }: { pack: string; file: string; content: string }): void {
+  const folder = join(dir, pack);
+  const target = file === README ? PACK_FILE : file;
+  mkdirSync(folder, { recursive: true });
+  if (target === PACK_FILE) return writeFileSync(join(folder, PACK_FILE), /^---\r?\n/.test(content) ? content : `${newPackHead(pack)}${content}`);
+  if (!existsSync(join(folder, PACK_FILE))) writeFileSync(join(folder, PACK_FILE), newPackHead(pack));
+  writeFileSync(join(folder, target), content);
+}
+
+/** `knowledge.proposals` from `project.db`; with the packs' `places`, listing, reading and taking proposals into them too. */
 export function knowledgeHandlers(conn: SqlConnection, places: KnowledgePlaces | undefined, now: () => number): Partial<KnowledgeProcedures> {
   const proposals = new KnowledgeProposals(conn, now);
   const pending: Pick<KnowledgeProcedures, 'knowledge.proposals'> = {
     'knowledge.proposals': () => Promise.resolve({ proposals: proposals.pending() }),
   };
-  return places === undefined ? pending : { ...pending, ...packHandlers(places) };
+  return places === undefined ? pending : {
+    ...pending,
+    ...packHandlers(places),
+    'knowledge.resolveProposal': ({ id, accept }) => {
+      const taken = proposals.resolve(id, accept); // answered first, so it is never written twice
+      if (taken !== null) writeProposed(places.dir, taken);
+      return Promise.resolve(DONE);
+    },
+  };
 }
 
 function packHandlers(places: KnowledgePlaces): Pick<KnowledgeProcedures, 'knowledge.list' | 'knowledge.read'> {
@@ -382,12 +387,7 @@ function packHandlers(places: KnowledgePlaces): Pick<KnowledgeProcedures, 'knowl
       const { packs } = loadPacks(places.dir);
       const standing = new Map((await checkPacks(places.repoDir, packs)).map((entry) => [entry.pack, entry.standing]));
       return {
-        packs: packs.map((entry) => ({
-          pack: entry.name,
-          title: entry.title,
-          standing: standing.get(entry.name) ?? 'missing',
-          files: packFiles(places.dir, entry.name),
-        })),
+        packs: packs.map(({ name, title }) => ({ pack: name, title, standing: standing.get(name) ?? 'missing', files: packFiles(places.dir, name) })),
       };
     },
     'knowledge.read': ({ pack: name, file }) => {

@@ -1,8 +1,9 @@
 import type { EngineToServer, RpcOutput, SliceId } from '@relay-v3/contract';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
+import { loadPacks } from '../knowledge/packs';
 import { KnowledgeProposals } from '../knowledge/proposals';
 import { rpc, testEngine } from './fixture';
 import { withinBudget } from '@relay-v3/storage/testing';
@@ -262,4 +263,34 @@ test('knowledge procedures list and read the project\'s packs and its pending pr
   expect(await rpc(engine, 'knowledge.read', { pack: 'engine', file: 'notes.md' })).toEqual({ pack: 'engine', text: 'A note.', links: [] });
   await expect(rpc(engine, 'knowledge.read', { pack: 'engine', file: 'missing.md' })).rejects.toThrow('has no file');
   expect((await rpc(engine, 'knowledge.proposals', {})).proposals).toEqual([{ id: 'p1', pack: 'engine', summary: 'More', at: 7 }]);
+});
+
+test('the owner taking a proposal writes it into its pack once, opening a brand-new pack loadPacks reads at once; leaving one writes nothing', async () => {
+  const engine = engineOf();
+  const dir = join(engine.dir, 'knowledge');
+  mkdirSync(join(dir, 'engine'), { recursive: true });
+  writeFileSync(join(dir, 'engine', 'pack.md'), '---\ntitle: Engine\npaths: [src/**]\n---\nEngine notes.\n');
+  const proposals = new KnowledgeProposals(engine.conn, () => 7);
+  const propose = (id: string, pack: string, file: string, content: string) =>
+    proposals.propose({ id, agent: 'Coder', sessionId: null, pack, file, summary: id, content });
+  propose('p1', 'engine', 'notes.md', 'A note.');
+  propose('p2', 'storage', 'notes.md', 'Strict tables.');
+  propose('p3', 'web', 'README.md', '# Web\nDark theme only.');
+  propose('p4', 'engine', 'left.md', 'Not wanted.');
+
+  for (const id of ['p1', 'p2', 'p3']) await rpc(engine, 'knowledge.resolveProposal', { id, accept: true });
+  await rpc(engine, 'knowledge.resolveProposal', { id: 'p4', accept: false });
+
+  expect(readFileSync(join(dir, 'engine', 'notes.md'), 'utf8')).toBe('A note.');
+  expect(existsSync(join(dir, 'engine', 'left.md'))).toBe(false);
+  const { packs, invalid } = loadPacks(dir);
+  expect(invalid).toEqual([]);
+  expect(packs.map(({ name, title, roles, text }) => ({ name, title, roles, text }))).toEqual([
+    { name: 'engine', title: 'Engine', roles: [], text: 'Engine notes.\n\nA note.' },
+    { name: 'storage', title: 'storage', roles: ['lead'], text: '\n\nStrict tables.' },
+    { name: 'web', title: 'web', roles: ['lead'], text: '# Web\nDark theme only.' },
+  ]);
+  expect(existsSync(join(dir, 'web', 'README.md'))).toBe(false);
+  expect((await rpc(engine, 'knowledge.proposals', {})).proposals).toEqual([]);
+  await expect(rpc(engine, 'knowledge.resolveProposal', { id: 'p1', accept: true })).rejects.toThrow('No pending knowledge proposal');
 });

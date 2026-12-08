@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { fileRoute } from './files';
@@ -22,7 +22,7 @@ function project(): { root: string; outside: string } {
 
 test('file search and range serving skip .git, node_modules and build output, and refuse paths that leave the project', async () => {
   const { root } = project();
-  const base = await serve({ '/api/file/*': fileRoute((id) => (id === 'p-a' ? root : null), () => null) });
+  const base = await serve({ '/api/file/*': fileRoute((id) => (id === 'p-a' ? root : null), {}) });
 
   const found = (await (await fetch(`${base}/api/file/p-a/?q=app`)).json()) as { matches: string[] };
   expect(found.matches.sort()).toEqual(['src/app', 'src/app/app.ts']);
@@ -49,7 +49,7 @@ test('project files are sent as their type, by range without being read whole, a
     'page.html': 'text/html; charset=utf-8', 'clip.mp3': 'audio/mpeg', 'film.mp4': 'video/mp4', 'blob.bin': 'application/octet-stream',
   };
   for (const file of Object.keys(kinds)) writeFileSync(join(root, file), '0123456789');
-  const base = await serve({ '/api/file/*': fileRoute(() => root, () => null) });
+  const base = await serve({ '/api/file/*': fileRoute(() => root, {}) });
 
   for (const [file, type] of Object.entries(kinds)) {
     const sent = await fetch(`${base}/api/file/p-a/${file}`, { headers: { range: 'bytes=0-3' } });
@@ -71,7 +71,7 @@ test('project files are sent as their type, by range without being read whole, a
 test('an upload arrives in chunks, refuses a chunk past its size, lands under its own name in the project, and is served from there', async () => {
   const home = scratch();
   const uploadsOf = (id: string) => (id === 'p-a' || id === 'p-b' ? join(home, 'projects', id, 'uploads') : null);
-  const base = await serve({ ...uploadRoutes(home, (id) => id === 'p-a'), '/api/file/*': fileRoute(() => null, uploadsOf) });
+  const base = await serve({ ...uploadRoutes(home, (id) => id === 'p-a'), '/api/file/*': fileRoute(() => null, { uploads: uploadsOf }) });
   const post = (path: string, body: object) => fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
   const { uploadId } = (await (await post('/api/uploads/init', { projectId: 'p-a', name: '../../escape.txt', bytes: 6 })).json()) as { uploadId: string };
@@ -98,4 +98,35 @@ test('an upload arrives in chunks, refuses a chunk past its size, lands under it
   expect((await fetch(`${base}/api/file/p-a@uploads/..%2F..%2Fsecret`)).status).toBe(403);
   expect((await fetch(`${base}/api/file/p-b@uploads/escape.txt`)).status).toBe(404); // nothing uploaded there yet
   expect((await fetch(`${base}/api/file/p-a/escape.txt`)).status).toBe(404); // not a project file
+});
+
+test('saved reports and designs are served from the project\'s records folder, designs sandboxed, listed with when each last changed, and nothing outside it', async () => {
+  const home = scratch();
+  const records = join(home, 'projects', 'p-a', 'records');
+  mkdirSync(join(records, 'designs'), { recursive: true });
+  mkdirSync(join(records, 'reports'));
+  writeFileSync(join(records, 'reports', 'old.md'), '# Old');
+  writeFileSync(join(records, 'reports', 'new.md'), '# New');
+  utimesSync(join(records, 'reports', 'old.md'), 1_000, 1_000);
+  utimesSync(join(records, 'reports', 'new.md'), 2_000, 2_000);
+  writeFileSync(join(records, 'designs', 'board.html'), '<script>parent.alert(1)</script>');
+  writeFileSync(join(home, 'projects', 'p-a', 'project.db'), 'not a record');
+  symlinkSync(join(home, 'projects', 'p-a', 'project.db'), join(records, 'reports', 'db.md'));
+  const recordsOf = (id: string) => (id === 'p-a' ? join(home, 'projects', id, 'records') : null);
+  const base = await serve({ '/api/file/*': fileRoute(() => null, { records: recordsOf }) });
+
+  const report = await fetch(`${base}/api/file/p-a@records/reports/new.md`);
+  expect([report.status, report.headers.get('content-type'), await report.text()]).toEqual([200, 'text/markdown; charset=utf-8', '# New']);
+  const design = await fetch(`${base}/api/file/p-a@records/designs/board.html`);
+  expect([design.status, design.headers.get('content-type'), design.headers.get('content-security-policy')]).toEqual([200, 'text/html; charset=utf-8', 'sandbox']);
+
+  const listed = (await (await fetch(`${base}/api/file/p-a@records/reports`)).json()) as { entries: { name: string; mtimeMs: number }[] };
+  const when = Object.fromEntries(listed.entries.map((entry) => [entry.name, entry.mtimeMs]));
+  expect([when['old.md'], when['new.md']]).toEqual([1_000_000, 2_000_000]);
+
+  expect((await fetch(`${base}/api/file/p-a@records/..%2Fproject.db`)).status).toBe(403);
+  expect((await fetch(`${base}/api/file/p-a@records/reports/db.md`)).status).toBe(403);
+  expect((await fetch(`${base}/api/file/p-a@uploads/reports/new.md`)).status).toBe(404); // a folder the route was not given
+  expect((await fetch(`${base}/api/file/p-a@records@uploads/reports/new.md`)).status).toBe(404);
+  expect((await fetch(`${base}/api/file/p-b@records/reports/new.md`)).status).toBe(404);
 });

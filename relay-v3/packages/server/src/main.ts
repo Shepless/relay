@@ -178,13 +178,16 @@ const vapid = await loadVapidKeys(home);
 const push = new WebPush(store, vapid);
 const notifications = new NotificationService({ settings: () => store.settings.get(), isWatched: (projectId, sessionId) => mux.isWatched(projectId, sessionId), push });
 await recoverImports(home);
+/** Folder `name` of a known project's data folder; null for an unknown project. */
+const projectFolder = (projectId: string, name: string): string | null =>
+  (store.projects.get(projectId) === undefined ? null : join(projectDataDir(home, projectId), name));
 const routes = router(
   {
     ...uploadRoutes(home, (projectId) => store.projects.get(projectId) !== undefined),
-    '/api/file/*': fileRoute(
-      (projectId) => store.projects.get(projectId)?.path ?? null,
-      (projectId) => (store.projects.get(projectId) === undefined ? null : join(projectDataDir(home, projectId), 'uploads')),
-    ),
+    '/api/file/*': fileRoute((projectId) => store.projects.get(projectId)?.path ?? null, {
+      uploads: (projectId) => projectFolder(projectId, 'uploads'),
+      records: (projectId) => projectFolder(projectId, 'records'),
+    }),
     ...handoverRoutes({
       home,
       project: (projectId) => store.projects.get(projectId) ?? null,

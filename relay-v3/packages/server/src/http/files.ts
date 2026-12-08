@@ -1,9 +1,10 @@
 // `GET /api/file/<projectId>/<path>`: a project's file, served by byte range, or a folder's entries or a name search.
-// `GET /api/file/<projectId>@uploads/<name>`: a file the owner attached in the project's chat, served the same way.
+// `GET /api/file/<projectId>@uploads/<name>`: a file the owner attached in the project's chat, served the same way;
+// `<projectId>@records/<path>` likewise serves the reports and designs agents keep in the project's records folder.
 // `HEAD` answers the same headers (type, length, ranges, download name) without reading the file or the folder.
 // Never a full-tree crawl: version control, dependencies and build caches are skipped, and a search stops at its cap.
 import { createReadStream } from 'node:fs';
-import { opendir, realpath, stat } from 'node:fs/promises';
+import { lstat, opendir, realpath, stat } from 'node:fs/promises';
 import { basename, extname, join, relative, sep } from 'node:path';
 import { pipeline } from 'node:stream';
 import { HttpError, json, type RouteContext } from './router';
@@ -17,17 +18,14 @@ const SEARCH_VISITS = 20_000;
 /** A folder of the project's, by its id; null when there is no such project. */
 type ProjectRoot = (projectId: string) => string | null;
 
-/** Marks the first part of the path as naming the project's uploads folder rather than its own folder. */
-const UPLOADS = '@uploads';
+/** The project's own folders a path may name by `<projectId>@<folder>` in place of the project's folder, by folder. */
+type ProjectFolders = Readonly<Record<string, ProjectRoot>>;
 
-/** Files under the project's folder (`rootOf`) or, by `<projectId>@uploads`, under its uploads folder (`uploadsOf`). */
-export function fileRoute(rootOf: ProjectRoot, uploadsOf: ProjectRoot) {
+/** Files under the project's folder (`rootOf`) or, by `<projectId>@<folder>`, under one of its `folders` (uploads, records). */
+export function fileRoute(rootOf: ProjectRoot, folders: ProjectFolders) {
   return async ({ req, res, rest, query }: RouteContext): Promise<void> => {
     const [first = '', ...parts] = rest.split('/');
-    const uploads = first.endsWith(UPLOADS);
-    const projectId = uploads ? first.slice(0, -UPLOADS.length) : first;
-    const root = (uploads ? uploadsOf : rootOf)(projectId);
-    if (root === null) throw new HttpError(404, `No project ${projectId}`);
+    const root = rootNamed(first, rootOf, folders);
     const { realRoot, path } = await resolveInside(root, parts.filter((part) => part !== ''));
     const found = await stat(path);
     if (found.isDirectory()) {
@@ -43,6 +41,16 @@ export function fileRoute(rootOf: ProjectRoot, uploadsOf: ProjectRoot) {
   };
 }
 
+/** The folder a path's first part names: the project's own (`<projectId>`) or one of its `folders` (`<projectId>@<folder>`). */
+function rootNamed(first: string, rootOf: ProjectRoot, folders: ProjectFolders): string {
+  const at = first.indexOf('@');
+  const projectId = at === -1 ? first : first.slice(0, at);
+  const folder = first.slice(at + 1);
+  const root = (at === -1 ? rootOf : Object.hasOwn(folders, folder) ? folders[folder] : undefined)?.(projectId) ?? null;
+  if (root === null) throw new HttpError(404, `No project ${projectId}`);
+  return root;
+}
+
 /**
  * `parts` under `root`, both with every link resolved, refusing any that climb out (`..`, an absolute part, a link that
  * leads outside) or go into a skipped folder, by the parts asked for or by where a link leads. A missing path is 404.
@@ -53,7 +61,7 @@ async function resolveInside(root: string, parts: readonly string[]): Promise<{ 
   let realRoot: string;
   let real: string;
   try {
-    // a project with nothing uploaded yet has no uploads folder: its files are missing like any other
+    // a project with nothing uploaded or kept yet has no such folder: its files are missing like any other
     realRoot = await realpath(root);
     real = await realpath(join(realRoot, ...parts));
   } catch {
@@ -68,12 +76,16 @@ async function resolveInside(root: string, parts: readonly string[]): Promise<{ 
 /** Whether one asked-for path part could lead anywhere but one step down. */
 const climbs = (part: string): boolean => part === '..' || part === '.' || /[/\\\0]/.test(part);
 
-/** One folder's entries, folders first; skipped folders are left out. */
-async function list(path: string): Promise<{ name: string; isDir: boolean }[]> {
-  const entries: { name: string; isDir: boolean }[] = [];
+type Entry = { name: string; isDir: boolean; mtimeMs: number };
+
+/** One folder's entries, folders first, each with when it last changed (so reports and designs can show newest first); skipped folders are left out. */
+async function list(path: string): Promise<Entry[]> {
+  const names: { name: string; isDir: boolean }[] = [];
   for await (const entry of await opendir(path)) {
-    if (!SKIPPED.has(entry.name)) entries.push({ name: entry.name, isDir: entry.isDirectory() });
+    if (!SKIPPED.has(entry.name)) names.push({ name: entry.name, isDir: entry.isDirectory() });
   }
+  // the link itself, as the entry is: a link to nowhere is still listed
+  const entries = await Promise.all(names.map(async (entry) => ({ ...entry, mtimeMs: (await lstat(join(path, entry.name))).mtimeMs })));
   return entries.sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name));
 }
 
