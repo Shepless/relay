@@ -3,6 +3,7 @@ import {
   DEFAULT_WORKFLOW_TEMPLATES,
   engineToServer,
   serverToClient,
+  RPC_CATALOG,
   serverToEngine,
   streamDelta,
   streamSub,
@@ -11,6 +12,7 @@ import {
   viewSub,
   viewUnsub,
   type EngineToServer,
+  type ReleaseJobOutput,
   type RunId,
   type ServerToClient,
   type ServerToEngine,
@@ -181,4 +183,34 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
   expect([wrongInput, wrongOutput, wrongPreview]).toHaveLength(3);
 
   expectTypeOf<HasAny<ViewSub> | HasAny<ViewPatch> | HasAny<StreamDelta> | HasAny<ServerToEngine> | HasAny<EngineToServer> | HasAny<ServerToClient>>().toEqualTypeOf<false>();
+});
+
+test('host.release.job is an engine-only host call: start, poll and cancel round-trip, malformed ones are refused, and no tab can call it', () => {
+  const bare = { op: 'start', idempotencyKey: 'rel-1:build', phase: 'build', registry: 'ghcr.io/acme', image: 'relay', version: '3.0.1', commitId: 'abc123' };
+  const start = { ...bare, dockerfile: 'docker/Dockerfile', context: 'docker' };
+  const job: ReleaseJobOutput = {
+    jobId: 'j1', phase: 'push', status: 'succeeded', image: 'ghcr.io/acme/relay:3.0.1', digest: 'sha256:00ff', outputTail: 'pushed', error: null, durationMs: 4200,
+  };
+  const call = (input: unknown) => ({ type: 'host.call', callId: 9, call: { name: 'host.release.job', input } });
+  roundTrips(engineToServer, [call(start), call(bare), call({ ...bare, phase: 'push' }), call({ op: 'poll', jobId: 'j1' }), call({ op: 'cancel', jobId: 'j1' })], [
+    [call({ ...start, phase: 'git' }), '$.call.input.phase'],
+    [call({ ...start, idempotencyKey: undefined }), '$.call.input.idempotencyKey'],
+    [call({ ...start, commitId: '' }), '$.call.input.commitId'],
+    [call({ op: 'poll' }), '$.call.input.jobId'],
+    [call({ op: 'restart', jobId: 'j1' }), '$.call.input.op'],
+  ]);
+  const answer = (output: unknown) => ({ type: 'host.answer', callId: 9, answer: { name: 'host.release.job', output } });
+  roundTrips(serverToEngine, [answer(job), answer({ ...job, status: 'running', digest: null, durationMs: null })], [
+    [answer({ ...job, status: 'done' }), '$.answer.output.status'],
+    [answer({ ...job, phase: 'git' }), '$.answer.output.phase'],
+    [answer({ ...job, digest: undefined }), '$.answer.output.digest'],
+  ]);
+
+  // A tab reaches the engine only through RPC_CATALOG, which never holds a sidecar job procedure.
+  expect(Object.keys(RPC_CATALOG).filter((rpc) => rpc.startsWith('host.') || rpc.includes('release.job'))).toEqual([]);
+  expect(serverToEngine.safeParse({ type: 'rpc.call', callId: 1, call: { name: 'host.release.job', input: { op: 'poll', jobId: 'j1' } } })).toMatchObject({ ok: false });
+  expect(serverToClient.safeParse(answer(job))).toMatchObject({ ok: false });
+  // @ts-expect-error a job's status is one of the sidecar's
+  const wrongStatus: ReleaseJobOutput = { ...job, status: 'done' };
+  expect(wrongStatus).toBeDefined();
 });

@@ -13,16 +13,16 @@ const releaseRecipe = discriminated(
   object({ kind: literal('none') }),
   object({ kind: literal('tag') }),
   object({ kind: literal('command'), command: name }),
-  object({ kind: literal('registry'), registry: name, image: name, dockerfile: optional(name) }),
+  object({ kind: literal('registry'), registry: name, image: name, dockerfile: optional(name), context: optional(name) }),
 );
 
 /** Where a release stands: being prepared, shipping, waiting for the owner's go, held back, or out. */
 const releaseState = oneOf(['pending', 'running', 'awaiting_gate', 'held', 'released']);
 const releaseStep = object({ name, type: name, status: oneOf(['pending', 'running', 'succeeded', 'failed', 'waiting']) });
 
-/** Releases: the owner's go, the release recipe and settings, and pull requests. */
+/** Releases: the owner's go (or dismissing a prepared release), the release recipe and settings, and pull requests. */
 export const RELEASE_PROCEDURES = {
-  'release.decide': procedure(object({ milestoneId, decision: oneOf(['go', 'notYet']), note: optional(string()) }), done),
+  'release.decide': procedure(object({ milestoneId, decision: oneOf(['go', 'notYet', 'dismiss']), note: optional(string()) }), done),
   /** The prepared and shipped releases, newest first; `releaseId` is not a UUID, as migrated v2 ids are like `rel-1`. */
   'release.list': procedure(
     none,
@@ -41,6 +41,8 @@ export const RELEASE_PROCEDURES = {
           steps: array(releaseStep),
           /** Why the release's latest failed step failed: the reason a held release is held. */
           lastError: optional(nullable(string())),
+          /** Which publish phase a registry release is in or stopped at: building the image, tagging in git, or pushing. */
+          publishPhase: optional(nullable(oneOf(['build', 'git', 'push']))),
           releasedAt: nullable(timestamp),
         }),
       ),

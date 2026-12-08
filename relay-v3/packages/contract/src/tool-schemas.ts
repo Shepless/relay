@@ -212,7 +212,7 @@ export const TOOL_SCHEMAS = {
   project_setting_set: tool('Set one of the project\'s settings.', { setting: str(), value: str() }, { agent: str() }),
   release_go: tool('Ask the owner to release a milestone.', { milestoneId }),
   release_recipe_save: tool('Save how the project is released.', { how: choice(['found', 'tag', 'command', 'registry', 'none']) }, {
-    command: str(), registry: str(), image: str(), dockerfile: str(),
+    command: str(), registry: str(), image: str(), dockerfile: str(), context: str('The docker build context, a folder in the repository.'),
   }),
   project_setup: tool('The project\'s set-up items: list them, or act on one.', {
     do: choice(['list', 'fix', 'note', 'not_now', 'hide', 'forget']),

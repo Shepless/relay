@@ -96,22 +96,62 @@ type HostRpc = (typeof HOST_RPCS)[number];
 const appRulesInput = discriminated('op', object({ op: literal('get') }), object({ op: literal('set'), content: string() }));
 const appRulesOutput = object({ content: string() });
 
+/**
+ * A registry release's sidecar job (engine-only, never in the browser `RPC_CATALOG`): the server hands `start` to the
+ * updater, which alone holds the Docker socket, to build or push `image`; `poll` and `cancel` reach it by `jobId`.
+ * `idempotencyKey` makes a repeated `start` answer the job already begun rather than begin another.
+ */
+const releaseJobPhase = oneOf(['build', 'push']);
+const releaseJobInput = discriminated(
+  'op',
+  object({
+    op: literal('start'),
+    idempotencyKey: name,
+    phase: releaseJobPhase,
+    registry: name,
+    image: name,
+    version: name,
+    commitId: name,
+    dockerfile: optional(name),
+    context: optional(name),
+  }),
+  object({ op: literal('poll'), jobId: name }),
+  object({ op: literal('cancel'), jobId: name }),
+);
+/** Where a sidecar job stands, with the pushed or built image's digest once known and the tail of its output. */
+const releaseJobOutput = object({
+  jobId: name,
+  phase: releaseJobPhase,
+  status: oneOf(['queued', 'running', 'succeeded', 'failed', 'cancelled']),
+  image: name,
+  digest: nullable(name),
+  outputTail: string(),
+  error: nullable(string()),
+  durationMs: nullable(count),
+});
+type ReleaseJobInput = Infer<typeof releaseJobInput>;
+export type ReleaseJobOutput = Infer<typeof releaseJobOutput>;
+
 type HostCall =
   | { [N in HostRpc]: { readonly name: N; readonly input: RpcInput<N> } }[HostRpc]
-  | { readonly name: 'host.appRules'; readonly input: Infer<typeof appRulesInput> };
+  | { readonly name: 'host.appRules'; readonly input: Infer<typeof appRulesInput> }
+  | { readonly name: 'host.release.job'; readonly input: ReleaseJobInput };
 type HostAnswer =
   | { [N in HostRpc]: { readonly name: N; readonly output: RpcOutput<N> } }[HostRpc]
-  | { readonly name: 'host.appRules'; readonly output: Infer<typeof appRulesOutput> };
+  | { readonly name: 'host.appRules'; readonly output: Infer<typeof appRulesOutput> }
+  | { readonly name: 'host.release.job'; readonly output: ReleaseJobOutput };
 
 const hostCall = byProcedure<HostCall>(
   HOST_RPCS,
   (rpc) => object({ name: literal(rpc), input: RPC_CATALOG[rpc].input }),
   object({ name: literal('host.appRules'), input: appRulesInput }),
+  object({ name: literal('host.release.job'), input: releaseJobInput }),
 );
 const hostAnswer = byProcedure<HostAnswer>(
   HOST_RPCS,
   (rpc) => object({ name: literal(rpc), output: RPC_CATALOG[rpc].output }),
   object({ name: literal('host.appRules'), output: appRulesOutput }),
+  object({ name: literal('host.release.job'), output: releaseJobOutput }),
 );
 
 /** Sent by the server: lifecycle, the host's snapshots, lease answers, preview tool and host call answers, and the client calls and subscriptions it forwards. */

@@ -295,7 +295,7 @@ type HostCall = Extract<EngineToServer, { type: 'host.call' }>['call'];
 type HostReply = Extract<ServerToEngine, { type: 'host.answer' | 'host.error' }>;
 type HostAnswer = Extract<HostReply, { type: 'host.answer' }>['answer'];
 /** The `global.*` procedures an engine may call: the IPC contract has already refused every other. */
-type HostGlobalName = Exclude<HostCall['name'], 'host.appRules' | 'preview.saveRecipe'>;
+type HostGlobalName = Exclude<HostCall['name'], 'host.appRules' | 'host.release.job' | 'preview.saveRecipe'>;
 
 /** What answering an engine's `host.call` reaches: the host's own handlers, the server-served preview procedures and Relay's home. */
 export interface HostRoutes {
@@ -321,6 +321,8 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
   switch (call.name) {
     case 'host.appRules':
       return { name: call.name, output: await appRules(routes.home, call.input) };
+    case 'host.release.job':
+      throw new CodedError('notFound', 'Release jobs are not served by this server yet');
     case 'preview.saveRecipe': {
       const save = routes.project.rpcs['preview.saveRecipe'];
       if (!save) throw new CodedError('notFound', 'Saving a run recipe is not served by this server');

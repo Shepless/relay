@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, expectTypeOf, test } from 'vitest';
-import { clientWatching, engineToServer, HTTP_ROUTES, LEAD_PARITY_EXCEPTIONS, RPC_CATALOG, SchemaError, serverToClient, TOOL_REGISTRY, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, readPlan, viewPatch, viewSub } from '../index';
+import { clientWatching, engineToServer, HTTP_ROUTES, LEAD_PARITY_EXCEPTIONS, RPC_CATALOG, SchemaError, serverToClient, TOOL_REGISTRY, validateToolArgs, type HttpRoute, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, readPlan, viewPatch, viewSub } from '../index';
 import { HOLD_CODES } from '../slice-status';
 import { holdCode } from './common';
 
@@ -363,6 +363,19 @@ test('releases are listed and viewed live, recipes are typed by kind, house rule
   expect(recipe.input.safeParse({ op: 'save', recipe: { kind: 'registry', registry: 'ghcr.io' } })).toMatchObject({ ok: false, issues: [{ path: '$.recipe.image' }] });
   expect(recipe.input.safeParse({ op: 'save', recipe: { kind: 'command', command: '' } })).toMatchObject({ ok: false, issues: [{ path: '$.recipe.command' }] });
   expect(recipe.output.safeParse({ recipe: 'tag' })).toMatchObject({ ok: false });
+  const withContext = { kind: 'registry', registry: 'ghcr.io', image: 'relay', dockerfile: 'docker/Dockerfile', context: 'docker' };
+  expect(recipe.input.parse({ op: 'save', recipe: withContext })).toEqual({ op: 'save', recipe: withContext });
+  expect(recipe.input.safeParse({ op: 'save', recipe: { ...withContext, context: '' } })).toMatchObject({ ok: false, issues: [{ path: '$.recipe.context' }] });
+  expect(validateToolArgs('release_recipe_save', { how: 'registry', registry: 'ghcr.io', image: 'relay', context: 'docker' })).toBeNull();
+  expect(validateToolArgs('release_recipe_save', { how: 'registry', context: 7 })).not.toBeNull();
+
+  const decide = RPC_CATALOG['release.decide'].input;
+  for (const decision of ['go', 'notYet', 'dismiss']) expect(decide.parse({ milestoneId: MILESTONE, decision }), decision).toEqual({ milestoneId: MILESTONE, decision });
+  expect(decide.safeParse({ milestoneId: MILESTONE, decision: 'drop' })).toMatchObject({ ok: false, issues: [{ path: '$.decision' }] });
+  for (const publishPhase of ['build', 'git', 'push', null]) {
+    expect(list.parse({ releases: [{ ...release, publishPhase }] }), String(publishPhase)).toEqual({ releases: [{ ...release, publishPhase }] });
+  }
+  expect(list.safeParse({ releases: [{ ...release, publishPhase: 'tag' }] })).toMatchObject({ ok: false, issues: [{ path: '$.releases[0].publishPhase' }] });
 
   expect(RPC_CATALOG['roadmap.rules'].input.parse({ op: 'set', content: '' })).toEqual({ op: 'set', content: '' });
   expect(RPC_CATALOG['roadmap.rules'].input.safeParse({ op: 'set' })).toMatchObject({ ok: false, issues: [{ path: '$.content' }] });
