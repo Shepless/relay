@@ -182,7 +182,7 @@ function migratePlanLists(db: DatabaseSync, report: MigrationReport): void {
 
 /**
  * Each v2 release of a known milestone, resumable by its own idempotency key; the slices it lists link to it, and a
- * released one's completed slices are `released`.
+ * released one's completed slices are `released`. A released row is kept verbatim; any other is `pending`.
  */
 function migrateReleases(db: DatabaseSync, milestones: ReadonlyMap<string, string>, now: number, report: MigrationReport): void {
   const rows = db.prepare(`SELECT id, milestone, title, state, version, notes, runs, slices_json, commit_id, created_at, updated_at, released_at
@@ -197,9 +197,13 @@ function migrateReleases(db: DatabaseSync, milestones: ReadonlyMap<string, strin
       report.anomalies.push(`release ${row.id} of unknown milestone ${row.milestone} skipped`);
       continue;
     }
-    insert.run(row.id, milestone, `v2-release:${row.id}`, row.title, row.state, row.version, row.notes, row.commit_id,
-      JSON.stringify({ runs: row.runs }), row.created_at ?? now, row.updated_at ?? now, row.released_at);
-    link.run(row.id, row.state === 'released' ? 1 : 0, row.released_at ?? 0, row.slices_json);
+    const shipped = row.state === 'released';
+    // An unshipped v2 release (`ready`, a side-request version, …) waits in v3's own terms: unversioned, and "Not yet"
+    // so it never ships by itself before the owner looks at it.
+    const data = shipped ? { runs: row.runs } : { runs: row.runs, notYet: true, notYetNote: 'Migrated from v2' };
+    insert.run(row.id, milestone, `v2-release:${row.id}`, row.title, shipped ? row.state : 'pending', shipped ? row.version : null, row.notes,
+      row.commit_id, JSON.stringify(data), row.created_at ?? now, row.updated_at ?? now, shipped ? row.released_at : null);
+    link.run(row.id, shipped ? 1 : 0, row.released_at ?? 0, row.slices_json);
   }
 }
 

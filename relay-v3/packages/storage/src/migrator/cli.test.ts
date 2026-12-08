@@ -26,7 +26,7 @@ const run = (...args: string[]) => spawnSync(process.execPath, [PROGRAM, ...args
 
 describe('relay-migrate-v2-to-v3', () => {
   it('exits 2 with its usage when not given exactly a v2 home and a v3 home', () => {
-    for (const args of [[], ['only-one'], ['a', 'b', 'c']]) {
+    for (const args of [[], ['only-one'], ['a', 'b', 'c'], ['--setup-only', 'only-one'], ['--nope', 'a', 'b']]) {
       const result = run(...args);
       expect(result.status).toBe(2);
       expect(result.stderr).toMatch(/^usage: relay-migrate-v2-to-v3 /);
@@ -61,5 +61,25 @@ describe('relay-migrate-v2-to-v3', () => {
     }
     expect(existsSync(join(root, 'a')) || existsSync(join(root, 'b'))).toBe(false);
     expect(readdirSync(full)).toEqual(['keep']);
+  });
+
+  it('--setup-only backfills the set-up of an existing v3 home, printing what it did, and refuses a folder that is not one', () => {
+    const root = tempRoot();
+    const v2 = writeV2Home(root);
+    const v3 = join(root, 'v3');
+    expect(run(v2, v3).status).toBe(0);
+    writeFileSync(join(v2, 'rules.md'), '# House rules\n');
+    const before = snapshot(v2);
+
+    const result = run('--setup-only', v2, v3);
+    expect(result.stderr).not.toContain('relay-migrate-v2-to-v3:');
+    expect(result.status).toBe(0);
+    expect((JSON.parse(result.stdout) as { app: { copied: string[] }; projects: Record<string, unknown> })).toMatchObject({ app: { copied: ['app house rules'] } });
+    expect(Object.keys((JSON.parse(result.stdout) as { projects: Record<string, unknown> }).projects)).toEqual(['p1']);
+    expect(snapshot(v2)).toEqual(before);
+
+    const refused = run('--setup-only', v2, join(root, 'nowhere'));
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toMatch(/is not a v3 home/);
   });
 });

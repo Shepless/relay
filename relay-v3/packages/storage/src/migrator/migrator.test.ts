@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isId } from '@relay-v3/contract';
 import { afterEach, describe, expect, it } from 'vitest';
-import { migrateV2ToV3 } from '../index';
+import { plainConnection } from '../global/fixture';
+import { migrate, migrateV2ToV3, PROJECT_MIGRATIONS } from '../index';
+import { migratedProjectDb } from '../project/fixture';
 import { snapshot, V2_FOUNDATION_DESCRIPTION, V2_PACKS, writeV2Home, writeV2Packs } from './fixture';
 
 const NOW = () => 1_000_000;
@@ -282,5 +284,64 @@ describe('v2 → v3 migrator core', () => {
     expect(snapshot(project)).toEqual(before);
     expect(report.projects[0]?.counts.knowledgePacks).toBe(1);
     expect(readFileSync(join(root, 'v3', 'projects', 'p1', 'knowledge', 'area', 'pack.md'), 'utf8')).toBe('---\ntitle: Area\nroles: [lead]\n---\n# Area\n');
+  });
+});
+
+describe('open v2 releases', () => {
+  it('migrates an unshipped v2 release as pending, unversioned and "Not yet", keeping a released one verbatim', async () => {
+    const root = tempRoot();
+    const v2 = writeV2Home(root);
+    const store = new DatabaseSync(join(v2, 'projects', 'p1', 'relay.db'));
+    store.exec(`INSERT INTO releases (id, project, milestone, title, state, version, runs, slices_json, created_at, updated_at, released_at)
+      SELECT 'rel-2', project, 'M19', 'M19 release', 'ready', 'side-requests.1', '', '[]', 990, 995, NULL FROM releases WHERE id = 'rel-1'`);
+    store.close();
+
+    await migrateV2ToV3(v2, join(root, 'v3'), NOW);
+
+    const project = open(join(root, 'v3', 'projects', 'p1', 'project.db'));
+    expect(rows(project, 'SELECT id, state, version, released_at AS releasedAt, data_json AS data FROM releases ORDER BY id')).toEqual([
+      { id: 'rel-1', state: 'released', version: 'v2.2.1', releasedAt: 980, data: '{"runs":"Builds the image"}' },
+      { id: 'rel-2', state: 'pending', version: null, releasedAt: null, data: '{"runs":"","notYet":true,"notYetNote":"Migrated from v2"}' },
+    ]);
+    project.close();
+  });
+
+  it('Migration 014 heals legacy, non-semver and runless open releases through releases_open, scanning no table', () => {
+    const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 13));
+    db.exec(`
+      INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'One', 1, 1, 1), ('m2', 'Two', 2, 1, 1),
+        ('m3', 'Three', 3, 1, 1), ('m4', 'Four', 4, 1, 1), ('m5', 'Five', 5, 1, 1);
+      INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, version, data_json, created_at, updated_at, released_at) VALUES
+        ('ready', 'm1', 'k1', 'M33', 'v2', 'ready', 'v2.3.0', '{"runs":""}', 1, 1, NULL),
+        ('side', 'm2', 'k2', 'Side', 'v2', 'running', 'side-requests.1', NULL, 1, 1, NULL),
+        ('runless', 'm3', 'k3', 'Runless', 'tag', 'awaiting_gate', 'v1.2.3', NULL, 1, 1, NULL),
+        ('live', 'm4', 'k4', 'Live', 'tag', 'running', 'v1.3.0', NULL, 1, 1, NULL),
+        ('shipped', 'm5', 'k5', 'Shipped', 'v2', 'released', 'side-requests.0', NULL, 1, 1, 7);
+      INSERT INTO runs (id, objective, pipeline_json, state, release_id, created_at, updated_at) VALUES
+        ('run-side', 'Release', '[]', 'active', 'side', 1, 1), ('run-live', 'Release', '[]', 'active', 'live', 1, 1);
+      INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES
+        ('d-side', 'run-side', 'publish', 'command', 'running', 1, 1), ('d-live', 'run-live', 'publish', 'command', 'running', 1, 1);
+    `);
+    const sql = PROJECT_MIGRATIONS[13]?.sql ?? '';
+    const plans = sql.split(';').map((statement) => statement.replace(/--.*$/gm, '').trim()).filter((statement) => statement !== '')
+      .flatMap((statement) => db.prepare(`EXPLAIN QUERY PLAN ${statement}`).all().map((row) => String(row['detail'])));
+    expect(plans.filter((detail) => detail.startsWith('SCAN') && !/USING (COVERING )?INDEX/.test(detail))).toEqual([]);
+    expect(plans.filter((detail) => / releases\b/.test(detail)).every((detail) => detail.includes('releases_open') || detail.includes('PRIMARY KEY'))).toBe(true);
+
+    expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(1);
+
+    expect(rows(db, `SELECT id, state, version, json_extract(data_json, '$.notYet') AS notYet, released_at AS releasedAt FROM releases ORDER BY id`)).toEqual([
+      { id: 'live', state: 'running', version: 'v1.3.0', notYet: null, releasedAt: null },
+      { id: 'ready', state: 'pending', version: null, notYet: 1, releasedAt: null },
+      { id: 'runless', state: 'pending', version: null, notYet: null, releasedAt: null },
+      { id: 'shipped', state: 'released', version: 'side-requests.0', notYet: null, releasedAt: 7 },
+      { id: 'side', state: 'pending', version: null, notYet: null, releasedAt: null },
+    ]);
+    expect(rows(db, 'SELECT id, state, ended_at IS NOT NULL AS ended FROM runs ORDER BY id')).toEqual([
+      { id: 'run-live', state: 'active', ended: 0 }, { id: 'run-side', state: 'stopped', ended: 1 },
+    ]);
+    expect(rows(db, 'SELECT id, outcome FROM step_dispatches ORDER BY id')).toEqual([{ id: 'd-live', outcome: null }, { id: 'd-side', outcome: 'interrupted' }]);
+    expect(rows(db, 'PRAGMA foreign_key_check')).toEqual([]);
+    db.close();
   });
 });

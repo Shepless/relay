@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, expect, test } from 'vitest';
 import { snapshot, V2_PACKS, writeV2Home, writeV2Packs } from './fixture';
 import { importV2Setup } from './import-setup';
+import { backfillV2Setup, migrateV2ToV3 } from './index';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '../../../../scripts/import-v2-setup.mjs');
 const roots: string[] = [];
@@ -18,7 +19,7 @@ afterEach(() => {
 });
 
 // Verbatim from the live v2 project's records (run.json's start and stop commands shortened).
-const SETTINGS = { 'tests.fullRunBudget': 2, 'release.byItself': false, 'review.effortFollowsSize': true, 'plan.buildAtOnce': 4 };
+const SETTINGS = { 'tests.fullRunBudget': 2, 'release.byItself': false, 'merge.pullRequests': true, 'review.effortFollowsSize': true, 'plan.buildAtOnce': 4 };
 const WORKTREES = { link: ['relay-v3/node_modules', 'relay-v3/packages/web/node_modules'], copy: [] };
 const RUN = {
   start: 'set -e; env -u NODE_ENV npm --prefix relay-v3 run -s build', stop: 'pkill -f "^node relay-v3/dist/relay-server" 2>/dev/null || true',
@@ -78,6 +79,9 @@ function setup(): { v2: string; v3: string; repo: string; head: string; records:
 }
 
 const projectDb = (v3: string): DatabaseSync => new DatabaseSync(join(v3, 'projects', 'p1', 'project.db'), { readOnly: true });
+const SETUP_ROW = `SELECT house_rules, check_command, release_target, release_by_itself, merge_pull_requests FROM project_settings`;
+const consentsOf = (db: DatabaseSync): Record<string, unknown> =>
+  Object.fromEntries(db.prepare('SELECT key, value FROM standing_consents ORDER BY key').all().map((row) => [row['key'], row['value']]));
 
 test('imports the house rules, packs, check and recipes read-only, marking unverifiable packs stale and carrying no agents, chats or secrets', () => {
   const { v2, v3, repo, head } = setup();
@@ -145,4 +149,61 @@ test('the import-v2-setup script imports with its overrides and prints what it c
   expect(result.stdout).toMatch(/^Imported p1 from .+ into .+\nCopied \(\d+\)\n {2}- app house rules\n/);
   expect(result.stdout).toMatch(/\nSkipped \(\d+\)\n[\s\S]*\nUnmapped \(\d+\)\n {2}- settings\.json plan\.buildAtOnce\n/);
   expect(existsSync(join(v3, 'projects', 'p1', 'knowledge', 'v3-architecture', 'pack.md'))).toBe(true);
+});
+
+test('the full migration carries the whole v2 set-up: house rules, check, release recipe and settings, run and build recipes', async () => {
+  const { v2, v3 } = setup();
+  const before = snapshot(v2);
+  const report = await migrateV2ToV3(v2, v3, () => 5000);
+
+  expect(snapshot(v2)).toEqual(before);
+  expect(readFileSync(join(v3, 'rules.md'), 'utf8')).toBe('# House rules\n\n- Be plain.\n');
+  const db = projectDb(v3);
+  expect(db.prepare(SETUP_ROW).get()).toEqual({ house_rules: RULES, check_command: RECIPE.test, release_target: '{"kind":"tag"}',
+    release_by_itself: 0, merge_pull_requests: 1 });
+  expect(consentsOf(db)).toEqual({ 'import:v2': '5000', push: 'no', 'recipe:build': JSON.stringify(BUILD), 'recipe:run': JSON.stringify(RUN) });
+  db.close();
+  // The set-up's own v2 tables are read, not reported as left behind; settings v3 does not carry are named.
+  expect(report.projects[0]?.notCarried).not.toEqual(expect.arrayContaining(['baselines']));
+  expect(report.projects[0]?.notCarried).not.toEqual(expect.arrayContaining(['project_state']));
+  expect(report.anomalies).toContain('project p1 set-up: settings.json plan.buildAtOnce not carried');
+});
+
+test('--setup-only fills only what the v3 home lacks, keeps what was edited in v3, and changes nothing when run again', async () => {
+  const { v2, v3 } = setup();
+  await migrateV2ToV3(v2, v3, () => 5000);
+  // A v3 home migrated before the set-up was carried, then edited in v3: its check and run recipe are the owner's.
+  writeFileSync(join(v3, 'rules.md'), '# Edited in v3\n');
+  const edit = new DatabaseSync(join(v3, 'projects', 'p1', 'project.db'));
+  edit.exec(`UPDATE project_settings SET house_rules = NULL, check_command = 'npm test', release_target = NULL, release_by_itself = 0,
+    merge_pull_requests = 0; DELETE FROM standing_consents WHERE key IN ('import:v2', 'recipe:build');
+    UPDATE standing_consents SET value = '{"start":"edited"}' WHERE key = 'recipe:run';`);
+  edit.close();
+  const before = snapshot(v2);
+
+  const first = backfillV2Setup(v2, v3, () => 7000);
+
+  expect(snapshot(v2)).toEqual(before);
+  expect(readFileSync(join(v3, 'rules.md'), 'utf8')).toBe('# Edited in v3\n');
+  expect(first.app.skipped).toEqual(['app house rules (v3 already has them)']);
+  expect(first.projects['p1']?.copied).toEqual(expect.arrayContaining(['project house rules', 'release recipe', 'merge pull requests', 'build recipe']));
+  expect(first.projects['p1']?.skipped).toEqual(expect.arrayContaining(['project check (v3 already has it)', 'run recipe (v3 already has it)']));
+  const read = (): { settings: unknown; consents: Record<string, unknown> } => {
+    const db = projectDb(v3);
+    try {
+      return { settings: db.prepare(SETUP_ROW).get(), consents: consentsOf(db) };
+    } finally {
+      db.close();
+    }
+  };
+  const filled = read();
+  expect(filled.settings).toEqual({ house_rules: RULES, check_command: 'npm test', release_target: '{"kind":"tag"}', release_by_itself: 0, merge_pull_requests: 1 });
+  expect(filled.consents).toEqual({ 'import:v2': '7000', push: 'no', 'recipe:build': JSON.stringify(BUILD), 'recipe:run': '{"start":"edited"}' });
+
+  // Once imported, a flag turned off in v3 stays off; every field is held, so a second run changes nothing but the stamp.
+  const off = new DatabaseSync(join(v3, 'projects', 'p1', 'project.db'));
+  off.exec('UPDATE project_settings SET merge_pull_requests = 0');
+  off.close();
+  backfillV2Setup(v2, v3, () => 9000);
+  expect(read()).toEqual({ settings: { ...filled.settings as object, merge_pull_requests: 0 }, consents: { ...filled.consents, 'import:v2': '9000' } });
 });

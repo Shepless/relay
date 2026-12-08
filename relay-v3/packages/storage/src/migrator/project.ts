@@ -2,7 +2,7 @@
 // payloads too large to keep inline, and `records/` exported from the migrated roadmap.
 import { mkdirSync, statSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { markToolCallSummariesBackfilled, toolCallSummary } from '../blobs/payloads';
 import { pruneWorkerItems } from '../blobs/retention';
 import { indexInlineMessages, markBlobSearchIndexed, upsertItemSearch, type SearchableItem } from '../blobs/search';
@@ -18,13 +18,14 @@ import { assertIntegrity } from './integrity';
 import { migrateKnowledge } from './knowledge';
 import type { MigrationReport, ProjectReport } from './report';
 import { ROADMAP_TABLES, migrateRoadmap } from './roadmap';
+import { readV2ProjectSetup, SETUP_TABLES, writeV2ProjectSetup, type SetupLines } from './setup';
 import { attachReadOnly, tablesOf } from './source';
 import { migrateWork, WORK_TABLES } from './work';
 
-/** v2 tables a project's migration reads, and the ones it leaves on purpose: v2's own migration log, and the usage
- * limits already consolidated into `global.db`. */
+/** v2 tables a project's migration needs, and the ones it settles otherwise: the set-up's own (read when there, on a
+ * connection of their own), v2's migration log, and the usage limits already consolidated into `global.db`. */
 const READ_TABLES = [...ROADMAP_TABLES, ...WORK_TABLES];
-const SETTLED_TABLES = new Set([...READ_TABLES, ...EMPTY_TABLES, ...SHADOW_TABLES, 'schema_migrations', 'usage_limits']);
+const SETTLED_TABLES = new Set([...READ_TABLES, ...SETUP_TABLES, ...EMPTY_TABLES, ...SHADOW_TABLES, 'schema_migrations', 'usage_limits']);
 
 /**
  * Migrates the v2 store at `v2Store` into the v3 project folder `dir` (created fresh), with the v2 knowledge folder
@@ -42,6 +43,8 @@ export async function migrateProject(
     if (missing.length > 0) throw new Error(`v2 store ${v2Store} is not a supported layout: it lacks ${missing.join(', ')}`);
     const { user_version: v2SchemaVersion } = conn.db.prepare('PRAGMA v2.user_version').get() as { user_version: number };
     const at = now();
+    const lines: SetupLines = { copied: [], skipped: [], unmapped: [] };
+    const setup = readV2ProjectSetup(dirname(v2Store), lines);
     conn.transaction(() => {
       conn.db.exec('PRAGMA defer_foreign_keys = ON');
       migrateRoadmap(conn.db, at, report);
@@ -52,7 +55,9 @@ export async function migrateProject(
       reportUnknownRunners(conn.db, report);
       reportUnmatchedTurns(conn.db, report);
       reportRetiredRows(conn.db, tables, report);
+      writeV2ProjectSetup(conn, setup, { mode: 'replace', at, lines });
     });
+    report.anomalies.push(...lines.unmapped.map((line) => `project ${projectId} set-up: ${line} not carried`));
     const blobs = new BlobStore(join(dir, 'blobs'));
     const pruned = pruneWorkerItems(conn, blobs, at);
     externalizePayloads(conn, blobs);
