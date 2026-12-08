@@ -22,7 +22,10 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 2, name: 'unified_workflows' },
     { version: 3, name: 'theme_highlight' },
     { version: 4, name: 'subscriptions' },
+    { version: 5, name: 'lead_readonly_workspace' },
   ]);
+  // a fresh host seeds the built-ins: only Coder and Writer may edit the project's files
+  expect(db.prepare('SELECT name FROM agents WHERE read_only = 0 ORDER BY name').all()).toEqual([{ name: 'Coder' }, { name: 'Writer' }]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   const tables = db.prepare("SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
@@ -87,7 +90,7 @@ test('004 turns each runner\'s usage_limits rows into one subscription with a ch
     ('claude:Claude & GPT · 5-hour limit', 'claude', ' Claude & GPT · 5-hour limit', 1, 30, NULL, 1500),
     ('codex:', 'codex', '', 0, NULL, NULL, NULL)`);
 
-  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 4))).toBe(1);
 
   const store = storeAt(db, { now: 3_000 });
   expect(store.subscriptions.list()).toMatchObject([
@@ -106,4 +109,16 @@ test('004 turns each runner\'s usage_limits rows into one subscription with a ch
   expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'usage_limits'").all()).toEqual([]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});
+
+test('005 makes the built-in Lead and UIDesigner read-only and leaves every other agent as it was', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 4));
+  db.exec(`INSERT INTO agents (name, role, instructions, read_only, custom, updated_at) VALUES
+    ('Lead', 'lead', 'Plan.', 0, 0, 1), ('UIDesigner', 'ui-designer', 'Design.', 0, 0, 1),
+    ('Coder', 'coder', 'Build.', 0, 0, 1), ('Helper', 'helper', 'Help.', 0, 1, 1)`);
+
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  expect(db.prepare('SELECT name, read_only FROM agents ORDER BY name').all()).toEqual([
+    { name: 'Coder', read_only: 0 }, { name: 'Helper', read_only: 0 }, { name: 'Lead', read_only: 1 }, { name: 'UIDesigner', read_only: 1 },
+  ]);
 });

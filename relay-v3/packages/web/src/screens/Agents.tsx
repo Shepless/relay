@@ -41,15 +41,15 @@ function orderAgents(listed: readonly Summary[], fresh: AgentDraft | null) {
   return { builtIns, customs };
 }
 
-/** The same members in any order: a tool or pack list is a set. */
+/** The same members in any order: a pack list is a set. */
 const sameList = (a: readonly string[], b: readonly string[]): boolean => {
   const members = new Set(b);
   return a.length === b.length && a.every((each) => members.has(each));
 };
 const sameAgent = (a: AgentDraft, b: AgentDraft): boolean =>
-  a.role === b.role && a.instructions === b.instructions && a.readOnly === b.readOnly && sameList(a.tools, b.tools) && sameList(a.knowledgePacks, b.knowledgePacks);
+  a.role === b.role && a.instructions === b.instructions && a.readOnly === b.readOnly && sameList(a.knowledgePacks, b.knowledgePacks);
 
-const changeOf = ({ name, role, instructions, readOnly, tools, knowledgePacks }: AgentDraft) => ({ op: 'save' as const, name, role: role.trim(), instructions, readOnly, tools, knowledgePacks });
+const changeOf = ({ name, role, instructions, readOnly, knowledgePacks }: AgentDraft) => ({ op: 'save' as const, name, role: role.trim(), instructions, readOnly, knowledgePacks });
 
 /** Which agent the screen shows: the chosen one, else the first listed; and its edit, once read, with whether it changed. */
 function derive(listed: readonly Summary[] | null, edit: Edit | null, selected: string | null) {

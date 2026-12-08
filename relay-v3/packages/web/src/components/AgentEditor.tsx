@@ -1,11 +1,10 @@
 import { TOOL_REGISTRY, type RpcOutput } from '@relay-v3/contract';
-import { ChevronLeft, Plus, Trash2, X } from 'lucide-react';
-import { useId, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { ChevronDown, ChevronLeft, Trash2 } from 'lucide-react';
+import { useId, useState, type ReactNode } from 'react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { ButtonGroup } from '../ui/button-group';
 import { cn } from '../ui/cn';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../ui/dropdown-menu';
 import { Input } from '../ui/input';
 import { Modal } from '../ui/modal';
 import { Separator } from '../ui/separator';
@@ -15,9 +14,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 /** One global agent exactly as `global.agents.read` answers it and `global.agents.change` saves it: no model, tier or effort. */
 export type AgentDraft = RpcOutput<'global.agents.read'>;
 type Access = 'read' | 'write';
+/** The session context whose Relay tools an agent is given: Lead's own, or a worker's for every other agent. */
+type ToolContext = 'lead' | 'worker';
 
-/** Every tool an agent can be given, read once from the one registry. */
-const TOOL_NAMES: readonly string[] = Object.keys(TOOL_REGISTRY).sort();
+const WORKSPACE_HINT = 'Whether the agent may edit project files and run shell commands. Relay tools are not affected.';
 const ACCESS_OPTIONS = [{ value: 'read', label: 'Read-only' }, { value: 'write', label: 'Read & Write' }] as const;
 const accessOf = (readOnly: boolean): Access => (readOnly ? 'read' : 'write');
 
@@ -48,7 +48,7 @@ interface AgentEditorProps {
   readonly onBack: () => void;
 }
 
-/** One agent's role, access, tools, knowledge packs and instructions, edited as a draft until Save. */
+/** One agent's role, workspace access, Relay tools, knowledge packs and instructions, edited as a draft until Save. */
 export function AgentEditor({ draft, isNew, dirty, busy, error, packs, onChange, onSave, onDelete, onBack }: AgentEditorProps) {
   const set = (change: Partial<AgentDraft>) => onChange({ ...draft, ...change });
   const roleId = useId();
@@ -97,11 +97,12 @@ export function AgentEditor({ draft, isNew, dirty, busy, error, packs, onChange,
             {noRole && <p className="text-xs text-destructive">Give the agent a role.</p>}
           </div>
           <div className="flex flex-col gap-1.5">
-            <Label>Access</Label>
-            <ButtonGroup label="Access" options={ACCESS_OPTIONS} value={accessOf(draft.readOnly)} onChange={(access) => set({ readOnly: access === 'read' })} />
+            <Label>Workspace access</Label>
+            <ButtonGroup label="Workspace access" options={ACCESS_OPTIONS} value={accessOf(draft.readOnly)} onChange={(access) => set({ readOnly: access === 'read' })} />
           </div>
         </div>
-        <ToolsField tools={draft.tools} onChange={(tools) => set({ tools })} />
+        <p className="-mt-2 text-xs text-muted-foreground">{WORKSPACE_HINT}</p>
+        <RelayToolsField context={draft.name === 'Lead' ? 'lead' : 'worker'} />
         <PacksField packs={packs} chosen={draft.knowledgePacks} onChange={(knowledgePacks) => set({ knowledgePacks })} />
         <InstructionsField value={draft.instructions} autoFocus={isNew} onChange={(instructions) => set({ instructions })} />
       </div>
@@ -111,71 +112,30 @@ export function AgentEditor({ draft, isNew, dirty, busy, error, packs, onChange,
 
 const PILL = 'inline-flex h-[26px] items-center gap-1 rounded-[13px] border px-2.5 text-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50';
 
-/** The agent's tools as removable pills, a picker over every registry tool, and All tools to give or take every one at once. */
-function ToolsField({ tools, onChange }: { readonly tools: readonly string[]; readonly onChange: (tools: string[]) => void }) {
-  const given = new Set(tools);
-  const all = TOOL_NAMES.every((tool) => given.has(tool));
+/** The Relay tools each session context is given, read once from the one registry, by name. */
+const toolsFor = (context: ToolContext): readonly string[] =>
+  Object.keys(TOOL_REGISTRY).filter((name) => TOOL_REGISTRY[name]?.audiences.includes(context)).sort();
+const RELAY_TOOLS: Readonly<Record<ToolContext, readonly string[]>> = { lead: toolsFor('lead'), worker: toolsFor('worker') };
+
+/** The Relay tools the agent's context gives it, read-only: Relay grants them, not this editor; the list opens on demand. */
+function RelayToolsField({ context }: { readonly context: ToolContext }) {
+  const [open, setOpen] = useState(false);
+  const tools = RELAY_TOOLS[context];
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-1.5">
       <div className="flex items-center gap-2">
-        <Label count={tools.length}>Tools</Label>
-        <Button variant={all ? 'default' : 'outline'} size="sm" aria-pressed={all} className="h-6 px-2 text-xs" onClick={() => onChange(all ? [] : [...TOOL_NAMES])}>
-          All tools
+        <Label>Relay tools</Label>
+        <Button variant="ghost" size="sm" aria-expanded={open} className="h-6 gap-1 px-1.5 text-xs text-muted-foreground" onClick={() => setOpen(!open)}>
+          {context === 'lead' ? 'Lead' : 'Worker'} · {tools.length} tools
+          <ChevronDown className={cn('size-3 transition-transform', open && 'rotate-180')} />
         </Button>
       </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        {tools.map((tool) => (
-          <span key={tool} className={cn(PILL, 'bg-input/30 pr-1 font-mono')}>
-            {tool}
-            <button type="button" aria-label={`Remove ${tool}`} className="rounded-full p-0.5 text-muted-foreground hover:text-foreground" onClick={() => onChange(tools.filter((each) => each !== tool))}>
-              <X className="size-3" />
-            </button>
-          </span>
-        ))}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button type="button" className={cn(PILL, 'border-dashed text-muted-foreground hover:text-foreground')}>
-              <Plus className="size-3" /> Add tool
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" collisionPadding={8} className="flex w-[280px] max-w-[calc(100vw-2rem)] flex-col gap-1 p-1.5">
-            <ToolPicker given={given} onToggle={(tool) => onChange(toggled(tools, tool))} />
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
+      {open && (
+        <ul aria-label="Relay tools" className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-xs text-muted-foreground">
+          {tools.map((tool) => <li key={tool}>{tool}</li>)}
+        </ul>
+      )}
     </div>
-  );
-}
-
-/**
- * The "+ Add tool" menu's body: a filter and every registry tool as a checkable row. It mounts on open, so each opening
- * starts with an empty filter. Keys stay in the filter box, so the menu's type-to-jump never takes focus; Escape still closes.
- */
-function ToolPicker({ given, onToggle }: { readonly given: ReadonlySet<string>; readonly onToggle: (tool: string) => void }) {
-  const [filter, setFilter] = useState('');
-  const keepKeys = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== 'Escape') event.stopPropagation();
-  };
-  const needle = filter.trim().toLowerCase();
-  const shown = needle === '' ? TOOL_NAMES : TOOL_NAMES.filter((tool) => tool.includes(needle));
-  return (
-    <>
-      <Input autoFocus aria-label="Filter tools" placeholder="Filter tools" value={filter} onChange={(event) => setFilter(event.target.value)} onKeyDown={keepKeys} className="h-8 shrink-0" />
-      <ul className="max-h-64 overflow-y-auto">
-        {shown.map((tool) => {
-          const on = given.has(tool);
-          return (
-            <li key={tool}>
-              <button type="button" role="checkbox" aria-checked={on} className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left font-mono text-xs hover:bg-accent" onClick={() => onToggle(tool)}>
-                <span aria-hidden className={cn('flex size-3.5 items-center justify-center rounded-[4px] border', on && 'border-primary bg-primary text-primary-foreground')}>{on && '✓'}</span>
-                {tool}
-              </button>
-            </li>
-          );
-        })}
-        {shown.length === 0 && <li className="px-2 py-1.5 text-xs text-muted-foreground">No tool matches.</li>}
-      </ul>
-    </>
   );
 }
 
@@ -246,7 +206,7 @@ interface NewAgentModalProps {
 /** Names a new custom agent and sets its role and access; nothing is sent until the editor saves it. */
 export function NewAgentModal({ open, onOpenChange, taken, onCreate }: NewAgentModalProps) {
   return (
-    <Modal size="dialog" open={open} onOpenChange={onOpenChange} title="New agent" description="A custom agent: its name, role and access.">
+    <Modal size="dialog" open={open} onOpenChange={onOpenChange} title="New agent" description="A custom agent: its name, role and workspace access.">
       {open && <NewAgentForm taken={taken} onCreate={onCreate} onCancel={() => onOpenChange(false)} />}
     </Modal>
   );
@@ -278,8 +238,9 @@ function NewAgentForm({ taken, onCreate, onCancel }: Pick<NewAgentModalProps, 't
         <Input id={roleId} value={role} onChange={(event) => setRole(event.target.value)} className="font-mono" />
       </div>
       <div className="flex flex-col gap-1.5">
-        <Label>Access</Label>
-        <ButtonGroup label="Access" options={ACCESS_OPTIONS} value={access} onChange={setAccess} />
+        <Label>Workspace access</Label>
+        <ButtonGroup label="Workspace access" options={ACCESS_OPTIONS} value={access} onChange={setAccess} />
+        <p className="text-xs text-muted-foreground">{WORKSPACE_HINT}</p>
       </div>
       <Separator />
       <div className="flex justify-end gap-2">

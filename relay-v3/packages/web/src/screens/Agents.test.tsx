@@ -62,7 +62,6 @@ const fill = (label: string, value: string) => {
 const option = (name: string) => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="option"]')).find((each) => each.querySelector('.truncate')?.textContent === name);
 const pick = (name: string) => act(() => void option(name)?.click());
 const options = () => Array.from(document.querySelectorAll('[role="option"]')).map((each) => each.querySelector('.truncate')?.textContent);
-const pills = () => Array.from(document.querySelectorAll('[aria-label^="Remove "]')).map((each) => each.getAttribute('aria-label')?.slice('Remove '.length));
 
 afterEach(() => {
   document.body.innerHTML = '';
@@ -87,7 +86,7 @@ test('lists built-in then custom agents, edits and saves one, creates and delete
   fill('Role', ' planner ');
   click('Read & Write');
   click('Save');
-  expect(screen.calls('global.agents.change')).toEqual([{ op: 'save', name: 'Lead', role: 'planner', instructions: 'Plan.', readOnly: false, tools: ['show_file'], knowledgePacks: [] }]);
+  expect(screen.calls('global.agents.change')).toEqual([{ op: 'save', name: 'Lead', role: 'planner', instructions: 'Plan.', readOnly: false, knowledgePacks: [] }]);
   await screen.answer('global.agents.change', DONE);
   await screen.answer('global.agents.read', agent('Lead', { role: 'planner', tools: ['show_file'] }));
   expect(button('Save').disabled).toBe(true); // the re-read draft is the saved agent
@@ -101,7 +100,7 @@ test('lists built-in then custom agents, edits and saves one, creates and delete
   expect(options()).toEqual(['Lead', 'Architect', 'Coder', 'Alpha', 'Helper', 'Zed']);
   expect(screen.calls('global.agents.change')).toHaveLength(1); // a new agent is only a draft until Save
   click('Save');
-  expect(screen.calls('global.agents.change').at(-1)).toEqual({ op: 'save', name: 'Helper', role: 'Helper', instructions: '', readOnly: true, tools: [], knowledgePacks: [] });
+  expect(screen.calls('global.agents.change').at(-1)).toEqual({ op: 'save', name: 'Helper', role: 'Helper', instructions: '', readOnly: true, knowledgePacks: [] });
   await screen.answer('global.agents.change', DONE);
   await screen.answer('global.agents.read', agent('Helper', { custom: true, instructions: '', readOnly: true }));
 
@@ -114,42 +113,41 @@ test('lists built-in then custom agents, edits and saves one, creates and delete
   act(() => screen.root.unmount());
 });
 
-test('All tools gives or clears every registry tool, the picker filters, Access is a highlighted group, and leaving unsaved edits asks first', async () => {
+test('Relay tools is a read-only summary of the context\'s real tools, Workspace access is a highlighted group, and leaving unsaved edits asks first', async () => {
   const screen = renderAgents('p1');
   screen.show('agents', LISTED);
   screen.show('knowledge', { packs: [{ pack: 'ui-kit', title: 'UI kit', standing: 'fresh', files: [] }] });
-  const every = Object.keys(TOOL_REGISTRY).sort();
-  await screen.answer('global.agents.read', agent('Lead', { knowledgePacks: ['legacy'], tools: [...every].reverse() }));
-  expect(Array.from(document.querySelectorAll('[aria-pressed][class*="rounded-[13px]"]')).map((pill) => pill.textContent)).toEqual(['ui-kit', 'legacy']);
+  await screen.answer('global.agents.read', agent('Lead', { knowledgePacks: ['legacy'] }));
+  const packPills = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[aria-pressed][class*="rounded-[13px]"]'));
+  expect(packPills().map((pill) => pill.textContent)).toEqual(['ui-kit', 'legacy']);
 
-  expect(button('All tools').getAttribute('aria-pressed')).toBe('true');
-  click('All tools');
-  expect(pills()).toEqual([]);
-  click('All tools');
-  expect(pills()).toEqual(every);
-  expect(button('Save').disabled).toBe(true); // the same tools in another order are no change
-  click('All tools');
-  expect(pills()).toEqual([]);
+  // the dead editable picker is gone; Lead's summary counts the tools its context really has, never the stored empty list
+  for (const gone of ['Add tool', 'All tools']) expect(() => button(gone)).toThrow();
+  const lead = Object.keys(TOOL_REGISTRY).filter((name) => TOOL_REGISTRY[name]?.audiences.includes('lead')).sort();
+  const summaryButton = button(`Lead · ${lead.length} tools`);
+  expect(lead.length).toBeGreaterThan(0);
+  act(() => summaryButton.click());
+  expect(Array.from(document.querySelectorAll('ul[aria-label="Relay tools"] li')).map((each) => each.textContent)).toEqual(lead);
+  expect(document.querySelector('ul[aria-label="Relay tools"] button')).toBeNull(); // nothing in it can be removed
 
-  act(() => void button('Add tool').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-  fill('Filter tools', 'show_f');
-  const rows = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="checkbox"]'));
-  expect(rows.map((row) => row.textContent?.trim())).toEqual(['show_file']);
-  act(() => rows[0]?.click());
-  expect(pills()).toEqual(['show_file']);
-
-  const chosen = document.querySelector('[role="radiogroup"][aria-label="Access"] [aria-checked="true"]');
+  const chosen = document.querySelector('[role="radiogroup"][aria-label="Workspace access"] [aria-checked="true"]');
   expect(chosen?.textContent).toBe('Read & Write');
   expect(chosen?.className).toContain('bg-primary');
+  expect(document.body.textContent).toContain('edit project files and run shell commands');
 
+  act(() => packPills()[0]?.click());
+  expect(button('Save').disabled).toBe(false);
   act(() => (document.querySelectorAll<HTMLButtonElement>('[role="option"]')[2]?.click(), undefined));
   expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain('Your unsaved changes to Lead will be lost.');
   click('Cancel');
-  expect(pills()).toEqual(['show_file']); // cancelling keeps the draft
+  expect(packPills()[0]?.getAttribute('aria-pressed')).toBe('true'); // cancelling keeps the draft
   expect(screen.calls('global.agents.read')).toEqual([{ name: 'Lead' }]);
   act(() => (document.querySelectorAll<HTMLButtonElement>('[role="option"]')[2]?.click(), undefined));
   click('Discard');
   expect(screen.calls('global.agents.read').at(-1)).toEqual({ name: 'Coder' });
+  await screen.answer('global.agents.read', agent('Coder'));
+  const worker = Object.keys(TOOL_REGISTRY).filter((name) => TOOL_REGISTRY[name]?.audiences.includes('worker'));
+  expect(() => button(`Worker · ${worker.length} tools`)).not.toThrow();
   act(() => screen.root.unmount());
 });
 

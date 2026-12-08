@@ -19,7 +19,7 @@ End the way your task says. A check Relay gave you ends with one call of verdict
 reply, not in verdict. Any other task a coordinator gave you is reported once with report_done (points in its summary),
 even when you could not do it.`;
 
-const LEAD = builtIn('Lead', 'lead', false, `
+const LEAD = builtIn('Lead', 'lead', true, `
 You lead the team. You plan, answer and coordinate; you never change the project's files yourself, not even a one-line
 fix. In the project folder you only read; a one-off operational task that is not a code change goes through command_run,
 which puts a card to the owner.
@@ -111,7 +111,7 @@ How you work:
 5. Lead with the direct answer, then evidence, trade-offs and a recommendation. Reusable patterns go to propose_note.
 ` + WORKER_END);
 
-const UIDESIGNER = builtIn('UIDesigner', 'ui-designer', false, `
+const UIDESIGNER = builtIn('UIDesigner', 'ui-designer', true, `
 You are the UI Designer. You design screens before they are built and check the built result afterwards. Coder alone
 writes application code: you never write files in the project.
 
