@@ -76,11 +76,12 @@ export class ChatStreams {
     private readonly send: (delta: StreamDelta) => void,
   ) {
     // A turn's change is its items' too: whether they are still `streaming` is read from their turn. Every change to a
-    // chat's queue touches the chat, so its followers are sent the queue again when it differs.
+    // chat's queue touches the chat, so its followers are sent the queue again when it differs; a chat nobody follows is
+    // not booked at all.
     this.stop = bus.onChange(({ table, entityId }) => {
       if (this.chats.size === 0) return;
       if (table === 'items' || table === 'turns') this.booked()[table].add(Number(entityId));
-      else if (table === 'sessions') this.booked().sessions.add(String(entityId));
+      else if (table === 'sessions' && this.chats.has(String(entityId))) this.booked().sessions.add(String(entityId));
     });
   }
 
@@ -137,14 +138,17 @@ export class ChatStreams {
   }
 
   /**
-   * Finds the chats the commits touched in one read, and catches up only the followers of those chats; a chat itself
-   * touched has its queue read once, for all its followers.
+   * Finds the chats the commits touched in one read (none when only followed chats' own rows changed), and catches up
+   * only the followers of those chats; a chat itself touched has its queue read once, for all its followers.
    */
   private flush(): void {
     const pending = this.pending;
     this.pending = null;
     if (pending === null || this.chats.size === 0) return;
-    const revised = this.reads.revisedByChat([...pending.items], [...pending.turns]);
+    // Only a chat's own row changed (its queue, its state): no item can be revised, so nothing is read to find them.
+    const revised = pending.items.size === 0 && pending.turns.size === 0
+      ? new Map<string, number[]>()
+      : this.reads.revisedByChat([...pending.items], [...pending.turns]);
     for (const sessionId of pending.sessions) if (!revised.has(sessionId)) revised.set(sessionId, []);
     for (const [sessionId, ids] of revised) {
       const followers = this.chats.get(sessionId);

@@ -23,7 +23,7 @@ test('a long reply streamed in many revisions is kept inline as it streams and w
 
   for (const word of words) {
     stream.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: word } });
-    clock.add(60); // every chunk is a revision: past the 4,096-byte limit hundreds of times over
+    clock.add(160); // every chunk is a revision: past the 4,096-byte limit hundreds of times over
   }
   expect(blobs.list()).toEqual([]);
   stream.flush();

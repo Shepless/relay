@@ -225,7 +225,7 @@ function sqliteReads(args: readonly string[]): boolean {
 // Each program a diagnostic command may run, and which of its arguments are known only to read. A program that cannot
 // cheaply be proven read-only (sed, tree, date, file) is not here.
 const PROGRAMS: Readonly<Record<string, (args: readonly string[]) => boolean>> = {
-  ...Object.fromEntries(['cd', 'ls', 'stat', 'ps', 'pgrep', 'grep', 'cat', 'head', 'tail', 'wc', 'du', 'df', 'pwd', 'which', 'uname', 'uptime', 'free', 'lsof', 'jq', 'cut', 'tr', 'echo']
+  ...Object.fromEntries(['cd', 'ls', 'stat', 'ps', 'pgrep', 'grep', 'cat', 'head', 'tail', 'wc', 'du', 'df', 'pwd', 'which', 'uname', 'uptime', 'free', 'lsof', 'jq', 'cut', 'tr', 'echo', 'true', 'false']
     .map((program) => [program, reads])),
   git: gitReads,
   docker: dockerReads,

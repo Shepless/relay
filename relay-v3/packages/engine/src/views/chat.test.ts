@@ -1,4 +1,4 @@
-import { OWNER_HOLD_CODES, RPC_CATALOG, SYSTEM_HOLD_CODES, type EngineToServer, type RpcOutput, type SessionId } from '@relay-v3/contract';
+import { OWNER_HOLD_CODES, RPC_CATALOG, SYSTEM_HOLD_CODES, type EngineToServer, type RpcOutput, type SessionId, type StreamDelta } from '@relay-v3/contract';
 import { openProjectDatabase } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
@@ -9,6 +9,7 @@ import { dialectFor } from '../dialects/registry';
 import { ChatRunner, ToolServer } from '../index';
 import { ChatQueue, queuedMessages } from './chat-queue';
 import { ChatReads } from './chat-reads';
+import { ChatStreams } from './chat-stream';
 import { LEAD_CHAT, rpc, seedMigratedChat, testEngine } from './fixture';
 
 const made: { remove: () => void | Promise<void> }[] = [];
@@ -193,6 +194,39 @@ test('a turn ending stops its items streaming on every follower of its chat, and
   const streamed = deltas(sent).flatMap(({ subId, stream }) =>
     (stream.name === 'chat' ? [...stream.chunk.items ?? [], ...stream.chunk.appends ?? []].map((item) => ({ subId, id: item.id, streaming: item.streaming })) : []));
   expect(streamed).toEqual([{ subId: 'lead', id: 10, streaming: true }, { subId: 'lead', id: 10, streaming: false }]);
+});
+
+test('a commit touching only chats\' own rows reads no revised items, and one nobody follows books nothing', async () => {
+  const engine = migrated();
+  const { sessionId: other } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder' });
+  const chatReads = new ChatReads({ prepare: (sql) => engine.conn.db.prepare(sql) }, () => '');
+  let revisedReads = 0;
+  const reads: ConstructorParameters<typeof ChatStreams>[1] = {
+    itemsSince: (...args) => chatReads.itemsSince(...args),
+    tailItems: (...args) => chatReads.tailItems(...args),
+    queue: (sessionId) => chatReads.queue(sessionId),
+    revisedByChat: (items, turns) => { revisedReads += 1; return chatReads.revisedByChat(items, turns); },
+  };
+  const sent: StreamDelta[] = [];
+  const streams = new ChatStreams(engine.conn, reads, (delta) => sent.push(delta));
+  made.push({ remove: () => streams.close() });
+  const rename = (sessionId: string): void => engine.conn.transaction(() => {
+    engine.conn.prepare('UPDATE sessions SET title = ? WHERE id = ?').run('Renamed', sessionId);
+    engine.conn.changed('sessions', sessionId);
+  });
+  streams.subscribe('lead', { name: 'chat', projectId: 'p1', sessionId: lead, after: 3 });
+  const subscribed = sent.length;
+
+  rename(lead);
+  rename(other);
+  await settle();
+  expect([revisedReads, sent.length]).toEqual([0, subscribed]);
+
+  await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Next' }); // its turn and item, then its chat
+  await settle();
+  expect(revisedReads).toBe(1);
+  const last = sent.at(-1)?.stream;
+  expect(last?.name === 'chat' ? last.chunk.queued?.map((q) => q.text) : undefined).toEqual(['Next']);
 });
 
 /** The reply is sent whole once, when it starts: its completion is an append, never a resend. */

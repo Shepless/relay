@@ -10,7 +10,7 @@ import type { SessionRecords } from './records';
 type Update = Readonly<Record<string, unknown>>;
 
 /** The most often a text run still streaming is rewritten: each rewrite stores the whole run so far. */
-const LIVE_EVERY_MS = 50;
+const LIVE_EVERY_MS = 150;
 
 /** A run of like text chunks: its item key, the text so far, and when it was last written. */
 interface TextRun {

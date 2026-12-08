@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { SqlConnection } from '../migrations/runner';
@@ -34,6 +35,8 @@ export class RoadmapExporter {
   private readonly milestones = new Set<string>();
   private scheduled = false;
   private running: Promise<void> = Promise.resolve();
+  /** The hash of the content this exporter last wrote to each file, so a file rendered the same is not written again. */
+  private readonly written = new Map<string, string>();
 
   /** `onError` receives a failed background export; its files stay dirty for the next flush. */
   constructor(
@@ -70,8 +73,9 @@ export class RoadmapExporter {
     const milestones = drain(this.milestones);
     if (slices.length === 0 && milestones.length === 0) return;
     try {
-      const files = [...this.sliceFiles(slices), ...this.milestoneFiles(milestones)];
-      await Promise.all([mkdir(join(this.recordsDir, 'slices'), { recursive: true }), mkdir(join(this.recordsDir, 'milestones'), { recursive: true })]);
+      const files = [...this.sliceFiles(slices), ...this.milestoneFiles(milestones)].filter((file) => this.differs(file));
+      const folders = new Set(files.filter((file) => file.content !== null).map((file) => dirname(join(this.recordsDir, file.path))));
+      await Promise.all([...folders].map((folder) => mkdir(folder, { recursive: true })));
       await Promise.all(files.map((file) => this.apply(file)));
     } catch (error) {
       for (const id of slices) this.slices.add(id);
@@ -116,19 +120,31 @@ export class RoadmapExporter {
     return this.conn.prepare(sql).all(json) as unknown as T[];
   }
 
+  /** Whether `file` is to be removed, or holds other content than this exporter last wrote to it. */
+  private differs({ path, content }: FileWrite): boolean {
+    return content === null || this.written.get(path) !== hashOf(content);
+  }
+
   /** Replaces the file whole (written beside it, then renamed over it), or removes it. */
   private async apply({ path, content }: FileWrite): Promise<void> {
     const target = join(this.recordsDir, path);
+    this.written.delete(path); // until the new content is in place, the file is not known to hold either
     if (content === null) return rm(target, { force: true });
     const temporary = join(dirname(target), `.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`);
     try {
       await writeFile(temporary, content);
       await rename(temporary, target);
+      this.written.set(path, hashOf(content));
     } catch (error) {
       await rm(temporary, { force: true }).catch(() => undefined);
       throw error;
     }
   }
+}
+
+/** The digest a file's content is remembered by. */
+function hashOf(content: string): string {
+  return createHash('sha256').update(content).digest('base64');
 }
 
 /** The members of `set`, which is left empty. */

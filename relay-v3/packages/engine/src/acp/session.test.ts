@@ -36,8 +36,9 @@ test('a session stamps its turns with their dispatch, route, timing, usage and c
       update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'context', description: 'Show context' }] });
       update(CAPTURED.agy.usageUpdates[1]); // an earlier window of the turn, with no cost
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Editing ' } });
-      clock.add(50); // a run still streaming is rewritten every 50ms
+      clock.add(100); // a run still streaming is rewritten at most every 150ms: this chunk only joins it
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'a' } });
+      clock.add(50); // 150ms since the last rewrite: this one rewrites it
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '.ts' } });
       clock.add(31_000);
       const diff = { type: 'diff', path: 'src/a.ts', oldText: 'one\ntwo', newText: 'one\nTWO\nthree' };
@@ -70,7 +71,7 @@ test('a session stamps its turns with their dispatch, route, timing, usage and c
       context_used AS used, context_size AS size, active_ms AS active, wait_ms AS wait, telemetry_quality AS quality FROM turns WHERE session_id = ?`).all('w1'))
     .toEqual([{
       dispatch: DISPATCH, state: 'done', runner: 'claude', model: 'opus', effort: 'high', input: 4, output: 17, cacheRead: 23696, cacheWrite: 29926,
-      thought: 0, cost: 0.7782450000000001, used: 26830, size: 1000000, active: 31_050, wait: 0, quality: 'full',
+      thought: 0, cost: 0.7782450000000001, used: 26830, size: 1000000, active: 31_150, wait: 0, quality: 'full',
     }]);
   expect(conn.prepare('SELECT dispatch_id AS dispatch, slice_id AS slice, path, added, removed FROM file_changes').all())
     .toEqual([{ dispatch: DISPATCH, slice: 's1', path: 'src/a.ts', added: 2, removed: 1 }]);
@@ -171,6 +172,8 @@ const DIAGNOSTICS = [
   { toolCallId: 'd4', kind: 'execute', title: 'ls -la ~/.relay; stat x; grep -rn TODO src | wc -l;' },
   { toolCallId: 'd5', kind: 'execute', title: 'quoted', rawInput: { command: "ps aux | grep -E 'node|relay'; curl -sf 'http://127.0.0.1:7432/api/health?a=1&b=2'" } },
   agyRuns('d6', 'Git status check', 'git status --short'),
+  { toolCallId: 'd7', kind: 'execute', title: 'ls', rawInput: { command: 'ls -la ~/.relay/worktrees 2>/dev/null || true' } },
+  { toolCallId: 'd8', kind: 'execute', title: 'grep', rawInput: { command: 'grep -c relay /etc/hosts || false' } },
 ];
 /** Destructive commands and direct file changes: Relay refuses every one. */
 const DESTRUCTIVE = [...[
@@ -179,6 +182,7 @@ const DESTRUCTIVE = [...[
   'echo x > ~/.relay/config.json', 'sqlite3 ~/.relay/p.db "DELETE FROM slices"', 'cat $(rm -rf /)',
   'curl -sX POST http://127.0.0.1:7432/api/slices', 'curl -so ~/.relay/config.json http://x', 'sort -o ~/.relay/config.json /dev/null',
   'git reflog expire --expire=now --all', 'rg --pre rm TODO src', 'sqlite3 db "SELECT writefile(\'x\', \'y\')"', 'echo \\"; rm -rf ~/.relay; \\"',
+  'rm -rf dist || true', 'nosuchtool --list || false',
 ].map((command, n) => ({ toolCallId: `x${n}`, kind: 'execute', title: command, rawInput: { command } })), agyRuns('x-agy', 'ls', 'rm -rf ~/.relay')];
 const CHANGES = ['edit', 'delete', 'move'].map((kind) => ({ toolCallId: `c-${kind}`, kind, title: `${kind} src/a.ts` }));
 
