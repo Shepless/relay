@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { accessSync, chmodSync, constants, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +21,7 @@ interface Service {
 const composeText = readFileSync(join(DEPLOY, 'docker-compose.yml'), 'utf8');
 const { services } = JSON.parse(composeText) as { services: Record<string, Service> };
 const dockerfile = readFileSync(join(DEPLOY, 'Dockerfile'), 'utf8');
+const runtimeStage = dockerfile.slice(dockerfile.search(/^FROM .* AS runtime$/m));
 const relay = services['relay'] ?? {};
 const updater = services['relay-updater'] ?? {};
 
@@ -48,6 +50,30 @@ test('the deploy stack mounts the Docker socket on relay-updater alone and hands
   for (const name of interpolated) expect(updater.environment?.[name]).toMatch(new RegExp(`^\\$\\{${name}[:}]`));
   // the image's healthcheck probes Relay's port; the sidecar answers for itself
   expect(updater.healthcheck?.test?.join(' ')).toContain(`127.0.0.1:${updater.environment?.['UPDATER_PORT']}`);
+});
+
+test('the one runtime image carries ffmpeg/ffprobe and the pinned ACP adapter, and is stamped with the release it was built for', () => {
+  expect(runtimeStage).toMatch(/^FROM node:22-bookworm-slim AS runtime$/m);
+  // Debian's ffmpeg package installs both ffmpeg and ffprobe
+  expect(runtimeStage).toMatch(/apt-get install -y --no-install-recommends [^\n]*\bffmpeg\b/);
+  expect(runtimeStage).toMatch(/npm install -g [^\n]*@agentclientprotocol\/claude-agent-acp@0\.113\.0\b/);
+  // declared in the runtime stage (an ARG does not cross stages) and carried into the server's environment
+  expect(runtimeStage).toMatch(/^ARG RELAY_VERSION=""$/m);
+  expect(runtimeStage).toMatch(/^\s*RELAY_VERSION=\$\{RELAY_VERSION\}/m);
+
+  // relay-v3 ships one Dockerfile and one compose file: these
+  const listed = spawnSync('git', ['ls-files', '--', '.'], { cwd: join(DEPLOY, '..'), encoding: 'utf8' }).stdout.split('\n');
+  const packaging = listed.filter((file) => /(^|\/)(Dockerfile|(docker-)?compose\.ya?ml)$/.test(file));
+  expect(packaging.sort()).toEqual(['deploy/Dockerfile', 'deploy/docker-compose.yml']);
+});
+
+const compose = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8' });
+test.skipIf(compose.status !== 0)('Docker Compose accepts the deploy stack as written', () => {
+  const env = { ...process.env, RELAY_UPDATER_TOKEN: 'token' };
+  // the env file lives only on the host, so Compose is asked not to read it
+  const checked = spawnSync('docker', ['compose', '-f', join(DEPLOY, 'docker-compose.yml'), 'config', '-q', '--no-env-resolution'], { encoding: 'utf8', env });
+  expect(checked.stderr).toBe('');
+  expect(checked.status).toBe(0);
 });
 
 test('relay can hand a worktree to the agent UID, which may then write only that worktree', () => {

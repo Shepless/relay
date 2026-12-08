@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# Relay v3 image, Option B. Build from relay-v3/: docker build -f deploy/Dockerfile -t <registry>/shepless/relay-v3 .
+# Relay v3 image, Option B, with ffmpeg/ffprobe for video keyframes on upload. Build from relay-v3/: docker build -f deploy/Dockerfile -t <registry>/shepless/relay-v3 .
 # One image runs both containers of deploy/docker-compose.yml:
 # - `relay` (UID 1000) runs relay-server and its engines and owns ~/.relay-v3 (mode 0700). It has no Docker socket.
 # - `relay-agent` (UID 1001) runs the AI runners, started by relay through sudo. It can write only a worktree the engine
@@ -24,7 +24,7 @@ RUN node scripts/build.mjs && find dist -name '*.map' -delete && rm -rf dist/tsc
 
 FROM node:22-bookworm-slim AS runtime
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git gnupg sudo \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg git gnupg sudo \
   && install -m 0755 -d /etc/apt/keyrings \
   && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
   && chmod a+r /etc/apt/keyrings/docker.asc \
@@ -32,7 +32,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
   && apt-get update && apt-get install -y --no-install-recommends docker-ce-cli docker-compose-plugin docker-buildx-plugin \
   && rm -rf /var/lib/apt/lists/*
 
-RUN npm install -g --no-audit --no-fund @anthropic-ai/claude-code @openai/codex \
+RUN npm install -g --no-audit --no-fund @anthropic-ai/claude-code @openai/codex @agentclientprotocol/claude-agent-acp@0.113.0 \
   && npm cache clean --force
 
 # Option B users. Debian's UID 1000 `node` becomes `relay` so a bind-mounted /home/relay keeps its owner.
@@ -50,7 +50,10 @@ RUN usermod -l relay -d /home/relay -m node \
 WORKDIR /app
 COPY --from=builder /build/dist ./dist
 
+# The release the image was built for (docker build --build-arg RELAY_VERSION=...); empty means the package version.
+ARG RELAY_VERSION=""
 ENV NODE_ENV=production \
+    RELAY_VERSION=${RELAY_VERSION} \
     HOME=/home/relay \
     RELAY_GLOBAL_DB=/home/relay/.relay-v3/global.db \
     PORT=8080
