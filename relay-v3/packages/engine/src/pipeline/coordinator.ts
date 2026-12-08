@@ -19,7 +19,7 @@ export interface CoordinatorOptions {
   readonly conn: SqlConnection;
   readonly steps: StepAdapters;
   readonly mergeQueue: Pick<MergeQueue, 'on' | 'resume'>;
-  readonly worktrees: Pick<Worktrees, 'recover' | 'removeForRun'>;
+  readonly worktrees: Pick<Worktrees, 'recover' | 'removeForRun' | 'buildFor' | 'mergedBuildOf'>;
   readonly release: ReleaseAdapters;
   settled(key?: string): Promise<void>;
   readonly snapshots: () => Snapshots;
@@ -66,6 +66,11 @@ const SLICE_OUTCOME = `SELECT s.title, s.hold_code AS code, s.hold_message AS me
   FROM slices AS s LEFT JOIN pipeline_runtime AS p ON p.slice_id = s.id LEFT JOIN runs AS r ON r.id = p.run_id
   WHERE s.id = ?`;
 const FORGET_RUNTIME = 'DELETE FROM pipeline_runtime WHERE slice_id = ?';
+/** A build or repair of the run left a commit in worktree `?2` past its base `?3`. */
+const BUILD_COMMITTED = `SELECT 1 FROM step_dispatches WHERE run_id = ?1 AND worktree_id = ?2 AND head_commit IS NOT NULL AND head_commit <> ?3 LIMIT 1`;
+/** Steps that work on what the build committed: retried with nothing built, they could only fail again. */
+const AFTER_BUILD = new Set(['command', 'review', 'merge']);
+const REBUILD_REASON = 'Nothing committed to merge: rebuild needed';
 const DONE = { ok: true } as const;
 const runnersOf = (detail: string | null): string[] => (detail === null ? [] : (JSON.parse(detail) as { runners?: string[] }).runners ?? []);
 const fail = (what: string) => (error: unknown): void => console.error(`relay-engine: ${what}:`, error);
@@ -311,12 +316,36 @@ export class PipelineCoordinator {
       const at = this.now();
       if (!this.runtime.load(sliceId)) return writeMove(this.conn, { sliceId, event: 'retry', from: 'queued', at, hold: null });
       const rt = this.building(sliceId);
-      this.runtime.saveCounters(sliceId, { ...rt, nextRetryAt: null }, at);
+      const rebuild = this.rebuildFrom(rt);
+      const counters = rebuild === null ? { ...rt, nextRetryAt: null } : { ...rt, nextRetryAt: null, retryCount: 0, mergeQueueSeq: null };
+      this.runtime.saveCounters(sliceId, counters, at);
       this.reopenRun(rt.runId, at);
-      return writeMove(this.conn, { sliceId, event: 'retry', at, runId: rt.runId, hold: null });
+      const restart = rebuild === null ? {} : { step: rebuild, data: { restartAt: rebuild, from: rt.currentStep, reason: REBUILD_REASON } };
+      writeMove(this.conn, { sliceId, event: 'retry', at, runId: rt.runId, hold: null, ...restart });
+      return rebuild === null ? 'active' : 'rebuilt';
     });
-    if (state === 'queued') this.pump();
-    else this.drive(sliceId);
+    if (state === 'queued') return this.pump();
+    // Its merge place went with the restart, so the slices behind it in the merge queue land.
+    if (state === 'rebuilt') this.options.mergeQueue.resume();
+    this.drive(sliceId);
+  }
+
+  /**
+   * The step a worktree delivery slice held past its build restarts at when nothing it built is there to carry on from
+   * (no live build worktree, or no commit recorded in it): its first enabled build step before where it stands. Null
+   * when it resumes where it stands.
+   */
+  private rebuildFrom(rt: SliceRuntime): string | null {
+    const { workflow, runId } = rt;
+    const at = workflow.steps.findIndex((each) => each.step_name === rt.currentStep);
+    const step = workflow.steps[at];
+    if (workflow.kind !== 'delivery' || !workflow.usesWorktree || !step || !AFTER_BUILD.has(step.step_type)) return null;
+    const build = workflow.steps.slice(0, at).find((each) => each.enabled && each.step_type === 'agent');
+    const { worktrees } = this.options;
+    if (!build || worktrees.mergedBuildOf(runId)) return null;
+    const worktree = worktrees.buildFor(runId);
+    if (worktree && this.conn.prepare(BUILD_COMMITTED).get(runId, worktree.id, worktree.baseCommit)) return null;
+    return build.step_name;
   }
 
   private reopenRun(runId: string, at: number): void {

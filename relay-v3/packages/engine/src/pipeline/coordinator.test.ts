@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
 import { mockRunner } from '../acp/fixture';
-import { commit, read, sh } from '../git/fixture';
+import { commit, read, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { EngineSession, MergeQueue, ToolServer, verdictTool, Worktrees } from '../index';
 import { subscription } from '../routing/fixture';
 import { opsTools } from '../tools/ops-tools';
@@ -13,7 +13,7 @@ import { pipelineTools } from '../tools/pipeline-tools';
 import { rpc } from '../views/fixture';
 import { liveAdapters } from './adapters';
 import { PipelineCoordinator, type CoordinatorOptions } from './coordinator';
-import { scriptedAdapters, sliceRow, workflow } from './fixture';
+import { addSlice, drive, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
 import type { StepAdapter } from './runner';
 
 const M1 = '00000000-0000-4000-8000-0000000000a1';
@@ -545,5 +545,76 @@ describe('liveAdapters', () => {
     expect(held).toContain('Slice s2');
     expect(held).toContain('failed (held)');
     expect(e.mailed).toEqual([leadId, leadId]);
+  });
+});
+
+describe('a merge with nothing to land', () => {
+  const NOTHING = 'Nothing committed to merge: rebuild needed';
+
+  test('the merge queue holds at once, with no retry, a build worktree with no commits and a run with no build worktree', async () => {
+    const repo = tempRepo();
+    dirs.push(repo.root);
+    const conn = testProject();
+    const worktrees = testWorktrees(conn, repo.root, repo.repo);
+    const queue = new MergeQueue({ conn, worktrees, retest: () => Promise.resolve({ passed: true, summary: 'passed' }) });
+    const merged: string[] = [];
+    const merge: StepAdapter = { run: (context) => (merged.push(context.sliceId), queue.run(context)) };
+    const runner = testRunner(conn, { ...scriptedAdapters().adapters, merge }, testClock());
+    for (const sliceId of ['empty', 'none']) {
+      addSlice(conn, sliceId);
+      runner.start(sliceId, docs);
+    }
+    await worktrees.createBuild(String(runtimeRow(conn, 'empty').run_id), 'relay/empty');
+
+    for (const sliceId of ['empty', 'none']) {
+      expect(await runner.run(sliceId)).toEqual({ status: 'held' });
+      expect(sliceRow(conn, sliceId)).toMatchObject({ step: 'merge', hold: { code: 'merge_failed', reason: expect.stringContaining(NOTHING) } });
+    }
+    expect(merged).toEqual(['empty', 'none']);
+  });
+
+  // Held at merge with retries and a merge-queue place spent; what the build left decides where the retry starts.
+  test.each([
+    { left: 'no build worktree', worktree: false, head: null, resumesAt: 'build' },
+    { left: 'a build worktree with no commit recorded', worktree: true, head: null, resumesAt: 'build' },
+    { left: 'a build worktree with a commit past its base', worktree: true, head: 'c0ffee', resumesAt: 'merge' },
+  ])('retrying it with $left carries on at $resumesAt', async ({ worktree, head, resumesAt }) => {
+    const failed = { outcome: 'failed', summary: NOTHING, failureKind: 'merge_conflict' } as const;
+    const e = await engine(project({ s1: 'docs' }), { merge: [failed, 'hang'], build: ['ok', 'hang'] });
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => sliceRow(e.conn, ids.s1).hold !== null);
+    expect(sliceRow(e.conn, ids.s1)).toMatchObject({ step: 'merge', hold: { code: 'merge_failed', reason: NOTHING } });
+    const runId = String(e.conn.prepare('SELECT run_id FROM pipeline_runtime WHERE slice_id = ?').get(ids.s1)?.run_id);
+    if (worktree) {
+      e.conn.prepare(`INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at)
+        VALUES ('wt-1', ?, 'build', '/nowhere', 'relay/s1', 'base', 'ready', 1)`).run(runId);
+      e.conn.prepare("UPDATE step_dispatches SET worktree_id = 'wt-1', head_commit = ? WHERE run_id = ? AND step_name = 'build'").run(head, runId);
+    }
+    e.conn.prepare('UPDATE pipeline_runtime SET retry_count = 2, merge_queue_seq = 7 WHERE slice_id = ?').run(ids.s1);
+
+    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => running(e, resumesAt));
+    expect(e.calls).toEqual(['build', 'test', 'merge', resumesAt]);
+    if (resumesAt === 'merge') return;
+    expect(e.conn.prepare('SELECT retry_count AS retries, merge_queue_seq AS seq FROM pipeline_runtime WHERE slice_id = ?').get(ids.s1))
+      .toEqual({ retries: 0, seq: null });
+    expect(e.conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE slice_id = ? AND kind = 'retry'").get(ids.s1))
+      .toEqual({ data: JSON.stringify({ restartAt: 'build', from: 'merge', reason: NOTHING }) });
+  });
+
+  test('a merge that keeps failing stops after its retries and holds as merge_failed with the real error', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const moved = 'main moved to 0123456789ab while landing: the merge runs again on it';
+    const { adapters, calls } = scriptedAdapters({ merge: Array.from({ length: 9 }, () => ({ outcome: 'failed' as const, summary: moved })) });
+    const runner = testRunner(conn, adapters, clock);
+    addSlice(conn, 's1');
+    runner.start('s1', docs);
+
+    expect(await drive(runner, clock, 's1')).toEqual({ status: 'held' });
+    const merge = docs.steps.find((step) => step.step_type === 'merge');
+    expect(calls.filter((step) => step === 'merge')).toHaveLength(1 + (merge?.max_retries ?? 0));
+    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'merge_failed', reason: moved } });
   });
 });

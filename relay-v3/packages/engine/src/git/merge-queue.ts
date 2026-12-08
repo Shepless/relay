@@ -51,6 +51,8 @@ export function sliceCommitMessage(title: string | null | undefined, sliceId: st
 }
 
 const failed = (summary: string, failureKind?: FailureKind): StepResult => ({ outcome: 'failed', summary, ...(failureKind ? { failureKind } : {}) });
+/** Nothing to land: no retry can make commits appear, so the merge holds at once and a retry rebuilds. */
+const rebuildNeeded = (why: string): StepResult => failed(`Nothing committed to merge: rebuild needed (${why})`, 'merge_conflict');
 const ALREADY_MERGED: StepResult = { outcome: 'succeeded', summary: 'Already merged before a restart' };
 
 export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAdapter {
@@ -82,9 +84,9 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
     // Landed before a restart: main already holds it, and only the worktree may be left to tidy away.
     if (build?.state === 'merged') await worktrees.remove(build, 'merged');
     if (build?.state === 'merged' || (!build && worktrees.mergedBuildOf(runId))) return ALREADY_MERGED;
-    if (!build?.branch) return failed(`Run ${runId} has no build worktree to merge`);
+    if (!build?.branch) return rebuildNeeded(`run ${runId} has no build worktree`);
     const tip = await this.testedTip(build, build.branch, context);
-    if (tip === build.baseCommit) return failed(`${build.branch} has no commits over ${tip.slice(0, 12)}: an empty build is not merged`);
+    if (tip === build.baseCommit) return rebuildNeeded(`${build.branch} has no commits over ${tip.slice(0, 12)}; an empty build is not merged`);
     const repo = worktrees.project.repoDir;
     const main = await worktrees.mainHead();
     // Already on main: a restart after landing but before the runner settled. Landing again would be a no-op.

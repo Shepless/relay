@@ -12,7 +12,8 @@ export type FailureAction =
 
 /**
  * Why a step failed, when its adapter knows: tests that ran and failed, a check that never ran or ran out of time (an
- * environment or setup fault a repair cannot fix), or a merge that conflicted with main.
+ * environment or setup fault a repair cannot fix), or a merge that cannot land as it is (it conflicted with main, or
+ * there is nothing committed to merge).
  */
 export type FailureKind = 'tests_failed' | 'did_not_run' | 'timed_out' | 'merge_conflict';
 
@@ -64,18 +65,24 @@ export function onFailure(failure: Failure): FailureAction {
   return exhausted(failure);
 }
 
-/** A check that never ran or timed out, or a merge that conflicted: no retry or repair can fix it, so the owner decides. */
+/** A check that never ran or timed out, or a merge that cannot land: no retry or repair can fix it, so the owner decides. */
 function faultHold(failure: Failure): FailureAction | null {
   const { failureKind, step, error } = failure;
   if (failureKind === 'did_not_run' || failureKind === 'timed_out') return owner({ code: 'check_did_not_run', stepName: step.step_name, lastError: error });
-  return failureKind === 'merge_conflict' ? owner({ code: 'merge_failed', files: [], lastError: error }) : null;
+  return failureKind === 'merge_conflict' ? mergeFailed(error) : null;
 }
 
 /** Recovery is spent: a merge step's failure is a failed merge, any other step's an exhausted escalation. */
 function exhausted(failure: Failure): FailureAction {
   const { step, attempt, error } = failure;
-  const reason = { code: 'escalation_exhausted' as const, stepName: step.step_name, attempts: attempt, lastError: error };
-  return owner(step.step_type === 'merge' ? { code: 'merge_failed', files: [], lastError: error } : reason);
+  if (step.step_type === 'merge') return mergeFailed(error);
+  return owner({ code: 'escalation_exhausted', stepName: step.step_name, attempts: attempt, lastError: error });
+}
+
+/** Holds on a failed merge, told in the merge's own error so the owner sees why it did not land. */
+function mergeFailed(error: string): FailureAction {
+  const hold = holdOf({ code: 'merge_failed', files: [], lastError: error });
+  return { kind: 'owner', hold: { ...hold, reason: error.trim() || hold.reason } };
 }
 
 /** Holds for the owner on `detail`. */
