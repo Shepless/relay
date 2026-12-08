@@ -47,6 +47,13 @@ export interface DispatchEnd {
   readonly route: StepSlotConfig | null;
   readonly verdict: ReviewVerdict | null;
   readonly error: string | null;
+  /** What the step said it did (its last output, or why it failed). */
+  readonly summary: string | null;
+  /** A reviewer's findings, kept for the repair that applies them. */
+  readonly findings: readonly string[] | null;
+  /** The commit a build or repair left its worktree on, and that worktree. */
+  readonly headCommit: string | null;
+  readonly worktreeId: string | null;
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly costUsd: number;
@@ -111,7 +118,8 @@ const INSERT_DISPATCH = `INSERT INTO step_dispatches (id, run_id, step_name, ste
   SELECT ?, id, ?, ?, ?, ?, 'running', ?, workflow_id, workflow_slug, workflow_kind, slice_kind, ?, ? FROM runs WHERE id = ?`;
 
 const FINISH_DISPATCH = `UPDATE step_dispatches SET state = 'ended', outcome = ?, runner_kind = ?, model_id = ?, effort = ?,
-    speed = ?, verdict = ?, last_error = ?, input_tokens = ?, output_tokens = ?, cost_usd = ?, updated_at = ?, ended_at = ?
+    speed = ?, verdict = ?, last_error = ?, summary = ?, findings_json = coalesce(?, findings_json), head_commit = ?, worktree_id = ?, input_tokens = ?,
+    output_tokens = ?, cost_usd = ?, updated_at = ?, ended_at = ?
   WHERE id = ? AND ended_at IS NULL`;
 
 const END_DISPATCHES = `UPDATE step_dispatches SET state = 'ended', outcome = ?, last_error = ?, updated_at = ?, ended_at = ?
@@ -119,9 +127,13 @@ const END_DISPATCHES = `UPDATE step_dispatches SET state = 'ended', outcome = ?,
 
 const MARK_REPAIR = 'UPDATE step_dispatches SET required_repair = 1 WHERE id = ?';
 
+/** The review of the run whose `approve_with_fixes` was sent to a repair: its fixes stand in for another review. */
+const FIXED_REVIEW = `SELECT step_name AS step FROM step_dispatches
+  WHERE run_id = ? AND step_type = 'review' AND verdict = 'approve_with_fixes' AND required_repair = 1 LIMIT 1`;
+
 const HEARTBEAT = 'UPDATE step_dispatches SET last_heartbeat_at = ? WHERE id = ? AND ended_at IS NULL';
 
-const DISPATCH_ERROR = 'SELECT last_error AS error FROM step_dispatches WHERE id = ?';
+const DISPATCH_END = 'SELECT outcome, last_error AS error FROM step_dispatches WHERE id = ?';
 
 const DEADLINES = `SELECT id, config_json AS config FROM step_dispatches WHERE id IN (SELECT value FROM json_each(?))`;
 
@@ -192,7 +204,7 @@ export class RuntimeStore {
     const r = end.route;
     const { changes } = this.conn.prepare(FINISH_DISPATCH).run(
       end.outcome, r?.runner ?? null, r?.model ?? null, r?.effort ?? null, r?.speed ?? null, end.verdict, end.error,
-      end.inputTokens, end.outputTokens, end.costUsd, at, at, id,
+      end.summary, end.findings && JSON.stringify(end.findings), end.headCommit, end.worktreeId, end.inputTokens, end.outputTokens, end.costUsd, at, at, id,
     );
     return changes > 0;
   }
@@ -207,13 +219,19 @@ export class RuntimeStore {
     this.conn.prepare(MARK_REPAIR).run(dispatchId);
   }
 
+  /** The review step whose `approve_with_fixes` the run already repaired, or null: it is not reviewed again. */
+  fixedReview(runId: string): string | null {
+    return (this.conn.prepare(FIXED_REVIEW).get(runId) as { step: string } | undefined)?.step ?? null;
+  }
+
   /** A running dispatch's sign of life, which keeps the idle watchdog off it. */
   heartbeat(dispatchId: string, at: number): void {
     this.conn.prepare(HEARTBEAT).run(at, dispatchId);
   }
 
-  dispatchError(id: string): string | null {
-    return (this.conn.prepare(DISPATCH_ERROR).get(id) as { error: string | null } | undefined)?.error ?? null;
+  /** How a dispatch that ended elsewhere (the watchdog reaped it, say) was recorded: its outcome and its error. */
+  dispatchEnd(id: string): { outcome: string | null; error: string | null } | undefined {
+    return this.conn.prepare(DISPATCH_END).get(id) as { outcome: string | null; error: string | null } | undefined;
   }
 
   /** The deadlines of each of `ids`, keyed by dispatch id, in one query. */

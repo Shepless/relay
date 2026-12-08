@@ -1,9 +1,12 @@
 import {
-  BUILT_IN_WORKFLOW_SLUGS, canTransition, FAILURE_POLICIES, LIFECYCLE_STATES, REVIEW_VERDICTS, STEP_TYPES, type WorkflowStep,
+  BUILT_IN_WORKFLOW_SLUGS, canTransition, FAILURE_POLICIES, LIFECYCLE_STATES, REVIEW_VERDICTS, STEP_TYPES, type Workflow, type WorkflowStep,
 } from '@relay-v3/contract';
-import { BlobStore } from '@relay-v3/storage';
+import { BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { mockRunner } from '../acp/fixture';
+import { sh, tempRepo, testWorktrees } from '../git/fixture';
 import type { Worktrees } from '../git/worktrees';
 import { subscription } from '../routing/fixture';
 import { ToolServer, type ToolCaller } from '../tools/server';
@@ -12,8 +15,48 @@ import { addSlice, drive, runtimeRow, scriptedAdapters, sliceRow, testClock, tes
 import { holdOf, writeMove } from './fsm';
 import { onFailure } from './policy';
 import { RuntimeStore } from './runtime';
+import { sweepStaleDispatches } from './watchdog';
 
 const fails = (n: number): 'fail'[] => Array<'fail'>(n).fill('fail');
+/** A model of another family than the builder's, so a review can be routed away from it. */
+const REVIEWER_SLOT = { runner: 'claude', model: 'gemini' } as const;
+
+/**
+ * The live adapters over `worktrees`, with one Claude model and the host's `agents`; each runner turn calls `onPrompt`
+ * with the folder it runs in before it ends.
+ */
+function liveSteps(
+  conn: SqlConnection, clock: ReturnType<typeof testClock>, worktrees: Worktrees, flow: Workflow,
+  { server = new ToolServer({}), blobs = new BlobStore('/nonexistent/relay-blobs'), agents = [], onPrompt = () => undefined }:
+    { server?: ToolServer; blobs?: BlobStore; agents?: { name: string; role: string; instructions: string; readOnly: boolean; tools: never[]; knowledgePacks: never[] }[]; onPrompt?: (cwd: string, prompt: string) => void },
+) {
+  return liveAdapters({
+    conn, blobs, worktrees, now: clock.now, recipe: () => Promise.resolve({ kind: 'none' }),
+    tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    spawn: (_command, _args, cwd) => mockRunner(7, {
+      notification: () => undefined,
+      request: (method, params) => {
+        if (method === 'session/prompt') onPrompt(cwd, JSON.stringify(params));
+        return Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : method === 'session/prompt' ? { stopReason: 'end_turn' } : {});
+      },
+    }).child,
+    snapshots: () => ({
+      workflows: { type: 'snapshot.workflows', workflows: [flow], catalog: [{ runner: 'claude', model: 'opus', available: true }, REVIEWER_SLOT].map((slot) => ({ ...slot, available: true })) },
+      quota: { subscriptions: [subscription('claude', 0)] },
+      agents,
+      config: null,
+    }),
+  });
+}
+
+/** A throwaway repository and project whose check prints a vitest summary and passes only once `built.txt` exists. */
+function deliveryProject(): { conn: ReturnType<typeof testProject>; root: string; repo: string; worktrees: Worktrees; cleanup: () => void } {
+  const { root, repo, cleanup } = tempRepo();
+  const conn = testProject();
+  conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run("printf ' Tests  2 passed (2)\\n'; test -f built.txt");
+  addSlice(conn, 's1');
+  return { conn, root, repo, worktrees: testWorktrees(conn, root, repo), cleanup };
+}
 
 describe('workflow shapes', () => {
   test.each(BUILT_IN_WORKFLOW_SLUGS)('%s runs its enabled happy-path steps in order and completes', async (slug) => {
@@ -76,24 +119,11 @@ describe('live model steps', () => {
     const granted: ToolCaller[] = [];
     const grant = server.grant.bind(server);
     server.grant = (caller) => (granted.push(caller), grant(caller));
-    const agent = (name: string, role: string, readOnly: boolean) => ({ name, role, instructions: '', readOnly, tools: [], knowledgePacks: [] });
+    const agent = (name: string, role: string, readOnly: boolean) => ({ name, role, instructions: '', readOnly, tools: [] as never[], knowledgePacks: [] as never[] });
     // Spike works in a worktree; its report step is handed to the Coder here.
     const flow = workflow('spike', {}, { report: { role: 'coder' } });
-    const live = liveAdapters({
-      conn, blobs: new BlobStore('/nonexistent/relay-blobs'), now: clock.now, recipe: () => Promise.resolve({ kind: 'none' }),
-      worktrees: { project: { repoDir: '/repo' }, buildFor: () => ({ path: '/wt' }) } as unknown as Worktrees,
-      tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-      spawn: () => mockRunner(7, {
-        notification: () => undefined,
-        request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : method === 'session/prompt' ? { stopReason: 'end_turn' } : {}),
-      }).child,
-      snapshots: () => ({
-        workflows: { type: 'snapshot.workflows', workflows: [flow], catalog: [{ runner: 'claude', model: 'opus', available: true }] },
-        quota: { subscriptions: [subscription('claude', 0)] },
-        agents: [agent('Researcher', 'researcher', true), agent('Coder', 'coder', false)],
-        config: null,
-      }),
-    });
+    const worktrees = { project: { repoDir: '/repo' }, buildFor: () => ({ path: '/wt' }) } as unknown as Worktrees;
+    const live = liveSteps(conn, clock, worktrees, flow, { server, agents: [agent('Researcher', 'researcher', true), agent('Coder', 'coder', false)] });
     const runner = testRunner(conn, live.steps, clock);
     addSlice(conn, 's1');
     runner.start('s1', flow);
@@ -104,7 +134,148 @@ describe('live model steps', () => {
   });
 });
 
+describe('live delivery steps', () => {
+  test('a build that changed nothing fails; one that did is committed, checked with its evidence kept, and lands as built', async () => {
+    const { conn, root, repo, worktrees, cleanup } = deliveryProject();
+    try {
+      conn.prepare("INSERT INTO acceptance_checks (slice_id, check_key, position, text) VALUES ('s1', 'built', 1, 'It is built')").run();
+      const clock = testClock();
+      const flow = workflow('docs');
+      let prompts = 0;
+      // The first build turn leaves the worktree as it was; the retry writes the file the check looks for.
+      const onPrompt = (cwd: string): void => void (prompts++ > 0 && writeFileSync(join(cwd, 'built.txt'), 'built\n'));
+      const runner = testRunner(conn, liveSteps(conn, clock, worktrees, flow, { blobs: new BlobStore(join(root, 'blobs')), onPrompt }).steps, clock);
+      runner.start('s1', flow);
+
+      expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+
+      const builds = conn.prepare("SELECT outcome, last_error AS error, head_commit AS head, worktree_id AS worktree FROM step_dispatches WHERE step_name = 'build' ORDER BY attempt").all();
+      expect(builds).toEqual([
+        { outcome: 'failed', error: 'Step build made no changes: an empty build is not a build', head: null, worktree: null },
+        { outcome: 'succeeded', error: null, head: sh(repo, 'rev-parse', 'main'), worktree: expect.any(String) },
+      ]);
+      const check = conn.prepare('SELECT outcome, exit_code AS exitCode, classification, counts_known AS known, passed, failed, length(output_hash) AS hash FROM check_runs').all();
+      expect(check).toEqual([{ outcome: 'passed', exitCode: 0, classification: 'passed', known: 1, passed: 2, failed: 0, hash: 64 }]);
+      expect(conn.prepare('SELECT met FROM acceptance_checks').all()).toEqual([{ met: 1 }]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test.each([
+    { name: 'a worktree whose setup fails', setup: (conn: SqlConnection) => conn.prepare("INSERT INTO standing_consents (key, label, value, created_at) VALUES ('recipe:build', 'Build', 'not json', 1)").run(), flow: workflow('docs'), step: 'build' },
+    { name: 'a check with no build worktree to run in', setup: () => undefined, flow: workflow('docs', {}, { build: { enabled: false } }), step: 'test' },
+  ])('$name never passes: the check did not run, and the slice holds with no retry or repair', async ({ setup, flow, step }) => {
+    const { conn, worktrees, cleanup } = deliveryProject();
+    try {
+      setup(conn);
+      const clock = testClock();
+      const runner = testRunner(conn, liveSteps(conn, clock, worktrees, flow, {}).steps, clock);
+      runner.start('s1', flow);
+
+      expect(await runner.run('s1')).toEqual({ status: 'held' });
+
+      expect(conn.prepare('SELECT step_name AS step, outcome FROM step_dispatches').all()).toEqual([{ step, outcome: 'failed' }]);
+      expect(sliceRow(conn, 's1')).toMatchObject({ step, hold: { code: 'check_did_not_run' } });
+    } finally {
+      cleanup();
+    }
+  });
+
+  test('approve_with_fixes hands the reviewer\'s findings to a repair, whose commit is re-checked and lands without another review', async () => {
+    const { conn, root, repo, worktrees, cleanup } = deliveryProject();
+    try {
+      const clock = testClock();
+      const flow = workflow('feature', {}, { review: { models: [REVIEWER_SLOT] } });
+      const repairPrompts: string[] = [];
+      const onPrompt = (cwd: string, prompt: string): void => {
+        if (prompt.includes('Do step \\"build\\"')) writeFileSync(join(cwd, 'built.txt'), 'built\n');
+        // The reviewer records its verdict and findings on its running dispatch, as the relay tools do.
+        if (prompt.includes('Review the change')) conn.prepare("UPDATE step_dispatches SET verdict = 'approve_with_fixes', findings_json = '[\"Rename x\"]' WHERE step_type = 'review' AND ended_at IS NULL").run();
+        if (!prompt.includes('Repair this slice')) return;
+        repairPrompts.push(prompt);
+        writeFileSync(join(cwd, 'fixed.txt'), 'fixed\n');
+      };
+      const runner = testRunner(conn, liveSteps(conn, clock, worktrees, flow, { blobs: new BlobStore(join(root, 'blobs')), onPrompt }).steps, clock);
+      runner.start('s1', flow);
+
+      expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+
+      expect(repairPrompts).toHaveLength(1);
+      expect(repairPrompts[0]).toContain('- Rename x');
+      const steps = conn.prepare('SELECT step_name AS step, findings_json AS findings, head_commit AS head, worktree_id AS worktree FROM step_dispatches ORDER BY rowid').all();
+      expect(steps).toEqual([
+        { step: 'build', findings: null, head: expect.any(String), worktree: expect.any(String) },
+        { step: 'test', findings: null, head: null, worktree: null },
+        { step: 'review', findings: '["Rename x"]', head: null, worktree: null },
+        { step: 'repair', findings: null, head: sh(repo, 'rev-parse', 'main'), worktree: expect.any(String) },
+        { step: 'test', findings: null, head: null, worktree: null },
+        { step: 'merge', findings: null, head: null, worktree: null },
+      ]);
+      expect(conn.prepare("SELECT outcome FROM check_runs ORDER BY id").all()).toEqual([{ outcome: 'passed' }, { outcome: 'passed' }]);
+      // The merge re-runs the project check, so its deadline is raised to the check step's (20 minutes, over its own 10).
+      expect(conn.prepare("SELECT json_extract(config_json, '$.timeoutMs') AS ms FROM step_dispatches WHERE step_name = 'merge'").get()).toEqual({ ms: 20 * 60_000 });
+    } finally {
+      cleanup();
+    }
+  });
+});
+
 describe('onFailure policies', () => {
+  test.each([
+    { failureKind: 'did_not_run' as const, step: 'test', code: 'check_did_not_run' },
+    { failureKind: 'timed_out' as const, step: 'test', code: 'check_did_not_run' },
+    { failureKind: 'merge_conflict' as const, step: 'merge', code: 'merge_failed' },
+  ])('a step that fails as $failureKind holds at once as $code, with no retry and no repair', async ({ failureKind, step, code }) => {
+    const conn = testProject();
+    const clock = testClock();
+    const { adapters, calls } = scriptedAdapters({ [step]: [{ outcome: 'failed', summary: 'Environment fault', failureKind }] });
+    const runner = testRunner(conn, adapters, clock);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature'));
+
+    // Held without a retry backoff: the clock never moves.
+    expect(await runner.run('s1')).toEqual({ status: 'held' });
+
+    expect(calls.filter((c) => c === step)).toHaveLength(1);
+    expect(calls).not.toContain('repair');
+    expect(sliceRow(conn, 's1')).toMatchObject({ step, hold: { code } });
+  });
+
+  test('a check the watchdog reaps for its timeout holds as did not run, with no repair', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const { adapters, calls } = scriptedAdapters({ test: ['hang'] });
+    const runner = testRunner(conn, adapters, clock);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature'));
+    await runner.advance('s1');
+    const settled = runner.advance('s1');
+
+    clock.add(20 * 60_000);
+    for (const reaped of sweepStaleDispatches(conn, clock.now())) runner.abort(reaped.id, reaped.reason);
+    await settled;
+
+    expect(await runner.run('s1')).toEqual({ status: 'held' });
+    expect(calls).toEqual(['build', 'test']);
+    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'test', hold: { code: 'check_did_not_run' } });
+  });
+
+  test('approve_with_fixes runs one repair with the review\'s findings kept, re-checks and moves on without another review', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const { adapters, calls } = scriptedAdapters({ review: ['approve_with_fixes'] });
+    const runner = testRunner(conn, adapters, clock);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature'));
+
+    expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+
+    expect(calls).toEqual(['build', 'test', 'review', 'repair', 'test', 'merge']);
+    const review = conn.prepare("SELECT findings_json AS findings, required_repair AS r FROM step_dispatches WHERE step_name = 'review'").all();
+    expect(review).toEqual([{ findings: '["One finding"]', r: 1 }]);
+  });
+
   test.each([
     {
       name: 'repair_then_replan repairs up to its budget, replans once on a fresh run, then holds',

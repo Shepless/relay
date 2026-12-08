@@ -3,7 +3,7 @@
 import type { DispatchId, ReviewVerdict, StepSlotConfig, Workflow, WorkflowStep } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { holdOf, writeMove, type HoldDetail, type UnifiedHold } from './fsm';
-import { onFailure, repairStep } from './policy';
+import { onFailure, repairStep, type Failure, type FailureKind } from './policy';
 import { RuntimeStore, type Counters, type Decision, type DispatchEnd, type SliceRuntime } from './runtime';
 
 /** What a step adapter is given for one dispatch. */
@@ -33,6 +33,11 @@ export interface StepResult {
   /** The error, or a reviewer's summary. */
   readonly summary?: string;
   readonly findings?: readonly string[];
+  /** Why a failed step failed, when its adapter knows: a check that never ran or timed out is never repaired. */
+  readonly failureKind?: FailureKind;
+  /** The commit a build or repair left in its worktree, and that worktree. */
+  readonly headCommit?: string;
+  readonly worktreeId?: string;
   readonly usage?: { readonly inputTokens: number; readonly outputTokens: number; readonly costUsd: number };
 }
 
@@ -67,30 +72,39 @@ const BACKOFF_MAX_MS = 15 * 60_000;
 
 const backoff = (retry: number): number => Math.min(BACKOFF_BASE_MS * 2 ** retry, BACKOFF_MAX_MS);
 
-/** The first enabled step after `after` (from the start when null) that runs on the happy path. */
-function nextStep(workflow: Workflow, after: string | null): WorkflowStep | undefined {
+/** The first enabled happy-path step after `after` (from the start when null); no review once its fixes were `fixed`. */
+function nextStep(workflow: Workflow, after: string | null, fixed = false): WorkflowStep | undefined {
   const from = after === null ? 0 : workflow.steps.findIndex((step) => step.step_name === after) + 1;
-  return workflow.steps.slice(from).find((step) => step.enabled && step.step_type !== 'repair');
+  return workflow.steps.slice(from).find((step) => step.enabled && step.step_type !== 'repair' && !(fixed && step.step_type === 'review'));
 }
 
-/** Where the checks start again after a repair: the first enabled check or review. */
-function recheckStep(workflow: Workflow): WorkflowStep | undefined {
-  return workflow.steps.find((step) => step.enabled && (step.step_type === 'command' || step.step_type === 'review'));
+/** Where checks start again after a repair: the first check or review; after applied fixes, a check or past the review. */
+function recheckStep(workflow: Workflow, fixedReview: string | null): WorkflowStep | undefined {
+  const fixed = fixedReview !== null;
+  const recheck = workflow.steps.find((step) => step.enabled && (step.step_type === 'command' || (!fixed && step.step_type === 'review')));
+  return recheck ?? (fixed ? nextStep(workflow, fixedReview, true) : undefined);
 }
 
+/** A merge re-tests a rebased build with the project check, so it may run at least as long as the workflow's check. */
+function withDeadline(workflow: Workflow, step: WorkflowStep): WorkflowStep {
+  if (step.step_type !== 'merge') return step;
+  const check = workflow.steps.find((candidate) => candidate.enabled && candidate.step_type === 'command');
+  return check && check.timeout_ms > step.timeout_ms ? { ...step, timeout_ms: check.timeout_ms } : step;
+}
+
+/** What a failed dispatch says about itself, before the failure policy adds what the slice has spent. */
+type FailureNote = Pick<Failure, 'dispatchId' | 'attempt' | 'error' | 'verdict' | 'failureKind' | 'findings'>;
 const passed = (step: WorkflowStep, result: StepResult): boolean =>
   result.outcome === 'succeeded' && (step.step_type !== 'review' || result.verdict === 'approve');
 
+const NO_USAGE = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
 function toEnd(result: StepResult): DispatchEnd {
   const failed = result.outcome === 'failed';
+  const { inputTokens, outputTokens, costUsd } = result.usage ?? NO_USAGE;
   return {
-    outcome: result.outcome,
-    route: result.route ?? null,
-    verdict: result.verdict ?? null,
-    error: failed ? result.summary ?? 'Step failed' : null,
-    inputTokens: result.usage?.inputTokens ?? 0,
-    outputTokens: result.usage?.outputTokens ?? 0,
-    costUsd: result.usage?.costUsd ?? 0,
+    outcome: result.outcome, route: result.route ?? null, verdict: result.verdict ?? null,
+    error: failed ? result.summary ?? 'Step failed' : null, summary: result.summary ?? null, findings: result.findings ?? null,
+    headCommit: result.headCommit ?? null, worktreeId: result.worktreeId ?? null, inputTokens, outputTokens, costUsd,
   };
 }
 
@@ -234,8 +248,9 @@ export class WorkflowRunner {
   }
 
   /** Runs one dispatch and settles it; false when it was interrupted, ended as such without settling. */
-  private async dispatch(rt: SliceRuntime, step: WorkflowStep): Promise<boolean> {
+  private async dispatch(rt: SliceRuntime, workflowStep: WorkflowStep): Promise<boolean> {
     const at = this.now();
+    const step = withDeadline(rt.workflow, workflowStep);
     const { id, attempt } = this.conn.transaction(() => {
       const opened = this.store.openDispatch(rt.runId, step, at);
       writeMove(this.conn, { sliceId: rt.sliceId, event: 'dispatch', runId: rt.runId, dispatchId: opened.id, at, data: { step: step.step_name, attempt: opened.attempt } });
@@ -297,10 +312,18 @@ export class WorkflowRunner {
       this.pass(rt, step, counters, at);
       return;
     }
+    const failure = { dispatchId, attempt, ...this.whyFailed(step, dispatchId, recorded ? end : null, result), findings: result.findings ?? [] };
+    this.fail(rt, step, { ...counters, failureCount: rt.failureCount + 1 }, failure, at);
+  }
+
+  /** Why a dispatch failed: as `recorded` here, else as it was ended elsewhere (the watchdog reaped it, say). */
+  private whyFailed(step: WorkflowStep, dispatchId: DispatchId, recorded: DispatchEnd | null, result: StepResult): Pick<Failure, 'error' | 'verdict' | 'failureKind'> {
     // A failed dispatch carries its error; a review that ran but did not approve carries the reviewer's summary.
-    const said = end.error ?? result.summary ?? `Review: ${String(end.verdict)}`;
-    const error = recorded ? said : this.store.dispatchError(dispatchId) ?? 'Step ended elsewhere';
-    this.fail(rt, step, { ...counters, failureCount: rt.failureCount + 1 }, { dispatchId, attempt, error, verdict: recorded ? end.verdict : null, findings: result.findings ?? [] }, at);
+    if (recorded) return { error: recorded.error ?? result.summary ?? `Review: ${String(recorded.verdict)}`, verdict: recorded.verdict, failureKind: result.failureKind };
+    const stored = this.store.dispatchEnd(dispatchId);
+    // A check the watchdog reaped ran out of time, as one its own timer stopped did; a reaped model step is retried.
+    const reaped = step.step_type === 'command' && stored?.outcome === 'timed_out' ? 'timed_out' : undefined;
+    return { error: stored?.error ?? 'Step ended elsewhere', verdict: null, failureKind: result.failureKind ?? reaped };
   }
 
   private pass(rt: SliceRuntime, step: WorkflowStep, counters: Counters, at: number): void {
@@ -310,16 +333,17 @@ export class WorkflowRunner {
     }
     const settled = { ...counters, retryCount: 0, mergeQueueSeq: step.step_type === 'merge' ? null : counters.mergeQueueSeq };
     if (step.step_type === 'repair') {
-      const recheck = recheckStep(rt.workflow);
+      const recheck = recheckStep(rt.workflow, this.store.fixedReview(rt.runId));
       this.moveTo(rt, settled, recheck?.step_name ?? null, at);
       return;
     }
     this.moveOn(rt, settled, step.step_name, at);
   }
 
-  /** Moves to the step after `after`, or completes the slice when there is none. */
+  /** Moves to the step after `after` (past a review whose fixes were applied), or completes the slice when there is none. */
   private moveOn(rt: SliceRuntime, counters: Counters, after: string | null, at: number): void {
-    this.moveTo(rt, counters, nextStep(rt.workflow, after)?.step_name ?? null, at);
+    const next = nextStep(rt.workflow, after, this.store.fixedReview(rt.runId) !== null);
+    this.moveTo(rt, counters, next?.step_name ?? null, at);
   }
 
   /** Moves to `stepName`, lifting any hold, or completes the slice when it is null. */
@@ -342,11 +366,7 @@ export class WorkflowRunner {
     writeMove(this.conn, { sliceId: rt.sliceId, event: 'replanned', step: first?.step_name ?? null, runId, at });
   }
 
-  private fail(
-    rt: SliceRuntime, step: WorkflowStep, counters: Counters,
-    failure: { dispatchId: DispatchId; attempt: number; error: string; verdict: ReviewVerdict | null; findings: readonly string[] },
-    at: number,
-  ): void {
+  private fail(rt: SliceRuntime, step: WorkflowStep, counters: Counters, failure: FailureNote, at: number): void {
     const repair = repairStep(rt.workflow);
     const proposed = onFailure({
       workflow: rt.workflow, step, ...failure,

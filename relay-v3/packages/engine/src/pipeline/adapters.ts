@@ -5,18 +5,21 @@
 // `UPDATER_TOKEN`: a registry release is refused here, for `relay-updater` to build once the server hands it the job.
 import type { RpcOutput, StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
-import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { AcpSession, type AcpSessionOptions } from '../acp/session';
 import { runnerLaunch, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
+import { revParse } from '../git/git';
 import { MergeQueue } from '../git/merge-queue';
-import type { Worktrees } from '../git/worktrees';
+import { WorktreeSetupError } from '../git/worktree-setup';
+import type { Worktree, Worktrees } from '../git/worktrees';
 import { commandPublisher, gitTagPublisher, type PublishAdapter } from '../release/publish';
 import type { ReleaseAdapters } from '../release/runner';
 import { routeStep, type Availability, type StepRoute } from '../routing/router';
 import type { Snapshots } from '../views/session';
 import type { UnifiedHold } from './fsm';
+import type { FailureKind } from './policy';
+import { runCommand, type CommandResult } from './run-command';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
 import type { SliceRuntime } from './runtime';
 
@@ -54,27 +57,31 @@ const HEARTBEAT_EVERY_MS = 5_000;
 const MODEL_STEPS = new Set<WorkflowStep['step_type']>(['agent', 'review', 'repair']);
 
 /** What a model step runs from: its run's workflow and whether it builds in a worktree, and its slice's plan. */
-const STEP_SOURCE = `SELECT r.workflow_slug AS workflowSlug, json_extract(r.pipeline_json, '$.usesWorktree') AS usesWorktree,
+const STEP_SOURCE = `SELECT r.workflow_slug AS workflowSlug, r.workflow_kind AS workflowKind, json_extract(r.pipeline_json, '$.usesWorktree') AS usesWorktree,
     s.id AS sliceId, s.title, s.spec_markdown AS plan
   FROM runs AS r JOIN slices AS s ON s.id = r.slice_id WHERE r.id = ?`;
 /** The route the run's latest successful build ran on: a review must be another family. */
 const BUILT_ON = `SELECT runner_kind AS runner, model_id AS model FROM step_dispatches
   WHERE run_id = ? AND step_type = 'agent' AND outcome = 'succeeded' ORDER BY ended_at DESC LIMIT 1`;
-/** Why the run's latest step failed (a review that did not approve included), for a repair to fix. */
-const LAST_FAILURE = `SELECT step_name AS step, coalesce(last_error, 'the reviewer gave ' || verdict) AS error FROM step_dispatches
+/** Why the run's latest step failed (a review that did not approve included, with its findings), for a repair to fix. */
+const LAST_FAILURE = `SELECT step_name AS step, coalesce(last_error, 'the reviewer gave ' || verdict) AS error, findings_json AS findings
+  FROM step_dispatches
   WHERE run_id = ? AND ((outcome NOT IN ('succeeded', 'interrupted') AND last_error IS NOT NULL) OR verdict <> 'approve')
   ORDER BY ended_at DESC, rowid DESC LIMIT 1`;
-const VERDICT = 'SELECT verdict FROM step_dispatches WHERE id = ?';
+const VERDICT = 'SELECT verdict, findings_json AS findings FROM step_dispatches WHERE id = ?';
 const CHECK_COMMAND = 'SELECT check_command AS command FROM project_settings WHERE id = 1';
-const RECORD_CHECK = `INSERT INTO check_runs (slice_id, dispatch_id, command, outcome, duration_ms, created_at)
-  VALUES (?, ?, ?, ?, ?, ?) RETURNING id`;
+const RECORD_CHECK = `INSERT INTO check_runs (slice_id, dispatch_id, command, outcome, exit_code, classification, counts_known,
+    passed, failed, duration_ms, output_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`;
+/** A passing check proves the slice's checks whose proof is its tests. */
+const MEET_TESTS = "UPDATE acceptance_checks SET met = 1 WHERE slice_id = ? AND proof = 'tests' AND met = 0 RETURNING id";
 /** A release's milestone and the slices it ships, in plan order, in one statement. */
 const RELEASE_SOURCE = `SELECT m.id AS milestoneId, nullif(m.code, '') AS code, m.title, r.idempotency_key AS releaseKey,
     (SELECT group_concat('- ' || s.title, char(10) ORDER BY s.position) FROM slices AS s
       WHERE s.milestone_id = m.id AND s.state IN ('completed', 'released')) AS shipped
   FROM releases AS r JOIN milestones AS m ON m.id = r.milestone_id WHERE r.id = ?`;
 
-const failed = (summary: string, route?: StepSlotConfig): StepResult => ({ outcome: 'failed', summary, ...(route ? { route } : {}) });
+const failed = (summary: string, route?: StepSlotConfig, failureKind?: FailureKind): StepResult =>
+  ({ outcome: 'failed', summary, ...(route ? { route } : {}), ...(failureKind ? { failureKind } : {}) });
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** The host as the router sees it, or null until the server has sent both its workflows' catalog and its subscriptions. */
@@ -148,91 +155,74 @@ class Calls {
   }
 }
 
-/**
- * Runs `command` through the shell in `cwd`; `onOutput` hears each sign of life. Aborting `signal` stops hearing it and
- * ends the command, and this rejects only once it has exited.
- */
-function runShell(
-  command: string, cwd: string, signal: AbortSignal, env: Readonly<Record<string, string>> = {}, onOutput: () => void = () => undefined,
-): Promise<{ exitCode: number; output: string }> {
-  return new Promise((resolve, reject) => {
-    signal.throwIfAborted();
-    const child = spawn('sh', ['-c', command], { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
-    let output = '';
-    const take = (chunk: Buffer): void => {
-      output = (output + chunk.toString()).slice(-OUTPUT_TAIL);
-      onOutput();
-    };
-    child.stdout.on('data', take);
-    child.stderr.on('data', take);
-    // Its output is no longer read, so `close` comes as soon as it has exited.
-    const abort = (): void => {
-      child.stdout.destroy();
-      child.stderr.destroy();
-      child.kill();
-    };
-    signal.addEventListener('abort', abort, { once: true });
-    // Only a command that never started has no `close` to wait for.
-    child.once('error', (error) => {
-      if (child.pid !== undefined) return;
-      signal.removeEventListener('abort', abort);
-      reject(error);
-    });
-    child.once('close', (code) => {
-      signal.removeEventListener('abort', abort);
-      if (signal.aborted) reject(signal.reason);
-      else resolve({ exitCode: code ?? 1, output });
-    });
-  });
-}
-
 interface CheckRun {
   readonly passed: boolean;
   readonly summary: string;
+  /** How a check that did not pass ended: only `tests_failed` is something a repair can fix. */
+  readonly failureKind?: FailureKind;
+}
+
+/** The check run a `command` step keeps as the slice's evidence, and the step's own limits on it. */
+interface CheckRecord {
+  readonly sliceId: string;
+  readonly dispatchId: string;
+  readonly step: WorkflowStep;
 }
 
 /**
- * Runs the project check in `cwd`; a project with none set passes. Its output beats `heartbeat` at most every
- * `HEARTBEAT_EVERY_MS`. When `record` is given, the run is kept in `check_runs` for the slice's evidence.
+ * Runs the project check in `cwd` (a project with none set passes; a missing install does not run); its output beats
+ * `heartbeat` at most every `HEARTBEAT_EVERY_MS`. With `record`, it runs within the step's limits and is kept.
  */
-async function runCheck(
-  { conn, now }: Pick<LiveDeps, 'conn' | 'now'>, cwd: string, signal: AbortSignal, heartbeat: () => void, record?: { sliceId: string; dispatchId: string },
-): Promise<CheckRun> {
-  const { command } = conn.prepare(CHECK_COMMAND).get() as { command: string | null };
+async function runCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, cwd: string, signal: AbortSignal, heartbeat: () => void, record?: CheckRecord): Promise<CheckRun> {
+  const { command } = deps.conn.prepare(CHECK_COMMAND).get() as { command: string | null };
   if (command === null || command.trim() === '') return { passed: true, summary: 'No project check is set' };
-  const started = now();
-  let beat = started;
-  const { exitCode, output } = await runShell(command, cwd, signal, {}, () => {
-    const at = now();
-    if (at - beat < HEARTBEAT_EVERY_MS) return;
-    beat = at;
-    heartbeat();
+  let beat = deps.now();
+  const idle = record?.step.idle_timeout_ms;
+  const ran = await runCommand({
+    command, cwd, signal, checkDeps: true,
+    ...(record ? { timeoutMs: record.step.timeout_ms } : {}), ...(idle ? { idleTimeoutMs: idle } : {}),
+    onOutput: () => {
+      const at = deps.now();
+      if (at - beat < HEARTBEAT_EVERY_MS) return;
+      beat = at;
+      heartbeat();
+    },
   });
-  const passed = exitCode === 0;
-  if (record) {
-    conn.transaction(() => {
-      const at = now();
-      const row = conn.prepare(RECORD_CHECK).get(record.sliceId, record.dispatchId, command, passed ? 'passed' : 'failed', at - started, at) as { id: number };
-      conn.changed('check_runs', row.id);
-    });
-  }
-  return { passed, summary: passed ? 'The project check passed' : `The project check exited ${exitCode}: ${output.trim()}` };
+  if (record) recordCheck(deps, record, command, ran);
+  if (ran.passed) return { passed: true, summary: 'The project check passed' };
+  return { passed: false, failureKind: ran.classification as FailureKind, summary: `The project check: ${ran.summary}\n${ran.outputTail.trim().slice(-OUTPUT_TAIL)}` };
 }
 
-/** The `command` step: the project check in the slice's build worktree. */
+/** Keeps the run in `check_runs` (its output as a blob) and, when it passed, marks the slice's test-proved checks met. */
+function recordCheck({ conn, blobs, now }: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, record: CheckRecord, command: string, ran: CommandResult): void {
+  const outputHash = ran.output === '' ? null : blobs.put(ran.output).hash;
+  const { counts } = ran;
+  conn.transaction(() => {
+    const row = conn.prepare(RECORD_CHECK).get(
+      record.sliceId, record.dispatchId, command, ran.passed ? 'passed' : 'failed', ran.exitCode, ran.classification, counts ? 1 : 0,
+      counts?.passed ?? 0, counts?.failed ?? 0, ran.durationMs, outputHash, now(),
+    ) as { id: number };
+    conn.changed('check_runs', row.id);
+    if (!ran.passed) return;
+    for (const met of conn.prepare(MEET_TESTS).all(record.sliceId) as { id: number }[]) conn.changed('acceptance_checks', met.id);
+  });
+}
+
+/** The `command` step: the project check in the slice's build worktree; with none to check in, the check did not run. */
 function checkStep(deps: LiveDeps): StepAdapter {
   return {
-    async run({ sliceId, runId, dispatchId, signal, heartbeat }) {
+    async run({ sliceId, runId, dispatchId, step, signal, heartbeat }) {
       const build = deps.worktrees.buildFor(runId);
-      if (!build) return failed(`Run ${runId} has no build worktree to check`);
-      const ran = await runCheck(deps, build.path, signal, heartbeat, { sliceId, dispatchId });
-      return ran.passed ? { outcome: 'succeeded', summary: ran.summary } : failed(ran.summary);
+      if (!build) return failed(`Run ${runId} has no build worktree to check`, undefined, 'did_not_run');
+      const ran = await runCheck(deps, build.path, signal, heartbeat, { sliceId, dispatchId, step });
+      return ran.passed ? { outcome: 'succeeded', summary: ran.summary } : failed(ran.summary, undefined, ran.failureKind);
     },
   };
 }
 
 interface StepSource {
   readonly workflowSlug: string;
+  readonly workflowKind: string;
   readonly usesWorktree: number | null;
   readonly sliceId: string;
   readonly title: string;
@@ -253,7 +243,8 @@ function modelStep(deps: LiveDeps): StepAdapter {
       try {
         return await runTurn(deps, context, routed);
       } catch (error) {
-        return failed(reasonOf(error), routed.route);
+        // A worktree that could not be set up is the environment's fault, never the code's: it is not repaired.
+        return failed(reasonOf(error), routed.route, error instanceof WorktreeSetupError ? 'did_not_run' : undefined);
       }
     },
   };
@@ -298,7 +289,8 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
     const end = await acp.prompt(stepPrompt(conn, context, source, agent.instructions), 'step');
     const usage = { inputTokens: end.usage?.inputTokens ?? 0, outputTokens: end.usage?.outputTokens ?? 0, costUsd: 0 };
     if (end.state === 'failed') return { ...failed(end.stopReason ?? 'The runner failed', route), usage };
-    return { ...verdictOf(conn, context), route, usage };
+    const builds = source.workflowKind === 'delivery' && !place.looksOnly && !agent.readOnly ? place.build : undefined;
+    return { ...(builds ? await commitBuild(deps.worktrees, builds, context) : verdictOf(conn, context)), route, usage };
   } finally {
     context.signal.removeEventListener('abort', stop);
     acp.kill();
@@ -312,19 +304,28 @@ function agentFor(snapshots: Snapshots, { step }: StepContext): { name: string; 
   return agent ?? { name: step.role ?? step.step_name, instructions: '', readOnly: false };
 }
 
-/** Where a model step works and whether it may change anything there. */
-async function workplace({ worktrees }: LiveDeps, context: StepContext, source: StepSource): Promise<{ cwd: string; looksOnly: boolean }> {
+/** Where a model step works, the build worktree it works in, and whether it may change anything there. */
+async function workplace({ worktrees }: LiveDeps, context: StepContext, source: StepSource): Promise<{ cwd: string; looksOnly: boolean; build?: Worktree }> {
   if (source.usesWorktree !== 1) return { cwd: worktrees.project.repoDir, looksOnly: true };
   const build = worktrees.buildFor(context.runId) ?? await worktrees.createBuild(context.runId, `relay/${source.sliceId}/${context.runId.slice(0, 8)}`);
-  return { cwd: build.path, looksOnly: context.step.step_type === 'review' };
+  return { cwd: build.path, looksOnly: context.step.step_type === 'review', build };
 }
 
-/** A finished turn's outcome: a review passes only on the verdict its reviewer recorded. */
-function verdictOf(conn: SqlConnection, context: StepContext): Pick<StepResult, 'outcome' | 'verdict' | 'summary'> {
+/** A delivery build or repair: refused when it changed nothing, else its work committed, so the branch tip is what it built. */
+async function commitBuild(worktrees: Worktrees, build: Worktree, { sliceId, step }: StepContext): Promise<Pick<StepResult, 'outcome' | 'summary' | 'headCommit' | 'worktreeId'>> {
+  const changed = await worktrees.changedFiles(build);
+  if (changed.length === 0) return { outcome: 'failed', summary: `Step ${step.step_name} made no changes: an empty build is not a build` };
+  await worktrees.commitPending(build, `Relay: ${step.step_name} of ${sliceId}`);
+  const headCommit = await revParse(build.path, 'HEAD');
+  return { outcome: 'succeeded', summary: `${changed.length} files changed, committed at ${headCommit.slice(0, 12)}`, headCommit, worktreeId: build.id };
+}
+
+/** A finished turn's outcome: a review passes only on the verdict its reviewer recorded, its findings with it. */
+function verdictOf(conn: SqlConnection, context: StepContext): Pick<StepResult, 'outcome' | 'verdict' | 'summary' | 'findings'> {
   if (context.step.step_type !== 'review') return { outcome: 'succeeded' };
-  const { verdict } = conn.prepare(VERDICT).get(context.dispatchId) as { verdict: StepResult['verdict'] | null };
+  const { verdict, findings } = conn.prepare(VERDICT).get(context.dispatchId) as { verdict: StepResult['verdict'] | null; findings: string | null };
   if (!verdict) return { outcome: 'failed', summary: 'The reviewer gave no verdict' };
-  return { outcome: 'succeeded', verdict, summary: `Reviewer: ${verdict}` };
+  return { outcome: 'succeeded', verdict, summary: `Reviewer: ${verdict}`, ...(findings === null ? {} : { findings: JSON.parse(findings) as string[] }) };
 }
 
 /** What a model step is told: its agent's instructions, the slice's plan, and what this step is to do. */
@@ -337,8 +338,10 @@ function stepPrompt(conn: SqlConnection, context: StepContext, source: StepSourc
         + 'Then give exactly one verdict with the relay `verdict` tool: approve, approve_with_fixes, changes_needed or needs_decision.';
     }
     if (step.step_type === 'repair') {
-      const last = conn.prepare(LAST_FAILURE).get(context.runId) as { step: string; error: string } | undefined;
-      return `Repair this slice's work in this folder. ${last ? `Step ${last.step} failed: ${last.error}` : 'Its last check failed.'}`;
+      const last = conn.prepare(LAST_FAILURE).get(context.runId) as { step: string; error: string; findings: string | null } | undefined;
+      const findings = (JSON.parse(last?.findings ?? '[]') as string[]).map((finding) => `- ${finding}`).join('\n');
+      const why = last ? `Step ${last.step} failed: ${last.error}` : 'Its last check failed.';
+      return `Repair this slice's work in this folder. ${why}${findings ? `\n\nApply each of the reviewer's findings:\n${findings}` : ''}`;
     }
     return `Do step "${step.step_name}" of this slice in this folder.`;
   })();
@@ -380,7 +383,10 @@ function publisherFor({ worktrees }: LiveDeps, recipe: Recipe): PublishAdapter {
     case 'tag':
       return gitTagPublisher(project);
     case 'command':
-      return commandPublisher((command, env, signal) => runShell(command, project.repoDir, signal, env), recipe.command);
+      return commandPublisher(async (command, env, signal) => {
+        const ran = await runCommand({ command, cwd: project.repoDir, env, signal });
+        return { exitCode: ran.exitCode ?? 1, output: ran.outputTail };
+      }, recipe.command);
     case 'registry':
       return {
         publish: () => Promise.reject(new Error('A registry release is built by relay-updater, which this engine cannot reach: publish it from the server')),
