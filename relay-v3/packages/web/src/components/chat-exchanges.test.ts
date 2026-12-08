@@ -1,5 +1,7 @@
+import type { MilestoneId, SliceId } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
-import { mergeItems, type ChatItem } from './chat-exchanges';
+import { groupExchanges, mergeItems, type ChatItem } from './chat-exchanges';
+import { netChanges } from './roadmap-card-model';
 
 const answer = (text: string, streaming = true): ChatItem => ({ kind: 'assistant_message', id: 7, ordinal: 3, turnId: 1, at: 1, streaming, text });
 const asked: ChatItem = { kind: 'user_message', id: 6, ordinal: 2, turnId: 1, at: 1, streaming: true, text: 'Plan it', source: 'owner', attachments: [] };
@@ -25,4 +27,21 @@ test('deltas of one frame apply in the order they came, so an item resent whole 
   ]);
 
   expect(merged).toEqual([asked, answer('Rewritten whole.', false)]);
+});
+
+test('each turn\'s roadmap changes gather into one card where its first came, netted per entity; another turn gets its own', async () => {
+  const [slice, milestone] = ['00000000-0000-4000-8000-000000000001', '11111111-0000-4000-8000-000000000001'] as const;
+  const change = (id: number, turnId: number, op: 'created' | 'edited' | 'removed'): ChatItem => ({
+    kind: 'roadmap_changes', id, ordinal: id, turnId, at: 1, streaming: false, milestones: [],
+    slices: [{ sliceId: slice as SliceId, milestoneId: milestone as MilestoneId, op, title: `Slice ${op}` }],
+  });
+  const later = { ...answer('Done.', false), id: 9, ordinal: 9 };
+  const retry = { ...answer('Again.', false), id: 11, ordinal: 11, turnId: 2 };
+
+  const [exchange] = groupExchanges([asked, change(7, 1, 'created'), later, change(10, 1, 'edited'), retry, change(12, 2, 'edited')]);
+
+  expect(exchange?.entries.map((entry) => entry.type)).toEqual(['roadmap', 'answer', 'answer', 'roadmap']);
+  const [first, , , second] = exchange?.entries ?? [];
+  expect(first?.type === 'roadmap' && netChanges(first.items).slices).toEqual([expect.objectContaining({ sliceId: slice, op: 'created', title: 'Slice edited' })]);
+  expect(second?.type === 'roadmap' && second.items.map((each) => each.turnId)).toEqual([2]);
 });

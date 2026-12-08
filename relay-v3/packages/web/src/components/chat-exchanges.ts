@@ -13,6 +13,8 @@ export type QuestionItem = Of<'question'>;
 export type ActivityItem = Of<'notice'> | Of<'user_message'>;
 /** A switch to another AI tool or model, or a compaction. */
 export type ModelSwitchItem = Of<'model_switch'>;
+/** The milestones and slices one Lead turn saved or removed. */
+export type RoadmapItem = Of<'roadmap_changes'>;
 
 /** What one exchange shows below its prompt, in the order it happened. */
 export type ExchangeEntry =
@@ -26,7 +28,9 @@ export type ExchangeEntry =
   /** Questions asked together, answered in one wizard. */
   | { readonly type: 'questions'; readonly key: number; readonly items: readonly QuestionItem[] }
   /** What one turn showed or kept (files, reports, designs, proposals), gathered into one card where the first came. */
-  | { readonly type: 'artifacts'; readonly key: number; readonly items: readonly NoticeItem[]; readonly artifacts: readonly TurnArtifact[] };
+  | { readonly type: 'artifacts'; readonly key: number; readonly items: readonly NoticeItem[]; readonly artifacts: readonly TurnArtifact[] }
+  /** Every roadmap change of one turn, gathered into one live card where the turn's first came. */
+  | { readonly type: 'roadmap'; readonly key: number; readonly items: readonly RoadmapItem[] };
 
 type NoticeItem = Of<'notice'>;
 
@@ -137,7 +141,8 @@ type Building =
   | Entry<'switch'>
   | (Entry<'work'> & { readonly items: WorkItem[] })
   | (Entry<'questions'> & { readonly items: QuestionItem[] })
-  | (Entry<'artifacts'> & { readonly items: NoticeItem[]; readonly artifacts: TurnArtifact[] });
+  | (Entry<'artifacts'> & { readonly items: NoticeItem[]; readonly artifacts: TurnArtifact[] })
+  | (Entry<'roadmap'> & { readonly items: RoadmapItem[] });
 interface Grouping {
   readonly key: number;
   readonly prompt: Of<'user_message'> | null;
@@ -180,13 +185,8 @@ export function groupExchanges(items: readonly ChatItem[], previous: readonly Ex
 const sameItems = (a: readonly ChatItem[], b: readonly ChatItem[]): boolean => a.length === b.length && a.every((item, index) => item === b[index]);
 
 function append(entries: Building[], item: Exclude<ChatItem, Of<'user_message'> & { source: 'owner' }>): void {
-  const last = entries.at(-1);
-  if (isWork(item)) {
-    if (last?.type === 'work') last.items.push(item);
-    else entries.push({ type: 'work', key: item.id, items: [item] });
-  } else if (item.kind === 'question') {
-    if (last?.type === 'questions') last.items.push(item);
-    else entries.push({ type: 'questions', key: item.id, items: [item] });
+  if (isWork(item) || item.kind === 'question') {
+    appendRun(entries, item);
   } else if (item.kind === 'assistant_message') {
     entries.push({ type: 'answer', key: item.id, item });
   } else if (item.kind === 'model_switch') {
@@ -194,9 +194,24 @@ function append(entries: Building[], item: Exclude<ChatItem, Of<'user_message'> 
   } else if (item.kind === 'notice' && appendArtifact(entries, item)) {
     return;
   } else if (item.kind === 'roadmap_changes') {
-    return; // shown as the turn's LiveRoadmapCard once M6/12c groups it here
+    const card = entries.findLast((entry) => entry.type === 'roadmap' && entry.items[0]?.turnId === item.turnId);
+    if (card?.type === 'roadmap') card.items.push(item);
+    else entries.push({ type: 'roadmap', key: item.id, items: [item] });
   } else {
     entries.push({ type: 'activity', key: item.id, item });
+  }
+}
+
+/** Adds thinking, a tool call or edits to the work run it follows, and a question to the questions it follows. */
+function appendRun(entries: Building[], item: WorkItem | QuestionItem): void {
+  const last = entries.at(-1);
+  if (item.kind === 'question') {
+    if (last?.type === 'questions') last.items.push(item);
+    else entries.push({ type: 'questions', key: item.id, items: [item] });
+  } else if (last?.type === 'work') {
+    last.items.push(item);
+  } else {
+    entries.push({ type: 'work', key: item.id, items: [item] });
   }
 }
 

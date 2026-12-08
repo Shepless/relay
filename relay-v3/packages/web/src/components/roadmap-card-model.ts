@@ -1,0 +1,210 @@
+import type { LifecycleState, MilestoneId, SliceId } from '@relay-v3/contract';
+import type { ViewValue } from '../transport/ws';
+import type { RoadmapItem } from './chat-exchanges';
+
+/**
+ * What a Lead turn's roadmap card shows, worked out from the turn's `roadmap_changes` items and the live
+ * `roadmapScope` view of exactly the ids they name: which of the four modes it takes, its rows in roadmap order, and
+ * the lines it says. Pure, so every rule here is read once and tested without a screen.
+ */
+
+type Scope = ViewValue<'roadmapScope'>;
+export type ScopeSlice = Scope['slices'][number];
+type ScopeMilestone = Scope['milestones'][number];
+type SliceChange = RoadmapItem['slices'][number];
+type MilestoneChange = RoadmapItem['milestones'][number];
+type Op = SliceChange['op'];
+
+export interface Changes {
+  readonly milestones: readonly MilestoneChange[];
+  readonly slices: readonly SliceChange[];
+}
+
+/** How a later op on the same entity nets with the one kept: created then removed is dropped (null). */
+const NET: Readonly<Record<Op, Readonly<Record<Op, Op | null>>>> = {
+  created: { created: 'created', edited: 'created', removed: null },
+  edited: { created: 'edited', edited: 'edited', removed: 'removed' },
+  removed: { created: 'edited', edited: 'edited', removed: 'removed' },
+};
+
+function net<C extends { readonly op: Op }>(changes: readonly C[], keyOf: (change: C) => string): C[] {
+  const kept = new Map<string, C>();
+  for (const change of changes) {
+    const key = keyOf(change);
+    const before = kept.get(key);
+    const op = before === undefined ? change.op : NET[before.op][change.op];
+    if (op === null) kept.delete(key);
+    else kept.set(key, { ...change, op });
+  }
+  return [...kept.values()];
+}
+
+/** The changes of every roadmap item an exchange holds, netted per entity in the order they came. */
+export function netChanges(items: readonly RoadmapItem[]): Changes {
+  return {
+    milestones: net(items.flatMap((item) => item.milestones), (change) => change.milestoneId),
+    slices: net(items.flatMap((item) => item.slices), (change) => change.sliceId),
+  };
+}
+
+const sortedUnique = <T extends string>(ids: readonly T[]): T[] => [...new Set(ids)].sort();
+
+/** The ids the card's one live view names: sorted and unique, so the same changes always share one subscription. */
+export function scopeIds({ milestones, slices }: Changes): { readonly sliceIds: SliceId[]; readonly milestoneIds: MilestoneId[] } {
+  return {
+    sliceIds: sortedUnique(slices.map((change) => change.sliceId)),
+    milestoneIds: sortedUnique([...milestones.map((change) => change.milestoneId), ...slices.map((change) => change.milestoneId)]),
+  };
+}
+
+export type CardMode = 'slice' | 'rows' | 'grouped' | 'milestone';
+
+/**
+ * One slice, with at most its own milestone changed: its full card; 2–5 slices in at most one changed milestone: compact
+ * rows; 6 or more slices, 2 or more milestones, or a milestone changed beside slices of another: grouped; a milestone
+ * alone: its card. No mode drops a change.
+ */
+export function cardMode({ milestones, slices }: Changes): CardMode | null {
+  if (slices.length === 0) return milestones.length === 0 ? null : milestones.length === 1 ? 'milestone' : 'grouped';
+  const spanned = new Set([...milestones.map((change) => change.milestoneId), ...slices.map((change) => change.milestoneId)]).size;
+  if (slices.length >= 6 || milestones.length >= 2 || (milestones.length === 1 && spanned >= 2)) return 'grouped';
+  return slices.length === 1 && spanned === 1 ? 'slice' : 'rows';
+}
+
+/** What happened to an entity: `−` too for one the live view no longer holds (removed since). */
+export type Mark = '+' | '~' | '−';
+const MARK: Readonly<Record<Op, Mark>> = { created: '+', edited: '~', removed: '−' };
+
+export interface Row {
+  readonly sliceId: SliceId;
+  readonly title: string;
+  readonly mark: Mark;
+  /** Where it sits, as `M6 · 3`; null until the view has said. */
+  readonly code: string | null;
+  readonly workflowSlug: string | null;
+  /** The slice as it stands now; null while loading or once it is gone. */
+  readonly live: ScopeSlice | null;
+}
+
+export interface Group {
+  readonly milestoneId: MilestoneId;
+  readonly code: string | null;
+  readonly title: string;
+  /** Null for a milestone shown only because its slices changed. */
+  readonly mark: Mark | null;
+  readonly live: ScopeMilestone | null;
+  readonly rows: readonly Row[];
+}
+
+const markOf = (op: Op, live: unknown, loaded: boolean): Mark => (op !== 'removed' && loaded && live === undefined ? '−' : MARK[op]);
+
+/** Milestone code order: `M2` before `M10`. */
+const byCode = (a: string | null, b: string | null): number => (a ?? '').localeCompare(b ?? '', undefined, { numeric: true });
+const position = (entity: { readonly position: number } | null | undefined): number => entity?.position ?? Number.POSITIVE_INFINITY;
+
+/**
+ * The card's milestones in roadmap order, each with its changed slices in slice order, a slice under the milestone it
+ * sits in now. `scope` is the last view read (null before the first); `loaded` says it was read for exactly these
+ * changes, so only then does an entity it lacks read as removed.
+ */
+export function cardGroups(changes: Changes, scope: Scope | null, loaded: boolean): readonly Group[] {
+  const liveMilestones = new Map(scope?.milestones.map((milestone) => [milestone.milestoneId, milestone]));
+  const liveSlices = new Map(scope?.slices.map((slice) => [slice.sliceId, slice]));
+  const milestoneChanges = new Map(changes.milestones.map((change) => [change.milestoneId, change]));
+  const sliceChanges = new Map<MilestoneId, SliceChange[]>();
+  for (const slice of changes.slices) {
+    const milestoneId = liveSlices.get(slice.sliceId)?.milestoneId ?? slice.milestoneId;
+    const bucket = sliceChanges.get(milestoneId);
+    if (bucket === undefined) sliceChanges.set(milestoneId, [slice]);
+    else bucket.push(slice);
+  }
+  const ids = new Set([...milestoneChanges.keys(), ...sliceChanges.keys()]);
+  const groups = [...ids].map((milestoneId): Group => {
+    const live = liveMilestones.get(milestoneId);
+    const change = milestoneChanges.get(milestoneId);
+    const code = live?.code ?? change?.code ?? null;
+    const rows = (sliceChanges.get(milestoneId) ?? []).map((slice) => rowOf(slice, liveSlices.get(slice.sliceId), code, loaded));
+    rows.sort((a, b) => position(a.live) - position(b.live) || a.title.localeCompare(b.title));
+    return { milestoneId, code, title: live?.title ?? change?.title ?? '', mark: change === undefined ? null : markOf(change.op, live, loaded), live: live ?? null, rows };
+  });
+  return groups.sort((a, b) => position(a.live) - position(b.live) || byCode(a.code, b.code));
+}
+
+function rowOf(change: SliceChange, live: ScopeSlice | undefined, milestoneCode: string | null, loaded: boolean): Row {
+  const code = live === undefined ? null : `${milestoneCode ?? '—'} · ${live.position}`;
+  return {
+    sliceId: change.sliceId, title: live?.title ?? change.title, mark: markOf(change.op, live, loaded), code,
+    workflowSlug: live?.workflowSlug ?? change.workflowSlug ?? null, live: live ?? null,
+  };
+}
+
+const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? '' : 's'}`;
+
+/** What the turn did, counted: `+ 5 milestones · + 20 slices · ~ 2 edited · − 1 removed`. */
+export function summaryLine({ milestones, slices }: Changes): string {
+  const all = [...milestones, ...slices];
+  const count = (op: Op) => all.filter((change) => change.op === op).length;
+  const createdMilestones = milestones.filter((change) => change.op === 'created').length;
+  const createdSlices = slices.filter((change) => change.op === 'created').length;
+  return [
+    createdMilestones > 0 && `+ ${plural(createdMilestones, 'milestone')}`,
+    createdSlices > 0 && `+ ${plural(createdSlices, 'slice')}`,
+    count('edited') > 0 && `~ ${count('edited')} edited`,
+    count('removed') > 0 && `− ${count('removed')} removed`,
+  ].filter((part): part is string => part !== false).join(' · ');
+}
+
+const merged = (state: LifecycleState): boolean => state === 'completed' || state === 'released';
+
+/** How many of the card's live slices are merged: `20 of 20 merged`; null when none is live. */
+export function mergedLine(rows: readonly Row[]): string | null {
+  const live = rows.flatMap((row) => (row.live === null ? [] : [row.live]));
+  return live.length === 0 ? null : `${live.filter((slice) => merged(slice.state)).length} of ${live.length} merged`;
+}
+
+/** A span of time in words: `9 s`, `10 min`, `2 h`, `3 d`. */
+function span(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours} h` : `${Math.floor(hours / 24)} d`;
+}
+
+/** How long a slice took or has run: `Plan to merged in 10 min · merging took 9 s`; null before it starts. */
+export function timingLine({ state, timing }: ScopeSlice, now: number): string | null {
+  if (merged(state) && timing.endedAt !== null) {
+    const took = `Plan to merged in ${span(timing.endedAt - timing.createdAt)}`;
+    return timing.mergeMs === null ? took : `${took} · merging took ${span(timing.mergeMs)}`;
+  }
+  return timing.startedAt === null ? null : `Started ${span(now - timing.startedAt)} ago`;
+}
+
+/** A slice's checks: `2 checks · 2 of 2 checked`; null when it has none. */
+export function checksLine({ met, total }: ScopeSlice['checks']): string | null {
+  return total === 0 ? null : `${plural(total, 'check')} · ${met} of ${total} checked`;
+}
+
+/** A workflow step's name as a word: `fix-review` reads `Fix review`. */
+export function stepLabel(name: string): string {
+  const words = name.replace(/[-_]+/g, ' ').trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+type Counts = ScopeMilestone['stateCounts'];
+/** A milestone's slices by where they stand, in the words and dot colours of the slice badges. */
+const BREAKDOWN: readonly { readonly key: Exclude<keyof Counts, 'total'>; readonly word: string; readonly state: LifecycleState | null }[] = [
+  { key: 'planned', word: 'planned', state: 'planned' },
+  { key: 'queued', word: 'queued', state: 'queued' },
+  { key: 'active', word: 'running', state: 'active' },
+  { key: 'awaitingGate', word: 'at gate', state: 'awaiting_gate' },
+  { key: 'heldOwner', word: 'need you', state: null },
+  { key: 'completed', word: 'merged', state: 'completed' },
+  { key: 'released', word: 'released', state: 'released' },
+];
+
+/** The non-zero parts of a milestone's live state, in lifecycle order. */
+export function stateBreakdown(counts: Counts): readonly { readonly label: string; readonly state: LifecycleState | null }[] {
+  return BREAKDOWN.filter(({ key }) => counts[key] > 0).map(({ key, word, state }) => ({ label: `${counts[key]} ${word}`, state }));
+}
