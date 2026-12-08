@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { migrateV2ToV3 } from '@relay-v3/storage';
 import { V2_FOUNDATION_DESCRIPTION, V2_PACKS, writeV2Home, writeV2Packs } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
@@ -151,4 +152,23 @@ test('v2 knowledge areas migrated by migrateV2ToV3 load as valid v3 packs, scope
     { name: 'layers', title: 'Architecture and layer boundaries', paths: ['src/shared', 'webpack.config.js', 'docs'], roles: [], everyone: true,
       verified: null, text: '# Layers\n\n# Overview' },
   ]);
+});
+
+test('the shipped v3 house rules are lean, and the three v3 packs are valid, fit the pack budget and meet only their lanes', () => {
+  const knowledge = join(dirname(fileURLToPath(import.meta.url)), '../../../../knowledge');
+  const ruleTokens = Math.ceil(readFileSync(join(knowledge, 'rules.md'), 'utf8').length / 4);
+  expect(ruleTokens).toBeGreaterThanOrEqual(800);
+  expect(ruleTokens).toBeLessThanOrEqual(1_200);
+
+  const { packs, invalid } = loadPacks(knowledge);
+  expect(invalid).toEqual([]);
+  expect(packs.map((pack) => pack.name)).toEqual(['v3-architecture', 'v3-frontend', 'v3-storage']);
+  const all = assemblePrompt({ role: 'R', globalRules: 'G', projectRules: 'P', packs, matched: packs, task: 'T' });
+  expect(all.overBudget).toEqual([]);
+
+  const names = (lane: string) => matchPacks(packs, { lanes: [lane], role: 'coder' }).map((pack) => pack.name);
+  expect(names('relay-v3/packages/storage/src/**')).toEqual(['v3-architecture', 'v3-storage']);
+  expect(names('relay-v3/packages/web/src/screens/Work.tsx')).toEqual(['v3-architecture', 'v3-frontend']);
+  expect(names('relay-v3/packages/engine/src/**')).toEqual(['v3-architecture']);
+  expect(names('src/engine/**')).toEqual([]);
 });
