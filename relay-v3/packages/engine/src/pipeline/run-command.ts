@@ -1,6 +1,6 @@
 // The one runner for shell checks: spawns `sh -c <command>` as its own process group, keeps the head and tail of its
 // output, reads vitest's pass/fail counts, and says how the run ended — passed, tests failed, the command could not run
-// (a missing tool, module or install), or it timed out. Stopping or timing out kills the whole group, so no subshell or
+// (a missing tool, package or install; a broken import of the project's own code is a failure), or it timed out. Stopping or timing out kills the whole group, so no subshell or
 // background process outlives the run.
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -50,8 +50,12 @@ const TAIL_CHARS = 8_000;
 /** How long the group has after SIGTERM before it is sent SIGKILL. */
 const KILL_GRACE_MS = 2_000;
 
-/** Output that means the command or something it needs is missing, not that a test failed. */
-const MISSING_TOOL = /command not found|: not found|ERR_MODULE_NOT_FOUND|Cannot find module/;
+/** Output that means the shell could not find the command itself. */
+const MISSING_COMMAND = /command not found|: not found/;
+/** The specifier of each module Node could not resolve (`Cannot find module './x'`, `Cannot find package 'y' imported from …`). */
+const MISSING_MODULE = /Cannot find (?:module|package) '([^']+)'/g;
+/** A specifier in the project's own source (relative, a workspace path, or a resolved path outside `node_modules`): the code is broken, not the install. */
+const OWN_SOURCE = /^(?:\.{1,2}\/|src\/|packages\/|\/(?!.*\/node_modules\/))/;
 const ANSI = /\u001b\[[0-9;]*m/g;
 const VITEST_TESTS_LINE = /^\s*Tests\s+(.*)$/gm;
 
@@ -142,7 +146,15 @@ function classify(code: number | null, ended: 'timed_out' | 'stopped' | null, sp
   if (code === 0) return 'passed';
   if (code === 126 || code === 127) return 'did_not_run';
   if ((parseTestCounts(text)?.failed ?? 0) > 0) return 'tests_failed';
-  return MISSING_TOOL.test(text) ? 'did_not_run' : 'tests_failed';
+  return missingToolOrDependency(text) ? 'did_not_run' : 'tests_failed';
+}
+
+/** A command, package or installed file is missing; an import of the project's own source that fails is a code fault instead. */
+function missingToolOrDependency(text: string): boolean {
+  if (MISSING_COMMAND.test(text)) return true;
+  const specifiers = [...text.matchAll(MISSING_MODULE)].map(([, specifier = '']) => specifier);
+  if (specifiers.length === 0) return text.includes('ERR_MODULE_NOT_FOUND');
+  return specifiers.some((specifier) => !OWN_SOURCE.test(specifier));
 }
 
 function summarise(

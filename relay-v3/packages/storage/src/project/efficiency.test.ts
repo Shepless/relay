@@ -55,12 +55,12 @@ function projectWith(dispatches: Dispatch[]): DatabaseSync {
 const rank = (db: DatabaseSync, filter?: Parameters<EfficiencyStore['stepRankings']>[0]) =>
   withinBudget(db, { maxQueries: 1 }, (counted) => new EfficiencyStore(plainConnection(counted), () => NOW).stepRankings(filter));
 
-test('step rankings group by workflow, step, model and effort in one indexed query, with a cache hit rate over full telemetry only', async () => {
+test('step rankings group by workflow, step, model and effort in one indexed query, with a cache hit rate over full telemetry or reported cache reads', async () => {
   const db = projectWith([
     { id: 'a', tokens: [100, 300, 100], cost: 2, activeMs: 1000 }, // first pass, 60% cache hits
-    { id: 'b', repair: 1, tokens: [0, 5000, 0], telemetry: 'partial', cost: 4, activeMs: 2000 }, // needed a repair; its cache is not counted
-    // a fallback that only ever ran a retry: no first-pass rate, ranked after rated models; partial telemetry only: no cache rate
-    { id: 'c', route: ['codex', 'gpt-5', null], attempt: 2, tokens: [10, 90, 0], telemetry: 'partial', cost: 1 },
+    { id: 'b', repair: 1, tokens: [0, 5000, 0], telemetry: 'partial', cost: 4, activeMs: 2000 }, // needed a repair; partial, but its cache reads count
+    // a fallback that only ever ran a retry: no first-pass rate, ranked after rated models; partial with no cache reads: no cache rate
+    { id: 'c', route: ['codex', 'gpt-5', null], attempt: 2, tokens: [100, 0, 0], telemetry: 'partial', cost: 1 },
     { id: 'd', attempt: 2 }, // a retry is never a first pass, nor counted against one
     { id: 'e', workflow: ['research', 'thinking'], step: 'answer' },
     { id: 'running', ended: false }, // not finished: not ranked
@@ -77,7 +77,7 @@ test('step rankings group by workflow, step, model and effort in one indexed que
     workflowSlug: 'feature', workflowKind: 'delivery', stepName: 'build', runner: 'claude', model: 'opus', effort: 'high', speed: null,
     dispatches: 3, firstPassCount: 1, firstPassRate: 1 / 2, repairCount: 1, repairRate: 1 / 3,
     totalCostUsd: 7, avgCostUsd: 7 / 3, totalActiveMs: 4000, avgActiveMs: 1333,
-    inputTokens: 100, outputTokens: 0, cacheReadTokens: 5300, cacheWriteTokens: 100, cacheHitRate: 0.6,
+    inputTokens: 100, outputTokens: 0, cacheReadTokens: 5300, cacheWriteTokens: 100, cacheHitRate: 5300 / 5500,
   });
   expect(rows[1]).toMatchObject({ effort: null, firstPassRate: null, cacheHitRate: null });
 

@@ -1,5 +1,5 @@
 import type { WorkflowStep } from '@relay-v3/contract';
-import { BlobStore } from '@relay-v3/storage';
+import { BlobStore, EfficiencyStore } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -130,6 +130,19 @@ test('the advisor never flags a free route, a retry-only fallback or a contradic
     .toEqual([{ kind: 'over_provisioned', route: 'claude/opus:standard', instead: 'claude/opus:fast' }]);
   // Unsorted step times: slowest first, a step that took no time is never a bottleneck.
   expect(adviseEfficiency([], [time('idle', 0), time('plan', 1_000), time('build', 9_000)]).map((s) => s.stepName)).toEqual(['build', 'plan']);
+});
+
+test('a fable dispatch that reported tokens but no dollars is costed at fable rates, not the generic claude ones', () => {
+  const conn = testProject();
+  conn.db.exec(`INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r1', 'Build', '[]', 'active', 1, 1);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at) VALUES ('d1', 'r1', 'build', 'agent', 1, 'running', 1, 1);
+    INSERT INTO sessions (id, agent_name, runner_kind, model_id, dispatch_id, state, created_at, updated_at) VALUES ('s1', 'coder', 'claude', 'claude-fable-5-2', 'd1', 'open', 1, 1);
+    INSERT INTO turns (session_id, dispatch_id, ordinal, source, state, created_at, input_tokens, output_tokens, cache_read_tokens)
+      VALUES ('s1', 'd1', 1, 'task', 'done', 1, 1000000, 100000, 1000000);`);
+  const store = new EfficiencyStore(plainConnection(conn.db));
+
+  // $8 input + $4 output + $0.20 cache read per the Fable 5.2 price list.
+  expect(store.dispatchTelemetry('d1', 'claude-fable-5-2').costUsd).toBeCloseTo(12.2, 6);
 });
 
 const stepOf = (wf: ReturnType<typeof workflow>, type: WorkflowStep['step_type']): WorkflowStep => {

@@ -44,6 +44,7 @@ interface SliceRollupDelta {
 
 /** Per-million-token USD rates: [input, output/thought, cacheRead, cacheWrite]. */
 const MODEL_RATES: readonly (readonly [RegExp, readonly [number, number, number, number]])[] = [
+  [/fable/i, [8, 40, 0.2, 10]],
   [/opus/i, [15, 75, 1.5, 18.75]],
   [/haiku/i, [0.8, 4, 0.08, 1]],
   [/mini|flash|nano/i, [0.3, 1.2, 0.03, 0.375]],
@@ -99,9 +100,12 @@ const FIRST_PASS = "CASE WHEN attempt = 1 AND outcome = 'succeeded' AND required
 
 /**
  * The first-pass rate is over first attempts only, so a model that ran a retry is not charged with the failure before
- * it, and a model that only ever ran retries has no rate (NULL), ranked after every model that has one. The cache hit rate counts only dispatches whose runner
- * reported full telemetry, so a runner that leaves cache tokens out never reads as a 0% hit.
+ * it, and a model that only ever ran retries has no rate (NULL), ranked after every model that has one. The cache hit rate counts dispatches whose runner
+ * reported full telemetry or any cache reads, so a runner that leaves cache tokens out never reads as a 0% hit.
  */
+/** A dispatch whose cache figures can be trusted: full telemetry, or a partial runner that did report cache reads. */
+const CACHE_REPORTED = "(telemetry_quality = 'full' OR cache_read_tokens > 0)";
+
 const RANKING_COLUMNS = `workflow_slug AS workflowSlug, workflow_kind AS workflowKind, step_name AS stepName,
   runner_kind AS runner, model_id AS model, effort, speed,
   count(*) AS dispatches,
@@ -113,8 +117,8 @@ const RANKING_COLUMNS = `workflow_slug AS workflowSlug, workflow_kind AS workflo
   sum(active_ms) AS totalActiveMs, CAST(round(avg(active_ms)) AS INTEGER) AS avgActiveMs,
   sum(input_tokens) AS inputTokens, sum(output_tokens) AS outputTokens,
   sum(cache_read_tokens) AS cacheReadTokens, sum(cache_write_tokens) AS cacheWriteTokens,
-  CAST(sum(CASE WHEN telemetry_quality = 'full' THEN cache_read_tokens END) AS REAL)
-    / nullif(sum(CASE WHEN telemetry_quality = 'full' THEN input_tokens + cache_read_tokens + cache_write_tokens END), 0)
+  CAST(sum(CASE WHEN ${CACHE_REPORTED} THEN cache_read_tokens END) AS REAL)
+    / nullif(sum(CASE WHEN ${CACHE_REPORTED} THEN input_tokens + cache_read_tokens + cache_write_tokens END), 0)
     AS cacheHitRate`;
 
 const GROUPING = 'workflow_slug, workflow_kind, step_name, runner_kind, model_id, effort, speed';

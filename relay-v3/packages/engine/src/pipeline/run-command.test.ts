@@ -66,6 +66,15 @@ describe('classification', () => {
     expect(result).toMatchObject({ classification: 'did_not_run', passed: false, exitCode });
   });
 
+  test.each([
+    ['an ESM relative import', `node --input-type=module -e "import './missing-xyz.js'"`],
+    ['a CommonJS relative require', `node -e "require('./missing-xyz')"`],
+  ])('%s of missing own code is tests_failed', async (_name, command) => {
+    const result = await runCommand({ command, cwd: dir });
+    expect(result.output).toMatch(/Cannot find module/);
+    expect(result).toMatchObject({ classification: 'tests_failed', exitCode: 1 });
+  });
+
   test('a missing install is did_not_run and the command never starts', async () => {
     writeFileSync(join(dir, 'package.json'), '{}');
     const result = await runCommand({ command: 'touch ran', cwd: dir, checkDeps: true });
