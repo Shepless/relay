@@ -13,6 +13,7 @@ import type { Worktrees } from '../git/worktrees';
 import type { PromptAssembler } from '../knowledge/deliver';
 import { availabilityOf, lastWords, routeOf } from '../pipeline/adapters';
 import { keepMail as keepOneMail } from '../pipeline/mail';
+import { dispatchEndedBlockedBlank } from '../views/chat-queue';
 import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import { idOf, optionalText, text, type Args, type LiveWorkers } from './pipeline-tools';
@@ -88,6 +89,8 @@ const UNREAD = 'SELECT id, kind, body, body_hash AS bodyHash, sender_session_id 
 const ALL_MAIL = 'SELECT id, kind, body, body_hash AS bodyHash, sender_session_id AS sender, created_at AS at, read_at AS readAt FROM agent_mail WHERE recipient_session_id = ? ORDER BY id DESC LIMIT ?';
 const MARK_READ = 'UPDATE agent_mail SET read_at = ? WHERE id IN (SELECT value FROM json_each(?)) AND read_at IS NULL';
 
+/** Why a worker whose turn ended blank after Relay refused a tool call failed. */
+const BLOCKED_BLANK = 'Turn ended with no reply after Relay blocked a tool call';
 const oneLine = (value: string): string => value.replace(/\s+/g, ' ').trim();
 /** A turn that never ran, and why. */
 const failure = (error: unknown): { ok: false; reason: string } => ({ ok: false, reason: error instanceof Error ? error.message : String(error) });
@@ -170,6 +173,8 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     if (worker) worker.acp = acp;
     try {
       const end = await acp.prompt(spec.prompt, 'task');
+      // Ended blank after Relay refused a tool call: the worker stopped short, it did not finish (one that reported has settled already).
+      if (end.state === 'done' && !signal.aborted && dispatchEndedBlockedBlank(conn, spec.dispatchId)) return { ok: false, reason: BLOCKED_BLANK };
       return { ok: end.state === 'done' && !signal.aborted, reason: end.state === 'done' ? null : end.stopReason };
     } finally {
       signal.removeEventListener('abort', kill);
