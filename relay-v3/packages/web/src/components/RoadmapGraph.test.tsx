@@ -21,7 +21,7 @@ type Milestone = RpcOutput<'roadmap.get'>['milestones'][number];
 type Release = RpcOutput<'release.list'>['releases'][number];
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const [A, B, C, D, OUTSIDE] = [id(1), id(2), id(3), id(4), id(9)] as [SliceId, SliceId, SliceId, SliceId, SliceId];
+const [A, B, C, D, E, OUTSIDE] = [id(1), id(2), id(3), id(4), id(5), id(9)] as [SliceId, SliceId, SliceId, SliceId, SliceId, SliceId];
 const MILESTONE = id(100) as MilestoneId;
 
 const slice = (sliceId: SliceId, title: string, over: Partial<Milestone['slices'][number]> = {}): Milestone['slices'][number] => ({
@@ -32,8 +32,9 @@ const MILESTONE_ROW: Milestone = {
   slices: [
     slice(A, 'Contract', { state: 'completed' }),
     slice(B, 'Engine', { state: 'active', deps: [A] }),
-    slice(C, 'Screen', { holdKind: 'owner', holdCode: 'needs_decision', deps: [B, OUTSIDE] }),
+    slice(C, 'Screen', { holdKind: 'owner', holdCode: 'needs_decision', hold: { code: 'needs_decision', reason: 'Two ways', since: 1 }, deps: [B, OUTSIDE] }),
     slice(D, 'Docs', { state: 'awaiting_gate', workflowSlug: 'docs' }), // the runner enters a gate with no hold: it still waits on the owner
+    slice(E, 'Halt', { state: 'active', currentStep: 'review', holdKind: 'stopped', hold: { code: 'stopped', reason: 'Stopped by you', since: 1 } }),
   ],
 };
 
@@ -70,13 +71,15 @@ function render(page: ReactNode) {
 const click = (text: string) =>
   act(() => (Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((each) => each.textContent?.trim() === text) as HTMLButtonElement).click());
 
-test('the graph draws one node per slice and an edge per dependency inside the milestone, dashed until met, and a node opens its slice', () => {
+test('the graph draws one node per slice with its status and an edge per dependency inside the milestone, dashed until met, and a node opens its slice', () => {
   const opened: SliceId[] = [];
   render(<RoadmapGraph milestone={MILESTONE_ROW} onOpen={(sliceId) => void opened.push(sliceId)} />);
   const node = (sliceId: SliceId) => document.querySelector<HTMLElement>(`.react-flow__node[data-id="${sliceId}"]`);
-  expect([A, B, C, D].map((each) => node(each)?.textContent)).toEqual(['ContractFeatureMerged', 'EngineFeatureRunning', 'ScreenFeatureDecide', 'DocsDocsApprove gate']);
-  // the shared colour code: work type as its badge tint, state as its dot, and a pointer on what opens
   const look = (sliceId: SliceId, selector: string) => node(sliceId)?.querySelector(selector)?.className ?? '';
+  // a hold names itself, never the step it stopped on; only a slice the owner must move stands out
+  expect([A, B, C, D, E].map((each) => node(each)?.textContent)).toEqual(['ContractFeatureMerged', 'EngineFeatureRunning', 'ScreenFeatureNeeds decision', 'DocsDocsAt gate', 'HaltFeatureStopped']);
+  expect([C, D, E].map((each) => look(each, '[role="button"]').includes('border-primary/60'))).toEqual([true, true, false]);
+  // the shared colour code: work type as its badge tint, status as its dot, and a pointer on what opens
   expect([look(A, '[data-slot="badge"]'), look(D, '[data-slot="badge"]')].map((tint) => /bg-(primary|info)\/12/.exec(tint)?.[1])).toEqual(['primary', 'info']);
   expect([look(A, 'span[aria-hidden]'), look(B, 'span[aria-hidden]')].map((dot) => /bg-(success|primary)\b/.exec(dot)?.[1])).toEqual(['success', 'primary']);
   expect(look(A, '[role="button"]')).toContain('cursor-pointer');

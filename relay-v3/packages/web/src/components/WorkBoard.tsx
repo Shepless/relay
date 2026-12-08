@@ -1,27 +1,28 @@
-import type { RpcOutput, SliceId } from '@relay-v3/contract';
+import { isDone, sliceStatusOf, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { useMemo, useState } from 'react';
 import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
-import { OWNER_CUE, STATE_WORD, atGate, waitsOnOwner } from './RoadmapGraph';
 import { duration } from './SliceStepTrack';
-import { WorkTypeBadge } from './WorkTypeBadge';
+import { SliceStatusBadge, WorkTypeBadge } from './WorkTypeBadge';
 
 /**
- * The Board: every slice of the roadmap in one vertical swimlane by where it stands (`Needs you`, only while something
- * does, then Planned → Queued → Running → Done), each card saying the one thing its lane does not. Also the index of
- * the plan the Work screen and its Roadmap share: each slice's place, its open dependencies and its queue position.
+ * The Board: every slice of the roadmap in one vertical swimlane by its status (`Needs you`, only while something
+ * does, then Planned → Queued → Running → `Held`, only while something is, → Done), each card saying the one thing
+ * its lane does not. Also the index of the plan the Work screen and its Roadmap share: each slice's place and status,
+ * its open dependencies and its queue position.
  */
 
 export type Plan = RpcOutput<'roadmap.get'>;
 export type Milestone = Plan['milestones'][number];
 type Slice = Milestone['slices'][number];
 
-/** A slice with its milestone and its place on the roadmap: `code` is its position in the milestone, `place` adds the milestone (`M6 · 03`). */
+/** A slice with its milestone, its place on the roadmap and its status: `code` is its position in the milestone, `place` adds the milestone (`M6 · 03`). */
 export interface Entry {
   readonly slice: Slice;
   readonly milestone: Milestone;
   readonly code: string;
   readonly place: string;
+  readonly status: SliceStatus;
 }
 
 export interface PlanIndex {
@@ -30,54 +31,46 @@ export interface PlanIndex {
   readonly queue: ReadonlyMap<SliceId, number>;
 }
 
-const MERGED = new Set<Slice['state']>(['completed', 'released']);
-export const isMerged = (slice: Slice): boolean => MERGED.has(slice.state);
+/** A plan slice's one display status, from `sliceStatusOf`; its queue position when the caller knows it. */
+export const statusOf = (slice: Slice, queuePosition?: number): SliceStatus =>
+  sliceStatusOf({ state: slice.state, hold: slice.hold ?? null, nextRetryAt: slice.nextRetryAt ?? null }, queuePosition === undefined ? {} : { queuePosition });
 
-/** Built once per plan, so nothing below searches the plan per slice. */
+/** Built once per plan, so nothing below searches the plan or works out a status per slice again. */
 export function indexOf(plan: Plan | null): PlanIndex {
-  const entries = new Map<SliceId, Entry>();
+  const placed: Omit<Entry, 'status'>[] = [];
   for (const milestone of plan?.milestones ?? []) {
     milestone.slices.forEach((slice, at) => {
       const code = String(at + 1).padStart(2, '0');
-      entries.set(slice.sliceId, { slice, milestone, code, place: `${milestone.code ?? milestone.title} · ${code}` });
+      placed.push({ slice, milestone, code, place: `${milestone.code ?? milestone.title} · ${code}` });
     });
   }
   // Array sort is stable: equal (or unknown) update times keep roadmap order
-  const queued = [...entries.values()]
-    .filter(({ slice }) => slice.state === 'queued' && slice.holdKind === null)
+  const queued = placed
+    .filter(({ slice }) => slice.state === 'queued' && (slice.hold ?? null) === null)
     .sort((a, b) => (a.slice.updatedAt ?? 0) - (b.slice.updatedAt ?? 0));
-  return { entries, queue: new Map(queued.map(({ slice }, at) => [slice.sliceId, at + 1])) };
+  const queue = new Map(queued.map(({ slice }, at) => [slice.sliceId, at + 1]));
+  const entries = new Map(placed.map((entry) => [entry.slice.sliceId, { ...entry, status: statusOf(entry.slice, queue.get(entry.slice.sliceId)) }]));
+  return { entries, queue };
 }
 
 /** The slices a planned slice still waits on, in its own order; one outside the roadmap cannot be shown and is left out. */
 export const openDepsOf = (slice: Slice, entries: PlanIndex['entries']): readonly Entry[] =>
   slice.deps.flatMap((dep) => {
     const entry = entries.get(dep);
-    return entry === undefined || isMerged(entry.slice) ? [] : [entry];
+    return entry === undefined || isDone(entry.status) ? [] : [entry];
   });
 
 /** What `Build ready` would queue: planned, unheld, and every dependency merged (one outside the roadmap never is). */
 export const isReady = (slice: Slice, entries: PlanIndex['entries']): boolean =>
-  slice.state === 'planned' && slice.holdKind === null && slice.deps.every((dep) => MERGED.has(entries.get(dep)?.slice.state ?? 'planned'));
+  statusOf(slice).kind === 'planned' && slice.deps.every((dep) => {
+    const entry = entries.get(dep);
+    return entry !== undefined && isDone(entry.status);
+  });
 
-export const ago =(at: number): string => `${duration(Date.now() - at)} ago`;
+export const ago = (at: number): string => `${duration(Date.now() - at)} ago`;
 
-type Tone = 'owner' | 'step' | 'ready' | 'quiet';
+type Tone = 'step' | 'ready' | 'quiet';
 interface Cue { readonly text: string; readonly tone: Tone }
-
-const HOLD_WORD = { stopped: 'Stopped', usage: 'Waiting for quota', baseline: 'Waiting on main tests', retrying: 'Retrying' } as const;
-
-/** A held slice's cue: what the owner must do (none when that is only "Needs you"), else what holds it. */
-function holdCue(slice: Slice): Cue | null {
-  if (atGate(slice)) return { text: 'Approve gate', tone: 'owner' };
-  if (slice.holdKind === 'owner') {
-    const text = OWNER_CUE[slice.holdCode ?? ''];
-    return text === undefined || text === 'Needs you' ? null : { text, tone: 'owner' };
-  }
-  if (slice.holdKind === null) return null;
-  const stoppedAt = slice.holdKind === 'stopped' && slice.currentStep !== null ? ` at ${slice.currentStep}` : '';
-  return { text: `${HOLD_WORD[slice.holdKind]}${stoppedAt}`, tone: 'quiet' };
-}
 
 function plannedCue({ slice, milestone }: Entry, entries: PlanIndex['entries']): Cue | null {
   const [first, ...more] = openDepsOf(slice, entries);
@@ -86,23 +79,24 @@ function plannedCue({ slice, milestone }: Entry, entries: PlanIndex['entries']):
 }
 
 /**
- * The one thing a slice's card or row adds to where it stands, never that state again: what the owner must do, another
- * hold, the step it is on, its queue position, what it waits on, that it is ready, or when it merged.
+ * The one thing a slice's card or row adds to its status, never the status again: the step it is on or stopped at,
+ * its queue position, what it waits on, that it is ready, or when it merged. A hold says all it has in its status.
  */
 export function cueOf(entry: Entry, index: PlanIndex): Cue | null {
-  const { slice } = entry;
-  if (atGate(slice) || slice.holdKind !== null) return holdCue(slice);
-  const position = index.queue.get(slice.sliceId);
-  switch (slice.state) {
-    case 'active': return slice.currentStep === null ? null : { text: slice.currentStep, tone: 'step' };
-    case 'queued': return position === undefined ? null : { text: `#${position} in queue`, tone: 'quiet' };
+  const { slice, status } = entry;
+  switch (status.kind) {
+    case 'building':
+    case 'retrying': return slice.currentStep === null ? null : { text: slice.currentStep, tone: 'step' };
+    case 'stopped': return slice.currentStep === null ? null : { text: `at ${slice.currentStep}`, tone: 'quiet' };
+    case 'queued': return status.queuePosition === null ? null : { text: `#${status.queuePosition} in queue`, tone: 'quiet' };
     case 'planned': return plannedCue(entry, index.entries);
-    default: return slice.updatedAt === undefined ? null : { text: ago(slice.updatedAt), tone: 'quiet' };
+    case 'merged':
+    case 'released': return slice.updatedAt === undefined ? null : { text: ago(slice.updatedAt), tone: 'quiet' };
+    default: return null;
   }
 }
 
 const TONE: Readonly<Record<Tone, string>> = {
-  owner: 'text-primary',
   step: 'rounded-full bg-primary/12 px-2 py-0.5 text-primary animate-pulse motion-reduce:animate-none',
   ready: 'text-success',
   quiet: 'text-muted-foreground',
@@ -114,24 +108,34 @@ export function CueText({ cue, className }: { readonly cue: Cue; readonly classN
 
 export const PILL = 'rounded-md border border-border px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground';
 
-type LaneId = 'needs' | 'planned' | 'queued' | 'running' | 'done';
-const LANES: readonly { readonly id: LaneId; readonly label: string; readonly empty: string }[] = [
-  { id: 'needs', label: 'Needs you', empty: '' },
-  // the lanes of one state say it in the same word as its badge
-  { id: 'planned', label: STATE_WORD.planned, empty: 'Nothing planned' },
-  { id: 'queued', label: STATE_WORD.queued, empty: 'Nothing queued' },
-  { id: 'running', label: STATE_WORD.active, empty: 'Nothing running' },
-  { id: 'done', label: 'Done', empty: 'Nothing merged yet' },
+type LaneId = 'needs' | 'planned' | 'queued' | 'running' | 'held' | 'done';
+interface Lane {
+  readonly id: LaneId;
+  readonly label: string;
+  readonly empty: string;
+  /** The status kinds the lane holds: every kind is in exactly one lane. */
+  readonly kinds: readonly SliceStatus['kind'][];
+  /** Shown only while it holds a slice. */
+  readonly whenAny?: true;
+}
+// the lane of one status says it in the same word as its badge
+const LANES: readonly Lane[] = [
+  { id: 'needs', label: 'Needs you', empty: '', kinds: ['waiting_owner'], whenAny: true },
+  { id: 'planned', label: 'Planned', empty: 'Nothing planned', kinds: ['planned'] },
+  { id: 'queued', label: 'Queued', empty: 'Nothing queued', kinds: ['queued'] },
+  { id: 'running', label: 'Running', empty: 'Nothing running', kinds: ['building', 'retrying'] },
+  { id: 'held', label: 'Held', empty: '', kinds: ['held', 'stopped'], whenAny: true },
+  { id: 'done', label: 'Done', empty: 'Nothing merged yet', kinds: ['merged', 'released'] },
 ];
-const LANE_OF: Readonly<Record<Slice['state'], LaneId>> = {
-  planned: 'planned', queued: 'queued', active: 'running', awaiting_gate: 'running', completed: 'done', released: 'done',
-};
+const LANE_OF = Object.fromEntries(LANES.flatMap((lane) => lane.kinds.map((kind) => [kind, lane]))) as Readonly<Record<SliceStatus['kind'], Lane>>;
+/** The kinds a lane's label already says: Planned, Queued, Running and Merged; a Needs you or Held card names its hold. */
+const SAID_BY_LANE = new Set<SliceStatus['kind']>(['planned', 'queued', 'building', 'merged']);
 const DONE_SHOWN = 4;
 
-/** Each slice in exactly one lane, in roadmap order; Done newest first. */
+/** Each slice in exactly one lane by its status, in roadmap order; Done newest first. */
 function lanesOf(index: PlanIndex): Readonly<Record<LaneId, Entry[]>> {
-  const lanes: Record<LaneId, Entry[]> = { needs: [], planned: [], queued: [], running: [], done: [] };
-  for (const entry of index.entries.values()) lanes[waitsOnOwner(entry.slice) ? 'needs' : LANE_OF[entry.slice.state]].push(entry);
+  const lanes: Record<LaneId, Entry[]> = { needs: [], planned: [], queued: [], running: [], held: [], done: [] };
+  for (const entry of index.entries.values()) lanes[LANE_OF[entry.status.kind].id].push(entry);
   // newest merge first; without update times, later in the roadmap first (the sort is stable)
   lanes.done.reverse().sort((a, b) => (b.slice.updatedAt ?? 0) - (a.slice.updatedAt ?? 0));
   return lanes;
@@ -146,7 +150,7 @@ interface WorkBoardProps {
 export function WorkBoard({ index, onOpen }: WorkBoardProps) {
   const lanes = useMemo(() => lanesOf(index), [index]);
   const [allDone, setAllDone] = useState(false);
-  const shown = LANES.filter((lane) => lane.id !== 'needs' || lanes.needs.length > 0);
+  const shown = LANES.filter((lane) => lane.whenAny === undefined || lanes[lane.id].length > 0);
   return (
     <div className="flex min-h-0 flex-1 gap-3 max-md:flex-col md:snap-x md:overflow-x-auto md:pb-1">
       {shown.map((lane) => {
@@ -179,7 +183,7 @@ export function WorkBoard({ index, onOpen }: WorkBoardProps) {
 }
 
 function BoardCard({ entry, cue, onOpen }: { readonly entry: Entry; readonly cue: Cue | null; readonly onOpen: (sliceId: SliceId) => void }) {
-  const { slice, place } = entry;
+  const { slice, place, status } = entry;
   return (
     <button
       type="button"
@@ -191,6 +195,7 @@ function BoardCard({ entry, cue, onOpen }: { readonly entry: Entry; readonly cue
       <span className="flex min-w-0 flex-wrap items-center gap-1.5">
         <WorkTypeBadge slug={slice.workflowSlug} />
         <span className={PILL}>{place}</span>
+        {!SAID_BY_LANE.has(status.kind) && <SliceStatusBadge status={status} />}
         {cue !== null && <CueText cue={cue} className="ml-auto" />}
       </span>
     </button>

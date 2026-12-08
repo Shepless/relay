@@ -1,11 +1,10 @@
-import { LIFECYCLE_STATES, type RpcOutput, type SliceId } from '@relay-v3/contract';
+import { isDone, isInFlight, needsOwner, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
 import { Handle, Position, ReactFlow, type Edge, type Node, type NodeHandle, type NodeProps } from '@xyflow/react';
 import '@xyflow/react/dist/base.css';
 import { createContext, useContext, useMemo, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from 'react';
 import { cn } from '../ui/cn';
-import { SLICE_STATE_DOT, WorkTypeBadge, atGate, sliceStateOf } from './WorkTypeBadge';
-
-export { atGate };
+import { statusOf } from './WorkBoard';
+import { SLICE_STATUS_DOT, SliceStatusBadge, WorkTypeBadge } from './WorkTypeBadge';
 
 /**
  * A milestone's slices as a read-only dependency graph on `@xyflow/react`: laid out by dependency depth (left→right,
@@ -26,33 +25,6 @@ const NODE_H = 46;
 const GAP_ACROSS = 56;
 const GAP_ALONG = 14;
 const PHONE = '(max-width: 639px)';
-const MET = new Set<PlanSlice['state']>(['completed', 'released']);
-
-/** What a slice held for the owner asks of them, by its hold code; any other code asks for a look. */
-export const OWNER_CUE: Readonly<Record<string, string>> = {
-  needs_decision: 'Decide',
-  no_available_model: 'Pick a model',
-  no_cross_family_reviewer: 'Add a reviewer',
-  escalation_exhausted: 'Retry',
-  quota_exhausted: 'Wait for quota',
-  baseline_failing: 'Fix baseline',
-  owner_requested: 'Needs you',
-};
-
-/** A state as the owner reads it: `completed` is merged work. */
-export const STATE_WORD = Object.fromEntries(
-  LIFECYCLE_STATES.map((state) => [state, sliceStateOf({ state, holdKind: null }).word]),
-) as Readonly<Record<PlanSlice['state'], string>>;
-
-type Standing = Pick<PlanSlice, 'state' | 'holdKind'>;
-export const waitsOnOwner = (slice: Standing): boolean => slice.holdKind === 'owner' || atGate(slice);
-
-/** The one cue a node carries: what the owner must do, else the step it is on, else where it stands. */
-function cueOf(slice: PlanSlice): string {
-  if (atGate(slice)) return 'Approve gate';
-  if (slice.holdKind === 'owner') return OWNER_CUE[slice.holdCode ?? ''] ?? 'Needs you';
-  return slice.currentStep ?? STATE_WORD[slice.state];
-}
 
 /**
  * Each slice's column: the longest chain of its dependencies inside the milestone. A dependency outside it does not
@@ -79,6 +51,7 @@ function depthsOf(slices: readonly PlanSlice[]): Map<SliceId, number> {
 
 interface SliceNodeData extends Record<string, unknown> {
   readonly slice: PlanSlice;
+  readonly status: SliceStatus;
   readonly vertical: boolean;
 }
 type SliceNode = Node<SliceNodeData, 'slice'>;
@@ -93,8 +66,9 @@ const handlesFor = (vertical: boolean): NodeHandle[] =>
 function layout(milestone: PlanMilestone, vertical: boolean): { nodes: SliceNode[]; edges: Edge[] } {
   const depths = depthsOf(milestone.slices);
   const filled = new Map<number, number>();
-  const states = new Map(milestone.slices.map((slice) => [slice.sliceId, slice.state]));
-  const nodes = milestone.slices.map((slice): SliceNode => {
+  const rows = milestone.slices.map((slice) => ({ slice, status: statusOf(slice) }));
+  const statuses = new Map(rows.map(({ slice, status }) => [slice.sliceId, status]));
+  const nodes = rows.map(({ slice, status }): SliceNode => {
     const across = depths.get(slice.sliceId) ?? 0;
     const along = filled.get(across) ?? 0;
     filled.set(across, along + 1);
@@ -104,17 +78,19 @@ function layout(milestone: PlanMilestone, vertical: boolean): { nodes: SliceNode
     return {
       id: slice.sliceId, type: 'slice', position,
       width: NODE_W, height: NODE_H, handles: handlesFor(vertical), draggable: false, connectable: false, deletable: false,
-      data: { slice, vertical },
+      data: { slice, status, vertical },
     };
   });
   const edges = milestone.slices.flatMap((slice) =>
-    slice.deps.filter((dep) => states.has(dep)).map((dep): Edge => {
-      const met = MET.has(states.get(dep) ?? 'planned');
-      return {
+    slice.deps.flatMap((dep): Edge[] => {
+      const status = statuses.get(dep);
+      if (status === undefined) return [];
+      const met = isDone(status);
+      return [{
         id: `${dep}>${slice.sliceId}`, source: dep, target: slice.sliceId, sourceHandle: 'out', targetHandle: 'in', type: 'smoothstep',
         className: met ? 'dep-met' : 'dep-waiting',
         style: { stroke: 'var(--muted-foreground)', strokeWidth: 1.5, ...(met ? {} : { strokeDasharray: '5 4' }) },
-      };
+      }];
     }));
   return { nodes, edges };
 }
@@ -123,8 +99,8 @@ const OpenContext = createContext<(sliceId: SliceId) => void>(() => undefined);
 
 function SliceGraphNode({ data }: NodeProps<SliceNode>) {
   const open = useContext(OpenContext);
-  const { slice, vertical } = data;
-  const owner = waitsOnOwner(slice);
+  const { slice, status, vertical } = data;
+  const owner = needsOwner(status);
   const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== 'Enter' && event.key !== ' ') return;
     event.preventDefault();
@@ -138,17 +114,19 @@ function SliceGraphNode({ data }: NodeProps<SliceNode>) {
       data-slice={slice.sliceId}
       onKeyDown={onKey}
       className={cn(
-        'flex size-full cursor-pointer items-center gap-2 rounded-lg border border-border bg-card px-2.5 text-left outline-none hover:border-muted-foreground focus-visible:border-primary',
+        'flex size-full cursor-pointer items-center gap-2 overflow-hidden rounded-lg border border-border bg-card px-2.5 text-left outline-none hover:border-muted-foreground focus-visible:border-primary',
         owner && 'border-primary/60',
       )}
     >
       <Handle type="target" id="in" position={vertical ? Position.Top : Position.Left} isConnectable={false} className="size-px border-0 opacity-0" style={HANDLE} />
-      <span aria-hidden className={cn('size-2 shrink-0 rounded-full', owner ? 'bg-primary ring-2 ring-primary/35' : SLICE_STATE_DOT[slice.state])} />
+      <span aria-hidden className={cn('size-2 shrink-0 rounded-full', SLICE_STATUS_DOT[status.kind])} />
       <span className="flex min-w-0 flex-col">
         <span className="truncate text-[13px] font-medium text-foreground">{slice.title}</span>
         <span className="flex min-w-0 items-center gap-1.5">
           <WorkTypeBadge slug={slice.workflowSlug} className="px-1 py-0 text-[10px]" />
-          <span className={cn('truncate font-mono text-[11px]', owner ? 'text-primary' : 'text-muted-foreground')}>{cueOf(slice)}</span>
+          {isInFlight(status) && slice.currentStep !== null
+            ? <span className="truncate font-mono text-[11px] text-muted-foreground">{slice.currentStep}</span>
+            : <SliceStatusBadge status={status} className="block min-w-0 shrink truncate px-1 py-0 text-[10px]" />}
         </span>
       </span>
       <Handle type="source" id="out" position={vertical ? Position.Bottom : Position.Right} isConnectable={false} className="size-px border-0 opacity-0" style={HANDLE} />

@@ -44,7 +44,7 @@ export function WorkTypeBadge({ className, ...type }: WorkType & { readonly clas
 interface Standing { readonly state: LifecycleState; readonly holdKind: HoldKind | null }
 
 /** At its gate for the owner: the runner enters a gate with no hold, and an owner hold there is the same wait. */
-export const atGate = ({ state, holdKind }: Standing): boolean => state === 'awaiting_gate' && (holdKind === null || holdKind === 'owner');
+const atGate = ({ state, holdKind }: Standing): boolean => state === 'awaiting_gate' && (holdKind === null || holdKind === 'owner');
 
 const STATE: Readonly<Record<LifecycleState, Tone>> = {
   planned: { word: 'Planned', variant: 'outline' },

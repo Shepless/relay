@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { MilestoneId, RpcOutput, SliceId } from '@relay-v3/contract';
+import type { HoldCode, MilestoneId, RpcOutput, SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, expect, test } from 'vitest';
@@ -22,13 +22,15 @@ type Plan = RpcOutput<'roadmap.get'>;
 type Slice = Plan['milestones'][number]['slices'][number];
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const [MERGED, READY, BLOCKED, RUNNING, QUEUED, GATE, LATER, DECIDE] = [1, 2, 3, 4, 5, 6, 7, 8].map(id) as SliceId[] as [SliceId, SliceId, SliceId, SliceId, SliceId, SliceId, SliceId, SliceId];
+const sid = (n: number) => id(n) as SliceId;
+const [MERGED, READY, BLOCKED, RUNNING, QUEUED, GATE, LATER, DECIDE, STOPPED, QUOTA, RETRY] = [sid(1), sid(2), sid(3), sid(4), sid(5), sid(6), sid(7), sid(8), sid(9), sid(10), sid(11)];
 const [M1, M2] = [id(101), id(102)] as [MilestoneId, MilestoneId];
 const HOUR = 3_600_000;
 
 const slice = (sliceId: SliceId, title: string, over: Partial<Slice> = {}): Slice => ({
   sliceId, title, state: 'planned', holdKind: null, holdCode: null, currentStep: null, workflowSlug: 'feature', deps: [], ...over,
 });
+const hold = (code: HoldCode) => ({ hold: { code, reason: code, since: 1 } });
 const PLAN: Plan = {
   milestones: [
     {
@@ -40,7 +42,10 @@ const PLAN: Plan = {
         slice(RUNNING, 'Engine', { state: 'active', currentStep: 'build', checks: { met: 2, total: 4 }, tasks: { done: 3, total: 3 } }),
         slice(QUEUED, 'Tests', { state: 'queued', workflowSlug: 'bugfix' }),
         slice(GATE, 'Gate card', { state: 'awaiting_gate' }),
-        slice(DECIDE, 'Pick a path', { state: 'active', currentStep: 'plan', holdKind: 'owner', holdCode: 'needs_decision' }),
+        slice(DECIDE, 'Pick a path', { state: 'active', currentStep: 'plan', holdKind: 'owner', holdCode: 'needs_decision', ...hold('needs_decision') }),
+        slice(STOPPED, 'Halted', { state: 'active', currentStep: 'review', holdKind: 'stopped', ...hold('stopped') }),
+        slice(QUOTA, 'Out of quota', { state: 'active', holdKind: 'usage', ...hold('quota') }),
+        slice(RETRY, 'Flaky', { state: 'active', currentStep: 'test', nextRetryAt: Date.now() + HOUR }),
       ],
     },
     { milestoneId: M2, code: 'M7', title: 'Cutover', purpose: '', status: 'scoped', slices: [slice(LATER, 'Migrate', { deps: [READY] })] },
@@ -92,7 +97,8 @@ const button = (text: string, within: ParentNode = document) => {
 const click = (element: HTMLElement) => act(() => element.click());
 const lane = (label: string) => document.querySelector(`section[aria-label="${label}"]`);
 const card = (sliceId: SliceId) => document.querySelector<HTMLElement>(`[data-slice="${sliceId}"]`) as HTMLElement;
-const cueOf = (sliceId: SliceId) => card(sliceId).querySelector(':scope > span:last-child > span:last-child')?.textContent ?? '';
+/** A card's line under its title: work type, place, its status only where the lane does not say it, and its cue. */
+const footOf = (sliceId: SliceId) => card(sliceId).querySelector(':scope > span:last-child')?.textContent ?? '';
 const titlesIn = (label: string) => Array.from(lane(label)?.querySelectorAll('[data-slice] > span:first-child') ?? []).map((each) => each.textContent);
 const dialog = () => document.querySelector('[role="dialog"]');
 const DETAIL = { holdKind: null, holdReason: null, workflowSlug: 'feature', currentStep: null, steps: [], checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false };
@@ -123,17 +129,22 @@ test('Roadmap is the first and default tab, and main tests show as a quiet dot, 
   expect(document.body.textContent).not.toMatch(/baseline/i);
 });
 
-test('the Board shows vertical lanes from Needs you to Done, each card saying one thing its lane does not', async () => {
+test('the Board lanes slices by status from Needs you to Done, Held only while something is, each card saying what its lane does not', async () => {
   const screen = await render();
   await click(button('Board'));
-  expect(Array.from(document.querySelectorAll('section[aria-label]')).map((each) => each.getAttribute('aria-label'))).toEqual(['Needs you', 'Planned', 'Queued', 'Running', 'Done']);
+  expect(Array.from(document.querySelectorAll('section[aria-label]')).map((each) => each.getAttribute('aria-label'))).toEqual(['Needs you', 'Planned', 'Queued', 'Running', 'Held', 'Done']);
   expect(titlesIn('Needs you')).toEqual(['Gate card', 'Pick a path']);
   expect(titlesIn('Planned')).toEqual(['Screen', 'Docs', 'Migrate']);
   expect(titlesIn('Queued')).toEqual(['Tests']);
-  expect(titlesIn('Running')).toEqual(['Engine']);
+  // a stopped or system-held slice is never Running, though its state is still active
+  expect(titlesIn('Running')).toEqual(['Engine', 'Flaky']);
+  expect(titlesIn('Held')).toEqual(['Halted', 'Out of quota']);
   expect(titlesIn('Done')).toEqual(['Contract']);
-  // an owner hold shows what the owner must do, not the step it stopped on; Ready matches what Build ready queues
-  expect([GATE, DECIDE, READY, BLOCKED, QUEUED, RUNNING, MERGED].map(cueOf)).toEqual(['Approve gate', 'Decide', 'Ready', 'Waits on 04', '#1 in queue', 'build', '2h ago']);
+  // a hold names itself, not the step it stopped on; Retrying is said in the Running lane; Ready matches what Build ready queues
+  expect([GATE, DECIDE, STOPPED, QUOTA, RETRY, RUNNING, READY, BLOCKED, QUEUED, MERGED].map(footOf)).toEqual([
+    'FeatureM6 · 06At gate', 'FeatureM6 · 07Needs decision', 'FeatureM6 · 08Stoppedat review', 'FeatureM6 · 09Waiting for quota', 'FeatureM6 · 10Retryingtest',
+    'FeatureM6 · 04build', 'FeatureM6 · 02Ready', 'DocsM6 · 03Waits on 04', 'Bug fixM6 · 05#1 in queue', 'FeatureM6 · 012h ago',
+  ]);
   expect(card(QUEUED).textContent).toContain('Bug fix');
   expect(card(QUEUED).textContent).toContain('M6 · 05');
   expect(card(QUEUED).className).toContain('cursor-pointer');
@@ -148,6 +159,7 @@ test('the Board shows vertical lanes from Needs you to Done, each card saying on
 
   await screen.show('plan', { milestones: [{ ...PLAN.milestones[1], slices: [] }] });
   expect(lane('Needs you')).toBeNull();
+  expect(lane('Held')).toBeNull();
   expect(lane('Queued')?.textContent).toContain('Nothing queued');
 
   await click(button('Releases'));
@@ -163,7 +175,7 @@ test('the Board shows vertical lanes from Needs you to Done, each card saying on
 test('the Roadmap rail picks a milestone whose two-line rows carry both badges, act in place and open slices', async () => {
   const screen = await render();
   const nav = document.querySelector('nav[aria-label="Milestones"]') as HTMLElement;
-  expect(nav.querySelector('[aria-current="true"]')?.textContent).toContain('1/7 merged');
+  expect(nav.querySelector('[aria-current="true"]')?.textContent).toContain('1/10 merged');
   expect(document.querySelector('section h2')?.textContent).toBe('Work screen');
   expect(document.querySelector('[aria-label="Milestone"]')).not.toBeNull();
   // plain `#/work` highlights nothing and offers nothing to clear
@@ -175,7 +187,8 @@ test('the Roadmap rail picks a milestone whose two-line rows carry both badges, 
   expect(card(READY).textContent).toContain('The screen shows the plan.');
   expect(card(READY).textContent).toContain('1/3 tasks');
   expect(card(RUNNING).textContent).toContain('2/4 checks · 3/3 tasks');
-  expect(card(DECIDE).textContent).toMatch(/Needs you.*Decide/);
+  expect(card(DECIDE).textContent).toContain('FeatureNeeds decision');
+  expect(card(STOPPED).textContent).toContain('FeatureStoppedRetryat review');
   expect(card(READY).getAttribute('role')).toBe('button');
   expect(card(READY).className).toContain('cursor-pointer');
 

@@ -1,4 +1,4 @@
-import type { MilestoneId, SliceId } from '@relay-v3/contract';
+import { isDone, type MilestoneId, type SliceId } from '@relay-v3/contract';
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { useTransport } from '../transport/react';
 import { Badge } from '../ui/badge';
@@ -6,10 +6,10 @@ import { Button } from '../ui/button';
 import { ButtonGroup } from '../ui/button-group';
 import { cn } from '../ui/cn';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
-import { RoadmapGraph, waitsOnOwner } from './RoadmapGraph';
-import { CueText, PILL, cueOf, isMerged, isReady, openDepsOf, type Entry, type Milestone, type Plan, type PlanIndex } from './WorkBoard';
+import { RoadmapGraph } from './RoadmapGraph';
+import { CueText, PILL, cueOf, isReady, openDepsOf, statusOf, type Entry, type Milestone, type Plan, type PlanIndex } from './WorkBoard';
 import { messageOf } from './WorkReleases';
-import { SLICE_STATE_DOT, SliceStateBadge, WorkTypeBadge, sliceStateOf } from './WorkTypeBadge';
+import { SLICE_STATUS_DOT, SliceStatusBadge, WorkTypeBadge } from './WorkTypeBadge';
 
 /**
  * The Roadmap: milestones in a tinted rail on the left (a picker below `md`), the chosen one's slices on the right as
@@ -47,7 +47,7 @@ export function BuildReady({ projectId, count, milestoneId }: { readonly project
 
 function Progress({ milestone }: { readonly milestone: Milestone }) {
   const total = milestone.slices.length;
-  const merged = milestone.slices.filter(isMerged).length;
+  const merged = milestone.slices.filter((slice) => isDone(statusOf(slice))).length;
   return (
     <span className="flex items-center gap-2">
       <span aria-hidden className="h-1 w-24 overflow-hidden rounded-full bg-muted">
@@ -182,10 +182,10 @@ function SliceRows({ projectId, milestone, index, onOpen, highlighted }: RowsPro
 
 type Quick = 'Build' | 'Stop' | 'Retry';
 
-/** The one change a row offers in place: build it when ready, retry it when stopped, stop it while it runs. */
-function quickOf({ slice }: Entry, index: PlanIndex): Quick | null {
+/** The one change a row offers in place: build it when ready, retry it when stopped or between retries, stop it while it runs. */
+function quickOf({ slice, status }: Entry, index: PlanIndex): Quick | null {
   if (isReady(slice, index.entries)) return 'Build';
-  if (slice.holdKind === 'stopped' || slice.holdKind === 'retrying') return 'Retry';
+  if (status.kind === 'stopped' || status.kind === 'retrying') return 'Retry';
   return slice.state === 'active' || slice.state === 'awaiting_gate' ? 'Stop' : null;
 }
 
@@ -198,7 +198,7 @@ function SliceRow({ projectId, entry, index, onOpen, highlighted }: Omit<RowsPro
   const socket = useTransport();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { slice, code } = entry;
+  const { slice, code, status } = entry;
   const deps = slice.state === 'planned' ? openDepsOf(slice, index.entries) : [];
   const cue = deps.length > 0 ? null : cueOf(entry, index);
   const quick = quickOf(entry, index);
@@ -228,11 +228,11 @@ function SliceRow({ projectId, entry, index, onOpen, highlighted }: Omit<RowsPro
       )}
     >
       <span className="flex min-w-0 flex-wrap items-center gap-2 md:flex-nowrap">
-        <span aria-hidden className={cn('size-2 shrink-0 rounded-full', SLICE_STATE_DOT[slice.state])} />
+        <span aria-hidden className={cn('size-2 shrink-0 rounded-full', SLICE_STATUS_DOT[status.kind])} />
         <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{code}</span>
         <span className="min-w-0 flex-1 text-[13.5px] font-semibold max-md:basis-[60%] max-md:break-words md:truncate">{slice.title}</span>
         <WorkTypeBadge slug={slice.workflowSlug} />
-        <SliceStateBadge state={slice.state} holdKind={slice.holdKind} />
+        <SliceStatusBadge status={status} />
         {quick !== null && (
           <Button
             size="sm"
@@ -242,7 +242,7 @@ function SliceRow({ projectId, entry, index, onOpen, highlighted }: Omit<RowsPro
             className="h-6 cursor-pointer px-2 text-xs opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 max-md:hidden"
           >{quick}</Button>
         )}
-        {cue !== null && cue.text !== sliceStateOf(slice).word && <CueText cue={cue} className={cn(waitsOnOwner(slice) && 'font-medium')} />}
+        {cue !== null && <CueText cue={cue} />}
       </span>
       <span className="flex min-w-0 items-center gap-2 pl-4 text-xs text-muted-foreground">
         {deps.length > 0 ? <DepPills deps={deps} here={entry.milestone} onOpen={onOpen} /> : <span title={slice.outcome} className="min-w-0 flex-1 truncate">{slice.outcome}</span>}
@@ -266,7 +266,7 @@ function DepPills({ deps, here, onOpen }: { readonly deps: readonly Entry[]; rea
           onClick={(event) => { inside(event); onOpen(dep.slice.sliceId); }}
           className={cn(PILL, 'flex cursor-pointer items-center gap-1 hover:border-muted-foreground/60')}
         >
-          <span aria-hidden className={cn('size-1.5 rounded-full', SLICE_STATE_DOT[dep.slice.state])} />
+          <span aria-hidden className={cn('size-1.5 rounded-full', SLICE_STATUS_DOT[dep.status.kind])} />
           {dep.milestone.milestoneId === here.milestoneId ? dep.code : dep.place}
         </button>
       ))}
