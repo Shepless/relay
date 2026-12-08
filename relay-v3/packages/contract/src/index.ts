@@ -1,5 +1,6 @@
 export * from './ids';
 export * from './lifecycle';
+export * from './slice-status';
 export * from './pipeline';
 export * from './subscriptions';
 export * from './acp-options';
