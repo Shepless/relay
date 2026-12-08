@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { loadPacks } from '../knowledge/packs';
 import { KnowledgeProposals } from '../knowledge/proposals';
+import { sh, tempRepo } from '../git/fixture';
 import { rpc, testEngine } from './fixture';
 import { withinBudget } from '@relay-v3/storage/testing';
 import type { Changes } from './hub';
@@ -171,6 +172,45 @@ test('pull requests can be opened only once the GitHub CLI is signed in, and the
     { number: 13, title: 'feat(team): add Reset Agent to Default and retire stale-runner processes', url: 'https://github.com/Shepless/relay/pull/13' },
   ] });
   expect(await handlers['release.settings']({ op: 'set', changes: { pullRequests: true } })).toEqual({ settings: { byItself: false, pullRequests: true } });
+});
+
+test('pipeline.tests run checks the repository, keeps HEAD\'s baseline and pushes it to the baseline view; unconfigured, it refuses', async () => {
+  const { repo, cleanup } = tempRepo();
+  made.push({ remove: cleanup });
+  const engine = testEngine({}, undefined, undefined, undefined, repo);
+  await engine.session.receive({ type: 'view.sub', subId: 'baseline', view: { name: 'baseline', projectId: 'p1' } });
+  await expect(rpc(engine, 'pipeline.tests', { op: 'run' })).rejects.toThrow('The project has no check command: set one in Project settings');
+
+  await rpc(engine, 'pipeline.tests', { op: 'set', command: 'test -f fixed' });
+  expect(await rpc(engine, 'pipeline.tests', { op: 'run' })).toEqual({ command: 'test -f fixed', standing: 'failing' });
+  writeFileSync(join(repo, 'fixed'), '');
+  // Two runs asked for at once share one run of the check.
+  const both = await Promise.all([rpc(engine, 'pipeline.tests', { op: 'run' }), rpc(engine, 'pipeline.tests', { op: 'run' })]);
+  expect(both).toEqual([{ command: 'test -f fixed', standing: 'passing' }, { command: 'test -f fixed', standing: 'passing' }]);
+  await settle();
+
+  expect(engine.conn.prepare('SELECT slice_id AS sliceId, outcome, created_at AS at FROM check_runs ORDER BY id').all())
+    .toEqual([{ sliceId: null, outcome: 'failed', at: 42 }, { sliceId: null, outcome: 'passed', at: 42 }]);
+  expect(engine.conn.prepare('SELECT commit_id AS commitId, outcome FROM baselines').all()).toEqual([{ commitId: sh(repo, 'rev-parse', 'HEAD'), outcome: 'passed' }]);
+  expect(patches(engine.sent, 'baseline')).toEqual([{ standing: 'unknown', checkedAt: null }, { standing: 'failing', checkedAt: 42 }, { standing: 'passing', checkedAt: 42 }]);
+  // An engine not told where the repository is cannot run it.
+  await expect(settingsHandlers(engine.conn, undefined)['pipeline.tests']({ op: 'run' })).rejects.toThrow('not told where the repository is');
+});
+
+test('pipeline.tests run keeps no baseline when main moved under it, and the drain stops a run without recording it', async () => {
+  const { repo, cleanup } = tempRepo();
+  made.push({ remove: cleanup });
+  const engine = testEngine({}, undefined, undefined, undefined, repo);
+  await rpc(engine, 'pipeline.tests', { op: 'set', command: 'git commit --allow-empty -q -m landed' });
+  await expect(rpc(engine, 'pipeline.tests', { op: 'run' })).rejects.toThrow('Main moved while the tests ran: run them again');
+  expect(engine.conn.prepare('SELECT count(*) AS n FROM check_runs').get()).toEqual({ n: 1 });
+  expect(engine.conn.prepare('SELECT count(*) AS n FROM baselines').get()).toEqual({ n: 0 });
+
+  await rpc(engine, 'pipeline.tests', { op: 'set', command: 'exec sleep 30' });
+  const running = rpc(engine, 'pipeline.tests', { op: 'run' });
+  await engine.session.drain();
+  await expect(running).rejects.toThrow('The check was stopped before it finished');
+  expect(engine.sent.at(-1)).toEqual({ type: 'lifecycle.drained' });
 });
 
 test('the slice and releases views read within a fixed number of indexed statements', async () => {

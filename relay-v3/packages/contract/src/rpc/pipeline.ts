@@ -124,8 +124,9 @@ export const PIPELINE_PROCEDURES = {
     ),
     object({ runs: array(runSummary), more: boolean() }),
   ),
+  /** The project check: read it, set it, or `run` it on the repository as it is, keeping the outcome as `HEAD`'s baseline. */
   'pipeline.tests': procedure(
-    discriminated('op', object({ op: literal('get') }), object({ op: literal('set'), command: name })),
+    discriminated('op', object({ op: literal('get') }), object({ op: literal('set'), command: name }), object({ op: literal('run') })),
     object({ command: nullable(name), standing }),
   ),
 } as const;

@@ -3,9 +3,9 @@ import { useMemo, useState } from 'react';
 import { WorkBoard, ago, indexOf, isReady, type PlanIndex } from '../components/WorkBoard';
 import { SliceSlideOver } from '../components/SliceSlideOver';
 import type { SliceDep } from '../components/SliceTabs';
-import { WorkReleases } from '../components/WorkReleases';
+import { WorkReleases, messageOf } from '../components/WorkReleases';
 import { BuildReady, WorkRoadmap } from '../components/WorkRoadmap';
-import { useLastReady, useView } from '../transport/react';
+import { useLastReady, useTransport, useView } from '../transport/react';
 import { Button } from '../ui/button';
 import { ButtonGroup } from '../ui/button-group';
 import { Card, CardDescription, CardHeader, CardTitle } from '../ui/card';
@@ -88,8 +88,8 @@ function OpenedSlice({ projectId, sliceId, index, onOpen }: { readonly projectId
 }
 
 /**
- * How the tests on main stand, said only when it matters: failing is a button that says so and when it was checked;
- * passing is a quiet dot whose words show on hover or focus; not yet run says nothing.
+ * How the tests on main stand, said only when it matters: failing is a button that says so and when it was checked,
+ * and offers to run them again; passing is a quiet dot whose words show on hover or focus; not yet run says nothing.
  */
 function MainTests({ projectId }: { readonly projectId: string }) {
   const baseline = useLastReady(useView({ name: 'baseline', projectId }));
@@ -108,13 +108,29 @@ function MainTests({ projectId }: { readonly projectId: string }) {
       </Tooltip>
     );
   }
+  return <FailingMain projectId={projectId} checked={checked} />;
+}
+
+/** Failing tests on main: when they were checked, and `Run again`, which runs the check on main; the `baseline` view then shows how it stands. */
+function FailingMain({ projectId, checked }: { readonly projectId: string; readonly checked: string | null }) {
+  const socket = useTransport();
+  const [running, setRunning] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const runAgain = async () => {
+    setRunning(true);
+    setError(null);
+    await socket.call('pipeline.tests', { op: 'run' }, projectId).catch((failure: unknown) => setError(messageOf(failure)));
+    setRunning(false);
+  };
   return (
     <Popover>
       <PopoverTrigger asChild>
         <Button size="sm" variant="destructive" className="cursor-pointer">Tests failing on main</Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="max-w-72">
-        {checked === null ? 'The tests on main are failing.' : `The tests on main failed when checked ${checked}.`} Slices wait until they pass.
+      <PopoverContent align="end" className="flex max-w-72 flex-col items-start gap-3">
+        <p>{checked === null ? 'The tests on main are failing.' : `The tests on main failed when checked ${checked}.`} Slices wait until they pass.</p>
+        {error !== null && <p role="alert" className="text-xs text-destructive">{error}</p>}
+        <Button size="sm" className="cursor-pointer" disabled={running} onClick={() => void runAgain()}>{running ? 'Running…' : 'Run again'}</Button>
       </PopoverContent>
     </Popover>
   );

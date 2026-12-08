@@ -12,7 +12,8 @@ import { dialectFor } from '../dialects/registry';
 import type { Worktrees } from '../git/worktrees';
 import { ChatReads } from '../views/chat-reads';
 import type { Snapshots } from '../views/session';
-import { checkCommand, idOf, optionalText, recordCheck, runCheck, text, type Args } from './pipeline-tools';
+import { recordCheck, runCheck } from '../pipeline/project-check';
+import { idOf, optionalText, text, toolCheckCommand, type Args } from './pipeline-tools';
 import type { ToolCaller, ToolHandler } from './server';
 
 interface CoordToolPlaces {
@@ -32,7 +33,6 @@ interface CoordToolPlaces {
 
 /** The coordination tools, and the drain that ends every worker, consult and check they started. */
 interface CoordTools { readonly handlers: Record<string, ToolHandler>; drain(): Promise<void> }
-
 type TaskState = 'ready' | 'running' | 'completed' | 'failed' | 'stopped';
 interface Task { readonly id: string; readonly title: string; readonly spec: string; readonly role: string; readonly dependsOn: readonly string[]; state: TaskState; dispatchId: string | null }
 interface Gate { readonly id: string; readonly taskId: string; readonly question: string; readonly options: readonly string[]; readonly raisedBy: string; resolution: string | null }
@@ -276,7 +276,7 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     const runId = idOf(args, 'runId', 'run');
     ownRun(runId, caller);
     open();
-    const command = checkCommand(conn);
+    const command = toolCheckCommand(conn);
     const cwd = sharedCopy(runId) ?? places.repoDir;
     track(`check:${runId}:${randomUUID()}`, async (signal) => {
       const result = await runCheck(command, cwd, signal);

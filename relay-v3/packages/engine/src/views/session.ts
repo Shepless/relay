@@ -89,6 +89,8 @@ export class EngineSession {
   private readonly leases = new Map<string, (answer: 'granted' | LeaseDenial) => void>();
   /** RPC calls still being answered: the drain waits for them before it closes the database. */
   private readonly calls = new Set<Promise<void>>();
+  /** Aborted when the drain starts: stops long calls (a run of the project check) so the drain need not wait them out. */
+  private readonly stopCalls = new AbortController();
   private readonly stopExport: () => void;
   private draining: Promise<void> | null = null;
   private readonly now: () => number;
@@ -115,7 +117,7 @@ export class EngineSession {
       ...chatHandlers(reads, new ChatWrites(conn, queue, this.now), queue, options.runner),
       'chat.search': (input) => Promise.resolve(searchChat(conn, input)),
       ...projectHandlers(conn, this.now),
-      ...settingsHandlers(conn, options.knowledge?.repoDir),
+      ...settingsHandlers(conn, options.knowledge?.repoDir, undefined, { signal: this.stopCalls.signal, now: this.now }),
       ...knowledgeHandlers(conn, options.knowledge, this.now),
       ...(options.knowledge ? chatFileHandlers(options.knowledge.repoDir) : {}),
       ...options.handlers,
@@ -206,6 +208,7 @@ export class EngineSession {
     const { conn, exporter, send } = this.options;
     for (const answer of this.leases.values()) answer('expired'); // their grants are no longer received
     this.leases.clear();
+    this.stopCalls.abort();
     this.options.bridge?.close(new Error('The engine is draining')); // nor are the host's answers
     try {
       try {

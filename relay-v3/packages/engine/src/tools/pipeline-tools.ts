@@ -4,10 +4,9 @@
 // needs (through the chat procedures). Each answers through the procedure or table that already owns its data.
 import { isId, type EngineToServer, type Id, type MilestoneId, type RpcHandlerMap, type RpcInput, type SessionId, type SliceId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
-import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { loadPacks } from '../knowledge/packs';
-import { runGit } from '../git/git';
+import { checkCommand, checkRepository, recordCheck, runCheck } from '../pipeline/project-check';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { ToolHandler } from './server';
 
@@ -33,6 +32,13 @@ export function text(args: Args, key: string): string {
   const value = args[key];
   if (typeof value !== 'string' || value.trim() === '') throw new Error(`${key} must be a non-empty string`);
   return value;
+}
+
+/** The project's check command, for a tool; refuses, saying how to set one, when none is set. */
+export function toolCheckCommand(conn: SqlConnection): string {
+  const command = checkCommand(conn);
+  if (command === null) throw new Error('The project has no check command: set it with project_setup (fix check)');
+  return command;
 }
 
 export const optionalText = (args: Args, key: string): string | undefined => (args[key] === undefined ? undefined : text(args, key));
@@ -61,55 +67,6 @@ function sliceOrMilestone(args: Args): { sliceId: SliceId } | { milestoneId: Mil
   return sliceId !== undefined ? { sliceId } : { milestoneId: milestoneId as MilestoneId };
 }
 
-/** How much of a check's output is kept to say why it failed. */
-const OUTPUT_TAIL = 4_000;
-
-/** How one run of the project check ended: its exit, its output's tail, and how long it took. */
-export interface CheckResult {
-  readonly passed: boolean;
-  readonly output: string;
-  readonly durationMs: number;
-}
-
-/** Runs `command` through the shell in `cwd`; `signal` kills it. Resolves however it exits. */
-export function runCheck(command: string, cwd: string, signal?: AbortSignal): Promise<CheckResult> {
-  const started = Date.now();
-  return new Promise((resolve) => {
-    let output = '';
-    const keep = (chunk: Buffer): void => {
-      output = (output + chunk.toString('utf8')).slice(-OUTPUT_TAIL);
-    };
-    const child = spawn('sh', ['-c', command], { cwd, signal, stdio: ['ignore', 'pipe', 'pipe'] });
-    child.stdout.on('data', keep);
-    child.stderr.on('data', keep);
-    const end = (passed: boolean, why = ''): void => resolve({ passed, output: `${output}${why}`.slice(-OUTPUT_TAIL), durationMs: Date.now() - started });
-    child.once('error', (error) => end(false, `\n${error.message}`));
-    child.once('close', (code) => end(code === 0));
-  });
-}
-
-const CHECK_COMMAND = 'SELECT check_command AS command FROM project_settings WHERE id = 1';
-const RECORD_CHECK = `INSERT INTO check_runs (slice_id, command, outcome, duration_ms, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id`;
-
-/** The project's check command; throws when none is set. */
-export function checkCommand(conn: SqlConnection): string {
-  const command = (conn.prepare(CHECK_COMMAND).get() as { command: string | null }).command;
-  if (command === null || command.trim() === '') throw new Error('The project has no check command: set it with project_setup (fix check)');
-  return command;
-}
-
-/** Writes one check run (for `sliceId`, or the project) and returns its id. */
-export function recordCheck(conn: SqlConnection, sliceId: string | null, command: string, result: CheckResult, at: number): number {
-  return conn.transaction(() => {
-    const { id } = conn.prepare(RECORD_CHECK).get(sliceId, command, result.passed ? 'passed' : 'failed', result.durationMs, at) as { id: number };
-    conn.changed('check_runs', id);
-    return id;
-  });
-}
-
-const UPSERT_BASELINE = `INSERT INTO baselines (commit_id, check_run_id, outcome, created_at) VALUES (?, ?, ?, ?)
-  ON CONFLICT (commit_id) DO UPDATE SET check_run_id = excluded.check_run_id, outcome = excluded.outcome, created_at = excluded.created_at
-  RETURNING id`;
 /** Each slice's live build copy, from its latest run: one slice's, or every slice of a milestone. */
 const COPY_OF = `SELECT s.id AS sliceId, (SELECT w.path FROM runs AS r JOIN worktrees AS w ON w.run_id = r.id
     WHERE r.slice_id = s.id AND w.kind = 'build' AND w.removed_at IS NULL ORDER BY r.created_at DESC LIMIT 1) AS path
@@ -155,23 +112,14 @@ export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHa
   const settings = settingsHandlers(conn, repoDir);
 
   const testsRun: ToolHandler = async (args) => {
-    const command = checkCommand(conn);
+    const command = toolCheckCommand(conn);
     const results = [];
     for (const { sliceId, cwd } of checkPlaces(conn, repoDir, args)) {
-      const result = await runCheck(command, cwd);
-      const checkRunId = recordCheck(conn, sliceId, command, result, now());
-      if (cwd === repoDir) await keepBaseline(checkRunId, result.passed);
+      const result = cwd === repoDir ? await checkRepository(conn, repoDir, command, { sliceId, now }) : await runCheck(command, cwd);
+      if (cwd !== repoDir) recordCheck(conn, sliceId, command, result, now());
       results.push({ sliceId, where: cwd === repoDir ? 'project' : 'copy', passed: result.passed, durationMs: result.durationMs, output: result.output });
     }
     return { command, results };
-  };
-  /** The check's outcome on the repository's `HEAD`, kept as that commit's baseline. */
-  const keepBaseline = async (checkRunId: number, passed: boolean): Promise<void> => {
-    const commit = (await runGit(repoDir, ['rev-parse', 'HEAD'])).trim();
-    conn.transaction(() => {
-      const { id } = conn.prepare(UPSERT_BASELINE).get(commit, checkRunId, passed ? 'passed' : 'failed', now()) as { id: number };
-      conn.changed('baselines', id);
-    });
   };
 
   const investigationSave: ToolHandler = (args) => {

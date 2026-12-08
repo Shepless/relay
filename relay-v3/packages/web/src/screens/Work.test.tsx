@@ -52,7 +52,7 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-/** Work for project p1 on a fake wire: `show` pushes a view, `answer` settles the latest call of a name. */
+/** Work for project p1 on a fake wire: `show` pushes a view, `fail` refuses the latest call of a name. */
 async function render() {
   const sent: Sent[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
@@ -69,6 +69,7 @@ async function render() {
   let rev = 0;
   const screen = {
     calls: (name: string) => named(name).map((message) => message.call?.input),
+    fail: (name: string, message: string) => say({ type: 'rpc.error', callId: named(name).at(-1)?.callId, error: { code: 'failed', message } }),
     show: (name: string, value: object) =>
       say({ type: 'view.patch', subId: sent.filter((message) => message.view?.name === name).at(-1)?.subId, rev: (rev += 1), view: { name, value } }),
   };
@@ -90,7 +91,7 @@ const titlesIn = (label: string) => Array.from(lane(label)?.querySelectorAll('[d
 const dialog = () => document.querySelector('[role="dialog"]');
 const DETAIL = { holdKind: null, holdReason: null, workflowSlug: 'feature', currentStep: null, steps: [], checks: [], evidence: [], revisions: [], tasksDone: [], events: [], more: false };
 
-test('Roadmap is the first and default tab, and main tests show as a quiet dot, a failing popover, or nothing; never as "Baseline"', async () => {
+test('Roadmap is the first and default tab, and main tests show as a quiet dot, a failing popover that runs them again, or nothing; never as "Baseline"', async () => {
   const screen = await render();
   const tabs = document.querySelector('[role="radiogroup"][aria-label="Work view"]') as HTMLElement;
   expect(Array.from(tabs.children).map((each) => [each.textContent, each.getAttribute('aria-checked')])).toEqual([['Roadmap', 'true'], ['Board', 'false'], ['Releases', 'false']]);
@@ -101,6 +102,14 @@ test('Roadmap is the first and default tab, and main tests show as a quiet dot, 
   expect(document.querySelector('[role="status"]')).toBeNull();
   await click(button('Tests failing on main'));
   expect(document.body.textContent).toContain('failed when checked 2h ago');
+  // Run again runs the check on main, held while it runs, and says inline why it could not
+  expect(button('Run again').className).toContain('cursor-pointer');
+  await click(button('Run again'));
+  expect(screen.calls('pipeline.tests')).toEqual([{ op: 'run' }]);
+  expect(button('Running…').disabled).toBe(true);
+  await screen.fail('pipeline.tests', 'The project has no check command');
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('The project has no check command');
+  expect(button('Run again').disabled).toBe(false);
 
   await screen.show('baseline', { standing: 'unknown', checkedAt: null });
   expect(document.body.textContent).not.toContain('Tests failing on main');

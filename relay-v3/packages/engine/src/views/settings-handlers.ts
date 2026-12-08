@@ -1,11 +1,12 @@
 // The project's settings procedures (house rules, the project check, the release recipe and release settings, pull
 // requests, probed through `git/github`) and the `baseline` view, each answered from the one `project_settings` row or the newest `baselines` row:
-// every read is one primary-key lookup, whatever the project's size.
+// every read is one primary-key lookup, whatever the project's size. `pipeline.tests` `run` runs the check through `pipeline/project-check`.
 import { RPC_CATALOG, type RpcHandlerMap, type RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { probeGitHub, refused, runCommand, type RunCommand } from '../git/github';
+import { checkCommand, checkRepository } from '../pipeline/project-check';
 import type { ViewSource } from './hub';
 import { resultOf } from './project-handlers';
 
@@ -33,9 +34,11 @@ type SettingsProcedures = Pick<RpcHandlerMap,
 
 /**
  * The settings procedures. `repoDir`: the project's repository, where its own rules file, a release's Dockerfile and
- * its GitHub remote are; without it, none of those can be found.
+ * its GitHub remote are; without it, none of those can be found. `check`: what stops a run of the project check (the
+ * session's drain) and the clock its outcome is kept by.
  */
-export function settingsHandlers(conn: SqlConnection, repoDir: string | undefined, run: RunCommand = runCommand): SettingsProcedures {
+export function settingsHandlers(conn: SqlConnection, repoDir: string | undefined, run: RunCommand = runCommand,
+  check: { readonly signal?: AbortSignal; readonly now?: () => number } = {}): SettingsProcedures {
   const read = (sql: string): string | null => (conn.prepare(sql).get() as { value: string | null }).value;
   const write = (column: 'house_rules' | 'check_command' | 'release_target', value: string | null): void => {
     conn.prepare(`UPDATE project_settings SET ${column} = ? WHERE id = 1`).run(value);
@@ -51,9 +54,15 @@ export function settingsHandlers(conn: SqlConnection, repoDir: string | undefine
       if (input.op === 'set') write('house_rules', input.content);
       return Promise.resolve({ content: read(SETTING.rules) ?? repositoryRules(repoDir) });
     },
-    'pipeline.tests': (input) => {
+    'pipeline.tests': async (input) => {
       if (input.op === 'set') write('check_command', input.command);
-      return Promise.resolve({ command: read(SETTING.check), standing: readBaseline(conn).standing });
+      if (input.op === 'run') {
+        if (repoDir === undefined) throw new Error('This engine was not told where the repository is, so the check cannot run');
+        const command = checkCommand(conn);
+        if (command === null) throw new Error('The project has no check command: set one in Project settings');
+        await checkRepository(conn, repoDir, command, check);
+      }
+      return { command: read(SETTING.check), standing: readBaseline(conn).standing };
     },
     'release.recipe': (input) => {
       if (input.op === 'save') {
