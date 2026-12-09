@@ -166,6 +166,8 @@ function commandProblems(command: string): string[] {
     ...(command.length > MAX_COMMAND ? [`command is longer than ${MAX_COMMAND} characters`] : []),
     ...(CONTROL_CHARS.test(command) ? ['command has a control character'] : []),
     ...(SHELL_METACHARS.test(command) ? ['command has a shell metacharacter'] : []),
+    // a command read as a flag by a wrapper (`taskset`, `nice`, `ionice`) or the spawn would run something else
+    ...(command.trimStart().startsWith('-') ? ['command starts with "-"'] : []),
   ];
 }
 

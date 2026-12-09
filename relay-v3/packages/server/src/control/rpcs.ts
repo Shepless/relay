@@ -344,9 +344,21 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
         throw new CodedError('invalid', `An engine may only reach its own project's workflows, not ${call.input.projectId}`);
       }
       return answerGlobal(routes, call);
+    case 'global.server.status':
+      return { name: call.name, output: await ownStatus(routes, projectId, call.input) };
     default:
       return answerGlobal(routes, call);
   }
+}
+
+/**
+ * The host's status as an engine sees it: the host-wide figures, and of the governor's per-project lines only its own
+ * project's, never another project's telemetry. The owner's screens call the procedure directly and see every project.
+ */
+async function ownStatus(routes: HostRoutes, projectId: string, input: RpcInput<'global.server.status'>): Promise<RpcOutput<'global.server.status'>> {
+  const status = await routes.handlers['global.server.status'](input);
+  if (status.governor === undefined) return status;
+  return { ...status, governor: { ...status.governor, projects: status.governor.projects.filter((entry) => entry.projectId === projectId) } };
 }
 
 /** A host procedure that names no project, answered by its handler as the owner's screens are. */

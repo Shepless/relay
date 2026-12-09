@@ -199,7 +199,10 @@ function unrefInterval(ms: number, run: () => void): () => void {
   return () => clearInterval(timer);
 }
 
-/** `0-3,6,8-9` as the CPU numbers it lists; anything unreadable is skipped. */
+/** The highest CPU number a list may name (`taskset`'s own limit in the engine). */
+const MAX_CPU = 4095;
+
+/** `0-3,6,8-9` as the CPU numbers it lists; anything unreadable (reversed, past `MAX_CPU`) is skipped. */
 export function parseCpuList(list: string): number[] {
   const found = new Set<number>();
   for (const part of list.trim().split(',')) {
@@ -207,7 +210,9 @@ export function parseCpuList(list: string): number[] {
     if (!match) continue;
     const from = Number(match[1]);
     const to = match[2] === undefined ? from : Number(match[2]);
-    for (let cpu = from; cpu <= to && cpu - from < 4096; cpu += 1) found.add(cpu);
+    // a reversed, huge or unsafe range names no CPU this host could have: skipped, never looped over
+    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from > to || to > MAX_CPU) continue;
+    for (let cpu = from; cpu <= to; cpu += 1) found.add(cpu);
   }
   return [...found].sort((a, b) => a - b);
 }

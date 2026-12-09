@@ -18,7 +18,7 @@ import { projectHandlers } from '../views/project-handlers';
 import { ChatQueue } from '../views/chat-queue';
 import { ChatReads } from '../views/chat-reads';
 import { ChatWrites } from '../views/chat-writes';
-import type { Snapshots } from '../views/session';
+import type { LeaseClient, Snapshots } from '../views/session';
 import { coordTools } from './coord-tools';
 import { opsTools } from './ops-tools';
 import { pipelineTools, type HostCall } from './pipeline-tools';
@@ -591,4 +591,50 @@ test('tests_run keeps the exit code, classification, counts and output of its ru
   await call(tools, 'tests_run');
   expect(row(conn, "SELECT count(*) AS n FROM check_runs WHERE classification = 'did_not_run'")).toEqual({ n: 1 });
   expect(conn.prepare('SELECT check_run_id AS id, outcome FROM baselines').all()).toEqual([{ id: run.id, outcome: 'failed' }]);
+});
+
+/** A lease client that grants `test` leases with a 2-core budget, or denies every request for `deny`; each request and release kept. */
+function fakeLeases(deny?: 'disk') {
+  const requests: string[] = [];
+  const released: string[] = [];
+  const leases: LeaseClient = {
+    requestLease: (kind) => {
+      requests.push(kind);
+      if (deny !== undefined) return Promise.resolve({ granted: false, reason: deny });
+      return Promise.resolve({ granted: true, leaseId: `lease-${requests.length}`, resourceBudget: { cpuCores: 2, nice: 0, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' } });
+    },
+    renewLease: () => Promise.resolve('granted'),
+    releaseLease: (leaseId) => { released.push(leaseId); },
+  };
+  return { leases, requests, released };
+}
+
+test('tests_run runs each check, on the repository and on a slice copy, under a test lease and its budget', async () => {
+  const { root, conn, blobs, repo, knowledgeDir } = project();
+  const copy = join(root, 'copy');
+  mkdirSync(copy);
+  conn.db.exec(`INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('run-1', '${S3}', 'Three', '{}', 'running', 1, 1);
+    INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at) VALUES ('wt-1', 'run-1', 'build', '${copy}', 'b', 'c', 'ready', 1);
+    UPDATE project_settings SET check_command = 'test "$RELAY_CPU_BUDGET" = 2' WHERE id = 1;`);
+  const { leases, requests, released } = fakeLeases();
+  const tools = pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, leases, now: () => 7 });
+
+  expect(await call(tools, 'tests_run')).toMatchObject({ results: [{ where: 'project', passed: true }] });
+  expect(await call(tools, 'tests_run', { sliceId: S3 })).toMatchObject({ results: [{ sliceId: S3, where: 'copy', passed: true }] });
+  expect(requests).toEqual(['test', 'test']);
+  expect(released).toEqual(['lease-1', 'lease-2']);
+  expect(conn.prepare('SELECT cpu_budget AS cpuBudget FROM check_runs ORDER BY id').all()).toEqual([{ cpuBudget: 2 }, { cpuBudget: 2 }]);
+});
+
+test('tests_run fails without spawning the check when its test lease is denied for disk', async () => {
+  const { root, conn, blobs, repo, knowledgeDir } = project();
+  const marker = join(root, 'ran.txt');
+  conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run(`touch '${marker}'`);
+  const { leases, requests } = fakeLeases('disk');
+  const tools = pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, leases, now: () => 7 });
+
+  await expect(call(tools, 'tests_run')).rejects.toThrow('Could not acquire test lease (disk)');
+  expect(requests).toEqual(['test']);
+  expect(existsSync(marker)).toBe(false);
+  expect(row(conn, 'SELECT count(*) AS n FROM check_runs')).toEqual({ n: 0 });
 });

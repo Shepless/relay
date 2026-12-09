@@ -9,6 +9,7 @@ import type { RoadmapChange } from '../acp/stream';
 import { loadPacks } from '../knowledge/packs';
 import { checkCommand, checkRepository, recordCheck, runCheck, type CheckBlobs } from '../pipeline/project-check';
 import { RELEASED } from '../pipeline/revert';
+import { leasedBy, type LeaseClient } from '../views/session';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { ToolHandler } from './server';
 
@@ -41,6 +42,8 @@ interface PipelineToolPlaces {
   /** Workers running now, which `chat_manage` steers and stops as it does chats; none where nothing coordinates workers. */
   readonly workers?: LiveWorkers;
   readonly host: HostCall;
+  /** Global concurrency leases: each `tests_run` check runs under a `test` lease, as the pipeline's command step does. */
+  readonly leases?: LeaseClient;
   /** Writes `update` into chat `sessionId`'s turn in flight (false when it has none): a roadmap change shows there as a card. */
   readonly post?: (sessionId: string, update: RoadmapChange) => boolean;
   readonly now?: () => number;
@@ -154,8 +157,9 @@ export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHa
   const testsRun: ToolHandler = async (args) => {
     const command = toolCheckCommand(conn);
     const results = [];
+    const lease = leasedBy(places.leases, 'test');
     for (const { sliceId, cwd } of checkPlaces(conn, repoDir, args)) {
-      const result = cwd === repoDir ? await checkRepository(conn, repoDir, command, { sliceId, now, blobs }) : await runCheck(command, cwd);
+      const result = cwd === repoDir ? await checkRepository(conn, repoDir, command, { sliceId, now, blobs, lease }) : await runCheck(command, cwd, undefined, lease);
       if (cwd !== repoDir) recordCheck(conn, blobs, { sliceId, command, result, at: now() });
       results.push({ sliceId, where: cwd === repoDir ? 'project' : 'copy', passed: result.passed, durationMs: result.durationMs, output: result.output });
     }

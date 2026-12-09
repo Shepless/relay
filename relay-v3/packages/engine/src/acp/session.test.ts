@@ -1,10 +1,11 @@
 import type { EngineToServer, Subscription } from '@relay-v3/contract';
 import { BlobStore } from '@relay-v3/storage';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { dialectFor } from '../dialects/registry';
+import { Cgroup } from '../pipeline/containment';
 import { testClock } from '../pipeline/fixture';
 import { AcpSession, runnerLaunch, spawnRunner, ToolServer } from '../index';
 import { withLeadRole } from '../tools/lead-tools';
@@ -346,6 +347,25 @@ test('a budget wraps a runner in containment only after its launch is checked, n
   plain.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
   await new Promise<void>((resolve) => plain.once('exit', () => resolve()));
   expect(out).toBe('a;b $(c)|1');
+});
+
+test('a runner whose spawn fails (an error, no exit) still gives its cgroup back', async () => {
+  const fs = mkdtempSync(join(tmpdir(), 'relay-cgroupfs-'));
+  const root = join(fs, 'relay.slice');
+  mkdirSync(root);
+  writeFileSync(join(root, 'cgroup.procs'), '');
+  writeFileSync(join(root, 'cgroup.controllers'), 'cpu');
+  const release = vi.spyOn(Cgroup.prototype, 'release');
+  try {
+    const budget = { cpuCores: 1, nice: 0, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' } as const;
+    const child = spawnRunner(join(fs, 'no-such-runner'), [], tmpdir(), {}, budget, { platform: 'linux', resolve: () => null, env: { RELAY_CGROUP_ROOT: root }, cgroupFs: fs });
+    await new Promise<void>((resolve) => child.once('error', () => resolve()));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(release).toHaveBeenCalledTimes(1);
+  } finally {
+    release.mockRestore();
+    rmSync(fs, { recursive: true, force: true });
+  }
 });
 
 test('a writable session hands its budget to the spawn; a look-only one never does', async () => {

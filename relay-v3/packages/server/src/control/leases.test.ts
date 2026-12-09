@@ -1,6 +1,7 @@
 import type { RunId, ServerToEngine } from '@relay-v3/contract';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { LeaseArbiter } from '../index';
+import { MAX_WAITERS_PER_PROJECT } from './leases';
 import { controlStore, testGovernor } from './fixture';
 
 const RUN = 'run-1' as RunId;
@@ -281,4 +282,40 @@ test('status shows pressure, the partition, each kind\'s load and a bounded last
   clock.now += 61 * 60_000 + 120_000;
   leases.tick();
   expect(leases.status().projects).toEqual([]);
+});
+
+test('a flooding project is capped at MAX_WAITERS_PER_PROJECT per kind and refused a duplicate request id, while another still queues fairly', () => {
+  const { clock, answers, ask, release } = arbiter();
+  ask('p-a', 'held');
+  const [held] = answers();
+  for (let n = 0; n < MAX_WAITERS_PER_PROJECT + 10; n += 1) ask('p-a', `flood-${n}`);
+  const refused = answers();
+  expect(refused).toHaveLength(10);
+  expect(refused[0]).toEqual(['p-a', { type: 'lease.deny', requestId: `flood-${MAX_WAITERS_PER_PROJECT}`, reason: 'cap' }]);
+
+  // a second request under a waiting id is refused at once, even of another kind
+  ask('p-a', 'flood-0', 'test');
+  expect(answers()).toEqual([['p-a', { type: 'lease.deny', requestId: 'flood-0', reason: 'cap' }]]);
+
+  // the cap is per project: p-b still queues, and is granted ahead of p-a's flood
+  ask('p-b', 'b1');
+  expect(answers()).toEqual([]);
+  clock.now += 60_000;
+  release('p-a', leaseOf(held));
+  expect(answers()).toEqual([granted('p-b', 'b1')]);
+});
+
+test('with no capacity at the present pressure, a queue is not weighed nor any lease transaction opened', () => {
+  const { pressure, leases, answers, ask, store } = arbiter({ cores: 64, vars: {} });
+  pressure.reading = { ...pressure.reading, level: 'critical' };
+  const acquire = vi.spyOn(store.leases, 'acquire');
+  for (let n = 0; n < 20; n += 1) ask('p-a', `a${n}`);
+  leases.tick();
+  expect(answers()).toEqual([]);
+  expect(acquire).not.toHaveBeenCalled();
+
+  pressure.reading = { ...pressure.reading, level: 'normal' };
+  leases.tick();
+  expect(answers().length).toBeGreaterThan(0);
+  expect(acquire).toHaveBeenCalled();
 });

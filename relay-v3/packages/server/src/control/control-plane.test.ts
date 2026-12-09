@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { engineToServer, serverToEngine, viewPatch, type EngineToServer, type ServerToEngine, type Subscription, type ViewPatch } from '@relay-v3/contract';
+import { engineToServer, serverToEngine, viewPatch, type EngineToServer, type RunId, type ServerToEngine, type Subscription, type ViewPatch } from '@relay-v3/contract';
 import { openGlobalStore } from '@relay-v3/storage';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild } from '../index';
@@ -311,7 +311,7 @@ function host() {
       live.close();
     }
   };
-  return { store, home, dataDir, hooks, spawned, supervisor, updater, restart, rpc, notes, cpu };
+  return { store, home, dataDir, hooks, spawned, supervisor, updater, restart, rpc, notes, cpu, leases };
 }
 
 test('restartEngine drains the running engine and resolves once a fresh one is active; the projects view carries each path', async () => {
@@ -435,6 +435,25 @@ test("an engine's host calls reach only its own project: backups are pinned to i
   await answerOf({ name: 'host.appRules', input: { op: 'set', content: '# Rules' } });
   expect(readFileSync(join(h.home, 'rules.md'), 'utf8')).toBe('# Rules');
   expect(await answerOf({ name: 'host.appRules', input: { op: 'get' } })).toMatchObject({ answer: { output: { content: '# Rules' } } });
+});
+
+test("an engine's global.server.status shows only its own project's governor line; the owner's sees every project", async () => {
+  const h = host();
+  const routes = { handlers: { ...h.rpc } as never, project: { rpcs: {}, views: {}, streams: {} }, home: h.home, releases: notReleases };
+  for (const [projectId, kind] of [['p-a', 'agent'], ['p-b', 'chat']] as const) {
+    h.leases.receive(projectId, { type: 'lease.request', requestId: `${projectId}-1`, kind, runId: 'run-1' as RunId });
+  }
+  const owner = await h.rpc['global.server.status']({});
+  expect(owner.governor?.projects.map((entry) => entry.projectId)).toEqual(['p-a', 'p-b']);
+
+  const message = engineToServer.parse({ type: 'host.call', callId: 1, call: { name: 'global.server.status', input: {} } }) as Extract<EngineToServer, { type: 'host.call' }>;
+  const reply = await answerHostCall(routes, 'p-a', message);
+  expect(serverToEngine.parse(reply)).toEqual(reply);
+  const seen = (reply as { answer: { output: Awaited<ReturnType<typeof h.rpc['global.server.status']>> } }).answer.output;
+  expect(seen.governor?.projects).toEqual([expect.objectContaining({ projectId: 'p-a', activeLeases: 1 })]);
+  // the host-wide lines stay: only the per-project telemetry is narrowed
+  expect(seen.governor?.leases).toEqual(owner.governor?.leases);
+  expect(seen).toMatchObject({ version: '3.0.0', cpu: owner.cpu });
 });
 
 test("a Lead's workflow_save and workflow_remove host calls persist, push snapshot.workflows to the engine and patch every workflows follower live", async () => {

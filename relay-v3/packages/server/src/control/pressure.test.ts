@@ -141,6 +141,12 @@ test('the timer runs only while something needs it, calls each listener per samp
 test('Cpus_allowed_list and MemAvailable are parsed from /proc, with fallbacks off Linux', () => {
   expect(parseCpuList('0-3,6,8-9\n')).toEqual([0, 1, 2, 3, 6, 8, 9]);
   expect(parseCpuList('5,junk,1')).toEqual([1, 5]);
+  // a reversed, huge or unsafe range is skipped at once, never looped over
+  expect(parseCpuList('3-1,2')).toEqual([2]);
+  expect(parseCpuList('0-4096,7')).toEqual([7]);
+  expect(parseCpuList('4095')).toEqual([4095]);
+  expect(parseCpuList('0-99999999999999999999,1')).toEqual([1]);
+  expect(parseCpuList('99999999999999999999')).toEqual([]);
   expect(usableCpus('Name:\trelay\nCpus_allowed_list:\t2-4\nMems_allowed:\t1\n')).toEqual([2, 3, 4]);
   expect(usableCpus('').length).toBeGreaterThan(0);
   expect(memAvailableOf('MemTotal:       16000000 kB\nMemAvailable:    2048 kB\n')).toBe(2048 * 1024);

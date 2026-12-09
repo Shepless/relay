@@ -21,6 +21,8 @@ interface ArbiterOptions {
 
 const KINDS = ['agent', 'chat', 'test'] as const satisfies readonly LeaseKind[];
 const DEFAULT_MAX_WAIT_MS = 30 * 60_000;
+/** How many requests of one kind a project may have waiting at once: past it, a request is refused with `cap`. */
+export const MAX_WAITERS_PER_PROJECT = 64;
 /** The time constant hold time decays by in the fair order: what a project held five minutes ago weighs about a third. */
 const HOLD_DECAY_MS = 5 * 60_000;
 
@@ -143,8 +145,18 @@ export class LeaseArbiter {
   private request(projectId: string, requestId: string, kind: LeaseKind): void {
     // a disk past its floor does not ease on its own: the request is refused, not queued
     if (this.options.governor.floor() === 'disk') return this.options.send(projectId, { type: 'lease.deny', requestId, reason: 'disk' });
+    // one project cannot grow the queues without bound, nor wait twice under one request id
+    if (this.overQueued(projectId, requestId, kind)) return this.options.send(projectId, { type: 'lease.deny', requestId, reason: 'cap' });
     this.waiters[kind].push({ projectId, requestId, leaseId: `${kind}:${randomUUID()}`, since: this.options.now() });
     this.grantWaiting(kind);
+  }
+
+  /** Whether `projectId` already waits under `requestId` (any kind), or has `MAX_WAITERS_PER_PROJECT` of `kind` waiting. */
+  private overQueued(projectId: string, requestId: string, kind: LeaseKind): boolean {
+    for (const each of KINDS) if (this.waiters[each].some((waiter) => waiter.projectId === projectId && waiter.requestId === requestId)) return true;
+    let mine = 0;
+    for (const waiter of this.waiters[kind]) if (waiter.projectId === projectId && ++mine >= MAX_WAITERS_PER_PROJECT) return true;
+    return false;
   }
 
   private renew(projectId: string, requestId: string, leaseId: string): void {
@@ -179,9 +191,11 @@ export class LeaseArbiter {
       for (const { projectId, requestId } of queue.splice(0)) this.options.send(projectId, { type: 'lease.deny', requestId, reason: 'disk' });
       return;
     }
+    const capacity = governor.capFor(kind);
+    // no room at this pressure: nothing to weigh, and no transaction to open
+    if (capacity <= 0) return;
     const now = this.options.now();
     this.expire(now);
-    const capacity = governor.capFor(kind);
     while (queue.length > 0) {
       const at = this.nextFair(queue, kind, now);
       const next = queue[at]!;

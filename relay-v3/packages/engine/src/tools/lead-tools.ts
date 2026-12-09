@@ -381,7 +381,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
   return {
     handlers: {
       ...leadTools(places),
-      ...pipelineTools({ conn, repoDir, blobs, knowledgeDir: knowledge.dir, pipeline: procedures, chats: procedures, workers: coord, host, post: places.post, now }),
+      ...pipelineTools({ conn, repoDir, blobs, knowledgeDir: knowledge.dir, pipeline: procedures, chats: procedures, workers: coord, host, post: places.post, ...(places.leases ? { leases: places.leases } : {}), now }),
       ...opsTools({ conn, knowledge, worktrees, host, snapshots, now }),
       ...coord.handlers,
       ...hostTools({ conn, bridge, projectId, repoDir, snapshots, now }),

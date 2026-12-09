@@ -6,8 +6,8 @@
 // a budget can reach an argument other than as a checked number or CPU list. `RELAY_CONTAINMENT=off` turns it all off.
 import type { ServerToEngine } from '@relay-v3/contract';
 import { randomUUID } from 'node:crypto';
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join, sep } from 'node:path';
 
 /** What a granted lease may use, as the server's governor sized it. */
 export type ResourceBudget = NonNullable<Extract<ServerToEngine, { type: 'lease.grant' }>['resourceBudget']>;
@@ -33,6 +33,8 @@ const IONICE_CLASS = { 'best-effort': '2', idle: '3' } as const;
 const MIN_HEAP_MB = 512;
 type Wrapper = 'taskset' | 'nice' | 'ionice';
 const CGROUP_PERIOD_US = 100_000;
+/** Where the cgroup v2 filesystem is mounted: a delegated root must sit under it. */
+const CGROUP_FS = '/sys/fs/cgroup';
 const MB = 1024 * 1024;
 
 /** The budget fields that validated; any field that did not is absent. */
@@ -91,6 +93,8 @@ export interface ContainmentEnvironment {
   readonly resolve?: (name: Wrapper) => string | null;
   /** The CPUs this process may run on, or null when unknown. */
   readonly allowedCpus?: () => readonly number[] | null;
+  /** Where the cgroup v2 filesystem is mounted (`/sys/fs/cgroup`): `RELAY_CGROUP_ROOT` must resolve under it. */
+  readonly cgroupFs?: string;
 }
 
 /** A program as it will be spawned (always with `shell: false`), and the cgroup it joins once started, if any. */
@@ -115,18 +119,26 @@ export function contain(file: string, args: readonly string[], env: NodeJS.Proce
   const hinted = cores === undefined ? env : { ...env, ...concurrencyHints(cores, checked.memoryMb, env) };
   if ((where.platform ?? process.platform) !== 'linux') return { file, args, env: hinted, layers: [], cgroup: null };
   const { prefix, layers } = wrappers(checked, where);
-  const cgroup = Cgroup.open(own.RELAY_CGROUP_ROOT, checked);
+  const cgroup = Cgroup.open(own.RELAY_CGROUP_ROOT, checked, where.cgroupFs);
   const [wrapper, ...flags] = prefix;
   if (wrapper === undefined) return { file, args, env: hinted, layers, cgroup };
-  return { file: wrapper, args: [...flags, file, ...args], env: hinted, layers, cgroup };
+  return { file: wrapper, args: [...flags, ...endOfOptions(layers), file, ...args], env: hinted, layers, cgroup };
 }
+
+/**
+ * What ends the innermost wrapper's options, so a `file` starting with `-` is never read as a wrapper flag: `--` right
+ * before `file` for `nice` and `ionice`. `taskset` stops at its CPU list and would run a `--` after it as the program,
+ * so when it is innermost its own `--` sits before the list (see `wrappers`) and nothing more is needed.
+ */
+const endOfOptions = (layers: readonly string[]): string[] => (layers.at(-1) === 'taskset' ? [] : ['--']);
 
 /** The wrapper programs (absolute paths) and their flags, outermost first, for the checked budget; each absent one left out. */
 function wrappers(checked: CheckedBudget, where: ContainmentEnvironment): { prefix: string[]; layers: string[] } {
   const resolve = where.resolve ?? systemBinary;
   const cpuSet = usableCpuSet(checked.cpuSet, where.allowedCpus ?? allowedCpus);
   const wanted: [Wrapper, string[] | null][] = [
-    ['taskset', cpuSet === null ? null : ['-c', cpuSet]],
+    // `--` before the list: taskset reads no option past it, and runs the next argument after the list as the program
+    ['taskset', cpuSet === null ? null : ['-c', '--', cpuSet]],
     ['nice', checked.nice === undefined || checked.nice === 0 ? null : ['-n', String(checked.nice)]],
     ['ionice', checked.ioniceClass === undefined ? null : ['-c', IONICE_CLASS[checked.ioniceClass], '-t']],
   ];
@@ -193,16 +205,35 @@ export function allowedCpus(): readonly number[] | null {
 }
 
 /**
+ * `root` resolved, when it is a delegated cgroup v2 folder: absolute, with no `..` segment, not itself a symlink,
+ * holding `cgroup.procs` and `cgroup.controllers`, and really (every link resolved) under the cgroup filesystem
+ * `cgroupFs`. Null otherwise, so a crafted `RELAY_CGROUP_ROOT` can make no folder anywhere else.
+ */
+function cgroupRoot(root: string | undefined, cgroupFs: string): string | null {
+  if (root === undefined || root === '' || !isAbsolute(root) || root.split(/[\\/]/).includes('..')) return null;
+  try {
+    if (!lstatSync(root).isDirectory()) return null; // a symlink (or a file) is never a root
+    if (!existsSync(join(root, 'cgroup.procs')) || !existsSync(join(root, 'cgroup.controllers'))) return null;
+    const real = realpathSync(root);
+    const fs = realpathSync(cgroupFs);
+    return real === fs || real.startsWith(fs.endsWith(sep) ? fs : `${fs}${sep}`) ? real : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * A child cgroup of a delegated, writable cgroup v2 root (`RELAY_CGROUP_ROOT`), capped at the budget's cores and memory.
  * Every step is best-effort: a root that is missing, unwritable or not a cgroup leaves the run uncontained by it.
  */
 export class Cgroup {
   private constructor(readonly path: string) {}
 
-  static open(root: string | undefined, budget: CheckedBudget): Cgroup | null {
-    if (root === undefined || root === '' || !isAbsolute(root) || !existsSync(join(root, 'cgroup.procs'))) return null;
+  static open(root: string | undefined, budget: CheckedBudget, cgroupFs: string = CGROUP_FS): Cgroup | null {
     if (budget.cpuCores === undefined && budget.memoryMb === undefined) return null;
-    const path = join(root, `relay-${randomUUID()}`);
+    const real = cgroupRoot(root, cgroupFs);
+    if (real === null) return null;
+    const path = join(real, `relay-${randomUUID()}`);
     try {
       mkdirSync(path);
       if (budget.cpuCores !== undefined) writeFileSync(join(path, 'cpu.max'), `${budget.cpuCores * CGROUP_PERIOD_US} ${CGROUP_PERIOD_US}`);

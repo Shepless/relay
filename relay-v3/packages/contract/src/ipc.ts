@@ -187,7 +187,8 @@ export const serverToEngine = discriminated(
   object({ type: literal('lease.grant'), requestId: name, leaseId: name, resourceBudget: optional(resourceBudget) }),
   /**
    * `expired`: a renewal came after the lease had lapsed, so the slot it held is gone. `wait_timeout`: the request
-   * waited in the queue longer than the governor allows.
+   * waited in the queue longer than the governor allows. `cap`: the project already has as many requests of that kind
+   * waiting as the server queues for one project, or one with the same `requestId` waits already.
    */
   object({ type: literal('lease.deny'), requestId: name, reason: oneOf(['cap', 'memory', 'disk', 'expired', 'wait_timeout']) }),
   object({ type: literal('preview.answer'), callId, answer: previewAnswer }),

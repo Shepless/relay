@@ -103,6 +103,8 @@ export function spawnRunner(
     if (child.pid !== undefined) signalProcessGroup(child.pid, 'SIGKILL', false);
     run.cgroup?.release();
   });
+  // a runner that never started (or whose spawn failed) may emit no `exit`: its cgroup is not left behind
+  child.once('error', () => run.cgroup?.release());
   return {
     get pid() { return child.pid; },
     stdin: child.stdin,

@@ -1,5 +1,5 @@
 // OS containment: the wrapper line, strict budget checks, concurrency hints, the escape hatch and the delegated cgroup.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -46,7 +46,7 @@ describe('the wrapper line', () => {
   test('wraps the program in taskset, nice and ionice, outermost first, every argument kept apart', () => {
     const run = contain('sh', ['-c', 'npm test'], { PATH: '/x' }, BUDGET, LINUX);
     expect(run.file).toBe('/usr/bin/taskset');
-    expect(run.args).toEqual(['-c', '0-1', '/usr/bin/nice', '-n', '10', '/usr/bin/ionice', '-c', '3', '-t', 'sh', '-c', 'npm test']);
+    expect(run.args).toEqual(['-c', '--', '0-1', '/usr/bin/nice', '-n', '10', '/usr/bin/ionice', '-c', '3', '-t', '--', 'sh', '-c', 'npm test']);
     expect(run.layers).toEqual(['taskset', 'nice', 'ionice']);
     expect(run.cgroup).toBeNull();
   });
@@ -60,13 +60,13 @@ describe('the wrapper line', () => {
   });
 
   test('narrows the CPU list to the CPUs this process may use, and skips taskset when none are left', () => {
-    expect(contain('sh', [], {}, { ...BUDGET, cpuSet: '0-5' }, { ...LINUX, allowedCpus: () => [2, 3, 4, 9] }).args.slice(0, 2)).toEqual(['-c', '2-4']);
+    expect(contain('sh', [], {}, { ...BUDGET, cpuSet: '0-5' }, { ...LINUX, allowedCpus: () => [2, 3, 4, 9] }).args.slice(0, 3)).toEqual(['-c', '--', '2-4']);
     expect(contain('sh', [], {}, { ...BUDGET, cpuSet: '0-1' }, { ...LINUX, allowedCpus: () => [4] }).layers).toEqual(['nice', 'ionice']);
   });
 
   test('nice 0 and best-effort ionice are what an unprivileged chat gets', () => {
     const run = contain('agy', ['acp'], {}, { ...BUDGET, nice: 0, ioniceClass: 'best-effort' }, LINUX);
-    expect(run.args).toEqual(['-c', '0-1', '/usr/bin/ionice', '-c', '2', '-t', 'agy', 'acp']);
+    expect(run.args).toEqual(['-c', '--', '0-1', '/usr/bin/ionice', '-c', '2', '-t', '--', 'agy', 'acp']);
   });
 
   test('RELAY_CONTAINMENT=off runs the program untouched; off Linux only the hints apply', () => {
@@ -87,6 +87,14 @@ describe('security', () => {
     expect(run.file).toBe('sh');
     expect(run.args).toEqual(['-c', 'npm test']);
     expect(Object.values(run.env).join(' ')).not.toMatch(/evil|rm -rf|curl/);
+  });
+
+  test('a program named like a flag ends every wrapper\'s options first, so no wrapper reads it as one', () => {
+    const all = contain('-p', ['1'], {}, BUDGET, LINUX);
+    expect(all.args.slice(-3)).toEqual(['--', '-p', '1']);
+    const tasksetOnly = contain('-p', ['1'], {}, BUDGET, { ...LINUX, resolve: (name) => (name === 'taskset' ? fake(name) : null) });
+    // taskset runs a `--` after its list as the program: its own `--` sits before the list instead
+    expect(tasksetOnly.args).toEqual(['-c', '--', '0-1', '-p', '1']);
   });
 
   test('wrappers come only from fixed system folders, never PATH', () => {
@@ -125,12 +133,19 @@ describe('concurrency hints', () => {
   });
 });
 
+/** Makes `root` look like a delegated cgroup v2 folder. */
+function delegate(root: string): void {
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, 'cgroup.procs'), '');
+  writeFileSync(join(root, 'cgroup.controllers'), 'cpu memory');
+}
+
 describe('delegated cgroup v2', () => {
   test('a writable root gets a child capped at the budget, and the run joins it', () => {
-    writeFileSync(join(dir, 'cgroup.procs'), '');
-    const run = contain('sh', [], {}, BUDGET, { ...LINUX, env: { RELAY_CGROUP_ROOT: dir } });
+    delegate(dir);
+    const run = contain('sh', [], {}, BUDGET, { ...LINUX, env: { RELAY_CGROUP_ROOT: dir }, cgroupFs: dir });
     const cgroup = run.cgroup!;
-    expect(cgroup.path.startsWith(join(dir, 'relay-'))).toBe(true);
+    expect(cgroup.path.startsWith(join(realpathSync(dir), 'relay-'))).toBe(true);
     expect(readFileSync(join(cgroup.path, 'cpu.max'), 'utf8')).toBe('200000 100000');
     expect(readFileSync(join(cgroup.path, 'memory.max'), 'utf8')).toBe(String(2048 * 1024 * 1024));
     expect(cgroup.attach(1234)).toBe(true);
@@ -140,12 +155,42 @@ describe('delegated cgroup v2', () => {
   });
 
   test('a root that is relative, missing or not a cgroup is ignored', () => {
-    expect(Cgroup.open('relative/root', checkBudget(BUDGET))).toBeNull();
-    expect(Cgroup.open(join(dir, 'missing'), checkBudget(BUDGET))).toBeNull();
-    expect(Cgroup.open(dir, checkBudget(BUDGET))).toBeNull(); // no cgroup.procs
+    expect(Cgroup.open('relative/root', checkBudget(BUDGET), dir)).toBeNull();
+    expect(Cgroup.open(join(dir, 'missing'), checkBudget(BUDGET), dir)).toBeNull();
+    expect(Cgroup.open(dir, checkBudget(BUDGET), dir)).toBeNull(); // no cgroup.procs
     writeFileSync(join(dir, 'cgroup.procs'), '');
-    expect(Cgroup.open(dir, {})).toBeNull(); // nothing to cap
-    expect(existsSync(join(dir, 'relay-'))).toBe(false);
+    expect(Cgroup.open(dir, checkBudget(BUDGET), dir)).toBeNull(); // no cgroup.controllers
+    writeFileSync(join(dir, 'cgroup.controllers'), '');
+    expect(Cgroup.open(dir, {}, dir)).toBeNull(); // nothing to cap
+    expect(readdirSync(dir).some((name) => name.startsWith('relay-'))).toBe(false);
+  });
+
+  test('a root with a .. segment, a symlinked root, or one outside the cgroup filesystem makes no folder', () => {
+    const fs = join(dir, 'cgroupfs');
+    const inside = join(fs, 'relay.slice');
+    const outside = join(dir, 'elsewhere');
+    delegate(inside);
+    delegate(outside);
+    expect(Cgroup.open(inside, checkBudget(BUDGET), fs)).not.toBeNull(); // the delegated root itself is fine
+
+    // `..` climbs out even when it would land back inside
+    expect(Cgroup.open(`${inside}/../relay.slice`, checkBudget(BUDGET), fs)).toBeNull();
+    expect(Cgroup.open(`${fs}/../elsewhere`, checkBudget(BUDGET), fs)).toBeNull();
+    // a symlink as the root, even one pointing inside the cgroup filesystem
+    symlinkSync(inside, join(fs, 'link'));
+    expect(Cgroup.open(join(fs, 'link'), checkBudget(BUDGET), fs)).toBeNull();
+    // a real cgroup-looking folder that is not under the cgroup filesystem
+    expect(Cgroup.open(outside, checkBudget(BUDGET), fs)).toBeNull();
+    // a root reached through a symlinked parent resolves outside
+    symlinkSync(outside, join(fs, 'parent'));
+    expect(Cgroup.open(join(fs, 'parent'), checkBudget(BUDGET), fs)).toBeNull();
+    expect(readdirSync(outside).some((name) => name.startsWith('relay-'))).toBe(false);
+  });
+
+  test('by default only a root under /sys/fs/cgroup is taken', () => {
+    delegate(dir);
+    expect(Cgroup.open(dir, checkBudget(BUDGET))).toBeNull();
+    expect(contain('sh', [], {}, BUDGET, { ...LINUX, env: { RELAY_CGROUP_ROOT: dir } }).cgroup).toBeNull();
   });
 });
 
