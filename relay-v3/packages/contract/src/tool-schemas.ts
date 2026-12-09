@@ -405,11 +405,19 @@ const ACTION_SETS = {
     },
   },
   workflow: {
-    fields: { workflow, slug: text('The workflow.'), projectScoped: bool('This project\'s override, not the host\'s own workflow.') },
+    fields: {
+      workflow, slug: text('The workflow.'), projectScoped: bool('This project\'s override, not the host\'s own workflow.'),
+      objective: text('What the run works on: the question, task or topic each of its steps is given.'), runId,
+    },
     actions: {
       save: { does: 'Add a workflow, or change one, given whole.', needs: ['workflow'], takes: ['projectScoped'] },
       reset: { does: 'Reset a built-in workflow to its default.', needs: ['slug'] },
       remove: { does: 'Ask the owner to remove a custom workflow, or this project\'s override of one.', needs: ['slug'], takes: ['projectScoped'] },
+      run: {
+        does: 'Run a thinking workflow (a playbook) once on an objective: its steps run in order, each handed what the ones before left; you are mailed its outcome.',
+        needs: ['slug', 'objective'],
+      },
+      stop: { does: 'Stop a playbook run.', needs: ['runId'] },
     },
   },
   subscription: {
@@ -505,7 +513,7 @@ export const TOOL_SCHEMAS = {
     agentName: str('One agent to read in full.'),
   }),
   agent: actionTool('Agent', 'Add or change an agent, or ask the owner to remove custom agents or reset a built-in one.', ACTION_SETS.agent),
-  workflow: actionTool('Workflow', 'Save or reset a workflow, or ask the owner to remove one.', ACTION_SETS.workflow),
+  workflow: actionTool('Workflow', 'Save or reset a workflow, ask the owner to remove one, or run or stop a playbook (a thinking workflow run once).', ACTION_SETS.workflow),
   subscription: actionTool('Subscription', 'Add, edit, remove, update, sign in to or probe a subscription, or refresh its usage.', ACTION_SETS.subscription),
   command_run: tool('Run command', 'Ask the owner to run a command.', { command: text('The command.'), summary: text('What it does and why, for the owner.') }, {
     cwd: str('The folder it runs in, from the project\'s top folder.'),

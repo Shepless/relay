@@ -47,6 +47,8 @@ const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], 
 const AGENTS = [CODER, { ...CODER, name: 'Reviewer' }, { ...CODER, name: 'Fixer', role: 'mender' }, { ...CODER, name: 'Researcher', role: 'researcher' },
   { ...CODER, name: 'Helper', role: 'helper', custom: true }];
 
+const RUN = '00000000-0000-4000-8000-0000000000e1';
+
 /** The host tools on a fresh project, behind the ToolServer as Lead calls them, with a server that answers every call it is sent. */
 function lead() {
   const dir = mkdtempSync(join(tmpdir(), 'relay-host-tools-'));
@@ -63,7 +65,13 @@ function lead() {
     }
   });
   const snapshots = { workflows: null, config: null, agents: AGENTS, quota: { subscriptions: SUBSCRIPTIONS } } as never;
-  const server = new ToolServer(composeTools(hostTools({ conn, bridge, projectId: 'p1', snapshots: () => snapshots, now: () => 5 })));
+  /** The pipeline procedures each playbook call reached, with what it was asked. */
+  const procedures: { name: string; input: unknown }[] = [];
+  const pipeline = {
+    'pipeline.runWorkflow': (input: unknown) => (procedures.push({ name: 'pipeline.runWorkflow', input }), Promise.resolve({ runId: RUN })),
+    'pipeline.stop': (input: unknown) => (procedures.push({ name: 'pipeline.stop', input }), Promise.resolve({ ok: true as const })),
+  } as never;
+  const server = new ToolServer(composeTools(hostTools({ conn, bridge, projectId: 'p1', snapshots: () => snapshots, pipeline, now: () => 5 })));
   const token = server.grant({ role: 'lead', sessionId: LEAD_CHAT, dispatchId: null });
   /** Calls `tool` and answers its value, with what it sent over IPC (the preview command or host call alone). */
   const call = async (tool: string, args: Record<string, unknown>) => {
@@ -72,7 +80,7 @@ function lead() {
     if (!outcome.ok) throw new Error(outcome.error);
     return { value: outcome.value, sent: sent.slice(from).map((m) => (m.type === 'host.call' ? m.call : m.type === 'preview.command' ? m.command : m)) };
   };
-  return { conn, call, sent };
+  return { conn, call, sent, procedures };
 }
 
 test('HostBridge pairs preview and host answers with their calls by callId, in any order, and close refuses what waits and what comes after', async () => {
@@ -170,7 +178,7 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
   // the host's live settings are never pushed, so they are read from it only when asked
   expect(await call('ai_tools', { include: ['settings'] })).toEqual({ value: { settings: SETTINGS }, sent: [{ name: 'global.settings.get', input: {} }] });
   await expect(call('ai_tools', { section: 'subscriptions' })).rejects.toThrow('section: unknown field');
-  await expect(call('workflow', { action: 'save', slug: 'quick' })).rejects.toThrow('arguments: expected exactly one of action "save" with workflow | action "reset" with slug | action "remove" with slug, got none');
+  await expect(call('workflow', { action: 'save', slug: 'quick' })).rejects.toThrow('arguments: expected exactly one of action "save" with workflow | action "reset" with slug | action "remove" with slug | action "run" with slug, objective | action "stop" with runId, got none');
   await expect(call('workflow', { action: 'reset', slug: 'feature', projectScoped: true })).rejects.toThrow('use workflow remove with projectScoped');
   // agent save refuses before reaching the host: unknown agents, blank roles, built-in or case-only renames, renames onto
   // an agent that is there (ignoring case), and renames of one being added.
@@ -257,4 +265,14 @@ test('workflow remove checks the workflow can be removed, asks the owner on a ca
   expect(calls.filter((call) => (call as { name: string }).name === 'global.workflows.change')).toEqual([]);
   expect(await approve('Remove this project\'s override of workflow "Feature"?')).toBe('The owner approved, and Relay ran:\n- workflow remove: removed');
   expect(calls.at(-1)).toEqual({ name: 'global.workflows.change', input: { op: 'remove', slug: 'feature', projectId: 'p1' } });
+});
+
+test('workflow run starts a playbook from Lead\'s own chat as Lead\'s, and stop stops its run as Lead, never over the bridge', async () => {
+  const { call, procedures } = lead();
+  expect((await call('workflow', { action: 'run', slug: 'research', objective: 'Why is it slow?' })).value).toEqual({ runId: RUN });
+  expect((await call('workflow', { action: 'stop', runId: RUN })).sent).toEqual([]);
+  expect(procedures).toEqual([
+    { name: 'pipeline.runWorkflow', input: { slug: 'research', objective: 'Why is it slow?', sessionId: LEAD_CHAT, initiatedBy: 'lead' } },
+    { name: 'pipeline.stop', input: { target: 'run', runId: RUN, actor: 'lead' } },
+  ]);
 });

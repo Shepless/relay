@@ -224,7 +224,7 @@ interface CheckRun { readonly passed: boolean; readonly summary: string; readonl
 interface CheckRecord { readonly sliceId: string; readonly runId: string; readonly dispatchId: string; readonly step: WorkflowStep; readonly worktree: Worktree }
 
 /** Skips the full project check for `docs` and `revert` slices whose changed files are all documentation, and rules the doc paths their checks name. */
-async function docsFastCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'worktrees' | 'now'>, record: CheckRecord): Promise<CheckRun | null> {
+async function docsFastCheck(deps: CheckDeps, record: CheckRecord): Promise<CheckRun | null> {
   const slug = (deps.conn.prepare(RUN_WORKFLOW).get(record.runId) as { slug: string | null } | undefined)?.slug;
   if (!slug || !DOCS_FAST_WORKFLOWS.has(slug)) return null;
   const started = deps.now();
@@ -259,8 +259,14 @@ function ruleDocsProofs({ conn, now }: Pick<LiveDeps, 'conn' | 'now'>, { sliceId
   });
 }
 
-/** Runs the project check in `cwd` (or fast-passes docs-only `docs` and `revert` slices); beats `heartbeat` at most every `HEARTBEAT_EVERY_MS`. */
-async function runCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'worktrees' | 'now' | 'leases'>, cwd: string, signal: AbortSignal, heartbeat: () => void, record?: CheckRecord): Promise<CheckRun> {
+/** What running the project check reaches: the worktree's changed files only for a docs-only fast pass. */
+type CheckDeps = Pick<LiveDeps, 'conn' | 'blobs' | 'now' | 'leases'> & { readonly worktrees: Pick<Worktrees, 'changedFiles'> };
+
+/**
+ * Runs the project check in `cwd` (or fast-passes docs-only `docs` and `revert` slices) under a `test` lease; beats `heartbeat` at most
+ * every `HEARTBEAT_EVERY_MS`. With a `record`, the run is kept as the slice's evidence and held to its step's limits.
+ */
+export async function runCheck(deps: CheckDeps, cwd: string, signal: AbortSignal, heartbeat: () => void, record?: CheckRecord): Promise<CheckRun> {
   if (record) {
     const fast = await docsFastCheck(deps, record);
     if (fast) return fast;
@@ -417,7 +423,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
 }
 
 /** Real turn telemetry and estimated cost for a dispatch, falling back to `end.usage` when no turn row was recorded. */
-function turnUsage(conn: SqlConnection, dispatchId: string, model: string, fallback: { inputTokens: number; outputTokens: number } | null): NonNullable<StepResult['usage']> {
+export function turnUsage(conn: SqlConnection, dispatchId: string, model: string, fallback: { inputTokens: number; outputTokens: number } | null): NonNullable<StepResult['usage']> {
   const t = new EfficiencyStore(conn).dispatchTelemetry(dispatchId, model);
   return {
     inputTokens: t.inputTokens || fallback?.inputTokens || 0, outputTokens: t.outputTokens || fallback?.outputTokens || 0,
@@ -426,7 +432,7 @@ function turnUsage(conn: SqlConnection, dispatchId: string, model: string, fallb
 }
 
 /** The step's prompt, made with the rules and the packs for its role and lanes when it can be; else its agent's instructions, then its task. */
-const promptOf = ({ assemble }: LiveDeps, input: AgentPrompt): Promise<string> | string =>
+export const promptOf = ({ assemble }: Pick<LiveDeps, 'assemble'>, input: AgentPrompt): Promise<string> | string =>
   (assemble ? assemble(input) : [input.instructions.trim(), input.task].filter(Boolean).join('\n\n'));
 
 /** `result` with the agent's last words, kept even when it never called the tool its step asked for: added to why it failed, else its summary when it has none. */
@@ -436,7 +442,7 @@ function withLastWords<T extends Pick<StepResult, 'outcome' | 'summary'>>(result
 }
 
 /** The host's agent the step names or whose role it plays (ignoring case), or the role itself with no instructions when the host has none. */
-function agentFor(snapshots: Snapshots, { step }: StepContext): { name: string; role: string; instructions: string } {
+export function agentFor(snapshots: Snapshots, { step }: Pick<StepContext, 'step'>): { name: string; role: string; instructions: string } {
   const role = step.role ?? step.step_name;
   const agent = step.role === null ? undefined : agentNamed(snapshots.agents, step.role) ?? agentWithRole(snapshots.agents, step.role);
   return { name: agent?.name ?? role, role, instructions: agent?.instructions ?? '' };
@@ -499,7 +505,7 @@ function reviewContext(conn: SqlConnection, sliceId: string, reviewed: ReviewSco
 const TICK_TASKS = 'Tick each of the plan\'s tasks with the relay `task_done` tool as you finish it, then end your reply';
 
 /** How a model step that leaves `output` says it is done; a review's verdict is asked for in full by the review task itself. */
-const OUTPUT_DONE: Readonly<Record<Exclude<StepOutputKind, 'verdict' | 'code'>, string>> = {
+export const OUTPUT_DONE: Readonly<Record<Exclude<StepOutputKind, 'verdict' | 'code'>, string>> = {
   none: 'End your reply when the step is done.',
   report: 'Keep what you found with the relay `artifact` tool (`write_report`), then end your reply.',
   design: 'Keep your mock-up with the relay `artifact` tool (`save_design`, one HTML page), then end your reply.',
@@ -518,7 +524,7 @@ function doneLine(output: StepOutputKind | undefined, builds: boolean): string {
 }
 
 /** A step's playbook brief, as a section of its task; '' when it has none. */
-const briefOf = (step: WorkflowStep): string => (step.brief === undefined ? '' : `\n\nThis step's brief:\n${step.brief}`);
+export const briefOf = (step: Pick<WorkflowStep, 'brief'>): string => (step.brief === undefined ? '' : `\n\nThis step's brief:\n${step.brief}`);
 
 /** What a model step is asked to do, with its playbook brief, ending with how it says it is done: a `verdict`, or what its output names. */
 export function stepTask(deps: Pick<LiveDeps, 'conn' | 'blobs'>, context: StepContext, builds: boolean, buildFiles: readonly string[] = [], reviewed?: ReviewScope): string {

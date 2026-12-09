@@ -163,7 +163,7 @@ test('a refused call names the tool, lists every issue with a "did you mean" for
 });
 
 test('exactly-one-of rules, least lengths and least values are held, and the rule is listed with the fields taken', () => {
-  expect(issues('workflow', {})).toEqual(['action: missing', 'arguments: expected exactly one of action "save" with workflow | action "reset" with slug | action "remove" with slug, got none']);
+  expect(issues('workflow', {})).toEqual(['action: missing', 'arguments: expected exactly one of action "save" with workflow | action "reset" with slug | action "remove" with slug | action "run" with slug, objective | action "stop" with runId, got none']);
   expect(validateToolArgs('workflow', {})).toContain('\nGive exactly one of: action "save" with workflow | action "reset" with slug | action "remove" with slug');
   expect(issues('ask_user', { questions: [{ question: 'Go?' }], question: 'Go?' })).toEqual(['arguments: expected exactly one of questions | question, got 2']);
   expect(issues('slice_run', { action: 'retry', sliceId: 's-1' })).toBeNull();

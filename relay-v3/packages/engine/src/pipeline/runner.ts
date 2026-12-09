@@ -107,7 +107,8 @@ const passed = (step: WorkflowStep, result: StepResult): boolean =>
   result.outcome === 'succeeded' && (step.step_type !== 'review' || result.verdict === 'approve');
 
 const NO_USAGE: NonNullable<StepResult['usage']> = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
-function toEnd(result: StepResult): DispatchEnd {
+/** How a dispatch that ended with `result` is recorded. */
+export function toEnd(result: StepResult): DispatchEnd {
   return {
     outcome: result.outcome, route: result.route ?? null, verdict: result.verdict ?? null,
     error: result.outcome === 'failed' ? result.summary ?? 'Step failed' : null, summary: result.summary ?? null,

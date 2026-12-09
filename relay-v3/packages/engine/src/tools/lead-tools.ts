@@ -5,7 +5,7 @@
 import { isId, readPlan, RPC_CATALOG, SLICE_KINDS, validatePlan, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AcpSessionOptions, RelayMcp } from '../acp/session';
 import type { RoadmapChange } from '../acp/stream';
@@ -23,6 +23,7 @@ import { approvalTools, executeApproval, type ApprovalsRun } from './approval-to
 import { coordTools } from './coord-tools';
 import { hostTools } from './host-tools';
 import { opsTools } from './ops-tools';
+import { keepRecord } from './records';
 import { limitOf, transcriptPage } from './paging';
 import { idOf, optionalId, optionalText, pipelineTools, text, workflowSlugOf, type Args, type HostCall } from './pipeline-tools';
 import type { HostBridge } from './preview';
@@ -30,7 +31,7 @@ import type { ToolCaller, ToolHandler } from './server';
 import { TestsJobs } from './tests-jobs';
 
 /** The pipeline and chat procedures Lead's tools act through, as the owner's window calls them. */
-const PROCEDURES = ['pipeline.build', 'pipeline.stop', 'pipeline.retry', 'pipeline.putBack', 'pipeline.revert', 'pipeline.resolve', 'release.decide',
+const PROCEDURES = ['pipeline.build', 'pipeline.stop', 'pipeline.retry', 'pipeline.putBack', 'pipeline.revert', 'pipeline.resolve', 'pipeline.runWorkflow', 'release.decide',
   'chat.list', 'chat.transcript', 'chat.inbox', 'chat.send', 'chat.end', 'chat.update'] as const;
 type Procedures = Pick<RpcHandlerMap, (typeof PROCEDURES)[number]>;
 /** An item for the turn in flight (`AcpSession.post`), shaped as an ACP `session/update`. */
@@ -111,10 +112,6 @@ const titleOf = (path: string): string => {
   return words.charAt(0).toUpperCase() + words.slice(1) || path; // a stem of only separators still needs a title
 };
 
-/** A file name for `title`: lowercase words joined by dashes. */
-const fileName = (title: string, extension: string): string =>
-  `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'untitled'}.${extension}`;
-
 /** One question as `ask_user` takes it: what it asks, its options (none: a written answer), and whether several may be picked. */
 function questionOf(raw: unknown, at: number): Update {
   const asked = (typeof raw === 'object' && raw !== null ? raw : {}) as Args;
@@ -161,13 +158,10 @@ function leadTools(places: LeadToolPlaces): ToolParts {
     places.post(caller.sessionId, { sessionUpdate: 'notice', noticeKind: 'turn_artifact', text: JSON.stringify(artifact), ...extra });
   /** Keeps a report (Markdown) or design (HTML) in the project's records folder, shown on the turn's card. */
   const keep = async (type: 'report' | 'design', args: Args, caller: ToolCaller): Promise<{ path: string }> => {
-    const [folder, extension, body] = type === 'report' ? ['reports', 'md', 'markdown'] : ['designs', 'html', 'html'];
     const title = text(args, 'title');
-    const name = fileName(title, extension);
-    await mkdir(join(places.recordsDir, folder), { recursive: true });
-    await writeFile(join(places.recordsDir, folder, name), text(args, body));
-    showArtifact(caller, { type, title, path: `${folder}/${name}` });
-    return { path: `${folder}/${name}` };
+    const path = await keepRecord(places.recordsDir, type, title, text(args, type === 'report' ? 'markdown' : 'html'));
+    showArtifact(caller, { type, title, path });
+    return { path };
   };
   /** A record path must be canonical (no empty, `.` or `..` segments): it stays inside the records folder and its card opens as written. */
   const recordFile = async (path: string): Promise<void> => {
@@ -414,7 +408,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
       pipelineTools({ conn, repoDir, blobs, knowledgeDir: knowledge.dir, pipeline: procedures, chats: procedures, workers: coord, host, post: places.post, jobs: testsJobs, ...(places.leases ? { leases: places.leases } : {}), now }),
       opsTools({ conn, knowledge, worktrees, host, snapshots, now }),
       coord.handlers,
-      hostTools({ conn, bridge, projectId, repoDir, snapshots, now }),
+      hostTools({ conn, bridge, projectId, repoDir, snapshots, pipeline: procedures, now }),
       approvalTools(approvals),
     ),
     drain: async () => { await Promise.all([coord.drain(), testsJobs.drain()]); },

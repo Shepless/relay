@@ -12,6 +12,7 @@ import { ChatRunner, defaultLeadRoute, EngineSession, parseEngineArgs, relayMcpC
 import { promptAssembler } from './knowledge/deliver';
 import { liveAdapters } from './pipeline/adapters';
 import { PipelineCoordinator } from './pipeline/coordinator';
+import { PlaybookRunner } from './pipeline/playbook-runner';
 import { acquireProjectLock } from './pipeline/watchdog';
 import { assembleLeadTools } from './tools/lead-tools';
 import { HostBridge } from './tools/preview';
@@ -90,11 +91,18 @@ const worktrees = new Worktrees(conn, { repoDir, mainBranch: head?.replace('refs
   lease: leasedBy(leases, 'test'),
 });
 const recipe = settings['release.recipe'];
+const recordsDir = join(projectDir, 'records');
+// Playbooks: thinking workflows run once on an objective from a chat, their steps' reports kept beside the roadmap's records.
+const playbooks = new PlaybookRunner({
+  conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, recordsDir, assemble, leases,
+  onMail: (sessionId) => scheduler.notify(sessionId),
+});
 const pipeline = new PipelineCoordinator({
   conn, blobs, worktrees, snapshots: () => session.snapshots,
   onMail: (sessionId) => scheduler.notify(sessionId),
   // The watchdog kills a coordinated worker it reaped, as it does a pipeline step (called only once sweeping starts, after `lead` is made).
   abortDispatch: (dispatchId, reason) => lead.abortDispatch(dispatchId, reason),
+  playbooks,
   ...liveAdapters({
     conn, blobs, worktrees, spawn: spawnRunner, tools: mcp, snapshots: () => session.snapshots, now: Date.now,
     recipe: async () => (await recipe({ op: 'get' })).recipe, assemble, leases, bridge,
@@ -104,7 +112,9 @@ const pipeline = new PipelineCoordinator({
 // that writes into a chat's turn reaches it through the runner; one that acts on the pipeline or chats goes through the
 // session's own procedures, as the owner's window does. The engine's data folder is named after its project (`projectDataDir`).
 const lead = assembleLeadTools({
-  conn, blobs, knowledge, recordsDir: join(projectDir, 'records'), post: (sessionId, update): boolean => runner.post(sessionId, update),
+  conn, blobs, knowledge, recordsDir,
+  // A tool posts into a chat's turn, else a playbook step's (which keeps the report or design it names as the step's output).
+  post: (sessionId, update): boolean => runner.post(sessionId, update) || playbooks.post(sessionId, update),
   snapshots: () => session.snapshots, bridge, projectId: basename(projectDir), procedures: { answer: (name, input) => session.answer(name, input) },
   worktrees, spawn: spawnRunner, tools: mcp, assemble, leases,
   // Mail is kept in project.db, read with `inbox`, and wakes its recipient.

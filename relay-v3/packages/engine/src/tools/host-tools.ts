@@ -2,7 +2,7 @@
 // recipes, its settings (the project's own in `project.db`, the host's over the bridge), the host's agents, and the
 // host's AI tools and workflows. Reads of what the host last pushed come from the snapshots at once; everything else
 // goes over `HostBridge`, so the engine never opens `global.db` or touches Docker.
-import { launchConfigProblems, type LaunchConfig } from '@relay-v3/contract';
+import { launchConfigProblems, RPC_CATALOG, type LaunchConfig, type RpcHandlerMap } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { Snapshots } from '../views/session';
@@ -30,6 +30,8 @@ interface HostToolPlaces {
   readonly repoDir?: string;
   /** The host's latest pushes (`EngineSession.snapshots`). */
   readonly snapshots: () => Readonly<Snapshots>;
+  /** The pipeline procedures a playbook run is started and stopped through, as the owner's window calls them. */
+  readonly pipeline: Pick<RpcHandlerMap, 'pipeline.runWorkflow' | 'pipeline.stop'>;
   readonly now?: () => number;
 }
 
@@ -271,6 +273,11 @@ export function hostTools(places: HostToolPlaces): ToolParts {
         if (args.projectScoped === true) throw new Error('A project override is reset by removing it: use workflow remove with projectScoped');
         return bridge.host('global.workflows.change', { op: 'reset', slug: text(args, 'slug') });
       },
+      /** Runs a playbook on the objective, its card in the caller's chat; Lead started it, so Lead is mailed how it ends. */
+      run: (args, caller) => places.pipeline['pipeline.runWorkflow'](RPC_CATALOG['pipeline.runWorkflow'].input.parse({
+        slug: text(args, 'slug'), objective: text(args, 'objective'), sessionId: caller.sessionId, initiatedBy: 'lead',
+      })),
+      stop: (args) => places.pipeline['pipeline.stop'](RPC_CATALOG['pipeline.stop'].input.parse({ target: 'run', runId: text(args, 'runId'), actor: 'lead' })),
     },
     subscription: subscriptionActions(bridge),
   };

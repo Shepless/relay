@@ -1,0 +1,484 @@
+// Playbooks: a thinking workflow run once on an objective, outside any slice (`runs.slice_id` NULL, `workflow_kind = 'thinking'`).
+// Its enabled steps (`agent`, `review`, `command`) run in order, each model step as one ACP turn handed what the steps before it
+// left (at most HANDOFF_MAX_BYTES), each attempt a `step_dispatches` row carrying its deadlines so the watchdog reaps it. Its
+// progress is one notice card (`playbook:<runId>`) in the chat it was started from, written whole in one statement on each
+// change. Everything a restart needs is in `project.db`: a restarted engine resumes each open run at its first step not yet
+// succeeded. Its copy is removed whenever it stops being driven, and only a run Lead started mails Lead its outcome.
+import { isId, type DispatchId, type RpcInput, type RunId, type StepOutputKind, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import type { BlobStore, SqlConnection } from '@relay-v3/storage';
+import { randomUUID } from 'node:crypto';
+import { AcpSession, type AcpSessionOptions, type RelayMcp } from '../acp/session';
+import { runnerLaunch, type RunnerLaunch } from '../acp/spawn';
+import { dialectFor } from '../dialects/registry';
+import type { Worktrees } from '../git/worktrees';
+import type { PromptAssembler } from '../knowledge/deliver';
+import { preflight } from '../routing/router';
+import { keepRecord } from '../tools/records';
+import { ChatReads } from '../views/chat-reads';
+import { withLease, type LeaseClient, type Snapshots } from '../views/session';
+import type { ResourceBudget } from './containment';
+import { agentFor, availabilityOf, briefOf, lastWords, OUTPUT_DONE, promptOf, routeOf, runCheck, turnUsage } from './adapters';
+import { keepMail } from './mail';
+import { toEnd, type StepResult } from './runner';
+import { RuntimeStore } from './runtime';
+
+type StopActor = 'owner' | 'lead' | 'relay';
+type Starter = RpcInput<'pipeline.runWorkflow'>['initiatedBy'];
+type RunState = 'completed' | 'failed' | 'stopped';
+
+interface PlaybookRunnerOptions {
+  readonly conn: SqlConnection;
+  readonly blobs: BlobStore;
+  /** A workflow that `usesWorktree` works in one copy per run, removed when the run stops being driven. */
+  readonly worktrees: Pick<Worktrees, 'project' | 'createBuild' | 'buildFor' | 'removeForRun' | 'changedFiles'>;
+  readonly spawn: AcpSessionOptions['spawn'];
+  readonly tools: RelayMcp;
+  /** The host's latest pushes: the project's workflows, the subscriptions and the agents. */
+  readonly snapshots: () => Snapshots;
+  /** Where a step's reports are kept, as `artifact` keeps them. */
+  readonly recordsDir: string;
+  /** Told once mail for Lead's session is kept, so its wake is queued. */
+  readonly onMail: (sessionId: string) => void;
+  readonly assemble?: PromptAssembler;
+  readonly leases?: LeaseClient;
+  readonly now?: () => number;
+}
+
+/** The workflow snapshot a run works from (`runs.pipeline_json`), with who started it. */
+type Playbook = Workflow & { readonly initiatedBy: Starter };
+
+interface Run {
+  readonly runId: string;
+  /** The chat its card is in, and Lead's when Lead started it; null once that chat is gone. */
+  readonly sessionId: string | null;
+  readonly objective: string;
+  readonly playbook: Playbook;
+  readonly endedAt: number | null;
+}
+
+/** A record a step kept, as its `turn_artifact` notice names it. */
+interface Artifact { readonly type: 'report' | 'design'; readonly title: string; readonly path: string }
+
+type StepStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'stopped';
+
+/** The `playbook_run` notice's text (JSON): the run as the chat draws its card. */
+interface PlaybookCard {
+  readonly runId: string;
+  readonly workflowSlug: string;
+  readonly title: string;
+  readonly objective: string;
+  readonly initiatedBy: Starter;
+  readonly state: 'running' | RunState;
+  readonly steps: readonly { readonly name: string; readonly type: string; readonly output: StepOutputKind; readonly status: StepStatus; readonly artifacts: readonly Artifact[] }[];
+  readonly error: string | null;
+}
+
+/** One run driven now: aborted (with why) to stop or drain it, and its dispatch in flight with that step's own abort, for the watchdog. */
+interface Driven {
+  readonly abort: AbortController;
+  step: { readonly dispatchId: string; readonly abort: AbortController } | null;
+  done: Promise<void>;
+}
+
+/** How one dispatch ended, the records it kept, and whether another attempt could do better (`final`: no model can run it now). */
+interface Ran { readonly result: StepResult; readonly artifacts: readonly Artifact[]; readonly final?: true }
+
+/** What one succeeded step left (its dispatch's summary), as the steps after it are handed it. */
+interface Handed { readonly step: string; readonly summary: string | null }
+
+/** At most this much of what the steps before left is handed to a step (and mailed to Lead at the end). */
+const HANDOFF_MAX_BYTES = 12 * 1024;
+/** At most this much of one step's output is kept on its dispatch. */
+const OUTPUT_MAX_BYTES = 4000;
+const OBJECTIVE_MAX_CHARS = 8000;
+/** The card shows at most this much of the objective and of why the run failed. */
+const CARD_TEXT_BYTES = 400;
+const RUNNABLE = new Set<WorkflowStep['step_type']>(['agent', 'review', 'command']);
+const STOP_REASON: Record<StopActor, string> = { owner: 'Stopped by the owner', lead: 'Stopped by Lead', relay: 'Stopped by Relay' };
+const DRAINED = 'The engine stopped while this step ran';
+const CODE_DONE = 'Leave your work in this folder, then end your reply saying what you did.';
+
+const OPEN_CHAT = 'SELECT 1 AS yes FROM sessions WHERE id = ? AND ended_at IS NULL';
+const ADD_RUN = `INSERT INTO runs (id, lead_session_id, objective, pipeline_json, state, workflow_id, workflow_slug, workflow_kind, created_at, updated_at)
+  VALUES (?, ?, ?, ?, 'active', ?, ?, 'thinking', ?, ?)`;
+const RUN = `SELECT id AS runId, lead_session_id AS sessionId, objective, pipeline_json AS playbook, ended_at AS endedAt FROM runs
+  WHERE id = ? AND slice_id IS NULL AND workflow_kind = 'thinking'`;
+/** Open playbook runs, oldest first, through `runs_open`. */
+const OPEN_RUNS = "SELECT id FROM runs WHERE ended_at IS NULL AND slice_id IS NULL AND workflow_kind = 'thinking' ORDER BY created_at";
+const END_RUN = 'UPDATE runs SET state = ?1, updated_at = ?2, ended_at = ?2 WHERE id = ?3 AND ended_at IS NULL';
+/** What each succeeded step of the run left, in the order it ran. */
+const DONE_STEPS = "SELECT step_name AS step, summary FROM step_dispatches WHERE run_id = ? AND outcome = 'succeeded' ORDER BY rowid";
+const VERDICT = 'SELECT verdict, summary, findings_json AS findings FROM step_dispatches WHERE id = ?';
+const CARD = 'SELECT payload_json AS payload FROM items WHERE session_id = ? AND item_key = ?';
+/** The run's card, added after the chat's last item, or rewritten whole where it stands. */
+const SAVE_CARD = `INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+  VALUES (?1, ?2, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1), 'notice', ?3, ?4, ?4)
+  ON CONFLICT (session_id, item_key) DO UPDATE SET payload_json = excluded.payload_json, revision = revision + 1, updated_at = excluded.updated_at
+  RETURNING id`;
+
+const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+const fail = (what: string) => (error: unknown): void => console.error(`relay-engine: ${what}:`, error);
+const bytes = (text: string): number => Buffer.byteLength(text);
+/** `text` cut to at most `max` bytes (UTF-8), marked with an ellipsis where it was cut. */
+function clip(text: string, max: number): string {
+  if (bytes(text) <= max) return text;
+  return `${Buffer.from(text).subarray(0, Math.max(0, max - 3)).toString('utf8').replace(/�$/, '')}…`;
+}
+const cardKey = (runId: string): string => `playbook:${runId}`;
+const enabledSteps = (workflow: Workflow): WorkflowStep[] => workflow.steps.filter((step) => step.enabled);
+/** What a step leaves behind: what it names, else a review's verdict or a report. */
+const outputOf = (step: WorkflowStep): StepOutputKind => step.output ?? (step.step_type === 'review' ? 'verdict' : 'report');
+const failed = (summary: string, route?: StepSlotConfig): Ran => ({ result: { outcome: 'failed', summary, ...(route ? { route } : {}) }, artifacts: [] });
+
+/** Why `workflow` cannot run as a playbook now; null when it can. */
+function playbookProblem(workflow: Workflow, snapshots: Snapshots, now: number): string | null {
+  const { slug } = workflow;
+  if (workflow.kind !== 'thinking') return `Workflow "${slug}" is a ${workflow.kind} workflow: only a thinking workflow runs as a playbook`;
+  const steps = enabledSteps(workflow);
+  if (steps.length === 0) return `Workflow "${slug}" has no enabled step to run`;
+  const other = steps.find((step) => !RUNNABLE.has(step.step_type));
+  if (other) return `Workflow "${slug}" has a ${other.step_type} step (${other.step_name}): a playbook runs only agent, review and command steps`;
+  const availability = availabilityOf(snapshots, now);
+  if (!availability) return 'The host has not said yet which models it can run';
+  const hold = preflight(workflow, availability);
+  return hold === null ? null : `No model can run workflow "${slug}" now (${hold.code}: ${hold.reason})`;
+}
+
+/** The artifact a `turn_artifact` notice names, when it is a kept report or design. */
+function artifactOf(update: Readonly<Record<string, unknown>>): Artifact | null {
+  if (update.sessionUpdate !== 'notice' || update.noticeKind !== 'turn_artifact' || typeof update.text !== 'string') return null;
+  const { type, title, path } = JSON.parse(update.text) as Record<string, unknown>;
+  return (type === 'report' || type === 'design') && typeof title === 'string' && typeof path === 'string' ? { type, title, path } : null;
+}
+
+/**
+ * What the steps before handed on, as one section each in step order: the newest kept whole first, older ones cut or left
+ * out, so the whole is at most HANDOFF_MAX_BYTES. Empty before the first step.
+ */
+function handoffOf(prior: readonly Handed[], recordsDir: string): string {
+  if (prior.length === 0) return '';
+  const header = `Records named below are kept under ${recordsDir}.`;
+  let room = HANDOFF_MAX_BYTES - bytes(header);
+  const kept: string[] = [];
+  for (const { step, summary } of [...prior].reverse()) {
+    if (room <= 2) break;
+    const section = clip(`### ${step}\n${summary?.trim() || '(it said nothing)'}`, room - 2);
+    kept.unshift(section);
+    room -= bytes(section) + 2;
+  }
+  return [header, ...kept].join('\n\n');
+}
+
+export class PlaybookRunner {
+  private readonly conn: SqlConnection;
+  private readonly store: RuntimeStore;
+  private readonly now: () => number;
+  private readonly driving = new Map<string, Driven>();
+  /** Each step session running now, by its id: its runner once up, and the records it kept. */
+  private readonly sessions = new Map<string, { acp: AcpSession | null; readonly artifacts: Artifact[] }>();
+  private closed = false;
+
+  constructor(private readonly options: PlaybookRunnerOptions) {
+    this.conn = options.conn;
+    this.store = new RuntimeStore(options.conn);
+    this.now = options.now ?? Date.now;
+  }
+
+  /** Starts a playbook run of workflow `slug` on `objective`, its card in chat `sessionId`; answers its id at once and runs it in the background. */
+  run({ slug, objective, sessionId, initiatedBy }: RpcInput<'pipeline.runWorkflow'>): { runId: RunId } {
+    if (this.closed) throw new Error('The engine is draining: nothing new is started');
+    if (objective.length > OBJECTIVE_MAX_CHARS) throw new Error(`objective must be at most ${OBJECTIVE_MAX_CHARS} characters`);
+    const snapshots = this.options.snapshots();
+    const workflow = snapshots.workflows?.workflows.find((each) => each.slug === slug);
+    if (!workflow) throw new Error(`This project has no workflow "${slug}"`);
+    const problem = playbookProblem(workflow, snapshots, this.now());
+    if (problem) throw new Error(problem);
+    const runId = randomUUID();
+    if (!isId('run', runId)) throw new Error(`randomUUID gave a non-canonical id ${runId}`);
+    const playbook: Playbook = { ...workflow, initiatedBy };
+    const at = this.now();
+    this.conn.transaction(() => {
+      if (!this.conn.prepare(OPEN_CHAT).get(sessionId)) throw new Error(`No open chat ${sessionId}`);
+      this.conn.prepare(ADD_RUN).run(runId, sessionId, objective, JSON.stringify(playbook), workflow.id, workflow.slug, at, at);
+      this.conn.changed('runs', runId);
+      this.saveCard(sessionId, this.freshCard({ runId, sessionId, objective, playbook, endedAt: null }), at);
+    });
+    this.drive(runId);
+    return { runId };
+  }
+
+  /** Whether `runId` is a playbook run. */
+  owns(runId: string): boolean {
+    return this.load(runId) !== undefined;
+  }
+
+  /** Stops an open playbook run: its step in flight ends interrupted, its copy is removed, and Lead hears of it when Lead started it and someone else stopped it. */
+  async stop(runId: string, actor: StopActor): Promise<void> {
+    if (this.load(runId)?.endedAt !== null) throw new Error(`Run ${runId} is no open playbook run`);
+    const driven = this.driving.get(runId);
+    if (driven) {
+      driven.abort.abort(new Error(STOP_REASON[actor]));
+      await driven.done;
+    }
+    const run = this.load(runId);
+    if (run) this.finish(run, this.cardOf(run), 'stopped', STOP_REASON[actor], actor !== 'lead');
+  }
+
+  /** Drives every open playbook run not driven now: after a restart, each resumes at its first step not yet succeeded. Called once the host's snapshots are in. */
+  resume(): void {
+    for (const { id } of this.conn.prepare(OPEN_RUNS).all() as { id: string }[]) this.drive(id);
+  }
+
+  /** The watchdog reaped dispatch `dispatchId`: its step's runner is ended, and the step fails (or runs again while it has retries). */
+  abort(dispatchId: string, reason: string): void {
+    for (const driven of this.driving.values()) if (driven.step?.dispatchId === dispatchId) driven.step.abort.abort(new Error(reason));
+  }
+
+  /**
+   * Writes `update` into playbook step session `sessionId`'s turn, keeping any report or design it names as that step's
+   * output; false for any other session.
+   */
+  post(sessionId: string, update: Readonly<Record<string, unknown>>): boolean {
+    const live = this.sessions.get(sessionId);
+    if (!live) return false;
+    const artifact = artifactOf(update);
+    if (artifact) live.artifacts.push(artifact);
+    live.acp?.post(update);
+    return true;
+  }
+
+  /** Stops driving: each step in flight ends interrupted and its run stays open, to resume once the engine starts again. */
+  async close(): Promise<void> {
+    this.closed = true;
+    const driven = [...this.driving.values()];
+    for (const each of driven) each.abort.abort(new Error(DRAINED));
+    await Promise.all(driven.map((each) => each.done));
+  }
+
+  private drive(runId: string): void {
+    if (this.closed || this.driving.has(runId)) return;
+    const driven: Driven = { abort: new AbortController(), step: null, done: Promise.resolve() };
+    this.driving.set(runId, driven);
+    driven.done = this.advance(runId, driven).catch(fail(`driving playbook ${runId}`)).finally(() => this.driving.delete(runId));
+  }
+
+  /** Runs the run's steps not yet succeeded, in order, until it completes, a step fails for good, or it is stopped or drained; its copy goes after. */
+  private async advance(runId: string, driven: Driven): Promise<void> {
+    const run = this.load(runId);
+    if (!run || run.endedAt !== null) return;
+    let card = this.cardOf(run);
+    const mark = (name: string, status: StepStatus, artifacts?: readonly Artifact[]): void => {
+      card = { ...card, steps: card.steps.map((each) => (each.name === name ? { ...each, status, ...(artifacts ? { artifacts } : {}) } : each)) };
+      this.conn.transaction(() => this.saveCard(run.sessionId, card, this.now()));
+    };
+    try {
+      const done = this.conn.prepare(DONE_STEPS).all(runId) as unknown as Handed[];
+      for (const step of enabledSteps(run.playbook)) {
+        if (done.some((each) => each.step === step.step_name)) continue;
+        if (driven.abort.signal.aborted) return;
+        mark(step.step_name, 'running');
+        const outcome = await this.runStep(run, step, done, driven);
+        if (outcome === 'interrupted') return;
+        if (outcome.kind === 'failed') return this.finish(run, card, 'failed', `Step ${step.step_name} failed: ${outcome.reason}`);
+        done.push({ step: step.step_name, summary: outcome.summary });
+        mark(step.step_name, 'succeeded', outcome.artifacts);
+      }
+      this.finish(run, card, 'completed', null);
+    } finally {
+      await this.options.worktrees.removeForRun(runId).catch(fail(`removing playbook ${runId}'s copy`));
+    }
+  }
+
+  /** Runs `step` once, and again on its next route while it has retries; interrupted when the run is stopped or drained. */
+  private async runStep(
+    run: Run, step: WorkflowStep, prior: readonly Handed[], driven: Driven,
+  ): Promise<'interrupted' | { kind: 'failed'; reason: string } | { kind: 'succeeded'; summary: string; artifacts: readonly Artifact[] }> {
+    const tried: StepSlotConfig[] = [];
+    let reason = 'Step failed';
+    for (let attempt = 0; attempt <= step.max_retries; attempt += 1) {
+      const { id: dispatchId } = this.conn.transaction(() => this.store.openDispatch(run.runId, step, this.now()));
+      const own = new AbortController();
+      driven.step = { dispatchId, abort: own };
+      const signal = AbortSignal.any([driven.abort.signal, own.signal]);
+      let ran: Ran;
+      try {
+        ran = step.step_type === 'command' ? await this.check(run, dispatchId, signal) : await this.model(run, step, dispatchId, prior, tried, signal);
+      } catch (error) {
+        ran = failed(reasonOf(error));
+      } finally {
+        driven.step = null;
+      }
+      if (driven.abort.signal.aborted) {
+        this.store.endDispatches([dispatchId], 'interrupted', reasonOf(driven.abort.signal.reason), this.now());
+        return 'interrupted';
+      }
+      // A dispatch the watchdog already ended keeps how it recorded it.
+      this.conn.transaction(() => this.store.finishDispatch(dispatchId, toEnd(ran.result), this.now()));
+      if (ran.result.outcome === 'succeeded') return { kind: 'succeeded', summary: ran.result.summary ?? '', artifacts: ran.artifacts };
+      reason = ran.result.summary ?? reason;
+      if (ran.final) break;
+      if (ran.result.route) tried.push(ran.result.route);
+    }
+    return { kind: 'failed', reason };
+  }
+
+  /** A `command` step: the project check, in the run's copy or the repository, under a `test` lease. */
+  private async check(run: Run, dispatchId: DispatchId, signal: AbortSignal): Promise<Ran> {
+    const deps = { conn: this.conn, blobs: this.options.blobs, worktrees: this.options.worktrees, now: this.now, ...(this.options.leases ? { leases: this.options.leases } : {}) };
+    const ran = await runCheck(deps, await this.cwdOf(run), signal, () => this.store.heartbeat(dispatchId, this.now()));
+    return { result: { outcome: ran.passed ? 'succeeded' : 'failed', summary: ran.summary, ...(ran.failureKind ? { failureKind: ran.failureKind } : {}) }, artifacts: [] };
+  }
+
+  /** A model step routed over its own slots (a review away from the family of the run's latest agent step), run under an `agent` lease. */
+  private async model(
+    run: Run, step: WorkflowStep, dispatchId: DispatchId, prior: readonly Handed[], tried: readonly StepSlotConfig[], signal: AbortSignal,
+  ): Promise<Ran> {
+    const availability = availabilityOf(this.options.snapshots(), this.now());
+    if (!availability) return { ...failed('The host has not said yet which models it can run'), final: true };
+    const routed = routeOf(this.conn, run.runId, run.playbook.slug, step, tried, availability);
+    if (routed.kind === 'hold') return { ...failed(`No model can run ${step.step_name} now (${routed.hold.code}: ${routed.hold.reason})`), final: true };
+    const { route } = routed;
+    const launch = runnerLaunch(route.runner, availability.subscriptions);
+    if (typeof launch === 'string') return failed(launch, route);
+    this.store.stampRoute(dispatchId, route);
+    try {
+      return await withLease(this.options.leases, 'agent', run.runId, ({ budget }) => this.turn(run, step, dispatchId, route, launch, prior, signal, budget), signal);
+    } catch (error) {
+      return failed(reasonOf(error), route);
+    }
+  }
+
+  /** One turn of a fresh ACP session, ended (and its runner gone) before this settles; a step working in the run's copy is contained by `budget`. */
+  private async turn(
+    run: Run, step: WorkflowStep, dispatchId: DispatchId, route: StepSlotConfig, launch: RunnerLaunch,
+    prior: readonly Handed[], signal: AbortSignal, budget: ResourceBudget | undefined,
+  ): Promise<Ran> {
+    const { conn, blobs } = this.options;
+    const cwd = await this.cwdOf(run);
+    const agent = agentFor(this.options.snapshots(), { step });
+    const sessionId = randomUUID();
+    const live: { acp: AcpSession | null; artifacts: Artifact[] } = { acp: null, artifacts: [] };
+    this.sessions.set(sessionId, live);
+    try {
+      const acp = await AcpSession.start({
+        conn, blobs, spawn: this.options.spawn, tools: this.options.tools, route, now: this.now, cwd, env: launch.launch.env,
+        dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
+        caller: { role: 'worker', sessionId, dispatchId }, ...(run.playbook.usesWorktree && budget ? { budget } : {}),
+      }, signal);
+      live.acp = acp;
+      const kill = (): void => acp.kill();
+      signal.addEventListener('abort', kill, { once: true });
+      try {
+        const task = this.task(run, step, prior);
+        const end = await acp.prompt(await promptOf(this.options, { sessionId, role: agent.role, instructions: agent.instructions, lanes: [], task }), 'step');
+        const usage = turnUsage(conn, dispatchId, route.model, end.usage);
+        if (end.state === 'failed') return { result: { outcome: 'failed', route, usage, summary: end.stopReason ?? 'The runner failed' }, artifacts: [] };
+        const said = lastWords(new ChatReads(conn, (hash) => blobs.read(hash)), sessionId);
+        const output = await this.output(run, step, dispatchId, said, live.artifacts);
+        return { ...output, result: { ...output.result, route, usage } };
+      } finally {
+        signal.removeEventListener('abort', kill);
+        acp.kill();
+        await acp.exited;
+      }
+    } finally {
+      this.sessions.delete(sessionId);
+    }
+  }
+
+  /**
+   * What a finished turn leaves, as its `output` asks: a verdict it gave, a design it saved, a report it kept (else its last
+   * words kept as one), or its last words. Each step's output is kept on its dispatch, the records it kept named first.
+   */
+  private async output(run: Run, step: WorkflowStep, dispatchId: string, said: string, kept: readonly Artifact[]): Promise<Ran> {
+    const kind = outputOf(step);
+    if (kind === 'verdict') {
+      const row = this.conn.prepare(VERDICT).get(dispatchId) as { verdict: StepResult['verdict'] | null; summary: string | null; findings: string | null };
+      if (!row.verdict) return failed(`The reviewer gave no verdict${said ? `. Its last words: ${said}` : ''}`);
+      const findings = row.findings === null ? [] : JSON.parse(row.findings) as string[];
+      const text = [`Verdict: ${row.verdict}`, row.summary ?? '', ...findings.map((finding) => `- ${finding}`)].filter(Boolean).join('\n');
+      return { result: { outcome: 'succeeded', verdict: row.verdict, summary: clip(text, OUTPUT_MAX_BYTES), findings }, artifacts: [] };
+    }
+    let artifacts = kept;
+    if (kind === 'design' && !kept.some((each) => each.type === 'design')) return failed('The step saved no design (artifact save_design)');
+    if ((kind === 'report' || kind === 'slices') && !kept.some((each) => each.type === 'report')) {
+      if (!said) return failed('The step kept no report and said nothing to keep as one');
+      const title = `${run.playbook.title} ${step.step_name} ${run.runId.slice(0, 8)}`;
+      artifacts = [...kept, { type: 'report', title, path: await keepRecord(this.options.recordsDir, 'report', title, `# ${title}\n\n${said}\n`) }];
+    }
+    const named = artifacts.map(({ type, title, path }) => `Kept ${type} "${title}": ${path}`);
+    return { result: { outcome: 'succeeded', summary: clip([...named, said].filter(Boolean).join('\n'), OUTPUT_MAX_BYTES) }, artifacts };
+  }
+
+  /** What a model step is asked: the playbook's objective, what the steps before handed on, and its own step with how it says it is done. */
+  private task(run: Run, step: WorkflowStep, prior: readonly Handed[]): string {
+    const kind = outputOf(step);
+    const ask = kind === 'verdict'
+      ? `Review what the steps before handed on against the objective.${briefOf(step)}\n\nThen give exactly one verdict with the relay \`verdict\` tool: `
+        + 'approve, approve_with_fixes, changes_needed or needs_decision, with your `summary` and each of your `findings` (text, file, line, severity).'
+      : `Do step "${step.step_name}" of this playbook.${briefOf(step)}\n\n${kind === 'code' ? CODE_DONE : OUTPUT_DONE[kind]}`;
+    const handoff = handoffOf(prior, this.options.recordsDir);
+    return [
+      `# Playbook: ${run.playbook.title}`, `## Objective\n\n${run.objective}`, ...(handoff ? [`## Handed on by the steps before\n\n${handoff}`] : []), `# Step\n\n${ask}`,
+    ].join('\n\n');
+  }
+
+  /** Where the run's steps work: its own copy when its workflow uses one (made the first time a step needs it), else the repository. */
+  private async cwdOf(run: Run): Promise<string> {
+    const { worktrees } = this.options;
+    if (!run.playbook.usesWorktree) return worktrees.project.repoDir;
+    return (worktrees.buildFor(run.runId) ?? await worktrees.createBuild(run.runId, `relay/playbook-${run.runId.slice(0, 8)}`)).path;
+  }
+
+  /** Ends the run as `state` with its card, and mails Lead how it ended (what its steps left, on completion) when Lead started it and `notify`. */
+  private finish(run: Run, card: PlaybookCard, state: RunState, error: string | null, notify = true): void {
+    const at = this.now();
+    const to = notify && run.playbook.initiatedBy === 'lead' ? run.sessionId : null;
+    const settled: PlaybookCard = {
+      ...card, state, error: error === null ? null : clip(error, CARD_TEXT_BYTES),
+      steps: card.steps.map((each) => (each.status === 'running' ? { ...each, status: state === 'stopped' ? 'stopped' : 'failed' } : each)),
+    };
+    const ended = this.conn.transaction(() => {
+      if (Number(this.conn.prepare(END_RUN).run(state, at, run.runId).changes) === 0) return false;
+      this.conn.changed('runs', run.runId);
+      this.saveCard(run.sessionId, settled, at);
+      if (to !== null) keepMail(this.conn, { runId: run.runId, from: null, to, kind: 'report', body: this.outcomeNote(run, state, error), at }, this.options.blobs);
+      return true;
+    });
+    if (ended && to !== null) this.options.onMail(to);
+  }
+
+  private outcomeNote(run: Run, state: RunState, error: string | null): string {
+    const head = `Playbook "${run.playbook.title}" (run ${run.runId}) ${state}${error === null ? '.' : `: ${error}`}`;
+    if (state !== 'completed') return head;
+    const left = handoffOf(this.conn.prepare(DONE_STEPS).all(run.runId) as unknown as Handed[], this.options.recordsDir);
+    return left ? `${head}\n\n${left}` : head;
+  }
+
+  private load(runId: string): Run | undefined {
+    const row = this.conn.prepare(RUN).get(runId) as (Omit<Run, 'playbook'> & { playbook: string }) | undefined;
+    return row && { ...row, playbook: JSON.parse(row.playbook) as Playbook };
+  }
+
+  private freshCard({ runId, objective, playbook }: Run): PlaybookCard {
+    return {
+      runId, workflowSlug: playbook.slug, title: playbook.title, objective: clip(objective, CARD_TEXT_BYTES), initiatedBy: playbook.initiatedBy, state: 'running',
+      steps: enabledSteps(playbook).map((step) => ({ name: step.step_name, type: step.step_type, output: outputOf(step), status: 'pending', artifacts: [] })),
+      error: null,
+    };
+  }
+
+  /** The run's card as last written (what its finished steps kept included), or a fresh one when its chat has none. */
+  private cardOf(run: Run): PlaybookCard {
+    const row = run.sessionId === null ? undefined : this.conn.prepare(CARD).get(run.sessionId, cardKey(run.runId)) as { payload: string | null } | undefined;
+    return row?.payload ? JSON.parse((JSON.parse(row.payload) as { text: string }).text) as PlaybookCard : this.freshCard(run);
+  }
+
+  /** Writes the run's card whole into chat `sessionId`, inside the caller's transaction; nowhere once that chat is gone. */
+  private saveCard(sessionId: string | null, card: PlaybookCard, at: number): void {
+    if (sessionId === null) return;
+    const payload = JSON.stringify({ noticeKind: 'playbook_run', state: card.state, text: JSON.stringify(card) });
+    const { id } = this.conn.prepare(SAVE_CARD).get(sessionId, cardKey(card.runId), payload, at) as { id: number };
+    this.conn.changed('items', id);
+  }
+}

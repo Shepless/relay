@@ -196,10 +196,11 @@ const DECISIONS = 'SELECT n, sentence, reason FROM decisions WHERE milestone_id 
 
 const ACTIVE_SLICES = "SELECT id FROM slices WHERE state = 'active' AND hold_code IS NULL ORDER BY updated_at";
 
+/** Lead's coordinated workers' dispatches still running: a playbook run (a workflow's, `workflow_kind` set) resumes itself instead. */
 const ORPHAN_WORKER_DISPATCHES = `SELECT d.id AS dispatchId, d.run_id AS runId, d.step_name AS taskId,
     r.lead_session_id AS leadSessionId, r.pipeline_json AS plan, s.id AS sessionId
   FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id LEFT JOIN sessions AS s ON s.dispatch_id = d.id
-  WHERE d.ended_at IS NULL AND r.slice_id IS NULL AND r.release_id IS NULL`;
+  WHERE d.ended_at IS NULL AND r.slice_id IS NULL AND r.release_id IS NULL AND r.workflow_kind IS NULL`;
 const SAVE_RUN_PLAN = 'UPDATE runs SET pipeline_json = ?, updated_at = ? WHERE id = ?';
 const CLOSE_NON_CHAT_TURNS = `UPDATE turns SET state = 'stopped', stop_reason = coalesce(stop_reason, 'The engine restarted while this turn ran'),
     ended_at = coalesce(ended_at, ?1)

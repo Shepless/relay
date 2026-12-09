@@ -116,9 +116,6 @@ const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
 const FIELD_GAPS: Readonly<Record<string, string>> = {
   'pipeline.retry#target=land': 'Retrying a run\'s landing on main.',
   'pipeline.retry#target=land.runId': 'Retrying a run\'s landing on main.',
-  'pipeline.stop#target=run': 'Stopping a whole run by its id (slice_run stop stops a slice, workers stop one worker).',
-  'pipeline.stop#target=run.runId': 'Stopping a whole run by its id.',
-  'pipeline.stop#target=run.actor': 'Stopping a whole run by its id.',
   'preview.control#action=start.adapter': 'preview start uses the adapter last used; the window can pick another.',
   'preview.control#action=restart.adapter': 'preview restart uses the adapter last used; the window can pick another.',
   'release.decide#note': 'milestone release\'s go card carries no note for the release.',
@@ -143,6 +140,7 @@ const LEAD = '00000000-0000-4000-8000-00000000000f';
 const WORKER = '00000000-0000-4000-8000-00000000000e';
 const CHAT = '00000000-0000-4000-8000-00000000000c';
 const DISPATCH = '00000000-0000-4000-8000-0000000000d1';
+const PLAYBOOK_RUN = '00000000-0000-4000-8000-0000000000e1';
 const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], custom: false };
 const HELPER = { ...CODER, name: 'Helper', role: 'helper', custom: true };
 const SLOT = { runner: 'claude', model: 'opus' } as const;
@@ -172,7 +170,7 @@ const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
 };
 /** What the pipeline and chat procedures answer, as the engine session would. */
 const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
-  'pipeline.build': { queued: [] }, 'pipeline.revert': { sliceId: S1 }, 'chat.list': { chats: [] }, 'chat.inbox': { needs: [{ id: `chat:${LEAD}`, sessionId: LEAD, sliceId: null, title: 'Lead', at: 1 }] },
+  'pipeline.build': { queued: [] }, 'pipeline.revert': { sliceId: S1 }, 'pipeline.runWorkflow': { runId: PLAYBOOK_RUN }, 'chat.list': { chats: [] }, 'chat.inbox': { needs: [{ id: `chat:${LEAD}`, sessionId: LEAD, sliceId: null, title: 'Lead', at: 1 }] },
 };
 /** A read of an RPC that also writes: it never counts as parity for a tool that changes something. */
 const READS = new Set(['get', 'list']);
@@ -352,6 +350,7 @@ const PLAN: readonly Plan[] = [
     calls: () => [
       ...acts('save', { workflow: CUSTOM }, { workflow: CUSTOM, projectScoped: true }), { action: 'reset', slug: 'feature' },
       ...acts('remove', { slug: 'custom' }, { slug: 'custom', projectScoped: true }),
+      { action: 'run', slug: 'research', objective: 'Why is the build slow?' }, { action: 'stop', runId: PLAYBOOK_RUN },
     ],
   },
   {

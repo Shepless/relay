@@ -1,0 +1,245 @@
+import type { Workflow, WorkflowStep } from '@relay-v3/contract';
+import { BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, test } from 'vitest';
+import { mockRunner, toolTokenOf } from '../acp/fixture';
+import { subscription } from '../routing/fixture';
+import { composeTools } from '../tools/actions';
+import { keepRecord } from '../tools/records';
+import { ToolServer } from '../tools/server';
+import { verdictTool } from '../tools/verdict';
+import { waitUntil } from './assembled.fixture';
+import { PipelineCoordinator } from './coordinator';
+import { scriptedAdapters, testProject, workflow } from './fixture';
+import { PlaybookRunner } from './playbook-runner';
+import { reconcileAfterRestart } from './runtime';
+
+const cleanups: (() => void | Promise<void>)[] = [];
+afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+const LEAD = '00000000-0000-4000-8000-00000000000f';
+const [OPUS, GPT] = [{ runner: 'claude', model: 'opus' }, { runner: 'codex', model: 'gpt-5' }] as const;
+const catalog = [OPUS, GPT].map((slot) => ({ ...slot, available: true }));
+
+/** A model step of a playbook, on Opus unless it is a review (which runs on another family than the steps before it). */
+const step = (step_name: string, step_type: 'agent' | 'review', extra: Partial<WorkflowStep> = {}): WorkflowStep => ({
+  step_name, step_type, role: step_type === 'review' ? 'reviewer' : 'researcher', adapter: null, enabled: true, models: [step_type === 'review' ? GPT : OPUS],
+  max_retries: 0, timeout_ms: 60_000, idle_timeout_ms: null, ...extra,
+});
+const playbook = (steps: WorkflowStep[], patch: Partial<Workflow> = {}): Workflow => ({ ...workflow('research'), id: 'wf-pb', slug: 'pb', title: 'Probe', steps, ...patch });
+
+/** What a step's agent does in its turn: says `say`, keeps a report or design, gives a verdict, or never answers (`hang`). */
+interface Turn { readonly say?: string; readonly report?: string; readonly design?: true; readonly verdict?: string; readonly hang?: true }
+
+/**
+ * A playbook runner on a fresh project with Lead's chat, whose runners answer each step's prompt as `turns` says by step
+ * (in order, one per dispatch). Its `artifact` posts the record it keeps into the step's turn as Lead's tools do.
+ */
+function harness(workflows: Workflow[], turns: Record<string, Turn[]>) {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-playbook-'));
+  const conn = testProject();
+  conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 1, 'open', 1, 1)").run(LEAD);
+  const prompts: { step: string; text: string }[] = [];
+  const [mailed, created, removed] = [[] as string[], [] as string[], [] as string[]];
+  const queues = new Map(Object.entries(turns).map(([name, each]) => [name, [...each]]));
+  const keep = (type: 'report' | 'design') => async (args: Readonly<Record<string, unknown>>, caller: { sessionId: string }) => {
+    const title = String(args.title);
+    const path = await keepRecord(join(dir, 'records'), type, title, String(args.markdown ?? args.html));
+    runners.forEach((each) => each.post(caller.sessionId, { sessionUpdate: 'notice', noticeKind: 'turn_artifact', text: JSON.stringify({ type, title, path }) }));
+    return { path };
+  };
+  const server = new ToolServer(composeTools({ verdict: verdictTool(conn, () => 5) }, { artifact: { write_report: keep('report'), save_design: keep('design') } }));
+  const snapshots = () => ({
+    workflows: { workflows, catalog }, quota: { subscriptions: [subscription('claude', 0), subscription('codex', 0)] }, agents: null, config: null,
+  });
+  const spawn = () => {
+    let token = '';
+    const runner = mockRunner(7, {
+      notification: () => undefined,
+      request: async (method, params) => {
+        if (method === 'session/new') {
+          token = toolTokenOf((params as { mcpServers: { env: { name: string; value: string }[] }[] }).mcpServers[0]?.env);
+          return { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] };
+        }
+        if (method !== 'session/prompt') return {};
+        const text = (params as { prompt: { text: string }[] }).prompt[0]?.text ?? '';
+        const name = /# Step\n\nDo step "([^"]+)"/.exec(text)?.[1] ?? 'review';
+        prompts.push({ step: name, text });
+        const turn = queues.get(name)?.shift() ?? {};
+        if (turn.hang) return new Promise(() => {});
+        if (turn.report) await server.call(token, 'artifact', { action: 'write_report', title: turn.report, markdown: `# ${turn.report}` });
+        if (turn.design) await server.call(token, 'artifact', { action: 'save_design', title: 'Mock', html: '<p>Mock</p>' });
+        if (turn.verdict) await server.call(token, 'verdict', { verdict: turn.verdict, summary: 'Holds up.', findings: [{ text: 'Cite the profile', severity: 'small' }] });
+        if (turn.say) runner.peer.notify('session/update', { sessionId: 't1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: turn.say } } });
+        return { stopReason: 'end_turn' };
+      },
+    });
+    return runner.child;
+  };
+  const worktrees = {
+    project: { repoDir: dir }, buildFor: (runId: string) => (created.includes(runId) ? { id: 'w1', path: dir } : undefined), changedFiles: () => Promise.resolve([]),
+    createBuild: (runId: string) => (created.push(runId), Promise.resolve({ id: 'w1', path: dir })),
+    removeForRun: (runId: string) => (removed.push(runId), Promise.resolve()),
+  } as never;
+  const runners: PlaybookRunner[] = [];
+  /** A runner over the project, as an engine (re)started on it makes one. */
+  const start = (): PlaybookRunner => {
+    const runner = new PlaybookRunner({
+      conn, blobs: new BlobStore(join(dir, 'blobs')), worktrees, spawn, tools: { server, url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+      snapshots, recordsDir: join(dir, 'records'), onMail: (sessionId) => mailed.push(sessionId), now: () => 1_000,
+    });
+    runners.push(runner);
+    return runner;
+  };
+  cleanups.push(async () => {
+    await Promise.all(runners.map((each) => each.close()));
+    conn.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { conn, dir, prompts, mailed, created, removed, start, snapshots };
+}
+
+const ended = (conn: SqlConnection, runId: string) => () => conn.prepare('SELECT 1 FROM runs WHERE id = ? AND ended_at IS NOT NULL').get(runId) !== undefined;
+const runRow = (conn: SqlConnection, runId: string): unknown => conn.prepare('SELECT state, workflow_kind AS kind FROM runs WHERE id = ?').get(runId);
+/** The run's one card in Lead's chat: how many there are, how often it was written, and what it shows. */
+function cardOf(conn: SqlConnection, runId: string): { count: number; revision: number; card: { state: string; error: string | null; steps: { name: string; status: string; artifacts: { type: string; path: string }[] }[] } } {
+  const rows = conn.prepare("SELECT revision, payload_json AS payload FROM items WHERE session_id = ? AND kind = 'notice' AND item_key = ?").all(LEAD, `playbook:${runId}`) as { revision: number; payload: string }[];
+  const payload = JSON.parse(rows[0]!.payload) as { noticeKind: string; text: string };
+  expect(payload.noticeKind).toBe('playbook_run');
+  return { count: rows.length, revision: rows[0]!.revision, card: JSON.parse(payload.text) };
+}
+const mailTo = (conn: SqlConnection): string[] =>
+  (conn.prepare('SELECT body FROM agent_mail WHERE recipient_session_id = ? ORDER BY id').all(LEAD) as { body: string }[]).map((row) => row.body);
+/** The section of a step's prompt that hands on what the steps before left. */
+const handoffIn = (prompt: string): string => /## Handed on by the steps before\n\n([\s\S]*?)\n\n# Step/.exec(prompt)?.[1] ?? '';
+
+test('a playbook runs its enabled steps in order, each handed what the steps before left, keeps each typed output, rewrites its one card, and mails Lead only when Lead started it', async () => {
+  const steps = [
+    step('investigate', 'agent', { brief: 'Profile the build first.' }), step('skipped', 'agent', { enabled: false }),
+    step('draft', 'agent'), step('critique', 'review', { output: 'verdict' }),
+  ];
+  const h = harness([playbook(steps)], {
+    investigate: [{ report: 'Build profile', say: 'Webpack dominates.' }, { say: 'Again.' }],
+    draft: [{ say: 'Cache the loaders.' }, { say: 'Drafted again.' }],
+    review: [{ verdict: 'approve_with_fixes' }, { verdict: 'approve' }],
+  });
+  const runner = h.start();
+
+  const { runId } = runner.run({ slug: 'pb', objective: 'Why is the build slow?', sessionId: LEAD as never, initiatedBy: 'lead' });
+  await waitUntil(ended(h.conn, runId));
+
+  expect(h.prompts.map((each) => each.step)).toEqual(['investigate', 'draft', 'review']);
+  const [first, second, third] = h.prompts.map((each) => each.text);
+  expect(first).toMatch(/# Playbook: Probe\n\n## Objective\n\nWhy is the build slow\?\n\n# Step\n\nDo step "investigate" of this playbook\.\n\nThis step's brief:\nProfile the build first\.[\s\S]*`write_report`/);
+  // the draft is handed the report the investigation kept and what it said; the review both steps' outputs
+  expect(handoffIn(second!)).toMatch(/### investigate\nKept report "Build profile": reports\/build-profile\.md\nWebpack dominates\.$/);
+  expect(handoffIn(third!)).toMatch(/### investigate\n[\s\S]*### draft\nKept report "Probe draft [0-9a-f]{8}": reports\/probe-draft-[0-9a-f]{8}\.md\nCache the loaders\.$/);
+  expect(third).toContain('relay `verdict` tool');
+  // a report step that kept none has its last words kept as its report
+  const draft = cardOf(h.conn, runId).card.steps.find((each) => each.name === 'draft')!;
+  expect(readFileSync(join(h.dir, 'records', draft.artifacts[0]!.path), 'utf8')).toMatch(/^# Probe draft [0-9a-f]{8}\n\nCache the loaders\.\n$/);
+  expect(cardOf(h.conn, runId)).toMatchObject({
+    count: 1, revision: 8,
+    card: { state: 'completed', error: null, steps: [
+      { name: 'investigate', status: 'succeeded', artifacts: [{ type: 'report', path: 'reports/build-profile.md' }] },
+      { name: 'draft', status: 'succeeded' }, { name: 'critique', status: 'succeeded', artifacts: [] },
+    ] },
+  });
+  expect(h.conn.prepare("SELECT step_name AS step, verdict FROM step_dispatches WHERE run_id = ? AND step_type = 'review'").all(runId)).toEqual([{ step: 'critique', verdict: 'approve_with_fixes' }]);
+  expect([runRow(h.conn, runId), h.mailed, h.created]).toEqual([{ state: 'completed', kind: 'thinking' }, [LEAD], []]);
+  expect(mailTo(h.conn)).toEqual([expect.stringMatching(new RegExp(`^Playbook "Probe" \\(run ${runId}\\) completed\\.[\\s\\S]*### critique\\nVerdict: approve_with_fixes\\nHolds up\\.\\n- \\[small\\] Cite the profile$`))]);
+
+  // the owner's own run of it keeps its card but tells Lead nothing
+  const owned = runner.run({ slug: 'pb', objective: 'And now?', sessionId: LEAD as never, initiatedBy: 'owner' });
+  await waitUntil(ended(h.conn, owned.runId));
+  expect([cardOf(h.conn, owned.runId).card.state, h.mailed, mailTo(h.conn)]).toEqual(['completed', [LEAD], [expect.any(String)]]);
+});
+
+test('each step is handed at most 12 KB of what the steps before left: the newest whole, the oldest cut', async () => {
+  const names = ['s1', 's2', 's3', 's4', 'last'];
+  const h = harness([playbook(names.map((name) => step(name, 'agent', { output: 'none' })))],
+    Object.fromEntries(names.map((name, i) => [name, [{ say: String.fromCharCode(97 + i).repeat(6_000) }]])));
+  const { runId } = h.start().run({ slug: 'pb', objective: 'Big', sessionId: LEAD as never, initiatedBy: 'owner' });
+  await waitUntil(ended(h.conn, runId));
+
+  const handoff = handoffIn(h.prompts.at(-1)!.text);
+  expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(12 * 1024);
+  // each step's output is kept to 4000 bytes; the newest three are handed on whole, the oldest only as far as there is room
+  expect(handoff.endsWith(`### s4\n${'d'.repeat(3_997)}…`)).toBe(true);
+  expect(handoff).toContain(`### s2\n${'b'.repeat(3_997)}…\n\n### s3`);
+  expect(handoff).toMatch(/### s1\na+…\n\n### s2/);
+  expect(handoff.length).toBeGreaterThan(12 * 1024 - 100);
+});
+
+test.each([
+  { output: 'design' as const, turn: { say: 'Here is the idea.' }, why: 'The step saved no design (artifact save_design)' },
+  { output: 'report' as const, turn: {}, why: 'The step kept no report and said nothing to keep as one' },
+  { output: 'verdict' as const, turn: { say: 'Looks fine.' }, why: 'The reviewer gave no verdict. Its last words: Looks fine.' },
+])('a step that leaves no $output fails the run, with why on its card, and its copy is removed', async ({ output, turn, why }) => {
+  const h = harness([playbook([step('work', 'agent', { output: 'none' }), step('check', output === 'verdict' ? 'review' : 'agent', { output })], { usesWorktree: true })], {
+    work: [{ say: 'Done.' }], [output === 'verdict' ? 'review' : 'check']: [turn],
+  });
+  const { runId } = h.start().run({ slug: 'pb', objective: 'Try', sessionId: LEAD as never, initiatedBy: 'owner' });
+  await waitUntil(ended(h.conn, runId));
+
+  expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'failed', error: `Step check failed: ${why}`, steps: [{ status: 'succeeded' }, { status: 'failed' }] });
+  expect([runRow(h.conn, runId), h.created, h.removed, h.mailed]).toEqual([{ state: 'failed', kind: 'thinking' }, [runId], [runId], []]);
+});
+
+test('only a thinking workflow of agent, review and command steps runs as a playbook, from an open chat', () => {
+  const gated = playbook([step('think', 'agent'), { ...step('gate', 'agent'), step_type: 'gate', role: null, adapter: 'owner', models: [] }]);
+  const h = harness([{ ...workflow('feature'), id: 'wf-feature' }, { ...gated, slug: 'gated' }, playbook([step('think', 'agent')])], {});
+  const runner = h.start();
+  const run = (slug: string, sessionId = LEAD) => () => runner.run({ slug, objective: 'Go', sessionId: sessionId as never, initiatedBy: 'owner' });
+  expect(run('feature')).toThrow('Workflow "feature" is a delivery workflow: only a thinking workflow runs as a playbook');
+  expect(run('gated')).toThrow('Workflow "gated" has a gate step (gate): a playbook runs only agent, review and command steps');
+  expect(run('nope')).toThrow('This project has no workflow "nope"');
+  expect(run('pb', '00000000-0000-4000-8000-0000000000aa')).toThrow('No open chat');
+  expect(h.conn.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 });
+});
+
+test('pipeline.stop of a playbook run ends its step interrupted, removes its copy, settles its card as stopped and tells Lead it was stopped', async () => {
+  const h = harness([playbook([step('think', 'agent'), step('after', 'agent')], { usesWorktree: true })], { think: [{ hang: true }] });
+  const playbooks = h.start();
+  const { adapters } = scriptedAdapters();
+  const coordinator = new PipelineCoordinator({
+    conn: h.conn, steps: adapters, mergeQueue: { on: () => undefined, resume: () => undefined } as never, worktrees: {} as never, release: {} as never,
+    settled: () => Promise.resolve(), snapshots: h.snapshots as never, playbooks, now: () => 1_000,
+  });
+  const { runId } = await coordinator.handlers['pipeline.runWorkflow']({ slug: 'pb', objective: 'Think', sessionId: LEAD as never, initiatedBy: 'lead' });
+  await waitUntil(() => h.prompts.length === 1);
+
+  await coordinator.handlers['pipeline.stop']({ target: 'run', runId, actor: 'owner' });
+
+  expect(h.conn.prepare('SELECT step_name AS step, outcome, last_error AS error FROM step_dispatches WHERE run_id = ?').all(runId))
+    .toEqual([{ step: 'think', outcome: 'interrupted', error: 'Stopped by the owner' }]);
+  expect(cardOf(h.conn, runId).card).toMatchObject({ state: 'stopped', error: 'Stopped by the owner', steps: [{ status: 'stopped' }, { status: 'pending' }] });
+  expect([runRow(h.conn, runId), h.removed, mailTo(h.conn)]).toEqual([{ state: 'stopped', kind: 'thinking' }, [runId], [`Playbook "Probe" (run ${runId}) stopped: Stopped by the owner`]]);
+  await expect(coordinator.handlers['pipeline.stop']({ target: 'run', runId, actor: 'owner' })).rejects.toThrow('is no open playbook run');
+});
+
+test('after a crash, a playbook run is not taken for Lead\'s worker and resumes at its first step not yet succeeded', async () => {
+  const h = harness([playbook([step('first', 'agent', { output: 'none' }), step('second', 'agent', { output: 'none' })])], {
+    first: [{ say: 'One.' }], second: [{ hang: true }, { say: 'Two.' }],
+  });
+  const crashed = h.start();
+  const { runId } = crashed.run({ slug: 'pb', objective: 'Twice', sessionId: LEAD as never, initiatedBy: 'lead' });
+  await waitUntil(() => h.prompts.length === 2);
+
+  // the engine dies with `second` running: restart reconciliation ends it interrupted, mailing no worker interruption to Lead
+  const mailedByRestart: string[] = [];
+  reconcileAfterRestart(h.conn, 2_000, (sessionId) => mailedByRestart.push(sessionId));
+  expect([mailedByRestart, mailTo(h.conn), JSON.parse((h.conn.prepare('SELECT pipeline_json AS plan FROM runs WHERE id = ?').get(runId) as { plan: string }).plan).slug])
+    .toEqual([[], [], 'pb']);
+
+  h.start().resume();
+  await waitUntil(ended(h.conn, runId));
+  expect(h.prompts.map((each) => each.step)).toEqual(['first', 'second', 'second']);
+  expect(handoffIn(h.prompts[2]!.text)).toContain('### first\nOne.');
+  expect(h.conn.prepare('SELECT step_name AS step, attempt, outcome FROM step_dispatches WHERE run_id = ? ORDER BY rowid').all(runId)).toEqual([
+    { step: 'first', attempt: 1, outcome: 'succeeded' }, { step: 'second', attempt: 1, outcome: 'interrupted' }, { step: 'second', attempt: 2, outcome: 'succeeded' },
+  ]);
+  expect([cardOf(h.conn, runId).count, cardOf(h.conn, runId).card.state, h.mailed]).toEqual([1, 'completed', [LEAD]]);
+});
