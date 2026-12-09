@@ -1,4 +1,4 @@
-import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, record, string } from '../schema';
+import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, record, string, type Infer } from '../schema';
 import { count, done, fileChange, limit, milestoneId, name, page, procedure, runner, sessionId, sliceId, timestamp } from './common';
 import { mentionCandidate } from './roadmap';
 
@@ -41,6 +41,12 @@ const text = string();
 /** Free-form state words the runtime writes (a tool call's `running`, a question's `open`): shown, not branched on. */
 const state = string();
 
+/** The domain entities a chat card can be bound to: its live state is read from that entity, never from the card itself. */
+export const CARD_BINDING_KINDS = ['release', 'slice', 'milestone', 'chat', 'agent', 'workflow', 'knowledge_pack'] as const;
+export type CardBindingKind = (typeof CARD_BINDING_KINDS)[number];
+const cardBinding = object({ kind: oneOf(CARD_BINDING_KINDS), id: name });
+export type CardBinding = Infer<typeof cardBinding>;
+
 /** What one Lead turn did to a roadmap entity, its same-turn changes netted (created then edited stays created). */
 const roadmapOp = oneOf(['created', 'edited', 'removed']);
 const roadmapMilestoneChange = object({ milestoneId, op: roadmapOp, code: nullable(name), title: string() });
@@ -73,6 +79,8 @@ const chatItem = discriminated(
   object({
     kind: literal('question'), ...itemBase, title: text, questionKind: string(), state,
     options: array(object({ id: string(), label: text })), answer: nullable(string()),
+    /** The one domain target this card is about; absent on plain `ask_user` questions and on cards with no or several targets. */
+    binding: optional(cardBinding),
   }),
   object({ kind: literal('notice'), ...itemBase, noticeKind: nullable(string()), text, state: nullable(state) }),
   /** The chat moved to another AI tool or model: kept in the timeline, so it survives a reload. */

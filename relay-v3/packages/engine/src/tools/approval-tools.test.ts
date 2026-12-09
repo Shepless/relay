@@ -1,9 +1,9 @@
-import { RPC_CATALOG, type EngineToServer } from '@relay-v3/contract';
+import { RPC_CATALOG, type CardBinding, type EngineToServer } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { SessionRecords } from '../acp/records';
 import { ChatReads } from '../views/chat-reads';
 import { LEAD_CHAT } from '../views/fixture';
@@ -62,9 +62,17 @@ function project(dir = mkdtempSync(join(tmpdir(), 'relay-approvals-'))) {
     turnId = records.startTurn('user');
   };
   const cards = () => (conn.prepare("SELECT payload_json AS p FROM items WHERE kind = 'question' ORDER BY ordinal").all() as { p: string }[])
-    .map(({ p }) => JSON.parse(p) as { title: string; questionKind: string; state: string; answer: string | null; options: { label: string }[] });
+    .map(({ p }) => JSON.parse(p) as {
+      title: string; questionKind: string; state: string; answer: string | null; options: { label: string }[]; binding?: CardBinding;
+      approval: { bindings?: CardBinding[]; releaseId?: string | null; targetWorkflowId?: string };
+    });
+  /** What the newest card binds to: the one target it shows, and every target its approval keeps. */
+  const lastBound = () => {
+    const card = cards().at(-1);
+    return { binding: card?.binding, bindings: card?.approval.bindings };
+  };
   const chatState = () => (conn.prepare('SELECT state FROM sessions WHERE id = ?').get(LEAD_CHAT) as { state: string }).state;
-  return { dir, conn, places, tools: composeTools(approvalTools(places)), answer, cards, chatState, hostCalls, pipelineCalls };
+  return { dir, conn, places, tools: composeTools(approvalTools(places)), answer, cards, lastBound, chatState, hostCalls, pipelineCalls };
 }
 
 const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], custom: false };
@@ -84,21 +92,21 @@ test('each approval action refuses a missing target, else asks on an approval ca
   const p = project();
   seed(p.conn, p.dir);
   const cases = [
-    { tool: 'milestone', action: 'remove', missing: { milestoneId: OTHER }, args: { milestoneId: MILESTONE }, approve: 'Remove milestone' },
-    { tool: 'slice', action: 'remove', missing: { sliceId: OTHER }, args: { sliceId: SLICE }, approve: 'Remove slice' },
-    { tool: 'slice_run', action: 'settle', missing: { decision: 'allow', sliceId: OTHER }, args: { decision: 'allow', sliceId: SLICE }, approve: 'Accept it' },
-    { tool: 'preview', action: 'restore', missing: null, args: { backupId: 'b1' }, approve: 'Restore backup' },
-    { tool: 'milestone', action: 'release', missing: { milestoneId: OTHER }, args: { milestoneId: MILESTONE }, approve: 'Release' },
-    { tool: 'project', action: 'remove', missing: null, args: { work: 'later', data: 'keep' }, approve: 'Remove project' },
-    { tool: 'command_run', action: undefined, missing: { command: 'true', summary: 'Escape', cwd: '../..' }, args: { command: 'true', summary: 'Check', cwd: 'web' }, approve: 'Run command' },
-    { tool: 'knowledge', action: 'remove_packs', missing: { packs: ['../repo'] }, args: { packs: ['old-notes'] }, approve: 'Remove packs' },
-    { tool: 'agent', action: 'remove', missing: { names: ['Nobody'] }, args: { names: [' helper', 'Helper'] }, approve: 'Remove agents' },
-    { tool: 'agent', action: 'reset', missing: { name: 'Nobody' }, args: { name: 'coder ' }, approve: 'Reset agent' },
+    { tool: 'milestone', action: 'remove', missing: { milestoneId: OTHER }, args: { milestoneId: MILESTONE }, approve: 'Remove milestone', bound: [{ kind: 'milestone', id: MILESTONE }] },
+    { tool: 'slice', action: 'remove', missing: { sliceId: OTHER }, args: { sliceId: SLICE }, approve: 'Remove slice', bound: [{ kind: 'slice', id: SLICE }] },
+    { tool: 'slice_run', action: 'settle', missing: { decision: 'allow', sliceId: OTHER }, args: { decision: 'allow', sliceId: SLICE }, approve: 'Accept it', bound: [{ kind: 'slice', id: SLICE }] },
+    { tool: 'preview', action: 'restore', missing: null, args: { backupId: 'b1' }, approve: 'Restore backup', bound: [] },
+    { tool: 'milestone', action: 'release', missing: { milestoneId: OTHER }, args: { milestoneId: MILESTONE }, approve: 'Release', bound: [{ kind: 'release', id: MILESTONE }] },
+    { tool: 'project', action: 'remove', missing: null, args: { work: 'later', data: 'keep' }, approve: 'Remove project', bound: [] },
+    { tool: 'command_run', action: undefined, missing: { command: 'true', summary: 'Escape', cwd: '../..' }, args: { command: 'true', summary: 'Check', cwd: 'web' }, approve: 'Run command', bound: [] },
+    { tool: 'knowledge', action: 'remove_packs', missing: { packs: ['../repo'] }, args: { packs: ['old-notes'] }, approve: 'Remove packs', bound: [{ kind: 'knowledge_pack', id: 'old-notes' }] },
+    { tool: 'agent', action: 'remove', missing: { names: ['Nobody'] }, args: { names: [' helper', 'Helper'] }, approve: 'Remove agents', bound: [{ kind: 'agent', id: 'Helper' }] },
+    { tool: 'agent', action: 'reset', missing: { name: 'Nobody' }, args: { name: 'coder ' }, approve: 'Reset agent', bound: [{ kind: 'agent', id: 'Coder' }] },
     // the Lead chat, replying now, is never deleted: assertDeletableChats refuses it before the card
-    { tool: 'chat', action: 'delete', missing: { chatIds: [CHAT, LEAD_CHAT] }, args: { chatIds: [CHAT] }, approve: 'Delete chat' },
+    { tool: 'chat', action: 'delete', missing: { chatIds: [CHAT, LEAD_CHAT] }, args: { chatIds: [CHAT] }, approve: 'Delete chat', bound: [{ kind: 'chat', id: CHAT }] },
   ];
   // The removals run last, as the slice and its milestone must still be there for the others.
-  for (const { tool, action, missing, args, approve } of [...cases.slice(2), ...cases.slice(0, 2).reverse()]) {
+  for (const { tool, action, missing, args, approve, bound } of [...cases.slice(2), ...cases.slice(0, 2).reverse()]) {
     const called = (given: Record<string, unknown>) => p.tools[tool]?.(action === undefined ? given : { action, ...given }, LEAD);
     if (missing) await expect(called(missing)).rejects.toThrow();
     const before = p.cards().length;
@@ -106,6 +114,8 @@ test('each approval action refuses a missing target, else asks on an approval ca
     const card = p.cards().at(-1);
     expect({ tool, posted: p.cards().length - before, kind: card?.questionKind, options: card?.options.map((o) => o.label) })
       .toEqual({ tool, posted: 1, kind: 'approval', options: [approve, 'Cancel'] });
+    // One target is the card's shown `binding` and kept in `approval.bindings`; an unbound action carries neither (a release not yet opened: `releaseId` null).
+    expect({ tool, ...p.lastBound() }).toEqual({ tool, binding: bound[0], bindings: bound.length === 0 ? undefined : bound });
     expect(p.chatState()).toBe('open'); // as seeded: the chat waits on the owner once its turn ends (`ChatRunner.idle`), not while the card is asked
     p.answer({ [card?.title ?? '']: approve });
     expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain(`- ${action === undefined ? tool : `${tool} ${action}`}: `);
@@ -128,6 +138,39 @@ test('each approval action refuses a missing target, else asks on an approval ca
   expect(p.cards().find((card) => card.title.includes('Run `true`'))?.answer).toBe('Run command — `true` exited 0');
   expect(existsSync(join(p.dir, 'knowledge', 'old-notes'))).toBe(false);
   expect(p.conn.prepare('SELECT count(*) AS n FROM milestones').get()).toEqual({ n: 0 });
+});
+
+test('a card bound to several targets keeps them all on its approval and shows none as one, and settle binds a gate or failure\'s slice or a retried milestone', async () => {
+  const p = project();
+  seed(p.conn, p.dir);
+  mkdirSync(join(p.dir, 'knowledge', 'older-notes'));
+  await p.tools.knowledge?.({ action: 'remove_packs', packs: ['old-notes', 'older-notes'] }, LEAD);
+  await p.tools.slice_run?.({ action: 'settle', decision: 'switch', milestoneId: MILESTONE }, LEAD);
+  p.conn.db.exec(`UPDATE slices SET hold_code = 'waiting_owner', hold_message = 'Waiting' WHERE id = '${SLICE}'`);
+  await p.tools.slice_run?.({ action: 'settle', decision: 'approve', sliceId: SLICE }, LEAD);
+
+  const [packs, retry, gate] = p.cards();
+  expect(packs).not.toHaveProperty('binding');
+  expect(packs?.approval.bindings).toEqual([{ kind: 'knowledge_pack', id: 'old-notes' }, { kind: 'knowledge_pack', id: 'older-notes' }]);
+  expect(retry?.binding).toEqual({ kind: 'milestone', id: MILESTONE });
+  expect(gate?.binding).toEqual({ kind: 'slice', id: SLICE });
+});
+
+test('a release card keeps the milestone\'s open release it saw, and a workflow removal card the id of the exact workflow row it was put up for', async () => {
+  const p = project();
+  seed(p.conn, p.dir);
+  p.conn.db.exec(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at)
+    VALUES ('rel1', '${MILESTONE}', 'k1', 'v1', 'git-tag', 'pending', 1, 1)`);
+  vi.spyOn(p.places.bridge, 'host').mockResolvedValue({
+    workflows: [{ workflow: { id: 'wf-1', slug: 'custom', title: 'Custom', builtIn: false }, scope: 'global', overridden: false }],
+  } as never);
+  await p.tools.milestone?.({ action: 'release', milestoneId: MILESTONE }, LEAD);
+  await p.tools.workflow?.({ action: 'remove', slug: 'custom' }, LEAD);
+
+  const [release, workflow] = p.cards();
+  expect(release?.approval).toMatchObject({ bindings: [{ kind: 'release', id: MILESTONE }], releaseId: 'rel1' });
+  expect(workflow?.binding).toEqual({ kind: 'workflow', id: 'custom' });
+  expect(workflow?.approval).toMatchObject({ bindings: [{ kind: 'workflow', id: 'custom' }], targetWorkflowId: 'wf-1' });
 });
 
 test('an approved card put up before M46/07 under a retired tool name is not run, and its answer and Lead\'s note say so', async () => {

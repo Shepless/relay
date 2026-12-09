@@ -2,7 +2,7 @@
 // too large to keep inline, except a tool call's past 4 KB: it shows its inline summary, and its long output stays in
 // `blobs/` until it is opened (`chat.itemBlob`).
 // What each kind shows is picked from its payload field by field, so a payload with more (or less) never breaks a read.
-import { isId, type Id, type RpcOutput } from '@relay-v3/contract';
+import { CARD_BINDING_KINDS, isId, type CardBinding, type Id, type RpcOutput } from '@relay-v3/contract';
 import { toolCallOutput, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 
@@ -35,6 +35,13 @@ const textOrNull = (value: unknown): string | null => (typeof value === 'string'
 const lineCount = (value: unknown): number | null => (Number.isInteger(value) && (value as number) >= 0 ? (value as number) : null);
 const records = (value: unknown): Payload[] =>
   Array.isArray(value) ? value.filter((entry): entry is Payload => typeof entry === 'object' && entry !== null) : [];
+
+/** A question's domain target as a field to spread: none unless what is kept is a known kind with an id, so an old or hand-written row never fails the page. */
+function bindingField(value: unknown): { binding?: CardBinding } {
+  const { kind, id } = (typeof value === 'object' && value !== null ? value : {}) as Payload;
+  const known = CARD_BINDING_KINDS.find((each) => each === kind);
+  return known !== undefined && typeof id === 'string' && id !== '' ? { binding: { kind: known, id } } : {};
+}
 
 type Base = 'id' | 'ordinal' | 'turnId' | 'at' | 'streaming';
 /** An item without the fields every kind shares: its kind and what that kind shows. */
@@ -191,6 +198,7 @@ const SHOWN_AS: Readonly<Record<string, (p: Payload) => Fields>> = {
     kind: 'question', title: text(p.title), questionKind: text(p.questionKind) || 'choice', state: text(p.state) || 'open',
     options: records(p.options).flatMap((option) => (typeof option.id === 'string' ? [{ id: option.id, label: text(option.label) }] : [])),
     answer: textOrNull(p.answer),
+    ...bindingField(p.binding),
   }),
   notice: (p) => ({ kind: 'notice', noticeKind: textOrNull(p.noticeKind), text: text(p.text), state: textOrNull(p.state) }),
   model_switch: (p) => ({

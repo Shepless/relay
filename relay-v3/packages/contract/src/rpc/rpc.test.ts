@@ -479,6 +479,11 @@ test('a transcript pages before, after or around an ordinal, and a long tool out
   expect(transcript.input.safeParse({ sessionId: SESSION, around: -1 })).toMatchObject({ ok: false, issues: [{ path: '$.around' }] });
   expect(transcript.output.safeParse({ items: [{ ...CHAT_ITEMS[2], outputBlobHash: '' }], more: false })).toMatchObject({ ok: false, issues: [{ path: '$.items[0].outputBlobHash' }] });
 
+  const question = CHAT_ITEMS[4];
+  const bound = { ...question, binding: { kind: 'release', id: 'ms-1' } };
+  expect(transcript.output.parse({ items: [question, bound], more: false })).toMatchObject({ items: [question, bound] });
+  expect(transcript.output.safeParse({ items: [{ ...bound, binding: { kind: 'project', id: 'ms-1' } }], more: false })).toMatchObject({ ok: false, issues: [{ path: '$.items[0].binding.kind' }] });
+
   const blob = RPC_CATALOG['chat.itemBlob'];
   expect(blob.input.parse({ sessionId: SESSION, itemId: 3 })).toEqual({ sessionId: SESSION, itemId: 3 });
   expect(blob.input.safeParse({ sessionId: SESSION })).toMatchObject({ ok: false, issues: [{ path: '$.itemId' }] });

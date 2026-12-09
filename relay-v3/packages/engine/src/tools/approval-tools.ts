@@ -2,11 +2,12 @@
 // chat (`questionKind: 'approval'`: the approve label and Cancel, nothing else); the chat waits on them once the turn ends.
 // The action runs later, at most once, and only when the owner's answer is exactly the approve label: the card is
 // claimed in `project.db` before it runs, so neither a second settle nor an engine restart runs it again.
-import { isId, type MilestoneId, type RpcHandlerMap, type SessionId, type SliceId } from '@relay-v3/contract';
+import { isId, type CardBinding, type MilestoneId, type RpcHandlerMap, type SessionId, type SliceId } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
 import { realpathSync, rmSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { ReleaseStore } from '../release/store';
 import { assertDeletableChats } from '../views/chat-writes';
 import { projectHandlers } from '../views/project-handlers';
 import type { Snapshots } from '../views/session';
@@ -49,12 +50,24 @@ interface PendingApproval {
   readonly approveLabel: string;
   /** When the card was claimed to run (or set aside, unapproved); a claimed card is never claimed again. */
   readonly settledAt?: number;
+  /** Every domain target the card is about (one for most; several for deleting chats, removing agents or packs); absent on a card about none. */
+  readonly bindings?: readonly CardBinding[];
+  /** `milestone` `release`: the milestone's open release when the card went up, `null` when it had none yet. */
+  readonly releaseId?: string | null;
+  /** `workflow` `remove`: the id of the exact workflow row (global or this project's override) the card was put up for. */
+  readonly targetWorkflowId?: string;
+}
+
+/** What an approval action words its card with, and the domain targets it binds the card to. */
+interface CardSpec extends Pick<PendingApproval, 'bindings' | 'releaseId' | 'targetWorkflowId'> {
+  readonly title: string;
+  readonly approveLabel: string;
 }
 
 /** One approval tool: its card, once its target is checked, and what an approval runs. */
 interface ApprovalAction {
   /** Checks the target is there and words the card; throws to refuse before the owner is asked. */
-  card(args: Args): Promise<{ title: string; approveLabel: string }> | { title: string; approveLabel: string };
+  card(args: Args): Promise<CardSpec> | CardSpec;
   /** Runs the approved action for chat `sessionId`; answers a short summary of what it did. */
   run(args: Args, sessionId: string): Promise<string>;
   /** Whether this call is one the owner need not approve, so it runs at once instead of putting a card up. */
@@ -128,12 +141,16 @@ function names(args: Args, key: string): string[] {
 function approvalCard(
   places: Pick<ApprovalPlaces, 'post'>,
   caller: ToolCaller,
-  card: { readonly title: string; readonly approveLabel: string; readonly key: ApprovalKey; readonly args: Args },
+  card: CardSpec & { readonly key: ApprovalKey; readonly args: Args },
 ): { awaitingOwner: true; card: string; next: string } {
-  const approval: PendingApproval = { ...card.key, args: card.args, approveLabel: card.approveLabel };
+  const { title, approveLabel, key, args, bindings, ...target } = card;
+  const approval: PendingApproval = { ...key, args, approveLabel, ...(bindings === undefined ? {} : { bindings }), ...target };
+  // The chat shows one target as the card's `binding`; several are kept on `approval` alone, as no one id stands for them.
+  const [only, ...more] = bindings ?? [];
   const posted = places.post(caller.sessionId, {
-    sessionUpdate: 'question', title: card.title, questionKind: 'approval', state: 'open', answer: null,
-    options: [{ id: '1', label: card.approveLabel }, { id: '2', label: CANCEL }], approval,
+    sessionUpdate: 'question', title, questionKind: 'approval', state: 'open', answer: null,
+    options: [{ id: '1', label: approveLabel }, { id: '2', label: CANCEL }],
+    ...(only !== undefined && more.length === 0 ? { binding: only } : {}), approval,
   });
   if (!posted) throw new Error(`${labelOf(card.key)} is only for a chat turn under way`);
   return { awaitingOwner: true, card: card.title, next: 'End your turn now: the action runs only if the owner clicks to approve it.' };
@@ -149,15 +166,16 @@ function settlesMilestone(args: Args): boolean {
 }
 
 /** A `slice_run` `settle` card answering the gate slice `sliceId` waits at. */
-function gateCard(sliceId: string, slice: { title: string; code: string | null }, action: SettleAction): { title: string; approveLabel: string } {
+function gateCard(sliceId: SliceId, slice: { title: string; code: string | null }, action: SettleAction): CardSpec {
   if (slice.code !== 'waiting_owner') throw new Error(`Slice ${sliceId} is not waiting at a gate`);
+  const bindings = [{ kind: 'slice', id: sliceId }] as const;
   return action === 'approve'
-    ? { title: `Approve "${slice.title}" at its gate?`, approveLabel: 'Approve' }
-    : { title: `Send "${slice.title}" back from its gate with changes requested?`, approveLabel: 'Request changes' };
+    ? { title: `Approve "${slice.title}" at its gate?`, approveLabel: 'Approve', bindings }
+    : { title: `Send "${slice.title}" back from its gate with changes requested?`, approveLabel: 'Request changes', bindings };
 }
 
 /** A `slice_run` `settle` card: one slice held on a failure or waiting at a gate, or a milestone to try again. */
-function failureCard(conn: SqlConnection, args: Args): { title: string; approveLabel: string } {
+function failureCard(conn: SqlConnection, args: Args): CardSpec {
   const action = args.decision as SettleAction;
   const gate = GATE_ANSWERS.has(action);
   if (args.note !== undefined && !gate) throw new Error('a note goes with a gate\'s answer: approve or request_changes');
@@ -166,16 +184,17 @@ function failureCard(conn: SqlConnection, args: Args): { title: string; approveL
     if (action !== 'switch') throw new Error(`${action} settles one slice: give its sliceId`);
     const milestone = conn.prepare(MILESTONE).get(milestoneId) as { title: string } | undefined;
     if (!milestone) throw new Error(`No milestone ${milestoneId}`);
-    return { title: `Try the failed slices of "${milestone.title}" again?`, approveLabel: 'Try again' };
+    return { title: `Try the failed slices of "${milestone.title}" again?`, approveLabel: 'Try again', bindings: [{ kind: 'milestone', id: milestoneId }] };
   }
   const sliceId = sliceIdOf(args);
   const slice = conn.prepare(SLICE).get(sliceId) as { title: string; code: string | null } | undefined;
   if (!slice) throw new Error(`No slice ${sliceId}`);
   if (gate) return gateCard(sliceId, slice, action);
   if (slice.code === null || slice.code === 'waiting_owner') throw new Error(`Slice ${sliceId} is not held, so there is no failure to settle`);
+  const bindings = [{ kind: 'slice', id: sliceId }] as const;
   return action === 'allow'
-    ? { title: `Accept "${slice.title}" as it is, despite its failure?`, approveLabel: 'Accept it' }
-    : { title: `Try "${slice.title}" again?`, approveLabel: 'Try again' };
+    ? { title: `Accept "${slice.title}" as it is, despite its failure?`, approveLabel: 'Accept it', bindings }
+    : { title: `Try "${slice.title}" again?`, approveLabel: 'Try again', bindings };
 }
 
 /**
@@ -304,12 +323,12 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         const title = titleOf(MILESTONE, 'milestone', id);
         const planned = new RoadmapStore(conn).removableSlices(id).length;
         const slices = planned === 0 ? '' : ` and its ${planned} planned slice${planned === 1 ? '' : 's'}`;
-        return { title: `Remove milestone "${title}"${slices}?`, approveLabel: 'Remove milestone' };
+        return { title: `Remove milestone "${title}"${slices}?`, approveLabel: 'Remove milestone', bindings: [{ kind: 'milestone', id }] };
       },
       run: (args, sessionId) => removeMilestone(places, project, milestoneIdOf(args), sessionId),
     },
     'slice.remove': {
-      card: (args) => ({ title: `Remove slice "${removableSlice(sliceIdOf(args))}"?`, approveLabel: 'Remove slice' }),
+      card: (args) => ({ title: `Remove slice "${removableSlice(sliceIdOf(args))}"?`, approveLabel: 'Remove slice', bindings: [{ kind: 'slice', id: sliceIdOf(args) }] }),
       run: async (args) => (removableSlice(sliceIdOf(args)), await project['roadmap.remove']({ target: 'slice', sliceId: sliceIdOf(args) }), 'removed'),
     },
     'slice_run.settle': {
@@ -334,7 +353,14 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
     },
     // only "go" releases; putting it off or dismissing it changes nothing outside Relay, so those run without a card
     'milestone.release': {
-      card: (args) => ({ title: `Release milestone "${titleOf(MILESTONE, 'milestone', milestoneIdOf(args))}"?`, approveLabel: 'Release' }),
+      card: (args) => {
+        const id = milestoneIdOf(args);
+        // A release may not exist yet, so the card binds to the milestone's release by the milestone's id and keeps the open row it saw.
+        return {
+          title: `Release milestone "${titleOf(MILESTONE, 'milestone', id)}"?`, approveLabel: 'Release',
+          bindings: [{ kind: 'release', id }], releaseId: new ReleaseStore(conn).openFor(id),
+        };
+      },
       run: async (args) => {
         const decision = releaseDecision(args);
         const note = args.note === undefined ? {} : { note: text(args, 'note') };
@@ -367,7 +393,10 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       },
     },
     'knowledge.remove_packs': {
-      card: (args) => ({ title: `Remove knowledge packs ${topics(args).join(', ')}?`, approveLabel: 'Remove packs' }),
+      card: (args) => {
+        const packs = topics(args);
+        return { title: `Remove knowledge packs ${packs.join(', ')}?`, approveLabel: 'Remove packs', bindings: packs.map((id) => ({ kind: 'knowledge_pack', id })) };
+      },
       run: (args) => {
         const removed = topics(args);
         for (const name of removed) rmSync(join(places.knowledgeDir, name), { recursive: true });
@@ -375,7 +404,10 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       },
     },
     'agent.remove': {
-      card: (args) => ({ title: `Remove agents ${agents(names(args, 'names'), true).join(', ')}?`, approveLabel: 'Remove agents' }),
+      card: (args) => {
+        const removed = agents(names(args, 'names'), true);
+        return { title: `Remove agents ${removed.join(', ')}?`, approveLabel: 'Remove agents', bindings: removed.map((id) => ({ kind: 'agent', id })) };
+      },
       run: async (args) => {
         for (const name of agents(names(args, 'names'), true)) await bridge.host('global.agents.change', { op: 'remove', name });
         return 'removed';
@@ -390,7 +422,7 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
         if (!found) throw new Error(scope.projectId === undefined ? `No workflow ${slug}` : `This project has no override of workflow ${slug}`);
         if (scope.projectId === undefined && found.workflow.builtIn) throw new Error(`Workflow ${slug} is built in: reset it with workflow reset instead`);
         const what = scope.projectId === undefined ? `workflow "${found.workflow.title}"` : `this project's override of workflow "${found.workflow.title}"`;
-        return { title: `Remove ${what}?`, approveLabel: 'Remove workflow' };
+        return { title: `Remove ${what}?`, approveLabel: 'Remove workflow', bindings: [{ kind: 'workflow', id: slug }], targetWorkflowId: found.workflow.id };
       },
       run: async (args) => (await bridge.host('global.workflows.change', { op: 'remove', slug: text(args, 'slug'), ...scopeOf(args, projectId) }), 'removed'),
     },
@@ -399,12 +431,18 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       card: (args) => {
         const chats = deletableChats(args);
         const one = chats.length === 1;
-        return { title: `Permanently delete ${one ? 'chat' : 'chats'} ${chats.join(', ')} and all ${one ? 'it holds' : 'they hold'}?`, approveLabel: one ? 'Delete chat' : 'Delete chats' };
+        return {
+          title: `Permanently delete ${one ? 'chat' : 'chats'} ${chats.join(', ')} and all ${one ? 'it holds' : 'they hold'}?`, approveLabel: one ? 'Delete chat' : 'Delete chats',
+          bindings: chatIdsOf(args).map((id) => ({ kind: 'chat', id })),
+        };
       },
       run: async (args) => (await pipeline['chat.end']({ how: 'delete', sessionIds: chatIdsOf(args) }), 'deleted'),
     },
     'agent.reset': {
-      card: (args) => ({ title: `Reset agent ${builtIn(args)} to its default?`, approveLabel: 'Reset agent' }),
+      card: (args) => {
+        const id = builtIn(args);
+        return { title: `Reset agent ${id} to its default?`, approveLabel: 'Reset agent', bindings: [{ kind: 'agent', id }] };
+      },
       run: async (args) => (await bridge.host('global.agents.change', { op: 'reset', name: builtIn(args) }), 'reset'),
     },
   };
@@ -435,8 +473,7 @@ export function approvalTools(places: ApprovalPlaces): ToolParts {
     const key = splitKey(name);
     const handler: ToolHandler = async (args, caller) => {
       if (action.runsAtOnce?.(args) === true) return { done: await action.run(args, caller.sessionId) };
-      const { title, approveLabel } = await action.card(args);
-      return approvalCard(places, caller, { title, approveLabel, key, args });
+      return approvalCard(places, caller, { ...(await action.card(args)), key, args });
     };
     if (key.action === undefined) parts[key.tool] = handler;
     else parts[key.tool] = { ...(parts[key.tool] as Record<string, ToolHandler> | undefined), [key.action]: handler };
