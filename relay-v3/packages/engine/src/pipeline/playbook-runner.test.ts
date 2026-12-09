@@ -1,6 +1,6 @@
 import type { Workflow, WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, type SqlConnection } from '@relay-v3/storage';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
@@ -69,14 +69,18 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>) {
         prompts.push({ step: name, text });
         const turn = queues.get(name)?.shift() ?? {};
         if (turn.hang) return new Promise(() => {});
-        if (turn.report) await server.call(token, 'artifact', { action: 'write_report', title: turn.report, markdown: `# ${turn.report}` });
-        if (turn.design) await server.call(token, 'artifact', { action: 'save_design', title: 'Mock', html: '<p>Mock</p>' });
-        if (turn.verdict) await server.call(token, 'verdict', { verdict: turn.verdict, summary: 'Holds up.', findings: [{ text: 'Cite the profile', severity: 'small' }] });
-        if (turn.say) runner.peer.notify('session/update', { sessionId: 't1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: turn.say } } });
+        await act(token, turn, (say) => runner.peer.notify('session/update', { sessionId: 't1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: say } } }));
         return { stopReason: 'end_turn' };
       },
     });
     return runner.child;
+  };
+  /** Does what a step's turn says through Relay's tools, then says its text. */
+  const act = async (token: string, turn: Turn, say: (text: string) => void): Promise<void> => {
+    if (turn.report) await server.call(token, 'artifact', { action: 'write_report', title: turn.report, markdown: `# ${turn.report}` });
+    if (turn.design) await server.call(token, 'artifact', { action: 'save_design', title: 'Mock', html: '<p>Mock</p>' });
+    if (turn.verdict) await server.call(token, 'verdict', { verdict: turn.verdict, summary: 'Holds up.', findings: [{ text: 'Cite the profile', severity: 'small' }] });
+    if (turn.say) say(turn.say);
   };
   const worktrees = {
     project: { repoDir: dir }, buildFor: (runId: string) => (created.includes(runId) ? { id: 'w1', path: dir } : undefined), changedFiles: () => Promise.resolve([]),
