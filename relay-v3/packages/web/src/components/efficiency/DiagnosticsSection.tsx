@@ -1,14 +1,10 @@
-import { FAILURE_KINDS, type RpcOutput, type StepFailureKind } from '@relay-v3/contract';
+import type { RpcOutput } from '@relay-v3/contract';
 import { Badge } from '../../ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../ui/card';
 import { Progress } from '../../ui/progress';
-import { dollars, failureKindLabel, percent, span, verdictLabel } from './format';
+import { dollars, failureLabel, isCurrentFailureKind, percent, span, verdictLabel } from './format';
 
 type Report = RpcOutput<'efficiency.report'>;
-
-/** A retired `failure_kind` still sits in old rows, so it reads as its stored name instead of being dropped. */
-const isCurrentKind = (kind: string): kind is StepFailureKind => (FAILURE_KINDS as readonly string[]).includes(kind);
-const failureLabel = (kind: string): string => (isCurrentKind(kind) ? failureKindLabel(kind) : kind);
 
 function Empty({ children }: { readonly children: string }) {
   return <p className="text-sm text-muted-foreground">{children}</p>;
@@ -43,7 +39,7 @@ export function DiagnosticsSection({ failures, verdicts, cacheByModel }: Pick<Re
                 <Line
                   key={failure.failureKind}
                   label={failureLabel(failure.failureKind)}
-                  retired={!isCurrentKind(failure.failureKind)}
+                  retired={!isCurrentFailureKind(failure.failureKind)}
                   figures={`${failure.count}× · ${span(failure.timeLostMs)} · ${dollars(failure.costLostUsd)}`}
                 />
               ))}

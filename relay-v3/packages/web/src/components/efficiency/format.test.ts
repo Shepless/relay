@@ -1,6 +1,6 @@
 import { COST_SOURCES, FAILURE_KINDS, REVIEW_VERDICTS } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
-import { checkPhaseLabel, compactTokens, costSourceLabel, dollars, failureKindLabel, percent, routeOf, span, verdictLabel } from './format';
+import { checkPhaseLabel, checkRunPhaseLabel, compactTokens, costSourceLabel, dollars, failureKindLabel, failureLabel, percent, routeOf, span, storedVerdictLabel, verdictLabel } from './format';
 
 test('dollars keeps a tenth of a cent under $1 and whole cents above', () => {
   expect([0, 0.0123, 0.9996, 1, 12.345].map(dollars)).toEqual(['$0.000', '$0.012', '$1.000', '$1.00', '$12.35']);
@@ -36,4 +36,10 @@ test('every cost source, failure kind and verdict has a distinct label', () => {
 
 test('checkPhaseLabel names each phase of a check run', () => {
   expect([checkPhaseLabel('lease_wait'), checkPhaseLabel('run')]).toEqual(['Waiting for lease', 'Running']);
+});
+
+test('a stored failure kind or verdict that is no longer current reads as its stored name, and each check run phase has a label', () => {
+  expect([failureLabel('timed_out'), failureLabel('retired_kind')]).toEqual(['Timed out', 'retired_kind']);
+  expect([storedVerdictLabel('approve'), storedVerdictLabel('retired_verdict')]).toEqual(['Approve', 'retired_verdict']);
+  expect([checkRunPhaseLabel('initial'), checkRunPhaseLabel('merge_retest'), checkRunPhaseLabel('baseline')]).toEqual(['Initial', 'Merge retest', 'Baseline']);
 });
