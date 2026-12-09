@@ -1,5 +1,6 @@
 import { RPC_CATALOG, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
 import { agentBehavior, count, modelAvailability, name, pressureLevel, runId, sessionId, workflowSchema } from './rpc/common';
+import { sandboxStatus } from './rpc/global';
 import { array, discriminated, literal, nullable, number, object, oneOf, optional, string, type Infer, type LiteralSchema, type ObjectSchema, type Schema } from './schema';
 import { streamDelta, streamSub, streamUnsub } from './streams';
 import { projectSummary, viewPatch, viewSub, viewUnsub } from './views';
@@ -209,6 +210,8 @@ export const engineToServer = discriminated(
   object({ type: literal('lifecycle.drained') }),
   object({ type: literal('sync.summary'), summary: projectSummary }),
   object({ type: literal('sync.models'), models: array(modelAvailability) }),
+  /** The host's sandbox as this engine detected it on start, for `global.server.status`. */
+  object({ type: literal('sync.sandbox'), sandbox: sandboxStatus }),
   object({ type: literal('lease.request'), requestId: name, kind: leaseKind, runId }),
   /** Keeps a long-running lease alive; answered by `lease.grant`, or `lease.deny` with `expired` once it has lapsed. */
   object({ type: literal('lease.renew'), requestId: name, leaseId: name, kind: leaseKind }),

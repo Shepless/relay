@@ -27,6 +27,19 @@ const governor = object({
 });
 
 /**
+ * The host's sandbox for AI runners, as an engine last detected it, fail-closed: `os-full` (runners as their own UID
+ * under Landlock), `os-landlock` (Landlock only) or `fallback` (the shell allowlist). `unrestrictedExecute` is true only
+ * when the kernel holds look-only runners read-only, never while a Docker socket is reachable or local sign-in is on;
+ * `reasons` names each missing host prerequisite.
+ */
+export const sandboxStatus = object({
+  mode: oneOf(['os-full', 'os-landlock', 'fallback']),
+  landlockAbi: nullable(count),
+  unrestrictedExecute: boolean(),
+  reasons: array(string()),
+});
+
+/**
  * Relay's own settings, one typed object: what `get` answers and what `set` changes (a field left out is left as it is).
  * Models are chosen per workflow step, so the only model here is the Lead chat's default (null: not set), beside the
  * usage percent at which work spills sideways to another subscription.
@@ -153,6 +166,7 @@ export const GLOBAL_PROCEDURES = {
       engines: optional(object({ active: count, total: count })),
       mediaTools: optional(object({ ffmpeg: boolean(), ffprobe: boolean(), transcriber: nullable(name) })),
       governor: optional(governor),
+      sandbox: optional(sandboxStatus),
     }),
   ),
   'global.server.act': procedure(object({ action: oneOf(['backup', 'dockerPrune', 'restart', 'update']) }), done),

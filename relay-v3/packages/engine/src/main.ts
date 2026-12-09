@@ -12,6 +12,7 @@ import { promptAssembler } from './knowledge/deliver';
 import { liveAdapters } from './pipeline/adapters';
 import { PipelineCoordinator } from './pipeline/coordinator';
 import { acquireProjectLock } from './pipeline/watchdog';
+import { detectSandbox } from './sandbox/detect';
 import { assembleLeadTools } from './tools/lead-tools';
 import { HostBridge } from './tools/preview';
 import { ChatQueue } from './views/chat-queue';
@@ -145,5 +146,9 @@ const session: EngineSession = new EngineSession({
 });
 
 process.on('message', (message) => void session.receive(message).catch(fail('handling a server message')));
+// The host's sandbox, fail-closed, for the owner's status: the server says whether its local sign-in is on.
+void detectSandbox(process.env['RELAY_LOCAL_AUTH'] !== '0')
+  .then((sandbox) => send({ type: 'sync.sandbox', sandbox }))
+  .catch(fail('detecting the sandbox'));
 // The server went away without a drain: still leave the database and records complete.
 process.on('disconnect', () => void session.drain().catch(fail('draining')));

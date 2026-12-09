@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { engineToServer, serverToEngine, viewPatch, type EngineToServer, type RunId, type ServerToEngine, type Subscription, type ViewPatch } from '@relay-v3/contract';
+import { engineToServer, RPC_CATALOG, serverToEngine, viewPatch, type EngineToServer, type RpcOutput, type RunId, type ServerToEngine, type Subscription, type ViewPatch } from '@relay-v3/contract';
 import { openGlobalStore } from '@relay-v3/storage';
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { EngineSupervisor, globalHandlers, LeaseArbiter, SubscriptionService, type EngineChild } from '../index';
@@ -292,11 +292,12 @@ function host() {
   const restart = vi.fn(async () => undefined);
   const cpu = { idleMs: 300, totalMs: 400, cores: 4, load1m: 1.5 };
   const mediaTools = vi.fn(async () => ({ ffmpeg: true, ffprobe: true, transcriber: 'whisper-cli' as string | null }));
+  const sandbox: { current?: RpcOutput<'global.server.status'>['sandbox'] } = {};
   const rpc = serverHandlers({
     store, engines: supervisor, updater, backups: new ProjectBackups({ home, now: () => Date.UTC(2026, 11, 7) }), home,
     version: '3.0.0', uptimeMs: () => 42, restart, cpu: () => cpu,
     memory: () => ({ totalBytes: 16e9, freeBytes: 4e9, rssBytes: 2e8 }), disk: () => ({ freeBytes: 7, totalBytes: 10 }),
-    mediaTools, governor: () => leases.status(),
+    mediaTools, governor: () => leases.status(), sandbox: () => sandbox.current,
   });
   const dataDir = join(home, 'projects', 'p-a');
   mkdirSync(dataDir, { recursive: true });
@@ -311,7 +312,7 @@ function host() {
       live.close();
     }
   };
-  return { store, home, dataDir, hooks, spawned, supervisor, updater, restart, rpc, notes, cpu, leases };
+  return { store, home, dataDir, hooks, spawned, supervisor, updater, restart, rpc, notes, cpu, leases, sandbox };
 }
 
 test('restartEngine drains the running engine and resolves once a fresh one is active; the projects view carries each path', async () => {
@@ -400,6 +401,25 @@ test('server status answers without the sidecar, and each maintenance action rea
   for (const action of ['backup', 'dockerPrune', 'update', 'restart'] as const) await h.rpc['global.server.act']({ action });
 
   expect([h.updater.backup, h.updater.dockerPrune, h.updater.apply, h.restart].map((called) => called.mock.calls.length)).toEqual([1, 1, 1, 1]);
+});
+
+test('server status shows the sandbox an engine reported, fail-closed, to the owner and to relay_health over host.call', async () => {
+  const h = host();
+  // before any engine has detected it, the status names no sandbox at all
+  expect(await h.rpc['global.server.status']({})).not.toHaveProperty('sandbox');
+  const reported = engineToServer.parse({
+    type: 'sync.sandbox',
+    sandbox: { mode: 'fallback', landlockAbi: 4, unrestrictedExecute: false, reasons: ['Docker socket reachable at /run/docker.sock: bash stays on the allowlist'] },
+  }) as Extract<EngineToServer, { type: 'sync.sandbox' }>;
+  h.sandbox.current = reported.sandbox;
+  const status = await h.rpc['global.server.status']({});
+  expect(RPC_CATALOG['global.server.status'].output.parse(status)).toEqual(status);
+  expect(status.sandbox).toEqual(reported.sandbox);
+  const routes = { handlers: h.rpc, project: { rpcs: {}, views: {}, streams: {} }, home: h.home, releases: notReleases } as unknown as HostRoutes;
+  const reply = await answerHostCall(routes, 'p-a', { type: 'host.call', callId: 1, call: { name: 'global.server.status', input: {} } });
+  expect(reply).toMatchObject({ type: 'host.answer', answer: { output: { sandbox: { mode: 'fallback', unrestrictedExecute: false } } } });
+  // a mode the contract does not know is refused on the IPC
+  expect(() => engineToServer.parse({ type: 'sync.sandbox', sandbox: { mode: 'none', landlockAbi: null, unrestrictedExecute: true, reasons: [] } })).toThrow();
 });
 
 test("an engine's host calls reach only its own project: backups are pinned to it, another project's workflows are refused", async () => {

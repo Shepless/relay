@@ -1,0 +1,143 @@
+import { describe, expect, test } from 'vitest';
+import { AGENT_HOME, decideSandbox, detectSandbox, mountKind, SYSTEM_RUNNER, type SandboxFacts, type SandboxHost } from './detect';
+
+const FULL: SandboxFacts = {
+  linux: true, helper: '/usr/local/bin/relay-sandbox', probe: { abi: 4, enforced: true, dumpable: 0, noNewPrivs: 1 },
+  dockerSockets: [], localProvider: false, agentHome: 'persistent', sudoAgent: true, systemRunner: true,
+};
+const with_ = (changes: Partial<SandboxFacts>): SandboxFacts => ({ ...FULL, ...changes });
+
+const PERSISTENT_MOUNTS = [
+  '22 1 0:21 / / rw,relatime - overlay overlay rw,lowerdir=/a',
+  '40 22 8:1 /volumes/agent /home/relay-agent rw,relatime - ext4 /dev/sda1 rw',
+].join('\n');
+const EPHEMERAL_MOUNTS = '22 1 0:21 / / rw,relatime - overlay overlay rw,lowerdir=/a\n41 22 0:5 / /tmp rw - tmpfs tmpfs rw';
+
+describe('decideSandbox', () => {
+  test('every prerequisite met: os-full, execute lifted', () => {
+    expect(decideSandbox(FULL)).toEqual({ mode: 'os-full', landlockAbi: 4, unrestrictedExecute: true, reasons: [] });
+  });
+
+  test.each<[string, Partial<SandboxFacts>, RegExp]>([
+    ['/run/docker.sock reachable', { dockerSockets: ['/run/docker.sock'] }, /Docker socket reachable at \/run\/docker\.sock/],
+    ['/var/run/docker.sock reachable', { dockerSockets: ['/var/run/docker.sock'] }, /\/var\/run\/docker\.sock/],
+    ['localProvider active', { localProvider: true }, /localProvider/],
+    ['relay-sandbox missing', { helper: null, probe: null }, /helper not installed/],
+    ['probe failed', { probe: null }, /probe failed/],
+    ['no Landlock in the kernel', { probe: { abi: 0, enforced: false, dumpable: 0, noNewPrivs: 1 } }, /no Landlock/],
+    ['probe not enforced', { probe: { abi: 4, enforced: false, dumpable: 0, noNewPrivs: 1 } }, /not enforced/],
+    ['not Linux', { linux: false, helper: null, probe: null }, /Not Linux/],
+  ])('%s: fallback, execute never lifted', (_, changes, reason) => {
+    const status = decideSandbox(with_(changes));
+    expect(status.mode).toBe('fallback');
+    expect(status.unrestrictedExecute).toBe(false);
+    expect(status.reasons.some((line) => reason.test(line))).toBe(true);
+  });
+
+  test('a blocker wins over everything else being ready, and each blocker is reported', () => {
+    const status = decideSandbox(with_({ dockerSockets: ['/run/docker.sock', '/var/run/docker.sock'], localProvider: true }));
+    expect(status).toMatchObject({ mode: 'fallback', unrestrictedExecute: false, landlockAbi: 4 });
+    expect(status.reasons).toHaveLength(3);
+  });
+
+  test.each<[string, Partial<SandboxFacts>, RegExp]>([
+    ['ephemeral /home/relay-agent', { agentHome: 'ephemeral' }, /ephemeral/],
+    ['missing /home/relay-agent', { agentHome: 'missing' }, /relay-agent is missing/],
+    ['unreadable mountinfo', { agentHome: 'unknown' }, /could not be checked/],
+    ['no sudo to relay-agent', { sudoAgent: false }, /sudo -n -u relay-agent/],
+    ['no system runner', { systemRunner: false }, new RegExp(SYSTEM_RUNNER)],
+    ['Landlock ABI 2', { probe: { abi: 2, enforced: true, dumpable: 0, noNewPrivs: 1 } }, /ABI 2 cannot restrict TCP/],
+  ])('%s: os-landlock, not os-full', (_, changes, reason) => {
+    const status = decideSandbox(with_(changes));
+    expect(status.mode).toBe('os-landlock');
+    expect(status.unrestrictedExecute).toBe(true);
+    expect(status.reasons).toHaveLength(1);
+    expect(status.reasons[0]).toMatch(reason);
+  });
+
+  test('ABI v2 vs v4: both reported, only v4 reaches os-full', () => {
+    expect(decideSandbox(with_({ probe: { abi: 2, enforced: true, dumpable: 0, noNewPrivs: 1 } }))).toMatchObject({ mode: 'os-landlock', landlockAbi: 2 });
+    expect(decideSandbox(FULL)).toMatchObject({ mode: 'os-full', landlockAbi: 4 });
+  });
+
+  test('a fallback still names what os-full would lack', () => {
+    expect(decideSandbox(with_({ localProvider: true, sudoAgent: false })).reasons).toHaveLength(2);
+  });
+});
+
+describe('mountKind', () => {
+  test('a bind mount of its own on a real filesystem is persistent', () => {
+    expect(mountKind(PERSISTENT_MOUNTS, AGENT_HOME)).toBe('persistent');
+  });
+  test('only the container overlay above it is ephemeral', () => {
+    expect(mountKind(EPHEMERAL_MOUNTS, AGENT_HOME)).toBe('ephemeral');
+  });
+  test('a tmpfs at /home is ephemeral, a deeper mount point that merely shares a prefix is not taken', () => {
+    const info = '1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 1 0:5 / /home rw - tmpfs tmpfs rw\n3 1 8:2 / /home/relay-agent2 rw - ext4 /dev/sdb rw';
+    expect(mountKind(info, AGENT_HOME)).toBe('ephemeral');
+  });
+  test('escaped mount points are read', () => {
+    expect(mountKind('1 0 0:1 / / rw - overlay o rw\n2 1 8:1 / /home/relay\\040agent rw - ext4 /dev/sda rw', '/home/relay agent')).toBe('persistent');
+  });
+  test('nothing readable is unknown', () => {
+    expect(mountKind('', AGENT_HOME)).toBe('unknown');
+  });
+});
+
+describe('detectSandbox reads the host fail-closed', () => {
+  const host = (changes: Partial<SandboxHost> = {}): SandboxHost => ({
+    platform: 'linux',
+    locate: () => '/usr/local/bin/relay-sandbox',
+    probe: async () => ({ abi: 4, enforced: true, dumpable: 0, noNewPrivs: 1 }),
+    reaches: async () => false,
+    mountinfo: async () => PERSISTENT_MOUNTS,
+    isDirectory: async () => true,
+    isExecutable: async () => true,
+    sudoAgent: async () => true,
+    ...changes,
+  });
+
+  test('a ready host is os-full', async () => {
+    expect(await detectSandbox(false, host())).toEqual({ mode: 'os-full', landlockAbi: 4, unrestrictedExecute: true, reasons: [] });
+  });
+
+  test('localProvider passed from the server keeps the fallback', async () => {
+    expect(await detectSandbox(true, host())).toMatchObject({ mode: 'fallback', unrestrictedExecute: false });
+  });
+
+  test('a reachable docker.sock, or one whose check throws, keeps the fallback', async () => {
+    const reachable = await detectSandbox(false, host({ reaches: async (path) => path === '/var/run/docker.sock' }));
+    expect(reachable).toMatchObject({ mode: 'fallback', unrestrictedExecute: false });
+    const unknown = await detectSandbox(false, host({ reaches: async () => { throw new Error('EIO'); } }));
+    expect(unknown.unrestrictedExecute).toBe(false);
+    expect(unknown.reasons.filter((line) => line.includes('Docker'))).toHaveLength(2);
+  });
+
+  test('a missing helper, a throwing locate or a failed probe keeps the fallback', async () => {
+    expect(await detectSandbox(false, host({ locate: () => null }))).toMatchObject({ mode: 'fallback', landlockAbi: null });
+    expect(await detectSandbox(false, host({ locate: () => { throw new Error('x'); } }))).toMatchObject({ mode: 'fallback' });
+    expect(await detectSandbox(false, host({ probe: async () => { throw new Error('exit 125'); } }))).toMatchObject({ mode: 'fallback', landlockAbi: null });
+  });
+
+  test('not Linux never probes', async () => {
+    let probed = false;
+    const status = await detectSandbox(false, host({ platform: 'darwin', locate: () => ((probed = true), '/x') }));
+    expect(status.mode).toBe('fallback');
+    expect(probed).toBe(false);
+  });
+
+  test('ephemeral home, no sudo, failing checks: os-landlock with each reason', async () => {
+    const status = await detectSandbox(false, host({
+      mountinfo: async () => EPHEMERAL_MOUNTS,
+      sudoAgent: async () => { throw new Error('no sudo'); },
+      isExecutable: async () => false,
+      probe: async () => ({ abi: 2, enforced: true, dumpable: 0, noNewPrivs: 1 }),
+    }));
+    expect(status).toMatchObject({ mode: 'os-landlock', landlockAbi: 2, unrestrictedExecute: true });
+    expect(status.reasons).toHaveLength(4);
+  });
+
+  test('an unreadable mountinfo is not taken as persistent', async () => {
+    expect((await detectSandbox(false, host({ mountinfo: async () => null }))).mode).toBe('os-landlock');
+  });
+});

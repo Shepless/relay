@@ -57,9 +57,17 @@ test('a forked engine never holds the updater token under either name, but keeps
   const env = engineEnv(vars);
   expect(env).toEqual({
     PATH: '/usr/bin', HOME: '/home/relay', RELAY_UPDATER_URL: 'http://127.0.0.1:4179', RELAY_REGISTRY: 'registry.local:5000', RELAY_REGISTRY_NAMESPACE: 'team',
+    RELAY_LOCAL_AUTH: '1',
   });
   expect(Object.values(env)).not.toContain('secret-1');
   expect(Object.values(env)).not.toContain('secret-2');
   // the server's own environment is read, never changed
   expect(vars.RELAY_UPDATER_TOKEN).toBe('secret-1');
+});
+
+test('a forked engine is told whether local sign-in is on, by the server alone (never inherited)', () => {
+  expect(engineEnv({}).RELAY_LOCAL_AUTH).toBe('1');
+  expect(engineEnv({ RELAY_LOCAL_AUTH: '0' }).RELAY_LOCAL_AUTH).toBe('1');
+  expect(engineEnv({ RELAY_CF_TEAM_DOMAIN: 'team', RELAY_CF_AUDIENCE: 'aud' }).RELAY_LOCAL_AUTH).toBe('0');
+  expect(engineEnv({ RELAY_CF_TEAM_DOMAIN: 'team' }).RELAY_LOCAL_AUTH).toBe('1');
 });

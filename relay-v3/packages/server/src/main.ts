@@ -1,5 +1,6 @@
 // The `relay-server` program: one per host. It opens `global.db`, supervises the project engines, and serves the
 // HTTP routes and the `/ws` multiplexer behind the host's sign-in.
+import type { RpcOutput } from '@relay-v3/contract';
 import { openGlobalStore, type GlobalStore, type SqlConnection } from '@relay-v3/storage';
 import { fork, type ChildProcess } from 'node:child_process';
 import { mkdirSync, realpathSync, statfsSync } from 'node:fs';
@@ -70,6 +71,9 @@ export function bootRecover(
 
 type EnvVars = Readonly<Record<string, string | undefined>>;
 
+/** Whether the server signs in whoever reaches it from this machine (`localProvider()`), rather than at an edge. */
+const usesLocalAuth = (vars: EnvVars): boolean => !(vars['RELAY_CF_TEAM_DOMAIN'] && vars['RELAY_CF_AUDIENCE']);
+
 function authProvider() {
   const teamDomain = process.env['RELAY_CF_TEAM_DOMAIN'];
   const audience = process.env['RELAY_CF_AUDIENCE'];
@@ -108,6 +112,8 @@ export function engineEnv(vars: EnvVars): Record<string, string> {
   for (const [key, value] of Object.entries(vars)) {
     if (value !== undefined && !ENGINE_WITHHELD.has(key.toUpperCase())) env[key] = value;
   }
+  // the engine's sandbox detection keeps bash on the allowlist while local sign-in is on; only the server may say it is off
+  env['RELAY_LOCAL_AUTH'] = usesLocalAuth(vars) ? '1' : '0';
   return env;
 }
 
@@ -162,6 +168,8 @@ const leases = new LeaseArbiter(store, {
 pressure.onSample(() => leases.tick());
 
 const enginePath = join(dirname(fileURLToPath(import.meta.url)), 'relay-engine.mjs');
+/** The host's sandbox as an engine last detected it on start; none until one has run. */
+let sandbox: RpcOutput<'global.server.status'>['sandbox'];
 const supervisor: EngineSupervisor = new EngineSupervisor({
   store,
   leases,
@@ -178,6 +186,7 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
   route: (projectId, message) => {
     if (message.type === 'preview.command') void previews.answer(projectId, message).then((reply) => supervisor.send(projectId, reply));
     else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, home, releases: updater }, projectId, message).then((reply) => supervisor.send(projectId, reply));
+    else if (message.type === 'sync.sandbox') sandbox = message.sandbox;
     else if (message.type === 'notify.event') notifications.notify(projectId, message).catch((error: unknown) => console.error('relay-server: a notification could not be sent:', error));
     else if (!mux.fromEngine(projectId, message)) console.error(`relay-server: ${message.type} from an engine is not served yet`);
   },
@@ -232,6 +241,7 @@ const handlers = {
     memory: () => ({ totalBytes: totalmem(), freeBytes: freemem(), rssBytes: process.memoryUsage.rss() }),
     disk: diskSpace,
     governor: () => leases.status(),
+    sandbox: () => sandbox,
     // without the sidecar, the server stops once this answer is sent, and whatever runs it starts it again
     restart: async () => (updaterToken === '' ? void setImmediate(() => void stop()) : updater.restart()),
   }),
