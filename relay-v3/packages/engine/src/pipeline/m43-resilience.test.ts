@@ -122,23 +122,40 @@ test('a silent reviewer is switched and audited without repair, a repair poisoni
 test('two slices editing one file both land through one conflict resolution and retest, and efficiency.report flags their oversubscribing check', async () => {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
-  // A bad-actor check: four busy worker threads, whatever RELAY_CPU_BUDGET its lease set, for just over the 2 s
-  // process sampling interval, so its tree's CPU time is measured.
+  // A bad-actor check: eight busy worker threads, whatever RELAY_CPU_BUDGET its lease set. Eight (not four) so that
+  // when the suite itself runs pinned to a few cores (`taskset`) the scheduler's per-thread fairness still hands the
+  // hog well over 1.5 cores against the other Vitest workers; and for just over two 2 s sampling intervals, so the
+  // sampler's ticks at 0, 2 and 4 s see all but the last few hundred ms of its CPU time (one tick at 2 s of a 2.3 s
+  // run lost ~15% of it, and with it the margin over the advisor's 1.5x threshold).
   commit(repo, {
     'hog.mjs': `import { Worker } from 'node:worker_threads';
-const busy = 'const end = Date.now() + 2300; while (Date.now() < end) {}';
-await Promise.all(Array.from({ length: 4 }, () => new Promise((done) => new Worker(busy, { eval: true }).once('exit', done))));
+const busy = 'const end = Date.now() + 4300; while (Date.now() < end) {}';
+await Promise.all(Array.from({ length: 8 }, () => new Promise((done) => new Worker(busy, { eval: true }).once('exit', done))));
 console.log('budget=' + process.env.RELAY_CPU_BUDGET);
 console.log('Tests  1 passed (1)');
 `,
   }, 'add the check');
   const CHECK = 'node hog.mjs';
-  // The server's governor grants every `test` lease a one-core budget with no CPU set (no taskset to hold it to one core).
+  // The server's governor grants every `test` lease a one-core budget with no CPU set (no taskset to hold it to one core),
+  // from one `test` slot, as a small host has: the two slices' checks queue for it rather than run at once, so each
+  // hog's measured parallelism is its own, not halved by the other hog on the same pinned cores.
   const budget: ResourceBudget = { cpuCores: 1, nice: 0, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' };
+  let testSlot: Promise<void> = Promise.resolve();
+  const releases = new Map<string, () => void>();
   const pipelineLeases: LeaseClient = {
-    requestLease: async (kind, runId) => ({ granted: true, leaseId: `${kind}:${runId}:${Math.random()}`, ...(kind === 'test' ? { resourceBudget: budget } : {}) }),
+    requestLease: async (kind, runId) => {
+      const leaseId = `${kind}:${runId}:${Math.random()}`;
+      if (kind !== 'test') return { granted: true, leaseId };
+      const previous = testSlot;
+      testSlot = new Promise((release) => releases.set(leaseId, release));
+      await previous;
+      return { granted: true, leaseId, resourceBudget: budget };
+    },
     renewLease: async () => 'granted',
-    releaseLease: () => undefined,
+    releaseLease: (leaseId) => {
+      releases.get(leaseId)?.();
+      releases.delete(leaseId);
+    },
   };
   let built = 0;
   let resolutions = 0;
@@ -168,7 +185,7 @@ console.log('Tests  1 passed (1)');
   await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-left' as SliceId });
   await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-right' as SliceId });
   const settled = (id: string): boolean => sliceRow(conn, id).state === 'completed' || sliceRow(conn, id).hold !== null;
-  await waitUntil(() => settled('s-left') && settled('s-right'), 30_000);
+  await waitUntil(() => settled('s-left') && settled('s-right'), 45_000);
   expect([sliceRow(conn, 's-left'), sliceRow(conn, 's-right')]).toMatchObject([{ state: 'completed', hold: null }, { state: 'completed', hold: null }]);
   expect(read(repo, 'shared.txt')).toBe('left-one\nright-two\nthree\n');
   expect(resolutions).toBe(1);
@@ -205,4 +222,4 @@ console.log('Tests  1 passed (1)');
   const retest = stepsOf(second!).filter(({ step }) => step === 'test').at(-1)!;
   const read4 = valueOf<{ checkRuns: Record<string, unknown>[] }>(await engine.tools.call(engine.leadToken, 'worker_read', { dispatchId: retest.id }));
   expect(read4.checkRuns).toEqual([expect.objectContaining({ outcome: 'passed', cpuBudget: 1, cpuMs: expect.any(Number), outputTail: expect.stringContaining('budget=1') })]);
-}, 60_000);
+}, 90_000);
