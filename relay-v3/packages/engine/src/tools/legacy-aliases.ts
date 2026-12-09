@@ -69,7 +69,7 @@ const ALIASES: Readonly<Record<string, (args: Args) => ToolCall>> = {
     const act = String(args.do);
     if (act === 'list') return { name: 'preview_read', args: { action: 'status', includeTargets: false } };
     if (act === 'log') return { name: 'preview_read', args: { action: 'logs', ...renamed(without(args, 'do'), { name: 'service' }) } };
-    return { name: 'preview', args: { action: 'restart_service', ...renamed(without(args, 'do'), { name: 'service' }) } };
+    return { name: 'preview', args: { action: act === 'restart' ? 'restart_service' : act, ...renamed(without(args, 'do'), { name: 'service' }) } };
   },
   product_backup: () => ({ name: 'preview', args: { action: 'backup' } }),
   backup_restore: to('preview', 'restore', { backup: 'backupId' }),

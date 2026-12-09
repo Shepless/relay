@@ -210,6 +210,7 @@ test('release_go puts a release off or dismisses it at once, with no card; failu
   // a slice held on a failure is not at a gate, and a gate's answer settles one slice, never a milestone
   await expect(p.tools.failure_settle?.({ action: 'approve', sliceId: SLICE }, LEAD)).rejects.toThrow('is not waiting at a gate');
   await expect(p.tools.failure_settle?.({ action: 'approve', milestoneId: MILESTONE }, LEAD)).rejects.toThrow('give its sliceId');
+  await expect(p.tools.failure_settle?.({ action: 'retry', sliceId: SLICE, milestoneId: MILESTONE }, LEAD)).rejects.toThrow('not both');
   p.conn.db.exec(`UPDATE slices SET hold_code = 'waiting_owner', hold_message = 'Waiting for approval at gate' WHERE id = '${SLICE}'`);
   const { card } = (await p.tools.failure_settle?.({ action: 'request_changes', sliceId: SLICE, note: 'Tighten the copy' }, LEAD)) as { card: string };
   expect(p.pipelineCalls).toHaveLength(2);

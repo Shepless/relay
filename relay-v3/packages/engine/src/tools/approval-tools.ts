@@ -132,6 +132,12 @@ function approvalCard(
 type SettleAction = 'switch' | 'allow' | 'approve' | 'request_changes';
 const GATE_ANSWERS: ReadonlySet<SettleAction> = new Set(['approve', 'request_changes']);
 
+/** `slice_run` `settle` targets one slice or one milestone; both would silently widen to the whole milestone. */
+function settlesMilestone(args: Args): boolean {
+  if (args.sliceId !== undefined && args.milestoneId !== undefined) throw new Error('give either sliceId or milestoneId, not both');
+  return args.milestoneId !== undefined;
+}
+
 /** A `slice_run` `settle` card answering the gate slice `sliceId` waits at. */
 function gateCard(sliceId: string, slice: { title: string; code: string | null }, action: SettleAction): { title: string; approveLabel: string } {
   if (slice.code !== 'waiting_owner') throw new Error(`Slice ${sliceId} is not waiting at a gate`);
@@ -145,7 +151,7 @@ function failureCard(conn: SqlConnection, args: Args): { title: string; approveL
   const action = args.decision as SettleAction;
   const gate = GATE_ANSWERS.has(action);
   if (args.note !== undefined && !gate) throw new Error('a note goes with a gate\'s answer: approve or request_changes');
-  if (args.milestoneId !== undefined) {
+  if (settlesMilestone(args)) {
     const milestoneId = milestoneIdOf(args);
     if (action !== 'switch') throw new Error(`${action} settles one slice: give its sliceId`);
     const milestone = conn.prepare(MILESTONE).get(milestoneId) as { title: string } | undefined;
@@ -297,7 +303,7 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
           return approve ? 'approved' : 'changes requested';
         }
         const allow = action === 'allow';
-        if (args.milestoneId !== undefined) await pipeline['pipeline.retry']({ target: 'milestone', milestoneId: milestoneIdOf(args) });
+        if (settlesMilestone(args)) await pipeline['pipeline.retry']({ target: 'milestone', milestoneId: milestoneIdOf(args) });
         else await pipeline['pipeline.resolve']({ of: 'failure', sliceId: sliceIdOf(args), settle: allow ? 'accept' : 'retry' });
         return allow ? 'accepted' : 'trying again';
       },
