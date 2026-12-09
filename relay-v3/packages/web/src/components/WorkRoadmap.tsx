@@ -1,26 +1,28 @@
-import { isDone, type MilestoneId, type SliceId } from '@relay-v3/contract';
+import type { MilestoneId, SliceId } from '@relay-v3/contract';
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { useTransport } from '../transport/react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { ButtonGroup } from '../ui/button-group';
 import { cn } from '../ui/cn';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
-import { RoadmapGraph } from './RoadmapGraph';
-import { CueText, PILL, cueOf, isReady, openDepsOf, statusOf, type Entry, type Milestone, type Plan, type PlanIndex } from './WorkBoard';
-import { messageOf } from './WorkReleases';
 import { SliceStatusBadge } from '../ui/status-badge';
 import { SliceStatusDot } from '../ui/status-dot';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { WorkTypeBadge } from '../ui/work-type-badge';
+import { ArchivedMilestones, HIGHLIGHT, MilestoneMenu, MilestoneProgress, type ArchivedPlan, type MilestoneArchive } from './MilestoneParts';
+import { PhoneRoadmap } from './PhoneRoadmap';
+import { RoadmapGraph } from './RoadmapGraph';
+import { CueText, PILL, cueOf, isReady, openDepsOf, type Entry, type Milestone, type Plan, type PlanIndex } from './WorkBoard';
+import { cleared, matches, type WorkFilter } from './WorkFilters';
+import { messageOf } from './WorkReleases';
 
 /**
- * The Roadmap: milestones in a tinted rail on the left (a picker below `md`), the chosen one's slices on the right as
- * two-line rows or a dependency graph. A row opens its slice; its hover action builds, stops or retries it in place.
+ * The Roadmap: live milestones in a tinted rail on the left, the chosen one's slices on the right as two-line rows or a
+ * dependency graph, or the archived milestones with Unarchive; on a phone, `PhoneRoadmap`. A row opens its slice; its
+ * hover action builds, stops or retries it in place. The owner's filters narrow the rows.
  */
 
 const MODES = [{ value: 'list', label: 'List' }, { value: 'graph', label: 'Graph' }] as const;
-/** How a linked item stands out: calm, from the highlight tokens, over its usual border and fill. */
-const HIGHLIGHT = 'border-primary/50 bg-primary/8 ring-1 ring-primary/30';
 const STATUS = {
   scoped: { text: 'Scoped', variant: 'outline' },
   active: { text: 'Active', variant: 'highlight' },
@@ -47,19 +49,6 @@ export function BuildReady({ projectId, count, milestoneId }: { readonly project
   );
 }
 
-function Progress({ milestone }: { readonly milestone: Milestone }) {
-  const total = milestone.slices.length;
-  const merged = milestone.slices.filter((slice) => isDone(statusOf(slice))).length;
-  return (
-    <span className="flex items-center gap-2">
-      <span aria-hidden className="h-1 w-24 overflow-hidden rounded-full bg-muted">
-        <span className="block h-full bg-success" style={{ width: `${total === 0 ? 0 : (merged / total) * 100}%` }} />
-      </span>
-      <span className="font-mono text-[11px] text-muted-foreground">{merged}/{total} merged</span>
-    </span>
-  );
-}
-
 /** The milestone shown before the owner picks one: the first active, else the first not shipped, else the first. */
 const firstShown = (plan: Plan): Milestone | undefined =>
   plan.milestones.find((each) => each.status === 'active') ?? plan.milestones.find((each) => each.status !== 'shipped') ?? plan.milestones[0];
@@ -75,6 +64,11 @@ interface WorkRoadmapProps {
   readonly highlightSliceIds: ReadonlySet<SliceId>;
   readonly highlightMilestoneIds: ReadonlySet<MilestoneId>;
   readonly onClearHighlight: () => void;
+  readonly filter: WorkFilter;
+  readonly onFilter: (filter: WorkFilter) => void;
+  readonly archived: ArchivedPlan;
+  /** Archiving and unarchiving; owned by the screen so its Undo outlives a tab change. */
+  readonly changes: MilestoneArchive;
 }
 
 /** The milestone the owner picked, or the one the latest link named; a link without one leaves the pick alone. */
@@ -99,18 +93,42 @@ function useScrollToHighlight(slices: ReadonlySet<SliceId>, milestones: Readonly
   return shell;
 }
 
-export function WorkRoadmap({ projectId, plan, index, onOpen, initialMilestoneId, highlightSliceIds, highlightMilestoneIds, onClearHighlight }: WorkRoadmapProps) {
+export function WorkRoadmap(props: WorkRoadmapProps) {
+  const { plan, index, onOpen, initialMilestoneId, highlightSliceIds, highlightMilestoneIds, filter, onFilter, archived, changes } = props;
   const [chosen, setChosen] = useChosen(initialMilestoneId);
-  const [mode, setMode] = useState<'list' | 'graph'>('list');
   const shell = useScrollToHighlight(highlightSliceIds, highlightMilestoneIds);
-  const highlighting = highlightSliceIds.size > 0 || highlightMilestoneIds.size > 0;
+  const phone = useMediaQuery(BELOW_MD);
   const milestone = plan.milestones.find((each) => each.milestoneId === chosen) ?? firstShown(plan);
-  if (milestone === undefined) return <p className="text-[13px] text-muted-foreground">The roadmap has no milestones yet.</p>;
+  if (phone) {
+    return (
+      <div ref={shell} className="min-w-0">
+        <PhoneRoadmap
+          milestones={plan.milestones} milestone={milestone} onChoose={setChosen} index={index} filter={filter} onFilter={onFilter}
+          archived={archived} archiveBusy={changes.busy} onArchive={changes.archive} onUnarchive={changes.unarchive} onOpen={onOpen} highlighted={highlightSliceIds}
+        />
+      </div>
+    );
+  }
+  return (
+    <div ref={shell} className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {filter.scope === 'archived' ? <div className="min-h-0 flex-1 overflow-auto"><ArchivedMilestones archived={archived} busy={changes.busy} onUnarchive={changes.unarchive} /></div>
+        : milestone === undefined ? <p className="text-[13px] text-muted-foreground">The roadmap has no milestones yet.</p>
+          : <DesktopRoadmap {...props} milestone={milestone} onChoose={setChosen} onArchive={changes.archive} />}
+    </div>
+  );
+}
+
+type DesktopProps = WorkRoadmapProps & { readonly milestone: Milestone; readonly onChoose: (milestoneId: MilestoneId) => void; readonly onArchive: (milestone: Milestone) => void };
+
+/** The rail of live milestones beside the chosen one's header (its progress, layout, Build ready and `⋯`) and rows or graph. */
+function DesktopRoadmap({ projectId, plan, index, onOpen, highlightSliceIds, highlightMilestoneIds, onClearHighlight, filter, onFilter, milestone, onChoose, onArchive }: DesktopProps) {
+  const [mode, setMode] = useState<'list' | 'graph'>('list');
+  const highlighting = highlightSliceIds.size > 0 || highlightMilestoneIds.size > 0;
   // a milestone's Build ready queues every planned slice in it, each wave behind the one it waits on
   const readyHere = milestone.slices.filter((slice) => index.entries.get(slice.sliceId)?.status.kind === 'planned').length;
   return (
-    <div ref={shell} className="flex min-w-0 flex-col gap-3 md:grid md:min-h-0 md:flex-1 md:grid-cols-[280px_minmax(0,1fr)] md:gap-0 md:overflow-hidden md:rounded-[14px] md:border md:border-border">
-      <nav aria-label="Milestones" className="flex flex-col gap-1 overflow-auto border-r border-border bg-card/25 p-2.5 max-md:hidden">
+    <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[280px_minmax(0,1fr)] overflow-hidden rounded-[14px] border border-border">
+      <nav aria-label="Milestones" className="flex flex-col gap-1 overflow-auto border-r border-border bg-card/25 p-2.5">
         <p className="px-2.5 pb-1 text-[11px] font-semibold tracking-[.06em] text-muted-foreground uppercase">Milestones</p>
         {plan.milestones.map((each) => (
           <button
@@ -118,7 +136,7 @@ export function WorkRoadmap({ projectId, plan, index, onOpen, initialMilestoneId
             type="button"
             aria-current={each.milestoneId === milestone.milestoneId ? 'true' : undefined}
             data-highlighted={highlightMilestoneIds.has(each.milestoneId) || undefined}
-            onClick={() => setChosen(each.milestoneId)}
+            onClick={() => onChoose(each.milestoneId)}
             className={cn(
               'flex cursor-pointer flex-col gap-1 rounded-lg border border-transparent px-2.5 py-2 text-left outline-none hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-ring/60',
               each.milestoneId === milestone.milestoneId && 'border-primary/35 bg-primary/6',
@@ -130,25 +148,20 @@ export function WorkRoadmap({ projectId, plan, index, onOpen, initialMilestoneId
               <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{each.title}</span>
               <Badge variant={STATUS[each.status].variant}>{STATUS[each.status].text}</Badge>
             </span>
-            <Progress milestone={each} />
+            <MilestoneProgress milestone={each} dots />
           </button>
         ))}
       </nav>
-      <Select value={milestone.milestoneId} onValueChange={(value) => setChosen(value as MilestoneId)}>
-        <SelectTrigger aria-label="Milestone" className="w-full cursor-pointer md:hidden"><SelectValue /></SelectTrigger>
-        <SelectContent>
-          {plan.milestones.map((each) => <SelectItem key={each.milestoneId} value={each.milestoneId}>{each.code === null ? each.title : `${each.code} · ${each.title}`}</SelectItem>)}
-        </SelectContent>
-      </Select>
-      <section aria-label={milestone.title} className="flex min-w-0 flex-col max-md:gap-3 md:min-h-0">
-        <header className="flex flex-col gap-2 md:border-b md:border-border md:p-4">
+      <section aria-label={milestone.title} className="flex min-h-0 min-w-0 flex-col">
+        <header className="flex flex-col gap-2 border-b border-border p-4">
           <div className="flex min-w-0 items-center gap-2">
             {milestone.code !== null && <span className="shrink-0 font-mono text-xs text-muted-foreground">{milestone.code}</span>}
-            <h2 className="min-w-0 truncate text-base font-semibold">{milestone.title}</h2>
+            <h2 className="min-w-0 flex-1 truncate text-base font-semibold">{milestone.title}</h2>
+            <MilestoneMenu milestone={milestone} onArchive={onArchive} />
           </div>
-          {milestone.purpose !== '' && <p title={milestone.purpose} className="text-[13px] text-muted-foreground max-md:break-words md:truncate">{milestone.purpose}</p>}
+          {milestone.purpose !== '' && <p title={milestone.purpose} className="truncate text-[13px] text-muted-foreground">{milestone.purpose}</p>}
           <div className="flex flex-wrap items-center gap-2">
-            <Progress milestone={milestone} />
+            <MilestoneProgress milestone={milestone} />
             <span className="flex-1" />
             <ButtonGroup label="Roadmap layout" options={MODES} value={mode} onChange={setMode} className="[&>button]:cursor-pointer" />
             <BuildReady key={milestone.milestoneId} projectId={projectId} count={readyHere} milestoneId={milestone.milestoneId} />
@@ -156,8 +169,8 @@ export function WorkRoadmap({ projectId, plan, index, onOpen, initialMilestoneId
           </div>
         </header>
         {mode === 'graph'
-          ? <div className="md:min-h-0 md:flex-1 md:overflow-auto md:p-4"><RoadmapGraph milestone={milestone} onOpen={onOpen} /></div>
-          : <SliceRows projectId={projectId} milestone={milestone} index={index} onOpen={onOpen} highlighted={highlightSliceIds} />}
+          ? <div className="min-h-0 flex-1 overflow-auto p-4"><RoadmapGraph milestone={milestone} onOpen={onOpen} /></div>
+          : <SliceRows projectId={projectId} milestone={milestone} index={index} onOpen={onOpen} highlighted={highlightSliceIds} filter={filter} onFilter={onFilter} />}
       </section>
     </div>
   );
@@ -169,16 +182,28 @@ interface RowsProps {
   readonly index: PlanIndex;
   readonly onOpen: (sliceId: SliceId) => void;
   readonly highlighted: ReadonlySet<SliceId>;
+  readonly filter: WorkFilter;
+  readonly onFilter: (filter: WorkFilter) => void;
 }
 
-function SliceRows({ projectId, milestone, index, onOpen, highlighted }: RowsProps) {
-  if (milestone.slices.length === 0) return <p className="text-[13px] text-muted-foreground md:p-4">This milestone has no slices yet.</p>;
+/** The milestone's slices that match the filters; when none does, why, with a way to clear them. */
+function SliceRows({ projectId, milestone, index, onOpen, highlighted, filter, onFilter }: RowsProps) {
+  if (milestone.slices.length === 0) return <p className="p-4 text-[13px] text-muted-foreground">This milestone has no slices yet.</p>;
+  const entries = milestone.slices.flatMap((slice) => {
+    const entry = index.entries.get(slice.sliceId);
+    return entry !== undefined && matches(entry, filter) ? [entry] : [];
+  });
+  if (entries.length === 0) {
+    return (
+      <div className="flex flex-col items-start gap-2 p-4 text-[13px] text-muted-foreground">
+        <p>No slices here match your filters.</p>
+        <Button size="sm" variant="outline" className="cursor-pointer" onClick={() => onFilter(cleared(filter))}>Clear filters</Button>
+      </div>
+    );
+  }
   return (
-    <ul className="flex flex-col gap-2 md:overflow-auto md:p-4">
-      {milestone.slices.map((slice) => {
-        const entry = index.entries.get(slice.sliceId);
-        return entry === undefined ? null : <li key={slice.sliceId}><SliceRow projectId={projectId} entry={entry} index={index} onOpen={onOpen} highlighted={highlighted.has(slice.sliceId)} /></li>;
-      })}
+    <ul className="flex flex-col gap-2 overflow-auto p-4">
+      {entries.map((entry) => <li key={entry.slice.sliceId}><SliceRow projectId={projectId} entry={entry} index={index} onOpen={onOpen} highlighted={highlighted.has(entry.slice.sliceId)} /></li>)}
     </ul>
   );
 }
@@ -198,7 +223,7 @@ const QUICK_RPC = { Build: 'pipeline.build', Stop: 'pipeline.stop', Retry: 'pipe
 /** Keeps a click on a button inside the row from also opening the row. */
 const inside = (event: MouseEvent) => event.stopPropagation();
 
-function SliceRow({ projectId, entry, index, onOpen, highlighted }: Omit<RowsProps, 'milestone' | 'highlighted'> & { readonly entry: Entry; readonly highlighted: boolean }) {
+function SliceRow({ projectId, entry, index, onOpen, highlighted }: Pick<RowsProps, 'projectId' | 'index' | 'onOpen'> & { readonly entry: Entry; readonly highlighted: boolean }) {
   const socket = useTransport();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -231,10 +256,10 @@ function SliceRow({ projectId, entry, index, onOpen, highlighted }: Omit<RowsPro
         highlighted && HIGHLIGHT,
       )}
     >
-      <span className="flex min-w-0 flex-wrap items-center gap-2 md:flex-nowrap">
+      <span className="flex min-w-0 items-center gap-2">
         <SliceStatusDot kind={status.kind} />
         <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{code}</span>
-        <span className="min-w-0 flex-1 text-[13.5px] font-semibold max-md:basis-[60%] max-md:break-words md:truncate">{slice.title}</span>
+        <span className="min-w-0 flex-1 text-[13.5px] font-semibold truncate">{slice.title}</span>
         <WorkTypeBadge slug={slice.workflowSlug} />
         <SliceStatusBadge status={status} />
         {quick !== null && (
@@ -243,7 +268,7 @@ function SliceRow({ projectId, entry, index, onOpen, highlighted }: Omit<RowsPro
             variant={quick === 'Stop' ? 'outline' : 'default'}
             disabled={busy}
             onClick={(event) => { inside(event); void run(quick); }}
-            className="h-6 cursor-pointer px-2 text-xs opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 max-md:hidden"
+            className="h-6 cursor-pointer px-2 text-xs opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100"
           >{quick}</Button>
         )}
         {cue !== null && <CueText cue={cue} />}

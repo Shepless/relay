@@ -1,9 +1,11 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
 import { useMemo, useState } from 'react';
-import { WorkBoard, ago, indexOf, isReady, type PlanIndex } from '../components/WorkBoard';
+import { WorkBoard, ago, indexOf, isReady, type Plan, type PlanIndex } from '../components/WorkBoard';
+import { ArchiveToast, useArchivedPlan, useMilestoneArchive } from '../components/MilestoneParts';
 import { SliceSlideOver } from '../components/SliceSlideOver';
 import type { SliceDep } from '../components/SliceTabs';
 import { WorkReleases, messageOf } from '../components/WorkReleases';
+import { FilterBar, FilterSheet, NO_FILTER, cleared, narrowed, narrows, typesOf, type WorkFilter } from '../components/WorkFilters';
 import { BuildReady, WorkRoadmap } from '../components/WorkRoadmap';
 import { hrefOf, useHashParams } from '../layouts/nav';
 import { useLastReady, useTransport, useView } from '../transport/react';
@@ -12,12 +14,15 @@ import { ButtonGroup } from '../ui/button-group';
 import { Card, CardDescription, CardHeader, CardTitle } from '../ui/card';
 import { cn } from '../ui/cn';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
+import { StatusDot } from '../ui/status-dot';
+import { BELOW_MD, useMediaQuery } from '../ui/use-media-query';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 
 /**
  * Work (`#/work`): the chosen project's Roadmap, Board and Releases over the live `plan`, `baseline` and `releases`
  * views, and one slide-over for whichever slice the owner opens. Nothing is polled: every number here is derived from
- * the views on render.
+ * the views on render. One filter state narrows the Roadmap and Board: a bar of selects and chips on desktop, a Filter
+ * sheet on a phone, whose header is only the tabs and that button.
  */
 
 type View = 'roadmap' | 'board' | 'releases';
@@ -60,10 +65,13 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
   const entry = useView({ name: 'plan', projectId });
   const plan = useLastReady(entry);
   const index = useMemo(() => indexOf(plan), [plan]);
-  const ready = useMemo(() => [...index.entries.values()].filter(({ slice }) => isReady(slice, index.entries)).length, [index]);
+  const [filter, setFilter] = useState<WorkFilter>(NO_FILTER);
+  const archived = useArchivedPlan(projectId, view === 'roadmap' && filter.scope === 'archived');
+  const changes = useMilestoneArchive(projectId, archived.reload);
+  const shown = useMemo(() => narrowed(index, filter), [index, filter]);
   const body = plan === null
-    ? <p role={entry.status === 'error' ? 'alert' : undefined} className={cn('text-[13px]', entry.status === 'error' ? 'text-destructive' : 'text-muted-foreground')}>{entry.status === 'error' ? entry.message : 'Loading the roadmap…'}</p>
-    : view === 'board' ? <WorkBoard index={index} onOpen={setOpened} />
+    ? <PlanPending error={entry.status === 'error' ? entry.message : null} />
+    : view === 'board' ? <WorkBoard index={shown} onOpen={setOpened} onClearFilters={narrows(filter) ? () => setFilter(cleared(filter)) : undefined} />
       : (
         <WorkRoadmap
           projectId={projectId}
@@ -74,22 +82,75 @@ function ProjectWork({ projectId }: { readonly projectId: string }) {
           highlightSliceIds={highlight.slices}
           highlightMilestoneIds={highlight.milestones}
           onClearHighlight={clearHighlight}
+          filter={filter}
+          onFilter={setFilter}
+          archived={archived}
+          changes={changes}
         />
       );
   return (
     <div className={cn('flex min-h-0 w-full flex-1 flex-col gap-4 px-3 py-4 md:p-5', view !== 'releases' && 'md:h-full')}>
       <h1 className="sr-only">Work</h1>
-      <header className="flex flex-wrap items-center gap-2">
-        <ButtonGroup label="Work view" options={VIEWS} value={view} onChange={setView} size="lg" className="[&>button]:cursor-pointer" />
-        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
-          <MainTests projectId={projectId} />
-          {/* the Roadmap offers its own, scoped to the milestone it shows */}
-          {view === 'board' && <BuildReady projectId={projectId} count={ready} />}
-        </div>
-      </header>
+      <WorkHeader
+        projectId={projectId} view={view} onView={setView} index={index} shown={shown} filter={filter} onFilter={setFilter}
+        scopePlan={filter.scope === 'archived' ? archived.plan : plan}
+      />
       {view === 'releases' ? <WorkReleases projectId={projectId} /> : body}
+      <ArchiveToast changes={changes} />
       <OpenedSlice projectId={projectId} sliceId={opened} index={index} onOpen={setOpened} />
     </div>
+  );
+}
+
+/** The plan before it arrives: loading, or why it could not be read. */
+function PlanPending({ error }: { readonly error: string | null }) {
+  return error === null
+    ? <p className="text-[13px] text-muted-foreground">Loading the roadmap…</p>
+    : <p role="alert" className="text-[13px] text-destructive">{error}</p>;
+}
+
+interface WorkHeaderProps {
+  readonly projectId: string;
+  readonly view: View;
+  readonly onView: (view: View) => void;
+  readonly index: PlanIndex;
+  /** The index the filters leave: what the phone's Show button counts. */
+  readonly shown: PlanIndex;
+  readonly filter: WorkFilter;
+  readonly onFilter: (filter: WorkFilter) => void;
+  /** The milestones of the chosen scope, once read: the scope's count. */
+  readonly scopePlan: Plan | null;
+}
+
+/**
+ * The tabs and filters (none on Releases). On desktop also main's tests and, on the Board, Build ready (the Roadmap
+ * offers its own, scoped to the milestone it shows); on a phone only the tabs and the Filter button.
+ */
+function WorkHeader({ projectId, view, onView, index, shown, filter, onFilter, scopePlan }: WorkHeaderProps) {
+  const phone = useMediaQuery(BELOW_MD);
+  const ready = useMemo(() => [...index.entries.values()].filter(({ slice }) => isReady(slice, index.entries)).length, [index]);
+  const types = useMemo(() => typesOf(index), [index]);
+  const filters = { filter, onChange: onFilter, types, withScope: view === 'roadmap' };
+  const tabs = <ButtonGroup label="Work view" options={VIEWS} value={view} onChange={onView} size="lg" fill={phone} className="[&>button]:cursor-pointer" />;
+  if (phone) {
+    return (
+      <header className="flex items-center gap-2">
+        {tabs}
+        {view !== 'releases' && <FilterSheet {...filters} shownCount={shown.entries.size} />}
+      </header>
+    );
+  }
+  return (
+    <header className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        {tabs}
+        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+          <MainTests projectId={projectId} />
+          {view === 'board' && <BuildReady projectId={projectId} count={ready} />}
+        </div>
+      </div>
+      {view !== 'releases' && <FilterBar {...filters} scopeCount={scopePlan?.milestones.length ?? null} />}
+    </header>
   );
 }
 
@@ -127,7 +188,7 @@ function MainTests({ projectId }: { readonly projectId: string }) {
       <Tooltip>
         <TooltipTrigger asChild>
           <span role="status" tabIndex={0} aria-label={words} className="inline-flex size-6 cursor-default items-center justify-center rounded-full outline-none focus-visible:outline-2 focus-visible:outline-ring/60">
-            <span aria-hidden className="size-[7px] rounded-full bg-success" />
+            <StatusDot tone="completed" />
           </span>
         </TooltipTrigger>
         <TooltipContent>{words}</TooltipContent>
