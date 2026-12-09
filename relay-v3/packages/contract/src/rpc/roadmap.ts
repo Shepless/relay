@@ -1,10 +1,14 @@
 import { array, boolean, discriminated, literal, nullable, object, oneOf, optional, string } from '../schema';
-import { count, done, lifecycleState, milestoneId, name, none, procedure, sliceHold, sliceId, sliceOrMilestone, timestamp } from './common';
+import { count, done, lifecycleState, milestoneId, name, procedure, sliceHold, sliceId, sliceOrMilestone, timestamp } from './common';
 
 /** The roadmap as a plan: milestones, slices, their plans and set-up. */
 export const ROADMAP_PROCEDURES = {
+  /**
+   * The plan: unarchived milestones in roadmap order (`active`, the default), archived ones only, newest archived first
+   * (`only`), or both, the archived after the rest (`all`).
+   */
   'roadmap.get': procedure(
-    none,
+    object({ archived: optional(oneOf(['active', 'only', 'all'])) }),
     object({
       milestones: array(
         object({
@@ -14,6 +18,8 @@ export const ROADMAP_PROCEDURES = {
           purpose: string(),
           /** Derived from its slices: none started is `scoped`, all released is `shipped`, anything between is `active`. */
           status: oneOf(['scoped', 'active', 'shipped']),
+          /** When the milestone was archived: set only on an archived one, which only an `only` or `all` read answers. */
+          archivedAt: optional(timestamp),
           slices: array(
             object({
               sliceId,
@@ -39,6 +45,8 @@ export const ROADMAP_PROCEDURES = {
   ),
   'roadmap.item': procedure(sliceOrMilestone, object({ title: string(), plan: string() })),
   'roadmap.remove': procedure(sliceOrMilestone, done),
+  /** Archives a milestone (refused while a slice of it is queued or active or a release of it is open), or brings it back. */
+  'roadmap.archiveMilestone': procedure(object({ milestoneId, archived: boolean() }), done),
   'roadmap.answers': procedure(
     discriminated('op', object({ op: literal('list') }), object({ op: literal('remove'), id: name })),
     object({ answers: array(object({ id: name, question: string(), answer: string(), at: timestamp })) }),

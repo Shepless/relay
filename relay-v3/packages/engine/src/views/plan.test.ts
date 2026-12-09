@@ -6,7 +6,7 @@ import { expect, test } from 'vitest';
 import { writeMove } from '../pipeline/fsm';
 import { plainConnection } from '../pipeline/fixture';
 import { ViewHub } from './hub';
-import { planSource } from './plan';
+import { planSource, roadmapMilestone, roadmapPlan } from './plan';
 
 const MILESTONES = 10;
 const SLICES_EACH = 30;
@@ -123,6 +123,25 @@ test('a milestone change re-reads only that milestone: added, renamed, archived,
   queue(plainConnection(conn.db), 'm03-s01');
   const moved = source.update(after, new Map([['slices', new Set(['m03-s01', 'm10-s01'])]]));
   expect(moved.milestones.filter((m, i) => m !== after.milestones[i]).map((m) => m.milestoneId)).toEqual(['m04']);
+});
+
+test('roadmap.get answers archived milestones newest first through milestones_archived, after the live plan for all, and only the live plan reads nothing', async () => {
+  const conn = benchmarkProject(2);
+  conn.db.exec("UPDATE milestones SET archived_at = 5 WHERE id = 'a0001'");
+  let lastSql = '';
+  const source = { prepare: (sql: string) => conn.db.prepare(lastSql = sql) };
+  const live = planSource(conn).load();
+
+  const only = await withinBudget(conn.db, { maxQueries: 1 }, () => roadmapPlan(source, 'only', () => live));
+  const milestoneRead = (conn.db.prepare(`EXPLAIN QUERY PLAN ${lastSql}`).all() as { detail: string }[]).find((row) => / m\b/.test(row.detail));
+  expect(milestoneRead?.detail).toBe('SEARCH m USING INDEX milestones_archived (archived_at>?)');
+  expect(only.milestones.map((m) => [m.milestoneId, m.archivedAt, m.slices.length])).toEqual([['a0001', 5, SLICES_EACH], ['a0002', 1, SLICES_EACH]]);
+  expect(roadmapPlan(source, 'all', () => live).milestones.map((m) => m.milestoneId)).toEqual([...live.milestones.map((m) => m.milestoneId), 'a0001', 'a0002']);
+  expect(await withinBudget(conn.db, { maxQueries: 0 }, () => roadmapPlan(source, 'active', () => live))).toBe(live);
+  expect(roadmapMilestone(source, 'a0001')).toMatchObject({ milestoneId: 'a0001', archivedAt: 5 });
+  expect(roadmapMilestone(source, 'm01')).toMatchObject({ milestoneId: 'm01', code: 'M1' });
+  expect(roadmapMilestone(source, 'm01')?.archivedAt).toBeUndefined();
+  expect(roadmapMilestone(source, 'missing')).toBeUndefined();
 });
 
 test('the hub pushes a view only when a commit touched what it shows, at the next rev', async () => {

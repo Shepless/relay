@@ -3,7 +3,7 @@
 // milestone. Untouched milestones and slices keep their objects, so an update copies nothing it did not change. A
 // milestone's status is derived from its slices, never stored.
 import {
-  readPlan, type HoldCode as UnifiedCode, type LifecycleState, type MilestoneId, type RpcOutput, type SliceHold, type SliceId,
+  readPlan, type HoldCode as UnifiedCode, type LifecycleState, type MilestoneId, type RpcInput, type RpcOutput, type SliceHold, type SliceId,
 } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import type { Changes, ViewSource } from './hub';
@@ -11,6 +11,7 @@ import type { Changes, ViewSource } from './hub';
 type Plan = RpcOutput<'roadmap.get'>;
 type MilestoneView = Plan['milestones'][number];
 type SliceView = MilestoneView['slices'][number];
+type Archived = NonNullable<RpcInput<'roadmap.get'>['archived']>;
 
 /** A slice's unified hold and due retry as stored: its hold columns and its `pipeline_runtime` row's `next_retry_at`. */
 export interface HoldColumns {
@@ -55,6 +56,7 @@ type PlanRow = { readonly [K in Exclude<keyof SliceRow, 'milestoneId'>]: SliceRo
   readonly milestoneTitle: string;
   readonly purpose: string;
   readonly position: number;
+  readonly archivedAt: number | null;
 };
 
 /**
@@ -69,7 +71,7 @@ const SLICE_COLUMNS = `s.id AS sliceId, s.title, s.state, ${HOLD_COLUMNS}, s.cur
     (SELECT count(*) FROM acceptance_checks WHERE slice_id = s.id) AS checksTotal,
     (SELECT count(*) FROM slice_checklist WHERE slice_id = s.id AND done = 1) AS tasksDone,
     (SELECT count(*) FROM slice_checklist WHERE slice_id = s.id) AS tasksTotal`;
-const PLAN_COLUMNS = `SELECT m.id AS milestoneId, m.code, m.title AS milestoneTitle, m.goal AS purpose, m.position, ${SLICE_COLUMNS}
+const PLAN_COLUMNS = `SELECT m.id AS milestoneId, m.code, m.title AS milestoneTitle, m.goal AS purpose, m.position, m.archived_at AS archivedAt, ${SLICE_COLUMNS}
   FROM milestones AS m LEFT JOIN slices AS s ON s.milestone_id = m.id ${RUNTIME_JOIN}`;
 const PLAN_ORDER = 'ORDER BY m.position, m.id, s.position, s.id';
 
@@ -81,6 +83,10 @@ const LIVE = 'm.archived_at IS NULL';
 const LOAD = `${PLAN_COLUMNS} WHERE ${LIVE} ${PLAN_ORDER}`;
 /** Re-reads milestones by id; one archived since the view loaded reads back empty and so drops out of the plan. */
 const MILESTONES = `${PLAN_COLUMNS} WHERE m.id IN (SELECT value FROM json_each(?)) AND ${LIVE} ${PLAN_ORDER}`;
+/** Archived milestones, newest archived first through `milestones_archived` (which holds only archived rows), each one's slices through theirs. */
+const ARCHIVED = `${PLAN_COLUMNS} WHERE m.archived_at IS NOT NULL ORDER BY m.archived_at DESC, m.id DESC, s.position, s.id`;
+/** One milestone by id, whether live or archived, with its slices in plan order. */
+const ONE_MILESTONE = `${PLAN_COLUMNS} WHERE m.id = ? ORDER BY s.position, s.id`;
 const SLICES = `SELECT s.milestone_id AS milestoneId, ${SLICE_COLUMNS} FROM slices AS s ${RUNTIME_JOIN} WHERE s.id IN (SELECT value FROM json_each(?))`;
 
 /** A slice's checks and tasks as stored; a slice with none stored counts its plan's, none of them yet met or done. */
@@ -147,6 +153,21 @@ function locate(id: string, milestone: MilestoneView | undefined): { milestone: 
   return milestone && at !== -1 ? { milestone, at } : null;
 }
 
+/**
+ * What `roadmap.get` answers for `archived`: the `live` plan (as the caller already holds it), the archived milestones
+ * (each with its `archivedAt`, read only when asked for), or the live ones followed by the archived.
+ */
+export function roadmapPlan(conn: Pick<SqlConnection, 'prepare'>, archived: Archived, live: () => Plan): Plan {
+  if (archived === 'active') return live();
+  const old = new PlanSource(conn).archived();
+  return { milestones: archived === 'only' ? old : [...live().milestones, ...old] };
+}
+
+/** One milestone as the plan shows it, live or archived; undefined when no milestone has `id`. */
+export function roadmapMilestone(conn: Pick<SqlConnection, 'prepare'>, id: string): MilestoneView | undefined {
+  return new PlanSource(conn).milestone(id);
+}
+
 export function planSource(conn: Pick<SqlConnection, 'prepare'>): ViewSource<Plan> {
   return new PlanSource(conn);
 }
@@ -164,6 +185,14 @@ class PlanSource implements ViewSource<Plan> {
     this.home.clear();
     this.positions.clear();
     return { milestones: [...this.build(this.conn.prepare(LOAD).all() as unknown as PlanRow[], new Map()).values()] };
+  }
+
+  archived(): MilestoneView[] {
+    return [...this.build(this.conn.prepare(ARCHIVED).all() as unknown as PlanRow[], new Map()).values()];
+  }
+
+  milestone(id: string): MilestoneView | undefined {
+    return this.build(this.conn.prepare(ONE_MILESTONE).all(id) as unknown as PlanRow[], new Map()).get(id);
   }
 
   update(current: Plan, changes: Changes): Plan {
@@ -231,7 +260,10 @@ class PlanSource implements ViewSource<Plan> {
     }
     const built = new Map<string, MilestoneView>();
     for (const [id, { row, slices }] of groups) {
-      const next = { milestoneId: id as MilestoneId, code: row.code, title: row.milestoneTitle, purpose: row.purpose, status: milestoneStatus(slices), slices };
+      const next: MilestoneView = {
+        milestoneId: id as MilestoneId, code: row.code, title: row.milestoneTitle, purpose: row.purpose, status: milestoneStatus(slices), slices,
+        ...(row.archivedAt === null ? {} : { archivedAt: row.archivedAt }), // a live milestone's view carries no archive time
+      };
       built.set(id, keepMilestone(old.get(id), next));
     }
     return built;

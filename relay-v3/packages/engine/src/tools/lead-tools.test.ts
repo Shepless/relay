@@ -395,6 +395,19 @@ test('the roadmap tools number new milestones M<n>, keep deps existing and acycl
   expect(await codes({ milestoneId: OLD })).toEqual(['M7']);
   expect(await codes({ state: 'released', includeShipped: true })).toEqual(['M7']);
   expect(await codes({ state: 'planned' })).toEqual(['M8']);
+  // Archiving takes a milestone out of the plan unless asked for, after the rest; one with a queued slice is refused.
+  // A shipped archived milestone still shows when includeArchived is set or when named by milestoneId / roadmap milestone.
+  engine.conn.db.exec(`UPDATE slices SET state = 'queued' WHERE id = '${String(a)}'`);
+  await expect(asLead(engine, 'milestone', { action: 'archive', milestoneId: views.milestoneId })).rejects.toThrow('1 queued or active slices');
+  expect(await asLead(engine, 'milestone', { action: 'archive', milestoneId: board.milestoneId })).toEqual({ milestoneId: board.milestoneId, archived: true });
+  expect(await asLead(engine, 'milestone', { action: 'archive', milestoneId: OLD })).toEqual({ milestoneId: OLD, archived: true });
+  expect([await codes({}), await codes({ includeArchived: true })]).toEqual([['M8'], ['M8', 'M9', 'M7']]);
+  expect(await codes({ milestoneId: OLD })).toEqual(['M7']);
+  expect(await asLead(engine, 'roadmap', { action: 'milestone', milestoneId: OLD })).toMatchObject({ code: 'M7', status: 'shipped', archivedAt: 42 });
+  await asLead(engine, 'milestone', { action: 'unarchive', milestoneId: board.milestoneId });
+  await asLead(engine, 'milestone', { action: 'unarchive', milestoneId: OLD });
+  expect(await codes({})).toEqual(['M8', 'M9']);
+  engine.conn.db.exec(`UPDATE slices SET state = 'planned' WHERE id = '${String(a)}'`);
   // Compact: each slice carries its outcome line, never its plan, which roadmap `milestone` / `slice` reads in full.
   const status = JSON.stringify(await asLead(engine, 'roadmap', { action: 'status' }));
   expect([status.includes('It works.'), status.includes('## Acceptance'), status.includes('Build it')]).toEqual([true, false, false]);

@@ -183,9 +183,10 @@ const ACTION_SETS = {
     fields: {
       milestoneId: text('The milestone: only it ("status"), or the one read in full ("milestone").'), sliceId: text('The slice read in full ("slice").'),
       state: choice(LIFECYCLE_STATES, 'Only slices in this state ("status").'), includeShipped: bool('Also the milestones already released ("status").'),
+      includeArchived: bool('Also the archived milestones, after the rest ("status").'),
     },
     actions: {
-      status: { does: 'Every unreleased milestone and its slices, each with where it stands and its outcome line.', takes: ['milestoneId', 'state', 'includeShipped'] },
+      status: { does: 'Every unreleased milestone and its slices, each with where it stands and its outcome line.', takes: ['milestoneId', 'state', 'includeShipped', 'includeArchived'] },
       slice: { does: 'One slice in full: its plan and where it stands.', needs: ['sliceId'] },
       milestone: { does: 'One milestone in full: its code, purpose, status, slices and decisions.', needs: ['milestoneId'] },
     },
@@ -200,6 +201,8 @@ const ACTION_SETS = {
     actions: {
       save: { does: 'Add a milestone, or change one by milestoneId.', needs: ['title'], takes: ['milestoneId', 'purpose'] },
       remove: { does: 'Ask the owner to remove a milestone and its planned slices.', needs: ['milestoneId'] },
+      archive: { does: 'Archive a milestone with no work in flight: it leaves the roadmap but keeps its history.', needs: ['milestoneId'] },
+      unarchive: { does: 'Bring an archived milestone back onto the roadmap.', needs: ['milestoneId'] },
       decision: { does: 'Record a decision on a milestone.', needs: ['milestoneId', 'sentence', 'reason'] },
       release: { does: 'Ask the owner to release a milestone, or put its release off or dismiss it.', needs: ['milestoneId'], takes: ['decision', 'note'] },
     },
@@ -438,7 +441,7 @@ type ActionTool = keyof typeof ACTION_SETS;
 export const TOOL_SCHEMAS = {
   // The roadmap as a plan, and slices in execution
   roadmap: actionTool('Roadmap', 'Read the roadmap: where it stands, or one slice or milestone in full.', ACTION_SETS.roadmap),
-  milestone: actionTool('Milestone', 'Plan the roadmap\'s milestones: save one, record a decision, ask to remove or release one.', ACTION_SETS.milestone),
+  milestone: actionTool('Milestone', 'Plan the roadmap\'s milestones: save one, record a decision, archive or unarchive one, ask to remove or release one.', ACTION_SETS.milestone),
   slice: actionTool('Slice', SLICE_DESCRIPTION, ACTION_SETS.slice),
   slice_run: actionTool('Run slice', 'Build slices, and act on those being built: retry, put back, stop, revert or settle.', ACTION_SETS.slice_run),
   tests_run: tool('Run tests', 'Run the project\'s tests on a slice, a milestone or the project as it is; their outputs together are clipped to 16,000 characters (each check run keeps its whole output).', {}, {

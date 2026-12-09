@@ -255,9 +255,15 @@ const PLAN: readonly Plan[] = [
   { tool: 'knowledge', calls: one({ action: 'remove_packs', packs: ['parity'] }), proves: (_, p) => expect(existsSync(join(p.knowledgeDir, 'parity'))).toBe(false) },
   { tool: 'milestone', calls: one({ action: 'remove', milestoneId: M2 }), proves: (_, p) => expect(count(p, 'SELECT count(*) AS n FROM milestones WHERE id = ?', M2)).toBe(0) },
   { tool: 'chat_history', calls: () => [{}, { query: 'milestone' }], proves: ([transcript]) => expect(JSON.stringify(transcript)).toContain('Remove milestone') },
+  { tool: 'milestone', calls: one({ action: 'archive', milestoneId: M1 }), proves: (_, p) => expect(count(p, 'SELECT count(*) AS n FROM milestones WHERE archived_at = 42')).toBe(1) },
   {
-    tool: 'roadmap', calls: () => [{ action: 'status' }, { action: 'slice', sliceId: S1 }],
-    proves: ([plan]) => expect((plan as { milestones: { code: string }[] }).milestones.map((m) => m.code)).toEqual(['M1']),
+    tool: 'roadmap', calls: () => [...acts('status', {}, { includeArchived: true }), { action: 'slice', sliceId: S1 }],
+    proves: ([live, all]) => expect([live, (all as { milestones: { code: string; archivedAt?: number }[] }).milestones.map(({ code, archivedAt }) => ({ code, archivedAt }))])
+      .toEqual([{ milestones: [] }, [{ code: 'M1', archivedAt: 42 }]]),
+  },
+  {
+    tool: 'milestone', calls: one({ action: 'unarchive', milestoneId: M1 }),
+    proves: async (_, p) => expect((await p.call('roadmap', { action: 'status' }) as { milestones: { code: string }[] }).milestones.map((m) => m.code)).toEqual(['M1']),
   },
   {
     tool: 'slice',

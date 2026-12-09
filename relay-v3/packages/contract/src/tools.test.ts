@@ -168,6 +168,8 @@ test('exactly-one-of rules, least lengths and least values are held, and the rul
   expect(issues('ask_user', { questions: [{ question: 'Go?' }], question: 'Go?' })).toEqual(['arguments: expected exactly one of questions | question, got 2']);
   expect(issues('slice_run', { action: 'retry', sliceId: 's-1' })).toBeNull();
   expect(issues('roadmap', { action: 'milestone', milestoneId: 'm-1' })).toBeNull();
+  expect([issues('milestone', { action: 'archive', milestoneId: 'm-1' }), issues('roadmap', { action: 'status', includeArchived: true })]).toEqual([null, null]);
+  expect(issues('milestone', { action: 'unarchive' })?.join()).toContain('action "unarchive" with milestoneId');
   expect(issues('roadmap', { action: 'slice', milestoneId: 'm-1' }))
     .toEqual(['arguments: expected exactly one of action "status" | action "slice" with sliceId | action "milestone" with milestoneId, got none']);
   expect(issues('slice_run', { action: 'stop', sliceId: '' })).toEqual(['sliceId: expected at least 1 characters, got 0']);

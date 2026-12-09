@@ -11,7 +11,7 @@ import { ChatReads, OWNER_HELD, searchChat } from './chat-reads';
 import { ChatStreams } from './chat-stream';
 import { ChatWrites } from './chat-writes';
 import { ViewHub, type ViewSources } from './hub';
-import { planSource } from './plan';
+import { planSource, roadmapPlan } from './plan';
 import { roadmapScopeSource } from './roadmap-scope';
 import { knowledgeHandlers, projectHandlers, releasesSource, sliceSource, type KnowledgePlaces } from './project-handlers';
 import { baselineSource, settingsHandlers } from './settings-handlers';
@@ -202,7 +202,7 @@ export class EngineSession {
     }, send);
     this.streams = new ChatStreams(conn, reads, send);
     this.handlers = {
-      'roadmap.get': () => Promise.resolve(this.hub.value({ name: 'plan' })),
+      'roadmap.get': ({ archived = 'active' }) => Promise.resolve(roadmapPlan(conn, archived, () => this.hub.value({ name: 'plan' }))),
       'pipeline.baseline': () => Promise.resolve(this.hub.value({ name: 'baseline' })),
       'release.list': () => Promise.resolve(this.hub.value({ name: 'releases' })),
       ...chatHandlers(reads, new ChatWrites(conn, queue, this.now), queue, options.runner),

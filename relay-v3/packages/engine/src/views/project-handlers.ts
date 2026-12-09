@@ -79,7 +79,7 @@ function eventDetail({ data, toState }: Pick<EventRow, 'data' | 'toState'>): str
   return parts.length > 0 ? parts.join(' · ') : toState ?? '';
 }
 
-type ProjectProcedures = Pick<RpcHandlerMap, 'roadmap.item' | 'roadmap.remove' | 'roadmap.tick' | 'pipeline.slice' | 'pipeline.runs'
+type ProjectProcedures = Pick<RpcHandlerMap, 'roadmap.item' | 'roadmap.remove' | 'roadmap.archiveMilestone' | 'roadmap.tick' | 'pipeline.slice' | 'pipeline.runs'
   | 'efficiency.stepRankings' | 'efficiency.runMeasures' | 'efficiency.report'>;
 
 export function projectHandlers(conn: SqlConnection, now: () => number, blobs?: Blobs): ProjectProcedures {
@@ -97,6 +97,10 @@ export function projectHandlers(conn: SqlConnection, now: () => number, blobs?: 
       const { revision } = item(target);
       if (target.target === 'slice') roadmap.removeSlice(target.sliceId, revision);
       else roadmap.removeMilestone(target.milestoneId, revision);
+      return Promise.resolve(DONE);
+    },
+    'roadmap.archiveMilestone': ({ milestoneId, archived }) => {
+      roadmap.archiveMilestone(milestoneId, item({ target: 'milestone', milestoneId }).revision, archived);
       return Promise.resolve(DONE);
     },
     'roadmap.tick': ({ sliceId, task, done }) => {

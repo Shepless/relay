@@ -14,7 +14,7 @@ import { KnowledgeProposals } from '../knowledge/proposals';
 import type { PromptAssembler } from '../knowledge/deliver';
 import { ChatReads, searchChat } from '../views/chat-reads';
 import { settleCards } from '../views/chat-queue';
-import { planSource } from '../views/plan';
+import { planSource, roadmapMilestone, roadmapPlan } from '../views/plan';
 import { knowledgeHandlers, projectHandlers, type KnowledgePlaces } from '../views/project-handlers';
 import type { LeaseClient, Snapshots } from '../views/session';
 import { agentNamed } from './agents';
@@ -29,7 +29,6 @@ import type { HostBridge } from './preview';
 import type { ToolCaller, ToolHandler } from './server';
 import { TestsJobs } from './tests-jobs';
 
-type Milestone = RpcOutput<'roadmap.get'>['milestones'][number];
 /** The pipeline and chat procedures Lead's tools act through, as the owner's window calls them. */
 const PROCEDURES = ['pipeline.build', 'pipeline.stop', 'pipeline.retry', 'pipeline.putBack', 'pipeline.revert', 'pipeline.resolve', 'release.decide',
   'chat.list', 'chat.transcript', 'chat.inbox', 'chat.send', 'chat.end'] as const;
@@ -227,9 +226,12 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, now: () => number, 
     if (!row) throw new Error(`No ${kind} ${of}`);
     return row;
   };
-  /** Milestone `of` as the plan shows it, read alone through the plan's own milestone read; undefined when there is none. */
-  const milestone = (of: string): Milestone | undefined =>
-    planSource(conn).update({ milestones: [] }, new Map([['milestones', new Set([of])]])).milestones[0];
+  /** Archives milestone `milestoneId` or brings it back, as the owner's roadmap does. */
+  const archive = async (args: Args, archived: boolean): Promise<{ milestoneId: string; archived: boolean }> => {
+    const { milestoneId } = input('roadmap.archiveMilestone', { milestoneId: args.milestoneId, archived });
+    await project['roadmap.archiveMilestone']({ milestoneId, archived });
+    return { milestoneId, archived };
+  };
   /** Refuses `deps` naming a slice that does not exist, or one that already depends (at any depth) on `sliceId`. */
   const checkDeps = (sliceId: string, deps: readonly string[]): void => {
     const missing = (conn.prepare(MISSING_SLICES).all(JSON.stringify(deps)) as { id: string }[]).map((row) => row.id);
@@ -243,13 +245,16 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, now: () => number, 
 
   return {
     roadmap: {
-      /** The plan; only milestone `milestoneId`, or only slices in `state`, when asked; released milestones only when asked or named. */
+      /** The plan; only milestone `milestoneId`, or only slices in `state`, when asked; released and archived milestones only when asked or named. */
       status: (args) => {
         const only = optionalId(args, 'milestoneId', 'milestone');
         const state = optionalText(args, 'state');
-        const found = only === undefined ? planSource(conn).load().milestones : [milestone(only)].filter((each) => each !== undefined);
+        const archived = args.includeArchived === true ? 'all' : 'active';
+        const found = only === undefined
+          ? roadmapPlan(conn, archived, () => planSource(conn).load()).milestones
+          : [roadmapMilestone(conn, only)].filter((each) => each !== undefined);
         const shown = found
-          .filter((each) => only !== undefined || args.includeShipped === true || each.status !== 'shipped')
+          .filter((each) => only !== undefined || args.includeShipped === true || each.archivedAt != null || each.status !== 'shipped')
           .map((each) => (state === undefined ? each : { ...each, slices: each.slices.filter((slice) => slice.state === state) }))
           .filter((each) => state === undefined || each.slices.length > 0);
         return { milestones: shown };
@@ -262,7 +267,7 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, now: () => number, 
       /** A milestone with its code, purpose, status, slices and decisions. */
       milestone: (args) => {
         const { milestoneId } = input('roadmap.item', { target: 'milestone', milestoneId: args.milestoneId }) as { milestoneId: string };
-        const found = milestone(milestoneId);
+        const found = roadmapMilestone(conn, milestoneId);
         if (!found) throw new Error(`No milestone ${milestoneId}`);
         return { ...found, decisions: conn.prepare(DECISIONS).all(milestoneId) };
       },
@@ -280,6 +285,8 @@ function roadmapTools(conn: SqlConnection, blobs: BlobStore, now: () => number, 
         changed(caller, { sessionUpdate: 'roadmap_change', entity: 'milestone', milestoneId, op: was ? 'edited' : 'created', code, title });
         return was ? { milestoneId } : { milestoneId, code };
       },
+      archive: (args) => archive(args, true),
+      unarchive: (args) => archive(args, false),
       decision: (args) => {
         const milestoneId = idOf(args, 'milestoneId', 'milestone');
         return conn.transaction(() => {
