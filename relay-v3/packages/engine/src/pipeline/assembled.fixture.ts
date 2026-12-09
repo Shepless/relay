@@ -1,0 +1,192 @@
+// Test-only: never imported by a program. The assembled engine the delivery exit gate (M40/11) and the M43 resilience
+// gate drive: the real `Worktrees` + `worktree-setup`, `liveAdapters`, `MergeQueue`, `WorkflowRunner`,
+// `PipelineCoordinator`, `ToolServer`, `ChatRunner`, `WakeScheduler` and `coordTools`, on a real temp git repository,
+// with a fast in-memory ACP runner whose every turn is answered by the test's `onTurn`.
+import type { Workflow, WorkflowStep } from '@relay-v3/contract';
+import { BlobStore, openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { mockRunner } from '../acp/fixture';
+import type { AcpSessionOptions } from '../acp/session';
+import { ChatRunner, ToolServer, verdictTool, WakeScheduler, Worktrees } from '../index';
+import { subscription } from '../routing/fixture';
+import { coordTools } from '../tools/coord-tools';
+import type { ToolCaller, ToolOutcome } from '../tools/server';
+import { ChatQueue } from '../views/chat-queue';
+import { wakeDelivery } from '../views/chat-writes';
+import type { LeaseClient, Snapshots } from '../views/session';
+import { liveAdapters } from './adapters';
+import { PipelineCoordinator } from './coordinator';
+import { workflow } from './fixture';
+
+
+export const OPUS = { runner: 'claude', model: 'opus' } as const;
+const GEMINI = { runner: 'claude', model: 'gemini' } as const;
+const CATALOG = [OPUS, GEMINI].map((slot) => ({ ...slot, available: true }));
+const LEAD_CALLER: ToolCaller = { role: 'lead', readOnly: false, sessionId: 'lead', dispatchId: null };
+
+interface TurnContext {
+  readonly cwd: string;
+  readonly prompt: string;
+  readonly token: string;
+  say(text: string): void;
+  callTool(name: string, args: unknown): Promise<ToolOutcome>;
+}
+
+type TurnHandler = (ctx: TurnContext) => Promise<void> | void;
+
+interface AssembledEngine {
+  readonly conn: SqlConnection;
+  readonly blobs: BlobStore;
+  readonly worktrees: Worktrees;
+  readonly tools: ToolServer;
+  readonly chat: ChatRunner;
+  readonly queue: ChatQueue;
+  readonly scheduler: WakeScheduler;
+  readonly coordinator: PipelineCoordinator;
+  readonly leadToken: string;
+  close(): Promise<void>;
+  crashClose(): void;
+}
+
+export async function waitUntil(ready: () => boolean, timeoutMs = 12_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!ready()) {
+    if (Date.now() > deadline) throw new Error(`waitUntil timed out after ${timeoutMs}ms`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+export function writeIn(dir: string, relPath: string, content: string): void {
+  mkdirSync(dirname(join(dir, relPath)), { recursive: true });
+  writeFileSync(join(dir, relPath), content);
+}
+
+/** Extracts `RELAY_TOOL_TOKEN` from `session/new`'s `mcpServers` payload. */
+function tokenFromNew(params: unknown): string {
+  const servers = (params as { mcpServers?: { env?: { name: string; value: string }[] }[] })?.mcpServers ?? [];
+  for (const server of servers) {
+    const found = server.env?.find((entry) => entry.name === 'RELAY_TOOL_TOKEN');
+    if (found) return found.value;
+  }
+  return '';
+}
+
+export function twoFamilyFlow(slug: 'docs' | 'feature', stepOverrides: Record<string, Partial<WorkflowStep>> = {}): Workflow {
+  const base = workflow(slug);
+  return {
+    ...base,
+    steps: base.steps.map((step) => ({
+      ...step,
+      models: step.role ? [OPUS, GEMINI] : [],
+      ...stepOverrides[step.step_name],
+    })),
+  };
+}
+
+export function seedProject(conn: SqlConnection, checkCommand: string | null = null): void {
+  conn.db.exec(`INSERT OR IGNORE INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'Delivery', 1, 1, 1);
+    INSERT OR IGNORE INTO decisions (id, milestone_id, n, sentence, reason, created_at) VALUES ('d1', 'm1', 1, 'Clean delivery', 'Exit gate', 1);
+    INSERT OR IGNORE INTO sessions (id, agent_name, runner_kind, model_id, is_primary_lead, state, created_at, updated_at)
+      VALUES ('lead', 'Lead', 'claude', 'opus', 1, 'idle', 1, 1);`);
+  if (checkCommand !== null) conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run(checkCommand);
+}
+
+export function addPlannedSlice(conn: SqlConnection, id: string, kind: 'docs' | 'feature', spec = 'Deliver cleanly.'): void {
+  conn.prepare(`INSERT INTO slices (id, milestone_id, title, position, slice_kind, workflow_slug, spec_markdown, state, created_at, updated_at)
+    VALUES (?, 'm1', ?, (SELECT count(*) FROM slices) + 1, ?, ?, ?, 'planned', 1, 1)`).run(id, `Slice ${id}`, kind, kind, spec);
+}
+
+export function assembleEngine(options: {
+  readonly root: string;
+  readonly repo: string;
+  readonly dbPath?: string;
+  readonly workflows?: readonly Workflow[];
+  readonly runnerPid?: () => number | undefined;
+  readonly leases?: LeaseClient;
+  /** Leases for the pipeline's own steps (`agent` turns, `test` checks): their budgets contain what the steps run. */
+  readonly pipelineLeases?: LeaseClient;
+  /** The coordinator's clock and watchdog sweep interval, to make the watchdog reap. */
+  readonly now?: () => number;
+  readonly watchdogIntervalMs?: number;
+  readonly onTurn: TurnHandler;
+}): AssembledEngine {
+  const conn = openProjectDatabase(options.dbPath ?? join(options.root, 'project.db'));
+  conn.db.exec('PRAGMA synchronous = OFF');
+  const blobs = new BlobStore(join(options.root, 'blobs'));
+  const worktrees = new Worktrees(conn, { repoDir: options.repo, mainBranch: 'main', worktreeRoot: join(options.root, 'worktrees') });
+  const flows = options.workflows ?? [twoFamilyFlow('docs'), twoFamilyFlow('feature')];
+  const snapshots = (): Snapshots => ({
+    workflows: { workflows: flows, catalog: CATALOG },
+    quota: { subscriptions: [subscription('claude', 0)] },
+    agents: [{ name: 'Researcher', role: 'researcher', instructions: '', readOnly: true, tools: [], knowledgePacks: [] }],
+    config: null,
+  });
+
+  let nextSession = 1;
+  const spawn: AcpSessionOptions['spawn'] = () => {
+    let cwd = options.repo;
+    let token = '';
+    const sessionNum = nextSession++;
+    const runner = mockRunner(0, {
+      notification: () => undefined,
+      request: async (method, params) => {
+        if (method === 'initialize') return { agentCapabilities: { loadSession: true } };
+        if (method === 'session/new') {
+          cwd = (params as { cwd: string }).cwd;
+          token = tokenFromNew(params);
+          return { sessionId: `t-${sessionNum}`, configOptions: [{ id: 'model', category: 'model' }] };
+        }
+        if (method !== 'session/prompt') return {};
+        const prompt = (params as { prompt: { text: string }[] }).prompt[0]?.text ?? '';
+        const say = (text: string): void => {
+          runner.peer.notify('session/update', { sessionId: `t-${sessionNum}`, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } });
+        };
+        await options.onTurn({ cwd, prompt, token, say, callTool: (name, args) => tools.call(token, name, args) });
+        return { stopReason: 'end_turn', usage: { inputTokens: 12, outputTokens: 18 } };
+      },
+    });
+    return { ...runner.child, pid: options.runnerPid?.() };
+  };
+
+  const mcp: AcpSessionOptions['tools'] = {
+    get server(): ToolServer { return tools; },
+    url: 'http://127.0.0.1:1',
+    mcpCommand: ['relay-mcp'],
+  };
+  const chat = new ChatRunner({
+    conn, blobs, spawn, cwd: options.repo,
+    subscriptions: () => snapshots().quota?.subscriptions ?? null,
+    tools: mcp, defaultRoute: () => OPUS, agents: () => null,
+    onIdle: (sessionId) => scheduler.notify(sessionId),
+  });
+  const queue = new ChatQueue(conn, blobs, Date.now);
+  const scheduler = new WakeScheduler(conn, { busy: (id) => chat.busy(id), deliver: wakeDelivery(conn, queue, chat) }, blobs);
+  const coord = coordTools({
+    conn, blobs, repoDir: options.repo, worktrees, spawn, tools: mcp, snapshots,
+    onMail: (sessionId) => scheduler.notify(sessionId), ...(options.leases ? { leases: options.leases } : {}),
+  });
+  const tools = new ToolServer({ ...coord.handlers, verdict: verdictTool(conn) });
+  const leadToken = tools.grant(LEAD_CALLER);
+  const adapters = liveAdapters({
+    conn, blobs, worktrees, spawn, tools: mcp, snapshots, now: Date.now,
+    recipe: () => Promise.resolve({ kind: 'none' }),
+    ...(options.pipelineLeases ? { leases: options.pipelineLeases } : {}),
+  });
+  const coordinator = new PipelineCoordinator({
+    conn, worktrees, snapshots, ...adapters, abortDispatch: (id, reason) => coord.abortDispatch(id, reason),
+    ...(options.now ? { now: options.now } : {}), ...(options.watchdogIntervalMs ? { watchdogIntervalMs: options.watchdogIntervalMs } : {}),
+  });
+  return {
+    conn, blobs, worktrees, tools, chat, queue, scheduler, coordinator, leadToken,
+    async close() {
+      await coordinator.close();
+      await coord.drain();
+      await chat.close();
+      if (conn.db.isOpen) conn.db.close();
+    },
+    crashClose() {
+      if (conn.db.isOpen) conn.db.close();
+    },
+  };
+}
