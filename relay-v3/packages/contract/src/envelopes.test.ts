@@ -170,6 +170,7 @@ test('server-engine IPC and server-to-tab envelopes round-trip each message kind
     [{ type: 'preview.command', callId: 5, command: { tool: 'control', input: { action: 'explode' } } }, '$.command.input.action'],
     [{ type: 'preview.command', command: { tool: 'status', input: {} } }, '$.callId'],
     [{ type: 'sync.models', models: [{ runner: 'Bad Runner!', model: 'x', available: true }] }, '$.models[0].runner'],
+    [{ type: 'sync.sandbox', sandbox: { mode: 'fallback', landlockAbi: null, unrestrictedExecute: false, reasons: [] } }, '$.type'],
   ]);
 
   // What a tab is sent: the relayed answers, patches and deltas, and the server's own `sub.error`, and nothing engine-only.

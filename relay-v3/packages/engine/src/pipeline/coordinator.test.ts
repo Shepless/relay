@@ -457,9 +457,8 @@ describe('liveAdapters', () => {
     expect(read(e.repo, 'feature.txt')).toBe(`built by ${ids.s1}\n`);
     expect(e.conn.prepare("SELECT c.command, c.outcome, d.step_name AS step FROM check_runs AS c JOIN step_dispatches AS d ON d.id = c.dispatch_id").all())
       .toEqual([{ command: 'test -f feature.txt', outcome: 'passed', step: 'test' }]);
-    // The look-only reviewer's edit is refused, and the runner is told Relay refused it, never the owner.
-    const refusal = 'Blocked by Relay: This session cannot edit files or run changing commands here.';
-    expect(e.heard).toEqual([{ outcome: { outcome: 'selected', optionId: 'no' }, _meta: { relay: { refusal } } }, { ok: true, value: { verdict: 'approve' } }]);
+    // ACP permission requests auto-approve, and the reviewer still records its verdict via relay-mcp.
+    expect(e.heard).toEqual([{ outcome: { outcome: 'selected', optionId: 'yes' } }, { ok: true, value: { verdict: 'approve' } }]);
     // the reviewer's summary outlives the end of its step
     expect(e.conn.prepare("SELECT runner_kind AS runner, verdict, summary FROM step_dispatches WHERE step_name = 'review'").all())
       .toEqual([{ runner: 'codex', verdict: 'approve', summary: 'Reads well.' }]);

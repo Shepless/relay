@@ -313,6 +313,8 @@ test('M43: a slice step names its dispatch, the server status carries the govern
   expect(status.safeParse({ ...plain, governor: { ...GOVERNOR, leases: [{ kind: 'build', active: 0, waiting: 0, cap: 1 }] } }))
     .toMatchObject({ ok: false, issues: [{ path: '$.governor.leases[0].kind' }] });
   expect(status.safeParse({ ...plain, governor: omit(GOVERNOR, 'projects') })).toMatchObject({ ok: false, issues: [{ path: '$.governor.projects' }] });
+  expect(status.safeParse({ ...plain, sandbox: { mode: 'fallback', landlockAbi: null, unrestrictedExecute: false, reasons: [] } }))
+    .toMatchObject({ ok: false, issues: [{ path: '$.sandbox' }] });
 
   const report = RPC_CATALOG['efficiency.report'];
   const answer = { since: 0, until: 1, rows: [], checkStats: [CHECK_STAT] };

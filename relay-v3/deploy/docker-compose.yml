@@ -1,12 +1,11 @@
 {
-  "x-about": "Relay v3, Option B. Written as JSON, which is YAML, so the isolation test reads it without a YAML parser. Both services run deploy/Dockerfile's image. relay (UID 1000, also in group relay-agent 1001 to hand worktrees over) owns ~/.relay-v3 and has no Docker socket; relay-updater is the only service given /var/run/docker.sock. relay-agent's whole home is persistent, so the runners' logins and settings survive an update; on the host it is owned by 1001:1001 and its work/ folder by 1000:1001 with mode 2750. Sandbox (M42): the image installs the Landlock helper root-owned at /usr/local/bin/relay-sandbox; look-only runners run under it read-only and get bash lifted only when the engine's live detection says unrestrictedExecute, which it never does while relay can reach a Docker socket (never mount /var/run/docker.sock into relay or add the docker group to it) or while local sign-in is on. Option B cutover: set RELAY_OPTION_B=1 in /etc/relay/server.env only once System Settings reports sandbox mode os-full (host kernel Landlock ABI 4+, /home/relay-agent on a persistent mount, sudo to relay-agent, /usr/local/bin/agy); builders then run as relay-agent in worktrees under /home/relay-agent/work. Verify with packages/engine/src/sandbox/m42-sandbox.test.ts on the host kernel. Copy to /opt/relay/docker-compose.yml; secrets come from /etc/relay/server.env. relay-updater runs this file with Compose on every update, so it is handed the same env file and every variable interpolated here.",
+  "x-about": "Relay v3 compose file. Written as JSON, which is YAML, so the deploy test reads it without a YAML parser. Both services run deploy/Dockerfile's image. relay (UID 1000) owns ~/.relay-v3 and has no Docker socket; relay-updater is the only service given /var/run/docker.sock. Copy to /opt/relay/docker-compose.yml; secrets come from /etc/relay/server.env. relay-updater runs this file with Compose on every update, so it is handed the same env file and every variable interpolated here.",
   "name": "relay",
   "services": {
     "relay": {
       "image": "${RELAY_REGISTRY:-10.99.0.1:5000}/shepless/relay-v3:latest",
       "container_name": "relay",
       "user": "1000:1000",
-      "group_add": ["1001"],
       "restart": "unless-stopped",
       "init": true,
       "stop_grace_period": "25s",
@@ -21,7 +20,6 @@
       },
       "volumes": [
         "/home/relay/.relay-v3:/home/relay/.relay-v3",
-        "/home/relay-agent:/home/relay-agent",
         "${RELAY_PROJECTS_ROOT:-/home/relay/projects}:${RELAY_PROJECTS_ROOT:-/home/relay/projects}"
       ]
     },
@@ -62,8 +60,6 @@
         "UPDATER_BACKUP_DIR": "/mnt/cold/relay-v3-backups",
         "UPDATER_BACKUP_KEEP": "10",
         "UPDATER_DRILL_HOURS": "24",
-        "UPDATER_AGENT_UID": "1001",
-        "UPDATER_AGENT_GID": "1001",
         "UPDATER_PREVIEW_HOST": "127.0.0.1"
       },
       "volumes": [

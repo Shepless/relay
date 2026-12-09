@@ -352,8 +352,6 @@ interface LeadAssemblyPlaces extends LeadToolPlaces {
   readonly worktrees: Pick<Worktrees, 'createBuild' | 'remove' | 'removeForRun'>;
   readonly spawn: AcpSessionOptions['spawn'];
   readonly tools: AcpSessionOptions['tools'];
-  /** The host's sandbox as last detected (`sandbox/launch.ts`): runners are held as it allows, fail-closed when absent. */
-  readonly sandbox?: AcpSessionOptions['sandbox'];
   /** Told once mail for a session is kept. */
   readonly onMail: (sessionId: string) => void;
   /** Makes each worker's prompt from the rules and packs (`promptAssembler`). */
@@ -379,7 +377,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
   const repoDir = knowledge.repoDir;
   const procedures = Object.fromEntries(PROCEDURES.map((name) => [name, (input: never) => places.procedures.answer(name, input)])) as Procedures;
   const approvals = { conn, blobs, bridge, projectId, repoDir, knowledgeDir: knowledge.dir, pipeline: procedures, post: places.post, snapshots, now };
-  const coord = coordTools({ conn, blobs, repoDir, worktrees, spawn: places.spawn, tools: places.tools, sandbox: places.sandbox, snapshots, onMail: places.onMail, ...(places.assemble ? { assemble: places.assemble } : {}), ...(places.leases ? { leases: places.leases } : {}), now });
+  const coord = coordTools({ conn, blobs, repoDir, worktrees, spawn: places.spawn, tools: places.tools, snapshots, onMail: places.onMail, ...(places.assemble ? { assemble: places.assemble } : {}), ...(places.leases ? { leases: places.leases } : {}), now });
   return {
     handlers: {
       ...leadTools(places),

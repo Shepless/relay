@@ -5,7 +5,6 @@ import { backupRelay, checkBackupDir, drillBackup, restoreDatabases, type Backup
 import { must, type RunCommand } from './commands';
 import { COMPOSE_VARS, type UpdaterConfig } from './config';
 import { soakHealthy, type Clock } from './health';
-import { optionBFaults } from './isolation';
 
 export interface UpdaterDeps {
   readonly config: UpdaterConfig;
@@ -87,16 +86,14 @@ export class Updater {
     return this.start(() => this.recover(), 'Checking that Relay is running.');
   }
 
-  /** The scheduled drill: a fresh backup, restored into scratch and checked, and Relay's home checked against Option B. */
+  /** The scheduled drill: a fresh backup, restored into scratch and checked. */
   async drill(): Promise<DrillOutcome | null> {
     if (this.busy) return null;
     this.busy = true;
-    const { relayHome, agent } = this.deps.config;
     try {
       const backup = await this.backup();
       const { databases, faults } = await drillBackup(backup.path);
-      const isolation = optionBFaults(relayHome, { uid: agent.uid, gids: [agent.gid] });
-      const problems = [...faults.map((fault) => `${fault.db}: ${fault.problem}`), ...isolation];
+      const problems = faults.map((fault) => `${fault.db}: ${fault.problem}`);
       this.lastDrill = { ok: problems.length === 0, backup: backup.path, databases, problems, at: this.deps.clock.now() };
     } catch (error) {
       this.lastDrill = { ok: false, backup: null, databases: 0, problems: [describe(error)], at: this.deps.clock.now() };

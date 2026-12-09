@@ -14,7 +14,6 @@ import type { PromptAssembler } from '../knowledge/deliver';
 import { availabilityOf, lastWords, routeOf } from '../pipeline/adapters';
 import type { ResourceBudget } from '../pipeline/containment';
 import { keepMail as keepOneMail } from '../pipeline/mail';
-import { dispatchEndedBlockedBlank } from '../views/chat-queue';
 import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import { idOf, optionalText, text, type Args, type LiveWorkers } from './pipeline-tools';
@@ -30,8 +29,6 @@ interface CoordToolPlaces {
   readonly worktrees: Pick<Worktrees, 'createBuild' | 'removeForRun'>;
   readonly spawn: AcpSessionOptions['spawn'];
   readonly tools: AcpSessionOptions['tools'];
-  /** The host's sandbox as last detected (`sandbox/launch.ts`): runners are held as it allows, fail-closed when absent. */
-  readonly sandbox?: AcpSessionOptions['sandbox'];
   /** The host's subscriptions (how a runner starts), workflows (what a worker routes over) and agents (their instructions and access). */
   readonly snapshots: () => Readonly<Snapshots>;
   /** Told once mail for `sessionId` is kept, so its wake is queued (`WakeScheduler.notify`). */
@@ -53,7 +50,7 @@ interface CoordTools extends LiveWorkers {
 /** One agent turn to run: whose session, for which dispatch, on what route, where, and what it is asked. */
 interface AgentTurn {
   readonly sessionId: string; readonly dispatchId: string; readonly agent: string; readonly route: StepSlotConfig;
-  readonly looksOnly: boolean; readonly cwd: string; readonly prompt: string; readonly resume: string | null;
+  readonly readOnly: boolean; readonly cwd: string; readonly prompt: string; readonly resume: string | null;
   /** The `agent` lease's budget: a writable worker's runner is contained by it. */
   readonly budget?: ResourceBudget | undefined;
 }
@@ -95,8 +92,6 @@ const UNREAD = 'SELECT id, kind, body, body_hash AS bodyHash, sender_session_id 
 const ALL_MAIL = 'SELECT id, kind, body, body_hash AS bodyHash, sender_session_id AS sender, created_at AS at, read_at AS readAt FROM agent_mail WHERE recipient_session_id = ? ORDER BY id DESC LIMIT ?';
 const MARK_READ = 'UPDATE agent_mail SET read_at = ? WHERE id IN (SELECT value FROM json_each(?)) AND read_at IS NULL';
 
-/** Why a worker whose turn ended blank after Relay refused a tool call failed. */
-const BLOCKED_BLANK = 'Turn ended with no reply after Relay blocked a tool call';
 const oneLine = (value: string): string => value.replace(/\s+/g, ' ').trim();
 /** A turn that never ran, and why. */
 const failure = (error: unknown): { ok: false; reason: string } => ({ ok: false, reason: error instanceof Error ? error.message : String(error) });
@@ -164,19 +159,15 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
   /** Aborts the work `key` names and waits for it to end; false when none runs. */
   const stop = async (key: string): Promise<boolean> => { const work = running.get(key); work?.abort.abort(); await work?.done; return work !== undefined; };
 
-  /** Whether dispatch `dispatchId` has not yet settled (via `report_done`) and its last turn ended blank after Relay blocked a tool call. */
-  const blockedBlank = (dispatchId: string): boolean =>
-    (conn.prepare(DISPATCH_ENDED).get(dispatchId) as { endedAt: number | null } | undefined)?.endedAt === null
-    && dispatchEndedBlockedBlank(conn, dispatchId);
-
   /** One turn of agent `agent` on the caller's route, in `cwd`: what its runner ended with, or why it never started. */
   const runAgent = async (spec: AgentTurn, signal: AbortSignal): Promise<{ ok: boolean; reason: string | null }> => {
     const runner = runnerLaunch(spec.route.runner, places.snapshots().quota?.subscriptions ?? null);
     if (typeof runner === 'string') return { ok: false, reason: runner };
     const acp = await AcpSession.start({
-      conn, blobs: places.blobs, spawn: places.spawn, tools: places.tools, sandbox: places.sandbox, route: spec.route, cwd: spec.cwd, env: runner.launch.env, now,
-      dialect: dialectFor(runner.providerKey), agentName: spec.agent, command: [runner.launch.command, ...runner.launch.args], resume: spec.resume, budget: spec.budget,
-      looksOnly: spec.looksOnly, caller: { role: 'worker', readOnly: spec.looksOnly, sessionId: spec.sessionId, dispatchId: spec.dispatchId as ToolCaller['dispatchId'] },
+      conn, blobs: places.blobs, spawn: places.spawn, tools: places.tools, route: spec.route, cwd: spec.cwd, env: runner.launch.env, now,
+      dialect: dialectFor(runner.providerKey), agentName: spec.agent, command: [runner.launch.command, ...runner.launch.args], resume: spec.resume,
+      ...(spec.readOnly ? {} : { budget: spec.budget }),
+      caller: { role: 'worker', readOnly: spec.readOnly, sessionId: spec.sessionId, dispatchId: spec.dispatchId as ToolCaller['dispatchId'] },
     }, signal);
     const kill = (): void => void acp.kill();
     signal.addEventListener('abort', kill, { once: true });
@@ -185,8 +176,6 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     try {
       const end = await acp.prompt(spec.prompt, 'task');
       if (end.state !== 'done') return { ok: false, reason: end.stopReason };
-      // Ended blank after Relay refused a tool call without calling report_done: the worker stopped short, it did not finish.
-      if (!signal.aborted && blockedBlank(spec.dispatchId)) return { ok: false, reason: BLOCKED_BLANK };
       return { ok: !signal.aborted, reason: null };
     } finally {
       signal.removeEventListener('abort', kill);
@@ -301,12 +290,12 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
       for (const [table, id] of [['step_dispatches', dispatchId], ['sessions', sessionId]] as const) conn.changed(table, id);
       return { task: { ...task }, resume };
     });
-    // Workspace access only: its Relay tools go by role, so a look-only worker still reports, asks and ticks.
-    const looksOnly = agentNamed(agent)?.readOnly === true || task.role === 'review' || task.role === 'check';
-    const where = optionalText(args, 'worktree') ?? (looksOnly ? 'current' : 'run');
+    // ToolServer access: a read-only worker still reports, asks and ticks by role.
+    const readOnly = agentNamed(agent)?.readOnly === true || task.role === 'review' || task.role === 'check';
+    const where = optionalText(args, 'worktree') ?? (readOnly ? 'current' : 'run');
     track(dispatchId, runId, sessionId, async (signal) => {
       const ended = await Promise.all([cwdFor(where, runId, dispatchId), promptFor(sessionId, agent, `# ${task.title}\n\n${task.spec}`)])
-        .then(([cwd, prompt]) => withLease(places.leases, 'agent', runId, ({ budget }) => runAgent({ sessionId, dispatchId, agent, route, looksOnly, cwd, prompt, resume, budget }, signal), signal))
+        .then(([cwd, prompt]) => withLease(places.leases, 'agent', runId, ({ budget }) => runAgent({ sessionId, dispatchId, agent, route, readOnly, cwd, prompt, resume, budget }, signal), signal))
         .catch(failure);
       const timedOut = reaped.get(dispatchId);
       const outcome = timedOut !== undefined ? 'failed' : signal.aborted ? 'stopped' : ended.ok ? 'completed' : 'failed';

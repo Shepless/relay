@@ -1,15 +1,13 @@
-// M42/02: every engine git call ignores a worktree's fsmonitor and hooks and refuses a replaced `.git`; a read-only
-// session's git can never push; and a build's hard-linked `node_modules` cannot write back into the repository's.
+// Host git safety: every engine git call ignores a worktree's fsmonitor, hooks and diff.external, refuses a replaced
+// `.git`, and a build's copied/reflinked `node_modules` never mutates the repository's.
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { addSlice, testProject, workflow } from '../pipeline/fixture';
 import { RuntimeStore } from '../pipeline/runtime';
 import { commit, sh, tempRepo, testWorktrees } from './fixture';
-import { gitStatus, gitTest, readOnlyGitEnv, revParse, runGit, UntrustedGitDirError, withNoExtDiff } from './git';
-import { placeWorktrees, Worktrees } from './worktrees';
-import type { SandboxHostState } from '../sandbox/launch';
+import { gitStatus, gitTest, revParse, runGit, UntrustedGitDirError, withNoExtDiff } from './git';
 
 let repo: ReturnType<typeof tempRepo>;
 beforeEach(() => (repo = tempRepo()));
@@ -143,37 +141,6 @@ test('a planted .git directory (with diff.external) or missing .git in a managed
   await expect(runGit(build.path, ['status'])).rejects.toBeInstanceOf(UntrustedGitDirError);
 });
 
-test('an Option B build worktree (under the agent work root) whose .git is replaced by a folder is refused', async () => {
-  const host: SandboxHostState = {
-    status: { mode: 'os-full', landlockAbi: 4, unrestrictedExecute: true, reasons: [] }, helper: '/usr/local/bin/relay-sandbox',
-    optionB: true, agentWorkRoot: join(repo.root, 'agent-work'), agentGid: 1001,
-  };
-  const placement = placeWorktrees(join(repo.root, 'data'), 'p1', host);
-  expect(placement).toMatchObject({ agentShared: true, worktreeRoot: join(repo.root, 'agent-work', 'p1', 'worktrees') });
-  const conn = testProject();
-  addSlice(conn, 's1');
-  const runId = conn.transaction(() => new RuntimeStore(conn).openRun('s1', workflow('feature'), 1));
-  const worktrees = new Worktrees(conn, { repoDir: repo.repo, mainBranch: 'main', worktreeRoot: placement.worktreeRoot }, () => 1);
-  const build = await worktrees.createBuild(runId, 'relay/optb');
-  expect(build.path.startsWith(join(repo.root, 'agent-work', 'p1', 'worktrees', 'build'))).toBe(true);
-  expect(await revParse(build.path, 'HEAD')).toBe(sh(repo.repo, 'rev-parse', 'main'));
-
-  // relay-agent (UID 1001) replaces .git with a repository it controls, whose config names programs Relay's UID would run.
-  const marker = join(repo.root, 'OPTB_PWNED');
-  const evil = join(repo.root, 'optb-evil.sh');
-  writeFileSync(evil, `#!/bin/sh\necho "$0 $*" >> '${marker}'\nexit 0\n`);
-  chmodSync(evil, 0o755);
-  rmSync(join(build.path, '.git'));
-  execFileSync('git', ['init', '--quiet', build.path]);
-  execFileSync('git', ['-C', build.path, 'config', 'core.pager', evil]);
-  execFileSync('git', ['-C', build.path, 'config', 'diff.external', evil]);
-  await expect(runGit(build.path, ['status'])).rejects.toBeInstanceOf(UntrustedGitDirError);
-  await expect(runGit(join(build.path, 'src'), ['diff'])).rejects.toBeInstanceOf(UntrustedGitDirError);
-  await expect(gitStatus(build.path, ['diff', '--check'])).rejects.toBeInstanceOf(UntrustedGitDirError);
-  await expect(gitTest(build.path, ['diff', '--quiet'])).rejects.toBeInstanceOf(UntrustedGitDirError);
-  expect(existsSync(marker)).toBe(false);
-});
-
 test('a diff.external in the repository config never runs: diff, log and show get --no-ext-diff', async () => {
   const { wt, marker, evil } = linkedWorktree();
   sh(repo.repo, 'config', 'diff.external', evil);
@@ -203,37 +170,6 @@ test('a genuine linked worktree runs with its own git dir, and the main reposito
   expect(await runGit(repo.repo, ['rev-parse', '--git-dir'])).toMatch(/\.git/);
 });
 
-test('readOnlyGitEnv blocks every git push, to a local, file, https or ssh remote, and drops credential helpers', () => {
-  const env = readOnlyGitEnv();
-  expect(env).toMatchObject({ GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' });
-  const pairs = Array.from({ length: Number(env.GIT_CONFIG_COUNT) }, (_, i) => [env[`GIT_CONFIG_KEY_${i}`], env[`GIT_CONFIG_VALUE_${i}`]]);
-  expect(pairs).toContainEqual(['credential.helper', '']);
-  for (const prefix of ['https://', 'http://', 'ssh://', 'git@']) expect(pairs).toContainEqual(['url.invalid://read-only-sandbox.pushInsteadOf', prefix]);
-
-  const bare = join(repo.root, 'remote.git');
-  execFileSync('git', ['init', '--quiet', '--bare', bare]);
-  sh(repo.repo, 'config', 'credential.helper', 'store');
-  sh(repo.repo, 'remote', 'add', 'origin', bare);
-  const push = (target: string): { status: number | null; stderr: string } => {
-    try {
-      execFileSync('git', ['push', target, 'main'], { cwd: repo.repo, env: { ...process.env, ...env }, stdio: 'pipe' });
-      return { status: 0, stderr: '' };
-    } catch (error) {
-      const failed = error as { status: number | null; stderr: Buffer };
-      return { status: failed.status, stderr: failed.stderr.toString() };
-    }
-  };
-  for (const target of ['origin', bare, `file://${bare}`, 'https://example.invalid/x.git', 'ssh://example.invalid/x.git', 'git@example.invalid:x.git']) {
-    const result = push(target);
-    expect(result.status, target).not.toBe(0);
-    expect(result.stderr, target).toMatch(/remote-invalid|invalid/);
-  }
-  expect(() => execFileSync('git', ['--git-dir', bare, 'rev-parse', '--verify', 'refs/heads/main'], { stdio: 'pipe' })).toThrow();
-  // Without the read-only env the same push works: the block is the env, not the fixture.
-  execFileSync('git', ['push', '--quiet', 'origin', 'main'], { cwd: repo.repo, stdio: 'pipe' });
-  expect(execFileSync('git', ['--git-dir', bare, 'rev-parse', 'main'], { encoding: 'utf8' }).trim()).toBe(sh(repo.repo, 'rev-parse', 'main'));
-});
-
 /** Commits a lockfile and creates a repository `node_modules` with a regular file and an executable script. */
 function repoWithNodeModules(): string {
   commit(repo.repo, { '.gitignore': 'node_modules\n', 'package.json': '{}', 'package-lock.json': '{"v":1}' });
@@ -245,60 +181,17 @@ function repoWithNodeModules(): string {
   return repoFile;
 }
 
-test('under the same UID, a build worktree copies or reflinks node_modules so chmod+write never mutates the repository', async () => {
+test('a build worktree copies or reflinks node_modules so writes never mutate the repository', async () => {
   const repoFile = repoWithNodeModules();
-  // a stale RELAY_AGENT_UID in the environment is never read: only the live predicate decides
-  const prevUid = process.env.RELAY_AGENT_UID;
-  process.env.RELAY_AGENT_UID = String((process.getuid?.() ?? 1000) + 1);
-  try {
-    const conn = testProject();
-    addSlice(conn, 's1');
-    const runId = conn.transaction(() => new RuntimeStore(conn).openRun('s1', workflow('feature'), 1));
-    const build = await testWorktrees(conn, repo.root, repo.repo, { separateUid: () => false }).createBuild(runId, 'relay/s1');
-    const wtFile = join(build.path, 'node_modules/dep/index.js');
+  const conn = testProject();
+  addSlice(conn, 's1');
+  const runId = conn.transaction(() => new RuntimeStore(conn).openRun('s1', workflow('feature'), 1));
+  const build = await testWorktrees(conn, repo.root, repo.repo).createBuild(runId, 'relay/s1');
+  const wtFile = join(build.path, 'node_modules/dep/index.js');
 
-    expect(statSync(wtFile).ino).not.toBe(statSync(repoFile).ino);
-    expect(statSync(repoFile).mode & 0o200).toBe(0o200); // repository's own write bit stays intact
-    chmodSync(wtFile, 0o644);
-    writeFileSync(wtFile, 'poisoned');
-    expect(readFileSync(repoFile, 'utf8')).toBe('module.exports = 1;');
-  } finally {
-    if (prevUid === undefined) delete process.env.RELAY_AGENT_UID;
-    else process.env.RELAY_AGENT_UID = prevUid;
-  }
-});
-
-test('under a separate agent UID, a build worktree reflinks or hard-links node_modules read-only', async () => {
-  const repoFile = repoWithNodeModules();
-  const prevUid = process.env.RELAY_AGENT_UID;
-  delete process.env.RELAY_AGENT_UID;
-  try {
-    const conn = testProject();
-    addSlice(conn, 's1');
-    const runId = conn.transaction(() => new RuntimeStore(conn).openRun('s1', workflow('feature'), 1));
-    const build = await testWorktrees(conn, repo.root, repo.repo, { separateUid: () => true }).createBuild(runId, 'relay/s1');
-    const wtFile = join(build.path, 'node_modules/dep/index.js');
-    const linked = statSync(wtFile).ino === statSync(repoFile).ino;
-    if (linked) {
-      expect(statSync(wtFile).mode & 0o222).toBe(0);
-      expect(statSync(join(build.path, 'node_modules/dep/bin/cli')).mode & 0o555).toBe(0o555); // still executable
-    }
-    if (process.getuid?.() !== 0 || !linked) {
-      try {
-        writeFileSync(wtFile, 'poisoned');
-      } catch (error) {
-        expect((error as NodeJS.ErrnoException).code).toBe('EACCES');
-      }
-      expect(readFileSync(repoFile, 'utf8')).toBe('module.exports = 1;');
-    }
-    // A build may still replace a file (breaking the link) and add new ones; the repository's copy never changes.
-    renameSync(wtFile, `${wtFile}.old`);
-    writeFileSync(wtFile, 'rebuilt');
-    writeFileSync(join(build.path, 'node_modules/dep/cache.json'), '{}');
-    expect(readFileSync(repoFile, 'utf8')).toBe('module.exports = 1;');
-    expect(existsSync(join(repo.repo, 'node_modules/dep/cache.json'))).toBe(false);
-  } finally {
-    if (prevUid === undefined) delete process.env.RELAY_AGENT_UID;
-    else process.env.RELAY_AGENT_UID = prevUid;
-  }
+  expect(statSync(wtFile).ino).not.toBe(statSync(repoFile).ino);
+  expect(statSync(repoFile).mode & 0o200).toBe(0o200);
+  chmodSync(wtFile, 0o644);
+  writeFileSync(wtFile, 'poisoned');
+  expect(readFileSync(repoFile, 'utf8')).toBe('module.exports = 1;');
 });

@@ -1,9 +1,8 @@
 // The `relay-server` program: one per host. It opens `global.db`, supervises the project engines, and serves the
 // HTTP routes and the `/ws` multiplexer behind the host's sign-in.
-import type { RpcOutput } from '@relay-v3/contract';
 import { openGlobalStore, type GlobalStore, type SqlConnection } from '@relay-v3/storage';
 import { fork, type ChildProcess } from 'node:child_process';
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, realpathSync, statfsSync, unlinkSync } from 'node:fs';
+import { mkdirSync, realpathSync, statfsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { cpus, freemem, homedir, loadavg, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -71,9 +70,6 @@ export function bootRecover(
 
 type EnvVars = Readonly<Record<string, string | undefined>>;
 
-/** Whether the server signs in whoever reaches it from this machine (`localProvider()`), rather than at an edge. */
-const usesLocalAuth = (vars: EnvVars): boolean => !(vars['RELAY_CF_TEAM_DOMAIN'] && vars['RELAY_CF_AUDIENCE']);
-
 function authProvider() {
   const teamDomain = process.env['RELAY_CF_TEAM_DOMAIN'];
   const audience = process.env['RELAY_CF_AUDIENCE'];
@@ -93,61 +89,15 @@ export function resolveServerEnv(vars: EnvVars) {
     port: Number(vars['PORT'] || or('RELAY_SERVER_PORT', '8080')),
     webDir: or('RELAY_WEB_DIR', join(dirname(fileURLToPath(import.meta.url)), 'web')),
     updaterUrl: or('RELAY_UPDATER_URL', 'http://127.0.0.1:4179'),
-    updaterToken: updaterTokenOf(vars),
+    updaterToken: vars['RELAY_UPDATER_TOKEN'] ?? '',
     previewDomain: vars['RELAY_PREVIEW_DOMAIN']?.trim() || vars['RELAY_PREVIEW_HOST']?.trim() || null,
     previewIdleMs: positiveOr(Number(vars['RELAY_PREVIEW_IDLE_MS']), 30 * 60_000),
     version: or('RELAY_VERSION', VERSION),
   };
 }
 
-/** System roots confined builders and checks can read: a secret handoff file must never sit under one. */
-const SYSTEM_READ_ROOTS = ['/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/libx32', '/etc', '/opt', '/proc', '/sys', '/dev'];
-
-const underSystemReadRoot = (path: string): boolean =>
-  SYSTEM_READ_ROOTS.some((root) => path === root || path.startsWith(`${root}/`));
-
-/** Reads at most 4 KB from a single-link regular file (`O_NOFOLLOW`) outside system roots, then unlinks it. */
-function consumeOneShotTokenFile(file: string): string {
-  const parent = realpathSync(dirname(resolve(file)));
-  if (underSystemReadRoot(parent)) throw new Error('must not live under a system read-only directory');
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
-  let text = '';
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4096) {
-      throw new Error('must be a regular single-link file of at most 4096 bytes');
-    }
-    const buffer = Buffer.alloc(stat.size);
-    const bytes = readSync(fd, buffer, 0, buffer.length, 0);
-    text = buffer.subarray(0, bytes).toString('utf8').trim();
-  } finally {
-    closeSync(fd);
-  }
-  unlinkSync(file);
-  return text;
-}
-
-/**
- * The sidecar's token: `RELAY_UPDATER_TOKEN` (protected in `/proc/<pid>/environ` from every Landlock-confined same-UID
- * runner or check by Landlock's ptrace domain scoping, and withheld from engines by `engineEnv`), or a one-shot startup
- * file `RELAY_UPDATER_TOKEN_FILE` names. Because look-only sessions read `/` and fallback hosts run without Landlock, a
- * persistent `relay`-readable file on disk would be less safe than the environment variable: the server reads only a
- * single-link regular file outside system roots (`O_NOFOLLOW`, `nlink === 1`) and unlinks it before any engine is
- * forked, giving no token (never falling back to the environment) if it cannot read or unlink it.
- */
-export function updaterTokenOf(vars: EnvVars): string {
-  const file = vars['RELAY_UPDATER_TOKEN_FILE']?.trim();
-  if (!file) return vars['RELAY_UPDATER_TOKEN'] ?? '';
-  try {
-    return consumeOneShotTokenFile(file);
-  } catch (error) {
-    process.stderr.write(`relay-server: cannot consume RELAY_UPDATER_TOKEN_FILE ${file}: ${error instanceof Error ? error.message : String(error)}\n`);
-    return '';
-  }
-}
-
 /** The host's secrets an engine never holds: only `relay-server` asks the sidecar, so the Docker socket stays out of agents' reach. */
-const ENGINE_WITHHELD = new Set(['RELAY_UPDATER_TOKEN', 'UPDATER_TOKEN', 'RELAY_UPDATER_TOKEN_FILE']);
+const ENGINE_WITHHELD = new Set(['RELAY_UPDATER_TOKEN', 'UPDATER_TOKEN']);
 
 /**
  * The environment a forked `relay-engine` runs with: the server's own, less the updater's token under either name.
@@ -158,8 +108,6 @@ export function engineEnv(vars: EnvVars): Record<string, string> {
   for (const [key, value] of Object.entries(vars)) {
     if (value !== undefined && !ENGINE_WITHHELD.has(key.toUpperCase())) env[key] = value;
   }
-  // the engine's sandbox detection keeps bash on the allowlist while local sign-in is on; only the server may say it is off
-  env['RELAY_LOCAL_AUTH'] = usesLocalAuth(vars) ? '1' : '0';
   return env;
 }
 
@@ -214,16 +162,6 @@ const leases = new LeaseArbiter(store, {
 pressure.onSample(() => leases.tick());
 
 const enginePath = join(dirname(fileURLToPath(import.meta.url)), 'relay-engine.mjs');
-/**
- * The host's sandbox as an engine last detected it (engines re-detect every few minutes). Until one has run, the
- * fail-closed answer: the allowlist, saying why, so `relay_health` on a fresh host never shows no sandbox at all.
- */
-let sandbox: RpcOutput<'global.server.status'>['sandbox'] = {
-  mode: 'fallback',
-  landlockAbi: null,
-  unrestrictedExecute: false,
-  reasons: ['Not detected yet: no project engine has run since the server started'],
-};
 const supervisor: EngineSupervisor = new EngineSupervisor({
   store,
   leases,
@@ -240,7 +178,6 @@ const supervisor: EngineSupervisor = new EngineSupervisor({
   route: (projectId, message) => {
     if (message.type === 'preview.command') void previews.answer(projectId, message).then((reply) => supervisor.send(projectId, reply));
     else if (message.type === 'host.call') void answerHostCall({ handlers, project: served, home, releases: updater }, projectId, message).then((reply) => supervisor.send(projectId, reply));
-    else if (message.type === 'sync.sandbox') sandbox = message.sandbox;
     else if (message.type === 'notify.event') notifications.notify(projectId, message).catch((error: unknown) => console.error('relay-server: a notification could not be sent:', error));
     else if (!mux.fromEngine(projectId, message)) console.error(`relay-server: ${message.type} from an engine is not served yet`);
   },
@@ -295,7 +232,6 @@ const handlers = {
     memory: () => ({ totalBytes: totalmem(), freeBytes: freemem(), rssBytes: process.memoryUsage.rss() }),
     disk: diskSpace,
     governor: () => leases.status(),
-    sandbox: () => sandbox,
     // without the sidecar, the server stops once this answer is sent, and whatever runs it starts it again
     restart: async () => (updaterToken === '' ? void setImmediate(() => void stop()) : updater.restart()),
   }),

@@ -20,7 +20,6 @@ import { commandPublisher, gitTagPublisher, registryPublisher, type PublishAdapt
 import type { ReleaseAdapters } from '../release/runner';
 import { ReleaseStore } from '../release/store';
 import { routeStep, type Availability, type StepRoute } from '../routing/router';
-import { commandSandbox } from '../sandbox/launch';
 import type { HostBridge } from '../tools/preview';
 import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
@@ -42,8 +41,6 @@ export interface LiveDeps {
   readonly worktrees: Worktrees;
   readonly spawn: AcpSessionOptions['spawn'];
   readonly tools: AcpSessionOptions['tools'];
-  /** The host's sandbox as last detected (`sandbox/launch.ts`): runners are held as it allows, fail-closed when absent. */
-  readonly sandbox?: AcpSessionOptions['sandbox'];
   /** The host's latest pushes: the workflows' catalog, the subscriptions and the agents. */
   readonly snapshots: () => Snapshots;
   /** The project's release recipe, as `release.recipe` reads it. */
@@ -243,7 +240,7 @@ function ruleDocsProofs({ conn, now }: Pick<LiveDeps, 'conn' | 'now'>, { sliceId
 }
 
 /** Runs the project check in `cwd` (or fast-passes docs-only `docs` and `revert` slices); beats `heartbeat` at most every `HEARTBEAT_EVERY_MS`. */
-async function runCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'worktrees' | 'now' | 'leases' | 'sandbox'>, cwd: string, signal: AbortSignal, heartbeat: () => void, record?: CheckRecord): Promise<CheckRun> {
+async function runCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'worktrees' | 'now' | 'leases'>, cwd: string, signal: AbortSignal, heartbeat: () => void, record?: CheckRecord): Promise<CheckRun> {
   if (record) {
     const fast = await docsFastCheck(deps, record);
     if (fast) return fast;
@@ -254,8 +251,6 @@ async function runCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'worktrees' | 'n
   const idle = record?.step.idle_timeout_ms;
   const ran = await withLease(deps.leases, 'test', record?.dispatchId ?? '', ({ budget, waitMs }) => runCommand({
     command, cwd, signal, checkDeps: true, budget, leaseWaitMs: waitMs,
-    // The worktree's own code runs here: held under Landlock (writable only in its worktree) wherever runners are.
-    confine: (at, scratch) => commandSandbox(deps.sandbox?.() ?? null, at, scratch),
     ...(record ? { timeoutMs: record.step.timeout_ms } : {}), ...(idle ? { idleTimeoutMs: idle } : {}),
     onOutput: () => {
       const at = deps.now();
@@ -319,8 +314,8 @@ function modelStep(deps: LiveDeps): StepAdapter {
 
 interface Routed { readonly source: StepSource; readonly route: StepSlotConfig; readonly launch: RunnerLaunch; readonly fallback: boolean }
 
-/** A review's runner abort (`no_verdict`, `runner_error`, `tool_blocked_blank`): the runner switches reviewer on it. Undefined for any other step. */
-const abortKind = ({ step }: Pick<StepContext, 'step'>, kind: 'no_verdict' | 'runner_error' | 'tool_blocked_blank'): FailureKind | undefined =>
+/** A review's runner abort (`no_verdict`, `runner_error`): the runner switches reviewer on it. Undefined for any other step. */
+const abortKind = ({ step }: Pick<StepContext, 'step'>, kind: 'no_verdict' | 'runner_error'): FailureKind | undefined =>
   (step.step_type === 'review' ? kind : undefined);
 
 /**
@@ -376,16 +371,16 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
   const sessionId = randomUUID();
   const writable = mayWrite(source, place, agent);
   const acp = await AcpSession.start({
-    conn: deps.conn, blobs: deps.blobs, spawn: deps.spawn, tools: deps.tools, sandbox: deps.sandbox, route, now: deps.now, cwd: place.cwd, env: launch.launch.env,
+    conn: deps.conn, blobs: deps.blobs, spawn: deps.spawn, tools: deps.tools, route, now: deps.now, cwd: place.cwd, env: launch.launch.env,
     dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
-    // Workspace access only: a read-only reviewer still records its verdict through the ToolServer, which goes by role.
-    // Only a runner that may write is contained by the `agent` lease's budget; one that only looks runs uncontained.
+    // ToolServer access: a read-only reviewer still records its verdict through the ToolServer, which goes by role.
+    // Only a writable runner is contained by the `agent` lease's budget; a read-only one runs uncontained.
     caller: { role: 'worker', readOnly: !writable, sessionId, dispatchId: context.dispatchId }, ...(writable && budget ? { budget } : {}),
   }, context.signal);
   const stop = (): void => acp.kill();
   context.signal.addEventListener('abort', stop, { once: true });
   try {
-    const builds = source.workflowKind === 'delivery' && !place.looksOnly && !agent.readOnly ? place.build : undefined;
+    const builds = source.workflowKind === 'delivery' && !place.readOnly && !agent.readOnly ? place.build : undefined;
     const buildFiles = builds && !conflicted ? await repairScope(builds, context) : [];
     const ask = conflicted ? resolveTask(conflicted) : stepTask(deps.conn, context, builds !== undefined, buildFiles);
     const task = `# Slice: ${source.title}\n\n${source.plan.trim()}\n\n# Step\n\n${ask}`;
@@ -394,7 +389,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
     const ran = { route, usage, ...(fallback ? { fallback: true as const } : {}) };
     if (end.state === 'failed') return { ...failed(end.stopReason ?? 'The runner failed', route, abortKind(context, 'runner_error')), ...ran };
     const said = lastWords(new ChatReads(deps.conn, (hash) => deps.blobs.read(hash)), sessionId);
-    return { ...withLastWords(await turnOutcome(deps, context, source, { builds, buildFiles, conflicted, said }), said), ...ran };
+    return { ...withLastWords(await turnOutcome(deps, context, source, { builds, buildFiles, conflicted }), said), ...ran };
   } finally {
     context.signal.removeEventListener('abort', stop);
     acp.kill();
@@ -428,16 +423,16 @@ function agentFor(snapshots: Snapshots, { step }: StepContext): { name: string; 
   return agent ? { ...agent, role } : { name: role, role, instructions: '', readOnly: false };
 }
 
-/** Where a model step works, the build worktree it works in, and whether it may change anything there. */
-async function workplace({ worktrees }: LiveDeps, context: StepContext, source: StepSource): Promise<{ cwd: string; looksOnly: boolean; build?: Worktree }> {
-  if (source.usesWorktree !== 1) return { cwd: worktrees.project.repoDir, looksOnly: true };
+/** Where a model step works, the build worktree it works in, and whether it is read-only. */
+async function workplace({ worktrees }: LiveDeps, context: StepContext, source: StepSource): Promise<{ cwd: string; readOnly: boolean; build?: Worktree }> {
+  if (source.usesWorktree !== 1) return { cwd: worktrees.project.repoDir, readOnly: true };
   const build = worktrees.buildFor(context.runId) ?? await worktrees.createBuild(context.runId, `relay/${source.sliceId}/${context.runId.slice(0, 8)}`);
-  return { cwd: build.path, looksOnly: context.step.step_type === 'review' || context.step.step_name === REPLAN, build };
+  return { cwd: build.path, readOnly: context.step.step_type === 'review' || context.step.step_name === REPLAN, build };
 }
 
-/** Whether the step may change files: never where it only looks; a read-only agent only in a thinking run's own isolated worktree (a spike). */
-const mayWrite = ({ workflowKind }: StepSource, { looksOnly, build }: { looksOnly: boolean; build?: Worktree }, { readOnly }: { readOnly: boolean }): boolean =>
-  !looksOnly && (!readOnly || (workflowKind === 'thinking' && build !== undefined));
+/** Whether the step may change files: never for read-only steps; a read-only agent only in a thinking run's own isolated worktree (a spike). */
+const mayWrite = ({ workflowKind }: StepSource, { readOnly: stepReadOnly, build }: { readOnly: boolean; build?: Worktree }, { readOnly }: { readOnly: boolean }): boolean =>
+  !stepReadOnly && (!readOnly || (workflowKind === 'thinking' && build !== undefined));
 
 /** A delivery build or repair: refused when it changed nothing, else its work committed, so the branch tip is what it built. */
 async function commitBuild(worktrees: Worktrees, build: Worktree, { sliceId, step }: StepContext, title: string): Promise<Pick<StepResult, 'outcome' | 'summary' | 'headCommit' | 'worktreeId'>> {
@@ -449,12 +444,11 @@ async function commitBuild(worktrees: Worktrees, build: Worktree, { sliceId, ste
 }
 
 /** A finished turn's outcome: a review passes only on the verdict its reviewer recorded, with its own summary (which ending the step writes back over the dispatch) and findings. */
-function verdictOf(conn: SqlConnection, context: StepContext, said: string): Pick<StepResult, 'outcome' | 'verdict' | 'summary' | 'findings' | 'failureKind'> {
+function verdictOf(conn: SqlConnection, context: StepContext): Pick<StepResult, 'outcome' | 'verdict' | 'summary' | 'findings' | 'failureKind'> {
   if (context.step.step_type !== 'review') return { outcome: 'succeeded' };
   const { verdict, summary, findings } = conn.prepare(VERDICT).get(context.dispatchId) as
     { verdict: StepResult['verdict'] | null; summary: string | null; findings: string | null };
-  // No verdict says nothing of the work: blank (its tools blocked, it said nothing at all) or simply none.
-  if (!verdict) return { outcome: 'failed', summary: 'The reviewer gave no verdict', failureKind: said ? 'no_verdict' : 'tool_blocked_blank' };
+  if (!verdict) return { outcome: 'failed', summary: 'The reviewer gave no verdict', failureKind: 'no_verdict' };
   return { outcome: 'succeeded', verdict, summary: summary ?? `Reviewer: ${verdict}`, ...(findings === null ? {} : { findings: JSON.parse(findings) as string[] }) };
 }
 
@@ -512,10 +506,10 @@ async function repairScope(build: Worktree, { step }: StepContext): Promise<stri
  */
 async function turnOutcome(
   deps: LiveDeps, context: StepContext, source: StepSource,
-  { builds, buildFiles, conflicted, said }: { builds: Worktree | undefined; buildFiles: readonly string[]; conflicted: readonly string[] | undefined; said: string },
+  { builds, buildFiles, conflicted }: { builds: Worktree | undefined; buildFiles: readonly string[]; conflicted: readonly string[] | undefined },
 ): Promise<Pick<StepResult, 'outcome' | 'summary' | 'verdict' | 'findings' | 'headCommit' | 'worktreeId' | 'failureKind' | 'scopeWarning'>> {
   if (conflicted) return { outcome: 'succeeded' };
-  return builds ? finishBuild(deps, builds, context, source, buildFiles) : verdictOf(deps.conn, context, said);
+  return builds ? finishBuild(deps, builds, context, source, buildFiles) : verdictOf(deps.conn, context);
 }
 
 /** The files a repair changed and has not committed: tracked edits and new untracked files. */

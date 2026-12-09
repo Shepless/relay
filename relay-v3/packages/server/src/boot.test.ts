@@ -1,9 +1,9 @@
 import { openGlobalStore } from '@relay-v3/storage';
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { bootRecover, engineEnv, resolveServerEnv, updaterTokenOf } from './main';
+import { bootRecover, engineEnv, resolveServerEnv } from './main';
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -57,59 +57,9 @@ test('a forked engine never holds the updater token under either name, but keeps
   const env = engineEnv(vars);
   expect(env).toEqual({
     PATH: '/usr/bin', HOME: '/home/relay', RELAY_UPDATER_URL: 'http://127.0.0.1:4179', RELAY_REGISTRY: 'registry.local:5000', RELAY_REGISTRY_NAMESPACE: 'team',
-    RELAY_LOCAL_AUTH: '1',
   });
   expect(Object.values(env)).not.toContain('secret-1');
   expect(Object.values(env)).not.toContain('secret-2');
   // the server's own environment is read, never changed
   expect(vars.RELAY_UPDATER_TOKEN).toBe('secret-1');
-});
-
-test('a forked engine is told whether local sign-in is on, by the server alone (never inherited)', () => {
-  expect(engineEnv({}).RELAY_LOCAL_AUTH).toBe('1');
-  expect(engineEnv({ RELAY_LOCAL_AUTH: '0' }).RELAY_LOCAL_AUTH).toBe('1');
-  expect(engineEnv({ RELAY_CF_TEAM_DOMAIN: 'team', RELAY_CF_AUDIENCE: 'aud' }).RELAY_LOCAL_AUTH).toBe('0');
-  expect(engineEnv({ RELAY_CF_TEAM_DOMAIN: 'team' }).RELAY_LOCAL_AUTH).toBe('1');
-});
-
-test('RELAY_UPDATER_TOKEN_FILE is consumed once and unlinked on startup; persistent, linked or system-path files are refused fail-closed', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'relay-token-'));
-  dirs.push(dir);
-  const file = join(dir, 'updater-token');
-  writeFileSync(file, 'from-file\n', { mode: 0o600 });
-  expect(resolveServerEnv({ RELAY_UPDATER_TOKEN_FILE: file }).updaterToken).toBe('from-file');
-  expect(existsSync(file)).toBe(false);
-
-  // the file wins over the variable and is unlinked; the variable alone still works as before
-  const second = join(dir, 'updater-token-2');
-  writeFileSync(second, 'from-file-2\n', { mode: 0o600 });
-  expect(updaterTokenOf({ RELAY_UPDATER_TOKEN_FILE: second, RELAY_UPDATER_TOKEN: 'from-env' })).toBe('from-file-2');
-  expect(existsSync(second)).toBe(false);
-  expect(updaterTokenOf({ RELAY_UPDATER_TOKEN: 'from-env' })).toBe('from-env');
-  expect(updaterTokenOf({})).toBe('');
-
-  // missing, symlinked, hard-linked (nlink > 1), un-unlinkable (persistent RO mount), or under /etc all fail closed ('')
-  const target = join(dir, 'real-secret');
-  writeFileSync(target, 'via-link\n', { mode: 0o600 });
-  const sym = join(dir, 'sym-token');
-  symlinkSync(target, sym);
-  const hard = join(dir, 'hard-token');
-  linkSync(target, hard);
-  const roDir = join(dir, 'ro-mount');
-  mkdirSync(roDir, { mode: 0o700 });
-  const persistent = join(roDir, 'mounted-secret');
-  writeFileSync(persistent, 'persistent-secret\n', { mode: 0o600 });
-  chmodSync(roDir, 0o500);
-  const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-  try {
-    for (const bad of [join(dir, 'missing'), sym, hard, persistent, '/etc/hosts']) {
-      expect(updaterTokenOf({ RELAY_UPDATER_TOKEN_FILE: bad, RELAY_UPDATER_TOKEN: 'from-env' }), bad).toBe('');
-    }
-    expect(existsSync(persistent)).toBe(true);
-  } finally {
-    chmodSync(roDir, 0o700);
-    stderr.mockRestore();
-  }
-  // the file's path is withheld from engines too
-  expect(engineEnv({ RELAY_UPDATER_TOKEN_FILE: file })).not.toHaveProperty('RELAY_UPDATER_TOKEN_FILE');
 });

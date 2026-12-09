@@ -30,7 +30,7 @@ export const RESOLVE_CONFLICT = 'resolve_conflict';
 const CONFLICT_RESOLUTIONS = 1;
 
 const RUNNER_ABORTS: ReadonlySet<string> = new Set(RUNNER_ABORT_KINDS);
-/** Whether `kind` is a runner aborting (no verdict, an error, blocked blank) rather than a verdict on the work. */
+/** Whether `kind` is a runner aborting (no verdict, an error) rather than a verdict on the work. */
 export const isRunnerAbort = (kind: FailureKind | undefined): boolean => kind !== undefined && RUNNER_ABORTS.has(kind);
 
 /** One failed dispatch and what the slice has already spent on recovering. */

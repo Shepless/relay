@@ -10,7 +10,7 @@ import { MergeQueue, reconcileAfterRestart, sweepStaleDispatches, Worktrees, typ
 import { subscription } from '../routing/fixture';
 import { PipelineCoordinator } from './coordinator';
 import { addSlice, drive, MINUTE, runtimeRow, scriptedAdapters, sliceRow, testClock, testProject, testRunner, workflow } from './fixture';
-import { acquireProjectLock, agentGroupKill, reapActiveProcesses, signalGroup, type AgentGroupKill, type GroupSender } from './watchdog';
+import { acquireProjectLock } from './watchdog';
 
 let folder: string;
 beforeEach(() => (folder = mkdtempSync(join(tmpdir(), 'relay-crash-'))));
@@ -350,72 +350,6 @@ test('spawnRunner kills detached process groups with SIGKILL escalation and coor
   expect(conn.prepare("SELECT outcome FROM step_dispatches WHERE id = 'd-orphan'").get()).toEqual({ outcome: 'interrupted' });
   await coordinator.close();
   conn.db.close();
-});
-
-test('an Option B orphan (UID 1001: EPERM to Relay\'s UID) is reaped through the relay-agent killer, SIGTERM then SIGKILL', async () => {
-  const orphan = await spawnOrphanGroup('leader_traps');
-  const conn = testProject();
-  conn.db.exec(`INSERT INTO active_processes (pid, kind, dispatch_id, session_id, command, started_at)
-    VALUES (${orphan.pid}, 'runner', NULL, NULL, 'sh -c trap', 1);`);
-  // Relay's UID is refused for this group, as it is for a relay-agent runner's
-  const refused: GroupSender = (pgid, signal) => (pgid === orphan.pid ? 'refused' : signalGroup(pgid, signal));
-  const calls: string[] = [];
-  const agentKill: AgentGroupKill = (pgid, signal) => {
-    calls.push(`${pgid}:${signal}`);
-    process.kill(-pgid, signal); // what `sudo -n -u relay-agent relay-sandbox kill` does as UID 1001
-    return Promise.resolve(true);
-  };
-  try {
-    expect(await reapActiveProcesses(conn, 150, agentKill, refused)).toBe(1);
-    await waitUntil(() => !isAlive(orphan.pid) && !isAlive(orphan.grandchildPid));
-    expect(calls[0]).toBe(`${orphan.pid}:SIGTERM`);
-    expect(calls.at(-1)).toBe(`${orphan.pid}:SIGKILL`); // the leader traps SIGTERM
-    expect(conn.prepare('SELECT count(*) AS n FROM active_processes').get()).toEqual({ n: 0 });
-  } finally {
-    for (const pid of [orphan.pid, orphan.grandchildPid]) if (isAlive(pid)) process.kill(pid, 'SIGKILL');
-    conn.db.close();
-  }
-});
-
-test('without the relay-agent killer, an EPERM group is left alone (never mistaken for gone) and its row still cleared', async () => {
-  const orphan = await spawnOrphanGroup('leader_traps');
-  const conn = testProject();
-  conn.db.exec(`INSERT INTO active_processes (pid, kind, dispatch_id, session_id, command, started_at)
-    VALUES (${orphan.pid}, 'runner', NULL, NULL, 'sh -c trap', 1);`);
-  try {
-    await reapActiveProcesses(conn, 50, null, (pgid, signal) => (pgid === orphan.pid ? 'refused' : signalGroup(pgid, signal)));
-    expect(isAlive(orphan.pid)).toBe(true);
-  } finally {
-    process.kill(-orphan.pid, 'SIGKILL');
-    conn.db.close();
-  }
-});
-
-test('agentGroupKill runs relay-sandbox kill as relay-agent through sudo (argv only), naming only a group that predates this engine', async () => {
-  const runs: (readonly string[])[] = [];
-  const run = (file: string, args: readonly string[]): Promise<number> => {
-    runs.push([file, ...args]);
-    return Promise.resolve(0);
-  };
-  const self = { pid: process.pid, pgid: process.pid, starttime: '5000' };
-  const leader = { pid: 4242, pgid: 4242, starttime: '4000' };
-  const kill = agentGroupKill('/usr/local/bin/relay-sandbox', run, (pid) => (pid === 4242 ? leader : null), () => [], self);
-  expect(await kill(4242, 'SIGTERM')).toBe(true);
-  expect(runs[0]).toEqual(['/usr/bin/sudo', '-n', '-u', 'relay-agent', '--', '/usr/local/bin/relay-sandbox', 'kill', '4242', '4242', '4000', '15']);
-  // the leader gone: a surviving member of the group is named instead (the helper signals its group)
-  const member = { pid: 4250, pgid: 4243, starttime: '4100' };
-  const viaMember = agentGroupKill('/h', run, () => null, (pgid) => (pgid === 4243 ? [member] : []), self);
-  expect(await viaMember(4243, 'SIGKILL')).toBe(true);
-  expect(runs[1]).toEqual(['/usr/bin/sudo', '-n', '-u', 'relay-agent', '--', '/h', 'kill', '4250', '4243', '4100', '9']);
-  // a pid reused after this engine started, a pid leading another group, or no one left: nothing is run
-  const late = agentGroupKill('/h', run, () => ({ pid: 4244, pgid: 4244, starttime: '6000' }), () => [], self);
-  expect(await late(4244, 'SIGTERM')).toBe(false);
-  const other = agentGroupKill('/h', run, () => ({ pid: 4245, pgid: 1, starttime: '100' }), () => [], self);
-  expect(await other(4245, 'SIGTERM')).toBe(false);
-  expect(await agentGroupKill('/h', run, () => null, () => [], self)(4246, 'SIGTERM')).toBe(false);
-  expect(runs).toHaveLength(2);
-  // sudo or the helper refusing is reported as not signalled
-  expect(await agentGroupKill('/h', () => Promise.resolve(1), () => leader, () => [], self)(4242, 'SIGTERM')).toBe(false);
 });
 
 test('per-project lock prevents concurrent engines from opening the same project and takes over stale locks', async () => {

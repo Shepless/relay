@@ -25,8 +25,6 @@ export interface UpdaterConfig {
   readonly drillEveryMs: number;
   /** The host the preview containers' published ports answer on, as the Relay server reaches them. */
   readonly previewHost: string;
-  /** The `relay-agent` UID and its group, which the drill checks Relay's home against. */
-  readonly agent: { readonly uid: number; readonly gid: number };
   /** The Compose service this sidecar runs as, recreated on the new image after a healthy update. */
   readonly selfService: string;
 }
@@ -80,8 +78,6 @@ export function updaterConfig(env: Env): UpdaterConfig {
     backupKeep: count(env, 'UPDATER_BACKUP_KEEP', 10, 1),
     drillEveryMs: count(env, 'UPDATER_DRILL_HOURS', 24, 0) * 3_600_000,
     previewHost: text(env, 'UPDATER_PREVIEW_HOST', '127.0.0.1'),
-    // root (0) is never the agent: Option B checks made as root would pass anything
-    agent: { uid: count(env, 'UPDATER_AGENT_UID', 1001, 1), gid: count(env, 'UPDATER_AGENT_GID', 1001, 1) },
     selfService: text(env, 'UPDATER_SELF_SERVICE', 'relay-updater'),
   };
 }

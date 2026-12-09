@@ -1,11 +1,9 @@
 // Isolated build worktrees and the rows that track them in `worktrees`. A row is written before git makes the folder
 // and marked removed after git drops it, so a crash between the two is found and cleaned up by `recover`.
 import type { SqlConnection } from '@relay-v3/storage';
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { AGENT_WORK_ROOT, optionBWorktrees, type SandboxHostState } from '../sandbox/launch';
 import { changedPaths, gitTest, revParse, runGit, type GitProject } from './git';
 import { prepareWorktree, readBuildRecipe, type InstallOptions } from './worktree-setup';
 
@@ -51,48 +49,6 @@ interface WorktreeSpec {
   readonly branch: string | null;
 }
 
-/**
- * Where a project's worktrees go: under `AGENT_WORK_ROOT/<project>/worktrees` when Option B would hold their builders (handed
- * over to `relay-agent`'s group once made), else in the project's own folder; the other root is the inactive one,
- * where worktrees left from before a switch are only warned about.
- */
-export interface WorktreePlacement {
-  readonly worktreeRoot: string;
-  /** Build worktrees are handed over to `relay-agent`'s group (Option B). */
-  readonly agentShared: boolean;
-  readonly inactiveRoot: string | null;
-}
-
-/** The placement for project `projectId` (data folder `projectDir`) on `host`, as `optionBWorktrees` decides it. */
-export function placeWorktrees(projectDir: string, projectId: string, host: SandboxHostState | null): WorktreePlacement {
-  const own = join(projectDir, 'worktrees');
-  // The `worktrees` folder is what `git.ts`'s managed-worktree match keys on: without it an Option B build's `.git`
-  // could be replaced by a folder git would trust (relay-agent UID writing a config Relay's UID then runs).
-  const agent = join(host?.agentWorkRoot ?? AGENT_WORK_ROOT, projectId, 'worktrees');
-  return optionBWorktrees(host) ? { worktreeRoot: agent, agentShared: true, inactiveRoot: own } : { worktreeRoot: own, agentShared: false, inactiveRoot: agent };
-}
-
-/** Fixed paths, never PATH (consistent with `sandbox/launch.ts`). */
-const FIND = '/usr/bin/find';
-const CHMOD = '/usr/bin/chmod';
-
-/**
- * Gives a build worktree to `relay-agent`'s group (the setgid work root already made it theirs): every folder and file
- * group-writable, except symlinks (GNU chmod follows them, which would open a hard-linked dependency's read-only inode
- * or an outside path) and the files of a hard-linked `node_modules`, whose read-only inodes the repository shares.
- */
-export function handOverWorktree(path: string): Promise<void> {
-  const args = [
-    '-P', path,
-    '-type', 'l', '-prune',
-    '-o', '(', '-type', 'f', '-path', '*/node_modules/*', ')', '-prune',
-    '-o', '-exec', CHMOD, 'g+rwX', '--', '{}', '+',
-  ];
-  return new Promise((resolve, reject) => {
-    execFile(FIND, args, { timeout: 120_000 }, (error) => (error ? reject(new Error(`Could not hand ${path} over to relay-agent: ${error.message}`)) : resolve()));
-  });
-}
-
 /** The project's git service: its main branch, and the worktrees made from it. */
 export class Worktrees {
   constructor(
@@ -101,9 +57,6 @@ export class Worktrees {
     private readonly now: () => number = Date.now,
     /** How a build recipe's install commands run: under a `test` lease, contained, timed out. */
     private readonly install: InstallOptions = {},
-    /** Option B: build worktrees handed over to `relay-agent`, and the inactive root checked for stale ones. */
-    private readonly placement: Partial<Pick<WorktreePlacement, 'agentShared' | 'inactiveRoot'>> = {},
-    private readonly warn: (message: string) => void = (message) => console.warn(`relay-engine: ${message}`),
   ) {}
 
   /** The commit `main` is on now. */
@@ -118,10 +71,7 @@ export class Worktrees {
   async createBuild(runId: string, branch: string): Promise<Worktree> {
     const recipe = readBuildRecipe(this.conn);
     const worktree = this.reserve({ kind: 'build', runId, branch }, await this.mainHead());
-    return this.add(worktree, 'ready', async (path) => {
-      await prepareWorktree(this.project.repoDir, path, recipe, this.install);
-      if (this.placement.agentShared === true) await handOverWorktree(path);
-    });
+    return this.add(worktree, 'ready', (path) => prepareWorktree(this.project.repoDir, path, recipe, this.install));
   }
 
   /** The run's live build worktree, if it has one. */
@@ -270,20 +220,6 @@ export class Worktrees {
     for (const clone of this.live('look', 'removing')) await this.remove(clone);
     this.conn.transaction(() => this.conn.prepare(FREE_LOOKS).run());
     await this.sweepOrphans();
-    await this.warnStale();
-  }
-
-  /**
-   * Warns of worktrees left under the inactive root (Option B switched on or off since they were made): never deleted
-   * here, as their builds may still be wanted; a live row keeps its own path and is cleaned up through it as usual.
-   */
-  private async warnStale(): Promise<void> {
-    const root = this.placement.inactiveRoot;
-    if (!root) return;
-    for (const kind of ['build', 'look'] as const) {
-      const names = await readdir(join(root, kind)).catch(() => [] as string[]);
-      if (names.length > 0) this.warn(`${names.length} stale ${kind} worktree(s) under the inactive root ${join(root, kind)} (Option B is ${this.placement.agentShared ? 'on' : 'off'}): remove them once no build needs them`);
-    }
   }
 
   /** Deletes every folder under the build and look roots whose name is not a live worktree's id; if any went, prunes git's list. */

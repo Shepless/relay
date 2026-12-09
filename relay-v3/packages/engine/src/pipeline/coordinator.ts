@@ -14,7 +14,7 @@ import { Releases } from './releases';
 import { keepMail } from './mail';
 import { addRevertSlice, recordLanded } from './revert';
 import { reconcileAfterRestart, RuntimeStore, type SliceRuntime } from './runtime';
-import { reapActiveProcesses, sweepStaleDispatches, type AgentGroupKill } from './watchdog';
+import { reapActiveProcesses, sweepStaleDispatches } from './watchdog';
 
 export interface CoordinatorOptions {
   readonly conn: SqlConnection;
@@ -31,8 +31,6 @@ export interface CoordinatorOptions {
   readonly abortDispatch?: (dispatchId: string, reason: string) => void;
   readonly now?: () => number;
   readonly watchdogIntervalMs?: number;
-  /** How a crashed engine's Option B runner groups (`relay-agent`, which Relay's UID cannot signal) are reaped at restart. */
-  readonly agentKill?: AgentGroupKill | null;
 }
 
 type StopActor = 'owner' | 'lead' | 'relay';
@@ -179,7 +177,7 @@ export class PipelineCoordinator {
     const mailed: string[] = [];
     this.recovering = true;
     try {
-      await reapActiveProcesses(this.conn, undefined, this.options.agentKill ?? null);
+      await reapActiveProcesses(this.conn);
       reconcileAfterRestart(this.conn, this.now(), (sessionId) => mailed.push(sessionId), this.options.blobs);
       await this.options.worktrees.recover();
     } finally { this.recovering = false; }

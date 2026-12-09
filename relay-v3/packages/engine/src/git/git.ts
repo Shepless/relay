@@ -9,7 +9,6 @@
 import { execFile } from 'node:child_process';
 import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
-import { AGENT_HOME } from '../sandbox/detect';
 
 /** Enough for a large diff; past it git's output is an error, never silently cut. */
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
@@ -28,21 +27,18 @@ interface GitExit {
   readonly stderr: string;
 }
 
-/** Config every session's git runs with (`readOnlyGitEnv`), over anything a repository or worktree sets. */
-const SESSION_GIT_CONFIG: readonly (readonly [string, string])[] = [
-  ['core.fsmonitor', 'false'],
-  ['core.hooksPath', '/dev/null'],
-  ['protocol.ext.allow', 'never'],
-];
-
 /**
  * Config every engine git call runs with, over anything a repository or worktree sets: nothing it names is ever run.
  * `diff.external=` blanks a planted external diff program; it would make a patch-producing command try to run "", so
  * every `diff`/`log`/`show` the engine runs also gets `--no-ext-diff` (`withNoExtDiff`), which skips both it and any
- * `diff.<driver>.command` a `.gitattributes` selects. (A session's own git keeps `SESSION_GIT_CONFIG`: its plain
- * `git diff` must still work.)
+ * `diff.<driver>.command` a `.gitattributes` selects.
  */
-const SAFE_GIT_CONFIG: readonly (readonly [string, string])[] = [...SESSION_GIT_CONFIG, ['diff.external', '']];
+const SAFE_GIT_CONFIG: readonly (readonly [string, string])[] = [
+  ['core.fsmonitor', 'false'],
+  ['core.hooksPath', '/dev/null'],
+  ['protocol.ext.allow', 'never'],
+  ['diff.external', ''],
+];
 
 const SAFE_ARGS = SAFE_GIT_CONFIG.flatMap(([key, value]) => ['-c', `${key}=${value}`]);
 
@@ -64,32 +60,6 @@ export function withNoExtDiff(args: readonly string[]): readonly string[] {
 /** Inherited variables that would point git at another repository than the folder it is run in, or name a program for it to run. */
 const REDIRECTING_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_CONFIG_PARAMETERS', 'GIT_EXTERNAL_DIFF'] as const;
 
-/** Prefixes `readOnlyGitEnv` rewrites every push URL of to a transport that does not exist. */
-const PUSH_PREFIXES = ['https://', 'http://', 'ssh://', 'git@', 'git://', 'file://', '/'] as const;
-
-/**
- * The environment for a read-only session's git (a look-only runner): it never prompts, ignores the system config,
- * has no credential helper (so stored credentials are never handed out), and every push URL is rewritten to
- * `invalid://read-only-sandbox`, so `git push` fails whatever remote or credentials exist. It also carries
- * `SESSION_GIT_CONFIG`, so a session's own git runs no hook or fsmonitor either.
- *
- * Defense-in-depth default only, not a standalone security boundary: an agent can unset `GIT_CONFIG_COUNT` or pass
- * `git -c`. Always pair this with M42/01's Landlock and credential-path isolation; never rely on it alone.
- */
-export function readOnlyGitEnv(): Record<string, string> {
-  const entries: (readonly [string, string])[] = [
-    ['credential.helper', ''],
-    ...PUSH_PREFIXES.map((prefix) => ['url.invalid://read-only-sandbox.pushInsteadOf', prefix] as const),
-    ...SESSION_GIT_CONFIG,
-  ];
-  const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_COUNT: String(entries.length) };
-  entries.forEach(([key, value], index) => {
-    env[`GIT_CONFIG_KEY_${index}`] = key;
-    env[`GIT_CONFIG_VALUE_${index}`] = value;
-  });
-  return env;
-}
-
 /** A `.git` git did not make for this folder: git is not run in it. */
 export class UntrustedGitDirError extends Error {
   constructor(readonly cwd: string, reason: string) {
@@ -98,20 +68,11 @@ export class UntrustedGitDirError extends Error {
   }
 }
 
-/** Regex-escaped `text`. */
-const escapeRegex = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
 /**
- * Matches a Relay-managed worktree or any subfolder inside it, capturing the worktree's top folder: the standard
- * layout and Option B's (`<project data>/worktrees/{build,look}/<id>` and `<agent work root>/<project>/worktrees/...`),
- * and the older Option B layout without the `worktrees` folder (`/home/relay-agent/work/<project>/{build,look}/<id>`)
- * that stale worktrees may still sit in. Greedy `.+` takes the innermost match when tests create throwaway worktrees
- * inside a build worktree.
- *
- * TODO(M42): drop the legacy `AGENT_HOME/work/<project>/(build|look)/<id>` alternative once all pre-M42/07 stale
- * Option B worktrees are gone, so the pattern does not stay permanently widened.
+ * Matches a Relay-managed worktree or any subfolder inside it (`<project data>/worktrees/{build,look}/<id>`), capturing
+ * the worktree's top folder. Greedy `.+` takes the innermost match when tests create throwaway worktrees inside a build worktree.
  */
-const MANAGED_WORKTREE = new RegExp(`^(.+/worktrees/(?:build|look)/[^/]+|${escapeRegex(AGENT_HOME)}/work/[^/]+/(?:build|look)/[^/]+)(?:/|$)`);
+const MANAGED_WORKTREE = /^(.+\/worktrees\/(?:build|look)\/[^/]+)(?:\/|$)/;
 
 /**
  * The explicit `--git-dir`/`--work-tree` for `cwd` when it is at or under a Relay-managed worktree or has a `.git`

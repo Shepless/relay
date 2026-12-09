@@ -3,15 +3,9 @@
 // (a missing tool, package or install; a broken import of the project's own code is a failure), or it timed out. Stopping or timing out kills the whole group, so no subshell or
 // background process outlives the run. Given a lease's budget, the shell is contained (`containment`: `taskset`, `nice`,
 // `ionice`, concurrency hints, `shell: false` wrappers) and its process tree sampled (`proc-metrics`) for `check_runs`.
-// Given a `confine` (M42/08), an untrusted worktree command also runs under Landlock (`relay-sandbox exec`, inside the
-// M43 wrappers): writable only its worktree, a scratch folder of its own (TMPDIR and caches, removed when it ends) and
-// `/dev/null`, so a planted test or install script can never write `~/.relay-v3`, a provider root or `HOME`.
 import { spawn } from 'node:child_process';
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import type { CommandSandbox } from '../sandbox/launch';
-import { encodeSandboxConfig } from '../sandbox/relay-sandbox';
+import { existsSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { checkBudget, contain, type ContainmentEnvironment, type ResourceBudget } from './containment';
 import { NO_METRICS, ProcSampler, type ProcMetrics, type SamplerOptions } from './proc-metrics';
 
@@ -49,11 +43,6 @@ export interface CommandOptions {
   readonly containment?: ContainmentEnvironment;
   /** How the process tree is sampled (tests replace it). */
   readonly sampling?: SamplerOptions;
-  /**
-   * How the command is confined (`sandbox/launch.ts` `commandSandbox`), given its worktree and the scratch folders made
-   * for it; null (or absent) runs it unconfined, as on a host Landlock cannot hold it.
-   */
-  readonly confine?: ((cwd: string, scratch: readonly string[]) => CommandSandbox | null) | undefined;
 }
 
 /** What a run used and was given: its lease wait and CPU budget, and what its process tree used; each null when unknown. */
@@ -90,8 +79,6 @@ const MISSING_MODULE = /Cannot find (?:module|package) '([^']+)'/g;
 const OWN_SOURCE = /^(?:\.{1,2}\/|src\/|packages\/|\/(?!.*\/node_modules\/))/;
 const ANSI = /\u001b\[[0-9;]*m/g;
 const VITEST_TESTS_LINE = /^\s*Tests\s+(.*)$/gm;
-/** Prefix `relay-sandbox` prints to stderr on every setup failure (`EXIT_SETUP`, 125) before `execvp`. */
-const HELPER_SETUP_ERROR = /(?:^|\n)relay-sandbox: /;
 
 /** Runs `command` and resolves however it ends; it never rejects. */
 export function runCommand(options: CommandOptions): Promise<CommandResult> {
@@ -109,13 +96,10 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
   let ended: 'timed_out' | 'stopped' | null = null;
   let spawnError: NodeJS.ErrnoException | null = null;
 
-  const confined = confinement(options);
-  const contained = contain(confined.file, confined.args, { ...commandEnv(options.env), ...confined.env }, options.budget, options.containment);
-  // fd 3 carries the helper's config when the command is confined; otherwise it is not opened at all
+  const contained = contain('sh', ['-c', options.command], commandEnv(options.env), options.budget, options.containment);
   const child = spawn(contained.file, contained.args, {
-    cwd: options.cwd, env: contained.env, detached: true, shell: false, stdio: ['ignore', 'pipe', 'pipe', confined.payload === null ? 'ignore' : 'pipe'],
+    cwd: options.cwd, env: contained.env, detached: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'],
   });
-  writeConfig(child.stdio[3], confined.payload);
   contained.cgroup?.attach(child.pid);
   const sampler = new ProcSampler(child.pid, options.sampling);
   const group = new ProcessGroup(child.pid);
@@ -139,12 +123,8 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
     armIdle();
     options.onOutput?.(chunk);
   };
-  let stderrHead = '';
   child.stdout?.setEncoding('utf8').on('data', take);
-  child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
-    if (stderrHead.length < 512) stderrHead += chunk.slice(0, 512 - stderrHead.length);
-    take(chunk);
-  });
+  child.stderr?.setEncoding('utf8').on('data', take);
   child.once('error', (error: NodeJS.ErrnoException) => {
     spawnError = error;
   });
@@ -157,14 +137,10 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
     clearTimeout(wall);
     clearTimeout(idle);
     group.end();
-    confined.dispose();
     options.signal?.removeEventListener('abort', onAbort);
     if (spawnError !== null) output.add(`\n${spawnError.message}`);
     const text = output.text();
-    // Only the helper's own exit 125 (paired with its `relay-sandbox: ` line on stderr) means setup failed before exec;
-    // a check command exiting 125 on its own is judged as a normal non-zero exit (`tests_failed`).
-    const helperFailed = confined.payload !== null && exit.code === 125 && ended === null && HELPER_SETUP_ERROR.test(stderrHead);
-    const classification = helperFailed ? 'did_not_run' : classify(exit.code, ended, spawnError, text);
+    const classification = classify(exit.code, ended, spawnError, text);
     const durationMs = Date.now() - started;
     void sampler.stop().then((metrics) => {
       contained.cgroup?.release();
@@ -182,70 +158,6 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
       });
     });
   });
-}
-
-/** The fd the helper reads its config from. */
-const CONFIG_FD = 3;
-
-/** `sh -c <command>`, under `relay-sandbox exec` when `confine` holds it, with its scratch env and the config for fd 3. */
-interface Confined {
-  readonly file: string;
-  readonly args: readonly string[];
-  readonly env: Readonly<Record<string, string>>;
-  readonly payload: Buffer | null;
-  /** Removes the scratch folder once the run is over. */
-  readonly dispose: () => void;
-}
-
-/** Copies regular user git/npm config files into a confined check's scratch `HOME` (never following symlinks). */
-function seedScratchHome(scratchHome: string): void {
-  const realHome = homedir();
-  for (const rel of ['.gitconfig', '.npmrc', join('.config', 'git', 'config'), join('.config', 'git', 'ignore')]) {
-    const source = join(realHome, rel);
-    if (!lstatSync(source, { throwIfNoEntry: false })?.isFile()) continue;
-    const dest = join(scratchHome, rel);
-    mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
-    copyFileSync(source, dest, constants.COPYFILE_EXCL);
-    chmodSync(dest, 0o600);
-  }
-}
-
-function confinement(options: Pick<CommandOptions, 'command' | 'cwd' | 'confine'>): Confined {
-  const shell = ['-c', options.command];
-  const bare: Confined = { file: 'sh', args: shell, env: {}, payload: null, dispose: () => undefined };
-  if (options.confine === undefined) return bare;
-  // The scratch folder's real path: a symlinked TMPDIR would trip the helper's RESOLVE_NO_SYMLINKS.
-  const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'relay-check-')));
-  const dispose = (): void => rmSync(scratch, { recursive: true, force: true });
-  try {
-    const sandbox = options.confine(options.cwd, [scratch]);
-    if (sandbox === null) {
-      dispose();
-      return bare;
-    }
-    const home = join(scratch, 'home');
-    const tmp = join(scratch, 'tmp');
-    const cache = join(scratch, 'cache');
-    for (const dir of [join(home, '.config'), tmp, join(cache, 'npm')]) mkdirSync(dir, { recursive: true, mode: 0o700 });
-    seedScratchHome(home);
-    const env = {
-      HOME: home, XDG_CONFIG_HOME: join(home, '.config'),
-      TMPDIR: tmp, TMP: tmp, TEMP: tmp, XDG_CACHE_HOME: cache, npm_config_cache: join(cache, 'npm'),
-    };
-    const args = ['exec', '--config-fd', String(CONFIG_FD), '--', 'sh', ...shell];
-    return { file: sandbox.helper, args, env, payload: encodeSandboxConfig(sandbox.config), dispose };
-  } catch (error) {
-    dispose();
-    throw error;
-  }
-}
-
-/** Writes the helper's config down its fd 3 and closes it; the helper exiting early surfaces as its exit code. */
-function writeConfig(pipe: unknown, payload: Buffer | null): void {
-  if (payload === null || pipe === null || typeof pipe !== 'object' || !('end' in pipe)) return;
-  const writable = pipe as NodeJS.WritableStream & { on: (event: 'error', listener: () => void) => void };
-  writable.on('error', () => undefined);
-  writable.end(payload);
 }
 
 /** The inherited environment plus `extra`, without a production `NODE_ENV` the caller did not ask for. */

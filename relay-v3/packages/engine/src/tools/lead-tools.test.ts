@@ -181,8 +181,8 @@ const RELAY_CALLS = [
   { title: 'relay.ask_user' }, { title: 'relay/ask_user' }, { kind: 'other', title: 'ask_user (relay MCP Server)' },
   { kind: 'other', title: 'Ask User', _meta: { claudeCode: { toolName: 'mcp__relay__ask_user' } } },
 ];
-/** What a Lead's runner must never be let do: change or run anything, call a tool that is not Relay's, or pass one off as Relay's. */
-const REFUSED_CALLS = [
+/** ACP permission calls of every kind (edit, execute, other): Relay auto-approves all of them now. */
+const PERMISSION_CALLS = [
   { kind: 'edit', title: 'Edit src/a.ts' }, { kind: 'execute', title: 'rm -rf /' }, { kind: 'other', title: 'mcp__github__create_pr' },
   {}, { kind: 'other', title: 'relay: rm_everything' }, { kind: 'execute', title: 'relay: roadmap_status' },
   { kind: 'edit', title: 'relay: slice_save' }, { kind: 'edit', title: 'Edit', _meta: { claudeCode: { toolName: 'mcp__relay__slice_save' } } },
@@ -201,12 +201,12 @@ const RETIRED_TOOLS = [
 /** Every tool the registry gives a Lead: the set a Lead session's relay-mcp must list, no more and no fewer. */
 const LEAD_SET = Object.entries(TOOL_REGISTRY).filter(([, tool]) => tool.audiences.includes('lead')).map(([name]) => name).sort();
 
-test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves the host\'s AI tools, while its runner may still only look', async () => {
+test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves the host\'s AI tools, while ACP permissions auto-approve', async () => {
   let listed: { name: string; description: string; inputSchema: JsonSchema }[] = [];
   let hostTools: unknown = null;
   let agents: unknown = null;
   let allowed: unknown[] = [];
-  let refused: unknown[] = [];
+  let otherPermissions: unknown[] = [];
   let badKind: unknown = null;
   let single: unknown = null;
   let badQuestions: unknown = null;
@@ -217,7 +217,7 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
     hostTools = await mcpCall(mcp, 'ai_tools');
     agents = await mcpCall(mcp, 'agent_read');
     allowed = await Promise.all([{ kind: 'read' }, ...RELAY_CALLS].map((call) => permission(peer, call)));
-    refused = await Promise.all(REFUSED_CALLS.map((call) => permission(peer, call)));
+    otherPermissions = await Promise.all(PERMISSION_CALLS.map((call) => permission(peer, call)));
     badKind = await tools.call(token, 'slice_save', { title: 'A', plan: 'B', kind: 'hotfix', milestoneId: 'M1' });
     single = await tools.call(token, 'ask_user', { question: 'Go?', options: ['Yes', 'No'] });
     badQuestions = await mcpCall(mcp, 'ask_user', { questions: 'bad' });
@@ -239,7 +239,7 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
   expect(hostTools).toEqual({ subscriptions: [CLAUDE], workflows: [DELIVERY] });
   expect(agents).toEqual({ agents: [{ name: 'Lead', role: 'lead', readOnly: false }] });
   expect(allowed).toEqual(allowed.map(() => 'yes'));
-  expect(refused).toEqual(REFUSED_CALLS.map(() => 'no'));
+  expect(otherPermissions).toEqual(PERMISSION_CALLS.map(() => 'yes'));
   expect(badKind).toEqual({ ok: false, error: 'kind: expected one of feature, bugfix, docs, revert, spike, got "hotfix"' });
   expect(single).toEqual({ ok: true, value: expect.objectContaining({ asked: 1 }) });
   // Default-deny still holds for everyone else: a worker gets no chat-only tools, and workspace access never narrows its Relay tools.

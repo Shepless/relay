@@ -1,12 +1,11 @@
 import type { StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, type SqlConnection } from '@relay-v3/storage';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { DISPATCH, dispatchProject, mockRunner } from '../acp/fixture';
 import type { Worktrees } from '../git/worktrees';
-import { AGENT_WORK_ROOT, type SandboxHostState } from '../sandbox/launch';
 import { promptAssembler } from '../knowledge/deliver';
 import { subscription } from '../routing/fixture';
 import { ToolServer } from '../tools/server';
@@ -336,43 +335,4 @@ test('withLease grants reach the work: the budget and lease wait into runCommand
 
   expect(await adapters.steps.command.run(context(steps.find((s) => s.step_type === 'command') as WorkflowStep))).toMatchObject({ outcome: 'succeeded' });
   expect(conn.prepare('SELECT cpu_budget AS cpu, lease_wait_ms >= 0 AS waited FROM check_runs').all()).toEqual([{ cpu: 2, waited: 1 }]);
-});
-
-test('a pipeline step is held as the host\'s live sandbox allows: the look-only reviewer read-only, the builder writable only in its worktree (no Option B)', async () => {
-  const conn = reviewRun();
-  conn.db.exec("UPDATE runs SET pipeline_json = '{\"usesWorktree\":true}'");
-  const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-sandbox-'));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  const plans: unknown[] = [];
-  const host: SandboxHostState = {
-    status: { mode: 'os-landlock', landlockAbi: 4, unrestrictedExecute: true, reasons: [] }, helper: '/usr/local/bin/relay-sandbox',
-    optionB: true, agentWorkRoot: AGENT_WORK_ROOT, agentGid: null,
-  };
-  const adapters = liveAdapters({
-    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, recipe: () => Promise.resolve({ kind: 'none' }),
-    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir, baseCommit: 'base' }), changedFiles: async () => [] } as unknown as Worktrees,
-    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-    snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
-    sandbox: () => host,
-    spawn: (...args: unknown[]) => {
-      plans.push(args[5]);
-      return mockRunner(8, {
-        notification: () => undefined,
-        request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : { stopReason: 'end_turn' }),
-      }).child;
-    },
-  });
-  const context = (step: WorkflowStep) => ({
-    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
-    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined,
-  });
-  const build = { ...(workflow('feature').steps.find((s) => s.step_name === 'build') as WorkflowStep), models: [OPUS] };
-  await adapters.steps.review.run(context(review));
-  await adapters.steps.agent.run(context(build));
-  expect(plans).toEqual([
-    expect.objectContaining({ helper: '/usr/local/bin/relay-sandbox', optionB: false, config: expect.objectContaining({ readOnly: expect.arrayContaining(['/']) }) }),
-    // os-landlock never starts Option B; the builder is held by Landlock too, writable in its worktree, never read-only
-    expect.objectContaining({ helper: '/usr/local/bin/relay-sandbox', optionB: false, config: expect.objectContaining({ readWrite: expect.arrayContaining([realpathSync(dir), '/dev/null']) }) }),
-  ]);
-  expect((plans[1] as { config: { readWrite: string[] } }).config.readWrite).not.toContain('/');
 });

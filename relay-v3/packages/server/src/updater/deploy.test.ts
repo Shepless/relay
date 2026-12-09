@@ -1,11 +1,9 @@
 import { spawnSync } from 'node:child_process';
-import { accessSync, chmodSync, constants, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
 import { COMPOSE_VARS } from './config';
-import { relayHome } from './fixture';
-import { mayAccess, optionBFaults, type Identity, type StatOf } from './isolation';
 
 const DEPLOY = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..', 'deploy');
 
@@ -25,21 +23,13 @@ const runtimeStage = dockerfile.slice(dockerfile.search(/^FROM .* AS runtime$/m)
 const relay = services['relay'] ?? {};
 const updater = services['relay-updater'] ?? {};
 
-/** What the Dockerfile says: relay is node's UID/GID 1000 renamed; the agent's UID and group; the work root's mode. */
-function deployFacts() {
-  expect(dockerfile).toMatch(/usermod -l relay -d \/home\/relay -m node/);
-  const agentGid = Number(/groupadd --gid (\d+) relay-agent/.exec(dockerfile)?.[1]);
-  const agentUid = Number(/useradd --uid (\d+) --gid relay-agent .* relay-agent/.exec(dockerfile)?.[1]);
-  const workMode = parseInt(/install -d -m (\d+) -o relay -g relay-agent \/home\/relay-agent\/work/.exec(dockerfile)?.[1] ?? '', 8);
-  const [uid, gid] = (relay.user ?? '').split(':').map(Number);
-  return { relayUid: uid ?? NaN, relayGid: gid ?? NaN, agentUid, agentGid, workMode };
-}
-
 test('the deploy stack mounts the Docker socket on relay-updater alone and hands it everything Compose needs to rerun the stack', () => {
   const withSocket = Object.entries(services).filter(([, service]) => service.volumes?.some((v) => v.startsWith('/var/run/docker.sock:')));
   expect(withSocket.map(([name]) => name)).toEqual(['relay-updater']);
   expect(dockerfile).toMatch(/install -d -m 0700 -o relay -g relay \/home\/relay\/\.relay-v3/);
   expect(dockerfile).toMatch(/^USER relay$/m);
+  expect(dockerfile).not.toMatch(/relay-sandbox|relay-agent|\bsudo\b|Option B/i);
+  expect(composeText).not.toMatch(/relay-sandbox|relay-agent|\bsudo\b|Option B|UPDATER_AGENT_/i);
 
   // every env file the stack names is mounted on relay-updater at the same path, and named in its config
   for (const file of relay.env_file ?? []) expect(updater.volumes).toContain(`${file}:${file}:ro`);
@@ -90,69 +80,4 @@ test.skipIf(compose.status !== 0)('Docker Compose accepts the deploy stack as wr
   const checked = spawnSync('docker', ['compose', '-f', join(DEPLOY, 'docker-compose.yml'), 'config', '-q', '--no-env-resolution'], { encoding: 'utf8', env });
   expect(checked.stderr).toBe('');
   expect(checked.status).toBe(0);
-});
-
-test('relay can hand a worktree to the agent UID, which may then write only that worktree', () => {
-  const { relayUid, relayGid, agentUid, agentGid, workMode } = deployFacts();
-  expect(agentUid).not.toBe(relayUid);
-  expect(agentGid).not.toBe(relayGid);
-  // relay is in the agent's group in the image, and Compose's `user:` drops that, so the stack adds it back
-  expect(dockerfile).toMatch(/usermod -aG relay-agent relay/);
-  expect(relay.group_add).toContain(String(agentGid));
-  expect(updater.environment?.['UPDATER_AGENT_UID']).toBe(String(agentUid));
-  expect(updater.environment?.['UPDATER_AGENT_GID']).toBe(String(agentGid));
-  const relayId: Identity = { uid: relayUid, gids: [relayGid, ...(relay.group_add ?? []).map(Number)] };
-  const agent: Identity = { uid: agentUid, gids: [agentGid] };
-
-  // a folder relay creates in the work root takes the root's group only when the root is setgid
-  const SETGID = 0o2000;
-  const inherited = workMode & SETGID ? agentGid : relayGid;
-  const tree: Record<string, { uid: number; gid: number; mode: number }> = {
-    '/work': { uid: relayUid, gid: agentGid, mode: workMode },
-    // handed over: relay makes it group-writable (a chgrp would also do, relay being in the group)
-    '/work/assigned': { uid: relayUid, gid: inherited, mode: 0o2770 },
-    '/work/other': { uid: relayUid, gid: inherited, mode: 0o2750 },
-  };
-  const stat: StatOf = (path) => {
-    const entry = tree[path];
-    if (!entry) throw new Error(`no ${path}`);
-    return { ...entry, isDirectory: () => true };
-  };
-
-  expect(mayAccess('/work', '/work', relayId, 'write', stat)).toBe(true);
-  expect(mayAccess('/work', '/work/assigned', agent, 'write', stat)).toBe(true);
-  expect(mayAccess('/work', '/work/other', agent, 'write', stat)).toBe(false);
-  expect(mayAccess('/work', '/work/other', agent, 'read', stat)).toBe(true);
-  expect(mayAccess('/work', '/work', agent, 'write', stat)).toBe(false);
-});
-
-test("the agent UID, in a group of its own, gets EACCES on Relay's 0700 home and its databases", () => {
-  const home = relayHome();
-  // the fixture's inner folders and databases take explicit modes, so what opening `home` exposes does not hang on the umask
-  for (const dir of ['projects', 'projects/p-a', 'projects/p-b']) chmodSync(join(home, dir), 0o755);
-  for (const db of ['global.db', 'projects/p-a/project.db', 'projects/p-b/project.db']) chmodSync(join(home, db), 0o644);
-  const me: Identity = { uid: process.getuid?.() ?? 0, gids: [process.getgid?.() ?? 0] };
-  const agent: Identity = { uid: me.uid + 1, gids: [(me.gids[0] ?? 0) + 1] };
-  const globalDb = join(home, 'global.db');
-
-  expect(optionBFaults(home, agent)).toEqual([]);
-  expect(mayAccess(dirname(home), globalDb, agent, 'read')).toBe(false);
-
-  // the same bits read for this process agree with what the kernel answers it
-  chmodSync(home, 0o000);
-  const kernel = (() => {
-    try {
-      accessSync(globalDb, constants.R_OK);
-      return true;
-    } catch (error) {
-      expect((error as NodeJS.ErrnoException).code).toBe('EACCES');
-      return false;
-    }
-  })();
-  expect(mayAccess(dirname(home), globalDb, me, 'read')).toBe(kernel);
-  chmodSync(home, 0o755);
-  // opened up, the home and every database in it are reported
-  expect(optionBFaults(home, agent)).toEqual([`${home} is open to the agent UID (want mode 0700)`, `${globalDb} is reachable by the agent UID`,
-    ...['p-a', 'p-b'].map((id) => `${join(home, 'projects', id, 'project.db')} is reachable by the agent UID`)]);
-  chmodSync(home, 0o700);
 });

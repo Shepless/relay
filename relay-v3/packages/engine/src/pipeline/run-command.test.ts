@@ -1,5 +1,5 @@
 // The shared command runner: process-group teardown, outcome classification, vitest counts and the production env.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -187,72 +187,5 @@ describe('containment and telemetry', () => {
     const result = await runCheck('printf %s "$RELAY_CPU_BUDGET"', dir, undefined, lease);
     expect(result).toMatchObject({ passed: true, output: '2', telemetry: { leaseWaitMs: 5, cpuBudget: 2 } });
     expect(leased).toEqual(['held', 'released']);
-  });
-});
-
-describe('confined under Landlock (`confine`)', () => {
-  /** A stand-in helper: saves the config it reads from fd 3, then runs the command after `exec --config-fd 3 --`. */
-  function fakeHelper(): { helper: string; seen: string } {
-    const helper = join(dir, 'relay-sandbox');
-    const seen = join(dir, 'seen');
-    writeFileSync(helper, `#!/bin/sh\ncat <&3 > '${seen}'\nshift 4\nexec "$@"\n`, { mode: 0o755 });
-    return { helper, seen };
-  }
-
-  test('the command runs through the helper with its config on fd 3, a scratch HOME, TMPDIR and npm cache of its own, removed after', async () => {
-    const { helper, seen } = fakeHelper();
-    const asked: { cwd: string; scratch: readonly string[] }[] = [];
-    const result = await runCommand({
-      command: 'echo "home=$HOME"; echo "tmp=$TMPDIR"; echo "npm=$npm_config_cache"; echo "xdg=$XDG_CACHE_HOME"; test -d "$HOME" && test -d "$TMPDIR" && echo ok',
-      cwd: dir,
-      confine: (cwd, scratch) => {
-        asked.push({ cwd, scratch });
-        return { helper, config: { readOnly: ['/'], readWrite: [cwd, ...scratch, '/dev/null'] } };
-      },
-    });
-    expect(result.classification).toBe('passed');
-    expect(asked).toHaveLength(1);
-    const [scratch] = asked[0]!.scratch;
-    expect(asked[0]!.cwd).toBe(dir);
-    expect(result.output).toContain(`home=${scratch}/home`);
-    expect(result.output).toContain(`tmp=${scratch}/tmp`);
-    expect(result.output).toContain(`npm=${scratch}/cache/npm`);
-    expect(result.output).toContain(`xdg=${scratch}/cache`);
-    expect(result.output).toContain('ok');
-    // the helper's NUL-delimited config, with the worktree and the scratch folder writable
-    expect(readFileSync(seen, 'utf8').split('\0')).toEqual(['relay-sandbox/1', 'ro', '/', 'rw', dir, 'rw', scratch, 'rw', '/dev/null', '']);
-    expect(existsSync(scratch!)).toBe(false);
-  });
-
-  test('no confinement (null) runs the bare shell; exit 125 is did_not_run only when relay-sandbox reports a setup failure, else tests_failed', async () => {
-    const plain = await runCommand({ command: 'echo "tmp=${TMPDIR:-unset}"', cwd: dir, env: { TMPDIR: '' }, confine: () => null });
-    expect(plain.classification).toBe('passed');
-    expect(plain.output).toContain('tmp=unset');
-    const broken = join(dir, 'broken-helper');
-    writeFileSync(broken, '#!/bin/sh\necho "relay-sandbox: cannot set up" >&2\nexit 125\n', { mode: 0o755 });
-    const failed = await runCommand({ command: 'true', cwd: dir, confine: () => ({ helper: broken, config: { readOnly: ['/'], readWrite: [] } }) });
-    expect(failed.classification).toBe('did_not_run');
-
-    const { helper } = fakeHelper();
-    const own125 = await runCommand({
-      command: 'echo "suite skipped with 125" >&2; exit 125',
-      cwd: dir,
-      confine: (cwd, scratch) => ({ helper, config: { readOnly: ['/'], readWrite: [cwd, ...scratch] } }),
-    });
-    expect(own125).toMatchObject({ classification: 'tests_failed', passed: false, exitCode: 125 });
-  });
-
-  test('confinement sits inside M43 containment: taskset/nice wrap the helper, never the other way round', async () => {
-    const { helper } = fakeHelper();
-    const seenArgs = join(dir, 'args');
-    const wrapper = join(dir, 'nice');
-    writeFileSync(wrapper, `#!/bin/sh\nprintf '%s ' "$@" > '${seenArgs}'\nshift 3\nexec "$@"\n`, { mode: 0o755 });
-    const result = await runCommand({
-      command: 'true', cwd: dir, budget: { nice: 10 } as never,
-      containment: { env: {}, platform: 'linux', resolve: (name) => (name === 'nice' ? wrapper : null), allowedCpus: () => null },
-      confine: () => ({ helper, config: { readOnly: ['/'], readWrite: [dir] } }),
-    });
-    expect(result.classification).toBe('passed');
-    expect(readFileSync(seenArgs, 'utf8').trim()).toBe(`-n 10 -- ${helper} exec --config-fd 3 -- sh -c true`);
   });
 });

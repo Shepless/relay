@@ -4,7 +4,6 @@ import { build as esbuild } from 'esbuild';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build as vite } from 'vite';
-import { buildSandbox } from './build-sandbox.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = join(ROOT, 'dist');
@@ -17,7 +16,7 @@ const NODE_PROGRAMS = {
 };
 
 const started = performance.now();
-const [, , sandbox] = await Promise.all([
+await Promise.all([
   esbuild({
     absWorkingDir: ROOT,
     entryPoints: Object.entries(NODE_PROGRAMS).map(([out, entry]) => ({ in: entry, out })),
@@ -31,8 +30,6 @@ const [, , sandbox] = await Promise.all([
     logLevel: 'warning',
   }),
   vite({ configFile: join(ROOT, 'packages/web/vite.config.ts') }),
-  // The native Landlock helper, on Linux hosts with a C compiler (skipped elsewhere).
-  buildSandbox(DIST),
 ]);
 const seconds = ((performance.now() - started) / 1000).toFixed(2);
-console.log(`Built ${Object.keys(NODE_PROGRAMS).join(', ')}${sandbox ? ', relay-sandbox' : ''} and web into dist/ in ${seconds}s`);
+console.log(`Built ${Object.keys(NODE_PROGRAMS).join(', ')} and web into dist/ in ${seconds}s`);

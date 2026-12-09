@@ -443,7 +443,7 @@ test('a worker is routed as its role\'s step, a review away from the build\'s fa
   const routes = conn.prepare('SELECT step_name AS task, step_type AS type, runner_kind AS runner, model_id AS model FROM step_dispatches WHERE run_id = ? ORDER BY created_at, rowid').all(runId);
   expect(routes).toEqual([{ task: build, type: 'agent', ...SONNET }, { task: review, type: 'review', ...GPT }]);
   expect(started.map(({ program, cwd }) => [program, cwd === repo])).toEqual([['claude-code-acp', false], ['codex-acp', true]]);
-  expect(reviewSaw).toMatchObject([{ outcome: { optionId: 'no' }, _meta: { relay: { refusal: expect.stringContaining('cannot edit') } } }, { ok: true }, { ok: true }]);
+  expect(reviewSaw).toMatchObject([{ outcome: { optionId: 'yes' } }, { ok: true }, { ok: true }]);
   expect(row(conn, 'SELECT outcome, summary FROM step_dispatches WHERE id = ?', dispatchId)).toEqual({ outcome: 'succeeded', summary: verdict });
   const { messages } = await call(tools, 'inbox') as { messages: { kind: string; body: string }[] };
   expect(messages.map(({ kind }) => kind)).toEqual(['report', 'question', 'report']);

@@ -83,16 +83,6 @@ const END_TURN = `UPDATE turns SET state = ?1, stop_reason = coalesce(stop_reaso
 const ADD_NOTICE = `INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
   VALUES (?1, ?2, ?3, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1), 'notice', ?4, ?5, ?5)
   ON CONFLICT (session_id, item_key) DO NOTHING RETURNING id`;
-/** The blocked-blank test on turn `t`: Relay refused one of its tool calls and it wrote no non-empty reply (both by `items_turn`). */
-const BLANK_AFTER_BLOCK = `EXISTS (SELECT 1 FROM items WHERE turn_id = t.id AND kind = 'tool_call' AND json_extract(payload_json, '$.relayBlockedReason') IS NOT NULL)
-  AND NOT EXISTS (SELECT 1 FROM items WHERE turn_id = t.id AND kind IN ('assistant_message', 'agent_message_chunk')
-    AND (payload_json IS NULL OR trim(coalesce(json_extract(payload_json, '$.text'), ''), ' ' || char(9, 10, 13)) <> ''))`;
-/** Turn `?` ended done with no reply, after Relay refused one of its tool calls. */
-const BLOCKED_BLANK = `SELECT 1 AS yes FROM turns AS t WHERE t.id = ? AND t.state = 'done' AND ${BLANK_AFTER_BLOCK}`;
-/** Dispatch `?`'s last turn (by `turns_dispatch`) ended done with no reply after Relay refused one of its tool calls. */
-const DISPATCH_BLOCKED_BLANK = `SELECT 1 AS yes FROM turns AS t
-  WHERE t.id = (SELECT id FROM turns WHERE dispatch_id = ? ORDER BY ordinal DESC LIMIT 1) AND t.state = 'done' AND ${BLANK_AFTER_BLOCK}`;
-const BLOCKED_TEXT = 'A tool call was blocked and this turn ended without a reply. Retry it, or say how to go on.';
 /** An open chat nobody dispatched (a chat, not a step's session). */
 const OPEN_CHAT = 'ended_at IS NULL AND parent_session_id IS NULL AND dispatch_id IS NULL';
 /** The turns a chat was running when the engine last stopped: through the chats left `running`, never every turn. */
@@ -227,11 +217,6 @@ function describeMedia(summary: Readonly<Record<string, unknown>>, dir: string):
   ];
 }
 
-/** Whether dispatch `dispatchId`'s last turn ended with no reply after Relay refused a tool call it made (a worker's silent stop, not finished work). */
-export function dispatchEndedBlockedBlank(conn: Pick<SqlConnection, 'prepare'>, dispatchId: string): boolean {
-  return conn.prepare(DISPATCH_BLOCKED_BLANK).get(dispatchId) !== undefined;
-}
-
 /** Chat `sessionId`'s editable queue in the order it is taken (excluding system wake turns). */
 export function queuedMessages(conn: Pick<SqlConnection, 'prepare'>, blobs: ReadBlob, sessionId: string): QueuedMessage[] {
   const rows = conn.prepare(OWNER_QUEUE).all(sessionId) as unknown as Row[];
@@ -347,11 +332,6 @@ export class ChatQueue {
   /** The owner's messages in turn `turnId`, their payloads as stored (text, attachments, answers), to run them again. */
   messages(turnId: number): (string | null)[] {
     return (this.conn.prepare(TURN_MESSAGES).all(turnId) as unknown as Row[]).map((row) => raw(this.readBlob, row));
-  }
-
-  /** Says so in a notice when turn `turnId` ended blank because Relay refused a tool call it made, rather than leaving it silently empty. */
-  noticeIfBlockedBlank(sessionId: string, turnId: number): void {
-    this.conn.transaction(() => this.conn.prepare(BLOCKED_BLANK).get(turnId) && this.notice(sessionId, turnId, 'blocked', BLOCKED_TEXT, this.now()));
   }
 
   /**

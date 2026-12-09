@@ -66,8 +66,6 @@ interface ServerPlane {
   readonly mediaTools?: () => Promise<MediaToolsStatus>;
   /** The resource governor's state: pressure, core partition, lease load and the last hour by project (in memory only). */
   readonly governor?: () => GovernorStatus;
-  /** The host's sandbox for AI runners as an engine last detected it (fail-closed), or undefined before any has. */
-  readonly sandbox?: () => RpcOutput<'global.server.status'>['sandbox'];
   /** Restarts this server: through the sidecar when there is one, else by stopping (its supervisor starts it again). */
   readonly restart: () => Promise<void>;
 }
@@ -150,12 +148,6 @@ function cpuSampler(): (idleMs: number, totalMs: number) => number {
   };
 }
 
-/** The sandbox summary for `global.server.status`, when an engine has reported one. */
-function sandboxOf(plane: Pick<ServerPlane, 'sandbox'>): Pick<RpcOutput<'global.server.status'>, 'sandbox'> {
-  const sandbox = plane.sandbox?.();
-  return sandbox === undefined ? {} : { sandbox };
-}
-
 /** The host's own operations; nothing here reads more than the one project it names. */
 export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]: RpcHandler<N> } {
   const { store, engines, updater, backups, home } = plane;
@@ -184,7 +176,6 @@ export function serverHandlers(plane: ServerPlane): { readonly [N in ServerName]
         engines: { active: engines.active().length, total: store.projects.count() },
         mediaTools,
         ...(plane.governor ? { governor: plane.governor() } : {}),
-        ...sandboxOf(plane),
       };
     },
     'global.server.act': async ({ action }: RpcInput<'global.server.act'>) => {
