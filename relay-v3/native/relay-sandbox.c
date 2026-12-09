@@ -12,10 +12,20 @@
  *           ro <abs path>       read + execute beneath the path (or of the file)
  *           rw <abs path>       full access beneath the path (or read/write/truncate of the file)
  *           tcp <port>          allow TCP connect to the port (Landlock ABI >= 4; implies tcp_restrict)
- *           tcp_restrict 1      refuse TCP bind and connect except the tcp ports (Landlock ABI >= 4)
- *       Then sets PR_SET_DUMPABLE=0 and PR_SET_NO_NEW_PRIVS=1, strips the env denylist, applies the ruleset and
- *       execvp()s the command. Paths are opened O_PATH|O_NOFOLLOW and refused when they are symlinks; fstat picks
- *       the file or the directory access mask. Exits 125 when the sandbox cannot be set up, 126/127 like env(1).
+ *           tcp_restrict 1      refuse TCP bind and connect except the tcp ports (Landlock ABI >= 4; exits 125 below 4)
+ *       Then sets PR_SET_DUMPABLE=0 and PR_SET_NO_NEW_PRIVS=1, strips the env denylist (and every LD_* variable),
+ *       applies the ruleset and execvp()s the command. Paths are opened O_PATH|O_NOFOLLOW and refused when they are
+ *       symlinks; fstat picks the file or the directory access mask. Exits 125 when the sandbox cannot be set up,
+ *       126/127 like env(1).
+ *
+ *       Note on PR_SET_DUMPABLE across execvp(): Linux resets MMF_DUMPABLE to 1 in setup_new_exec() whenever a normal
+ *       readable binary is exec'd, and an unprivileged helper cannot prevent that reset (and mainline /proc/<pid>/status
+ *       has no Dumpable: line). PR_SET_DUMPABLE=0 protects this helper itself while it reads the config and before
+ *       execvp(). After execvp(), secrets are protected because (1) stripped tokens are gone from environ, and
+ *       (2) PR_SET_NO_NEW_PRIVS=1 + landlock_restrict_self() survive execve() and enforce Landlock ptrace scoping,
+ *       preventing the sandboxed process from reading /proc/<pid>/environ or /proc/<pid>/mem of its parent, unrestricted
+ *       same-UID peers, or sibling sandboxed commands. Any secret a command must actually hold belongs on an inherited
+ *       pipe/FD or stdin (M42 Decision #2), not in environ.
  *
  *   relay-sandbox kill <pid> <pgid> <starttime> [signal]
  *       Signals process group <pgid> only when /proc/<pid>/stat still shows that process group and start time, so a
@@ -94,8 +104,10 @@ struct relay_net_port_attr {
 #define RULES_MAX 256
 #define CONFIG_MAGIC "relay-sandbox/1"
 
+extern char **environ;
+
 static const char *const ENV_DENYLIST[] = {
-    "RELAY_UPDATER_TOKEN", "UPDATER_TOKEN", "RELAY_TOOL_TOKEN", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", NULL,
+    "RELAY_UPDATER_TOKEN", "UPDATER_TOKEN", "RELAY_TOOL_TOKEN", NULL,
 };
 
 struct path_rule {
@@ -276,15 +288,38 @@ static int add_port_rules(int ruleset, const struct config *config) {
   return 0;
 }
 
+/*
+ * Strips sensitive tokens and every dynamic-linker override (all LD_* variables) before execvp().
+ * NODE_OPTIONS is intentionally left intact because the M43 resource governor passes the heap cap there;
+ * the permanent fix is the strict environment allowlist from M42 Decision #1.
+ */
 static void strip_env(void) {
   for (int i = 0; ENV_DENYLIST[i]; i++) unsetenv(ENV_DENYLIST[i]);
+  if (!environ) return;
+  for (size_t i = 0; environ[i];) {
+    if (strncmp(environ[i], "LD_", 3) == 0) {
+      const char *eq = strchr(environ[i], '=');
+      size_t len = eq ? (size_t)(eq - environ[i]) : strlen(environ[i]);
+      char *name = len > 0 ? strndup(environ[i], len) : NULL;
+      if (name) {
+        const char *before = environ[i];
+        unsetenv(name);
+        free(name);
+        if (environ[i] != before) continue; /* unsetenv compacted environ in place */
+      }
+    }
+    i++;
+  }
 }
 
 static int apply_sandbox(const struct config *config) {
   int abi = landlock_abi();
   if (abi < 1) return fail("Landlock is not available on this kernel", NULL);
+  if (config->tcp_restrict && abi < 4) {
+    return fail("TCP restriction requires Landlock ABI 4 or newer", NULL);
+  }
   uint64_t fs = handled_fs(abi);
-  int net = abi >= 4 && config->tcp_restrict;
+  int net = config->tcp_restrict;
   int ruleset = create_ruleset(abi, fs, net ? LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP : 0);
   if (ruleset < 0) return fail("landlock_create_ruleset", strerror(errno));
   int status = 0;
@@ -339,6 +374,13 @@ static int read_identity(pid_t pid, long long *pgrp, unsigned long long *startti
   return matched == 2 ? 0 : -1;
 }
 
+/*
+ * Verifies <pid>'s process group and boot-relative starttime in /proc/<pid>/stat before signalling -<pgid>.
+ * There is a narrow inherent TOCTOU window between read_identity() and kill() because Linux has no pidfd-based
+ * signal syscall for process groups; checking (pgid, starttime) closes the long-lived PID-recycling race.
+ * If the group leader <pid> has already exited, read_identity() fails and this intentionally returns 4 ("gone")
+ * without signalling -<pgid>: once the leader is gone, we can no longer prove the process group is still the same one.
+ */
 static int cmd_kill(int argc, char **argv) {
   long pid = 0, pgid = 0, sig = SIGTERM;
   if (argc < 5 || argc > 6 || parse_int(argv[2], 1, INT_MAX, &pid) || parse_int(argv[3], 1, INT_MAX, &pgid)) {

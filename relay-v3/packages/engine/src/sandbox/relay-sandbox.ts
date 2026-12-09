@@ -34,7 +34,7 @@ export interface SandboxConfig {
   readonly readOnly: readonly string[];
   /** Full access beneath each path (or read, write and truncate of each file). */
   readonly readWrite: readonly string[];
-  /** When set, TCP bind is refused and connect allowed only to these ports (Landlock ABI 4+; ignored below it). */
+  /** When set, TCP bind is refused and connect allowed only to these ports (requires Landlock ABI 4+; exits 125 below it). */
   readonly tcpConnect?: readonly number[];
 }
 

@@ -1,17 +1,25 @@
-// Real-kernel tests of the native Landlock helper (native/relay-sandbox.c): each run compiles the source afresh with
-// the build's warning flags, then runs the binary. Skipped off Linux, without a C compiler, or without Landlock.
+// Real-kernel and build-pipeline tests of the native Landlock helper (native/relay-sandbox.c, M42/01).
+// Compiles the helper via scripts/build-sandbox.mjs so tests exercise the exact build flags and artifact.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer, type AddressInfo, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { encodeSandboxConfig, killSandboxed, locateSandbox, probeSandbox, processIdentity, spawnSandboxed, type SandboxConfig } from './relay-sandbox';
 
-const SOURCE = join(dirname(fileURLToPath(import.meta.url)), '../../../../native/relay-sandbox.c');
-const compiler = process.platform === 'linux' ? locateSandbox(['/usr/bin/cc', '/usr/bin/gcc']) : null;
+const V3_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../../..');
+const BUILD_SANDBOX_SCRIPT = join(V3_ROOT, 'scripts/build-sandbox.mjs');
+const BUILD_SCRIPT = join(V3_ROOT, 'scripts/build.mjs');
+const DOCKERFILE = join(V3_ROOT, 'deploy/Dockerfile');
+const compiler = process.platform === 'linux' ? locateSandbox(['/usr/bin/cc', '/usr/local/bin/cc', '/bin/cc', '/usr/bin/gcc', '/usr/local/bin/gcc', '/bin/gcc']) : null;
 
-/** The kernel's Landlock ABI, read with a throwaway build of the helper; 0 when it cannot be had. */
+type BuildSandboxModule = {
+  buildSandbox: (outDir?: string, options?: { platform?: string; compilerDirs?: string[] }) => Promise<string | null>;
+};
+
+/** The kernel's Landlock ABI, read with the freshly built helper; 0 when it cannot be had. */
 function hostAbi(binary: string | null): number {
   if (!binary) return 0;
   try {
@@ -22,9 +30,11 @@ function hostAbi(binary: string | null): number {
 }
 
 const root = mkdtempSync(join(tmpdir(), 'relay-sandbox-'));
-const binary = compiler ? join(root, 'relay-sandbox') : null;
-if (compiler && binary) execFileSync(compiler, ['-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O2', '-o', binary, SOURCE]);
-const landlock = hostAbi(binary) >= 1;
+const buildOut = join(root, 'built');
+if (compiler) execFileSync(process.execPath, [BUILD_SANDBOX_SCRIPT, buildOut], { encoding: 'utf8' });
+const binary = compiler && existsSync(join(buildOut, 'relay-sandbox')) ? join(buildOut, 'relay-sandbox') : null;
+const abi = hostAbi(binary);
+const landlock = abi >= 1;
 const helper = binary ?? '';
 
 interface Ran {
@@ -47,6 +57,77 @@ function collect(child: ChildProcess): Promise<Ran> {
 function run(config: SandboxConfig, command: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<Ran> {
   return collect(spawnSandboxed(helper, config, command, { env }));
 }
+
+function listenLoopback(): Promise<{ server: Server; port: number }> {
+  return new Promise((resolve, reject) => {
+    const server = createServer((socket) => socket.end());
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address() as AddressInfo;
+      resolve({ server, port: addr.port });
+    });
+  });
+}
+
+function closeServer(server: Server): Promise<void> {
+  return new Promise((resolve) => server.close(() => resolve()));
+}
+
+async function terminateProcess(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const closed = new Promise((r) => child.once('close', r));
+  child.kill('SIGKILL');
+  await closed;
+}
+
+describe('build pipeline (scripts/build-sandbox.mjs, scripts/build.mjs, deploy/Dockerfile)', () => {
+  test('build-sandbox.mjs compiles with strict warning and hardening flags including -U_FORTIFY_SOURCE', () => {
+    const source = readFileSync(BUILD_SANDBOX_SCRIPT, 'utf8');
+    for (const flag of ['-Wall', '-Wextra', '-Werror', '-O2', '-U_FORTIFY_SOURCE', '-D_FORTIFY_SOURCE=2', '-fstack-protector-strong']) {
+      expect(source).toContain(flag);
+    }
+  });
+
+  test('buildSandbox(outDir) builds a runnable executable and skips cleanly off Linux or without a compiler', async () => {
+    const mod = (await import(pathToFileURL(BUILD_SANDBOX_SCRIPT).href)) as BuildSandboxModule;
+    const skippedPlatformDir = join(root, 'skip-platform');
+    expect(await mod.buildSandbox(skippedPlatformDir, { platform: 'darwin' })).toBeNull();
+    expect(existsSync(join(skippedPlatformDir, 'relay-sandbox'))).toBe(false);
+
+    const emptyCompilerDir = join(root, 'no-cc');
+    mkdirSync(emptyCompilerDir, { recursive: true });
+    const skippedCompilerDir = join(root, 'skip-compiler');
+    expect(await mod.buildSandbox(skippedCompilerDir, { platform: 'linux', compilerDirs: [emptyCompilerDir] })).toBeNull();
+    expect(existsSync(join(skippedCompilerDir, 'relay-sandbox'))).toBe(false);
+
+    if (compiler) {
+      const apiOut = join(root, 'api-build');
+      const built = await mod.buildSandbox(apiOut);
+      expect(built).toBe(join(apiOut, 'relay-sandbox'));
+      expect(() => accessSync(built!, fsConstants.X_OK)).not.toThrow();
+    }
+  });
+
+  test('CLI form takes an output directory and produces a runnable helper', () => {
+    if (!compiler) return;
+    const cliOut = join(root, 'cli-build');
+    const stdout = execFileSync(process.execPath, [BUILD_SANDBOX_SCRIPT, cliOut], { encoding: 'utf8' });
+    const output = join(cliOut, 'relay-sandbox');
+    expect(stdout).toContain(output);
+    expect(() => accessSync(output, fsConstants.X_OK)).not.toThrow();
+  });
+
+  test('build.mjs wires buildSandbox(DIST) and Dockerfile builds with bookworm gcc and installs mode 0755', () => {
+    const buildJs = readFileSync(BUILD_SCRIPT, 'utf8');
+    expect(buildJs).toMatch(/import\s*\{\s*buildSandbox\s*\}\s*from\s*['"]\.\/build-sandbox\.mjs['"]/);
+    expect(buildJs).toContain('buildSandbox(DIST)');
+
+    const dockerfile = readFileSync(DOCKERFILE, 'utf8');
+    expect(dockerfile).toMatch(/^FROM\s+node:22-bookworm\s+AS\s+builder/m);
+    expect(dockerfile).toContain('test -x dist/relay-sandbox');
+    expect(dockerfile).toMatch(/COPY\s+--from=builder\s+--chmod=0755\s+\/build\/dist\/relay-sandbox\s+\/usr\/local\/bin\/relay-sandbox/);
+  });
+});
 
 test('the config is the magic line then NUL-delimited key/value pairs, and bad paths or ports are refused', () => {
   expect(encodeSandboxConfig({ readOnly: ['/'], readWrite: ['/w'], tcpConnect: [443] }).toString('utf8'))
@@ -133,12 +214,27 @@ describe.skipIf(!landlock)('relay-sandbox on a Landlock kernel', () => {
     expect(existsSync(join(outside, 'via-link'))).toBe(false);
   });
 
-  test('the denylisted env vars are stripped and the rest kept', async () => {
-    const env = { ...process.env, RELAY_UPDATER_TOKEN: 'u', UPDATER_TOKEN: 'u2', RELAY_TOOL_TOKEN: 't', LD_PRELOAD: '/nope.so', LD_LIBRARY_PATH: '/nope', KEEP_ME: 'kept' };
+  test('the denylisted tokens and all LD_* env vars are stripped while NODE_OPTIONS and normal vars are kept', async () => {
+    const env = {
+      ...process.env,
+      RELAY_UPDATER_TOKEN: 'u',
+      UPDATER_TOKEN: 'u2',
+      RELAY_TOOL_TOKEN: 't',
+      LD_PRELOAD: '/nope.so',
+      LD_LIBRARY_PATH: '/nope',
+      LD_AUDIT: '/nope-audit.so',
+      LD_DEBUG_OUTPUT: '/tmp/ld-debug',
+      LD_PROFILE: 'libc.so.6',
+      NODE_OPTIONS: '--max-old-space-size=512',
+      KEEP_ME: 'kept',
+    };
     const ran = await run(config(), ['sh', '-c', 'env'], env);
     const names = ran.stdout.split('\n').map((line) => line.split('=')[0]);
-    for (const name of ['RELAY_UPDATER_TOKEN', 'UPDATER_TOKEN', 'RELAY_TOOL_TOKEN', 'LD_PRELOAD', 'LD_LIBRARY_PATH']) expect(names).not.toContain(name);
+    for (const name of ['RELAY_UPDATER_TOKEN', 'UPDATER_TOKEN', 'RELAY_TOOL_TOKEN', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'LD_AUDIT', 'LD_DEBUG_OUTPUT', 'LD_PROFILE']) {
+      expect(names).not.toContain(name);
+    }
     expect(ran.stdout).toContain('KEEP_ME=kept');
+    expect(ran.stdout).toContain('NODE_OPTIONS=--max-old-space-size=512');
   });
 
   test('the helper is non-dumpable from its first instruction: its /proc files are not ours to read while it holds the config', async () => {
@@ -150,8 +246,54 @@ describe.skipIf(!landlock)('relay-sandbox on a Landlock kernel', () => {
     while (owner() === process.getuid?.() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
     expect(owner()).not.toBe(process.getuid?.());
     expect(() => readFileSync(`/proc/${pid}/environ`)).toThrow(/EACCES|EPERM/);
-    child.kill('SIGKILL');
-    await new Promise((r) => child.on('close', r));
+    await terminateProcess(child);
+  });
+
+  test('after exec, kernel resets dumpable on the normal binary, stripped tokens stay absent, and Landlock ptrace scoping blocks reading peer/sibling/parent /proc secrets', async () => {
+    const peer = spawn('sleep', ['30'], { env: { ...process.env, PEER_SECRET: 'peer-token' }, stdio: 'ignore' });
+    const sibling = spawnSandboxed(helper, config(), ['sleep', '30'], {
+      env: { ...process.env, SIBLING_SECRET: 'sibling-token' },
+      stdio: 'ignore',
+    });
+    try {
+      // Wait briefly until sibling has exec'd into sleep (so its Landlock domain is active)
+      const siblingPid = sibling.pid ?? 0;
+      const deadline = Date.now() + 2_000;
+      while (Date.now() < deadline) {
+        try {
+          if (readFileSync(`/proc/${siblingPid}/comm`, 'utf8').trim() === 'sleep') break;
+        } catch {
+          // retry until exec finishes
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      const probeScript = `const fs = require('fs');
+        const check = (path) => {
+          try { const fd = fs.openSync(path, 'r'); fs.closeSync(fd); return 'allowed'; }
+          catch (e) { return (e.code === 'EACCES' || e.code === 'EPERM') ? 'denied' : e.code; }
+        };
+        const selfEnv = fs.readFileSync('/proc/self/environ', 'utf8');
+        console.log(JSON.stringify({
+          selfOwnerMatchesUid: fs.statSync('/proc/self/environ').uid === process.getuid(),
+          hasStrippedToken: selfEnv.includes('RELAY_TOOL_TOKEN='),
+          peerEnviron: check('/proc/${peer.pid}/environ'),
+          peerMem: check('/proc/${peer.pid}/mem'),
+          siblingEnviron: check('/proc/${siblingPid}/environ'),
+          parentEnviron: check('/proc/${process.pid}/environ'),
+        }));`;
+      const ran = await run(config(), [process.execPath, '-e', probeScript], { ...process.env, RELAY_TOOL_TOKEN: 'secret-tool-token' });
+      expect(ran.code).toBe(0);
+      expect(JSON.parse(ran.stdout.trim())).toEqual({
+        selfOwnerMatchesUid: true,
+        hasStrippedToken: false,
+        peerEnviron: 'denied',
+        peerMem: 'denied',
+        siblingEnviron: 'denied',
+        parentEnviron: 'denied',
+      });
+    } finally {
+      await Promise.all([terminateProcess(peer), terminateProcess(sibling)]);
+    }
   });
 
   test('kill refuses a mismatched starttime or pgid and signals the group only when both match', async () => {
@@ -168,6 +310,43 @@ describe.skipIf(!landlock)('relay-sandbox on a Landlock kernel', () => {
     await closed;
     expect(victim.signalCode).toBe('SIGKILL');
     expect(await killSandboxed(helper, identity)).toBe('gone');
+  });
+
+  describe.skipIf(abi < 4)('Landlock ABI 4+ TCP port allowlist', () => {
+    test('allows connecting only to allowlisted TCP ports, refuses other connects and binds with EACCES, and leaves TCP unrestricted when omitted', async () => {
+      const allowedSrv = await listenLoopback();
+      const deniedSrv = await listenLoopback();
+      try {
+        const netScript = `const net = require('net');
+          const tryConnect = (port) => new Promise((resolve) => {
+            const s = net.connect(port, '127.0.0.1');
+            s.once('connect', () => { s.destroy(); resolve('ok'); });
+            s.once('error', (e) => resolve(e.code));
+          });
+          const tryBind = () => new Promise((resolve) => {
+            const srv = net.createServer();
+            srv.once('listening', () => srv.close(() => resolve('ok')));
+            srv.once('error', (e) => resolve(e.code));
+            srv.listen(0, '127.0.0.1');
+          });
+          (async () => {
+            console.log(JSON.stringify({
+              allowed: await tryConnect(${allowedSrv.port}),
+              denied: await tryConnect(${deniedSrv.port}),
+              bind: await tryBind(),
+            }));
+          })();`;
+        const restricted = await run({ ...config(), tcpConnect: [allowedSrv.port] }, [process.execPath, '-e', netScript]);
+        expect(restricted.code).toBe(0);
+        expect(JSON.parse(restricted.stdout.trim())).toEqual({ allowed: 'ok', denied: 'EACCES', bind: 'EACCES' });
+
+        const unrestricted = await run(config(), [process.execPath, '-e', netScript]);
+        expect(unrestricted.code).toBe(0);
+        expect(JSON.parse(unrestricted.stdout.trim())).toEqual({ allowed: 'ok', denied: 'ok', bind: 'ok' });
+      } finally {
+        await Promise.all([closeServer(allowedSrv.server), closeServer(deniedSrv.server)]);
+      }
+    });
   });
 });
 
