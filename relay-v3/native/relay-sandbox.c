@@ -76,6 +76,15 @@
 #ifndef LANDLOCK_ACCESS_NET_CONNECT_TCP /* ABI v4 */
 #define LANDLOCK_ACCESS_NET_CONNECT_TCP (1ULL << 1)
 #endif
+#ifndef __NR_openat2
+#define __NR_openat2 437
+#endif
+#define RELAY_RESOLVE_NO_SYMLINKS 0x04ULL
+struct relay_open_how {
+  uint64_t flags;
+  uint64_t mode;
+  uint64_t resolve;
+};
 /* enum values, so not testable with #ifndef: the kernel ABI fixes them */
 #define RELAY_RULE_PATH_BENEATH 1
 #define RELAY_RULE_NET_PORT 2
@@ -106,6 +115,10 @@ struct relay_net_port_attr {
 
 extern char **environ;
 
+/* TODO(M42 Decision #1): provider keys (ANTHROPIC_API_KEY, OPENAI_API_KEY, GH_TOKEN, ...) still pass through; the strict
+ * env allowlist must land before os-landlock is enabled for untrusted execute.
+ * NOTE: the read-only mask omits IOCTL_DEV on ABI v5, so ioctls on device nodes (/dev/tty, /dev/pts) fail unless the
+ * caller adds them as narrow "rw" rules. Callers must also pass paths without symlinked components (e.g. realpath'd). */
 static const char *const ENV_DENYLIST[] = {
     "RELAY_UPDATER_TOKEN", "UPDATER_TOKEN", "RELAY_TOOL_TOKEN", NULL,
 };
@@ -260,7 +273,11 @@ static int parse_config(char *buffer, size_t length, struct config *config) {
 }
 
 static int add_path_rule(int ruleset, const struct path_rule *rule, uint64_t fs) {
-  int fd = open(rule->path, O_PATH | O_CLOEXEC | O_NOFOLLOW);
+  /* RESOLVE_NO_SYMLINKS rejects a symlink in ANY component, not just the last; O_NOFOLLOW is the ENOSYS fallback. */
+  struct relay_open_how how = {.flags = O_PATH | O_CLOEXEC, .mode = 0, .resolve = RELAY_RESOLVE_NO_SYMLINKS};
+  int fd = (int)syscall(__NR_openat2, AT_FDCWD, rule->path, &how, sizeof(how));
+  if (fd < 0 && errno == ENOSYS) fd = open(rule->path, O_PATH | O_CLOEXEC | O_NOFOLLOW);
+  if (fd < 0 && errno == ELOOP) return fail(rule->path, "is a symlink, refused");
   if (fd < 0) return fail(rule->path, strerror(errno));
   struct stat info;
   if (fstat(fd, &info) != 0) {
@@ -334,7 +351,7 @@ static int cmd_exec(int argc, char **argv) {
   long config_fd = 3;
   int at = 2;
   if (at + 1 < argc && !strcmp(argv[at], "--config-fd")) {
-    if (parse_int(argv[at + 1], 0, INT_MAX, &config_fd)) return fail("bad --config-fd", argv[at + 1]);
+    if (parse_int(argv[at + 1], 3, INT_MAX, &config_fd)) return fail("bad --config-fd", argv[at + 1]);
     at += 2;
   }
   if (at >= argc || strcmp(argv[at], "--") != 0 || at + 1 >= argc) return fail("usage", "exec [--config-fd n] -- command [args...]");

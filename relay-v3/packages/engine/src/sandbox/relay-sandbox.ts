@@ -1,6 +1,6 @@
 // Thin wrapper over the native Landlock helper `relay-sandbox` (native/relay-sandbox.c, M42/01): finds it at fixed
 // paths only (never PATH), encodes its NUL-delimited config, and runs its `probe`, `exec` and `kill` subcommands.
-import { execFile, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { execFile, spawn, type ChildProcess, type SpawnOptions, type StdioOptions } from 'node:child_process';
 import { accessSync, constants, readFileSync, statSync } from 'node:fs';
 import { constants as osConstants } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -86,8 +86,9 @@ export function probeSandbox(binary: string): Promise<SandboxProbe> {
 export function spawnSandboxed(binary: string, config: SandboxConfig, command: readonly string[], options: SpawnOptions = {}): ChildProcess {
   if (command.length === 0) throw new Error('spawnSandboxed needs a command');
   const payload = encodeSandboxConfig(config);
-  const stdio = Array.isArray(options.stdio) ? options.stdio.slice(0, CONFIG_FD) : [options.stdio ?? 'pipe', options.stdio ?? 'pipe', options.stdio ?? 'pipe'];
-  const child = spawn(binary, ['exec', '--config-fd', String(CONFIG_FD), '--', ...command], { ...options, stdio: [...stdio, 'pipe'] });
+  const base: StdioOptions = Array.isArray(options.stdio) ? options.stdio : [options.stdio ?? 'pipe', options.stdio ?? 'pipe', options.stdio ?? 'pipe'];
+  const stdio: StdioOptions = [base[0] ?? 'pipe', base[1] ?? 'pipe', base[2] ?? 'pipe', 'pipe'];
+  const child: ChildProcess = spawn(binary, ['exec', '--config-fd', String(CONFIG_FD), '--', ...command], { ...options, stdio });
   const pipe = child.stdio[CONFIG_FD];
   if (pipe && 'end' in pipe) {
     pipe.on('error', () => undefined); // the helper exiting early surfaces as its exit code, not an EPIPE
