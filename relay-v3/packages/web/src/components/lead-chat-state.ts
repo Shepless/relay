@@ -4,7 +4,7 @@ import { mayChange, opensExchange } from '../transport/chat-resume';
 import { useLastReady, useView } from '../transport/react';
 import type { RelaySocket } from '../transport/ws';
 import { mergeItems, type ChatItem, type TurnMeta } from './chat-exchanges';
-import { ChatTailCache, tailOf, type ChatTail } from './chat-tail-cache';
+import { ChatTailCache, chatKey, tailOf, type ChatTail } from './chat-tail-cache';
 import type { FeedHistory, FeedReads } from './ChatFeed';
 import type { ContextUse } from './ContextMeter';
 import { sameRoute, STANDARD_EFFORTS, type LeadRoute, type Provider } from './ModelPicker';
@@ -209,7 +209,7 @@ const messageOf = (failure: unknown): string => (failure instanceof Error ? fail
  */
 export function useChatItems(socket: RelaySocket, projectId: string, sessionId: SessionId | null): ChatStream & ChatHistory & { readonly retry: () => void } {
   const [attempt, setAttempt] = useState(0);
-  const chat = `${projectId}/${sessionId}`;
+  const chat = chatKey(projectId, sessionId);
   const scope = `${chat}/${attempt}`;
   const cache = tailCache(socket);
   const [state, setState] = useState<ChatStream & { readonly scope: string }>(() => ({ ...opening(cache.peek(chat)), scope }));
@@ -384,12 +384,40 @@ export function useWatchedAgent(runningAgents: readonly RunningAgent[]) {
   return { watched, open: setWatched, close };
 }
 
-/** Which Lead chat is open: chosen from history, a new one not started yet (`new`), or, before the list is read, `latest`. */
-type Selection = { readonly kind: 'latest' } | { readonly kind: 'chosen'; readonly sessionId: SessionId } | { readonly kind: 'new' };
+/**
+ * Which Lead chat is open: chosen (`listed` once the `chats` view has listed it), a new one not started yet (`new`), or,
+ * before the list is read, `latest`.
+ */
+type Selection =
+  | { readonly kind: 'latest' }
+  | { readonly kind: 'chosen'; readonly sessionId: SessionId; readonly listed: boolean }
+  | { readonly kind: 'new' };
+
+type LeadChatSummary = RpcOutput<'chat.list'>['chats'][number];
+
+/** Where the owner lands when the open chat goes: the primary Lead chat, else the newest, else a new chat. */
+function fallbackOf(leadChats: readonly LeadChatSummary[]): Selection {
+  const home = leadChats.find((chat) => chat.isPrimaryLead === true) ?? leadChats[0];
+  return home === undefined ? { kind: 'new' } : { kind: 'chosen', sessionId: home.sessionId, listed: true };
+}
+
+/** `selection` once the chat list has been read (the same object when it stands as it is). */
+function reconciled(selection: Selection, leadChats: readonly LeadChatSummary[]): Selection {
+  if (selection.kind === 'latest') {
+    const newest = leadChats[0]?.sessionId;
+    return newest === undefined ? { kind: 'new' } : { kind: 'chosen', sessionId: newest, listed: true };
+  }
+  if (selection.kind !== 'chosen') return selection;
+  const listed = leadChats.some((chat) => chat.sessionId === selection.sessionId);
+  if (listed === selection.listed) return selection;
+  return listed ? { ...selection, listed: true } : fallbackOf(leadChats);
+}
 
 /**
  * The open Lead chat. It starts as the newest one, pinned the moment the chat list is first read: a dropped
  * connection, or another Lead chat becoming newest, never swaps the chat being read. `known` is false until then.
+ * Once listed, a chat that leaves the list (archived or deleted, here or by Lead) falls back to the primary Lead chat;
+ * one not listed yet (just opened, or opened from the archive) is kept until `leave` names it.
  * `runningAgents` are the agent sessions live beside it, as the same view patch carries them.
  */
 export function useLeadThread(projectId: string) {
@@ -397,16 +425,24 @@ export function useLeadThread(projectId: string) {
   const leadChats = useMemo(() => (chats === null ? [] : chats.chats.filter((chat) => chat.role === 'lead')), [chats]);
   const runningAgents = chats?.running ?? NONE_RUNNING;
   const [selection, setSelection] = useState<Selection>({ kind: 'latest' });
-  if (selection.kind === 'latest' && chats !== null) {
-    const newest = leadChats[0]?.sessionId;
-    setSelection(newest === undefined ? { kind: 'new' } : { kind: 'chosen', sessionId: newest });
-  }
+  const settled = chats === null ? selection : reconciled(selection, leadChats);
+  if (settled !== selection) setSelection(settled);
   const opened = selection.kind === 'chosen' ? selection.sessionId : null;
   const summary = leadChats.find((chat) => chat.sessionId === opened);
-  const select = useCallback((sessionId: SessionId) => setSelection({ kind: 'chosen', sessionId }), []);
+  const select = useCallback((sessionId: SessionId) => setSelection({ kind: 'chosen', sessionId, listed: false }), []);
   const startNew = useCallback(() => setSelection({ kind: 'new' }), []);
+  /** Falls back from chat `sessionId` if it is the open one: it was archived or deleted, though maybe never listed. */
+  const leave = useCallback(
+    (sessionId: SessionId) => setSelection((now) => (now.kind === 'chosen' && now.sessionId === sessionId ? fallbackOf(leadChats.filter((chat) => chat.sessionId !== sessionId)) : now)),
+    [leadChats],
+  );
   const title = summary?.title || (opened === null ? 'New chat' : 'Lead');
-  return { leadChats, runningAgents, opened, known: selection.kind !== 'latest', summary, title, select, startNew };
+  return { leadChats, runningAgents, opened, known: selection.kind !== 'latest', summary, title, select, startNew, leave };
+}
+
+/** Forgets deleted chat `sessionId`'s kept tail, so it never paints again. */
+export function evictChatTail(socket: RelaySocket, projectId: string, sessionId: SessionId): void {
+  tailCache(socket).evict(projectId, sessionId);
 }
 
 /** What still waits on the owner, from the `needs` view, and their ids (the decisions still open); null until it is first read. */

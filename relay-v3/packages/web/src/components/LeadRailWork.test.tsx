@@ -60,8 +60,8 @@ function renderRail(wide: boolean) {
   act(() => root.render(
     <TransportProvider socket={socket}>
       <LeadRail
-        projectId="p1" rail={{ wide, open: true, toggle: () => undefined, setSheet }} needs={needs} leadChats={[]} runningAgents={[]} opened={null}
-        onOpenChat={() => undefined} onOpenAgent={() => undefined} onOpenSlice={(id) => void opened.push(id)}
+        projectId="p1" rail={{ wide, open: true, toggle: () => undefined, setSheet }} needs={needs} leadChats={[]} chatsKnown runningAgents={[]} opened={null}
+        onOpenChat={() => undefined} onLeaveChat={() => undefined} onOpenAgent={() => undefined} onOpenSlice={(id) => void opened.push(id)}
       />
     </TransportProvider>,
   ));

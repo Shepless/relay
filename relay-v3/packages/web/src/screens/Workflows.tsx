@@ -16,6 +16,7 @@ import { Button } from '../ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { StatusBadge } from '../ui/status-badge';
 import { StatusDot } from '../ui/status-dot';
+import { UndoToast } from '../ui/undo-toast';
 
 /**
  * Workflows (`#/workflows`): the host's workflows, edited one at a time on a canvas. Every edit is a draft kept per
@@ -31,7 +32,6 @@ type Replacement = Pick<RpcInput<'global.workflows.replaceModel'>, 'from' | 'to'
 
 const WORKFLOWS = { name: 'workflows' } as const;
 const AGENTS = { name: 'agents' } as const;
-const UNDO_MS = 6_000;
 const NO_AGENTS: readonly never[] = [];
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -192,16 +192,13 @@ interface WorkflowEditorProps extends Calls {
 function WorkflowEditor(props: WorkflowEditorProps) {
   const { entries, current, saved, roles, providers: { providers, onOpenChange: askProviders }, put, drop, replaceInDrafts, onSwitch, socket, busy, error, run } = props;
   const [selection, setSelection] = useState<Selection | null>(null);
-  const [undo, setUndo] = useState<{ readonly workflow: WorkflowDefinition; readonly text: string } | null>(null);
+  /** The last removal, numbered so a newer one restarts its toast's wait. */
+  const [undo, setUndo] = useState<{ readonly workflow: WorkflowDefinition; readonly text: string; readonly seq: number } | null>(null);
+  const expireUndo = useCallback(() => setUndo(null), []);
   const [dialog, setDialog] = useState<'replace' | 'new' | 'confirm' | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
   const workflow = current.workflow;
   const label = useStepLabels(workflow);
-  useEffect(() => {
-    if (undo === null) return;
-    const timer = setTimeout(() => setUndo(null), UNDO_MS);
-    return () => clearTimeout(timer);
-  }, [undo]);
 
   const select = (next: Selection | null) => {
     if (next !== null) askProviders(true);
@@ -211,7 +208,7 @@ function WorkflowEditor(props: WorkflowEditorProps) {
     const removed = removal(workflow, label, entity);
     if (removed === null) return;
     put(removed.next);
-    setUndo({ workflow, text: removed.text });
+    setUndo((was) => ({ workflow, text: removed.text, seq: (was?.seq ?? 0) + 1 }));
     setSelection(null);
   };
   const fix = (each: Fix) => ('edit' in each ? put(applyWorkflowEdit(workflow, each.edit)) : select(stepSelection(label, each.openStep)));
@@ -250,7 +247,12 @@ function WorkflowEditor(props: WorkflowEditorProps) {
             onToggleStep={(step, enabled) => put({ ...workflow, steps: workflow.steps.map((each) => (each.step_name === step ? { ...each, enabled } : each)) })}
             onInsert={(id, at) => put(insertWorkflowStep(workflow, id, at))} providers={providers}
           />
-          {undo !== null && <UndoToast text={undo.text} onUndo={() => (put(undo.workflow), setUndo(null))} />}
+          {undo !== null && (
+            <UndoToast
+              key={undo.seq} text={undo.text} onUndo={() => (put(undo.workflow), setUndo(null))} onExpire={expireUndo}
+              className="absolute bottom-14 left-1/2 z-10 max-w-[calc(100%-1.5rem)] -translate-x-1/2 sm:bottom-3"
+            />
+          )}
         </div>
       </div>
       <WorkflowDrawer
@@ -300,16 +302,6 @@ function EditorHeader({ current, canSave, busy, onPanel, onPolicy, onDialog, onS
       <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => onDialog('confirm')}>{current.custom ? 'Delete' : 'Reset'}</Button>
       <Button type="button" size="sm" disabled={!canSave} onClick={onSave}>Save</Button>
     </header>
-  );
-}
-
-/** `Removed "Review"` with Undo, for the last removal only. */
-function UndoToast({ text, onUndo }: { readonly text: string; readonly onUndo: () => void }) {
-  return (
-    <div role="status" className="absolute bottom-14 left-1/2 z-10 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 sm:bottom-3 items-center gap-3 rounded-md border bg-popover px-3 py-2 text-sm shadow-md">
-      <span className="truncate">{text}</span>
-      <Button type="button" size="sm" variant="outline" onClick={onUndo}>Undo</Button>
-    </div>
   );
 }
 

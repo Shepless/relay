@@ -134,9 +134,11 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         rail={rail}
         needs={needs.list}
         leadChats={thread.leadChats}
+        chatsKnown={thread.known}
         runningAgents={thread.runningAgents}
         opened={opened}
         onOpenChat={thread.select}
+        onLeaveChat={thread.leave}
         onOpenAgent={agent.open}
         onOpenSlice={slice.roadmap.openSlice}
       />

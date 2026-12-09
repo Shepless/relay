@@ -1,10 +1,11 @@
 import type { RpcOutput, SessionId, SliceId } from '@relay-v3/contract';
-import { Bot, CircleAlert, MessagesSquare } from 'lucide-react';
+import { Bot, CircleAlert } from 'lucide-react';
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../ui/sheet';
 import { SliceStatusBadge } from '../ui/status-badge';
 import { AgentStateCue, elapsedOf, useNow } from './AgentTranscriptSlideOver';
 import { Row, Section } from './lead-rail-parts';
+import { LeadRailChats } from './LeadRailChats';
 import { LeadRailWork, useRailWork } from './LeadRailWork';
 import type { RunningAgent } from './lead-chat-state';
 
@@ -38,9 +39,13 @@ interface LeadRailProps {
   readonly rail: ReturnType<typeof useLeadRail>;
   readonly needs: readonly Need[] | null;
   readonly leadChats: readonly ChatSummary[];
+  /** The chat list has arrived. */
+  readonly chatsKnown: boolean;
   readonly runningAgents: readonly RunningAgent[];
   readonly opened: SessionId | null;
   readonly onOpenChat: (sessionId: SessionId) => void;
+  /** A chat was archived or deleted: the screen leaves it if it is open. */
+  readonly onLeaveChat: (sessionId: SessionId) => void;
   /** Opens an agent's transcript, read-only, in the screen's agent slide-over. */
   readonly onOpenAgent: (agent: RunningAgent) => void;
   /** Opens a slice in the screen's live slice slide-over. */
@@ -72,7 +77,7 @@ export function LeadRail(props: LeadRailProps) {
   );
 }
 
-function RailBody({ projectId, needs, leadChats, runningAgents, opened, onOpenChat, onOpenAgent, onOpenSlice, onNavigate }: LeadRailProps & { readonly onNavigate: () => void }) {
+function RailBody({ projectId, needs, leadChats, chatsKnown, runningAgents, opened, onOpenChat, onLeaveChat, onOpenAgent, onOpenSlice, onNavigate }: LeadRailProps & { readonly onNavigate: () => void }) {
   const leadIds = useMemo(() => new Set(leadChats.map((chat) => chat.sessionId)), [leadChats]);
   const go = (action: () => void) => () => {
     action();
@@ -105,19 +110,7 @@ function RailBody({ projectId, needs, leadChats, runningAgents, opened, onOpenCh
       </Section>
       <LeadRailWork work={work} onOpenSlice={(sliceId) => openSlice(sliceId)()} />
       <Agents agents={runningAgents} onOpen={(agent) => go(() => onOpenAgent(agent))()} />
-      <Section title="Chats" count={leadChats.length} empty="No chats yet">
-        {leadChats.map((chat) => (
-          <Row
-            key={chat.sessionId}
-            icon={<MessagesSquare />}
-            label={chat.title || 'Untitled chat'}
-            current={chat.sessionId === opened}
-            live={chat.state === 'running'}
-            unread={chat.unread === true}
-            onClick={go(() => onOpenChat(chat.sessionId))}
-          />
-        ))}
-      </Section>
+      <LeadRailChats projectId={projectId} leadChats={leadChats} known={chatsKnown} opened={opened} onOpenChat={(sessionId) => go(() => onOpenChat(sessionId))()} onLeaveChat={onLeaveChat} />
     </div>
   );
 }

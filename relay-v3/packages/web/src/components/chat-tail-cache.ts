@@ -42,13 +42,18 @@ export function tailOf(items: readonly ChatItem[], turns: ReadonlyMap<number, Tu
   };
 }
 
+/** The key a chat's tail is kept under. */
+export const chatKey = (projectId: string, sessionId: string | null): string => `${projectId}/${sessionId}`;
+
 /**
- * Each chat's tail by `${projectId}/${sessionId}`: read at once from memory, else from IndexedDB, so a chat opened again
+ * Each chat's tail by `chatKey`: read at once from memory, else from IndexedDB, so a chat opened again
  * (even after a reload) paints before its stream answers. Without IndexedDB (or when it fails) it is kept in memory
  * only: the cache is a head start, never the record, so a failed read is a miss and a failed write is dropped.
  */
 export class ChatTailCache {
   private readonly memory = new Map<string, ChatTail>();
+  /** Chats deleted on this page: their ids never come back, so any later write or a read still in flight is dropped. */
+  private readonly evicted = new Set<string>();
   private db: Promise<IDBDatabase | null> | null = null;
 
   constructor(private readonly idb: IDBFactory | null = globalThis.indexedDB ?? null) {}
@@ -70,6 +75,7 @@ export class ChatTailCache {
     const db = await this.open();
     if (db === null) return undefined;
     const saved = await readSaved(db, chat);
+    if (this.evicted.has(chat)) return undefined;
     // a write made while this read waited is newer than what it found
     if (saved === undefined || this.memory.has(chat)) return this.memory.get(chat) ?? saved?.tail;
     this.keep(chat, saved.tail);
@@ -81,8 +87,18 @@ export class ChatTailCache {
    * left), so a reply streaming in is not written once a frame.
    */
   write(chat: string, tail: ChatTail, persist: boolean): void {
+    // the deleted chat's view, still mounted as it is left, writes its last tail on the way out
+    if (this.evicted.has(chat)) return;
     this.keep(chat, tail);
     if (persist) void this.persist(chat, tail);
+  }
+
+  /** Forgets a deleted chat's tail, in memory now and in IndexedDB as soon as it opens, so it never paints again. */
+  evict(projectId: string, sessionId: string): void {
+    const chat = chatKey(projectId, sessionId);
+    this.evicted.add(chat);
+    this.memory.delete(chat);
+    void this.forget(chat);
   }
 
   private keep(chat: string, tail: ChatTail): void {
@@ -93,7 +109,7 @@ export class ChatTailCache {
 
   private async persist(chat: string, tail: ChatTail): Promise<void> {
     const db = await this.open();
-    if (db === null) return;
+    if (db === null || this.evicted.has(chat)) return;
     try {
       const store = db.transaction(STORE, 'readwrite').objectStore(STORE);
       store.put({ tail, savedAt: Date.now() }, chat);
@@ -101,6 +117,16 @@ export class ChatTailCache {
       if (over > 0) await dropOldest(store, over);
     } catch {
       // the tail stays in memory; the next settled write tries again
+    }
+  }
+
+  private async forget(chat: string): Promise<void> {
+    const db = await this.open();
+    if (db === null) return;
+    try {
+      await request(db.transaction(STORE, 'readwrite').objectStore(STORE).delete(chat));
+    } catch {
+      // left behind, it is the oldest to drop once newer tails are written; reading it back cannot happen (the chat is gone)
     }
   }
 

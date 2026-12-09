@@ -10,21 +10,26 @@ interface SectionProps {
   /** Said in place of the rows when there are none (by default, when `count` is 0). */
   readonly empty: string;
   readonly isEmpty?: boolean;
+  /** Leaves the title's badge off, for a section whose `toolbar` already says its counts. */
+  readonly hideCount?: boolean;
+  /** Controls under the title, kept whether or not there are rows. */
+  readonly toolbar?: ReactNode;
   readonly children: ReactNode;
 }
 
 /** One of the Lead rail's top-level sections: a titled, counted list of rows. */
-export function Section({ title, count, empty, isEmpty = count === 0, children }: SectionProps) {
+export function Section({ title, count, empty, isEmpty = count === 0, hideCount = false, toolbar, children }: SectionProps) {
   return (
     <section aria-label={title} className="flex flex-col gap-1">
       <h2 className="flex items-center gap-2 px-2 text-xs font-medium text-muted-foreground">
         {title}
-        {count > 0 && (
+        {count > 0 && !hideCount && (
           <Badge variant="secondary" size="xs">
             {count}
           </Badge>
         )}
       </h2>
+      {toolbar !== undefined && <div className="flex flex-col gap-1 px-1 pb-1">{toolbar}</div>}
       {isEmpty ? <p className="px-2 py-1 text-xs text-muted-foreground/70">{empty}</p> : <ul className="flex flex-col gap-0.5">{children}</ul>}
     </section>
   );
@@ -41,10 +46,12 @@ interface RowProps {
   readonly current?: boolean;
   readonly unread?: boolean;
   readonly onClick?: (() => void) | undefined;
+  /** Controls beside the row (a chat's `⋯` menu), outside its button. */
+  readonly actions?: ReactNode;
 }
 
 /** A rail row: 40 px tall for a finger in the narrow slide-over, 32 px where the rail docks beside the chat (xl). */
-export function Row({ icon, label, detail, live = false, status, current = false, unread = false, onClick }: RowProps) {
+export function Row({ icon, label, detail, live = false, status, current = false, unread = false, onClick, actions }: RowProps) {
   const body = (
     <>
       <span className="text-muted-foreground [&>svg]:size-3.5">{icon}</span>
@@ -59,7 +66,7 @@ export function Row({ icon, label, detail, live = false, status, current = false
     current && 'bg-accent text-accent-foreground',
   );
   return (
-    <li>
+    <li className={cn(actions !== undefined && 'group/row flex min-w-0 items-center gap-0.5')}>
       {onClick === undefined ? (
         <div className={className}>{body}</div>
       ) : (
@@ -67,6 +74,7 @@ export function Row({ icon, label, detail, live = false, status, current = false
           {body}
         </button>
       )}
+      {actions}
     </li>
   );
 }
