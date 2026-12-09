@@ -14,9 +14,9 @@ const SLICES_EACH = 30;
 /**
  * The 300-slice benchmark project: milestones `m01`..`m10` (codes `M1`..`M10`), each with slices `mNN-s01`..`mNN-s30`,
  * all planned, each slice after the first depending on the one before it, with a two-sentence outcome, one acceptance check
- * (met on odd slices) and two tasks (the first done).
+ * (met on odd slices) and two tasks (the first done); and `archived` archived milestones of 30 slices each between them.
  */
-function benchmarkProject(): ReturnType<typeof openProjectDatabase> {
+function benchmarkProject(archived = 0): ReturnType<typeof openProjectDatabase> {
   const conn = openProjectDatabase(':memory:', () => 1);
   const milestone = conn.db.prepare('INSERT INTO milestones (id, code, title, goal, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, 1)');
   const slice = conn.db.prepare('INSERT INTO slices (id, milestone_id, title, position, spec_markdown, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, 1)');
@@ -35,6 +35,13 @@ function benchmarkProject(): ReturnType<typeof openProjectDatabase> {
       task.run(sliceId(id, s), 1, 'Test it', 0);
       if (s > 1) dependency.run(sliceId(id, s), sliceId(id, s - 1));
     }
+  }
+  // Archived history (`a0001`..), sharing the live milestones' positions, each with a full set of slices the plan never shows.
+  const old = conn.db.prepare('INSERT INTO milestones (id, title, position, archived_at, created_at, updated_at) VALUES (?, ?, ?, 1, 1, 1)');
+  for (let a = 1; a <= archived; a += 1) {
+    const id = `a${String(a).padStart(4, '0')}`;
+    old.run(id, `Archived ${a}`, (a % MILESTONES) + 1);
+    for (let s = 1; s <= SLICES_EACH; s += 1) slice.run(sliceId(id, s), id, `Slice ${s}`, s, '## Outcome\nShipped.');
   }
   conn.db.exec('COMMIT');
   return conn;
@@ -58,12 +65,13 @@ function warmMs(work: () => unknown): number {
   }));
 }
 
-const PLAN_SCAN = { m: 'the plan view shows every milestone, in order through milestones_position' };
+const PLAN_SCAN = { m: 'the plan view shows every live milestone, in order through milestones_active_position' };
 
-test('the plan view rebuilds the 300-slice project in 1 query under 15 ms, and a slice change re-reads only that slice', async () => {
-  const conn = benchmarkProject();
+test('the plan view rebuilds the 300-slice project in 1 query under 15 ms past 100x archived history, and a slice change re-reads only that slice', async () => {
+  const conn = benchmarkProject(MILESTONES * 100);
   let db: DatabaseSync = conn.db;
-  const source = planSource({ prepare: (sql) => db.prepare(sql) });
+  let lastSql = '';
+  const source = planSource({ prepare: (sql) => db.prepare(lastSql = sql) });
   const counted = <T>(maxQueries: number, allowScans: Record<string, string>, work: () => T): Promise<T> =>
     withinBudget(conn.db, { maxQueries, allowScans }, (counting) => {
       db = counting;
@@ -71,6 +79,8 @@ test('the plan view rebuilds the 300-slice project in 1 query under 15 ms, and a
     });
 
   const before = await counted(1, PLAN_SCAN, () => source.load());
+  const milestoneRead = (conn.db.prepare(`EXPLAIN QUERY PLAN ${lastSql}`).all() as { detail: string }[]).find((row) => / m\b/.test(row.detail));
+  expect(milestoneRead?.detail).toMatch(/^SCAN m USING INDEX milestones_active_position$/);
   const warm = planSource(conn);
   expect(warmMs(() => warm.load())).toBeLessThan(15);
   expect(before.milestones.map((m) => m.slices.length)).toEqual(Array(MILESTONES).fill(SLICES_EACH));
@@ -91,20 +101,22 @@ test('the plan view rebuilds the 300-slice project in 1 query under 15 ms, and a
   expect(changed?.slices.filter((slice, i) => slice === before.milestones[2]?.slices[i])).toHaveLength(SLICES_EACH - 1);
 });
 
-test('a milestone change re-reads only that milestone: added, renamed, removed and moved-to keep plan order', () => {
+test('a milestone change re-reads only that milestone: added, renamed, archived, removed and moved-to keep plan order', () => {
   const conn = benchmarkProject();
   const source = planSource(conn);
   const before = source.load();
   conn.db.exec(`INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('M5', 'Tied', 5, 1, 1);
     UPDATE milestones SET title = 'Renamed' WHERE id = 'm02';
     DELETE FROM slices WHERE milestone_id = 'm10'; DELETE FROM milestones WHERE id = 'm10';
-    UPDATE slices SET milestone_id = 'm04', position = 0 WHERE id = 'm03-s01';`);
+    UPDATE slices SET milestone_id = 'm04', position = 0 WHERE id = 'm03-s01';
+    UPDATE milestones SET archived_at = 2 WHERE id = 'm09';`);
   const gone = Array.from({ length: SLICES_EACH }, (_, i) => `m10-s${String(i + 1).padStart(2, '0')}`);
 
-  const after = source.update(before, new Map([['milestones', new Set(['M5', 'm02', 'm10'])], ['slices', new Set(['m03-s01', ...gone])]]));
+  const after = source.update(before, new Map([['milestones', new Set(['M5', 'm02', 'm09', 'm10'])], ['slices', new Set(['m03-s01', ...gone])]]));
 
   expect(after).toEqual(planSource(conn).load()); // `M5` sorts before `m05`, as SQLite's BINARY collation does
-  const untouched = ['m01', 'm05', 'm06', 'm07', 'm08', 'm09'];
+  expect(after.milestones.some((m) => m.milestoneId === 'm09')).toBe(false); // archived: out of the live plan
+  const untouched = ['m01', 'm05', 'm06', 'm07', 'm08'];
   expect(after.milestones.filter((m) => untouched.includes(m.milestoneId)).every((m) => before.milestones.includes(m))).toBe(true);
 
   // The moved slice now lives in `m04`; a removed slice is no longer anywhere.

@@ -463,6 +463,24 @@ describe('Work mutations run live through relay-engine', () => {
     await expect(rpc(e, 'pipeline.revert', { sliceId: ids.s2 as never })).rejects.toThrow(/only a finished slice/);
   });
 
+  test('archived milestones are history: build-ready skips them, targeted builds refuse them, and a revert never lands in one', async () => {
+    const e = await engine(project({ s1: 'docs', s2: 'docs', s3: 'docs' }));
+    const [archived, live] = ['00000000-0000-4000-8000-0000000000a2', '00000000-0000-4000-8000-0000000000a3'];
+    e.conn.db.exec(`INSERT INTO milestones (id, title, position, archived_at, created_at, updated_at) VALUES ('${archived}', 'Old', 2, 5, 1, 1);
+      INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('${live}', 'Next', 3, 1, 1);
+      UPDATE slices SET milestone_id = '${live}' WHERE id = '${ids.s3}';
+      UPDATE slices SET state = 'completed' WHERE id = '${ids.s1}';
+      UPDATE milestones SET archived_at = 5 WHERE id = '${M1}';`);
+
+    await expect(rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s2 as never })).rejects.toThrow(/"Engine" is archived/);
+    await expect(rpc(e, 'pipeline.build', { target: 'ready', milestoneId: M1 as never })).rejects.toThrow(/"Engine" is archived/);
+    expect(await rpc(e, 'pipeline.build', { target: 'ready' })).toEqual({ queued: [ids.s3] });
+    expect(state(e, 's2')).toBe('planned');
+
+    const { sliceId } = await rpc(e, 'pipeline.revert', { sliceId: ids.s1 as never });
+    expect(e.conn.prepare('SELECT milestone_id AS home FROM slices WHERE id = ?').get(sliceId)).toEqual({ home: live });
+  });
+
   test('slices waiting on usage go on by themselves once the quota has room again', async () => {
     const e = await engine(project({ s1: 'docs' }));
     await e.connect(100);

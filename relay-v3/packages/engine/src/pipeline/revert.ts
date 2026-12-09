@@ -7,10 +7,14 @@ import type { Landed } from '../git/merge-queue';
 /** Whether milestone row `milestone` has been released: it then takes no more slices. */
 export const RELEASED = (milestone: string): string =>
   `EXISTS (SELECT 1 FROM releases AS r WHERE r.milestone_id = ${milestone}.id AND r.released_at IS NOT NULL)`;
-/** The slice, and its revert's home: its own milestone until released, then the first unreleased one after it ('' for none). */
+/**
+ * The slice, and its revert's home: its own milestone until released or archived, then the first live (unarchived,
+ * unreleased) one after it through `milestones_active_position` ('' for none).
+ */
 const SLICE = `SELECT s.title, s.state, s.landed_from AS landedFrom, s.landed_to AS landedTo, s.landed_paths_json AS paths,
-    m.title AS milestoneTitle, CASE WHEN NOT ${RELEASED('m')} THEN m.id ELSE coalesce((SELECT m2.id FROM milestones AS m2
-      WHERE m2.position >= m.position AND m2.id <> m.id AND NOT ${RELEASED('m2')} ORDER BY m2.position, m2.id LIMIT 1), '') END AS home
+    m.title AS milestoneTitle, CASE WHEN m.archived_at IS NULL AND NOT ${RELEASED('m')} THEN m.id ELSE coalesce((SELECT m2.id
+      FROM milestones AS m2 WHERE m2.archived_at IS NULL AND m2.position >= m.position AND m2.id <> m.id AND NOT ${RELEASED('m2')}
+      ORDER BY m2.position, m2.id LIMIT 1), '') END AS home
   FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id WHERE s.id = ?`;
 const NEXT_MILESTONE = 'SELECT coalesce(max(position), 0) + 1 AS n FROM milestones';
 const LANDED = 'UPDATE slices SET landed_from = ?, landed_to = ?, landed_paths_json = ?, updated_at = ? WHERE id = ?';
@@ -50,7 +54,7 @@ export function recordLanded(conn: SqlConnection, now: () => number, { sliceId, 
 
 /**
  * Adds a revert slice for a finished one, naming the commits and paths it landed; returns the new slice's id. It goes
- * in the slice's milestone, or once that is released in the first unreleased one after it, or a new follow-up one.
+ * in the slice's milestone, or once that is released or archived in the first live one after it, or a new follow-up one.
  * Its plan is valid as any saved plan is, and its checks and tasks are written with it, in one transaction.
  */
 export function addRevertSlice(conn: SqlConnection, now: () => number, sliceId: string): SliceId {

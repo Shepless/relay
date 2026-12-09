@@ -49,7 +49,14 @@ const UNMET_DEPENDENCIES = `SELECT d.depends_on_id AS id FROM slice_dependencies
 const DEPENDENCIES_MET = `NOT EXISTS (SELECT 1 FROM slice_dependencies AS d JOIN slices AS o ON o.id = d.depends_on_id
   WHERE d.slice_id = s.id AND o.state NOT IN ('completed', 'released'))`;
 const PLANNED = "SELECT s.id FROM slices AS s WHERE s.state = 'planned' AND s.hold_code IS NULL";
-const READY_ALL = `${PLANNED} AND ${DEPENDENCIES_MET} ORDER BY s.milestone_id, s.position`;
+/** Archived milestones are history: building everything ready never reaches into them. */
+const IN_LIVE_MILESTONE = '(SELECT archived_at FROM milestones WHERE id = s.milestone_id) IS NULL';
+const READY_ALL = `${PLANNED} AND ${IN_LIVE_MILESTONE} AND ${DEPENDENCIES_MET} ORDER BY s.milestone_id, s.position`;
+/** The title of the archived milestone a targeted build names (`milestone`) or holds the named slice (`slice`); none when live. */
+const ARCHIVED_TARGET = {
+  milestone: 'SELECT title FROM milestones WHERE id = ? AND archived_at IS NOT NULL',
+  slice: 'SELECT m.title FROM slices AS s JOIN milestones AS m ON m.id = s.milestone_id WHERE s.id = ? AND m.archived_at IS NOT NULL',
+} as const;
 const PLANNED_IN = `${PLANNED} AND s.milestone_id = ? ORDER BY s.position`;
 const NEXT_PLACE = "SELECT coalesce(max(queued_seq), 0) + 1 AS n FROM slices WHERE state = 'queued'";
 /** Its queue place, and the Lead session that queued it (NULL when the owner did, or the session is gone). */
@@ -255,8 +262,15 @@ export class PipelineCoordinator {
     } catch (error) { fail('watchdog sweep')(error); }
   }
 
+  /** Refuses a targeted build of an archived milestone, or of a slice inside one: it must be brought back first. */
+  private refuseArchived(target: keyof typeof ARCHIVED_TARGET, id: string): void {
+    const archived = this.conn.prepare(ARCHIVED_TARGET[target]).get(id) as { title: string } | undefined;
+    if (archived) throw new Error(`Milestone "${archived.title}" is archived: bring it back before building its work`);
+  }
+
   private build(sliceId: SliceId, whenReady: boolean, leadSessionId?: string): { queued: SliceId[] } {
     this.conn.transaction(() => {
+      this.refuseArchived('slice', sliceId);
       const waiting = (this.conn.prepare(UNMET_DEPENDENCIES).all(sliceId) as { id: string }[]).map(({ id }) => id);
       if (waiting.length > 0 && !whenReady) throw new Error(`Slice ${sliceId} waits on ${waiting.join(', ')}: build it when they are done`);
       this.enqueue([sliceId], leadSessionId);
@@ -267,6 +281,7 @@ export class PipelineCoordinator {
 
   private buildReady(milestoneId: string | undefined, leadSessionId?: string): { queued: SliceId[] } {
     const queued = this.conn.transaction(() => {
+      if (milestoneId !== undefined) this.refuseArchived('milestone', milestoneId);
       const ready = milestoneId === undefined ? this.conn.prepare(READY_ALL).all() : this.conn.prepare(PLANNED_IN).all(milestoneId);
       const ids = (ready as { id: SliceId }[]).map(({ id }) => id);
       this.enqueue(ids, leadSessionId);

@@ -1,4 +1,4 @@
-// The `plan` view (what `roadmap.get` answers): every milestone in order with its slices and where each stands. A
+// The `plan` view (what `roadmap.get` answers): every live (unarchived) milestone in order with its slices and where each stands. A
 // commit that touched slices re-reads only those slices; one that touched a milestone's row or index re-reads only that
 // milestone. Untouched milestones and slices keep their objects, so an update copies nothing it did not change. A
 // milestone's status is derived from its slices, never stored.
@@ -73,9 +73,14 @@ const PLAN_COLUMNS = `SELECT m.id AS milestoneId, m.code, m.title AS milestoneTi
   FROM milestones AS m LEFT JOIN slices AS s ON s.milestone_id = m.id ${RUNTIME_JOIN}`;
 const PLAN_ORDER = 'ORDER BY m.position, m.id, s.position, s.id';
 
-/** The whole plan in one statement: milestones in order through their index, each one's slices through theirs. */
-const LOAD = `${PLAN_COLUMNS} ${PLAN_ORDER}`;
-const MILESTONES = `${PLAN_COLUMNS} WHERE m.id IN (SELECT value FROM json_each(?)) ${PLAN_ORDER}`;
+/**
+ * The whole plan in one statement: live milestones in order through `milestones_active_position` (which holds only
+ * unarchived rows, so archived history costs the plan nothing), each one's slices through theirs.
+ */
+const LIVE = 'm.archived_at IS NULL';
+const LOAD = `${PLAN_COLUMNS} WHERE ${LIVE} ${PLAN_ORDER}`;
+/** Re-reads milestones by id; one archived since the view loaded reads back empty and so drops out of the plan. */
+const MILESTONES = `${PLAN_COLUMNS} WHERE m.id IN (SELECT value FROM json_each(?)) AND ${LIVE} ${PLAN_ORDER}`;
 const SLICES = `SELECT s.milestone_id AS milestoneId, ${SLICE_COLUMNS} FROM slices AS s ${RUNTIME_JOIN} WHERE s.id IN (SELECT value FROM json_each(?))`;
 
 /** A slice's checks and tasks as stored; a slice with none stored counts its plan's, none of them yet met or done. */
