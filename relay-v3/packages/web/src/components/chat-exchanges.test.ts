@@ -1,6 +1,6 @@
 import type { MilestoneId, SliceId } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
-import { groupExchanges, mergeItems, type ChatItem } from './chat-exchanges';
+import { groupExchanges, mergeItems, wakeOf, type ChatItem } from './chat-exchanges';
 import { netChanges } from './roadmap-card-model';
 
 const answer = (text: string, streaming = true): ChatItem => ({ kind: 'assistant_message', id: 7, ordinal: 3, turnId: 1, at: 1, streaming, text });
@@ -52,4 +52,31 @@ test('each turn\'s roadmap changes gather into one card where its first came, ne
   const [first, , , second] = exchange?.entries ?? [];
   expect(first?.type === 'roadmap' && netChanges(first.items).slices).toEqual([expect.objectContaining({ sliceId: slice, op: 'created', title: 'Slice edited' })]);
   expect(second?.type === 'roadmap' && second.items.map((each) => each.turnId)).toEqual([2]);
+});
+
+// Each note verbatim as the engine writes it (coordinator `outcomeNote`, coord-tools `finishWorker` and `reportOf`), joined as wakes.ts `compose` joins them.
+const wakeText = (...notes: string[]) => `You have ${notes.length} new message${notes.length === 1 ? '' : 's'}:\n\n${notes.join('\n\n')}`;
+const said = (source: 'owner' | 'system', text: string): Extract<ChatItem, { kind: 'user_message' }> =>
+  ({ kind: 'user_message', id: 9, ordinal: 9, turnId: 2, at: 1, streaming: false, source, attachments: [], text });
+const wake = (...notes: string[]) => said('system', wakeText(...notes));
+
+test('a Lead wake reads as one entry per note, each with its sender, tone and one-line headline; any other activity is no wake', () => {
+  expect(wakeOf(wake('[report from Relay] Slice "Archive RPC" completed in 3m 53s (commit ea548c97).'))).toEqual([
+    { sender: 'Relay', tone: 'completed', headline: 'Archive RPC completed · 3m 53s', body: 'Commit ea548c97' },
+  ]);
+  expect(wakeOf(wake(
+    '[report from Relay] Slice "Releases page" held after 9m 32s: Reviewer needs a decision\nwhich empty state?',
+    '[report from Relay] Slice "Board" failed (held) after 12m: escalation_exhausted',
+    '[report from UIDesigner] Task t2 "Audit" completed. Dispatch d7.\n\nOne must fix at 390px.',
+    '[report from Coder] Task t3 failed. Dispatch d8.\n\nTests broke.',
+    '[message from Architect] Spec ready\n3 slices, no schema change',
+  ))).toEqual([
+    { sender: 'Relay', tone: 'held', headline: 'Releases page held · 9m 32s', body: 'Reviewer needs a decision\nwhich empty state?' },
+    { sender: 'Relay', tone: 'failed', headline: 'Board failed · 12m', body: 'escalation_exhausted' },
+    { sender: 'UIDesigner', tone: 'completed', headline: 'Audit completed', body: 'One must fix at 390px.' },
+    { sender: 'Coder', tone: 'failed', headline: 'Task t3 failed', body: 'Tests broke.' },
+    { sender: 'Architect', tone: 'info', headline: 'Spec ready', body: '3 slices, no schema change' },
+  ]);
+  expect(wakeOf(said('system', 'Checks passed'))).toBeNull(); // a plain system message
+  expect(wakeOf(said('owner', wakeText('[note from Relay] hi')))).toBeNull(); // the owner's own words are never a wake
 });

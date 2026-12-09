@@ -266,6 +266,33 @@ test('an exchange shows its work live and folds it once answered, summarises com
   act(() => root.unmount());
 });
 
+test('a batched Lead wake is one envelope strip (worst dot, count, senders and tones) that opens to one card per note', async () => {
+  const notes = [
+    '[report from Relay] Slice "Board polish" completed in 4m 41s (commit 789d9cfa).',
+    '[report from Relay] Slice "Releases page" held after 9m 32s: Reviewer needs a decision',
+    '[report from Architect] Task t1 "Inbox spec" completed. Dispatch d1.\n\n3 slices, no schema change',
+  ];
+  const wake: ChatItem = { kind: 'user_message', ...base(2), text: `You have 3 new messages:\n\n${notes.join('\n\n')}`, source: 'system', attachments: [] };
+  const root = render([owner(1, 'Ship it'), wake]);
+  const strip = byText('3 new');
+  expect(strip.getAttribute('aria-expanded')).toBe('false');
+  expect(strip.textContent).toContain('Relay, Architect · 1 held · 2 completed');
+  expect(strip.querySelector('[data-tone]')?.getAttribute('data-tone')).toBe('held'); // the worst news colours the strip
+  expect(document.body.textContent).not.toContain('You have 3 new messages');
+  expect(document.querySelectorAll('[data-slot="card"]')).toHaveLength(0);
+
+  await click(strip);
+  expect(strip.getAttribute('aria-expanded')).toBe('true');
+  const cards = Array.from(document.querySelectorAll('[data-slot="card"]'), (each) => each.textContent);
+  expect(cards).toEqual([
+    'RelayBoard polish completed · 4m 41sCommit 789d9cfa',
+    'RelayReleases page held · 9m 32sReviewer needs a decision',
+    'ArchitectInbox spec completed3 slices, no schema change',
+  ]);
+  expect(document.getElementById(strip.getAttribute('aria-controls') ?? '')).not.toBeNull();
+  act(() => root.unmount());
+});
+
 test('a tool row whose output was cut short reads its full output only once opened, refetches when its blob hash changes, and does not fold while running', async () => {
   const actions = fakeActions();
   const lines = (prefix: string) => Array.from({ length: 30 }, (_, index) => `${prefix} ${index + 1}`).join('\n');

@@ -6,6 +6,7 @@ import {
   FilePen,
   FileText,
   Globe,
+  Inbox,
   Loader2,
   Search,
   SquareTerminal,
@@ -15,10 +16,14 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
+import { Badge } from '../ui/badge';
+import { Card } from '../ui/card';
 import { cn } from '../ui/cn';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible';
 import { RelayLoader } from '../ui/relay-logo';
+import { StatusDot, type StatusTone } from '../ui/status-dot';
 import { TerminalOutput } from './ansi';
-import { activityOf, toolSummary, workSummary, type ActivityItem, type WorkItem } from './chat-exchanges';
+import { activityOf, toolSummary, wakeOf, workSummary, type ActivityItem, type WakeMessage, type WakeTone, type WorkItem } from './chat-exchanges';
 
 /** Reads the full output of a tool call whose output the transcript cut short (`chat.itemBlob`), by its item id. */
 export type LoadOutput = (itemId: number) => Promise<string>;
@@ -201,26 +206,93 @@ function ToolState({ state }: { readonly state: string }) {
   return null;
 }
 
+/** Something that happened in the chat: mail that woke Lead reads as an envelope strip, anything else as a quiet divider. */
+export function ActivityDivider({ item }: { readonly item: ActivityItem }) {
+  const wake = wakeOf(item);
+  return wake === null ? <NoticeDivider item={item} /> : <WakeStrip messages={wake} at={item.at} />;
+}
+
 /**
  * A quiet activity divider: a hairline with one plain line of what happened (a notice, a message Relay sent) and, when
  * it says more than that, its Details one click away. Never a raw command in a capsule.
  */
-export function ActivityDivider({ item }: { readonly item: ActivityItem }) {
+function NoticeDivider({ item }: { readonly item: ActivityItem }) {
   const { summary, details } = activityOf(item);
-  const [open, setOpen] = useState(false);
   return (
-    <div data-activity className="flex flex-col gap-1 py-1 text-xs text-muted-foreground">
+    <Collapsible data-activity className="flex flex-col gap-1 py-1 text-xs text-muted-foreground">
       <div className="flex items-center gap-3">
         <span className="h-px flex-1 bg-border" />
         <span className="max-w-[75%] min-w-0 truncate">{summary}</span>
-        {details !== null && (
-          <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="shrink-0 rounded px-1 hover:text-foreground">
-            Details
-          </button>
-        )}
+        {details !== null && <CollapsibleTrigger className="shrink-0 rounded px-1 hover:text-foreground">Details</CollapsibleTrigger>}
         <span className="h-px flex-1 bg-border" />
       </div>
-      {open && details !== null && <TerminalOutput text={details} className={cn(DETAIL, 'mx-auto w-full max-w-2xl')} />}
-    </div>
+      {details !== null && (
+        <CollapsibleContent>
+          <TerminalOutput text={details} className={cn(DETAIL, 'mx-auto w-full max-w-2xl')} />
+        </CollapsibleContent>
+      )}
+    </Collapsible>
+  );
+}
+
+const WAKE_TONE: Readonly<Record<WakeTone, StatusTone>> = { completed: 'completed', held: 'held', failed: 'failed', info: 'queued' };
+/** Most pressing first: a batch's strip shows its worst news, and counts its tones in this order. */
+const BY_SEVERITY: readonly WakeTone[] = ['failed', 'held', 'completed', 'info'];
+
+/** A batch in one line: who wrote, and how many notes went each way (`2 completed · 1 held`). */
+function batchSummary(messages: readonly WakeMessage[]): string {
+  const senders = [...new Set(messages.map((message) => message.sender))].join(', ');
+  const counts = BY_SEVERITY.flatMap((tone) => {
+    const count = messages.filter((message) => message.tone === tone).length;
+    if (count === 0) return [];
+    return [tone === 'info' ? `${count} ${count === 1 ? 'message' : 'messages'}` : `${count} ${tone}`];
+  });
+  return `${senders} · ${counts.join(' · ')}`;
+}
+
+const clock = (at: number): string => new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+
+/**
+ * Mail that woke Lead, as a slim envelope strip: the worst news's dot, who sent it (or how many), one line of what it
+ * says and when; the whole strip opens to one card per note.
+ */
+function WakeStrip({ messages, at }: { readonly messages: readonly WakeMessage[]; readonly at: number }) {
+  const [first] = messages;
+  if (first === undefined) return null;
+  const many = messages.length > 1;
+  const worst = BY_SEVERITY.find((tone) => messages.some((message) => message.tone === tone)) ?? 'info';
+  return (
+    <Collapsible data-activity data-wake className="flex min-w-0 flex-col gap-1.5 py-1 text-xs">
+      <CollapsibleTrigger className="group flex h-8 w-full min-w-0 items-center gap-2 rounded-lg border border-border/60 bg-muted/70 px-2.5 text-left text-muted-foreground hover:bg-accent hover:text-foreground">
+        <Inbox className="size-3.5 shrink-0" />
+        <Badge variant="outline" shape="pill" size="xs" className="max-w-32 gap-1.5">
+          <StatusDot tone={WAKE_TONE[worst]} size="xs" />
+          <span className="truncate">{many ? `${messages.length} new` : first.sender}</span>
+        </Badge>
+        <span className="min-w-0 flex-1 truncate">{many ? batchSummary(messages) : first.headline}</span>
+        <time dateTime={new Date(at).toISOString()} className="shrink-0 font-mono text-[11px]">
+          {clock(at)}
+        </time>
+        <ChevronRight className="size-3.5 shrink-0 transition-transform group-data-[state=open]:rotate-90 motion-reduce:transition-none" />
+      </CollapsibleTrigger>
+      <CollapsibleContent className="flex flex-col gap-1.5">
+        {messages.map((message, index) => (
+          <WakeCard key={index} message={message} />
+        ))}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+function WakeCard({ message }: { readonly message: WakeMessage }) {
+  return (
+    <Card className="gap-1.5 p-3 shadow-none">
+      <p className="flex min-w-0 items-center gap-2">
+        <StatusDot tone={WAKE_TONE[message.tone]} size="xs" />
+        <span className="shrink-0 font-medium">{message.sender}</span>
+        <span className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">{message.headline}</span>
+      </p>
+      {message.body !== '' && <p className="leading-relaxed whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">{message.body}</p>}
+    </Card>
   );
 }

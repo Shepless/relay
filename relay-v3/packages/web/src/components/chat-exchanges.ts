@@ -305,3 +305,66 @@ export function activityOf(item: ActivityItem): { readonly summary: string; read
   const full = item.text.trim();
   return { summary, details: full !== summary ? full : null };
 }
+
+/** How a wake message's news reads: work done, parked, gone wrong, or simply said. */
+export type WakeTone = 'completed' | 'held' | 'failed' | 'info';
+
+/** One note a Lead wake delivered: who sent it, how it went, one line to say so, and whatever more it says. */
+export interface WakeMessage {
+  readonly sender: string;
+  readonly tone: WakeTone;
+  readonly headline: string;
+  /** What the note says beyond its headline; empty when the headline is all of it. */
+  readonly body: string;
+}
+
+// The engine's wake prompt (`compose` in engine/acp/wakes.ts): a count line, then each note as `[<kind> from <Sender>] <body>`.
+const WAKE_HEAD = /^You have \d+ new messages?:\s*/;
+const NOTE_HEAD = /(?:^|\n\n)\[[a-z_]+ from ([^\]\n]+)\] /g;
+// The notes Relay itself writes (engine `outcomeNote`, coord-tools `finishWorker` / `reportOf`), each read for its outcome.
+const SLICE_DONE = /^Slice "(.+)" completed in ([^(]+?)(?: \(commit (\w+)\))?\.$/;
+const SLICE_HELD = /^Slice "(.+)" (failed \(held\)|held) after ([^:]+): ([\s\S]*)$/;
+const TASK = /^Task (\S+)(?: "(.*?)")? ([a-z]+)(?:: ([\s\S]*?))?\. Dispatch \S+\.$/;
+const TASK_TONE: Readonly<Record<string, WakeTone>> = { completed: 'completed', failed: 'failed', stopped: 'held', interrupted: 'held' };
+
+type Outcome = Omit<WakeMessage, 'sender'>;
+
+/** A slice's outcome note: completed (with its commit), held, or failed and held (with why); null for any other note. */
+function sliceOutcome(text: string): Outcome | null {
+  const done = SLICE_DONE.exec(text);
+  if (done !== null) return { tone: 'completed', headline: `${done[1]} completed · ${done[2]}`, body: done[3] === undefined ? '' : `Commit ${done[3]}` };
+  const held = SLICE_HELD.exec(text);
+  if (held === null) return null;
+  const tone = held[2] === 'held' ? 'held' : 'failed';
+  return { tone, headline: `${held[1]} ${tone} · ${held[3]}`, body: held[4]?.trim() ?? '' };
+}
+
+/** A worker task's report: how it ended, then why and whatever the worker said; null for any other note. */
+function taskOutcome(text: string): Outcome | null {
+  const [lead = '', ...rest] = text.split('\n\n');
+  const task = TASK.exec(lead);
+  if (task === null) return null;
+  const [, id, title, outcome = '', reason] = task;
+  return { tone: TASK_TONE[outcome] ?? 'info', headline: `${title || `Task ${id}`} ${outcome}`, body: [reason, rest.join('\n\n').trim()].filter(Boolean).join('\n\n') };
+}
+
+/** Any other note: its first line, then the rest. */
+function plainNote(text: string): Outcome {
+  const [first = '', ...more] = text.split('\n');
+  return { tone: 'info', headline: first.trim() || 'Message', body: more.join('\n').trim() };
+}
+
+/** The notes a Lead wake delivered, oldest first; null for any other activity, which reads as a plain notice. */
+export function wakeOf(item: ActivityItem): readonly WakeMessage[] | null {
+  if (item.kind !== 'user_message' || item.source !== 'system') return null;
+  const head = WAKE_HEAD.exec(item.text);
+  if (head === null) return null;
+  const text = item.text.slice(head[0].length);
+  const heads = [...text.matchAll(NOTE_HEAD)];
+  if (heads.length === 0) return null;
+  return heads.map((match, index) => {
+    const from = match.index + match[0].length;
+    const note = text.slice(from, heads[index + 1]?.index ?? text.length).trim();
+    return { sender: match[1] ?? 'Relay', ...(sliceOutcome(note) ?? taskOutcome(note) ?? plainNote(note)) };
+  });
+}
