@@ -2,7 +2,6 @@ import { readPlan, type RpcOutput, type SliceId, type SliceStatus } from '@relay
 import { useMemo, useState, type ReactNode } from 'react';
 import { optimistic } from '../transport/rpc';
 import { useTransport } from '../transport/react';
-import { Badge, type BadgeVariant } from '../ui/badge';
 import { Button } from '../ui/button';
 import { ButtonGroup } from '../ui/button-group';
 import { Checkbox } from '../ui/checkbox';
@@ -10,7 +9,8 @@ import { cn } from '../ui/cn';
 import { ChatMarkdown } from './ChatMarkdown';
 import { duration } from './SliceStepTrack';
 import { messageOf } from './WorkReleases';
-import { SliceStatusBadge } from '../ui/status-badge';
+import { SliceStatusBadge, StatusBadge } from '../ui/status-badge';
+import type { StatusTone } from '../ui/status-dot';
 
 /**
  * A slice's body in three tabs: Overview (outcome, the facts strip, tasks, the rest of the plan), Checks & Evidence
@@ -172,8 +172,13 @@ function PlanNotes({ sections }: { readonly sections: Plan['extraSections'] }) {
   return <Disclosure summary="Full plan notes"><ChatMarkdown text={sections.map(({ heading, body }) => `## ${heading}\n\n${body}`).join('\n\n')} streaming={false} renderCard={noCards} /></Disclosure>;
 }
 
-const OUTCOME = { approved: ['Approved', 'success'], approved_with_fixes: ['Approved with fixes', 'success'], changes: ['Changes', 'warning'], needs_decision: ['Needs decision', 'warning'] } as const;
-const CHECK_BADGE = { met: ['Met', 'success'], 'not-met': ['Not met', 'destructive'], unknown: ['Pending', 'outline'] } as const;
+type Said = readonly [word: string, tone: StatusTone];
+const OUTCOME: Readonly<Record<NonNullable<Revision['outcome']>, Said>> = {
+  approved: ['Approved', 'completed'], approved_with_fixes: ['Approved with fixes', 'completed'], changes: ['Changes', 'retrying'], needs_decision: ['Needs decision', 'needs_user'],
+};
+const CHECK: Readonly<Record<Detail['checks'][number]['status'], Said>> = { met: ['Met', 'completed'], 'not-met': ['Not met', 'failed'], unknown: ['Pending', 'planned'] };
+/** A word in its tone, as every status in the drawer is said. */
+const SaidBadge = ({ said: [word, tone] }: { readonly said: Said }) => <StatusBadge tone={tone}>{word}</StatusBadge>;
 const card = 'flex flex-col gap-1.5 rounded-lg border border-border bg-card p-3';
 
 function ChecksTab({ detail, checks }: { readonly detail: Detail; readonly checks: Plan['checks'] }) {
@@ -186,7 +191,7 @@ function ChecksTab({ detail, checks }: { readonly detail: Detail; readonly check
       {verdict?.outcome != null && (
         <section aria-label="Verdict" className={card}>
           <span className="flex items-center gap-2">
-            <Badge variant={OUTCOME[verdict.outcome][1]}>{OUTCOME[verdict.outcome][0]}</Badge>
+            <SaidBadge said={OUTCOME[verdict.outcome]} />
             <span className="ml-auto font-mono text-[11px] text-muted-foreground">{revisionName(verdict)}</span>
           </span>
           {verdict.outcomeText !== null && <p className="whitespace-pre-wrap">{verdict.outcomeText}</p>}
@@ -196,7 +201,7 @@ function ChecksTab({ detail, checks }: { readonly detail: Detail; readonly check
       {detail.checks.map((check) => (
         <section key={check.checkId} data-check={check.checkId} className={card}>
           <span className="flex items-start gap-2">
-            <Badge variant={CHECK_BADGE[check.status][1]}>{CHECK_BADGE[check.status][0]}</Badge>
+            <SaidBadge said={CHECK[check.status]} />
             <span className="min-w-0 text-[13px] font-medium">{checks.get(check.checkId) ?? check.checkId}</span>
           </span>
           {(check.reason !== null || check.status === 'unknown') && <span className="text-xs text-muted-foreground">{check.reason ?? 'Not ruled yet'}</span>}
@@ -242,16 +247,16 @@ function Evidence({ items }: { readonly items: readonly Detail['evidence'][numbe
   );
 }
 
-const RUN_BADGE = { running: 'highlight', succeeded: 'success', failed: 'destructive', stopped: 'secondary' } as const;
-interface Entry { readonly at: number; readonly kind: string; readonly variant: BadgeVariant; readonly detail: string }
+const RUN_TONE: Readonly<Record<Run['status'], StatusTone>> = { running: 'building', succeeded: 'completed', failed: 'failed', stopped: 'archived' };
+interface Entry { readonly at: number; readonly kind: string; readonly tone: StatusTone; readonly detail: string }
 const LONG = 160;
 const when = (at: number): string => new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 /** Events and runs as one newest-first list, each under the newest revision put up before it. */
 function timeline(events: Detail['events'], runs: readonly Run[], revisions: Detail['revisions']): { entry: Entry; revision: number | null }[] {
   const entries: Entry[] = [
-    ...events.map((event) => ({ at: event.at, kind: event.kind, variant: 'secondary' as const, detail: event.detail })),
-    ...runs.map((run) => ({ at: run.startedAt, kind: run.status, variant: RUN_BADGE[run.status], detail: `${run.step ?? 'Run'} run` })),
+    ...events.map((event) => ({ at: event.at, kind: event.kind, tone: 'planned' as const, detail: event.detail })),
+    ...runs.map((run) => ({ at: run.startedAt, kind: run.status, tone: RUN_TONE[run.status], detail: `${run.step ?? 'Run'} run` })),
   ].sort((a, b) => b.at - a.at);
   const newestFirst = [...revisions].sort((a, b) => b.at - a.at);
   return entries.map((entry) => ({ entry, revision: newestFirst.find((revision) => revision.at <= entry.at)?.n ?? null }));
@@ -281,7 +286,7 @@ function ActivityTab({ projectId, detail, runs }: { readonly projectId: string; 
             <div className="relative flex flex-col gap-1">
               <span aria-hidden className={cn('absolute top-[7px] -left-4 size-[9px] rounded-full border border-border', at === 0 ? 'border-primary bg-primary' : 'bg-background')} />
               <span className="flex min-w-0 items-start gap-2">
-                <Badge variant={entry.variant}>{entry.kind}</Badge>
+                <StatusBadge tone={entry.tone}>{entry.kind}</StatusBadge>
                 <span className="min-w-0 flex-1 truncate">{entry.detail.split('\n', 1)[0]}</span>
                 <span className="shrink-0 font-mono text-[11px] text-muted-foreground">{when(entry.at)}</span>
               </span>

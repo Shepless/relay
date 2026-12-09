@@ -86,27 +86,49 @@ const type = (label: string, text: string) =>
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(input, text);
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
-const actionsOf = () => Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] header button'), (each) => each.textContent?.trim() ?? '').filter((text) => ['Build', 'Unqueue', 'Stop', 'Retry', 'Put back', 'Revert'].includes(text));
+const ACTS = ['Build', 'Unqueue', 'Stop', 'Retry', 'Put back', 'Revert'];
+const menuTrigger = () => document.querySelector<HTMLButtonElement>('[role="dialog"] header button[aria-label="More actions"]');
+/** Opens the header's `⋯` menu and returns its items; the menu stays open for a pick. */
+const openMenu = () => {
+  const trigger = menuTrigger();
+  if (trigger !== null) act(() => void trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  return Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+};
+const closeMenu = () => act(() => void document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+/** The header's filled way forward, then each action behind `⋯` (marked so). */
+const actionsOf = () => {
+  const filled = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="dialog"] header button'), (each) => each.textContent?.trim() ?? '').filter((text) => ACTS.includes(text));
+  const more = openMenu().map((item) => `⋯${item.textContent ?? ''}`);
+  if (more.length > 0) closeMenu();
+  return [...filled, ...more];
+};
+const choose = (text: string) => {
+  const item = openMenu().find((each) => each.textContent === text);
+  if (item === undefined) throw new Error(`no menu item ${text}`);
+  act(() => item.click());
+};
 
-test('the wide drawer states title, work type, state and place once, offers only what the state allows, and Revert opens the slice it made', async () => {
+test('the drawer header says where the slice sits, its title, type and state once, one filled way forward, Put back asking why, the rest behind ⋯', async () => {
   const screen = await open();
   const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
   expect(dialog.className).toContain('w-[min(680px,92vw)]');
+  expect(dialog.className).toContain('max-md:h-[92vh]'); // the phone's bottom sheet
   await screen.show(detail({ state: 'planned' }));
   const header = dialog.querySelector('header') as HTMLElement;
+  expect(Array.from(header.querySelectorAll('nav[aria-label="Breadcrumb"] span'), (each) => each.textContent)).toEqual(['M6', '11c']);
   expect(header.querySelector('h2')?.textContent).toBe('Gate cards');
-  expect(Array.from(header.querySelectorAll('[data-slot="badge"], .font-mono'), (each) => each.textContent)).toEqual(['Feature', 'Planned', 'M6 · 11c']);
+  expect(badges()).toEqual(['Feature', 'Planned']);
   for (const word of ['Gate cards', 'Feature', 'Planned']) expect(dialog.textContent?.split(word)).toHaveLength(2);
   expect(button('Build').className).toContain('bg-primary');
-  expect(button('Build').className).toContain('cursor-pointer');
+  expect(menuTrigger()).toBeNull(); // nothing else to offer
   const shown: [Partial<Detail>, string[]][] = [
     [{ state: 'planned' }, ['Build']],
-    [{ state: 'queued' }, ['Unqueue', 'Put back']],
-    [{ state: 'active' }, ['Stop', 'Put back']],
-    [{ state: 'active', nextRetryAt: 5 }, ['Retry', 'Stop', 'Put back']],
+    [{ state: 'queued' }, ['Put back', '⋯Unqueue']],
+    [{ state: 'active' }, ['Put back', '⋯Stop']],
+    [{ state: 'active', nextRetryAt: 5 }, ['Retry', 'Put back', '⋯Stop']],
     [{ state: 'active', ...held('stopped', 'Stopped by you') }, ['Put back']], // its card retries
-    [{ state: 'completed' }, ['Revert']],
-    [{ state: 'released' }, ['Revert']],
+    [{ state: 'completed' }, ['⋯Revert']],
+    [{ state: 'released' }, ['⋯Revert']],
   ];
   const seen: string[][] = [];
   for (const [over] of shown) {
@@ -114,17 +136,16 @@ test('the wide drawer states title, work type, state and place once, offers only
     seen.push(actionsOf());
   }
   expect(seen).toEqual(shown.map(([, labels]) => labels));
-  expect(button('Revert').className).not.toContain('bg-primary');
 
-  click('Revert');
+  choose('Revert');
   await screen.answer('pipeline.revert', { sliceId: REVERTED });
   expect(screen.calls('pipeline.revert')).toEqual([{ sliceId: SLICE }]);
   expect(screen.opened).toEqual([REVERTED]);
 
   // a preflight hold leaves the slice queued with nothing running: it is unqueued, never stopped
   await screen.show(detail({ state: 'queued', ...held('no_model', 'No model is available for build') }));
-  expect(actionsOf()).toEqual(['Unqueue', 'Put back']);
-  click('Unqueue');
+  expect(actionsOf()).toEqual(['Put back', '⋯Unqueue']);
+  choose('Unqueue');
   expect(screen.calls('pipeline.stop')).toEqual([{ target: 'slice', sliceId: SLICE, unqueue: true }]);
   await screen.fail('pipeline.stop', 'Already running');
   expect(document.querySelector('[role="alert"]')?.textContent).toBe('Already running');
@@ -253,6 +274,7 @@ test('Overview shows the outcome, the facts strip, tickable tasks and the rest o
   click('1 / 1 met');
   expect(document.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toBe('Checks & Evidence 1');
   expect(document.querySelector('[data-check="gate-check"]')?.textContent).toBe('MetThe gate resolves'); // a ruled check with no reason says nothing more
+  expect(document.querySelector('[data-check="gate-check"] [data-slot="badge"]')?.getAttribute('data-tone')).toBe('completed');
 });
 
 test('a one-task slice with `tasksDone: [1]` shows its only task ticked and unticks it as task 1', async () => {
@@ -298,6 +320,7 @@ test('Checks & Evidence shows the verdict and each check with its evidence; Acti
   click('Checks & Evidence 1');
   const verdict = document.querySelector('section[aria-label="Verdict"]')?.textContent;
   expect(verdict).toBe('ChangesRev 1 · abcdef1Add a test');
+  expect(document.querySelector('section[aria-label="Verdict"] [data-slot="badge"]')?.getAttribute('data-tone')).toBe('retrying');
   const check = document.querySelector('[data-check="gate-check"]');
   expect(check?.textContent).toContain('Not metThe gate resolvesNo test yet');
   expect(check?.querySelector('pre[aria-label="Failure output"]')?.textContent).toBe('gate.test.ts failed'); // the failure is open to read

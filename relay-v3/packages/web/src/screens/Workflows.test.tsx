@@ -214,7 +214,8 @@ test('notices are calm sentences with a count and fixes that clear them, a step 
   expect([all('button[aria-label="Model 1: Opus"]').length, all('button[aria-label="Model 1: Sonnet"]').length]).toEqual([0, 1]);
 
   const issues = banner('alert') as HTMLElement;
-  expect(issues.textContent).toContain('1 issue');
+  expect(issues.querySelector('[data-slot="badge"][data-tone="failed"]')?.textContent).toBe(' 1 issue');
+  expect(issues.querySelector('li [data-slot="status-dot"]')?.getAttribute('data-tone')).toBe('failed');
   expect(issues.textContent).toContain('Delivery workflows must end with an enabled Merge step.');
   expect(issues.textContent).not.toContain('merge step'); // never the raw problem string
   expect((byText('Save') as HTMLButtonElement).disabled).toBe(true);
@@ -224,7 +225,7 @@ test('notices are calm sentences with a count and fixes that clear them, a step 
 
   // Review and Repair have no model: one calm status, never a save error, each step a pill that opens it.
   const models = banner('status') as HTMLElement;
-  expect(models.textContent).toContain('2 steps need a model');
+  expect(models.querySelector('[data-slot="badge"][data-tone="needs_user"]')?.textContent).toBe('2 steps need a model');
   click(byText('Review', models));
   expect(dialog()?.querySelector('h2')?.textContent).toBe('Review');
   act(() => void dialog()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));

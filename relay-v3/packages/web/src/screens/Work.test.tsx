@@ -129,18 +129,18 @@ test('Roadmap is the first and default tab, and main tests show as a quiet dot, 
   expect(document.body.textContent).not.toMatch(/baseline/i);
 });
 
-test('the Board lanes slices by status from Needs you to Done, Held only while something is, each card saying what its lane does not', async () => {
+test('the Board lanes slices by status from Needs you through In progress to Done, Held only while something is, each card saying what its lane does not', async () => {
   const screen = await render();
   await click(button('Board'));
-  expect(Array.from(document.querySelectorAll('section[aria-label]')).map((each) => each.getAttribute('aria-label'))).toEqual(['Needs you', 'Planned', 'Queued', 'Running', 'Held', 'Done']);
+  expect(Array.from(document.querySelectorAll('section[aria-label]')).map((each) => each.getAttribute('aria-label'))).toEqual(['Needs you', 'In progress', 'Held', 'Queued', 'Planned', 'Done']);
   expect(titlesIn('Needs you')).toEqual(['Gate card', 'Pick a path']);
   expect(titlesIn('Planned')).toEqual(['Screen', 'Docs', 'Migrate']);
   expect(titlesIn('Queued')).toEqual(['Tests']);
   // a stopped or system-held slice is never Running, though its state is still active
-  expect(titlesIn('Running')).toEqual(['Engine', 'Flaky']);
+  expect(titlesIn('In progress')).toEqual(['Engine', 'Flaky']);
   expect(titlesIn('Held')).toEqual(['Halted', 'Out of quota']);
   expect(titlesIn('Done')).toEqual(['Contract']);
-  // a hold names itself, not the step it stopped on; Retrying is said in the Running lane; Ready matches what Build ready queues
+  // a hold names itself, not the step it stopped on; Retrying is said in the In progress lane; Ready matches what Build ready queues
   expect([GATE, DECIDE, STOPPED, QUOTA, RETRY, RUNNING, READY, BLOCKED, QUEUED, MERGED].map(footOf)).toEqual([
     'FeatureM6 · 06At gate', 'FeatureM6 · 07Needs decision', 'FeatureM6 · 08Stoppedat review', 'FeatureM6 · 09Waiting for quota', 'FeatureM6 · 10Retryingtest',
     'FeatureM6 · 04build', 'FeatureM6 · 02Ready', 'DocsM6 · 03Waits on 04', 'Bug fixM6 · 05#1 in queue', 'FeatureM6 · 012h ago',
@@ -174,7 +174,7 @@ test('the Board lanes slices by status from Needs you to Done, Held only while s
   expect(lane('Queued')?.textContent).toContain('Nothing queued');
 
   await click(button('Releases'));
-  expect(lane('Running')).toBeNull();
+  expect(lane('In progress')).toBeNull();
   await screen.show('releases', { releases: [{
     releaseId: 'r1', milestoneId: M1, milestoneCode: 'M6', milestoneTitle: 'Work screen', version: '3.6.0', state: 'awaiting_gate',
     notes: '- Board', notYet: false, notYetNote: null, steps: [], releasedAt: null,
@@ -263,7 +263,7 @@ test('the Roadmap rail picks a milestone whose two-line rows carry both badges, 
   expect(card(BLOCKED).textContent).toContain('Waits on04');
   await click(button('04', card(BLOCKED)));
   await screen.show('slice', { ...DETAIL, sliceId: RUNNING, state: 'active' });
-  expect(dialog()?.textContent).toContain('M6 · 04');
+  expect(dialog()?.querySelector('nav[aria-label="Breadcrumb"]')?.textContent).toBe('M604');
   await click(button('Close', dialog() as HTMLElement));
 
   // a milestone's Build ready queues every planned slice in it, a later wave too (Docs waits on Engine)

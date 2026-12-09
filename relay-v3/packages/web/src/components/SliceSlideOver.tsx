@@ -1,8 +1,10 @@
 import { sliceStatusOf, type RpcOutput, type SliceId, type SliceStatus } from '@relay-v3/contract';
+import { ChevronRight, MoreHorizontal } from 'lucide-react';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useLastReady, useTransport, useView } from '../transport/react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu';
 import { Sheet, SheetContent, SheetTitle } from '../ui/sheet';
 import { Textarea } from '../ui/textarea';
 import { SliceStepTrack } from './SliceStepTrack';
@@ -12,8 +14,8 @@ import { SliceStatusBadge } from '../ui/status-badge';
 import { WorkTypeBadge } from '../ui/work-type-badge';
 
 /**
- * One slice in the contextual slide-over: a header that stays put (its title, work type, state, place and the actions
- * that state allows), the track of its steps, a card for whatever it waits on the owner for, then its tabs. The
+ * One slice in the contextual slide-over: a header that stays put (where it sits, its title, work type and state, the
+ * one way forward its state allows and the rest behind `⋯`), the track of its steps, a card for whatever it waits on the owner for, then its tabs. The
  * `slice` view is followed only while it is open; its plan is read once when it opens, its runs again as it moves.
  */
 
@@ -26,7 +28,7 @@ interface SliceSlideOverProps {
   readonly projectId: string;
   /** The slice shown, or null when the slide-over is closed. */
   readonly sliceId: SliceId | null;
-  /** Where the slice sits on the roadmap (`M6 · 07k`), shown as a mono pill beside its badges. */
+  /** Where the slice sits on the roadmap (`M6 · 07k`), shown as the breadcrumb over its title. */
   readonly place?: string | undefined;
   /** The slices it waits on, each opened from its pill. */
   readonly deps?: readonly SliceDep[] | undefined;
@@ -47,7 +49,7 @@ export function SliceSlideOver({ sliceId, onClose, ...body }: SliceSlideOverProp
   );
 }
 
-/** About 680px on the right; below 768px a bottom sheet. */
+/** About 680px on the right; below 768px a bottom sheet 92% of the screen tall. */
 const SHEET = 'w-[min(680px,92vw)] max-w-full gap-0 sm:max-w-2xl max-md:inset-x-0 max-md:top-auto max-md:bottom-0 max-md:h-[92vh] max-md:w-full max-md:rounded-t-[14px] max-md:border-t max-md:border-l-0 max-md:data-[state=open]:slide-in-from-bottom max-md:data-[state=closed]:slide-out-to-bottom';
 
 /** One read made when the component mounts; its answer, or why it failed. */
@@ -94,16 +96,28 @@ interface SliceHeaderProps {
   readonly actions: Actions;
 }
 
-/** Stays put while the body scrolls: the title, then work type, state, place and actions on one line, and a failure once. */
+/** `M6 · 07k` as its milestone and the slice's code; the code never holds the separator, so the last one splits them. */
+function crumbsOf(place: string): readonly [string, string] {
+  const at = place.lastIndexOf(' · ');
+  return at === -1 ? [place, ''] : [place.slice(0, at), place.slice(at + 3)];
+}
+
+/** Stays put while the body scrolls: where the slice sits, its title, then work type, state and actions on one line, and a failure once. */
 function SliceHeader({ title, shown, place, failed, actions }: SliceHeaderProps) {
+  const crumbs = place === undefined ? null : crumbsOf(place);
   return (
     <header className="flex shrink-0 flex-col gap-2 border-b border-border p-4 pb-3">
+      {crumbs !== null && (
+        <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 pr-10 font-mono text-[11px] text-muted-foreground">
+          <span className="truncate">{crumbs[0]}</span>
+          {crumbs[1] !== '' && <><ChevronRight aria-hidden className="size-3 shrink-0" /><span>{crumbs[1]}</span></>}
+        </nav>
+      )}
       <SheetTitle className="pr-10 text-base leading-snug font-semibold">{title}</SheetTitle>
       {shown !== null && (
         <div className="flex flex-wrap items-center gap-1.5">
           <WorkTypeBadge slug={shown.detail.workflowSlug} />
           <SliceStatusBadge status={shown.status} />
-          {place !== undefined && <span className="rounded-md border border-border px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">{place}</span>}
           <StateActions status={shown.status} actions={actions} />
         </div>
       )}
@@ -184,20 +198,34 @@ const allowed = (status: SliceStatus): readonly Act[] => {
   return 'queued' in status && status.queued ? acts.map((act) => (act === 'Stop' ? 'Unqueue' : act)) : acts;
 };
 
-/** The one way forward is filled with the highlight; the others are outlined. */
-const FORWARD: ReadonlySet<Act> = new Set(['Build', 'Retry']);
+/**
+ * The one way forward is the filled button; Put back asks why in place, so it stays a button of its own; the others
+ * wait behind the `⋯` menu.
+ */
+const FORWARD: ReadonlySet<Act> = new Set<Act>(['Build', 'Retry']);
 
 function StateActions({ status, actions }: { readonly status: SliceStatus; readonly actions: Actions }) {
   const acts = allowed(status);
   const run: Readonly<Record<Exclude<Act, 'Put back'>, () => Promise<void>>> = {
     Build: actions.build, Unqueue: () => actions.stop(true), Stop: () => actions.stop(false), Retry: actions.retry, Revert: actions.revert,
   };
+  const forward = acts.find((act): act is Exclude<Act, 'Put back'> => FORWARD.has(act));
+  const more = acts.filter((act): act is Exclude<Act, 'Put back'> => act !== forward && act !== 'Put back');
   if (acts.length === 0) return null;
   return (
-    <div className="ml-auto flex flex-wrap items-start gap-1.5 max-md:w-full">
-      {acts.map((act) => act === 'Put back'
-        ? <NoteAction key={act} label={act} confirm={act} prompt="Why put it back" busy={actions.busy} onSend={(reason) => void actions.putBack(reason)} />
-        : <Button key={act} size="sm" variant={FORWARD.has(act) ? 'default' : 'outline'} className="cursor-pointer" disabled={actions.busy} onClick={() => void run[act]()}>{act}</Button>)}
+    <div className="ml-auto flex flex-wrap items-start justify-end gap-1.5 max-md:w-full">
+      {forward !== undefined && <Button size="sm" className="cursor-pointer" disabled={actions.busy} onClick={() => void run[forward]()}>{forward}</Button>}
+      {acts.includes('Put back') && <NoteAction label="Put back" confirm="Put back" prompt="Why put it back" busy={actions.busy} onSend={(reason) => void actions.putBack(reason)} />}
+      {more.length > 0 && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button size="icon" variant="outline" className="size-8 cursor-pointer" aria-label="More actions" disabled={actions.busy}><MoreHorizontal /></Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            {more.map((act) => <DropdownMenuItem key={act} onSelect={() => void run[act]()}>{act}</DropdownMenuItem>)}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
     </div>
   );
 }

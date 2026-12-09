@@ -14,6 +14,8 @@ import { useLastReady, useTransport, useView } from '../transport/react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
+import { StatusBadge } from '../ui/status-badge';
+import { StatusDot } from '../ui/status-dot';
 
 /**
  * Workflows (`#/workflows`): the host's workflows, edited one at a time on a canvas. Every edit is a draft kept per
@@ -334,13 +336,11 @@ function ProblemBanner({ notices, onFix }: { readonly notices: readonly Notice[]
   if (notices.length === 0) return null;
   return (
     <section role="alert" className="mx-2 mt-2 flex flex-col gap-1.5 rounded-md border border-destructive/30 bg-[color-mix(in_oklab,var(--destructive)_8%,var(--card))] px-3 py-2 text-[13px]">
-      <span className="flex w-fit items-center gap-1 rounded-full bg-destructive/16 px-2 py-0.5 text-[11px] font-medium text-destructive">
-        <AlertTriangle className="size-3" /> {plural(notices.length, 'issue', 'issues')}
-      </span>
+      <StatusBadge tone="failed" shape="pill" size="xs" className="text-[11px]"><AlertTriangle /> {plural(notices.length, 'issue', 'issues')}</StatusBadge>
       <ul className="flex flex-col gap-1">
         {notices.map((notice) => (
           <li key={notice.text} className="flex flex-wrap items-center gap-2">
-            <span aria-hidden className="size-1 shrink-0 rounded-full bg-destructive" />
+            <StatusDot tone="failed" size="xs" />
             <span className="min-w-0">{notice.text}</span>
             {notice.fixes.map((each) => (
               <Button key={each.label} type="button" variant="outline" size="sm" className="h-5 px-1.5 text-[11px] hover:border-primary hover:text-primary" onClick={() => onFix(each)}>
@@ -359,7 +359,7 @@ function ModelBanner({ steps, label, onPick }: { readonly steps: readonly Workfl
   if (steps.length === 0) return null;
   return (
     <section role="status" className="mx-2 mt-2 flex flex-wrap items-center gap-2 rounded-md border border-warning/28 bg-[color-mix(in_oklab,var(--warning)_7%,var(--card))] px-3 py-2 text-[13px]">
-      <span className="rounded-full bg-warning/16 px-2 py-0.5 text-[11px] font-medium text-warning">{plural(steps.length, 'step needs a model', 'steps need a model')}</span>
+      <StatusBadge tone="needs_user" shape="pill" size="xs" className="text-[11px]">{plural(steps.length, 'step needs a model', 'steps need a model')}</StatusBadge>
       {steps.map((step) => (
         <Button key={step.step_name} type="button" variant="outline" size="sm" className="h-6 border-dashed border-warning/60 px-2 text-xs" onClick={() => onPick(step.step_name)}>
           {label(step.step_name)}
