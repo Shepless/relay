@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, test, vi } from 'vitest';
-import { mockRunner } from '../acp/fixture';
+import { mockRunner, toolTokenOf } from '../acp/fixture';
 import { JsonRpcPeer } from '../acp/rpc';
 import type { SessionRecords } from '../acp/records';
 import type { RunnerProcess } from '../acp/session';
@@ -64,7 +64,7 @@ function pipelineCalls(conn: SqlConnection): { handlers: Partial<RpcHandlerMap>;
  */
 async function leadEngine(onPrompt: (turn: Turn) => Promise<void>) {
   const prompts: string[] = [];
-  const opened: { method: string; relayMcp: McpServer }[] = [];
+  const opened: { method: string; relayMcp: McpServer; token: string }[] = [];
   const spawnRunner = (): RunnerProcess => {
     let relayMcp: McpServer = { name: '', command: '', args: [], env: [] };
     const live = mockRunner(6000, {
@@ -73,12 +73,13 @@ async function leadEngine(onPrompt: (turn: Turn) => Promise<void>) {
         if (method === 'initialize') return { agentCapabilities: { loadSession: true } };
         if (method === 'session/new' || method === 'session/load') {
           relayMcp = (params as { mcpServers: McpServer[] }).mcpServers[0] ?? relayMcp;
-          opened.push({ method, relayMcp });
+          // the token is read while the session is open: its token file goes with it
+          opened.push({ method, relayMcp, token: toolTokenOf(relayMcp.env) });
           return { sessionId: 'thread-1', configOptions: [{ id: 'model', category: 'model' }] };
         }
         if (method !== 'session/prompt') return {};
         prompts.push((params as { prompt: { text: string }[] }).prompt[0]?.text ?? '');
-        const token = relayMcp.env.find((entry) => entry.name === 'RELAY_TOOL_TOKEN')?.value ?? '';
+        const token = toolTokenOf(relayMcp.env);
         await onPrompt({ tools, token, relayMcp, peer: live.peer });
         return { stopReason: 'end_turn' };
       },
@@ -266,7 +267,7 @@ test('every Lead session, new or loaded, is given relay-mcp with its own token a
 
     const logged = info.mock.calls.map((call) => call.join(' ')).join('\n');
     expect(engine.opened.map(({ method }) => method)).toEqual(['session/new', 'session/load']);
-    const tokens = engine.opened.map(({ relayMcp }) => relayMcp.env.find((entry) => entry.name === 'RELAY_TOOL_TOKEN')?.value ?? '');
+    const tokens = engine.opened.map(({ token }) => token);
     for (const { relayMcp } of engine.opened) expect(relayMcp).toMatchObject({ name: 'relay', env: expect.arrayContaining([{ name: 'RELAY_TOOL_URL', value: expect.any(String) }]) });
     expect(new Set(tokens).size).toBe(2);
     for (const token of tokens) {

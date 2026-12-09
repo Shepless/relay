@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { mockRunner } from '../acp/fixture';
+import { mockRunner, toolTokenOf } from '../acp/fixture';
 import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { MergeQueue, ToolServer } from '../index';
 import { loadPacks } from '../knowledge/packs';
@@ -413,7 +413,7 @@ test('a worker is routed as its role\'s step, a review away from the build\'s fa
         if (method === 'initialize') return { agentCapabilities: {} };
         if (method === 'session/new') {
           const { env } = (params as { mcpServers: { env: { name: string; value: string }[] }[] }).mcpServers[0] ?? { env: [] };
-          token = env.find(({ name }) => name === 'RELAY_TOOL_TOKEN')?.value ?? '';
+          token = toolTokenOf(env);
           return { sessionId: 'thread-1', configOptions: [{ id: 'model', category: 'model' }] };
         }
         if (method !== 'session/prompt' || program !== 'codex-acp') return method === 'session/prompt' ? { stopReason: 'end_turn' } : {};

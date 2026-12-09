@@ -6,6 +6,7 @@ import type { Readable, Writable } from 'node:stream';
 import { readOnlyGitEnv } from '../git/git';
 import type { ResourceBudget } from '../pipeline/containment';
 import { RuntimeStore } from '../pipeline/runtime';
+import { defaultRuntimeRoot, provisionProviderRuntime, TOOL_TOKEN_FILE_VAR, type ProviderRuntime } from '../sandbox/provider-dirs';
 import type { ToolCaller, ToolServer } from '../tools/server';
 import { refusalOf, type AskedTool } from './permissions';
 import { JsonRpcPeer, methodNotFound, RpcError } from './rpc';
@@ -53,6 +54,8 @@ export interface AcpSessionOptions {
   readonly deferThreadSave?: boolean;
   /** The `agent` lease's budget: a runner that may write (not `looksOnly`) is contained by it (`containment`). */
   readonly budget?: ResourceBudget | undefined;
+  /** Where the session's runtime folder (temp, cache, Claude's config, token file) is made; `defaultRuntimeRoot()` when unset. */
+  readonly runtimeRoot?: string;
   /** The global lease the session's work holds, renewed over IPC while it streams. */
   readonly lease?: { readonly leaseId: string; readonly kind: 'agent' | 'test'; readonly send: (message: EngineToServer) => void };
   /** Told when a turn ends, so a waiting wake can be delivered. */
@@ -104,6 +107,29 @@ function defaultModeCalls(advertised: readonly AcpConfigOption[]): ReturnType<ty
   return resolveAcpConfigValues({ model: '' }, advertised, undefined, 'default');
 }
 
+/**
+ * Starts the session's runner in its own runtime folder (temp, cache, Claude's config: `provider-dirs.ts`), which it
+ * alone writes and which is removed once it has gone, or here when it cannot be started at all.
+ */
+function launchRunner(options: AcpSessionOptions, looksOnly: boolean): { child: RunnerProcess; runtime: ProviderRuntime } {
+  const { command, cwd, caller } = options;
+  const [program = '', ...args] = command;
+  const budget = looksOnly ? undefined : options.budget;
+  const runtime = provisionProviderRuntime({
+    root: options.runtimeRoot ?? defaultRuntimeRoot(), sessionId: caller.sessionId, providerKey: options.dialect.providerKey, launchEnv: options.env ?? {},
+  });
+  const launchEnv = { ...options.env, ...runtime.env };
+  // A look-only runner's git can never push or hand out stored credentials, whatever remotes the repository has.
+  const env = looksOnly ? { ...launchEnv, ...readOnlyGitEnv() } : launchEnv;
+  try {
+    const child = budget === undefined ? options.spawn(program, args, cwd, env) : options.spawn(program, args, cwd, env, budget);
+    return { child, runtime };
+  } catch (error) {
+    runtime.dispose();
+    throw error;
+  }
+}
+
 export class AcpSession {
   /** Resolves once the runner has exited and its process row is gone. */
   readonly exited: Promise<void>;
@@ -112,6 +138,8 @@ export class AcpSession {
   private readonly runtime: RuntimeStore;
   private readonly now: () => number;
   private readonly token: string;
+  /** The session's 0600 token file, the only way its relay-mcp is given `token`. */
+  private readonly tokenFile: string;
   /** Stops the runner; `exited` resolves once it is gone. */
   readonly kill: () => void;
   private threadId: string | null = null;
@@ -126,7 +154,7 @@ export class AcpSession {
   private renewals = 0;
 
   private constructor(private readonly options: AcpSessionOptions) {
-    const { conn, blobs, caller, route, command, cwd } = options;
+    const { conn, blobs, caller, route, command } = options;
     this.now = options.now ?? Date.now;
     this.lastRenew = this.now();
     this.runtime = new RuntimeStore(conn);
@@ -134,11 +162,7 @@ export class AcpSession {
       sessionId: caller.sessionId, agentName: options.agentName, runner: route.runner, model: route.model,
       effort: route.effort ?? null, speed: route.speed ?? null, dispatchId: caller.dispatchId,
     }, this.now);
-    const [program = '', ...args] = command;
-    const budget = this.looksOnly() ? undefined : options.budget;
-    // A look-only runner's git can never push or hand out stored credentials, whatever remotes the repository has.
-    const env = this.looksOnly() ? { ...options.env, ...readOnlyGitEnv() } : options.env;
-    const child = budget === undefined ? options.spawn(program, args, cwd, env) : options.spawn(program, args, cwd, env ?? {}, budget);
+    const { child, runtime } = launchRunner(options, this.looksOnly());
     let done = false;
     this.kill = () => {
       if (!done) child.kill('SIGTERM');
@@ -148,10 +172,19 @@ export class AcpSession {
       if (pid !== undefined) this.records.processStarted(pid, command.join(' '));
     } catch (error) {
       this.kill();
+      runtime.dispose();
       throw error;
     }
     // Minted only once the runner is up and recorded, so a session that never started holds no token.
     this.token = options.tools.server.grant(caller);
+    try {
+      this.tokenFile = runtime.writeToolToken(this.token);
+    } catch (error) {
+      options.tools.server.revoke(this.token);
+      this.kill();
+      runtime.dispose();
+      throw error;
+    }
     this.peer = new JsonRpcPeer(child.stdout, child.stdin, {
       request: (method, params) => this.answer(method, params),
       notification: (method, params) => this.notified(method, params),
@@ -162,6 +195,7 @@ export class AcpSession {
         done = true;
         this.peer.close(reason);
         options.tools.server.revoke(this.token);
+        runtime.dispose();
         if (pid !== undefined) this.records.processExited(pid);
         resolve();
       };
@@ -278,7 +312,8 @@ export class AcpSession {
     })) as { agentCapabilities?: { loadSession?: unknown } } | null;
     this.steerable = parseAcpCapabilities(init).steer;
     const [mcpProgram = '', ...mcpArgs] = tools.mcpCommand;
-    const env = [{ name: 'RELAY_TOOL_URL', value: tools.url }, { name: 'RELAY_TOOL_TOKEN', value: this.token }];
+    // The token's file, never the token: relay-mcp reads it, so it is in no process's environment.
+    const env = [{ name: 'RELAY_TOOL_URL', value: tools.url }, { name: TOOL_TOKEN_FILE_VAR, value: this.tokenFile }];
     const mcpServers = [{ name: 'relay', command: mcpProgram, args: mcpArgs, env }];
     const loaded = resume && init?.agentCapabilities?.loadSession === true ? await this.load(resume, cwd, mcpServers) : null;
     let opened = loaded?.answer;

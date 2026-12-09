@@ -6,7 +6,7 @@ import type { Workflow, WorkflowStep } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase, type SqlConnection } from '@relay-v3/storage';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { mockRunner } from '../acp/fixture';
+import { mockRunner, toolTokenOf } from '../acp/fixture';
 import type { AcpSessionOptions } from '../acp/session';
 import { ChatRunner, ToolServer, verdictTool, WakeScheduler, Worktrees } from '../index';
 import { subscription } from '../routing/fixture';
@@ -62,12 +62,12 @@ export function writeIn(dir: string, relPath: string, content: string): void {
   writeFileSync(join(dir, relPath), content);
 }
 
-/** Extracts `RELAY_TOOL_TOKEN` from `session/new`'s `mcpServers` payload. */
+/** The ToolServer token `session/new`'s `mcpServers` payload hands over (through its token file). */
 function tokenFromNew(params: unknown): string {
   const servers = (params as { mcpServers?: { env?: { name: string; value: string }[] }[] })?.mcpServers ?? [];
   for (const server of servers) {
-    const found = server.env?.find((entry) => entry.name === 'RELAY_TOOL_TOKEN');
-    if (found) return found.value;
+    const found = toolTokenOf(server.env);
+    if (found !== '') return found;
   }
   return '';
 }

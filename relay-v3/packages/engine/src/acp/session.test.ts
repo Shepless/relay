@@ -298,8 +298,8 @@ test('a runner starts on its subscription launch, or before the host sends any, 
 });
 
 test('a runner is spawned without a shell, its launch env over the engine\'s own', async () => {
-  const script = 'process.stdout.write([process.argv[1], process.env.RELAY_LAUNCH_TEST, typeof process.env.PATH].join("|"))';
-  const child = spawnRunner(process.execPath, ['-e', script, 'a;b $(c)'], tmpdir(), { RELAY_LAUNCH_TEST: 'set' });
+  const script = 'process.stdout.write([process.argv[1], process.env.LAUNCH_TEST, typeof process.env.PATH].join("|"))';
+  const child = spawnRunner(process.execPath, ['-e', script, 'a;b $(c)'], tmpdir(), { LAUNCH_TEST: 'set' });
   child.stdin.end();
   let out = '';
   child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));

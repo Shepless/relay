@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
-import { mockRunner } from '../acp/fixture';
+import { mockRunner, toolTokenOf } from '../acp/fixture';
 import { commit, read, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { EngineSession, MergeQueue, ToolServer, verdictTool, Worktrees } from '../index';
 import { subscription } from '../routing/fixture';
@@ -91,7 +91,7 @@ function reviewer(tools: ToolServer, verdict: string, heard: unknown[]): Spawn {
       request: async (method, params) => {
         if (method === 'session/new') {
           const { mcpServers } = params as { mcpServers: { env: { name: string; value: string }[] }[] };
-          token = mcpServers[0]?.env.find(({ name }) => name === 'RELAY_TOOL_TOKEN')?.value ?? '';
+          token = toolTokenOf(mcpServers[0]?.env);
           return OPENED;
         }
         if (method !== 'session/prompt') return {};

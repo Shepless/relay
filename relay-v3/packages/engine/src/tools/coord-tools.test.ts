@@ -3,7 +3,7 @@
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { mockRunner } from '../acp/fixture';
+import { mockRunner, toolTokenOf } from '../acp/fixture';
 import { tempRepo, testWorktrees } from '../git/fixture';
 import { addSlice, testProject } from '../pipeline/fixture';
 import type { Snapshots } from '../views/session';
@@ -41,7 +41,7 @@ function setup(then: Then) {
         if (method === 'initialize') return { agentCapabilities: {} };
         if (method === 'session/new') {
           const { env } = (params as { mcpServers: { env: { name: string; value: string }[] }[] }).mcpServers[0] ?? { env: [] };
-          token = env.find(({ name }) => name === 'RELAY_TOOL_TOKEN')?.value ?? '';
+          token = toolTokenOf(env);
           return { sessionId: 'thread-1', configOptions: [{ id: 'model', category: 'model' }] };
         }
         if (method !== 'session/prompt') return {};

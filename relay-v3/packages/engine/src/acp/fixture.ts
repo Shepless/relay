@@ -4,6 +4,7 @@ import type { SqlConnection } from '@relay-v3/storage';
 import { PassThrough } from 'node:stream';
 import { addSlice, testProject } from '../pipeline/fixture';
 import { JsonRpcPeer, type RpcHandlers } from './rpc';
+import { readToolToken, TOOL_TOKEN_FILE_VAR } from '../sandbox/provider-dirs';
 import type { RunnerProcess } from './session';
 
 export const DISPATCH = 'd1' as DispatchId;
@@ -60,3 +61,9 @@ export const CAPTURED = {
     promptResult: {"stopReason":"end_turn","usage":{"inputTokens":9204,"outputTokens":27,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":17,"totalTokens":9231}},
   },
 } as const;
+
+/** The ToolServer token a session gave its relay-mcp: read from the token file `mcpServers[].env` names ('' when none). */
+export function toolTokenOf(env: readonly { readonly name: string; readonly value: string }[] | undefined): string {
+  const file = env?.find(({ name }) => name === TOOL_TOKEN_FILE_VAR)?.value;
+  return file === undefined ? '' : readToolToken({ [TOOL_TOKEN_FILE_VAR]: file }) ?? '';
+}
