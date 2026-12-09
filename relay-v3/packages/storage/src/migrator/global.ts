@@ -88,7 +88,7 @@ function spillOf(settings: V2Settings): number {
 const listOf = (value: string | string[] | undefined): string[] => (Array.isArray(value) ? value : value ? [value] : []);
 
 function saveAgent(store: GlobalStore, { meta, instructions }: AgentFile, report: MigrationReport): void {
-  const name = listOf(meta['name'])[0];
+  const name = listOf(meta['name'])[0]?.trim();
   if (!name) {
     report.anomalies.push('an agent file with no name was skipped');
     return;

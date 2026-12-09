@@ -200,8 +200,8 @@ export function hostTools(places: HostToolPlaces): Record<string, ToolHandler> {
     },
     /** Adds an agent or changes one, keeping what it is not told; a rename saves the new name, then removes the old. */
     agent_save: async (args) => {
-      const name = text(args, 'name');
-      const renameTo = args.renameTo === undefined ? name : text(args, 'renameTo');
+      const name = text(args, 'name').trim();
+      const renameTo = args.renameTo === undefined ? name : text(args, 'renameTo').trim();
       if (renameTo !== name && args.new === true) throw new Error('a new agent is added under its name: renameTo is for an existing one');
       if (renameTo !== name && agentNamed(renameTo)) throw new Error(`There is already an agent ${renameTo}`);
       const saved = await saveAgent(agentSave(args, name, agentNamed(name), renameTo));

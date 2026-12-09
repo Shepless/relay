@@ -286,6 +286,22 @@ describe('v2 → v3 migrator core', () => {
     expect(report.projects[0]?.counts.knowledgePacks).toBe(1);
     expect(readFileSync(join(root, 'v3', 'projects', 'p1', 'knowledge', 'area', 'pack.md'), 'utf8')).toBe('---\ntitle: Area\nroles: [lead]\n---\n# Area\n');
   });
+
+  it('keeps an explicit custom agent role and skips a blank-named agent file', async () => {
+    const root = tempRoot();
+    const v2 = writeV2Home(root);
+    writeFileSync(join(v2, 'agents', 'Scout.agent.md'), '---\nname: Scout\nrole: " field-scout "\ndescription: "Prose description"\n---\nYou scout.\n');
+    writeFileSync(join(v2, 'agents', 'Blank.agent.md'), '---\nname: "   "\n---\nIgnored.\n');
+
+    const report = await migrateV2ToV3(v2, join(root, 'v3'), NOW);
+
+    const global = open(join(root, 'v3', 'global.db'));
+    expect(rows(global, "SELECT name, role, custom FROM agents WHERE name = 'Scout'")).toEqual([
+      { name: 'Scout', role: 'field-scout', custom: 1 },
+    ]);
+    expect(report.anomalies).toContain('an agent file with no name was skipped');
+    global.close();
+  });
 });
 
 describe('open v2 releases', () => {

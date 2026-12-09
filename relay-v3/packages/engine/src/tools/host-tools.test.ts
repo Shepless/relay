@@ -123,6 +123,9 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
       { name: 'global.agents.change', input: { op: 'save', name: 'Builder', role: 'builder', instructions: 'Code.', tools: [], knowledgePacks: ['web'] } },
       { name: 'global.agents.change', input: { op: 'remove', name: 'Coder' } },
     ]],
+    ['agent_save', { name: 'Coder', renameTo: ' Coder ' }, [
+      { name: 'global.agents.change', input: { op: 'save', name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], knowledgePacks: ['v3'] } },
+    ]],
     ['workflow_save', { workflow: QUICK, projectScoped: true }, [
       { name: 'global.workflows.change', input: { op: 'save', workflow: { ...QUICK, steps: [{ ...STEP, role: null, adapter: null, idle_timeout_ms: null }] }, projectId: 'p1' } },
     ]],
