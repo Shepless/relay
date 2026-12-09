@@ -1,9 +1,10 @@
+import type { SessionId, SliceId } from '@relay-v3/contract';
 import { openProjectDatabase, RoadmapStore } from '@relay-v3/storage';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { testEngine } from './fixture';
+import { rpc, testEngine } from './fixture';
 import { withLease } from './session';
 
 const made: { remove: () => void | Promise<void> }[] = [];
@@ -202,4 +203,86 @@ test('withLease hands its work the lease, the budget granted with it and how lon
   await session.receive({ type: 'lease.grant', requestId: lastRequest(sent, 'lease.request'), leaseId: 'agent:1' });
   expect(await bare).toMatchObject({ leaseId: 'agent:1', budget: undefined });
   expect(await withLease(undefined, 'test', 'run-3', (given) => Promise.resolve(given))).toEqual({ leaseId: null, budget: undefined, waitMs: 0 });
+});
+
+/** A slice in the canonical id form the RPCs check. */
+const S1 = '00000000-0000-4000-8000-0000000000f1' as SliceId;
+
+/** An open approval card in chat `sessionId` that removes slice `S1`; answers its item id. */
+function removeSliceCard(conn: ReturnType<typeof openProjectDatabase>, sessionId: string): number {
+  const approval = { tool: 'slice', action: 'remove', args: { sliceId: S1 }, approveLabel: 'Remove slice', bindings: [{ kind: 'slice', id: S1 }] };
+  const payload = {
+    title: 'Remove slice "Board"?', questionKind: 'approval', state: 'open', answer: null,
+    options: [{ id: '1', label: 'Remove slice' }, { id: '2', label: 'Cancel' }], binding: approval.bindings[0], approval,
+  };
+  return Number(conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    VALUES (?1, 'question:1', 1, 'question', ?2, 10, 10)`).run(sessionId, JSON.stringify(payload)).lastInsertRowid);
+}
+
+function waitingChat(conn: ReturnType<typeof openProjectDatabase>, id: string): SessionId {
+  conn.prepare(`INSERT INTO sessions (id, agent_name, runner_kind, title, is_primary_lead, state, created_at, updated_at)
+    VALUES (?, 'Lead', 'claude', ?, 0, 'needs_user', 1, 1)`).run(id, id);
+  return id as SessionId;
+}
+
+const cardOf = (conn: ReturnType<typeof openProjectDatabase>, id: number) =>
+  JSON.parse((conn.prepare('SELECT payload_json AS p FROM items WHERE id = ?').get(id) as { p: string }).p) as { state: string; answer: string; approval: { settledAt?: number } };
+
+test('removing a slice outside chat settles the duplicate card in chat B live (stream and needs patch) and leaves chat A\'s clicked card to its approval', async () => {
+  const { session, conn, sent } = engine();
+  const roadmap = new RoadmapStore(conn, () => 1);
+  roadmap.addMilestone({ id: 'm1', title: 'Views', position: 1 });
+  roadmap.addSlice({ id: S1, milestoneId: 'm1', title: 'Board', position: 1 });
+  const [chatA, chatB] = [waitingChat(conn, '00000000-0000-4000-8000-00000000000a'), waitingChat(conn, '00000000-0000-4000-8000-00000000000b')];
+  const [clicked, duplicate] = [removeSliceCard(conn, chatA), removeSliceCard(conn, chatB)];
+  await rpc({ session, sent }, 'chat.send', { kind: 'answer', sessionId: chatA, answers: { 'Remove slice "Board"?': 'Remove slice' } });
+  await session.receive({ type: 'stream.sub', subId: 'b', stream: { name: 'chat', projectId: 'p1', sessionId: chatB } });
+  await session.receive({ type: 'view.sub', subId: 'needs', view: { name: 'needs', projectId: 'p1' } });
+  await new Promise(setImmediate);
+  sent.length = 0;
+
+  await rpc({ session, sent }, 'roadmap.remove', { target: 'slice', sliceId: S1 });
+  await new Promise(setImmediate);
+
+  expect(cardOf(conn, clicked)).toMatchObject({ state: 'answered', approval: {} });
+  expect(cardOf(conn, clicked).approval.settledAt).toBeUndefined();
+  expect(cardOf(conn, duplicate)).toMatchObject({ state: 'settled', answer: 'Already removed', approval: { settledAt: 42 } });
+  const delta = sent.find((message) => message.type === 'stream.delta' && message.subId === 'b');
+  expect(delta).toMatchObject({ stream: { chunk: { items: [expect.objectContaining({ id: duplicate, kind: 'question', state: 'settled', binding: { kind: 'slice', id: S1 } })] } } });
+  const needs = sent.filter((message) => message.type === 'view.patch' && message.subId === 'needs').at(-1);
+  expect(needs).toMatchObject({ view: { name: 'needs' } });
+  expect(JSON.stringify(needs)).not.toContain(chatB);
+});
+
+test('a host agents push settles a card whose agent is gone, and a restarted engine settles cards left stale while it was cold', async () => {
+  const first = engine();
+  const roadmap = new RoadmapStore(first.conn, () => 1);
+  roadmap.addMilestone({ id: 'm1', title: 'Views', position: 1 });
+  roadmap.addSlice({ id: S1, milestoneId: 'm1', title: 'Board', position: 1 });
+  const chat = waitingChat(first.conn, '00000000-0000-4000-8000-00000000000c');
+  const agentCard = removeSliceCard(first.conn, chat);
+  first.conn.prepare(`UPDATE items SET payload_json = json_set(payload_json, '$.approval', json(?)) WHERE id = ?`)
+    .run(JSON.stringify({ tool: 'agent', action: 'remove', args: { names: ['Scout'] }, approveLabel: 'Remove agents', bindings: [{ kind: 'agent', id: 'Scout' }] }), agentCard);
+  await first.session.receive({ type: 'snapshot.agents', agents: [{ name: 'Scout', role: 'r', instructions: 'i', tools: [], custom: true }] });
+  await new Promise(setImmediate);
+  expect(cardOf(first.conn, agentCard).state).toBe('open');
+  await first.session.receive({ type: 'snapshot.agents', agents: [] });
+  await new Promise(setImmediate);
+  expect(cardOf(first.conn, agentCard)).toMatchObject({ state: 'settled', answer: 'Already removed' });
+
+  // Cold: the slice goes with no engine listening, and its card is still open when the next engine starts.
+  const stale = Number(first.conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
+    SELECT session_id, 'question:2', 2, kind, json_set(payload_json, '$.state', 'open', '$.approval', json(?)), 10, 10 FROM items WHERE id = ?`)
+    .run(JSON.stringify({ tool: 'slice', action: 'remove', args: { sliceId: S1 }, approveLabel: 'Remove slice', bindings: [{ kind: 'slice', id: S1 }] }), agentCard).lastInsertRowid);
+  first.conn.prepare("UPDATE sessions SET state = 'needs_user' WHERE id = ?").run(chat);
+  await first.session.drain();
+  const cold = openProjectDatabase(join(first.dir, 'project.db'), () => 1);
+  cold.db.exec(`DELETE FROM slices WHERE id = '${S1}'`);
+  cold.db.close();
+
+  const second = testEngine(undefined, undefined, undefined, undefined, first.dir);
+  made.push(second);
+  await new Promise(setImmediate);
+  expect(cardOf(second.conn, stale)).toMatchObject({ state: 'settled', answer: 'Already removed' });
+  expect(second.conn.prepare('SELECT state FROM sessions WHERE id = ?').get(chat)).toEqual({ state: 'idle' });
 });

@@ -119,6 +119,8 @@ const lead = assembleLeadTools({
   worktrees, spawn: spawnRunner, tools: mcp, assemble, leases,
   // Mail is kept in project.db, read with `inbox`, and wakes its recipient.
   onMail: (sessionId) => scheduler.notify(sessionId),
+  // A removed knowledge pack's folder is not in project.db, so the cards bound to it are told directly.
+  onTargetChanged: (binding) => session.reconcileCards(binding),
 });
 const tools = new ToolServer({ ...lead.handlers, verdict: verdictTool(conn) });
 const loopback = await serveLoopback(tools);

@@ -1,0 +1,332 @@
+// Keeps the chats' approval cards true to what they are about: a card still open whose target was settled elsewhere
+// (another screen, another chat, a restart while cold) is settled with what became of it, and a chat left with no card
+// open stops waiting on the owner. Every open card is found through `items_open_questions` (project.db 018), so a
+// reconcile costs O(open cards) however many items the chats hold; nothing is kept in memory but what to look at next.
+import { CARD_BINDING_KINDS, type CardBinding } from '@relay-v3/contract';
+import { ItemPayloads, RoadmapStore, defaultAgentFor, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { statSync } from 'node:fs';
+import { join } from 'node:path';
+
+type CardBindingKind = CardBinding['kind'];
+
+type Change = { readonly table: string; readonly entityId: string | number };
+
+type HostAgent = { readonly name: string; readonly role: string; readonly instructions: string; readonly tools: readonly string[] };
+
+/** What the host last pushed that cards are checked against: null until it has sent each. */
+interface HostTargets {
+  readonly agents: readonly HostAgent[] | null;
+  readonly workflows: readonly { readonly id: string; readonly slug: string }[] | null;
+}
+
+interface CardReconcilerOptions {
+  readonly conn: SqlConnection;
+  readonly bus: { onChange(listener: (change: Change) => void): () => void };
+  readonly blobs: BlobStore;
+  readonly targets: () => HostTargets;
+  /** Where the project's knowledge packs are, one folder each; without it, pack cards are left as they are. */
+  readonly knowledgeDir?: string | undefined;
+  readonly now: () => number;
+}
+
+/** What an approval card keeps beside its question (`PendingApproval` in `approval-tools.ts`), as far as reconciling reads it. */
+interface Approval {
+  readonly tool?: unknown;
+  readonly action?: unknown;
+  readonly args?: Readonly<Record<string, unknown>>;
+  readonly settledAt?: unknown;
+  readonly bindings?: unknown;
+  readonly releaseId?: unknown;
+  readonly targetWorkflowId?: unknown;
+}
+
+/** An open approval card bound to targets of one kind, as its reconciler is given it. */
+interface OpenCard {
+  readonly id: number;
+  readonly sessionId: string;
+  readonly createdAt: number;
+  readonly approval: Approval;
+  readonly key: string;
+  readonly kind: CardBindingKind;
+  readonly ids: readonly string[];
+  readonly payload: Payload;
+}
+
+/** Whether a card's target still stands (null), or what became of it: the settled card's answer. */
+type ReconcileFn = (card: OpenCard, places: Places) => string | null;
+type Places = Pick<CardReconcilerOptions, 'conn' | 'targets' | 'knowledgeDir'>;
+
+/** Every open question, inline or held in `blobs/`: spelled as migration 018's predicate so it seeks `items_open_questions`. */
+const OPEN = `SELECT i.id, i.session_id AS sessionId, i.created_at AS createdAt, i.payload_json AS payload, b.hash AS hash
+  FROM items AS i LEFT JOIN item_blobs AS b ON b.item_id = i.id
+  WHERE i.kind = 'question' AND (i.payload_json IS NULL OR NOT json_valid(i.payload_json)
+    OR json_extract(i.payload_json, '$.state') IS NULL OR json_extract(i.payload_json, '$.state') = 'open')`;
+const OPEN_IN = `${OPEN} AND i.session_id = ?`;
+const TO_IDLE = "UPDATE sessions SET state = 'idle', updated_at = ? WHERE id = ? AND state = 'needs_user'";
+const MILESTONE = 'SELECT 1 AS yes FROM milestones WHERE id = ?';
+const RELEASES = `SELECT id, state, version, released_at AS releasedAt, CASE WHEN json_valid(data_json) THEN data_json END AS data
+  FROM releases WHERE milestone_id = ? ORDER BY created_at DESC`;
+const SLICE = 'SELECT state, hold_code AS code, EXISTS (SELECT 1 FROM runs WHERE slice_id = s.id) AS hasRun FROM slices AS s WHERE id = ?';
+/** Whether milestone `?` still has a failure to try again: a slice held on one (not at a gate), or a release that failed. */
+const FAILING = `SELECT EXISTS (SELECT 1 FROM slices WHERE milestone_id = ?1 AND hold_code IS NOT NULL AND hold_code <> 'waiting_owner')
+  OR EXISTS (SELECT 1 FROM releases WHERE milestone_id = ?1 AND released_at IS NULL AND state = 'held') AS failing`;
+const CHATS = 'SELECT count(*) AS n FROM sessions WHERE id IN (SELECT value FROM json_each(?))';
+
+/** Which tables' changes can settle which cards; any other table (items, turns, dispatches…) is never looked at. */
+const TRIGGERS: Readonly<Record<string, (id: string) => readonly (readonly [CardBindingKind, string])[]>> = {
+  releases: () => [['release', '*'], ['milestone', '*']],
+  slices: (id) => [['slice', id], ['milestone', '*']],
+  runs: () => [['slice', '*'], ['milestone', '*']],
+  milestones: (id) => [['milestone', id], ['release', id]],
+  sessions: (id) => [['chat', id]],
+};
+
+const GATE_DECISIONS = new Set(['approve', 'request_changes']);
+
+interface ReleaseRow {
+  readonly id: string;
+  readonly state: string;
+  readonly version: string | null;
+  readonly releasedAt: number | null;
+  readonly data: string | null;
+}
+
+/** What became of a card's milestone release still open: still to decide (null) unless it is publishing, failed or put off. */
+function openOutcome(open: ReleaseRow): string | null {
+  const data = JSON.parse(open.data ?? '{}') as { notYet?: unknown; notYetNote?: unknown };
+  if (open.state === 'running') return 'Releasing';
+  if (open.state === 'held') return 'Release failed';
+  if (open.state !== 'awaiting_gate' || data.notYet !== true) return null;
+  return typeof data.notYetNote === 'string' && data.notYetNote !== '' ? `Held back: ${data.notYetNote}` : 'Held back';
+}
+
+function release(card: OpenCard, { conn }: Places): string | null {
+  const [milestoneId = ''] = card.ids;
+  if (!conn.prepare(MILESTONE).get(milestoneId)) return 'Milestone removed';
+  const rows = conn.prepare(RELEASES).all(milestoneId) as unknown as ReleaseRow[];
+  const open = rows.find((row) => row.releasedAt === null);
+  if (open) return openOutcome(open);
+  const shipped = rows.find((row) => row.releasedAt !== null && (row.releasedAt >= card.createdAt || row.id === card.approval.releaseId));
+  if (shipped) return shipped.version ? `Released ${shipped.version}` : 'Released';
+  // The open release the card saw is gone and none shipped: it was dismissed. A card put up before any release existed
+  // waits for one, as a change to another milestone's release must not settle it.
+  return typeof card.approval.releaseId === 'string' ? 'Dismissed' : null;
+}
+
+function slice(card: OpenCard, { conn }: Places): string | null {
+  const row = conn.prepare(SLICE).get(card.ids[0] ?? '') as { state: string; code: string | null; hasRun: number } | undefined;
+  const removing = card.key === 'slice.remove';
+  if (!row) return removing ? 'Already removed' : 'Slice removed';
+  if (removing) return row.state !== 'planned' || row.hasRun === 1 ? 'Slice is no longer removable' : null;
+  if (GATE_DECISIONS.has(String(card.approval.args?.['decision']))) return row.code !== 'waiting_owner' ? 'Gate already resolved' : null;
+  return row.code === null || row.code === 'waiting_owner' ? 'Failure already settled' : null;
+}
+
+function milestone(card: OpenCard, { conn }: Places): string | null {
+  const id = card.ids[0] ?? '';
+  const removing = card.key === 'milestone.remove';
+  if (!conn.prepare(MILESTONE).get(id)) return removing ? 'Already removed' : 'Milestone removed';
+  if (!removing) return (conn.prepare(FAILING).get(id) as { failing: number }).failing === 1 ? null : 'Failures already settled';
+  try {
+    new RoadmapStore(conn).removableSlices(id); // the one rule a removal is held to
+    return null;
+  } catch {
+    return 'Milestone is no longer removable'; // its slices moved past planned or ran, or it has a release
+  }
+}
+
+function chat(card: OpenCard, { conn }: Places): string | null {
+  return (conn.prepare(CHATS).get(JSON.stringify(card.ids)) as { n: number }).n === 0 ? 'Already deleted' : null;
+}
+
+function agent(card: OpenCard, { targets }: Places): string | null {
+  const { agents } = targets();
+  if (agents === null) return null;
+  const named = (id: string): HostAgent | undefined => agents.find((each) => each.name.toLowerCase() === id.trim().toLowerCase());
+  if (card.key === 'agent.remove') return card.ids.some((id) => named(id) !== undefined) ? null : 'Already removed';
+  const current = named(card.ids[0] ?? '');
+  if (!current) return 'Agent removed';
+  const shipped = defaultAgentFor(current.name);
+  const same = shipped !== undefined && shipped.role === current.role && shipped.instructions === current.instructions
+    && JSON.stringify(shipped.tools) === JSON.stringify(current.tools);
+  return same ? 'Already reset to default' : null;
+}
+
+function workflow(card: OpenCard, { targets }: Places): string | null {
+  const { workflows } = targets();
+  if (workflows === null) return null;
+  const target = card.approval.targetWorkflowId;
+  const there = typeof target === 'string'
+    ? workflows.some((each) => each.id === target)
+    : workflows.some((each) => each.slug === card.ids[0]);
+  return there ? null : 'Already removed';
+}
+
+function knowledgePack(card: OpenCard, { knowledgeDir }: Places): string | null {
+  if (knowledgeDir === undefined) return null;
+  const there = card.ids.some((id) => statSync(join(knowledgeDir, id), { throwIfNoEntry: false })?.isDirectory() === true);
+  return there ? null : 'Already removed';
+}
+
+/** One check per kind of target a card binds to: adding a kind is adding its check here. */
+const RECONCILERS: Readonly<Record<CardBindingKind, ReconcileFn>> = {
+  release, slice, milestone, chat, agent, workflow, knowledge_pack: knowledgePack,
+};
+
+const strings = (value: unknown): string[] => (Array.isArray(value) ? value : [value]).filter((each): each is string => typeof each === 'string' && each !== '');
+
+/** How a card put up before its targets were kept on it (M51) binds, from what it would run: `tool.action` → kind and the argument naming the targets. */
+const LEGACY: Readonly<Record<string, readonly [CardBindingKind, string]>> = {
+  'milestone.release': ['release', 'milestoneId'],
+  'slice.remove': ['slice', 'sliceId'],
+  'milestone.remove': ['milestone', 'milestoneId'],
+  'chat.delete': ['chat', 'chatIds'],
+  'agent.remove': ['agent', 'names'],
+  'agent.reset': ['agent', 'name'],
+  'workflow.remove': ['workflow', 'slug'],
+  'knowledge.remove_packs': ['knowledge_pack', 'packs'],
+};
+
+/** The targets card `approval` binds to: those kept on it, else those its arguments name; none for a card about none. */
+function bindingsOf(key: string, approval: Approval): CardBinding[] {
+  if (Array.isArray(approval.bindings)) {
+    return (approval.bindings as unknown[]).filter((each): each is CardBinding => {
+      const binding = each as Partial<CardBinding> | null;
+      return typeof binding?.id === 'string' && (CARD_BINDING_KINDS as readonly unknown[]).includes(binding.kind);
+    });
+  }
+  const args = approval.args ?? {};
+  if (key === 'slice_run.settle') {
+    return args['milestoneId'] !== undefined
+      ? strings(args['milestoneId']).map((id) => ({ kind: 'milestone', id }))
+      : strings(args['sliceId']).map((id) => ({ kind: 'slice', id }));
+  }
+  const legacy = LEGACY[key];
+  return legacy ? strings(args[legacy[1]]).map((id) => ({ kind: legacy[0], id })) : [];
+}
+
+/** Targets to look at next: by kind, every id (`'*'`) or those named. */
+type Dirty = Map<CardBindingKind, Set<string>>;
+
+/** Whether `dirty` asks for a look at any of `bindings` (all of `kind`). */
+function touched(dirty: Dirty, kind: CardBindingKind, bindings: readonly CardBinding[]): boolean {
+  const looked = dirty.get(kind);
+  return looked !== undefined && (looked.has('*') || bindings.some((binding) => looked.has(binding.id)));
+}
+
+export class CardReconciler {
+  private dirty: Dirty = new Map();
+  private booked = false;
+  private closed = false;
+  private readonly payloads: ItemPayloads;
+  private readonly stop: () => void;
+
+  constructor(private readonly options: CardReconcilerOptions) {
+    this.payloads = new ItemPayloads(options.conn, options.blobs, options.now);
+    this.stop = options.bus.onChange(({ table, entityId }) => {
+      for (const [kind, id] of TRIGGERS[table]?.(String(entityId)) ?? []) this.note(kind, id);
+    });
+  }
+
+  /** Books a look at cards bound to `kind` target `id` (every one for `'*'`), with whatever else this tick noted. */
+  note(kind: CardBindingKind, id: string): void {
+    if (this.closed) return;
+    const ids = this.dirty.get(kind) ?? new Set<string>();
+    ids.add(id);
+    this.dirty.set(kind, ids);
+    if (this.booked) return;
+    this.booked = true;
+    queueMicrotask(() => this.flush());
+  }
+
+  /** Books a look at every open card: what changed while the engine was cold. */
+  reconcileAll(): void {
+    for (const kind of CARD_BINDING_KINDS) this.note(kind, '*');
+  }
+
+  /** Stops listening; a look already booked does nothing. */
+  close(): void {
+    this.closed = true;
+    this.stop();
+    this.dirty.clear();
+  }
+
+  private flush(): void {
+    const dirty = this.dirty;
+    this.dirty = new Map();
+    this.booked = false;
+    if (this.closed || !this.options.conn.db.isOpen) return;
+    try {
+      this.settleStale(dirty);
+    } catch (error) {
+      console.error('relay-engine: reconciling chat cards:', error); // a failed look costs only this tick: the next change looks again
+    }
+  }
+
+  /** Settles every open card `dirty` touches whose target no longer stands, then stops each of their chats waiting when none is left open. */
+  private settleStale(dirty: Dirty): void {
+    const { conn } = this.options;
+    const chats = new Set<string>();
+    for (const row of conn.prepare(OPEN).all() as unknown as OpenRow[]) {
+      const card = this.cardOf(row, dirty);
+      if (!card) continue;
+      const outcome = RECONCILERS[card.kind](card, this.options);
+      if (outcome === null) continue;
+      this.settle(card, outcome);
+      chats.add(card.sessionId);
+    }
+    for (const sessionId of chats) this.stopWaiting(sessionId);
+  }
+
+  /** Row `row` as an open approval card `dirty` touches, or null when it is a plain question, already claimed, or untouched. */
+  private cardOf(row: OpenRow, dirty: Dirty): OpenCard | null {
+    const payload = this.payloadOf(row);
+    const approval = payload?.approval;
+    if (!payload || (payload.state ?? 'open') !== 'open' || !approval || approval.settledAt !== undefined) return null;
+    const key = typeof approval.action === 'string' ? `${String(approval.tool)}.${approval.action}` : String(approval.tool);
+    const bindings = bindingsOf(key, approval);
+    const kind = bindings[0]?.kind;
+    if (kind === undefined || !touched(dirty, kind, bindings)) return null; // bound to nothing (a command, a restore), or not looked at now
+    const ids = bindings.filter((binding) => binding.kind === kind).map((binding) => binding.id);
+    return { id: row.id, sessionId: row.sessionId, createdAt: row.createdAt, approval, key, kind, ids, payload };
+  }
+
+  private payloadOf(row: OpenRow): Payload | null {
+    const raw = row.hash === null ? row.payload : this.options.blobs.read(row.hash);
+    try {
+      const parsed: unknown = JSON.parse(raw ?? 'null');
+      return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed as Payload : null;
+    } catch {
+      return null; // not JSON: no card to settle
+    }
+  }
+
+  /**
+   * Settles `card` with `outcome`, claimed at once so its approval never runs (`executeApproval` skips a claimed card).
+   * Read and written with nothing between, so an answer cannot land in the gap.
+   */
+  private settle({ id, payload, approval }: OpenCard, outcome: string): void {
+    this.payloads.write(id, JSON.stringify({ ...payload, state: 'settled', answer: outcome, approval: { ...approval, settledAt: this.options.now() } }));
+  }
+
+  /** Chat `sessionId` stops waiting on the owner once it has no card open; a chat running a turn is left to end it. */
+  private stopWaiting(sessionId: string): void {
+    const { conn } = this.options;
+    const stillOpen = (conn.prepare(OPEN_IN).all(sessionId) as unknown as OpenRow[])
+      .some((row) => ((this.payloadOf(row) ?? {}).state ?? 'open') === 'open');
+    if (stillOpen) return;
+    conn.transaction(() => {
+      if (Number(conn.prepare(TO_IDLE).run(this.options.now(), sessionId).changes) > 0) conn.changed('sessions', sessionId);
+    });
+  }
+}
+
+interface OpenRow {
+  readonly id: number;
+  readonly sessionId: string;
+  readonly createdAt: number;
+  readonly payload: string | null;
+  readonly hash: string | null;
+}
+
+type Payload = { readonly state?: unknown; readonly approval?: Approval } & Readonly<Record<string, unknown>>;

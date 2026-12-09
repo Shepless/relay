@@ -36,6 +36,8 @@ interface ApprovalPlaces {
   readonly post: (sessionId: string, update: Readonly<Record<string, unknown>> & { readonly sessionUpdate: string }) => boolean;
   /** The host's latest pushes (`EngineSession.snapshots`): its agents. */
   readonly snapshots: () => Readonly<Snapshots>;
+  /** Told of a target changed where the database cannot announce it (a knowledge pack's folder), so cards bound to it settle. */
+  readonly onTargetChanged?: ((binding: CardBinding) => void) | undefined;
   readonly now?: () => number;
 }
 
@@ -399,7 +401,10 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
       },
       run: (args) => {
         const removed = topics(args);
-        for (const name of removed) rmSync(join(places.knowledgeDir, name), { recursive: true });
+        for (const name of removed) {
+          rmSync(join(places.knowledgeDir, name), { recursive: true });
+          places.onTargetChanged?.({ kind: 'knowledge_pack', id: name });
+        }
         return Promise.resolve(`removed ${removed.join(', ')}`);
       },
     },

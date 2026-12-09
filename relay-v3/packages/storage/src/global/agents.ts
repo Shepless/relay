@@ -1,6 +1,6 @@
 import type { RpcOutput } from '@relay-v3/contract';
 import type { SqlConnection } from '../migrations/runner';
-import { DEFAULT_AGENTS } from './default-agents';
+import { DEFAULT_AGENTS, defaultAgentFor } from './default-agents';
 import { flag, writeOne } from './write';
 
 /** An agent's role behaviour, exactly as `global.agents.read` answers it: no model, tier or effort. */
@@ -86,7 +86,7 @@ export class Agents {
 
   /** The shipped definition of a built-in agent; undefined for any other name. */
   defaultFor(name: string): Agent | undefined {
-    return Object.hasOwn(DEFAULT_AGENTS, name) ? DEFAULT_AGENTS[name] : undefined;
+    return defaultAgentFor(name);
   }
 
   /** Runs `sql` for `agent` inside the caller's transaction, announcing the row when it changed. */

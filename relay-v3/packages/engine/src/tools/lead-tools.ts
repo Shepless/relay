@@ -2,7 +2,7 @@
 // put to the owner as cards in the chat, the roadmap read and planned, decisions, reports, designs, files shown, knowledge read and proposed, chat
 // history, and the host's agents as it last pushed them. Each answers through the store, procedure or snapshot that already owns its data; the owner's
 // next message settles its open questions and runs the approval cards it approved. `assembleLeadTools` composes every Lead tool.
-import { isId, readPlan, RPC_CATALOG, SLICE_KINDS, validatePlan, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
+import { isId, readPlan, RPC_CATALOG, SLICE_KINDS, validatePlan, type CardBinding, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
@@ -381,6 +381,8 @@ interface LeadAssemblyPlaces extends LeadToolPlaces {
   readonly assemble?: PromptAssembler;
   /** Global concurrency leases each coordinated worker runs under. */
   readonly leases?: LeaseClient;
+  /** Told of a target an approval changed where the database cannot announce it (`EngineSession.reconcileCards`). */
+  readonly onTargetChanged?: (binding: CardBinding) => void;
 }
 
 /** Every Lead tool, the drain that ends the workers they started, and the run of approved cards. */
@@ -399,7 +401,7 @@ export function assembleLeadTools(places: LeadAssemblyPlaces): LeadAssembly {
   const host: HostCall = (call) => bridge.host(call.name, call.input as never);
   const repoDir = knowledge.repoDir;
   const procedures = Object.fromEntries(PROCEDURES.map((name) => [name, (input: never) => places.procedures.answer(name, input)])) as Procedures;
-  const approvals = { conn, blobs, bridge, projectId, repoDir, knowledgeDir: knowledge.dir, pipeline: procedures, post: places.post, snapshots, now };
+  const approvals = { conn, blobs, bridge, projectId, repoDir, knowledgeDir: knowledge.dir, pipeline: procedures, post: places.post, snapshots, onTargetChanged: places.onTargetChanged, now };
   const coord = coordTools({ conn, blobs, repoDir, worktrees, spawn: places.spawn, tools: places.tools, snapshots, onMail: places.onMail, ...(places.assemble ? { assemble: places.assemble } : {}), ...(places.leases ? { leases: places.leases } : {}), now });
   const testsJobs = new TestsJobs();
   return {

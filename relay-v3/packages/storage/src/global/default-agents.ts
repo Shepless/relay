@@ -163,3 +163,8 @@ How you work:
 export const DEFAULT_AGENTS: Readonly<Record<string, Agent>> = Object.fromEntries(
   [LEAD, ARCHITECT, CODER, REVIEWER, RESEARCHER, UIDESIGNER, WRITER, SECURITY].map((agent) => [agent.name, agent]),
 );
+
+/** The shipped definition of built-in agent `name`; undefined for any other name (`constructor` included). */
+export function defaultAgentFor(name: string): Agent | undefined {
+  return Object.hasOwn(DEFAULT_AGENTS, name) ? DEFAULT_AGENTS[name] : undefined;
+}

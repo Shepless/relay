@@ -1,9 +1,10 @@
 // The engine's side of the server IPC: every message the server sends is checked against the contract and answered
 // here, and the idle drain that leaves `project.db` and the Markdown records complete before the process exits.
-import { isId, serverToEngine, type EngineToServer, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type RunId, type ServerToEngine } from '@relay-v3/contract';
+import { isId, serverToEngine, type CardBinding, type EngineToServer, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type RunId, type ServerToEngine } from '@relay-v3/contract';
 import { backfillBlobSearch, backfillToolCallSummaries, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import type { LeaseGrant, Leased, ResourceBudget } from '../pipeline/containment';
+import { CardReconciler } from './card-reconciler';
 import { chatFileHandlers } from './chat-files';
 import { chatHandlers, chatViews, type ChatTurns, type SideQuestions } from './chat-handlers';
 import { ChatQueue } from './chat-queue';
@@ -173,6 +174,8 @@ export class EngineSession {
   readonly snapshots: Snapshots = { workflows: null, agents: null, quota: null, config: null };
   private readonly hub: ViewHub;
   private readonly streams: ChatStreams;
+  /** Settles the chats' approval cards whose targets were settled elsewhere. */
+  private readonly cards: CardReconciler;
   private readonly handlers: Partial<RpcHandlerMap>;
   private readonly leases = new Map<string, (answer: LeaseAnswer) => void>();
   private readonly abandonedLeases = new Set<string>();
@@ -203,6 +206,11 @@ export class EngineSession {
       ...options.views,
     }, send);
     this.streams = new ChatStreams(conn, reads, send);
+    this.cards = new CardReconciler({
+      conn, bus: conn, blobs: options.blobs, knowledgeDir: options.knowledge?.dir, now: this.now,
+      targets: () => ({ agents: this.snapshots.agents, workflows: this.snapshots.workflows?.workflows ?? null }),
+    });
+    this.cards.reconcileAll(); // what changed while the engine was cold: removed packs, a restart mid-approval
     this.handlers = {
       'roadmap.get': ({ archived = 'active' }) => Promise.resolve(roadmapPlan(conn, archived, () => this.hub.value({ name: 'plan' }))),
       'pipeline.baseline': () => Promise.resolve(this.hub.value({ name: 'baseline' })),
@@ -230,9 +238,13 @@ export class EngineSession {
     'snapshot.workflows': ({ workflows, catalog }) => {
       this.snapshots.workflows = { workflows, catalog };
       this.hub.notify('workflows', '*'); // roadmap cards showing slices with no run yet take the new steps
+      this.cards.note('workflow', '*');
       this.options.pipeline?.resume();
     },
-    'snapshot.agents': ({ agents }) => void (this.snapshots.agents = agents),
+    'snapshot.agents': ({ agents }) => {
+      this.snapshots.agents = agents;
+      this.cards.note('agent', '*');
+    },
     // Once the host's tools are known, chats a restart left with queued messages run them.
     'snapshot.quota': ({ quota }) => {
       this.snapshots.quota = quota;
@@ -265,6 +277,11 @@ export class EngineSession {
     const message = serverToEngine.parseTrusted(raw, this.options.checkInFull ?? true);
     if (this.draining && message.type !== 'lifecycle.shutdown') return; // the database is closing: nothing new starts
     await (this.on[message.type] as (message: ServerToEngine) => void | Promise<void>)(message);
+  }
+
+  /** Settles any open chat card bound to `binding` that no longer stands: for targets the database does not announce (a knowledge pack's folder). */
+  reconcileCards(binding: CardBinding): void {
+    this.cards.note(binding.kind, binding.id);
   }
 
   /** Answers procedure `name` as a server call would be, for the engine's own tools, which act through the same procedures; refused once draining. */
@@ -352,6 +369,7 @@ export class EngineSession {
       } finally {
         this.hub.close();
         this.streams.close();
+        this.cards.close();
         this.stopExport();
         conn.db.close();
       }

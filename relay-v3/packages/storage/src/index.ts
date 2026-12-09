@@ -5,6 +5,7 @@ export { migrate, type SqlConnection } from './migrations/runner';
 export { GLOBAL_MIGRATIONS } from './migrations/global';
 export { PROJECT_MIGRATIONS } from './migrations/project';
 export { GlobalStore, openGlobalStore } from './global/store';
+export { defaultAgentFor } from './global/default-agents';
 export { openProjectDatabase } from './project/database';
 export { EfficiencyStore } from './project/efficiency';
 export { readFailureVerdictStats, readModelCacheStats, readSpendBreakdown, readTimeSplit } from './project/efficiency-breakdown';

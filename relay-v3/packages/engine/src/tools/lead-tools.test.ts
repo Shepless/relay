@@ -774,7 +774,7 @@ test('owner-input cards (approval, ask_user wizard, decision) are never settled 
   expect(engine.prompts.at(-1)).toBe('And then that');
 });
 
-test('one click on duplicate same-title approval cards settles and runs only the newest, once; the older one waits for its own click', async () => {
+test('one click on duplicate same-title approval cards runs only the newest, once; the older one settles as its target is gone', async () => {
   let prompted = 0;
   const engine = await leadEngine(async ({ tools, token }) => {
     prompted += 1;
@@ -787,13 +787,16 @@ test('one click on duplicate same-title approval cards settles and runs only the
   roadmap.addSlice({ id: SLICE, milestoneId: OLD, title: 'Board', position: 1 });
   await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Tidy the views' });
   const cards = () => engine.conn.prepare(`SELECT json_extract(payload_json, '$.title') AS title, json_extract(payload_json, '$.state') AS state,
-    json_extract(payload_json, '$.approval.settledAt') IS NOT NULL AS claimed FROM items WHERE kind = 'question' ORDER BY ordinal`).all() as { title: string; state: string; claimed: number }[];
+    json_extract(payload_json, '$.answer') AS answer, json_extract(payload_json, '$.approval.settledAt') IS NOT NULL AS claimed FROM items WHERE kind = 'question' ORDER BY ordinal`).all() as { title: string; state: string; answer: string | null; claimed: number }[];
   const [title, ...rest] = [...new Set(cards().map((card) => card.title))];
   expect({ cards: cards().length, rest }).toEqual({ cards: 2, rest: [] });
 
   // chat.send settles the newest card; the answer turn settles again (settleQuestions) and runs approvals (executeApproval).
   await engine.send({ kind: 'answer', sessionId: engine.lead, answers: { [title ?? '']: 'Remove slice' } });
-  expect(cards().map(({ state, claimed }) => ({ state, claimed }))).toEqual([{ state: 'open', claimed: 0 }, { state: 'answered', claimed: 1 }]);
+  // The older card is claimed as settled (never run) once the slice it would remove is gone.
+  expect(cards().map(({ state, answer, claimed }) => ({ state, answer, claimed }))).toEqual([
+    { state: 'settled', answer: 'Already removed', claimed: 1 }, { state: 'answered', answer: 'Remove slice — removed', claimed: 1 },
+  ]);
   expect(engine.prompts.at(-1)).toMatch(/^The owner approved, and Relay ran:\n- slice remove: removed/);
   expect(engine.prompts.join('\n').match(/slice remove: /g)).toHaveLength(1);
   // An answer message that settled no card runs none.
