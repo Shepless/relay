@@ -30,6 +30,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 9, name: 'governor_partition' },
     { version: 10, name: 'consolidated_tool_names' },
     { version: 11, name: 'drop_agent_knowledge_packs' },
+    { version: 12, name: 'workflow_step_playbooks' },
   ]);
   // a fresh host seeds the built-ins with no retired read_only column
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -222,5 +223,26 @@ test('011 drops knowledge_packs_json from agents, keeping every row and the agen
     { name: 'Helper', role: 'helper', instructions: 'Help.', tools_json: '[]', custom: 1, updated_at: 20 },
   ]);
   expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'agents_name_lower'").all()).toEqual([{ name: 'agents_name_lower' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});
+
+test('012 adds nullable brief and output to workflow steps, giving only the built-in thinking steps their template outputs', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 11));
+  db.exec(`INSERT INTO workflows (id, slug, title, kind, built_in, updated_at) VALUES
+    ('w-ui', 'ui_design', 'UI Design', 'thinking', 1, 1), ('w-spike', 'spike', 'Spike', 'thinking', 1, 1),
+    ('w-feature', 'feature', 'Feature', 'delivery', 1, 1), ('w-mine', 'notes', 'Notes', 'thinking', 0, 1)`);
+  db.exec(`INSERT INTO workflow_steps (workflow_id, position, step_name, step_type, role, timeout_ms) VALUES
+    ('w-ui', 0, 'design', 'agent', 'ui-designer', 1), ('w-spike', 0, 'work', 'agent', 'researcher', 1),
+    ('w-spike', 1, 'report', 'agent', 'researcher', 1), ('w-feature', 0, 'build', 'agent', 'coder', 1),
+    ('w-mine', 0, 'design', 'agent', 'architect', 1)`);
+
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 12))).toBe(1);
+  expect(db.prepare('SELECT workflow_id, step_name, brief, output FROM workflow_steps ORDER BY workflow_id, position').all()).toEqual([
+    { workflow_id: 'w-feature', step_name: 'build', brief: null, output: null },
+    { workflow_id: 'w-mine', step_name: 'design', brief: null, output: null },
+    { workflow_id: 'w-spike', step_name: 'work', brief: null, output: 'code' },
+    { workflow_id: 'w-spike', step_name: 'report', brief: null, output: 'report' },
+    { workflow_id: 'w-ui', step_name: 'design', brief: null, output: 'design' },
+  ]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });

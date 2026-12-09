@@ -2,7 +2,7 @@
 // build worktree; a `command` step running the project check there and recording it in `check_runs`; the merge queue, re-testing with the same check,
 // recorded the same way; and the release steps (notes from the milestone, the check on the repository, the publish through the project's recipe). The engine
 // never runs Docker and never holds `UPDATER_TOKEN`: a registry release's image is built and pushed by `relay-updater`, over `host.release.job`.
-import type { RpcOutput, StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
+import type { RpcOutput, StepOutputKind, StepSlotConfig, WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -496,18 +496,42 @@ function reviewContext(conn: SqlConnection, sliceId: string, reviewed: ReviewSco
   return lines.join('\n');
 }
 
-/** What a model step is asked to do, ending with how it says it is done: a `verdict`, a report, or its ticked tasks. */
+const TICK_TASKS = 'Tick each of the plan\'s tasks with the relay `task_done` tool as you finish it, then end your reply';
+
+/** How a model step that leaves `output` says it is done; a review's verdict is asked for in full by the review task itself. */
+const OUTPUT_DONE: Readonly<Record<Exclude<StepOutputKind, 'verdict' | 'code'>, string>> = {
+  none: 'End your reply when the step is done.',
+  report: 'Keep what you found with the relay `artifact` tool (`write_report`), then end your reply.',
+  design: 'Keep your mock-up with the relay `artifact` tool (`save_design`, one HTML page), then end your reply.',
+  slices: 'Keep the slices you propose with the relay `artifact` tool (`write_report`): one section per slice with its title, '
+    + 'outcome, acceptance checks and tasks. Then end your reply.',
+};
+
+/**
+ * How a model step says it is done: what its `output` names, or else what it implies (committed code for a delivery build,
+ * a report otherwise). Only a delivery build's code is committed and checked by Relay.
+ */
+function doneLine(output: StepOutputKind | undefined, builds: boolean): string {
+  const kind = output ?? (builds ? 'code' : 'report');
+  if (kind === 'code' || kind === 'verdict') return builds ? `${TICK_TASKS}: Relay commits and checks what you leave.` : `${TICK_TASKS}.`;
+  return OUTPUT_DONE[kind];
+}
+
+/** A step's playbook brief, as a section of its task; '' when it has none. */
+const briefOf = (step: WorkflowStep): string => (step.brief === undefined ? '' : `\n\nThis step's brief:\n${step.brief}`);
+
+/** What a model step is asked to do, with its playbook brief, ending with how it says it is done: a `verdict`, or what its output names. */
 export function stepTask(deps: Pick<LiveDeps, 'conn' | 'blobs'>, context: StepContext, builds: boolean, buildFiles: readonly string[] = [], reviewed?: ReviewScope): string {
   const { conn } = deps;
   const { step } = context;
+  const brief = briefOf(step);
   if (step.step_type === 'review') {
     const decisions = context.decisions.map((d) => `${d.n}. ${d.sentence} (${d.reason})`).join('\n') || 'None recorded.';
-    return `Review the change in this folder against the slice's plan and the milestone's decisions:\n${decisions}\n\n${reviewContext(conn, context.sliceId, reviewed)}\n\n`
+    return `Review the change in this folder against the slice's plan and the milestone's decisions:\n${decisions}${brief}\n\n${reviewContext(conn, context.sliceId, reviewed)}\n\n`
       + 'Then give exactly one verdict with the relay `verdict` tool: approve, approve_with_fixes, changes_needed or needs_decision, '
       + 'with your `summary`, each of your `findings` (text, file, line, severity) and your ruling on each acceptance check in `checks` (checkId, met, reason).';
   }
-  const done = builds ? 'Tick each of the plan\'s tasks with the relay `task_done` tool as you finish it, then end your reply: Relay commits and checks what you leave.'
-    : 'Keep what you found with the relay `artifact` tool (`write_report`), then end your reply.';
+  const done = doneLine(step.output, builds);
   if (step.step_name === REPLAN) {
     return `This slice's work in this folder failed and its repairs ran out. ${lastFailure(deps, context.runId).why}\n\nWork out why, and a better approach. `
       + 'Change nothing: end your reply with the revised approach, step by step. The slice is then built again from its plan, following it.';
@@ -515,14 +539,14 @@ export function stepTask(deps: Pick<LiveDeps, 'conn' | 'blobs'>, context: StepCo
   const replanned = (conn.prepare(REPLAN_NOTES).get(context.runId) as { summary: string | null } | undefined)?.summary;
   const notes = replanned ? `\n\nA first attempt failed and the slice was replanned. Follow the revised approach:\n${replanned}` : '';
   const boundary = builds ? checkBoundary(conn) : '';
-  if (step.step_type !== 'repair') return `Do step "${step.step_name}" of this slice in this folder.${notes}${boundary}\n\n${done}`;
+  if (step.step_type !== 'repair') return `Do step "${step.step_name}" of this slice in this folder.${brief}${notes}${boundary}\n\n${done}`;
   const { why, findings } = lastFailure(deps, context.runId);
   const apply = findings.length > 0 ? `\n\nApply each of the reviewer's findings:\n${findings.map((finding) => `- ${finding}`).join('\n')}` : '';
   const scope = buildFiles.length > 0
     ? `\n\nThis slice's build changed these files:\n${buildFiles.map((file) => `- ${file}`).join('\n')}\nKeep the repair to them, the paths the plan names and the paths the failure names. `
       + 'Do not edit unrelated tests to make them pass: a repair that does is reverted.'
     : '';
-  return `Repair this slice's work in this folder. ${why}${apply}${scope}${notes}${boundary}\n\n${done}`;
+  return `Repair this slice's work in this folder. ${why}${brief}${apply}${scope}${notes}${boundary}\n\n${done}`;
 }
 
 /**

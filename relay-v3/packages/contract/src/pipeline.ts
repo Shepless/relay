@@ -23,6 +23,15 @@ export const SPEEDS = ['standard', 'fast'] as const;
 export const STEP_TYPES = ['agent', 'command', 'review', 'repair', 'gate', 'merge'] as const;
 type StepType = (typeof STEP_TYPES)[number];
 
+/**
+ * What a model step leaves behind, so its task says how to hand it in: nothing beyond its reply, a written report, a
+ * mock-up, a review verdict, proposed slices, or committed code. Only a review step gives a verdict.
+ */
+export const STEP_OUTPUT_KINDS = ['none', 'report', 'design', 'verdict', 'slices', 'code'] as const;
+export type StepOutputKind = (typeof STEP_OUTPUT_KINDS)[number];
+/** The longest playbook brief a step may carry. */
+export const STEP_BRIEF_MAX_CHARS = 4000;
+
 /** `delivery` builds a slice and merges it; `thinking` analyses and never merges; `release` publishes a milestone. */
 export const WORKFLOW_KINDS = ['delivery', 'thinking', 'release'] as const;
 type WorkflowKind = (typeof WORKFLOW_KINDS)[number];
@@ -80,6 +89,10 @@ export interface WorkflowStep {
   readonly timeout_ms: number;
   readonly idle_timeout_ms: number | null;
   readonly token_or_cost_cap?: number;
+  /** A model step's playbook: extra instructions its task carries. Absent: none. */
+  readonly brief?: string;
+  /** What a model step leaves behind. Absent: what its step type and worktree imply. */
+  readonly output?: StepOutputKind;
 }
 
 /** A workflow as the owner defines it, keyed by `slug`: what a save carries. */
@@ -109,8 +122,10 @@ const MINUTE = 60_000;
 
 function modelStep(
   step_name: string, step_type: 'agent' | 'review' | 'repair', role: string, enabled: boolean, max_retries: number, wall: number, idle: number,
+  output?: StepOutputKind,
 ): WorkflowStep {
-  return { step_name, step_type, role, adapter: null, enabled, models: [], max_retries, timeout_ms: wall * MINUTE, idle_timeout_ms: idle * MINUTE };
+  const step: WorkflowStep = { step_name, step_type, role, adapter: null, enabled, models: [], max_retries, timeout_ms: wall * MINUTE, idle_timeout_ms: idle * MINUTE };
+  return output === undefined ? step : { ...step, output };
 }
 
 function adapterStep(
@@ -145,12 +160,12 @@ export const DEFAULT_WORKFLOW_TEMPLATES: Readonly<Record<BuiltInWorkflowSlug, Te
   bugfix: delivery('bugfix', 'Bug fix', 'repair_then_replan', [build(1, 60), test(20), REVIEW, repair(2, 45), KNOWLEDGE, MERGE]),
   docs: delivery('docs', 'Documentation', 'repair_only', [build(1, 30), test(15), repair(1, 20), MERGE]),
   revert: delivery('revert', 'Revert', 'repair_only', [build(1, 30), test(15), repair(1, 20), MERGE]),
-  research: thinking('research', 'Research', false, [modelStep('investigate', 'agent', 'researcher', true, 1, 30, 10)]),
-  architecture: thinking('architecture', 'Architecture', false, [modelStep('design', 'agent', 'architect', true, 1, 45, 10)]),
-  ui_design: thinking('ui_design', 'UI Design', false, [modelStep('design', 'agent', 'ui-designer', true, 1, 45, 10)]),
-  security_audit: thinking('security_audit', 'Security Audit', false, [modelStep('audit', 'agent', 'security', true, 1, 45, 10)]),
+  research: thinking('research', 'Research', false, [modelStep('investigate', 'agent', 'researcher', true, 1, 30, 10, 'report')]),
+  architecture: thinking('architecture', 'Architecture', false, [modelStep('design', 'agent', 'architect', true, 1, 45, 10, 'report')]),
+  ui_design: thinking('ui_design', 'UI Design', false, [modelStep('design', 'agent', 'ui-designer', true, 1, 45, 10, 'design')]),
+  security_audit: thinking('security_audit', 'Security Audit', false, [modelStep('audit', 'agent', 'security', true, 1, 45, 10, 'report')]),
   spike: thinking('spike', 'Spike', true, [
-    modelStep('work', 'agent', 'researcher', true, 1, 90, 15), modelStep('report', 'agent', 'researcher', true, 1, 30, 10),
+    modelStep('work', 'agent', 'researcher', true, 1, 90, 15, 'code'), modelStep('report', 'agent', 'researcher', true, 1, 30, 10, 'report'),
   ]),
   release: {
     slug: 'release', title: 'Release', kind: 'release', usesWorktree: false, onFailure: 'pause_owner', builtIn: true,
@@ -206,15 +221,31 @@ function slotProblems(models: readonly StepSlotConfig[]): string[] {
   return problems;
 }
 
-/** Model steps name a role and may list models; adapter steps name an adapter and list none. */
+/** A model step's brief and output: a brief is non-blank and bounded; only a review step, always, gives a verdict. */
+function playbookProblems({ brief, output, step_type }: WorkflowStep): string[] {
+  const problems: string[] = [];
+  if (brief !== undefined && brief.trim() === '') problems.push('brief must not be blank (omit it for none)');
+  if (brief !== undefined && brief.length > STEP_BRIEF_MAX_CHARS) problems.push(`brief must be at most ${STEP_BRIEF_MAX_CHARS} characters`);
+  if (output === undefined) return problems;
+  if (!includes(STEP_OUTPUT_KINDS, output)) problems.push(`unknown output ${output}`);
+  else if ((output === 'verdict') !== (step_type === 'review')) problems.push(step_type === 'review' ? 'a review step\'s output is its verdict' : 'only a review step gives a verdict');
+  return problems;
+}
+
+/** Model steps name a role, may list models and carry a playbook; adapter steps name an adapter and nothing else. */
 function routeProblems(step: WorkflowStep): string[] {
   if (isModelStepType(step.step_type)) {
-    return [...(isBlank(step.role) ? ['needs a role'] : []), ...(step.adapter === null ? [] : ['must not name an adapter']), ...slotProblems(step.models)];
+    return [
+      ...(isBlank(step.role) ? ['needs a role'] : []), ...(step.adapter === null ? [] : ['must not name an adapter']),
+      ...slotProblems(step.models), ...playbookProblems(step),
+    ];
   }
   return [
     ...(step.role === null ? [] : ['must not name a role']),
     ...(isBlank(step.adapter) ? ['needs an adapter'] : []),
     ...(step.models.length === 0 ? [] : ['must not list models']),
+    ...(step.brief === undefined ? [] : ['must not have a brief']),
+    ...(step.output === undefined ? [] : ['must not name an output']),
   ];
 }
 

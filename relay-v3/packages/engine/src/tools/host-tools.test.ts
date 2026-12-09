@@ -211,6 +211,17 @@ test('workflow save holds each model\'s effort to what its subscription advertis
     .rejects.toThrow('build model 1: agy offers effort low, high, not max');
 });
 
+test('workflow save carries a model step\'s playbook brief and output to the host, refusing an unknown output', async () => {
+  const { call } = lead();
+  const briefed = { ...QUICK, steps: [{ ...STEP, brief: 'Keep it small.', output: 'code' }] };
+  const { sent } = await call('workflow', { action: 'save', workflow: briefed });
+  expect(sent).toEqual([{ name: 'global.workflows.change', input: {
+    op: 'save', workflow: { ...briefed, steps: [{ ...briefed.steps[0], role: null, adapter: null, idle_timeout_ms: null }] },
+  } }]);
+  await expect(call('workflow', { action: 'save', workflow: { ...QUICK, steps: [{ ...STEP, output: 'essay' }] } }))
+    .rejects.toThrow('workflow.steps[0].output: expected one of none, report, design, verdict, slices, code, got "essay"');
+});
+
 test('workflow remove checks the workflow can be removed, asks the owner on a card, and removes it only on their approval', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'relay-workflow-remove-'));
   dirs.push(dir);

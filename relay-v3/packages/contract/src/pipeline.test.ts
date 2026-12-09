@@ -49,6 +49,23 @@ test('a step is refused when routed the wrong way, with bad models or with bad l
   ]);
 });
 
+test('a playbook brief and output sit only on model steps: a bounded brief, a known output, and a verdict on a review step alone', () => {
+  const investigate = step(research, 'investigate');
+  const review = step(feature, 'review');
+  const problems = (...steps: WorkflowStep[]) => workflowProblems({ ...research, steps });
+  expect(problems({ ...investigate, brief: 'x'.repeat(4000), output: 'slices' }, { ...review, output: 'verdict' })).toEqual([]);
+  expect(problems(
+    { ...investigate, brief: 'x'.repeat(4001), output: 'verdict' },
+    { ...review, brief: ' ', output: 'report' },
+    { ...investigate, step_name: 'odd', output: 'essay' as NonNullable<WorkflowStep['output']> },
+    { ...step(feature, 'test'), brief: 'Run it.', output: 'none' },
+  )).toEqual([
+    'investigate: brief must be at most 4000 characters', 'investigate: only a review step gives a verdict',
+    'review: brief must not be blank (omit it for none)', 'review: a review step\'s output is its verdict',
+    'odd: unknown output essay', 'test: must not have a brief', 'test: must not name an output',
+  ]);
+});
+
 test('the onFailure policy, the fields and the step list are checked whatever the kind', () => {
   const noRepair = without(feature, 'repair');
   expect(workflowProblems({ ...feature, slug: 'Feature!', title: ' ', steps: noRepair })).toEqual([

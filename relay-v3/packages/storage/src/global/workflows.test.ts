@@ -64,6 +64,20 @@ test('the built-in workflows seed once, and a project override replaces the host
   expect(store.workflows.list()).toHaveLength(10);
 });
 
+test('a model step\'s brief and output round-trip, and a save without them clears them', () => {
+  const { store } = seededHost();
+  const research = DEFAULT_WORKFLOW_TEMPLATES.research;
+  const steps = (slug: string) => store.workflows.list().find((scoped) => scoped.workflow.slug === slug)?.workflow.steps;
+  expect(steps('research')).toEqual(research.steps);
+  const briefed = { ...research, steps: research.steps.map((step) => ({ ...step, brief: 'Cite every source.', output: 'slices' as const })) };
+  store.workflows.save(briefed);
+  expect(steps('research')).toEqual(briefed.steps);
+  store.workflows.save({ ...research, steps: research.steps.map(({ step_name, step_type, role, adapter, enabled, models, max_retries, timeout_ms, idle_timeout_ms }) =>
+    ({ step_name, step_type, role, adapter, enabled, models, max_retries, timeout_ms, idle_timeout_ms })) });
+  expect(steps('research')?.[0]).not.toHaveProperty('brief');
+  expect(steps('research')?.[0]).not.toHaveProperty('output');
+});
+
 test('removing a project takes its overrides, their steps and their models with it', () => {
   const { db, store } = seededHost();
   const id = store.workflows.save(withModels(DEFAULT_WORKFLOW_TEMPLATES.bugfix, 'review', [GPT]), 'p2');

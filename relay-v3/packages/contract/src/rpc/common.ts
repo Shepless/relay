@@ -6,6 +6,7 @@ import {
   isValidRunnerId,
   SLICE_KINDS,
   SPEEDS,
+  STEP_OUTPUT_KINDS,
   STEP_TYPES,
   WORKFLOW_KINDS,
   type StepSlotConfig,
@@ -97,6 +98,8 @@ const workflowStep: Schema<WorkflowStep> = object({
   timeout_ms: number({ integer: true, min: 1 }),
   idle_timeout_ms: nullable(number({ integer: true, min: 1 })),
   token_or_cost_cap: optional(number({ min: 0 })),
+  brief: optional(string()),
+  output: optional(oneOf(STEP_OUTPUT_KINDS)),
 });
 
 const workflowFields = {

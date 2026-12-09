@@ -10,6 +10,7 @@ import repairBuiltinAgentRoles from './008_repair_builtin_agent_roles';
 import governorPartition from './009_governor_partition';
 import consolidatedToolNames from './010_consolidated_tool_names';
 import dropAgentKnowledgePacks from './011_drop_agent_knowledge_packs';
+import workflowStepPlaybooks from './012_workflow_step_playbooks';
 
 /** The numbered migrations of `global.db`, in order. A schema change adds the next file and one line here. */
 export const GLOBAL_MIGRATIONS: readonly Migration[] = [
@@ -24,4 +25,5 @@ export const GLOBAL_MIGRATIONS: readonly Migration[] = [
   { version: 9, name: 'governor_partition', sql: governorPartition },
   { version: 10, name: 'consolidated_tool_names', sql: consolidatedToolNames },
   { version: 11, name: 'drop_agent_knowledge_packs', sql: dropAgentKnowledgePacks },
+  { version: 12, name: 'workflow_step_playbooks', sql: workflowStepPlaybooks },
 ];

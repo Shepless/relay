@@ -5,7 +5,7 @@
  * from the tools that change things, so a runner may make read calls side by side.
  */
 import { LIFECYCLE_STATES } from './lifecycle';
-import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_KINDS, SPEEDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
+import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_KINDS, SPEEDS, STEP_BRIEF_MAX_CHARS, STEP_OUTPUT_KINDS, STEP_TYPES, WORKFLOW_KINDS } from './pipeline';
 
 type JsonType = 'object' | 'array' | 'string' | 'integer' | 'number' | 'boolean' | 'null';
 
@@ -136,6 +136,8 @@ const workflowStep = obj({
 }, {
   role: str('The agent a model step runs as (omit when none).'), adapter: str('What an adapter step runs (omit when none).'),
   idle_timeout_ms: int('How long in milliseconds the step may go quiet (omit when none).', 1), token_or_cost_cap: num('The step\'s spending cap, above 0.'),
+  brief: text(`A model step's playbook: instructions its task carries, at most ${STEP_BRIEF_MAX_CHARS} characters (omit when none).`),
+  output: choice(STEP_OUTPUT_KINDS, 'What a model step leaves behind (omit for what its type implies): "verdict" on a review step only.'),
 });
 const workflow: JsonSchema = { description: 'The whole workflow saved, every step included.', ...obj({
   slug: text('The workflow\'s key: an existing slug changes it.'), title: text('The workflow\'s display name.'),

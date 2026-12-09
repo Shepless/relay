@@ -344,9 +344,12 @@ test('withLease grants reach the work: the budget and lease wait into runCommand
   expect(conn.prepare('SELECT cpu_budget AS cpu, lease_wait_ms >= 0 AS waited FROM check_runs').all()).toEqual([{ cpu: 2, waited: 1 }]);
 });
 
-/** The prompt `stepTask` makes for `step` of slice `s1`, with the build's changed files and the review's scope when given. */
-const askFor = (conn: SqlConnection, name: string, builds: boolean, buildFiles: readonly string[] = [], reviewed?: Parameters<typeof stepTask>[4]): string => {
-  const step = workflow('feature').steps.find((s) => s.step_name === name) as WorkflowStep;
+/** The prompt `stepTask` makes for `step` of slice `s1` (with `playbook`'s brief and output), with the build's changed files and the review's scope when given. */
+const askFor = (
+  conn: SqlConnection, name: string, builds: boolean, buildFiles: readonly string[] = [], reviewed?: Parameters<typeof stepTask>[4],
+  playbook: Pick<WorkflowStep, 'brief' | 'output'> = {},
+): string => {
+  const step = { ...workflow('feature').steps.find((s) => s.step_name === name) as WorkflowStep, ...playbook };
   return stepTask({ conn, blobs: new BlobStore(join(tmpdir(), 'relay-no-blobs')) }, {
     sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
     decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
@@ -371,6 +374,23 @@ test('a step that does not build is not given the check boundary', () => {
   const conn = reviewRun();
   conn.prepare("UPDATE project_settings SET check_command = 'pytest -q' WHERE id = 1").run();
   expect(askFor(conn, 'build', false)).not.toContain('targeted checks');
+});
+
+test('a model step\'s task carries its playbook brief and ends as its output says', () => {
+  const conn = reviewRun();
+  const brief = 'Follow the house style.';
+  expect(askFor(conn, 'build', false, [], undefined, { brief })).toContain(`Do step "build" of this slice in this folder.\n\nThis step's brief:\n${brief}`);
+  expect(askFor(conn, 'repair', true, [], undefined, { brief })).toContain(`This step's brief:\n${brief}`);
+  expect(askFor(conn, 'review', false, [], undefined, { brief, output: 'verdict' })).toMatch(/This step's brief:\nFollow the house style\.[\s\S]*relay `verdict` tool/);
+  expect(askFor(conn, 'build', false)).not.toContain('brief');
+
+  // With no output a step's own default stands: committed code when it builds, else a report.
+  expect(askFor(conn, 'build', true)).toMatch(/task_done.*Relay commits and checks what you leave\.$/);
+  expect(askFor(conn, 'build', false)).toMatch(/`write_report`\), then end your reply\.$/);
+  expect(askFor(conn, 'build', false, [], undefined, { output: 'code' })).toMatch(/`task_done` tool as you finish it, then end your reply\.$/);
+  expect(askFor(conn, 'build', true, [], undefined, { output: 'design' })).toMatch(/`save_design`, one HTML page\), then end your reply\.$/);
+  expect(askFor(conn, 'build', false, [], undefined, { output: 'slices' })).toContain('one section per slice with its title, outcome, acceptance checks and tasks');
+  expect(askFor(conn, 'build', false, [], undefined, { output: 'none' })).toMatch(/\n\nEnd your reply when the step is done\.$/);
 });
 
 test('a review is told what Relay already verified, the latest passing check with its counts when read, and not to re-run anything', () => {
