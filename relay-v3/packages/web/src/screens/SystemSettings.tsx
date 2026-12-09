@@ -57,7 +57,7 @@ export function SystemSettings({ themePreference }: { readonly themePreference: 
       {settings.loadError !== null && <p role="alert" className="text-sm text-destructive">Settings could not be read: {settings.loadError}</p>}
       {tab === 'general' && <General themePreference={themePreference} settings={settings} />}
       {tab === 'notifications' && <Notifications settings={settings} />}
-      {tab === 'server' && <Server />}
+      {tab === 'server' && <Server settings={settings} />}
     </div>
   );
 }
@@ -80,7 +80,8 @@ interface SettingsState {
   readonly loadError: string | null;
   /** Each field whose last save failed, and why; its row says so. */
   readonly failures: Readonly<Partial<Record<keyof Changes, string | undefined>>>;
-  readonly save: (changes: Changes) => void;
+  /** Settles once the save is confirmed or rolled back (never rejects: a failure shows on its row). */
+  readonly save: (changes: Changes) => Promise<void>;
 }
 
 /**
@@ -109,14 +110,14 @@ function useSettings(): SettingsState {
       chosenSeq.current[field] = seq;
       const latest = () => chosenSeq.current[field] === seq;
       setFailures((current) => ({ ...current, [field]: undefined }));
-      optimistic({
+      return optimistic({
         apply: () => setSettings((current) => current && { ...current, ...changes }),
         rollback: () => latest() && setSettings((current) => current && confirmed.current && { ...current, [field]: confirmed.current[field] }),
         commit: () => socket.call('global.settings.set', { changes }),
       }).then(() => {
         if (seq <= (confirmedSeq.current[field] ?? 0) || confirmed.current === null) return;
         [confirmedSeq.current[field], confirmed.current] = [seq, { ...confirmed.current, ...changes }];
-      }, (error: unknown) => latest() && setFailures((current) => ({ ...current, [field]: `Not saved: ${messageOf(error)}` })));
+      }, (error: unknown) => void (latest() && setFailures((current) => ({ ...current, [field]: `Not saved: ${messageOf(error)}` }))));
     },
     [socket],
   );
@@ -318,9 +319,11 @@ const gb = (bytes: number): string => (bytes / 1e9).toFixed(1);
 const share = (part: number, whole: number): number => (whole > 0 ? (part / whole) * 100 : 0);
 
 /** The server's version, uptime, engines and live load, its update, and upkeep through `relay-updater`; risky actions ask first. */
-function Server() {
+function Server({ settings }: { readonly settings: SettingsState }) {
   const socket = useTransport();
   const [status, setStatus] = useState<ServerStatus | 'loading' | 'unreachable'>('loading');
+  // bumped to ask again at once (a governor setting was saved), restarting the 5 s cycle
+  const [asked, setAsked] = useState(0);
   const [confirming, setConfirming] = useState<keyof typeof CONFIRM | null>(null);
   const [busy, setBusy] = useState<ServerAction | null>(null);
   const [outcome, setOutcome] = useState<{ readonly ok: boolean; readonly text: string } | null>(null);
@@ -339,7 +342,7 @@ function Server() {
       live = false;
       clearTimeout(timer);
     };
-  }, [socket]);
+  }, [socket, asked]);
   const act = (action: ServerAction) => {
     setConfirming(null);
     setBusy(action);
@@ -358,7 +361,7 @@ function Server() {
     <Section title="Server" titled={false}>
       <StatusStrip status={status} />
       {known !== null && <Load status={known} />}
-      {known !== null && <GovernorPanel governor={known.governor} />}
+      {known !== null && <GovernorPanel governor={known.governor} settings={settings} onSaved={() => setAsked((count) => count + 1)} />}
       {known?.mediaTools !== undefined && <MediaToolsRow mediaTools={known.mediaTools} />}
       {known !== null && <UpdateRow version={known.updateAvailable} disabled={!idle} onApply={() => setConfirming('update')} />}
       <div className="flex flex-wrap gap-2 border-t px-3.5 py-3 sm:px-5">
@@ -441,30 +444,88 @@ const PRESSURE: Readonly<Record<Governor['pressure'], { readonly label: string; 
 
 const minutes = (ms: number): string => (ms < 60_000 ? `${Math.round(ms / 1_000)}s` : `${Math.round(ms / 60_000)}m`);
 
+/** How the cores are split, as one line: the slot size and agent pool only when the server says them. */
+function partitionLine(governor: Governor): string {
+  const slots = `${governor.testSlots} test slots${governor.coresPerTestSlot === undefined ? '' : ` × ${governor.coresPerTestSlot} cores`}`;
+  const pool = governor.agentPoolCores === undefined ? [] : [`${governor.agentPoolCores} agent pool cores`];
+  return [`${governor.usableCores} usable cores`, `${governor.reservedCores} reserved`, slots, ...pool].join(' · ');
+}
+
+type GovernorField = 'governorReservedCores' | 'governorTestSlots' | 'governorCoresPerTest';
+/** Each partition override's row; `least` is the smallest value the server takes. */
+const GOVERNOR_FIELDS: readonly { readonly field: GovernorField; readonly label: string; readonly hint: string; readonly least: number }[] = [
+  { field: 'governorReservedCores', label: 'Reserved cores', hint: 'Kept back for Relay itself, never given to a job', least: 0 },
+  { field: 'governorTestSlots', label: 'Test slots', hint: 'Test runs at once, each on its own cores', least: 1 },
+  { field: 'governorCoresPerTest', label: 'Cores per test', hint: 'Cores pinned to each test slot', least: 1 },
+];
+/** The most cores a setting may name, as the contract bounds it. */
+const MAX_CORES = 1024;
+
 /**
  * The resource governor: its pressure, how it splits the cores, each lease kind's active and waiting against its cap,
- * and each project's load over the last hour; a server too old to say shows none.
+ * and each project's load over the last hour, then the partition overrides (empty is Auto: sized from the host).
+ * A save re-partitions the live governor, so its status is asked again at once. A server too old to say shows none.
  */
-function GovernorPanel({ governor }: { readonly governor: Governor | undefined }) {
+function GovernorPanel({ governor, settings: state, onSaved }: { readonly governor: Governor | undefined; readonly settings: SettingsState; readonly onSaved: () => void }) {
   if (governor === undefined) return null;
   const pressure = PRESSURE[governor.pressure];
+  const save = (changes: Changes) => void state.save(changes).then(onSaved);
   return (
-    <div role="group" aria-label="Resource governor" className="flex flex-col gap-3 border-t px-3.5 py-3 sm:px-5">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs text-muted-foreground">Pressure</span>
-        <Badge variant={pressure.variant}>{pressure.label}</Badge>
-        <span className="font-mono text-xs text-muted-foreground tabular-nums">
-          {`${governor.usableCores} usable cores · ${governor.reservedCores} reserved · ${governor.testSlots} test slots`}
-        </span>
+    <>
+      <div role="group" aria-label="Resource governor" className="flex flex-col gap-3 border-t px-3.5 py-3 sm:px-5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs text-muted-foreground">Pressure</span>
+          <Badge variant={pressure.variant}>{pressure.label}</Badge>
+          <span className="font-mono text-xs text-muted-foreground tabular-nums">
+            {partitionLine(governor)}
+          </span>
+        </div>
+        <ul aria-label="Leases" className="flex flex-wrap gap-2">
+          {governor.leases.map((lease) => (
+            <li key={lease.kind} className="rounded-md border px-2.5 py-1.5 font-mono text-xs tabular-nums">
+              <span className="text-muted-foreground">{lease.kind}</span> {`${lease.active}/${lease.cap} active · ${lease.waiting} waiting`}
+            </li>
+          ))}
+        </ul>
+        {governor.projects.length > 0 && <ProjectLoad projects={governor.projects} />}
       </div>
-      <ul aria-label="Leases" className="flex flex-wrap gap-2">
-        {governor.leases.map((lease) => (
-          <li key={lease.kind} className="rounded-md border px-2.5 py-1.5 font-mono text-xs tabular-nums">
-            <span className="text-muted-foreground">{lease.kind}</span> {`${lease.active}/${lease.cap} active · ${lease.waiting} waiting`}
-          </li>
-        ))}
-      </ul>
-      {governor.projects.length > 0 && <ProjectLoad projects={governor.projects} />}
+      {GOVERNOR_FIELDS.map(({ field, label, hint, least }) => (
+        <SettingRow key={field} label={label} hint={hint} error={errorFor(state, field)}>
+          {state.settings === null ? <Skeleton /> : <CoreCount label={label} least={least} saved={state.settings[field] ?? null} onCommit={(value) => save({ [field]: value })} />}
+        </SettingRow>
+      ))}
+    </>
+  );
+}
+
+/** A whole-number field (empty is Auto) saved when the owner leaves it or presses Enter, and Auto to clear it. */
+function CoreCount({ label, least, saved, onCommit }: { readonly label: string; readonly least: number; readonly saved: number | null; readonly onCommit: (value: number | null) => void }) {
+  const text = saved === null ? '' : String(saved);
+  const [draft, setDraft] = useState(text);
+  const [shown, setShown] = useState(text);
+  // a save or its rollback moves the field too, without remounting it (which would take its focus)
+  if (shown !== text) {
+    setShown(text);
+    setDraft(text);
+  }
+  const commit = () => {
+    const value = draft === '' ? null : Math.min(MAX_CORES, Math.max(least, Number(draft)));
+    setDraft(value === null ? '' : String(value));
+    if (value !== saved) onCommit(value);
+  };
+  return (
+    <div className="flex shrink-0 items-center gap-2">
+      <Input
+        aria-label={label}
+        inputMode="numeric"
+        placeholder="Auto"
+        className="h-8 w-20 text-right font-mono tabular-nums"
+        value={draft}
+        onChange={(event) => setDraft(event.currentTarget.value.replace(/\D/g, ''))}
+        onBlur={commit}
+        onKeyDown={(event) => event.key === 'Enter' && commit()}
+      />
+      <Button size="sm" variant="outline" aria-label={`Reset ${label} to Auto`} disabled={saved === null} onClick={() => onCommit(null)}>Auto</Button>
     </div>
   );
 }

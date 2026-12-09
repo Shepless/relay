@@ -20,17 +20,33 @@ export interface CorePartition {
   readonly work: readonly number[];
 }
 
-/** Splits `cpus` (the `Cpus_allowed_list`) into headroom, disjoint test slots and the agent pool. */
-export function partitionCores(cpus: readonly number[]): CorePartition {
+/** The owner's overrides of the partition (`global.settings` `governor*`); unset or null sizes each from the cores. */
+export interface CoreOverrides {
+  readonly reservedCores?: number | null | undefined;
+  readonly testSlots?: number | null | undefined;
+  readonly coresPerTest?: number | null | undefined;
+}
+
+/** The partition overrides `settings` names; a field `settings` leaves out stays undefined. */
+export function coreOverridesOf(settings: RpcOutput<'global.settings.get'>['settings']): CoreOverrides {
+  return { reservedCores: settings.governorReservedCores, testSlots: settings.governorTestSlots, coresPerTest: settings.governorCoresPerTest };
+}
+
+const clamp = (value: number, least: number, most: number): number => Math.min(most, Math.max(least, Math.floor(value)));
+
+/**
+ * Splits `cpus` (the `Cpus_allowed_list`) into headroom, disjoint test slots and the agent pool. Each override is
+ * clamped to the host: headroom always leaves a core, every slot keeps at least one core of its own, and slots never
+ * take more cores than there are. Unset, a 20-core host keeps 2 back, pins 2 six-core test slots and shares 6.
+ */
+export function partitionCores(cpus: readonly number[], overrides: CoreOverrides = {}): CorePartition {
   const usable = [...new Set(cpus)].sort((a, b) => a - b);
   const n = usable.length;
   // headroom: none on one core (nothing to keep), one up to 8, then an eighth, at most four
-  const reservedCount = n <= 1 ? 0 : Math.min(4, Math.max(1, Math.floor(n / 8)));
+  const reservedCount = overrides.reservedCores == null ? (n <= 1 ? 0 : Math.min(4, Math.max(1, Math.floor(n / 8)))) : clamp(overrides.reservedCores, 0, Math.max(0, n - 1));
   const reserved = usable.slice(0, reservedCount);
   const work = usable.slice(reservedCount);
-  const slotCores = work.length >= 16 ? 4 : work.length >= 6 ? 2 : 1;
-  // tests take at most half the work cores, from the top, always at least one slot
-  const slotCount = Math.max(1, Math.floor(Math.floor(work.length / 2) / slotCores));
+  const { slotCores, slotCount } = slotSizing(work.length, overrides);
   const testSlots = Array.from({ length: slotCount }, (_, slot) => {
     const end = work.length - slot * slotCores;
     return work.slice(Math.max(0, end - slotCores), end);
@@ -38,6 +54,21 @@ export function partitionCores(cpus: readonly number[]): CorePartition {
   const testCores = new Set(testSlots.flat());
   const apart = work.filter((cpu) => !testCores.has(cpu));
   return { usable, reserved, testSlots: testSlots.length > 0 ? testSlots : [usable], agentPool: apart.length > 0 ? apart : work.length > 0 ? work : usable, work: work.length > 0 ? work : usable };
+}
+
+/** How many cores each test slot gets and how many slots there are, out of `workCores`. */
+function slotSizing(workCores: number, { testSlots, coresPerTest }: CoreOverrides): { slotCores: number; slotCount: number } {
+  const room = Math.max(1, workCores);
+  const autoCores = workCores >= 16 ? Math.min(8, Math.floor(workCores / 3)) : workCores >= 6 ? Math.max(2, Math.floor(workCores / 3)) : 1;
+  // a slot count named without a size shrinks the slots to fit it, never below one core each
+  const slotCores =
+    coresPerTest != null ? clamp(coresPerTest, 1, room)
+    : testSlots != null ? clamp(Math.min(autoCores, Math.floor(workCores / Math.max(1, testSlots))), 1, room)
+    : autoCores;
+  const fits = Math.max(1, Math.floor(workCores / slotCores));
+  // unset, tests take at most two thirds of the work cores, always at least one slot
+  const slotCount = clamp(testSlots ?? Math.floor(Math.floor((workCores * 2) / 3) / slotCores), 1, fits);
+  return { slotCores, slotCount };
 }
 
 /** `[0,1,2,3,6]` as `taskset -c` takes it: `0-3,6`. */
@@ -86,6 +117,8 @@ interface GovernorOptions {
   readonly pressure: HostPressure;
   /** The environment the cap overrides are read from. */
   readonly vars?: EnvVars;
+  /** The owner's partition overrides at start; `reconfigure` changes them live. */
+  readonly overrides?: CoreOverrides;
 }
 
 /**
@@ -95,12 +128,27 @@ interface GovernorOptions {
  * the host is above its hard floors, so a pipeline can always make progress.
  */
 export class ResourceGovernor {
-  readonly partition: CorePartition;
-  readonly caps: Readonly<Record<LeaseKind, number>>;
+  private current!: { readonly partition: CorePartition; readonly caps: Readonly<Record<LeaseKind, number>> };
 
   constructor(private readonly options: GovernorOptions) {
-    this.partition = partitionCores(options.cpus);
-    this.caps = baseCaps(this.partition, options.vars ?? {});
+    this.reconfigure(options.overrides ?? {});
+  }
+
+  get partition(): CorePartition {
+    return this.current.partition;
+  }
+
+  get caps(): Readonly<Record<LeaseKind, number>> {
+    return this.current.caps;
+  }
+
+  /**
+   * Re-partitions the cores with `overrides`, live: caps and budgets follow at once. A lease already granted keeps
+   * running; one whose test slot no longer exists is budgeted the first slot until it ends.
+   */
+  reconfigure(overrides: CoreOverrides): void {
+    const partition = partitionCores(this.options.cpus, overrides);
+    this.current = { partition, caps: baseCaps(partition, this.options.vars ?? {}) };
   }
 
   get level(): PressureLevel {

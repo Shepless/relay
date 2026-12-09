@@ -385,7 +385,7 @@ test('server status answers without the sidecar, and each maintenance action rea
     mediaTools: { ffmpeg: true, ffprobe: true, transcriber: 'whisper-cli' },
     // the governor's state comes from the server's memory alone, never a project's database
     governor: {
-      pressure: 'normal', usableCores: 1, reservedCores: 0, testSlots: 1,
+      pressure: 'normal', usableCores: 1, reservedCores: 0, testSlots: 1, coresPerTestSlot: 1, agentPoolCores: 1,
       leases: [{ kind: 'agent', active: 0, waiting: 0, cap: 1 }, { kind: 'chat', active: 0, waiting: 0, cap: 1 }, { kind: 'test', active: 0, waiting: 0, cap: 1 }],
       projects: [],
     },
@@ -574,4 +574,21 @@ test("an engine's host.release.job reaches the updater for its own project only,
   expect(await answerOf({ op: 'poll', jobId: 'j1' }, { ...routes, releases: unconfigured })).toMatchObject({
     type: 'host.error', error: { code: 'failed', message: expect.stringMatching(/relay-updater is not configured/) },
   });
+});
+
+test('a saved governor setting persists and re-partitions the live governor at once; other settings leave it alone', async () => {
+  const { store, engines, subscriptions } = plane([]);
+  const { governor } = testGovernor(20, {});
+  const leases = new LeaseArbiter(store, { governor, ttlMs: 60_000, send: () => undefined, now: () => 1_000 });
+  const reconfigure = vi.spyOn(leases, 'reconfigure');
+  const rpc = globalHandlers({ store, engines, subscriptions, governor: leases });
+
+  await rpc['global.settings.set']({ changes: { governorTestSlots: 3, governorCoresPerTest: 4 } });
+  expect(leases.status()).toMatchObject({ reservedCores: 2, testSlots: 3, coresPerTestSlot: 4, agentPoolCores: 6 });
+  await rpc['global.settings.set']({ changes: { notify: false } });
+  await rpc['global.settings.set']({ changes: { governorCoresPerTest: null } });
+  expect(reconfigure).toHaveBeenCalledTimes(2);
+  expect((await rpc['global.settings.get']({})).settings).toMatchObject({ governorReservedCores: null, governorTestSlots: 3, governorCoresPerTest: null });
+  // three 6-core slots take every work core: the agent pool falls back to sharing them
+  expect(leases.status()).toMatchObject({ testSlots: 3, coresPerTestSlot: 6, agentPoolCores: 18 });
 });

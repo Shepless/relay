@@ -52,6 +52,9 @@ const HOST_SETTINGS: Readonly<Record<string, (value: string) => SettingsChanges>
   notify: (value) => ({ notify: onOff(value) }),
   spillWatermarkPercent: (value) => ({ spillWatermarkPercent: wholeNumber(value, 1) }),
   leadDefault: (value) => ({ leadDefault: JSON.parse(value) as NonNullable<SettingsChanges['leadDefault']> | null }),
+  governorReservedCores: (value) => ({ governorReservedCores: autoOr(value, 0) }),
+  governorTestSlots: (value) => ({ governorTestSlots: autoOr(value, 1) }),
+  governorCoresPerTest: (value) => ({ governorCoresPerTest: autoOr(value, 1) }),
 };
 /** Every setting the project keeps in `project_settings`. */
 const PROJECT_SETTINGS = new Set(['check_command', 'release_by_itself', 'merge_pull_requests', ...Object.keys(PROJECT_COLUMNS)]);
@@ -75,6 +78,9 @@ function wholeNumber(value: string, least: number): number {
   if (value.trim() === '' || !Number.isInteger(number) || number < least) throw new Error(`"${value}" is not a whole number of at least ${least}`);
   return number;
 }
+
+/** A whole number of at least `least`; "auto", "none" or nothing clears it, so the host sizes it itself. */
+const autoOr = (value: string, least: number): number | null => (/^(auto|none|)$/i.test(value.trim()) ? null : wholeNumber(value, least));
 
 /** A text setting; "none" or nothing clears it. */
 const orNone = (value: string): string | null => (/^(none|)$/i.test(value.trim()) ? null : value.trim());

@@ -120,6 +120,12 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
     ['project_setting_set', { setting: 'notifyEvents.failures', value: 'off' }, [
       { name: 'global.settings.set', input: { changes: { notifyEvents: { failures: false } } } },
     ]],
+    ['project_setting_set', { setting: 'governorReservedCores', value: '0' }, [
+      { name: 'global.settings.set', input: { changes: { governorReservedCores: 0 } } },
+    ]],
+    ['project_setting_set', { setting: 'governorTestSlots', value: ' Auto ' }, [
+      { name: 'global.settings.set', input: { changes: { governorTestSlots: null } } },
+    ]],
     ['agent_save', { name: 'helper', renameTo: 'Builder', role: ' builder ', knowledge: ['web'] }, [
       { name: 'global.agents.change', input: { op: 'save', name: 'Builder', role: 'builder', instructions: 'Code.', tools: [], knowledgePacks: ['web'] } },
       { name: 'global.agents.change', input: { op: 'remove', name: 'Helper' } },

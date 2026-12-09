@@ -27,6 +27,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 6, name: 'verdict_carries_findings' },
     { version: 7, name: 'drop_agent_read_only' },
     { version: 8, name: 'repair_builtin_agent_roles' },
+    { version: 9, name: 'governor_partition' },
   ]);
   // a fresh host seeds the built-ins with no retired read_only column
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -77,7 +78,10 @@ test('002 and 003 carry a 001 database over: agents keep their definitions, sett
   expect(store.agents.read('Coder')).toEqual({
     name: 'Coder', role: 'coder', instructions: 'Build it.', tools: [], knowledgePacks: [], custom: false,
   });
-  expect(store.settings.get()).toMatchObject({ theme: 'carbon', highlight: 'tint', leadDefault: null, spillWatermarkPercent: 80 });
+  // read as stored: the settings store reads columns later migrations add
+  expect(db.prepare('SELECT theme, highlight, lead_default_runner, spill_watermark_percent FROM settings').get()).toEqual({
+    theme: 'carbon', highlight: 'tint', lead_default_runner: null, spill_watermark_percent: 80,
+  });
   expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'model_pools'").all()).toEqual([]);
 
   // the kind, policy and watermark are kept to what the contract allows
@@ -173,7 +177,7 @@ test('008 puts each built-in agent back on its shipped role slug, keeping its te
     ('Coder', 'Builds features', 'My Coder.', 0, 10), ('UIDesigner', 'Designs screens', 'Design.', 0, 10),
     ('Lead', 'lead', 'Plan.', 0, 10), ('Auditor', 'Audits data flows', 'Audit.', 1, 10)`);
 
-  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS)).toBe(1);
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 8))).toBe(1);
   expect(db.prepare('SELECT name, role, instructions, updated_at FROM agents ORDER BY name').all()).toEqual([
     { name: 'Auditor', role: 'Audits data flows', instructions: 'Audit.', updated_at: 10 },
     { name: 'Coder', role: DEFAULT_AGENTS.Coder!.role, instructions: 'My Coder.', updated_at: 10 },

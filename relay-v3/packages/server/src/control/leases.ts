@@ -1,7 +1,7 @@
 import type { EngineToServer, ServerToEngine } from '@relay-v3/contract';
 import type { GlobalStore } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { ProjectWindow, type GovernorStatus, type LeaseKind, type ResourceGovernor } from './governor';
+import { ProjectWindow, type CoreOverrides, type GovernorStatus, type LeaseKind, type ResourceGovernor } from './governor';
 
 type LeaseMessage = Extract<EngineToServer, { type: 'lease.request' | 'lease.renew' | 'lease.release' }>;
 type Answer = Extract<ServerToEngine, { type: 'lease.grant' | 'lease.deny' }>;
@@ -108,6 +108,15 @@ export class LeaseArbiter {
     for (const [key, past] of this.decayed) if (decay(past, now) < 1) this.decayed.delete(key);
   }
 
+  /**
+   * Re-partitions the host's cores live. Held leases are never revoked (a kind over its new cap just grants nothing
+   * until enough end); a kind whose cap grew grants its waiters at once.
+   */
+  reconfigure(overrides: CoreOverrides): void {
+    this.options.governor.reconfigure(overrides);
+    for (const kind of KINDS) this.grantWaiting(kind);
+  }
+
   /** The governor's state for `global.server.status`: pressure, partition, each kind's load and the last hour by project. */
   status(): GovernorStatus {
     const now = this.options.now();
@@ -128,6 +137,8 @@ export class LeaseArbiter {
       usableCores: partition.usable.length,
       reservedCores: partition.reserved.length,
       testSlots: partition.testSlots.length,
+      coresPerTestSlot: partition.testSlots[0]?.length ?? 0,
+      agentPoolCores: partition.agentPool.length,
       leases: KINDS.map((kind) => ({
         kind,
         active: [...this.held.values()].filter((lease) => lease.kind === kind).length,

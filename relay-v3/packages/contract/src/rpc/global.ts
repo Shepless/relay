@@ -3,6 +3,8 @@ import { agentBehavior, count, done, name, none, pressureLevel, procedure, runne
 import { launchConfigSchema, registryAgentSchema, subscriptionPresetSchema, subscriptionSchema } from './subscriptions';
 
 const notify = optional(boolean());
+/** The most cores a governor setting may name: past any real host, so a typo cannot store an absurd number. */
+const MAX_CORES = 1024;
 
 /**
  * The server's resource governor as it stands: how pressed the host is, the cores it partitions (headroom kept for the
@@ -14,6 +16,9 @@ const governor = object({
   usableCores: count,
   reservedCores: count,
   testSlots: count,
+  /** Cores pinned to each test slot, and in the shared agent pool. */
+  coresPerTestSlot: optional(count),
+  agentPoolCores: optional(count),
   leases: array(object({ kind: oneOf(['agent', 'chat', 'test']), active: count, waiting: count, cap: count })),
   projects: array(object({
     projectId: name,
@@ -50,6 +55,13 @@ const settings = object({
   ),
   leadDefault: optional(nullable(stepSlotConfig)),
   spillWatermarkPercent: optional(number({ integer: true, min: 1, max: 100 })),
+  /**
+   * The resource governor's core partition: cores kept back for the server, how many disjoint test slots, and cores
+   * pinned to each. Null lets the governor size it from the host's cores; the governor clamps any value to the host.
+   */
+  governorReservedCores: optional(nullable(number({ integer: true, min: 0, max: MAX_CORES }))),
+  governorTestSlots: optional(nullable(number({ integer: true, min: 1, max: MAX_CORES }))),
+  governorCoresPerTest: optional(nullable(number({ integer: true, min: 1, max: MAX_CORES }))),
 });
 
 /** The owner's part of adding a project: what Relay found looks right or is changed, the plan in or out, add, cancel, and the answers to failing tests. */

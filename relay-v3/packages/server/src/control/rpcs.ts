@@ -5,7 +5,7 @@ import { readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { projectDataDir } from '../http/layout';
 import { CodedError, type ProjectServices } from '../ws/project-served';
-import type { GovernorStatus } from './governor';
+import { coreOverridesOf, type CoreOverrides, type GovernorStatus } from './governor';
 import { pushAgents, pushTo, pushWorkflows, type ActiveEngines } from './engines';
 import { checkRepository, initRepository, listFolder, makeFolder } from './projects';
 import { MediaToolProbe, type MediaToolsStatus, type ProjectBackups, type UpdaterClient } from './server-ops';
@@ -35,6 +35,8 @@ interface ControlPlane {
   readonly store: GlobalStore;
   readonly engines: ActiveEngines;
   readonly subscriptions: SubscriptionService;
+  /** The live resource governor (the `LeaseArbiter`), re-partitioned the moment a governor setting is saved. */
+  readonly governor?: { reconfigure(overrides: CoreOverrides): void };
 }
 
 const DONE = { ok: true } as const;
@@ -260,12 +262,15 @@ function agentToSave(input: Extract<RpcInput<'global.agents.change'>, { op: 'sav
   };
 }
 
-function settingsHandlers({ store, engines }: ControlPlane) {
+function settingsHandlers({ store, engines, governor }: ControlPlane) {
   return {
     'global.settings.get': async () => ({ settings: store.settings.get() }),
     'global.settings.set': async ({ changes }: RpcInput<'global.settings.set'>) => {
       store.settings.set(changes);
-      const config = { settings: store.settings.get() };
+      const settings = store.settings.get();
+      const overrides = coreOverridesOf(changes);
+      if (Object.values(overrides).some((value) => value !== undefined)) governor?.reconfigure(coreOverridesOf(settings));
+      const config = { settings };
       pushTo(engines, undefined, () => ({ type: 'snapshot.config', config }));
       return DONE;
     },

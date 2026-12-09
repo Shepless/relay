@@ -34,7 +34,7 @@ test('the global store reads back what it writes in every table (subscriptions i
     store.pushSubscriptions.save({ endpoint: 'https://push/a', p256dh: 'k2', auth: 'a2' });
 
     store.settings.set({ theme: 'carbon', highlight: 'rose', notifyEvents: { failures: false }, leadDefault: { runner: 'codex', model: 'gpt-5', speed: 'fast' } });
-    store.settings.set({ notify: false, spillWatermarkPercent: 60 }); // a field left out is kept
+    store.settings.set({ notify: false, spillWatermarkPercent: 60, governorTestSlots: 3 }); // a field left out is kept
   });
 
   // Every write announces its row by the table's own key; a push subscription and a lease by their integer id.
@@ -64,6 +64,7 @@ test('the global store reads back what it writes in every table (subscriptions i
       expect(store.settings.get()).toMatchObject({
         theme: 'carbon', highlight: 'rose', notify: false, notifyEvents: { failures: false, questions: true },
         leadDefault: { runner: 'codex', model: 'gpt-5', speed: 'fast' }, spillWatermarkPercent: 60,
+        governorReservedCores: null, governorTestSlots: 3, governorCoresPerTest: null,
       });
     },
   );
@@ -73,8 +74,8 @@ test('the global store reads back what it writes in every table (subscriptions i
     const store = storeAt(counted, clock);
     expect(store.pushSubscriptions.remove('https://push/a')).toBe(true);
     expect(store.agents.remove('Coder')).toBe(true);
-    store.settings.set({ leadDefault: null });
-    expect(store.settings.get().leadDefault).toBeNull();
+    store.settings.set({ leadDefault: null, governorTestSlots: null });
+    expect(store.settings.get()).toMatchObject({ leadDefault: null, governorTestSlots: null });
     expect(store.projects.remove('p1')).toBe(true);
     expect(store.previews.get('p1')).toBeUndefined();
   });

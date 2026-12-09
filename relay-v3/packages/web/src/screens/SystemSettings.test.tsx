@@ -323,14 +323,14 @@ test('the Server tab shows the resource governor: pressure, cores, leases per ki
   await screen.answer('global.server.status', {
     version: '3.0.1', uptimeMs: 60_000, updateAvailable: null, diskFreeBytes: 20e9,
     governor: {
-      pressure: 'saturated', usableCores: 8, reservedCores: 2, testSlots: 2,
+      pressure: 'saturated', usableCores: 8, reservedCores: 2, testSlots: 2, coresPerTestSlot: 2, agentPoolCores: 2,
       leases: [{ kind: 'agent', active: 3, waiting: 1, cap: 4 }, { kind: 'chat', active: 1, waiting: 0, cap: 8 }, { kind: 'test', active: 2, waiting: 3, cap: 2 }],
       projects: [{ projectId: 'p-a', activeLeases: 4, waitingLeases: 2, heldMs1h: 1_800_000, waitMs1h: 45_000, waitTimeouts1h: 1 }],
     },
   });
   expect(governor()?.querySelector('[data-slot="badge"]')?.textContent).toBe('Saturated');
   expect(governor()?.querySelector('[data-slot="badge"]')?.className).toContain('text-warning');
-  expect(governor()?.textContent).toContain('8 usable cores · 2 reserved · 2 test slots');
+  expect(governor()?.textContent).toContain('8 usable cores · 2 reserved · 2 test slots × 2 cores · 2 agent pool cores');
   expect(Array.from(governor()?.querySelectorAll('[aria-label="Leases"] li') ?? []).map((item) => item.textContent)).toEqual([
     'agent 3/4 active · 1 waiting', 'chat 1/8 active · 0 waiting', 'test 2/2 active · 3 waiting',
   ]);
@@ -348,4 +348,30 @@ test('the Server tab shows the resource governor: pressure, cores, leases per ki
   await screen.answer('global.server.status', { version: '3.0.1', uptimeMs: 70_000, updateAvailable: null, diskFreeBytes: 20e9 });
   expect(governor()).toBeNull();
   expect(region('Server')?.textContent).toContain('Up to date');
+});
+
+test('the governor\'s partition is tuned in place: a count or Auto saves, re-asks the live status at once, and a refused save says so', async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  const screen = renderSettings();
+  await screen.answer('global.settings.get', { settings: { ...SETTINGS, governorReservedCores: null, governorTestSlots: 3, governorCoresPerTest: null } });
+  click('Server');
+  const governorStatus = { pressure: 'normal', usableCores: 20, reservedCores: 2, testSlots: 3, coresPerTestSlot: 6, agentPoolCores: 18, leases: [], projects: [] };
+  await screen.answer('global.server.status', { version: '3.0.1', uptimeMs: 60_000, updateAvailable: null, diskFreeBytes: 20e9, governor: governorStatus });
+  const field = (label: string) => document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`) as HTMLInputElement;
+  expect([field('Reserved cores').value, field('Test slots').value, field('Cores per test').value]).toEqual(['', '3', '']);
+  expect(button('Reset Reserved cores to Auto').disabled).toBe(true);
+
+  act(() => setValue(field('Cores per test'), '4'));
+  act(() => void field('Cores per test').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+  click('Reset Test slots to Auto');
+  expect(screen.calls('global.settings.set')).toEqual([{ changes: { governorCoresPerTest: 4 } }, { changes: { governorTestSlots: null } }]);
+  expect(field('Test slots').value).toBe('');
+
+  // a confirmed save asks for the live status at once, before the 5 s cycle comes round
+  await screen.answer('global.settings.set', { ok: true }, 0);
+  expect(screen.calls('global.server.status')).toHaveLength(2);
+  await screen.fail('global.settings.set', 'refused', 1);
+  expect(field('Test slots').value).toBe('3');
+  expect(alerts(region('Server'))).toEqual(['Not saved: refused']);
 });

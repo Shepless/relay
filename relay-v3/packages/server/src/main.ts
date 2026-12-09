@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { cloudflareAccessProvider } from './auth/cloudflare';
 import { localProvider } from './auth/provider';
 import { engineArgs } from './control/engines';
-import { ResourceGovernor } from './control/governor';
+import { coreOverridesOf, ResourceGovernor } from './control/governor';
 import { LeaseArbiter } from './control/leases';
 import { HostPressureMonitor, nodeHostReadings, usableCpus } from './control/pressure';
 import { answerHostCall, globalHandlers, serverHandlers } from './control/rpcs';
@@ -151,7 +151,7 @@ const pressure = new HostPressureMonitor({
   minFreeDiskBytes: 1 * GB,
   now: Date.now,
 });
-const governor = new ResourceGovernor({ cpus: hostCpus, pressure, vars: process.env });
+const governor = new ResourceGovernor({ cpus: hostCpus, pressure, vars: process.env, overrides: coreOverridesOf(store.settings.get()) });
 const leases = new LeaseArbiter(store, {
   governor,
   ttlMs: 120_000,
@@ -219,7 +219,7 @@ previewSweep.unref();
 
 const subscriptions = new SubscriptionService(store, supervisor, nodeProviderTools());
 const handlers = {
-  ...globalHandlers({ store, engines: supervisor, subscriptions }),
+  ...globalHandlers({ store, engines: supervisor, subscriptions, governor: leases }),
   ...serverHandlers({
     store,
     engines: supervisor,

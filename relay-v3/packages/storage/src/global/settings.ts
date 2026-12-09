@@ -32,11 +32,23 @@ interface Stored {
   notifyEvents: Record<NotifyEvent, boolean>;
   leadDefault: Slot | null;
   spillWatermarkPercent: number;
+  governorReservedCores: number | null;
+  governorTestSlots: number | null;
+  governorCoresPerTest: number | null;
 }
+
+/** Each governor override's column: null in both lets the governor size it from the host. */
+const GOVERNOR_COLUMN = {
+  governorReservedCores: 'governor_reserved_cores',
+  governorTestSlots: 'governor_test_slots',
+  governorCoresPerTest: 'governor_cores_per_test',
+} as const satisfies Partial<Record<keyof Settings, string>>;
+type GovernorField = keyof typeof GOVERNOR_COLUMN;
+const GOVERNOR_COLUMNS = Object.entries(GOVERNOR_COLUMN) as [GovernorField, string][];
 
 const EVENT_COLUMNS = Object.entries(EVENT_COLUMN) as [NotifyEvent, string][];
 const LEAD_COLUMNS = ['lead_default_runner', 'lead_default_model', 'lead_default_effort', 'lead_default_speed'];
-const COLUMNS = ['theme', 'highlight', 'notify', ...EVENT_COLUMNS.map(([, column]) => column), ...LEAD_COLUMNS, 'spill_watermark_percent'];
+const COLUMNS = ['theme', 'highlight', 'notify', ...EVENT_COLUMNS.map(([, column]) => column), ...LEAD_COLUMNS, 'spill_watermark_percent', ...GOVERNOR_COLUMNS.map(([, column]) => column)];
 const SELECT_ROW = `SELECT ${COLUMNS.join(', ')} FROM settings WHERE id = 1`;
 const UPDATE_ROW = `UPDATE settings SET ${COLUMNS.map((column) => `${column} = ?`).join(', ')} WHERE id = 1`;
 
@@ -48,7 +60,7 @@ export class SettingsStore {
     return this.stored();
   }
 
-  /** Applies `changes`; a field left out is left as it is, and a `leadDefault` of null clears it. */
+  /** Applies `changes`; a field left out is left as it is, and a `leadDefault` or governor override of null clears it. */
   set(changes: Settings): void {
     this.conn.transaction(() => {
       const next = merge(this.stored(), changes);
@@ -63,6 +75,7 @@ export class SettingsStore {
         lead?.effort ?? null,
         lead?.speed ?? null,
         next.spillWatermarkPercent,
+        ...GOVERNOR_COLUMNS.map(([field]) => next[field]),
       );
       this.conn.changed('settings', 1);
     });
@@ -78,6 +91,7 @@ export class SettingsStore {
       notifyEvents: mapValues(EVENT_COLUMN, (column) => row[column] === 1),
       leadDefault: leadDefault(row),
       spillWatermarkPercent: row['spill_watermark_percent'] as number,
+      ...mapValues(GOVERNOR_COLUMN, (column) => row[column] as number | null),
     };
   }
 }
@@ -91,9 +105,9 @@ function leadDefault(row: Record<string, SQLOutputValue>): Slot | null {
 }
 
 /** `record` with each value replaced by `map(value)`, keeping every key its type names. */
-function mapValues<K extends string, V, W>(record: Record<K, V>, map: (value: V) => W): Record<K, W> {
+function mapValues<K extends string, V, W>(record: Record<K, V>, map: (value: V, key: K) => W): Record<K, W> {
   const mapped = {} as Record<K, W>;
-  for (const key in record) mapped[key] = map(record[key]);
+  for (const key in record) mapped[key] = map(record[key], key);
   return mapped;
 }
 
@@ -105,6 +119,7 @@ function merge(current: Stored, changes: Settings): Stored {
     notifyEvents: { ...current.notifyEvents, ...definedOnly(changes.notifyEvents) },
     leadDefault: changes.leadDefault === undefined ? current.leadDefault : changes.leadDefault,
     spillWatermarkPercent: changes.spillWatermarkPercent ?? current.spillWatermarkPercent,
+    ...mapValues(GOVERNOR_COLUMN, (_, field) => (changes[field] === undefined ? current[field] : changes[field])),
   };
 }
 

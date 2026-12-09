@@ -108,12 +108,12 @@ test('a lease that lapsed counts for nothing in the fair order: its project is n
 });
 
 test('bad actor: project A queueing 10 test runs never starves project B, which gets the next freed test slot', () => {
-  // 20 cores: 2 headroom, 2 disjoint 4-core test slots, a 10-core agent pool
+  // 20 cores: 2 headroom, 2 disjoint 6-core test slots, a 6-core agent pool
   const { clock, answers, ask, release } = arbiter({ cores: 20, vars: {} });
   for (let at = 1; at <= 10; at += 1) ask('p-a', `a${at}`, 'test');
   const grantsA = answers();
   expect(grantsA.map(([, answer]) => (answer as Grant).requestId)).toEqual(['a1', 'a2']);
-  expect(grantsA.map(budgetOf).map((budget) => budget?.cpuSet)).toEqual(['16-19', '12-15']);
+  expect(grantsA.map(budgetOf).map((budget) => budget?.cpuSet)).toEqual(['14-19', '8-13']);
 
   clock.now += 1_000;
   ask('p-b', 'b1', 'test');
@@ -124,7 +124,7 @@ test('bad actor: project A queueing 10 test runs never starves project B, which 
   release('p-a', leaseOf(grantsA[1]));
   const [grantB] = answers();
   expect(grantB).toEqual(granted('p-b', 'b1'));
-  expect(budgetOf(grantB)?.cpuSet).toBe('12-15');
+  expect(budgetOf(grantB)?.cpuSet).toBe('8-13');
 
   // p-a's queue then drains in order as slots free
   release('p-a', leaseOf(grantsA[0]));
@@ -257,31 +257,50 @@ test('a request that waits past the limit is refused with wait_timeout, counted 
 test('status shows pressure, the partition, each kind\'s load and a bounded last hour per project', () => {
   const { clock, leases, answers, ask, release } = arbiter({ cores: 4, vars: {} });
   ask('p-a', 't1', 'test');
-  ask('p-b', 't2', 'test');
-  const [grant] = answers();
+  ask('p-a', 't2', 'test');
+  ask('p-b', 't3', 'test');
+  const [grant, second] = answers();
   clock.now += 30_000;
   expect(leases.status()).toEqual({
     pressure: 'normal',
     usableCores: 4,
     reservedCores: 1,
-    testSlots: 1,
+    testSlots: 2,
+    coresPerTestSlot: 1,
+    agentPoolCores: 1,
     leases: [
       { kind: 'agent', active: 0, waiting: 0, cap: 4 },
       { kind: 'chat', active: 0, waiting: 0, cap: 4 },
-      { kind: 'test', active: 1, waiting: 1, cap: 1 },
+      { kind: 'test', active: 2, waiting: 1, cap: 2 },
     ],
     projects: [
-      { projectId: 'p-a', activeLeases: 1, waitingLeases: 0, heldMs1h: 30_000, waitMs1h: 0, waitTimeouts1h: 0 },
+      { projectId: 'p-a', activeLeases: 2, waitingLeases: 0, heldMs1h: 60_000, waitMs1h: 0, waitTimeouts1h: 0 },
       { projectId: 'p-b', activeLeases: 0, waitingLeases: 1, heldMs1h: 0, waitMs1h: 0, waitTimeouts1h: 0 },
     ],
   });
   release('p-a', leaseOf(grant));
+  release('p-a', leaseOf(second));
   answers();
   leases.drop('p-b');
   // an hour on, the window has forgotten both projects
   clock.now += 61 * 60_000 + 120_000;
   leases.tick();
   expect(leases.status().projects).toEqual([]);
+});
+
+test('reconfiguring re-partitions live: a grown test cap grants its waiter at once, a shrunk one never revokes held leases', () => {
+  const { leases, answers, ask } = arbiter({ cores: 20, vars: {} });
+  for (const requestId of ['t1', 't2', 't3']) ask('p-a', requestId, 'test');
+  expect(answers().map((answer) => budgetOf(answer)?.cpuSet)).toEqual(['14-19', '8-13']);
+
+  leases.reconfigure({ testSlots: 3 });
+  expect(answers().map((answer) => [(answer[1] as Grant).requestId, budgetOf(answer)?.cpuSet])).toEqual([['t3', '2-7']]);
+
+  leases.reconfigure({ reservedCores: 4, testSlots: 1, coresPerTest: 4 });
+  ask('p-b', 't4', 'test');
+  expect(answers()).toEqual([]);
+  expect(leases.status()).toMatchObject({ reservedCores: 4, testSlots: 1, coresPerTestSlot: 4, agentPoolCores: 12 });
+  expect(leases.status().leases.find((lease) => lease.kind === 'test')).toEqual({ kind: 'test', active: 3, waiting: 1, cap: 1 });
 });
 
 test('a flooding project is capped at MAX_WAITERS_PER_PROJECT per kind and refused a duplicate request id, while another still queues fairly', () => {
