@@ -43,3 +43,50 @@ test('the slot pool never runs more than its capacity, and a heavy task waits fo
   await assert.rejects(pool.run(1, () => { throw new Error('boom'); }), /boom/);
   assert.equal(await pool.run(3, () => 'freed'), 'freed');
 });
+
+/** A task that records when it starts and ends only when `finish` is called, so ordering is tested without timers. */
+function held(starts, name) {
+  let finish;
+  const done = new Promise((resolve) => (finish = resolve));
+  return { run: () => (starts.push(name), done), finish };
+}
+
+test('a front task starts ahead of everyone waiting but behind running ones, and equal priority stays first-come-first-served', async () => {
+  const pool = slotPool(2);
+  const starts = [];
+  const [a, b, c, d] = ['a', 'b', 'c', 'd'].map((name) => held(starts, name));
+  const all = [pool.run(2, a.run), pool.run(1, b.run), pool.run(1, c.run), pool.run(1, d.run, { front: true })];
+  await new Promise(setImmediate);
+  assert.deepEqual(starts, ['a']);
+
+  a.finish();
+  await new Promise(setImmediate);
+  assert.deepEqual(starts, ['a', 'd', 'b']);
+  for (const task of [b, c, d]) task.finish();
+  await Promise.all(all);
+  assert.deepEqual(starts, ['a', 'd', 'b', 'c']);
+});
+
+test('a task queued by the end of another (build then test) goes ahead of the gates waiting, within the capacity', async () => {
+  const pool = slotPool(3);
+  const starts = [];
+  const [build, hold, gate, test] = ['build', 'hold', 'gate', 'test'].map((name) => held(starts, name));
+  // `build` and `hold` run; `gate` (2 slots) waits for them; `test` (2 slots) is queued only when `build` ends.
+  const all = [
+    pool.run(1, build.run).then(() => pool.run(2, test.run, { front: true })),
+    pool.run(1, hold.run),
+    pool.run(2, gate.run),
+  ];
+  await new Promise(setImmediate);
+  assert.deepEqual(starts, ['build', 'hold']);
+
+  build.finish();
+  await new Promise(setImmediate);
+  assert.deepEqual(starts, ['build', 'hold', 'test']);
+  hold.finish();
+  test.finish();
+  await new Promise(setImmediate);
+  assert.deepEqual(starts, ['build', 'hold', 'test', 'gate']);
+  gate.finish();
+  await Promise.all(all);
+});

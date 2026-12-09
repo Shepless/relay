@@ -140,6 +140,8 @@ export interface EngineSessionOptions {
    * so a tool call still waiting on the host is refused rather than left hanging.
    */
   readonly bridge?: { receive(reply: BridgeReply): void; close(reason: Error): void };
+  /** Lead wakes: closed first by the drain, so none touches the database once it is closed. */
+  readonly wakes?: { close(): void };
   /** The agents' tools: the drain ends the workers, consults and checks they started (after the chats' runners). */
   readonly tools?: { drain(): Promise<void> };
   /** Told when the owner carries on past a quota limit: for `subscriptionId`, or for every subscription when absent. */
@@ -325,6 +327,7 @@ export class EngineSession {
    */
   private async close(): Promise<void> {
     const { conn, exporter, send } = this.options;
+    this.options.wakes?.close();
     clearTimeout(this.summaryTimer);
     this.summaryTimer = undefined;
     for (const answer of this.leases.values()) answer({ granted: false, reason: 'expired' }); // their grants are no longer received

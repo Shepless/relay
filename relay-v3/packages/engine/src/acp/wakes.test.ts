@@ -24,7 +24,7 @@ afterEach(async () => {
 });
 
 /** A scheduler on the `lead` session whose deferred wakes run only when `settle` is awaited. */
-function harness(fail = false): { conn: SqlConnection; scheduler: WakeScheduler; prompts: string[]; state: { busy: boolean }; mail(body: string, bodyHash?: string): void; settle(): Promise<void> } {
+function harness(fail = false, gate?: Promise<void>): { conn: SqlConnection; scheduler: WakeScheduler; prompts: string[]; state: { busy: boolean }; mail(body: string, bodyHash?: string): void; settle(): Promise<void> } {
   const conn = dispatchProject();
   const blobs = { read: (hash: string) => `whole body of ${hash.slice(0, 4)}` };
   const queue: (() => void)[] = [];
@@ -34,7 +34,8 @@ function harness(fail = false): { conn: SqlConnection; scheduler: WakeScheduler;
     busy: () => state.busy,
     deliver: (_session, prompt) => {
       prompts.push(prompt);
-      return fail ? Promise.reject(new Error('runner unavailable')) : Promise.resolve('delivered');
+      const ended = (): Promise<'delivered'> => (fail ? Promise.reject(new Error('runner unavailable')) : Promise.resolve('delivered'));
+      return gate ? gate.then(ended) : ended();
     },
   }, blobs, (run) => queue.push(run), () => 9);
   return {
@@ -89,6 +90,74 @@ test('a failed wake is not retried at once, and after 3 in a row the session is 
   await settle();
   expect(prompts).toHaveLength(3);
   expect(unread(conn)).toEqual({ n: 4 });
+});
+
+/** A promise settled by hand, so a delivery can be held in flight while the test closes things under it. */
+function deferred(): { promise: Promise<void>; release(): void } {
+  let release = (): void => undefined;
+  const promise = new Promise<void>((resolve) => (release = resolve));
+  return { promise, release };
+}
+
+/** Runs `work` and returns the promise rejections nobody handled while it ran and the deferred wakes it started settled. */
+async function unhandledDuring(work: () => Promise<void>): Promise<unknown[]> {
+  const seen: unknown[] = [];
+  const on = (reason: unknown): number => seen.push(reason);
+  process.on('unhandledRejection', on);
+  try {
+    await work();
+    await new Promise(setImmediate);
+  } finally {
+    process.off('unhandledRejection', on);
+  }
+  return seen;
+}
+
+test('a wake queued before the scheduler is closed is dropped: no prompt, and the closed database is never touched', async () => {
+  const { conn, scheduler, prompts, mail, settle: run } = harness();
+  mail('Slice A merged');
+  scheduler.close();
+  conn.db.close();
+  expect(await unhandledDuring(run)).toEqual([]);
+  expect(prompts).toEqual([]);
+});
+
+test.each([false, true])('a delivery still in flight (failing: %s) settles quietly once the scheduler and database are closed, and nothing is woken after', async (fail) => {
+  const held = deferred();
+  const { conn, scheduler, prompts, mail, settle: run } = harness(fail, held.promise);
+  mail('Slice A merged');
+  await run();
+  expect(prompts).toHaveLength(1);
+
+  scheduler.close();
+  conn.db.close();
+  expect(await unhandledDuring(async () => held.release())).toEqual([]);
+  scheduler.notify('lead');
+  await run();
+  expect(prompts).toHaveLength(1);
+});
+
+test.each([false, true])('a delivery (failing: %s) that settles after the scheduler is closed leaves its mail unread and counts no failure', async (fail) => {
+  const held = deferred();
+  const { conn, scheduler, mail, settle: run } = harness(fail, held.promise);
+  mail('Slice A merged');
+  await run();
+
+  scheduler.close();
+  held.release();
+  await run();
+  expect(unread(conn)).toEqual({ n: 1 });
+  expect(conn.prepare("SELECT wake_failures AS failures FROM sessions WHERE id = 'lead'").get()).toEqual({ failures: 0 });
+});
+
+test('a database closed under an in-flight delivery, with the scheduler never closed, settles without an ERR_INVALID_STATE rejection', async () => {
+  const held = deferred();
+  const { conn, mail, settle: run } = harness(false, held.promise);
+  mail('Slice A merged');
+  await run();
+
+  conn.db.close();
+  expect(await unhandledDuring(async () => held.release())).toEqual([]);
 });
 
 /** Lets the in-memory pipes and deferred wakes run `rounds` times, or until `ready` holds (no timers). */

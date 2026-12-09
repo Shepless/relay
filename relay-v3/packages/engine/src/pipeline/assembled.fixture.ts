@@ -180,12 +180,14 @@ export function assembleEngine(options: {
   return {
     conn, blobs, worktrees, tools, chat, queue, scheduler, coordinator, leadToken,
     async close() {
+      scheduler.close();
       await coordinator.close();
       await coord.drain();
       await chat.close();
       if (conn.db.isOpen) conn.db.close();
     },
     crashClose() {
+      scheduler.close();
       if (conn.db.isOpen) conn.db.close();
     },
   };

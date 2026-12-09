@@ -27,7 +27,7 @@ import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { ResourceBudget } from './containment';
 import type { UnifiedHold } from './fsm';
 import { REPLAN, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
-import { insertCheckRun, type CheckResult } from './project-check';
+import { checkCommand, insertCheckRun, type CheckResult } from './project-check';
 import { runCommand, type CommandResult } from './run-command';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
 import { clearResolution, finishResolution, pendingResolution, prepareResolution, rollbackResolution } from './resolve-conflict';
@@ -100,7 +100,8 @@ const LAST_FAILURE = `SELECT step_name AS step, coalesce(last_error, 'the review
 const REPLAN_NOTES = `SELECT d.summary FROM pipeline_runtime AS p JOIN step_dispatches AS d ON d.id = p.replan_dispatch_id
   WHERE p.run_id = ? AND d.outcome = 'succeeded'`;
 const VERDICT = 'SELECT verdict, summary, findings_json AS findings FROM step_dispatches WHERE id = ?';
-const CHECK_COMMAND = 'SELECT check_command AS command FROM project_settings WHERE id = 1';
+const LATEST_PASSING_CHECK = `SELECT command, counts_known AS countsKnown, passed, failed FROM check_runs
+  WHERE slice_id = ? AND outcome = 'passed' ORDER BY id DESC LIMIT 1`;
 /** A check whose proof is its tests (`tests`, `Test`, `test suite`: `LIKE` ignores case). */
 const TEST_PROOF = "proof LIKE 'test%'";
 /** A passing check proves the slice's test-proved checks, ruled whole by its step: a reason from an earlier ruling is cleared. */
@@ -258,8 +259,8 @@ async function runCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'worktrees' | 'n
     const fast = await docsFastCheck(deps, record);
     if (fast) return fast;
   }
-  const { command } = deps.conn.prepare(CHECK_COMMAND).get() as { command: string | null };
-  if (command === null || command.trim() === '') return { passed: true, summary: 'No project check is set' };
+  const command = checkCommand(deps.conn);
+  if (command === null) return { passed: true, summary: 'No project check is set' };
   let beat = deps.now();
   const idle = record?.step.idle_timeout_ms;
   const ran = await withLease(deps.leases, 'test', record?.dispatchId ?? '', ({ budget, waitMs }) => runCommand({
@@ -393,15 +394,15 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
   context.signal.addEventListener('abort', stop, { once: true });
   try {
     const builds = source.workflowKind === 'delivery' && place.writable ? place.build : undefined;
-    const buildFiles = builds && !conflicted ? await repairScope(builds, context) : [];
-    const ask = conflicted ? resolveTask(conflicted) : stepTask(deps.conn, context, builds !== undefined, buildFiles);
+    const scope = await buildScope(context, place.build, builds, conflicted !== undefined);
+    const ask = conflicted ? resolveTask(conflicted) : stepTask(deps.conn, context, builds !== undefined, scope.buildFiles, scope.reviewed);
     const task = `# Slice: ${source.title}\n\n${source.plan.trim()}\n\n# Step\n\n${ask}`;
     const end = await acp.prompt(await promptOf(deps, { sessionId, role: agent.role, instructions: agent.instructions, lanes: JSON.parse(source.lanes) as string[], knowledgePacks: agent.knowledgePacks, task }), 'step');
     const usage = turnUsage(deps.conn, context.dispatchId, route.model, end.usage);
     const ran = { route, usage, ...(fallback ? { fallback: true as const } : {}) };
     if (end.state === 'failed') return { ...failed(end.stopReason ?? 'The runner failed', route, abortKind(context, 'runner_error')), ...ran };
     const said = lastWords(new ChatReads(deps.conn, (hash) => deps.blobs.read(hash)), sessionId);
-    return { ...withLastWords(await turnOutcome(deps, context, source, { builds, buildFiles, conflicted }), said), ...ran };
+    return { ...withLastWords(await turnOutcome(deps, context, source, { builds, buildFiles: scope.buildFiles, conflicted }), said), ...ran };
   } finally {
     context.signal.removeEventListener('abort', stop);
     acp.kill();
@@ -460,12 +461,41 @@ function verdictOf(conn: SqlConnection, context: StepContext): Pick<StepResult, 
   return { outcome: 'succeeded', verdict, summary: summary ?? `Reviewer: ${verdict}`, ...(findings === null ? {} : { findings: JSON.parse(findings) as string[] }) };
 }
 
+/** The change a review is shown: the commit the build started from, and the files it committed over it (undefined when git could not list them). */
+interface ReviewScope {
+  readonly baseCommit: string;
+  readonly changedFiles: readonly string[] | undefined;
+}
+
+/** What a build or repair is told about the project check: Relay runs the whole of it after the turn, so the Coder runs only what it touched. */
+function checkBoundary(conn: SqlConnection): string {
+  const command = checkCommand(conn);
+  const named = command === null ? '' : `The project check is \`${command}\`; Relay runs it right after your turn. `;
+  return `\n\n${named}Run only the targeted checks for the files you changed: never the full project check, a full build, lint or dead-code run, and never in a throwaway worktree.`;
+}
+
+/** What Relay already verified for a review, so the reviewer reads the change instead of re-running the checks. */
+function reviewContext(conn: SqlConnection, sliceId: string, reviewed: ReviewScope | undefined): string {
+  const lines = ['Already verified by Relay:'];
+  if (reviewed) {
+    lines.push(`Base commit: ${reviewed.baseCommit}`);
+    const { changedFiles } = reviewed;
+    if (changedFiles === undefined) lines.push('Changed files: they could not be listed; inspect the diff from the base commit directly.');
+    else lines.push(changedFiles.length === 0 ? 'Changed files: none' : `Changed files:\n${changedFiles.map((file) => `- ${file}`).join('\n')}`);
+  }
+  const ran = conn.prepare(LATEST_PASSING_CHECK).get(sliceId) as { command: string; countsKnown: number; passed: number; failed: number } | undefined;
+  const counts = ran?.countsKnown === 1 ? ` (${ran.passed} passed, ${ran.failed} failed)` : '';
+  lines.push(`Latest project check: ${ran ? `passed${counts} with \`${ran.command}\`` : 'none has passed yet'}`);
+  lines.push('Review the diff and read the code. Do not re-run checks, builds, linters or tests: Relay runs them.');
+  return lines.join('\n');
+}
+
 /** What a model step is asked to do, ending with how it says it is done: a `verdict`, a report, or its ticked tasks. */
-function stepTask(conn: SqlConnection, context: StepContext, builds: boolean, buildFiles: readonly string[] = []): string {
+export function stepTask(conn: SqlConnection, context: StepContext, builds: boolean, buildFiles: readonly string[] = [], reviewed?: ReviewScope): string {
   const { step } = context;
   if (step.step_type === 'review') {
     const decisions = context.decisions.map((d) => `${d.n}. ${d.sentence} (${d.reason})`).join('\n') || 'None recorded.';
-    return `Review the change in this folder against the slice's plan and the milestone's decisions:\n${decisions}\n\n`
+    return `Review the change in this folder against the slice's plan and the milestone's decisions:\n${decisions}\n\n${reviewContext(conn, context.sliceId, reviewed)}\n\n`
       + 'Then give exactly one verdict with the relay `verdict` tool: approve, approve_with_fixes, changes_needed or needs_decision, '
       + 'with your `summary`, each of your `findings` (text, file, line, severity) and your ruling on each acceptance check in `checks` (checkId, met, reason).';
   }
@@ -477,14 +507,15 @@ function stepTask(conn: SqlConnection, context: StepContext, builds: boolean, bu
   }
   const replanned = (conn.prepare(REPLAN_NOTES).get(context.runId) as { summary: string | null } | undefined)?.summary;
   const notes = replanned ? `\n\nA first attempt failed and the slice was replanned. Follow the revised approach:\n${replanned}` : '';
-  if (step.step_type !== 'repair') return `Do step "${step.step_name}" of this slice in this folder.${notes}\n\n${done}`;
+  const boundary = builds ? checkBoundary(conn) : '';
+  if (step.step_type !== 'repair') return `Do step "${step.step_name}" of this slice in this folder.${notes}${boundary}\n\n${done}`;
   const { why, findings } = lastFailure(conn, context.runId);
   const apply = findings.length > 0 ? `\n\nApply each of the reviewer's findings:\n${findings.map((finding) => `- ${finding}`).join('\n')}` : '';
   const scope = buildFiles.length > 0
     ? `\n\nThis slice's build changed these files:\n${buildFiles.map((file) => `- ${file}`).join('\n')}\nKeep the repair to them, the paths the plan names and the paths the failure names. `
       + 'Do not edit unrelated tests to make them pass: a repair that does is reverted.'
     : '';
-  return `Repair this slice's work in this folder. ${why}${apply}${scope}${notes}\n\n${done}`;
+  return `Repair this slice's work in this folder. ${why}${apply}${scope}${notes}${boundary}\n\n${done}`;
 }
 
 /** Why the run's latest step failed, and the reviewer's findings when it was a review. */
@@ -502,10 +533,21 @@ function resolveTask(conflicted: readonly string[]): string {
     + 'and rolls everything back if it is not resolved.';
 }
 
-/** For a repair, the files the build committed over its base: what it is expected to stay within. None for any other step. */
-async function repairScope(build: Worktree, { step }: StepContext): Promise<string[]> {
-  return step.step_type === 'repair' ? changedPaths(build.path, build.baseCommit, 'HEAD').catch(() => []) : [];
+/**
+ * What git says the build committed, for the two steps that need it: a repair's expected scope, and the change a
+ * review is shown. Every other step (and a conflict resolution) asks git nothing.
+ */
+async function buildScope(
+  { step }: StepContext, build: Worktree | undefined, writable: Worktree | undefined, conflicted: boolean,
+): Promise<{ buildFiles: readonly string[]; reviewed: ReviewScope | undefined }> {
+  if (conflicted || !build || (step.step_type !== 'repair' && step.step_type !== 'review')) return { buildFiles: [], reviewed: undefined };
+  const committed = await committedFiles(build);
+  if (step.step_type === 'review') return { buildFiles: [], reviewed: { baseCommit: build.baseCommit, changedFiles: committed } };
+  return { buildFiles: writable ? committed ?? [] : [], reviewed: undefined };
 }
+
+/** The files the build committed over its base (what a repair is to stay within, and what a review reads), or undefined when git cannot list them. */
+const committedFiles = (build: Worktree): Promise<readonly string[] | undefined> => changedPaths(build.path, build.baseCommit, 'HEAD').catch(() => undefined);
 
 /**
  * What a finished turn did: a resolution only says it ended (its caller checks and commits what it left, which may

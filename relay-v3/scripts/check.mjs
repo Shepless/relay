@@ -7,7 +7,8 @@
 import { spawn } from 'node:child_process';
 import { checkBudget, slotPool } from './check-budget.mjs';
 
-// `build` first: `test` waits on it, so it should not queue behind the others.
+// `build` first: `test` waits on it, so it should not queue behind the others, and once `build` ends `test` goes
+// ahead of every gate still waiting (the longest gate is the one that decides how long the check takes).
 const SINGLE = ['typecheck', 'lint', 'knip'];
 // These run `node --test` (through node-test.mjs), which runs several test files at once.
 const NODE_TEST = ['check:fitness', 'check:m0'];
@@ -50,7 +51,7 @@ const started = performance.now();
 const vitestArgs = [`--maxWorkers=${workers}`, '--minWorkers=1'];
 const results = await Promise.all([
   pool.run(1, () => gate('build')).then((built) =>
-    built ? pool.run(workers, () => gate('test', vitestArgs)) : (console.log('\n── test: skipped, build failed ──'), false)),
+    built ? pool.run(workers, () => gate('test', vitestArgs), { front: true }) : (console.log('\n── test: skipped, build failed ──'), false)),
   ...SINGLE.map((script) => pool.run(1, () => gate(script))),
   ...NODE_TEST.map((script) => pool.run(nodeTestWidth, () => gate(script))),
 ]);

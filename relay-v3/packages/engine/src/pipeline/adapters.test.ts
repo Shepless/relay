@@ -14,7 +14,7 @@ import type { ReleaseJobOutput } from '@relay-v3/contract';
 import { withinBudget } from '@relay-v3/storage/testing';
 import { commit, sh, tempRepo, testWorktrees } from '../git/fixture';
 import type { HostBridge, HostInput } from '../tools/preview';
-import { liveAdapters, releaseNotes, routeOf } from './adapters';
+import { liveAdapters, releaseNotes, routeOf, stepTask } from './adapters';
 import { addSlice, testProject, workflow } from './fixture';
 
 const cleanups: (() => void)[] = [];
@@ -341,4 +341,62 @@ test('withLease grants reach the work: the budget and lease wait into runCommand
 
   expect(await adapters.steps.command.run(context(steps.find((s) => s.step_type === 'command') as WorkflowStep))).toMatchObject({ outcome: 'succeeded' });
   expect(conn.prepare('SELECT cpu_budget AS cpu, lease_wait_ms >= 0 AS waited FROM check_runs').all()).toEqual([{ cpu: 2, waited: 1 }]);
+});
+
+/** The prompt `stepTask` makes for `step` of slice `s1`, with the build's changed files and the review's scope when given. */
+const askFor = (conn: SqlConnection, name: string, builds: boolean, buildFiles: readonly string[] = [], reviewed?: Parameters<typeof stepTask>[4]): string => {
+  const step = workflow('feature').steps.find((s) => s.step_name === name) as WorkflowStep;
+  return stepTask(conn, {
+    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
+    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
+  }, builds, buildFiles, reviewed);
+};
+
+test.each(['build', 'repair'])('a %s step names the project check whatever its stack, and limits the coder to targeted checks', (name) => {
+  const conn = reviewRun();
+  conn.prepare("UPDATE project_settings SET check_command = 'pytest -q' WHERE id = 1").run();
+  const ask = askFor(conn, name, true);
+  expect(ask).toContain('The project check is `pytest -q`; Relay runs it right after your turn.');
+  expect(ask).toContain('never the full project check, a full build, lint or dead-code run, and never in a throwaway worktree');
+
+  // With no check set there is no command to name, but the boundary stays.
+  conn.prepare('UPDATE project_settings SET check_command = NULL WHERE id = 1').run();
+  const bare = askFor(conn, name, true);
+  expect(bare).not.toContain('The project check is');
+  expect(bare).toContain('Run only the targeted checks for the files you changed');
+});
+
+test('a step that does not build is not given the check boundary', () => {
+  const conn = reviewRun();
+  conn.prepare("UPDATE project_settings SET check_command = 'pytest -q' WHERE id = 1").run();
+  expect(askFor(conn, 'build', false)).not.toContain('targeted checks');
+});
+
+test('a review is told what Relay already verified, the latest passing check with its counts when read, and not to re-run anything', () => {
+  const conn = reviewRun();
+  const record = (outcome: string, countsKnown: number, passed: number, failed: number, command = 'pytest -q'): void => void conn.prepare(
+    `INSERT INTO check_runs (slice_id, command, outcome, passed, failed, counts_known, created_at) VALUES ('s1', ?, ?, ?, ?, ?, 1)`,
+  ).run(command, outcome, passed, failed, countsKnown);
+  const reviewed = { baseCommit: 'abc123', changedFiles: ['src/a.py', 'tests/test_a.py'] };
+
+  const none = askFor(conn, 'review', false, [], reviewed);
+  expect(none).toContain('Already verified by Relay:\nBase commit: abc123\nChanged files:\n- src/a.py\n- tests/test_a.py\nLatest project check: none has passed yet');
+  expect(none).toContain('Do not re-run checks, builds, linters or tests: Relay runs them.');
+
+  record('passed', 1, 12, 0);
+  record('failed', 1, 3, 4, 'pytest -q failed-later');
+  expect(askFor(conn, 'review', false, [], reviewed)).toContain('Latest project check: passed (12 passed, 0 failed) with `pytest -q`');
+
+  record('passed', 0, 0, 0, 'make test');
+  expect(askFor(conn, 'review', false, [], reviewed)).toContain('Latest project check: passed with `make test`');
+});
+
+test.each([
+  { how: 'git could not list the files', reviewed: { baseCommit: 'abc123', changedFiles: undefined }, has: ['Base commit: abc123', 'could not be listed; inspect the diff'], lacks: ['Changed files: none'] },
+  { how: 'the build changed nothing', reviewed: { baseCommit: 'abc123', changedFiles: [] }, has: ['Changed files: none'], lacks: ['could not be listed'] },
+  { how: 'there is no build worktree', reviewed: undefined, has: ['Already verified by Relay:\nLatest project check:'], lacks: ['Base commit', 'Changed files', 'unknown'] },
+])('a review says only what it knows when $how', ({ reviewed, has, lacks }) => {
+  const ask = askFor(reviewRun(), 'review', false, [], reviewed);
+  for (const text of has) expect(ask).toContain(text);
+  for (const text of lacks) expect(ask).not.toContain(text);
 });

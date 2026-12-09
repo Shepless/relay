@@ -32,6 +32,7 @@ export function testEngine(
   runner?: (conn: ReturnType<typeof openProjectDatabase>, blobs: BlobStore) => ChatTurns,
   onCarryOn?: (subscriptionId?: string) => void,
   existingDir?: string,
+  wakes?: { close(): void },
 ): TestEngine {
   const dir = existingDir ?? mkdtempSync(join(tmpdir(), 'relay-engine-'));
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
@@ -45,7 +46,7 @@ export function testEngine(
   };
   const knowledge = { dir: join(dir, 'knowledge'), repoDir: dir };
   const session = new EngineSession({
-    conn, exporter, blobs, knowledge, send, handlers, ...(onCarryOn ? { onCarryOn } : {}), ...(runner ? { runner: runner(conn, blobs) } : {}),
+    conn, exporter, blobs, knowledge, send, handlers, ...(onCarryOn ? { onCarryOn } : {}), ...(runner ? { runner: runner(conn, blobs) } : {}), ...(wakes ? { wakes } : {}),
     version: '3.0.0', onClosed: () => (closed = true), now: () => 42,
   });
   const remove = async (): Promise<void> => {

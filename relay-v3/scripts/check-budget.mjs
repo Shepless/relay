@@ -39,6 +39,8 @@ export function nodeTestConcurrency(env = process.env, cores = availableParallel
 /**
  * A first-come-first-served pool of `capacity` slots: `run(weight, task)` waits until `weight` slots are free
  * (and every earlier caller has started), so a heavy task is never starved and never shares the cores it needs.
+ * `{ front: true }` puts the caller ahead of everyone still waiting (never ahead of a task already running), for work
+ * that blocks the critical path: it still waits for its own `weight` slots, so the capacity is never exceeded.
  */
 export function slotPool(capacity) {
   const limit = Math.max(1, Math.floor(capacity));
@@ -52,13 +54,15 @@ export function slotPool(capacity) {
     }
   };
   return {
-    run(weight, task) {
+    run(weight, task, { front = false } = {}) {
       const need = Math.min(Math.max(1, weight), limit);
       return new Promise((resolve, reject) => {
-        waiting.push({
+        const entry = {
           weight: need,
           start: () => Promise.resolve().then(task).then(resolve, reject).finally(() => { free += need; drain(); }),
-        });
+        };
+        if (front) waiting.unshift(entry);
+        else waiting.push(entry);
         drain();
       });
     },

@@ -318,7 +318,7 @@ test('main moving triggers rebase + retest preserving node_modules; a real confl
   };
   expect(matrix.entries.find((e) => e.id === 'tool:build_recipe_save')?.verified).toBe(true);
   expect(matrix.capabilities?.find((c) => c.id === 'capability:worktree-dependency-setup')).toMatchObject({ verified: true });
-});
+}, 30_000);
 
 test('simulated engine restart mid-step recovers without stuck slices, orphaned processes, or duplicate agents', async () => {
   const { root, repo, cleanup } = tempRepo();

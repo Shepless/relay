@@ -43,7 +43,9 @@ test('the engine keeps the host snapshots, answers views and RPC, and renews lea
 });
 
 test('an idle drain flushes dirty records, maintains and closes the database, and reports its summary last', async () => {
-  const { session, conn, dir, sent, closed } = engine();
+  let openAtClose: boolean | undefined;
+  const wakes = { close: vi.fn(() => void (openAtClose = conn.db.isOpen)) };
+  const { session, conn, dir, sent, closed } = engine(undefined, undefined, undefined, undefined, undefined, wakes);
   const roadmap = new RoadmapStore(conn, () => 1);
   roadmap.addMilestone({ id: 'm1', title: 'Engine', position: 1 });
   roadmap.addSlice({ id: 's1', milestoneId: 'm1', title: 'Drain', position: 1 });
@@ -62,6 +64,9 @@ test('an idle drain flushes dirty records, maintains and closes the database, an
 
   expect(existsSync(join(dir, 'records', 'slices', 's1.md'))).toBe(true);
   expect(conn.db.isOpen).toBe(false);
+  // Wakes are closed once, while the database is still open to be closed after them.
+  expect(wakes.close).toHaveBeenCalledTimes(1);
+  expect(openAtClose).toBe(true);
   expect(closed()).toBe(true);
   expect(sent.slice(-2)).toEqual([
     { type: 'sync.summary', summary: { title: '', active: 2, queued: 1, needs: 3, releaseReady: 0, updatedAt: 42 } },

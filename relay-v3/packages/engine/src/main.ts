@@ -121,6 +121,7 @@ const session: EngineSession = new EngineSession({
   blobs,
   runner,
   pipeline,
+  wakes: scheduler,
   handlers: pipeline.handlers,
   onCarryOn: (subscriptionId) => pipeline.carryOn(subscriptionId),
   // Deliver crash-interruption wakes only after the server has pushed initial host snapshots (config, workflows, agents, quota).
