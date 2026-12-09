@@ -14,7 +14,7 @@ import { PhoneRoadmap } from './PhoneRoadmap';
 import { RoadmapGraph } from './RoadmapGraph';
 import { CueText, PILL, cueOf, isReady, openDepsOf, type Entry, type Milestone, type Plan, type PlanIndex } from './WorkBoard';
 import { cleared, matches, type WorkFilter } from './WorkFilters';
-import { messageOf } from './WorkReleases';
+import { messageOf } from './release-parts';
 
 /**
  * The Roadmap: live milestones in a tinted rail on the left, the chosen one's slices on the right as two-line rows or a

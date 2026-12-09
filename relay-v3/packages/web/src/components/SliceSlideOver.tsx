@@ -9,7 +9,8 @@ import { Sheet, SheetContent, SheetTitle } from '../ui/sheet';
 import { Textarea } from '../ui/textarea';
 import { SliceStepTrack } from './SliceStepTrack';
 import { FailureTail, SliceTabs, type Run, type SliceDep } from './SliceTabs';
-import { NoteAction, messageOf } from './WorkReleases';
+import { messageOf } from './release-parts';
+import { NoteAction } from './WorkReleases';
 import { SliceStatusBadge } from '../ui/status-badge';
 import { WorkTypeBadge } from '../ui/work-type-badge';
 

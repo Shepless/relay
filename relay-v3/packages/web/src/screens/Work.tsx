@@ -4,7 +4,8 @@ import { WorkBoard, ago, indexOf, isReady, type Plan, type PlanIndex } from '../
 import { ArchiveToast, useArchivedPlan, useMilestoneArchive } from '../components/MilestoneParts';
 import { SliceSlideOver } from '../components/SliceSlideOver';
 import type { SliceDep } from '../components/SliceTabs';
-import { WorkReleases, messageOf } from '../components/WorkReleases';
+import { messageOf } from '../components/release-parts';
+import { WorkReleases } from '../components/WorkReleases';
 import { FilterBar, FilterSheet, NO_FILTER, cleared, narrowed, narrows, typesOf, type WorkFilter } from '../components/WorkFilters';
 import { BuildReady, WorkRoadmap } from '../components/WorkRoadmap';
 import { hrefOf, useHashParams } from '../layouts/nav';

@@ -8,12 +8,11 @@ import { Card } from '../ui/card';
 import { cn } from '../ui/cn';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu';
 import { StatusBadge } from '../ui/status-badge';
-import { STEP_STATUS_TONE, type StatusTone } from '../ui/status-dot';
-import { Textarea } from '../ui/textarea';
 import { WorkTypeBadge, WorkTypeIcon } from '../ui/work-type-badge';
 import { ChatMarkdown } from './ChatMarkdown';
 import { CopyButton } from './CodeBlock';
 import { ago } from './WorkBoard';
+import { RELEASE_STATUS, NoteForm, ReleaseNotices, StepBar, messageOf, milestoneName, useReleaseAction, type NoteFormProps, type Release } from './release-parts';
 
 /**
  * The Releases view of Work, calm by default: each release still in flight is one restrained card (version, status,
@@ -23,38 +22,14 @@ import { ago } from './WorkBoard';
  * slices from the `plan` view the Work screen already follows.
  */
 
-type Release = RpcOutput<'release.list'>['releases'][number];
 type PullRequest = RpcOutput<'release.pullRequests'>['open'][number];
 type PlanSlice = RpcOutput<'roadmap.get'>['milestones'][number]['slices'][number];
 type Pulls = { readonly open: readonly PullRequest[]; readonly error: string | null };
-
-/** What a registry release is doing while it publishes, by its `publishPhase`. */
-const PUBLISH_PHASE_LABEL: Readonly<Record<NonNullable<Release['publishPhase']>, string>> = {
-  build: 'Building image…', git: 'Tagging & pushing git…', push: 'Pushing image…',
-};
-
-/** A release's one status word and tone: being prepared and publishing both read as releasing, a held one as failed. */
-const RELEASE_STATUS: Readonly<Record<Release['state'], { readonly word: string; readonly tone: StatusTone; readonly sub: string }>> = {
-  awaiting_gate: { word: 'Awaiting you', tone: 'needs_user', sub: 'ready to ship' },
-  pending: { word: 'Releasing', tone: 'building', sub: 'preparing' },
-  running: { word: 'Releasing', tone: 'building', sub: 'publishing' },
-  held: { word: 'Failed', tone: 'failed', sub: 'publish failed' },
-  released: { word: 'Released', tone: 'released', sub: 'shipped' },
-};
-
-/** A step bar segment's solid fill, in the same `--status-*` colour its tone's dot uses (a pending one `bg-border`: `bg-muted` is the card's own colour). */
-const SEGMENT: Readonly<Record<StatusTone, string>> = {
-  planned: 'bg-border', queued: 'bg-status-queued', building: 'bg-status-building motion-safe:animate-pulse', retrying: 'bg-status-retrying',
-  review: 'bg-status-review', needs_user: 'bg-status-needs-user', held: 'bg-status-held', completed: 'bg-status-completed',
-  released: 'bg-status-released', failed: 'bg-status-failed', archived: 'bg-status-archived',
-};
 
 /** How many included slices the details list before folding the rest into `+ N more`. */
 const INCLUDED_SHOWN = 8;
 const NO_PULLS: Pulls = { open: [], error: null };
 
-export const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-const milestoneName = (release: Release): string => (release.milestoneCode === null ? release.milestoneTitle : `${release.milestoneCode} · ${release.milestoneTitle}`);
 const slicesWord = (count: number): string => `${count} ${count === 1 ? 'slice' : 'slices'}`;
 
 /** The open pull requests, read once and only when the project releases through them. */
@@ -162,17 +137,6 @@ function ReleaseCard({ projectId, release, slices, pulls, open, onToggle }: Disc
   );
 }
 
-/** What the summary must still say: the publish phase while it ships, why it failed, or that it is held back. */
-function ReleaseNotices({ release }: { readonly release: Release }) {
-  return (
-    <>
-      {release.state === 'running' && release.publishPhase != null && <p role="status" className="text-muted-foreground">{PUBLISH_PHASE_LABEL[release.publishPhase]}</p>}
-      {release.state === 'held' && <p className="text-destructive">{`Release failed: ${release.lastError?.trim() || 'no reason was recorded'}`}</p>}
-      {release.notYet && <p className="text-muted-foreground">{release.notYetNote === null ? 'Held back for now.' : `Held back: ${release.notYetNote}`}</p>}
-    </>
-  );
-}
-
 /** A shipped release on one line; at 390px it drops the slice count so the title keeps its room. */
 function ShippedRow({ release, slices, pulls, open, onToggle }: DisclosureProps) {
   return (
@@ -194,19 +158,6 @@ function ShippedRow({ release, slices, pulls, open, onToggle }: DisclosureProps)
       {open && <ReleaseDetails release={release} slices={slices} pulls={pulls} className="px-4 pt-1 pb-5" />}
     </li>
   );
-}
-
-/** Runs one release action at a time, so every button waits on it and a refusal shows under them. */
-function useReleaseAction() {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const run = async (call: () => Promise<unknown>) => {
-    setBusy(true);
-    setError(null);
-    await call().catch((failure: unknown) => setError(messageOf(failure)));
-    setBusy(false);
-  };
-  return { busy, error, run };
 }
 
 /**
@@ -317,20 +268,6 @@ function DetailSection({ title, children }: { readonly title: string; readonly c
   );
 }
 
-/** A run's steps as one segmented bar, each segment in its step's status tone and labelled with its name. */
-function StepBar({ steps }: { readonly steps: Release['steps'] }) {
-  return (
-    <ol aria-label="Steps" className="grid gap-1" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}>
-      {steps.map((step) => (
-        <li key={step.name} data-status={step.status} className="flex min-w-0 flex-col gap-1">
-          <span aria-hidden className={cn('h-1.5 rounded-full', SEGMENT[STEP_STATUS_TONE[step.status]])} />
-          <span className="truncate text-[11px] text-muted-foreground" title={`${step.name}: ${step.status}`}>{step.name}</span>
-        </li>
-      ))}
-    </ol>
-  );
-}
-
 /** The milestone's slices by work type; at 390px the badge drops and the icon alone carries the type. */
 function IncludedSlices({ slices }: { readonly slices: readonly PlanSlice[] }) {
   const more = slices.length - INCLUDED_SHOWN;
@@ -345,33 +282,6 @@ function IncludedSlices({ slices }: { readonly slices: readonly PlanSlice[] }) {
       ))}
       {more > 0 && <li className="text-xs text-muted-foreground">{`+ ${more} more`}</li>}
     </ul>
-  );
-}
-
-interface NoteFormProps {
-  /** What the button that sends it reads. */
-  readonly confirm: string;
-  /** What the note is asked for: the note field's name. */
-  readonly prompt: string;
-  /** The note may be left empty. */
-  readonly optional?: boolean;
-  readonly busy: boolean;
-  readonly onSend: (note: string) => void;
-  readonly onCancel: () => void;
-}
-
-/** A note field that sends its note trimmed (a required one only once written), or is cancelled. */
-function NoteForm({ confirm, prompt, optional = false, busy, onSend, onCancel }: NoteFormProps) {
-  const [note, setNote] = useState('');
-  const trimmed = note.trim();
-  return (
-    <div className="flex w-full flex-col gap-1.5">
-      <Textarea aria-label={prompt} placeholder={prompt} rows={2} value={note} onChange={(event) => setNote(event.target.value)} />
-      <div className="flex gap-1.5">
-        <Button size="sm" className="cursor-pointer" disabled={busy || (!optional && trimmed === '')} onClick={() => onSend(trimmed)}>{confirm}</Button>
-        <Button size="sm" variant="ghost" className="cursor-pointer" onClick={onCancel}>Cancel</Button>
-      </div>
-    </div>
   );
 }
 

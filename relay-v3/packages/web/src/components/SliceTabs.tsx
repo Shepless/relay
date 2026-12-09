@@ -8,7 +8,7 @@ import { Checkbox } from '../ui/checkbox';
 import { cn } from '../ui/cn';
 import { ChatMarkdown } from './ChatMarkdown';
 import { duration } from './SliceStepTrack';
-import { messageOf } from './WorkReleases';
+import { messageOf } from './release-parts';
 import { SliceStatusBadge, StatusBadge } from '../ui/status-badge';
 import type { StatusTone } from '../ui/status-dot';
 
