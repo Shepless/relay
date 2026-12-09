@@ -43,7 +43,6 @@ const state = string();
 
 /** The domain entities a chat card can be bound to: its live state is read from that entity, never from the card itself. */
 export const CARD_BINDING_KINDS = ['release', 'slice', 'milestone', 'chat', 'agent', 'workflow', 'knowledge_pack'] as const;
-export type CardBindingKind = (typeof CARD_BINDING_KINDS)[number];
 const cardBinding = object({ kind: oneOf(CARD_BINDING_KINDS), id: name });
 export type CardBinding = Infer<typeof cardBinding>;
 

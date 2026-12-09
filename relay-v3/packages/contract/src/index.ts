@@ -6,7 +6,7 @@ export * from './subscriptions';
 export * from './acp-options';
 export { SchemaError } from './schema';
 export { RPC_CATALOG, type RpcHandler, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput } from './rpc/catalog';
-export { CARD_BINDING_KINDS, type CardBinding, type CardBindingKind } from './rpc/chat';
+export { CARD_BINDING_KINDS, type CardBinding } from './rpc/chat';
 export { HTTP_ROUTES, type HttpRoute } from './rpc/http';
 export { viewPatch, viewSub, viewUnsub, type ViewPatch, type ViewSub } from './views';
 export { streamDelta, streamSub, streamUnsub, type StreamDelta } from './streams';
