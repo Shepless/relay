@@ -213,7 +213,8 @@ static int cmd_probe(void) {
 
 static int parse_int(const char *text, long min, long max, long *out) {
   char *end = NULL;
-  if (!text || !*text) return -1;
+  /* strtol() skips leading whitespace and accepts signs; all callers parse plain non-negative decimals */
+  if (!text || !isdigit((unsigned char)text[0])) return -1;
   errno = 0;
   long value = strtol(text, &end, 10);
   if (errno || *end || value < min || value > max) return -1;

@@ -107,6 +107,9 @@ const escapeRegex = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g
  * and the older Option B layout without the `worktrees` folder (`/home/relay-agent/work/<project>/{build,look}/<id>`)
  * that stale worktrees may still sit in. Greedy `.+` takes the innermost match when tests create throwaway worktrees
  * inside a build worktree.
+ *
+ * TODO(M42): drop the legacy `AGENT_HOME/work/<project>/(build|look)/<id>` alternative once all pre-M42/07 stale
+ * Option B worktrees are gone, so the pattern does not stay permanently widened.
  */
 const MANAGED_WORKTREE = new RegExp(`^(.+/worktrees/(?:build|look)/[^/]+|${escapeRegex(AGENT_HOME)}/work/[^/]+/(?:build|look)/[^/]+)(?:/|$)`);
 

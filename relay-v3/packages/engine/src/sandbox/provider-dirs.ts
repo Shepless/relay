@@ -256,8 +256,13 @@ function readSignInCopy(copy: string): Buffer | null {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_SIGN_IN_BYTES) return null;
     const buffer = Buffer.alloc(stat.size);
-    const read = readSync(fd, buffer, 0, buffer.length, 0);
-    return buffer.subarray(0, read);
+    let offset = 0;
+    while (offset < stat.size) {
+      const read = readSync(fd, buffer, offset, stat.size - offset, offset);
+      if (read === 0) return null;
+      offset += read;
+    }
+    return readSync(fd, Buffer.allocUnsafe(1), 0, 1, offset) === 0 ? buffer : null;
   } catch {
     return null;
   } finally {

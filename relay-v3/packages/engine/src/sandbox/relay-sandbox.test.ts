@@ -162,17 +162,26 @@ test('probeSandbox believes enforcement only from a clean exit that printed enfo
   await expect(probeSandbox(fake('nothing', 1))).rejects.toThrow();
 });
 
-test.skipIf(!binary)('kill refuses a starttime with a leading minus, plus or whitespace (strtoull would accept or wrap it)', async () => {
+test.skipIf(!binary)('kill refuses pid, pgid, starttime or signal with a leading minus, plus or whitespace', async () => {
   const victim = spawn('sleep', ['30'], { detached: true, stdio: 'ignore' });
   const closed = new Promise((r) => victim.on('close', r));
   try {
     const identity = processIdentity(victim.pid ?? 0);
     expect(identity).not.toBeNull();
     if (!identity) return;
+    const pid = String(identity.pid);
+    const pgid = String(identity.pgid);
+    const starttime = String(identity.starttime);
     const wrapped = (BigInt('18446744073709551616') - BigInt(identity.starttime)).toString();
-    for (const starttime of [` ${identity.starttime}`, `\t${identity.starttime}`, `-${wrapped}`, `+${identity.starttime}`, '-1', '']) {
-      const run = (): string => execFileSync(helper, ['kill', String(identity.pid), String(identity.pgid), starttime, '9'], { stdio: 'pipe', encoding: 'utf8' });
-      expect(run, JSON.stringify(starttime)).toThrow(expect.objectContaining({ status: 2 }));
+    const cases: string[][] = [
+      ...[` ${starttime}`, `\t${starttime}`, `-${wrapped}`, `+${starttime}`, '-1', ''].map((bad) => ['kill', pid, pgid, bad, '9']),
+      ...[` ${pid}`, `\t${pid}`, `+${pid}`, `-${pid}`, ''].map((bad) => ['kill', bad, pgid, starttime, '9']),
+      ...[` ${pgid}`, `\t${pgid}`, `+${pgid}`, `-${pgid}`, ''].map((bad) => ['kill', pid, bad, starttime, '9']),
+      ...[' 9', '\t9', '+9', '-9', ''].map((bad) => ['kill', pid, pgid, starttime, bad]),
+    ];
+    for (const args of cases) {
+      const run = (): string => execFileSync(helper, args, { stdio: 'pipe', encoding: 'utf8' });
+      expect(run, JSON.stringify(args)).toThrow(expect.objectContaining({ status: 2 }));
     }
     expect(victim.exitCode).toBeNull();
     expect(processIdentity(identity.pid)).not.toBeNull();
