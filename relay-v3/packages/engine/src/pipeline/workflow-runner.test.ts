@@ -447,15 +447,16 @@ describe('onFailure policies', () => {
   });
 
   test.each([
-    { name: 'a flaky check passes on its one rerun, with no repair', script: { test: [testsFailed] }, done: true, calls: ['build', 'test', 'test', 'review', 'merge'] },
-    { name: 'a check failing again goes to repair', script: { test: [testsFailed, testsFailed] }, done: true, calls: ['build', 'test', 'test', 'repair', 'test', 'review', 'merge'] },
-    { name: 'a re-tested merge failing again holds with its error', script: { merge: [testsFailed, testsFailed] }, done: false, calls: ['build', 'test', 'review', 'merge', 'merge'] },
-  ])('failed tests rerun once at once: $name', async ({ script, done, calls: expected }) => {
+    { name: 'a check with max_retries 0 goes straight to repair, with no rerun', retries: { test: 0 }, script: { test: [testsFailed] }, done: true, calls: ['build', 'test', 'repair', 'test', 'review', 'merge'] },
+    { name: 'a flaky check with max_retries 1 passes on its one rerun, with no repair', retries: { test: 1 }, script: { test: [testsFailed] }, done: true, calls: ['build', 'test', 'test', 'review', 'merge'] },
+    { name: 'a check with max_retries 1 failing again goes to repair', retries: { test: 1 }, script: { test: [testsFailed, testsFailed] }, done: true, calls: ['build', 'test', 'test', 'repair', 'test', 'review', 'merge'] },
+    { name: 'a re-tested merge with max_retries 1 failing again holds with its error', retries: { merge: 1 }, script: { merge: [testsFailed, testsFailed] }, done: false, calls: ['build', 'test', 'review', 'merge', 'merge'] },
+  ])('failed tests rerun at once only while the step has max_retries: $name', async ({ retries, script, done, calls: expected }) => {
     const conn = testProject();
     const { adapters, calls } = scriptedAdapters(script);
     const runner = testRunner(conn, adapters);
     addSlice(conn, 's1');
-    runner.start('s1', workflow('feature'));
+    runner.start('s1', workflow('feature', {}, Object.fromEntries(Object.entries(retries).map(([step, max_retries]) => [step, { max_retries }]))));
 
     // No backoff before the rerun: the clock never moves.
     expect(await runner.run('s1')).toEqual({ status: done ? 'done' : 'held' });
@@ -502,12 +503,12 @@ describe('onFailure policies', () => {
     {
       name: 'repair_then_replan repairs up to its budget, replans once on a fresh run, then holds',
       slug: 'feature' as const, script: { test: Array(40).fill(testsFailed) },
-      expected: { repair: 6, replan: 1, build: 2, test: 16 },
+      expected: { repair: 6, replan: 1, build: 2, test: 8 },
     },
     {
       name: 'repair_only repairs up to its budget, never replans, then holds',
       slug: 'docs' as const, script: { test: Array(20).fill(testsFailed) },
-      expected: { repair: 2, replan: 0, build: 1, test: 6 },
+      expected: { repair: 2, replan: 0, build: 1, test: 3 },
     },
     {
       name: 'pause_owner retries the step, never repairs, then holds',

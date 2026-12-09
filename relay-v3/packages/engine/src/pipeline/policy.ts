@@ -57,9 +57,6 @@ export interface Failure {
 /** Only a failed check or a review asking for changes is something a repair can fix. */
 const REPAIRABLE = new Set(['command', 'review', 'repair']);
 
-/** Reruns a failed test run gets before a repair (a check) or a hold (a merge): a flaky test passes on its own. */
-const FLAKY_RERUNS = 1;
-
 /** The workflow's enabled repair step, if it has one. */
 export function repairStep(workflow: Workflow): WorkflowStep | undefined {
   return workflow.steps.find((step) => step.enabled && step.step_type === 'repair');
@@ -132,10 +129,14 @@ export function stepNamed(workflow: Workflow, name: string | null, replanStep: W
   return name === RESOLVE_CONFLICT ? conflictStep(workflow) : undefined;
 }
 
-/** Tests that failed rerun once at once; any other failed dispatch (not a verdict) retries while its step has retries left. */
+/**
+ * A failed dispatch retries while its step has `max_retries` left. Failed tests rerun at once (a flaky test passes on its
+ * own); any other failed dispatch (not a verdict) backs off. A step with `max_retries` 0 goes straight on to repair.
+ */
 function retry({ step, verdict, failureKind, retriesUsed }: Failure): FailureAction | null {
-  if (failureKind === 'tests_failed') return retriesUsed < FLAKY_RERUNS ? { kind: 'retry', immediate: true } : null;
-  return verdict === null && step.step_type !== 'repair' && retriesUsed < step.max_retries ? { kind: 'retry' } : null;
+  if (retriesUsed >= step.max_retries) return null;
+  if (failureKind === 'tests_failed') return { kind: 'retry', immediate: true };
+  return verdict === null && step.step_type !== 'repair' ? { kind: 'retry' } : null;
 }
 
 /** Recovery is spent: a merge step's failure is a failed merge, any other step's an exhausted escalation. */
