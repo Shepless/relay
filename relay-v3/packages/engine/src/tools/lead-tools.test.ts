@@ -842,6 +842,8 @@ test('artifact show_file, write_report and save_design, and knowledge propose (a
     await call('artifact', { action: 'show_file', path: 'README.md' });
     await call('artifact', { action: 'write_report', title: 'Audit', markdown: '# Audit' });
     await call('artifact', { action: 'save_design', title: 'Home page', html: '<h1>Home</h1>' });
+    await call('artifact', { action: 'show_file', path: 'designs/home-page.html' });
+    await call('artifact', { action: 'show_file', path: 'reports/audit.md', title: 'The audit' });
     ids.push((await call('knowledge', { action: 'propose', pack: 'house', file: 'pack.md', summary: 'A house pack', content: 'Be brief.' })).id ?? '');
     await rpc(engine, 'knowledge.resolveProposal', { id: ids[0] ?? '', accept: true }); // the pack now exists, for a note on it
     ids.push((await call('knowledge', { action: 'propose', pack: 'house', note: 'Keep replies short' })).id ?? '');
@@ -859,6 +861,8 @@ test('artifact show_file, write_report and save_design, and knowledge propose (a
     { type: 'file', path: 'README.md', state: null },
     { type: 'report', title: 'Audit', path: 'reports/audit.md', state: null },
     { type: 'design', title: 'Home page', path: 'designs/home-page.html', state: null },
+    { type: 'design', title: 'Home page', path: 'designs/home-page.html', state: null },
+    { type: 'report', title: 'The audit', path: 'reports/audit.md', state: null },
     { type: 'proposal', id: ids[0], pack: 'house', file: 'pack.md', summary: 'A house pack', state: 'accepted' },
     { type: 'proposal', id: ids[1], pack: 'house', file: 'notes.md', summary: 'Keep replies short', state: 'dismissed' },
     { type: 'proposal', id: ids[2], pack: 'house', file: 'style.md', summary: 'House style', state: 'pending' },
@@ -866,9 +870,12 @@ test('artifact show_file, write_report and save_design, and knowledge propose (a
 
   // with no turn under way, nothing can be shown, but reports, designs and proposals are still kept
   await expect(asLead(engine, 'artifact', { action: 'show_file', path: 'README.md' })).rejects.toThrow('show_file is only for a chat turn under way');
+  // a record that is missing, or reached through `..`, is refused before any card
+  await expect(asLead(engine, 'artifact', { action: 'show_file', path: 'designs/nope.html' })).rejects.toThrow('no saved record at designs/nope.html');
+  await expect(asLead(engine, 'artifact', { action: 'show_file', path: 'reports/../../secret.md' })).rejects.toThrow('no saved record');
   await expect(asLead(engine, 'artifact', { action: 'write_report', title: 'Later', markdown: 'x' })).resolves.toEqual({ path: 'reports/later.md' });
   await expect(asLead(engine, 'artifact', { action: 'save_design', title: 'Later', html: 'x' })).resolves.toEqual({ path: 'designs/later.html' });
   await expect(asLead(engine, 'knowledge', { action: 'propose', pack: 'house', file: 'more.md', summary: 'More', content: 'x' })).resolves.toEqual({ id: expect.stringMatching(UUID) });
   await expect(asLead(engine, 'knowledge', { action: 'propose', pack: 'house', note: 'x', file: 'more.md' })).rejects.toThrow('not both');
-  expect(notices()).toHaveLength(7);
+  expect(notices()).toHaveLength(9);
 });

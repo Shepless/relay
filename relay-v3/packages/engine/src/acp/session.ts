@@ -25,6 +25,9 @@ type SpawnRunner = (
   command: string, args: readonly string[], cwd: string, env?: Readonly<Record<string, string>>, budget?: ResourceBudget,
 ) => RunnerProcess;
 
+/** The MCP server name each role registers relay-mcp under: runners keep a server's tool schemas by name, so roles sharing one would clobber each other's. */
+const MCP_SERVER_NAMES: Readonly<Record<ToolCaller['role'], string>> = { lead: 'relay', chat: 'relay-chat', worker: 'relay-worker' };
+
 export interface AcpSessionOptions {
   readonly conn: SqlConnection;
   readonly blobs: BlobStore;
@@ -268,7 +271,8 @@ export class AcpSession {
     this.steerable = parseAcpCapabilities(init).steer;
     const [mcpProgram = '', ...mcpArgs] = tools.mcpCommand;
     const mcpServers = [{
-      name: 'relay',
+      // One name per role: runners that cache a server's tools by name (agy) would otherwise let a worker overwrite Lead's.
+      name: MCP_SERVER_NAMES[this.options.caller.role],
       command: mcpProgram,
       args: mcpArgs,
       env: [{ name: 'RELAY_TOOL_URL', value: tools.url }, { name: 'RELAY_TOOL_TOKEN', value: this.token }],

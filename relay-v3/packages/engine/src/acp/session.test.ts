@@ -209,6 +209,28 @@ test('a session finds model and effort by ACP category, falls back to legacy set
     .rejects.toThrow('opencode offers no model option to set z with');
 });
 
+test('each role registers relay-mcp under its own server name, so concurrent workers never overwrite Lead\'s tool schemas', async () => {
+  const names = async (role: Caller['role']) => {
+    const registered: unknown[] = [];
+    const runner = mockRunner(PID, {
+      notification: () => undefined,
+      request: (method, params) => {
+        if (method === 'session/new') registered.push(...(params as { mcpServers: { name: string }[] }).mcpServers.map(({ name }) => name));
+        return method === 'session/new' ? { sessionId: 't', configOptions: [{ id: 'model', category: 'model' }] } : {};
+      },
+    });
+    const session = await AcpSession.start({
+      conn: dispatchProject(), blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), spawn: () => runner.child, dialect: dialectFor('claude'),
+      route: { runner: 'claude', model: 'm' }, agentName: 'A', caller: { role, sessionId: 's', dispatchId: null }, cwd: '/wt', command: ['tool'],
+      tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    });
+    session.kill();
+    await session.exited;
+    return registered;
+  };
+  expect([await names('lead'), await names('chat'), await names('worker')]).toEqual([['relay'], ['relay-chat'], ['relay-worker']]);
+});
+
 /** A subscription `id` of `providerKey`, started by `launch`. */
 const subscription = (id: string, providerKey: string, launch: Subscription['launch']) => ({ id, providerKey, launch }) as Subscription;
 

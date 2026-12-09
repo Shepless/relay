@@ -246,7 +246,7 @@ const ACTION_SETS = {
       markdown: text('The report, in Markdown.'), html: text('The mock-up, as one HTML page.'),
     },
     actions: {
-      show_file: { does: 'Show the owner a file, as a line in your reply that opens it.', needs: ['path'] },
+      show_file: { does: 'Show the owner a file, as a line in your reply that opens it; a saved report or mock-up ("reports/x.md", "designs/x.html") opens as its own card.', needs: ['path'], takes: ['title'] },
       write_report: { does: 'Keep a written report in Relay\'s records.', needs: ['title', 'markdown'] },
       save_design: { does: 'Keep a mock-up for the owner to look at before a build.', needs: ['title', 'html'] },
     },

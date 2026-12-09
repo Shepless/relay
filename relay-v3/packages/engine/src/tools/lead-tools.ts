@@ -5,8 +5,8 @@
 import { isId, readPlan, RPC_CATALOG, SLICE_KINDS, validatePlan, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type SliceId } from '@relay-v3/contract';
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { join, relative, resolve } from 'node:path';
 import type { AcpSessionOptions } from '../acp/session';
 import type { RoadmapChange } from '../acp/stream';
 import type { Worktrees } from '../git/worktrees';
@@ -103,6 +103,14 @@ function depsOf({ deps }: Args): string[] | undefined {
 /** `args` checked as procedure `name` takes them, so a tool and the owner's screen accept the same thing. */
 const input = <N extends RpcName>(name: N, args: Args): RpcInput<N> => RPC_CATALOG[name].input.parse(args) as RpcInput<N>;
 
+/** A saved record's folder and type, when `path` names one ("designs/x.html", "reports/x.md"). */
+const RECORD_PATH = /^(designs|reports)\/.+\.(html|md)$/;
+/** A title from a record's file name: "designs/m47-v2.html" is "M47 v2". */
+const titleOf = (path: string): string => {
+  const words = (path.split('/').pop() ?? path).replace(/\.[^.]+$/, '').split(/[-_\s]+/).filter(Boolean).join(' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+
 /** A file name for `title`: lowercase words joined by dashes. */
 const fileName = (title: string, extension: string): string =>
   `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'untitled'}.${extension}`;
@@ -161,6 +169,10 @@ function leadTools(places: LeadToolPlaces): ToolParts {
     showArtifact(caller, { type, title, path: `${folder}/${name}` });
     return { path: `${folder}/${name}` };
   };
+  const recordFile = async (path: string): Promise<void> => {
+    const inside = relative(places.recordsDir, resolve(places.recordsDir, path));
+    if (inside.startsWith('..') || !(await stat(join(places.recordsDir, inside)).then((info) => info.isFile(), () => false))) throw new Error(`no saved record at ${path}`);
+  };
   /** A proposal waits for the owner: its card's notice stays `pending` until `knowledge.resolveProposal` answers it by `proposalId`. */
   const propose = (caller: ToolCaller, proposal: { pack: string; file: string; summary: string; content: string }): { id: string } => {
     const id = randomUUID();
@@ -181,10 +193,15 @@ function leadTools(places: LeadToolPlaces): ToolParts {
       return { asked: questions.length, next: 'End your turn now: the owner\'s answers arrive as your next message.' };
     },
     artifact: {
-      show_file: (args, caller) => {
+      show_file: async (args, caller) => {
         const shown = text(args, 'path');
         const [, path = shown, line] = /^(.+):(\d+)$/.exec(shown) ?? []; // `src/app.ts:42` opens at its line
-        if (!showArtifact(caller, { type: 'file', path, ...(line === undefined ? {} : { line: Number(line) }) })) throw new Error('show_file is only for a chat turn under way');
+        const record = RECORD_PATH.exec(path);
+        if (record) await recordFile(path); // a saved record must exist inside the records folder, never beside it
+        const card: TurnArtifact = record
+          ? { type: record[1] === 'designs' ? 'design' : 'report', title: optionalText(args, 'title') ?? titleOf(path), path }
+          : { type: 'file', path, ...(line === undefined ? {} : { line: Number(line) }) };
+        if (!showArtifact(caller, card)) throw new Error('show_file is only for a chat turn under way');
         return { shown };
       },
       write_report: (args, caller) => keep('report', args, caller),
