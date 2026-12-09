@@ -136,6 +136,15 @@ export class Worktrees {
     return { ...worktree, baseCommit: commit };
   }
 
+  /** Records that the worktree's work now sits on `commit` (rebased onto it), its files left as they are. */
+  setBase(worktree: Worktree, commit: string): Worktree {
+    this.conn.transaction(() => {
+      this.conn.prepare(SET_BASE).run(commit, worktree.id);
+      this.conn.changed('worktrees', worktree.id);
+    });
+    return { ...worktree, baseCommit: commit };
+  }
+
   /** Commits whatever is left uncommitted in the worktree, so its branch tip is exactly what was built and tested. */
   async commitPending(worktree: Worktree, message: string): Promise<void> {
     if ((await runGit(worktree.path, ['status', '--porcelain'])).trim() === '') return;

@@ -79,7 +79,7 @@ test('a review step is prompted with the rules and the packs for the slice\'s la
   });
 
   const result = await adapters.steps.review.run({
-    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: review, attempt: 1, triedRoutes: [], mergeQueueSeq: null,
+    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: review, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
     decisions: [], signal: new AbortController().signal, heartbeat: () => undefined,
   });
 
@@ -116,12 +116,12 @@ test('liveAdapters acquires and releases agent leases for model steps and test l
   });
 
   await adapters.steps.review.run({
-    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: review, attempt: 1, triedRoutes: [], mergeQueueSeq: null,
+    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: review, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
     decisions: [], signal: new AbortController().signal, heartbeat: () => undefined,
   });
   const testStep = workflow('feature').steps.find((s) => s.step_type === 'command') as WorkflowStep;
   const checked = await adapters.steps.command.run({
-    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: testStep, attempt: 1, triedRoutes: [], mergeQueueSeq: null,
+    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: testStep, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
     decisions: [], signal: new AbortController().signal, heartbeat: () => undefined,
   });
   expect(checked.outcome).toBe('succeeded');
@@ -169,7 +169,7 @@ test('a docs-only revert (docs, .relay records, .gitignore) takes the docs-scope
 
   const testStep = workflow('revert').steps.find((s) => s.step_type === 'command') as WorkflowStep;
   const result = await adapters.steps.command.run({
-    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: testStep, attempt: 1, triedRoutes: [], mergeQueueSeq: null,
+    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: testStep, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
     decisions: [], signal: new AbortController().signal, heartbeat: () => undefined,
   });
 
@@ -292,4 +292,47 @@ test('release notes list only the completed slices, at a constant query cost on 
   expect(listed[0]).toBe('- Slice s1');
   expect(listed).not.toContain('- Slice s2');
   expect(notes.version).toBe('v0.1.0');
+});
+
+test('withLease grants reach the work: the budget and lease wait into runCommand and check_runs, the budget into a writable session only', async () => {
+  const conn = reviewRun();
+  conn.db.exec("UPDATE runs SET pipeline_json = '{\"usesWorktree\":true}'");
+  const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-budget-'));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  conn.prepare("UPDATE project_settings SET check_command = 'true' WHERE id = 1").run();
+  const budget = { cpuCores: 2, nice: 10, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' as const };
+  const leases: LeaseClient = {
+    requestLease: async (kind) => ({ granted: true, leaseId: kind, resourceBudget: budget }),
+    renewLease: async () => 'granted',
+    releaseLease: () => undefined,
+  };
+  const spawned: { budget: unknown }[] = [];
+  const adapters = liveAdapters({
+    conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, recipe: () => Promise.resolve({ kind: 'none' }),
+    worktrees: { project: { repoDir: dir }, buildFor: () => ({ id: 'w1', path: dir, baseCommit: 'base' }), changedFiles: async () => [] } as unknown as Worktrees,
+    tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+    snapshots: () => ({ workflows: { type: 'snapshot.workflows', workflows: [workflow('feature')], catalog }, quota: { subscriptions: [subscription('claude', 0)] }, agents: null, config: null }),
+    leases,
+    spawn: (...args: unknown[]) => {
+      spawned.push({ budget: args[4] });
+      return mockRunner(8, {
+        notification: () => undefined,
+        request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 't1', configOptions: [{ id: 'model', category: 'model' }] } : { stopReason: 'end_turn' }),
+      }).child;
+    },
+  });
+  const context = (step: WorkflowStep) => ({
+    sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
+    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined,
+  });
+  const steps = workflow('feature').steps;
+  const build = { ...(steps.find((s) => s.step_name === 'build') as WorkflowStep), models: [OPUS] };
+
+  await adapters.steps.review.run(context(review));
+  await adapters.steps.agent.run(context(build));
+  // The reviewer only looks: uncontained. The builder writes in its worktree: contained by the agent lease's budget.
+  expect(spawned).toEqual([{ budget: undefined }, { budget }]);
+
+  expect(await adapters.steps.command.run(context(steps.find((s) => s.step_type === 'command') as WorkflowStep))).toMatchObject({ outcome: 'succeeded' });
+  expect(conn.prepare('SELECT cpu_budget AS cpu, lease_wait_ms >= 0 AS waited FROM check_runs').all()).toEqual([{ cpu: 2, waited: 1 }]);
 });

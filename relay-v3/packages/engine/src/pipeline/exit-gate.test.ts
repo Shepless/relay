@@ -345,6 +345,13 @@ test('omitted verdict and omitted report_done preserve last assistant text clean
   await waitUntil(() => sliceRow(engine.conn, 's-noverdict').hold !== null);
   const reviewDispatch = engine.conn.prepare("SELECT last_error FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid DESC LIMIT 1").get() as { last_error: string };
   expect(reviewDispatch.last_error).toContain('The reviewer gave no verdict. Its last words: Reviewer noticed a subtle boundary condition.');
+  // No verdict is a runner abort, not a verdict on the work: no repair ran, and with every reviewer route spent the slice holds.
+  expect(sliceRow(engine.conn, 's-noverdict')).toMatchObject({ step: 'review', hold: { code: 'escalation_exhausted' } });
+  // The rival-family reviewer (Gemini) first, then, audited, the builder's own family as the last resort.
+  expect(engine.conn.prepare("SELECT model_id AS model, failure_kind AS kind FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all())
+    .toEqual([{ model: 'gemini', kind: 'no_verdict' }, { model: 'opus', kind: 'no_verdict' }]);
+  expect(engine.conn.prepare("SELECT count(*) AS n FROM pipeline_events WHERE slice_id = 's-noverdict' AND kind = 'review_fallback'").get()).toEqual({ n: 1 });
+  expect(engine.conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE step_type = 'repair'").get()).toEqual({ n: 0 });
 
   const runRes = await engine.tools.call(engine.leadToken, 'run_create', { objective: 'Check fallback' });
   expect(runRes.ok).toBe(true);
@@ -360,7 +367,7 @@ test('omitted verdict and omitted report_done preserve last assistant text clean
   expect(mail.body).toContain('Worker finished investigation without calling report_done.');
 });
 
-test('main moving triggers rebase + retest preserving node_modules, and real conflict holds as merge_failed while releasing queue slot', async () => {
+test('main moving triggers rebase + retest preserving node_modules; a real conflict releases its queue slot, gets one rollback-safe resolution, and holds as merge_failed or lands', async () => {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
   commit(repo, {
@@ -377,6 +384,25 @@ test('main moving triggers rebase + retest preserving node_modules, and real con
     root, repo,
     workflows: [twoFamilyFlow('docs'), twoFamilyFlow('feature', { review: { enabled: false } })],
     onTurn({ cwd, prompt }) {
+      // The one conflict resolution: s-conflict's Coder leaves the markers; s-resolve's resolves them.
+      if (prompt.includes('squashed and replayed onto the latest main')) {
+        if (prompt.includes('Slice s-resolve')) writeIn(cwd, 'shared.txt', 'main-conflict-line\nresolved-line\nthree\n');
+        if (prompt.includes('Slice s-poison')) {
+          writeIn(cwd, 'shared.txt', 'poison-resolved\nmain-three-line\nthree\n');
+          writeIn(cwd, 'poison.txt', 'breaks the check\n');
+        }
+        return;
+      }
+      if (prompt.includes('Slice s-poison')) {
+        writeIn(cwd, 'shared.txt', 'main-conflict-line\npoison-two\nthree\n');
+        commit(repo, { 'shared.txt': 'main-conflict-line\nmain-three-line\nthree\n' }, 'main moves conflicting a third time');
+        return;
+      }
+      if (prompt.includes('Slice s-resolve')) {
+        writeIn(cwd, 'shared.txt', 'main-conflict-line\nresolve-two\nthree\n');
+        commit(repo, { 'shared.txt': 'main-conflict-line\nmain-two\nthree\n' }, 'main moves conflicting again');
+        return;
+      }
       if (prompt.includes('Slice s-rebase')) {
         writeIn(cwd, 'rebased.txt', 'from s-rebase\n');
         if (!movedMainForRebase) {
@@ -410,19 +436,57 @@ test('main moving triggers rebase + retest preserving node_modules, and real con
   expect(read(repo, 'main-move.txt')).toBe('main moved cleanly\n');
   expect(engine.conn.prepare("SELECT count(*) AS n FROM check_runs WHERE slice_id = 's-rebase' AND outcome = 'passed'").get()).toEqual({ n: 2 });
 
-  // 2. Conflicting move on main -> holds immediately as `merge_failed`, preserves node_modules, releases queue slot for `s-after`.
+  // 2. Conflicting move on main -> its one resolution leaves conflict markers -> rolled back to the tested tip with zero
+  //    data loss, held as `merge_failed`, node_modules preserved, queue slot released for `s-after`.
   addPlannedSlice(engine.conn, 's-conflict', 'feature');
   addPlannedSlice(engine.conn, 's-after', 'feature');
   await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-conflict' as SliceId });
   await waitUntil(() => sliceRow(engine.conn, 's-conflict').hold?.code === 'merge_failed');
 
-  const conflictWt = engine.conn.prepare("SELECT w.path FROM worktrees AS w JOIN runs AS r ON r.id = w.run_id WHERE r.slice_id = 's-conflict'").get() as { path: string };
+  const conflictWt = engine.conn.prepare("SELECT w.path, w.branch, w.base_commit AS base FROM worktrees AS w JOIN runs AS r ON r.id = w.run_id WHERE r.slice_id = 's-conflict'").get() as { path: string; branch: string; base: string };
   expect(existsSync(join(conflictWt.path, 'node_modules/pkg/index.js'))).toBe(true);
-  expect(engine.conn.prepare("SELECT merge_queue_seq FROM pipeline_runtime WHERE slice_id = 's-conflict'").get()).toEqual({ merge_queue_seq: null });
+  expect(engine.conn.prepare("SELECT merge_queue_seq, conflict_resolutions FROM pipeline_runtime WHERE slice_id = 's-conflict'").get()).toEqual({ merge_queue_seq: null, conflict_resolutions: 1 });
+  expect(sliceRow(engine.conn, 's-conflict')).toMatchObject({ step: 'merge', hold: { reason: expect.stringContaining('Conflict markers are left') } });
+  // Rolled back: the branch holds the slice's own commit on its old base again, the worktree is clean, nothing is left half-resolved.
+  expect(read(conflictWt.path, 'shared.txt')).toBe('slice-conflict-line\ntwo\nthree\n');
+  expect(sh(conflictWt.path, 'status', '--porcelain')).toBe('');
+  expect(sh(conflictWt.path, 'rev-parse', `${conflictWt.branch}~1`)).toBe(conflictWt.base);
+  expect(sh(repo, 'for-each-ref', 'refs/relay/')).toBe('');
 
   await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-after' as SliceId });
   await waitUntil(() => sliceRow(engine.conn, 's-after').state === 'completed');
   expect(read(repo, 'after.txt')).toBe('merged after conflict\n');
+
+  // 3. A conflict the Coder resolves: squashed onto the fresh main, verified, re-checked and landed as one commit.
+  addPlannedSlice(engine.conn, 's-resolve', 'feature');
+  await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-resolve' as SliceId });
+  await waitUntil(() => sliceRow(engine.conn, 's-resolve').state === 'completed');
+  expect(read(repo, 'shared.txt')).toBe('main-conflict-line\nresolved-line\nthree\n');
+  expect(sh(repo, 'log', '-1', '--format=%s', 'main')).toBe('Slice s-resolve');
+  const resolved = engine.conn.prepare(`SELECT d.step_name AS step, d.outcome FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id
+    WHERE r.slice_id = 's-resolve' ORDER BY d.rowid`).all();
+  expect(resolved.map((row) => row.step)).toEqual(['build', 'test', 'merge', 'resolve_conflict', 'test', 'merge']);
+  expect(sh(repo, 'for-each-ref', 'refs/relay/')).toBe('');
+
+  // 4. A resolution whose check fails: rolled back to the tested tip and base, held as `merge_failed` at the merge, main untouched.
+  engine.conn.prepare("UPDATE project_settings SET check_command = ? WHERE id = 1").run(`test ! -f poison.txt && ${checkDeps}`);
+  addPlannedSlice(engine.conn, 's-poison', 'feature');
+  await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-poison' as SliceId });
+  await waitUntil(() => sliceRow(engine.conn, 's-poison').hold?.code === 'merge_failed');
+  expect(sliceRow(engine.conn, 's-poison')).toMatchObject({ step: 'merge', hold: { reason: expect.stringContaining('rolled back') } });
+  const poisonWt = engine.conn.prepare("SELECT w.path, w.branch, w.base_commit AS base FROM worktrees AS w JOIN runs AS r ON r.id = w.run_id WHERE r.slice_id = 's-poison'").get() as { path: string; branch: string; base: string };
+  expect(read(poisonWt.path, 'shared.txt')).toBe('main-conflict-line\npoison-two\nthree\n');
+  expect(existsSync(join(poisonWt.path, 'poison.txt'))).toBe(false);
+  expect(sh(poisonWt.path, 'rev-parse', `${poisonWt.branch}~1`)).toBe(poisonWt.base);
+  expect(sh(repo, 'log', '-1', '--format=%s', 'main')).toBe('main moves conflicting a third time');
+  expect(existsSync(join(repo, 'poison.txt'))).toBe(false);
+  expect(sh(repo, 'for-each-ref', 'refs/relay/')).toBe('');
+  const poisonSteps = engine.conn.prepare(`SELECT d.step_name AS step, d.failure_kind AS kind FROM step_dispatches AS d JOIN runs AS r ON r.id = d.run_id
+    WHERE r.slice_id = 's-poison' ORDER BY d.rowid`).all();
+  expect(poisonSteps).toEqual([
+    { step: 'build', kind: null }, { step: 'test', kind: null }, { step: 'merge', kind: 'merge_conflict' },
+    { step: 'resolve_conflict', kind: null }, { step: 'test', kind: 'merge_conflict' },
+  ]);
 
   // Verify parity-matrix.json records worktree dependency setup parity.
   const matrix = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', '..', '..', 'parity-matrix.json'), 'utf8')) as {

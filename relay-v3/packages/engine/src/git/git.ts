@@ -49,6 +49,12 @@ export async function gitTest(cwd: string, args: readonly string[], signal?: Abo
   throw failure(args, result);
 }
 
+/** Runs `git args` in `cwd` and returns its exit code and output, whatever the code: for checks that report by exit status (`diff --check`). */
+export async function gitStatus(cwd: string, args: readonly string[], signal?: AbortSignal): Promise<{ code: number; output: string }> {
+  const result = await exec(cwd, args, signal);
+  return { code: result.code, output: `${result.stdout}${result.stderr}` };
+}
+
 /** The branch ref HEAD is on in `cwd` (`refs/heads/...`), or null on a detached HEAD. */
 export async function currentBranch(cwd: string, signal?: AbortSignal): Promise<string | null> {
   const result = await exec(cwd, ['symbolic-ref', '--quiet', 'HEAD'], signal);

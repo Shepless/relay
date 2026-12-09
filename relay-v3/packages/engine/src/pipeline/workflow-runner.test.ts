@@ -2,7 +2,7 @@ import {
   BUILT_IN_WORKFLOW_SLUGS, canTransition, FAILURE_POLICIES, LIFECYCLE_STATES, REVIEW_VERDICTS, STEP_TYPES, type Workflow, type WorkflowStep,
 } from '@relay-v3/contract';
 import { BlobStore, type SqlConnection } from '@relay-v3/storage';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { mockRunner } from '../acp/fixture';
@@ -228,6 +228,44 @@ describe('live delivery steps', () => {
     }
   });
 
+  test('a repair that edits an unrelated test is reverted as scope_violation, and the next repair, told the build files, stays in scope', async () => {
+    const { conn, root, worktrees, cleanup } = deliveryProject();
+    try {
+      const clock = testClock();
+      const flow = workflow('feature', {}, { review: { models: [REVIEWER_SLOT] } });
+      const repairPrompts: string[] = [];
+      const onPrompt = (cwd: string, prompt: string): void => {
+        if (prompt.includes('Do step \\"build\\"')) writeFileSync(join(cwd, 'built.txt'), 'built\n');
+        if (prompt.includes('Review the change') && repairPrompts.length === 0) {
+          conn.prepare("UPDATE step_dispatches SET verdict = 'changes_needed', findings_json = '[\"Fix built.txt\"]' WHERE step_type = 'review' AND ended_at IS NULL").run();
+        } else if (prompt.includes('Review the change')) {
+          conn.prepare("UPDATE step_dispatches SET verdict = 'approve' WHERE step_type = 'review' AND ended_at IS NULL").run();
+        }
+        if (!prompt.includes('Repair this slice')) return;
+        repairPrompts.push(prompt);
+        if (repairPrompts.length === 1) writeFileSync(join(cwd, 'other.test.ts'), 'it.skip()\n');
+        else writeFileSync(join(cwd, 'built.txt'), 'fixed\n');
+      };
+      const runner = testRunner(conn, liveSteps(conn, clock, worktrees, flow, { blobs: new BlobStore(join(root, 'blobs')), onPrompt }).steps, clock);
+      runner.start('s1', flow);
+
+      expect(await drive(runner, clock, 's1')).toEqual({ status: 'done' });
+
+      expect(repairPrompts).toHaveLength(2);
+      expect(repairPrompts[0]).toContain('build changed these files');
+      expect(repairPrompts[0]).toContain('- built.txt');
+      const repairs = conn.prepare("SELECT outcome, failure_kind AS kind, last_error AS error FROM step_dispatches WHERE step_name = 'repair' ORDER BY rowid").all();
+      expect(repairs).toEqual([
+        { outcome: 'failed', kind: 'scope_violation', error: expect.stringContaining('other.test.ts') },
+        { outcome: 'succeeded', kind: null, error: null },
+      ]);
+      const build = worktrees.buildFor(String(runtimeRow(conn, 's1').run_id));
+      expect(build === undefined || !existsSync(join(build.path, 'other.test.ts'))).toBe(true);
+    } finally {
+      cleanup();
+    }
+  });
+
   test('approve_with_fixes hands the reviewer\'s findings to a repair, whose commit is re-checked and lands without another review', async () => {
     const { conn, root, repo, worktrees, cleanup } = deliveryProject();
     try {
@@ -240,7 +278,8 @@ describe('live delivery steps', () => {
         if (prompt.includes('Review the change')) conn.prepare("UPDATE step_dispatches SET verdict = 'approve_with_fixes', findings_json = '[\"Rename x\"]' WHERE step_type = 'review' AND ended_at IS NULL").run();
         if (!prompt.includes('Repair this slice')) return;
         repairPrompts.push(prompt);
-        writeFileSync(join(cwd, 'fixed.txt'), 'fixed\n');
+        // In scope: the file the build changed.
+        writeFileSync(join(cwd, 'built.txt'), 'fixed\n');
       };
       const runner = testRunner(conn, liveSteps(conn, clock, worktrees, flow, { blobs: new BlobStore(join(root, 'blobs')), onPrompt }).steps, clock);
       runner.start('s1', flow);
@@ -267,11 +306,70 @@ describe('live delivery steps', () => {
   });
 });
 
+describe('review execution failures', () => {
+  const GPT = { runner: 'codex', model: 'gpt-5' } as const;
+  const GEMINI = { runner: 'agy', model: 'gemini-3-pro' } as const;
+  const abort = (route: { runner: string; model: string }, failureKind: 'no_verdict' | 'runner_error' | 'tool_blocked_blank') =>
+    ({ outcome: 'failed' as const, route, summary: 'The reviewer gave no verdict', failureKind });
+
+  test('switch at once to the next reviewer, marked executionFailed, never repairing or replanning working code', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const { adapters, calls, contexts } = scriptedAdapters({ review: [abort(GPT, 'runner_error'), abort(GEMINI, 'tool_blocked_blank'), 'approve'] });
+    const runner = testRunner(conn, adapters, clock);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature'));
+
+    // No backoff: the clock never moves.
+    expect(await runner.run('s1')).toEqual({ status: 'done' });
+    expect(calls).toEqual(['build', 'test', 'review', 'review', 'review', 'merge']);
+    expect(calls).not.toContain('repair');
+    const reviews = contexts.filter((context) => context.step.step_name === 'review');
+    expect(reviews.map((context) => context.failedRoutes)).toEqual([[], [GPT], [GPT, GEMINI]]);
+    const tried = JSON.parse(String(runtimeRow(conn, 's1').tried_routes_json)) as unknown[];
+    expect(tried).toEqual(expect.arrayContaining([
+      { step: 'review', route: GPT, executionFailed: true }, { step: 'review', route: GEMINI, executionFailed: true },
+    ]));
+    expect(conn.prepare("SELECT failure_kind AS kind FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all())
+      .toEqual([{ kind: 'runner_error' }, { kind: 'tool_blocked_blank' }, { kind: null }]);
+    expect(runtimeRow(conn, 's1')).toMatchObject({ retry_count: 0 });
+    expect(conn.prepare("SELECT count(*) AS n FROM pipeline_events WHERE kind = 'review_switch'").get()).toEqual({ n: 2 });
+  });
+
+  test('a same-family fallback review is audited as review_fallback', async () => {
+    const conn = testProject();
+    const fallback = { outcome: 'succeeded' as const, route: { runner: 'claude', model: 'sonnet' }, verdict: 'approve' as const, fallback: true as const };
+    const { adapters } = scriptedAdapters({ review: [abort(GPT, 'no_verdict'), fallback] });
+    const runner = testRunner(conn, adapters);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature'));
+
+    expect(await runner.run('s1')).toEqual({ status: 'done' });
+    expect(conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE kind = 'review_fallback'").all()).toEqual([
+      { data: JSON.stringify({ step: 'review', route: fallback.route, reason: 'Every rival-family reviewer failed to run' }) },
+    ]);
+  });
+
+  test('a repair with a scope warning is audited and reviewed again, even after approve_with_fixes', async () => {
+    const conn = testProject();
+    const warned = { outcome: 'succeeded' as const, route: GPT, scopeWarning: ['lib/other.ts'] };
+    const { adapters, calls } = scriptedAdapters({ review: ['approve_with_fixes', 'approve'], repair: [warned] });
+    const runner = testRunner(conn, adapters);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature'));
+
+    expect(await runner.run('s1')).toEqual({ status: 'done' });
+    expect(calls).toEqual(['build', 'test', 'review', 'repair', 'test', 'review', 'merge']);
+    expect(conn.prepare("SELECT data_json AS data FROM pipeline_events WHERE kind = 'repair_scope_warning'").all())
+      .toEqual([{ data: JSON.stringify({ step: 'repair', files: ['lib/other.ts'] }) }]);
+  });
+});
+
 describe('onFailure policies', () => {
   test.each([
     { failureKind: 'did_not_run' as const, step: 'test', code: 'check_did_not_run', files: undefined },
     { failureKind: 'timed_out' as const, step: 'test', code: 'check_did_not_run', files: undefined },
-    { failureKind: 'merge_conflict' as const, step: 'merge', code: 'merge_failed', files: ['shared.txt'] },
+    { failureKind: 'empty_build' as const, step: 'merge', code: 'merge_failed', files: ['shared.txt'] },
   ])('a step that fails as $failureKind holds at once as $code, with no retry and no repair', async ({ failureKind, step, code, files }) => {
     const conn = testProject();
     const clock = testClock();
@@ -287,6 +385,43 @@ describe('onFailure policies', () => {
     expect(calls).not.toContain('repair');
     expect(sliceRow(conn, 's1')).toMatchObject({ step, hold: { code } });
     if (files) expect(sliceRow(conn, 's1').hold?.detail).toEqual({ code, files, lastError: 'Environment fault' });
+  });
+
+  test('a merge conflict gives up its queue place, is resolved once, re-checked and merged without another review', async () => {
+    const conn = testProject();
+    const conflict = { outcome: 'failed' as const, summary: 'Gave way in the merge queue', failureKind: 'merge_conflict' as const, files: ['shared.txt'] };
+    const { adapters, calls } = scriptedAdapters({ merge: [conflict] });
+    const runner = testRunner(conn, adapters);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature'));
+
+    expect(await runner.run('s1')).toEqual({ status: 'done' });
+    expect(calls).toEqual(['build', 'test', 'review', 'merge', 'resolve_conflict', 'test', 'merge']);
+    expect(runtimeRow(conn, 's1')).toMatchObject({ conflict_resolutions: 1, merge_queue_seq: null });
+    const events = conn.prepare("SELECT kind, data_json AS data FROM pipeline_events WHERE slice_id = 's1' AND kind = 'resolve_conflict'").all();
+    expect(events).toEqual([{ kind: 'resolve_conflict', data: JSON.stringify({ files: ['shared.txt'] }) }]);
+    expect(conn.prepare("SELECT failure_kind AS kind FROM step_dispatches WHERE step_name = 'merge' ORDER BY rowid").all())
+      .toEqual([{ kind: 'merge_conflict' }, { kind: null }]);
+  });
+
+  test.each([
+    { name: 'a second conflict', script: { merge: ['c', 'c'] }, calls: ['build', 'test', 'review', 'merge', 'resolve_conflict', 'test', 'merge'] },
+    { name: 'a resolution that fails', script: { merge: ['c'], resolve_conflict: ['c'] }, calls: ['build', 'test', 'review', 'merge', 'resolve_conflict'] },
+    { name: 'a check that fails on the resolution', script: { merge: ['c'], test: ['ok', 'c'] }, calls: ['build', 'test', 'review', 'merge', 'resolve_conflict', 'test'] },
+  ])('$name holds as merge_failed at the merge, and a retry grants a fresh resolution', async ({ script, calls: expected }) => {
+    const conn = testProject();
+    const conflict = { outcome: 'failed' as const, summary: 'Conflicts with main', failureKind: 'merge_conflict' as const };
+    const answers = Object.fromEntries(Object.entries(script).map(([step, list]) => [step, list.map((each) => (each === 'c' ? conflict : each as 'ok'))]));
+    const { adapters, calls } = scriptedAdapters(answers);
+    const runner = testRunner(conn, adapters);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature'));
+
+    expect(await runner.run('s1')).toEqual({ status: 'held' });
+    expect(calls).toEqual(expected);
+    expect(calls).not.toContain('repair');
+    expect(sliceRow(conn, 's1')).toMatchObject({ step: 'merge', hold: { code: 'merge_failed' } });
+    expect(runtimeRow(conn, 's1')).toMatchObject({ conflict_resolutions: 1, merge_queue_seq: null });
   });
 
   test.each([
@@ -439,9 +574,13 @@ describe('invariants', () => {
     /** When each action may be chosen: a retry only for a failed dispatch with retries left, a repair within its budget, one replan. */
     const allowed: Record<ReturnType<typeof onFailure>['kind'], (c: Case) => boolean> = {
       retry: (c) => c.verdict === null && c.type !== 'repair' && c.retriesUsed < 1,
-      repair: (c) => c.policy !== 'pause_owner' && c.verdict !== 'needs_decision' && c.repairsUsed <= repairRetries,
-      replan: (c) => c.policy === 'repair_then_replan' && !c.replanUsed && c.repairsUsed > repairRetries,
+      // a review that gave no verdict never repairs or replans: it says nothing of the work
+      repair: (c) => c.policy !== 'pause_owner' && c.verdict !== 'needs_decision' && c.repairsUsed <= repairRetries && !(c.type === 'review' && c.verdict === null),
+      replan: (c) => c.policy === 'repair_then_replan' && !c.replanUsed && c.repairsUsed > repairRetries && !(c.type === 'review' && c.verdict === null),
       owner: () => true,
+      // only a runner abort switches, and only a merge conflict resolves: neither is in these cases
+      switch: () => false,
+      resolve_conflict: () => false,
     };
     for (const policy of FAILURE_POLICIES) {
       for (const type of STEP_TYPES) {

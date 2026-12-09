@@ -641,6 +641,9 @@ describe('a merge with nothing to land', () => {
       expect(sliceRow(conn, sliceId)).toMatchObject({ step: 'merge', hold: { code: 'merge_failed', reason: expect.stringContaining(NOTHING) } });
     }
     expect(merged).toEqual(['empty', 'none']);
+    // An empty build, never a conflict: nothing is resolved, and the dispatch keeps how it failed.
+    expect(conn.prepare("SELECT failure_kind AS kind FROM step_dispatches WHERE step_name = 'merge'").all()).toEqual([{ kind: 'empty_build' }, { kind: 'empty_build' }]);
+    expect(conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE step_name = 'resolve_conflict'").get()).toEqual({ n: 0 });
   });
 
   // Held at merge with retries and a merge-queue place spent; what the build left decides where the retry starts.
@@ -649,7 +652,7 @@ describe('a merge with nothing to land', () => {
     { left: 'a build worktree with no commit recorded', worktree: true, head: null, resumesAt: 'build' },
     { left: 'a build worktree with a commit past its base', worktree: true, head: 'c0ffee', resumesAt: 'merge' },
   ])('retrying it with $left carries on at $resumesAt', async ({ worktree, head, resumesAt }) => {
-    const failed = { outcome: 'failed', summary: NOTHING, failureKind: 'merge_conflict' } as const;
+    const failed = { outcome: 'failed', summary: NOTHING, failureKind: 'empty_build' } as const;
     const e = await engine(project({ s1: 'docs' }), { merge: [failed, 'hang'], build: ['ok', 'hang'] });
     await e.connect();
     await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });

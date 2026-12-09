@@ -261,7 +261,7 @@ test('docs workflow skips full check on docs-only changes in command check and m
   const testStep = stepOf(docsWf, 'command');
   const mergeStep = stepOf(docsWf, 'merge');
   const ctx = (sliceId: string, runId: string, step: WorkflowStep) => ({
-    sliceId, runId, dispatchId: DISPATCH, step, attempt: 1, triedRoutes: [], mergeQueueSeq: 1,
+    sliceId, runId, dispatchId: DISPATCH, step, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: 1,
     decisions: [], signal: new AbortController().signal, heartbeat: () => undefined,
   });
 

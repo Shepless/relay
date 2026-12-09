@@ -52,8 +52,8 @@ export function sliceCommitMessage(title: string | null | undefined, sliceId: st
 
 const failed = (summary: string, failureKind?: FailureKind, files?: readonly string[]): StepResult =>
   ({ outcome: 'failed', summary, ...(failureKind ? { failureKind } : {}), ...(files ? { files } : {}) });
-/** Nothing to land: no retry can make commits appear, so the merge holds at once and a retry rebuilds. */
-const rebuildNeeded = (why: string): StepResult => failed(`Nothing committed to merge: rebuild needed (${why})`, 'merge_conflict');
+/** Nothing to land: no retry can make commits appear, so the merge holds at once (an empty build, not a conflict) and a retry rebuilds. */
+const rebuildNeeded = (why: string): StepResult => failed(`Nothing committed to merge: rebuild needed (${why})`, 'empty_build');
 const ALREADY_MERGED: StepResult = { outcome: 'succeeded', summary: 'Already merged before a restart' };
 
 export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAdapter {
@@ -62,13 +62,15 @@ export class MergeQueue extends EventEmitter<MergeQueueEvents> implements StepAd
   }
 
   /**
-   * Lands the queue head; frees its position (giving way on a conflict) and wakes the next, however it ends, unless it
-   * was aborted (a stop frees the position itself; a shutdown keeps it, so the next engine lands in the same order).
+   * Lands the queue head; frees its position (giving way on a conflict, at once, so the slices behind it land while it
+   * is resolved) and wakes the next, however it ends, unless it was aborted (a stop frees the position itself; a
+   * shutdown keeps it, so the next engine lands in the same order).
    */
   async run(context: StepContext): Promise<StepResult> {
     try {
       return await this.land(context);
     } finally {
+      // A conflict frees the place here too, before the runner settles: the resolution re-enters the queue at its back.
       if (!context.signal.aborted) this.release(context.sliceId);
     }
   }

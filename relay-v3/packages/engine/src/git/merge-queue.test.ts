@@ -86,12 +86,14 @@ test('the merge queue keeps FIFO order across a crash, holds a conflict, release
   queue.resume();
   for (let next = 0; next < woken.length; next += 1) await runner.run(woken[next]!);
 
-  expect(woken).toEqual(['s1', 's2', 's3']);
+  // s2 gave way at once (s3 landed meanwhile), had its one conflict resolution (scripted here, so nothing changed) and re-entered the queue.
+  expect(woken).toEqual(['s1', 's2', 's3', 's2']);
   expect(landed.map((event) => [event.sliceId, event.retested])).toEqual([['s1', false], ['s3', true]]);
   expect(retested).toEqual([{ branch: 'relay/s3', files: ['s3.txt', 'shared.txt'], installed: false }]);
-  // A conflict no retry can fix: held for the owner at once, with the file it conflicted on.
+  // A conflict its one resolution did not fix: held for the owner, with the file it conflicted on.
   expect(sliceRow(after, 's2')).toMatchObject({ state: 'active', step: 'merge', hold: { code: 'merge_failed', detail: { files: ['shared.txt'] } } });
   expect(lastError(after, 's2')).toEqual({ error: expect.stringContaining('Gave way in the merge queue') });
+  expect(runtimeRow(after, 's2')).toMatchObject({ conflict_resolutions: 1 });
   expect(after.prepare('SELECT count(*) AS n FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL').get()).toEqual({ n: 0 });
   expect([read(repo.repo, 'shared.txt'), read(repo.repo, 's3.txt')]).toEqual(['one\nONE\nthree\n', 'three']);
   for (const timer of timers) expect(timer).not.toHaveBeenCalled();

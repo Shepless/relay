@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { AcpSession, type AcpSessionOptions } from '../acp/session';
 import { runnerLaunch, type RunnerLaunch } from '../acp/spawn';
 import { dialectFor } from '../dialects/registry';
-import { revParse } from '../git/git';
+import { changedPaths, revParse, runGit } from '../git/git';
 import { MergeQueue, sliceCommitMessage } from '../git/merge-queue';
 import { WorktreeSetupError } from '../git/worktree-setup';
 import type { Worktree, Worktrees } from '../git/worktrees';
@@ -25,11 +25,13 @@ import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import type { ResourceBudget } from './containment';
 import type { UnifiedHold } from './fsm';
-import type { FailureKind } from './policy';
+import { REPLAN, RESOLVE_CONFLICT, stepNamed, type FailureKind } from './policy';
 import { insertCheckRun, type CheckResult } from './project-check';
 import { runCommand, type CommandResult } from './run-command';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
-import type { SliceRuntime } from './runtime';
+import { clearResolution, finishResolution, pendingResolution, prepareResolution, rollbackResolution } from './resolve-conflict';
+import { RuntimeStore, type SliceRuntime } from './runtime';
+import { checkRepairScope, pathsIn } from './scope-guard';
 
 type Recipe = RpcOutput<'release.recipe'>['recipe'];
 
@@ -66,8 +68,6 @@ interface LiveAdapters {
 const OUTPUT_TAIL = 4_000;
 /** A check's output beats its dispatch's heartbeat at most this often, as a model step's runner does. */
 const HEARTBEAT_EVERY_MS = 5_000;
-/** The step name the runner's one replan runs under: a planning step, which looks at the failed work and changes nothing. */
-const REPLAN = 'replan';
 const MODEL_STEPS = new Set<WorkflowStep['step_type']>(['agent', 'review', 'repair']);
 /** A file a docs-only change may touch: documentation, Relay's own records (`.relay/**`) or a `.gitignore`. */
 const DOC_FILE = /\.(md|mdx|txt|rst)$|^\.relay\/|(^|\/)\.gitignore$/i;
@@ -87,7 +87,8 @@ const STEP_SOURCE = `SELECT r.workflow_slug AS workflowSlug, r.workflow_kind AS 
 const BUILT_ON = `SELECT runner_kind AS runner, model_id AS model FROM step_dispatches
   WHERE run_id = ? AND step_type IN ('agent', 'repair') AND outcome = 'succeeded' ORDER BY ended_at DESC, rowid DESC LIMIT 1`;
 /** Why the run's latest step failed (a review that did not approve included, with its findings), for a repair to fix. */
-const LAST_FAILURE = `SELECT step_name AS step, coalesce(last_error, 'the reviewer gave ' || verdict) AS error, findings_json AS findings
+const LAST_FAILURE = `SELECT step_name AS step, coalesce(last_error, 'the reviewer gave ' || verdict) AS error, findings_json AS findings,
+    failure_kind AS failureKind
   FROM step_dispatches
   WHERE run_id = ? AND ((outcome NOT IN ('succeeded', 'interrupted') AND last_error IS NOT NULL) OR verdict <> 'approve')
   ORDER BY ended_at DESC, rowid DESC LIMIT 1`;
@@ -127,10 +128,17 @@ export function availabilityOf(snapshots: Snapshots, now: number): Availability 
   return { catalog: snapshots.workflows.catalog, subscriptions: snapshots.quota.subscriptions, now, ...(spillWatermarkPercent === undefined ? {} : { spillWatermarkPercent }) };
 }
 
-/** A model step's route over its own slots, a review away from the family its run was built on (a coordinated worker's too). */
-export function routeOf(conn: SqlConnection, runId: string, workflowSlug: string, step: WorkflowStep, tried: readonly StepSlotConfig[], availability: Availability): StepRoute {
+/**
+ * A model step's route over its own slots, a review away from the family its run was built on (a coordinated worker's
+ * too). Routes that `failed` to run are never taken again; once a review's rival reviewers have all failed to run, the
+ * router may fall back, audited, to the builder's own family.
+ */
+export function routeOf(
+  conn: SqlConnection, runId: string, workflowSlug: string, step: WorkflowStep, tried: readonly StepSlotConfig[], availability: Availability,
+  failed: readonly StepSlotConfig[] = [],
+): StepRoute {
   const builtOn = step.step_type === 'review' ? (conn.prepare(BUILT_ON).get(runId) as StepSlotConfig | undefined) ?? null : null;
-  return routeStep({ workflowSlug, step, tried, builtOn }, availability);
+  return routeStep({ workflowSlug, step, tried, builtOn, excluded: failed, allowSameFamilyFallback: failed.length > 0 }, availability);
 }
 
 /**
@@ -138,11 +146,11 @@ export function routeOf(conn: SqlConnection, runId: string, workflowSlug: string
  * `replanStep` is what the one replan runs on, as the runner dispatches it (`WorkflowRunner.currentStep`).
  */
 export function routeHold(conn: SqlConnection, rt: SliceRuntime, availability: Availability, replanStep: WorkflowStep | null): UnifiedHold | null {
-  const step = rt.workflow.steps.find((candidate) => candidate.step_name === rt.currentStep)
-    ?? (rt.currentStep === REPLAN && replanStep ? { ...replanStep, step_name: REPLAN, step_type: 'agent' as const } : undefined);
+  const step = stepNamed(rt.workflow, rt.currentStep, replanStep);
   if (!step || !MODEL_STEPS.has(step.step_type)) return null;
-  const tried = rt.triedRoutes.filter((t) => t.step === step.step_name).map((t) => t.route);
-  const routed = routeOf(conn, rt.runId, rt.workflow.slug, step, tried, availability);
+  const tried = rt.triedRoutes.filter((t) => t.step === step.step_name);
+  const failed = tried.filter((t) => t.executionFailed).map((t) => t.route);
+  const routed = routeOf(conn, rt.runId, rt.workflow.slug, step, tried.map((t) => t.route), availability, failed);
   return routed.kind === 'hold' ? routed.hold : null;
 }
 
@@ -274,7 +282,11 @@ function checkStep(deps: LiveDeps): StepAdapter {
       const build = deps.worktrees.buildFor(runId);
       if (!build) return failed(`Run ${runId} has no build worktree to check`, undefined, 'did_not_run');
       const ran = await runCheck(deps, build.path, signal, heartbeat, { sliceId, runId, dispatchId, step, worktree: build });
-      return ran.passed ? { outcome: 'succeeded', summary: ran.summary } : failed(ran.summary, undefined, ran.failureKind);
+      if (!new RuntimeStore(deps.conn).resolvedConflict(runId, RESOLVE_CONFLICT) || !(await pendingResolution(deps.worktrees, runId))) return ran.passed ? { outcome: 'succeeded', summary: ran.summary } : failed(ran.summary, undefined, ran.failureKind);
+      // The check on a resolved merge conflict: a pass confirms the resolution; any failure rolls it back and holds the merge.
+      if (ran.passed) return (await clearResolution(deps.worktrees, runId), { outcome: 'succeeded', summary: ran.summary });
+      await rollbackResolution(deps.worktrees, build);
+      return failed(`The check failed on the resolved merge conflict, which was rolled back: ${ran.summary}`, undefined, 'merge_conflict');
     },
   };
 }
@@ -288,18 +300,54 @@ interface StepSource {
 function modelStep(deps: LiveDeps): StepAdapter {
   return {
     async run(context) {
+      if (context.step.step_name === RESOLVE_CONFLICT) return resolveConflict(deps, context);
       const routed = routeModelStep(deps, context);
       if ('outcome' in routed) return routed;
       try {
         return await withLease(deps.leases, 'agent', context.runId, ({ budget }) => runTurn(deps, context, routed, budget), context.signal);
       } catch (error) {
-        return failed(reasonOf(error), routed.route, error instanceof WorktreeSetupError ? 'did_not_run' : undefined);
+        return failed(reasonOf(error), routed.route, error instanceof WorktreeSetupError ? 'did_not_run' : abortKind(context, 'runner_error'));
       }
     },
   };
 }
 
-interface Routed { readonly source: StepSource; readonly route: StepSlotConfig; readonly launch: RunnerLaunch }
+interface Routed { readonly source: StepSource; readonly route: StepSlotConfig; readonly launch: RunnerLaunch; readonly fallback: boolean }
+
+/** A review's runner abort (`no_verdict`, `runner_error`, `tool_blocked_blank`): the runner switches reviewer on it. Undefined for any other step. */
+const abortKind = ({ step }: Pick<StepContext, 'step'>, kind: 'no_verdict' | 'runner_error' | 'tool_blocked_blank'): FailureKind | undefined =>
+  (step.step_type === 'review' ? kind : undefined);
+
+/**
+ * The one merge-conflict resolution: the build squashed and replayed onto a fresh main, the Coder's turn on what
+ * conflicted (none when it replays cleanly), then the result checked and committed. Any failure rolls the build back
+ * to its tip before the resolution and fails as `merge_conflict`, which the runner holds as `merge_failed`.
+ */
+async function resolveConflict(deps: LiveDeps, context: StepContext): Promise<StepResult> {
+  const { worktrees } = deps;
+  const build = worktrees.buildFor(context.runId);
+  if (!build?.branch) return failed(`Run ${context.runId} has no build worktree to resolve`, undefined, 'merge_conflict');
+  const title = (deps.conn.prepare(STEP_SOURCE).get(context.runId) as StepSource | undefined)?.title;
+  const message = sliceCommitMessage(title, context.sliceId);
+  let route: StepSlotConfig | undefined;
+  try {
+    const prepared = await prepareResolution(worktrees, build, message, context.signal);
+    let turn: StepResult | null = null;
+    if (prepared.conflicted.length > 0) {
+      const routed = routeModelStep(deps, context);
+      if ('outcome' in routed) throw new Error(routed.summary ?? 'No model can resolve the conflict now');
+      route = routed.route;
+      turn = await withLease(deps.leases, 'agent', context.runId, ({ budget }) => runTurn(deps, context, routed, budget, prepared.conflicted), context.signal);
+      if (turn.outcome === 'failed') throw new Error(turn.summary ?? 'The Coder could not resolve the conflict');
+    }
+    const headCommit = await finishResolution(prepared.build, prepared.main, message, context.signal);
+    const how = prepared.conflicted.length > 0 ? `resolved ${prepared.conflicted.length} conflicted files` : 'replayed cleanly';
+    return { ...turn, outcome: 'succeeded', summary: `Squashed onto main at ${prepared.main.slice(0, 12)} and ${how}: ${headCommit.slice(0, 12)}`, headCommit, worktreeId: build.id };
+  } catch (error) {
+    await rollbackResolution(worktrees, worktrees.buildFor(context.runId) ?? build).catch(() => null);
+    return failed(`Could not resolve the merge conflict (rolled back): ${reasonOf(error)}`, route, 'merge_conflict');
+  }
+}
 
 /** The step's route over its own slots (a review away from the builder's family), or why it cannot run now. */
 function routeModelStep({ conn, snapshots, now }: LiveDeps, context: StepContext): Routed | StepResult {
@@ -308,34 +356,40 @@ function routeModelStep({ conn, snapshots, now }: LiveDeps, context: StepContext
   const availability = availabilityOf(snapshots(), now());
   if (!availability) return failed('The host has not said yet which models it can run');
   const { step } = context;
-  const routed = routeOf(conn, context.runId, source.workflowSlug, step, context.triedRoutes, availability);
+  const routed = routeOf(conn, context.runId, source.workflowSlug, step, context.triedRoutes, availability, context.failedRoutes);
   // The coordinator holds the slice before dispatching a step no slot can run (`routeHold`): this is only a guard.
   if (routed.kind === 'hold') return failed(`No model can run ${step.step_name} now (${routed.hold.code}: ${routed.hold.reason})`);
   const launch = runnerLaunch(routed.route.runner, availability.subscriptions);
-  return typeof launch === 'string' ? failed(launch, routed.route) : { source, route: routed.route, launch };
+  if (typeof launch === 'string') return failed(launch, routed.route, abortKind(context, 'runner_error'));
+  return { source, route: routed.route, launch, fallback: routed.fallback === true };
 }
 
 /** Runs the step as one turn of a fresh ACP session, ended (and its runner gone) before this settles; a writable one is contained by `budget`. */
-async function runTurn(deps: LiveDeps, context: StepContext, { source, route, launch }: Routed, budget?: ResourceBudget): Promise<StepResult> {
+async function runTurn(deps: LiveDeps, context: StepContext, { source, route, launch, fallback }: Routed, budget?: ResourceBudget, conflicted?: readonly string[]): Promise<StepResult> {
   const place = await workplace(deps, context, source);
   const agent = agentFor(deps.snapshots(), context);
   const sessionId = randomUUID();
+  const writable = mayWrite(source, place, agent);
   const acp = await AcpSession.start({
     conn: deps.conn, blobs: deps.blobs, spawn: deps.spawn, tools: deps.tools, route, now: deps.now, cwd: place.cwd, env: launch.launch.env,
     dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
     // Workspace access only: a read-only reviewer still records its verdict through the ToolServer, which goes by role.
-    caller: { role: 'worker', readOnly: !mayWrite(source, place, agent), sessionId, dispatchId: context.dispatchId }, budget,
+    // Only a runner that may write is contained by the `agent` lease's budget; one that only looks runs uncontained.
+    caller: { role: 'worker', readOnly: !writable, sessionId, dispatchId: context.dispatchId }, ...(writable && budget ? { budget } : {}),
   }, context.signal);
   const stop = (): void => acp.kill();
   context.signal.addEventListener('abort', stop, { once: true });
   try {
     const builds = source.workflowKind === 'delivery' && !place.looksOnly && !agent.readOnly ? place.build : undefined;
-    const task = `# Slice: ${source.title}\n\n${source.plan.trim()}\n\n# Step\n\n${stepTask(deps.conn, context, builds !== undefined)}`;
+    const buildFiles = builds && !conflicted ? await repairScope(builds, context) : [];
+    const ask = conflicted ? resolveTask(conflicted) : stepTask(deps.conn, context, builds !== undefined, buildFiles);
+    const task = `# Slice: ${source.title}\n\n${source.plan.trim()}\n\n# Step\n\n${ask}`;
     const end = await acp.prompt(await promptOf(deps, { sessionId, role: agent.role, instructions: agent.instructions, lanes: JSON.parse(source.lanes) as string[], task }), 'step');
     const usage = turnUsage(deps.conn, context.dispatchId, route.model, end.usage);
-    if (end.state === 'failed') return { ...failed(end.stopReason ?? 'The runner failed', route), usage };
+    const ran = { route, usage, ...(fallback ? { fallback: true as const } : {}) };
+    if (end.state === 'failed') return { ...failed(end.stopReason ?? 'The runner failed', route, abortKind(context, 'runner_error')), ...ran };
     const said = lastWords(new ChatReads(deps.conn, (hash) => deps.blobs.read(hash)), sessionId);
-    return { ...withLastWords(builds ? await commitBuild(deps.worktrees, builds, context, source.title) : verdictOf(deps.conn, context), said), route, usage };
+    return { ...withLastWords(await turnOutcome(deps, context, source, { builds, buildFiles, conflicted, said }), said), ...ran };
   } finally {
     context.signal.removeEventListener('abort', stop);
     acp.kill();
@@ -390,16 +444,17 @@ async function commitBuild(worktrees: Worktrees, build: Worktree, { sliceId, ste
 }
 
 /** A finished turn's outcome: a review passes only on the verdict its reviewer recorded, with its own summary (which ending the step writes back over the dispatch) and findings. */
-function verdictOf(conn: SqlConnection, context: StepContext): Pick<StepResult, 'outcome' | 'verdict' | 'summary' | 'findings'> {
+function verdictOf(conn: SqlConnection, context: StepContext, said: string): Pick<StepResult, 'outcome' | 'verdict' | 'summary' | 'findings' | 'failureKind'> {
   if (context.step.step_type !== 'review') return { outcome: 'succeeded' };
   const { verdict, summary, findings } = conn.prepare(VERDICT).get(context.dispatchId) as
     { verdict: StepResult['verdict'] | null; summary: string | null; findings: string | null };
-  if (!verdict) return { outcome: 'failed', summary: 'The reviewer gave no verdict' };
+  // No verdict says nothing of the work: blank (its tools blocked, it said nothing at all) or simply none.
+  if (!verdict) return { outcome: 'failed', summary: 'The reviewer gave no verdict', failureKind: said ? 'no_verdict' : 'tool_blocked_blank' };
   return { outcome: 'succeeded', verdict, summary: summary ?? `Reviewer: ${verdict}`, ...(findings === null ? {} : { findings: JSON.parse(findings) as string[] }) };
 }
 
 /** What a model step is asked to do, ending with how it says it is done: a `verdict`, a report, or its ticked tasks. */
-function stepTask(conn: SqlConnection, context: StepContext, builds: boolean): string {
+function stepTask(conn: SqlConnection, context: StepContext, builds: boolean, buildFiles: readonly string[] = []): string {
   const { step } = context;
   if (step.step_type === 'review') {
     const decisions = context.decisions.map((d) => `${d.n}. ${d.sentence} (${d.reason})`).join('\n') || 'None recorded.';
@@ -418,13 +473,72 @@ function stepTask(conn: SqlConnection, context: StepContext, builds: boolean): s
   if (step.step_type !== 'repair') return `Do step "${step.step_name}" of this slice in this folder.${notes}\n\n${done}`;
   const { why, findings } = lastFailure(conn, context.runId);
   const apply = findings.length > 0 ? `\n\nApply each of the reviewer's findings:\n${findings.map((finding) => `- ${finding}`).join('\n')}` : '';
-  return `Repair this slice's work in this folder. ${why}${apply}${notes}\n\n${done}`;
+  const scope = buildFiles.length > 0
+    ? `\n\nThis slice's build changed these files:\n${buildFiles.map((file) => `- ${file}`).join('\n')}\nKeep the repair to them, the paths the plan names and the paths the failure names. `
+      + 'Do not edit unrelated tests to make them pass: a repair that does is reverted.'
+    : '';
+  return `Repair this slice's work in this folder. ${why}${apply}${scope}${notes}\n\n${done}`;
 }
 
 /** Why the run's latest step failed, and the reviewer's findings when it was a review. */
-function lastFailure(conn: SqlConnection, runId: string): { why: string; findings: string[] } {
-  const last = conn.prepare(LAST_FAILURE).get(runId) as { step: string; error: string; findings: string | null } | undefined;
-  return { why: last ? `Step ${last.step} failed: ${last.error}` : 'Its last check failed.', findings: JSON.parse(last?.findings ?? '[]') as string[] };
+function lastFailure(conn: SqlConnection, runId: string): { why: string; findings: string[]; failureKind: FailureKind | null } {
+  const last = conn.prepare(LAST_FAILURE).get(runId) as { step: string; error: string; findings: string | null; failureKind: FailureKind | null } | undefined;
+  const findings = JSON.parse(last?.findings ?? '[]') as string[];
+  return { why: last ? `Step ${last.step} failed: ${last.error}` : 'Its last check failed.', findings, failureKind: last?.failureKind ?? null };
+}
+
+/** What a Coder resolving a merge conflict is asked to do. */
+function resolveTask(conflicted: readonly string[]): string {
+  return 'This slice\'s work was squashed and replayed onto the latest main branch, and it conflicts there. Resolve the conflicts in these files, '
+    + `keeping both main's changes and this slice's intent:\n${conflicted.map((file) => `- ${file}`).join('\n')}\n\n`
+    + 'Remove every conflict marker. Change nothing else, and do not commit: Relay checks for leftover conflicts, commits and tests what you leave, '
+    + 'and rolls everything back if it is not resolved.';
+}
+
+/** For a repair, the files the build committed over its base: what it is expected to stay within. None for any other step. */
+async function repairScope(build: Worktree, { step }: StepContext): Promise<string[]> {
+  return step.step_type === 'repair' ? changedPaths(build.path, build.baseCommit, 'HEAD').catch(() => []) : [];
+}
+
+/**
+ * What a finished turn did: a resolution only says it ended (its caller checks and commits what it left, which may
+ * still hold conflicts); a build or repair is committed (a repair checked for scope first); anything else is judged
+ * on its verdict.
+ */
+async function turnOutcome(
+  deps: LiveDeps, context: StepContext, source: StepSource,
+  { builds, buildFiles, conflicted, said }: { builds: Worktree | undefined; buildFiles: readonly string[]; conflicted: readonly string[] | undefined; said: string },
+): Promise<Pick<StepResult, 'outcome' | 'summary' | 'verdict' | 'findings' | 'headCommit' | 'worktreeId' | 'failureKind' | 'scopeWarning'>> {
+  if (conflicted) return { outcome: 'succeeded' };
+  return builds ? finishBuild(deps, builds, context, source, buildFiles) : verdictOf(deps.conn, context, said);
+}
+
+/** The files a repair changed and has not committed: tracked edits and new untracked files. */
+async function uncommittedFiles(build: Worktree): Promise<string[]> {
+  const tracked = (await runGit(build.path, ['diff', '--name-only', '-z', 'HEAD', '--'])).split('\0');
+  const untracked = (await runGit(build.path, ['ls-files', '--others', '--exclude-standard', '-z'])).split('\0');
+  return [...new Set([...tracked, ...untracked].filter(Boolean))].sort();
+}
+
+/**
+ * A delivery build or repair's end. A repair's uncommitted changes are checked against the slice's scope first
+ * (`checkRepairScope`): a repair out of scope has its edits reverted and fails as `scope_violation`; one that touched
+ * a few unrelated source files is committed with a `scopeWarning`, so the slice is reviewed again.
+ */
+async function finishBuild(deps: LiveDeps, build: Worktree, context: StepContext, source: StepSource, buildFiles: readonly string[]): Promise<Pick<StepResult, 'outcome' | 'summary' | 'headCommit' | 'worktreeId' | 'failureKind' | 'scopeWarning'>> {
+  if (context.step.step_type !== 'repair') return commitBuild(deps.worktrees, build, context, source.title);
+  const failure = lastFailure(deps.conn, context.runId);
+  const ruling = checkRepairScope({
+    changed: await uncommittedFiles(build), buildFiles, planPaths: pathsIn(source.plan),
+    failurePaths: pathsIn([failure.why, ...failure.findings].join('\n')), failureKind: failure.failureKind, failureText: failure.why,
+  });
+  if (ruling.kind === 'block') {
+    await runGit(build.path, ['reset', '--hard', '--quiet', 'HEAD']);
+    await runGit(build.path, ['clean', '-fd', '--quiet']);
+    return { outcome: 'failed', summary: `${ruling.reason}; its edits were reverted`, failureKind: 'scope_violation' };
+  }
+  const committed = await commitBuild(deps.worktrees, build, context, source.title);
+  return ruling.kind === 'warn' && committed.outcome === 'succeeded' ? { ...committed, scopeWarning: ruling.unrelated } : committed;
 }
 
 /** The release steps: notes from the milestone, the project check on the repository, the publish through the recipe. */

@@ -8,7 +8,7 @@ import { preflight } from '../routing/router';
 import type { Snapshots } from '../views/session';
 import { availabilityOf, routeHold } from './adapters';
 import { writeMove, type UnifiedHold } from './fsm';
-import { repairStep } from './policy';
+import { repairStep, RESOLVE_CONFLICT } from './policy';
 import { WorkflowRunner, type StepAdapters } from './runner';
 import { Releases } from './releases';
 import { keepMail } from './mail';
@@ -335,7 +335,8 @@ export class PipelineCoordinator {
       // A fresh window: no retries used, and the routes tried on the steps it carries on from are tried again.
       const fresh = new Set([rt.currentStep, restartAt]);
       const triedRoutes = rt.triedRoutes.filter((tried) => !fresh.has(tried.step));
-      const counters = { ...rt, retryCount: 0, nextRetryAt: null, triedRoutes, mergeQueueSeq: rebuild === null ? rt.mergeQueueSeq : null };
+      // A retry also grants a fresh merge-conflict resolution.
+      const counters = { ...rt, retryCount: 0, nextRetryAt: null, triedRoutes, conflictResolutions: 0, mergeQueueSeq: rebuild === null ? rt.mergeQueueSeq : null };
       this.runtime.saveCounters(sliceId, counters, at);
       this.reopenRun(rt.runId, at);
       const reason = rebuild === null ? REPAIR_REASON : REBUILD_REASON;
@@ -392,7 +393,7 @@ export class PipelineCoordinator {
       const rt = this.runtime.load(sliceId);
       if (!rt || rt.hold === null || rt.hold.code === 'waiting_owner') throw new Error(`Slice ${sliceId} is not held at a step`);
       const current = rt.workflow.steps.find((step) => step.step_name === rt.currentStep);
-      if (current?.step_type === 'merge') throw new Error('A merge cannot be accepted without landing: retry it or put the slice back');
+      if (current?.step_type === 'merge' || rt.currentStep === RESOLVE_CONFLICT) throw new Error('A merge cannot be accepted without landing: retry it or put the slice back');
       const at = this.now();
       const next = stepAfter(rt.workflow, rt.currentStep);
       this.runtime.saveCounters(sliceId, { ...rt, retryCount: 0, nextRetryAt: null, mergeQueueSeq: null }, at);

@@ -3,8 +3,8 @@
 import type { DispatchId, ReviewVerdict, StepSlotConfig, Workflow, WorkflowStep } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { holdOf, writeMove, type HoldDetail, type UnifiedHold } from './fsm';
-import { onFailure, repairStep, type Failure, type FailureKind } from './policy';
-import { RuntimeStore, type Counters, type Decision, type DispatchEnd, type SliceRuntime } from './runtime';
+import { isRunnerAbort, onFailure, REPLAN, repairStep, RESOLVE_CONFLICT, stepNamed, type Failure, type FailureAction, type FailureKind } from './policy';
+import { RuntimeStore, type Counters, type Decision, type DispatchEnd, type SliceRuntime, type TriedRoute } from './runtime';
 
 /** What a step adapter is given for one dispatch. */
 export interface StepContext {
@@ -15,6 +15,8 @@ export interface StepContext {
   readonly attempt: number;
   /** Routes this step already ran on in this run, oldest first: pick the next one in the step's fallback list. */
   readonly triedRoutes: readonly StepSlotConfig[];
+  /** Those of `triedRoutes` its runner could not run the step on at all: never routed to again in this run. */
+  readonly failedRoutes: readonly StepSlotConfig[];
   readonly mergeQueueSeq: number | null;
   /** The milestone's decisions, for a review step; empty for every other step. */
   readonly decisions: readonly Decision[];
@@ -40,6 +42,10 @@ export interface StepResult {
   /** The commit a build or repair left in its worktree, and that worktree. */
   readonly headCommit?: string;
   readonly worktreeId?: string;
+  /** A review run, as an audited last resort, on the builder's own family after every rival reviewer failed to run. */
+  readonly fallback?: true;
+  /** A repair's changes to files unrelated to the slice (1–4 source files): kept, but the slice is reviewed again. */
+  readonly scopeWarning?: readonly string[];
   readonly usage?: Pick<DispatchEnd, 'inputTokens' | 'outputTokens' | 'costUsd' | 'cacheReadTokens' | 'cacheWriteTokens' | 'thoughtTokens' | 'activeMs' | 'waitMs' | 'heldMs' | 'telemetryQuality'>;
 }
 
@@ -67,8 +73,6 @@ export type Advance =
   | { readonly status: 'held' }
   | { readonly status: 'done' };
 
-/** The current step a replan runs as, so a restart mid-replan replans again rather than losing it. */
-const REPLAN = 'replan';
 const BACKOFF_BASE_MS = 30_000;
 const BACKOFF_MAX_MS = 15 * 60_000;
 const UNRULED_CHECKS = "SELECT group_concat(check_key || ' (' || text || ')', '; ' ORDER BY position) AS unruled FROM acceptance_checks WHERE slice_id = ? AND met = 0";
@@ -105,9 +109,17 @@ function toEnd(result: StepResult): DispatchEnd {
   return {
     outcome: result.outcome, route: result.route ?? null, verdict: result.verdict ?? null,
     error: result.outcome === 'failed' ? result.summary ?? 'Step failed' : null, summary: result.summary ?? null,
+    failureKind: result.outcome === 'failed' ? result.failureKind ?? null : null,
     findings: result.findings ?? null, headCommit: result.headCommit ?? null, worktreeId: result.worktreeId ?? null,
     ...(result.usage ?? NO_USAGE),
   };
+}
+
+/** The route a dispatch ran on, as `tried_routes_json` keeps it; a review its runner could not run is marked never to be tried again. */
+function triedOf(step: WorkflowStep, result: StepResult, end: DispatchEnd): TriedRoute | null {
+  if (!end.route) return null;
+  const executionFailed = step.step_type === 'review' && !passed(step, result) && end.verdict === null && isRunnerAbort(result.failureKind);
+  return { step: step.step_name, route: end.route, ...(executionFailed ? { executionFailed: true as const } : {}) };
 }
 
 /** Runs workflows over slices. Holds nothing a restart needs: only the abort handles of dispatches in flight. */
@@ -203,9 +215,8 @@ export class WorkflowRunner {
   }
 
   private currentStep(rt: SliceRuntime): WorkflowStep {
-    const step = rt.workflow.steps.find((candidate) => candidate.step_name === rt.currentStep);
+    const step = stepNamed(rt.workflow, rt.currentStep, this.options.replanStep);
     if (step) return step;
-    if (rt.currentStep === REPLAN && this.options.replanStep) return { ...this.options.replanStep, step_name: REPLAN, step_type: 'agent' };
     throw new Error(`Slice ${rt.sliceId} is on step ${String(rt.currentStep)}, which its workflow does not have`);
   }
 
@@ -284,10 +295,12 @@ export class WorkflowRunner {
     const aborted = new Promise<never>((_, reject) => {
       controller.signal.addEventListener('abort', () => reject(controller.signal.reason as Error), { once: true });
     });
+    const tried = rt.triedRoutes.filter((each) => each.step === step.step_name);
     try {
       return await Promise.race([adapter.run({
         sliceId: rt.sliceId, runId: rt.runId, dispatchId, step, attempt,
-        triedRoutes: rt.triedRoutes.filter((tried) => tried.step === step.step_name).map((tried) => tried.route),
+        triedRoutes: tried.map((each) => each.route),
+        failedRoutes: tried.filter((each) => each.executionFailed).map((each) => each.route),
         mergeQueueSeq: rt.mergeQueueSeq,
         decisions: step.step_type === 'review' ? this.store.decisions(rt.milestoneId) : [],
         signal: controller.signal,
@@ -305,7 +318,9 @@ export class WorkflowRunner {
     const at = this.now();
     const end = toEnd(result);
     const recorded = this.store.finishDispatch(dispatchId, end, at);
-    const triedRoutes = end.route ? [...rt.triedRoutes, { step: step.step_name, route: end.route }] : rt.triedRoutes;
+    const tried = triedOf(step, result, end);
+    const triedRoutes = tried ? [...rt.triedRoutes, tried] : rt.triedRoutes;
+    if (recorded) this.audit(rt, step, dispatchId, result, at);
     const replanDispatchId = step.step_name === REPLAN ? dispatchId : rt.replanDispatchId;
     const counters: Counters = { ...rt, triedRoutes, replanDispatchId };
     if (recorded && passed(step, result)) {
@@ -326,9 +341,26 @@ export class WorkflowRunner {
     return { error: stored?.error ?? 'Step ended elsewhere', verdict: null, failureKind: result.failureKind ?? reaped };
   }
 
+  /** Records what the dispatch did that the owner should be able to audit: a same-family review fallback, a repair out of scope. */
+  private audit(rt: SliceRuntime, step: WorkflowStep, dispatchId: DispatchId, result: StepResult, at: number): void {
+    const base = { sliceId: rt.sliceId, runId: rt.runId, dispatchId, at };
+    if (result.fallback && result.route) {
+      writeMove(this.conn, { ...base, event: 'review_fallback', data: { step: step.step_name, route: result.route, reason: 'Every rival-family reviewer failed to run' } });
+    }
+    if (result.scopeWarning && result.scopeWarning.length > 0) {
+      this.store.forceReview(rt.runId);
+      writeMove(this.conn, { ...base, event: 'repair_scope_warning', data: { step: step.step_name, files: [...result.scopeWarning] } });
+    }
+  }
+
   private pass(rt: SliceRuntime, step: WorkflowStep, counters: Counters, at: number): void {
     const settled = { ...counters, retryCount: 0, mergeQueueSeq: step.step_type === 'merge' ? null : counters.mergeQueueSeq };
-    if (step.step_name === REPLAN) this.restartAfterReplan(rt, counters, at);
+    const merge = rt.workflow.steps.find((each) => each.enabled && each.step_type === 'merge');
+    if (step.step_name === RESOLVE_CONFLICT) {
+      // The resolved build is checked again, then merged: nothing of it changed but how it sits on main.
+      this.moveTo(rt, settled, rt.workflow.steps.find((each) => each.enabled && each.step_type === 'command') ?? merge ?? null, at);
+    } else if (step.step_type === 'command' && merge && this.store.resolvedConflict(rt.runId, RESOLVE_CONFLICT)) this.moveTo(rt, settled, merge, at);
+    else if (step.step_name === REPLAN) this.restartAfterReplan(rt, counters, at);
     else if (step.step_type === 'repair') this.moveTo(rt, settled, recheckStep(rt.workflow, this.store.fixedReview(rt.runId)) ?? null, at);
     else this.moveOn(rt, settled, step.step_name, at);
   }
@@ -364,18 +396,29 @@ export class WorkflowRunner {
     writeMove(this.conn, { sliceId: rt.sliceId, event: 'replanned', step: first?.step_name ?? null, runId, at });
   }
 
+  /** Holds after a failure; a merge that failed past its merge step (in its resolution or the check after it) holds at the merge, to retry there. */
+  private holdAfter(rt: SliceRuntime, step: WorkflowStep, counters: Counters, hold: UnifiedHold, dispatchId: DispatchId, at: number): void {
+    const merge = hold.code === 'merge_failed' && step.step_type !== 'merge' ? rt.workflow.steps.find((each) => each.enabled && each.step_type === 'merge') : undefined;
+    this.hold(rt, counters, hold, at, { dispatchId, ...(merge ? { step: merge.step_name } : {}) });
+  }
+
   private fail(rt: SliceRuntime, step: WorkflowStep, counters: Counters, failure: FailureNote, at: number): void {
     const repair = repairStep(rt.workflow);
     const proposed = onFailure({
       workflow: rt.workflow, step, ...failure,
       retriesUsed: rt.retryCount,
+      conflictResolutionsUsed: rt.conflictResolutions,
       repairsUsed: repair ? this.store.repairs(rt.runId, repair.step_name) : 0,
       // With no replan step configured there is nothing to replan on: the owner decides instead.
       replanUsed: counters.replanDispatchId !== null || this.options.replanStep === null,
     });
     // A step over its budget is not tried again by any route: the owner decides at once, with no backoff first.
     const breach = proposed.kind === 'owner' ? null : this.budgetBreach(rt, step);
-    const action = breach ? { kind: 'owner' as const, hold: holdOf(breach) } : proposed;
+    this.apply(rt, step, counters, failure, breach ? { kind: 'owner', hold: holdOf(breach) } : proposed, at);
+  }
+
+  /** Writes what the failure policy chose for a failed dispatch: its counters and the move, in the caller's transaction. */
+  private apply(rt: SliceRuntime, step: WorkflowStep, counters: Counters, failure: FailureNote, action: FailureAction, at: number): void {
     const base = { sliceId: rt.sliceId, runId: rt.runId, dispatchId: failure.dispatchId, at };
     switch (action.kind) {
       case 'retry': {
@@ -384,14 +427,27 @@ export class WorkflowRunner {
         writeMove(this.conn, { ...base, event: 'retry_scheduled', hold: null, data: { until: retrying.nextRetryAt } });
         return;
       }
+      case 'switch':
+        // At once and without spending a retry: the next reviewer route runs, or the slice holds before dispatch.
+        this.store.saveCounters(rt.sliceId, { ...counters, lastRetryAt: at, nextRetryAt: at }, at);
+        writeMove(this.conn, { ...base, event: 'review_switch', hold: null, data: { step: step.step_name, until: at } });
+        return;
+      case 'resolve_conflict':
+        // Out of the merge queue at once, so the slices behind it land while this one is resolved.
+        this.store.saveCounters(rt.sliceId, { ...counters, retryCount: 0, mergeQueueSeq: null, nextRetryAt: null, conflictResolutions: rt.conflictResolutions + 1 }, at);
+        writeMove(this.conn, { ...base, event: 'resolve_conflict', step: action.step.step_name, data: { files: [...(failure.files ?? [])] } });
+        return;
       case 'repair':
-      case 'replan':
-        if (action.kind === 'repair') this.store.markRequiredRepair(failure.dispatchId);
+        this.store.markRequiredRepair(failure.dispatchId);
         this.store.saveCounters(rt.sliceId, { ...counters, retryCount: 0 }, at);
-        writeMove(this.conn, { ...base, event: action.kind, step: action.kind === 'repair' ? action.step.step_name : REPLAN });
+        writeMove(this.conn, { ...base, event: 'repair', step: action.step.step_name });
+        return;
+      case 'replan':
+        this.store.saveCounters(rt.sliceId, { ...counters, retryCount: 0 }, at);
+        writeMove(this.conn, { ...base, event: 'replan', step: REPLAN });
         return;
       case 'owner':
-        this.hold(rt, counters, action.hold, at, { dispatchId: failure.dispatchId });
+        this.holdAfter(rt, step, counters, action.hold, failure.dispatchId, at);
     }
   }
 }

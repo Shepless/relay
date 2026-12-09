@@ -140,3 +140,49 @@ test('an Antigravity subscription counts only its Gemini windows: a full Claude 
   const geminiFull = { ...agy, quotaWindows: [window('gemini', 100, 9_000, 'Gemini')] };
   expect(build([GEMINI, GPT], { ...availability, subscriptions: [geminiFull, subscription('codex', 0)] })).toEqual({ kind: 'dispatch', route: GPT, spilled: false });
 });
+
+test('a review route that failed to run is skipped outright; the next rival-family reviewer runs, even one already tried', () => {
+  const all = host([OPUS, GPT, GEMINI]);
+  const review = (slots: StepSlotConfig[], tried: StepSlotConfig[], excluded: StepSlotConfig[], allowSameFamilyFallback = true) =>
+    routeStep({ workflowSlug: 'feature', step: step('review', slots), tried, builtOn: OPUS, excluded, allowSameFamilyFallback }, all);
+
+  expect(review([GPT, GEMINI, SONNET], [GPT], [GPT])).toEqual({ kind: 'dispatch', route: GEMINI, spilled: false });
+  // GEMINI ran once and gave a real verdict (tried, not excluded): it is the last resort before any same-family fallback
+  expect(review([GPT, GEMINI, SONNET], [GPT, GEMINI], [GPT])).toEqual({ kind: 'dispatch', route: GEMINI, spilled: false });
+  // an excluded route at another effort is still a different route
+  expect(review([GPT], [], [{ ...GPT, effort: 'low' }])).toMatchObject({ kind: 'dispatch', route: GPT });
+});
+
+test('only after every usable rival-family reviewer failed to run does a review fall back, audited, to the builder family, another model first', () => {
+  const all = host([OPUS, SONNET, GPT, GEMINI]);
+  const review = (slots: StepSlotConfig[], excluded: StepSlotConfig[], allowSameFamilyFallback: boolean, availability = all) =>
+    routeStep({ workflowSlug: 'feature', step: step('review', slots), tried: excluded, builtOn: OPUS, excluded, allowSameFamilyFallback }, availability);
+
+  // rivals left: no fallback whatever the flag says
+  expect(review([OPUS, SONNET, GPT, GEMINI], [GPT], true)).toEqual({ kind: 'dispatch', route: GEMINI, spilled: false });
+  // every rival failed: Sonnet (another model of the builder's family) before Opus, the builder's own model
+  expect(review([OPUS, SONNET, GPT, GEMINI], [GPT, GEMINI], true)).toEqual({ kind: 'dispatch', route: SONNET, spilled: false, fallback: true });
+  expect(review([OPUS, SONNET, GPT], [GPT, SONNET], true)).toEqual({ kind: 'dispatch', route: OPUS, spilled: false, fallback: true });
+  // a rival that is only blocked (signed out) and never failed to run, left over: the fallback is still allowed, since none can run
+  const codexOut = { ...all, subscriptions: all.subscriptions.filter((sub) => sub.id !== 'codex') };
+  expect(review([SONNET, GPT, GEMINI], [GEMINI], true, codexOut)).toMatchObject({ kind: 'dispatch', route: SONNET, fallback: true });
+  // without the flag the exclusion stays strict: the step holds, as escalation_exhausted when nothing else blocks
+  expect(review([OPUS, SONNET, GPT, GEMINI], [GPT, GEMINI], false)).toEqual({
+    kind: 'hold',
+    hold: {
+      code: 'escalation_exhausted', reason: expect.stringMatching(/\S/),
+      detail: { code: 'escalation_exhausted', stepName: 'review', attempts: 2, lastError: 'Every route listed for review failed to run (codex/gpt-5, agy/gemini-3-pro)' },
+    },
+  });
+  // a rival family that never failed to run (none configured) is still no_reviewer: the fallback never relaxes that
+  expect(review([OPUS, SONNET], [], true)).toMatchObject({ kind: 'hold', hold: { code: 'no_reviewer' } });
+  // every route of every family failed to run: escalation_exhausted
+  expect(review([OPUS, SONNET, GPT], [GPT, SONNET, OPUS], true)).toMatchObject({ kind: 'hold', hold: { code: 'escalation_exhausted', detail: { attempts: 3 } } });
+});
+
+test('preflight is strict: it never excludes a route nor falls back to the builder family', () => {
+  const template = DEFAULT_WORKFLOW_TEMPLATES.feature;
+  const models: Record<string, StepSlotConfig[]> = { build: [OPUS], review: [SONNET], repair: [OPUS] };
+  const flow: Workflow = { ...template, id: 'wf', steps: template.steps.map((s) => ({ ...s, models: models[s.step_name] ?? [] })) };
+  expect(preflight(flow, host([OPUS, SONNET]))).toMatchObject({ code: 'no_reviewer' });
+});

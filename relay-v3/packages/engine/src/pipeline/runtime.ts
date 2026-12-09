@@ -1,15 +1,19 @@
 // What the pipeline needs after a crash, read and written in `project.db`: the slice's `pipeline_runtime` row, its
 // run (with the workflow snapshot it started on) and its step dispatches. Every write here runs inside the caller's
 // `BEGIN IMMEDIATE`, beside the lifecycle move it belongs to; nothing the runner needs lives only in memory.
-import { isId, type DispatchId, type HoldCode, type LifecycleState, type ReviewVerdict, type SliceHold, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { isId, type DispatchId, type HoldCode, type LifecycleState, type ReviewVerdict, type SliceHold, type StepFailureKind, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { keepMail } from './mail';
 
-/** A route a step was dispatched on, kept so a retry or repair moves on to the next model in its fallback list. */
-interface TriedRoute {
+/**
+ * A route a step was dispatched on, kept so a retry or repair moves on to the next model in its fallback list;
+ * `executionFailed` when its runner could not run the step at all (a review with no verdict): never dispatched again.
+ */
+export interface TriedRoute {
   readonly step: string;
   readonly route: StepSlotConfig;
+  readonly executionFailed?: true;
 }
 
 /** The durable counters of one slice in flight. */
@@ -26,6 +30,8 @@ export interface Counters {
   readonly replanDispatchId: string | null;
   /** The slice's place in the merge queue, from reaching its merge step until it merges. */
   readonly mergeQueueSeq: number | null;
+  /** Merge-conflict resolutions run since the owner last retried. */
+  readonly conflictResolutions: number;
 }
 
 /** One slice in flight: its lifecycle row, its counters and the workflow snapshot its run started on. */
@@ -50,6 +56,8 @@ export interface DispatchEnd {
   readonly summary: string | null;
   /** A reviewer's findings, kept for the repair that applies them. */
   readonly findings: readonly string[] | null;
+  /** How a failed dispatch failed, when its adapter knew. */
+  readonly failureKind?: StepFailureKind | null;
   /** The commit a build or repair left its worktree on, and that worktree. */
   readonly headCommit: string | null;
   readonly worktreeId: string | null;
@@ -95,7 +103,8 @@ const SELECT_RUNTIME = `SELECT s.id AS sliceId, s.milestone_id AS milestoneId, s
     s.hold_code AS holdCode, s.hold_message AS holdMessage, s.hold_since AS holdSince,
     p.run_id AS runId, p.retry_count AS retryCount, p.failure_count AS failureCount,
     p.last_retry_at AS lastRetryAt, p.next_retry_at AS nextRetryAt, p.tried_routes_json AS triedRoutes,
-    p.replan_dispatch_id AS replanDispatchId, p.merge_queue_seq AS mergeQueueSeq, r.pipeline_json AS workflow
+    p.replan_dispatch_id AS replanDispatchId, p.merge_queue_seq AS mergeQueueSeq, p.conflict_resolutions AS conflictResolutions,
+    r.pipeline_json AS workflow
   FROM slices AS s JOIN pipeline_runtime AS p ON p.slice_id = s.id JOIN runs AS r ON r.id = p.run_id
   WHERE s.id = ?`;
 
@@ -119,7 +128,7 @@ const UPSERT_RUNTIME = `INSERT INTO pipeline_runtime (slice_id, run_id, updated_
     last_retry_at = NULL, next_retry_at = NULL, merge_queue_seq = NULL, updated_at = excluded.updated_at`;
 
 const UPDATE_COUNTERS = `UPDATE pipeline_runtime SET retry_count = ?, failure_count = ?, last_retry_at = ?, next_retry_at = ?,
-    tried_routes_json = ?, replan_dispatch_id = ?, merge_queue_seq = ?, updated_at = ?
+    tried_routes_json = ?, replan_dispatch_id = ?, merge_queue_seq = ?, conflict_resolutions = ?, updated_at = ?
   WHERE slice_id = ?`;
 
 const END_RUN = 'UPDATE runs SET state = ?, updated_at = ?, ended_at = ? WHERE id = ?';
@@ -131,7 +140,7 @@ const INSERT_DISPATCH = `INSERT INTO step_dispatches (id, run_id, step_name, ste
   SELECT ?, id, ?, ?, ?, ?, 'running', ?, workflow_id, workflow_slug, workflow_kind, slice_kind, ?, ? FROM runs WHERE id = ?`;
 
 const FINISH_DISPATCH = `UPDATE step_dispatches SET state = 'ended', outcome = ?, runner_kind = ?, model_id = ?, effort = ?,
-    speed = ?, verdict = ?, last_error = ?, summary = ?, findings_json = coalesce(?, findings_json), head_commit = ?, worktree_id = ?,
+    speed = ?, verdict = ?, failure_kind = ?, last_error = ?, summary = ?, findings_json = coalesce(?, findings_json), head_commit = ?, worktree_id = ?,
     input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, cache_write_tokens = ?, thought_tokens = ?, cost_usd = ?,
     active_ms = coalesce(?, max(0, ? - created_at)), wait_ms = ?, held_ms = ?, telemetry_quality = ?, updated_at = ?, ended_at = ?
   WHERE id = ? AND ended_at IS NULL
@@ -170,6 +179,14 @@ const REPAIRS = `SELECT count(*) AS n FROM step_dispatches AS d
 
 const NEXT_MERGE_SEQ = 'SELECT coalesce(max(merge_queue_seq), 0) + 1 AS n FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL';
 const MERGE_HEAD = 'SELECT min(merge_queue_seq) AS n FROM pipeline_runtime WHERE merge_queue_seq IS NOT NULL';
+
+/** The run's latest dispatch other than a check: a successful conflict resolution there means its check leads straight to the merge. */
+const RESOLVED_CONFLICT = `SELECT step_name = ?2 AND outcome = 'succeeded' AS resolved FROM step_dispatches
+  WHERE run_id = ?1 AND step_type <> 'command' AND ended_at IS NOT NULL ORDER BY rowid DESC LIMIT 1`;
+
+/** Whatever review fixes were applied by a repair no longer stand in for a review: the next review runs again. */
+const UNFIX_REVIEW = `UPDATE step_dispatches SET required_repair = 0
+  WHERE run_id = ? AND step_type = 'review' AND verdict = 'approve_with_fixes' AND required_repair = 1`;
 
 const DECISIONS = 'SELECT n, sentence, reason FROM decisions WHERE milestone_id = ? ORDER BY n';
 
@@ -263,7 +280,7 @@ export class RuntimeStore {
     const c = counters;
     this.conn.prepare(UPDATE_COUNTERS).run(
       c.retryCount, c.failureCount, c.lastRetryAt, c.nextRetryAt, JSON.stringify(c.triedRoutes),
-      c.replanDispatchId, c.mergeQueueSeq, at, sliceId,
+      c.replanDispatchId, c.mergeQueueSeq, c.conflictResolutions, at, sliceId,
     );
   }
 
@@ -286,7 +303,7 @@ export class RuntimeStore {
     const m = resolveDispatchMeasures(turns, end);
     const findings = end.findings ? JSON.stringify(end.findings) : null;
     const settled = this.conn.prepare(FINISH_DISPATCH).get(
-      end.outcome, ...routeCols(end.route), end.verdict, end.error, end.summary, findings, end.headCommit, end.worktreeId,
+      end.outcome, ...routeCols(end.route), end.verdict, end.failureKind ?? null, end.error, end.summary, findings, end.headCommit, end.worktreeId,
       m.inputTokens, m.outputTokens, m.cacheReadTokens, m.cacheWriteTokens, m.thoughtTokens, m.costUsd,
       m.activeMs, at, m.waitMs, m.heldMs, m.telemetryQuality, at, at, id,
     ) as SettledRollup | undefined;
@@ -308,6 +325,16 @@ export class RuntimeStore {
   /** The review step whose `approve_with_fixes` the run already repaired, or null: it is not reviewed again. */
   fixedReview(runId: string): string | null {
     return (this.conn.prepare(FIXED_REVIEW).get(runId) as { step: string } | undefined)?.step ?? null;
+  }
+
+  /** Whether the run's conflict was just resolved, so the check now running on it is the last step before the merge. */
+  resolvedConflict(runId: string, resolveStep: string): boolean {
+    return (this.conn.prepare(RESOLVED_CONFLICT).get(runId, resolveStep) as { resolved: number } | undefined)?.resolved === 1;
+  }
+
+  /** A repair strayed out of scope: the review its fixes would have stood in for runs again. */
+  forceReview(runId: string): void {
+    this.conn.prepare(UNFIX_REVIEW).run(runId);
   }
 
   /** A running dispatch's sign of life, which keeps the idle watchdog off it. */
