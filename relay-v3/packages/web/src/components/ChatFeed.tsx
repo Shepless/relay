@@ -439,6 +439,9 @@ interface ExchangeViewProps {
 const isAnswer = (entry: ExchangeEntry) => entry.type === 'answer';
 /** The id of Lead's newest answer, when the exchange holds it: its last answer. */
 const newestAnswerIn = (entries: readonly ExchangeEntry[], isNewest: boolean) => (isNewest ? entries.findLast(isAnswer)?.key : undefined);
+/** Whether the exchange's prompt or any of its replies was replaced by an edit. */
+const wasEdited = (promptTurnId: number | null | undefined, replies: readonly Reply[], turns: ReadonlyMap<number, TurnMeta>): boolean =>
+  [promptTurnId ?? null, ...replies.map((reply) => reply.turn)].some((turn) => turn !== null && turns.get(turn)?.replacedKind === 'edited');
 
 const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers, highlight, isNewest, context }: ExchangeViewProps) {
   // Once a reply is finished, the paths its answers name are checked in one batched call (none while its text changes)
@@ -460,8 +463,7 @@ const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers,
     <Entry key={`${entry.type}:${entry.key}`} entry={entry} live={live && entry === lastEntry} highlight={highlight} inLiveCards={inLiveCards} newestAnswer={newestAnswer} context={context} />
   );
   const { prompt } = exchange;
-  // the message is edited when its turn was, or the retry of it that ran last
-  const edited = [prompt?.turnId ?? null, ...replies.map((reply) => reply.turn)].some((turn) => turn !== null && turns.get(turn)?.replacedKind === 'edited');
+  const edited = wasEdited(prompt?.turnId, replies, turns);
   return (
     <article className="flex min-w-0 flex-col gap-4">
       {prompt !== null && (
