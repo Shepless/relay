@@ -1,13 +1,13 @@
 // Answers the owner's `/btw` side questions to Lead without touching Lead's own conversation: each runs as a hidden
 // one-shot child session (`parent_session_id` the Lead chat, so `chat.list`, the Agents rail and `reconcileAfterRestart`
 // treat it as a consult) on the chat's own route, given no relay-mcp (no Relay tool can run, so nothing is changed) and
-// told only the chat's latest messages (`handoffSummary`, bounded). It streams through the `chat` stream of its own id
+// told only the chat's latest messages (`handoffSummary`) and what a turn Lead is running has called (`activeTurnSummary`), both bounded. It streams through the `chat` stream of its own id
 // under a `chat` lease, beside any turn the Lead chat is running, and is ended by the owner's stop, a timeout or the drain.
 import { randomUUID } from 'node:crypto';
 import type { SessionId, StepSlotConfig, Subscription } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import { dialectFor } from '../dialects/registry';
-import { handoffSummary } from '../views/chat-items';
+import { activeTurnSummary, handoffSummary } from '../views/chat-items';
 import { ChatQueue, INTERRUPTED, type Ending } from '../views/chat-queue';
 import { withLease, type LeaseClient } from '../views/session';
 import { isLead, routeOf, type ChatRoute } from './chat-runner';
@@ -77,7 +77,7 @@ export class BtwRunner {
     const route = routeOf(chat);
     if (typeof route === 'string') throw new Error(route);
     // Read before the write lock, as the prompt is made: only what the chat has said so far, never its runner's thread.
-    const prompt = [handoffSummary(conn, (hash) => blobs.read(hash), leadSessionId, null), FRAMING, text].filter(Boolean).join('\n\n---\n\n');
+    const prompt = [handoffSummary(conn, (hash) => blobs.read(hash), leadSessionId, null), activeTurnSummary(conn, leadSessionId), FRAMING, text].filter(Boolean).join('\n\n---\n\n');
     const stored = this.queue.store({ text, attachments: [] });
     const id = randomUUID() as SessionId;
     const at = this.now();

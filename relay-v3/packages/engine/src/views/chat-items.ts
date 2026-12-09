@@ -293,7 +293,61 @@ export function handoffSummary(conn: Pick<SqlConnection, 'prepare'>, readBlob: R
     budget -= Buffer.byteLength(line, 'utf8') + 2;
     if (budget < 4) break; // room for no more than the mark of a cut
   }
-  return lines.length === 0 ? '' : `${HANDOFF_HEADER}${lines.join('\n\n')}`;
+  const said = lines.length === 0 ? '' : `${HANDOFF_HEADER}${lines.join('\n\n')}`;
+  return [said, ownerPlaybookNote(conn, sessionId, null)].filter(Boolean).join('\n\n');
+}
+
+/** How many owner-started playbook runs a note names, how many cards it reads to find them, and how long each run's objective is. */
+const PLAYBOOK_NOTE_RUNS = 3;
+const PLAYBOOK_CARDS = 20;
+const PLAYBOOK_OBJECTIVE_BYTES = 200;
+// A run's card is one `notice` keyed `playbook:<runId>`, rewritten as the run goes, so `updated_at` says when it last changed.
+// `?2` is the turn about to run: only cards changed since the chat's previous completed turn began (its prompt was read then).
+const PLAYBOOK_CARDS_SINCE = `SELECT payload_json AS payload FROM items WHERE session_id = ?1 AND item_key >= 'playbook:' AND item_key < 'playbook;'
+  AND updated_at > coalesce((SELECT coalesce(p.started_at, p.created_at) FROM turns AS p WHERE p.session_id = ?1 AND p.state = 'done'
+    AND p.ordinal < (SELECT ordinal FROM turns WHERE id = ?2) ORDER BY p.ordinal DESC LIMIT 1), -1)
+  ORDER BY ordinal DESC LIMIT ${PLAYBOOK_CARDS}`;
+
+/**
+ * The playbook runs the owner started from the composer in chat `sessionId`, changed since its previous completed turn began (all
+ * of them when `turnId` is null), so Lead never starts one the owner already has going. Empty when there is none.
+ */
+export function ownerPlaybookNote(conn: Pick<SqlConnection, 'prepare'>, sessionId: string, turnId: number | null): string {
+  const rows = conn.prepare(PLAYBOOK_CARDS_SINCE).all(sessionId, turnId) as unknown as { payload: string | null }[];
+  const lines = rows.flatMap(({ payload }) => {
+    const card = payload === null ? {} : payloadOf(payloadOf(payload).text as string | null);
+    if (card.initiatedBy !== 'owner') return [];
+    const objective = clip(text(card.objective).replace(/\s+/gu, ' ').trim(), PLAYBOOK_OBJECTIVE_BYTES);
+    return [`- /${text(card.workflowSlug)} "${text(card.title)}" (runId: ${text(card.runId)}, ${text(card.state)}): ${objective}`];
+  }).slice(0, PLAYBOOK_NOTE_RUNS);
+  return lines.length === 0 ? '' : `The owner started these playbook runs from the composer; do not start a duplicate:\n${lines.join('\n')}`;
+}
+
+const ACTIVE_TOOL_CALLS = 10;
+const ACTIVE_TURN_BYTES = 500;
+const ACTIVE_TITLE_BYTES = 80;
+const RUNNING_TOOL_CALLS = `SELECT payload_json AS payload FROM items WHERE kind = 'tool_call' AND turn_id = (
+  SELECT id FROM turns WHERE session_id = ? AND state = 'running' ORDER BY ordinal DESC LIMIT 1) ORDER BY ordinal DESC LIMIT ${ACTIVE_TOOL_CALLS}`;
+
+/**
+ * What chat `sessionId`'s running turn is doing: its latest tool calls' titles and states, oldest first, within ACTIVE_TURN_BYTES,
+ * never its reasoning. Empty when the chat is idle or the turn has called no tool.
+ */
+export function activeTurnSummary(conn: Pick<SqlConnection, 'prepare'>, sessionId: string): string {
+  const rows = conn.prepare(RUNNING_TOOL_CALLS).all(sessionId) as unknown as { payload: string | null }[];
+  const lines = rows.flatMap(({ payload }) => {
+    const call = payload === null ? null : toolCall(payloadOf(payload)) as ToolCall;
+    return call === null ? [] : [`- ${clip(call.title, ACTIVE_TITLE_BYTES)} (${call.state})`];
+  });
+  const header = 'Lead is mid-turn right now; its latest tool calls:\n';
+  const kept: string[] = [];
+  let budget = ACTIVE_TURN_BYTES - Buffer.byteLength(header, 'utf8');
+  for (const line of lines) { // newest first, so a cut drops the oldest
+    budget -= Buffer.byteLength(line, 'utf8') + 1;
+    if (budget < 0) break;
+    kept.unshift(line);
+  }
+  return kept.length === 0 ? '' : `${header}${kept.join('\n')}`;
 }
 
 /** `line` cut to at most `bytes` UTF-8 bytes, marked when cut (a character split by the cut is dropped). */

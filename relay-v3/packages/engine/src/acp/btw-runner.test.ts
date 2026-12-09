@@ -115,3 +115,27 @@ test('/btw runs at most 2 at once, each ended by the owner\'s stop, its timeout 
   expect(live.killed()).toBe(3);
   expect(() => btw.ask(lead, 'Fifth?')).toThrow('draining');
 });
+
+test('a /btw asked mid-turn is told the running turn\'s latest 10 tool calls (titles and states, no reasoning), and nothing once Lead is idle', async () => {
+  const { conn, live, btw } = project();
+  const turnId = (conn.prepare("SELECT id FROM turns WHERE session_id = ? AND state = 'running'").get(lead) as { id: number }).id;
+  const add = conn.prepare('INSERT INTO items (session_id, turn_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 51, 51)');
+  for (let n = 1; n <= 12; n += 1) {
+    add.run(lead, turnId, `call:${n}`, 10 + n, 'tool_call', JSON.stringify({ callId: `c${n}`, title: `Run step ${n}`, state: n === 12 ? 'in_progress' : 'completed', rawOutput: 'x'.repeat(5000) }));
+  }
+  add.run(lead, turnId, 'thought', 30, 'reasoning', JSON.stringify({ text: 'secret chain of thought' }));
+
+  btw.ask(lead, 'What are you doing?');
+  await until(() => live.prompts.length === 1);
+  const told = live.prompts[0] ?? '';
+  expect(told).toContain('- Run step 3 (completed)\n- Run step 4 (completed)');
+  expect(told).toContain('- Run step 12 (in_progress)');
+  expect(told).not.toContain('Run step 2 ');
+  expect(told).not.toContain('secret chain of thought');
+  expect(Buffer.byteLength(told.slice(told.indexOf('Lead is mid-turn'), told.indexOf('The owner asks')), 'utf8')).toBeLessThanOrEqual(520);
+
+  conn.prepare("UPDATE turns SET state = 'done' WHERE id = ?").run(turnId);
+  btw.ask(lead, 'And now?');
+  await until(() => live.prompts.length === 2);
+  expect(live.prompts[1]).not.toContain('Lead is mid-turn');
+});

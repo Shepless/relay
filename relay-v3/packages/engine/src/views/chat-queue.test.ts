@@ -110,3 +110,35 @@ test('closing a chat drops the answers still queued and opens again the cards th
   expect(cardStates(engine)).toEqual(['open', 'open']);
   expect(engine.conn.prepare("SELECT count(*) AS n FROM turns WHERE state = 'queued'").get()).toEqual({ n: 0 });
 });
+
+test('a turn\'s prompt names the playbook runs the owner started since the chat\'s previous completed turn began, once, and never Lead\'s own', async () => {
+  const engine = testEngine();
+  made.push(engine);
+  const { conn } = engine;
+  const { sessionId } = await rpc(engine, 'chat.open', { kind: 'lead' });
+  const card = (runId: string, initiatedBy: string, updatedAt: number) => {
+    const body = { runId, workflowSlug: 'review-plan', title: 'Review plan', objective: `Check\n${'long '.repeat(100)}`, initiatedBy, state: 'running' };
+    conn.prepare("INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at) VALUES (?1, ?2, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1), 'notice', ?3, ?4, ?4)")
+      .run(sessionId, `playbook:${runId}`, JSON.stringify({ noticeKind: 'playbook_run', state: 'running', text: JSON.stringify(body) }), updatedAt);
+  };
+  const send = async (text: string) => {
+    await rpc(engine, 'chat.send', { kind: 'message', sessionId, text });
+    const queue = new ChatQueue(conn, engine.blobs, () => 100);
+    const turnId = queue.take(sessionId) ?? 0;
+    return { turnId, prompt: queue.prompt(turnId) };
+  };
+  const finish = (turnId: number, startedAt: number): void => {
+    conn.prepare("UPDATE turns SET state = 'done', started_at = ?, ended_at = ? WHERE id = ?").run(startedAt, startedAt + 1, turnId);
+  };
+
+  card('11111111-1111-4111-8111-111111111111', 'owner', 10);
+  card('22222222-2222-4222-8222-222222222222', 'lead', 10);
+  const first = await send('Go on');
+  const note = first.prompt.split('\n\n').slice(1).join('\n\n');
+  expect(note).toMatch(/^The owner started these playbook runs from the composer; do not start a duplicate:\n- \/review-plan "Review plan" \(runId: 11111111-1111-4111-8111-111111111111, running\): Check long long/u);
+  expect(note).not.toContain('22222222');
+  expect(Buffer.byteLength(note.split('\n')[1] ?? '', 'utf8')).toBeLessThan(400);
+  finish(first.turnId, 50);
+
+  expect((await send('And then?')).prompt).toBe('And then?');
+});

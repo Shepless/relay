@@ -8,7 +8,7 @@ import { ItemPayloads, sweepOrphanBlobs, upsertItemSearch, type BlobStore, type 
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { messageOf, payloadOf, type Mention, type ReadBlob } from './chat-items';
+import { messageOf, ownerPlaybookNote, payloadOf, type Mention, type ReadBlob } from './chat-items';
 
 type Blobs = BlobStore;
 type QueuedMessage = RpcOutput<'chat.queue'>['queued'][number];
@@ -53,6 +53,7 @@ const NOT_EDITABLE = "('system', 'answer')";
 const OWNER_QUEUE = `${ROW} WHERE t.session_id = ? AND t.state = 'queued' AND t.source NOT IN ${NOT_EDITABLE} ORDER BY t.source = 'steer' DESC, t.ordinal`;
 const QUEUED_ONE = `${ROW} WHERE t.id = ? AND t.session_id = ? AND t.state = 'queued' AND t.source NOT IN ${NOT_EDITABLE}`;
 /** The owner's messages in turn `?`, in the order they read. */
+const TURN_CHAT = 'SELECT session_id AS sessionId FROM turns WHERE id = ?';
 const TURN_MESSAGES = `${ROW} WHERE t.id = ? ORDER BY i.ordinal`;
 /** A chat the owner stopped: its queue waits until they write to it again. */
 const STOPPED = 'SELECT 1 AS yes FROM sessions WHERE id = ? AND stopped_by_owner = 1';
@@ -383,7 +384,11 @@ export class ChatQueue {
    * without the answers to the cards titled in `omit` (approval cards whose run Lead is told of instead).
    */
   prompt(turnId: number, omit?: ReadonlySet<string>): string {
-    return promptOf(this.conn.prepare(TURN_MESSAGES).all(turnId) as unknown as Row[], this.readBlob, omit);
+    const messages = promptOf(this.conn.prepare(TURN_MESSAGES).all(turnId) as unknown as Row[], this.readBlob, omit);
+    const row = this.conn.prepare(TURN_CHAT).get(turnId) as { sessionId: string } | undefined;
+    // Lead is told of the runs the owner started since its last turn, as it reads the message that may follow up on them.
+    const runs = row === undefined ? '' : ownerPlaybookNote(this.conn, row.sessionId, turnId);
+    return [messages, runs].filter(Boolean).join('\n\n');
   }
 
   /** The owner's messages in turn `turnId`, their payloads as stored (text, attachments, answers), to run them again. */
