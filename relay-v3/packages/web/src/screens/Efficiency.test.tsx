@@ -206,6 +206,13 @@ test('an empty window says so and offers a longer one', async () => {
   expect(button('30 days')?.getAttribute('aria-checked')).toBe('true');
 });
 
+test('a window with only uncosted turns is not empty', async () => {
+  const screen = renderPage();
+  await screen.answer('efficiency.report', reportOf({ ...EMPTY, spend: { ...EMPTY_SPEND, uncostedTurns: 3 } }));
+  expect(document.body.textContent).not.toContain('Nothing ran in this window yet');
+  expect(region('Check telemetry')).toBeTruthy();
+});
+
 test('a section with nothing in it says so', async () => {
   const screen = renderPage();
   await screen.answer('efficiency.report', reportOf({ checkStats: [], suggestions: undefined }));
