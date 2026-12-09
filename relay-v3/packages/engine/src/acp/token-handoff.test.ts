@@ -5,14 +5,26 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, expect, test } from 'vitest';
+import { build } from 'esbuild';
+import { afterEach, beforeAll, expect, test } from 'vitest';
 import { dialectFor } from '../dialects/registry';
 import { AcpSession, serveLoopback, spawnRunner, ToolServer } from '../index';
 import { dispatchProject, mockRunner } from './fixture';
 import type { RunnerProcess } from './session';
 
-/** The built relay-mcp program (`dist/`, made by `npm run build` before the tests in `npm run check`). */
-const RELAY_MCP = join(dirname(fileURLToPath(import.meta.url)), '../../../../dist/relay-mcp.mjs');
+/** relay-mcp, bundled from this checkout's source for these tests (never a stale or missing `dist/`). */
+let RELAY_MCP = '';
+const LINUX = process.platform === 'linux';
+
+beforeAll(async () => {
+  if (!LINUX) return;
+  const out = join(mkdtempSync(join(tmpdir(), 'relay-mcp-build-')), 'relay-mcp.mjs');
+  await build({
+    entryPoints: [join(dirname(fileURLToPath(import.meta.url)), '../mcp.ts')],
+    outfile: out, bundle: true, platform: 'node', format: 'esm', target: 'node22', logLevel: 'silent',
+  });
+  RELAY_MCP = out;
+}, 60_000);
 
 /**
  * A runner that speaks just enough ACP: on `session/new` it starts the relay-mcp it is given (its own environment
@@ -58,7 +70,7 @@ afterEach(() => {
 
 const environOf = (pid: number): string => readFileSync(`/proc/${pid}/environ`, 'utf8');
 
-test.runIf(process.platform === 'linux' && existsSync(RELAY_MCP))('neither the runner nor its relay-mcp has the tool token or the updater token in /proc/<pid>/environ', async () => {
+test.runIf(LINUX)('neither the runner nor its relay-mcp has the tool token or the updater token in /proc/<pid>/environ', async () => {
   // the engine's own environment holds secrets a runner must never inherit
   Object.assign(process.env, { RELAY_UPDATER_TOKEN: 'updater-secret-xyz', UPDATER_TOKEN: 'updater-secret-abc', RELAY_TOOL_TOKEN: 'stale-tool-token', AWS_SECRET_ACCESS_KEY: 'aws-secret' });
   const dir = mkdtempSync(join(tmpdir(), 'relay-handoff-'));
@@ -89,11 +101,11 @@ test.runIf(process.platform === 'linux' && existsSync(RELAY_MCP))('neither the r
         expect(environ).not.toContain(leaked);
       }
     }
-    // relay-mcp was told only where the token is: a 0600 file in the session's own runtime folder
+    // relay-mcp was told only where the token is: a file in the session's own runtime folder, unlinked once read
     const mcpEnv = environOf(seen.mcpPid).split('\0');
     const file = mcpEnv.find((entry) => entry.startsWith('RELAY_TOOL_TOKEN_FILE='))?.slice('RELAY_TOOL_TOKEN_FILE='.length) ?? '';
     expect(file.startsWith(runtimeRoot)).toBe(true);
-    expect(readFileSync(file, 'utf8')).toBe(granted);
+    expect(existsSync(file)).toBe(false);
     // the runner writes temp files only in its session's folder
     expect(environOf(seen.runnerPid).split('\0')).toContain(`TMPDIR=${dirname(file)}/tmp`);
   } finally {

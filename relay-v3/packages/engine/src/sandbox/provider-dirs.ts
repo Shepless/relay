@@ -5,24 +5,36 @@
 //   <root>/<session>-<random>/      0700, the session's runtime grant
 //     tmp/                          TMPDIR, TMP, TEMP
 //     cache/                        XDG_CACHE_HOME
-//     claude/                       CLAUDE_CONFIG_DIR (Claude only): its mutable `.claude.json` copied in, its sign-in,
-//                                   settings and extensions linked from the real root, its own scratch kept here
-//     tool-token                    0600: the session's ToolServer token, read (and closed) by relay-mcp
+//     claude/                       CLAUDE_CONFIG_DIR (Claude only): its mutable `.claude.json`, its sign-in
+//                                   (`.credentials.json`) and its `settings.json` / `CLAUDE.md` copied in, never linked;
+//                                   only its transcripts (`projects/`) are linked from the real root
+//     tool-token                    0600: the session's ToolServer token, read once and unlinked by relay-mcp
 //
-// Claude's conversation transcripts (`projects/`), which a resumed chat needs, stay in the real root as the one narrow
-// writable subfolder it keeps there (`readWrite`), with its credentials file, which a sign-in refresh rewrites.
+// Nothing the runner can write reaches the real root except its transcripts (`projects/`, the one narrow writable
+// subfolder it keeps there, for resume) and a refreshed sign-in, which the engine itself copies back on disposal
+// (`syncBack`) after checking it is a JSON object. Hooks, agents, commands, skills and plugins are not carried into a
+// session at all until the Landlock slice can enforce `readOnly` on the real root: a link to them would let a runner
+// write through it into the real root (hook or settings poisoning, a look-only to builder escalation).
+//
+// BLOCKING FOLLOW-UP for the M42 UID slice (Option B, runners as `relay-agent`): everything here is made 0700/0600 and
+// owned by the engine's UID (`relay`), so a runner moved to another UID can neither read `tool-token` nor write
+// TMPDIR, XDG_CACHE_HOME or CLAUDE_CONFIG_DIR. That slice must hand the session folder over (a shared group with
+// 0770/0640 modes, or a chown by the privileged launcher) and should move the default root off `os.tmpdir()` to a
+// folder both UIDs can reach (`RELAY_RUNTIME_DIR`). Today runner and engine share one UID, so this layout works.
 import { randomBytes } from 'node:crypto';
-import { closeSync, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, rmSync, symlinkSync, writeFileSync, constants } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync, constants, type Stats } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 /** The variable relay-mcp finds the session's token file in. */
 export const TOOL_TOKEN_FILE_VAR = 'RELAY_TOOL_TOKEN_FILE';
 
-/** What of Claude's real config root a session's `CLAUDE_CONFIG_DIR` links to (read through), not copies. */
-const CLAUDE_LINKED = ['.credentials.json', 'settings.json', 'CLAUDE.md', 'agents', 'commands', 'skills', 'plugins', 'projects'] as const;
-/** What of Claude's real root a session may still write: its transcripts (for resume) and its sign-in refreshes. */
-const CLAUDE_WRITABLE = ['projects', '.credentials.json'] as const;
+/** What of Claude's real config root a session gets as a private copy: its sign-in and its settings. */
+const CLAUDE_COPIED = ['.credentials.json', 'settings.json', 'CLAUDE.md'] as const;
+/** What of Claude's real root a session's config links to (and so may write): its transcripts, for resume. */
+const CLAUDE_LINKED = ['projects'] as const;
+/** The copy a session may refresh and the engine copies back to the real root when the session ends. */
+const CLAUDE_SYNCED = '.credentials.json';
 
 export interface ProviderRuntimeOptions {
   /** The folder sessions' runtime folders are made in (made 0700 when missing). */
@@ -45,7 +57,10 @@ export interface ProviderRuntime {
   readonly readOnly: readonly string[];
   /** Everything the runner may write: the session's folder and the provider's narrow writable subfolders. */
   readonly readWrite: readonly string[];
-  /** Writes the session's ToolServer token into its 0600 file; the path relay-mcp is told (`RELAY_TOOL_TOKEN_FILE`). */
+  /**
+   * Writes the session's ToolServer token into a fresh 0600 file; the path relay-mcp is told (`RELAY_TOOL_TOKEN_FILE`).
+   * relay-mcp unlinks it once read, so the engine writes it again before each request that starts a bridge.
+   */
   writeToolToken(token: string): string;
   /** Removes the session's folder; safe to call more than once. */
   dispose(): void;
@@ -77,14 +92,44 @@ function claudeRoots(launchEnv: Readonly<Record<string, string>>, hostEnv: NodeJ
   return { root: join(home, '.claude'), state: join(home, '.claude.json') };
 }
 
-/** Makes the session's `CLAUDE_CONFIG_DIR` in `dir`: the mutable state copied in, the rest linked from the real root. */
-function provisionClaude(dir: string, root: string, state: string): { readWrite: string[] } {
+/** A file's bytes, or null when it cannot be read. */
+function readOrNull(path: string): Buffer | null {
+  try {
+    return readFileSync(path);
+  } catch {
+    return null;
+  }
+}
+
+/** Whether `bytes` is a JSON object: all a refreshed sign-in may be before it is copied back. */
+function isJsonObject(bytes: Buffer): boolean {
+  try {
+    const parsed: unknown = JSON.parse(bytes.toString('utf8'));
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Makes the session's `CLAUDE_CONFIG_DIR` in `dir`: the mutable state, sign-in and settings copied in, transcripts
+ * linked. Returns the real root's writable subfolders and `syncBack`, which copies a refreshed sign-in back to the real
+ * root (atomically, never through a link) so a token refresh in one session is not lost.
+ */
+function provisionClaude(dir: string, root: string, state: string): { readWrite: string[]; syncBack: () => void } {
   mkdirSync(dir, { mode: 0o700 });
   if (existsSync(state)) {
     copyFileSync(state, join(dir, '.claude.json'), constants.COPYFILE_EXCL);
   }
   const readWrite: string[] = [];
-  if (!existsSync(root)) return { readWrite };
+  const noSync = { readWrite, syncBack: () => undefined };
+  if (!existsSync(root)) return noSync;
+  for (const name of CLAUDE_COPIED) {
+    const source = join(root, name);
+    if (!lstatSync(source, { throwIfNoEntry: false })?.isFile()) continue;
+    copyFileSync(source, join(dir, name), constants.COPYFILE_EXCL);
+    chmodSync(join(dir, name), 0o600);
+  }
   // transcripts must persist for a resumed chat: made in the real root once, then linked
   try {
     mkdirSync(join(root, 'projects'), { recursive: true, mode: 0o700 });
@@ -95,9 +140,24 @@ function provisionClaude(dir: string, root: string, state: string): { readWrite:
     const target = join(root, name);
     if (!existsSync(target)) continue;
     symlinkSync(target, join(dir, name));
-    if ((CLAUDE_WRITABLE as readonly string[]).includes(name)) readWrite.push(target);
+    readWrite.push(target);
   }
-  return { readWrite };
+  const real = join(root, CLAUDE_SYNCED);
+  const copy = join(dir, CLAUDE_SYNCED);
+  const original = readOrNull(copy);
+  const syncBack = (): void => {
+    if (original === null) return;
+    const now = lstatSync(copy, { throwIfNoEntry: false })?.isFile() ? readOrNull(copy) : null;
+    if (now === null || now.equals(original) || !isJsonObject(now)) return;
+    const staged = `${real}.relay-${randomBytes(6).toString('hex')}`;
+    try {
+      writeFileSync(staged, now, { mode: 0o600, flag: 'wx' });
+      renameSync(staged, real);
+    } catch {
+      rmSync(staged, { force: true });
+    }
+  };
+  return { readWrite, syncBack };
 }
 
 /**
@@ -113,11 +173,16 @@ export function provisionProviderRuntime(options: ProviderRuntimeOptions): Provi
   const dir = join(root, `${sessionId.replace(SAFE_SEGMENT, '_').slice(0, 64)}-${randomBytes(6).toString('hex')}`);
   mkdirSync(dir, { mode: 0o700 });
   let disposed = false;
+  let syncBack = (): void => undefined;
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
-    // `rmSync` removes links, never what they point at: the provider's real root is untouched
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      syncBack();
+    } finally {
+      // `rmSync` removes links, never what they point at: the provider's real root is untouched
+      rmSync(dir, { recursive: true, force: true });
+    }
   };
   try {
     const tmp = join(dir, 'tmp');
@@ -130,7 +195,9 @@ export function provisionProviderRuntime(options: ProviderRuntimeOptions): Provi
     if (providerKey === 'claude') {
       const { root: claudeRoot, state } = claudeRoots(launchEnv, hostEnv, home);
       const config = join(dir, 'claude');
-      readWrite.push(...provisionClaude(config, claudeRoot, state).readWrite);
+      const claude = provisionClaude(config, claudeRoot, state);
+      syncBack = claude.syncBack;
+      readWrite.push(...claude.readWrite);
       readOnly.push(claudeRoot);
       env.CLAUDE_CONFIG_DIR = config;
     }
@@ -138,7 +205,9 @@ export function provisionProviderRuntime(options: ProviderRuntimeOptions): Provi
     return {
       dir, env, readOnly, readWrite, dispose,
       writeToolToken(token: string): string {
-        writeFileSync(tokenFile, token, { mode: 0o600, flag: 'w' });
+        // a fresh file each time: one left unread by an earlier bridge is replaced, never written through
+        rmSync(tokenFile, { force: true });
+        writeFileSync(tokenFile, token, { mode: 0o600, flag: 'wx' });
         return tokenFile;
       },
     };
@@ -150,29 +219,53 @@ export function provisionProviderRuntime(options: ProviderRuntimeOptions): Provi
 
 /**
  * relay-mcp's ToolServer token: read once from the 0600 file `RELAY_TOOL_TOKEN_FILE` names (never a link, never a file
- * others may read) and closed, so it is never in any process's environment. `RELAY_TOOL_TOKEN` itself is read only
- * when `RELAY_MCP_STANDALONE=1` (a bridge started by hand or in a test). Null when there is no usable token.
+ * others may read or another user owns), then closed and unlinked, so it is in no process's environment and gone from
+ * disk once the bridge holds it. `RELAY_TOOL_TOKEN` itself is read only when `RELAY_MCP_STANDALONE=1` (a bridge started
+ * by hand or in a test). Null when there is no usable token.
+ *
+ * What this does and does not protect: the token is never in `/proc/<pid>/environ` (Gate 2), and it is on disk only
+ * between the engine writing it and the bridge starting. Within that window any process of the same UID may still
+ * read the file (the session folder is 0700, so no other user can). A runner that restarts its bridge mid-session
+ * finds no token and its relay tools fail until the session is started again; the engine re-grants the file only
+ * before the requests it knows start a bridge (`session/new`, `session/load`).
  */
 export function readToolToken(env: NodeJS.ProcessEnv): string | null {
   const file = env[TOOL_TOKEN_FILE_VAR];
-  if (file !== undefined && file !== '') {
-    let fd: number;
-    try {
-      fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
-    } catch {
-      return null;
-    }
-    try {
-      const stat = fstatSync(fd);
-      if (!stat.isFile() || (stat.mode & 0o077) !== 0 || stat.size > 4096) return null;
-      const buffer = Buffer.alloc(stat.size);
-      const read = readSync(fd, buffer, 0, buffer.length, 0);
-      const token = buffer.subarray(0, read).toString('utf8').trim();
-      return token === '' ? null : token;
-    } finally {
-      closeSync(fd);
-    }
-  }
+  if (file !== undefined && file !== '') return readTokenFileOnce(file);
   if (env.RELAY_MCP_STANDALONE === '1' && env.RELAY_TOOL_TOKEN) return env.RELAY_TOOL_TOKEN;
   return null;
+}
+
+/** Whether an open token file is one to trust: a small regular file, private to and owned by this process's user. */
+function isTrustedTokenFile(stat: Stats): boolean {
+  const uid = process.getuid?.();
+  if (uid !== undefined && stat.uid !== uid) return false;
+  return stat.isFile() && (stat.mode & 0o077) === 0 && stat.size <= 4096;
+}
+
+/** The token in `file`, which is then unlinked; null (and the file left alone) when it is not one to trust. */
+function readTokenFileOnce(file: string): string | null {
+  let fd: number;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch {
+    return null;
+  }
+  let text: string;
+  try {
+    const stat = fstatSync(fd);
+    if (!isTrustedTokenFile(stat)) return null;
+    const buffer = Buffer.alloc(stat.size);
+    const read = readSync(fd, buffer, 0, buffer.length, 0);
+    text = buffer.subarray(0, read).toString('utf8').trim();
+  } finally {
+    closeSync(fd);
+  }
+  // single use: once read, the token is no longer on disk for anything else to find
+  try {
+    unlinkSync(file);
+  } catch {
+    // already gone (the session ended): the token read is still good until the engine revokes it
+  }
+  return text === '' ? null : text;
 }

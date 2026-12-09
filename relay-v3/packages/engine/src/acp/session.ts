@@ -138,8 +138,11 @@ export class AcpSession {
   private readonly runtime: RuntimeStore;
   private readonly now: () => number;
   private readonly token: string;
-  /** The session's 0600 token file, the only way its relay-mcp is given `token`. */
-  private readonly tokenFile: string;
+  /**
+   * Writes the session's 0600 token file afresh and returns its path: the only way its relay-mcp is given `token`.
+   * relay-mcp unlinks the file once read, so it is written again before each request that starts a bridge.
+   */
+  private readonly grantTokenFile: () => string;
   /** Stops the runner; `exited` resolves once it is gone. */
   readonly kill: () => void;
   private threadId: string | null = null;
@@ -177,8 +180,9 @@ export class AcpSession {
     }
     // Minted only once the runner is up and recorded, so a session that never started holds no token.
     this.token = options.tools.server.grant(caller);
+    this.grantTokenFile = () => runtime.writeToolToken(this.token);
     try {
-      this.tokenFile = runtime.writeToolToken(this.token);
+      this.grantTokenFile();
     } catch (error) {
       options.tools.server.revoke(this.token);
       this.kill();
@@ -312,15 +316,18 @@ export class AcpSession {
     })) as { agentCapabilities?: { loadSession?: unknown } } | null;
     this.steerable = parseAcpCapabilities(init).steer;
     const [mcpProgram = '', ...mcpArgs] = tools.mcpCommand;
-    // The token's file, never the token: relay-mcp reads it, so it is in no process's environment.
-    const env = [{ name: 'RELAY_TOOL_URL', value: tools.url }, { name: TOOL_TOKEN_FILE_VAR, value: this.tokenFile }];
-    const mcpServers = [{ name: 'relay', command: mcpProgram, args: mcpArgs, env }];
-    const loaded = resume && init?.agentCapabilities?.loadSession === true ? await this.load(resume, cwd, mcpServers) : null;
+    // The token's file, never the token: relay-mcp reads and unlinks it, so it is in no process's environment and off
+    // disk once read. Each request that starts a bridge gets the file written afresh.
+    const mcpServers = (): unknown[] => {
+      const env = [{ name: 'RELAY_TOOL_URL', value: tools.url }, { name: TOOL_TOKEN_FILE_VAR, value: this.grantTokenFile() }];
+      return [{ name: 'relay', command: mcpProgram, args: mcpArgs, env }];
+    };
+    const loaded = resume && init?.agentCapabilities?.loadSession === true ? await this.load(resume, cwd, mcpServers()) : null;
     let opened = loaded?.answer;
     if (resume && loaded) {
       this.threadId = resume;
     } else {
-      opened = await this.peer.request('session/new', { cwd, mcpServers });
+      opened = await this.peer.request('session/new', { cwd, mcpServers: mcpServers() });
       const sessionId = (opened as { sessionId?: unknown } | null)?.sessionId;
       if (typeof sessionId !== 'string') throw new Error('the runner opened no session');
       this.threadId = sessionId;

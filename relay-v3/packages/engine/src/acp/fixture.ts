@@ -1,10 +1,11 @@
 // Test-only: never imported by a program.
 import type { DispatchId } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
+import { existsSync, readFileSync } from 'node:fs';
 import { PassThrough } from 'node:stream';
 import { addSlice, testProject } from '../pipeline/fixture';
 import { JsonRpcPeer, type RpcHandlers } from './rpc';
-import { readToolToken, TOOL_TOKEN_FILE_VAR } from '../sandbox/provider-dirs';
+import { TOOL_TOKEN_FILE_VAR } from '../sandbox/provider-dirs';
 import type { RunnerProcess } from './session';
 
 export const DISPATCH = 'd1' as DispatchId;
@@ -62,8 +63,12 @@ export const CAPTURED = {
   },
 } as const;
 
-/** The ToolServer token a session gave its relay-mcp: read from the token file `mcpServers[].env` names ('' when none). */
+/**
+ * The ToolServer token a session gave its relay-mcp: peeked from the token file `mcpServers[].env` names ('' when
+ * none), left in place for the relay-mcp a test may still start (`readToolToken` would consume it).
+ */
 export function toolTokenOf(env: readonly { readonly name: string; readonly value: string }[] | undefined): string {
   const file = env?.find(({ name }) => name === TOOL_TOKEN_FILE_VAR)?.value;
-  return file === undefined ? '' : readToolToken({ [TOOL_TOKEN_FILE_VAR]: file }) ?? '';
+  if (file === undefined || !existsSync(file)) return '';
+  return readFileSync(file, 'utf8').trim();
 }

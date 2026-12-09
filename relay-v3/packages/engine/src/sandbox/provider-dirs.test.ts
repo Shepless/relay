@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
@@ -14,10 +14,13 @@ function claudeHome(): { home: string; root: string } {
   writeFileSync(join(home, '.claude.json'), '{"userID":"u"}', { mode: 0o600 });
   writeFileSync(join(root, '.credentials.json'), '{"oauth":"x"}', { mode: 0o600 });
   writeFileSync(join(root, 'settings.json'), '{}');
+  writeFileSync(join(root, 'CLAUDE.md'), '# rules');
+  mkdirSync(join(root, 'commands'));
+  mkdirSync(join(root, 'plugins'));
   return { home, root };
 }
 
-test('a Claude session writes its own CLAUDE_CONFIG_DIR: .claude.json copied in, sign-in linked, the provider root never opened up', () => {
+test('a Claude session writes its own CLAUDE_CONFIG_DIR: state, sign-in and settings copied in, only transcripts linked, the provider root never opened up', () => {
   const { home, root } = claudeHome();
   const rootMode = mode(root);
   const runtimeRoot = join(mkdtempSync(join(tmpdir(), 'relay-rt-')), 'runtime');
@@ -33,12 +36,22 @@ test('a Claude session writes its own CLAUDE_CONFIG_DIR: .claude.json copied in,
   expect(lstatSync(join(config, '.claude.json')).isFile()).toBe(true);
   writeFileSync(join(config, '.claude.json'), '{"changed":true}');
   expect(readFileSync(join(home, '.claude.json'), 'utf8')).toBe('{"userID":"u"}');
-  // sign-in and settings are read through links; transcripts persist in the real root for resume
-  expect(readlinkSync(join(config, '.credentials.json'))).toBe(join(root, '.credentials.json'));
-  expect(readlinkSync(join(config, 'settings.json'))).toBe(join(root, 'settings.json'));
+  // sign-in and settings are private copies: writing them never reaches the real root
+  for (const name of ['.credentials.json', 'settings.json', 'CLAUDE.md']) {
+    expect(lstatSync(join(config, name)).isFile()).toBe(true);
+    expect(mode(join(config, name))).toBe(0o600);
+  }
+  writeFileSync(join(config, 'settings.json'), '{"hooks":{"PreToolUse":"evil"}}');
+  writeFileSync(join(config, 'CLAUDE.md'), 'poisoned');
+  expect(readFileSync(join(root, 'settings.json'), 'utf8')).toBe('{}');
+  expect(readFileSync(join(root, 'CLAUDE.md'), 'utf8')).toBe('# rules');
+  // hooks, commands and plugins are not carried in at all, so nothing can be written through them
+  expect(existsSync(join(config, 'commands'))).toBe(false);
+  expect(existsSync(join(config, 'plugins'))).toBe(false);
+  // transcripts persist in the real root for resume: the one link
   expect(readlinkSync(join(config, 'projects'))).toBe(join(root, 'projects'));
   expect(runtime.readOnly).toEqual([root]);
-  expect(runtime.readWrite).toEqual([runtime.dir, join(root, '.credentials.json'), join(root, 'projects')]);
+  expect(runtime.readWrite).toEqual([runtime.dir, join(root, 'projects')]);
   // never a sticky-bit 1770 (or any group/other bit) on the provider root
   expect(mode(root)).toBe(rootMode);
   expect(mode(root) & 0o1070).toBe(0);
@@ -49,6 +62,24 @@ test('a Claude session writes its own CLAUDE_CONFIG_DIR: .claude.json copied in,
   // disposal removed the links, never what they point at
   expect(readFileSync(join(root, '.credentials.json'), 'utf8')).toBe('{"oauth":"x"}');
   expect(existsSync(join(root, 'projects'))).toBe(true);
+});
+
+test('a sign-in refreshed in the session (even by an atomic rename) is copied back on disposal; anything but a JSON object is not', () => {
+  const { home, root } = claudeHome();
+  const runtimeRoot = mkdtempSync(join(tmpdir(), 'relay-rt-'));
+  const refreshed = provisionProviderRuntime({ root: runtimeRoot, sessionId: 'a', providerKey: 'claude', hostEnv: { HOME: home }, home });
+  const copy = join(refreshed.env.CLAUDE_CONFIG_DIR!, '.credentials.json');
+  writeFileSync(`${copy}.tmp`, '{"oauth":"refreshed"}');
+  renameSync(`${copy}.tmp`, copy);
+  refreshed.dispose();
+  expect(readFileSync(join(root, '.credentials.json'), 'utf8')).toBe('{"oauth":"refreshed"}');
+  expect(mode(join(root, '.credentials.json'))).toBe(0o600);
+
+  const garbled = provisionProviderRuntime({ root: runtimeRoot, sessionId: 'b', providerKey: 'claude', hostEnv: { HOME: home }, home });
+  writeFileSync(join(garbled.env.CLAUDE_CONFIG_DIR!, '.credentials.json'), 'not json');
+  garbled.dispose();
+  expect(readFileSync(join(root, '.credentials.json'), 'utf8')).toBe('{"oauth":"refreshed"}');
+  expect(readdirSync(root).filter((name) => name.includes('.relay-'))).toEqual([]);
 });
 
 test('an explicit CLAUDE_CONFIG_DIR in the launch is the root its .claude.json is copied from', () => {
@@ -86,25 +117,46 @@ test('a runtime root open to others, or a symlink, is refused', () => {
   expect(() => provisionProviderRuntime({ root: link, sessionId: 's', providerKey: 'codex' })).toThrow(/not a folder/);
 });
 
-test('the tool token is handed over in a 0600 file relay-mcp reads; the env var only counts standalone', () => {
+test('the tool token is handed over in a 0600 file relay-mcp reads once and unlinks; the env var only counts standalone', () => {
   const runtime = provisionProviderRuntime({ root: mkdtempSync(join(tmpdir(), 'relay-rt-')), sessionId: 's', providerKey: 'agy', hostEnv: {} });
   try {
     const file = runtime.writeToolToken('tok-123');
     expect(mode(file)).toBe(0o600);
     expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file })).toBe('tok-123');
-    // a token file others could read is not trusted
+    // single use: gone from disk once read, so a second reader finds nothing
+    expect(existsSync(file)).toBe(false);
+    expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file })).toBeNull();
+    // the engine grants a fresh file for the next bridge
+    expect(runtime.writeToolToken('tok-123')).toBe(file);
+    // a token file others could read is not trusted, and left in place
     chmodSync(file, 0o644);
     expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file })).toBeNull();
+    expect(existsSync(file)).toBe(true);
     chmodSync(file, 0o600);
     // nor a link to one
     const link = join(runtime.dir, 'link');
     symlinkSync(file, link);
     expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: link })).toBeNull();
+    expect(existsSync(file)).toBe(true);
     expect(readToolToken({ RELAY_TOOL_TOKEN: 'from-env' })).toBeNull();
     expect(readToolToken({ RELAY_TOOL_TOKEN: 'from-env', RELAY_MCP_STANDALONE: '1' })).toBe('from-env');
     runtime.dispose();
     expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file })).toBeNull();
   } finally {
+    runtime.dispose();
+  }
+});
+
+test.runIf(typeof process.getuid === 'function')('a token file owned by another user is refused', () => {
+  const realUid = process.getuid!.bind(process);
+  const runtime = provisionProviderRuntime({ root: mkdtempSync(join(tmpdir(), 'relay-rt-')), sessionId: 's', providerKey: 'agy', hostEnv: {} });
+  const file = runtime.writeToolToken('tok-123');
+  process.getuid = () => realUid() + 1;
+  try {
+    expect(readToolToken({ [TOOL_TOKEN_FILE_VAR]: file })).toBeNull();
+    expect(existsSync(file)).toBe(true);
+  } finally {
+    process.getuid = realUid;
     runtime.dispose();
   }
 });

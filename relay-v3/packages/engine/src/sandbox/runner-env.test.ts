@@ -39,3 +39,14 @@ test('read-only git keys and containment hints the host itself exports pass; oth
   const env = runnerEnv(host);
   expect(env).toEqual({ ...readOnlyGitEnv(), RELAY_CPU_BUDGET: '4', GOMAXPROCS: '4', MAKEFLAGS: '-j4' });
 });
+
+test('NODE_OPTIONS never passes from the host and keeps only the heap cap when the engine sets it; provider prefixes stay narrow', () => {
+  const host = {
+    NODE_OPTIONS: '--require /tmp/evil.js', CLAUDE_CONFIG_DIR: '/home/relay/.claude', CLAUDE_CODE_USE_VERTEX: '1', CLAUDE_SESSION_SECRET: 's',
+    GOOGLE_API_KEY: 'g', GOOGLE_CLOUD_PROJECT: 'p', GOOGLE_OAUTH_CLIENT_SECRET: 'oauth-secret',
+  };
+  expect(runnerEnv(host)).toEqual({ CLAUDE_CONFIG_DIR: '/home/relay/.claude', CLAUDE_CODE_USE_VERTEX: '1', GOOGLE_API_KEY: 'g', GOOGLE_CLOUD_PROJECT: 'p' });
+  const hints = concurrencyHints(4, 2048, { NODE_OPTIONS: '--require /tmp/evil.js' });
+  expect(runnerEnv({}, hints).NODE_OPTIONS).toMatch(/^--max-old-space-size=\d+$/);
+  expect(runnerEnv({}, { NODE_OPTIONS: '--require /tmp/evil.js' })).not.toHaveProperty('NODE_OPTIONS');
+});

@@ -4,8 +4,10 @@
 // token, the ToolServer token (handed over in a 0600 file instead, `provider-dirs.ts`), cloud and Docker credentials.
 //
 // What passes from the host: runtime, locale and PATH variables, the provider variables a runner signs in or is
-// configured with, the M43 containment hints, and the M42/02 read-only git keys. What the engine sets itself (the
-// launch's env, `readOnlyGitEnv()`, the session's runtime dirs) passes too, but the secret denylist still applies.
+// configured with (by exact name or a narrow prefix), the M43 containment hints, and the M42/02 read-only git keys.
+// What the engine sets itself (the launch's env, `readOnlyGitEnv()`, the session's runtime dirs) passes too, but the
+// secret denylist still applies. `NODE_OPTIONS` never passes from the host (it could `--require` code into every
+// runner); set by the engine, it keeps only the M43 heap cap (`--max-old-space-size`).
 
 /** Host variables a runner may see, by exact name. */
 const SAFE_NAMES: ReadonlySet<string> = new Set([
@@ -21,12 +23,22 @@ const SAFE_NAMES: ReadonlySet<string> = new Set([
 /** M43 containment hints (`pipeline/containment.ts` `concurrencyHints`): passed from the host as well as set per lease. */
 const CONTAINMENT_HINTS: ReadonlySet<string> = new Set([
   'RELAY_CPU_BUDGET', 'VITEST_MAX_WORKERS', 'JEST_WORKERS', 'PYTEST_XDIST_WORKERS', 'CARGO_BUILD_JOBS', 'RAYON_NUM_THREADS',
-  'GOMAXPROCS', 'UV_THREADPOOL_SIZE', 'OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MAKEFLAGS', 'NODE_OPTIONS',
+  'GOMAXPROCS', 'UV_THREADPOOL_SIZE', 'OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MAKEFLAGS',
+]);
+
+/** The one containment hint only the engine may set, reduced to its heap cap (`nodeOptionsHint`). */
+const NODE_OPTIONS = 'NODE_OPTIONS';
+const HEAP_CAP = /^--max-old-space-size=\d+$/;
+
+/** Provider variables a runner may see by exact name, where the provider's prefix is shared with unrelated secrets. */
+const PROVIDER_NAMES: ReadonlySet<string> = new Set([
+  'CLAUDE_CONFIG_DIR',
+  'GOOGLE_API_KEY', 'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_APPLICATION_CREDENTIALS',
 ]);
 
 /** Host variable prefixes a runner may see: locale, and the providers' own sign-in and configuration. */
 const SAFE_PREFIXES: readonly string[] = [
-  'LC_', 'ANTHROPIC_', 'CLAUDE_', 'OPENAI_', 'CODEX_', 'GEMINI_', 'GOOGLE_', 'VERTEX_', 'AGY_', 'ANTIGRAVITY_', 'OPENCODE_',
+  'LC_', 'ANTHROPIC_', 'CLAUDE_CODE_', 'OPENAI_', 'CODEX_', 'GEMINI_', 'VERTEX_', 'AGY_', 'ANTIGRAVITY_', 'OPENCODE_',
 ];
 
 const GIT_CONFIG_ENTRY = /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/;
@@ -50,13 +62,20 @@ function isDeniedRunnerVar(name: string): boolean {
 /** Whether host variable `name` is on the allowlist (and not denied). */
 export function isAllowedHostVar(name: string): boolean {
   if (isDeniedRunnerVar(name)) return false;
-  return SAFE_NAMES.has(name) || CONTAINMENT_HINTS.has(name) || GIT_CONFIG_ENTRY.test(name)
+  return SAFE_NAMES.has(name) || PROVIDER_NAMES.has(name) || CONTAINMENT_HINTS.has(name) || GIT_CONFIG_ENTRY.test(name)
     || SAFE_PREFIXES.some((prefix) => name.startsWith(prefix));
+}
+
+/** An engine-set `NODE_OPTIONS` reduced to its heap cap; null when it holds none. */
+function nodeOptionsHint(value: string): string | null {
+  const caps = value.split(/\s+/).filter((flag) => HEAP_CAP.test(flag));
+  const last = caps.at(-1);
+  return last === undefined ? null : last;
 }
 
 /**
  * A runner's environment: the allowlisted part of the host's `host` environment, then `set` (what the engine and the
- * launch set: these win), with every denied name dropped from both.
+ * launch set: these win), with every denied name dropped from both and `NODE_OPTIONS` kept only as a heap cap.
  */
 export function runnerEnv(host: NodeJS.ProcessEnv, set: Readonly<Record<string, string>> = {}): Record<string, string> {
   const env: Record<string, string> = {};
@@ -64,7 +83,13 @@ export function runnerEnv(host: NodeJS.ProcessEnv, set: Readonly<Record<string, 
     if (value !== undefined && isAllowedHostVar(name)) env[name] = value;
   }
   for (const [name, value] of Object.entries(set)) {
-    if (!isDeniedRunnerVar(name)) env[name] = value;
+    if (isDeniedRunnerVar(name)) continue;
+    if (name === NODE_OPTIONS) {
+      const cap = nodeOptionsHint(value);
+      if (cap !== null) env[name] = cap;
+      continue;
+    }
+    env[name] = value;
   }
   return env;
 }
