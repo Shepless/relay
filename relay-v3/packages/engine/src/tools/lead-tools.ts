@@ -51,11 +51,9 @@ interface LeadToolPlaces {
 type TurnArtifact = { readonly type: 'file'; readonly path: string; readonly line?: number } | { readonly type: 'report' | 'design'; readonly title: string; readonly path: string }
   | { readonly type: 'proposal'; readonly id: string; readonly pack: string; readonly file: string; readonly summary: string };
 
-/** What Lead is told on a fresh thread, before its own instructions: the words the owner uses name Relay's data, not the runner's. */
-const LEAD_FRAMING = `You are Lead, working with the owner in Relay. Here "workflows", "subscriptions", "agents", "roadmap" and "slices" always mean Relay's own screens and data, reached through your Relay tools (the relay MCP server):
-ai_tools for workflows and subscriptions, agent_read for agents, roadmap_status and roadmap_item for the roadmap and its slices. They never mean Claude Code's .claude/workflows/ folder or its built-in Workflow tool.
-Ask the owner with ask_user. Run diagnostic shell commands (git log, git status, ls, ps, grep, sqlite3 SELECTs, curl of a health check) freely; never edit project files directly: use
-tests_run for checks, command_run to have the owner run a command, a slice for any change. If an attached video or audio file has no extracted frames or transcript and you cannot inspect it, say so plainly; never guess.`;
+/** What Lead is told on a fresh thread, before its own instructions. How to use its tools is relay-mcp's `instructions` (`mcpInstructions`), never repeated here. */
+const LEAD_FRAMING = `You are Lead, working with the owner in Relay. Your Relay tools (the relay MCP server) and their instructions say how to reach Relay's own data and how to make a change.
+If an attached video or audio file has no extracted frames or transcript and you cannot inspect it, say so plainly; never guess.`;
 
 /** At most this many questions in one card, as the owner's card steps through them. */
 const MOST_QUESTIONS = 4;

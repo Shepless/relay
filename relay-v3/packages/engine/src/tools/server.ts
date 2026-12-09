@@ -1,7 +1,7 @@
 // The engine's ToolServer: every agent tool call arrives here (through relay-mcp) and is refused unless the contract's
 // default-deny registry gives that tool to the calling session. Sessions are told apart by a token minted for each one
 // when it starts; tokens live only in this process, so a restart invalidates every token an old runner holds.
-import { authorizeTool, publishedSchema, TOOL_REGISTRY, validateToolArgs, type DispatchId, type JsonSchema, type ToolSession } from '@relay-v3/contract';
+import { ALWAYS_LOAD_META, alwaysLoads, authorizeTool, mcpInstructions, publishedSchema, TOOL_REGISTRY, validateToolArgs, type DispatchId, type JsonSchema, type ToolSession } from '@relay-v3/contract';
 import { createHash, randomBytes } from 'node:crypto';
 
 /** The session a token was minted for: its role and the dispatch it runs for. */
@@ -38,6 +38,8 @@ export interface ToolListing {
     readonly idempotentHint: boolean;
     readonly openWorldHint: boolean;
   };
+  /** Present only on the role's core tools: asks the runner to load the schema with the session, not lazily. */
+  readonly _meta?: typeof ALWAYS_LOAD_META;
 }
 
 const TOKEN_BYTES = 32;
@@ -81,8 +83,15 @@ export class ToolServer {
       if (!allowed.ok || !shown(this.handlers[name], caller)) return [];
       const { title, description, annotations } = allowed.tool;
       const inputSchema = publishedSchema(this.schemaFor(name, allowed.tool.inputSchema, caller));
-      return [{ name, description, inputSchema, annotations: { title, ...annotations } }];
+      const listing: ToolListing = { name, description, inputSchema, annotations: { title, ...annotations } };
+      return [alwaysLoads(name, caller) ? { ...listing, _meta: ALWAYS_LOAD_META } : listing];
     });
+  }
+
+  /** The MCP `instructions` for the token's session role, or null when the token is not one this server minted. */
+  instructions(token: string): string | null {
+    const caller = this.caller(token);
+    return caller ? mcpInstructions(caller) : null;
   }
 
   /** Calls tool `name` for the token's session, after the registry's default-deny check and its schema's check of `args`. */

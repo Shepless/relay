@@ -281,7 +281,7 @@ test('every Lead session, new or loaded, is given relay-mcp with its own token a
     expect(lines).toHaveLength(2);
     for (const line of lines) expect(line).toEqual(expect.arrayContaining(['ai_tools', 'agent_read', 'ask_user']));
     const [first, second] = engine.prompts;
-    expect(first).toContain('.claude/workflows/');
+    expect(first).toContain('You are Lead, working with the owner in Relay.');
     expect(first).toContain(`${LEAD_AGENT.instructions}\n\nPlan the views`);
     expect(second).toBe('And the board');
   } finally {

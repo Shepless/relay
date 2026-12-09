@@ -1,6 +1,6 @@
 // The ToolServer's loopback HTTP face, which each relay-mcp bridge calls: bound to 127.0.0.1 on a port chosen at
-// start, every request carrying its session's bearer token. `POST /list` lists the session's tools; `POST /call`
-// with `{ name, arguments }` calls one.
+// start, every request carrying its session's bearer token. `POST /info` answers the session's MCP `instructions`,
+// `POST /list` lists its tools, and `POST /call` with `{ name, arguments }` calls one.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { ToolServer } from './server';
@@ -42,6 +42,7 @@ async function route(tools: ToolServer, request: IncomingMessage, response: Serv
   if (request.method !== 'POST') return reply(response, 405, { error: 'POST only' });
   // Checked before any body is read, so an unknown caller costs one hash and is refused the same way on every route.
   if (!tools.has(token)) return reply(response, 401, { error: 'unknown session' });
+  if (request.url === '/info') return reply(response, 200, { instructions: tools.instructions(token) ?? '' });
   if (request.url === '/list') return reply(response, 200, { tools: tools.list(token) ?? [] });
   if (request.url !== '/call') return reply(response, 404, { error: 'no such route' });
   const call = callOf(await readJson(request));

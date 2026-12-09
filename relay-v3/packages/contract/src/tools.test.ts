@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { authorizeTool, engineToServer, LEAD_PARITY_EXCEPTIONS, RPC_CATALOG, serverToEngine, TOOL_REGISTRY, validateToolArgs, type JsonSchema, type ToolSession } from './index';
+import { ALWAYS_LOAD_META, alwaysLoads, authorizeTool, engineToServer, mcpInstructions, LEAD_PARITY_EXCEPTIONS, RPC_CATALOG, serverToEngine, TOOL_REGISTRY, validateToolArgs, type JsonSchema, type ToolSession } from './index';
 
 const MATRIX = join(import.meta.dirname, '..', '..', '..', 'parity-matrix.json');
 const NEW_V3_TOOLS = [
@@ -212,4 +212,23 @@ test('an engine may call only the allowed host procedures over host.call; runnin
   expect(hostCall('host.appRules', { op: 'set' })).toMatchObject({ ok: false });
   expect(serverToEngine.safeParse({ type: 'host.answer', callId: 1, answer: { name: 'host.appRules', output: { content: '# Rules' } } })).toMatchObject({ ok: true });
   expect(serverToEngine.safeParse({ type: 'host.error', callId: 1, error: { code: 'invalid', message: 'no' } })).toMatchObject({ ok: true });
+});
+
+test('each role\'s MCP instructions fit 4,096 chars, open with a standalone first 512, and only the role\'s core tools load eagerly', () => {
+  const core = {
+    lead: ['ai_tools', 'ask_user', 'relay_health', 'roadmap_item', 'roadmap_status', 'slice_build', 'slice_save', 'worker_read'],
+    chat: ['ask_user', 'relay_health', 'roadmap_item', 'roadmap_status', 'slice_build', 'slice_save'],
+    worker: ['ask', 'report_done', 'task_done', 'verdict', 'write_report'],
+  } as const;
+  for (const role of ['lead', 'chat', 'worker'] as const) {
+    const instructions = mcpInstructions({ role });
+    expect(instructions.length, role).toBeLessThanOrEqual(4096);
+    // Codex reads only the first 512: it is a whole paragraph, so no sentence is cut off there
+    expect(instructions.split('\n\n')[0]!.length, role).toBeLessThanOrEqual(512);
+    const given = tools.filter(([, tool]) => tool.audiences.includes(role)).map(([name]) => name);
+    expect(given.filter((name) => alwaysLoads(name, { role })).sort(), role).toEqual(core[role]);
+  }
+  expect(mcpInstructions({ role: 'lead' }).slice(0, 512)).toMatch(/roadmap_status[^]*ai_tools[^]*ask_user[^]*slice_save[^]*slice_build/);
+  expect(mcpInstructions({ role: 'worker' }).slice(0, 512)).toMatch(/exactly one report_done[^]*task_done[^]*verdict[^]*ask/);
+  expect(ALWAYS_LOAD_META).toEqual({ 'antigravity/alwaysLoad': true, 'anthropic/alwaysLoad': true });
 });

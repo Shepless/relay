@@ -7,6 +7,8 @@ import type { ToolListing, ToolOutcome } from './server';
 
 /** How the bridge reaches the ToolServer. */
 export interface ToolClient {
+  /** The session's MCP `instructions`; throws a readable reason when the ToolServer cannot answer them. */
+  instructions(): Promise<string>;
   /** Throws a readable reason when the ToolServer cannot list this session's tools. */
   list(): Promise<readonly ToolListing[]>;
   /** Never throws: a call the transport could not complete comes back refused, with a reason the agent can act on. */
@@ -65,6 +67,7 @@ export function httpToolClient(url: string, token: string, timeouts: Timeouts = 
     }
   };
   return {
+    instructions: async () => ((await post('/info', {}, timeouts.listMs)) as { instructions: string }).instructions,
     list: async () => ((await post('/list', {}, timeouts.listMs)) as { tools: ToolListing[] }).tools,
     call: async (name, args, signal) => {
       try {
@@ -80,6 +83,18 @@ export function httpToolClient(url: string, token: string, timeouts: Timeouts = 
 function negotiate(params: unknown): string {
   const requested = (params as { protocolVersion?: unknown } | null)?.protocolVersion;
   return typeof requested === 'string' && PROTOCOL_VERSIONS.includes(requested) ? requested : LATEST_PROTOCOL_VERSION;
+}
+
+/**
+ * The session's instructions, or why they could not be read: a failed `initialize` would leave the runner without any Relay
+ * tools, while this way the agent reads the reason (a stale session, an engine restarting) and every later call says it again.
+ */
+async function instructionsOf(client: ToolClient): Promise<string> {
+  try {
+    return await client.instructions();
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
 }
 
 async function callTool(client: ToolClient, params: unknown, signal: AbortSignal): Promise<unknown> {
@@ -102,6 +117,7 @@ export function runBridge(client: ToolClient, input: Readable, output: Writable)
           protocolVersion: negotiate(params),
           capabilities: { tools: {} },
           serverInfo: { name: 'relay-mcp', title: 'Relay MCP', version: ENGINE_VERSION },
+          instructions: await instructionsOf(client),
         };
       case 'ping':
         return {};

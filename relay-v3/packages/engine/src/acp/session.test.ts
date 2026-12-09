@@ -152,10 +152,11 @@ test('every session auto-approves session/request_permission (preferring allow_a
   }
 });
 
-test("Lead's framing states its shell rule and what to use instead, and to say plainly when it cannot inspect a video or audio file", () => {
+test("Lead's framing defers tool use to relay-mcp's instructions and says to say plainly when it cannot inspect a video or audio file", () => {
   const framed = leadRole('Lead', []);
-  expect(framed).toMatch(/diagnostic shell commands[^]*never edit project files directly[^]*tests_run[^]*command_run[^]*a slice/);
+  expect(framed).toMatch(/Relay tools \(the relay MCP server\) and their instructions/);
   expect(framed).toMatch(/video or audio file has no extracted frames or transcript[^]*say so plainly/);
+  expect(framed).not.toMatch(/ask_user|tests_run|command_run|ai_tools/);
 });
 
 /** Opens a session on a runner whose `session/new` answers `opened`, and gives back each config call it was sent. */

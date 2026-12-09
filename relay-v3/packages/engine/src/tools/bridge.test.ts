@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { PassThrough } from 'node:stream';
+import { mcpInstructions } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import { JsonRpcPeer } from '../acp/rpc';
 import { serveLoopback, ToolServer } from '../index';
@@ -37,6 +38,7 @@ test('relay-mcp negotiates the protocol, passes calls to the loopback ToolServer
       protocolVersion: '2025-06-18',
       capabilities: { tools: {} },
       serverInfo: { name: 'relay-mcp', title: 'Relay MCP', version: ENGINE_VERSION },
+      instructions: mcpInstructions({ role: 'worker' }),
     });
     expect(await agent.request('initialize', { protocolVersion: '2024-11-05' })).toMatchObject({ protocolVersion: '2025-11-25' });
     expect(await agent.request('initialize', {})).toMatchObject({ protocolVersion: '2025-11-25' });
@@ -56,6 +58,8 @@ test('relay-mcp negotiates the protocol, passes calls to the loopback ToolServer
     expect(await agent.request('tools/call', { name: 'knowledge_get', arguments: { pack: 'v3' } }))
       .toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/no longer valid: the engine restarted/) }] });
     await expect(agent.request('tools/list', {})).rejects.toThrow(/no longer valid/);
+    // initialize still answers, so the runner keeps its Relay tools and the agent reads why they fail
+    expect(await agent.request('initialize', {})).toMatchObject({ instructions: expect.stringMatching(/no longer valid/) });
   } finally {
     await listening.close();
   }

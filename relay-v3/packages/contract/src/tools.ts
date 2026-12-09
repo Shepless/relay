@@ -210,3 +210,63 @@ export function authorizeTool(name: string, session: ToolSession): { ok: true; t
   if (!tool.audiences.includes(session.role)) return { ok: false, reason: `${name} is not given to a ${session.role}` };
   return { ok: true, tool };
 }
+
+/**
+ * The MCP `_meta` hint asking `agy` and Claude Code to load a tool's schema with the session rather than behind a lazy
+ * lookup. Only each role's few high-frequency tools carry it, so the rest stay out of every turn's context.
+ */
+export const ALWAYS_LOAD_META = { 'antigravity/alwaysLoad': true, 'anthropic/alwaysLoad': true } as const;
+
+const LEAD_CORE: readonly ToolName[] = ['ask_user', 'roadmap_status', 'roadmap_item', 'slice_save', 'slice_build', 'ai_tools', 'worker_read', 'relay_health'];
+/** Each role's high-frequency tools; a chat shares Lead's set, of which it is only ever listed the tools its role is given. */
+const CORE_TOOLS: Readonly<Record<AgentRole, readonly ToolName[]>> = {
+  lead: LEAD_CORE,
+  chat: LEAD_CORE,
+  worker: ['report_done', 'verdict', 'task_done', 'ask', 'write_report'],
+};
+
+/** Whether tool `name` is one of `session`'s core tools, listed with `ALWAYS_LOAD_META`. */
+export const alwaysLoads = (name: string, session: ToolSession): boolean => (CORE_TOOLS[session.role] as readonly string[]).includes(name);
+
+const RELAY_WORDS = 'In Relay, "roadmap", "slices", "workflows", "subscriptions" and "agents" always mean Relay\'s own data, reached through these tools, '
+  + 'never the runner\'s own (such as .claude/workflows/ or a Workflow tool).';
+
+const CHAT_DETAIL = [
+  'Planning: milestone_save frames a milestone; slice_save writes a slice\'s plan (outcome, acceptance checks, tasks, dependencies); investigation_save and '
+    + 'decision_save keep what was learned and decided. Building: slice_build starts a planned slice, slice_stop stops one, try_again retries a failed step, '
+    + 'slice_mark puts a slice back. Run the project check with tests_run; look at the running product with preview_status, preview_logs and preview_snapshot.',
+  'Show a file to the owner with show_file; keep longer findings with write_report and designs with save_design; propose a lasting learning with propose_note. '
+    + 'knowledge_get reads a knowledge pack, chat_history searches past chats, git_status reads git, efficiency_report reads what runs cost.',
+];
+
+/**
+ * What relay-mcp's `initialize` tells each role about its Relay tools: the one source of that guidance. Codex reads only
+ * the first 512 characters, so the first paragraph (under 512) stands alone; Claude Code reads up to 4,096, the bound
+ * on the whole.
+ */
+const INSTRUCTIONS: Readonly<Record<AgentRole, string>> = {
+  lead: [
+    `Relay tools for Lead. ${RELAY_WORDS} Read the roadmap with roadmap_status, one slice or milestone with roadmap_item; workflows and subscriptions `
+      + 'with ai_tools; agents with agent_read. Ask the owner with ask_user. Never edit project files yourself: a change is a slice (slice_save, then slice_build).',
+    'Diagnose freely with read-only shell commands (git log, ls, ps, grep, sqlite3 SELECTs, curl of a health check). Run checks with tests_run; have the '
+      + 'owner run any other command with command_run. relay_health reads and repairs Relay\'s own health; worker_read inspects workers and pipeline runs.',
+    ...CHAT_DETAIL,
+    'Coordinate workers with run_create, task_create, worker_start, worker_stop and run_finish; mail with send, reply and inbox. Settings, releases and set-up: '
+      + 'project_setting_set, release_go, workflow_save, agent_save, house_rules. Removals and other owner cards only take effect on the owner\'s click.',
+  ].join('\n\n'),
+  chat: [
+    `Relay tools for this chat. ${RELAY_WORDS} Read the roadmap with roadmap_status, one slice or milestone with roadmap_item. Ask the owner with ask_user. `
+      + 'Never edit project files yourself: a change is a slice (slice_save, then slice_build).',
+    ...CHAT_DETAIL,
+  ].join('\n\n'),
+  worker: [
+    'Relay tools for your task. End it with exactly one report_done, even when you could not do it. Tick each of your slice plan\'s tasks with task_done as you '
+      + 'finish it. On a review, give your verdict with verdict before report_done. Ask your coordinator with ask; ask the owner with ask_user only for '
+      + 'decisions that are theirs. Keep long findings with write_report.',
+    'knowledge_get reads a knowledge pack named in your brief; roadmap_item reads a slice\'s plan; tests_run runs the project check; git_status reads git; '
+      + 'preview_status, preview_logs, preview_snapshot and preview_exec reach the running product. Propose a lasting learning with propose_note.',
+  ].join('\n\n'),
+};
+
+/** The MCP `instructions` for a session of `session`'s role. */
+export const mcpInstructions = (session: ToolSession): string => INSTRUCTIONS[session.role];

@@ -1,4 +1,4 @@
-import { REVIEW_VERDICTS, TOOL_REGISTRY, type EngineToServer } from '@relay-v3/contract';
+import { ALWAYS_LOAD_META, mcpInstructions, REVIEW_VERDICTS, TOOL_REGISTRY, type EngineToServer } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import { DISPATCH, dispatchProject } from '../acp/fixture';
 import { PreviewForwarder, ToolServer, verdictTool, type ToolCaller } from '../index';
@@ -80,4 +80,19 @@ test('a call is held to the schema its session is shown: a builder\'s report_don
     '  changes: array of object',
     '  doesNow: string',
   ].join('\n') });
+});
+
+test('a session is given its role\'s instructions, and only its role\'s core tools are listed with the alwaysLoad _meta', () => {
+  const server = new ToolServer({ ask_user: answer, report_done: answer, knowledge_get: answer, slice_save: answer, write_report: answer });
+  const metaOf = (token: string) => Object.fromEntries((server.list(token) ?? []).map((tool) => [tool.name, tool._meta]));
+  const lead = server.grant({ role: 'lead', sessionId: 'l', dispatchId: null });
+  const builder = server.grant(worker());
+
+  expect(server.instructions(lead)).toBe(mcpInstructions({ role: 'lead' }));
+  expect(server.instructions(builder)).toBe(mcpInstructions({ role: 'worker' }));
+  expect(server.instructions('forged')).toBeNull();
+  // write_report is core to a worker but secondary to Lead; ask_user the other way round
+  expect(metaOf(lead)).toEqual({ ask_user: ALWAYS_LOAD_META, knowledge_get: undefined, slice_save: ALWAYS_LOAD_META, write_report: undefined });
+  expect(metaOf(builder)).toEqual({ ask_user: undefined, report_done: ALWAYS_LOAD_META, knowledge_get: undefined, write_report: ALWAYS_LOAD_META });
+  expect(server.list(builder)?.find((tool) => tool.name === 'knowledge_get')).not.toHaveProperty('_meta');
 });
