@@ -74,14 +74,16 @@ type Payload = Readonly<Record<string, unknown>>;
 
 /**
  * What a chat page needs of a tool call held in `blobs/`, as the JSON kept inline in `items.payload_json`: its id,
- * title, kind and state (under v2's or ACP's names), why Relay refused it, and the start of its output. A payload that
- * is not a JSON object summarises as `{}`, so it is never summarised again.
+ * title, kind and state (under v2's or ACP's names), any legacy `relayBlockedReason` on historic pre-M44 rows (removed
+ * in M44/02), and the start of its output. A payload that is not a JSON object summarises as `{}`, so it is never
+ * summarised again.
  */
 export function toolCallSummary(payloadJson: string): string {
   const p = parseObject(payloadJson);
   const output = toolCallOutput(p);
   return JSON.stringify({
     callId: p['callId'] ?? p['toolCallId'], title: p['title'], toolKind: p['toolKind'] ?? p['kind'], state: p['state'] ?? p['status'],
+    // Legacy-only: kept for historic rows until M44/02 drops `relayBlockedReason`.
     relayBlockedReason: p['relayBlockedReason'], rawOutput: output === null ? undefined : clipUtf8(output, PREVIEW_BYTES),
   });
 }
