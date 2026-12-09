@@ -146,9 +146,10 @@ export function WorkflowPalette({ entries, current, onSwitch, onAdd, open, onClo
       aria-label="Workflow editor panel"
       onKeyDown={(event) => event.key === 'Escape' && onClose()}
       className={cn(
-        'fixed inset-y-0 left-0 z-40 flex w-60 shrink-0 flex-col gap-4 overflow-y-auto border-r bg-background p-3 transition-transform duration-200 motion-reduce:transition-none',
-        'lg:static lg:z-auto lg:translate-x-0',
-        open ? 'translate-x-0' : '-translate-x-full',
+        'fixed inset-y-0 left-0 z-40 flex w-60 shrink-0 flex-col gap-4 overflow-y-auto border-r bg-background p-3 transition-[transform,visibility] duration-200 motion-reduce:transition-none',
+        'lg:visible lg:static lg:z-auto lg:translate-x-0',
+        // closed below 1024px it is off-screen: hidden too, so its buttons leave the Tab order once it has slid out
+        open ? 'translate-x-0' : 'invisible -translate-x-full',
       )}
     >
       <WorkflowSwitcher entries={entries} current={current} onSwitch={(slug) => (onSwitch(slug), onClose())} />

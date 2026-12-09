@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { type Provider } from '../ModelPicker';
 import { ProviderLogo } from '../ProviderLogo';
 import { slugify } from './workflow-model';
-import { slotLabels, slotOfRoute, SpeedGroup, withSpeed } from './SortableModelList';
+import { slotLabels, SpeedGroup, withSpeed } from './SortableModelList';
 
 type Kind = WorkflowDefinition['kind'];
 type Model = Pick<StepSlotConfig, 'runner' | 'model'>;
@@ -48,15 +48,17 @@ interface ReplaceModelDialogProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly workflows: readonly WorkflowDefinition[];
   readonly providers: readonly Provider[];
+  /** A call is under way: Replace waits for it. */
+  readonly busy: boolean;
   /** The model to swap out and the slot to swap in, as `global.workflows.replaceModel` takes them. */
   readonly onReplace: (replacement: { readonly from: Model; readonly to: StepSlotConfig }) => void;
 }
 
 /** Swaps one used model for another across every workflow, saying how many slots it touches before it does. */
-export function ReplaceModelDialog({ open, onOpenChange, workflows, providers, onReplace }: ReplaceModelDialogProps) {
+export function ReplaceModelDialog({ open, onOpenChange, workflows, providers, busy, onReplace }: ReplaceModelDialogProps) {
   return (
     <Modal size="dialog" open={open} onOpenChange={onOpenChange} title="Replace model" description="Swap one model for another in every workflow that uses it.">
-      {open && <ReplaceModelBody workflows={workflows} providers={providers} onReplace={onReplace} onCancel={() => onOpenChange(false)} />}
+      {open && <ReplaceModelBody workflows={workflows} providers={providers} busy={busy} onReplace={onReplace} onCancel={() => onOpenChange(false)} />}
     </Modal>
   );
 }
@@ -97,7 +99,7 @@ function ModelSelect({ id, models, providers, value, onChange, placeholder }: {
   );
 }
 
-function ReplaceModelBody({ workflows, providers, onReplace, onCancel }: Pick<ReplaceModelDialogProps, 'workflows' | 'providers' | 'onReplace'> & { readonly onCancel: () => void }) {
+function ReplaceModelBody({ workflows, providers, busy, onReplace, onCancel }: Pick<ReplaceModelDialogProps, 'workflows' | 'providers' | 'busy' | 'onReplace'> & { readonly onCancel: () => void }) {
   const used = bySubscription(usedModels(workflows), providers);
   const offered = providers.flatMap((provider) => provider.models.map((model) => ({ runner: provider.runner, model: model.id })));
   const [from, setFrom] = useState(used[0] === undefined ? '' : keyOf(used[0]));
@@ -106,9 +108,12 @@ function ReplaceModelBody({ workflows, providers, onReplace, onCancel }: Pick<Re
   const affected = affectedBy(workflows, from);
   const fromModel = used.find((model) => keyOf(model) === from);
   const toModel = offered.find((model) => keyOf(model) === to);
-  const ready = fromModel !== undefined && toModel !== undefined && affected.slots > 0 && to !== from;
+  // Speed is offered only where the picked subscription has a fast mode; elsewhere the slot keeps the runner's own.
+  const fast = providers.find((provider) => provider.runner === toModel?.runner)?.fast === true;
+  const ready = !busy && fromModel !== undefined && toModel !== undefined && affected.slots > 0 && to !== from;
   const ids = { from: useId(), to: useId() };
-  const replace = () => fromModel !== undefined && toModel !== undefined && onReplace({ from: fromModel, to: withSpeed(slotOfRoute({ ...toModel, effort: 'default' }), speed) });
+  // No effort is sent: each replaced slot keeps its own.
+  const replace = () => fromModel !== undefined && toModel !== undefined && onReplace({ from: fromModel, to: withSpeed(toModel, fast ? speed : 'standard') });
   return (
     <div className="flex flex-col gap-4 p-4">
       <div className="flex items-end gap-2">
@@ -124,10 +129,12 @@ function ReplaceModelBody({ workflows, providers, onReplace, onCancel }: Pick<Re
           </Labelled>
         </div>
       </div>
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <span>Speed</span>
-        <SpeedGroup value={speed} onChange={setSpeed} />
-      </div>
+      {fast && (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <span>Speed</span>
+          <SpeedGroup value={speed} onChange={setSpeed} />
+        </div>
+      )}
       <p aria-live="polite" className="text-sm text-muted-foreground">Replaces {plural(affected.slots, 'slot')} across {plural(affected.workflows, 'workflow')}</p>
       <div className="flex justify-end gap-2">
         <Button type="button" variant="outline" onClick={onCancel}>Cancel</Button>

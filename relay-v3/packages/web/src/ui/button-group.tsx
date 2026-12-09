@@ -15,6 +15,8 @@ interface ButtonGroupProps<T extends string> {
   readonly value: T;
   readonly onChange: (value: T) => void;
   readonly size?: 'sm' | 'lg';
+  /** Spans its container: options share the width and their labels wrap rather than overflow a narrow one. */
+  readonly fill?: boolean;
   readonly className?: string;
 }
 
@@ -25,7 +27,7 @@ const STEP: Readonly<Record<string, number>> = { ArrowRight: 1, ArrowDown: 1, Ar
  * rounded. The chosen one is filled with the theme highlight (`primary`); the arrow keys move the choice, and only
  * the chosen one (the first, while none is) is in the tab order.
  */
-export function ButtonGroup<T extends string>({ label, options, value, onChange, size = 'sm', className }: ButtonGroupProps<T>) {
+export function ButtonGroup<T extends string>({ label, options, value, onChange, size = 'sm', fill = false, className }: ButtonGroupProps<T>) {
   const move = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = STEP[event.key];
     if (step === undefined || options.length === 0) return;
@@ -41,7 +43,7 @@ export function ButtonGroup<T extends string>({ label, options, value, onChange,
   // with no choice made, the first option keeps the group in the tab order
   const focusable = Math.max(0, options.findIndex((option) => option.value === value));
   return (
-    <div role="radiogroup" aria-label={label} data-slot="button-group" onKeyDown={move} className={cn('flex w-fit items-stretch', className)}>
+    <div role="radiogroup" aria-label={label} data-slot="button-group" onKeyDown={move} className={cn('flex items-stretch', fill ? 'w-full min-w-0' : 'w-fit', className)}>
       {options.map((option, index) => {
         const chosen = option.value === value;
         return (
@@ -57,6 +59,7 @@ export function ButtonGroup<T extends string>({ label, options, value, onChange,
             className={cn(
               'rounded-none border border-input font-medium shadow-none first:rounded-l-sm last:rounded-r-sm focus-visible:z-20 [&:not(:first-child)]:-ml-px',
               size === 'sm' ? 'h-[26px] px-2.5 text-xs' : 'h-8 px-3 text-xs',
+              fill && 'h-auto min-h-[26px] min-w-0 flex-auto whitespace-normal px-1 py-0.5 leading-tight',
               chosen ? 'relative z-10 border-primary' : 'bg-background',
             )}
           >

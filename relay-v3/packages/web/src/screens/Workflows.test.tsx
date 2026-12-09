@@ -101,11 +101,16 @@ test('loads the host workflows into the left panel, opens one drawer per entity 
   expect(byLabel('Workflow: Feature')).not.toBeNull();
   expect(all('[aria-label^="Add "]', panel()).map((each) => each.getAttribute('aria-label'))).toEqual(['Add Agent step', 'Add Review', 'Add Test / Check', 'Add Human gate']);
   expect(byLabel('Merge: This workflow already has one').disabled).toBe(true);
+  // Below 1024px the closed panel is off-screen and hidden, so its buttons leave the Tab order; from 1024px it always shows.
+  expect(['invisible', 'lg:visible'].map((name) => panel().classList.contains(name))).toEqual([true, true]);
+  click(byLabel('Open workflow panel'));
+  expect(panel().classList.contains('invisible')).toBe(false);
+  act(() => void panel().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
 
   // Entity-scoped drawers: a step shows its limits, a model circle only that slot, an agent only its role.
   click(byLabel('Step Build'));
   expect(dialogShows('Limits', 'Remove step')).toEqual([true, true]);
-  click(byLabel('Model 1: opus'));
+  click(byLabel('Model 1: Opus'));
   expect(dialogShows('Limits', 'Remove model')).toEqual([false, true]);
   click(byLabel('Agent: coder'));
   expect(dialogShows('Role', 'Remove')).toEqual([true, false]);
@@ -131,7 +136,7 @@ test('adds from the palette, edits a model slot, saves to the server, stays save
   expect(save.disabled).toBe(false);
   expect(byLabel('Workflow: Research').querySelector('[aria-label="Unsaved changes"]')).not.toBeNull();
   // Speed, then Effort: the drawer builds the slot as { runner, model, speed, effort }.
-  click(byLabel('Model 1: opus'));
+  click(byLabel('Model 1: Opus'));
   for (const [group, name] of [['Speed', 'Fast'], ['Effort', 'High']]) click(choice(group as string, name as string));
   click(byText('Close', dialog() as HTMLElement));
   click(save);
@@ -152,7 +157,7 @@ test('adds from the palette, edits a model slot, saves to the server, stays save
   await screen.answer('global.workflows.change', { ok: true });
 });
 
-test('a Release palette holds no Merge, and a custom workflow is deleted, created and has its model replaced on the server', async () => {
+test('a Release palette holds no Merge, and a custom workflow is deleted and created', async () => {
   const screen = renderWorkflows([FEATURE, RESEARCH, RELEASE, SPIKE]);
   // A Release workflow's palette holds the Release gate in place of the Human gate, and never a Merge.
   switchTo('Feature', 'Release5');
@@ -182,13 +187,19 @@ test('a Release palette holds no Merge, and a custom workflow is deleted, create
   openMenu(byLabel('Add first step'));
   click(byText('Agent step'));
   expect(byLabel('Step Agent')).not.toBeNull();
+});
 
-  // Replace model swaps a used model across every workflow on the server.
+test('Replace model swaps a used model on the server and in an open draft, so saving the draft never puts the old model back', async () => {
+  const screen = renderWorkflows([FEATURE, RESEARCH]);
+  click(byLabel('Delete Test'));
   click(byText('Replace model'));
   openMenu(document.getElementById(all('label', dialog() as HTMLElement).find((label) => label.textContent === 'To')?.getAttribute('for') ?? '') as HTMLElement);
   click(all('[role="option"]').find((option) => option.textContent?.includes('Sonnet')) as HTMLElement);
   click(byText('Replace', dialog() as HTMLElement));
   expect(screen.calls('global.workflows.replaceModel')).toEqual([{ from: { runner: 'claude', model: 'opus' }, to: { runner: 'claude', model: 'sonnet' } }]);
+  await screen.answer('global.workflows.replaceModel', { updatedSlots: 2, affectedWorkflows: ['feature', 'research'] });
+  expect([all('button[aria-label="Model 1: Opus"]').length, all('button[aria-label="Model 1: Sonnet"]').length, all('button[aria-label="Step Test"]').length]).toEqual([0, 1, 0]);
+  expect(byLabel('Workflow: Feature').querySelector('[aria-label="Unsaved changes"]')).not.toBeNull();
 });
 
 test('notices are calm sentences with a count and fixes that clear them, a step needing a model opens it, and a removal can be undone', () => {
@@ -200,7 +211,7 @@ test('notices are calm sentences with a count and fixes that clear them, a step 
   expect(byLabel('Workflow: Feature').querySelector('[aria-label="Unsaved changes"]')).toBeNull();
   const sonnet = { ...broken, steps: broken.steps.map((step) => (step.step_name === 'build' ? { ...step, models: [{ runner: 'claude', model: 'sonnet' }] } : step)) };
   screen.showWorkflows([sonnet]);
-  expect([all('button[aria-label="Model 1: opus"]').length, all('button[aria-label="Model 1: sonnet"]').length]).toEqual([0, 1]);
+  expect([all('button[aria-label="Model 1: Opus"]').length, all('button[aria-label="Model 1: Sonnet"]').length]).toEqual([0, 1]);
 
   const issues = banner('alert') as HTMLElement;
   expect(issues.textContent).toContain('1 issue');
@@ -229,10 +240,10 @@ test('notices are calm sentences with a count and fixes that clear them, a step 
   expect(byLabel('Step Review')).not.toBeNull();
   expect(document.querySelector('[role="status"]:not(section)')).toBeNull();
 
-  click(byLabel('Remove sonnet from build'));
-  expect(all('button[aria-label="Model 1: sonnet"]')).toEqual([]);
+  click(byLabel('Remove Sonnet from build'));
+  expect(all('button[aria-label="Model 1: Sonnet"]')).toEqual([]);
   click(byText('Undo'));
-  expect(byLabel('Model 1: sonnet')).not.toBeNull();
+  expect(byLabel('Model 1: Sonnet')).not.toBeNull();
 });
 
 test("Lead's workflow changes reach the canvas and selector live, and a removed choice never pulls the canvas back when its slug returns", () => {
@@ -250,7 +261,7 @@ test("Lead's workflow changes reach the canvas and selector live, and a removed 
   // Lead edits Research, which has no draft here: the canvas shows the new model in place, still saved.
   const sonnet = { ...RESEARCH, steps: RESEARCH.steps.map((step) => ({ ...step, models: [{ runner: 'claude', model: 'sonnet' }] })) };
   screen.showWorkflows([FEATURE, sonnet, SPIKE]);
-  expect([all('button[aria-label="Model 1: opus"]').length, all('button[aria-label="Model 1: sonnet"]').length]).toEqual([0, 1]);
+  expect([all('button[aria-label="Model 1: Opus"]').length, all('button[aria-label="Model 1: Sonnet"]').length]).toEqual([0, 1]);
   expect((byText('Save') as HTMLButtonElement).disabled).toBe(true);
 
   // Lead removes Research: the canvas falls back to the first workflow, and Research coming back later does not take it over.
@@ -263,12 +274,12 @@ test("Lead's workflow changes reach the canvas and selector live, and a removed 
 test("Lead's effort change on the workflow in view reaches the open canvas and drawer live, with or without a draft cleared before", () => {
   const withEffort = (effort: string) => ({ ...FEATURE, steps: FEATURE.steps.map((step) => (step.step_name === 'build' ? { ...step, models: [{ runner: 'claude', model: 'opus', effort }] } : step)) });
   const screen = renderWorkflows([withEffort('high')]);
-  const caption = () => byLabel('Model 1: opus').parentElement?.textContent ?? '';
+  const caption = () => byLabel('Model 1: Opus').parentElement?.textContent ?? '';
   const effort = () => choice('Effort', 'High').closest('[data-slot="button-group"]')?.querySelector('[aria-checked="true"]')?.textContent;
   // A draft made and undone first: cleared, it must never hide what Lead saves next.
   click(byLabel('Delete Test'));
   click(byText('Undo'));
-  click(byLabel('Model 1: opus'));
+  click(byLabel('Model 1: Opus'));
   expect([caption(), effort()]).toEqual([expect.stringContaining('high'), 'High']);
   for (const [next, shown] of [['medium', 'Medium'], ['xhigh', 'Xhigh']] as const) {
     screen.showWorkflows([withEffort(next)]);

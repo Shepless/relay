@@ -1,7 +1,7 @@
 import {
   BUILT_IN_WORKFLOW_SLUGS,
   DEFAULT_WORKFLOW_TEMPLATES,
-  withoutRepeatedSlots,
+  replaceSlotModel,
   workflowProblems,
   type RpcOutput,
   type StepSlotConfig,
@@ -159,8 +159,8 @@ export class Workflows {
 
   /**
    * Puts `to` in place of every slot of `from` (in the host's workflows and every override, or one project's
-   * overrides only), in one transaction found through the route index. A step that ends up listing a slot twice
-   * keeps its first, and its positions close up.
+   * overrides only), in one transaction found through the route index, by `replaceSlotModel`'s rule; a step's
+   * positions close up where a repeat is dropped.
    */
   replaceModel(from: Pick<StepSlotConfig, 'runner' | 'model'>, to: StepSlotConfig, projectId?: string): { updatedSlots: number; affectedWorkflows: string[] } {
     return this.conn.transaction(() => {
@@ -170,10 +170,10 @@ export class Workflows {
       const rows = routed as unknown as (SlotRow & { workflow_id: string; slug: string })[];
       let updatedSlots = 0;
       for (const [stepId, slots] of groupBy(rows, (row) => row.step_id)) {
-        const replaced = slots.map((row) => (row.runner === from.runner && row.model === from.model ? to : slotOf(row.runner, row.model, row.effort, row.speed)));
+        const replaced = replaceSlotModel(slots.map((row) => slotOf(row.runner, row.model, row.effort, row.speed)), from, to);
         updatedSlots += slots.filter((row) => row.runner === from.runner && row.model === from.model).length;
         this.conn.prepare('DELETE FROM workflow_step_models WHERE step_id = ?').run(stepId);
-        this.insertSlots(stepId, withoutRepeatedSlots(replaced));
+        this.insertSlots(stepId, replaced);
       }
       const touch = this.conn.prepare('UPDATE workflows SET updated_at = ? WHERE id = ?');
       for (const workflowId of new Set(rows.map((row) => row.workflow_id))) {

@@ -1,4 +1,4 @@
-import { workflowProblems, type RpcInput, type Workflow, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
+import { replaceSlotModel, workflowProblems, type RpcInput, type Workflow, type WorkflowDefinition, type WorkflowStep } from '@relay-v3/contract';
 import { AlertTriangle, PanelLeft, Plus, Replace } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type ComponentProps } from 'react';
 import { useProviders } from '../components/lead-chat-state';
@@ -25,6 +25,7 @@ type Selection = { readonly id: string; readonly entity: DrawerEntity };
 type Notice = ReturnType<typeof formatWorkflowProblems>[number];
 type Fix = Notice['fixes'][number];
 type Policy = WorkflowDefinition['onFailure'];
+type Replacement = Pick<RpcInput<'global.workflows.replaceModel'>, 'from' | 'to'>;
 
 const WORKFLOWS = { name: 'workflows' } as const;
 const AGENTS = { name: 'agents' } as const;
@@ -103,6 +104,10 @@ function useDrafts(rows: readonly Workflow[]) {
     if (row !== undefined && same(row, workflow)) drop(workflow.slug);
     else setDrafts((now) => ({ ...now, [workflow.slug]: workflow }));
   }, [stored, drop]);
+  /** Replace model's swap, made in every open draft too, so saving one never puts the old model back. */
+  const replaceInDrafts = useCallback(({ from, to }: Replacement) => setDrafts((now) => Object.fromEntries(Object.entries(now).map(([slug, draft]) => [
+    slug, { ...draft, steps: draft.steps.map((step) => ({ ...step, models: replaceSlotModel(step.models, from, to) })) },
+  ]))), []);
   const entries = useMemo(() => {
     const saved = rows.map((row) => {
       const draft = drafts[row.slug];
@@ -111,7 +116,7 @@ function useDrafts(rows: readonly Workflow[]) {
     const fresh = Object.values(drafts).filter((draft) => !stored.has(draft.slug)).map((workflow) => ({ workflow, custom: true, unsaved: true, saved: false }));
     return [...saved, ...fresh].map((entry) => ({ ...entry, needsModel: stepsNeedingModel(entry.workflow).length > 0 }));
   }, [rows, drafts, stored]);
-  return { entries, put, drop };
+  return { entries, put, drop, replaceInDrafts };
 }
 
 /**
@@ -177,12 +182,13 @@ interface WorkflowEditorProps extends Calls {
   readonly providers: ReturnType<typeof useProviders>;
   readonly put: (workflow: WorkflowDefinition) => void;
   readonly drop: (slug: string) => void;
+  readonly replaceInDrafts: (replacement: Replacement) => void;
   readonly onSwitch: (slug: string) => void;
 }
 
 /** One workflow being edited: its panel, header, notices, canvas, drawer and dialogs. */
 function WorkflowEditor(props: WorkflowEditorProps) {
-  const { entries, current, saved, roles, providers: { providers, onOpenChange: askProviders }, put, drop, onSwitch, socket, busy, error, run } = props;
+  const { entries, current, saved, roles, providers: { providers, onOpenChange: askProviders }, put, drop, replaceInDrafts, onSwitch, socket, busy, error, run } = props;
   const [selection, setSelection] = useState<Selection | null>(null);
   const [undo, setUndo] = useState<{ readonly workflow: WorkflowDefinition; readonly text: string } | null>(null);
   const [dialog, setDialog] = useState<'replace' | 'new' | 'confirm' | null>(null);
@@ -240,7 +246,7 @@ function WorkflowEditor(props: WorkflowEditorProps) {
             workflow={workflow} selectedId={selection === null ? null : selection.id}
             onSelect={(entity) => select(selectionOf(label, entity))} onRemove={remove}
             onToggleStep={(step, enabled) => put({ ...workflow, steps: workflow.steps.map((each) => (each.step_name === step ? { ...each, enabled } : each)) })}
-            onInsert={(id, at) => put(insertWorkflowStep(workflow, id, at))}
+            onInsert={(id, at) => put(insertWorkflowStep(workflow, id, at))} providers={providers}
           />
           {undo !== null && <UndoToast text={undo.text} onUndo={() => (put(undo.workflow), setUndo(null))} />}
         </div>
@@ -250,8 +256,8 @@ function WorkflowEditor(props: WorkflowEditorProps) {
         onChange={put} onRemove={remove} onClose={() => setSelection(null)}
       />
       <ReplaceModelDialog
-        open={dialog === 'replace'} onOpenChange={closeDialog} workflows={saved} providers={providers}
-        onReplace={({ from, to }) => run(() => socket.call('global.workflows.replaceModel', { from, to }), () => setDialog(null))}
+        open={dialog === 'replace'} onOpenChange={closeDialog} workflows={saved} providers={providers} busy={busy}
+        onReplace={(replacement) => run(() => socket.call('global.workflows.replaceModel', replacement), () => (replaceInDrafts(replacement), setDialog(null)))}
       />
       <NewWorkflowDialog
         open={dialog === 'new'} onOpenChange={closeDialog} workflows={entries.map((entry) => entry.workflow)}

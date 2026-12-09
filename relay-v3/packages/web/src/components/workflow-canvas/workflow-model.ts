@@ -171,6 +171,7 @@ const PALETTE_TITLE: Readonly<Record<PaletteId, string>> = {
 };
 
 const isPublish = (step: WorkflowStep): boolean => step.step_type === 'command' && step.adapter === 'release-publish';
+const isReleaseGate = (step: WorkflowStep): boolean => step.step_type === 'gate' && step.adapter === 'release-gate';
 const ALREADY = 'This workflow already has one';
 
 const already = (steps: readonly WorkflowStep[], test: (step: WorkflowStep) => boolean): string | null => (steps.some(test) ? ALREADY : null);
@@ -246,6 +247,8 @@ type WorkflowEdit =
   | { readonly type: 'enable'; readonly step: string }
   | { readonly type: 'add'; readonly id: PaletteId; readonly at: number }
   | { readonly type: 'move-to-end'; readonly step: string }
+  /** The step enabled and moved to just before `before`. */
+  | { readonly type: 'enable-before'; readonly step: string; readonly before: string }
   | { readonly type: 'on-failure'; readonly onFailure: FailurePolicy };
 
 export function applyWorkflowEdit(workflow: WorkflowDefinition, edit: WorkflowEdit): WorkflowDefinition {
@@ -256,6 +259,12 @@ export function applyWorkflowEdit(workflow: WorkflowDefinition, edit: WorkflowEd
     case 'move-to-end': {
       const step = workflow.steps.find((each) => each.step_name === edit.step);
       return step === undefined ? workflow : { ...workflow, steps: [...workflow.steps.filter((each) => each !== step), step] };
+    }
+    case 'enable-before': {
+      const step = workflow.steps.find((each) => each.step_name === edit.step);
+      const rest = workflow.steps.filter((each) => each !== step);
+      const at = rest.findIndex((each) => each.step_name === edit.before);
+      return step === undefined || at === -1 ? workflow : { ...workflow, steps: [...rest.slice(0, at), { ...step, enabled: true }, ...rest.slice(at)] };
     }
   }
 }
@@ -286,6 +295,23 @@ function enableOrAdd(workflow: WorkflowDefinition, test: (step: WorkflowStep) =>
   return { label: `+ Add ${PALETTE_TITLE[id]} step`, edit: { type: 'add', id, at } };
 }
 
+/**
+ * What puts an enabled Release gate before the enabled Publish: the workflow's own gate enabled where it already sits
+ * before it, else moved (and enabled) to just before it, and only when it has none a new one there. Never a second gate.
+ */
+function releaseGateFix(workflow: WorkflowDefinition): QuickFix {
+  const publishAt = workflow.steps.findIndex((step) => step.enabled && isPublish(step));
+  const publish = workflow.steps[publishAt];
+  const gates = workflow.steps.flatMap((step, index) => (isReleaseGate(step) ? [{ step, index }] : []));
+  const before = gates.find(({ index }) => index < publishAt);
+  if (before !== undefined) return { label: `Enable ${stepTitle(before.step.step_name)}`, edit: { type: 'enable', step: before.step.step_name } };
+  const after = gates[0];
+  if (after !== undefined && publish !== undefined) {
+    return { label: `Move ${stepTitle(after.step.step_name)} before Publish`, edit: { type: 'enable-before', step: after.step.step_name, before: publish.step_name } };
+  }
+  return { label: '+ Add Release gate step', edit: { type: 'add', id: 'release_gate', at: Math.max(0, publishAt) } };
+}
+
 const ofType = (type: WorkflowStep['step_type']) => (step: WorkflowStep) => step.step_type === type;
 const plain = (text: string): WorkflowNotice => ({ text, fixes: [] });
 
@@ -302,10 +328,7 @@ const WORKFLOW_NOTICES: Readonly<Record<string, (workflow: WorkflowDefinition) =
     text: 'Release workflows need exactly one enabled Publish step.',
     fixes: workflow.steps.some((step) => step.enabled && isPublish(step)) ? [] : [enableOrAdd(workflow, isPublish, 'publish', workflow.steps.length)],
   }),
-  'an enabled release-gate step must come before the publish step': (workflow) => ({
-    text: 'An enabled Release gate must come before Publish.',
-    fixes: [{ label: '+ Add Release gate step', edit: { type: 'add', id: 'release_gate', at: Math.max(0, workflow.steps.findIndex(isPublish)) } }],
-  }),
+  'an enabled release-gate step must come before the publish step': (workflow) => ({ text: 'An enabled Release gate must come before Publish.', fixes: [releaseGateFix(workflow)] }),
   'step names must be unique': () => plain('Every step needs its own name.'),
   'a workflow has at most one repair step': () => plain('A workflow can have only one Repair step.'),
   'needs a title': () => plain('This workflow needs a title.'),

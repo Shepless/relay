@@ -77,7 +77,7 @@ test('removing a project takes its overrides, their steps and their models with 
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });
 
-test('replaceModel swaps a model everywhere in one indexed transaction, closing up a step that would list it twice', async () => {
+test('replaceModel swaps a model everywhere in one indexed transaction, keeping each slot\'s effort unless told one, closing up a step that would list it twice', async () => {
   const { db, clock, store } = seededHost();
   store.workflows.save(withModels(withModels(DEFAULT_WORKFLOW_TEMPLATES.feature, 'build', [OPUS, GPT]), 'review', [GPT]));
   store.workflows.save(withModels(DEFAULT_WORKFLOW_TEMPLATES.feature, 'build', [OPUS, SONNET, GPT]), 'p1');
@@ -86,11 +86,11 @@ test('replaceModel swaps a model everywhere in one indexed transaction, closing 
   // One project only: the host's workflows and other projects keep the old model.
   const scopedResult = await withinBudget(db, { maxQueries: 12 }, (counted) => storeAt(counted, clock).workflows.replaceModel(OPUS, GPT, 'p3'));
   expect(scopedResult).toEqual({ updatedSlots: 1, affectedWorkflows: ['docs'] });
-  expect(models(store, 'docs', 'build', 'p3')).toEqual([GPT]);
+  expect(models(store, 'docs', 'build', 'p3')).toEqual([{ ...GPT, effort: 'high' }]); // no effort given: the slot keeps its own
   expect(models(store, 'feature', 'build')).toEqual([OPUS, GPT]);
 
   // Host-wide, through the route index: no scan, and no read per project.
-  const result = await withinBudget(db, { maxQueries: 16 }, (counted) => storeAt(counted, clock).workflows.replaceModel({ runner: 'claude', model: 'opus' }, SONNET));
+  const result = await withinBudget(db, { maxQueries: 16 }, (counted) => storeAt(counted, clock).workflows.replaceModel({ runner: 'claude', model: 'opus' }, { ...SONNET, effort: 'default' }));
   expect(result).toEqual({ updatedSlots: 2, affectedWorkflows: ['feature'] });
   expect(models(store, 'feature', 'build')).toEqual([SONNET, GPT]);
   expect(models(store, 'feature', 'build', 'p1')).toEqual([SONNET, GPT]); // the repeat is dropped and positions close up

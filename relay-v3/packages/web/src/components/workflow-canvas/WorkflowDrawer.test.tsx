@@ -136,6 +136,11 @@ test('Effort and Speed show only what the slot\'s subscription advertises', () =
     Array.from(row.querySelectorAll('[data-slot="button-group"]')).map((group) => group.getAttribute('aria-label')));
   expect(tuning).toEqual([['Effort', 'Speed'], ['Effort', 'Speed'], ['Effort']]); // ChatGPT Pro advertises no fast mode
   expect(options('Effort').slice(-4)).toEqual(['Default', 'Low', 'High', 'Extra high']); // Default, then exactly what it advertises
+  // Each Effort group spans its row and its options shrink and wrap, so six never overflow a 390px or sm:max-w-sm drawer.
+  const efforts = Array.from(document.querySelectorAll<HTMLElement>('[data-slot="button-group"][aria-label="Effort"]'));
+  expect(efforts.every((group) => group.classList.contains('w-full') && group.classList.contains('min-w-0'))).toBe(true);
+  const effortOptions = efforts.flatMap((group) => Array.from(group.querySelectorAll('[role="radio"]')));
+  expect(effortOptions.every((option) => ['min-w-0', 'flex-auto', 'whitespace-normal'].every((name) => option.classList.contains(name)))).toBe(true);
 });
 
 test('Effort and Speed are button groups whose chosen item carries the primary highlight', () => {
@@ -227,12 +232,13 @@ function openSelect(label: string) {
 const choose = (label: string, name: string) => click(openSelect(label).find((option) => option.textContent?.includes(name)));
 const modalSize = () => document.querySelector('[data-slot="modal"]')?.getAttribute('data-size');
 
-test('Replace model is a centred From → To swap that counts the slots it touches and swaps in the picked model', () => {
+test('Replace model is a centred From → To swap that counts the slots it touches, offers Speed only where fast exists and waits while busy', () => {
   Element.prototype.scrollIntoView = () => undefined; // the Select scrolls its chosen option into view
   const docs = workflow('docs', [step('write', [{ runner: 'claude', model: 'sonnet' }]), step('check', [{ runner: 'claude', model: 'opus', effort: 'high' }])]);
   const lint = workflow('lint', [step('lint', [{ runner: 'gemini', model: 'pro' }])]); // a runner no subscription has
   const onReplace = vi.fn();
-  mount(<ReplaceModelDialog open onOpenChange={() => undefined} workflows={[lint, FEATURE, docs]} providers={PROVIDERS} onReplace={onReplace} />);
+  const dialog = (busy: boolean) => <TooltipProvider><ReplaceModelDialog open onOpenChange={() => undefined} workflows={[lint, FEATURE, docs]} providers={PROVIDERS} busy={busy} onReplace={onReplace} /></TooltipProvider>;
+  mount(dialog(false));
   expect(modalSize()).toBe('dialog');
   expect(document.body.textContent).toContain('Replaces 2 slots across 2 workflows');
   expect(buttonNamed('Replace')?.disabled).toBe(true);
@@ -242,10 +248,15 @@ test('Replace model is a centred From → To swap that counts the slots it touch
   choose('From', 'GPT-5');
   expect(document.body.textContent).toContain('Replaces 1 slot across 1 workflow');
   choose('From', 'Opus');
-  choose('To', 'GPT-5');
+  choose('To', 'Sonnet');
   click(choice('Speed', 'Fast'));
+  choose('To', 'GPT-5');
+  expect(groups()).toEqual([]); // ChatGPT Pro has no fast mode: no Speed, and the Fast picked before is not sent
   click(buttonNamed('Replace'));
-  expect(onReplace).toHaveBeenCalledWith({ from: { runner: 'claude', model: 'opus' }, to: { runner: 'codex', model: 'gpt-5', speed: 'fast' } });
+  // No effort: each replaced slot keeps its own.
+  expect(onReplace).toHaveBeenCalledWith({ from: { runner: 'claude', model: 'opus' }, to: { runner: 'codex', model: 'gpt-5' } });
+  act(() => root?.render(dialog(true)));
+  expect(buttonNamed('Replace')?.disabled).toBe(true);
 });
 
 test('New workflow slugs the name, keeps a typed slug as typed, chooses its kind and refuses a taken or bad slug', () => {
@@ -302,7 +313,7 @@ test('Modal fills the viewport by default and is a compact centred card as a dia
 test('canvas accents use the theme highlight: Trigger bolt and escalation icon are primary, Agent stays neutral, only Pick model warns', () => {
   // Lives here because this slice may not touch WorkflowCanvas.test.tsx; React Flow only needs these to exist in jsdom.
   globalThis.DOMMatrixReadOnly ??= class { m22 = 1; } as unknown as typeof DOMMatrixReadOnly;
-  mount(<WorkflowCanvas workflow={DEFAULT_WORKFLOW_TEMPLATES.feature} selectedId={null} onSelect={vi.fn()} onRemove={vi.fn()} onToggleStep={vi.fn()} onInsert={vi.fn()} />);
+  mount(<WorkflowCanvas workflow={DEFAULT_WORKFLOW_TEMPLATES.feature} selectedId={null} onSelect={vi.fn()} onRemove={vi.fn()} onToggleStep={vi.fn()} onInsert={vi.fn()} providers={PROVIDERS} />);
   const iconClass = (selector: string) => document.querySelector(selector)?.getAttribute('class') ?? '';
   const bolt = iconClass('.react-flow__node-trigger svg.lucide-zap');
   const escalation = iconClass('.react-flow__node-escalation svg.lucide-user-round');

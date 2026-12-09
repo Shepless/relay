@@ -59,9 +59,6 @@ export function SlotModelPicker({ providers, slot, inStack, onPick }: {
   );
 }
 
-/** A picker route as a slot. */
-export const slotOfRoute = (route: LeadRoute): StepSlotConfig => withEffort({ runner: route.runner, model: route.model }, route.effort);
-
 /** What a slot reads as: its model's label and its subscription's, as the subscription advertised them. */
 export function slotLabels(providers: readonly Provider[], slot: Pick<StepSlotConfig, 'runner' | 'model'>): { readonly model: string; readonly provider: string; readonly logo: string } {
   const provider = providers.find((each) => each.runner === slot.runner);
@@ -82,19 +79,22 @@ function effortOptions(provider: Provider | undefined): readonly { readonly valu
   return [DEFAULT_EFFORT, ...advertised];
 }
 
-/** A slot's Effort and, only when its subscription advertises a fast mode, Speed: each label beside its own group on its own row. */
+/**
+ * A slot's Effort and, only when its subscription advertises a fast mode, Speed: each label over its own group, which
+ * spans the row and wraps its labels, so six efforts fit a 390px or `sm:max-w-sm` drawer without overflowing.
+ */
 export function SlotTuning({ slot, providers, onChange }: { readonly slot: StepSlotConfig; readonly providers: readonly Provider[]; readonly onChange: (slot: StepSlotConfig) => void }) {
   const provider = providers.find((each) => each.runner === slot.runner);
   const efforts = effortOptions(provider);
   // a saved effort the subscription does not advertise runs as its default, so Default reads as chosen
   const effort = efforts.find((option) => option.value === slot.effort)?.value ?? 'default';
   return (
-    <div className="grid grid-cols-[44px_auto] items-center gap-x-2 gap-y-1.5 text-xs text-muted-foreground">
+    <div className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground">
       <span>Effort</span>
-      <ButtonGroup label="Effort" options={efforts} value={effort} onChange={(effort) => onChange(withEffort(slot, effort))} />
+      <ButtonGroup fill label="Effort" options={efforts} value={effort} onChange={(effort) => onChange(withEffort(slot, effort))} />
       {provider?.fast === true && (
         <>
-          <span>Speed</span>
+          <span className="mt-0.5">Speed</span>
           <SpeedGroup value={slot.speed ?? 'standard'} onChange={(speed) => onChange(withSpeed(slot, speed))} />
         </>
       )}
@@ -274,7 +274,7 @@ interface SlotRowProps {
   readonly onTune: (slot: StepSlotConfig) => void;
 }
 
-/** Row 1: grip · rank · logo · name and provider · Change · remove. Row 2: Effort and Speed, indented to the name. */
+/** Row 1: grip · rank · logo · name and provider · Change · remove. Row 2: Effort and Speed, indented past the grip. */
 function SlotRow({ slot, rank, providers, dragged, editing, onGrip, onGripKey, onChangeModel, onRemove, onTune }: SlotRowProps) {
   const name = slotLabels(providers, slot).model;
   return (
@@ -292,7 +292,7 @@ function SlotRow({ slot, rank, providers, dragged, editing, onGrip, onGripKey, o
           <Trash2 />
         </Button>
       </div>
-      <div className="pl-12">
+      <div className="min-w-0 pl-7">
         <SlotTuning slot={slot} providers={providers} onChange={onTune} />
       </div>
     </div>

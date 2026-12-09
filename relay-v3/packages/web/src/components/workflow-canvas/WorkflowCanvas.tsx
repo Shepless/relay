@@ -6,6 +6,7 @@ import '@xyflow/react/dist/base.css';
 import { LayoutGrid, Maximize, ZoomIn, ZoomOut, type LucideIcon } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type CSSProperties, type DragEvent } from 'react';
 import { Button } from '../../ui/button';
+import type { Provider } from '../ModelPicker';
 import { layoutWorkflow, stepPalette } from './workflow-model';
 import { EdgeMarkers, RepairLoopEdge, SpineEdge, SubNodeDashedEdge, type CanvasEdgeData } from './WorkflowEdges';
 import {
@@ -31,6 +32,8 @@ interface WorkflowCanvasProps {
   readonly onToggleStep: (step: string, enabled: boolean) => void;
   /** Insert palette card `id` at index `at` of `steps`, or, when `at` is undefined, where a one-click add lands. */
   readonly onInsert: (id: PaletteId, at: number | undefined) => void;
+  /** The subscriptions, so model circles read as they advertise them. */
+  readonly providers: readonly Provider[];
 }
 
 type LayoutNode = ReturnType<typeof layoutWorkflow>['nodes'][number];
@@ -65,9 +68,15 @@ function stepIndex(workflow: WorkflowDefinition): StepIndex {
   return { kind: workflow.kind, steps: new Map(workflow.steps.map((step, index) => [step.step_name, { step, index }])), optional: new Set(optional) };
 }
 
-/** Where a step dropped onto this node goes: first after the Trigger, right after a step card; nowhere for a sub-node. */
-const insertAfter = (node: LayoutNode, index: number | undefined): number | undefined =>
-  node.kind === 'trigger' ? 0 : node.kind === 'step' && index !== undefined ? index + 1 : undefined;
+/**
+ * Where a step dropped onto this node goes: first after the Trigger, right after a step card, but before Merge, which
+ * must stay last; nowhere for a sub-node.
+ */
+const insertAfter = (node: LayoutNode, own: { readonly step: WorkflowStep; readonly index: number } | undefined): number | undefined => {
+  if (node.kind === 'trigger') return 0;
+  if (node.kind !== 'step' || own === undefined) return undefined;
+  return own.step.step_type === 'merge' ? own.index : own.index + 1;
+};
 
 function toFlowNode(node: LayoutNode, index: StepIndex): CanvasNode {
   const own = node.step === undefined ? undefined : index.steps.get(node.step);
@@ -80,10 +89,11 @@ function toFlowNode(node: LayoutNode, index: StepIndex): CanvasNode {
     label: node.label,
     dashed: node.dashed === true || (!isStep && own?.step.enabled === false),
     optional: isStep && index.optional.has(node.step ?? ''),
-    insertAfter: insertAfter(node, own?.index),
+    insertAfter: insertAfter(node, own),
   };
-  // The trailing anchor is only where the stub's `+` sits: inert, so it never covers that button or takes a drop or focus.
-  const inert = type === 'anchor' ? { draggable: false, selectable: false, focusable: false } : {};
+  // The trailing anchor is only where the stub's `+` sits, and the escalation pill only a label: inert, so neither
+  // covers a button or takes a drag, a selection or focus.
+  const inert = type === 'anchor' || type === 'escalation' ? { draggable: false, selectable: false, focusable: false } : {};
   return {
     id: node.id, type, position: { x: node.x, y: node.y }, width: node.width, height: node.height,
     handles: declaredHandles(type, node.width, node.height), deletable: false, connectable: false, data, ...inert,
@@ -164,7 +174,7 @@ function CanvasControls({ slug, onTidy }: { readonly slug: string; readonly onTi
 /** React Flow's theme variables set to ours: its `@layer xyflow` follows Tailwind's layers, so utility classes cannot override it. */
 const THEME = { '--xy-background-color': 'var(--background)', '--xy-handle-background-color': 'transparent' } as CSSProperties;
 
-export function WorkflowCanvas({ workflow, selectedId, onSelect, onRemove, onToggleStep, onInsert }: WorkflowCanvasProps) {
+export function WorkflowCanvas({ workflow, selectedId, onSelect, onRemove, onToggleStep, onInsert, providers }: WorkflowCanvasProps) {
   const graph = useMemo(() => flowGraph(workflow), [workflow]);
   const palette = useMemo(() => stepPalette(workflow), [workflow]);
   // Positions are the layout's; a node moved by hand keeps its place for this view only, until Tidy or the next edit.
@@ -177,8 +187,8 @@ export function WorkflowCanvas({ workflow, selectedId, onSelect, onRemove, onTog
   );
   const shown = useMemo(() => nodes.map((node) => (node.selected === (node.id === selectedId) ? node : { ...node, selected: node.id === selectedId })), [nodes, selectedId]);
   const actions = useMemo(
-    () => ({ select: onSelect, remove: onRemove, toggle: onToggleStep, insert: onInsert, palette }),
-    [onSelect, onRemove, onToggleStep, onInsert, palette],
+    () => ({ select: onSelect, remove: onRemove, toggle: onToggleStep, insert: onInsert, palette, providers }),
+    [onSelect, onRemove, onToggleStep, onInsert, palette, providers],
   );
 
   const onDragOver = useCallback((event: DragEvent) => {

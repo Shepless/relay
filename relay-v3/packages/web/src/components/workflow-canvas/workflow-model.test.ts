@@ -91,6 +91,29 @@ test('raw problems read as plain English, and each quick-fix edit clears the pro
   expect(formatWorkflowProblems(FEATURE, ['something new went wrong'])).toEqual([{ text: 'Something new went wrong.', fixes: [] }]);
 });
 
+test('the Release gate fix enables or moves the workflow\'s own gate before the enabled Publish, adding one only when it has none', () => {
+  const release = DEFAULT_WORKFLOW_TEMPLATES.release;
+  const [notes, verify, gate, publish] = release.steps as WorkflowStep[];
+  const off = { ...gate!, enabled: false };
+  const oldPublish = { ...publish!, step_name: 'old_publish', enabled: false };
+  const cases: readonly [WorkflowStep[], string, string[]][] = [
+    [[notes!, off, verify!, publish!], 'Enable Release gate', ['release_notes', 'release_gate', 'verify', 'publish']],
+    [[notes!, publish!, gate!], 'Move Release gate before Publish', ['release_notes', 'release_gate', 'publish']],
+    [[notes!, publish!, off], 'Move Release gate before Publish', ['release_notes', 'release_gate', 'publish']],
+    // a disabled Publish earlier is not the one the gate must precede
+    [[oldPublish, notes!, publish!], '+ Add Release gate step', ['old_publish', 'release_notes', 'release_gate', 'publish']],
+  ];
+  for (const [steps, label, order] of cases) {
+    const workflow = { ...release, steps };
+    const [notice] = formatWorkflowProblems(workflow, ['an enabled release-gate step must come before the publish step']);
+    const fix = notice?.fixes[0];
+    expect(fix?.label).toBe(label);
+    const fixed = applyWorkflowEdit(workflow, (fix as { edit: Parameters<typeof applyWorkflowEdit>[1] }).edit);
+    expect(fixed.steps.map((each) => each.step_name)).toEqual(order);
+    expect(workflowProblems(fixed)).toEqual([]);
+  }
+});
+
 test('steps insert before a trailing Merge with a unique name, remove by name, and a step’s models reorder by rank', () => {
   const added = insertWorkflowStep(FEATURE, 'review');
   expect(added.steps.map((each) => each.step_name).slice(-2)).toEqual(['review_2', 'merge']);

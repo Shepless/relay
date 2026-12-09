@@ -183,6 +183,18 @@ export function withoutRepeatedSlots(slots: readonly StepSlotConfig[]): StepSlot
   });
 }
 
+/**
+ * `slots` with every slot on `from` swapped for `to`, then without repeats: the one rule Replace model follows. A `to`
+ * with no effort keeps each slot's own; an explicit `default` clears it.
+ */
+export function replaceSlotModel(slots: readonly StepSlotConfig[], from: Pick<StepSlotConfig, 'runner' | 'model'>, to: StepSlotConfig): StepSlotConfig[] {
+  return withoutRepeatedSlots(slots.map((slot) => {
+    if (slot.runner !== from.runner || slot.model !== from.model) return slot;
+    const effort = to.effort === undefined ? slot.effort : to.effort === 'default' ? undefined : to.effort;
+    return { runner: to.runner, model: to.model, ...(effort === undefined ? {} : { effort }), ...(to.speed === undefined ? {} : { speed: to.speed }) };
+  }));
+}
+
 function slotProblems(models: readonly StepSlotConfig[]): string[] {
   const problems = models.flatMap((slot, index) => [
     ...(isValidRunnerId(slot.runner) ? [] : [`model ${index}: invalid runner ${slot.runner}`]),

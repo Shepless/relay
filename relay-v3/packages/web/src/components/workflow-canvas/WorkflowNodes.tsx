@@ -9,7 +9,9 @@ import { Button } from '../../ui/button';
 import { cn } from '../../ui/cn';
 import { Switch } from '../../ui/switch';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../../ui/tooltip';
+import type { Provider } from '../ModelPicker';
 import { ProviderLogo } from '../ProviderLogo';
+import { slotLabels } from './SortableModelList';
 import type { layoutWorkflow, stepPalette } from './workflow-model';
 
 /**
@@ -37,6 +39,8 @@ interface CanvasActions {
   readonly insert: (id: PaletteId, at: number) => void;
   /** The palette for this workflow: the one availability rule the `+` menus share with the left panel. */
   readonly palette: ReturnType<typeof stepPalette>;
+  /** The subscriptions, so a model circle reads its model and logo as they advertise them. */
+  readonly providers: readonly Provider[];
 }
 
 export const CanvasActionsContext = createContext<CanvasActions | null>(null);
@@ -285,15 +289,17 @@ export function AdapterStepNode({ data, selected }: CanvasNodeProps) {
 
 const CIRCLE = 'justify-center rounded-full';
 
-/** One model slot: its provider's logo, its rank when the step has fallbacks, and a trash. */
+/** One model slot: its model family's logo and its name as the subscription advertises them, its rank when the step has fallbacks, and a trash. */
 function ModelCircle({ data, selected, step }: { readonly data: CanvasNodeData; readonly selected: boolean; readonly step: WorkflowStep }) {
+  const { providers } = useCanvasActions();
   const slot = data.entity.slot ?? 0;
   const model = step.models[slot];
-  const name = model?.model ?? 'model';
+  const labels = model === undefined ? undefined : slotLabels(providers, model);
+  const name = labels?.model ?? 'model';
   return (
     <>
       <SelectBox data={data} selected={selected} label={`Model ${slot + 1}: ${name}`} className={CIRCLE}>
-        <ProviderLogo provider={model?.runner ?? ''} className="size-[26px]" />
+        <ProviderLogo provider={labels?.logo ?? ''} className="size-[26px]" />
       </SelectBox>
       {step.models.length > 1 && (
         <Badge variant={slot === 0 ? 'default' : 'secondary'} className="pointer-events-none absolute -top-1 -left-1 size-[18px] rounded-full p-0 text-[10px]">{slot + 1}</Badge>
@@ -331,14 +337,17 @@ export function SubNodeCircle({ data, selected }: CanvasNodeProps) {
   );
 }
 
-/** Where a failure goes once Repair is spent (or straight away under Pause for owner). */
-export function EscalationPillNode({ data, selected }: CanvasNodeProps) {
+/**
+ * Where a failure goes once Repair is spent (or straight away under Pause for owner). Only a label: the header's
+ * On failure select is what changes it, so it is no button and a click on it neither selects nor closes anything.
+ */
+export function EscalationPillNode({ data }: CanvasNodeProps) {
   return (
     <div className="relative size-full">
-      <SelectBox data={data} selected={selected} label={`On failure: ${data.label ?? ''}`} className="justify-center gap-1.5 rounded-full px-3 text-xs">
-        <UserRound className="size-3.5 text-primary" />
-        <span className="truncate">{data.label}</span>
-      </SelectBox>
+      <div data-slot="escalation-pill" className="flex size-full items-center justify-center gap-1.5 rounded-full border-[1.5px] border-muted-foreground/45 bg-card px-3 text-xs text-foreground">
+        <UserRound aria-hidden="true" className="size-3.5 text-primary" />
+        <span className="truncate"><span className="sr-only">On failure: </span>{data.label}</span>
+      </div>
       <NodeHandles type="escalation" />
     </div>
   );

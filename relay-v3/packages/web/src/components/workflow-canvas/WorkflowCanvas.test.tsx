@@ -4,6 +4,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, expect, test, vi } from 'vitest';
 import { TooltipProvider } from '../../ui/tooltip';
+import { STANDARD_EFFORTS, type Provider } from '../ModelPicker';
 import { STEP_DRAG_TYPE, WorkflowCanvas } from './WorkflowCanvas';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -17,8 +18,12 @@ beforeAll(() => {
 const FEATURE: WorkflowDefinition = {
   ...DEFAULT_WORKFLOW_TEMPLATES.feature,
   steps: DEFAULT_WORKFLOW_TEMPLATES.feature.steps.map((step) =>
-    step.step_name === 'build' ? { ...step, models: [{ runner: 'claude', model: 'opus' }, { runner: 'codex', model: 'gpt-5.5' }] } : step),
+    step.step_name === 'build' ? { ...step, models: [{ runner: 'claude', model: 'opus' }, { runner: 'agy', model: 'claude-opus-5-5' }] } : step),
 };
+const provider = (runner: Provider['runner'], label: string, models: Provider['models']): Provider =>
+  ({ runner, label, providerKey: runner, models, reading: false, usedPercent: null, efforts: STANDARD_EFFORTS });
+/** Antigravity hosts another family's model: its circle wears that family's logo, not the subscription's. */
+const PROVIDERS = [provider('claude', 'Claude Max', [{ id: 'opus', label: 'Opus' }]), provider('agy', 'Antigravity', [{ id: 'claude-opus-5-5', label: 'Claude Opus 5.5' }])];
 const triggerOnly = (workflow: WorkflowDefinition): WorkflowDefinition => ({ ...workflow, steps: [] });
 
 const mounted: Root[] = [];
@@ -38,7 +43,7 @@ function renderCanvas(workflow: WorkflowDefinition, selectedId: string | null = 
     act(() =>
       root.render(
         <TooltipProvider>
-          <WorkflowCanvas workflow={workflow} selectedId={selected} onSelect={calls.select} onRemove={calls.remove} onToggleStep={calls.toggle} onInsert={calls.insert} />
+          <WorkflowCanvas workflow={workflow} selectedId={selected} onSelect={calls.select} onRemove={calls.remove} onToggleStep={calls.toggle} onInsert={calls.insert} providers={PROVIDERS} />
         </TooltipProvider>,
       ),
     );
@@ -82,7 +87,10 @@ test('each kind draws its custom nodes and edges, never connectable, with the + 
   expect(count('.react-flow__handle.connectable, .react-flow__handle.connectionindicator')).toBe(0);
   expect(button('Add a step at the end')).toBeNull(); // Delivery ending in Merge has no trailing stub
   expect(count('button[aria-label="Add a step here"]')).toBe(6);
-  expect(button('Model 2: gpt-5.5')).not.toBeNull();
+  // Each circle reads as its subscription advertises it, with its model family's logo.
+  const logo = (label: string) => button(label).querySelector('[data-provider-logo]')?.getAttribute('data-provider-logo');
+  expect([logo('Model 1: Opus'), logo('Model 2: Claude Opus 5.5')]).toEqual(['claude', 'claude']);
+  expect(button('Model 2: Claude Opus 5.5').closest('.react-flow__node')?.textContent).toContain('Claude Opus 5.5');
 
   const review = button('Step Review');
   const wrapper = review.closest('.react-flow__node') as HTMLElement;
@@ -120,15 +128,19 @@ test('steps and model circles carry a trash, the Trigger, Agent and Pick circles
   const { calls } = renderCanvas(FEATURE);
   const trash = all('button[aria-label^="Delete "], button[aria-label^="Remove "]').map((each) => each.getAttribute('aria-label'));
   expect(trash).toEqual([
-    'Delete Build', 'Remove opus from build', 'Remove gpt-5.5 from build',
+    'Delete Build', 'Remove Opus from build', 'Remove Claude Opus 5.5 from build',
     'Delete Test', 'Delete Review', 'Delete Knowledge', 'Delete Human gate', 'Delete Merge', 'Delete Repair',
   ]);
-  act(() => button('Remove gpt-5.5 from build').click());
+  act(() => button('Remove Claude Opus 5.5 from build').click());
   expect(calls.remove).toHaveBeenCalledWith({ id: 'model:build:1', kind: 'model', step: 'build', slot: 1 });
 
-  for (const label of ['Trigger: Slice ready', 'Step Build', 'Model 1: opus', 'Agent: coder', 'Pick a model for review', 'On failure: Replan with Lead']) {
+  for (const label of ['Trigger: Slice ready', 'Step Build', 'Model 1: Opus', 'Agent: coder', 'Pick a model for review']) {
     act(() => button(label).click());
   }
+  // The escalation pill is only a label: no button, out of the Tab order, and a click on it selects (or closes) nothing.
+  const pill = document.querySelector('.react-flow__node-escalation') as HTMLElement;
+  expect([pill.textContent, pill.querySelector('button'), pill.hasAttribute('tabindex')]).toEqual(['On failure: Replan with Lead', null, false]);
+  act(() => (pill.querySelector('[data-slot="escalation-pill"]') as HTMLElement).click());
   act(() => button('Add a model to build').click());
   expect(calls.select.mock.calls.map(([entity]) => entity)).toEqual([
     { id: 'trigger', kind: 'trigger' },
@@ -136,7 +148,6 @@ test('steps and model circles carry a trash, the Trigger, Agent and Pick circles
     { id: 'model:build:0', kind: 'model', step: 'build', slot: 0 },
     { id: 'agent:build', kind: 'agent', step: 'build' },
     { id: 'pick:review', kind: 'pick', step: 'review' },
-    { id: 'escalation', kind: 'escalation' },
     { id: 'pick:build', kind: 'pick', step: 'build' },
   ]);
   expect(popups()).toBe(0);
@@ -153,9 +164,11 @@ test('a step dropped on the canvas is inserted where it lands, and a card the wo
   drop(pane, 'agent');
   drop(document.querySelectorAll('button[aria-label="Add a step here"]')[2] as HTMLElement, 'review');
   drop(button('Step Test'), 'agent');
+  drop(button('Step Merge'), 'check'); // Merge stays last: a drop on it goes before it
   drop(pane, 'repair'); // Feature already has one
   drop(pane, 'publish'); // not a Delivery card
-  expect(calls.insert.mock.calls).toEqual([['agent', undefined], ['review', 2], ['agent', 2]]);
+  const mergeAt = FEATURE.steps.findIndex((step) => step.step_type === 'merge');
+  expect(calls.insert.mock.calls).toEqual([['agent', undefined], ['review', 2], ['agent', 2], ['check', mergeAt]]);
 
   reset();
   const empty = renderCanvas(triggerOnly(DEFAULT_WORKFLOW_TEMPLATES.research));
