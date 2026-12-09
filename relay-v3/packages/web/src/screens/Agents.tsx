@@ -205,7 +205,7 @@ function useAgents() {
     create: (agent: NewAgent) => {
       ++readSeq.current;
       setCreating(false);
-      setEdit({ saved: null, draft: { ...agent, instructions: '', tools: [], knowledgePacks: [], custom: true } });
+      setEdit({ saved: null, draft: { ...agent, instructions: '', tools: [], custom: true } });
       setSelected(agent.name);
       setOpen(true);
       setError(null);

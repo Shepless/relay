@@ -353,7 +353,7 @@ test('settings and agents carry no model tier, effort or background knowledge up
   for (const [field, value] of [['modelTiers', {}], ['checkSources', true], ['deepPerDay', 1], ['spillWatermarkPercent', 0]] as const) {
     expect(settings.safeParse({ changes: { [field]: value } }), field).toMatchObject({ ok: false, issues: [{ path: `$.changes.${field}` }] });
   }
-  const agent = { name: 'Coder', role: 'coder', instructions: 'Build it.', tools: ['ask'], knowledgePacks: ['v3'], custom: false };
+  const agent = { name: 'Coder', role: 'coder', instructions: 'Build it.', tools: ['ask'], custom: false };
   expect(RPC_CATALOG['global.agents.read'].output.parse(agent)).toEqual(agent);
   for (const field of ['model', 'tier', 'effort', 'readOnly']) {
     expect(RPC_CATALOG['global.agents.read'].output.safeParse({ ...agent, [field]: field === 'readOnly' ? true : 'deep' }), field).toMatchObject({ ok: false });

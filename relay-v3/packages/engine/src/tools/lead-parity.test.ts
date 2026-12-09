@@ -141,7 +141,7 @@ const LEAD = '00000000-0000-4000-8000-00000000000f';
 const WORKER = '00000000-0000-4000-8000-00000000000e';
 const CHAT = '00000000-0000-4000-8000-00000000000c';
 const DISPATCH = '00000000-0000-4000-8000-0000000000d1';
-const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], knowledgePacks: [], custom: false };
+const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], custom: false };
 const HELPER = { ...CODER, name: 'Helper', role: 'helper', custom: true };
 const SLOT = { runner: 'claude', model: 'opus' } as const;
 /** The project's effective Feature workflow as the host pushes it, its knowledge step given the model a refresh runs on. */

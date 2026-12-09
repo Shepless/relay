@@ -116,8 +116,8 @@ export const workflowSchema: Schema<Workflow> = object({ id: name, builtIn: bool
 /** A model as the host's catalog has it, and whether its last probe found it available. */
 export const modelAvailability = shared(object({ runner, model: name, available: boolean() }));
 
-/** An agent's role behaviour: what it is told, its tools and knowledge packs. No model, tier or effort. */
-export const agentBehavior = { role: name, instructions: string(), tools: array(name), knowledgePacks: array(name) };
+/** An agent's role behaviour: what it is told and its tools. No model, tier or effort; knowledge packs are the project's. */
+export const agentBehavior = { role: name, instructions: string(), tools: array(name) };
 
 /** What each structured hold carries beyond its code, for `holdDetail`. */
 const noModelFields = {

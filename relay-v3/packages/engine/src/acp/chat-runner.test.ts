@@ -218,7 +218,7 @@ test('an agent chat reuses its live runner across turns and ACP permissions auto
   const { sessionId } = await rpc(engine, 'chat.open', { kind: 'agent', agent: 'Coder' });
   await rpc(engine, 'chat.update', { set: 'option', sessionId, key: 'model', value: 'opus' });
   const turn = async (agents: { instructions: string }[]): Promise<void> => {
-    const defined = agents.map(({ instructions }) => ({ name: 'Coder', role: 'coder', instructions, tools: [], knowledgePacks: [], custom: false }));
+    const defined = agents.map(({ instructions }) => ({ name: 'Coder', role: 'coder', instructions, tools: [], custom: false }));
     await engine.session.receive({ type: 'snapshot.agents', agents: defined });
     await rpc(engine, 'chat.send', { kind: 'message', sessionId, text: 'Edit plan.ts' });
     await engine.runner.sent(sessionId as SessionId);
@@ -242,8 +242,8 @@ test('a fresh chat, Lead or another agent, is first given its instructions, the 
   const engine = await liveEngine(live.spawn, 'opus', true, undefined, undefined, knowledgeDir);
   const agent = { tools: [], custom: false };
   await engine.session.receive({ type: 'snapshot.agents', agents: [
-    { ...agent, name: 'Lead', role: 'lead', instructions: 'Plan it.', knowledgePacks: ['web'] },
-    { ...agent, name: 'Coder', role: 'Coder', instructions: 'You write code.', knowledgePacks: ['web', 'missing'] },
+    { ...agent, name: 'Lead', role: 'lead', instructions: 'Plan it.' },
+    { ...agent, name: 'Coder', role: 'Coder', instructions: 'You write code.' },
   ] });
   const send = async (sessionId: SessionId, text: string): Promise<string> => {
     await rpc(engine, 'chat.send', { kind: 'message', sessionId, text });

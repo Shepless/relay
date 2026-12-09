@@ -263,7 +263,7 @@ function runner(reply: string, hang = false) {
   return { spawn, prompted, steered, cwds, prompting };
 }
 
-const CODER = { name: 'Coder', role: 'build', instructions: 'You write code.', tools: [], knowledgePacks: [], custom: false };
+const CODER = { name: 'Coder', role: 'build', instructions: 'You write code.', tools: [], custom: false };
 /** No workflows or subscriptions: a worker runs on Lead's own route. */
 const LEADS_ROUTE: Snapshots = { workflows: null, config: null, quota: null, agents: [CODER] };
 
@@ -398,7 +398,7 @@ const TEAM: Snapshots = {
     catalog: [SONNET, OPUS, GPT].map((slot) => ({ ...slot, available: true })),
   },
   quota: { subscriptions: [subscription('claude', 'claude-code-acp'), subscription('codex', 'codex-acp')] },
-  agents: [CODER, { name: 'Reviewer', role: 'reviewer', instructions: 'You review.', tools: [], knowledgePacks: [], custom: false }],
+  agents: [CODER, { name: 'Reviewer', role: 'reviewer', instructions: 'You review.', tools: [], custom: false }],
   config: null,
 };
 

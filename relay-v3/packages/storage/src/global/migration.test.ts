@@ -29,6 +29,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 8, name: 'repair_builtin_agent_roles' },
     { version: 9, name: 'governor_partition' },
     { version: 10, name: 'consolidated_tool_names' },
+    { version: 11, name: 'drop_agent_knowledge_packs' },
   ]);
   // a fresh host seeds the built-ins with no retired read_only column
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -77,7 +78,7 @@ test('002 and 003 carry a 001 database over: agents keep their definitions, sett
   expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 3))).toBe(2);
   const store = storeAt(db, { now: 2 });
   expect(store.agents.read('Coder')).toEqual({
-    name: 'Coder', role: 'coder', instructions: 'Build it.', tools: [], knowledgePacks: [], custom: false,
+    name: 'Coder', role: 'coder', instructions: 'Build it.', tools: [], custom: false,
   });
   // read as stored: the settings store reads columns later migrations add
   expect(db.prepare('SELECT theme, highlight, lead_default_runner, spill_watermark_percent FROM settings').get()).toEqual({
@@ -206,4 +207,20 @@ test('010 renames the tools a built-in agent names to the consolidated ones, lea
     { name: 'Scribe', instructions: old },
     { name: 'Writer', instructions: writer }, // exactly what a fresh host seeds
   ]);
+});
+
+test('011 drops knowledge_packs_json from agents, keeping every row and the agents_name_lower index', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 10));
+  db.exec('DELETE FROM agents');
+  db.exec(`INSERT INTO agents (name, role, instructions, tools_json, knowledge_packs_json, custom, updated_at) VALUES
+    ('Coder', 'coder', 'Build.', '["read"]', '["arch"]', 0, 10), ('Helper', 'helper', 'Help.', '[]', '[]', 1, 20)`);
+
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 11))).toBe(1);
+  expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'knowledge_packs_json'").all()).toEqual([]);
+  expect(db.prepare('SELECT name, role, instructions, tools_json, custom, updated_at FROM agents ORDER BY name').all()).toEqual([
+    { name: 'Coder', role: 'coder', instructions: 'Build.', tools_json: '["read"]', custom: 0, updated_at: 10 },
+    { name: 'Helper', role: 'helper', instructions: 'Help.', tools_json: '[]', custom: 1, updated_at: 20 },
+  ]);
+  expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'agents_name_lower'").all()).toEqual([{ name: 'agents_name_lower' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });

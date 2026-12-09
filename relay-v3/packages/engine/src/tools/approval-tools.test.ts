@@ -67,7 +67,7 @@ function project(dir = mkdtempSync(join(tmpdir(), 'relay-approvals-'))) {
   return { dir, conn, places, tools: composeTools(approvalTools(places)), answer, cards, chatState, hostCalls, pipelineCalls };
 }
 
-const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], knowledgePacks: [], custom: false };
+const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], custom: false };
 const AGENTS = [CODER, { ...CODER, name: 'Helper', role: 'helper', custom: true }];
 
 function seed(conn: ReturnType<typeof openProjectDatabase>, dir: string): void {

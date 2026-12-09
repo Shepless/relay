@@ -25,10 +25,10 @@ test('the global store reads back what it writes in every table (subscriptions i
     expect(store.previews.get('p2')?.pinned).toBe(true);
     expect(store.previews.idle(600)).toEqual(['p1']);
 
-    const coder = { name: 'Coder', role: 'coder', instructions: 'Build it.', tools: [], knowledgePacks: [], custom: false };
+    const coder = { name: 'Coder', role: 'coder', instructions: 'Build it.', tools: [], custom: false };
     store.agents.save(coder);
-    store.agents.save({ ...coder, instructions: 'Build it well.', tools: ['ask'], knowledgePacks: ['v3'], custom: true });
-    expect(store.agents.read('Coder')).toEqual({ ...coder, instructions: 'Build it well.', tools: ['ask'], knowledgePacks: ['v3'], custom: true });
+    store.agents.save({ ...coder, instructions: 'Build it well.', tools: ['ask'], custom: true });
+    expect(store.agents.read('Coder')).toEqual({ ...coder, instructions: 'Build it well.', tools: ['ask'], custom: true });
 
     store.pushSubscriptions.save({ endpoint: 'https://push/a', p256dh: 'k1', auth: 'a1' });
     store.pushSubscriptions.save({ endpoint: 'https://push/a', p256dh: 'k2', auth: 'a2' });

@@ -13,17 +13,15 @@ interface AgentRow {
   role: string;
   instructions: string;
   tools_json: string;
-  knowledge_packs_json: string;
   custom: number;
 }
 
-const INSERT = `INSERT INTO agents (name, role, instructions, tools_json, knowledge_packs_json, custom, updated_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?)`;
+const INSERT = `INSERT INTO agents (name, role, instructions, tools_json, custom, updated_at)
+  VALUES (?, ?, ?, ?, ?, ?)`;
 const UPSERT = `${INSERT} ON CONFLICT (name) DO UPDATE SET role = excluded.role, instructions = excluded.instructions,
-  tools_json = excluded.tools_json, knowledge_packs_json = excluded.knowledge_packs_json,
-  custom = excluded.custom, updated_at = excluded.updated_at`;
+  tools_json = excluded.tools_json, custom = excluded.custom, updated_at = excluded.updated_at`;
 const INSERT_MISSING = `${INSERT} ON CONFLICT (name) DO NOTHING`;
-const COLUMNS = 'name, role, instructions, tools_json, knowledge_packs_json, custom';
+const COLUMNS = 'name, role, instructions, tools_json, custom';
 // The agent named the same ignoring case (by the `lower(name)` index), the exactly named one first.
 const SAME_NAME_ANY_CASE = 'SELECT name FROM agents WHERE lower(name) = lower(?) ORDER BY name = ? DESC LIMIT 1';
 
@@ -32,7 +30,6 @@ const agentOf = (row: AgentRow): Agent => ({
   role: row.role,
   instructions: row.instructions,
   tools: JSON.parse(row.tools_json) as string[],
-  knowledgePacks: JSON.parse(row.knowledge_packs_json) as string[],
   custom: row.custom === 1,
 });
 
@@ -50,7 +47,7 @@ export class Agents {
     private readonly now: () => number,
   ) {}
 
-  /** Every agent by name, without the instructions, tools and packs a list does not show. */
+  /** Every agent by name, without the instructions and tools a list does not show. */
   list(): AgentSummary[] {
     const rows = this.conn.prepare('SELECT name, role, custom FROM agents ORDER BY name').all() as unknown as Pick<
       AgentRow,
@@ -94,8 +91,8 @@ export class Agents {
 
   /** Runs `sql` for `agent` inside the caller's transaction, announcing the row when it changed. */
   private write(sql: string, agent: Agent): boolean {
-    const { name, role, instructions, tools, knowledgePacks, custom } = agent;
-    const params = [name, role, instructions, JSON.stringify(tools), JSON.stringify(knowledgePacks), flag(custom), this.now()];
+    const { name, role, instructions, tools, custom } = agent;
+    const params = [name, role, instructions, JSON.stringify(tools), flag(custom), this.now()];
     const changed = Number(this.conn.prepare(sql).run(...params).changes) > 0;
     if (changed) this.conn.changed('agents', name);
     return changed;

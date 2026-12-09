@@ -157,7 +157,7 @@ const mcpCall = async (mcp: JsonRpcPeer, name: string, args: Readonly<Record<str
   return answer.isError ? { error: answer.content[0]?.text } : JSON.parse(answer.content[0]?.text ?? 'null');
 };
 
-const LEAD_AGENT = { name: 'Lead', role: 'lead', instructions: 'Plan in slices.', tools: [], knowledgePacks: [], custom: false };
+const LEAD_AGENT = { name: 'Lead', role: 'lead', instructions: 'Plan in slices.', tools: [], custom: false };
 const CLAUDE: Subscription = {
   id: 'claude', label: 'Claude', providerKey: 'claude', launch: { command: 'claude-code-acp', args: [], env: {} }, status: 'ready',
   lastError: null, lastProbedAt: null, auth: { signedIn: true, account: null, signInCommand: null, authMethods: [] },

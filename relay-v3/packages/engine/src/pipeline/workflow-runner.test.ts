@@ -30,7 +30,7 @@ const REVIEWER_SLOT = { runner: 'claude', model: 'gemini' } as const;
 function liveSteps(
   conn: SqlConnection, clock: ReturnType<typeof testClock>, worktrees: Worktrees, flow: Workflow,
   { server = new ToolServer({}), blobs = new BlobStore('/nonexistent/relay-blobs'), agents = [], onPrompt = () => undefined }:
-    { server?: ToolServer; blobs?: BlobStore; agents?: { name: string; role: string; instructions: string; tools: never[]; knowledgePacks: never[]; custom: boolean }[]; onPrompt?: (cwd: string, prompt: string) => void },
+    { server?: ToolServer; blobs?: BlobStore; agents?: { name: string; role: string; instructions: string; tools: never[]; custom: boolean }[]; onPrompt?: (cwd: string, prompt: string) => void },
 ) {
   return liveAdapters({
     conn, blobs, worktrees, now: clock.now, recipe: () => Promise.resolve({ kind: 'none' }),
@@ -149,7 +149,7 @@ describe('live model steps', () => {
     const conn = testProject();
     const clock = testClock();
     const cwds: string[] = [];
-    const agent = (name: string, role: string) => ({ name, role, instructions: '', tools: [] as never[], knowledgePacks: [] as never[], custom: false });
+    const agent = (name: string, role: string) => ({ name, role, instructions: '', tools: [] as never[], custom: false });
     // Spike works in a worktree; its report step is handed to the Coder here.
     const flow = workflow('spike', {}, { report: { role: 'coder' } });
     const worktrees = { project: { repoDir: '/repo' }, buildFor: () => ({ path: '/wt' }) } as unknown as Worktrees;

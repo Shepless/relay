@@ -368,7 +368,7 @@ test('a started worker is given its role, the rules and its role\'s packs, each 
   const woken: string[] = [];
   const scheduler = new WakeScheduler(conn, { busy: () => false, deliver: (_session, prompt) => (woken.push(prompt), Promise.resolve('delivered')) }, { read: () => '' });
   const worker = heldRunner();
-  const coder = { name: 'Coder', role: 'Build', instructions: 'You write code.', tools: [], knowledgePacks: [], custom: false };
+  const coder = { name: 'Coder', role: 'Build', instructions: 'You write code.', tools: [], custom: false };
   const coord = coordTools({
     conn, blobs: new BlobStore(join(root, 'blobs')), repoDir: repo, worktrees: testWorktrees(conn, root, repo), spawn: worker.spawn,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
@@ -583,7 +583,7 @@ test('finishWorker skips sending report mail when the coordinated run is already
   const woken: string[] = [];
   const worker = heldRunner();
   worker.state.held = true;
-  const coder = { name: 'Coder', role: 'Build', instructions: 'You write code.', tools: [], knowledgePacks: [], custom: false };
+  const coder = { name: 'Coder', role: 'Build', instructions: 'You write code.', tools: [], custom: false };
   const coord = coordTools({
     conn, blobs: new BlobStore(join(root, 'blobs')), repoDir: repo, worktrees: testWorktrees(conn, root, repo), spawn: worker.spawn,
     tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },

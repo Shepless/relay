@@ -54,7 +54,7 @@ async function setup() {
   const tools = coordTools({
     conn: engine.conn, blobs: engine.blobs, repoDir: engine.dir, worktrees: { createBuild: () => Promise.reject(new Error('no copies')), removeForRun: () => Promise.resolve() },
     spawn: held.spawn, tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
-    snapshots: () => ({ workflows: null, config: null, quota: null, agents: ['Coder', 'Reviewer'].map((name) => ({ name, role: name.toLowerCase(), instructions: '', tools: [], knowledgePacks: [], custom: false })) }), onMail: () => mailed(), now: () => 50,
+    snapshots: () => ({ workflows: null, config: null, quota: null, agents: ['Coder', 'Reviewer'].map((name) => ({ name, role: name.toLowerCase(), instructions: '', tools: [], custom: false })) }), onMail: () => mailed(), now: () => 50,
   });
   cleanups.push(() => tools.drain());
   await engine.session.receive({ type: 'view.sub', subId: 'chats', view: { name: 'chats', projectId: 'p1' } });

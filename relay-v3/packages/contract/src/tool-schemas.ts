@@ -393,11 +393,11 @@ const ACTION_SETS = {
     fields: {
       name: text('The agent\'s name.'), new: bool('Add a new agent rather than change one.'),
       renameTo: str('A new name for a custom agent; built-in agents keep theirs.'), role: str('The slug workflow steps find this agent by.'),
-      instructions: str('Its whole instructions (needed for a new agent).'), knowledge: texts('The knowledge packs it reads.'),
+      instructions: str('Its whole instructions (needed for a new agent).'),
       names: { ...texts('The agents removed.'), minItems: 1 },
     },
     actions: {
-      save: { does: 'Add an agent (new: true), or change one.', needs: ['name'], takes: ['new', 'renameTo', 'role', 'instructions', 'knowledge'] },
+      save: { does: 'Add an agent (new: true), or change one.', needs: ['name'], takes: ['new', 'renameTo', 'role', 'instructions'] },
       remove: { does: 'Ask the owner to remove custom agents.', needs: ['names'] },
       reset: { does: 'Ask the owner to reset a built-in agent to its default.', needs: ['name'] },
     },

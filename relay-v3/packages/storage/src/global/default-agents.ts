@@ -8,7 +8,6 @@ const builtIn = (name: string, role: string, instructions: string): Agent => ({
   role,
   instructions: instructions.trim(),
   tools: [],
-  knowledgePacks: [],
   custom: false,
 });
 

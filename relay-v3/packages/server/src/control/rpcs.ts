@@ -251,13 +251,12 @@ function resetAgent(store: GlobalStore, name: string): void {
 
 /** The saved agent: what the change gives, the stored definition for what it leaves out, and plain defaults for a new one. */
 function agentToSave(input: Extract<RpcInput<'global.agents.change'>, { op: 'save' }>, stored: Agent | undefined): Agent {
-  const base = stored ?? { role: input.name, tools: [], knowledgePacks: [], custom: true };
+  const base = stored ?? { role: input.name, tools: [], custom: true };
   return {
     name: input.name,
     role: input.role ?? base.role,
     instructions: input.instructions,
     tools: input.tools ?? base.tools,
-    knowledgePacks: input.knowledgePacks ?? base.knowledgePacks,
     custom: base.custom,
   };
 }

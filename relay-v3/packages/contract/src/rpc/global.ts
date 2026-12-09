@@ -89,7 +89,6 @@ export const GLOBAL_PROCEDURES = {
         role: optional(name),
         instructions: string(),
         tools: optional(array(name)),
-        knowledgePacks: optional(array(name)),
       }),
       object({ op: literal('remove'), name }),
       object({ op: literal('reset'), name }),

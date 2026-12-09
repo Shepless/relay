@@ -78,7 +78,7 @@ test('a built-in agent resets to its shipped definition; a custom agent has none
   const { store } = openGlobalStore(':memory:');
   const shipped = store.agents.read('Reviewer')!;
   store.agents.save({ ...shipped, instructions: 'Wave it through.', tools: ['ask'] });
-  store.agents.save({ name: 'Scout', role: 'Scout', instructions: 'Look around.', tools: [], knowledgePacks: [], custom: true });
+  store.agents.save({ name: 'Scout', role: 'Scout', instructions: 'Look around.', tools: [], custom: true });
 
   store.agents.save(store.agents.defaultFor('Reviewer')!);
 
@@ -89,7 +89,7 @@ test('a built-in agent resets to its shipped definition; a custom agent has none
 
 test('an agent is saved with its name and role trimmed; a blank one, or a new name differing only in case, is refused', () => {
   const { store } = openGlobalStore(':memory:');
-  const scout = { name: ' Scout ', role: ' scout\t', instructions: 'Look around.', tools: [], knowledgePacks: [], custom: true };
+  const scout = { name: ' Scout ', role: ' scout\t', instructions: 'Look around.', tools: [], custom: true };
 
   store.agents.save(scout);
   store.agents.save({ ...scout, name: 'Scout', instructions: 'Look further.' }); // the same agent changes

@@ -60,7 +60,7 @@ test.each([
   writeFileSync(join(dir, 'knowledge', 'engine', 'pack.md'), '---\ntitle: Engine\npaths: [relay-v3/packages/engine/src/**]\n---\nEngine notes.\n');
   mkdirSync(join(dir, 'knowledge', 'style'));
   writeFileSync(join(dir, 'knowledge', 'style', 'pack.md'), '---\ntitle: Style\npaths: [docs/**]\n---\nStyle notes.\n');
-  const reviewer = { name, role, instructions: 'You review.', tools: [], knowledgePacks: ['style'], custom: false };
+  const reviewer = { name, role, instructions: 'You review.', tools: [], custom: false };
   const prompts: string[] = [];
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, recipe: () => Promise.resolve({ kind: 'none' }),

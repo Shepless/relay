@@ -101,7 +101,6 @@ function saveAgent(store: GlobalStore, { meta, instructions }: AgentFile, report
   store.agents.save({
     name, role, instructions,
     tools: listOf(meta['tools']),
-    knowledgePacks: listOf(meta['knowledge']),
     custom: shipped === undefined,
   });
 }

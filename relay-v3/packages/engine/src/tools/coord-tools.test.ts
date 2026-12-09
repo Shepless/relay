@@ -14,7 +14,7 @@ import { ToolServer, type ToolCaller, type ToolHandler } from './server';
 
 const LEAD = '00000000-0000-4000-8000-00000000000f';
 const lead: ToolCaller = { role: 'lead', sessionId: LEAD, dispatchId: null };
-const CODER = { name: 'Coder', role: 'build', instructions: 'You write code.', tools: [], knowledgePacks: ['web'], custom: false };
+const CODER = { name: 'Coder', role: 'build', instructions: 'You write code.', tools: [], custom: false };
 const SNAPSHOTS: Snapshots = { workflows: null, config: null, quota: null, agents: [CODER] };
 
 const cleanups: (() => void | Promise<void>)[] = [];

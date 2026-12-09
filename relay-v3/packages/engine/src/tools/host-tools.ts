@@ -127,8 +127,8 @@ function agentSave(args: Args, agents: readonly Agent[]): { save: AgentSave; rep
   const instructions = (args.instructions as string | undefined) ?? existing?.instructions;
   if (instructions === undefined) throw new Error('a new agent needs its instructions');
   // Whether an agent is custom is the host's to keep, so it is not sent back.
-  const kept = existing && { role: existing.role, tools: existing.tools, knowledgePacks: existing.knowledgePacks };
-  const save = { ...kept, name: renameTo, instructions, ...defined({ role, knowledgePacks: args.knowledge as string[] | undefined }) };
+  const kept = existing && { role: existing.role, tools: existing.tools };
+  const save = { ...kept, name: renameTo, instructions, ...defined({ role }) };
   return renameTo === current ? { save } : { save, replaces: current };
 }
 

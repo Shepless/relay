@@ -42,7 +42,7 @@ function renderAgents() {
 }
 
 const summary = (name: string, extra: object = {}) => ({ name, role: name.toLowerCase(), custom: false, ...extra });
-const agent = (name: string, extra: object = {}) => ({ ...summary(name), instructions: 'Plan.', tools: [], knowledgePacks: [], ...extra });
+const agent = (name: string, extra: object = {}) => ({ ...summary(name), instructions: 'Plan.', tools: [], ...extra });
 const LISTED = { agents: [summary('Coder'), summary('Zed', { custom: true }), summary('Lead'), summary('Alpha', { custom: true }), summary('Architect')] };
 const DONE = { ok: true };
 
@@ -116,10 +116,9 @@ test('lists built-in then custom agents, edits and saves one, creates and delete
 test('Relay tools is a read-only summary of the context\'s real tools, packs and workspace access are gone, and leaving unsaved edits asks first', async () => {
   const screen = renderAgents();
   screen.show('agents', LISTED);
-  await screen.answer('global.agents.read', agent('Lead', { knowledgePacks: ['legacy'] }));
+  await screen.answer('global.agents.read', agent('Lead'));
   // knowledge is project-scoped: no project view is read here, no pack is offered, only a pointer to the Knowledge screen
   expect(screen.subscribed()).toEqual(['agents']);
-  expect(document.body.textContent).not.toContain('legacy');
   expect(document.querySelector('a[href="#/knowledge"]')?.textContent).toBe('Knowledge');
 
   // the dead editable picker is gone; Lead's summary counts the tools its context really has, never the stored empty list

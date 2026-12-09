@@ -42,7 +42,7 @@ const subscription = (id: string, efforts: string[]) => ({
   id, options: [{ id: 'effort', category: 'thought_level', label: 'Effort', current: null, values: efforts.map((effort) => ({ id: effort, label: effort })) }],
 });
 const SUBSCRIPTIONS = [subscription('claude', ['low', 'medium', 'high', 'xhigh', 'max']), subscription('agy', ['low', 'high'])];
-const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], knowledgePacks: ['v3'], custom: false };
+const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], custom: false };
 /** The host's agents. */
 const AGENTS = [CODER, { ...CODER, name: 'Reviewer' }, { ...CODER, name: 'Fixer', role: 'mender' }, { ...CODER, name: 'Researcher', role: 'researcher' },
   { ...CODER, name: 'Helper', role: 'helper', custom: true }];
@@ -133,12 +133,12 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
     ['project', { action: 'set_setting', setting: 'governorTestSlots', value: ' Auto ' }, [
       { name: 'global.settings.set', input: { changes: { governorTestSlots: null } } },
     ]],
-    ['agent', { action: 'save', name: 'helper', renameTo: 'Builder', role: ' builder ', knowledge: ['web'] }, [
-      { name: 'global.agents.change', input: { op: 'save', name: 'Builder', role: 'builder', instructions: 'Code.', tools: [], knowledgePacks: ['web'] } },
+    ['agent', { action: 'save', name: 'helper', renameTo: 'Builder', role: ' builder ' }, [
+      { name: 'global.agents.change', input: { op: 'save', name: 'Builder', role: 'builder', instructions: 'Code.', tools: [] } },
       { name: 'global.agents.change', input: { op: 'remove', name: 'Helper' } },
     ]],
     ['agent', { action: 'save', name: 'coder', renameTo: ' Coder ', role: 'builder' }, [
-      { name: 'global.agents.change', input: { op: 'save', name: 'Coder', role: 'builder', instructions: 'Code.', tools: [], knowledgePacks: ['v3'] } },
+      { name: 'global.agents.change', input: { op: 'save', name: 'Coder', role: 'builder', instructions: 'Code.', tools: [] } },
     ]],
     ['workflow', { action: 'save', workflow: QUICK, projectScoped: true }, [
       { name: 'global.workflows.change', input: { op: 'save', workflow: { ...QUICK, steps: [{ ...STEP, role: null, adapter: null, idle_timeout_ms: null }] }, projectId: 'p1' } },
