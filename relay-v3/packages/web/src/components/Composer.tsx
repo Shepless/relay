@@ -80,7 +80,8 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
   };
   useEffect(() => {
     if (editing === null) return;
-    change(editing.text);
+    // caret 0 so a message ending in `@M36` doesn't reopen the picker unprompted
+    change(editing.text, 0);
     mentions.restore(editing.mentions);
     // only a new Edit puts its message in the box
   }, [editing]);
@@ -120,6 +121,7 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
               files={editing.attachments.length}
               onCancel={() => {
                 change('');
+                mentions.clear();
                 onCancelEdit?.();
               }}
             />
