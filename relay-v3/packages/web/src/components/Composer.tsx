@@ -129,7 +129,8 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
     recall.reset();
     setSending(true);
     if (command !== null) {
-      slash?.run(command.command).then(
+      // a mention whose label was deleted or edited away is not sent
+      slash?.run(command.command, mentionsIn(message, mentions.picked)).then(
         () => {
           setSending(false);
           mentions.clear();

@@ -66,3 +66,13 @@ export function mentionsIn(text: string, mentions: readonly Mention[]): readonly
   for (const span of mentionSpans(text, mentions)) if (typeof span !== 'string') named.set(mentionId(span.mention), span.mention);
   return [...named.values()];
 }
+
+/**
+ * `objective` followed by what its `@` mentions name, each with its canonical id: a bare `@M48` tells a playbook nothing,
+ * so it reads the ids and titles instead. Unchanged when it names none.
+ */
+export function withReferences(objective: string, mentions: readonly Mention[]): string {
+  if (mentions.length === 0) return objective;
+  const lines = mentions.map((mention) => `- ${mention.kind} ${mention.code ?? '(no code)'} "${mention.title}": ${mentionId(mention)}`);
+  return `${objective}\n\nReferenced roadmap items:\n${lines.join('\n')}`;
+}

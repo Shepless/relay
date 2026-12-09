@@ -7,8 +7,9 @@ import { TransportProvider } from '../transport/react';
 import { RelaySocket, type ViewValue } from '../transport/ws';
 import { TooltipProvider } from '../ui/tooltip';
 import { Composer } from './Composer';
-import { mentionSpans, mentionTrigger, type Mention } from './composer-trigger';
+import { mentionSpans, mentionTrigger, withReferences, type Mention } from './composer-trigger';
 import { MENTION_SEARCH_MS } from './MentionPicker';
+import type { SlashSource } from './SlashCommandMenu';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -38,7 +39,7 @@ test('an @ opens only at the start or after a space and closes at a space; a lab
 });
 
 /** The composer on a fake wire, searching with `search`; `scope` pushes the rows' live `roadmapScope`. */
-function mount(search: (query: string) => Promise<readonly Mention[]>) {
+function mount(search: (query: string) => Promise<readonly Mention[]>, slash?: SlashSource) {
   const sent: { readonly type: string; readonly subId?: string }[] = [];
   let events: { opened(): void; message(text: string): void } | undefined;
   const socket = new RelaySocket((handlers) => ((events = handlers), { send: (text) => void sent.push(JSON.parse(text) as { type: string }), close: () => undefined }), {
@@ -52,7 +53,7 @@ function mount(search: (query: string) => Promise<readonly Mention[]>) {
   act(() => root.render(
     <TransportProvider socket={socket}>
       <TooltipProvider>
-        <Composer running={false} onSend={onSend} onStop={() => {}} upload={vi.fn()} picker={null} queued={null} meter={null} chat={null} savedDraft={null} onDraft={() => {}} history={[]} mentionSource={{ projectId: 'p1', search }} />
+        <Composer running={false} onSend={onSend} onStop={() => {}} upload={vi.fn()} picker={null} queued={null} meter={null} chat={null} savedDraft={null} onDraft={() => {}} history={[]} mentionSource={{ projectId: 'p1', search }} {...(slash === undefined ? {} : { slash })} />
       </TooltipProvider>
     </TransportProvider>,
   ));
@@ -138,4 +139,22 @@ test('a failed search says so with Retry, and an empty one says what to try', as
   composer.press('Enter'); // nothing to pick: Enter sends what is typed
   await act(async () => {});
   expect(composer.onSend).toHaveBeenCalledWith('@zz', [], false, []);
+});
+
+test('a /workflow brief runs with the mentions it still names, and carries their ids and titles; with none it is unchanged', async () => {
+  vi.useFakeTimers();
+  const run = vi.fn(async () => undefined);
+  const composer = mount(async () => [milestone, slice1], { playbooks: [], run });
+  composer.type('/workflow research Design @M36/01 and @');
+  await composer.settle();
+  composer.press('Enter'); // picks the first row: @M36
+  composer.type('/workflow research Design @M36/01 and @M36 now');
+  composer.press('Enter');
+  await act(async () => {});
+  expect(run).toHaveBeenCalledWith({ name: 'workflow', slug: 'research', objective: 'Design @M36/01 and @M36 now' }, [milestone]);
+
+  expect(withReferences('Design it', [])).toBe('Design it');
+  expect(withReferences('Design @M36 and @M36/01', [milestone, slice1])).toBe(
+    `Design @M36 and @M36/01\n\nReferenced roadmap items:\n- milestone M36 "Lead Chat Power Tools": ${M36}\n- slice M36/01 "Slash commands": ${S01}`,
+  );
 });

@@ -68,6 +68,8 @@ export interface PlaybookRun {
   readonly workflowSlug: string;
   readonly title: string;
   readonly objective: string;
+  /** Who started it: the owner from the box, or Lead. */
+  readonly initiatedBy: 'owner' | 'lead';
   readonly state: 'running' | 'completed' | 'failed' | 'stopped';
   readonly steps: readonly PlaybookStep[];
   /** Why it failed or who stopped it. */
@@ -131,10 +133,10 @@ function playbookRunOf(item: NoticeItem): PlaybookRun | null {
   return run;
 }
 
-function playbookFrom({ runId, workflowSlug, title, objective, state, steps, error }: Record<string, unknown>): PlaybookRun | null {
+function playbookFrom({ runId, workflowSlug, title, objective, initiatedBy, state, steps, error }: Record<string, unknown>): PlaybookRun | null {
   if (!str(runId) || !isId('run', runId) || !str(workflowSlug) || typeof state !== 'string' || !RUN_STATES.has(state) || !Array.isArray(steps)) return null;
   return {
-    runId, workflowSlug, title: str(title) ? title : workflowSlug, objective: typeof objective === 'string' ? objective : '',
+    runId, workflowSlug, title: str(title) ? title : workflowSlug, objective: typeof objective === 'string' ? objective : '', initiatedBy: initiatedBy === 'owner' ? 'owner' : 'lead',
     state: state as PlaybookRun['state'], steps: steps.flatMap(playbookStepFrom), error: str(error) ? error : null,
   };
 }
@@ -260,7 +262,7 @@ export function groupExchanges(items: readonly ChatItem[], previous: readonly Ex
       groups.push(current);
       continue;
     }
-    if (current === null) {
+    if (current === null || startsOwnRun(current, item)) {
       current = { key: item.id, prompt: null, entries: [], items: [], streaming: false, turnId: null };
       groups.push(current);
     }
@@ -275,6 +277,10 @@ export function groupExchanges(items: readonly ChatItem[], previous: readonly Ex
     return { key: group.key, prompt: group.prompt, entries: group.entries, items: group.items, streaming: group.streaming, turnId: group.turnId };
   });
 }
+
+/** An owner's run is theirs, not Lead's: it stands below the reply and footer before it, not inside that exchange. */
+const startsOwnRun = (current: Grouping, item: ChatItem): boolean =>
+  item.kind === 'notice' && current.entries.length > 0 && playbookRunOf(item)?.initiatedBy === 'owner';
 
 const sameItems = (a: readonly ChatItem[], b: readonly ChatItem[]): boolean => a.length === b.length && a.every((item, index) => item === b[index]);
 

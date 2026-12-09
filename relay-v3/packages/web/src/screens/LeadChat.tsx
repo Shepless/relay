@@ -7,7 +7,7 @@ import { BtwCard, useBtwAnswer, type BtwQuestion } from '../components/BtwCard';
 import { ChatFeed, type ChatActions, type FeedJump, type RoadmapOpens, type TurnActions } from '../components/ChatFeed';
 import { ChatSearchBar } from '../components/ChatSearchBar';
 import { Composer, QueuedBar, useDraftSaver, useSentHistory, type EditingMessage } from '../components/Composer';
-import type { Mention } from '../components/composer-trigger';
+import { withReferences, type Mention } from '../components/composer-trigger';
 import type { MentionSource } from '../components/MentionPicker';
 import { ContextMeter, latestContext } from '../components/ContextMeter';
 import { DEFAULT_ROUTE, feedReads, saveRoute, useChatItems, useLeadRoute, useLeadThread, useNeeds, useProviders, useWatchedAgent, type RunningAgent } from '../components/lead-chat-state';
@@ -452,13 +452,13 @@ function useSlashSource(socket: RelaySocket, projectId: string, opened: SessionI
     if (opened === null) throw new Error(`This chat has not started yet: ${what}`);
     return opened;
   };
-  const run = async (command: SlashCommand): Promise<void> => {
+  const run = async (command: SlashCommand, mentions: readonly Mention[]): Promise<void> => {
     runs.before();
     try {
       switch (command.name) {
         case 'workflow': {
           const sessionId = await runs.sessionFor();
-          await socket.call('pipeline.runWorkflow', { slug: command.slug, objective: command.objective, sessionId, initiatedBy: 'owner' }, projectId);
+          await socket.call('pipeline.runWorkflow', { slug: command.slug, objective: withReferences(command.objective, mentions), sessionId, initiatedBy: 'owner' }, projectId);
           return;
         }
         case 'btw': {

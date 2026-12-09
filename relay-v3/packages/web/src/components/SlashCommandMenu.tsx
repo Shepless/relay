@@ -6,6 +6,7 @@ import { Button } from '../ui/button';
 import { cn } from '../ui/cn';
 import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover';
 import { WorkTypeIcon } from '../ui/work-type-badge';
+import type { Mention } from './composer-trigger';
 import { commandsMatching, slashTrigger, SLASH_COMMANDS, type SlashCommand, type SlashCommandName, type SlashHint as Hint, type SlashTrigger } from './slash-commands';
 
 /** A thinking workflow `/workflow` can run, as the picker shows it. */
@@ -22,8 +23,8 @@ export interface Playbook {
 /** What the `/` commands run on: the playbooks `/workflow` offers (null until read) and the screen that runs a command. */
 export interface SlashSource {
   readonly playbooks: readonly Playbook[] | null;
-  /** Runs a command read from the box; the box is cleared once it resolves, and kept if it fails. */
-  readonly run: (command: SlashCommand) => Promise<unknown>;
+  /** Runs a command read from the box, with the roadmap items it still `@`-names; the box is cleared once it resolves, and kept if it fails. */
+  readonly run: (command: SlashCommand, mentions: readonly Mention[]) => Promise<unknown>;
 }
 
 type Spec = (typeof SLASH_COMMANDS)[number];

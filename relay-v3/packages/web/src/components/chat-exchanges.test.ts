@@ -54,6 +54,22 @@ test('each turn\'s roadmap changes gather into one card where its first came, ne
   expect(second?.type === 'roadmap' && second.items.map((each) => each.turnId)).toEqual([2]);
 });
 
+test('an owner-started playbook card opens its own exchange below Lead\'s reply; one Lead started stays inside its exchange', () => {
+  const card = (id: number, initiatedBy: 'owner' | 'lead'): ChatItem => ({
+    kind: 'notice', id, ordinal: id, turnId: null, at: 1, streaming: false, noticeKind: 'playbook_run', state: 'running',
+    text: JSON.stringify({ runId: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d', workflowSlug: 'research', title: 'Research', objective: 'Why?', initiatedBy, state: 'running', steps: [], error: null }),
+  });
+  const reply = { ...answer('Done.', false), id: 8, ordinal: 8 };
+
+  const owned = groupExchanges([asked, reply, card(10, 'owner')]);
+  expect(owned.map((exchange) => [exchange.prompt?.id ?? null, exchange.turnId, exchange.entries.map((entry) => entry.type)])).toEqual([[6, 1, ['answer']], [null, null, ['playbook']]]);
+
+  const led = groupExchanges([asked, reply, card(10, 'lead')]);
+  expect(led.map((exchange) => exchange.entries.map((entry) => entry.type))).toEqual([['answer', 'playbook']]);
+
+  expect(groupExchanges([card(10, 'owner')]).map((exchange) => exchange.entries.map((entry) => entry.type))).toEqual([['playbook']]);
+});
+
 // Each note verbatim as the engine writes it (coordinator `outcomeNote`, coord-tools `finishWorker` and `reportOf`), joined as wakes.ts `compose` joins them.
 const wakeText = (...notes: string[]) => `You have ${notes.length} new message${notes.length === 1 ? '' : 's'}:\n\n${notes.join('\n\n')}`;
 const said = (source: 'owner' | 'system', text: string): Extract<ChatItem, { kind: 'user_message' }> =>
