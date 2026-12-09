@@ -112,6 +112,13 @@ const workflow: JsonSchema = { description: 'The whole workflow saved, every ste
   onFailure: choice(FAILURE_POLICIES, 'What happens when a step fails for good.'), steps: { ...list(workflowStep, 'Every step, in order.'), minItems: 1 },
 }) };
 const projectScoped = bool('This project\'s override, not the host\'s own workflow.');
+/** How a subscription's tool is started: run without a shell, and refused shell syntax all the same. */
+const launch: JsonSchema = { description: 'How its tool is started ("add" and "edit"): a custom ACP tool, or a binary already installed.', ...obj({
+  command: text('The command run, without a shell.'),
+}, {
+  args: texts('Its arguments (default none).'),
+  env: { type: 'object', description: 'Environment variables it is started with, each a string (default none).' },
+}) };
 
 /** The project's own settings, then the host's: the names `project_setting_set` takes. */
 const PROJECT_SETTINGS = [
@@ -264,9 +271,10 @@ export const TOOL_SCHEMAS = {
   slice_move: tool('Move slice', 'Move a slice to another milestone.', { sliceId, to: text('The milestone it moves to.') }, {
     after: text('The slice it goes after; none puts it first.'),
   }),
-  failure_settle: tool('Settle failure', 'Ask the owner to settle a failure: give exactly one of sliceId or milestoneId.', {
-    action: choice(['switch', 'allow'], '"switch" tries another model; "allow" lets one slice carry on past its failure.'),
-  }, sliceOrMilestone, ONE_TARGET),
+  failure_settle: tool('Settle failure', 'Ask the owner to settle a failure, or a slice waiting at a gate: give exactly one of sliceId or milestoneId.', {
+    action: choice(['switch', 'allow', 'approve', 'request_changes'],
+      '"switch" tries another model; "allow" lets one slice carry on past its failure; "approve" or "request_changes" answers one slice\'s gate.'),
+  }, { ...sliceOrMilestone, note: str('The note sent with a gate\'s answer ("approve" or "request_changes").') }, ONE_TARGET),
   tests_run: tool('Run tests', 'Run the project\'s tests on a slice, a milestone or the project as it is.', {}, sliceOrMilestone),
   // The running product
   product_run: tool('Run product', 'The running product: its status and log, start, stop, restart or refresh it, or pin it (keep it running while idle).', {
@@ -278,8 +286,10 @@ export const TOOL_SCHEMAS = {
   product_services: tool('Product services', 'The product\'s services: list them, read one\'s log, or restart one.', {
     do: choice(['list', 'log', 'restart'], 'What to do.'),
   }, { name: str('The service (needed to restart; none logs them all).') }),
-  product_backup: tool('Product backup', 'The product\'s backups: list them, or take one now.', { do: choice(['list', 'now'], 'What to do.') }),
-  backup_restore: tool('Restore backup', 'Ask the owner to restore a backup.', { backup: text('The backup, as product_backup lists it.') }),
+  product_backup: tool('Product backup', 'Back up the running product\'s data now, with its run recipe\'s backup command; answers the backup\'s id.', {
+    do: choice(['now'], 'What to do: "now" takes a backup at once.'),
+  }),
+  backup_restore: tool('Restore backup', 'Ask the owner to restore the product\'s data from a backup.', { backup: text('The backup id product_backup answered.') }),
   run_recipe_save: tool('Save run recipe', 'Save how the product is run.', {}, {
     start: str('The command that starts it.'), stop: str('The command that stops it.'), url: str('Where it is reached once running.'),
     content: texts('Paths of content it serves.'), backup: str('The command that backs up its data.'), restore: str('The command that restores a backup.'),
@@ -304,7 +314,9 @@ export const TOOL_SCHEMAS = {
     setting: choice(PROJECT_SETTINGS, 'The setting changed.'),
     value: str('The new value, as text: on/off for switches, a whole number for counts, "auto" or "none" to clear, JSON for leadDefault.'),
   }),
-  release_go: tool('Release milestone', 'Ask the owner to release a milestone.', { milestoneId }),
+  release_go: tool('Release milestone', 'Ask the owner to release a milestone ("go"), or put its release off ("notYet") or dismiss it, which run at once.', { milestoneId }, {
+    decision: choice(['go', 'notYet', 'dismiss'], 'The decision (default "go").'), note: str('Why the release is put off ("notYet" only).'),
+  }),
   release_recipe_save: tool('Save release recipe', 'Save how the project is released.', {
     how: choice(['found', 'tag', 'command', 'registry', 'none'], 'How it is released: "found" saves what the repository suggests.'),
   }, {
@@ -328,7 +340,7 @@ export const TOOL_SCHEMAS = {
     do: choice(['add', 'edit', 'remove', 'refresh_usage', 'check_updates', 'update', 'carry_on', 'sign_in'], 'What to do.'),
   }, {
     id: str('The subscription; none for every one, where that is allowed.'), label: str('Its display name.'), providerKey: str('The runner it is a subscription of.'),
-    force: bool('Refresh even when the last reading is fresh.'), targetVersion: str('The version to update to; none takes the latest.'), methodId: str('The sign-in method.'),
+    launch, force: bool('Refresh even when the last reading is fresh.'), targetVersion: str('The version to update to; none takes the latest.'), methodId: str('The sign-in method.'),
   }),
   subscription_probe: tool('Probe subscription', 'Ask a subscription\'s tool (or every one\'s) which models it offers now.', {}, {
     id: str('The subscription; none probes every one.'), force: bool('Probe even when the last probe is fresh.'),

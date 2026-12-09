@@ -101,10 +101,10 @@ const HOST_RPCS = [
   'global.subscriptions.signIn',
   'global.workflows.list',
   'global.workflows.change',
-  'global.projects.backups',
   'global.projects.remove',
   'global.server.status',
   'preview.saveRecipe',
+  'preview.backup',
 ] as const satisfies readonly RpcName[];
 type HostRpc = (typeof HOST_RPCS)[number];
 

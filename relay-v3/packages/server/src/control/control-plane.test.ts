@@ -404,12 +404,13 @@ test('server status answers without the sidecar, and each maintenance action rea
   expect([h.updater.backup, h.updater.dockerPrune, h.updater.apply, h.restart].map((called) => called.mock.calls.length)).toEqual([1, 1, 1, 1]);
 });
 
-test("an engine's host calls reach only its own project: backups are pinned to it, another project's workflows are refused", async () => {
+test("an engine's host calls reach only its own project: product backups are pinned to it, another project's workflows are refused", async () => {
   const h = host();
   const engines = fakeEngines([]);
   const handlers = { ...globalHandlers({ store: h.store, engines, subscriptions: new SubscriptionService(h.store, engines, fakeTools()) }), ...h.rpc };
   const saveRecipe = vi.fn(async () => ({ ok: true as const }));
-  const routes = { handlers, project: { rpcs: { 'preview.saveRecipe': saveRecipe }, views: {}, streams: {} }, home: h.home, releases: notReleases };
+  const backup = vi.fn(async () => ({ backupId: 'b1' }));
+  const routes = { handlers, project: { rpcs: { 'preview.saveRecipe': saveRecipe, 'preview.backup': backup }, views: {}, streams: {} }, home: h.home, releases: notReleases };
   let callId = 0;
   // each call is checked by the IPC contract first, as the engine's bridge checks it before the server routes it
   const answerOf = async (call: unknown) => {
@@ -418,12 +419,9 @@ test("an engine's host calls reach only its own project: backups are pinned to i
     expect(serverToEngine.parse(reply)).toEqual(reply);
     return reply;
   };
-  await h.rpc['global.projects.backups']({ op: 'create', projectId: 'p-a' });
-
-  // the engine of p-a names p-b: it is answered p-a's backups, and p-b gets none taken
-  const listed = await answerOf({ name: 'global.projects.backups', input: { op: 'create', projectId: 'p-b' } });
-  expect(listed).toMatchObject({ type: 'host.answer', answer: { name: 'global.projects.backups', output: { backups: [expect.anything(), expect.anything()] } } });
-  expect(existsSync(join(h.home, 'project-backups', 'p-b'))).toBe(false);
+  // a backup names no project: it is always the calling engine's own product's
+  expect(await answerOf({ name: 'preview.backup', input: { op: 'backup' } })).toMatchObject({ type: 'host.answer', answer: { name: 'preview.backup', output: { backupId: 'b1' } } });
+  expect(backup).toHaveBeenCalledWith('p-a', { op: 'backup' });
 
   expect(await answerOf({ name: 'global.workflows.list', input: { projectId: 'p-b' } })).toMatchObject({ type: 'host.error', error: { code: 'invalid' } });
   expect(await answerOf({ name: 'global.workflows.list', input: { projectId: 'p-a' } })).toMatchObject({ type: 'host.answer', answer: { name: 'global.workflows.list' } });

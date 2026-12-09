@@ -305,7 +305,7 @@ type HostCall = Extract<EngineToServer, { type: 'host.call' }>['call'];
 type HostReply = Extract<ServerToEngine, { type: 'host.answer' | 'host.error' }>;
 type HostAnswer = Extract<HostReply, { type: 'host.answer' }>['answer'];
 /** The `global.*` procedures an engine may call: the IPC contract has already refused every other. */
-type HostGlobalName = Exclude<HostCall['name'], 'host.appRules' | 'host.release.job' | 'preview.saveRecipe'>;
+type HostGlobalName = Exclude<HostCall['name'], 'host.appRules' | 'host.release.job' | 'preview.saveRecipe' | 'preview.backup'>;
 
 /** What answering an engine's `host.call` reaches: the host's own handlers, the server-served preview procedures and Relay's home. */
 export interface HostRoutes {
@@ -335,13 +335,10 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
       return { name: call.name, output: await appRules(routes.home, call.input) };
     case 'host.release.job':
       return { name: call.name, output: await releaseJob(routes.releases, projectId, call.input) };
-    case 'preview.saveRecipe': {
-      const save = routes.project.rpcs['preview.saveRecipe'];
-      if (!save) throw new CodedError('notFound', 'Saving a run recipe is not served by this server');
-      return { name: call.name, output: await save(projectId, call.input) };
-    }
-    case 'global.projects.backups':
-      return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
+    case 'preview.saveRecipe':
+      return { name: call.name, output: await servedPreview(routes, call.name, 'Saving a run recipe')(projectId, call.input) };
+    case 'preview.backup':
+      return { name: call.name, output: await servedPreview(routes, call.name, "Backing up the product's data")(projectId, call.input) };
     case 'global.projects.remove':
       return { name: call.name, output: await routes.handlers[call.name]({ ...call.input, projectId }) };
     case 'global.workflows.list':
@@ -355,6 +352,15 @@ async function runHostCall(routes: HostRoutes, projectId: string, call: HostCall
     default:
       return answerGlobal(routes, call);
   }
+}
+
+/** The server-served preview procedure `name` an engine reaches, refused when this server does not serve previews. */
+function servedPreview<N extends 'preview.saveRecipe' | 'preview.backup'>(
+  routes: HostRoutes, name: N, what: string,
+): (projectId: string, input: RpcInput<N>) => Promise<RpcOutput<N>> {
+  const served = routes.project.rpcs[name];
+  if (!served) throw new CodedError('notFound', `${what} is not served by this server`);
+  return served;
 }
 
 /**

@@ -118,8 +118,6 @@ const KNOWN_PARITY_GAPS: Readonly<Record<string, readonly string[]>> = {
   roadmap_item: ['pipeline.runs'],
   efficiency_report: ['efficiency.runMeasures', 'efficiency.stepRankings'], // efficiency.report reads the rankings itself
   relay_health: ['health.get', 'health.act', 'health.logs'],
-  product_backup: ['preview.backup'], // calls global.projects.backups instead
-  backup_restore: ['preview.backup'], // calls global.projects.backups instead
 };
 
 /**
@@ -158,7 +156,7 @@ const STATUS = {
 
 /** What the server answers a host call: just what the tools read of it. */
 const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
-  'global.projects.backups': { backups: [{ id: 'b1', at: 0 }] },
+  'preview.backup': { backupId: 'b1' },
   'global.workflows.list': { workflows: ['global', 'project'].map((scope) => ({ workflow: { slug: 'custom', title: 'Custom', builtIn: false }, scope, overridden: false })) },
   'global.subscriptions.registry': { presets: [], registry: [], fetchedAt: null },
   'global.server.status': { version: '3.0.0', uptimeMs: 5, updateAvailable: null, diskFreeBytes: 1 },
@@ -308,7 +306,7 @@ const PLAN: Readonly<Record<string, Plan>> = {
   product_services: { calls: () => [{ do: 'log', name: 'web' }, { do: 'restart', name: 'web' }] },
   preview_status: { calls: one() },
   preview_logs: { calls: one({ lines: 5 }) },
-  product_backup: { calls: one({ do: 'list' }) },
+  product_backup: { calls: one({ do: 'now' }) },
   backup_restore: { calls: one({ backup: 'b1' }) },
   run_recipe_save: { calls: one({ start: 'npm start' }) },
   ai_tools: { calls: () => [{}, { include: ['presets', 'registry', 'settings'] }], proves: ([tools]) => expect((tools as { workflows: unknown }).workflows).toEqual([FEATURE]) },

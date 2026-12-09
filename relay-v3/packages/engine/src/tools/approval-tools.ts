@@ -51,6 +51,8 @@ interface ApprovalAction {
   card(args: Args): Promise<{ title: string; approveLabel: string }> | { title: string; approveLabel: string };
   /** Runs the approved action for chat `sessionId`; answers a short summary of what it did. */
   run(args: Args, sessionId: string): Promise<string>;
+  /** Whether this call is one the owner need not approve, so it runs at once instead of putting a card up. */
+  runsAtOnce?(args: Args): boolean;
 }
 
 const CANCEL = 'Cancel';
@@ -121,12 +123,25 @@ function approvalCard(
   return { awaitingOwner: true, card: card.title, next: 'End your turn now: the action runs only if the owner clicks to approve it.' };
 }
 
-/** A failure_settle card: one slice held on a failure, or a milestone to try again. */
+type SettleAction = 'switch' | 'allow' | 'approve' | 'request_changes';
+const GATE_ANSWERS: ReadonlySet<SettleAction> = new Set(['approve', 'request_changes']);
+
+/** A failure_settle card answering the gate slice `sliceId` waits at. */
+function gateCard(sliceId: string, slice: { title: string; code: string | null }, action: SettleAction): { title: string; approveLabel: string } {
+  if (slice.code !== 'waiting_owner') throw new Error(`Slice ${sliceId} is not waiting at a gate`);
+  return action === 'approve'
+    ? { title: `Approve "${slice.title}" at its gate?`, approveLabel: 'Approve' }
+    : { title: `Send "${slice.title}" back from its gate with changes requested?`, approveLabel: 'Request changes' };
+}
+
+/** A failure_settle card: one slice held on a failure or waiting at a gate, or a milestone to try again. */
 function failureCard(conn: SqlConnection, args: Args): { title: string; approveLabel: string } {
-  const { action } = args as { action: 'switch' | 'allow' };
+  const { action } = args as { action: SettleAction };
+  const gate = GATE_ANSWERS.has(action);
+  if (args.note !== undefined && !gate) throw new Error('a note goes with a gate\'s answer: approve or request_changes');
   if (args.milestoneId !== undefined) {
     const milestoneId = milestoneIdOf(args);
-    if (action === 'allow') throw new Error('allow settles one slice: give its sliceId');
+    if (action !== 'switch') throw new Error(`${action} settles one slice: give its sliceId`);
     const milestone = conn.prepare(MILESTONE).get(milestoneId) as { title: string } | undefined;
     if (!milestone) throw new Error(`No milestone ${milestoneId}`);
     return { title: `Try the failed slices of "${milestone.title}" again?`, approveLabel: 'Try again' };
@@ -134,6 +149,7 @@ function failureCard(conn: SqlConnection, args: Args): { title: string; approveL
   const sliceId = sliceIdOf(args);
   const slice = conn.prepare(SLICE).get(sliceId) as { title: string; code: string | null } | undefined;
   if (!slice) throw new Error(`No slice ${sliceId}`);
+  if (gate) return gateCard(sliceId, slice, action);
   if (slice.code === null || slice.code === 'waiting_owner') throw new Error(`Slice ${sliceId} is not held, so there is no failure to settle`);
   return action === 'allow'
     ? { title: `Accept "${slice.title}" as it is, despite its failure?`, approveLabel: 'Accept it' }
@@ -163,6 +179,16 @@ async function removeMilestone(places: ApprovalPlaces, project: Pick<RpcHandlerM
   };
   new ItemPayloads(conn, places.blobs, now).write(itemId, JSON.stringify(payload));
   return slices.length === 0 ? 'removed' : `removed with ${slices.length} planned slices`;
+}
+
+type ReleaseDecision = 'go' | 'notYet' | 'dismiss';
+const RELEASE_OUTCOME: Readonly<Record<ReleaseDecision, string>> = { go: 'releasing', notYet: 'put off', dismiss: 'dismissed' };
+
+/** `release_go`'s decision, "go" when none is given; only "notYet" carries a note. */
+function releaseDecision(args: Args): ReleaseDecision {
+  const decision = (args.decision ?? 'go') as ReleaseDecision;
+  if (args.note !== undefined && decision !== 'notYet') throw new Error('a note goes with notYet');
+  return decision;
 }
 
 /** The folder `cwd` names inside `repoDir` (the repository itself when absent), wherever its links lead. */
@@ -258,25 +284,33 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
     failure_settle: {
       card: (args) => failureCard(conn, args),
       run: async (args) => {
-        const allow = args.action === 'allow';
+        const action = args.action as SettleAction;
+        if (GATE_ANSWERS.has(action)) {
+          const approve = action === 'approve';
+          await pipeline['pipeline.resolve']({ of: 'gate', sliceId: sliceIdOf(args), approve, ...(typeof args.note === 'string' ? { note: args.note } : {}) });
+          return approve ? 'approved' : 'changes requested';
+        }
+        const allow = action === 'allow';
         if (args.milestoneId !== undefined) await pipeline['pipeline.retry']({ target: 'milestone', milestoneId: milestoneIdOf(args) });
         else await pipeline['pipeline.resolve']({ of: 'failure', sliceId: sliceIdOf(args), settle: allow ? 'accept' : 'retry' });
         return allow ? 'accepted' : 'trying again';
       },
     },
+    // the product's own data, by its run recipe's backup command: the host keeps no list of them, so the id is checked on restore
     backup_restore: {
-      card: async (args) => {
-        const backup = text(args, 'backup');
-        const { backups } = await bridge.host('global.projects.backups', { op: 'list', projectId });
-        const found = backups.find((each) => each.id === backup);
-        if (!found) throw new Error(`No backup ${backup}`);
-        return { title: `Restore the project's records from the backup of ${new Date(found.at).toISOString().slice(0, 16).replace('T', ' ')}?`, approveLabel: 'Restore backup' };
-      },
-      run: async (args) => (await bridge.host('global.projects.backups', { op: 'restore', projectId, backupId: text(args, 'backup') }), 'restored'),
+      card: (args) => ({ title: `Restore the product's data from backup ${text(args, 'backup')}?`, approveLabel: 'Restore backup' }),
+      run: async (args) => (await bridge.host('preview.backup', { op: 'restore', backupId: text(args, 'backup') }), 'restored'),
     },
+    // only "go" releases; putting it off or dismissing it changes nothing outside Relay, so those run without a card
     release_go: {
       card: (args) => ({ title: `Release milestone "${titleOf(MILESTONE, 'milestone', milestoneIdOf(args))}"?`, approveLabel: 'Release' }),
-      run: async (args) => (await pipeline['release.decide']({ milestoneId: milestoneIdOf(args), decision: 'go' }), 'releasing'),
+      run: async (args) => {
+        const decision = releaseDecision(args);
+        const note = args.note === undefined ? {} : { note: text(args, 'note') };
+        await pipeline['release.decide']({ milestoneId: milestoneIdOf(args), decision, ...note });
+        return RELEASE_OUTCOME[decision];
+      },
+      runsAtOnce: (args) => releaseDecision(args) !== 'go',
     },
     project_remove: {
       card: ({ work, data }) => {
@@ -336,9 +370,10 @@ function actions(places: ApprovalPlaces): Readonly<Record<string, ApprovalAction
   };
 }
 
-/** The 11 approval tools: each checks its target, then asks the owner on a card. */
+/** The 11 approval tools: each checks its target, then asks the owner on a card (or runs at once, when it needs no approval). */
 export function approvalTools(places: ApprovalPlaces): Record<string, ToolHandler> {
   return Object.fromEntries(Object.entries(actions(places)).map(([tool, action]) => [tool, async (args: Args, caller: ToolCaller) => {
+    if (action.runsAtOnce?.(args) === true) return { done: await action.run(args, caller.sessionId) };
     const { title, approveLabel } = await action.card(args);
     return approvalCard(places, caller, { title, approveLabel, tool, args });
   }]));

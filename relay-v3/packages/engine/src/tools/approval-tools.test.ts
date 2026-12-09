@@ -39,8 +39,7 @@ function project(dir = mkdtempSync(join(tmpdir(), 'relay-approvals-'))) {
   const bridge: HostBridge = new HostBridge((message: EngineToServer) => {
     if (message.type !== 'host.call') return;
     hostCalls.push(message.call);
-    const output = message.call.name === 'global.projects.backups' ? { backups: [{ id: 'b1', at: 0, bytes: 9 }] } : { ok: true };
-    queueMicrotask(() => bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: message.call.name, output } as never }));
+    queueMicrotask(() => bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: message.call.name, output: { ok: true } } as never }));
   });
   const record = (name: string) => (input: unknown) => (pipelineCalls.push({ name, input }), Promise.resolve({ ok: true as const }));
   let turnId = records.startTurn('user');
@@ -83,7 +82,7 @@ test('each approval tool refuses a missing target, else asks on an approval card
     { tool: 'milestone_remove', missing: { milestoneId: OTHER }, args: { milestoneId: MILESTONE }, approve: 'Remove milestone' },
     { tool: 'slice_remove', missing: { sliceId: OTHER }, args: { sliceId: SLICE }, approve: 'Remove slice' },
     { tool: 'failure_settle', missing: { action: 'allow', sliceId: OTHER }, args: { action: 'allow', sliceId: SLICE }, approve: 'Accept it' },
-    { tool: 'backup_restore', missing: { backup: 'b0' }, args: { backup: 'b1' }, approve: 'Restore backup' },
+    { tool: 'backup_restore', missing: null, args: { backup: 'b1' }, approve: 'Restore backup' },
     { tool: 'release_go', missing: { milestoneId: OTHER }, args: { milestoneId: MILESTONE }, approve: 'Release' },
     { tool: 'project_remove', missing: null, args: { work: 'later', data: 'keep' }, approve: 'Remove project' },
     { tool: 'command_run', missing: { command: 'true', summary: 'Escape', cwd: '../..' }, args: { command: 'true', summary: 'Check', cwd: 'web' }, approve: 'Run command' },
@@ -108,11 +107,9 @@ test('each approval tool refuses a missing target, else asks on an approval card
     { name: 'pipeline.resolve', input: { of: 'failure', sliceId: SLICE, settle: 'accept' } },
     { name: 'release.decide', input: { milestoneId: MILESTONE, decision: 'go' } },
   ]);
-  // The backups are listed to check the one named, refused and approved alike.
+  // A restore is of the product's data, through the preview's own backups.
   expect(p.hostCalls).toEqual([
-    { name: 'global.projects.backups', input: { op: 'list', projectId: 'p1' } },
-    { name: 'global.projects.backups', input: { op: 'list', projectId: 'p1' } },
-    { name: 'global.projects.backups', input: { op: 'restore', projectId: 'p1', backupId: 'b1' } },
+    { name: 'preview.backup', input: { op: 'restore', backupId: 'b1' } },
     { name: 'global.projects.remove', input: { projectId: 'p1', deleteFiles: false } },
     { name: 'global.agents.change', input: { op: 'remove', name: 'Helper' } },
     { name: 'global.agents.change', input: { op: 'reset', name: 'Coder' } },
@@ -183,6 +180,30 @@ test('milestone_remove takes a milestone with its planned slices and decisions o
     milestones: [{ ...removed, code: null, title: 'Views' }],
     slices: [{ ...removed, sliceId: SLICE, title: 'Board' }, { ...removed, sliceId: OTHER, title: 'Inbox' }],
   })]);
+});
+
+test('release_go puts a release off or dismisses it at once, with no card; failure_settle answers a gate only on the owner\'s approval', async () => {
+  const p = project();
+  seed(p.conn, p.dir);
+  expect(await p.tools.release_go?.({ milestoneId: MILESTONE, decision: 'notYet', note: 'After QA' }, LEAD)).toEqual({ done: 'put off' });
+  expect(await p.tools.release_go?.({ milestoneId: MILESTONE, decision: 'dismiss' }, LEAD)).toEqual({ done: 'dismissed' });
+  await expect(p.tools.release_go?.({ milestoneId: MILESTONE, decision: 'dismiss', note: 'No' }, LEAD)).rejects.toThrow('a note goes with notYet');
+  expect(p.cards()).toEqual([]);
+
+  // a slice held on a failure is not at a gate, and a gate's answer settles one slice, never a milestone
+  await expect(p.tools.failure_settle?.({ action: 'approve', sliceId: SLICE }, LEAD)).rejects.toThrow('is not waiting at a gate');
+  await expect(p.tools.failure_settle?.({ action: 'approve', milestoneId: MILESTONE }, LEAD)).rejects.toThrow('give its sliceId');
+  p.conn.db.exec(`UPDATE slices SET hold_code = 'waiting_owner', hold_message = 'Waiting for approval at gate' WHERE id = '${SLICE}'`);
+  const { card } = (await p.tools.failure_settle?.({ action: 'request_changes', sliceId: SLICE, note: 'Tighten the copy' }, LEAD)) as { card: string };
+  expect(p.pipelineCalls).toHaveLength(2);
+  p.answer({ [card]: 'Request changes' });
+  expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain('failure_settle: changes requested');
+
+  expect(p.pipelineCalls).toEqual([
+    { name: 'release.decide', input: { milestoneId: MILESTONE, decision: 'notYet', note: 'After QA' } },
+    { name: 'release.decide', input: { milestoneId: MILESTONE, decision: 'dismiss' } },
+    { name: 'pipeline.resolve', input: { of: 'gate', sliceId: SLICE, approve: false, note: 'Tighten the copy' } },
+  ]);
 });
 
 test('only the exact approve answer runs, once: Cancel, an unanswered card or other words run nothing, and settling again runs nothing', async () => {

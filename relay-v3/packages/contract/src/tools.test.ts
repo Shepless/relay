@@ -189,10 +189,10 @@ const HOST_CALLS = {
   'global.subscriptions.signIn': { id: 'agy' },
   'global.workflows.list': {},
   'global.workflows.change': { op: 'remove', slug: 'quick' },
-  'global.projects.backups': { op: 'list', projectId: 'p-a' },
   'global.projects.remove': { projectId: 'p-a', deleteFiles: false },
   'global.server.status': {},
   'preview.saveRecipe': { recipe: 'npm run dev', startNew: false },
+  'preview.backup': { op: 'restore', backupId: 'b1' },
   'host.appRules': { op: 'set', content: '# Rules' },
 };
 
@@ -204,6 +204,7 @@ test('an engine may call only the allowed host procedures over host.call; runnin
     'global.projects.add': { op: 'folder', path: '/w/x' },
     'global.projects.browse': { op: 'list', path: '/w' },
     'global.projects.restartEngine': { projectId: 'p-a' },
+    'global.projects.backups': { op: 'restore', projectId: 'p-a', backupId: 'b1' },
   };
   for (const [name, input] of Object.entries(ownerOnly)) {
     expect(RPC_CATALOG[name as keyof typeof RPC_CATALOG].input.safeParse(input), name).toMatchObject({ ok: true });

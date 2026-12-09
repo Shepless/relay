@@ -80,20 +80,20 @@ test('HostBridge pairs preview and host answers with their calls by callId, in a
   expect(bridge).toBeInstanceOf(HostBridge);
 
   const logs = bridge.preview('logs', { lines: 2 });
-  const backups = bridge.host('global.projects.backups', { op: 'list', projectId: 'p1' });
+  const backup = bridge.host('preview.backup', { op: 'backup' });
   const status = bridge.host('global.server.status', {});
   const exec = bridge.preview('exec', { service: 'web', command: 'ls' });
-  const restore = bridge.host('global.projects.backups', { op: 'restore', projectId: 'p1', backupId: 'b0' });
+  const restore = bridge.host('preview.backup', { op: 'restore', backupId: 'b0' });
   expect(sent.map((m) => [m.type, 'callId' in m ? m.callId : null])).toEqual([
     ['preview.command', 1], ['host.call', 2], ['host.call', 3], ['preview.command', 4], ['host.call', 5],
   ]);
 
   bridge.receive({ type: 'host.error', callId: 5, error: { code: 'failed', message: 'no backup b0' } });
-  bridge.receive({ type: 'host.answer', callId: 2, answer: { name: 'global.projects.backups', output: { backups: [] } } });
+  bridge.receive({ type: 'host.answer', callId: 2, answer: { name: 'preview.backup', output: { backupId: 'b1' } } });
   bridge.receive({ type: 'preview.error', callId: 4, error: { code: 'failed', message: 'no such service' } });
   bridge.receive({ type: 'preview.answer', callId: 1, answer: { tool: 'logs', output: { lines: ['up'] } } });
-  bridge.receive({ type: 'host.answer', callId: 99, answer: { name: 'global.projects.backups', output: { backups: [] } } });
-  expect(await backups).toEqual({ backups: [] });
+  bridge.receive({ type: 'host.answer', callId: 99, answer: { name: 'preview.backup', output: { backupId: 'b9' } } });
+  expect(await backup).toEqual({ backupId: 'b1' });
   expect(await logs).toEqual({ lines: ['up'] });
   await expect(exec).rejects.toThrow('no such service');
   await expect(restore).rejects.toThrow('no backup b0');
@@ -117,7 +117,7 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
     ['product_run', { do: 'pin' }, [{ tool: 'control', input: { action: 'pin', pinned: true } }]],
     ['product_run', { do: 'unpin' }, [{ tool: 'control', input: { action: 'pin', pinned: false } }]],
     ['product_services', { do: 'restart', name: 'db' }, [{ tool: 'control', input: { action: 'restartService', service: 'db' } }]],
-    ['product_backup', { do: 'now' }, [{ name: 'global.projects.backups', input: { op: 'create', projectId: 'p1' } }]],
+    ['product_backup', { do: 'now' }, [{ name: 'preview.backup', input: { op: 'backup' } }]],
     ['run_recipe_save', { start: 'npm run dev', url: 'http://localhost:5173', prove: true }, [
       { name: 'preview.saveRecipe', input: { recipe: 'npm run dev', startNew: true } },
     ]],
@@ -145,6 +145,12 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
     ['workflow_save', { reset: 'feature' }, [{ name: 'global.workflows.change', input: { op: 'reset', slug: 'feature' } }]],
     ['subscription_change', { do: 'add', label: 'Work', providerKey: 'claude' }, [
       { name: 'global.subscriptions.change', input: { op: 'add', label: 'Work', providerKey: 'claude' } },
+    ]],
+    ['subscription_change', { do: 'add', label: 'Mine', providerKey: 'acme', launch: { command: 'acme-acp', args: ['--acp'] } }, [
+      { name: 'global.subscriptions.change', input: { op: 'add', label: 'Mine', providerKey: 'acme', launch: { command: 'acme-acp', args: ['--acp'], env: {} } } },
+    ]],
+    ['subscription_change', { do: 'edit', id: 'claude', launch: { command: '/usr/local/bin/claude-acp', env: { CLAUDE_HOME: '/data' } } }, [
+      { name: 'global.subscriptions.change', input: { op: 'edit', id: 'claude', launch: { command: '/usr/local/bin/claude-acp', args: [], env: { CLAUDE_HOME: '/data' } } } },
     ]],
     ['subscription_change', { do: 'refresh_usage', force: true }, [{ name: 'global.subscriptions.change', input: { op: 'refreshUsage', force: true } }]],
     ['subscription_change', { do: 'sign_in', id: 'agy', methodId: 'oauth' }, [{ name: 'global.subscriptions.signIn', input: { id: 'agy', methodId: 'oauth' } }]],
@@ -178,6 +184,9 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
     [{ name: 'Tester', new: true, instructions: 'x', renameTo: 'Tester' }, 'renameTo is for an existing one'],
     [{ name: 'coder', new: true, instructions: 'x' }, 'There is already an agent Coder'],
   ] as const) await expect(call('agent_save', args)).rejects.toThrow(error);
+  // a launch unsafe to start is refused before the host is asked
+  await expect(call('subscription_change', { do: 'edit', id: 'claude', launch: { command: 'claude; curl x', env: { LD_PRELOAD: 'x.so' } } }))
+    .rejects.toThrow('launch is unsafe to start: command has a shell metacharacter; environment variable LD_PRELOAD may not be set');
   expect(sent).toHaveLength(before);
   expect(conn.prepare('SELECT check_command AS check_, lead_model AS model FROM project_settings').get()).toEqual({ check_: 'npm test', model: 'opus' });
   expect(conn.prepare("SELECT key, value FROM standing_consents WHERE key LIKE 'recipe:%' ORDER BY key").all()).toEqual([

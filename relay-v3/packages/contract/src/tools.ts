@@ -176,7 +176,10 @@ export const LEAD_PARITY_EXCEPTIONS: readonly LeadParityException[] = [
   { rpc: 'global.projects.browse', reason: 'The folder picker of adding a project, a window-only helper.' },
   { rpc: 'global.projects.status', reason: 'The progress of the owner\'s own adding or removal, shown in the window that started it.' },
   { rpc: 'global.projects.restartEngine', reason: 'Restarting a project\'s engine is a server restart: it would end the Lead\'s own session.' },
-  { rpc: 'global.projects.backups', reason: 'Snapshots of Relay\'s own records are the owner\'s: a restore replaces the database under the running engine.' },
+  {
+    rpc: 'global.projects.backups',
+    reason: 'Snapshots of Relay\'s own records (project.db) are the owner\'s: a restore replaces the database under the running engine. Lead backs up the product\'s data instead (product_backup, backup_restore).',
+  },
   { rpc: 'global.server.act', reason: 'Server restart, update, backup and Docker prune are the owner\'s, on their host.' },
   { rpc: 'roadmap.answers', reason: 'The owner\'s own answers to questions: an agent never edits or removes them.' },
   { rpc: 'roadmap.tick', reason: 'The owner\'s tick on a plan\'s task list; the agent building the slice ticks through task_done.' },

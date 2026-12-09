@@ -1,7 +1,8 @@
-// Lead's tools whose data the host owns: the preview and running product, the project's backups, its run and build
+// Lead's tools whose data the host owns: the preview and running product, the product's backups, its run and build
 // recipes, its settings (the project's own in `project.db`, the host's over the bridge), the host's agents, and the
 // host's AI tools and workflows. Reads of what the host last pushed come from the snapshots at once; everything else
 // goes over `HostBridge`, so the engine never opens `global.db` or touches Docker.
+import { launchConfigProblems, type LaunchConfig } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { settingsHandlers } from '../views/settings-handlers';
 import type { Snapshots } from '../views/session';
@@ -22,7 +23,7 @@ type Subscriptions = NonNullable<Snapshots['quota']>['subscriptions'];
 interface HostToolPlaces {
   readonly conn: SqlConnection;
   readonly bridge: HostBridge;
-  /** The project this engine serves: the one its backups are of. */
+  /** The project this engine serves: the one its workflow overrides are of. */
   readonly projectId: string;
   /** The project's repository, where a release's pull requests are checked; without it they cannot be. */
   readonly repoDir?: string;
@@ -193,7 +194,7 @@ export function hostTools(places: HostToolPlaces): Record<string, ToolHandler> {
       if (action === 'log') return bridge.preview('logs', defined({ service: name }));
       return bridge.preview('control', { action: 'restartService', service: text(args, 'name') });
     },
-    product_backup: (args) => bridge.host('global.projects.backups', { op: args.do === 'now' ? 'create' : 'list', projectId }),
+    product_backup: () => bridge.host('preview.backup', { op: 'backup' }),
     /** Keeps the whole run recipe in the project's records and gives the host the command the preview starts with. */
     run_recipe_save: async (args) => {
       const { prove, ...given } = args as { prove?: boolean } & Record<string, unknown>;
@@ -285,13 +286,22 @@ function effortProblems(workflow: Workflow, subscriptions: Subscriptions): strin
   }));
 }
 
+/** `subscription_change`'s `launch`, with no arguments or environment by default, refused before it is sent when unsafe to start. */
+function launchOf(args: Args): LaunchConfig | undefined {
+  const given = args.launch as { command: string; args?: string[]; env?: Record<string, string> } | undefined;
+  if (given === undefined) return undefined;
+  const launch = { command: given.command, args: given.args ?? [], env: given.env ?? {} };
+  const problems = launchConfigProblems(launch);
+  return problems.length === 0 ? launch : fail(`launch is unsafe to start: ${problems.join('; ')}`);
+}
+
 /** `subscription_change`: one change to a subscription, or signing in to it, over the bridge. */
 function subscriptionChange(args: Args, bridge: HostBridge): Promise<unknown> {
   const id = args.id as string | undefined;
   const change = (input: Record<string, unknown>) => bridge.host('global.subscriptions.change', defined(input) as SubscriptionChange);
   switch (args.do) {
-    case 'add': return change({ op: 'add', id, label: text(args, 'label'), providerKey: text(args, 'providerKey') });
-    case 'edit': return change({ op: 'edit', id: text(args, 'id'), label: args.label, providerKey: args.providerKey });
+    case 'add': return change({ op: 'add', id, label: text(args, 'label'), providerKey: text(args, 'providerKey'), launch: launchOf(args) });
+    case 'edit': return change({ op: 'edit', id: text(args, 'id'), label: args.label, providerKey: args.providerKey, launch: launchOf(args) });
     case 'remove': return change({ op: 'remove', id: text(args, 'id') });
     case 'refresh_usage': return change({ op: 'refreshUsage', id, force: args.force });
     case 'check_updates': return change({ op: 'checkUpdates', id });
