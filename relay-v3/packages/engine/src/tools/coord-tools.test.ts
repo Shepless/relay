@@ -48,10 +48,11 @@ function setup(then: Then, assemble?: PromptAssembler) {
         answers.push(await live.peer.request('session/request_permission', {
           sessionId: 'thread-1', toolCall: { toolCallId: 'e1', kind: 'edit', title: 'Edit a.ts' }, options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }],
         }));
+        live.peer.notify('session/update', { sessionId: 'thread-1', update: { sessionUpdate: 'usage_update', used: 1_500, size: 200_000, cost: { amount: 0.25, currency: 'USD' } } });
         if (then === 'reply') live.peer.notify('session/update', { sessionId: 'thread-1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Looked: it is fine.' } } });
         if (then === 'report') await server.call(token, 'report_done', { outcome: 'succeeded', summary: 'Reviewed, no change needed' });
         await new Promise((resolve) => setImmediate(resolve));
-        return { stopReason: 'end_turn' };
+        return { stopReason: 'end_turn', usage: { inputTokens: 1_000, outputTokens: 500, cachedReadTokens: 0, cachedWriteTokens: 0 } };
       },
     });
     return live.child;
@@ -76,17 +77,19 @@ async function runWorker(then: Then) {
   const { dispatchId } = await call(tools, 'workers', { action: 'start', taskId, agent: 'Coder' }) as { dispatchId: string };
   await mailed;
   await drain();
-  const dispatch = conn.prepare('SELECT outcome, last_error AS error FROM step_dispatches WHERE id = ?').get(dispatchId) as { outcome: string; error: string | null };
+  const dispatch = conn.prepare(`SELECT outcome, last_error AS error, input_tokens AS inputTokens, cost_usd AS costUsd, cost_source AS costSource
+    FROM step_dispatches WHERE id = ?`).get(dispatchId) as { outcome: string; error: string | null; inputTokens: number; costUsd: number; costSource: string | null };
   const task = conn.prepare("SELECT json_extract(pipeline_json, '$.tasks[0].state') AS state FROM runs WHERE id = ?").get(runId) as { state: string };
   const { messages } = await call(tools, 'inbox') as { messages: { kind: string; body: string }[] };
   return { dispatch, task: task.state, messages, answers };
 }
 
-test('a coordinated worker auto-approves permissions and completes via mail reply or report_done', async () => {
+test('a coordinated worker auto-approves permissions, completes via mail reply or report_done, and rolls its turns onto its dispatch', async () => {
   for (const then of ['reply', 'report'] as const) {
     const { dispatch, task, messages, answers } = await runWorker(then);
     expect(answers).toEqual([{ outcome: { outcome: 'selected', optionId: 'yes' } }]);
-    expect(dispatch).toEqual({ outcome: 'succeeded', error: null });
+    // report_done ends the dispatch mid-turn, before the prompt result's tokens; its turn is still rolled up once its runner has gone.
+    expect(dispatch).toEqual({ outcome: 'succeeded', error: null, inputTokens: then === 'reply' ? 1_000 : 0, costUsd: 0.25, costSource: 'reported' });
     expect(task).toBe('completed');
     expect(messages).toHaveLength(1);
     expect(messages[0]?.body).toContain('completed');
