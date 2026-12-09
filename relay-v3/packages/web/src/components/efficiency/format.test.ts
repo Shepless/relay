@@ -1,0 +1,39 @@
+import { COST_SOURCES, FAILURE_KINDS, REVIEW_VERDICTS } from '@relay-v3/contract';
+import { expect, test } from 'vitest';
+import { checkPhaseLabel, compactTokens, costSourceLabel, dollars, failureKindLabel, percent, routeOf, span, verdictLabel } from './format';
+
+test('dollars keeps a tenth of a cent under $1 and whole cents above', () => {
+  expect([0, 0.0123, 0.9996, 1, 12.345].map(dollars)).toEqual(['$0.000', '$0.012', '$1.000', '$1.00', '$12.35']);
+});
+
+test('span picks ms, s or min, and a dash when unknown', () => {
+  expect([null, 850, 12_345, 270_000].map(span)).toEqual(['—', '850 ms', '12.3 s', '4.5 min']);
+});
+
+test('percent rounds a rate to a whole percent, and a dash when unknown', () => {
+  expect([null, 0, 0.666, 1].map(percent)).toEqual(['—', '0%', '67%', '100%']);
+});
+
+test('compactTokens abbreviates thousands and millions', () => {
+  expect([950, 1_234, 999_950, 3_400_000].map(compactTokens)).toEqual(['950', '1.2k', '1.0M', '3.4M']);
+});
+
+test('routeOf adds effort and speed only when set', () => {
+  expect(routeOf({ runner: 'claude', model: 'opus', effort: null, speed: null })).toBe('claude/opus');
+  expect(routeOf({ runner: 'codex', model: 'gpt', effort: 'high', speed: 'fast' })).toBe('codex/gpt@high:fast');
+});
+
+const distinct = (labels: readonly string[]) => new Set(labels).size === labels.length && labels.every((text) => text !== '');
+
+test('every cost source, failure kind and verdict has a distinct label', () => {
+  expect(distinct(COST_SOURCES.map(costSourceLabel))).toBe(true);
+  expect(distinct(FAILURE_KINDS.map(failureKindLabel))).toBe(true);
+  expect(distinct(REVIEW_VERDICTS.map(verdictLabel))).toBe(true);
+  expect(failureKindLabel('scope_violation')).toBe('Out of scope');
+  expect(verdictLabel('needs_decision')).toBe('Needs decision');
+  expect(costSourceLabel('mixed')).toBe('Mixed');
+});
+
+test('checkPhaseLabel names each phase of a check run', () => {
+  expect([checkPhaseLabel('lease_wait'), checkPhaseLabel('run')]).toEqual(['Waiting for lease', 'Running']);
+});

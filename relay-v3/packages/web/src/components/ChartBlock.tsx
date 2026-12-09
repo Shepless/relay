@@ -2,6 +2,7 @@ import { parseChartSpec, type ChartSpec } from '@relay-v3/contract';
 import { Maximize2 } from 'lucide-react';
 import { memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { Button } from '../ui/button';
+import { cn } from '../ui/cn';
 import { ButtonGroup } from '../ui/button-group';
 import { Modal } from '../ui/modal';
 import { BlockFrame } from './CodeBlock';
@@ -37,7 +38,7 @@ const VIEWS = [{ value: 'chart', label: 'Chart' }, { value: 'table', label: 'Tab
  */
 export const ChartBlock = memo(function ChartBlock({ text }: { readonly text: string }) {
   const result = useMemo(() => parseChartSpec(text), [text]);
-  if (result.ok) return <ChartCard spec={result.spec} />;
+  if (result.ok) return <Chart spec={result.spec} />;
   return (
     <BlockFrame title={<span className="font-mono">chart</span>} actions={null}>
       <p role="alert" className="border-b px-3 py-2 text-xs text-warning">{result.reason}</p>
@@ -46,10 +47,14 @@ export const ChartBlock = memo(function ChartBlock({ text }: { readonly text: st
   );
 });
 
-function ChartCard({ spec }: { readonly spec: ChartSpec }) {
+/**
+ * A validated spec drawn in the code frame with a Chart/Table toggle and Expand. `onSelect(index)` makes each bar, point or
+ * segment activatable: by click or tap, or by Enter or Space on the item the arrow keys have reached.
+ */
+export function Chart({ spec, height = 240, onSelect }: { readonly spec: ChartSpec; readonly height?: number; readonly onSelect?: (index: number) => void }) {
   const [view, setView] = useState<View>('chart');
   const [expanded, setExpanded] = useState(false);
-  const body = (height: number) => (view === 'chart' ? <ChartView spec={spec} height={height} /> : <ChartTable spec={spec} />);
+  const body = (tall: number) => (view === 'chart' ? <ChartView spec={spec} height={tall} onSelect={onSelect} /> : <ChartTable spec={spec} />);
   const unit = spec.unit !== undefined && spec.unit !== '' && <span className="shrink-0">({spec.unit})</span>;
   const title = <span className="flex min-w-0 flex-1 items-center gap-1.5 pr-2"><span className="truncate font-medium text-foreground">{spec.title}</span>{unit}</span>;
   const actions = (
@@ -60,7 +65,7 @@ function ChartCard({ spec }: { readonly spec: ChartSpec }) {
   );
   return (
     <BlockFrame title={title} actions={actions} className="bg-card">
-      {body(240)}
+      {body(height)}
       <Modal open={expanded} onOpenChange={setExpanded} title={spec.title} description="A chart from this chat"><div className="min-h-0 flex-1 overflow-y-auto p-4">{body(420)}</div></Modal>
     </BlockFrame>
   );
@@ -107,17 +112,21 @@ type Point = { readonly x: number; readonly y: number };
 /** One drawn chart: its marks, its height, and where the tooltip of each of its `count` hoverable items points. */
 type Drawing = { readonly height: number; readonly marks: ReactNode; readonly count: number; readonly anchor: (index: number) => Point };
 /** `pick(index)` is the props that make an element choose item `index` on hover or tap. */
-type Pick = (index: number) => { readonly onPointerEnter: () => void; readonly onPointerDown: (event: PointerEvent) => void };
+type Pick = (index: number) => { readonly onPointerEnter: () => void; readonly onPointerDown: (event: PointerEvent) => void; readonly onClick: () => void };
 type Frame = { readonly spec: ChartSpec; readonly width: number; readonly height: number; readonly active: number | null; readonly pick: Pick };
 
-function ChartView({ spec, height }: { readonly spec: ChartSpec; readonly height: number }) {
+function ChartView({ spec, height, onSelect }: { readonly spec: ChartSpec; readonly height: number; readonly onSelect: ((index: number) => void) | undefined }) {
   const [ref, width] = useWidth(600);
   const [active, setActive] = useState<number | null>(null);
   // A tap keeps its tooltip after the finger lifts (touch fires pointerleave then); tapping the same item again, or away, hides it.
-  const pick: Pick = (index) => ({ onPointerEnter: () => setActive(index), onPointerDown: (event) => setActive((at) => (event.pointerType === 'touch' && at === index ? null : index)) });
+  const pick: Pick = (index) => ({ onPointerEnter: () => setActive(index), onPointerDown: (event) => setActive((at) => (event.pointerType === 'touch' && at === index ? null : index)), onClick: () => onSelect?.(index) });
   const drawing = DRAW[spec.type]({ spec, width, height, active, pick });
   const step = (event: KeyboardEvent) => {
     if (event.key === 'Escape') setActive(null);
+    if ((event.key === 'Enter' || event.key === ' ') && active !== null && onSelect !== undefined) {
+      event.preventDefault();
+      onSelect(active);
+    }
     const delta = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
     if (delta === 0 || drawing.count === 0) return;
     event.preventDefault();
@@ -126,7 +135,7 @@ function ChartView({ spec, height }: { readonly spec: ChartSpec; readonly height
   return (
     <div ref={ref} className="relative w-full min-w-0 p-3">
       <svg role="img" aria-label={spec.title} tabIndex={drawing.count > 0 ? 0 : -1} width="100%" height={drawing.height} viewBox={`0 0 ${width} ${drawing.height}`}
-        className="block max-w-full outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50" onPointerLeave={(event) => event.pointerType !== 'touch' && setActive(null)} onBlur={() => setActive(null)} onKeyDown={step}>
+        className={cn('block max-w-full outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50', onSelect !== undefined && 'cursor-pointer')} onPointerLeave={(event) => event.pointerType !== 'touch' && setActive(null)} onBlur={() => setActive(null)} onKeyDown={step}>
         {drawing.marks}
       </svg>
       {active !== null && active < drawing.count && <Tooltip spec={spec} index={active} at={drawing.anchor(active)} width={width} height={drawing.height} />}
