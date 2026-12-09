@@ -8,6 +8,7 @@ import { executeApproval } from '../tools/approval-tools';
 import { HostBridge } from '../tools/preview';
 import { rpc, testEngine } from '../views/fixture';
 import type { LeaseClient } from '../views/session';
+import { readOnlyGitEnv } from '../git/git';
 import { CAPTURED, mockRunner } from './fixture';
 import type { AcpSessionOptions, RunnerProcess } from './session';
 
@@ -339,7 +340,7 @@ test('a chat on any configured ACP tool starts it with its subscription\'s launc
 
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Hello' });
   await engine.runner.sent(lead);
-  expect(live.launched).toEqual([['opencode', ['acp', '--profile', 'work'], '/project', { OPENCODE_HOME: '/srv/oc' }]]);
+  expect(live.launched).toEqual([['opencode', ['acp', '--profile', 'work'], '/project', { OPENCODE_HOME: '/srv/oc', ...readOnlyGitEnv() }]]);
   expect(read('SELECT state FROM sessions WHERE id = ?')).toEqual({ state: 'idle' });
 
   // the host changes the tool's launch: the live runner is ended and the chat carries on in one started anew
@@ -347,7 +348,7 @@ test('a chat on any configured ACP tool starts it with its subscription\'s launc
   await engine.session.receive({ type: 'snapshot.quota', quota: { subscriptions: [{ ...opencode, launch: relaunched }] } });
   await rpc(engine, 'chat.send', { kind: 'message', sessionId: lead, text: 'Again' });
   await engine.runner.sent(lead);
-  expect(live.launched[1]).toEqual(['opencode', ['acp', '--profile', 'work'], '/project', { OPENCODE_HOME: '/srv/oc2' }]);
+  expect(live.launched[1]).toEqual(['opencode', ['acp', '--profile', 'work'], '/project', { OPENCODE_HOME: '/srv/oc2', ...readOnlyGitEnv() }]);
   expect(live.calls[1]).toEqual(['initialize', 'session/load', 'session/set_config_option', 'session/prompt']);
   expect(live.ended).toEqual(new Set([1]));
 

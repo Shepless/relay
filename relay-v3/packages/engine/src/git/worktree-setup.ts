@@ -1,9 +1,12 @@
 // Gives a fresh build worktree the project's dependencies before anyone builds in it: each package's `node_modules`
-// is hard-linked from the repository when its lockfile there is the same, and the build recipe's install commands run
+// is reflinked (copy-on-write) from the repository when the filesystem can, else hard-linked with every linked file made
+// read-only, so neither a build nor a look-only session can write through a shared inode into the repository's own
+// `node_modules`; this happens when its lockfile there is the same, and the build recipe's install commands run
 // only when one could not be, each under a `test` lease (when one is given), contained by its budget and stopped at a
 // timeout. Nothing here keeps state; a failure throws `WorktreeSetupError` for the caller to clean up.
 import type { SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { cp, lstat, mkdir, readFile, rm, symlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path';
@@ -129,13 +132,40 @@ async function sameFile(a: string, b: string): Promise<boolean> {
   }
 }
 
-/** `cp -al source target`; on failure (another filesystem, say) the partial copy is removed and false returned. */
+/**
+ * Gives `target` the repository's `source` folder without letting it write back: a reflink copy (copy-on-write, so
+ * fully independent) where the filesystem supports one, else `cp -al` with every linked file's write bits cleared (a
+ * hard link shares the inode, so an in-place write would change the repository's file; a read-only file can still be
+ * replaced, which breaks the link and never touches the repository). Any failure removes the partial copy and returns
+ * false, so the recipe's install runs instead.
+ */
 async function hardlinkCopy(source: string, target: string): Promise<boolean> {
   await mkdir(dirname(target), { recursive: true });
-  const result = await run('cp', ['-al', source, target], dirname(target), process.env);
-  if (result.code === 0) return true;
+  if (await canReflink(source, dirname(target))) {
+    if ((await run('cp', ['-a', '--reflink=always', source, target], dirname(target), process.env)).code === 0) return true;
+    await rm(target, { recursive: true, force: true });
+  }
+  if ((await run('cp', ['-al', source, target], dirname(target), process.env)).code === 0
+    && (await protectLinkedFiles(target))) return true;
   await rm(target, { recursive: true, force: true });
   return false;
+}
+
+/** Whether a file next to `source` (its package's `package.json`) reflinks into `targetDir`; the probe is removed. */
+async function canReflink(source: string, targetDir: string): Promise<boolean> {
+  const probeSource = join(dirname(source), 'package.json');
+  if (!(await lstat(probeSource).catch(() => null))?.isFile()) return false;
+  const probe = join(targetDir, `.relay-reflink-probe-${randomUUID()}`);
+  try {
+    return (await run('cp', ['--reflink=always', probeSource, probe], targetDir, process.env)).code === 0;
+  } finally {
+    await rm(probe, { force: true });
+  }
+}
+
+/** Clears the write bits of every regular file under `dir` (folders stay writable, so a build can still add files). */
+async function protectLinkedFiles(dir: string): Promise<boolean> {
+  return (await run('find', [dir, '-type', 'f', '-perm', '/222', '-exec', 'chmod', 'a-w', '{}', '+'], dir, process.env)).code === 0;
 }
 
 async function copyIn(repoDir: string, worktreePath: string, path: string): Promise<void> {

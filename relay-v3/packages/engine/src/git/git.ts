@@ -1,6 +1,13 @@
 // The narrow git command runner: every git call the engine makes goes through `runGit`, asynchronously, so a slow
 // repository never blocks the engine's event loop. Nothing here keeps state.
+//
+// A build worktree is written by an agent, so nothing in it is trusted: every call overrides the config keys that run
+// programs (`core.fsmonitor`, `core.hooksPath`, `protocol.ext.allow`), and a worktree whose `.git` is a file is run with
+// an explicit `--git-dir`/`--work-tree` only once that file is proven to point at a worktree git itself made, owned by
+// this user, whose back-link names this very folder. A replaced `.git` that points anywhere else is refused.
 import { execFile } from 'node:child_process';
+import { lstat, readFile, realpath, stat } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
 
 /** Enough for a large diff; past it git's output is an error, never silently cut. */
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
@@ -19,14 +26,98 @@ interface GitExit {
   readonly stderr: string;
 }
 
+/** Config every engine git call runs with, over anything a repository or worktree sets: nothing it names is ever run. */
+const SAFE_GIT_CONFIG: readonly (readonly [string, string])[] = [
+  ['core.fsmonitor', 'false'],
+  ['core.hooksPath', '/dev/null'],
+  ['protocol.ext.allow', 'never'],
+];
+
+const SAFE_ARGS = SAFE_GIT_CONFIG.flatMap(([key, value]) => ['-c', `${key}=${value}`]);
+
+/** Inherited variables that would point git at another repository than the folder it is run in. */
+const REDIRECTING_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_CONFIG_PARAMETERS'] as const;
+
+/** Prefixes `readOnlyGitEnv` rewrites every push URL of to a transport that does not exist. */
+const PUSH_PREFIXES = ['https://', 'http://', 'ssh://', 'git@', 'git://', 'file://', '/'] as const;
+
+/**
+ * The environment for a read-only session's git (a look-only runner): it never prompts, ignores the system config,
+ * has no credential helper (so stored credentials are never handed out), and every push URL is rewritten to
+ * `invalid://read-only-sandbox`, so `git push` fails whatever remote or credentials exist. It also carries
+ * `SAFE_GIT_CONFIG`, so a session's own git runs no hook or fsmonitor either.
+ */
+export function readOnlyGitEnv(): Record<string, string> {
+  const entries: (readonly [string, string])[] = [
+    ['credential.helper', ''],
+    ...PUSH_PREFIXES.map((prefix) => ['url.invalid://read-only-sandbox.pushInsteadOf', prefix] as const),
+    ...SAFE_GIT_CONFIG,
+  ];
+  const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_COUNT: String(entries.length) };
+  entries.forEach(([key, value], index) => {
+    env[`GIT_CONFIG_KEY_${index}`] = key;
+    env[`GIT_CONFIG_VALUE_${index}`] = value;
+  });
+  return env;
+}
+
+/** A `.git` git did not make for this folder: git is not run in it. */
+export class UntrustedGitDirError extends Error {
+  constructor(readonly cwd: string, reason: string) {
+    super(`Refusing to run git in ${cwd}: ${reason}`);
+    this.name = 'UntrustedGitDirError';
+  }
+}
+
+/**
+ * The explicit `--git-dir`/`--work-tree` for `cwd` when it is a linked worktree (its `.git` a file), after proving the
+ * file points at `<repo>/.git/worktrees/<name>`, a folder this user owns whose `gitdir` back-link names `cwd/.git`; no
+ * arguments for a folder whose `.git` is a real folder or that has none. Throws `UntrustedGitDirError` otherwise.
+ */
+async function worktreeGitArgs(cwd: string): Promise<string[]> {
+  const workTree = resolve(cwd);
+  const dotGit = join(workTree, '.git');
+  const entry = await lstat(dotGit).catch(() => null);
+  if (entry === null || entry.isDirectory()) return [];
+  const refuse = (reason: string): never => {
+    throw new UntrustedGitDirError(workTree, reason);
+  };
+  if (!entry.isFile()) refuse('its .git is neither a folder nor a file');
+  const named = /^gitdir: (.+?)\r?\n?$/.exec(await readFile(dotGit, 'utf8'))?.[1] ?? refuse('its .git file does not name a git dir');
+  const gitDir = await realpath(resolve(workTree, named)).catch(() => refuse('its .git file names a missing git dir'));
+  const problem = await worktreeGitDirProblem(gitDir, dotGit);
+  if (problem !== null) refuse(problem);
+  return [`--git-dir=${gitDir}`, `--work-tree=${workTree}`];
+}
+
+/** Why `gitDir` is not the git dir git made for the worktree whose `.git` file is `dotGit`, or null when it is. */
+async function worktreeGitDirProblem(gitDir: string, dotGit: string): Promise<string | null> {
+  const info = await stat(gitDir);
+  if (!info.isDirectory() || basename(dirname(gitDir)) !== 'worktrees') return 'its .git file does not name a worktree git dir';
+  const uid = process.getuid?.();
+  const owned = (owner: number): boolean => uid === undefined || owner === uid;
+  if (!owned(info.uid)) return 'its git dir is not owned by this user';
+  const backLink = join(gitDir, 'gitdir');
+  const backInfo = await lstat(backLink).catch(() => null);
+  if (!backInfo?.isFile() || !owned(backInfo.uid)) return 'its git dir has no trusted gitdir back-link';
+  const linked = (await readFile(backLink, 'utf8')).trim();
+  const [linkedReal, ownReal] = await Promise.all([realpath(resolve(gitDir, linked)).catch(() => ''), realpath(dotGit)]);
+  if (linkedReal !== ownReal) return 'its git dir belongs to another worktree';
+  const common = (await readFile(join(gitDir, 'commondir'), 'utf8').catch(() => '')).trim();
+  const commonReal = common ? await realpath(resolve(gitDir, common)).catch(() => '') : '';
+  return commonReal === (await realpath(dirname(dirname(gitDir)))) ? null : 'its git dir is not inside the repository it names';
+}
+
 /** Runs `git args` in `cwd`, never through a shell, never prompting for credentials; `signal` kills it (and rejects). */
-function exec(cwd: string, args: readonly string[], signal?: AbortSignal): Promise<GitExit> {
-  return new Promise((resolve, reject) => {
-    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+async function exec(cwd: string, args: readonly string[], signal?: AbortSignal): Promise<GitExit> {
+  const location = await worktreeGitArgs(cwd);
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  for (const key of REDIRECTING_ENV) delete env[key];
+  return new Promise((done, reject) => {
     const options = { cwd, env, signal, maxBuffer: MAX_OUTPUT_BYTES, encoding: 'utf8' } as const;
-    execFile('git', [...args], options, (error, stdout, stderr) => {
-      if (!error) return resolve({ code: 0, stdout, stderr });
-      if (typeof error.code === 'number') return resolve({ code: error.code, stdout, stderr });
+    execFile('git', [...SAFE_ARGS, ...location, ...args], options, (error, stdout, stderr) => {
+      if (!error) return done({ code: 0, stdout, stderr });
+      if (typeof error.code === 'number') return done({ code: error.code, stdout, stderr });
       reject(error);
     });
   });

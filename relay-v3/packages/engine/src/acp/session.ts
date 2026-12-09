@@ -3,6 +3,7 @@
 import { parseAcpCapabilities, parseAcpOptions, resolveAcpConfigValues, type AcpConfigOption, type EngineToServer, type RunnerDialect, type StepSlotConfig } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import type { Readable, Writable } from 'node:stream';
+import { readOnlyGitEnv } from '../git/git';
 import type { ResourceBudget } from '../pipeline/containment';
 import { RuntimeStore } from '../pipeline/runtime';
 import type { ToolCaller, ToolServer } from '../tools/server';
@@ -135,7 +136,9 @@ export class AcpSession {
     }, this.now);
     const [program = '', ...args] = command;
     const budget = this.looksOnly() ? undefined : options.budget;
-    const child = budget === undefined ? options.spawn(program, args, cwd, options.env) : options.spawn(program, args, cwd, options.env ?? {}, budget);
+    // A look-only runner's git can never push or hand out stored credentials, whatever remotes the repository has.
+    const env = this.looksOnly() ? { ...options.env, ...readOnlyGitEnv() } : options.env;
+    const child = budget === undefined ? options.spawn(program, args, cwd, env) : options.spawn(program, args, cwd, env ?? {}, budget);
     let done = false;
     this.kill = () => {
       if (!done) child.kill('SIGTERM');
