@@ -218,6 +218,21 @@ test('the ops tools keep valid v3 topics, read and tidy real git, advise from th
   const pinned = { since: 0, until: 101 * day };
   expect(await call(tools, 'efficiency_report', pinned)).toEqual(await projectHandlers(conn, () => 0)['efficiency.report'](pinned));
 
+  // One tool, three procedures: `releaseId` drills into a release, `sliceId` (with `runId`) into a slice's waterfall, anything else is the report.
+  conn.db.exec(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('rel-1', '${M1}', 'k1', 'First', 'git-tag', 'pending', 1, 1);
+    UPDATE slices SET release_id = 'rel-1' WHERE id = '${S1}'`);
+  const handlers = projectHandlers(conn, () => 0);
+  expect(await call(tools, 'efficiency_report', { releaseId: 'rel-1', limit: 5 })).toEqual(await handlers['efficiency.releaseSlices']({ releaseId: 'rel-1', limit: 5 }));
+  expect(await call(tools, 'efficiency_report', { releaseId: 'rel-1' })).toMatchObject({ releaseId: 'rel-1', slices: [{ sliceId: S1 }] });
+  expect(await call(tools, 'efficiency_report', { sliceId: S1, runId: M1, limit: 5 })).toEqual(await handlers['efficiency.sliceWaterfall']({ sliceId: S1 as never, runId: M1 as never, limit: 5 }));
+  expect(await call(tools, 'efficiency_report', { sliceId: S1 })).toMatchObject({ sliceId: S1, releaseId: 'rel-1', runId: M1 });
+  await expect(call(tools, 'efficiency_report', { releaseId: 'nope' })).rejects.toThrow('No release nope');
+  await expect(call(tools, 'efficiency_report', { sliceId: S3.replace('3', 'f') })).rejects.toThrow('No slice');
+  await expect(call(tools, 'efficiency_report', { releaseId: 'rel-1', sliceId: S1 })).rejects.toThrow('not both');
+  await expect(call(tools, 'efficiency_report', { releaseId: 'rel-1', limit: 101 })).rejects.toThrow('limit');
+  await expect(call(tools, 'efficiency_report', { releaseId: 'rel-1', since: 0 })).rejects.toThrow('since');
+  await expect(call(tools, 'efficiency_report', { limit: 5 })).rejects.toThrow('limit');
+
   // Health: a dispatch quiet for an hour, a slice held for the owner, the baseline, the server; dismissed and remembered.
   conn.db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES ('quiet', '${M1}', 'review', 'review', 'running', ${100 * day - 3_600_000}, 1);
     UPDATE slices SET hold_code = 'owner_requested', hold_message = 'Held for a look', hold_since = 5 WHERE id = '${S2}'`);

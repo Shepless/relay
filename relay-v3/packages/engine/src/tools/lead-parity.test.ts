@@ -368,7 +368,13 @@ const PLAN: readonly Plan[] = [
   { tool: 'relay_health', calls: one() },
   {
     tool: 'efficiency_report',
-    calls: () => [{}, { workflowSlug: 'feature', workflowKind: 'delivery', stepName: 'build', sliceKind: 'docs', since: 0, until: 42, includeSuggestions: false, releaseLimit: 5 }],
+    calls: (parity) => {
+      parity.conn.db.exec(`INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('rel-1', '${M1}', 'k1', 'First', 'git-tag', 'pending', 1, 1)`);
+      return [
+        {}, { workflowSlug: 'feature', workflowKind: 'delivery', stepName: 'build', sliceKind: 'docs', since: 0, until: 42, includeSuggestions: false, releaseLimit: 5 },
+        { releaseId: 'rel-1', limit: 10 }, { sliceId: S1, runId: LEAD, limit: 10 },
+      ];
+    },
   },
   { tool: 'worker_read', calls: one({ dispatchId: DISPATCH }), proves: ([worker]) => expect(worker).toMatchObject({ dispatchId: DISPATCH, state: 'running' }) },
   {

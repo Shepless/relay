@@ -115,6 +115,21 @@ test('roadmap, pipeline.slice, pipeline.runs and efficiency procedures answer fr
   await expect(rpc(engine, 'roadmap.item', { target: 'slice', sliceId: SPARE })).rejects.toThrow(`No slice ${SPARE}`);
 });
 
+test('efficiency drill-downs answer one release\'s slices and one slice\'s waterfall, and an unknown release or slice is a clean not-found error', async () => {
+  const engine = engineOf();
+  engine.conn.db.exec(`${SEED}
+    INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at) VALUES ('rel-1', 'm1', 'k1', 'First', 'git-tag', 'pending', 1, 1);
+    UPDATE slices SET release_id = 'rel-1' WHERE id = '${SLICE}'`);
+  expect(await rpc(engine, 'efficiency.releaseSlices', { releaseId: 'rel-1' })).toMatchObject({
+    releaseId: 'rel-1', totalSlices: 1, truncated: false, slices: [{ sliceId: SLICE, dispatches: 3 }],
+  });
+  expect(await rpc(engine, 'efficiency.sliceWaterfall', { sliceId: SLICE, runId: RUN as never, limit: 1 })).toMatchObject({
+    sliceId: SLICE, releaseId: 'rel-1', runId: RUN, truncated: true, steps: [{ dispatchId: 'd1', stepName: 'build' }],
+  });
+  await expect(rpc(engine, 'efficiency.releaseSlices', { releaseId: 'nope' })).rejects.toThrow('No release nope');
+  await expect(rpc(engine, 'efficiency.sliceWaterfall', { sliceId: SPARE.replace('a2', 'ff') as never })).rejects.toThrow('No slice');
+});
+
 test('a slice tells its events from what they recorded, its reviews\' summaries and findings, its persisted check rulings, and none of a put-back run\'s steps', async () => {
   const engine = engineOf();
   engine.conn.db.exec(`${SEED}

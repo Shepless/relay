@@ -142,7 +142,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   git_status: look(ANY, ['git.view', 'git.graph', 'git.show', 'git.preview', 'git.job', 'git.changes', 'git.fileHistory', 'release.pullRequests']),
   git_tidy: destroy(LEAD, ['git.commit', 'git.remove']),
   relay_health: change(CHAT, ['health.get', 'health.act', 'health.logs', 'global.server.status'], SAME),
-  efficiency_report: look(CHAT, ['efficiency.report', 'efficiency.runMeasures', 'efficiency.stepRankings']),
+  efficiency_report: look(CHAT, ['efficiency.report', 'efficiency.releaseSlices', 'efficiency.sliceWaterfall', 'efficiency.runMeasures', 'efficiency.stepRankings']),
   // A worker's own
   verdict: change(WORKER, [], SAME),
   report_done: change(WORKER),

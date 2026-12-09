@@ -60,7 +60,7 @@ test('every active rpc and http entry in the parity matrix maps to a declared pr
   expect(unmappedRpc).toEqual([]);
   expect(unmappedHttp).toEqual([]);
   expect(names.length).toBeGreaterThanOrEqual(65);
-  expect(names.length).toBeLessThanOrEqual(94);
+  expect(names.length).toBeLessThanOrEqual(96);
   expect(new Set(names.map((rpc) => rpc.split('.')[0]))).toEqual(new Set(NAMESPACES));
 });
 
@@ -187,6 +187,40 @@ const ROUND_TRIPS: readonly { name: RpcName; input: unknown; output: unknown; ba
     ] },
     bad: { includeSuggestions: 'yes' },
     badPath: '$.includeSuggestions',
+  },
+  {
+    name: 'efficiency.releaseSlices',
+    input: { releaseId: 'rel-v2', limit: 100 },
+    output: {
+      releaseId: 'rel-v2', version: null, title: 'v2 release', totalSlices: 2, truncated: true,
+      slices: [{
+        sliceId: 'a', title: 'Slice A', sliceKind: 'feature', state: 'active', hold: { code: 'waiting_owner', reason: 'Owner must decide', since: 5 },
+        workflowSlug: null, deliveryMs: null, activeMs: 0, costUsd: null, costSource: 'unknown', dispatches: 0, repairs: 0, firstPass: null, finalVerdict: null,
+      }],
+    },
+    bad: { releaseId: 'rel-v2', limit: 101 },
+    badPath: '$.limit',
+  },
+  {
+    name: 'efficiency.sliceWaterfall',
+    input: { sliceId: SLICE, runId: RUN, limit: 1 },
+    output: {
+      sliceId: SLICE, title: 'Chats', sliceKind: 'feature', state: 'completed', hold: null, releaseId: null, runId: RUN, truncated: false,
+      runs: [{ runId: RUN, state: 'done', createdAt: 1, endedAt: null, workflowSlug: 'feature' }],
+      summary: {
+        deliveryMs: null, queueWaitMs: null, holdWaitMs: null, llmActiveMs: 5, checkDurationMs: 3, checkLeaseWaitMs: 1, costUsd: null, reportedCostUsd: 0, estimatedCostUsd: 0,
+        costSource: 'unknown', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0, cacheHitRate: null,
+      },
+      steps: [{
+        dispatchId: 'd1', stepName: 'test', stepType: 'command', role: null, attempt: 1, runner: null, model: null, effort: null, state: 'done', outcome: 'succeeded', verdict: null,
+        failureKind: null, summary: null, costUsd: null, costSource: 'unknown', inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, thoughtTokens: 0,
+        activeMs: 0, waitMs: 0, createdAt: 1, endedAt: 2,
+        checkRuns: [{ checkRunId: 1, command: 'npm test', outcome: 'passed', classification: null, phase: 'merge_retest', durationMs: 3, leaseWaitMs: null, cpuMs: null, peakRssMb: null, peakProcs: null }],
+      }],
+      events: [{ eventId: 1, kind: 'start', fromState: null, toState: 'active', actor: '', runId: RUN, dispatchId: null, at: 1 }],
+    },
+    bad: { sliceId: SLICE, limit: 0 },
+    badPath: '$.limit',
   },
   {
     name: 'global.server.status',
@@ -370,8 +404,19 @@ test('M43: a slice step names its dispatch, the server status carries the govern
   expect(TOOL_REGISTRY.efficiency_report?.rpc).toContain('efficiency.report');
   expect(validateToolArgs('efficiency_report', { since: 0, until: 1, includeSuggestions: false })).toBeNull();
   const fields = ['workflowSlug', 'workflowKind', 'stepName', 'sliceKind', 'since', 'until', 'includeSuggestions', 'releaseLimit'];
-  expect(Object.keys(TOOL_SCHEMAS.efficiency_report.inputSchema.properties ?? {}).sort()).toEqual([...fields].sort());
+  const drill = ['releaseId', 'sliceId', 'runId', 'limit'];
+  expect(Object.keys(TOOL_SCHEMAS.efficiency_report.inputSchema.properties ?? {}).sort()).toEqual([...fields, ...drill].sort());
   expect(report.input.parse(Object.fromEntries(fields.map((field) => [field, ({ workflowKind: 'delivery', sliceKind: 'feature', since: 0, until: 1, includeSuggestions: true, releaseLimit: 1 } as Record<string, unknown>)[field] ?? 'x'])))).toBeTruthy();
+
+  // The drill-downs are the same tool's: each bounds `limit` to 1-100 and refuses the report's and the other drill-down's fields.
+  expect(TOOL_REGISTRY.efficiency_report?.rpc).toEqual(expect.arrayContaining(['efficiency.releaseSlices', 'efficiency.sliceWaterfall']));
+  for (const limit of [0, 101]) {
+    expect(RPC_CATALOG['efficiency.releaseSlices'].input.safeParse({ releaseId: 'rel-1', limit })).toMatchObject({ ok: false, issues: [{ path: '$.limit' }] });
+    expect(RPC_CATALOG['efficiency.sliceWaterfall'].input.safeParse({ sliceId: SLICE, limit })).toMatchObject({ ok: false, issues: [{ path: '$.limit' }] });
+    expect(validateToolArgs('efficiency_report', { releaseId: 'rel-1', limit })).not.toBeNull();
+  }
+  expect(RPC_CATALOG['efficiency.releaseSlices'].input.safeParse({ releaseId: 'rel-1', since: 0 })).toMatchObject({ ok: false, issues: [{ path: '$.since' }] });
+  expect(RPC_CATALOG['efficiency.sliceWaterfall'].input.safeParse({ sliceId: SLICE, runId: 'r1' })).toMatchObject({ ok: false, issues: [{ path: '$.runId' }] });
 });
 
 test('settings and agents carry no model tier, effort or background knowledge upkeep', () => {

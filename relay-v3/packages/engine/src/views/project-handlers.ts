@@ -1,7 +1,7 @@
 // The project's roadmap, pipeline, efficiency and knowledge procedures and its `slice` and `releases` views, answered from `project.db`
 // (and the knowledge folder) through indexed, bounded reads; `roadmap.answers`, `roadmap.setup`, `roadmap.sliceFollowUp` and owner knowledge edits stay unanswered.
 import type { DispatchId, RpcHandlerMap, RpcInput, RpcOutput, SliceId, Workflow } from '@relay-v3/contract';
-import { EfficiencyStore, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
+import { EfficiencyStore, RoadmapStore, readReleaseSlices, readSliceWaterfall, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { efficiencyReport } from '../efficiency/report';
@@ -81,7 +81,7 @@ function eventDetail({ data, toState }: Pick<EventRow, 'data' | 'toState'>): str
 }
 
 type ProjectProcedures = Pick<RpcHandlerMap, 'roadmap.search' | 'roadmap.item' | 'roadmap.remove' | 'roadmap.archiveMilestone' | 'roadmap.tick' | 'pipeline.slice' | 'pipeline.runs'
-  | 'efficiency.stepRankings' | 'efficiency.runMeasures' | 'efficiency.report'>;
+  | 'efficiency.stepRankings' | 'efficiency.runMeasures' | 'efficiency.report' | 'efficiency.releaseSlices' | 'efficiency.sliceWaterfall'>;
 
 export function projectHandlers(conn: SqlConnection, now: () => number, blobs?: Blobs): ProjectProcedures {
   const roadmap = new RoadmapStore(conn, now);
@@ -116,6 +116,16 @@ export function projectHandlers(conn: SqlConnection, now: () => number, blobs?: 
     'efficiency.stepRankings': (filter) => Promise.resolve({ rows: efficiency.stepRankings(filter) }),
     'efficiency.runMeasures': ({ runId }) => Promise.resolve(efficiency.runMeasures(runId)),
     'efficiency.report': (input) => Promise.resolve(efficiencyReport(conn, now, input)),
+    'efficiency.releaseSlices': ({ releaseId, limit }) => {
+      const slices = readReleaseSlices(conn, releaseId, limit);
+      if (!slices) throw new Error(`No release ${releaseId}`);
+      return Promise.resolve(slices);
+    },
+    'efficiency.sliceWaterfall': ({ sliceId, runId, limit }) => {
+      const waterfall = readSliceWaterfall(conn, sliceId, runId, limit);
+      if (!waterfall) throw new Error(`No slice ${sliceId}`);
+      return Promise.resolve(waterfall);
+    },
   };
 }
 

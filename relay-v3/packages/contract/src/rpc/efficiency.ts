@@ -1,7 +1,7 @@
 import { array, boolean, nullable, number, object, oneOf, optional, string } from '../schema';
 import { REVIEW_VERDICTS } from '../pipeline';
 import { COST_SOURCES } from '../pricing';
-import { count, effort, name, procedure, runId, runner, sliceKind, speed, timestamp, workflowKind } from './common';
+import { count, effort, lifecycleState, name, procedure, runId, runner, sliceHold, sliceId, sliceKind, speed, timestamp, workflowKind } from './common';
 
 const rate = nullable(number({ min: 0, max: 1 }));
 const usd = number({ min: 0 });
@@ -189,6 +189,102 @@ const modelCacheStat = object({
   cacheHitRate: rate,
 });
 
+/** One slice of a release: what it cost and how it went. A null cost, rate or time is unmeasured, never 0. */
+const releaseSlice = object({
+  sliceId: name,
+  title: string(),
+  sliceKind: name,
+  state: lifecycleState,
+  hold: nullable(sliceHold),
+  workflowSlug: nullable(name),
+  deliveryMs: nullable(count),
+  activeMs: count,
+  costUsd: nullable(usd),
+  costSource,
+  dispatches: count,
+  repairs: count,
+  firstPass: nullable(boolean()),
+  finalVerdict: nullable(name),
+});
+
+/** A check run inside one step: how long it took, what it waited for, and the CPU and memory it used (null when never measured). */
+const waterfallCheckRun = object({
+  checkRunId: count,
+  command: string(1),
+  outcome: name,
+  classification: nullable(name),
+  phase: oneOf(CHECK_PHASES),
+  durationMs: count,
+  leaseWaitMs: nullable(count),
+  cpuMs: nullable(count),
+  peakRssMb: nullable(count),
+  peakProcs: nullable(count),
+});
+
+const waterfallStep = object({
+  dispatchId: name,
+  stepName: name,
+  stepType: name,
+  role: nullable(name),
+  attempt: count,
+  runner: nullable(name),
+  model: nullable(name),
+  effort: nullable(name),
+  state: name,
+  outcome: nullable(name),
+  verdict: nullable(name),
+  failureKind: nullable(name),
+  summary: nullable(string()),
+  costUsd: nullable(usd),
+  costSource,
+  inputTokens: count,
+  outputTokens: count,
+  cacheReadTokens: count,
+  cacheWriteTokens: count,
+  thoughtTokens: count,
+  activeMs: count,
+  waitMs: count,
+  createdAt: timestamp,
+  endedAt: nullable(timestamp),
+  checkRuns: array(waterfallCheckRun),
+});
+
+const waterfallRun = object({ runId: name, state: name, createdAt: timestamp, endedAt: nullable(timestamp), workflowSlug: nullable(name) });
+
+const waterfallEvent = object({
+  eventId: count,
+  kind: name,
+  fromState: nullable(name),
+  toState: nullable(name),
+  actor: string(),
+  runId: nullable(name),
+  dispatchId: nullable(name),
+  at: timestamp,
+});
+
+/** What the chosen run took in all, every step counted whether or not the step limit shows it. */
+const waterfallSummary = object({
+  deliveryMs: nullable(count),
+  queueWaitMs: nullable(count),
+  holdWaitMs: nullable(count),
+  llmActiveMs: count,
+  checkDurationMs: count,
+  checkLeaseWaitMs: count,
+  costUsd: nullable(usd),
+  reportedCostUsd: usd,
+  estimatedCostUsd: usd,
+  costSource,
+  inputTokens: count,
+  outputTokens: count,
+  cacheReadTokens: count,
+  cacheWriteTokens: count,
+  thoughtTokens: count,
+  cacheHitRate: rate,
+});
+
+/** How many rows a drill-down returns at most: its own bound, so the report stays small however long the history. */
+const drillLimit = optional(number({ integer: true, min: 1, max: 100 }));
+
 /** Efficiency: what a run spent, and how each model ranks on each workflow step. */
 export const EFFICIENCY_PROCEDURES = {
   'efficiency.runMeasures': procedure(
@@ -216,6 +312,32 @@ export const EFFICIENCY_PROCEDURES = {
       verdicts: array(verdictStat),
       cacheByModel: array(modelCacheStat),
       suggestions: optional(array(suggestion)),
+    }),
+  ),
+  /** One release's first `limit` slices (50 by default) with what each cost and how it went; fails when there is no such release. */
+  'efficiency.releaseSlices': procedure(
+    object({ releaseId: name, limit: drillLimit }),
+    object({ releaseId: name, version: nullable(name), title: string(), totalSlices: count, truncated: boolean(), slices: array(releaseSlice) }),
+  ),
+  /**
+   * One slice's step waterfall: its runs, the first `limit` steps (50 by default) of `runId` (else its newest run) with
+   * their check runs, and its latest events; fails when there is no such slice.
+   */
+  'efficiency.sliceWaterfall': procedure(
+    object({ sliceId, runId: optional(runId), limit: drillLimit }),
+    object({
+      sliceId: name,
+      title: string(),
+      sliceKind: name,
+      state: lifecycleState,
+      hold: nullable(sliceHold),
+      releaseId: nullable(name),
+      runId: nullable(name),
+      runs: array(waterfallRun),
+      summary: waterfallSummary,
+      steps: array(waterfallStep),
+      events: array(waterfallEvent),
+      truncated: boolean(),
     }),
   ),
 } as const;

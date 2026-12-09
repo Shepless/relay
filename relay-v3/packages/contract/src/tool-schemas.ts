@@ -524,12 +524,16 @@ export const TOOL_SCHEMAS = {
   git_status: tool('Git status', 'What git holds, for the project or one slice.', {}, { sliceId: text('Only this slice\'s worktree.') }),
   git_tidy: actionTool('Tidy git', 'Tidy git: drop a stash, remove a copy, or commit first.', ACTION_SETS.git_tidy),
   relay_health: tool('Relay health', 'What Relay noticed going wrong with itself.', {}, { dismiss: bool('Dismiss what it shows now.') }),
-  efficiency_report: tool('Efficiency report', 'What the steps cost, ranked by model, how each check command ran by phase, where the money and time went, how dispatches failed and were judged, each model\'s cache use, the newest releases, and suggestions for spending less; the last 30 days by default.', {}, {
+  efficiency_report: tool('Efficiency report', 'What the steps cost, ranked by model, how each check command ran by phase, where the money and time went, how dispatches failed and were judged, each model\'s cache use, the newest releases, and suggestions for spending less; the last 30 days by default. With `releaseId`, that release\'s slices instead; with `sliceId`, that slice\'s step waterfall.', {}, {
     workflowSlug: str('Only this workflow.'), workflowKind: choice(WORKFLOW_KINDS, 'Only workflows of this kind.'), stepName: str('Only this step.'),
     sliceKind: choice(SLICE_KINDS, 'Only slices of this kind.'),
     since: int('From this time, in epoch milliseconds.', 0), until: int('Until this time, in epoch milliseconds.', 0),
     includeSuggestions: bool('Add suggestions for spending less (default true).'),
     releaseLimit: int('Most releases to include in the overview (1-50, default 20).', 1, 50),
+    releaseId: str('Drill down: this release\'s slices, each with its cost, time and verdict.'),
+    sliceId: str('Drill down: this slice\'s step waterfall, with its runs, check runs and events.'),
+    runId: str('With `sliceId`: the run whose steps to show (default the newest).'),
+    limit: int('With `releaseId` or `sliceId`: most slices or steps to return (1-100, default 50).', 1, 100),
   }),
   // A worker's own: its report, verdict, ticks and questions (the task and dispatch are known from its session: it never names them)
   verdict: tool('Give verdict', 'Give your one verdict on the review step you were given.', { verdict: choice(REVIEW_VERDICTS, 'Your verdict on the work.') }, {

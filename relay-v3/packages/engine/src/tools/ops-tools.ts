@@ -142,7 +142,7 @@ function markdownFile(file: string): void {
 export function opsTools(places: OpsToolPlaces): ToolParts {
   const { conn, knowledge } = places;
   const now = places.now ?? Date.now;
-  const report = projectHandlers(conn, now)['efficiency.report'];
+  const efficiency = projectHandlers(conn, now);
   const dir = (topic: string): string => join(knowledge.dir, plain(topic, 'topic'));
   /** Topic `name`, read whole; throws when there is none or its head is wrong. */
   const topic = (name: string): KnowledgePack => {
@@ -299,8 +299,17 @@ export function opsTools(places: OpsToolPlaces): ToolParts {
     knowledge: { save_pack: packSave },
     git_status: gitStatus,
     git_tidy: tidy,
-    /** The same report as the `efficiency.report` procedure; suggestions unless `includeSuggestions` is false. */
-    efficiency_report: (args) => report(RPC_CATALOG['efficiency.report'].input.parse(args) as RpcInput<'efficiency.report'>),
+    /**
+     * The `efficiency.report` procedure (suggestions unless `includeSuggestions` is false); with `releaseId` the
+     * `efficiency.releaseSlices` drill-down, with `sliceId` (and `runId`) the `efficiency.sliceWaterfall` one. Each
+     * procedure's own input refuses the fields of the others.
+     */
+    efficiency_report: (args) => {
+      if (args.releaseId !== undefined && args.sliceId !== undefined) throw new Error('Give a releaseId or a sliceId, not both');
+      if (args.releaseId !== undefined) return efficiency['efficiency.releaseSlices'](RPC_CATALOG['efficiency.releaseSlices'].input.parse(args) as RpcInput<'efficiency.releaseSlices'>);
+      if (args.sliceId !== undefined) return efficiency['efficiency.sliceWaterfall'](RPC_CATALOG['efficiency.sliceWaterfall'].input.parse(args) as RpcInput<'efficiency.sliceWaterfall'>);
+      return efficiency['efficiency.report'](RPC_CATALOG['efficiency.report'].input.parse(args) as RpcInput<'efficiency.report'>);
+    },
     relay_health: relayHealth,
   };
 }
