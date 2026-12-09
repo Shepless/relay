@@ -177,7 +177,7 @@ test('the Board lanes slices by status from Needs you through In progress to Don
   expect(lane('In progress')).toBeNull();
   await screen.show('releases', { releases: [{
     releaseId: 'r1', milestoneId: M1, milestoneCode: 'M6', milestoneTitle: 'Work screen', version: '3.6.0', state: 'awaiting_gate',
-    notes: '- Board', notYet: false, notYetNote: null, steps: [], releasedAt: null,
+    notes: '- Board', notYet: false, notYetNote: null, steps: [], commitId: null, releasedAt: null, updatedAt: Date.now(),
   }] });
   await click(button('Release 3.6.0'));
   expect(screen.calls('release.decide')).toEqual([{ milestoneId: M1, decision: 'go' }]);
@@ -185,7 +185,7 @@ test('the Board lanes slices by status from Needs you through In progress to Don
   // a held release is at no gate: it says why it failed and offers only the retry
   await screen.show('releases', { releases: [{
     releaseId: 'r1', milestoneId: M1, milestoneCode: 'M6', milestoneTitle: 'Work screen', version: '3.6.0', state: 'held',
-    notes: '- Board', notYet: false, notYetNote: null, steps: [], lastError: 'docker push: denied', releasedAt: null,
+    notes: '- Board', notYet: false, notYetNote: null, steps: [], lastError: 'docker push: denied', commitId: null, releasedAt: null, updatedAt: Date.now(),
   }] });
   expect(document.body.textContent).toContain('Release failed: docker push: denied');
   expect(document.body.textContent).not.toContain('Release 3.6.0');

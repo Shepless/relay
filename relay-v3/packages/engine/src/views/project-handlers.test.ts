@@ -318,11 +318,11 @@ test('baseline, slice and releases views push their changes live, releases.state
   ] };
   conn.db.exec(`${SEED}
     INSERT INTO milestones (id, code, title, position, created_at, updated_at) VALUES ('m2', 'M2', 'Ship', 2, 1, 1), ('m0', NULL, 'Old', 0, 1, 1), ('m3', 'M3', 'Publish', 3, 1, 1);
-    INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, notes, data_json, created_at, updated_at, released_at) VALUES
-      ('rel-1', 'm1', 'v2-release:rel-1', 'Views', 'v2', 'awaiting_gate', 'Notes', '{"runs":[]}', 1, 3, NULL),
-      ('rel-0', 'm0', 'v2-release:rel-0', 'Old', 'v2', 'released', '', '{"runs":[]}', 1, 2, 2),
-      ('r2', 'm2', 'm2:1', 'Ship', 'tag', 'awaiting_gate', '', '{"notYet":true,"notYetNote":"After lunch"}', 1, 4, NULL),
-      ('r3', 'm3', 'm3:1', 'Publish', 'tag', 'held', '', '{"publishPhase":"push"}', 1, 2, NULL);
+    INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, notes, commit_id, data_json, created_at, updated_at, released_at) VALUES
+      ('rel-1', 'm1', 'v2-release:rel-1', 'Views', 'v2', 'awaiting_gate', 'Notes', NULL, '{"runs":[]}', 1, 3, NULL),
+      ('rel-0', 'm0', 'v2-release:rel-0', 'Old', 'v2', 'released', '', NULL, '{"runs":[]}', 1, 2, 2),
+      ('r2', 'm2', 'm2:1', 'Ship', 'tag', 'awaiting_gate', '', 'c0ffee1', '{"notYet":true,"notYetNote":"After lunch"}', 1, 4, NULL),
+      ('r3', 'm3', 'm3:1', 'Publish', 'tag', 'held', '', NULL, '{"publishPhase":"push"}', 1, 2, NULL);
     INSERT INTO runs (id, objective, pipeline_json, state, release_id, created_at, updated_at)
       VALUES ('${RELEASE_RUN}', 'Release m2:1', '${JSON.stringify(workflow)}', 'active', 'r2', 3, 3),
         ('${HELD_RUN}', 'Release m3:1', '${JSON.stringify(workflow)}', 'active', 'r3', 3, 3);
@@ -352,7 +352,7 @@ test('baseline, slice and releases views push their changes live, releases.state
     ] },
     { releaseId: 'rel-0', state: 'released', notYet: false, notYetNote: null, lastError: null, publishPhase: null, steps: [] },
   ]);
-  expect(releases[0]).toMatchObject({ milestoneCode: 'M2', milestoneTitle: 'Ship', releasedAt: null });
+  expect(releases[0]).toMatchObject({ milestoneCode: 'M2', milestoneTitle: 'Ship', commitId: 'c0ffee1', releasedAt: null, updatedAt: 4 });
 
   conn.transaction(() => {
     const { id } = conn.prepare("INSERT INTO baselines (commit_id, outcome, created_at) VALUES ('c2', 'passed', 9) RETURNING id").get() as { id: number };

@@ -12,6 +12,7 @@ import { STEP_STATUS_TONE, type StatusTone } from '../ui/status-dot';
 import { Textarea } from '../ui/textarea';
 import { WorkTypeBadge, WorkTypeIcon } from '../ui/work-type-badge';
 import { ChatMarkdown } from './ChatMarkdown';
+import { CopyButton } from './CodeBlock';
 import { ago } from './WorkBoard';
 
 /**
@@ -41,9 +42,9 @@ const RELEASE_STATUS: Readonly<Record<Release['state'], { readonly word: string;
   released: { word: 'Released', tone: 'released', sub: 'shipped' },
 };
 
-/** A step bar segment's solid fill, in the same `--status-*` colour its tone's dot uses. */
+/** A step bar segment's solid fill, in the same `--status-*` colour its tone's dot uses (a pending one `bg-border`: `bg-muted` is the card's own colour). */
 const SEGMENT: Readonly<Record<StatusTone, string>> = {
-  planned: 'bg-muted', queued: 'bg-status-queued', building: 'bg-status-building motion-safe:animate-pulse', retrying: 'bg-status-retrying',
+  planned: 'bg-border', queued: 'bg-status-queued', building: 'bg-status-building motion-safe:animate-pulse', retrying: 'bg-status-retrying',
   review: 'bg-status-review', needs_user: 'bg-status-needs-user', held: 'bg-status-held', completed: 'bg-status-completed',
   released: 'bg-status-released', failed: 'bg-status-failed', archived: 'bg-status-archived',
 };
@@ -147,6 +148,7 @@ function ReleaseCard({ projectId, release, slices, pulls, open, onToggle }: Disc
       <div className="flex min-w-0 items-center gap-2">
         {release.version !== null && <Badge variant="secondary" className="font-mono">{release.version}</Badge>}
         <StatusBadge tone={status.tone} dot={release.state !== 'awaiting_gate' && release.state !== 'held'}>{status.word}</StatusBadge>
+        <span className="ml-auto shrink-0 text-xs text-muted-foreground">{ago(release.updatedAt)}</span>
       </div>
       <div className="min-w-0">
         <h3 className="truncate text-base font-semibold">{milestoneName(release)}</h3>
@@ -270,10 +272,14 @@ function ReleaseActions({ projectId, release, open, onToggle }: { readonly proje
 /** Everything the summary leaves out: the step bar, the included slices, the full notes and any open pull requests. */
 function ReleaseDetails({ release, slices, pulls, className }: { readonly release: Release; readonly slices: readonly PlanSlice[] | null; readonly pulls: Pulls; readonly className: string }) {
   const notes = release.notes.trim();
+  const included = slices !== null && slices.length > 0;
+  const empty = [release.commitId, release.steps[0], slices?.[0], notes || undefined, pulls.error, pulls.open[0]].every((part) => part == null);
   return (
     <div id={detailsId(release)} role="region" aria-label={`${milestoneName(release)} details`} className={cn('flex min-w-0 flex-col gap-5 animate-in fade-in-0', className)}>
+      {empty && <p className="text-muted-foreground">No details recorded.</p>}
+      {release.commitId !== null && <CommitLine commitId={release.commitId} />}
       {release.steps.length > 0 && <DetailSection title="Progress"><StepBar steps={release.steps} /></DetailSection>}
-      {slices !== null && slices.length > 0 && <DetailSection title={`Included slices · ${slices.length}`}><IncludedSlices slices={slices} /></DetailSection>}
+      {included && <DetailSection title={`Included slices · ${slices.length}`}><IncludedSlices slices={slices} /></DetailSection>}
       {notes !== '' && <DetailSection title="Release notes"><ChatMarkdown text={notes} streaming={false} renderCard={() => null} /></DetailSection>}
       {pulls.error !== null && <p className="text-xs text-muted-foreground">{pulls.error}</p>}
       {pulls.open.length > 0 && (
@@ -288,6 +294,16 @@ function ReleaseDetails({ release, slices, pulls, className }: { readonly releas
           </ul>
         </DetailSection>
       )}
+    </div>
+  );
+}
+
+/** The commit the release was cut from, shortened, with a copy of the whole SHA. */
+function CommitLine({ commitId }: { readonly commitId: string }) {
+  return (
+    <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+      Commit<code title={commitId} className="font-mono text-foreground">{commitId.slice(0, 7)}</code>
+      <CopyButton text={commitId} label="Copy commit SHA" />
     </div>
   );
 }

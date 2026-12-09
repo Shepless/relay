@@ -43,7 +43,10 @@ export const RELEASE_PROCEDURES = {
           lastError: optional(nullable(string())),
           /** Which publish phase a registry release is in or stopped at: building the image, tagging in git, or pushing. */
           publishPhase: optional(nullable(oneOf(['build', 'git', 'push']))),
+          /** The commit the release was cut from, once one is recorded. */
+          commitId: nullable(string()),
           releasedAt: nullable(timestamp),
+          updatedAt: timestamp,
         }),
       ),
     }),

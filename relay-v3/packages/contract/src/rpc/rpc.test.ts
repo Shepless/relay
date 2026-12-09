@@ -425,7 +425,7 @@ test('releases are listed and viewed live, recipes are typed by kind, house rule
   const MILESTONE = '44444444-5555-4666-8777-888888888888';
   const release = {
     releaseId: 'rel-1', milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'Screens', version: null, state: 'awaiting_gate', notes: '',
-    notYet: false, notYetNote: null, steps: [{ name: 'publish', type: 'registry', status: 'waiting' }], releasedAt: null,
+    notYet: false, notYetNote: null, steps: [{ name: 'publish', type: 'registry', status: 'waiting' }], commitId: null, releasedAt: null, updatedAt: 1,
   };
   const list = RPC_CATALOG['release.list'].output;
   expect(list.parse({ releases: [release] })).toEqual({ releases: [release] });

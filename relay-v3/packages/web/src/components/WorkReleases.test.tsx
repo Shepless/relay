@@ -2,7 +2,7 @@
 import type { MilestoneId, RpcOutput, SliceId } from '@relay-v3/contract';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { TransportProvider } from '../transport/react';
 import { RelaySocket } from '../transport/ws';
 import { WorkReleases } from './WorkReleases';
@@ -18,11 +18,11 @@ const [M6, M5] = [id(100), id(101)] as [MilestoneId, MilestoneId];
 
 const release = (over: Partial<Release> = {}): Release => ({
   releaseId: 'rel-6', milestoneId: M6, milestoneCode: 'M6', milestoneTitle: 'Work screen', version: '3.6.0', state: 'awaiting_gate',
-  notes: '## Highlights\n- Calm releases', notYet: false, notYetNote: null, releasedAt: null,
+  notes: '## Highlights\n- Calm releases', notYet: false, notYetNote: null, commitId: 'abcdef1234567890', releasedAt: null, updatedAt: Date.now() - 7_200_000,
   steps: [{ name: 'notes', type: 'notes', status: 'succeeded' }, { name: 'gate', type: 'gate', status: 'waiting' }, { name: 'publish', type: 'publish', status: 'pending' }],
   ...over,
 });
-const SHIPPED = release({ releaseId: 'rel-5', milestoneId: M5, milestoneCode: 'M5', milestoneTitle: 'Settings', version: '3.5.0', state: 'released', releasedAt: Date.now() - 3_600_000 });
+const SHIPPED = release({ releaseId: 'rel-5', milestoneId: M5, milestoneCode: 'M5', milestoneTitle: 'Settings', version: '3.5.0', state: 'released', commitId: null, releasedAt: Date.now() - 3_600_000 });
 const slice = (n: number, title: string, workflowSlug: string): Slice => ({
   sliceId: id(n) as SliceId, title, state: 'completed', hold: null, nextRetryAt: null, currentStep: null, workflowSlug, deps: [],
 });
@@ -81,7 +81,7 @@ test('releases are calm by default: an in-flight summary card and single-line sh
 
   await screen.show('releases', { releases: [release(), SHIPPED] });
   await screen.show('plan', PLAN);
-  expect(card().textContent).toBe('3.6.0Awaiting youM6 · Work screen2 slices · ready to shipRelease 3.6.0View details');
+  expect(card().textContent).toBe('3.6.0Awaiting you2h agoM6 · Work screen2 slices · ready to shipRelease 3.6.0View details');
   expect(button('View details').getAttribute('aria-expanded')).toBe('false');
   expect(regions()).toEqual([]); // no step bar, slices or notes until asked for
   const row = document.querySelector('section[aria-label="Shipped"] button') as HTMLElement;
@@ -91,12 +91,14 @@ test('releases are calm by default: an in-flight summary card and single-line sh
 
   // a failed release says why and offers the retry; one being published has no actions at all
   await screen.show('releases', { releases: [release({ state: 'held', lastError: 'docker push: denied' })] });
-  expect(card().textContent).toContain('FailedM6 · Work screen2 slices · publish failedRelease failed: docker push: deniedRetry release');
+  expect(card().textContent).toContain('Failed2h agoM6 · Work screen2 slices · publish failedRelease failed: docker push: deniedRetry release');
   await screen.show('releases', { releases: [release({ state: 'running', publishPhase: 'push' })] });
   expect([card().querySelector('[role="status"]')?.textContent, buttons().map((each) => each.textContent?.trim())]).toEqual(['Pushing image…', ['View details']]);
 });
 
 test('details open inline one release at a time: step bar, included slices by type, formatted notes and open pull requests', async () => {
+  const writeText = vi.fn(() => Promise.resolve());
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
   const screen = render();
   await screen.show('releases', { releases: [release(), SHIPPED] });
   await screen.show('plan', PLAN);
@@ -107,13 +109,19 @@ test('details open inline one release at a time: step bar, included slices by ty
   expect(regions()).toEqual(['M6 · Work screen details']);
   const details = card().querySelector('[role="region"]') as HTMLElement;
   expect(Array.from(details.querySelectorAll('ol[aria-label="Steps"] > li > span:first-child')).map((each) => each.className)).toEqual([
-    expect.stringContaining('bg-status-completed'), expect.stringContaining('bg-status-needs-user'), expect.stringContaining('bg-muted'),
+    expect.stringContaining('bg-status-completed'), expect.stringContaining('bg-status-needs-user'), expect.stringContaining('bg-border'),
   ]);
   const included = Array.from(details.querySelectorAll('ul[aria-label="Included slices"] > li'));
   expect(included.map((each) => [each.querySelector('[data-slot="work-type-icon"]')?.getAttribute('aria-label'), each.textContent])).toEqual([
     ['Feature', 'BoardFeature'], ['Bug fix', 'ClippingBug fix'],
   ]);
   expect(included[0]?.querySelector('[data-slot="badge"]')?.className).toContain('max-sm:hidden'); // at 390px the icon alone carries the type
+  expect(details.querySelector('code')?.textContent).toBe('abcdef1'); // the SHA is shortened; Copy takes the whole of it
+  await act(async () => {
+    button('Copy commit SHA').click();
+    await Promise.resolve();
+  });
+  expect(writeText).toHaveBeenCalledWith('abcdef1234567890');
   expect(details.querySelector('h2')?.textContent).toBe('Highlights'); // the notes render as Markdown
   expect(details.querySelector('a[href="https://example.test/pr/42"]')?.textContent).toBe('#42');
 
@@ -157,4 +165,11 @@ test('the gate goes, holds back with a note from the menu, or dismisses, and a f
   await screen.show('releases', { releases: [release({ state: 'held', lastError: 'docker push: denied' })] });
   await click(button('Retry release'));
   expect(screen.calls('pipeline.retry')).toEqual([{ target: 'milestone', milestoneId: M6 }]);
+});
+
+test('a release with nothing recorded says so quietly instead of opening an empty panel', async () => {
+  const screen = render();
+  await screen.show('releases', { releases: [release({ commitId: null, notes: ' ', steps: [] })] });
+  await click(button('View details'));
+  expect((document.querySelector('[role="region"]') as HTMLElement).textContent).toBe('No details recorded.');
 });
