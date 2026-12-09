@@ -48,7 +48,7 @@ export interface StepResult {
   readonly fallback?: true;
   /** A repair's changes to files unrelated to the slice (1–4 source files): kept, but the slice is reviewed again. */
   readonly scopeWarning?: readonly string[];
-  readonly usage?: Pick<DispatchEnd, 'inputTokens' | 'outputTokens' | 'costUsd' | 'cacheReadTokens' | 'cacheWriteTokens' | 'thoughtTokens' | 'activeMs' | 'waitMs' | 'heldMs' | 'telemetryQuality'>;
+  readonly usage?: Pick<DispatchEnd, 'inputTokens' | 'outputTokens' | 'costUsd' | 'costSource' | 'cacheReadTokens' | 'cacheWriteTokens' | 'thoughtTokens' | 'activeMs' | 'waitMs' | 'heldMs' | 'telemetryQuality'>;
 }
 
 export interface StepAdapter {

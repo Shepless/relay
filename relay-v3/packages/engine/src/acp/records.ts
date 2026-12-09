@@ -3,7 +3,7 @@
 // in blobs/) and the files each turn changed. Each write runs in its own transaction and announces the row it wrote on
 // the change bus. An item is two: its upsert (revision), then its payload (ItemPayloads' own transaction); a crash
 // between them leaves the bumped revision with the payload before it, which the item's next revision merges onto.
-import type { DispatchId, RunnerDialect } from '@relay-v3/contract';
+import { estimateCost, type DispatchId, type RunnerDialect, type StoredTurnCostSource } from '@relay-v3/contract';
 import { ItemPayloads, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import type { SQLInputValue } from 'node:sqlite';
 
@@ -30,7 +30,7 @@ const STAMP_TURN = 'UPDATE turns SET runner_kind = ?, model_id = ?, effort = ? W
  */
 const FINISH_TURN = `UPDATE turns SET state = CASE WHEN state = 'stopped' THEN state ELSE ? END,
     stop_reason = coalesce(CASE WHEN state = 'stopped' THEN stop_reason END, ?), input_tokens = ?, output_tokens = ?, cache_read_tokens = ?,
-    cache_write_tokens = ?, thought_tokens = ?, cost_usd = ?, context_used = ?, context_size = ?, active_ms = ?,
+    cache_write_tokens = ?, thought_tokens = ?, cost_usd = ?, cost_source = ?, context_used = ?, context_size = ?, active_ms = ?,
     wait_ms = max(0, ? - created_at), telemetry_quality = ?, ended_at = ?
   WHERE id = ?`;
 
@@ -77,10 +77,24 @@ export interface TurnMeasures {
   readonly context: TurnContext | null;
 }
 
+type TurnTokens = Parameters<typeof estimateCost>[1];
+
 /** A turn's input, output, cache-read, cache-write and thought tokens as `turns` stores them: one not reported is 0. */
-function usageColumns(usage: NormalizedUsage | null): number[] {
-  if (usage === null) return [0, 0, 0, 0, 0];
-  return [usage.inputTokens, usage.outputTokens, usage.cacheReadTokens ?? 0, usage.cacheWriteTokens ?? 0, usage.thoughtTokens ?? 0];
+function tokensOf(usage: NormalizedUsage | null): TurnTokens {
+  return {
+    inputTokens: usage?.inputTokens ?? 0, outputTokens: usage?.outputTokens ?? 0, cacheReadTokens: usage?.cacheReadTokens ?? 0,
+    cacheWriteTokens: usage?.cacheWriteTokens ?? 0, thoughtTokens: usage?.thoughtTokens ?? 0,
+  };
+}
+
+/**
+ * What a turn cost and how that is known: the runner's own figure when it gave one, else the model's list price for
+ * its tokens; uncosted ($0, no source) when it used none or Relay does not price the model.
+ */
+function turnCost(model: string, reportedUsd: number | null, tokens: TurnTokens): { usd: number; source: StoredTurnCostSource | null } {
+  if (reportedUsd !== null && reportedUsd > 0) return { usd: reportedUsd, source: 'reported' };
+  const estimate = estimateCost(model, tokens);
+  return estimate.costSource === 'estimated' && estimate.costUsd > 0 ? { usd: estimate.costUsd, source: 'estimated' } : { usd: 0, source: null };
 }
 
 export class SessionRecords {
@@ -128,9 +142,11 @@ export class SessionRecords {
   finishTurn(turnId: number, end: TurnEnd, measures: TurnMeasures): void {
     const { promptStartedAt, context } = measures;
     const at = this.now();
-    this.write('turns', turnId, FINISH_TURN, end.state, end.stopReason, ...usageColumns(end.usage),
-      context?.costUsd ?? 0, context?.used ?? null, context?.size ?? null, Math.max(0, at - promptStartedAt), promptStartedAt,
-      end.usage?.quality ?? 'partial', at, turnId,
+    const tokens = tokensOf(end.usage);
+    const cost = turnCost(this.who.model, context?.costUsd ?? null, tokens);
+    this.write('turns', turnId, FINISH_TURN, end.state, end.stopReason, tokens.inputTokens, tokens.outputTokens,
+      tokens.cacheReadTokens, tokens.cacheWriteTokens, tokens.thoughtTokens, cost.usd, cost.source,
+      context?.used ?? null, context?.size ?? null, Math.max(0, at - promptStartedAt), promptStartedAt, end.usage?.quality ?? 'partial', at, turnId,
     );
   }
 

@@ -4,6 +4,7 @@
 import { assertTransition, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import type { SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
+import { rollUpTurns } from '../pipeline/runtime';
 
 /** Where a release stands, as its row shows it; which steps are done is read from its run's dispatches. */
 export type ReleaseState = 'pending' | 'running' | 'awaiting_gate' | 'held' | 'released';
@@ -152,9 +153,13 @@ export class ReleaseStore {
     return id;
   }
 
-  /** Records how a dispatch ended. False when it had already ended (the watchdog reaped it first): nothing is written. */
+  /**
+   * Records how a dispatch ended, with its turns' tokens, cost and time. False when it had already ended (the watchdog
+   * reaped it first): nothing is written.
+   */
   finishDispatch(releaseId: string, id: string, outcome: 'succeeded' | 'failed', error: string | null, at: number): boolean {
     if (this.conn.prepare(FINISH_DISPATCH).run(outcome, error, at, id).changes === 0) return false;
+    rollUpTurns(this.conn, id);
     this.conn.changed('step_dispatches', id);
     this.conn.changed('releases', releaseId);
     return true;

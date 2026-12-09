@@ -14,6 +14,7 @@ import type { PromptAssembler } from '../knowledge/deliver';
 import { availabilityOf, lastWords, routeOf } from '../pipeline/adapters';
 import type { ResourceBudget } from '../pipeline/containment';
 import { keepMail as keepOneMail } from '../pipeline/mail';
+import { rollUpTurns } from '../pipeline/runtime';
 import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
 import { agentFor, type Agent } from './agents';
@@ -235,6 +236,8 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     const notify = conn.transaction(() => {
       // The watchdog ended a reaped worker's dispatch already: its task still settles, and its coordinator is told.
       const ended = endTask(runId, task.id, dispatchId, outcome, reason, null) || (timedOut && settleTask(runId, task.id, dispatchId, outcome));
+      // Its runner has gone, so every turn is written: a worker that reported (or was reaped) mid-turn is rolled up only now.
+      rollUpTurns(conn, dispatchId);
       conn.prepare(END_SESSION).run(now(), sessionId, dispatchId);
       conn.changed('sessions', sessionId);
       return ended && (conn.prepare(RUN).get(runId) as { endedAt: number | null } | undefined)?.endedAt === null;

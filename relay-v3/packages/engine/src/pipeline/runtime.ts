@@ -1,7 +1,7 @@
 // What the pipeline needs after a crash, read and written in `project.db`: the slice's `pipeline_runtime` row, its
 // run (with the workflow snapshot it started on) and its step dispatches. Every write here runs inside the caller's
 // `BEGIN IMMEDIATE`, beside the lifecycle move it belongs to; nothing the runner needs lives only in memory.
-import { isId, type DispatchId, type HoldCode, type LifecycleState, type ReviewVerdict, type SliceHold, type StepFailureKind, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
+import { isId, type DispatchId, type HoldCode, type StoredDispatchCostSource, type LifecycleState, type ReviewVerdict, type SliceHold, type StepFailureKind, type StepSlotConfig, type Workflow, type WorkflowStep } from '@relay-v3/contract';
 import { EfficiencyStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { keepMail } from './mail';
@@ -64,6 +64,8 @@ export interface DispatchEnd {
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly costUsd: number;
+  /** Where `costUsd` came from; a positive cost given without one is the runner's own (reported). */
+  readonly costSource?: StoredDispatchCostSource | null;
   readonly cacheReadTokens?: number;
   readonly cacheWriteTokens?: number;
   readonly thoughtTokens?: number;
@@ -141,7 +143,7 @@ const INSERT_DISPATCH = `INSERT INTO step_dispatches (id, run_id, step_name, ste
 
 const FINISH_DISPATCH = `UPDATE step_dispatches SET state = 'ended', outcome = ?, runner_kind = ?, model_id = ?, effort = ?,
     speed = ?, verdict = ?, failure_kind = ?, last_error = ?, summary = ?, findings_json = coalesce(?, findings_json), head_commit = ?, worktree_id = ?,
-    input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, cache_write_tokens = ?, thought_tokens = ?, cost_usd = ?,
+    input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, cache_write_tokens = ?, thought_tokens = ?, cost_usd = ?, cost_source = ?,
     active_ms = coalesce(?, max(0, ? - created_at)), wait_ms = ?, held_ms = ?, telemetry_quality = ?, updated_at = ?, ended_at = ?
   WHERE id = ? AND ended_at IS NULL
   RETURNING run_id AS runId, input_tokens AS inputTokens, output_tokens AS outputTokens,
@@ -225,6 +227,24 @@ const CLOSE_NON_CHAT_SESSIONS = `UPDATE sessions SET state = 'closed', updated_a
 
 type TurnTotals = ReturnType<EfficiencyStore['dispatchTelemetry']>;
 
+/** A dispatch settled outside the pipeline takes its turns' totals as they are, overwriting what an earlier rollup wrote. */
+const ROLL_UP_TURNS = `UPDATE step_dispatches SET input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, cache_write_tokens = ?,
+    thought_tokens = ?, cost_usd = ?, cost_source = ?, active_ms = ?, wait_ms = ?, telemetry_quality = ?
+  WHERE id = ?`;
+
+/**
+ * Rolls the tokens, cost (and where it came from) and time of every turn dispatch `dispatchId` ran onto its row, for
+ * dispatches no `finishDispatch` settles: Lead's workers and release steps. Idempotent; nothing when it ran no turn.
+ * Runs inside the caller's transaction.
+ */
+export function rollUpTurns(conn: SqlConnection, dispatchId: string): void {
+  const t = new EfficiencyStore(conn).dispatchTelemetry(dispatchId);
+  if (t.turnCount === 0) return;
+  conn.prepare(ROLL_UP_TURNS).run(t.inputTokens, t.outputTokens, t.cacheReadTokens, t.cacheWriteTokens, t.thoughtTokens,
+    t.costUsd, t.costSource, t.activeMs, t.waitMs, t.telemetryQuality, dispatchId);
+  conn.changed('step_dispatches', dispatchId);
+}
+
 const routeCols = (r: StepSlotConfig | null) => [r?.runner ?? null, r?.model ?? null, r?.effort ?? null, r?.speed ?? null] as const;
 
 const NO_TURNS: TurnTotals = {
@@ -242,7 +262,9 @@ function resolveDispatchMeasures(turns: TurnTotals, end: DispatchEnd) {
     cacheReadTokens: pickCount(end.cacheReadTokens, fromTurns.cacheReadTokens),
     cacheWriteTokens: pickCount(end.cacheWriteTokens, fromTurns.cacheWriteTokens),
     thoughtTokens: pickCount(end.thoughtTokens, fromTurns.thoughtTokens),
-    costUsd: positive(end.costUsd) ?? turns.costUsd,
+    ...(positive(end.costUsd) !== null
+      ? { costUsd: end.costUsd, costSource: end.costSource ?? 'reported' }
+      : { costUsd: turns.costUsd, costSource: turns.costSource }),
     activeMs: positive(end.activeMs) ?? positive(fromTurns.activeMs),
     waitMs: pickCount(end.waitMs, fromTurns.waitMs),
     heldMs: end.heldMs ?? 0,
@@ -309,7 +331,7 @@ export class RuntimeStore {
     const findings = end.findings ? JSON.stringify(end.findings) : null;
     const settled = this.conn.prepare(FINISH_DISPATCH).get(
       end.outcome, ...routeCols(end.route), end.verdict, end.failureKind ?? null, end.error, end.summary, findings, end.headCommit, end.worktreeId,
-      m.inputTokens, m.outputTokens, m.cacheReadTokens, m.cacheWriteTokens, m.thoughtTokens, m.costUsd,
+      m.inputTokens, m.outputTokens, m.cacheReadTokens, m.cacheWriteTokens, m.thoughtTokens, m.costUsd, m.costSource,
       m.activeMs, at, m.waitMs, m.heldMs, m.telemetryQuality, at, at, id,
     ) as SettledRollup | undefined;
     if (!settled) return false;

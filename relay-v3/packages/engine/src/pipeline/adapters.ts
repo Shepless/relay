@@ -427,7 +427,8 @@ export function turnUsage(conn: SqlConnection, dispatchId: string, model: string
   const t = new EfficiencyStore(conn).dispatchTelemetry(dispatchId, model);
   return {
     inputTokens: t.inputTokens || fallback?.inputTokens || 0, outputTokens: t.outputTokens || fallback?.outputTokens || 0,
-    cacheReadTokens: t.cacheReadTokens, cacheWriteTokens: t.cacheWriteTokens, thoughtTokens: t.thoughtTokens, costUsd: t.costUsd, activeMs: t.activeMs, waitMs: t.waitMs, heldMs: 0, telemetryQuality: t.telemetryQuality,
+    cacheReadTokens: t.cacheReadTokens, cacheWriteTokens: t.cacheWriteTokens, thoughtTokens: t.thoughtTokens,
+    costUsd: t.costUsd, costSource: t.costSource, activeMs: t.activeMs, waitMs: t.waitMs, heldMs: 0, telemetryQuality: t.telemetryQuality,
   };
 }
 

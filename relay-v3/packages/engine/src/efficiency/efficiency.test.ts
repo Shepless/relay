@@ -7,10 +7,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
 import { DISPATCH, mockRunner } from '../acp/fixture';
+import { SessionRecords } from '../acp/records';
 import { Worktrees } from '../git/worktrees';
 import { liveAdapters } from '../pipeline/adapters';
 import { addSlice, plainConnection, testClock, testProject, testRunner, workflow } from '../pipeline/fixture';
 import { RuntimeStore } from '../pipeline/runtime';
+import { ReleaseStore } from '../release/store';
 import { subscription } from '../routing/fixture';
 import { ToolServer } from '../tools/server';
 import { adviseEfficiency, readEfficiency } from '../index';
@@ -145,6 +147,40 @@ test('a fable dispatch that reported tokens but no dollars is costed at fable ra
   expect(store.dispatchTelemetry('d1', 'claude-fable-5-2').costUsd).toBeCloseTo(12.2, 6);
 });
 
+test('a Lead Chat turn is costed when it ends: at list price when its runner gave no dollars, else as the runner reported', () => {
+  const conn = testProject();
+  const dir = mkdtempSync(join(tmpdir(), 'relay-eff-turn-'));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const blobs = new BlobStore(join(dir, 'blobs'));
+  const usage = { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: null, cacheWriteTokens: null, quality: 'partial' } as const;
+  const finish = (sessionId: string, model: string, costUsd: number | null): unknown => {
+    const records = new SessionRecords(conn, blobs, { sessionId, agentName: 'Lead', runner: 'acp', model, effort: null, speed: null, dispatchId: null }, () => 5);
+    const turn = records.startTurn('owner');
+    records.finishTurn(turn, { state: 'done', stopReason: 'end_turn', usage }, { promptStartedAt: 1, context: { used: 1, size: 2, costUsd } });
+    return conn.prepare('SELECT dispatch_id AS dispatchId, cost_usd AS costUsd, cost_source AS costSource FROM turns WHERE id = ?').get(turn);
+  };
+
+  expect(finish('neon', 'gemini-4-neon', null)).toEqual({ dispatchId: null, costUsd: 3, costSource: 'estimated' });
+  expect(finish('claude', 'claude-opus-5-5', 0.42)).toEqual({ dispatchId: null, costUsd: 0.42, costSource: 'reported' });
+  // A model Relay does not price stays uncosted rather than borrowing another's rates.
+  expect(finish('custom', 'my-local-llm', 0)).toEqual({ dispatchId: null, costUsd: 0, costSource: null });
+});
+
+test('a release dispatch rolls its turns up when it ends, reported and estimated cost together as mixed', () => {
+  const conn = testProject();
+  conn.db.exec(`INSERT INTO runs (id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r1', 'Release', '[]', 'active', 1, 1);
+    INSERT INTO step_dispatches (id, run_id, step_name, step_type, attempt, state, created_at, updated_at) VALUES ('d1', 'r1', 'notes', 'agent', 1, 'running', 1, 1);
+    INSERT INTO sessions (id, agent_name, runner_kind, model_id, dispatch_id, state, created_at, updated_at) VALUES ('s1', 'writer', 'acp', 'gemini-4-neon', 'd1', 'open', 1, 1);
+    INSERT INTO turns (session_id, dispatch_id, ordinal, source, state, created_at, model_id, input_tokens, cost_usd, cost_source, active_ms, telemetry_quality)
+      VALUES ('s1', 'd1', 1, 'task', 'done', 1, 'claude-opus-5-5', 10, 0.5, 'reported', 400, 'full'),
+        ('s1', 'd1', 2, 'task', 'done', 1, 'gemini-4-neon', 1000000, 3, 'estimated', 600, 'partial');`);
+
+  expect(conn.transaction(() => new ReleaseStore(conn).finishDispatch('rel', 'd1', 'succeeded', null, 5))).toBe(true);
+  expect(conn.prepare(`SELECT outcome, input_tokens AS inputTokens, cost_usd AS costUsd, cost_source AS costSource,
+      active_ms AS activeMs, telemetry_quality AS quality FROM step_dispatches WHERE id = 'd1'`).get())
+    .toEqual({ outcome: 'succeeded', inputTokens: 1_000_010, costUsd: 3.5, costSource: 'mixed', activeMs: 1_000, quality: 'partial' });
+});
+
 const stepOf = (wf: ReturnType<typeof workflow>, type: WorkflowStep['step_type']): WorkflowStep => {
   const step = wf.steps.find((s) => s.step_type === type);
   if (!step) throw new Error(`No ${type} step in ${wf.slug}`);
@@ -186,11 +222,12 @@ test('settling a model dispatch records real time, cache and cost on step_dispat
   // step_dispatches and slices both hold the rolled-up totals.
   const dispatch = conn.prepare(`SELECT run_id AS runId, input_tokens AS inputTokens, output_tokens AS outputTokens,
       cache_read_tokens AS cacheReadTokens, cache_write_tokens AS cacheWriteTokens, thought_tokens AS thoughtTokens,
-      active_ms AS activeMs, wait_ms AS waitMs, cost_usd AS costUsd, telemetry_quality AS quality
+      active_ms AS activeMs, wait_ms AS waitMs, cost_usd AS costUsd, cost_source AS costSource, telemetry_quality AS quality
     FROM step_dispatches LIMIT 1`).get();
+  // The runner gave no dollars, so the turn was estimated at Opus list price as it ended, and the dispatch says so.
   expect(dispatch).toMatchObject({
     inputTokens: 1_000, outputTokens: 500, cacheReadTokens: 4_000, cacheWriteTokens: 200, thoughtTokens: 100,
-    activeMs: 1_500, waitMs: 0, quality: 'full',
+    activeMs: 1_500, waitMs: 0, costSource: 'estimated', quality: 'full',
   });
   expect(Number(dispatch?.costUsd)).toBeGreaterThan(0);
 
@@ -208,6 +245,8 @@ test('settling a model dispatch records real time, cache and cost on step_dispat
     }, clock.now())).toBe(true);
   });
   expect(changedSlices).toEqual(['s1']);
+  // A cost given without a source is the runner's own.
+  expect(conn.prepare('SELECT cost_source AS costSource FROM step_dispatches WHERE id = ?').get(second.id)).toEqual({ costSource: 'reported' });
 
   const slice = conn.prepare(`SELECT input_tokens AS inputTokens, output_tokens AS outputTokens,
       cache_read_tokens AS cacheReadTokens, cache_write_tokens AS cacheWriteTokens, thought_tokens AS thoughtTokens,
