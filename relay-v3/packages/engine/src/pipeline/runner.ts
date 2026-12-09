@@ -24,6 +24,8 @@ export interface StepContext {
   readonly signal: AbortSignal;
   /** A sign of life: call it on every runner stream delta or tool tick. */
   heartbeat(): void;
+  /** Keeps the route a model step was routed to, before its runner starts: a dispatch reaped mid-run still fails over off it. */
+  routed(route: StepSlotConfig): void;
 }
 
 /** How one dispatch ended. */
@@ -305,9 +307,15 @@ export class WorkflowRunner {
         decisions: step.step_type === 'review' ? this.store.decisions(rt.milestoneId) : [],
         signal: controller.signal,
         heartbeat: () => this.store.heartbeat(dispatchId, this.now()),
+        routed: (route) => this.store.stampRoute(dispatchId, route),
       }), aborted]);
     } catch (error) {
-      return { outcome: 'failed', summary: error instanceof Error ? error.message : String(error) };
+      // Reaped or thrown mid-run: it ran on the route it was stamped with, and a review's runner failed to run it (`runner_error`), so the next route runs.
+      const route = this.store.stampedRoute(dispatchId);
+      return {
+        outcome: 'failed', summary: error instanceof Error ? error.message : String(error),
+        ...(route ? { route } : {}), ...(route && step.step_type === 'review' ? { failureKind: 'runner_error' as const } : {}),
+      };
     } finally {
       this.inflight.delete(dispatchId);
     }

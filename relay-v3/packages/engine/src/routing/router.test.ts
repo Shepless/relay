@@ -180,6 +180,12 @@ test('only after every usable rival-family reviewer failed to run does a review 
   expect(review([OPUS, SONNET, GPT], [GPT, SONNET, OPUS], true)).toMatchObject({ kind: 'hold', hold: { code: 'escalation_exhausted', detail: { attempts: 3 } } });
 });
 
+test('a same-family fallback with every builder-family slot over quota waits on quota, not escalation_exhausted', () => {
+  const claudeFull = host([OPUS, SONNET, GPT], { claude: 100 });
+  expect(routeStep({ workflowSlug: 'feature', step: step('review', [OPUS, SONNET, GPT]), tried: [GPT], builtOn: OPUS, excluded: [GPT], allowSameFamilyFallback: true }, claudeFull))
+    .toMatchObject({ kind: 'hold', hold: { code: 'quota', detail: { runners: ['claude'], earliestResetAt: 5_000 } } });
+});
+
 test('preflight is strict: it never excludes a route nor falls back to the builder family', () => {
   const template = DEFAULT_WORKFLOW_TEMPLATES.feature;
   const models: Record<string, StepSlotConfig[]> = { build: [OPUS], review: [SONNET], repair: [OPUS] };

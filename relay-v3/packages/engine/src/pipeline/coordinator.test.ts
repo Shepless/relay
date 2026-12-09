@@ -35,7 +35,9 @@ const capped = workflow('docs', { id: 'wf-capped', slug: 'capped', usesWorktree:
 const CODEX = [{ runner: 'codex', model: 'gpt-5' }];
 /** Docs built in place on codex that replans once its repairs run out, on the architecture design step's claude. */
 const replanning = workflow('docs', { id: 'wf-replanning', slug: 'replanning', usesWorktree: false, onFailure: 'repair_then_replan' }, { build: { models: CODEX }, repair: { models: CODEX } });
-const WORKFLOWS = [docs, gated, reviewed, empty, inPlace, capped, replanning, workflow('architecture'), workflow('research'), workflow('release')];
+/** Bug fix built in place and reviewed by codex's gpt-5: `models` are the review's slots (a run keeps the ones it started on). */
+const reviewing = (models: { runner: string; model: string }[] = CODEX): Workflow => workflow('bugfix', { id: 'wf-reviewing', slug: 'reviewing', usesWorktree: false }, { review: { models } });
+const WORKFLOWS = [docs, gated, reviewed, empty, inPlace, capped, replanning, reviewing(), workflow('architecture'), workflow('research'), workflow('release')];
 
 const dirs: string[] = [];
 const sessions: EngineSession[] = [];
@@ -358,6 +360,69 @@ describe('Work mutations run live through relay-engine', () => {
     const tried = JSON.parse(String(runtimeRow(e.conn, ids.s1).tried_routes_json)) as { step: string }[];
     // only what ran since the retry: the routes the exhausted test and repairs were tried on are free again
     expect(tried.filter(({ step }) => step === 'test' || step === 'repair').map(({ step }) => step)).toEqual(['repair', 'test', 'repair', 'test']);
+  });
+
+  test('retrying a review its runners could not run reviews again, rather than repairing code that came with no findings', async () => {
+    const noVerdict = { outcome: 'failed', route: { runner: 'codex', model: 'gpt-5' }, summary: 'The reviewer gave no verdict', failureKind: 'no_verdict' } as const;
+    const e = await engine(project({ s1: 'reviewing' }), { review: [noVerdict] });
+    await e.connect();
+    await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => sliceRow(e.conn, ids.s1).hold?.code === 'escalation_exhausted');
+    expect(sliceRow(e.conn, ids.s1).step).toBe('review');
+    const held = e.calls.length;
+
+    await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
+    await until(() => state(e, 's1') === 'completed');
+
+    expect(e.calls.slice(held)).toEqual(['review', 'merge']);
+  });
+
+  describe('a run keeps the models its workflow had when it started, until the host sends or the owner retries with newer ones', () => {
+    const stale = reviewing([{ runner: 'codex', model: 'gpt-4' }]);
+    /** The host pushes `flow` with codex's `models` in its catalog. */
+    const push = (e: Engine, flow: Workflow, models: string[]) => e.session.receive({
+      type: 'snapshot.workflows', workflows: [...WORKFLOWS.filter((each) => each.slug !== flow.slug), flow],
+      catalog: [{ runner: 'claude', model: 'opus', available: true }, ...models.map((model) => ({ runner: 'codex' as const, model, available: true }))],
+    });
+    const reviewModels = (e: Engine): string[] =>
+      (JSON.parse((e.conn.prepare('SELECT pipeline_json AS json FROM runs').get() as { json: string }).json) as Workflow).steps
+        .find((step) => step.step_name === 'review')!.models.map((slot) => slot.model);
+    /** A slice running its build on `stale`, stopped there, with the host no longer offering gpt-4. */
+    const stoppedOnStale = async (e: Engine): Promise<void> => {
+      await push(e, stale, ['gpt-4']);
+      await rpc(e, 'pipeline.build', { target: 'slice', sliceId: ids.s1 as never });
+      await until(() => running(e, 'build'));
+      await rpc(e, 'pipeline.stop', { target: 'slice', sliceId: ids.s1 as never });
+    };
+
+    test('retry refreshes them, so a slice stopped before its reviewer was fixed reviews on the fixed one', async () => {
+      const e = await engine(project({ s1: 'reviewing' }), { build: ['hang'] });
+      await e.connect();
+      await stoppedOnStale(e);
+      await push(e, reviewing(), ['gpt-5']);
+      expect(reviewModels(e)).toEqual(['gpt-4']);
+
+      await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
+      await until(() => state(e, 's1') === 'completed');
+
+      expect(reviewModels(e)).toEqual(['gpt-5']);
+    });
+
+    test('a new workflow push frees a slice held for lack of a model, with no retry or put back', async () => {
+      const e = await engine(project({ s1: 'reviewing' }), { build: ['hang'] });
+      await e.connect();
+      await stoppedOnStale(e);
+      await push(e, stale, []);
+      await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
+      await until(() => sliceRow(e.conn, ids.s1).hold?.code === 'no_model');
+      expect(sliceRow(e.conn, ids.s1).step).toBe('review');
+
+      await push(e, reviewing(), ['gpt-5']);
+      await until(() => state(e, 's1') === 'completed');
+
+      expect(reviewModels(e)).toEqual(['gpt-5']);
+      expect(e.calls.filter((call) => call === 'review')).toHaveLength(1);
+    });
   });
 
   test('retrying a slice held at its step\'s budget cap gives the step a fresh budget, rather than holding it again at once', async () => {

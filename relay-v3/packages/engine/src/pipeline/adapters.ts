@@ -20,7 +20,7 @@ import { commandPublisher, gitTagPublisher, registryPublisher, type PublishAdapt
 import type { ReleaseAdapters } from '../release/runner';
 import { ReleaseStore } from '../release/store';
 import { routeStep, type Availability, type StepRoute } from '../routing/router';
-import { agentWithRole } from '../tools/agents';
+import { agentNamed, agentWithRole } from '../tools/agents';
 import type { HostBridge } from '../tools/preview';
 import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
@@ -87,11 +87,14 @@ const STEP_SOURCE = `SELECT r.workflow_slug AS workflowSlug, r.workflow_kind AS 
 /** The route the run's latest successful build or repair ran on: a review must be another family. */
 const BUILT_ON = `SELECT runner_kind AS runner, model_id AS model FROM step_dispatches
   WHERE run_id = ? AND step_type IN ('agent', 'repair') AND outcome = 'succeeded' ORDER BY ended_at DESC, rowid DESC LIMIT 1`;
-/** Why the run's latest step failed (a review that did not approve included, with its findings), for a repair to fix. */
+/**
+ * Why the run's latest step other than a repair failed (a review that did not approve included, with its findings), for a repair to fix:
+ * a failed repair never replaces the original review findings or test errors a next repair still has to fix.
+ */
 const LAST_FAILURE = `SELECT step_name AS step, coalesce(last_error, 'the reviewer gave ' || verdict) AS error, findings_json AS findings,
     failure_kind AS failureKind
   FROM step_dispatches
-  WHERE run_id = ? AND ((outcome NOT IN ('succeeded', 'interrupted') AND last_error IS NOT NULL) OR verdict <> 'approve')
+  WHERE run_id = ? AND step_type <> 'repair' AND ((outcome NOT IN ('succeeded', 'interrupted') AND last_error IS NOT NULL) OR verdict <> 'approve')
   ORDER BY ended_at DESC, rowid DESC LIMIT 1`;
 /** What the slice's one replan said to do instead, for each step of the run it restarted in. */
 const REPLAN_NOTES = `SELECT d.summary FROM pipeline_runtime AS p JOIN step_dispatches AS d ON d.id = p.replan_dispatch_id
@@ -165,9 +168,17 @@ export function liveAdapters(deps: LiveDeps): LiveAdapters {
   });
   const calls = new Calls();
   const model = calls.step(modelStep(deps));
+  const merge: StepAdapter = {
+    async run(context) {
+      const merged = await mergeQueue.run(context);
+      // A workflow with no check never confirms a resolved conflict (`checkStep`): the landed merge is what forgets its rollback refs.
+      if (merged.outcome === 'succeeded') await clearResolution(deps.worktrees, context.runId);
+      return merged;
+    },
+  };
   const release = releaseAdapters(deps);
   return {
-    steps: { agent: model, review: model, repair: model, command: calls.step(checkStep(deps)), merge: calls.step(mergeQueue) },
+    steps: { agent: model, review: model, repair: model, command: calls.step(checkStep(deps)), merge: calls.step(merge) },
     mergeQueue,
     release: {
       notes: (context) => calls.track(`release:${context.releaseId}`, release.notes(context)),
@@ -367,6 +378,7 @@ function routeModelStep({ conn, snapshots, now }: LiveDeps, context: StepContext
 
 /** Runs the step as one turn of a fresh ACP session, ended (and its runner gone) before this settles; a worktree build step is contained by `budget`. */
 async function runTurn(deps: LiveDeps, context: StepContext, { source, route, launch, fallback }: Routed, budget?: ResourceBudget, conflicted?: readonly string[]): Promise<StepResult> {
+  context.routed(route);
   const place = await workplace(deps, context, source);
   const agent = agentFor(deps.snapshots(), context);
   const sessionId = randomUUID();
@@ -415,10 +427,10 @@ function withLastWords<T extends Pick<StepResult, 'outcome' | 'summary'>>(result
   return { ...result, summary: result.outcome === 'failed' ? `${result.summary ?? 'Failed'}. Its last words: ${said}` : result.summary ?? said };
 }
 
-/** The host's agent for the step's role (ignoring case), or the role itself with no instructions or packs when the host has none. */
+/** The host's agent the step names or whose role it plays (ignoring case), or the role itself with no instructions or packs when the host has none. */
 function agentFor(snapshots: Snapshots, { step }: StepContext): { name: string; role: string; instructions: string; knowledgePacks: readonly string[] } {
   const role = step.role ?? step.step_name;
-  const agent = step.role === null ? undefined : agentWithRole(snapshots.agents, step.role);
+  const agent = step.role === null ? undefined : agentNamed(snapshots.agents, step.role) ?? agentWithRole(snapshots.agents, step.role);
   return agent ? { ...agent, role } : { name: role, role, instructions: '', knowledgePacks: [] };
 }
 

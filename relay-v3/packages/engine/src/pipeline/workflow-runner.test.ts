@@ -224,7 +224,7 @@ describe('live delivery steps', () => {
     }
   });
 
-  test('a repair that edits an unrelated test is reverted as scope_violation, and the next repair, told the build files, stays in scope', async () => {
+  test('a repair that rewrites five unrelated files is reverted as scope_violation, and the next repair, told the build files, stays in scope', async () => {
     const { conn, root, worktrees, cleanup } = deliveryProject();
     try {
       const clock = testClock();
@@ -239,7 +239,7 @@ describe('live delivery steps', () => {
         }
         if (!prompt.includes('Repair this slice')) return;
         repairPrompts.push(prompt);
-        if (repairPrompts.length === 1) writeFileSync(join(cwd, 'other.test.ts'), 'it.skip()\n');
+        if (repairPrompts.length === 1) for (let i = 0; i < 5; i += 1) writeFileSync(join(cwd, `unrelated-${i}.ts`), 'export {};\n');
         else writeFileSync(join(cwd, 'built.txt'), 'fixed\n');
       };
       const runner = testRunner(conn, liveSteps(conn, clock, worktrees, flow, { blobs: new BlobStore(join(root, 'blobs')), onPrompt }).steps, clock);
@@ -250,13 +250,15 @@ describe('live delivery steps', () => {
       expect(repairPrompts).toHaveLength(2);
       expect(repairPrompts[0]).toContain('build changed these files');
       expect(repairPrompts[0]).toContain('- built.txt');
+      // the failed repair never replaces the review's findings the next repair has to apply
+      expect(repairPrompts[1]).toContain('- Fix built.txt');
       const repairs = conn.prepare("SELECT outcome, failure_kind AS kind, last_error AS error FROM step_dispatches WHERE step_name = 'repair' ORDER BY rowid").all();
       expect(repairs).toEqual([
-        { outcome: 'failed', kind: 'scope_violation', error: expect.stringContaining('other.test.ts') },
+        { outcome: 'failed', kind: 'scope_violation', error: expect.stringContaining('5 files unrelated') },
         { outcome: 'succeeded', kind: null, error: null },
       ]);
       const build = worktrees.buildFor(String(runtimeRow(conn, 's1').run_id));
-      expect(build === undefined || !existsSync(join(build.path, 'other.test.ts'))).toBe(true);
+      expect(build === undefined || !existsSync(join(build.path, 'unrelated-0.ts'))).toBe(true);
     } finally {
       cleanup();
     }
@@ -330,6 +332,30 @@ describe('review execution failures', () => {
       .toEqual([{ kind: 'runner_error' }, { kind: 'no_verdict' }, { kind: null }]);
     expect(runtimeRow(conn, 's1')).toMatchObject({ retry_count: 0 });
     expect(conn.prepare("SELECT count(*) AS n FROM pipeline_events WHERE kind = 'review_switch'").get()).toEqual({ n: 2 });
+  });
+
+  test('a review the watchdog reaps keeps the route it hung on, so the next review switches off it instead of rerunning it', async () => {
+    const conn = testProject();
+    const clock = testClock();
+    const { adapters, calls, contexts } = scriptedAdapters({ review: ['hang_routed'] });
+    const runner = testRunner(conn, adapters, clock);
+    addSlice(conn, 's1');
+    runner.start('s1', workflow('feature'));
+    await runner.advance('s1');
+    await runner.advance('s1');
+    const settled = runner.advance('s1');
+
+    clock.add(2 * 60 * 60_000);
+    for (const reaped of sweepStaleDispatches(conn, clock.now())) runner.abort(reaped.id, reaped.reason);
+    await settled;
+
+    expect(await runner.run('s1')).toEqual({ status: 'done' });
+    expect(calls).toEqual(['build', 'test', 'review', 'review', 'merge']);
+    const hung = { runner: 'claude', model: 'opus' };
+    expect(contexts.filter((context) => context.step.step_name === 'review').map((context) => context.failedRoutes)).toEqual([[], [hung]]);
+    expect(JSON.parse(String(runtimeRow(conn, 's1').tried_routes_json))).toContainEqual({ step: 'review', route: hung, executionFailed: true });
+    expect(conn.prepare("SELECT outcome, runner_kind AS runner, model_id AS model FROM step_dispatches WHERE step_name = 'review' ORDER BY rowid").all())
+      .toEqual([{ outcome: 'timed_out', runner: 'claude', model: 'opus' }, { outcome: 'succeeded', runner: 'claude', model: 'opus' }]);
   });
 
   test('a same-family fallback review is audited as review_fallback', async () => {

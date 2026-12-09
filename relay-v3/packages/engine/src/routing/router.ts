@@ -211,18 +211,20 @@ function lastResort(request: StepRequest, configured: readonly StepSlotConfig[],
   const mayFallBack = builtOn && request.allowSameFamilyFallback && rivals.length < configured.length && rivals.some((slot) => failedOn(request, slot));
   const own = configured.filter((slot) => !rivals.includes(slot) && !failedOn(request, slot));
   const fallback = mayFallBack ? sameFamilyFallback(request, own, builtOn, availability) : null;
-  if (fallback) return fallback;
-  if (blocked.length > 0 || excluded.length === 0) return { kind: 'hold', hold: holdFor(request, blocked, availability) };
+  if (fallback?.route) return fallback.route;
+  // A same-family slot waiting only on quota is a wait for the reset, not an exhausted step.
+  const waiting = [...blocked, ...(fallback?.overQuota ?? [])];
+  if (waiting.length > 0 || excluded.length === 0) return { kind: 'hold', hold: holdFor(request, waiting, availability) };
   const lastError = `Every route listed for ${step.step_name} failed to run (${excluded.map((route) => `${route.runner}/${route.model}`).join(', ')})`;
   return { kind: 'hold', hold: holdOf({ code: 'escalation_exhausted', stepName: step.step_name, attempts: excluded.length, lastError }) };
 }
 
-/** The builder-family slot a review falls back to, another model than the builder's first; null when none can run. */
-function sameFamilyFallback(request: StepRequest, own: readonly StepSlotConfig[], builtOn: StepSlotConfig, availability: Availability): StepRoute | null {
+/** The builder-family slot a review falls back to, another model than the builder's first; none when no slot can run, with those only quota blocks. */
+function sameFamilyFallback(request: StepRequest, own: readonly StepSlotConfig[], builtOn: StepSlotConfig, availability: Availability): { route: StepRoute | null; overQuota: readonly Blocked[] } {
   const ordered = [...own.filter((slot) => slot.model !== builtOn.model), ...own.filter((slot) => slot.model === builtOn.model)];
-  const { untried, retried } = sortSlots(ordered, request.tried, availability);
+  const { untried, retried, blocked } = sortSlots(ordered, request.tried, availability);
   const pick = (untried.length > 0 ? untried : retried)[0];
-  return pick ? { kind: 'dispatch', route: pick.slot, spilled: false, fallback: true } : null;
+  return { route: pick ? { kind: 'dispatch', route: pick.slot, spilled: false, fallback: true } : null, overQuota: blocked.filter((each) => each.blocker === 'over_quota') };
 }
 
 const MODEL_STEPS = new Set<WorkflowStep['step_type']>(['agent', 'review', 'repair']);

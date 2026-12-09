@@ -27,6 +27,22 @@ test('editing unimplicated unrelated test files blocks the repair on any failure
   expect(checkRepairScope(scope({ changed: ['src/__tests__/util.ts'] }))).toMatchObject({ kind: 'block' });
 });
 
+test('a test beside an in-scope implementation file is related: a review repair may update it', () => {
+  const review = scope({ failureKind: null, failureText: 'the reviewer gave changes_needed', failurePaths: ['src/util.ts'] });
+  expect(checkRepairScope({ ...review, changed: ['src/util.ts', 'src/util.test.ts', 'src/__tests__/util.ts'] })).toEqual({ kind: 'ok' });
+  expect(checkRepairScope({ ...review, changed: ['pkg/user_test.go'], planPaths: ['pkg/user.go'] })).toEqual({ kind: 'ok' });
+  // a trace's absolute prefix still pairs them, and a root file never pairs with another folder's test
+  expect(checkRepairScope({ ...review, changed: ['src/util.test.ts'], failurePaths: ['/ci/repo/src/util.ts'] })).toEqual({ kind: 'ok' });
+  expect(checkRepairScope({ ...review, changed: ['lib/util.test.ts'] })).toMatchObject({ kind: 'warn' });
+});
+
+test('unknown test files after a review only warn, but block on a failed check', () => {
+  const unknown = ['lib/other.test.ts'];
+  expect(checkRepairScope(scope({ changed: unknown, failureKind: null, failureText: 'the reviewer gave changes_needed' }))).toEqual({ kind: 'warn', unrelated: unknown });
+  expect(checkRepairScope(scope({ changed: unknown, failureKind: 'tests_failed' }))).toMatchObject({ kind: 'block' });
+  expect(checkRepairScope(scope({ changed: unknown, failureKind: null, failureText: 'flaky on CI' }))).toMatchObject({ kind: 'block' });
+});
+
 test('1–4 unrelated source files warn (the slice is reviewed again); 5 or more block', () => {
   const files = (n: number) => Array.from({ length: n }, (_, i) => `lib/f${i}.ts`);
   expect(checkRepairScope(scope({ changed: ['src/app.ts', ...files(1)] }))).toEqual({ kind: 'warn', unrelated: ['lib/f0.ts'] });

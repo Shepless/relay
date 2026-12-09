@@ -161,6 +161,10 @@ const HEARTBEAT = 'UPDATE step_dispatches SET last_heartbeat_at = ? WHERE id = ?
 
 const DISPATCH_END = 'SELECT outcome, last_error AS error FROM step_dispatches WHERE id = ?';
 
+/** The route is stamped when a model step is routed, so a dispatch the watchdog reaps still says which model hung. */
+const STAMP_ROUTE = 'UPDATE step_dispatches SET runner_kind = ?, model_id = ?, effort = ?, speed = ? WHERE id = ? AND ended_at IS NULL';
+const STAMPED_ROUTE = 'SELECT runner_kind AS runner, model_id AS model, effort, speed FROM step_dispatches WHERE id = ? AND runner_kind IS NOT NULL';
+
 const DEADLINES = `SELECT id, config_json AS config FROM step_dispatches WHERE id IN (SELECT value FROM json_each(?))`;
 
 /**
@@ -337,6 +341,12 @@ export class RuntimeStore {
     this.conn.prepare(UNFIX_REVIEW).run(runId);
   }
 
+  /** Replaces the workflow snapshot the run works from. */
+  saveWorkflow(runId: string, workflow: Workflow, at: number): void {
+    this.conn.prepare(SAVE_RUN_PLAN).run(JSON.stringify(workflow), at, runId);
+    this.conn.changed('runs', runId);
+  }
+
   /** A running dispatch's sign of life, which keeps the idle watchdog off it. */
   heartbeat(dispatchId: string, at: number): void {
     this.conn.prepare(HEARTBEAT).run(at, dispatchId);
@@ -345,6 +355,17 @@ export class RuntimeStore {
   /** How a dispatch that ended elsewhere (the watchdog reaped it, say) was recorded: its outcome and its error. */
   dispatchEnd(id: string): { outcome: string | null; error: string | null } | undefined {
     return this.conn.prepare(DISPATCH_END).get(id) as { outcome: string | null; error: string | null } | undefined;
+  }
+
+  /** Keeps the route a running dispatch was routed to, before its runner starts. */
+  stampRoute(dispatchId: string, route: StepSlotConfig): void {
+    this.conn.prepare(STAMP_ROUTE).run(...routeCols(route), dispatchId);
+  }
+
+  /** The route stamped on dispatch `id`, or null when it was never routed (or ended without one). */
+  stampedRoute(id: string): StepSlotConfig | null {
+    const row = this.conn.prepare(STAMPED_ROUTE).get(id) as { runner: StepSlotConfig['runner']; model: string; effort: StepSlotConfig['effort'] | null; speed: StepSlotConfig['speed'] | null } | undefined;
+    return row ? { runner: row.runner, model: row.model, ...(row.effort ? { effort: row.effort } : {}), ...(row.speed ? { speed: row.speed } : {}) } : null;
   }
 
   /** The deadlines of each of `ids`, keyed by dispatch id, in one query. */

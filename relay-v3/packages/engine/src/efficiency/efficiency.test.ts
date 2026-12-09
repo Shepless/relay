@@ -262,7 +262,7 @@ test('docs workflow skips full check on docs-only changes in command check and m
   const mergeStep = stepOf(docsWf, 'merge');
   const ctx = (sliceId: string, runId: string, step: WorkflowStep) => ({
     sliceId, runId, dispatchId: DISPATCH, step, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: 1,
-    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined,
+    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
   });
 
   // 1. Docs workflow + only doc extensions (.md, .mdx, .txt, .rst): command check AND merge retest both fast-pass.

@@ -49,7 +49,10 @@ test('a review is routed away from the family of the run\'s latest build, a repa
   expect(routeOf(conn, 'r1', 'feature', review, [], availability)).toMatchObject({ kind: 'dispatch', route: GEMINI });
 });
 
-test('a review step is prompted with its host agent (by role, ignoring case), the rules, its assigned packs and the packs for the slice\'s lanes, recorded against its session, and one that gives no verdict keeps the reviewer\'s last words', async () => {
+test.each([
+  { how: 'by role', role: 'Reviewer' },
+  { how: 'by name', role: 'Critic' },
+])('a review step is prompted with its host agent ($how, ignoring case), the rules, its assigned packs and the packs for the slice\'s lanes, recorded against its session, and one that gives no verdict keeps the reviewer\'s last words', async ({ role }) => {
   const conn = reviewRun();
   const dir = mkdtempSync(join(tmpdir(), 'relay-adapters-'));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -57,7 +60,7 @@ test('a review step is prompted with its host agent (by role, ignoring case), th
   writeFileSync(join(dir, 'knowledge', 'engine', 'pack.md'), '---\ntitle: Engine\npaths: [relay-v3/packages/engine/src/**]\n---\nEngine notes.\n');
   mkdirSync(join(dir, 'knowledge', 'style'));
   writeFileSync(join(dir, 'knowledge', 'style', 'pack.md'), '---\ntitle: Style\npaths: [docs/**]\n---\nStyle notes.\n');
-  const reviewer = { name: 'Reviewer', role: 'Reviewer', instructions: 'You review.', tools: [], knowledgePacks: ['style'], custom: false };
+  const reviewer = { name: 'Reviewer', role, instructions: 'You review.', tools: [], knowledgePacks: ['style'], custom: false };
   const prompts: string[] = [];
   const adapters = liveAdapters({
     conn, blobs: new BlobStore(join(dir, 'blobs')), now: () => 5, recipe: () => Promise.resolve({ kind: 'none' }),
@@ -83,7 +86,7 @@ test('a review step is prompted with its host agent (by role, ignoring case), th
 
   const result = await adapters.steps.review.run({
     sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: review, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
-    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined,
+    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
   });
 
   expect(result).toMatchObject({ outcome: 'failed', summary: 'The reviewer gave no verdict. Its last words: Two problems found.' });
@@ -120,12 +123,12 @@ test('liveAdapters acquires and releases agent leases for model steps and test l
 
   await adapters.steps.review.run({
     sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: review, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
-    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined,
+    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
   });
   const testStep = workflow('feature').steps.find((s) => s.step_type === 'command') as WorkflowStep;
   const checked = await adapters.steps.command.run({
     sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: testStep, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
-    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined,
+    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
   });
   expect(checked.outcome).toBe('succeeded');
   expect(events).toEqual(['req:agent:1', 'rel:agent:1', 'req:test:2', 'rel:test:2']);
@@ -173,7 +176,7 @@ test('a docs-only revert (docs, .relay records, .gitignore) takes the docs-scope
   const testStep = workflow('revert').steps.find((s) => s.step_type === 'command') as WorkflowStep;
   const result = await adapters.steps.command.run({
     sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step: testStep, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
-    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined,
+    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
   });
 
   expect(result).toMatchObject({ outcome: 'succeeded', summary: expect.stringMatching(/^Docs-scoped check passed \(3 doc files/) });
@@ -326,7 +329,7 @@ test('withLease grants reach the work: the budget and lease wait into runCommand
   });
   const context = (step: WorkflowStep) => ({
     sliceId: 's1', runId: 'r1', dispatchId: DISPATCH, step, attempt: 1, triedRoutes: [], failedRoutes: [], mergeQueueSeq: null,
-    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined,
+    decisions: [], signal: new AbortController().signal, heartbeat: () => undefined, routed: () => undefined,
   });
   const steps = workflow('feature').steps;
   const build = { ...(steps.find((s) => s.step_name === 'build') as WorkflowStep), models: [OPUS] };

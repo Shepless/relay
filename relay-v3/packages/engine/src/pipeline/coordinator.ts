@@ -62,6 +62,11 @@ const RUNNING_OF_SLICE = `SELECT d.id FROM pipeline_runtime AS p JOIN step_dispa
 const SLICE_OF_RUN = 'SELECT slice_id AS sliceId FROM runs WHERE id = ?';
 const HELD_IN = "SELECT id FROM slices WHERE milestone_id = ? AND hold_code IS NOT NULL AND hold_code <> 'waiting_owner'";
 const ON_USAGE = "SELECT id, hold_detail_json AS detail, coalesce(workflow_slug, slice_kind) AS slug FROM slices WHERE hold_code = 'quota'";
+/** Slices the host's workflows may free: held for lack of a model or reviewer, their slots can change under them. */
+const ON_MODEL = "SELECT id, hold_detail_json AS detail, coalesce(workflow_slug, slice_kind) AS slug FROM slices WHERE hold_code IN ('no_model', 'no_reviewer')";
+/** The verdict of the step's latest finished dispatch in the run: null when it ended with none, as a review its runner could not run does. */
+const LAST_VERDICT = `SELECT verdict FROM step_dispatches WHERE run_id = ? AND step_name = ? AND ended_at IS NOT NULL AND outcome IS NOT 'interrupted'
+  ORDER BY ended_at DESC, rowid DESC LIMIT 1`;
 const STOP_RUN = "UPDATE runs SET state = 'stopped', updated_at = ?1, ended_at = ?1 WHERE id = ?2 AND ended_at IS NULL";
 const REOPEN_RUN = "UPDATE runs SET state = 'active', updated_at = ?1, ended_at = NULL WHERE id = ?2 AND ended_at IS NOT NULL";
 const SLICE_OUTCOME = `SELECT s.title, s.hold_code AS code, s.hold_message AS message, s.landed_to AS landedTo,
@@ -190,10 +195,13 @@ export class PipelineCoordinator {
     if (this.closed || !availability) return;
     if (!this.recovering) this.startWatchdog();
     const workflows = this.options.snapshots().workflows?.workflows ?? [];
-    this.lift(({ id, slug }) => {
-      const rt = this.runtime.load(id);
+    const routable = ({ id, slug }: OnUsage): boolean => {
+      const loaded = this.runtime.load(id);
+      const rt = loaded && this.conn.transaction(() => this.refreshModels(loaded));
       return (rt ? routeHold(this.conn, rt, availability, replanStepOf(this.options.snapshots())) : startHold(workflows.find((each) => each.slug === slug), slug, availability)) === null;
-    });
+    };
+    this.lift(routable);
+    this.lift(routable, ON_MODEL);
     this.options.mergeQueue.resume();
     for (const sliceId of this.runtime.activeSlices()) this.drive(sliceId);
     for (const { id, state } of this.releases.open()) {
@@ -208,8 +216,8 @@ export class PipelineCoordinator {
     this.pump();
   }
 
-  private lift(freeable: (held: OnUsage) => boolean): OnUsage[] {
-    const freed = (this.conn.prepare(ON_USAGE).all() as OnUsage[]).filter(freeable);
+  private lift(freeable: (held: OnUsage) => boolean, held = ON_USAGE): OnUsage[] {
+    const freed = (this.conn.prepare(held).all() as OnUsage[]).filter(freeable);
     if (freed.length === 0) return [];
     return this.conn.transaction(() => freed.filter(({ id }) => writeMove(this.conn, { sliceId: id, event: 'carry_on', at: this.now(), hold: null }) !== 'queued'));
   }
@@ -329,7 +337,7 @@ export class PipelineCoordinator {
     const state = this.conn.transaction(() => {
       const at = this.now();
       if (!this.runtime.load(sliceId)) return writeMove(this.conn, { sliceId, event: 'retry', from: 'queued', at, hold: null });
-      const rt = this.building(sliceId);
+      const rt = this.refreshModels(this.building(sliceId));
       const rebuild = this.rebuildFrom(rt);
       const restartAt = rebuild ?? this.repairFrom(rt);
       // A fresh window: no retries used, and the routes tried on the steps it carries on from are tried again.
@@ -373,7 +381,28 @@ export class PipelineCoordinator {
     // `pause_owner` never repairs (`onFailure`): the held step itself is tried again.
     if (rt.hold?.code !== 'escalation_exhausted' || rt.workflow.onFailure === 'pause_owner') return null;
     const step = rt.workflow.steps.find((each) => each.step_name === rt.currentStep);
-    return step && REPAIRABLE_AT.has(step.step_type) ? repairStep(rt.workflow)?.step_name ?? null : null;
+    if (!step || !REPAIRABLE_AT.has(step.step_type)) return null;
+    // A review its runners could not run gave no findings: there is nothing to repair, so the review itself runs again.
+    const last = this.conn.prepare(LAST_VERDICT).get(rt.runId, step.step_name) as { verdict: string | null } | undefined;
+    if (step.step_type === 'review' && last?.verdict === null) return null;
+    return repairStep(rt.workflow)?.step_name ?? null;
+  }
+
+  /**
+   * `rt` with each step's `models` as the host's latest workflow of the same name lists them (a run keeps the workflow it
+   * started on), kept on the run (inside the caller's transaction): a slice held for lack of a model or reviewer recovers once the owner fixes the slots.
+   */
+  private refreshModels(rt: SliceRuntime): SliceRuntime {
+    const latest = this.options.snapshots().workflows?.workflows.find((each) => each.slug === rt.workflow.slug);
+    if (!latest) return rt;
+    const steps = rt.workflow.steps.map((step) => {
+      const models = latest.steps.find((each) => each.step_name === step.step_name && each.step_type === step.step_type)?.models;
+      return models && JSON.stringify(models) !== JSON.stringify(step.models) ? { ...step, models } : step;
+    });
+    if (steps.every((step, i) => step === rt.workflow.steps[i])) return rt;
+    const workflow = { ...rt.workflow, steps };
+    this.runtime.saveWorkflow(rt.runId, workflow, this.now());
+    return { ...rt, workflow };
   }
 
   private reopenRun(runId: string, at: number): void {

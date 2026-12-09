@@ -44,8 +44,8 @@ export function workflow(slug: BuiltInWorkflowSlug, patch: Partial<Workflow> = {
 /** The `architecture.design` step the one replan runs on. */
 const REPLAN_STEP = workflow('architecture').steps[0] as WorkflowStep;
 
-/** What a scripted step answers, in turn: `ok`, `fail`, a review verdict, or `hang` (never answers). */
-type Scripted = 'ok' | 'fail' | 'hang' | ReviewVerdict | StepResult;
+/** What a scripted step answers, in turn: `ok`, `fail`, a review verdict, `hang` (never answers) or `hang_routed` (never answers, once routed). */
+type Scripted = 'ok' | 'fail' | 'hang' | 'hang_routed' | ReviewVerdict | StepResult;
 
 /**
  * Adapters that answer from `script` by step name, one entry per dispatch, then `ok` (or `approve` for a review)
@@ -60,14 +60,15 @@ export function scriptedAdapters(script: Record<string, Scripted[]> = {}): { ada
       calls.push(context.step.step_name);
       contexts.push(context);
       const answer = queues.get(context.step.step_name)?.shift() ?? (context.step.step_type === 'review' ? 'approve' : 'ok');
-      if (answer === 'hang') return new Promise<never>(() => {});
+      if (answer === 'hang_routed') context.routed(SLOT);
+      if (answer === 'hang' || answer === 'hang_routed') return new Promise<never>(() => {});
       return Promise.resolve(toResult(answer));
     },
   };
   return { adapters: { agent: adapter, command: adapter, review: adapter, repair: adapter, merge: adapter }, calls, contexts };
 }
 
-function toResult(answer: Exclude<Scripted, 'hang'>): StepResult {
+function toResult(answer: Exclude<Scripted, 'hang' | 'hang_routed'>): StepResult {
   if (typeof answer === 'object') return answer;
   if (answer === 'ok') return { outcome: 'succeeded', route: SLOT };
   if (answer === 'fail') return { outcome: 'failed', route: SLOT, summary: 'Checks failed' };

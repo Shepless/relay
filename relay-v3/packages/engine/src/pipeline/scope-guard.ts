@@ -49,21 +49,45 @@ function relates(path: string, related: readonly string[]): boolean {
   });
 }
 
+/** The failures of the project check itself: editing tests there can hide the fault, unlike a reviewer's findings. */
+const CHECK_FAILURES: ReadonlySet<StepFailureKind | null> = new Set(['tests_failed', 'did_not_run', 'timed_out']);
+
+const withoutExtension = (name: string): string => name.replace(/\.[^.]+$/, '');
+/** A file's name without its extension and test marker (`a.test`, `test_a`, `a_test`, `aTest`): the implementation it pairs with. */
+const stemOf = (path: string): string => withoutExtension(path.slice(path.lastIndexOf('/') + 1)).replace(/\.(test|spec)$|^test_|_test$|Tests?$/, '');
+/** The folder a file's implementation sits in: its own, or the one holding a `__tests__`/`tests`/`spec` folder. */
+const homeOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/'))).replace(/(^|\/)(__tests__|tests?|spec|e2e)$/i, '');
+
+/** Whether test file `path` is the colocated test of one of `implementations` (the same name in the same folder, ignoring any absolute prefix a trace adds). */
+function pairedWithImplementation(path: string, implementations: readonly string[]): boolean {
+  const key = `${homeOf(path)}/${stemOf(path)}`;
+  return implementations.some((impl) => {
+    const other = `${impl.slice(0, Math.max(0, impl.lastIndexOf('/')))}/${stemOf(impl)}`;
+    return key === other || key.endsWith(`/${other}`) || other.endsWith(`/${key}`);
+  });
+}
+
 /**
  * Rules on a repair's changed paths. A path is related when the build changed it, the plan names it, or the failure
- * does. A repair blocks when it edits an unrelated test file (worse on a timeout or flaky failure, where editing tests
- * hides the fault) or touches `MAX_UNRELATED` or more unrelated files; 1–4 unrelated source files are kept with a warning.
+ * does; so is a test file beside a related implementation file (a review's repair updates the tests of what it fixes).
+ * A repair blocks when it edits an unrelated test file on a failed check (worse on a timeout or flaky one, where editing
+ * tests hides the fault) or touches `MAX_UNRELATED` or more unrelated files; any other unrelated file, unknown test files
+ * after a review included, is kept with a warning that forces another review.
  */
 export function checkRepairScope(input: ScopeInput): ScopeVerdict {
   const related = [...input.buildFiles, ...input.planPaths, ...input.failurePaths];
-  const unrelated = [...new Set(input.changed)].filter((path) => !relates(path, related)).sort();
+  const implementations = related.map((path) => path.replace(/^\.\//, '')).filter((path) => !isTestFile(path));
+  const unrelated = [...new Set(input.changed)]
+    .filter((path) => !relates(path, related) && !(isTestFile(path) && pairedWithImplementation(path, implementations))).sort();
   if (unrelated.length === 0) return { kind: 'ok' };
   const tests = unrelated.filter(isTestFile);
   const flaky = input.failureKind === 'timed_out' || TIMEOUT_OR_FLAKE.test(input.failureText);
   if (tests.length > 0 && flaky) {
     return { kind: 'block', unrelated, reason: `The repair edited unrelated test files on a timeout or flaky failure: ${tests.join(', ')}` };
   }
-  if (tests.length > 0) return { kind: 'block', unrelated, reason: `The repair edited test files the failure does not implicate: ${tests.join(', ')}` };
+  if (tests.length > 0 && CHECK_FAILURES.has(input.failureKind)) {
+    return { kind: 'block', unrelated, reason: `The repair edited test files the failure does not implicate: ${tests.join(', ')}` };
+  }
   if (unrelated.length >= MAX_UNRELATED) return { kind: 'block', unrelated, reason: `The repair changed ${unrelated.length} files unrelated to the slice` };
   return { kind: 'warn', unrelated };
 }

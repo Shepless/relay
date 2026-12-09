@@ -119,6 +119,33 @@ test('a silent reviewer is switched and audited without repair, a repair poisoni
   expect((await engine.tools.call(engine.leadToken, 'worker_stop', { dispatchId: failedCheck.id })).ok).toBe(false);
 });
 
+test('a conflict resolved in a workflow with no check step forgets its rollback refs once the merge lands', async () => {
+  const { root, repo, cleanup } = tempRepo();
+  cleanups.push(cleanup);
+  let built = 0;
+  const engine = assembleEngine({
+    root, repo,
+    workflows: [twoFamilyFlow('feature', { review: { enabled: false }, test: { enabled: false } })],
+    async onTurn({ cwd, prompt }) {
+      if (prompt.includes('squashed and replayed onto the latest main')) return writeIn(cwd, 'shared.txt', 'left-one\nright-two\nthree\n');
+      // Adjacent lines of one file git cannot merge; both builds start from the same main.
+      writeIn(cwd, 'shared.txt', prompt.includes('Slice s-left') ? 'left-one\ntwo\nthree\n' : 'one\nright-two\nthree\n');
+      built += 1;
+      await waitUntil(() => built >= 2);
+    },
+  });
+  cleanups.push(() => engine.close());
+  seedProject(engine.conn);
+  for (const id of ['s-left', 's-right']) {
+    addPlannedSlice(engine.conn, id, 'feature');
+    await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: id as SliceId });
+  }
+  await waitUntil(() => ['s-left', 's-right'].every((id) => sliceRow(engine.conn, id).state === 'completed'), 30_000);
+
+  expect(engine.conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE step_name = 'resolve_conflict'").get()).toEqual({ n: 1 });
+  expect(sh(repo, 'for-each-ref', 'refs/relay/')).toBe('');
+}, 60_000);
+
 test('two slices editing one file both land through one conflict resolution and retest, and efficiency.report flags their oversubscribing check', async () => {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
