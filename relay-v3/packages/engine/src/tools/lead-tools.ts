@@ -6,7 +6,7 @@ import { isId, readPlan, RPC_CATALOG, SLICE_KINDS, validatePlan, type RpcHandler
 import { ItemPayloads, RoadmapStore, type BlobStore, type SqlConnection } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { join, relative, resolve } from 'node:path';
+import { join } from 'node:path';
 import type { AcpSessionOptions } from '../acp/session';
 import type { RoadmapChange } from '../acp/stream';
 import type { Worktrees } from '../git/worktrees';
@@ -103,12 +103,12 @@ function depsOf({ deps }: Args): string[] | undefined {
 /** `args` checked as procedure `name` takes them, so a tool and the owner's screen accept the same thing. */
 const input = <N extends RpcName>(name: N, args: Args): RpcInput<N> => RPC_CATALOG[name].input.parse(args) as RpcInput<N>;
 
-/** A saved record's folder and type, when `path` names one ("designs/x.html", "reports/x.md"). */
-const RECORD_PATH = /^(designs|reports)\/.+\.(html|md)$/;
+/** A saved record, when `path` names one: a design is "designs/x.html", a report "reports/x.md". */
+const RECORD_PATH = /^(?:designs\/.+\.html|reports\/.+\.md)$/;
 /** A title from a record's file name: "designs/m47-v2.html" is "M47 v2". */
 const titleOf = (path: string): string => {
   const words = (path.split('/').pop() ?? path).replace(/\.[^.]+$/, '').split(/[-_\s]+/).filter(Boolean).join(' ');
-  return words.charAt(0).toUpperCase() + words.slice(1);
+  return words.charAt(0).toUpperCase() + words.slice(1) || path; // a stem of only separators still needs a title
 };
 
 /** A file name for `title`: lowercase words joined by dashes. */
@@ -169,9 +169,10 @@ function leadTools(places: LeadToolPlaces): ToolParts {
     showArtifact(caller, { type, title, path: `${folder}/${name}` });
     return { path: `${folder}/${name}` };
   };
+  /** A record path must be canonical (no empty, `.` or `..` segments): it stays inside the records folder and its card opens as written. */
   const recordFile = async (path: string): Promise<void> => {
-    const inside = relative(places.recordsDir, resolve(places.recordsDir, path));
-    if (inside.startsWith('..') || !(await stat(join(places.recordsDir, inside)).then((info) => info.isFile(), () => false))) throw new Error(`no saved record at ${path}`);
+    const canonical = path.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..');
+    if (!canonical || !(await stat(join(places.recordsDir, path)).then((info) => info.isFile(), () => false))) throw new Error(`no saved record at ${path}`);
   };
   /** A proposal waits for the owner: its card's notice stays `pending` until `knowledge.resolveProposal` answers it by `proposalId`. */
   const propose = (caller: ToolCaller, proposal: { pack: string; file: string; summary: string; content: string }): { id: string } => {
@@ -197,9 +198,9 @@ function leadTools(places: LeadToolPlaces): ToolParts {
         const shown = text(args, 'path');
         const [, path = shown, line] = /^(.+):(\d+)$/.exec(shown) ?? []; // `src/app.ts:42` opens at its line
         const record = RECORD_PATH.exec(path);
-        if (record) await recordFile(path); // a saved record must exist inside the records folder, never beside it
+        if (record) await recordFile(path);
         const card: TurnArtifact = record
-          ? { type: record[1] === 'designs' ? 'design' : 'report', title: optionalText(args, 'title') ?? titleOf(path), path }
+          ? { type: path.startsWith('designs/') ? 'design' : 'report', title: optionalText(args, 'title') ?? titleOf(path), path }
           : { type: 'file', path, ...(line === undefined ? {} : { line: Number(line) }) };
         if (!showArtifact(caller, card)) throw new Error('show_file is only for a chat turn under way');
         return { shown };

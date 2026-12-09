@@ -870,9 +870,12 @@ test('artifact show_file, write_report and save_design, and knowledge propose (a
 
   // with no turn under way, nothing can be shown, but reports, designs and proposals are still kept
   await expect(asLead(engine, 'artifact', { action: 'show_file', path: 'README.md' })).rejects.toThrow('show_file is only for a chat turn under way');
-  // a record that is missing, or reached through `..`, is refused before any card
+  // a record that is missing, or named through `.`/`..` segments (even ones staying inside), is refused before any card
   await expect(asLead(engine, 'artifact', { action: 'show_file', path: 'designs/nope.html' })).rejects.toThrow('no saved record at designs/nope.html');
   await expect(asLead(engine, 'artifact', { action: 'show_file', path: 'reports/../../secret.md' })).rejects.toThrow('no saved record');
+  await expect(asLead(engine, 'artifact', { action: 'show_file', path: 'designs/../designs/home-page.html' })).rejects.toThrow('no saved record');
+  // a folder paired with the other record's extension is a repo file, not a record
+  await expect(asLead(engine, 'artifact', { action: 'show_file', path: 'reports/page.html' })).rejects.toThrow('show_file is only for a chat turn under way');
   await expect(asLead(engine, 'artifact', { action: 'write_report', title: 'Later', markdown: 'x' })).resolves.toEqual({ path: 'reports/later.md' });
   await expect(asLead(engine, 'artifact', { action: 'save_design', title: 'Later', html: 'x' })).resolves.toEqual({ path: 'designs/later.html' });
   await expect(asLead(engine, 'knowledge', { action: 'propose', pack: 'house', file: 'more.md', summary: 'More', content: 'x' })).resolves.toEqual({ id: expect.stringMatching(UUID) });
