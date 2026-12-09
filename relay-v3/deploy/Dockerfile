@@ -20,7 +20,8 @@ COPY packages/web/package.json packages/web/
 RUN --mount=type=cache,target=/root/.npm \
     npm ci --include=dev --no-audit --no-fund
 COPY . .
-RUN node scripts/build.mjs && find dist -name '*.map' -delete && rm -rf dist/tsc
+# The bookworm builder has gcc, so the native Landlock helper must come out of this build: fail it if not.
+RUN node scripts/build.mjs && find dist -name '*.map' -delete && rm -rf dist/tsc && test -x dist/relay-sandbox
 
 FROM node:22-bookworm-slim AS runtime
 
@@ -54,6 +55,9 @@ RUN usermod -l relay -d /home/relay -m node \
 
 WORKDIR /app
 COPY --from=builder /build/dist ./dist
+# The Landlock helper (M42/01) at the fixed path the engine looks for, root-owned, mode 0755, and only there.
+COPY --from=builder --chmod=0755 /build/dist/relay-sandbox /usr/local/bin/relay-sandbox
+RUN rm -f /app/dist/relay-sandbox
 # v2 hosts' compose files and relay-updater start these paths: each points at the v3 bundle, so the image drops in.
 RUN ln -s /app/dist/relay-server.mjs /app/dist/relay-server.js \
   && mkdir -p /app/scripts/server \
