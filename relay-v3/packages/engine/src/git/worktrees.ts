@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { changedPaths, gitTest, revParse, runGit, type GitProject } from './git';
-import { prepareWorktree, readBuildRecipe } from './worktree-setup';
+import { prepareWorktree, readBuildRecipe, type InstallOptions } from './worktree-setup';
 
 /**
  * `creating` until git has the folder; a build is then `ready`, a look clone `busy` or `idle`. A build whose commits
@@ -55,6 +55,8 @@ export class Worktrees {
     private readonly conn: SqlConnection,
     readonly project: GitProject,
     private readonly now: () => number = Date.now,
+    /** How a build recipe's install commands run: under a `test` lease, contained, timed out. */
+    private readonly install: InstallOptions = {},
   ) {}
 
   /** The commit `main` is on now. */
@@ -69,7 +71,7 @@ export class Worktrees {
   async createBuild(runId: string, branch: string): Promise<Worktree> {
     const recipe = readBuildRecipe(this.conn);
     const worktree = this.reserve({ kind: 'build', runId, branch }, await this.mainHead());
-    return this.add(worktree, 'ready', (path) => prepareWorktree(this.project.repoDir, path, recipe));
+    return this.add(worktree, 'ready', (path) => prepareWorktree(this.project.repoDir, path, recipe, this.install));
   }
 
   /** The run's live build worktree, if it has one. */

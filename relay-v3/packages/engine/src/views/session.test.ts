@@ -182,3 +182,19 @@ test('EngineSession emits a debounced sync.summary on slice and release changes'
     vi.useRealTimers();
   }
 });
+
+test('withLease hands its work the lease, the budget granted with it and how long it waited; without a client, none', async () => {
+  const { session, sent } = engine();
+  const budget = { cpuCores: 2, cpuSet: '0-1', nice: 5, ioniceClass: 'idle', hostLoad1m: 1, hostCpuPercent: 20, pressure: 'normal' } as const;
+  const running = withLease(session, 'test', 'run-1', (grant) => Promise.resolve(grant));
+  await session.receive({ type: 'lease.grant', requestId: lastRequest(sent, 'lease.request'), leaseId: 'test:1', resourceBudget: budget });
+  const grant = await running;
+  expect(grant).toMatchObject({ leaseId: 'test:1', budget });
+  expect(grant.waitMs).toBeGreaterThanOrEqual(0);
+  expect(sent.at(-1)).toEqual({ type: 'lease.release', leaseId: 'test:1' });
+
+  const bare = withLease(session, 'agent', 'run-2', (given) => Promise.resolve(given));
+  await session.receive({ type: 'lease.grant', requestId: lastRequest(sent, 'lease.request'), leaseId: 'agent:1' });
+  expect(await bare).toMatchObject({ leaseId: 'agent:1', budget: undefined });
+  expect(await withLease(undefined, 'test', 'run-3', (given) => Promise.resolve(given))).toEqual({ leaseId: null, budget: undefined, waitMs: 0 });
+});

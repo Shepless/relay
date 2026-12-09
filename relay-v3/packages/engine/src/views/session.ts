@@ -3,6 +3,7 @@
 import { isId, serverToEngine, type EngineToServer, type RpcHandlerMap, type RpcInput, type RpcName, type RpcOutput, type RunId, type ServerToEngine } from '@relay-v3/contract';
 import { backfillBlobSearch, backfillToolCallSummaries, type BlobStore, type openProjectDatabase } from '@relay-v3/storage';
 import { randomUUID } from 'node:crypto';
+import type { LeaseGrant, Leased, ResourceBudget } from '../pipeline/containment';
 import { chatFileHandlers } from './chat-files';
 import { chatHandlers, chatViews, type ChatTurns } from './chat-handlers';
 import { ChatQueue } from './chat-queue';
@@ -21,7 +22,9 @@ type RpcCall = Extract<ServerToEngine, { type: 'rpc.call' }>;
 type RpcAnswer = Extract<EngineToServer, { type: 'rpc.answer' }>['answer'];
 type LeaseKind = Extract<EngineToServer, { type: 'lease.renew' }>['kind'];
 type LeaseDenial = Extract<ServerToEngine, { type: 'lease.deny' }>['reason'];
-export type LeaseAnswer = { readonly granted: true; readonly leaseId: string } | { readonly granted: false; readonly reason: LeaseDenial };
+export type LeaseAnswer =
+  | { readonly granted: true; readonly leaseId: string; readonly resourceBudget?: ResourceBudget | undefined }
+  | { readonly granted: false; readonly reason: LeaseDenial };
 
 /** Global concurrency lease client backed by `EngineSession` IPC. */
 export interface LeaseClient {
@@ -36,19 +39,22 @@ const SUMMARY_DEBOUNCE_MS = 250;
 /**
  * Acquires a global `kind` lease, renews it on an interval while `work` runs (re-acquiring if a renewal is denied,
  * retrying on subsequent ticks if re-acquire is transiently denied, so the supervisor never idles the engine mid-work),
- * and releases it when `work` settles.
+ * and releases it when `work` settles. `work` is given the lease's id, the budget the server granted with it and how
+ * long the request waited; with no lease client it runs at once, given no lease and no budget.
  */
 export async function withLease<T>(
   leases: LeaseClient | undefined,
   kind: LeaseKind,
   runId: string,
-  work: () => Promise<T>,
+  work: (grant: LeaseGrant) => Promise<T>,
   signal?: AbortSignal,
   renewMs = LEASE_RENEW_MS,
 ): Promise<T> {
-  if (!leases) return work();
+  if (!leases) return work({ leaseId: null, budget: undefined, waitMs: 0 });
+  const asked = Date.now();
   const acquired = await leases.requestLease(kind, runId, signal);
   if (!acquired.granted) throw new Error(`Could not acquire ${kind} lease (${acquired.reason})`);
+  const grant: LeaseGrant = { leaseId: acquired.leaseId, budget: acquired.resourceBudget, waitMs: Math.max(0, Date.now() - asked) };
   let leaseId: string | null = acquired.leaseId;
   let active = true;
   let renewing = false;
@@ -74,7 +80,7 @@ export async function withLease<T>(
   }, renewMs);
   timer.unref();
   try {
-    return await work();
+    return await work(grant);
   } finally {
     active = false;
     reacquireStop.abort();
@@ -83,6 +89,12 @@ export async function withLease<T>(
     if (leaseId !== null) leases.releaseLease(leaseId);
   }
 }
+
+/** Runs work under a fresh `kind` lease from `leases` (each call its own run), or unleased when there is no client. */
+export function leasedBy(leases: LeaseClient | undefined, kind: LeaseKind): Leased {
+  return (work, signal) => withLease(leases, kind, randomUUID(), work, signal);
+}
+
 type Handlers = { readonly [T in ServerToEngine['type']]: (message: Extract<ServerToEngine, { type: T }>) => void | Promise<void> };
 type BridgeReply = Extract<ServerToEngine, { type: 'preview.answer' | 'preview.error' | 'host.answer' | 'host.error' }>;
 
@@ -138,6 +150,8 @@ export interface EngineSessionOptions {
   readonly onClosed: () => void;
   /** Debounce window for `sync.summary` pushes after slice or release changes. */
   readonly summaryDebounceMs?: number;
+  /** Global concurrency leases: a run of the project check (`pipeline.tests` `run`) holds a `test` lease; without it, it runs unleased. */
+  readonly leases?: LeaseClient;
   readonly now?: () => number;
   /** Whether each message from the server, our own parent process, is checked in full (the default) or by its type alone. */
   readonly checkInFull?: boolean;
@@ -190,7 +204,9 @@ export class EngineSession {
       ...chatHandlers(reads, new ChatWrites(conn, queue, this.now), queue, options.runner),
       'chat.search': (input) => Promise.resolve(searchChat(conn, input)),
       ...projectHandlers(conn, this.now, options.blobs),
-      ...settingsHandlers(conn, options.knowledge?.repoDir, undefined, { signal: this.stopCalls.signal, now: this.now, blobs: options.blobs }),
+      ...settingsHandlers(conn, options.knowledge?.repoDir, undefined, {
+        signal: this.stopCalls.signal, now: this.now, blobs: options.blobs, ...(options.leases ? { lease: leasedBy(options.leases, 'test') } : {}),
+      }),
       ...knowledgeHandlers(conn, options.knowledge, this.now),
       ...(options.knowledge ? chatFileHandlers(options.knowledge.repoDir) : {}),
       ...options.handlers,
@@ -220,7 +236,7 @@ export class EngineSession {
     },
     'snapshot.config': ({ config }) => void (this.snapshots.config = config),
     'quota.carryOn': ({ subscriptionId }) => this.options.onCarryOn?.(subscriptionId),
-    'lease.grant': ({ requestId, leaseId }) => this.answerLease(requestId, { granted: true, leaseId }),
+    'lease.grant': ({ requestId, leaseId, resourceBudget }) => this.answerLease(requestId, { granted: true, leaseId, resourceBudget }),
     'lease.deny': ({ requestId, reason }) => this.answerLease(requestId, { granted: false, reason }),
     'rpc.call': (message) => this.track(this.call(message)),
     'view.sub': ({ subId, view }) => this.subscribe(subId, view),

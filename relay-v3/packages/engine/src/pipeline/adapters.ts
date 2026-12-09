@@ -23,9 +23,10 @@ import { routeStep, type Availability, type StepRoute } from '../routing/router'
 import type { HostBridge } from '../tools/preview';
 import { ChatReads } from '../views/chat-reads';
 import { withLease, type LeaseClient, type Snapshots } from '../views/session';
+import type { ResourceBudget } from './containment';
 import type { UnifiedHold } from './fsm';
 import type { FailureKind } from './policy';
-import { insertCheckRun } from './project-check';
+import { insertCheckRun, type CheckResult } from './project-check';
 import { runCommand, type CommandResult } from './run-command';
 import type { StepAdapter, StepAdapters, StepContext, StepResult } from './runner';
 import type { SliceRuntime } from './runtime';
@@ -202,7 +203,7 @@ async function docsFastCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'worktrees'
   const changed = await deps.worktrees.changedFiles(record.worktree);
   if (changed.length === 0 || !changed.every((file) => DOC_FILE.test(file))) return null;
   const summary = `Docs-scoped check passed (${changed.length} doc file${changed.length === 1 ? '' : 's'}; skipped project check)`;
-  const ran: CommandResult = {
+  const ran: CheckResult & Pick<CommandResult, 'outputTail' | 'summary'> = {
     passed: true, classification: 'passed', exitCode: 0, signal: null,
     output: summary, outputTail: summary, counts: null, durationMs: Math.max(0, deps.now() - started), summary,
   };
@@ -240,8 +241,8 @@ async function runCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'worktrees' | 'n
   if (command === null || command.trim() === '') return { passed: true, summary: 'No project check is set' };
   let beat = deps.now();
   const idle = record?.step.idle_timeout_ms;
-  const ran = await withLease(deps.leases, 'test', record?.dispatchId ?? '', () => runCommand({
-    command, cwd, signal, checkDeps: true,
+  const ran = await withLease(deps.leases, 'test', record?.dispatchId ?? '', ({ budget, waitMs }) => runCommand({
+    command, cwd, signal, checkDeps: true, budget, leaseWaitMs: waitMs,
     ...(record ? { timeoutMs: record.step.timeout_ms } : {}), ...(idle ? { idleTimeoutMs: idle } : {}),
     onOutput: () => {
       const at = deps.now();
@@ -256,7 +257,7 @@ async function runCheck(deps: Pick<LiveDeps, 'conn' | 'blobs' | 'worktrees' | 'n
 }
 
 /** Keeps the run in `check_runs` (its output as a blob) and, when it passed, marks the slice's test-proved checks met. */
-function recordCheck({ conn, blobs, now }: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, record: CheckRecord, command: string, ran: CommandResult): void {
+function recordCheck({ conn, blobs, now }: Pick<LiveDeps, 'conn' | 'blobs' | 'now'>, record: CheckRecord, command: string, ran: CheckResult): void {
   conn.transaction(() => {
     insertCheckRun(conn, blobs, { sliceId: record.sliceId, dispatchId: record.dispatchId, command, result: ran, at: now() });
     if (!ran.passed) return;
@@ -290,7 +291,7 @@ function modelStep(deps: LiveDeps): StepAdapter {
       const routed = routeModelStep(deps, context);
       if ('outcome' in routed) return routed;
       try {
-        return await withLease(deps.leases, 'agent', context.runId, () => runTurn(deps, context, routed), context.signal);
+        return await withLease(deps.leases, 'agent', context.runId, ({ budget }) => runTurn(deps, context, routed, budget), context.signal);
       } catch (error) {
         return failed(reasonOf(error), routed.route, error instanceof WorktreeSetupError ? 'did_not_run' : undefined);
       }
@@ -314,8 +315,8 @@ function routeModelStep({ conn, snapshots, now }: LiveDeps, context: StepContext
   return typeof launch === 'string' ? failed(launch, routed.route) : { source, route: routed.route, launch };
 }
 
-/** Runs the step as one turn of a fresh ACP session, ended (and its runner gone) before this settles. */
-async function runTurn(deps: LiveDeps, context: StepContext, { source, route, launch }: Routed): Promise<StepResult> {
+/** Runs the step as one turn of a fresh ACP session, ended (and its runner gone) before this settles; a writable one is contained by `budget`. */
+async function runTurn(deps: LiveDeps, context: StepContext, { source, route, launch }: Routed, budget?: ResourceBudget): Promise<StepResult> {
   const place = await workplace(deps, context, source);
   const agent = agentFor(deps.snapshots(), context);
   const sessionId = randomUUID();
@@ -323,7 +324,7 @@ async function runTurn(deps: LiveDeps, context: StepContext, { source, route, la
     conn: deps.conn, blobs: deps.blobs, spawn: deps.spawn, tools: deps.tools, route, now: deps.now, cwd: place.cwd, env: launch.launch.env,
     dialect: dialectFor(launch.providerKey), agentName: agent.name, command: [launch.launch.command, ...launch.launch.args],
     // Workspace access only: a read-only reviewer still records its verdict through the ToolServer, which goes by role.
-    caller: { role: 'worker', readOnly: !mayWrite(source, place, agent), sessionId, dispatchId: context.dispatchId },
+    caller: { role: 'worker', readOnly: !mayWrite(source, place, agent), sessionId, dispatchId: context.dispatchId }, budget,
   }, context.signal);
   const stop = (): void => acp.kill();
   context.signal.addEventListener('abort', stop, { once: true });

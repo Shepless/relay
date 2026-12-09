@@ -16,7 +16,7 @@ import { assembleLeadTools } from './tools/lead-tools';
 import { HostBridge } from './tools/preview';
 import { ChatQueue } from './views/chat-queue';
 import { wakeDelivery } from './views/chat-writes';
-import type { LeaseClient } from './views/session';
+import { leasedBy, type LeaseClient } from './views/session';
 import { settingsHandlers } from './views/settings-handlers';
 
 const ENGINE_VERSION = '3.0.0';
@@ -85,7 +85,10 @@ const head = await currentBranch(repoDir).catch((error: unknown) => {
   fail('reading the repository branch')(error);
   return null;
 });
-const worktrees = new Worktrees(conn, { repoDir, mainBranch: head?.replace('refs/heads/', '') ?? 'main', worktreeRoot: join(projectDir, 'worktrees') });
+const worktrees = new Worktrees(conn, { repoDir, mainBranch: head?.replace('refs/heads/', '') ?? 'main', worktreeRoot: join(projectDir, 'worktrees') }, Date.now, {
+  // A build recipe's installs run under a `test` lease, contained by its budget, as the project check does.
+  lease: leasedBy(leases, 'test'),
+});
 const recipe = settings['release.recipe'];
 const pipeline = new PipelineCoordinator({
   conn, blobs, worktrees, snapshots: () => session.snapshots,
@@ -131,6 +134,8 @@ const session: EngineSession = new EngineSession({
   send,
   bridge,
   tools: lead,
+  // A run of the project check from Project settings waits for a `test` lease, as the pipeline's checks do.
+  leases,
   version: ENGINE_VERSION,
   onClosed: () => {
     loopback.close().catch(fail('closing the tool listener'));

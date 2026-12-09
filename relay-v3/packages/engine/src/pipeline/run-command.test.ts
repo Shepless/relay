@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import type { Leased } from './containment';
 import { runCheck } from './project-check';
 import { runCommand } from './run-command';
 import { VITEST_FAILED } from './run-command.fixture';
@@ -146,5 +147,45 @@ describe('project check', () => {
   test('runCheck reports the shared runner’s exit and classification', async () => {
     const result = await runCheck('missing-tool-xyz', dir);
     expect(result).toMatchObject({ passed: false, exitCode: 127, classification: 'did_not_run', counts: null });
+  });
+});
+
+describe('containment and telemetry', () => {
+  test('with no budget and no inherited RELAY_CPU_BUDGET, the run gets no hints and its budget and lease wait are unknown', async () => {
+    vi.stubEnv('RELAY_CPU_BUDGET', undefined);
+    vi.stubEnv('VITEST_MAX_WORKERS', undefined);
+    const result = await runCommand({ command: 'printf %s "${VITEST_MAX_WORKERS-unset}"', cwd: dir });
+    expect(result.output).toBe('unset');
+    expect(result.telemetry).toMatchObject({ leaseWaitMs: null, cpuBudget: null });
+  });
+
+  test('a lease budget gives the run its hints and keeps its budget, wait and process-tree use', async () => {
+    vi.stubEnv('RELAY_CPU_BUDGET', undefined);
+    const budget = { cpuCores: 3, nice: 0, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' } as const;
+    const result = await runCommand({ command: 'printf %s "$VITEST_MAX_WORKERS $GOMAXPROCS"; sleep 0.1', cwd: dir, budget, leaseWaitMs: 40.4 });
+    expect(result.output).toBe('3 3');
+    expect(result.telemetry).toMatchObject({ leaseWaitMs: 40, cpuBudget: 3 });
+    if (process.platform === 'linux') expect(result.telemetry.peakProcs).toBeGreaterThanOrEqual(1);
+  });
+
+  test('RELAY_CONTAINMENT=off runs the command as given', async () => {
+    vi.stubEnv('RELAY_CONTAINMENT', 'off');
+    vi.stubEnv('RELAY_CPU_BUDGET', undefined);
+    vi.stubEnv('VITEST_MAX_WORKERS', undefined);
+    const budget = { cpuCores: 3, cpuSet: '0', nice: 5, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' } as const;
+    const result = await runCommand({ command: 'printf %s "${VITEST_MAX_WORKERS-unset}"', cwd: dir, budget });
+    expect(result).toMatchObject({ passed: true, output: 'unset' });
+  });
+
+  test('runCheck under a lease runs inside it and keeps its wait and budget', async () => {
+    vi.stubEnv('RELAY_CPU_BUDGET', undefined);
+    const leased: string[] = [];
+    const lease: Leased = (work) => {
+      leased.push('held');
+      return work({ leaseId: 'test:1', budget: { cpuCores: 2, nice: 0, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' }, waitMs: 5 }).finally(() => leased.push('released'));
+    };
+    const result = await runCheck('printf %s "$RELAY_CPU_BUDGET"', dir, undefined, lease);
+    expect(result).toMatchObject({ passed: true, output: '2', telemetry: { leaseWaitMs: 5, cpuBudget: 2 } });
+    expect(leased).toEqual(['held', 'released']);
   });
 });

@@ -1,10 +1,12 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readlinkSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { addSlice, testProject, workflow } from '../pipeline/fixture';
 import { RuntimeStore } from '../pipeline/runtime';
 import { commit, read, sh, tempRepo, testWorktrees } from './fixture';
-import { WorktreeSetupError } from './worktree-setup';
+import type { Leased } from '../pipeline/containment';
+import { runInstall, WorktreeSetupError } from './worktree-setup';
+import { Worktrees } from './worktrees';
 
 let repo: ReturnType<typeof tempRepo>;
 beforeEach(() => (repo = tempRepo()));
@@ -147,4 +149,38 @@ test('recover deletes build and look folders no live row owns, and leaves live w
   expect(orphans.map(existsSync)).toEqual([false, false]);
   expect(read(build.path, 'shared.txt')).toBe('one\ntwo\nthree\n');
   expect(worktrees.buildFor(runId)).toMatchObject({ id: build.id, state: 'ready' });
+});
+
+test('a recipe install runs under a test lease, contained by its budget, and a hung one is stopped at its timeout', async () => {
+  vi.stubEnv('RELAY_CPU_BUDGET', undefined);
+  const events: string[] = [];
+  const lease: Leased = (work) => {
+    events.push('acquired');
+    return work({ leaseId: 'test:1', budget: { cpuCores: 2, nice: 0, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' }, waitMs: 3 })
+      .finally(() => events.push('released'));
+  };
+  const { conn, runId } = setup({ install: ['printf %s "$RELAY_CPU_BUDGET/$CARGO_BUILD_JOBS" > installed.txt'] });
+  const worktrees = new Worktrees(conn, { repoDir: repo.repo, mainBranch: 'main', worktreeRoot: join(repo.root, 'worktrees') }, () => 1, { lease });
+  try {
+    const build = await worktrees.createBuild(runId, 'relay/leased');
+    expect(read(build.path, 'installed.txt')).toBe('2/2');
+    expect(events).toEqual(['acquired', 'released']);
+
+    const hung = await runInstall(build.path, 'sleep 30', { lease, timeoutMs: 100 }).catch((error: unknown) => error);
+    expect(hung).toBeInstanceOf(WorktreeSetupError);
+    expect((hung as WorktreeSetupError).outputTail).toMatch(/timed out/);
+    expect(events).toEqual(['acquired', 'released', 'acquired', 'released']);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+test('an install whose lease is refused fails the setup without running', async () => {
+  const refused: Leased = () => Promise.reject(new Error('Could not acquire test lease (memory)'));
+  const { conn, runId } = setup({ install: ['touch ran.txt'] });
+  const worktrees = new Worktrees(conn, { repoDir: repo.repo, mainBranch: 'main', worktreeRoot: join(repo.root, 'worktrees') }, () => 1, { lease: refused });
+  const failure = await worktrees.createBuild(runId, 'relay/refused').catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(WorktreeSetupError);
+  expect(failure).toMatchObject({ command: 'touch ran.txt', outputTail: 'Could not acquire test lease (memory)' });
+  expect(sh(repo.repo, 'branch', '--list', 'relay/*')).toBe('');
 });

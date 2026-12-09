@@ -1,10 +1,13 @@
 // The one runner for shell checks: spawns `sh -c <command>` as its own process group, keeps the head and tail of its
 // output, reads vitest's pass/fail counts, and says how the run ended — passed, tests failed, the command could not run
 // (a missing tool, package or install; a broken import of the project's own code is a failure), or it timed out. Stopping or timing out kills the whole group, so no subshell or
-// background process outlives the run.
+// background process outlives the run. Given a lease's budget, the shell is contained (`containment`: `taskset`, `nice`,
+// `ionice`, concurrency hints, `shell: false` wrappers) and its process tree sampled (`proc-metrics`) for `check_runs`.
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { checkBudget, contain, type ContainmentEnvironment, type ResourceBudget } from './containment';
+import { NO_METRICS, ProcSampler, type ProcMetrics, type SamplerOptions } from './proc-metrics';
 
 /** How a command run ended. Only `passed` passes; `did_not_run` and `timed_out` are never test failures. */
 type CommandClassification = 'passed' | 'tests_failed' | 'did_not_run' | 'timed_out';
@@ -32,6 +35,20 @@ export interface CommandOptions {
    * runs in a subfolder (`cd …`, `--prefix …`) or a subfolder holds its own install (a monorepo): `classify` judges those.
    */
   readonly checkDeps?: boolean;
+  /** The lease's budget: the run is contained by it (`containment`) and given its concurrency hints. */
+  readonly budget?: ResourceBudget | undefined;
+  /** How long the run waited for its lease, kept with its telemetry. */
+  readonly leaseWaitMs?: number | undefined;
+  /** Where containment looks (tests replace it). */
+  readonly containment?: ContainmentEnvironment;
+  /** How the process tree is sampled (tests replace it). */
+  readonly sampling?: SamplerOptions;
+}
+
+/** What a run used and was given: its lease wait and CPU budget, and what its process tree used; each null when unknown. */
+interface CommandTelemetry extends ProcMetrics {
+  readonly leaseWaitMs: number | null;
+  readonly cpuBudget: number | null;
 }
 
 export interface CommandResult {
@@ -46,6 +63,7 @@ export interface CommandResult {
   readonly counts: TestCounts | null;
   readonly durationMs: number;
   readonly summary: string;
+  readonly telemetry: CommandTelemetry;
 }
 
 const HEAD_CHARS = 4_000;
@@ -65,9 +83,9 @@ const VITEST_TESTS_LINE = /^\s*Tests\s+(.*)$/gm;
 /** Runs `command` and resolves however it ends; it never rejects. */
 export function runCommand(options: CommandOptions): Promise<CommandResult> {
   const started = Date.now();
-  if (options.signal?.aborted === true) return Promise.resolve(notRun('The command was stopped before it started', started));
+  if (options.signal?.aborted === true) return Promise.resolve(notRun('The command was stopped before it started', started, options));
   if (options.checkDeps === true && missingInstall(options.cwd, options.command)) {
-    return Promise.resolve(notRun(`The dependencies are not installed: ${options.cwd} has package.json but no node_modules`, started));
+    return Promise.resolve(notRun(`The dependencies are not installed: ${options.cwd} has package.json but no node_modules`, started, options));
   }
   return new Promise((resolve) => spawnRun(options, started, resolve));
 }
@@ -78,7 +96,10 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
   let ended: 'timed_out' | 'stopped' | null = null;
   let spawnError: NodeJS.ErrnoException | null = null;
 
-  const child = spawn('sh', ['-c', options.command], { cwd: options.cwd, env: commandEnv(options.env), detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const contained = contain('sh', ['-c', options.command], commandEnv(options.env), options.budget, options.containment);
+  const child = spawn(contained.file, contained.args, { cwd: options.cwd, env: contained.env, detached: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+  contained.cgroup?.attach(child.pid);
+  const sampler = new ProcSampler(child.pid, options.sampling);
   const group = new ProcessGroup(child.pid);
   const stop = (why: 'timed_out' | 'stopped'): void => {
     ended ??= why;
@@ -118,16 +139,21 @@ function spawnRun(options: CommandOptions, started: number, resolve: (result: Co
     if (spawnError !== null) output.add(`\n${spawnError.message}`);
     const text = output.text();
     const classification = classify(exit.code, ended, spawnError, text);
-    resolve({
-      passed: classification === 'passed',
-      classification,
-      exitCode: exit.code,
-      signal: exit.signal,
-      output: text,
-      outputTail: output.tail(),
-      counts: parseTestCounts(text),
-      durationMs: Date.now() - started,
-      summary: summarise(classification, exit, ended, spawnError),
+    const durationMs = Date.now() - started;
+    void sampler.stop().then((metrics) => {
+      contained.cgroup?.release();
+      resolve({
+        passed: classification === 'passed',
+        classification,
+        exitCode: exit.code,
+        signal: exit.signal,
+        output: text,
+        outputTail: output.tail(),
+        counts: parseTestCounts(text),
+        durationMs,
+        summary: summarise(classification, exit, ended, spawnError),
+        telemetry: telemetryOf(options, metrics),
+      });
     });
   });
 }
@@ -185,10 +211,20 @@ function parseTestCounts(text: string): TestCounts | null {
   return { passed: sum('passed'), failed: sum('failed') };
 }
 
-function notRun(summary: string, started: number): CommandResult {
+/** The run's lease wait and checked CPU budget beside what its tree used. */
+function telemetryOf(options: Pick<CommandOptions, 'budget' | 'leaseWaitMs'>, metrics: ProcMetrics): CommandTelemetry {
+  const wait = options.leaseWaitMs;
+  return {
+    leaseWaitMs: wait === undefined || !Number.isFinite(wait) ? null : Math.max(0, Math.round(wait)),
+    cpuBudget: checkBudget(options.budget).cpuCores ?? null,
+    ...metrics,
+  };
+}
+
+function notRun(summary: string, started: number, options: Pick<CommandOptions, 'budget' | 'leaseWaitMs'> = {}): CommandResult {
   return {
     passed: false, classification: 'did_not_run', exitCode: null, signal: null, output: summary, outputTail: summary, counts: null,
-    durationMs: Date.now() - started, summary,
+    durationMs: Date.now() - started, summary, telemetry: telemetryOf(options, NO_METRICS),
   };
 }
 

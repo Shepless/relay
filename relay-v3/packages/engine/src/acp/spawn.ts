@@ -7,6 +7,7 @@ import { isValidRunnerId, launchConfigProblems, type LaunchConfig, type RunnerKi
 import { spawn } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
+import { contain, type ContainmentEnvironment, type ResourceBudget } from '../pipeline/containment';
 import type { RunnerProcess } from './session';
 
 /** A built-in tool's ACP command when installed, and the package `npx -y` fetches when it is not (none for agy). */
@@ -81,11 +82,18 @@ export function signalProcessGroup(pid: number, signal: NodeJS.Signals | 0, fall
 /**
  * Starts `command` with `args` in `cwd`, never through a shell, in its own detached process group so `kill()` can
  * terminate the whole group (`-pid`) with SIGTERM -> SIGKILL escalation and restart reaping can clean up survivors.
+ * The launch is checked (`launchConfigProblems`) as given, before a `budget` wraps it in `taskset`/`nice`/`ionice`.
  */
-export function spawnRunner(command: string, args: readonly string[], cwd: string, env: Readonly<Record<string, string>> = {}): RunnerProcess {
+export function spawnRunner(
+  command: string, args: readonly string[], cwd: string, env: Readonly<Record<string, string>> = {}, budget?: ResourceBudget,
+  containment?: ContainmentEnvironment,
+): RunnerProcess {
   const problems = launchConfigProblems({ command, args, env });
   if (problems.length > 0) throw new Error(`"${command}" cannot be started safely: ${problems.join('; ')}`);
-  const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, detached: true, shell: false, stdio: ['pipe', 'pipe', 'inherit'] });
+  const merged = { ...process.env, ...env };
+  const run = budget === undefined ? { file: command, args, env: merged, cgroup: null } : contain(command, args, merged, budget, containment);
+  const child = spawn(run.file, run.args, { cwd, env: run.env, detached: true, shell: false, stdio: ['pipe', 'pipe', 'inherit'] });
+  run.cgroup?.attach(child.pid);
   let escalation: NodeJS.Timeout | undefined;
   let exited = false;
   child.once('exit', () => {
@@ -93,6 +101,7 @@ export function spawnRunner(command: string, args: readonly string[], cwd: strin
     clearTimeout(escalation);
     escalation = undefined;
     if (child.pid !== undefined) signalProcessGroup(child.pid, 'SIGKILL', false);
+    run.cgroup?.release();
   });
   return {
     get pid() { return child.pid; },

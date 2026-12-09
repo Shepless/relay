@@ -3,6 +3,7 @@
 import { parseAcpCapabilities, parseAcpOptions, resolveAcpConfigValues, type AcpConfigOption, type EngineToServer, type RunnerDialect, type StepSlotConfig } from '@relay-v3/contract';
 import type { BlobStore, SqlConnection } from '@relay-v3/storage';
 import type { Readable, Writable } from 'node:stream';
+import type { ResourceBudget } from '../pipeline/containment';
 import { RuntimeStore } from '../pipeline/runtime';
 import type { ToolCaller, ToolServer } from '../tools/server';
 import { refusalOf, type AskedTool } from './permissions';
@@ -24,7 +25,7 @@ export interface RunnerProcess {
  * Starts a runner, with `env` over the engine's own environment; Option B runs it as the agent user, which is the
  * caller's to arrange.
  */
-type SpawnRunner = (command: string, args: readonly string[], cwd: string, env?: Readonly<Record<string, string>>) => RunnerProcess;
+type SpawnRunner = (command: string, args: readonly string[], cwd: string, env?: Readonly<Record<string, string>>, budget?: ResourceBudget) => RunnerProcess;
 
 export interface AcpSessionOptions {
   readonly conn: SqlConnection;
@@ -49,6 +50,8 @@ export interface AcpSessionOptions {
   readonly resume?: string | null;
   /** When true, `external_thread_id` is not persisted during `open()` until the caller invokes `saveThread()`. */
   readonly deferThreadSave?: boolean;
+  /** The `agent` lease's budget: a runner that may write (not `looksOnly`) is contained by it (`containment`). */
+  readonly budget?: ResourceBudget | undefined;
   /** The global lease the session's work holds, renewed over IPC while it streams. */
   readonly lease?: { readonly leaseId: string; readonly kind: 'agent' | 'test'; readonly send: (message: EngineToServer) => void };
   /** Told when a turn ends, so a waiting wake can be delivered. */
@@ -131,7 +134,8 @@ export class AcpSession {
       effort: route.effort ?? null, speed: route.speed ?? null, dispatchId: caller.dispatchId,
     }, this.now);
     const [program = '', ...args] = command;
-    const child = options.spawn(program, args, cwd, options.env);
+    const budget = this.looksOnly() ? undefined : options.budget;
+    const child = budget === undefined ? options.spawn(program, args, cwd, options.env) : options.spawn(program, args, cwd, options.env ?? {}, budget);
     let done = false;
     this.kill = () => {
       if (!done) child.kill('SIGTERM');

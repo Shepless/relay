@@ -7,6 +7,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { probeGitHub, refused, runCommand, type RunCommand } from '../git/github';
 import { detectReleaseRecipe, normalizeImage, normalizeRegistry } from '../release/detect';
+import type { Leased } from '../pipeline/containment';
 import { checkCommand, checkRepository, type CheckBlobs } from '../pipeline/project-check';
 import type { ViewSource } from './hub';
 import { resultOf } from './project-handlers';
@@ -38,10 +39,11 @@ type SettingsProcedures = Pick<RpcHandlerMap,
 /**
  * The settings procedures. `repoDir`: the project's repository, where its own rules file, a release's Dockerfile and
  * its GitHub remote are; without it, none of those can be found. `check`: where a run of the project check keeps its
- * output, what stops it (the session's drain) and the clock its outcome is kept by; without it, the check cannot run.
+ * output, what stops it (the session's drain), the clock its outcome is kept by, and the `test` lease it runs under
+ * (contained by the lease's budget); without it, the check cannot run.
  */
 export function settingsHandlers(conn: SqlConnection, repoDir: string | undefined, run: RunCommand = runCommand,
-  check?: { readonly blobs: CheckBlobs; readonly signal?: AbortSignal; readonly now?: () => number },
+  check?: { readonly blobs: CheckBlobs; readonly signal?: AbortSignal; readonly now?: () => number; readonly lease?: Leased },
   env: Readonly<Record<string, string | undefined>> = process.env): SettingsProcedures {
   const read = (sql: string): string | null => (conn.prepare(sql).get() as { value: string | null }).value;
   const write = (column: 'house_rules' | 'check_command' | 'release_target', value: string | null): void => {

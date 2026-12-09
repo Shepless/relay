@@ -333,3 +333,39 @@ test('deferThreadSave withholds external_thread_id persistence until saveThread(
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a budget wraps a runner in containment only after its launch is checked, never through a shell', async () => {
+  const budget = { cpuCores: 1, cpuSet: '0', nice: 9, ioniceClass: 'idle', hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' } as const;
+  // An unsafe launch is refused as given, budget or not.
+  expect(() => spawnRunner(process.execPath, [], tmpdir(), { LD_PRELOAD: '/x.so' }, budget)).toThrow(/cannot be started safely/);
+  // With no wrapper available (or containment off), the runner starts as given; its argument stays one argument.
+  const script = 'process.stdout.write([process.argv[1], process.env.CARGO_BUILD_JOBS].join("|"))';
+  const plain = spawnRunner(process.execPath, ['-e', script, 'a;b $(c)'], tmpdir(), {}, budget, { platform: 'linux', resolve: () => null, env: {} });
+  plain.stdin.end();
+  let out = '';
+  plain.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
+  await new Promise<void>((resolve) => plain.once('exit', () => resolve()));
+  expect(out).toBe('a;b $(c)|1');
+});
+
+test('a writable session hands its budget to the spawn; a look-only one never does', async () => {
+  const budget = { cpuCores: 2, nice: 5, hostLoad1m: 0, hostCpuPercent: 0, pressure: 'normal' } as const;
+  const given: unknown[] = [];
+  for (const readOnly of [false, true]) {
+    const conn = dispatchProject();
+    const acp = await AcpSession.start({
+      conn, blobs: new BlobStore(mkdtempSync(join(tmpdir(), 'acp-'))), dialect: dialectFor('claude'), route: { runner: 'claude', model: 'opus' },
+      agentName: 'Coder', cwd: tmpdir(), command: ['claude'], budget,
+      caller: { role: 'worker', readOnly, sessionId: `w-${readOnly}`, dispatchId: DISPATCH },
+      tools: { server: new ToolServer({}), url: 'http://127.0.0.1:1', mcpCommand: ['relay-mcp'] },
+      spawn: (...args: unknown[]) => {
+        given.push(args[4]);
+        return mockRunner(9, { notification: () => undefined, request: (method) => Promise.resolve(method === 'session/new' ? { sessionId: 't', configOptions: [{ id: 'model', category: 'model' }] } : {}) }).child;
+      },
+    });
+    acp.kill();
+    await acp.exited;
+    conn.db.close();
+  }
+  expect(given).toEqual([budget, undefined]);
+});

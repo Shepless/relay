@@ -10,6 +10,7 @@ import { rpc, testEngine } from './fixture';
 import { withinBudget } from '@relay-v3/storage/testing';
 import type { Changes } from './hub';
 import { RELEASES, RUNS, releasesSource, sliceSource } from './project-handlers';
+import { leasedBy, type LeaseClient } from './session';
 import { settingsHandlers } from './settings-handlers';
 
 const made: { remove: () => void | Promise<void> }[] = [];
@@ -439,4 +440,36 @@ test('the owner taking a proposal writes it into its pack once, opening a brand-
   expect(existsSync(join(dir, 'web', 'README.md'))).toBe(false);
   expect((await rpc(engine, 'knowledge.proposals', {})).proposals).toEqual([]);
   await expect(rpc(engine, 'knowledge.resolveProposal', { id: 'p1', accept: true })).rejects.toThrow('No pending knowledge proposal');
+});
+
+test('pipeline.tests run waits for a test lease, runs contained by its budget, keeps its telemetry and gives the lease back', async () => {
+  vi.stubEnv('RELAY_CPU_BUDGET', undefined);
+  const { repo, cleanup } = tempRepo();
+  made.push({ remove: cleanup });
+  const engine = testEngine({}, undefined, undefined, undefined, repo);
+  made.push(engine);
+  const asked: string[] = [];
+  const leases: LeaseClient = {
+    requestLease: (kind) => {
+      asked.push(`request:${kind}`);
+      return Promise.resolve({ granted: true, leaseId: 'test:1', resourceBudget: { cpuCores: 2, nice: 0, hostLoad1m: 0.5, hostCpuPercent: 5, pressure: 'normal' } });
+    },
+    renewLease: () => Promise.resolve('granted'),
+    releaseLease: (leaseId) => void asked.push(`release:${leaseId}`),
+  };
+  const handlers = settingsHandlers(engine.conn, repo, undefined, { blobs: engine.blobs, now: () => 42, lease: leasedBy(leases, 'test') });
+  await handlers['pipeline.tests']({ op: 'set', command: 'test "$RELAY_CPU_BUDGET" = 2 && test "$JEST_WORKERS" = 2' });
+  expect(await handlers['pipeline.tests']({ op: 'run' })).toMatchObject({ standing: 'passing' });
+  expect(asked).toEqual(['request:test', 'release:test:1']);
+  const row = engine.conn.prepare(`SELECT outcome, lease_wait_ms AS wait, cpu_budget AS budget, cpu_ms AS cpu, peak_procs AS procs, host_load_before AS load
+    FROM check_runs`).get() as Record<string, unknown>;
+  expect(row).toMatchObject({ outcome: 'passed', budget: 2 });
+  expect(row.wait).toBeGreaterThanOrEqual(0);
+  if (process.platform === 'linux') expect(row.load).not.toBeNull();
+
+  const refused = settingsHandlers(engine.conn, repo, undefined, {
+    blobs: engine.blobs, lease: leasedBy({ ...leases, requestLease: () => Promise.resolve({ granted: false, reason: 'wait_timeout' }) }, 'test'),
+  });
+  await expect(refused['pipeline.tests']({ op: 'run' })).rejects.toThrow('Could not acquire test lease (wait_timeout)');
+  vi.unstubAllEnvs();
 });

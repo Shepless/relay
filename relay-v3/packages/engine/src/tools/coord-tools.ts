@@ -12,6 +12,7 @@ import { dialectFor } from '../dialects/registry';
 import type { Worktrees } from '../git/worktrees';
 import type { PromptAssembler } from '../knowledge/deliver';
 import { availabilityOf, lastWords, routeOf } from '../pipeline/adapters';
+import type { ResourceBudget } from '../pipeline/containment';
 import { keepMail as keepOneMail } from '../pipeline/mail';
 import { dispatchEndedBlockedBlank } from '../views/chat-queue';
 import { ChatReads } from '../views/chat-reads';
@@ -51,6 +52,8 @@ interface CoordTools extends LiveWorkers {
 interface AgentTurn {
   readonly sessionId: string; readonly dispatchId: string; readonly agent: string; readonly route: StepSlotConfig;
   readonly looksOnly: boolean; readonly cwd: string; readonly prompt: string; readonly resume: string | null;
+  /** The `agent` lease's budget: a writable worker's runner is contained by it. */
+  readonly budget?: ResourceBudget | undefined;
 }
 const MAIL_PAGE = 50;
 
@@ -170,7 +173,7 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     if (typeof runner === 'string') return { ok: false, reason: runner };
     const acp = await AcpSession.start({
       conn, blobs: places.blobs, spawn: places.spawn, tools: places.tools, route: spec.route, cwd: spec.cwd, env: runner.launch.env, now,
-      dialect: dialectFor(runner.providerKey), agentName: spec.agent, command: [runner.launch.command, ...runner.launch.args], resume: spec.resume,
+      dialect: dialectFor(runner.providerKey), agentName: spec.agent, command: [runner.launch.command, ...runner.launch.args], resume: spec.resume, budget: spec.budget,
       looksOnly: spec.looksOnly, caller: { role: 'worker', readOnly: spec.looksOnly, sessionId: spec.sessionId, dispatchId: spec.dispatchId as ToolCaller['dispatchId'] },
     }, signal);
     const kill = (): void => void acp.kill();
@@ -301,7 +304,7 @@ export function coordTools(places: CoordToolPlaces): CoordTools {
     const where = optionalText(args, 'worktree') ?? (looksOnly ? 'current' : 'run');
     track(dispatchId, runId, sessionId, async (signal) => {
       const ended = await Promise.all([cwdFor(where, runId, dispatchId), promptFor(sessionId, agent, `# ${task.title}\n\n${task.spec}`)])
-        .then(([cwd, prompt]) => withLease(places.leases, 'agent', runId, () => runAgent({ sessionId, dispatchId, agent, route, looksOnly, cwd, prompt, resume }, signal), signal))
+        .then(([cwd, prompt]) => withLease(places.leases, 'agent', runId, ({ budget }) => runAgent({ sessionId, dispatchId, agent, route, looksOnly, cwd, prompt, resume, budget }, signal), signal))
         .catch(failure);
       const timedOut = reaped.get(dispatchId);
       const outcome = timedOut !== undefined ? 'failed' : signal.aborted ? 'stopped' : ended.ok ? 'completed' : 'failed';

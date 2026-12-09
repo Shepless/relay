@@ -1,11 +1,14 @@
 // Gives a fresh build worktree the project's dependencies before anyone builds in it: each package's `node_modules`
 // is hard-linked from the repository when its lockfile there is the same, and the build recipe's install commands run
-// only when one could not be. Nothing here keeps state; a failure throws `WorktreeSetupError` for the caller to clean up.
+// only when one could not be, each under a `test` lease (when one is given), contained by its budget and stopped at a
+// timeout. Nothing here keeps state; a failure throws `WorktreeSetupError` for the caller to clean up.
 import type { SqlConnection } from '@relay-v3/storage';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { cp, lstat, mkdir, readFile, rm, symlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path';
+import type { Leased, ResourceBudget } from '../pipeline/containment';
+import { runCommand } from '../pipeline/run-command';
 import { runGit } from './git';
 
 /** The parts of the saved build recipe (`recipe:build`) that set a worktree up. */
@@ -17,6 +20,15 @@ export interface BuildRecipe {
   /** Paths (relative to the repository) copied into the worktree. */
   readonly copy: readonly string[];
 }
+
+/** How the recipe's install commands run: under `lease` (a `test` lease), stopped after `timeoutMs`. */
+export interface InstallOptions {
+  readonly lease?: Leased | undefined;
+  readonly timeoutMs?: number | undefined;
+}
+
+/** How long one install command may run before it is stopped. */
+const INSTALL_TIMEOUT_MS = 15 * 60_000;
 
 /** A setup step that failed: the command it ran and the end of what it printed. */
 export class WorktreeSetupError extends Error {
@@ -54,13 +66,13 @@ export function readBuildRecipe(conn: SqlConnection): BuildRecipe {
 }
 
 /** Sets the worktree up: the recipe's copies and links, then dependencies (hard-linked, else installed). */
-export async function prepareWorktree(repoDir: string, worktreePath: string, recipe: BuildRecipe): Promise<void> {
+export async function prepareWorktree(repoDir: string, worktreePath: string, recipe: BuildRecipe, install: InstallOptions = {}): Promise<void> {
   for (const path of recipe.copy) await copyIn(repoDir, worktreePath, path);
   for (const path of recipe.link) await linkIn(repoDir, worktreePath, path);
   const allLinked = await hardlinkDependencies(repoDir, worktreePath);
   for (const command of recipe.install) {
     if (allLinked && PACKAGE_INSTALL.test(command.trim())) continue;
-    await runInstall(worktreePath, command);
+    await runInstall(worktreePath, command, install);
   }
 }
 
@@ -151,11 +163,18 @@ async function linkIn(repoDir: string, worktreePath: string, path: string): Prom
   }
 }
 
-async function runInstall(worktreePath: string, command: string): Promise<void> {
-  const env = { ...process.env };
-  delete env.NODE_ENV; // The runtime sets production, which would leave out the dev dependencies a build needs.
-  const result = await run('sh', ['-c', command], worktreePath, env);
-  if (result.code !== 0) throw new WorktreeSetupError(command, result.output.slice(-TAIL_CHARS));
+/** Runs one install command through the shared runner (its own process group, contained, timed out), under the lease when given. */
+export async function runInstall(worktreePath: string, command: string, { lease, timeoutMs = INSTALL_TIMEOUT_MS }: InstallOptions = {}): Promise<void> {
+  // `runCommand` drops the runtime's production `NODE_ENV`, which would leave out the dev dependencies a build needs.
+  const once = (budget?: ResourceBudget, leaseWaitMs?: number): ReturnType<typeof runCommand> =>
+    runCommand({ command, cwd: worktreePath, timeoutMs, budget, leaseWaitMs });
+  const result = lease === undefined ? await once() : await lease(({ budget, waitMs }) => once(budget, waitMs)).catch((error: unknown) => {
+    throw new WorktreeSetupError(command, error instanceof Error ? error.message : String(error)); // the lease was refused: nothing ran
+  });
+  if (result.passed) return;
+  // A command that was stopped or never started says why; one that failed is told by what it printed.
+  const tail = result.exitCode === null ? `${result.summary}\n${result.outputTail}` : result.outputTail;
+  throw new WorktreeSetupError(command, tail.slice(-TAIL_CHARS));
 }
 
 /** Runs a command in its own process group, which is killed once it ends so nothing it started outlives it. */
