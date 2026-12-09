@@ -1,4 +1,4 @@
-import { REVIEW_VERDICTS, type EngineToServer } from '@relay-v3/contract';
+import { REVIEW_VERDICTS, TOOL_REGISTRY, type EngineToServer } from '@relay-v3/contract';
 import { expect, test } from 'vitest';
 import { DISPATCH, dispatchProject } from '../acp/fixture';
 import { PreviewForwarder, ToolServer, verdictTool, type ToolCaller } from '../index';
@@ -52,4 +52,32 @@ test('preview_* tools are forwarded over IPC and answered by the server\'s reply
 
   expect(await server.call(token, 'preview_logs', { lines: 0 })).toMatchObject({ ok: false });
   expect(sent).toHaveLength(1);
+});
+
+test('the listing carries each tool\'s title and MCP hints and leaves out the top-level oneOf, which every call is still held to', async () => {
+  const server = new ToolServer({ workflow_save: answer, report_done: answer });
+  const lead = server.grant({ role: 'lead', sessionId: 'l', dispatchId: null });
+  const [listed] = server.list(lead) ?? [];
+  const { title, annotations, inputSchema } = TOOL_REGISTRY.workflow_save!;
+  expect(listed).toEqual({
+    name: 'workflow_save', description: expect.any(String), annotations: { title, ...annotations },
+    inputSchema: { type: 'object', properties: inputSchema.properties, additionalProperties: false },
+  });
+  expect(await server.call(lead, 'workflow_save', {})).toMatchObject({ ok: false, error: expect.stringContaining('expected exactly one of workflow | reset') });
+});
+
+test('a call is held to the schema its session is shown: a builder\'s report_done refuses a review\'s fields with the fields it takes', async () => {
+  const server = new ToolServer({ report_done: answer });
+  const outcome = await server.call(server.grant(worker()), 'report_done', { ...REPORT, verdict: 'approved', file: ['a.ts'] });
+  expect(outcome).toEqual({ ok: false, error: [
+    'report_done was called with invalid arguments:',
+    '- verdict: unknown field',
+    '- file: unknown field (did you mean "files"?)',
+    'report_done takes these fields:',
+    '  outcome (required): "succeeded" | "failed"',
+    '  summary (required): string',
+    '  files: array of string',
+    '  changes: array of object',
+    '  doesNow: string',
+  ].join('\n') });
 });

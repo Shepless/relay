@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { authorizeTool, engineToServer, LEAD_PARITY_EXCEPTIONS, RPC_CATALOG, serverToEngine, TOOL_REGISTRY, validateToolArgs, type ToolSession } from './index';
+import { authorizeTool, engineToServer, LEAD_PARITY_EXCEPTIONS, RPC_CATALOG, serverToEngine, TOOL_REGISTRY, validateToolArgs, type JsonSchema, type ToolSession } from './index';
 
 const MATRIX = join(import.meta.dirname, '..', '..', '..', 'parity-matrix.json');
 const NEW_V3_TOOLS = [
@@ -22,6 +22,10 @@ const OWNER_CARDS = [
 ];
 
 const tools = Object.entries(TOOL_REGISTRY);
+
+/** The issues a refused call lists, one per line, or null when the call fits. */
+const issues = (name: string, args: unknown): string[] | null =>
+  validateToolArgs(name, args)?.split('\n').filter((line) => line.startsWith('- ')).map((line) => line.slice(2)) ?? null;
 
 test('every RPC the owner\'s screens use is reachable by a Lead tool, or is a stated owner-only exception', () => {
   const leadReaches = new Set(tools.filter(([, tool]) => tool.audiences.includes('lead')).flatMap(([, tool]) => tool.rpc));
@@ -52,10 +56,10 @@ test('look-only tools declare readOnlyHint: true, and access goes by registry an
   for (const name of ['verdict', 'report_done', 'tests_run', 'preview_exec']) expect(authorizeTool(name, worker), name).toMatchObject({ ok: true });
   // v2's retired agent fields are unknown; role is how an agent is found by workflow steps
   for (const field of ['access', 'default', 'description', 'effort', 'handoffs', 'icon', 'maxRounds', 'tier']) {
-    expect(validateToolArgs('agent_save', { name: 'Coder', [field]: 'x' }), field).toBe(`${field}: unknown field`);
+    expect(issues('agent_save', { name: 'Coder', [field]: 'x' }), field).toEqual([`${field}: unknown field`]);
   }
-  expect(validateToolArgs('agent_save', { name: 'Coder', role: 'coder' })).toBeNull();
-  expect(validateToolArgs('project_setting_set', { setting: 'theme', value: 'carbon', agent: 'Coder' })).toBe('agent: unknown field');
+  expect(issues('agent_save', { name: 'Coder', role: 'coder' })).toBeNull();
+  expect(issues('project_setting_set', { setting: 'theme', value: 'carbon', agent: 'Coder' })).toEqual(['agent: unknown field']);
 });
 
 test('removing a milestone, slice, topic, agent or project, and the other owner cards, need the owner\'s click', () => {
@@ -78,18 +82,18 @@ test('the registry declares exactly the active parity-matrix tools plus the new 
 
 test('every tool names its fields, and a tool whose fields are all optional takes none and refuses any it does not name', () => {
   expect(tools.filter(([, tool]) => Object.keys(tool.inputSchema.properties).length === 0).map(([name]) => name)).toEqual([]);
-  for (const name of ['ai_tools', 'inbox', 'preview_status', 'roadmap_status']) expect(validateToolArgs(name, {}), name).toBeNull();
-  expect(validateToolArgs('ai_tools', { do: 'list' })).toBe('do: unknown field');
-  expect(validateToolArgs('ai_tools', { include: ['presets', 'registry'] })).toBeNull();
-  expect(validateToolArgs('ai_tools', { include: ['agents'] })).toBe('include[0]: expected one of subscriptions, workflows, presets, registry, got "agents"');
-  expect(validateToolArgs('milestone_save', { title: 'Screens', purpose: 'Build the screens' })).toBeNull();
-  expect(validateToolArgs('milestone_save', { title: 'Screens', goal: 'Build the screens' })).toBe('goal: unknown field');
-  expect(validateToolArgs('slice_save', { title: 'Board', plan: '# Board', deps: ['s-1', 's-2'] })).toBeNull();
-  expect(validateToolArgs('slice_save', { title: 'Board', plan: '# Board', deps: 's-1' })).toBe('deps: expected array, got string');
+  for (const name of ['ai_tools', 'inbox', 'preview_status', 'roadmap_status']) expect(issues(name, {}), name).toBeNull();
+  expect(issues('ai_tools', { do: 'list' })).toEqual(['do: unknown field']);
+  expect(issues('ai_tools', { include: ['presets', 'registry'] })).toBeNull();
+  expect(issues('ai_tools', { include: ['agents'] })).toEqual(['include[0]: expected one of subscriptions, workflows, presets, registry, got "agents"']);
+  expect(issues('milestone_save', { title: 'Screens', purpose: 'Build the screens' })).toBeNull();
+  expect(issues('milestone_save', { title: 'Screens', goal: 'Build the screens' })).toEqual(['goal: unknown field']);
+  expect(issues('slice_save', { title: 'Board', plan: '# Board', deps: ['s-1', 's-2'] })).toBeNull();
+  expect(issues('slice_save', { title: 'Board', plan: '# Board', deps: 's-1' })).toEqual(['deps: expected array, got string']);
   // report_done names no ids, which the caller's session holds, and no v2-only fields
-  expect(validateToolArgs('report_done', { outcome: 'succeeded', summary: 'Done.' })).toBeNull();
+  expect(issues('report_done', { outcome: 'succeeded', summary: 'Done.' })).toBeNull();
   for (const field of ['taskId', 'dispatchId', 'rulings', 'covers', 'answers']) {
-    expect(validateToolArgs('report_done', { outcome: 'succeeded', summary: 'Done.', [field]: [] }), field).toBe(`${field}: unknown field`);
+    expect(issues('report_done', { outcome: 'succeeded', summary: 'Done.', [field]: [] }), field).toEqual([`${field}: unknown field`]);
   }
 });
 
@@ -99,28 +103,79 @@ test('workflow_save holds a workflow\'s nested steps to their roles, models (eff
     models: [{ runner: 'claude', model: 'opus', effort: 'high', speed: 'fast' }, { runner: 'codex', model: 'gpt' }],
   };
   const workflow = { slug: 'quick', title: 'Quick', kind: 'delivery', usesWorktree: true, onFailure: 'repair_only', steps: [step] };
-  expect(validateToolArgs('workflow_save', { workflow, projectScoped: true })).toBeNull();
-  expect(validateToolArgs('workflow_save', { reset: 'feature' })).toBeNull();
-  expect(validateToolArgs('workflow_save', { workflow: { ...workflow, steps: [] } })).toBe('workflow.steps: expected at least 1 items, got 0');
+  expect(issues('workflow_save', { workflow, projectScoped: true })).toBeNull();
+  expect(issues('workflow_save', { reset: 'feature' })).toBeNull();
+  expect(issues('workflow_save', { workflow: { ...workflow, steps: [] } })).toEqual(['workflow.steps: expected at least 1 items, got 0']);
   for (const effort of ['default', 'xhigh', 'max']) {
-    expect(validateToolArgs('workflow_save', { workflow: { ...workflow, steps: [{ ...step, models: [{ runner: 'claude', model: 'opus', effort }] }] } }), effort).toBeNull();
+    expect(issues('workflow_save', { workflow: { ...workflow, steps: [{ ...step, models: [{ runner: 'claude', model: 'opus', effort }] }] } }), effort).toBeNull();
   }
-  expect(validateToolArgs('workflow_save', { workflow: { ...workflow, steps: [{ ...step, models: [{ runner: 'claude', model: 'opus', effort: 'ultra' }] }] } }))
-    .toBe('workflow.steps[0].models[0].effort: expected one of default, low, medium, high, xhigh, max, got "ultra"');
-  expect(validateToolArgs('workflow_save', { workflow: { ...workflow, steps: [{ ...step, timeout_ms: '10m' }] } }))
-    .toBe('workflow.steps[0].timeout_ms: expected integer, got string');
-  expect(validateToolArgs('workflow_save', { workflow: { ...workflow, steps: [{ ...step, step_type: undefined }] } })).toBe('workflow.steps[0].step_type: missing');
+  expect(issues('workflow_save', { workflow: { ...workflow, steps: [{ ...step, models: [{ runner: 'claude', model: 'opus', effort: 'ultra' }] }] } })).toEqual(['workflow.steps[0].models[0].effort: expected one of default, low, medium, high, xhigh, max, got "ultra"']);
+  expect(issues('workflow_save', { workflow: { ...workflow, steps: [{ ...step, timeout_ms: '10m' }] } })).toEqual(['workflow.steps[0].timeout_ms: expected integer, got string']);
+  expect(issues('workflow_save', { workflow: { ...workflow, steps: [{ ...step, step_type: undefined }] } })).toEqual(['workflow.steps[0].step_type: missing']);
 });
 
 test('ask_user takes 1 to 4 questions of plain string options, an optional upload, and refuses a header or object options', () => {
   const asked = (count: number) => Array.from({ length: count }, (_, index) => ({ question: `Question ${index + 1}?`, options: ['Yes', 'No'] }));
-  expect(validateToolArgs('ask_user', { questions: asked(1) })).toBeNull();
-  expect(validateToolArgs('ask_user', { questions: [{ question: 'Which files?', upload: { hint: 'The logo', accept: '.png', multiple: false } }, ...asked(3)] })).toBeNull();
-  expect(validateToolArgs('ask_user', { question: 'Go?', options: ['Yes', 'No'], upload: { hint: 'A sketch' } })).toBeNull();
-  expect(validateToolArgs('ask_user', { questions: [] })).toBe('questions: expected at least 1 items, got 0');
-  expect(validateToolArgs('ask_user', { questions: asked(5) })).toBe('questions: expected at most 4 items, got 5');
-  expect(validateToolArgs('ask_user', { questions: [{ question: 'Go?', header: 'Go', options: ['Yes'] }] })).toBe('questions[0].header: unknown field');
-  expect(validateToolArgs('ask_user', { question: 'Go?', options: [{ label: 'Yes', description: 'Go on' }] })).toBe('options[0]: expected string, got object');
+  expect(issues('ask_user', { questions: asked(1) })).toBeNull();
+  expect(issues('ask_user', { questions: [{ question: 'Which files?', upload: { hint: 'The logo', accept: '.png', multiple: false } }, ...asked(3)] })).toBeNull();
+  expect(issues('ask_user', { question: 'Go?', options: ['Yes', 'No'], upload: { hint: 'A sketch' } })).toBeNull();
+  expect(issues('ask_user', { questions: [] })).toEqual(['questions: expected at least 1 items, got 0']);
+  expect(issues('ask_user', { questions: asked(5) })).toEqual(['questions: expected at most 4 items, got 5']);
+  expect(issues('ask_user', { questions: [{ question: 'Go?', header: 'Go', options: ['Yes'] }] })).toEqual(['questions[0].header: unknown field']);
+  expect(issues('ask_user', { question: 'Go?', options: [{ label: 'Yes', description: 'Go on' }] })).toEqual(['options[0]: expected string, got object']);
+});
+
+test('a refused call names the tool, lists every issue with a "did you mean" for near misses, then the fields the tool takes', () => {
+  expect(validateToolArgs('slice_mark', { sliceid: 's-1', reson: 'Plan changed', as: 'not-done' })).toBe([
+    'slice_mark was called with invalid arguments:',
+    '- sliceId: missing',
+    '- reason: missing',
+    '- sliceid: unknown field (did you mean "sliceId"?)',
+    '- reson: unknown field (did you mean "reason"?)',
+    '- as: expected one of not_done, got "not-done" (did you mean "not_done"?)',
+    'slice_mark takes these fields:',
+    '  sliceId (required): string',
+    '  reason (required): string',
+    '  as: "not_done"',
+  ].join('\n'));
+  // slice_mark.as stays optional until it folds into slice
+  expect(issues('slice_mark', { sliceId: 's-1', reason: 'Plan changed' })).toBeNull();
+  expect(issues('project_setting_set', { setting: 'governorTestSlot', value: '2' })?.[0]).toMatch(/^setting: expected one of .*\(did you mean "governorTestSlots"\?\)$/);
+  for (const setting of ['governorReservedCores', 'governorTestSlots', 'governorCoresPerTest', 'notifyEvents.leadReplied', 'check_command']) {
+    expect(issues('project_setting_set', { setting, value: 'auto' }), setting).toBeNull();
+  }
+});
+
+test('exactly-one-of rules, least lengths and least values are held, and the rule is listed with the fields taken', () => {
+  expect(issues('workflow_save', {})).toEqual(['arguments: expected exactly one of workflow | reset, got none']);
+  expect(issues('workflow_save', { reset: 'feature', workflow: {} })).toContain('arguments: expected exactly one of workflow | reset, got 2');
+  expect(validateToolArgs('workflow_save', {})).toContain('\nGive exactly one of: workflow | reset');
+  expect(issues('ask_user', { questions: [{ question: 'Go?' }], question: 'Go?' })).toEqual(['arguments: expected exactly one of questions | question, got 2']);
+  expect(issues('try_again', { sliceId: 's-1' })).toBeNull();
+  expect(issues('roadmap_item', { target: 'milestone', milestoneId: 'm-1' })).toBeNull();
+  expect(issues('roadmap_item', { target: 'slice', milestoneId: 'm-1' }))
+    .toEqual(['arguments: expected exactly one of target "slice" with sliceId | target "milestone" with milestoneId, got none']);
+  expect(issues('slice_stop', { sliceId: '' })).toEqual(['sliceId: expected at least 1 characters, got 0']);
+  expect(issues('task_done', { task: 0 })).toEqual(['task: expected 1 or more, got 0']);
+});
+
+/** Every field of `schema`, nested ones included, by its path. */
+const fieldsOf = (schema: JsonSchema, path = ''): [string, JsonSchema][] =>
+  Object.entries(schema.properties ?? {}).flatMap(([key, field]) => {
+    const at = `${path}${key}`;
+    return [[at, field], ...fieldsOf(field, `${at}.`), ...(field.items ? fieldsOf(field.items, `${at}[].`) : [])] as [string, JsonSchema][];
+  });
+
+test('every tool has a title and complete MCP hints, every parameter a description, and only tools reaching past Relay\'s records are open-world', () => {
+  for (const [name, tool] of tools) {
+    expect(tool.title.trim(), name).not.toBe('');
+    expect(Object.keys(tool.annotations).sort(), name).toEqual(['destructiveHint', 'idempotentHint', 'openWorldHint', 'readOnlyHint']);
+    expect(fieldsOf(tool.inputSchema).filter(([, field]) => !field.description?.trim()).map(([path]) => path), name).toEqual([]);
+  }
+  expect(tools.filter(([, tool]) => tool.annotations.openWorldHint).map(([name]) => name).sort()).toEqual([
+    'backup_restore', 'command_run', 'preview_exec', 'product_backup', 'product_run', 'product_services', 'release_go', 'subscription_change',
+    'subscription_probe', 'tests_run',
+  ]);
 });
 
 /** A valid input for each host procedure an engine may call. */

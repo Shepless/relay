@@ -124,7 +124,6 @@ function approvalCard(
 /** A failure_settle card: one slice held on a failure, or a milestone to try again. */
 function failureCard(conn: SqlConnection, args: Args): { title: string; approveLabel: string } {
   const { action } = args as { action: 'switch' | 'allow' };
-  if ((args.sliceId === undefined) === (args.milestoneId === undefined)) throw new Error('give either sliceId or milestoneId');
   if (args.milestoneId !== undefined) {
     const milestoneId = milestoneIdOf(args);
     if (action === 'allow') throw new Error('allow settles one slice: give its sliceId');

@@ -1,5 +1,5 @@
 import {
-  DEFAULT_VERSION, EMPTY_CAPABILITIES, RPC_CATALOG, TOOL_REGISTRY, validatePlan, validateToolArgs, viewPatch, viewSub, type EngineToServer, type JsonSchema, type RpcHandlerMap, type SessionId,
+  DEFAULT_VERSION, EMPTY_CAPABILITIES, publishedSchema, RPC_CATALOG, TOOL_REGISTRY, validatePlan, validateToolArgs, viewPatch, viewSub, type EngineToServer, type JsonSchema, type RpcHandlerMap, type SessionId,
   type Subscription, type Workflow,
 } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase, RoadmapExporter, RoadmapStore, type SqlConnection } from '@relay-v3/storage';
@@ -233,14 +233,18 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
   expect(names.sort()).toEqual(LEAD_SET);
   expect(listed.filter(({ inputSchema }) => Object.keys(inputSchema.properties ?? {}).length === 0).map(({ name }) => name)).toEqual(NO_ARGUMENTS);
   // relay-mcp publishes each tool's registry schema verbatim, so the runner sees what its calls are checked against
-  for (const { name, description, inputSchema } of listed) expect({ description, inputSchema }, name).toEqual({ description: TOOL_REGISTRY[name]?.description, inputSchema: TOOL_REGISTRY[name]?.inputSchema });
-  expect(badQuestions).toEqual({ error: 'questions: expected array, got string' });
+  // (all but a top-level oneOf, which runners' model APIs refuse; the tool's description states that rule instead)
+  for (const { name, description, inputSchema } of listed) {
+    const tool = TOOL_REGISTRY[name];
+    expect({ description, inputSchema }, name).toEqual({ description: tool?.description, inputSchema: tool && publishedSchema(tool.inputSchema) });
+  }
+  expect(badQuestions).toEqual({ error: expect.stringContaining('\n- questions: expected array, got string\n') });
   // ai_tools answers from the host's pushes alone: the add-from registry is read only when asked for
   expect(hostTools).toEqual({ subscriptions: [CLAUDE], workflows: [DELIVERY] });
   expect(agents).toEqual({ agents: [{ name: 'Lead', role: 'lead', custom: false }] });
   expect(allowed).toEqual(allowed.map(() => 'yes'));
   expect(otherPermissions).toEqual(PERMISSION_CALLS.map(() => 'yes'));
-  expect(badKind).toEqual({ ok: false, error: 'kind: expected one of feature, bugfix, docs, revert, spike, got "hotfix"' });
+  expect(badKind).toEqual({ ok: false, error: expect.stringContaining('\n- kind: expected one of feature, bugfix, docs, revert, spike, got "hotfix"\n') });
   expect(single).toEqual({ ok: true, value: expect.objectContaining({ asked: 1 }) });
   // Default-deny still holds for everyone else: a worker gets no chat-only tools.
   const tools = engine.tools();
@@ -763,6 +767,10 @@ test('one click on duplicate same-title approval cards settles and runs only the
 /** A value of a type other than `schema`'s, to see the check name the field and what it got. */
 const wrongFor = (schema: JsonSchema): unknown => ([schema.type].flat().includes('string') ? 7 : 'text');
 
+/** The issues a refused call lists, one per line, or null when the call fits. */
+const issues = (name: string, args: unknown): string[] | null =>
+  validateToolArgs(name, args)?.split('\n').filter((line) => line.startsWith('- ')).map((line) => line.slice(2)) ?? null;
+
 test('every registered tool publishes a strict object schema with its fields, and validateToolArgs holds calls to exactly that schema', () => {
   const tools = Object.entries(TOOL_REGISTRY);
   expect(tools.filter(([, tool]) => Object.keys(tool.inputSchema.properties ?? {}).length === 0).map(([name]) => name).sort()).toEqual(NO_ARGUMENTS);
@@ -772,14 +780,15 @@ test('every registered tool publishes a strict object schema with its fields, an
     const required = inputSchema.required ?? [];
     const fields = Object.entries(inputSchema.properties ?? {});
     expect(required.filter((key) => !fields.some(([field]) => field === key)), name).toEqual([]);
-    expect(validateToolArgs(name, {}), name).toBe(required.length === 0 ? null : required.map((key) => `${key}: missing`).join('; '));
-    expect(validateToolArgs(name, []), name).toBe('arguments: expected object, got array');
+    const missing = required.map((key) => `${key}: missing`);
+    expect(issues(name, {}), name).toEqual(required.length === 0 && !inputSchema.oneOf ? null : expect.arrayContaining(missing));
+    expect(issues(name, []), name).toEqual(['arguments: expected object, got array']);
     expect(validateToolArgs(name, { nope: 1 }), name).toContain('nope: unknown field');
     for (const [field, schema] of fields) {
       expect(validateToolArgs(name, { [field]: wrongFor(schema) }), `${name}.${field}`).toContain(`${field}: expected ${[schema.type].flat().join(' or ')}, got `);
     }
   }
-  expect(validateToolArgs('ask_user', { questions: [{ question: 'Go?', options: 'Yes' }] })).toBe('questions[0].options: expected array, got string');
+  expect(issues('ask_user', { questions: [{ question: 'Go?', options: 'Yes' }] })).toEqual(['questions[0].options: expected array, got string']);
 });
 
 test('show_file, write_report, save_design and propose_note (a note, or a whole file) put canonical turn_artifact notices in the turn, and an answered proposal\'s notice keeps its answer', async () => {

@@ -155,7 +155,7 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
     value: { workflows: null, presets: [], fetchedAt: null }, sent: [{ name: 'global.subscriptions.registry', input: {} }],
   });
   await expect(call('ai_tools', { section: 'subscriptions' })).rejects.toThrow('section: unknown field');
-  await expect(call('workflow_save', { workflow: QUICK, reset: 'feature' })).rejects.toThrow('give either workflow or reset');
+  await expect(call('workflow_save', { workflow: QUICK, reset: 'feature' })).rejects.toThrow('expected exactly one of workflow | reset, got 2');
   await expect(call('workflow_save', { reset: 'feature', projectScoped: true })).rejects.toThrow('use workflow_remove with projectScoped');
   // agent_save refuses before reaching the host: unknown agents, blank roles, built-in or case-only renames, renames onto
   // an agent that is there (ignoring case), and renames of one being added.

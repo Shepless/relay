@@ -1,7 +1,7 @@
 // The engine's ToolServer: every agent tool call arrives here (through relay-mcp) and is refused unless the contract's
 // default-deny registry gives that tool to the calling session. Sessions are told apart by a token minted for each one
 // when it starts; tokens live only in this process, so a restart invalidates every token an old runner holds.
-import { authorizeTool, TOOL_REGISTRY, validateToolArgs, type DispatchId, type JsonSchema, type ToolSession } from '@relay-v3/contract';
+import { authorizeTool, publishedSchema, TOOL_REGISTRY, validateToolArgs, type DispatchId, type JsonSchema, type ToolSession } from '@relay-v3/contract';
 import { createHash, randomBytes } from 'node:crypto';
 
 /** The session a token was minted for: its role and the dispatch it runs for. */
@@ -31,7 +31,13 @@ export interface ToolListing {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: JsonSchema;
-  readonly annotations: { readonly readOnlyHint: boolean; readonly destructiveHint?: boolean };
+  readonly annotations: {
+    readonly title: string;
+    readonly readOnlyHint: boolean;
+    readonly destructiveHint: boolean;
+    readonly idempotentHint: boolean;
+    readonly openWorldHint: boolean;
+  };
 }
 
 const TOKEN_BYTES = 32;
@@ -73,8 +79,9 @@ export class ToolServer {
     return Object.keys(this.handlers).flatMap((name) => {
       const allowed = authorizeTool(name, caller);
       if (!allowed.ok || !shown(this.handlers[name], caller)) return [];
-      const { description, annotations } = allowed.tool;
-      return [{ name, description, inputSchema: this.schemaFor(name, allowed.tool.inputSchema, caller), annotations }];
+      const { title, description, annotations } = allowed.tool;
+      const inputSchema = publishedSchema(this.schemaFor(name, allowed.tool.inputSchema, caller));
+      return [{ name, description, inputSchema, annotations: { title, ...annotations } }];
     });
   }
 
@@ -88,12 +95,9 @@ export class ToolServer {
     if (!handler) return { ok: false, error: `${name} is not available in this engine`, unknownTool: true };
     if (!shown(handler, caller)) return { ok: false, error: `${name} is not available to this session`, unknownTool: true };
     const given = args ?? {};
-    const invalid = validateToolArgs(name, given);
-    if (invalid !== null) return { ok: false, error: invalid };
     // a call is held to the schema its session is listed, never to fields only another role is shown
-    const listed = this.schemaFor(name, allowed.tool.inputSchema, caller).properties ?? {};
-    const unlisted = Object.keys(given).find((field) => !Object.hasOwn(listed, field));
-    if (unlisted !== undefined) return { ok: false, error: `${unlisted}: unknown field` };
+    const invalid = validateToolArgs(name, given, this.schemaFor(name, allowed.tool.inputSchema, caller));
+    if (invalid !== null) return { ok: false, error: invalid };
     try {
       return { ok: true, value: await handler(given as Record<string, unknown>, caller) };
     } catch (error) {

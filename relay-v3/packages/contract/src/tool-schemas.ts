@@ -9,7 +9,11 @@ import { EFFORTS, FAILURE_POLICIES, REVIEW_VERDICTS, SLICE_KINDS, SPEEDS, STEP_T
 
 type JsonType = 'object' | 'array' | 'string' | 'integer' | 'number' | 'boolean' | 'null';
 
-/** The part of JSON Schema the tools use. Objects are strict: a key their `properties` do not name is refused. A field that may be cleared with null names both types. */
+/**
+ * The part of JSON Schema the tools use. An object with `additionalProperties: false` is strict: a key its `properties`
+ * do not name is refused. A field that may be cleared with null names both types. `oneOf` lists alternatives of which
+ * exactly one must fit as well (an alternative naming no `additionalProperties` only adds its own rules).
+ */
 export interface JsonSchema {
   readonly type: JsonType | readonly JsonType[];
   readonly description?: string;
@@ -20,27 +24,34 @@ export interface JsonSchema {
   readonly items?: JsonSchema;
   readonly minItems?: number;
   readonly maxItems?: number;
+  readonly minLength?: number;
+  readonly minimum?: number;
+  readonly oneOf?: readonly JsonSchema[];
 }
 
 type ObjectSchema = JsonSchema & { readonly type: 'object'; readonly properties: Readonly<Record<string, JsonSchema>> };
 
-/** A tool as `tools/list` describes it: what it does, and the object of arguments it takes. */
+/** A tool as `tools/list` describes it: its display title, what it does, and the object of arguments it takes. */
 export interface ToolSchema {
+  readonly title: string;
   readonly description: string;
   readonly inputSchema: ObjectSchema;
 }
 
 type Fields = Readonly<Record<string, JsonSchema>>;
 
-const described = (description?: string) => (description === undefined ? {} : { description });
-const str = (description?: string): JsonSchema => ({ type: 'string', ...described(description) });
+// Every field helper takes its description, so no published parameter goes undescribed.
+const str = (description: string): JsonSchema => ({ type: 'string', description });
+/** A string that may not be empty. */
+const text = (description: string): JsonSchema => ({ type: 'string', description, minLength: 1 });
 /** A string that null clears. */
-const strOrNull = (description?: string): JsonSchema => ({ type: ['string', 'null'], ...described(description) });
-const int = (description?: string): JsonSchema => ({ type: 'integer', ...described(description) });
-const num = (description?: string): JsonSchema => ({ type: 'number', ...described(description) });
-const bool = (description?: string): JsonSchema => ({ type: 'boolean', ...described(description) });
-const choice = (values: readonly string[], description?: string): JsonSchema => ({ type: 'string', enum: values, ...described(description) });
-const list = (items: JsonSchema, description?: string): JsonSchema => ({ type: 'array', items, ...described(description) });
+const strOrNull = (description: string): JsonSchema => ({ type: ['string', 'null'], description });
+const int = (description: string, minimum?: number): JsonSchema => ({ type: 'integer', description, ...(minimum === undefined ? {} : { minimum }) });
+const num = (description: string): JsonSchema => ({ type: 'number', description });
+const bool = (description: string): JsonSchema => ({ type: 'boolean', description });
+const choice = (values: readonly string[], description: string): JsonSchema => ({ type: 'string', enum: values, description });
+const list = (items: JsonSchema, description: string): JsonSchema => ({ type: 'array', items, description });
+const texts = (description: string): JsonSchema => list({ type: 'string' }, description);
 
 /** A strict object of `required` fields and `optional` ones. */
 function obj(required: Fields, optional: Fields = {}): ObjectSchema {
@@ -48,47 +59,69 @@ function obj(required: Fields, optional: Fields = {}): ObjectSchema {
   return { type: 'object', properties: { ...required, ...optional }, ...(names.length > 0 ? { required: names } : {}), additionalProperties: false };
 }
 
-const tool = (description: string, required: Fields = {}, optional: Fields = {}): ToolSchema => ({ description, inputSchema: obj(required, optional) });
+/** Exactly one of `fields` is given: each alternative requires its own. */
+const exactlyOne = (...fields: readonly string[]): readonly JsonSchema[] => fields.map((field) => ({ type: 'object', required: [field] }));
 
-const sliceId = str('The slice id.');
-const milestoneId = str('The milestone id.');
-const runId = str('The run id.');
-const dispatchId = str('The dispatch id.');
-const texts = list(str());
+const tool = (title: string, description: string, required: Fields = {}, optional: Fields = {}, oneOf?: readonly JsonSchema[]): ToolSchema => ({
+  title, description, inputSchema: { ...obj(required, optional), ...(oneOf === undefined ? {} : { oneOf }) },
+});
+
+const sliceId = text('The slice id.');
+const milestoneId = text('The milestone id.');
+const runId = text('The run id.');
+const dispatchId = text('The dispatch id.');
 const sliceOrMilestone = { sliceId, milestoneId };
+const ONE_TARGET = exactlyOne('sliceId', 'milestoneId');
 const choiceLabel = str('One choice, as a plain string (never an object).');
-const upload = obj({}, {
+const upload: JsonSchema = { description: 'Let the owner attach files to the answer.', ...obj({}, {
   hint: str('A short plain hint saying which files the owner may attach.'),
   accept: str('Which files may be attached, e.g. ".png,.pdf".'),
   multiple: bool('Whether several files may be attached (default true).'),
-});
+}) };
 /** Strict: a `header`, or any other field it does not name, is refused. */
-const question = obj({ question: str('What is asked, worded differently from any other question in the same call.') }, {
+const question = obj({ question: text('What is asked, worded differently from any other question in the same call.') }, {
   options: list(choiceLabel, 'Plain string choices, e.g. ["Yes", "No"]; none asks for a written answer. Never objects.'),
   multiSelect: bool('Whether several options may be picked (default: one).'),
   upload,
 });
-const finding = obj({ text: str('What is wrong and what to do about it.') }, { severity: choice(['must', 'small']), file: str(), line: int() });
+const finding = obj({ text: text('What is wrong and what to do about it.') }, {
+  severity: choice(['must', 'small'], '"must" blocks approval; "small" is a fix worth making.'),
+  file: str('The file it is in, from the project\'s top folder.'), line: int('The line it is at.', 1),
+});
+const findings = list(finding, 'What you found, one entry per issue.');
 
 /** One ordered fallback model of a workflow step, as `global.workflows.change` takes it. */
-const stepModel = obj({ runner: str('The subscription it runs on.'), model: str('The model id.') }, {
+const stepModel = obj({ runner: text('The subscription it runs on.'), model: text('The model id.') }, {
   effort: choice(EFFORTS, 'How hard it thinks: "default" (or none) is the runner\'s own; the rest must be one its subscription '
-    + 'advertises (its thought_level option in ai_tools), as "xhigh" and "max" are only on some runners.'), speed: choice(SPEEDS, 'Default: the runner\'s.'),
+    + 'advertises (its thought_level option in ai_tools), as "xhigh" and "max" are only on some runners.'),
+  speed: choice(SPEEDS, 'How fast it answers. Default: the runner\'s.'),
 });
 /** One workflow step: what runs it (a role and its models, or an adapter) and its limits. Absent role, adapter or idle limit: none. */
 const workflowStep = obj({
-  step_name: str(), step_type: choice(STEP_TYPES), enabled: bool('A disabled step keeps its models but is skipped.'),
+  step_name: text('The step\'s name, unique in its workflow.'), step_type: choice(STEP_TYPES, 'What kind of step it is.'),
+  enabled: bool('A disabled step keeps its models but is skipped.'),
   models: list(stepModel, 'Ordered fallbacks for an agent, review or repair step; [] for an adapter step.'),
-  max_retries: int('Retries after a failure, 0 or more.'), timeout_ms: int('The step\'s time limit, 1 or more.'),
+  max_retries: int('Retries after a failure.', 0), timeout_ms: int('The step\'s time limit in milliseconds.', 1),
 }, {
   role: str('The agent a model step runs as (omit when none).'), adapter: str('What an adapter step runs (omit when none).'),
-  idle_timeout_ms: int('How long the step may go quiet, 1 or more (omit when none).'), token_or_cost_cap: num('The step\'s spending cap, above 0.'),
+  idle_timeout_ms: int('How long in milliseconds the step may go quiet (omit when none).', 1), token_or_cost_cap: num('The step\'s spending cap, above 0.'),
 });
-const workflow = obj({
-  slug: str('The workflow\'s key: an existing slug changes it.'), title: str(), kind: choice(WORKFLOW_KINDS), usesWorktree: bool(),
-  onFailure: choice(FAILURE_POLICIES), steps: { ...list(workflowStep, 'Every step, in order.'), minItems: 1 },
-});
+const workflow: JsonSchema = { description: 'The whole workflow saved, every step included.', ...obj({
+  slug: text('The workflow\'s key: an existing slug changes it.'), title: text('The workflow\'s display name.'),
+  kind: choice(WORKFLOW_KINDS, 'What the workflow is for.'), usesWorktree: bool('Whether it builds in its own git worktree.'),
+  onFailure: choice(FAILURE_POLICIES, 'What happens when a step fails for good.'), steps: { ...list(workflowStep, 'Every step, in order.'), minItems: 1 },
+}) };
 const projectScoped = bool('This project\'s override, not the host\'s own workflow.');
+
+/** The project's own settings, then the host's: the names `project_setting_set` takes. */
+const PROJECT_SETTINGS = [
+  'check_command', 'release_by_itself', 'merge_pull_requests', 'lead_runner', 'lead_model', 'lead_effort', 'worker_retention_days',
+  'inline_payload_max_bytes', 'theme', 'highlight', 'notify', 'spillWatermarkPercent', 'leadDefault', 'governorReservedCores',
+  'governorTestSlots', 'governorCoresPerTest', 'notifyEvents.questions', 'notifyEvents.failures', 'notifyEvents.usageLimit',
+  'notifyEvents.releaseReady', 'notifyEvents.milestoneReleased', 'notifyEvents.sliceCompleted', 'notifyEvents.updateAvailable',
+  'notifyEvents.previewFailed', 'notifyEvents.leadReplied',
+];
+
 /** slice_save's description carries the canonical plan template, so a plan is written right the first time. */
 const SLICE_SAVE_DESCRIPTION = [
   'Add a slice to a milestone, or change one by its id. Plan format (use "- [ ] " checkboxes, not plain bullets or numbers):',
@@ -104,167 +137,251 @@ const SLICE_SAVE_DESCRIPTION = [
 /** Each tool's schema, by name: the registry in `tools.ts` is keyed by exactly these names. */
 export const TOOL_SCHEMAS = {
   // An agent's own: reports, designs, verdicts, questions, notes and knowledge
-  show_file: tool('Show the owner a file in Relay, as a line in your reply that opens it.', { path: str('The file, from the project\'s top folder.') }),
-  write_report: tool('Keep a written report in Relay\'s records.', { title: str(), markdown: str('The report, in Markdown.') }),
-  save_design: tool('Keep a mock-up in Relay\'s records for the owner to look at before a build.', { title: str(), html: str('The mock-up, as one HTML page.') }),
-  verdict: tool('Give your one verdict on the review step you were given.', { verdict: choice(REVIEW_VERDICTS) }, {
-    summary: str('Your review in a few lines.'), findings: list(finding),
-    checks: list(obj({ checkId: str('The acceptance check\'s id, as the plan gives it.'), met: bool() }, { reason: str() }),
-      'Your ruling on each of the slice\'s acceptance checks, with why.'),
+  show_file: tool('Show file', 'Show the owner a file in Relay, as a line in your reply that opens it.', {
+    path: text('The file, from the project\'s top folder; "path:line" opens it at that line.'),
+  }),
+  write_report: tool('Write report', 'Keep a written report in Relay\'s records.', {
+    title: text('The report\'s title.'), markdown: text('The report, in Markdown.'),
+  }),
+  save_design: tool('Save design', 'Keep a mock-up in Relay\'s records for the owner to look at before a build.', {
+    title: text('The mock-up\'s title.'), html: text('The mock-up, as one HTML page.'),
+  }),
+  verdict: tool('Give verdict', 'Give your one verdict on the review step you were given.', { verdict: choice(REVIEW_VERDICTS, 'Your verdict on the work.') }, {
+    summary: str('Your review in a few lines.'), findings,
+    checks: list(obj({ checkId: text('The acceptance check\'s id, as the plan gives it.'), met: bool('Whether the work meets it.') }, {
+      reason: str('Why it is met or not.'),
+    }), 'Your ruling on each of the slice\'s acceptance checks, with why.'),
   }),
   // The task and dispatch are the caller's own, known from its session: a worker never names them.
-  report_done: tool('Report the end of your task, exactly once, even when you could not do it.', {
-    outcome: choice(['succeeded', 'failed']), summary: str('What you did, or what stopped you.'),
+  report_done: tool('Report done', 'Report the end of your task, exactly once, even when you could not do it.', {
+    outcome: choice(['succeeded', 'failed'], 'Whether you did the task.'), summary: text('What you did, or what stopped you.'),
   }, {
-    files: texts, changes: list(obj({ file: str(), why: str() }), 'Each file you changed, with its reason.'),
+    files: texts('The files you changed, from the project\'s top folder.'),
+    changes: list(obj({ file: text('The file, from the project\'s top folder.'), why: text('Why it changed.') }), 'Each file you changed, with its reason.'),
     doesNow: str('What the project does now, in one plain sentence for the owner.'),
-    verdict: choice(['approved', 'approved_with_fixes', 'changes_needed']), findings: list(finding),
+    verdict: choice(['approved', 'approved_with_fixes', 'changes_needed'], 'A review task\'s verdict.'), findings,
   }),
-  ask: tool('Ask your coordinator a question; the answer arrives as a new message.', { question: str() }),
-  task_done: tool('Tick one of your slice plan\'s tasks as done.', { task: int('The task\'s number in the plan.') }),
+  ask: tool('Ask coordinator', 'Ask your coordinator a question; the answer arrives as a new message.', { question: text('What you need to know.') }),
+  task_done: tool('Tick task', 'Tick one of your slice plan\'s tasks as done.', { task: int('The task\'s number in the plan, from 1.', 1) }),
   ask_user: tool(
-    'Ask the owner 1 to 4 questions as one card in the chat; their answers arrive as your next message. Pass "questions" '
-    + '(1 to 4) or one "question". Options are plain strings (e.g. ["Yes", "No"]), never objects with a label or '
+    'Ask owner',
+    'Ask the owner 1 to 4 questions as one card in the chat; their answers arrive as your next message. Pass exactly one of '
+    + '"questions" (1 to 4) or "question". Options are plain strings (e.g. ["Yes", "No"]), never objects with a label or '
     + 'description; there is no "header" field. The card always adds its own "Other…" choice for a written answer.',
     {},
     {
       questions: { ...list(question, 'The questions, 1 to 4 of them, shown as one stepped card.'), minItems: 1, maxItems: 4 },
-      question: str('One question alone, instead of "questions".'),
+      question: text('One question alone, instead of "questions".'),
       options: list(choiceLabel, 'Plain string choices for "question"; none asks for a written answer.'),
       multiSelect: bool('Whether several of "options" may be picked.'),
       upload,
     },
+    exactlyOne('questions', 'question'),
   ),
-  chat_history: tool('Read back this chat: its latest messages, or those matching words.', {}, {
-    query: str('Words to search for; none reads the latest.'), limit: int('At most this many, 1 or more.'),
+  chat_history: tool('Chat history', 'Read back this chat: its latest messages, or those matching words.', {}, {
+    query: str('Words to search for; none reads the latest.'), limit: int('At most this many.', 1),
   }),
-  propose_note: tool('Propose a note for a knowledge pack\'s notes ("note"), or a whole pack file ("file", "summary" and "content").', { pack: str() }, {
+  propose_note: tool('Propose note', 'Propose a note for a knowledge pack\'s notes ("note"), or a whole pack file ("file", "summary" and "content").', {
+    pack: text('The knowledge pack it is for.'),
+  }, {
     note: str('The note, added as the last line of the pack\'s notes.'), file: str('The pack file proposed, e.g. "pack.md".'),
     summary: str('What the proposed file is, in one line.'), content: str('The proposed file\'s whole text.'),
   }),
-  knowledge_get: tool('Read a knowledge pack, or one file of it.', { pack: str() }, { file: str() }),
+  knowledge_get: tool('Read knowledge', 'Read a knowledge pack, or one file of it.', { pack: text('The knowledge pack.') }, {
+    file: str('One file of the pack, e.g. "pack.md"; none reads the whole pack.'),
+  }),
   // Coordination: runs, tasks, workers and mail
-  run_create: tool('Start a run you will coordinate by giving tasks to other agents.', { objective: str() }, { specPath: str() }),
-  task_create: tool('Add a self-contained task to your run.', { runId, title: str(), spec: str() }, {
-    role: choice(['build', 'check', 'review', 'other']), dependsOn: list(str(), 'Ids of tasks that must be completed first.'),
+  run_create: tool('Create run', 'Start a run you will coordinate by giving tasks to other agents.', { objective: text('What the run is to achieve.') }, {
+    specPath: str('A file holding the run\'s fuller spec, from the project\'s top folder.'),
   }),
-  worker_start: tool('Give a ready task to an agent; its report arrives later as a message.', { taskId: str(), agent: str('The agent\'s name or role (any case).') }, {
-    worktree: choice(['run', 'current', 'new']), sessionId: str('For a follow-up: the session of a worker that knows the work.'),
+  task_create: tool('Create task', 'Add a self-contained task to your run.', {
+    runId, title: text('The task\'s title.'), spec: text('Everything the agent needs to do the task.'),
+  }, {
+    role: choice(['build', 'check', 'review', 'other'], 'What kind of task it is.'), dependsOn: texts('Ids of tasks that must be completed first.'),
   }),
-  worker_stop: tool('Stop a worker of yours.', { dispatchId }),
-  worker_read: tool('Read any step dispatch of this project, read-only: a worker\'s, or a pipeline slice or release step (its route, outcome, findings, transcript most recent last, and newest check runs).', { dispatchId }, {
-    limit: int('At most this many transcript items, 1 to 200 (default 50).'), before: int('Only items before this ordinal: the `more.before` of the page read last.'),
+  worker_start: tool('Start worker', 'Give a ready task to an agent; its report arrives later as a message.', {
+    taskId: text('The task to give.'), agent: text('The agent\'s name or role (any case).'),
+  }, {
+    worktree: choice(['run', 'current', 'new'], 'Where it works: the run\'s worktree, the current folder, or a new worktree (default: run, or current for a look-only task).'),
+    sessionId: str('For a follow-up: the session of a worker that knows the work.'),
   }),
-  run_finish: tool('Record your run as finished.', { runId, outcome: choice(['completed', 'failed']) }, { summary: str() }),
-  send: tool('Send a message to a worker of yours (by dispatch id) or to "coordinator".', { to: str(), subject: str(), body: str() }),
-  reply: tool('Answer a message you received.', { messageId: str(), body: str() }),
-  inbox: tool('Your messages: the unread ones, by default.', {}, {
-    includeRead: bool('Also read messages already read.'), limit: int('At most this many, 1 or more (default 50).'),
+  worker_stop: tool('Stop worker', 'Stop a worker of yours.', { dispatchId }),
+  worker_read: tool('Read worker', 'Read any step dispatch of this project, read-only: a worker\'s, or a pipeline slice or release step (its route, outcome, findings, transcript most recent last, and newest check runs).', { dispatchId }, {
+    limit: int('At most this many transcript items, 1 to 200 (default 50).', 1), before: int('Only items before this ordinal: the `more.before` of the page read last.', 0),
+  }),
+  run_finish: tool('Finish run', 'Record your run as finished.', { runId, outcome: choice(['completed', 'failed'], 'How the run ended.') }, {
+    summary: str('What the run did, in a few lines.'),
+  }),
+  send: tool('Send message', 'Send a message to a worker of yours (by dispatch id) or to "coordinator".', {
+    to: text('A worker\'s dispatch id, or "coordinator".'), subject: text('The message\'s subject.'), body: text('The message.'),
+  }),
+  reply: tool('Reply', 'Answer a message you received.', { messageId: text('The message answered.'), body: text('The answer.') }),
+  inbox: tool('Inbox', 'Your messages: the unread ones, by default.', {}, {
+    includeRead: bool('Also read messages already read.'), limit: int('At most this many (default 50).', 1),
     markRead: bool('Mark the unread ones read (default true).'),
   }),
   // The roadmap as a plan, and slices in execution
-  roadmap_status: tool('The roadmap: its milestones and slices, and where each stands; the whole of it by default.', {}, {
+  roadmap_status: tool('Roadmap status', 'The roadmap: its milestones and slices, and where each stands; the whole of it by default.', {}, {
     milestoneId: str('Only this milestone.'),
     state: choice(LIFECYCLE_STATES, 'Only slices in this state.'),
     includeShipped: bool('Also the milestones already released.'),
   }),
-  roadmap_item: tool('One slice or milestone in full.', { target: choice(['slice', 'milestone']) }, sliceOrMilestone),
-  milestone_save: tool('Add a milestone, or change one by its id.', { title: str() }, {
-    purpose: str('What the milestone is for, as roadmap_status shows it.'), milestoneId,
+  roadmap_item: tool('Roadmap item', 'One slice (target "slice" with sliceId) or milestone (target "milestone" with milestoneId) in full.', {
+    target: choice(['slice', 'milestone'], 'Whether a slice or a milestone is read.'),
+  }, sliceOrMilestone, [
+    { type: 'object', description: 'target "slice" with sliceId', properties: { target: choice(['slice'], 'A slice.') }, required: ['sliceId'] },
+    { type: 'object', description: 'target "milestone" with milestoneId', properties: { target: choice(['milestone'], 'A milestone.') }, required: ['milestoneId'] },
+  ]),
+  milestone_save: tool('Save milestone', 'Add a milestone, or change one by its id.', { title: text('The milestone\'s title.') }, {
+    purpose: str('What the milestone is for, as roadmap_status shows it.'), milestoneId: text('The milestone to change; none adds one.'),
   }),
-  milestone_remove: tool('Ask the owner to remove a milestone.', { milestoneId }),
-  slice_save: tool(SLICE_SAVE_DESCRIPTION, { title: str(), plan: str('The plan, in Markdown.') }, {
-    kind: choice(SLICE_KINDS), sliceId, milestoneId: str('The milestone a new slice belongs to.'),
+  milestone_remove: tool('Remove milestone', 'Ask the owner to remove a milestone.', { milestoneId }),
+  slice_save: tool('Save slice', SLICE_SAVE_DESCRIPTION, { title: text('The slice\'s title.'), plan: text('The plan, in Markdown.') }, {
+    kind: choice(SLICE_KINDS, 'What kind of change the slice is.'), sliceId: text('The slice to change; none adds one.'),
+    milestoneId: text('The milestone a new slice belongs to.'),
     workflowSlug: strOrNull('The workflow the slice is built with, when not the one its kind names; null or "" for that one.'),
-    deps: list(str('A slice id.'), 'The slices that must be merged before this one is built.'),
+    deps: texts('The slice ids that must be merged before this one is built.'),
   }),
-  slice_remove: tool('Ask the owner to remove a slice.', { sliceId }),
-  slice_build: tool('Start building a slice, or a milestone\'s slices.', {}, { ...sliceOrMilestone, whenReady: bool() }),
-  try_again: tool('Try a failed slice or milestone again.', {}, sliceOrMilestone),
-  slice_mark: tool('Put a slice being built back to Planned.', { sliceId, as: choice(['not_done']), reason: str() }),
-  investigation_save: tool('Write a question on a milestone, or its answer.', { milestoneId }, {
-    question: str(), mode: choice(['look', 'spike']), task: str(), investigationId: str(), answer: str(), shortAnswer: str(), report: str(),
+  slice_remove: tool('Remove slice', 'Ask the owner to remove a slice.', { sliceId }),
+  slice_build: tool('Build slice', 'Start building a slice, or a milestone\'s slices: give exactly one of sliceId or milestoneId.', {}, {
+    ...sliceOrMilestone, whenReady: bool('Queue it to start once what it depends on is merged.'),
+  }, ONE_TARGET),
+  try_again: tool('Try again', 'Try a failed slice or milestone again: give exactly one of sliceId or milestoneId.', {}, sliceOrMilestone, ONE_TARGET),
+  slice_mark: tool('Mark slice', 'Put a slice being built back to Planned.', { sliceId, reason: text('Why it goes back.') }, {
+    as: choice(['not_done'], 'What it is marked; "not_done" (the default) puts it back to Planned.'),
   }),
-  decision_save: tool('Record a decision on a milestone.', { milestoneId, sentence: str(), reason: str() }, { investigationId: str() }),
-  slice_stop: tool('Stop a slice being built.', { sliceId }),
-  slice_revert: tool('Revert a merged slice.', { sliceId }),
-  slice_move: tool('Move a slice to another milestone.', { sliceId, to: milestoneId }, { after: sliceId }),
-  failure_settle: tool('Ask the owner to settle a failure.', { action: choice(['switch', 'allow']) }, sliceOrMilestone),
-  tests_run: tool('Run the project\'s tests on a slice, a milestone or the project as it is.', {}, sliceOrMilestone),
+  investigation_save: tool('Save investigation', 'Write a question on a milestone (question), or answer one (investigationId with answer).', { milestoneId }, {
+    question: str('The question asked.'), mode: choice(['look', 'spike'], 'How it is answered: by looking (default), or by a throwaway spike.'),
+    task: str('What to do to answer it.'), investigationId: str('The investigation answered; none writes a new question.'),
+    answer: str('The full answer.'), shortAnswer: str('The answer in one line.'), report: str('A report backing the answer.'),
+  }),
+  decision_save: tool('Save decision', 'Record a decision on a milestone.', {
+    milestoneId, sentence: text('The decision, in one sentence.'), reason: text('Why it was decided.'),
+  }, { investigationId: str('The investigation it settles.') }),
+  slice_stop: tool('Stop slice', 'Stop a slice being built.', { sliceId }),
+  slice_revert: tool('Revert slice', 'Revert a merged slice.', { sliceId }),
+  slice_move: tool('Move slice', 'Move a slice to another milestone.', { sliceId, to: text('The milestone it moves to.') }, {
+    after: text('The slice it goes after; none puts it first.'),
+  }),
+  failure_settle: tool('Settle failure', 'Ask the owner to settle a failure: give exactly one of sliceId or milestoneId.', {
+    action: choice(['switch', 'allow'], '"switch" tries another model; "allow" lets one slice carry on past its failure.'),
+  }, sliceOrMilestone, ONE_TARGET),
+  tests_run: tool('Run tests', 'Run the project\'s tests on a slice, a milestone or the project as it is.', {}, sliceOrMilestone),
   // The running product
-  product_run: tool('The running product: its status and log, or start, stop, restart or refresh it.', {
-    do: choice(['status', 'start', 'stop', 'restart', 'log', 'refresh']),
-  }, { target: str(), paths: texts }),
-  product_services: tool('The product\'s services: list them, read one\'s log, or restart one.', { do: choice(['list', 'log', 'restart']) }, { name: str() }),
-  product_backup: tool('The product\'s backups: list them, or take one now.', { do: choice(['list', 'now']) }),
-  backup_restore: tool('Ask the owner to restore a backup.', { backup: str() }),
-  run_recipe_save: tool('Save how the product is run.', {}, {
-    start: str(), stop: str(), url: str(), content: texts, backup: str(), restore: str(), prove: bool(),
+  product_run: tool('Run product', 'The running product: its status and log, or start, stop, restart or refresh it.', {
+    do: choice(['status', 'start', 'stop', 'restart', 'log', 'refresh'], 'What to do.'),
+  }, {
+    target: str('The branch or folder to start or restart; none keeps the current one.'),
+    paths: texts('Not taken: refresh brings the whole product up to date.'),
   }),
-  build_recipe_save: tool('Save how the product is built.', {}, {
-    install: texts, test: str(), link: texts, copy: texts, ports: list(obj({ name: str(), port: int() })), data: texts,
+  product_services: tool('Product services', 'The product\'s services: list them, read one\'s log, or restart one.', {
+    do: choice(['list', 'log', 'restart'], 'What to do.'),
+  }, { name: str('The service (needed to restart; none logs them all).') }),
+  product_backup: tool('Product backup', 'The product\'s backups: list them, or take one now.', { do: choice(['list', 'now'], 'What to do.') }),
+  backup_restore: tool('Restore backup', 'Ask the owner to restore a backup.', { backup: text('The backup, as product_backup lists it.') }),
+  run_recipe_save: tool('Save run recipe', 'Save how the product is run.', {}, {
+    start: str('The command that starts it.'), stop: str('The command that stops it.'), url: str('Where it is reached once running.'),
+    content: texts('Paths of content it serves.'), backup: str('The command that backs up its data.'), restore: str('The command that restores a backup.'),
+    prove: bool('Start it now to prove the recipe works.'),
   }),
-  preview_status: tool('The preview: whether it runs, and where.', {}, {
+  build_recipe_save: tool('Save build recipe', 'Save how the product is built.', {}, {
+    install: texts('Commands that install its dependencies.'), test: str('The command that tests it: the project check.'),
+    link: texts('Paths linked into each worktree.'), copy: texts('Paths copied into each worktree.'),
+    ports: list(obj({ name: text('What listens on it.'), port: int('The port number.', 1) }), 'Ports it listens on.'),
+    data: texts('Paths holding its data.'),
+  }),
+  preview_status: tool('Preview status', 'The preview: whether it runs, and where.', {}, {
     includeTargets: bool('Also the branches and worktrees it can show (default true).'), service: str('Only this service.'),
   }),
-  preview_logs: tool('The preview\'s log lines.', {}, { service: str(), lines: int('At most this many lines, 1 or more.') }),
-  preview_snapshot: tool('A snapshot of a preview page.', {}, { path: str() }),
-  preview_exec: tool('Run a command in a preview service.', { service: str(), command: str() }),
+  preview_logs: tool('Preview logs', 'The preview\'s log lines.', {}, {
+    service: str('Only this service\'s lines.'), lines: int('At most this many lines.', 1),
+  }),
+  preview_snapshot: tool('Preview snapshot', 'A snapshot of a preview page.', {}, { path: str('The page\'s path, e.g. "/settings"; none takes the home page.') }),
+  preview_exec: tool('Run in preview', 'Run a command in a preview service.', { service: text('The service it runs in.'), command: text('The command.') }),
   // Settings, releases and set-up
-  project_setting_set: tool('Set one of the project\'s settings.', { setting: str(), value: str() }),
-  release_go: tool('Ask the owner to release a milestone.', { milestoneId }),
-  release_recipe_save: tool('Save how the project is released.', { how: choice(['found', 'tag', 'command', 'registry', 'none']) }, {
-    command: str(), registry: str(), image: str(), dockerfile: str(), context: str('The docker build context, a folder in the repository.'),
+  project_setting_set: tool('Set setting', 'Set one of the project\'s or the host\'s settings.', {
+    setting: choice(PROJECT_SETTINGS, 'The setting changed.'),
+    value: str('The new value, as text: on/off for switches, a whole number for counts, "auto" or "none" to clear, JSON for leadDefault.'),
   }),
-  project_setup: tool('The project\'s set-up items: list them, or act on one.', {
-    do: choice(['list', 'fix', 'note', 'not_now', 'hide', 'forget']),
-  }, { id: str(), action: str(), value: str() }),
-  ai_tools: tool('The host\'s AI tools (subscriptions) and its workflows; the presets and registry agents one can be added from only when asked.', {}, {
-    include: list(choice(['subscriptions', 'workflows', 'presets', 'registry']), 'What to list (default: subscriptions and workflows).'),
-  }),
-  workflow_save: tool('Add a workflow or change one (given whole), or reset a built-in one to its default.', {}, {
-    workflow, reset: str('The slug of a built-in workflow to reset, instead of "workflow".'), projectScoped,
-  }),
-  workflow_remove: tool('Ask the owner to remove a custom workflow, or this project\'s override of one.', { slug: str('The workflow.') }, { projectScoped }),
-  subscription_change: tool('Add, edit, remove, update or sign in to a subscription, or refresh its usage.', {
-    do: choice(['add', 'edit', 'remove', 'refresh_usage', 'check_updates', 'update', 'carry_on', 'sign_in']),
+  release_go: tool('Release milestone', 'Ask the owner to release a milestone.', { milestoneId }),
+  release_recipe_save: tool('Save release recipe', 'Save how the project is released.', {
+    how: choice(['found', 'tag', 'command', 'registry', 'none'], 'How it is released: "found" saves what the repository suggests.'),
   }, {
-    id: str('The subscription; none for every one, where that is allowed.'), label: str(), providerKey: str('The runner it is a subscription of.'),
-    force: bool(), targetVersion: str(), methodId: str('The sign-in method.'),
+    command: str('The release command ("command").'), registry: str('The image registry ("registry").'), image: str('The image name ("registry").'),
+    dockerfile: str('The Dockerfile, from the project\'s top folder.'), context: str('The docker build context, a folder in the repository.'),
   }),
-  subscription_probe: tool('Ask a subscription\'s tool (or every one\'s) which models it offers now.', {}, { id: str('The subscription.'), force: bool() }),
-  house_rules: tool('Read or change the house rules.', { scope: choice(['project', 'app']) }, { text: str(), note: str() }),
-  project_remove: tool('Ask the owner to remove the project.', { work: choice(['later', 'merge', 'discard']), data: choice(['keep', 'delete']) }),
-  command_run: tool('Ask the owner to run a command.', { command: str(), summary: str() }, { cwd: str() }),
+  project_setup: tool('Project setup', 'The project\'s set-up items: list them, or act on one.', {
+    do: choice(['list', 'fix', 'note', 'not_now', 'hide', 'forget'], 'What to do.'),
+  }, {
+    id: str('The set-up item acted on.'), action: str('Not used; "do" says what to do.'), value: str('The fix\'s value ("fix") or the note ("note").'),
+  }),
+  ai_tools: tool('AI tools', 'The host\'s AI tools (subscriptions) and its workflows; the presets and registry agents one can be added from only when asked.', {}, {
+    include: list(choice(['subscriptions', 'workflows', 'presets', 'registry'], 'One part.'), 'What to list (default: subscriptions and workflows).'),
+  }),
+  workflow_save: tool('Save workflow', 'Add a workflow or change one (given whole), or reset a built-in one to its default: give exactly one of workflow or reset.', {}, {
+    workflow, reset: text('The slug of a built-in workflow to reset, instead of "workflow".'), projectScoped,
+  }, exactlyOne('workflow', 'reset')),
+  workflow_remove: tool('Remove workflow', 'Ask the owner to remove a custom workflow, or this project\'s override of one.', { slug: text('The workflow.') }, { projectScoped }),
+  subscription_change: tool('Change subscription', 'Add, edit, remove, update or sign in to a subscription, or refresh its usage.', {
+    do: choice(['add', 'edit', 'remove', 'refresh_usage', 'check_updates', 'update', 'carry_on', 'sign_in'], 'What to do.'),
+  }, {
+    id: str('The subscription; none for every one, where that is allowed.'), label: str('Its display name.'), providerKey: str('The runner it is a subscription of.'),
+    force: bool('Refresh even when the last reading is fresh.'), targetVersion: str('The version to update to; none takes the latest.'), methodId: str('The sign-in method.'),
+  }),
+  subscription_probe: tool('Probe subscription', 'Ask a subscription\'s tool (or every one\'s) which models it offers now.', {}, {
+    id: str('The subscription; none probes every one.'), force: bool('Probe even when the last probe is fresh.'),
+  }),
+  house_rules: tool('House rules', 'Read or change the house rules: none of text or note reads them.', {
+    scope: choice(['project', 'app'], 'This project\'s rules, or every project\'s.'),
+  }, { text: str('The rules\' whole new text.'), note: str('One rule added as the last line.') }),
+  project_remove: tool('Remove project', 'Ask the owner to remove the project.', {
+    work: choice(['later', 'merge', 'discard'], 'What happens to unmerged work.'), data: choice(['keep', 'delete'], 'Whether its files are kept.'),
+  }),
+  command_run: tool('Run command', 'Ask the owner to run a command.', { command: text('The command.'), summary: text('What it does and why, for the owner.') }, {
+    cwd: str('The folder it runs in, from the project\'s top folder.'),
+  }),
   // Git, health and efficiency
-  git_status: tool('What git holds, for the project or one slice.', {}, { sliceId }),
-  git_tidy: tool('Tidy git: drop a stash, remove a copy, or commit first.', { do: choice(['drop_stash', 'remove_copy', 'commit_first']) }, {
-    stash: str(), copy: str(), message: str(),
+  git_status: tool('Git status', 'What git holds, for the project or one slice.', {}, { sliceId: text('Only this slice\'s worktree.') }),
+  git_tidy: tool('Tidy git', 'Tidy git: drop a stash, remove a copy, or commit first.', {
+    do: choice(['drop_stash', 'remove_copy', 'commit_first'], 'What to do.'),
+  }, {
+    stash: str('The stash dropped ("drop_stash").'), copy: str('The worktree copy removed ("remove_copy").'), message: str('The commit message ("commit_first").'),
   }),
-  relay_health: tool('What Relay noticed going wrong with itself.', {}, { dismiss: bool() }),
-  efficiency_report: tool('What the steps cost, ranked by model, how each check command ran, and suggestions for spending less; the last 30 days by default.', {}, {
-    workflowSlug: str(), workflowKind: choice(WORKFLOW_KINDS), stepName: str(), sliceKind: choice(SLICE_KINDS),
-    since: int('Epoch milliseconds.'), until: int('Epoch milliseconds.'), includeSuggestions: bool('Add suggestions for spending less (default true).'),
+  relay_health: tool('Relay health', 'What Relay noticed going wrong with itself.', {}, { dismiss: bool('Dismiss what it shows now.') }),
+  efficiency_report: tool('Efficiency report', 'What the steps cost, ranked by model, how each check command ran, and suggestions for spending less; the last 30 days by default.', {}, {
+    workflowSlug: str('Only this workflow.'), workflowKind: choice(WORKFLOW_KINDS, 'Only workflows of this kind.'), stepName: str('Only this step.'),
+    sliceKind: choice(SLICE_KINDS, 'Only slices of this kind.'),
+    since: int('From this time, in epoch milliseconds.', 0), until: int('Until this time, in epoch milliseconds.', 0),
+    includeSuggestions: bool('Add suggestions for spending less (default true).'),
   }),
   // Knowledge topics
-  knowledge_status: tool('The knowledge topics and how each stands.', {}, { refresh: str(), deep: bool(), check: bool() }),
-  topic_save: tool('Add a knowledge topic, or change one; with "file" and "text", write one Markdown file of an existing topic.', {}, {
-    topic: str(), title: str(), description: str(), covers: texts, everyone: bool(), reviewEvery: str(),
-    minEffort: choice(['none', 'low', 'medium', 'high']), reviewers: texts,
+  knowledge_status: tool('Knowledge status', 'The knowledge topics and how each stands.', {}, {
+    refresh: str('Refresh "all" topics, or one topic.'), deep: bool('Also list each topic\'s files.'), check: bool('Also list what changed under each topic.'),
+  }),
+  topic_save: tool('Save topic', 'Add a knowledge topic, or change one; with "file" and "text", write one Markdown file of an existing topic.', {}, {
+    topic: str('The topic\'s key.'), title: str('Its display title.'), description: str('What it covers, in one line.'),
+    covers: texts('Path globs it applies to.'), everyone: bool('Whether every agent reads it.'), reviewEvery: str('How often it is reviewed, e.g. "30d".'),
+    minEffort: choice(['none', 'low', 'medium', 'high'], 'The least effort it is read at.'), reviewers: texts('The agents that review it.'),
     file: str('A Markdown (.md) file of the topic to write; pack.md must keep a head that reads.'), text: str('The file\'s whole text.'),
   }),
-  topic_remove: tool('Ask the owner to remove knowledge topics.', { topics: texts }),
+  topic_remove: tool('Remove topics', 'Ask the owner to remove knowledge topics.', { topics: { ...texts('The topics removed.'), minItems: 1 } }),
   // Agents and chats
-  agent_read: tool('Every agent (name, role and whether it is custom), or one agent in full.', {}, { name: str('The agent to read in full.') }),
-  agent_save: tool('Add an agent, or change one.', { name: str() }, {
-    new: bool(), renameTo: str('A new name for a custom agent; built-in agents keep theirs.'), role: str('The slug workflow steps find this agent by.'), instructions: str(), knowledge: texts,
+  agent_read: tool('Read agents', 'Every agent (name, role and whether it is custom), or one agent in full.', {}, { name: str('The agent to read in full.') }),
+  agent_save: tool('Save agent', 'Add an agent (new: true), or change one.', { name: text('The agent\'s name.') }, {
+    new: bool('Add a new agent rather than change one.'), renameTo: str('A new name for a custom agent; built-in agents keep theirs.'),
+    role: str('The slug workflow steps find this agent by.'), instructions: str('Its whole instructions (needed for a new agent).'),
+    knowledge: texts('The knowledge packs it reads.'),
   }),
-  agent_remove: tool('Ask the owner to remove custom agents.', { agents: texts }),
-  agent_reset: tool('Ask the owner to reset a built-in agent to its default.', { name: str() }),
-  chat_manage: tool('List chats, or read, steer or stop chats and running workers.', { do: choice(['list', 'read', 'steer', 'stop']) }, {
-    chats: list(str(), 'Chat ids, or the session ids of running workers (read, steer, stop).'), text: str('What to steer with.'),
+  agent_remove: tool('Remove agents', 'Ask the owner to remove custom agents.', { agents: { ...texts('The agents removed.'), minItems: 1 } }),
+  agent_reset: tool('Reset agent', 'Ask the owner to reset a built-in agent to its default.', { name: text('The built-in agent.') }),
+  chat_manage: tool('Manage chats', 'List chats, or read, steer or stop chats and running workers.', {
+    do: choice(['list', 'read', 'steer', 'stop'], 'What to do.'),
+  }, {
+    chats: texts('Chat ids, or the session ids of running workers (read, steer, stop).'), text: str('What to steer with.'),
   }),
-  needs_dismiss: tool('Dismiss what a chat needs from the owner.', { chat: str() }, { question: str() }),
+  needs_dismiss: tool('Dismiss need', 'Dismiss what a chat needs from the owner.', { chat: text('The chat.') }, {
+    question: str('Only this question of it; none dismisses all.'),
+  }),
 } satisfies Readonly<Record<string, ToolSchema>>;
 
 export type ToolName = keyof typeof TOOL_SCHEMAS;
@@ -292,12 +409,47 @@ function matchesType(type: JsonType, value: unknown): boolean {
   }
 }
 
+/** The edit distance between `a` and `b` (one row at a time: names are short). */
+function distance(a: string, b: string): number {
+  let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i += 1) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j += 1) row[j] = Math.min((previous[j] ?? 0) + 1, (row[j - 1] ?? 0) + 1, (previous[j - 1] ?? 0) + (a[i - 1] === b[j - 1] ? 0 : 1));
+    previous = row;
+  }
+  return previous[b.length] ?? 0;
+}
+
+/**
+ * The candidate `word` was most likely meant as, ignoring case: one a few edits away (about a third of its length), or
+ * one it is a 4+ letter part of (`slice` for `sliceId`). Undefined when none is close.
+ */
+function closest(word: string, candidates: readonly string[]): string | undefined {
+  const given = word.toLowerCase();
+  let best: { candidate: string; cost: number } | undefined;
+  for (const candidate of candidates) {
+    const known = candidate.toLowerCase();
+    const part = Math.min(given.length, known.length) >= 4 && (known.includes(given) || given.includes(known));
+    const cost = part ? Math.min(1, distance(given, known)) : distance(given, known);
+    if ((part || cost <= Math.max(1, Math.floor(word.length / 3))) && (best === undefined || cost < best.cost)) best = { candidate, cost };
+  }
+  return best?.candidate;
+}
+
+const didYouMean = (word: string, candidates: readonly string[]): string => {
+  const near = closest(word, candidates);
+  return near === undefined ? '' : ` (did you mean "${near}"?)`;
+};
+
 const at = (path: string, key: string): string => (path === '' ? key : `${path}.${key}`);
 
 function objectIssues(schema: JsonSchema, value: Readonly<Record<string, unknown>>, path: string): string[] {
   const fields = schema.properties ?? {};
+  const names = Object.keys(fields);
   const missing = (schema.required ?? []).filter((key) => value[key] === undefined).map((key) => `${at(path, key)}: missing`);
-  const unknown = Object.keys(value).filter((key) => !Object.hasOwn(fields, key)).map((key) => `${at(path, key)}: unknown field`);
+  const unknown = schema.additionalProperties === false
+    ? Object.keys(value).filter((key) => !Object.hasOwn(fields, key)).map((key) => `${at(path, key)}: unknown field${didYouMean(key, names)}`)
+    : [];
   const checked = Object.entries(fields).flatMap(([key, field]) => (value[key] === undefined ? [] : issuesOf(field, value[key], at(path, key))));
   return [...missing, ...unknown, ...checked];
 }
@@ -309,19 +461,71 @@ function countIssues(schema: JsonSchema, length: number, field: string): string[
   return [];
 }
 
+/** What one `oneOf` alternative asks for, as an error names it. */
+const alternative = (schema: JsonSchema): string => schema.description ?? (schema.required ?? []).join(' with ');
+
+/** Why `value` fits none, or more than one, of `schema`'s `oneOf` alternatives. */
+function oneOfIssues(schema: JsonSchema, value: unknown, field: string, path: string): string[] {
+  if (schema.oneOf === undefined) return [];
+  const fits = schema.oneOf.filter((option) => issuesOf(option, value, path).length === 0).length;
+  if (fits === 1) return [];
+  return [`${field}: expected exactly one of ${schema.oneOf.map(alternative).join(' | ')}, got ${fits === 0 ? 'none' : fits}`];
+}
+
+/** Why a scalar breaks `schema`'s own bounds: a string's length, a number's least value. */
+function scalarIssues(schema: JsonSchema, value: unknown, field: string): string[] {
+  if (typeof value === 'string' && schema.minLength !== undefined && value.length < schema.minLength) {
+    return [`${field}: expected at least ${schema.minLength} characters, got ${value.length}`];
+  }
+  if (typeof value === 'number' && schema.minimum !== undefined && value < schema.minimum) return [`${field}: expected ${schema.minimum} or more, got ${value}`];
+  return [];
+}
+
 /** Every way `value` breaks `schema`, each naming its field: `questions: expected array, got string`. */
 function issuesOf(schema: JsonSchema, value: unknown, path: string): string[] {
   const field = path === '' ? 'arguments' : path;
   const types = typesOf(schema);
   if (!types.some((type) => matchesType(type, value))) return [`${field}: expected ${types.join(' or ')}, got ${kindOf(value)}`];
-  if (schema.enum && !schema.enum.includes(value as string)) return [`${field}: expected one of ${schema.enum.join(', ')}, got ${JSON.stringify(value)}`];
-  if (Array.isArray(value)) return [...countIssues(schema, value.length, field), ...(schema.items ? value.flatMap((item, index) => issuesOf(schema.items as JsonSchema, item, `${path}[${index}]`)) : [])];
-  return types.includes('object') && value !== null ? objectIssues(schema, value as Readonly<Record<string, unknown>>, path) : [];
+  if (schema.enum && !schema.enum.includes(value as string)) {
+    return [`${field}: expected one of ${schema.enum.join(', ')}, got ${JSON.stringify(value)}${typeof value === 'string' ? didYouMean(value, schema.enum) : ''}`];
+  }
+  const own = Array.isArray(value)
+    ? [...countIssues(schema, value.length, field), ...(schema.items ? value.flatMap((item, index) => issuesOf(schema.items as JsonSchema, item, `${path}[${index}]`)) : [])]
+    : matchesType('object', value) ? objectIssues(schema, value as Readonly<Record<string, unknown>>, path) : scalarIssues(schema, value, field);
+  return [...own, ...oneOfIssues(schema, value, field, path)];
 }
 
-/** Why `args` do not fit tool `name`'s schema (every issue, joined), or null when they do. */
-export function validateToolArgs(name: string, args: unknown): string | null {
+/** A field's type as the accepted-fields summary shows it: `string`, `"a" | "b"`, `array of string`. */
+function typeLabel(schema: JsonSchema): string {
+  if (schema.enum) return schema.enum.map((value) => JSON.stringify(value)).join(' | ');
+  const types = typesOf(schema).map((type) => (type === 'array' && schema.items ? `array of ${typeLabel(schema.items)}` : type));
+  return types.join(' or ');
+}
+
+/** What tool `name` takes: each field with its type, the required ones marked, and any exactly-one-of rule. */
+function acceptedFields(name: string, schema: JsonSchema): string {
+  const required = new Set(schema.required ?? []);
+  const fields = Object.entries(schema.properties ?? {}).map(([key, field]) => `${key}${required.has(key) ? ' (required)' : ''}: ${typeLabel(field)}`);
+  const rule = schema.oneOf === undefined ? '' : `\nGive exactly one of: ${schema.oneOf.map(alternative).join(' | ')}`;
+  return `${name} takes ${fields.length === 0 ? 'no fields' : `these fields:\n${fields.map((field) => `  ${field}`).join('\n')}`}${rule}`;
+}
+
+/**
+ * `schema` as `tools/list` publishes it. Runners' model APIs (Anthropic's among them) refuse a top-level `oneOf`, so
+ * that rule is held on every call but left out here; each such tool's description states it instead.
+ */
+export const publishedSchema = (schema: JsonSchema): JsonSchema =>
+  schema.oneOf === undefined ? schema : (Object.fromEntries(Object.entries(schema).filter(([key]) => key !== 'oneOf')) as JsonSchema);
+
+/**
+ * Why `args` do not fit tool `name`'s schema, or null when they do: the tool, every issue (each with a "did you mean"
+ * for a near-miss name or value), then the fields it takes, so an agent can correct the call in one go. `schema` narrows
+ * the check to the schema a session is shown, when that is less than the whole.
+ */
+export function validateToolArgs(name: string, args: unknown, schema?: JsonSchema): string | null {
   if (!Object.hasOwn(TOOL_SCHEMAS, name)) return `there is no tool named ${name}`;
-  const issues = issuesOf(TOOL_SCHEMAS[name as ToolName].inputSchema, args, '');
-  return issues.length === 0 ? null : issues.join('; ');
+  const checked = schema ?? TOOL_SCHEMAS[name as ToolName].inputSchema;
+  const issues = issuesOf(checked, args, '');
+  if (issues.length === 0) return null;
+  return [`${name} was called with invalid arguments:`, ...issues.map((issue) => `- ${issue}`), acceptedFields(name, checked)].join('\n');
 }

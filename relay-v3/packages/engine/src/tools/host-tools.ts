@@ -233,9 +233,8 @@ export function hostTools(places: HostToolPlaces): Record<string, ToolHandler> {
       const parts: Record<string, unknown> = { ...listed(places.snapshots()), ...fromHost };
       return { ...Object.fromEntries(include.map((part) => [part, parts[part]])), ...(fromHost === null ? {} : { fetchedAt: fromHost.fetchedAt }) };
     },
-    /** Saves a whole workflow, or resets a built-in one: exactly one of the two. */
+    /** Saves a whole workflow, or resets a built-in one: the tool's schema holds a call to exactly one of the two. */
     workflow_save: async (args) => {
-      if ((args.workflow === undefined) === (args.reset === undefined)) throw new Error('give either workflow or reset');
       const scope = scopeOf(args, projectId);
       if (args.reset === undefined) {
         const workflow = withNulls(args.workflow as Workflow);

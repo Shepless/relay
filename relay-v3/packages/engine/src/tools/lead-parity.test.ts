@@ -393,8 +393,8 @@ test('a worker reports, asks and ticks its tasks, and a finished run\'s copies a
   expect(await build('task_done', { task: 2 })).toMatchObject({ ok: true });
   expect(await build('task_done', { task: 3 })).toMatchObject({ ok: false });
   // ids are the session's own, never named; a review's fields are not this builder's
-  expect(await call('report_done', { taskId, outcome: 'succeeded', summary: 'Coded.' })).toEqual({ ok: false, error: 'taskId: unknown field' });
-  expect(await call('report_done', { outcome: 'succeeded', summary: 'Coded.', verdict: 'approved' })).toEqual({ ok: false, error: 'verdict: unknown field' });
+  expect(await call('report_done', { taskId, outcome: 'succeeded', summary: 'Coded.' })).toMatchObject({ ok: false, error: expect.stringContaining('\n- taskId: unknown field\n') });
+  expect(await call('report_done', { outcome: 'succeeded', summary: 'Coded.', verdict: 'approved' })).toMatchObject({ ok: false, error: expect.stringContaining('\n- verdict: unknown field\n') });
   expect(await call('report_done', { outcome: 'succeeded', summary: 'Coded.', doesNow: 'It codes.' })).toMatchObject({ ok: true });
   // a second report is refused; the run then finishes with its copies removed
   expect(await call('report_done', { outcome: 'failed', summary: 'Again' })).toMatchObject({ ok: false });

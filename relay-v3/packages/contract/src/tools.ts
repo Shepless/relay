@@ -11,10 +11,14 @@ type AgentRole = 'lead' | 'chat' | 'worker';
 type ToolApproval = 'auto' | 'owner';
 
 /**
- * MCP `ToolAnnotations`, kept strictly apart: a tool either only reads (and so destroys nothing), or it changes
- * something and says whether that can lose what was there.
+ * MCP `ToolAnnotations` hints, kept consistent: a tool that only reads destroys nothing and may be called again freely;
+ * one that changes something says whether that can lose what was there, and whether calling it again with the same
+ * arguments changes anything more. `openWorldHint` marks a tool that reaches past Relay's own records (runs commands,
+ * the product, or outside services).
  */
-type ToolAnnotations = { readonly readOnlyHint: true } | { readonly readOnlyHint: false; readonly destructiveHint: boolean };
+type ToolAnnotations =
+  | { readonly readOnlyHint: true; readonly destructiveHint: false; readonly idempotentHint: true; readonly openWorldHint: boolean }
+  | { readonly readOnlyHint: false; readonly destructiveHint: boolean; readonly idempotentHint: boolean; readonly openWorldHint: boolean };
 
 /** Who may call a tool, how it is approved and what it may change. */
 interface ToolAccess {
@@ -39,51 +43,52 @@ export interface ToolSession {
   readonly role: AgentRole;
 }
 
+/** How a change behaves when repeated, and whether it reaches past Relay's records; both default to false. */
+interface ChangeHints {
+  readonly idempotent?: boolean;
+  readonly openWorld?: boolean;
+}
+
 const ANY: readonly AgentRole[] = ['lead', 'chat', 'worker'];
 const CHAT: readonly AgentRole[] = ['lead', 'chat'];
 const LEAD: readonly AgentRole[] = ['lead'];
 const WORKER: readonly AgentRole[] = ['worker'];
+const SAME = { idempotent: true } as const;
+const OUTSIDE = { openWorld: true } as const;
 
 const look = (audiences: readonly AgentRole[], rpc: readonly RpcName[] = []): ToolAccess => ({
   audiences,
   approval: 'auto',
-  annotations: { readOnlyHint: true },
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   rpc,
 });
 
-const change = (audiences: readonly AgentRole[], rpc: readonly RpcName[] = []): ToolAccess => ({
+const changing = (approval: ToolApproval, destructive: boolean, audiences: readonly AgentRole[], rpc: readonly RpcName[], hints: ChangeHints): ToolAccess => ({
   audiences,
-  approval: 'auto',
-  annotations: { readOnlyHint: false, destructiveHint: false },
+  approval,
+  annotations: { readOnlyHint: false, destructiveHint: destructive, idempotentHint: hints.idempotent ?? false, openWorldHint: hints.openWorld ?? false },
   rpc,
 });
+
+const change = (audiences: readonly AgentRole[], rpc: readonly RpcName[] = [], hints: ChangeHints = {}): ToolAccess => changing('auto', false, audiences, rpc, hints);
 
 /** A change that can lose what was there (removes, stops, overwrites or undoes). */
-const destroy = (audiences: readonly AgentRole[], rpc: readonly RpcName[] = []): ToolAccess => ({
-  audiences,
-  approval: 'auto',
-  annotations: { readOnlyHint: false, destructiveHint: true },
-  rpc,
-});
+const destroy = (audiences: readonly AgentRole[], rpc: readonly RpcName[] = [], hints: ChangeHints = {}): ToolAccess => changing('auto', true, audiences, rpc, hints);
 
-/** A change put to the owner as a card: only their click does it. */
-const card = (audiences: readonly AgentRole[], rpc: readonly RpcName[], destructive: boolean): ToolAccess => ({
-  audiences,
-  approval: 'owner',
-  annotations: { readOnlyHint: false, destructiveHint: destructive },
-  rpc,
-});
+/** A change put to the owner as a card: only their click does it, so each call puts another card. */
+const card = (audiences: readonly AgentRole[], rpc: readonly RpcName[], destructive: boolean, hints: ChangeHints = {}): ToolAccess =>
+  changing('owner', destructive, audiences, rpc, hints);
 
 /** Each tool's access, keyed by exactly the tools `TOOL_SCHEMAS` describes. */
 const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   // An agent's own: reports, designs, verdicts, questions, notes and knowledge
-  show_file: change(CHAT),
+  show_file: change(CHAT, [], SAME),
   write_report: change(ANY),
   save_design: change(ANY),
-  verdict: change(WORKER),
+  verdict: change(WORKER, [], SAME),
   report_done: change(WORKER),
   ask: change(WORKER),
-  task_done: change(WORKER),
+  task_done: change(WORKER, [], SAME),
   ask_user: change(ANY),
   chat_history: look(ANY, ['chat.transcript', 'chat.search']),
   propose_note: change(ANY),
@@ -92,9 +97,9 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   run_create: change(LEAD),
   task_create: change(LEAD),
   worker_start: change(LEAD),
-  worker_stop: destroy(LEAD),
+  worker_stop: destroy(LEAD, [], SAME),
   worker_read: look(LEAD, ['pipeline.runs']),
-  run_finish: change(LEAD),
+  run_finish: change(LEAD, [], SAME),
   send: change(ANY),
   reply: change(ANY),
   inbox: look(ANY),
@@ -107,46 +112,46 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   slice_remove: card(CHAT, ['roadmap.remove'], true),
   slice_build: change(CHAT, ['pipeline.build']),
   try_again: change(CHAT, ['pipeline.retry']),
-  slice_mark: change(CHAT, ['pipeline.putBack']),
+  slice_mark: change(CHAT, ['pipeline.putBack'], SAME),
   investigation_save: change(CHAT),
   decision_save: change(CHAT),
-  slice_stop: destroy(LEAD, ['pipeline.stop']),
+  slice_stop: destroy(LEAD, ['pipeline.stop'], SAME),
   slice_revert: change(LEAD, ['pipeline.revert']),
-  slice_move: change(LEAD),
+  slice_move: change(LEAD, [], SAME),
   failure_settle: card(LEAD, ['pipeline.resolve'], false),
-  tests_run: change(ANY, ['pipeline.baseline', 'pipeline.tests']),
+  tests_run: change(ANY, ['pipeline.baseline', 'pipeline.tests'], OUTSIDE),
   // The running product (product_run and product_services also start, stop and restart it: preview_* only look)
-  product_run: change(CHAT, ['preview.status', 'preview.control']),
-  product_services: change(CHAT, ['preview.logs', 'preview.control']),
-  product_backup: change(CHAT, ['preview.backup']),
-  backup_restore: card(LEAD, ['preview.backup'], true),
-  run_recipe_save: change(LEAD, ['preview.saveRecipe']),
-  build_recipe_save: change(LEAD),
+  product_run: change(CHAT, ['preview.status', 'preview.control'], OUTSIDE),
+  product_services: change(CHAT, ['preview.logs', 'preview.control'], OUTSIDE),
+  product_backup: change(CHAT, ['preview.backup'], OUTSIDE),
+  backup_restore: card(LEAD, ['preview.backup'], true, OUTSIDE),
+  run_recipe_save: change(LEAD, ['preview.saveRecipe'], SAME),
+  build_recipe_save: change(LEAD, [], SAME),
   preview_status: look(ANY, ['preview.status']),
   preview_logs: look(ANY, ['preview.logs']),
   preview_snapshot: look(ANY),
-  preview_exec: destroy(ANY),
+  preview_exec: destroy(ANY, [], OUTSIDE),
   // Settings, releases and set-up
-  project_setting_set: change(LEAD, ['global.settings.get', 'global.settings.set', 'release.settings']),
-  release_go: card(LEAD, ['release.decide'], false),
-  release_recipe_save: change(LEAD, ['release.recipe']),
+  project_setting_set: change(LEAD, ['global.settings.get', 'global.settings.set', 'release.settings'], SAME),
+  release_go: card(LEAD, ['release.decide'], false, OUTSIDE),
+  release_recipe_save: change(LEAD, ['release.recipe'], SAME),
   project_setup: change(LEAD, ['roadmap.setup']),
   ai_tools: look(LEAD, ['global.subscriptions.list', 'global.subscriptions.registry', 'global.workflows.list']),
-  workflow_save: change(LEAD, ['global.workflows.change']),
+  workflow_save: change(LEAD, ['global.workflows.change'], SAME),
   workflow_remove: card(LEAD, ['global.workflows.change'], true),
-  subscription_change: destroy(LEAD, ['global.subscriptions.change', 'global.subscriptions.signIn']),
-  subscription_probe: change(LEAD, ['global.subscriptions.probe']),
+  subscription_change: destroy(LEAD, ['global.subscriptions.change', 'global.subscriptions.signIn'], OUTSIDE),
+  subscription_probe: change(LEAD, ['global.subscriptions.probe'], { idempotent: true, openWorld: true }),
   house_rules: destroy(LEAD, ['roadmap.rules']),
   project_remove: card(LEAD, ['global.projects.remove'], true),
-  command_run: card(LEAD, [], true),
+  command_run: card(LEAD, [], true, OUTSIDE),
   // Git, health and efficiency
   git_status: look(ANY, ['git.view', 'git.graph', 'git.show', 'git.preview', 'git.job', 'git.changes', 'git.fileHistory', 'release.pullRequests']),
   git_tidy: destroy(LEAD, ['git.commit', 'git.remove']),
-  relay_health: change(ANY, ['health.get', 'health.act', 'health.logs', 'global.server.status']),
+  relay_health: change(ANY, ['health.get', 'health.act', 'health.logs', 'global.server.status'], SAME),
   efficiency_report: look(ANY, ['efficiency.report', 'efficiency.runMeasures', 'efficiency.stepRankings']),
   // Knowledge topics
   knowledge_status: change(ANY, ['knowledge.list', 'knowledge.proposals', 'knowledge.upkeep']),
-  topic_save: change(LEAD, ['knowledge.save']),
+  topic_save: change(LEAD, ['knowledge.save'], SAME),
   topic_remove: card(LEAD, ['knowledge.remove'], true),
   // Agents and chats
   agent_read: look(LEAD, ['global.agents.list', 'global.agents.read']),
@@ -154,7 +159,7 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   agent_remove: card(LEAD, ['global.agents.change'], true),
   agent_reset: card(LEAD, ['global.agents.change'], true),
   chat_manage: destroy(LEAD, ['chat.list', 'chat.transcript', 'chat.send', 'chat.end']),
-  needs_dismiss: change(LEAD, ['chat.inbox']),
+  needs_dismiss: change(LEAD, ['chat.inbox'], SAME),
 };
 
 /**
