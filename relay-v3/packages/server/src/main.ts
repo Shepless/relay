@@ -168,8 +168,16 @@ const leases = new LeaseArbiter(store, {
 pressure.onSample(() => leases.tick());
 
 const enginePath = join(dirname(fileURLToPath(import.meta.url)), 'relay-engine.mjs');
-/** The host's sandbox as an engine last detected it on start; none until one has run. */
-let sandbox: RpcOutput<'global.server.status'>['sandbox'];
+/**
+ * The host's sandbox as an engine last detected it (engines re-detect every few minutes). Until one has run, the
+ * fail-closed answer: the allowlist, saying why, so `relay_health` on a fresh host never shows no sandbox at all.
+ */
+let sandbox: RpcOutput<'global.server.status'>['sandbox'] = {
+  mode: 'fallback',
+  landlockAbi: null,
+  unrestrictedExecute: false,
+  reasons: ['Not detected yet: no project engine has run since the server started'],
+};
 const supervisor: EngineSupervisor = new EngineSupervisor({
   store,
   leases,

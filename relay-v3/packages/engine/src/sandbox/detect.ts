@@ -1,7 +1,8 @@
 // Which sandbox the host gives AI runners, fail-closed (M42 Decision #2): `os-full` runs them as `relay-agent` under
 // Landlock, `os-landlock` under Landlock as Relay's own UID, and `fallback` keeps look-only shells on the allowlist of
 // `acp/fallback-shell.ts`. Bash is never lifted while a Docker socket is reachable or local sign-in is on (Gates 1 and
-// 6), nor when the Landlock probe fails; every fact that could not be read counts against the sandbox.
+// 6, a `DOCKER_HOST` counting as a Docker socket), nor when the Landlock probe fails or its ABI is below 4 (truncate(2)
+// and loopback TCP, Gate 2); every fact that could not be read counts against the sandbox.
 import type { RpcOutput } from '@relay-v3/contract';
 import { execFile } from 'node:child_process';
 import { access, constants, readFile, stat } from 'node:fs/promises';
@@ -15,8 +16,11 @@ const DOCKER_SOCKETS: readonly string[] = ['/run/docker.sock', '/var/run/docker.
 export const AGENT_HOME = '/home/relay-agent';
 /** The system runner `os-full` starts as `relay-agent`: never one from Relay's own (per-user) installs. */
 export const SYSTEM_RUNNER = '/usr/local/bin/agy';
-/** The lowest Landlock ABI that restricts TCP (`tcp_restrict`), which `os-full` needs. */
-const TCP_ABI = 4;
+/**
+ * The lowest Landlock ABI that may hold a look-only runner with bash lifted: ABI 3 is the first to refuse truncate(2)
+ * on read-only paths, ABI 4 the first to restrict TCP, which keeps runners off loopback services (M42 Gate 2).
+ */
+const EXECUTE_ABI = 4;
 /** Filesystems that vanish with the container. */
 const EPHEMERAL_FS = new Set(['overlay', 'fuse-overlayfs', 'aufs', 'tmpfs', 'ramfs']);
 
@@ -31,6 +35,8 @@ export interface SandboxFacts {
   readonly probe: SandboxProbe | null;
   /** The Docker sockets Relay's UID can reach (or whose reach could not be ruled out). */
   readonly dockerSockets: readonly string[];
+  /** `DOCKER_HOST` names a daemon that is not a local socket (tcp://, ssh://, ...): its reach cannot be ruled out. */
+  readonly dockerRemote: string | null;
   /** The server lets in whoever reaches it from this machine (`localProvider()`), so a runner could act as the owner. */
   readonly localProvider: boolean;
   readonly agentHome: AgentHome;
@@ -49,9 +55,16 @@ function blockers(facts: SandboxFacts): string[] {
   else if (probe === null) reasons.push('relay-sandbox probe failed');
   else if (probe.abi < 1) reasons.push('Kernel has no Landlock (ABI 0)');
   else if (!probe.enforced) reasons.push(`Landlock ABI ${probe.abi} probe was not enforced`);
+  else if (probe.abi < EXECUTE_ABI) reasons.push(abiTooLow(probe.abi));
   for (const socket of facts.dockerSockets) reasons.push(`Docker socket reachable at ${socket}: bash stays on the allowlist`);
+  if (facts.dockerRemote !== null) reasons.push(`DOCKER_HOST points at ${facts.dockerRemote}: bash stays on the allowlist`);
   if (facts.localProvider) reasons.push('Local sign-in (localProvider) is active: bash stays on the allowlist');
   return reasons;
+}
+
+function abiTooLow(abi: number): string {
+  const lacks = abi < 3 ? 'refuse truncate(2) on read-only files nor restrict TCP' : 'restrict loopback TCP';
+  return `Landlock ABI ${abi} cannot ${lacks} (bash needs ABI ${EXECUTE_ABI}+): bash stays on the allowlist`;
 }
 
 const HOME_LACKS = {
@@ -63,8 +76,6 @@ const HOME_LACKS = {
 /** What `os-full` still lacks beyond Landlock, one line each. */
 function missingForFull(facts: SandboxFacts): string[] {
   const reasons: string[] = [];
-  const abi = facts.probe?.abi ?? 0;
-  if (abi >= 1 && abi < TCP_ABI) reasons.push(`Landlock ABI ${abi} cannot restrict TCP (os-full needs ABI ${TCP_ABI}+)`);
   if (facts.agentHome !== 'persistent') reasons.push(`${AGENT_HOME} ${HOME_LACKS[facts.agentHome]}`);
   if (!facts.sudoAgent) reasons.push('sudo -n -u relay-agent is not allowed');
   if (!facts.systemRunner) reasons.push(`${SYSTEM_RUNNER} is not installed`);
@@ -110,6 +121,8 @@ export function mountKind(mountinfo: string, path: string): 'persistent' | 'ephe
 /** How the facts are read; each part replaceable in tests. */
 export interface SandboxHost {
   readonly platform: string;
+  /** The `DOCKER_HOST` Relay (and so its runners) would use, or undefined when unset. */
+  readonly dockerHost?: string | undefined;
   locate(): string | null;
   probe(binary: string): Promise<SandboxProbe>;
   /** Whether Relay's UID may connect to the socket at `path`: false only when it is surely absent or refused. */
@@ -127,6 +140,7 @@ const REFUSED = new Set(['EACCES', 'EPERM', 'EROFS']);
 function nodeSandboxHost(): SandboxHost {
   return {
     platform: process.platform,
+    dockerHost: process.env['DOCKER_HOST'],
     locate: () => locateSandbox(),
     probe: probeSandbox,
     reaches: async (path) => {
@@ -147,18 +161,29 @@ function nodeSandboxHost(): SandboxHost {
   };
 }
 
+/** Where `DOCKER_HOST` points: a `unix://` socket path to check, or anything else as a daemon that cannot be ruled out. */
+export function dockerHostOf(value: string | undefined): { socket: string } | { remote: string } | null {
+  const trimmed = value?.trim() ?? '';
+  if (trimmed === '') return null;
+  if (trimmed.startsWith('unix://')) return { socket: trimmed.slice('unix://'.length) };
+  return trimmed.startsWith('/') ? { socket: trimmed } : { remote: trimmed };
+}
+
 /** Reads the host's facts through `host`; any one that throws reads as its least trusting value. */
 async function sandboxFacts(localProvider: boolean, host: SandboxHost = nodeSandboxHost()): Promise<SandboxFacts> {
   const linux = host.platform === 'linux';
   const helper = linux ? safe(() => host.locate(), null) : null;
+  const dockerHost = dockerHostOf(host.dockerHost);
+  const sockets = dockerHost !== null && 'socket' in dockerHost && !DOCKER_SOCKETS.includes(dockerHost.socket) ? [...DOCKER_SOCKETS, dockerHost.socket] : DOCKER_SOCKETS;
+  const dockerRemote = dockerHost !== null && 'remote' in dockerHost ? dockerHost.remote : null;
   const [probe, dockerSockets, agentHome, sudoAgent, systemRunner] = await Promise.all([
     helper === null ? null : host.probe(helper).catch(() => null),
-    Promise.all(DOCKER_SOCKETS.map(async (path) => ((await host.reaches(path).catch(() => true)) ? [path] : []))).then((found) => found.flat()),
+    Promise.all(sockets.map(async (path) => ((await host.reaches(path).catch(() => true)) ? [path] : []))).then((found) => found.flat()),
     agentHomeOf(host),
     host.sudoAgent().catch(() => false),
     host.isExecutable(SYSTEM_RUNNER).catch(() => false),
   ]);
-  return { linux, helper, probe, dockerSockets, localProvider, agentHome, sudoAgent, systemRunner };
+  return { linux, helper, probe, dockerSockets, dockerRemote, localProvider, agentHome, sudoAgent, systemRunner };
 }
 
 async function agentHomeOf(host: SandboxHost): Promise<AgentHome> {

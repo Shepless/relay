@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'vitest';
-import { AGENT_HOME, decideSandbox, detectSandbox, mountKind, SYSTEM_RUNNER, type SandboxFacts, type SandboxHost } from './detect';
+import { AGENT_HOME, decideSandbox, detectSandbox, dockerHostOf, mountKind, SYSTEM_RUNNER, type SandboxFacts, type SandboxHost } from './detect';
 
 const FULL: SandboxFacts = {
   linux: true, helper: '/usr/local/bin/relay-sandbox', probe: { abi: 4, enforced: true, dumpable: 0, noNewPrivs: 1 },
-  dockerSockets: [], localProvider: false, agentHome: 'persistent', sudoAgent: true, systemRunner: true,
+  dockerSockets: [], dockerRemote: null, localProvider: false, agentHome: 'persistent', sudoAgent: true, systemRunner: true,
 };
 const with_ = (changes: Partial<SandboxFacts>): SandboxFacts => ({ ...FULL, ...changes });
 
@@ -27,6 +27,10 @@ describe('decideSandbox', () => {
     ['no Landlock in the kernel', { probe: { abi: 0, enforced: false, dumpable: 0, noNewPrivs: 1 } }, /no Landlock/],
     ['probe not enforced', { probe: { abi: 4, enforced: false, dumpable: 0, noNewPrivs: 1 } }, /not enforced/],
     ['not Linux', { linux: false, helper: null, probe: null }, /Not Linux/],
+    ['DOCKER_HOST over TCP', { dockerRemote: 'tcp://10.0.0.1:2375' }, /DOCKER_HOST points at tcp:\/\/10\.0\.0\.1:2375/],
+    ['Landlock ABI 1', { probe: { abi: 1, enforced: true, dumpable: 0, noNewPrivs: 1 } }, /ABI 1 cannot refuse truncate/],
+    ['Landlock ABI 2', { probe: { abi: 2, enforced: true, dumpable: 0, noNewPrivs: 1 } }, /ABI 2 cannot refuse truncate/],
+    ['Landlock ABI 3', { probe: { abi: 3, enforced: true, dumpable: 0, noNewPrivs: 1 } }, /ABI 3 cannot restrict loopback TCP/],
   ])('%s: fallback, execute never lifted', (_, changes, reason) => {
     const status = decideSandbox(with_(changes));
     expect(status.mode).toBe('fallback');
@@ -46,7 +50,6 @@ describe('decideSandbox', () => {
     ['unreadable mountinfo', { agentHome: 'unknown' }, /could not be checked/],
     ['no sudo to relay-agent', { sudoAgent: false }, /sudo -n -u relay-agent/],
     ['no system runner', { systemRunner: false }, new RegExp(SYSTEM_RUNNER)],
-    ['Landlock ABI 2', { probe: { abi: 2, enforced: true, dumpable: 0, noNewPrivs: 1 } }, /ABI 2 cannot restrict TCP/],
   ])('%s: os-landlock, not os-full', (_, changes, reason) => {
     const status = decideSandbox(with_(changes));
     expect(status.mode).toBe('os-landlock');
@@ -55,13 +58,30 @@ describe('decideSandbox', () => {
     expect(status.reasons[0]).toMatch(reason);
   });
 
-  test('ABI v2 vs v4: both reported, only v4 reaches os-full', () => {
-    expect(decideSandbox(with_({ probe: { abi: 2, enforced: true, dumpable: 0, noNewPrivs: 1 } }))).toMatchObject({ mode: 'os-landlock', landlockAbi: 2 });
-    expect(decideSandbox(FULL)).toMatchObject({ mode: 'os-full', landlockAbi: 4 });
+  test('ABI v2 vs v4: both reported, only v4 lifts execute', () => {
+    expect(decideSandbox(with_({ probe: { abi: 2, enforced: true, dumpable: 0, noNewPrivs: 1 } }))).toMatchObject({ mode: 'fallback', landlockAbi: 2, unrestrictedExecute: false });
+    expect(decideSandbox(FULL)).toMatchObject({ mode: 'os-full', landlockAbi: 4, unrestrictedExecute: true });
+    expect(decideSandbox(with_({ probe: { abi: 6, enforced: true, dumpable: 0, noNewPrivs: 1 }, sudoAgent: false }))).toMatchObject({ mode: 'os-landlock', landlockAbi: 6, unrestrictedExecute: true });
+  });
+
+  test('ABI 1 to 3 keep the fallback even with every other prerequisite met', () => {
+    for (const abi of [1, 2, 3]) {
+      expect(decideSandbox(with_({ probe: { abi, enforced: true, dumpable: 0, noNewPrivs: 1 } }))).toMatchObject({ mode: 'fallback', landlockAbi: abi, unrestrictedExecute: false });
+    }
   });
 
   test('a fallback still names what os-full would lack', () => {
     expect(decideSandbox(with_({ localProvider: true, sudoAgent: false })).reasons).toHaveLength(2);
+  });
+});
+
+describe('dockerHostOf', () => {
+  test('reads unix sockets, bare paths and remote daemons', () => {
+    expect(dockerHostOf(undefined)).toBeNull();
+    expect(dockerHostOf('  ')).toBeNull();
+    expect(dockerHostOf('unix:///var/run/docker.sock')).toEqual({ socket: '/var/run/docker.sock' });
+    expect(dockerHostOf('/tmp/d.sock')).toEqual({ socket: '/tmp/d.sock' });
+    expect(dockerHostOf('tcp://h:2376')).toEqual({ remote: 'tcp://h:2376' });
   });
 });
 
@@ -113,6 +133,18 @@ describe('detectSandbox reads the host fail-closed', () => {
     expect(unknown.reasons.filter((line) => line.includes('Docker'))).toHaveLength(2);
   });
 
+  test('DOCKER_HOST: a unix socket is checked like the default ones, anything else keeps the fallback', async () => {
+    const checked: string[] = [];
+    const reaches = async (path: string) => (checked.push(path), path === '/srv/docker.sock');
+    const unix = await detectSandbox(false, host({ dockerHost: 'unix:///srv/docker.sock', reaches }));
+    expect(checked).toContain('/srv/docker.sock');
+    expect(unix).toMatchObject({ mode: 'fallback', unrestrictedExecute: false });
+    expect(unix.reasons.some((line) => line.includes('/srv/docker.sock'))).toBe(true);
+    expect(await detectSandbox(false, host({ dockerHost: 'tcp://127.0.0.1:2375' }))).toMatchObject({ mode: 'fallback', unrestrictedExecute: false });
+    expect(await detectSandbox(false, host({ dockerHost: 'ssh://me@box' }))).toMatchObject({ mode: 'fallback' });
+    expect(await detectSandbox(false, host({ dockerHost: '' }))).toMatchObject({ mode: 'os-full' });
+  });
+
   test('a missing helper, a throwing locate or a failed probe keeps the fallback', async () => {
     expect(await detectSandbox(false, host({ locate: () => null }))).toMatchObject({ mode: 'fallback', landlockAbi: null });
     expect(await detectSandbox(false, host({ locate: () => { throw new Error('x'); } }))).toMatchObject({ mode: 'fallback' });
@@ -131,10 +163,10 @@ describe('detectSandbox reads the host fail-closed', () => {
       mountinfo: async () => EPHEMERAL_MOUNTS,
       sudoAgent: async () => { throw new Error('no sudo'); },
       isExecutable: async () => false,
-      probe: async () => ({ abi: 2, enforced: true, dumpable: 0, noNewPrivs: 1 }),
+      probe: async () => ({ abi: 5, enforced: true, dumpable: 0, noNewPrivs: 1 }),
     }));
-    expect(status).toMatchObject({ mode: 'os-landlock', landlockAbi: 2, unrestrictedExecute: true });
-    expect(status.reasons).toHaveLength(4);
+    expect(status).toMatchObject({ mode: 'os-landlock', landlockAbi: 5, unrestrictedExecute: true });
+    expect(status.reasons).toHaveLength(3);
   });
 
   test('an unreadable mountinfo is not taken as persistent', async () => {

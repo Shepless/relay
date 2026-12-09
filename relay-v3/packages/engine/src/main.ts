@@ -146,9 +146,13 @@ const session: EngineSession = new EngineSession({
 });
 
 process.on('message', (message) => void session.receive(message).catch(fail('handling a server message')));
-// The host's sandbox, fail-closed, for the owner's status: the server says whether its local sign-in is on.
-void detectSandbox(process.env['RELAY_LOCAL_AUTH'] !== '0')
+// The host's sandbox, fail-closed, for the owner's status: the server says whether its local sign-in is on. Read again
+// every few minutes, so a Docker socket mounted later or a transient probe failure does not leave the status stale.
+const SANDBOX_REDETECT_MS = 5 * 60_000;
+const reportSandbox = (): void => void detectSandbox(process.env['RELAY_LOCAL_AUTH'] !== '0')
   .then((sandbox) => send({ type: 'sync.sandbox', sandbox }))
   .catch(fail('detecting the sandbox'));
+reportSandbox();
+setInterval(reportSandbox, SANDBOX_REDETECT_MS).unref();
 // The server went away without a drain: still leave the database and records complete.
 process.on('disconnect', () => void session.drain().catch(fail('draining')));

@@ -210,7 +210,7 @@ export const engineToServer = discriminated(
   object({ type: literal('lifecycle.drained') }),
   object({ type: literal('sync.summary'), summary: projectSummary }),
   object({ type: literal('sync.models'), models: array(modelAvailability) }),
-  /** The host's sandbox as this engine detected it on start, for `global.server.status`. */
+  /** The host's sandbox as this engine detected it (on start, then every few minutes), for `global.server.status`. */
   object({ type: literal('sync.sandbox'), sandbox: sandboxStatus }),
   object({ type: literal('lease.request'), requestId: name, kind: leaseKind, runId }),
   /** Keeps a long-running lease alive; answered by `lease.grant`, or `lease.deny` with `expired` once it has lapsed. */
