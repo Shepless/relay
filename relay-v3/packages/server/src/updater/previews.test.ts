@@ -11,7 +11,7 @@ const LABELS: Record<string, Record<string, string>> = {
   cccccccccccc: { 'com.docker.compose.service': 'relay' },
 };
 
-test("preview_exec runs only in a container Docker labels as the calling project's own preview", async () => {
+test("preview exec runs only in a container Docker labels as the calling project's own preview", async () => {
   const docker = scriptedDocker((args) => {
     if (args[0] === 'inspect') {
       const labels = LABELS[args.at(-1) ?? ''];

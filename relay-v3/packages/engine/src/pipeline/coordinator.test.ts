@@ -8,7 +8,7 @@ import { mockRunner, toolTokenOf } from '../acp/fixture';
 import { commit, read, sh, tempRepo, testWorktrees } from '../git/fixture';
 import { EngineSession, MergeQueue, ToolServer, verdictTool, Worktrees } from '../index';
 import { subscription } from '../routing/fixture';
-import { withLegacyNames } from '../tools/legacy-aliases.fixture';
+import { composeTools } from '../tools/actions';
 import { opsTools } from '../tools/ops-tools';
 import { pipelineTools } from '../tools/pipeline-tools';
 import { rpc } from '../views/fixture';
@@ -589,13 +589,13 @@ describe('liveAdapters', () => {
 
     await rpc(e, 'pipeline.retry', { target: 'slice', sliceId: ids.s1 as never });
     await until(() => running(e, 'build'));
-    // slice_stop passes actor: 'lead'
-    const pTools = withLegacyNames(pipelineTools({
+    // slice_run stop passes actor: 'lead'
+    const pTools = composeTools(pipelineTools({
       conn: e.conn, repoDir: e.repo, blobs: e.blobs, knowledgeDir: join(e.repo, 'k'), pipeline: e.pipeline.handlers,
       chats: {} as never, host: () => Promise.resolve({}),
     }));
     const caller = { role: 'lead' as const, sessionId: '00000000-0000-4000-8000-00000000000f', dispatchId: null };
-    await pTools.slice_stop!({ sliceId: ids.s1 }, caller);
+    await pTools.slice_run!({ action: 'stop', sliceId: ids.s1 }, caller);
     expect(sliceRow(e.conn, ids.s1)).toMatchObject({ hold: { code: 'stopped', reason: 'Stopped by Lead' } });
   });
 
@@ -619,7 +619,7 @@ describe('liveAdapters', () => {
         ('w-kept', 'r-stopped-kept', 'build', '${dir}', 'relay/s3', 'c0', 'ready', 1),
         ('w-leaked', 'r-ended', 'build', '${join(dir, 'blobs')}', 'relay/x', 'c0', 'ready', 1);
     `);
-    const tools = withLegacyNames(opsTools({
+    const tools = composeTools(opsTools({
       conn: e.conn, knowledge: { dir: join(dir, 'k'), repoDir: e.repo },
       worktrees: { remove: () => Promise.resolve() }, host: () => Promise.resolve({}),
       snapshots: () => ({ workflows: null }), now: () => now,
@@ -637,7 +637,7 @@ describe('liveAdapters', () => {
   test('pipeline.build keeps the queuing Lead across a restart and mails + wakes it once on slice completion and hold', async () => {
     const leadId = '00000000-0000-4000-8000-00000000000f';
     const dir = project({ s1: 'docs', s2: 'docs' });
-    const tools = (on: Engine) => withLegacyNames(pipelineTools({
+    const tools = (on: Engine) => composeTools(pipelineTools({
       conn: on.conn, repoDir: on.repo, blobs: on.blobs, knowledgeDir: join(on.repo, 'k'), pipeline: on.pipeline.handlers,
       chats: {} as never, host: () => Promise.resolve({}),
     }));
@@ -646,7 +646,7 @@ describe('liveAdapters', () => {
     const before = await engine(dir);
     before.conn.db.exec(`INSERT INTO sessions (id, agent_name, runner_kind, model_id, state, created_at, updated_at) VALUES ('${leadId}', 'Lead', 'claude', 'opus', 'idle', 1, 1)`);
     before.conn.prepare("UPDATE slices SET landed_to = 'deadbeef1234' WHERE id = ?").run(ids.s1);
-    await tools(before).slice_build!({ sliceId: ids.s1 }, caller);
+    await tools(before).slice_run!({ action: 'build', sliceId: ids.s1 }, caller);
     expect(state(before, 's1')).toBe('queued');
     before.crash();
 
@@ -658,7 +658,7 @@ describe('liveAdapters', () => {
     await until(() => state(e, 's1') === 'completed');
 
     expect(e.conn.prepare('SELECT lead_session_id AS lead FROM runs WHERE slice_id = ?').get(ids.s1)).toEqual({ lead: leadId });
-    await pTools.slice_build!({ sliceId: ids.s2 }, caller);
+    await pTools.slice_run!({ action: 'build', sliceId: ids.s2 }, caller);
     await until(() => sliceRow(e.conn, ids.s2).hold?.code === 'escalation_exhausted');
 
     // Driven again (as a merge-queue wake does) while already held or completed, neither slice mails Lead a second time.

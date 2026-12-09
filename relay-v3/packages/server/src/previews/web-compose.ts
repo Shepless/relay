@@ -1,4 +1,4 @@
-// The v3.0 Web/Compose preview adapter. The server never touches Docker: every Compose and `preview_exec` operation is
+// The v3.0 Web/Compose preview adapter. The server never touches Docker: every Compose and `preview` `exec` operation is
 // asked of the `relay-updater` sidecar (the only holder of the Docker socket) over its token-authenticated HTTP API,
 // and every container it reports is checked to be this project's own preview container before it is shown or used.
 import type { PreviewAdapter, PreviewStart, RpcOutput } from '@relay-v3/contract';

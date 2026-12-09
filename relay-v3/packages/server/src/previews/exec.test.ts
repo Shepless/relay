@@ -7,7 +7,7 @@ afterEach(() => host.close());
 const exec = (service: string, callId: number) =>
   host.manager.answer('p-a', { type: 'preview.command', callId, command: { tool: 'exec', input: { service, command: 'ls' } } });
 
-test("preview_exec runs only in the calling project's own preview container, through the authenticated sidecar", async () => {
+test("preview exec runs only in the calling project's own preview container, through the authenticated sidecar", async () => {
   host = await previewHost();
   const { manager, sidecar } = host;
   sidecar.containers.set('p-a', [

@@ -13,7 +13,6 @@ import { agentNamed, sentAgents } from './agents';
 import { scopeOf } from './host-tools';
 import type { HostBridge } from './preview';
 import type { ToolParts } from './actions';
-import { fromLegacy } from './legacy-aliases';
 import type { ToolCaller, ToolHandler } from './server';
 
 type Args = Readonly<Record<string, unknown>>;
@@ -416,16 +415,8 @@ export function approvalTools(places: ApprovalPlaces): ToolParts {
   return parts;
 }
 
-/**
- * The approval a card kept: a card put up before M46/07 named its legacy tool, translated to the action it now is
- * (`fromLegacy`, until M46/08).
- */
-function approvalOf(approval: PendingApproval): { key: ApprovalKey; args: Args } {
-  const legacy = approval.action === undefined ? fromLegacy(approval.tool, approval.args) : null;
-  if (legacy === null) return { key: approval.action === undefined ? { tool: approval.tool } : { tool: approval.tool, action: approval.action }, args: approval.args };
-  const { action, ...args } = legacy.args;
-  return { key: { tool: legacy.name, action: String(action) }, args };
-}
+/** Why an approved card is not run: it names a tool Relay no longer has (a card put up before M46/07's tool rename). */
+const RETIRED = 'not run: Relay no longer has this action, so ask for it again';
 
 /** What a chat's approved cards did when run: the note Lead is told ('' when nothing ran), and the titles of the cards that ran. */
 export interface ApprovalsRun {
@@ -449,13 +440,11 @@ export async function executeApproval(places: ApprovalPlaces, sessionId: string,
   for (const { id } of places.conn.prepare(UNCLAIMED).all(sessionId) as { id: number }[]) {
     const approved = claim(payloads, id, now(), only);
     if (!approved) continue;
-    const { key, args } = approvalOf(approved);
-    const action = Object.hasOwn(known, keyOf(key)) ? known[keyOf(key)] : undefined;
-    if (!action) continue;
-    const outcome = await runApproved(action, args, sessionId);
+    const action = Object.hasOwn(known, keyOf(approved)) ? known[keyOf(approved)] : undefined;
+    const outcome = action ? await runApproved(action, approved.args, sessionId) : RETIRED;
     const latest = JSON.parse(payloads.read(id) ?? '{}') as Record<string, unknown>;
     payloads.write(id, JSON.stringify({ ...latest, answer: `${approved.approveLabel} — ${outcome}` }));
-    notes.push(`${labelOf(key)}: ${outcome}`);
+    notes.push(`${labelOf(approved)}: ${outcome}`);
     ran.push(String(latest.title));
   }
   return { note: notes.length === 0 ? '' : `The owner approved, and Relay ran:\n${notes.map((note) => `- ${note}`).join('\n')}`, ran };

@@ -62,7 +62,7 @@ test('a turn\'s prompt reads each uploaded video\'s frames, audio\'s transcript 
 function withCards(engine: ReturnType<typeof testEngine>, sessionId: string, cards: readonly { title: string; approval?: boolean }[]): number[] {
   return cards.map(({ title, approval }, index) => Number((engine.conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
     VALUES (?1, ?2, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?1), 'question', ?3, 1, 1) RETURNING id`)
-    .get(sessionId, `question:${index}`, JSON.stringify({ title, state: 'open', answer: null, ...(approval ? { questionKind: 'approval', approval: { tool: 'slice_remove', args: {}, approveLabel: 'Remove' } } : {}) })) as { id: number }).id));
+    .get(sessionId, `question:${index}`, JSON.stringify({ title, state: 'open', answer: null, ...(approval ? { questionKind: 'approval', approval: { tool: 'slice', action: 'remove', args: {}, approveLabel: 'Remove' } } : {}) })) as { id: number }).id));
 }
 const cardStates = (engine: ReturnType<typeof testEngine>) =>
   (engine.conn.prepare("SELECT payload_json AS p FROM items WHERE kind = 'question' ORDER BY ordinal").all() as { p: string }[])

@@ -50,7 +50,7 @@ const SETTINGS_ROW = `SELECT house_rules, check_command, release_target, release
 const V2_RECIPE = "SELECT json FROM v2.project_state WHERE key >= 'release.recipe:' AND key < 'release.recipe;' ORDER BY at DESC LIMIT 1";
 /** v2's proven baseline (`baselines`, one row per project root): its recipe is the project's check and build recipe. */
 const V2_BASELINE = 'SELECT state, recipe_json FROM v2.baselines ORDER BY at DESC LIMIT 1';
-/** The build recipe's keys, the same in v2's baseline recipe and v3's `build_recipe_save`. */
+/** The build recipe's keys, the same in v2's baseline recipe and v3's `recipe` `build`. */
 const BUILD_KEYS = ['install', 'test', 'link', 'copy', 'ports', 'data'] as const;
 /** v2's fallback for the project check: an explicit `check-command:` line of the project's rules (`runtime/checks/projectCheck.ts`). */
 const CHECK_LINE = /^check-command\s*:\s*(.+)$/i;

@@ -1,6 +1,6 @@
 // A project set up by `importV2Setup` from a v2 home works in the engine as the preview runs it: the house rules and when
 // they were imported come back through `roadmap.rules`; Lead's own tools, assembled as `main.ts` assembles them, give
-// the imported rules (`house_rules`, both scopes) and packs (`knowledge_status`, `knowledge_get`), and a worker's
+// the imported rules (`project` `house_rules`, both scopes) and packs (`knowledge_read` `status` and `pack`), and a worker's
 // prompt is assembled from what they give, in spec order.
 import { importV2Setup } from '@relay-v3/storage';
 import { withinBudget, writeV2Home, writeV2Packs } from '@relay-v3/storage/testing';
@@ -14,7 +14,7 @@ import { commit, sh, tempRepo } from '../git/fixture';
 import { plainConnection } from '../pipeline/fixture';
 import { assemblePrompt, loadPacks, matchPacks } from '../index';
 import { assembleLeadTools } from '../tools/lead-tools';
-import { withLegacyNames } from '../tools/legacy-aliases.fixture';
+import { composeTools } from '../tools/actions';
 import { HostBridge } from '../tools/preview';
 import type { ToolCaller, ToolHandler } from '../tools/server';
 import { rpc, testEngine } from './fixture';
@@ -73,7 +73,7 @@ function leadToolsOver(v3: string, repo: string, engine: ReturnType<typeof testE
     const output = { content: readFileSync(join(v3, 'rules.md'), 'utf8') };
     queueMicrotask(() => bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: 'host.appRules', output } }));
   });
-  return withLegacyNames(assembleLeadTools({
+  return composeTools(assembleLeadTools({
     conn: engine.conn, blobs: engine.blobs, knowledge: { dir: join(engine.dir, 'knowledge'), repoDir: repo }, recordsDir: join(engine.dir, 'records'),
     post: () => false, snapshots: () => engine.session.snapshots, now: () => 42, bridge, projectId: 'p1',
     procedures: { answer: (name, input) => engine.session.answer(name, input) },
@@ -90,12 +90,12 @@ test('Lead\'s tools give the imported rules and packs, and a worker prompt is as
   const tools = leadToolsOver(v3, repo, engine);
   const call = async <T>(name: string, args: Record<string, unknown>): Promise<T> => (await tools[name]?.(args, lead)) as T;
 
-  const status = await call<{ topics: { topic: string; standing: string }[]; invalid: unknown[] }>('knowledge_status', {});
+  const status = await call<{ topics: { topic: string; standing: string }[]; invalid: unknown[] }>('knowledge_read', { action: 'status' });
   expect(status.invalid).toEqual([]);
   expect(status.topics.map(({ topic, standing }) => [topic, standing])).toEqual([['engine-notes', 'unverified'], ['v3-architecture', 'fresh']]);
-  expect((await call<{ text: string }>('knowledge_get', { pack: 'v3-architecture' })).text).toContain('# Relay v3 architecture (locked)');
-  const app = await call<{ content: string }>('house_rules', { scope: 'app' });
-  const project = await call<{ content: string }>('house_rules', { scope: 'project' });
+  expect((await call<{ text: string }>('knowledge_read', { action: 'pack', pack: 'v3-architecture' })).text).toContain('# Relay v3 architecture (locked)');
+  const app = await call<{ content: string }>('project', { action: 'house_rules', scope: 'app' });
+  const project = await call<{ content: string }>('project', { action: 'house_rules', scope: 'project' });
   expect([app.content, project.content]).toEqual([APP_RULES, PROJECT_RULES]);
 
   const { packs } = loadPacks(join(engine.dir, 'knowledge'));
@@ -117,11 +117,11 @@ function importedEngine(recipe: string | null): { v3: string; repo: string; engi
   return { v3, repo, engine, tools: leadToolsOver(v3, repo, engine) };
 }
 
-/** Lead's `release_recipe_save`. */
+/** Lead's `recipe` `release`. */
 const saver = (tools: Record<string, ToolHandler>) => async (args: Record<string, unknown>): Promise<unknown> => {
-  const handler = tools['release_recipe_save'];
-  if (!handler) throw new Error('Lead has no release_recipe_save');
-  return (await handler(args, lead)) as unknown;
+  const handler = tools['recipe'];
+  if (!handler) throw new Error('Lead has no recipe tool');
+  return (await handler({ action: 'release', ...args }, lead)) as unknown;
 };
 
 const storedRecipe = (engine: ReturnType<typeof testEngine>): unknown =>
@@ -153,7 +153,7 @@ test('an explicit none, imported or saved, is kept as {"kind":"none"} and suppre
   expect(storedRecipe(fresh.engine)).toBeNull();
 });
 
-test('release_recipe_save validates a registry recipe\'s registry, image, Dockerfile and build context against the repository', async () => {
+test('recipe release validates a registry recipe\'s registry, image, Dockerfile and build context against the repository', async () => {
   const { repo, engine, tools } = importedEngine('{"kind":"tag"}');
   commit(repo, { 'api/Dockerfile': 'FROM node\n', 'api/index.js': '' });
   const outside = mkdtempSync(join(tmpdir(), 'relay-outside-'));

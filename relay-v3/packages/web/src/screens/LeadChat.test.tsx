@@ -565,7 +565,7 @@ test("the rail's Running section lists Lead's working agents live from the chats
   expect(runningRow('Fix the parser').textContent).toContain('1m');
   expect(shown()).toContain('done');
 
-  // run_finish drops the worker and the ended side chat leaves: the rail empties, the open transcript stays as last listed
+  // workers finish_run drops the worker and the ended side chat leaves: the rail empties, the open transcript stays as last listed
   runningPatch(screen, 4);
   expect(runningSection()?.textContent).toContain('No agents are working');
   expect(shown()).toContain('Parser fixed.');

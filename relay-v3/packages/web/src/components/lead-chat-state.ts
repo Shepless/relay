@@ -370,7 +370,7 @@ const NONE_RUNNING: readonly RunningAgent[] = [];
 
 /**
  * The agent whose transcript is open, kept as the `chats` view last listed it: synced to each newer listing while it is
- * listed, and once it drops off (`run_finish`, or a side chat or consult ending) left as it last stood, or marked ended
+ * listed, and once it drops off (`workers` `finish_run`, or a side chat or consult ending) left as it last stood, or marked ended
  * now if it was last listed running. Null while no transcript is open.
  */
 export function useWatchedAgent(runningAgents: readonly RunningAgent[]) {

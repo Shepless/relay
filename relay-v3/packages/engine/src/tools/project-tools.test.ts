@@ -20,7 +20,7 @@ import { ChatReads } from '../views/chat-reads';
 import { ChatWrites } from '../views/chat-writes';
 import type { LeaseClient, Snapshots } from '../views/session';
 import { coordTools } from './coord-tools';
-import { withLegacyNames } from './legacy-aliases.fixture';
+import { composeTools } from './actions';
 import { opsTools } from './ops-tools';
 import { pipelineTools, type HostCall } from './pipeline-tools';
 import type { ToolCaller, ToolHandler } from './server';
@@ -81,32 +81,32 @@ test('the pipeline tools work the real pipeline, roadmap, settings, chats and ch
   const queue = new ChatQueue(conn, blobs, () => 5);
   const chats = chatHandlers(new ChatReads(conn, (hash) => blobs.read(hash)), new ChatWrites(conn, queue, () => 5), queue);
   const { call: hostCall, calls } = host();
-  const tools = withLegacyNames(pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: pipeline.handlers, chats, host: hostCall, now: () => 7 }));
+  const tools = composeTools(pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: pipeline.handlers, chats, host: hostCall, now: () => 7 }));
   const sliceState = (id: string) => row(conn, 'SELECT state FROM slices WHERE id = ?', id);
 
   // Building queues the slice; marking it not done puts it back; stopping and trying again reach the coordinator too.
-  expect(await call(tools, 'slice_build', { sliceId: S1 })).toEqual({ queued: [S1] });
+  expect(await call(tools, 'slice_run', { action: 'build', sliceId: S1 })).toEqual({ queued: [S1] });
   expect(sliceState(S1)).toEqual({ state: 'queued' });
-  await call(tools, 'slice_mark', { sliceId: S1, as: 'not_done', reason: 'Plan changed' });
+  await call(tools, 'slice_run', { action: 'put_back', sliceId: S1, reason: 'Plan changed' });
   expect(sliceState(S1)).toEqual({ state: 'planned' });
-  expect(await call(tools, 'slice_build', { milestoneId: M1 })).toEqual({ queued: [S1, S2] });
-  await call(tools, 'slice_stop', { sliceId: S2 });
-  await expect(call(tools, 'try_again', { milestoneId: M2 })).resolves.toEqual({ ok: true });
-  await expect(call(tools, 'slice_revert', { sliceId: S3 })).rejects.toThrow();
-  await expect(call(tools, 'slice_build', { sliceId: S1, milestoneId: M1 })).rejects.toThrow('either sliceId or milestoneId');
+  expect(await call(tools, 'slice_run', { action: 'build', milestoneId: M1 })).toEqual({ queued: [S1, S2] });
+  await call(tools, 'slice_run', { action: 'stop', sliceId: S2 });
+  await expect(call(tools, 'slice_run', { action: 'retry', milestoneId: M2 })).resolves.toEqual({ ok: true });
+  await expect(call(tools, 'slice_run', { action: 'revert', sliceId: S3 })).rejects.toThrow();
+  await expect(call(tools, 'slice_run', { action: 'build', sliceId: S1, milestoneId: M1 })).rejects.toThrow('either sliceId or milestoneId');
   // With neither id, whenReady builds every ready slice of the project, as the Work screen's Build ready does.
-  await expect(call(tools, 'slice_build', {})).rejects.toThrow('whenReady: true to build every ready slice of the project');
-  await call(tools, 'slice_mark', { sliceId: S1, as: 'not_done', reason: 'Again' });
-  expect(await call(tools, 'slice_build', { whenReady: true })).toEqual({ queued: [S1, S2, S3] });
-  for (const sliceId of [S2, S3]) await call(tools, 'slice_mark', { sliceId, as: 'not_done', reason: 'Moving it' });
+  await expect(call(tools, 'slice_run', { action: 'build' })).rejects.toThrow('whenReady: true to build every ready slice of the project');
+  await call(tools, 'slice_run', { action: 'put_back', sliceId: S1, reason: 'Again' });
+  expect(await call(tools, 'slice_run', { action: 'build', whenReady: true })).toEqual({ queued: [S1, S2, S3] });
+  for (const sliceId of [S2, S3]) await call(tools, 'slice_run', { action: 'put_back', sliceId, reason: 'Moving it' });
 
   // Only a planned slice moves: S1, still queued, is put back first.
-  await call(tools, 'slice_mark', { sliceId: S1, as: 'not_done', reason: 'Moving it' });
+  await call(tools, 'slice_run', { action: 'put_back', sliceId: S1, reason: 'Moving it' });
   // A slice moved into M2 after S3, then to the front of M1's end: both milestones are re-numbered in one transaction.
-  expect(await call(tools, 'slice_move', { sliceId: S1, to: M2, after: S3 })).toEqual({ sliceId: S1, milestoneId: M2, position: 2 });
-  await call(tools, 'slice_move', { sliceId: S2, to: M2, after: S3 });
+  expect(await call(tools, 'slice', { action: 'move', sliceId: S1, milestoneId: M2, afterSliceId: S3 })).toEqual({ sliceId: S1, milestoneId: M2, position: 2 });
+  await call(tools, 'slice', { action: 'move', sliceId: S2, milestoneId: M2, afterSliceId: S3 });
   expect(conn.prepare(`SELECT id, position FROM slices WHERE milestone_id = ? ORDER BY position`).all(M2)).toEqual([{ id: S3, position: 1 }, { id: S2, position: 2 }, { id: S1, position: 3 }]);
-  await expect(call(tools, 'slice_move', { sliceId: S1, to: M1, after: S3 })).rejects.toThrow('is not in milestone');
+  await expect(call(tools, 'slice', { action: 'move', sliceId: S1, milestoneId: M1, afterSliceId: S3 })).rejects.toThrow('is not in milestone');
 
   // The check runs on the repository (a slice never built runs there too), and the project's run becomes HEAD's baseline.
   const tests = await call(tools, 'tests_run') as { results: { passed: boolean; where: string }[] };
@@ -116,56 +116,56 @@ test('the pipeline tools work the real pipeline, roadmap, settings, chats and ch
   expect(conn.prepare('SELECT slice_id AS sliceId, outcome FROM check_runs ORDER BY id').all()).toEqual([{ sliceId: null, outcome: 'passed' }, { sliceId: S3, outcome: 'passed' }]);
 
   // House rules: the project's in project.db, a note added below them; the app's through the host.
-  await call(tools, 'house_rules', { scope: 'project', text: '- Keep it small' });
-  expect(await call(tools, 'house_rules', { scope: 'project', note: 'No new tables' })).toEqual({ scope: 'project', content: '- Keep it small\n- No new tables\n' });
-  expect(await call(tools, 'house_rules', { scope: 'app', note: 'Be kind' })).toEqual({ scope: 'app', content: '- Be kind\n' });
+  await call(tools, 'project', { action: 'house_rules', scope: 'project', content: '- Keep it small' });
+  expect(await call(tools, 'project', { action: 'house_rules', scope: 'project', note: 'No new tables' })).toEqual({ scope: 'project', content: '- Keep it small\n- No new tables\n' });
+  expect(await call(tools, 'project', { action: 'house_rules', scope: 'app', note: 'Be kind' })).toEqual({ scope: 'app', content: '- Be kind\n' });
   expect(calls.map((each) => (each as { input: { op: string } }).input.op)).toEqual(['get', 'set']);
 
   // The release recipe, and the set-up items derived from it, the check, the rules and the knowledge folder.
-  expect(await call(tools, 'release_recipe_save', { how: 'command', command: 'npm publish' })).toEqual({ recipe: { kind: 'command', command: 'npm publish' } });
-  expect(await call(tools, 'release_recipe_save', { how: 'found' })).toEqual({ recipe: { kind: 'command', command: 'npm publish' } });
-  await call(tools, 'project_setup', { do: 'not_now', id: 'knowledge' });
-  await call(tools, 'project_setup', { do: 'note', id: 'knowledge', value: 'After M2' });
-  const setup = await call(tools, 'project_setup', { do: 'fix', id: 'check', value: 'true' }) as { items: unknown[] };
+  expect(await call(tools, 'recipe', { action: 'release', how: 'command', command: 'npm publish' })).toEqual({ recipe: { kind: 'command', command: 'npm publish' } });
+  expect(await call(tools, 'recipe', { action: 'release', how: 'found' })).toEqual({ recipe: { kind: 'command', command: 'npm publish' } });
+  await call(tools, 'project', { action: 'setup', setup: 'not_now', setupItemId: 'knowledge' });
+  await call(tools, 'project', { action: 'setup', setup: 'note', setupItemId: 'knowledge', value: 'After M2' });
+  const setup = await call(tools, 'project', { action: 'setup', setup: 'fix', setupItemId: 'check', value: 'true' }) as { items: unknown[] };
   expect(setup.items).toEqual([
     { id: 'check', title: 'The project check', done: true, state: null, note: null },
     { id: 'release', title: 'How the project is released', done: true, state: null, note: null },
     { id: 'rules', title: 'House rules', done: true, state: null, note: null },
     { id: 'knowledge', title: 'Knowledge topics', done: false, state: 'not_now', note: 'After M2' },
   ]);
-  await call(tools, 'project_setup', { do: 'forget', id: 'knowledge' });
+  await call(tools, 'project', { action: 'setup', setup: 'forget', setupItemId: 'knowledge' });
   expect(row(conn, "SELECT count(*) AS n FROM standing_consents WHERE key LIKE 'setup:%'")).toEqual({ n: 0 });
 
   // Chats: listed and read through the chat procedures (a worker's are steered and stopped below); a need one raised dismissed.
-  expect(((await call(tools, 'chat_manage', { do: 'list' })) as { chats: { sessionId: string }[] }).chats.map((chat) => chat.sessionId)).toEqual([LEAD]);
-  expect(await call(tools, 'chat_manage', { do: 'read', chats: [LEAD] })).toMatchObject({ results: [{ chat: LEAD, result: { items: [] } }] });
+  expect(((await call(tools, 'chat', { action: 'list' })) as { chats: { sessionId: string }[] }).chats.map((chat) => chat.sessionId)).toEqual([LEAD]);
+  expect(await call(tools, 'chat', { action: 'read', chatIds: [LEAD] })).toMatchObject({ results: [{ chat: LEAD, result: { items: [] } }] });
   // Sending posts a new message to the chat as the owner's message box does: queued as its next turn.
-  expect(await call(tools, 'chat_manage', { do: 'send', chats: [LEAD], text: 'Carry on' })).toEqual({ results: [{ chat: LEAD, result: { ok: true } }] });
+  expect(await call(tools, 'chat', { action: 'send', chatIds: [LEAD], text: 'Carry on' })).toEqual({ results: [{ chat: LEAD, result: { ok: true } }] });
   expect(row(conn, "SELECT count(*) AS n FROM turns WHERE session_id = ?", LEAD)).toEqual({ n: 1 });
   conn.db.exec(`UPDATE sessions SET state = 'needs_user' WHERE id = '${LEAD}'`);
-  expect(await call(tools, 'needs_dismiss', { chat: LEAD })).toEqual({ dismissed: 1 });
+  expect(await call(tools, 'chat', { action: 'dismiss_need', chatIds: [LEAD] })).toEqual({ dismissed: 1 });
   expect(row(conn, 'SELECT state FROM sessions WHERE id = ?', LEAD)).toEqual({ state: 'idle' });
 });
 
 test('the ops tools keep valid v3 topics, read and tidy real git, advise from the rollups and report Relay\'s health', async () => {
   const { conn, repo, root, knowledgeDir, worktrees } = project();
   const { call: hostCall } = host();
-  const tools = withLegacyNames(opsTools({ conn, knowledge: { dir: knowledgeDir, repoDir: repo }, worktrees, host: hostCall, snapshots: () => NO_SNAPSHOTS, now: () => 100 * 86_400_000 }));
+  const tools = composeTools(opsTools({ conn, knowledge: { dir: knowledgeDir, repoDir: repo }, worktrees, host: hostCall, snapshots: () => NO_SNAPSHOTS, now: () => 100 * 86_400_000 }));
 
   // A topic for paths, one for no one in particular (given to Lead), a file written, and a pack.md that would not read refused
   // and put back as it was; a bad file name or a pack.md given both whole and by its fields is refused before anything is written.
-  expect(await call(tools, 'topic_save', { title: 'Storage Rules', covers: ['*.sql', 'packages/storage/**'], description: 'Tables.', reviewers: ['Ann'] }))
+  expect(await call(tools, 'knowledge', { action: 'save_pack', title: 'Storage Rules', covers: ['*.sql', 'packages/storage/**'], description: 'Tables.', reviewers: ['Ann'] }))
     .toEqual({ topic: 'storage-rules', created: true, notKept: ['reviewers'] });
-  await call(tools, 'topic_save', { topic: 'reference', title: 'Reference', description: 'On demand.' });
-  expect(await call(tools, 'topic_save', { topic: 'reference', file: 'tables.md', text: '# Tables\n' })).toEqual({ topic: 'reference', file: 'tables.md' });
+  await call(tools, 'knowledge', { action: 'save_pack', pack: 'reference', title: 'Reference', description: 'On demand.' });
+  expect(await call(tools, 'knowledge', { action: 'save_pack', pack: 'reference', file: 'tables.md', content: '# Tables\n' })).toEqual({ topic: 'reference', file: 'tables.md' });
   const referenceHead = readFileSync(join(knowledgeDir, 'reference', 'pack.md'), 'utf8');
-  await expect(call(tools, 'topic_save', { topic: 'reference', file: 'pack.md', text: 'no head' })).rejects.toThrow('no frontmatter');
-  await expect(call(tools, 'topic_save', { topic: 'reference', title: 'Renamed', file: 'pack.md', text: referenceHead })).rejects.toThrow('not both');
+  await expect(call(tools, 'knowledge', { action: 'save_pack', pack: 'reference', file: 'pack.md', content: 'no head' })).rejects.toThrow('no frontmatter');
+  await expect(call(tools, 'knowledge', { action: 'save_pack', pack: 'reference', title: 'Renamed', file: 'pack.md', content: referenceHead })).rejects.toThrow('not both');
   expect(readFileSync(join(knowledgeDir, 'reference', 'pack.md'), 'utf8')).toBe(referenceHead);
-  await expect(call(tools, 'topic_save', { title: 'Loose', file: 'notes.txt', text: 'x' })).rejects.toThrow('Markdown (.md)');
+  await expect(call(tools, 'knowledge', { action: 'save_pack', title: 'Loose', file: 'notes.txt', content: 'x' })).rejects.toThrow('Markdown (.md)');
   expect(existsSync(join(knowledgeDir, 'loose'))).toBe(false);
-  await expect(call(tools, 'topic_save', { topic: '../escape', file: 'x.md', text: 'x' })).rejects.toThrow('plain name');
-  await expect(call(tools, 'topic_save', { topic: 'storage-rules', covers: ['*.sql\nroles: x'] })).rejects.toThrow('one non-empty line');
+  await expect(call(tools, 'knowledge', { action: 'save_pack', pack: '../escape', file: 'x.md', content: 'x' })).rejects.toThrow('plain name');
+  await expect(call(tools, 'knowledge', { action: 'save_pack', pack: 'storage-rules', covers: ['*.sql\nroles: x'] })).rejects.toThrow('one non-empty line');
   expect(loadPacks(knowledgeDir)).toMatchObject({
     invalid: [],
     packs: [
@@ -173,12 +173,12 @@ test('the ops tools keep valid v3 topics, read and tidy real git, advise from th
       { name: 'storage-rules', title: 'Storage Rules', paths: ['*.sql', 'packages/storage/**'], roles: [] },
     ],
   });
-  const status = await call(tools, 'knowledge_status', { check: true, deep: true }) as { topics: unknown[]; invalid: unknown[] };
+  const status = await call(tools, 'knowledge_read', { action: 'status', check: true, deep: true }) as { topics: unknown[]; invalid: unknown[] };
   expect(status.topics).toEqual([
     { topic: 'reference', title: 'Reference', paths: [], roles: ['lead'], everyone: false, standing: 'unverified', changed: [], files: ['pack.md', 'tables.md'] },
     { topic: 'storage-rules', title: 'Storage Rules', paths: ['*.sql', 'packages/storage/**'], roles: [], everyone: false, standing: 'unverified', changed: [], files: ['pack.md'] },
   ]);
-  await expect(call(tools, 'knowledge_status', { refresh: 'all' })).rejects.toThrow('No model is set for knowledge refresh');
+  await expect(call(tools, 'knowledge_read', { action: 'status', refresh: 'all' })).rejects.toThrow('No model is set for knowledge refresh');
 
   // git: what it holds, a stash dropped by name only, a copy Relay made removed (row, folder and branch), a first commit only where none is.
   writeFileSync(join(repo, 'shared.txt'), 'changed\n');
@@ -189,19 +189,19 @@ test('the ops tools keep valid v3 topics, read and tidy real git, advise from th
   const git = await call(tools, 'git_status') as { branch: string; hasCommit: boolean; stashes: string[]; copies: { id: string }[] };
   expect([git.branch, git.hasCommit, git.stashes.length, git.copies.map((each) => each.id)]).toEqual(['main', true, 1, [copy.id]]);
   expect(await call(tools, 'git_status', { sliceId: S1 })).toMatchObject({ copy: { id: copy.id, branch: 'relay/one' }, status: [], commits: [expect.stringContaining('one')] });
-  await expect(call(tools, 'git_tidy', { do: 'drop_stash', stash: 'HEAD; rm -rf /' })).rejects.toThrow('stash@{0}');
-  await call(tools, 'git_tidy', { do: 'drop_stash', stash: 'stash@{0}' });
-  await expect(call(tools, 'git_tidy', { do: 'remove_copy', copy: 'not-a-copy' })).rejects.toThrow('copy Relay made');
-  await call(tools, 'git_tidy', { do: 'remove_copy', copy: copy.id });
+  await expect(call(tools, 'git_tidy', { action: 'drop_stash', stash: 'HEAD; rm -rf /' })).rejects.toThrow('stash@{0}');
+  await call(tools, 'git_tidy', { action: 'drop_stash', stash: 'stash@{0}' });
+  await expect(call(tools, 'git_tidy', { action: 'remove_copy', copyId: 'not-a-copy' })).rejects.toThrow('copy Relay made');
+  await call(tools, 'git_tidy', { action: 'remove_copy', copyId: copy.id });
   expect([existsSync(copy.path), sh(repo, 'stash', 'list'), sh(repo, 'branch', '--list', 'relay/one')]).toEqual([false, '', '']);
-  await expect(call(tools, 'git_tidy', { do: 'commit_first' })).rejects.toThrow('already has a commit');
+  await expect(call(tools, 'git_tidy', { action: 'commit_first' })).rejects.toThrow('already has a commit');
   const fresh = join(root, 'fresh');
   mkdirSync(fresh);
   execFileSync('git', ['init', '--quiet', '-b', 'main'], { cwd: fresh });
   for (const [key, value] of [['user.name', 'Relay Test'], ['user.email', 'test@relay.invalid'], ['commit.gpgsign', 'false']]) sh(fresh, 'config', key as string, value as string);
   writeFileSync(join(fresh, 'a.txt'), 'a\n');
-  const freshTools = withLegacyNames(opsTools({ conn, knowledge: { dir: knowledgeDir, repoDir: fresh }, worktrees, host: hostCall, snapshots: () => NO_SNAPSHOTS }));
-  expect(await call(freshTools, 'git_tidy', { do: 'commit_first', message: 'Start' })).toEqual({ commit: sh(fresh, 'rev-parse', 'HEAD') });
+  const freshTools = composeTools(opsTools({ conn, knowledge: { dir: knowledgeDir, repoDir: fresh }, worktrees, host: hostCall, snapshots: () => NO_SNAPSHOTS }));
+  expect(await call(freshTools, 'git_tidy', { action: 'commit_first', message: 'Start' })).toEqual({ commit: sh(fresh, 'rev-parse', 'HEAD') });
 
   // Efficiency: the steps ranked with the slowest step in the window (up to and including now), both narrowed by the same filter;
   // suggestions unless asked not to.
@@ -276,7 +276,7 @@ function coordinator(places: Pick<ReturnType<typeof project>, 'conn' | 'blobs' |
   });
   const server = new ToolServer(tools.handlers);
   cleanups.push(() => tools.drain());
-  return { ...tools, handlers: withLegacyNames(tools.handlers), server };
+  return { ...tools, handlers: composeTools(tools.handlers), server };
 }
 
 test('the coordination tools keep runs, tasks, workers and mail in project.db, bound the inbox and abort workers on drain', async () => {
@@ -288,15 +288,15 @@ test('the coordination tools keep runs, tasks, workers and mail in project.db, b
   const done = runner('Built it.');
   const { handlers: tools } = coordinate(done.spawn);
 
-  const { runId } = await call(tools, 'run_create', { objective: 'Ship the parser' }) as { runId: string };
-  const { taskId: parse } = await call(tools, 'task_create', { runId, title: 'Parse', spec: 'Write the parser' }) as { taskId: string };
-  const { taskId: review } = await call(tools, 'task_create', { runId, title: 'Review', spec: 'Review it', role: 'review', dependsOn: [parse] }) as { taskId: string };
-  await expect(call(tools, 'task_create', { runId, title: 'Bad', spec: 'x', dependsOn: [`${runId}/t9`] })).rejects.toThrow('No task');
-  await expect(call(tools, 'worker_start', { taskId: review, agent: 'Coder' })).rejects.toThrow(`waits for ${parse}`);
+  const { runId } = await call(tools, 'workers', { action: 'create_run', objective: 'Ship the parser' }) as { runId: string };
+  const { taskId: parse } = await call(tools, 'workers', { action: 'create_task', runId, title: 'Parse', spec: 'Write the parser' }) as { taskId: string };
+  const { taskId: review } = await call(tools, 'workers', { action: 'create_task', runId, title: 'Review', spec: 'Review it', role: 'review', dependsOn: [parse] }) as { taskId: string };
+  await expect(call(tools, 'workers', { action: 'create_task', runId, title: 'Bad', spec: 'x', dependsOn: [`${runId}/t9`] })).rejects.toThrow('No task');
+  await expect(call(tools, 'workers', { action: 'start', taskId: review, agent: 'Coder' })).rejects.toThrow(`waits for ${parse}`);
 
   // A worker runs the task in its own session and dispatch, on Lead's route, and reports back by mail.
   const reported = mail();
-  const { dispatchId, sessionId: worker } = await call(tools, 'worker_start', { taskId: parse, agent: 'Coder', worktree: 'current' }) as { dispatchId: string; sessionId: string };
+  const { dispatchId, sessionId: worker } = await call(tools, 'workers', { action: 'start', taskId: parse, agent: 'Coder', worktree: 'current' }) as { dispatchId: string; sessionId: string };
   await reported;
   expect(done.prompted).toEqual(['You write code.\n\n# Parse\n\nWrite the parser']);
   expect(row(conn, 'SELECT run_id AS runId, step_name AS step, runner_kind AS runner, model_id AS model, outcome FROM step_dispatches WHERE id = ?', dispatchId))
@@ -306,7 +306,7 @@ test('the coordination tools keep runs, tasks, workers and mail in project.db, b
   expect(await call(tools, 'worker_read', { dispatchId, limit: 5 })).toMatchObject({ state: 'succeeded', items: [{ kind: 'assistant_message', text: 'Built it.' }] });
   // Another chat reads it (read-only, any dispatch of the project) but cannot stop it: that stays with its coordinator.
   expect(await call(tools, 'worker_read', { dispatchId }, { ...lead, sessionId: worker })).toMatchObject({ kind: 'worker', state: 'succeeded' });
-  await expect(call(tools, 'worker_stop', { dispatchId }, { ...lead, sessionId: worker })).rejects.toThrow('of yours');
+  await expect(call(tools, 'workers', { action: 'stop', dispatchId }, { ...lead, sessionId: worker })).rejects.toThrow('of yours');
 
   // Mail: the report unread once, then read; a message to the worker, its answer to its coordinator, and a reply.
   const inbox = await call(tools, 'inbox') as { messages: { id: number; kind: string; body: string }[] };
@@ -314,10 +314,10 @@ test('the coordination tools keep runs, tasks, workers and mail in project.db, b
   expect(inbox.messages[0]?.body).toContain('Built it.');
   expect(await call(tools, 'inbox')).toEqual({ messages: [], more: null });
   expect(await call(tools, 'inbox', { includeRead: true, limit: 1 })).toMatchObject({ messages: [{ kind: 'report', readAt: 50 }] });
-  await call(tools, 'send', { to: dispatchId, subject: 'Next', body: 'Add tests' });
+  await call(tools, 'mail', { action: 'send', to: dispatchId, subject: 'Next', body: 'Add tests' });
   const asWorker: ToolCaller = { role: 'worker', sessionId: worker, dispatchId: dispatchId as ToolCaller['dispatchId'] };
-  const { messageId } = await call(tools, 'send', { to: 'coordinator', subject: 'Question', body: 'Which runner?' }, asWorker) as { messageId: number };
-  await call(tools, 'reply', { messageId: String(messageId), body: 'Vitest' });
+  const { messageId } = await call(tools, 'mail', { action: 'send', to: 'coordinator', subject: 'Question', body: 'Which runner?' }, asWorker) as { messageId: number };
+  await call(tools, 'mail', { action: 'reply', messageId: String(messageId), body: 'Vitest' });
   expect(await call(tools, 'inbox', {}, asWorker)).toMatchObject({ messages: [{ kind: 'message', body: 'Next\n\nAdd tests' }, { kind: 'reply', body: 'Vitest' }] });
   expect(mailed).toEqual([LEAD, worker, LEAD, worker]);
 
@@ -333,22 +333,22 @@ test('the coordination tools keep runs, tasks, workers and mail in project.db, b
   // A worker that never ends is stopped; one still running when the engine drains is aborted, and both are recorded; the
   // run and its tasks live in project.db, so a new instance takes them up.
   const { handlers: restarted } = coordinate(runner('', true).spawn);
-  const stopped = await call(restarted, 'worker_start', { taskId: review, agent: 'Coder', worktree: 'current' }) as { dispatchId: string };
-  await expect(call(restarted, 'run_finish', { runId, outcome: 'completed' })).rejects.toThrow('still has workers running');
-  expect(await call(restarted, 'worker_stop', { dispatchId: stopped.dispatchId })).toEqual({ stopped: stopped.dispatchId, wasRunning: true });
+  const stopped = await call(restarted, 'workers', { action: 'start', taskId: review, agent: 'Coder', worktree: 'current' }) as { dispatchId: string };
+  await expect(call(restarted, 'workers', { action: 'finish_run', runId, outcome: 'completed' })).rejects.toThrow('still has workers running');
+  expect(await call(restarted, 'workers', { action: 'stop', dispatchId: stopped.dispatchId })).toEqual({ stopped: stopped.dispatchId, wasRunning: true });
   expect(row(conn, 'SELECT outcome FROM step_dispatches WHERE id = ?', stopped.dispatchId)).toEqual({ outcome: 'stopped' });
   const hanging = coordinate(runner('', true).spawn);
-  const again = await call(hanging.handlers, 'worker_start', { taskId: review, agent: 'Coder', worktree: 'current' }) as { dispatchId: string; sessionId: string };
+  const again = await call(hanging.handlers, 'workers', { action: 'start', taskId: review, agent: 'Coder', worktree: 'current' }) as { dispatchId: string; sessionId: string };
   await hanging.drain();
   expect(row(conn, 'SELECT outcome FROM step_dispatches WHERE id = ?', again.dispatchId)).toEqual({ outcome: 'stopped' });
   expect(row(conn, 'SELECT state FROM sessions WHERE id = ?', again.sessionId)).toEqual({ state: 'closed' });
-  await expect(call(hanging.handlers, 'worker_start', { taskId: review, agent: 'Coder', worktree: 'current' })).rejects.toThrow('draining');
+  await expect(call(hanging.handlers, 'workers', { action: 'start', taskId: review, agent: 'Coder', worktree: 'current' })).rejects.toThrow('draining');
 
   // The run finishes once no worker of it runs, and then takes no new task.
-  expect(await call(tools, 'run_finish', { runId, outcome: 'completed', summary: 'Parser shipped' })).toEqual({ runId, outcome: 'completed' });
+  expect(await call(tools, 'workers', { action: 'finish_run', runId, outcome: 'completed', summary: 'Parser shipped' })).toEqual({ runId, outcome: 'completed' });
   expect(row(conn, "SELECT state, ended_at AS endedAt, json_extract(pipeline_json, '$.summary') AS summary FROM runs WHERE id = ?", runId))
     .toEqual({ state: 'completed', endedAt: 50, summary: 'Parser shipped' });
-  await expect(call(tools, 'task_create', { runId, title: 'Late', spec: 'x' })).rejects.toThrow('has finished');
+  await expect(call(tools, 'workers', { action: 'create_task', runId, title: 'Late', spec: 'x' })).rejects.toThrow('has finished');
 });
 
 test('workers started together share the run\'s one copy, a new copy stays a worker\'s own, and only a finished worker session is taken up again', async () => {
@@ -359,14 +359,14 @@ test('workers started together share the run\'s one copy, a new copy stays a wor
   const reported = (count: number) => new Promise<void>((resolve) => (arrived = () => void (reports >= count && resolve()), arrived()));
   const done = runner('Done.');
   const { handlers: tools } = coordinator(places, done.spawn, () => (reports += 1, arrived()));
-  const { runId } = await call(tools, 'run_create', { objective: 'Copies' }) as { runId: string };
+  const { runId } = await call(tools, 'workers', { action: 'create_run', objective: 'Copies' }) as { runId: string };
   const tasks: string[] = [];
-  for (const title of ['Own', 'First', 'Second', 'Followed', 'Busy']) tasks.push((await call(tools, 'task_create', { runId, title, spec: title }) as { taskId: string }).taskId);
+  for (const title of ['Own', 'First', 'Second', 'Followed', 'Busy']) tasks.push((await call(tools, 'workers', { action: 'create_task', runId, title, spec: title }) as { taskId: string }).taskId);
 
   // A worker on a new copy first; then two on the run's copy at once, which make it once and never join the private one.
-  const alone = await call(tools, 'worker_start', { taskId: tasks[0], agent: 'Coder', worktree: 'new' }) as { sessionId: string };
+  const alone = await call(tools, 'workers', { action: 'start', taskId: tasks[0], agent: 'Coder', worktree: 'new' }) as { sessionId: string };
   await reported(1);
-  await Promise.all([call(tools, 'worker_start', { taskId: tasks[1], agent: 'Coder' }), call(tools, 'worker_start', { taskId: tasks[2], agent: 'Coder', worktree: 'run' })]);
+  await Promise.all([call(tools, 'workers', { action: 'start', taskId: tasks[1], agent: 'Coder' }), call(tools, 'workers', { action: 'start', taskId: tasks[2], agent: 'Coder', worktree: 'run' })]);
   await reported(3);
   const copies = conn.prepare("SELECT path, branch FROM worktrees WHERE run_id = ? AND removed_at IS NULL").all(runId) as { path: string; branch: string }[];
   const shared = copies.find((copy) => copy.branch === `relay/run-${runId.slice(0, 8)}`);
@@ -376,9 +376,9 @@ test('workers started together share the run\'s one copy, a new copy stays a wor
 
   // The finished worker session is taken up again, open once more; while it works it is never taken up a second time.
   const { handlers: hanging } = coordinator(places, runner('', true).spawn, () => undefined);
-  const again = await call(hanging, 'worker_start', { taskId: tasks[3], agent: 'Coder', worktree: 'current', sessionId: alone.sessionId }) as { dispatchId: string };
+  const again = await call(hanging, 'workers', { action: 'start', taskId: tasks[3], agent: 'Coder', worktree: 'current', sessionId: alone.sessionId }) as { dispatchId: string };
   expect(row(conn, 'SELECT dispatch_id AS dispatch, state, ended_at AS endedAt FROM sessions WHERE id = ?', alone.sessionId)).toEqual({ dispatch: again.dispatchId, state: 'open', endedAt: null });
-  await expect(call(hanging, 'worker_start', { taskId: tasks[4], agent: 'Coder', worktree: 'current', sessionId: alone.sessionId })).rejects.toThrow('still working');
+  await expect(call(hanging, 'workers', { action: 'start', taskId: tasks[4], agent: 'Coder', worktree: 'current', sessionId: alone.sessionId })).rejects.toThrow('still working');
   expect(row(conn, 'SELECT dispatch_id AS dispatch FROM sessions WHERE id = ?', alone.sessionId)).toEqual({ dispatch: again.dispatchId });
 });
 
@@ -439,15 +439,15 @@ test('a worker is routed as its role\'s step, a review away from the build\'s fa
     return live.child;
   };
   const { handlers: tools, server } = coordinator(places, spawn, () => (reports += 1, arrived()), TEAM);
-  const { runId } = await call(tools, 'run_create', { objective: 'Routed' }) as { runId: string };
-  const { taskId: build } = await call(tools, 'task_create', { runId, title: 'Build', spec: 'Build it' }) as { taskId: string };
-  const { taskId: review } = await call(tools, 'task_create', { runId, title: 'Review', spec: 'Review it', role: 'review', dependsOn: [build] }) as { taskId: string };
-  const { taskId: next } = await call(tools, 'task_create', { runId, title: 'Next', spec: 'Then this' }) as { taskId: string };
+  const { runId } = await call(tools, 'workers', { action: 'create_run', objective: 'Routed' }) as { runId: string };
+  const { taskId: build } = await call(tools, 'workers', { action: 'create_task', runId, title: 'Build', spec: 'Build it' }) as { taskId: string };
+  const { taskId: review } = await call(tools, 'workers', { action: 'create_task', runId, title: 'Review', spec: 'Review it', role: 'review', dependsOn: [build] }) as { taskId: string };
+  const { taskId: next } = await call(tools, 'workers', { action: 'create_task', runId, title: 'Next', spec: 'Then this' }) as { taskId: string };
 
   // Neither start names where to work: a builder takes the run's copy, a reviewer the repository as it is.
-  await call(tools, 'worker_start', { taskId: build, agent: 'Coder' });
+  await call(tools, 'workers', { action: 'start', taskId: build, agent: 'Coder' });
   await reported(1);
-  const { dispatchId, sessionId } = await call(tools, 'worker_start', { taskId: review, agent: 'Reviewer' }) as { dispatchId: string; sessionId: string };
+  const { dispatchId, sessionId } = await call(tools, 'workers', { action: 'start', taskId: review, agent: 'Reviewer' }) as { dispatchId: string; sessionId: string };
   await reported(3); // its question, then its report
   await new Promise((resolve) => setImmediate(resolve)); // the runner takes its report's answer
   const routes = conn.prepare('SELECT step_name AS task, step_type AS type, runner_kind AS runner, model_id AS model FROM step_dispatches WHERE run_id = ? ORDER BY created_at, rowid').all(runId);
@@ -461,27 +461,27 @@ test('a worker is routed as its role\'s step, a review away from the build\'s fa
   expect(row(conn, "SELECT max(length(body)) < 1024 AS short, count(body_hash) AS blobs FROM agent_mail WHERE kind = 'report' AND sender_session_id = ?", sessionId)).toEqual({ short: 1, blobs: 1 });
 
   // Reported, but its runner is still up: no follow-up shares its session, and the run cannot finish under it.
-  await expect(call(tools, 'worker_start', { taskId: next, agent: 'Reviewer', sessionId })).rejects.toThrow('still working');
-  await expect(call(tools, 'run_finish', { runId, outcome: 'completed' })).rejects.toThrow('still has workers running');
+  await expect(call(tools, 'workers', { action: 'start', taskId: next, agent: 'Reviewer', sessionId })).rejects.toThrow('still working');
+  await expect(call(tools, 'workers', { action: 'finish_run', runId, outcome: 'completed' })).rejects.toThrow('still has workers running');
   release();
 });
 
-test('chat_manage reads, steers mid-turn and stops a worker by its session, from its start, and never wakes a worker\'s session as a chat', async () => {
+test('chat reads, steers mid-turn and stops a worker by its session, from its start, and never wakes a worker\'s session as a chat', async () => {
   const places = project();
   const { conn, blobs, repo, knowledgeDir } = places;
   const hang = runner('', true);
   const workers = coordinator(places, hang.spawn, () => undefined);
   const queue = new ChatQueue(conn, blobs, () => 5);
   const chats = chatHandlers(new ChatReads(conn, (hash) => blobs.read(hash)), new ChatWrites(conn, queue, () => 5), queue);
-  const tools = withLegacyNames(pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats, workers, host: host().call }));
-  const { runId } = await call(workers.handlers, 'run_create', { objective: 'Steer' }) as { runId: string };
-  const [first, second] = [await call(workers.handlers, 'task_create', { runId, title: 'One', spec: 'One' }), await call(workers.handlers, 'task_create', { runId, title: 'Two', spec: 'Two' })] as { taskId: string }[];
+  const tools = composeTools(pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats, workers, host: host().call }));
+  const { runId } = await call(workers.handlers, 'workers', { action: 'create_run', objective: 'Steer' }) as { runId: string };
+  const [first, second] = [await call(workers.handlers, 'workers', { action: 'create_task', runId, title: 'One', spec: 'One' }), await call(workers.handlers, 'workers', { action: 'create_task', runId, title: 'Two', spec: 'Two' })] as { taskId: string }[];
   const manage = async (act: string, session: string, more: Record<string, unknown> = {}) =>
-    ((await call(tools, 'chat_manage', { do: act, chats: [session], ...more })) as { results: { result: unknown }[] }).results[0]?.result;
+    ((await call(tools, 'chat', { action: act, chatIds: [session], ...more })) as { results: { result: unknown }[] }).results[0]?.result;
   const session = (id: string) => row(conn, 'SELECT s.state, d.outcome FROM sessions AS s JOIN step_dispatches AS d ON d.id = s.dispatch_id WHERE s.id = ?', id);
 
   // Mid-turn: steered through its runner, read as a chat is, then stopped through its runner.
-  const { sessionId: worker } = await call(workers.handlers, 'worker_start', { taskId: first?.taskId, agent: 'Coder', worktree: 'current' }) as { sessionId: string };
+  const { sessionId: worker } = await call(workers.handlers, 'workers', { action: 'start', taskId: first?.taskId, agent: 'Coder', worktree: 'current' }) as { sessionId: string };
   await hang.prompting;
   expect(await manage('steer', worker, { text: 'Use tabs' })).toEqual({ steered: true });
   expect(hang.steered).toEqual(['Use tabs']);
@@ -496,7 +496,7 @@ test('chat_manage reads, steers mid-turn and stops a worker by its session, from
   expect(row(conn, "SELECT count(*) AS n FROM turns WHERE session_id = ? AND state = 'queued'", worker)).toEqual({ n: 0 });
 
   // A worker still making its copy is stopped before its runner ever starts.
-  const { sessionId: starting } = await call(workers.handlers, 'worker_start', { taskId: second?.taskId, agent: 'Coder', worktree: 'new' }) as { sessionId: string };
+  const { sessionId: starting } = await call(workers.handlers, 'workers', { action: 'start', taskId: second?.taskId, agent: 'Coder', worktree: 'new' }) as { sessionId: string };
   expect(await manage('stop', starting)).toEqual({ stopped: true });
   expect(session(starting)).toEqual({ state: 'closed', outcome: 'stopped' });
   expect(hang.prompted).toHaveLength(1);
@@ -507,7 +507,7 @@ test('relay_health uses watchdog deadlines and reports orphaned processes, stuck
   const at = 100 * 86_400_000;
   const mediaTools = { ffmpeg: true, ffprobe: false, transcriber: 'whisper' };
   const hostCall: HostCall = async () => ({ version: '3.0.0', uptimeMs: 1, updateAvailable: null, diskFreeBytes: 1, mediaTools });
-  const tools = withLegacyNames(opsTools({ conn, knowledge: { dir: knowledgeDir, repoDir: repo }, worktrees, host: hostCall, snapshots: () => NO_SNAPSHOTS, now: () => at }));
+  const tools = composeTools(opsTools({ conn, knowledge: { dir: knowledgeDir, repoDir: repo }, worktrees, host: hostCall, snapshots: () => NO_SNAPSHOTS, now: () => at }));
 
   conn.db.exec(`
     UPDATE slices SET title = 'Scheduled active', state = 'active', current_step = 'build' WHERE id = '${S1}';
@@ -587,7 +587,7 @@ test('tests_run keeps the exit code, classification, counts and output of its ru
   const out = join(root, 'vitest.txt');
   writeFileSync(out, VITEST_FAILED);
   conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run(`cat '${out}'; exit 1`);
-  const tools = withLegacyNames(pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, now: () => 7 }));
+  const tools = composeTools(pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, now: () => 7 }));
 
   await call(tools, 'tests_run');
 
@@ -628,7 +628,7 @@ test('tests_run runs each check, on the repository and on a slice copy, under a 
     INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at) VALUES ('wt-1', 'run-1', 'build', '${copy}', 'b', 'c', 'ready', 1);
     UPDATE project_settings SET check_command = 'test "$RELAY_CPU_BUDGET" = 2' WHERE id = 1;`);
   const { leases, requests, released } = fakeLeases();
-  const tools = withLegacyNames(pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, leases, now: () => 7 }));
+  const tools = composeTools(pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, leases, now: () => 7 }));
 
   expect(await call(tools, 'tests_run')).toMatchObject({ results: [{ where: 'project', passed: true }] });
   expect(await call(tools, 'tests_run', { sliceId: S3 })).toMatchObject({ results: [{ sliceId: S3, where: 'copy', passed: true }] });
@@ -645,7 +645,7 @@ test('tests_run with wait false answers a job id at once, read back by jobId unt
       INSERT INTO worktrees (id, run_id, kind, path, branch, base_commit, state, created_at) VALUES ('wt-${n}', 'run-${n}', 'build', '${join(root, `copy-${n}`)}', 'b${n}', 'c', 'ready', 1);`);
   }
   conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run(`node -e "process.stdout.write('x'.repeat(30000))"`);
-  const tools = withLegacyNames(pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, now: () => 7 }));
+  const tools = composeTools(pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, now: () => 7 }));
 
   const started = await call(tools, 'tests_run', { milestoneId: M1, wait: false }) as { jobId: string; state: string };
   expect(started).toEqual({ jobId: expect.stringMatching(/^[0-9a-f-]{36}$/), state: 'running' });
@@ -665,7 +665,7 @@ test('tests_run fails without spawning the check when its test lease is denied f
   const marker = join(root, 'ran.txt');
   conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run(`touch '${marker}'`);
   const { leases, requests } = fakeLeases('disk');
-  const tools = withLegacyNames(pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, leases, now: () => 7 }));
+  const tools = composeTools(pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, leases, now: () => 7 }));
 
   await expect(call(tools, 'tests_run')).rejects.toThrow('Could not acquire test lease (disk)');
   expect(requests).toEqual(['test']);
@@ -677,7 +677,7 @@ test('draining TestsJobs aborts a running wait: false tests_run job without reco
   const { conn, blobs, repo, knowledgeDir } = project();
   conn.prepare('UPDATE project_settings SET check_command = ? WHERE id = 1').run('sleep 30');
   const jobs = new TestsJobs();
-  const tools = withLegacyNames(pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, jobs, now: () => 7 }));
+  const tools = composeTools(pipelineTools({ conn, repoDir: repo, blobs, knowledgeDir, pipeline: {} as never, chats: {} as never, host: host().call, jobs, now: () => 7 }));
 
   const started = await call(tools, 'tests_run', { wait: false }) as { jobId: string; state: string };
   expect(started.state).toBe('running');

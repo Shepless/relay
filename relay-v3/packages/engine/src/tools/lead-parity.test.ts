@@ -131,7 +131,7 @@ const FEATURE: Workflow = {
   id: 'feature', ...DEFAULT_WORKFLOW_TEMPLATES.feature,
   steps: DEFAULT_WORKFLOW_TEMPLATES.feature.steps.map((step) => (step.step_name === 'knowledge' ? { ...step, models: [SLOT] } : step)),
 };
-/** A whole workflow as Lead writes it: a step's role, adapter and idle limit left out when none, which `workflow_save` sends as null. */
+/** A whole workflow as Lead writes it: a step's role, adapter and idle limit left out when none, which `workflow` `save` sends as null. */
 const CUSTOM = {
   slug: 'custom', title: 'Custom', kind: 'delivery', usesWorktree: true, onFailure: 'repair_only',
   steps: DEFAULT_WORKFLOW_TEMPLATES.docs.steps.map(({ step_name, step_type, role, adapter, enabled, models, max_retries, timeout_ms }) =>

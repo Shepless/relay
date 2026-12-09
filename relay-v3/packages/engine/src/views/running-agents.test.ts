@@ -5,7 +5,7 @@ import { withinBudget } from '@relay-v3/storage/testing';
 import { afterEach, expect, test } from 'vitest';
 import { mockRunner } from '../acp/fixture';
 import { coordTools } from '../tools/coord-tools';
-import { withLegacyNames } from '../tools/legacy-aliases.fixture';
+import { composeTools } from '../tools/actions';
 import { ToolServer, type ToolCaller } from '../tools/server';
 import { ChatReads } from './chat-reads';
 import { rpc, testEngine } from './fixture';
@@ -58,7 +58,7 @@ async function setup() {
   });
   cleanups.push(() => tools.drain());
   await engine.session.receive({ type: 'view.sub', subId: 'chats', view: { name: 'chats', projectId: 'p1' } });
-  const call = (name: string, args: Record<string, unknown>) => Promise.resolve(withLegacyNames(tools.handlers)[name]?.(args, lead)) as Promise<Record<'runId' | 'taskId' | 'sessionId', string>>;
+  const call = (name: string, args: Record<string, unknown>) => Promise.resolve(composeTools(tools.handlers)[name]?.(args, lead)) as Promise<Record<'runId' | 'taskId' | 'sessionId', string>>;
   /** Settles the oldest held prompt and waits for the mail its ending sends. */
   const settle = async (ok: boolean): Promise<void> => {
     const arrived = new Promise<void>((resolve) => (mailed = resolve));
@@ -77,9 +77,9 @@ async function setup() {
 
 test('chat.list carries running agents its contract accepts, only on the first page', async () => {
   const { engine, call } = await setup();
-  const { runId } = await call('run_create', { objective: 'Ship' });
-  const { taskId } = await call('task_create', { runId, title: 'Write\n  the   parser', spec: 'x' });
-  const { sessionId } = await call('worker_start', { taskId, agent: 'Coder', worktree: 'current' });
+  const { runId } = await call('workers', { action: 'create_run', objective: 'Ship' });
+  const { taskId } = await call('workers', { action: 'create_task', runId, title: 'Write\n  the   parser', spec: 'x' });
+  const { sessionId } = await call('workers', { action: 'start', taskId, agent: 'Coder', worktree: 'current' });
 
   const listed = RPC_CATALOG['chat.list'].output.parse(await rpc(engine, 'chat.list', {}));
   expect(listed.running).toEqual([{ sessionId, agent: 'Coder', title: 'Write the parser', kind: 'worker', state: 'running', startedAt: 50, endedAt: null }]);
@@ -98,28 +98,28 @@ test('chat.list carries running agents its contract accepts, only on the first p
   expect(plan).not.toMatch(/runs_slice|runs_release/);
 });
 
-test('a worker shows running, then done or failed while its run is open, and goes once run_finish closes the run; slice builds never show', async () => {
+test('a worker shows running, then done or failed while its run is open, and goes once workers finish_run closes the run; slice builds never show', async () => {
   const { engine, call, settle, viewed } = await setup();
   engine.conn.db.exec(`INSERT INTO milestones (id, title, position, created_at, updated_at) VALUES ('m1', 'Engine', 1, 1, 1);
     INSERT INTO slices (id, milestone_id, title, position, state, created_at, updated_at) VALUES ('s1', 'm1', 'Build', 1, 'active', 1, 1);
     INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at) VALUES ('r1', 's1', 'Build', '[]', 'active', 1, 1);
     INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, created_at, updated_at) VALUES ('d1', 'r1', 'build', 'agent', 'running', 1, 1);
     INSERT INTO sessions (id, agent_name, runner_kind, dispatch_id, state, created_at, updated_at) VALUES ('${SIDE}', 'Coder', 'claude', 'd1', 'open', 1, 1);`);
-  const { runId } = await call('run_create', { objective: 'Ship' });
-  const parse = await call('task_create', { runId, title: 'Parse', spec: 'x' });
-  const lint = await call('task_create', { runId, title: 'Lint', spec: 'x' });
+  const { runId } = await call('workers', { action: 'create_run', objective: 'Ship' });
+  const parse = await call('workers', { action: 'create_task', runId, title: 'Parse', spec: 'x' });
+  const lint = await call('workers', { action: 'create_task', runId, title: 'Lint', spec: 'x' });
 
-  const parser = await call('worker_start', { taskId: parse.taskId, agent: 'Coder', worktree: 'current' });
+  const parser = await call('workers', { action: 'start', taskId: parse.taskId, agent: 'Coder', worktree: 'current' });
   expect(await viewed()).toEqual([expect.objectContaining({ sessionId: parser.sessionId, title: 'Parse', kind: 'worker', state: 'running' })]);
   await settle(true);
-  const linter = await call('worker_start', { taskId: lint.taskId, agent: 'Reviewer', worktree: 'current' });
+  const linter = await call('workers', { action: 'start', taskId: lint.taskId, agent: 'Reviewer', worktree: 'current' });
   await settle(false);
   expect(await viewed()).toEqual([
     { sessionId: linter.sessionId, agent: 'Reviewer', title: 'Lint', kind: 'worker', state: 'failed', startedAt: 50, endedAt: 50 },
     { sessionId: parser.sessionId, agent: 'Coder', title: 'Parse', kind: 'worker', state: 'done', startedAt: 50, endedAt: 50 },
   ].sort((a, b) => a.sessionId.localeCompare(b.sessionId)));
 
-  await call('run_finish', { runId, outcome: 'completed' });
+  await call('workers', { action: 'finish_run', runId, outcome: 'completed' });
   expect(await viewed()).toEqual([]);
 });
 

@@ -501,7 +501,7 @@ test('a multi-select question answered before the chat was opened shows its pick
 
 test('approval questions of one turn are one stepped card, even with tool calls between them, each offering only its own options with no Other row', async () => {
   const actions = fakeActions();
-  const tool = (id: number): ChatItem => ({ kind: 'tool_call', ...base(id), callId: `c${id}`, title: 'slice_remove', toolKind: null, state: 'completed' });
+  const tool = (id: number): ChatItem => ({ kind: 'tool_call', ...base(id), callId: `c${id}`, title: 'slice', toolKind: null, state: 'completed' });
   const approval = (id: number, title: string, approve: string) => question(id, title, [approve, 'Cancel'], 'approval');
   const root = render([owner(1, 'Ship it'), tool(2), approval(3, 'Release M6?', 'Approve'), tool(4), approval(5, 'Remove Board?', 'Remove slice')], actions);
   expect(document.querySelectorAll('[data-slot="card"]')).toHaveLength(1);

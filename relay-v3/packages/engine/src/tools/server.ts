@@ -3,7 +3,6 @@
 // when it starts; tokens live only in this process, so a restart invalidates every token an old runner holds.
 import { ALWAYS_LOAD_META, alwaysLoads, authorizeTool, mcpInstructions, publishedSchema, roleSchema, TOOL_REGISTRY, validateToolArgs, type DispatchId, type JsonSchema, type ToolSession } from '@relay-v3/contract';
 import { createHash, randomBytes } from 'node:crypto';
-import { fromLegacy } from './legacy-aliases';
 
 /** The session a token was minted for: its role and the dispatch it runs for. */
 export interface ToolCaller extends ToolSession {
@@ -95,14 +94,10 @@ export class ToolServer {
     return caller ? mcpInstructions(caller) : null;
   }
 
-  /**
-   * Calls tool `name` for the token's session, after the registry's default-deny check and its schema's check of `args`.
-   * A legacy tool name is called as the domain tool it became (`fromLegacy`, until M46/08), though never listed.
-   */
-  async call(token: string, called: string, calledWith: unknown): Promise<ToolOutcome> {
+  /** Calls tool `name` for the token's session, after the registry's default-deny check and its schema's check of `args`. */
+  async call(token: string, name: string, args: unknown): Promise<ToolOutcome> {
     const caller = this.caller(token);
     if (!caller) return { ok: false, error: 'this session is not known to the ToolServer' };
-    const { name, args } = fromLegacy(called, calledWith) ?? { name: called, args: calledWith };
     const allowed = authorizeTool(name, caller);
     if (!allowed.ok) return { ok: false, error: allowed.reason, unknownTool: true };
     const handler = Object.hasOwn(this.handlers, name) ? this.handlers[name] : undefined;

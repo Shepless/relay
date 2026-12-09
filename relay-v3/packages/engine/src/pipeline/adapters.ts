@@ -500,7 +500,7 @@ export function stepTask(conn: SqlConnection, context: StepContext, builds: bool
       + 'with your `summary`, each of your `findings` (text, file, line, severity) and your ruling on each acceptance check in `checks` (checkId, met, reason).';
   }
   const done = builds ? 'Tick each of the plan\'s tasks with the relay `task_done` tool as you finish it, then end your reply: Relay commits and checks what you leave.'
-    : 'Keep what you found with the relay `write_report` tool, then end your reply.';
+    : 'Keep what you found with the relay `artifact` tool (`write_report`), then end your reply.';
   if (step.step_name === REPLAN) {
     return `This slice's work in this folder failed and its repairs ran out. ${lastFailure(conn, context.runId).why}\n\nWork out why, and a better approach. `
       + 'Change nothing: end your reply with the revised approach, step by step. The slice is then built again from its plan, following it.';

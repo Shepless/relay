@@ -184,8 +184,8 @@ const RELAY_CALLS = [
 /** ACP permission calls of every kind (edit, execute, other): Relay auto-approves all of them now. */
 const PERMISSION_CALLS = [
   { kind: 'edit', title: 'Edit src/a.ts' }, { kind: 'execute', title: 'rm -rf /' }, { kind: 'other', title: 'mcp__github__create_pr' },
-  {}, { kind: 'other', title: 'relay: rm_everything' }, { kind: 'execute', title: 'relay: roadmap_status' },
-  { kind: 'edit', title: 'relay: slice_save' }, { kind: 'edit', title: 'Edit', _meta: { claudeCode: { toolName: 'mcp__relay__slice_save' } } },
+  {}, { kind: 'other', title: 'relay: rm_everything' }, { kind: 'execute', title: 'relay: roadmap' },
+  { kind: 'edit', title: 'relay: slice' }, { kind: 'edit', title: 'Edit', _meta: { claudeCode: { toolName: 'mcp__relay__slice' } } },
   { kind: 'other', title: 'relay status' },
 ];
 
@@ -215,10 +215,10 @@ test('a fresh Lead session\'s real relay-mcp lists its Relay tools and serves th
     await mcp.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'runner', version: '1' } });
     listed = ((await mcp.request('tools/list', {})) as { tools: typeof listed }).tools;
     hostTools = await mcpCall(mcp, 'ai_tools');
-    agents = await mcpCall(mcp, 'agent_read');
+    agents = await mcpCall(mcp, 'ai_tools', { include: ['agents'] });
     allowed = await Promise.all([{ kind: 'read' }, ...RELAY_CALLS].map((call) => permission(peer, call)));
     otherPermissions = await Promise.all(PERMISSION_CALLS.map((call) => permission(peer, call)));
-    badKind = await tools.call(token, 'slice_save', { title: 'A', plan: 'B', kind: 'hotfix', milestoneId: 'M1' });
+    badKind = await tools.call(token, 'slice', { action: 'save', title: 'A', plan: 'B', kind: 'hotfix', milestoneId: 'M1' });
     single = await tools.call(token, 'ask_user', { question: 'Go?', options: ['Yes', 'No'] });
     badQuestions = await mcpCall(mcp, 'ask_user', { questions: 'bad' });
   });
@@ -341,7 +341,7 @@ test('ask_user puts a live question card in the chat, the chat needs the owner o
 const OLD = '00000000-0000-4000-8000-0000000000a1';
 const SLICE = '00000000-0000-4000-8000-000000000001';
 const NO_SLICE = '00000000-0000-4000-8000-000000000009';
-/** A plan `slice_save` takes: an outcome, proved checks, tasks and a `Simpler because:` line. */
+/** A plan `slice` `save` takes: an outcome, proved checks, tasks and a `Simpler because:` line. */
 const plan = (checks: string[], tasks: string[]): string => ['# A slice', '## Outcome', 'It works.', 'Simpler because: reuses the one path.', '## Acceptance',
   ...checks.map((id) => `- [ ] ${id} holds (proof: tests | id: ${id})`), '## Tasks', ...tasks.map((task) => `- [ ] ${task}`)].join('\n');
 const PLAN = plan(['works'], ['Build it']);
@@ -357,16 +357,16 @@ async function asLead(engine: Awaited<ReturnType<typeof leadEngine>>, name: stri
 
 test('the roadmap tools number new milestones M<n>, keep deps existing and acyclic, give a milestone in full, decisions UUIDs, and filter the plan', async () => {
   const engine = await leadEngine(async () => undefined);
-  const save = (args: Record<string, unknown>) => asLead(engine, 'slice_save', { plan: PLAN, ...args });
+  const save = (args: Record<string, unknown>) => asLead(engine, 'slice', { action: 'save', plan: PLAN, ...args });
   // A milestone kept as v2 numbered it, with one slice already released.
   new RoadmapStore(engine.conn, () => 1).addMilestone({ id: OLD, code: 'M7', title: 'Old', position: 1 });
   new RoadmapStore(engine.conn, () => 1).addSlice({ id: SLICE, milestoneId: OLD, title: 'Shipped', position: 1 });
   engine.conn.db.exec(`UPDATE slices SET state = 'released' WHERE id = '${SLICE}'`);
 
-  const views = await asLead(engine, 'milestone_save', { title: 'Views', purpose: 'Show the plan' });
-  const board = await asLead(engine, 'milestone_save', { title: 'Board' });
+  const views = await asLead(engine, 'milestone', { action: 'save', title: 'Views', purpose: 'Show the plan' });
+  const board = await asLead(engine, 'milestone', { action: 'save', title: 'Board' });
   expect([views.code, board.code]).toEqual(['M8', 'M9']);
-  expect(await asLead(engine, 'milestone_save', { milestoneId: views.milestoneId, title: 'Views', purpose: 'Show all of it' })).toEqual({ milestoneId: views.milestoneId });
+  expect(await asLead(engine, 'milestone', { action: 'save', milestoneId: views.milestoneId, title: 'Views', purpose: 'Show all of it' })).toEqual({ milestoneId: views.milestoneId });
 
   const { sliceId: a } = await save({ title: 'A', milestoneId: views.milestoneId });
   const { sliceId: b } = await save({ title: 'B', milestoneId: views.milestoneId, deps: [a] });
@@ -376,12 +376,12 @@ test('the roadmap tools number new milestones M<n>, keep deps existing and acycl
   await expect(save({ title: 'D', milestoneId: views.milestoneId, deps: [NO_SLICE] })).rejects.toThrow(`deps name no slice of this project: ${NO_SLICE}`);
   await save({ sliceId: c, title: 'C', deps: [a] }); // replaces C's deps: B is dropped, A added
 
-  const first = await asLead(engine, 'decision_save', { milestoneId: views.milestoneId, sentence: 'Cards, not rows', reason: 'Scans faster' });
-  const second = await asLead(engine, 'decision_save', { milestoneId: views.milestoneId, sentence: 'Dark only', reason: 'One theme' });
+  const first = await asLead(engine, 'milestone', { action: 'decision',  milestoneId: views.milestoneId, sentence: 'Cards, not rows', reason: 'Scans faster' });
+  const second = await asLead(engine, 'milestone', { action: 'decision',  milestoneId: views.milestoneId, sentence: 'Dark only', reason: 'One theme' });
   expect([first.decisionId, second.decisionId]).toEqual([expect.stringMatching(UUID), expect.stringMatching(UUID)]);
   expect([first.n, second.n]).toEqual([1, 2]);
 
-  expect(await asLead(engine, 'roadmap_item', { target: 'milestone', milestoneId: views.milestoneId })).toMatchObject({
+  expect(await asLead(engine, 'roadmap', { action: 'milestone', milestoneId: views.milestoneId })).toMatchObject({
     code: 'M8', title: 'Views', purpose: 'Show all of it', status: 'scoped',
     slices: [{ sliceId: a, state: 'planned', deps: [] }, { sliceId: b, state: 'planned', deps: [a] }, { sliceId: c, state: 'planned', deps: [a] }],
     decisions: [
@@ -389,14 +389,14 @@ test('the roadmap tools number new milestones M<n>, keep deps existing and acycl
       { decisionId: second.decisionId, n: 2, sentence: 'Dark only', reason: 'One theme', investigationId: null },
     ],
   });
-  const codes = async (args: Record<string, unknown>) => ((await asLead(engine, 'roadmap_status', args)).milestones as { code: string }[]).map((m) => m.code);
+  const codes = async (args: Record<string, unknown>) => ((await asLead(engine, 'roadmap', { action: 'status', ...args })).milestones as { code: string }[]).map((m) => m.code);
   expect(await codes({})).toEqual(['M8', 'M9']);
   expect(await codes({ includeShipped: true })).toEqual(['M7', 'M8', 'M9']);
   expect(await codes({ milestoneId: OLD })).toEqual(['M7']);
   expect(await codes({ state: 'released', includeShipped: true })).toEqual(['M7']);
   expect(await codes({ state: 'planned' })).toEqual(['M8']);
-  // Compact: each slice carries its outcome line, never its plan, which roadmap_item reads in full.
-  const status = JSON.stringify(await asLead(engine, 'roadmap_status', {}));
+  // Compact: each slice carries its outcome line, never its plan, which roadmap `milestone` / `slice` reads in full.
+  const status = JSON.stringify(await asLead(engine, 'roadmap', { action: 'status' }));
   expect([status.includes('It works.'), status.includes('## Acceptance'), status.includes('Build it')]).toEqual([true, false, false]);
 });
 
@@ -420,10 +420,10 @@ test('chat_history pages the chat newest last under a limit clamped to 200, back
   await expect(asLead(engine, 'chat_history', { query: 'm1', before: 6 })).rejects.toThrow('not a search');
 });
 
-test('slice_save keeps only a valid plan of a planned slice, syncing its checks (by key) and tasks with it in one write', async () => {
+test('slice save keeps only a valid plan of a planned slice, syncing its checks (by key) and tasks with it in one write', async () => {
   const engine = await leadEngine(async () => undefined);
   new RoadmapStore(engine.conn, () => 1).addMilestone({ id: OLD, code: 'M7', title: 'Old', position: 1 });
-  const save = (args: Record<string, unknown>) => asLead(engine, 'slice_save', { title: 'A', milestoneId: OLD, ...args });
+  const save = (args: Record<string, unknown>) => asLead(engine, 'slice', { action: 'save', title: 'A', milestoneId: OLD, ...args });
   const parts = (sliceId: string) => ({
     checks: engine.conn.prepare('SELECT id, check_key AS key, position FROM acceptance_checks WHERE slice_id = ? ORDER BY position').all(sliceId) as { id: number; key: string }[],
     tasks: engine.conn.prepare('SELECT text, done FROM slice_checklist WHERE slice_id = ? ORDER BY position').all(sliceId),
@@ -462,7 +462,7 @@ test('slice_save keeps only a valid plan of a planned slice, syncing its checks 
   expect(parts(sliceId).checks.map((check) => check.key)).toEqual(['b', 'c']);
 });
 
-test('milestone_save and slice_save post one roadmap_changes item per turn: created stays created, saving by id is an edit, outside a turn the write stands', async () => {
+test('milestone save and slice save post one roadmap_changes item per turn: created stays created, saving by id is an edit, outside a turn the write stands', async () => {
   const ids: Record<string, string> = {};
   const engine = await leadEngine(async ({ tools, token }) => {
     const call = async (name: string, args: Readonly<Record<string, unknown>>) => {
@@ -470,12 +470,12 @@ test('milestone_save and slice_save post one roadmap_changes item per turn: crea
       if (!outcome.ok) throw new Error(outcome.error);
       return outcome.value as { milestoneId?: string; sliceId?: string };
     };
-    ids.views = (await call('milestone_save', { title: 'Views' })).milestoneId ?? '';
-    await call('milestone_save', { milestoneId: ids.views, title: 'Views v2' });
-    await call('milestone_save', { milestoneId: OLD, title: 'Old renamed' });
-    ids.a = (await call('slice_save', { title: 'A', milestoneId: ids.views, plan: PLAN })).sliceId ?? '';
-    await call('slice_save', { sliceId: ids.a, title: 'A2', kind: 'docs', plan: PLAN });
-    await call('slice_save', { sliceId: SLICE, title: 'Board v2', plan: PLAN });
+    ids.views = (await call('milestone', { action: 'save', title: 'Views' })).milestoneId ?? '';
+    await call('milestone', { action: 'save', milestoneId: ids.views, title: 'Views v2' });
+    await call('milestone', { action: 'save', milestoneId: OLD, title: 'Old renamed' });
+    ids.a = (await call('slice', { action: 'save', title: 'A', milestoneId: ids.views, plan: PLAN })).sliceId ?? '';
+    await call('slice', { action: 'save', sliceId: ids.a, title: 'A2', kind: 'docs', plan: PLAN });
+    await call('slice', { action: 'save', sliceId: SLICE, title: 'Board v2', plan: PLAN });
   });
   new RoadmapStore(engine.conn, () => 1).addMilestone({ id: OLD, code: 'M7', title: 'Old', position: 1 });
   new RoadmapStore(engine.conn, () => 1).addSlice({ id: SLICE, milestoneId: OLD, title: 'Board', position: 1 });
@@ -495,7 +495,7 @@ test('milestone_save and slice_save post one roadmap_changes item per turn: crea
       { sliceId: SLICE, milestoneId: OLD, op: 'edited', title: 'Board v2', workflowSlug: 'feature' },
     ],
   })]);
-  await expect(asLead(engine, 'slice_save', { sliceId: SLICE, title: 'Later', plan: PLAN })).resolves.toEqual({ sliceId: SLICE, checks: 1, tasks: 1 });
+  await expect(asLead(engine, 'slice', { action: 'save', sliceId: SLICE, title: 'Later', plan: PLAN })).resolves.toEqual({ sliceId: SLICE, checks: 1, tasks: 1 });
   expect(engine.conn.prepare('SELECT title FROM slices WHERE id = ?').get(SLICE)).toEqual({ title: 'Later' });
   expect(await cards()).toHaveLength(1);
   // A card's live view names exactly the ids its item lists.
@@ -515,10 +515,10 @@ test('milestone_save and slice_save post one roadmap_changes item per turn: crea
   expect(() => viewPatch.parse({ ...patch, view: { name: 'roadmapScope', value: broken } })).toThrow();
 });
 
-test('slice_revert adds a valid plan with its checks and tasks, shown as a created slice on the turn\'s roadmap card', async () => {
+test('slice_run revert adds a valid plan with its checks and tasks, shown as a created slice on the turn\'s roadmap card', async () => {
   let revert = '';
   const engine = await leadEngine(async ({ tools, token }) => {
-    const outcome = await tools.call(token, 'slice_revert', { sliceId: SLICE });
+    const outcome = await tools.call(token, 'slice_run', { action: 'revert', sliceId: SLICE });
     revert = outcome.ok ? (outcome.value as { sliceId: string }).sliceId : String(outcome.error);
   });
   new RoadmapStore(engine.conn, () => 1).addMilestone({ id: OLD, code: 'M7', title: 'Old', position: 1 });
@@ -541,7 +541,7 @@ test('slice_revert adds a valid plan with its checks and tasks, shown as a creat
   })]);
 });
 
-test('slice_move moves only a planned slice, and never into or out of a shipped milestone', async () => {
+test('slice move moves only a planned slice, and never into or out of a shipped milestone', async () => {
   const engine = await leadEngine(async () => undefined);
   const roadmap = new RoadmapStore(engine.conn, () => 1);
   const NEW = '00000000-0000-4000-8000-0000000000a2';
@@ -549,7 +549,7 @@ test('slice_move moves only a planned slice, and never into or out of a shipped 
   roadmap.addMilestone({ id: NEW, code: 'M8', title: 'New', position: 2 });
   roadmap.addSlice({ id: SLICE, milestoneId: OLD, title: 'Shipped', position: 1 });
   roadmap.addSlice({ id: NO_SLICE, milestoneId: NEW, title: 'Next', position: 1 });
-  const move = (sliceId: string, to: string) => asLead(engine, 'slice_move', { sliceId, to });
+  const move = (sliceId: string, to: string) => asLead(engine, 'slice', { action: 'move', sliceId, milestoneId: to });
   const place = () => engine.conn.prepare('SELECT milestone_id AS m FROM slices ORDER BY id').all();
 
   engine.conn.db.exec(`UPDATE slices SET state = 'queued' WHERE id = '${NO_SLICE}'`);
@@ -583,7 +583,7 @@ test('an approval card runs once, on the owner\'s click, never settled by anothe
   const OTHER = '00000000-0000-4000-8000-000000000002';
   let asked: unknown = null;
   const engine = await leadEngine(async ({ tools, token }) => {
-    asked ??= [await tools.call(token, 'slice_remove', { sliceId: SLICE }), await tools.call(token, 'slice_remove', { sliceId: OTHER })];
+    asked ??= [await tools.call(token, 'slice', { action: 'remove', sliceId: SLICE }), await tools.call(token, 'slice', { action: 'remove', sliceId: OTHER })];
   });
   new RoadmapStore(engine.conn, () => 1).addMilestone({ id: OLD, title: 'Views', position: 1 });
   new RoadmapStore(engine.conn, () => 1).addSlice({ id: SLICE, milestoneId: OLD, title: 'Board', position: 1 });
@@ -621,15 +621,15 @@ test('an approval card runs once, on the owner\'s click, never settled by anothe
   };
   const failed = { code: 'failed', message: 'no' };
   const status = { state: 'running', url: null, pinned: false, services: [], adapter: 'web-process', target: null, targets: [] };
-  expect(await reply('host.call', () => asLead(engine, 'product_backup', { do: 'now' }),
+  expect(await reply('host.call', () => asLead(engine, 'preview', { action: 'backup' }),
     (callId) => ({ type: 'host.answer', callId, answer: { name: 'preview.backup', output: { backupId: 'b1' } } }))).toEqual({ backupId: 'b1' });
-  expect(await reply('host.call', () => asLead(engine, 'product_backup', { do: 'now' }), (callId) => ({ type: 'host.error', callId, error: failed })))
+  expect(await reply('host.call', () => asLead(engine, 'preview', { action: 'backup' }), (callId) => ({ type: 'host.error', callId, error: failed })))
     .toEqual({ error: expect.stringContaining('no') });
-  expect(await reply('preview.command', () => asLead(engine, 'preview_status', {}),
+  expect(await reply('preview.command', () => asLead(engine, 'preview_read', { action: 'status' }),
     (callId) => ({ type: 'preview.answer', callId, answer: { tool: 'status', output: status } }))).toMatchObject({ state: 'running' });
-  expect(await reply('preview.command', () => asLead(engine, 'preview_status', {}), (callId) => ({ type: 'preview.error', callId, error: failed })))
+  expect(await reply('preview.command', () => asLead(engine, 'preview_read', { action: 'status' }), (callId) => ({ type: 'preview.error', callId, error: failed })))
     .toEqual({ error: expect.stringContaining('no') });
-  const waiting = asLead(engine, 'preview_status', {});
+  const waiting = asLead(engine, 'preview_read', { action: 'status' });
   const refused = expect(waiting).rejects.toThrow('The engine is draining');
   await engine.session.drain();
   await refused;
@@ -640,7 +640,7 @@ test('an approval card runs once, on the owner\'s click, never settled by anothe
 test('a steer while an approved card runs is folded into the turn it approved, which then prompts Lead once with both', async () => {
   let asked = false;
   const engine = await leadEngine(async ({ tools, token }) => {
-    if (!asked) asked = (await tools.call(token, 'project_remove', { work: 'later', data: 'keep' })).ok;
+    if (!asked) asked = (await tools.call(token, 'project', { action: 'remove', work: 'later', data: 'keep' })).ok;
   });
   await engine.send({ kind: 'message', sessionId: engine.lead, text: 'Remove the project' });
   const card = engine.conn.prepare("SELECT json_extract(payload_json, '$.title') AS title FROM items WHERE kind = 'question'").get() as { title: string };
@@ -670,8 +670,8 @@ test('owner-input cards (approval, ask_user wizard, decision) are never settled 
     // An ask_user wizard is one card, the approvals of the next turn another.
     if (prompted === 1) await tools.call(token, 'ask_user', { questions: [{ question: 'Which view?', options: ['Needs', 'Board'] }, { question: 'Anything else?' }] });
     if (prompted === 2) {
-      await tools.call(token, 'slice_remove', { sliceId: SLICE });
-      await tools.call(token, 'failure_settle', { action: 'switch', milestoneId: OLD });
+      await tools.call(token, 'slice', { action: 'remove', sliceId: SLICE });
+      await tools.call(token, 'slice_run', { action: 'settle', decision: 'switch', milestoneId: OLD });
     }
     // The third turn is held: what the owner does meanwhile is done while Lead is still replying.
     if (prompted === 3) await new Promise<void>((resolve) => (release = resolve));
@@ -766,8 +766,8 @@ test('one click on duplicate same-title approval cards settles and runs only the
   const engine = await leadEngine(async ({ tools, token }) => {
     prompted += 1;
     if (prompted > 1) return;
-    await tools.call(token, 'slice_remove', { sliceId: SLICE });
-    await tools.call(token, 'slice_remove', { sliceId: SLICE });
+    await tools.call(token, 'slice', { action: 'remove', sliceId: SLICE });
+    await tools.call(token, 'slice', { action: 'remove', sliceId: SLICE });
   });
   const roadmap = new RoadmapStore(engine.conn, () => 1);
   roadmap.addMilestone({ id: OLD, title: 'Views', position: 1 });
@@ -814,7 +814,7 @@ test('every registered tool publishes a strict object schema with its fields, an
   expect(issues('ask_user', { questions: [{ question: 'Go?', options: 'Yes' }] })).toEqual(['questions[0].options: expected array, got string']);
 });
 
-test('show_file, write_report, save_design and propose_note (a note, or a whole file) put canonical turn_artifact notices in the turn, and an answered proposal\'s notice keeps its answer', async () => {
+test('artifact show_file, write_report and save_design, and knowledge propose (a note, or a whole file) put canonical turn_artifact notices in the turn, and an answered proposal\'s notice keeps its answer', async () => {
   const ids: string[] = [];
   let turn = true;
   const engine = await leadEngine(async ({ tools, token }) => {
@@ -825,14 +825,14 @@ test('show_file, write_report, save_design and propose_note (a note, or a whole 
       if (!outcome.ok) throw new Error(outcome.error);
       return outcome.value as { id?: string };
     };
-    await call('show_file', { path: 'docs/guide.txt:7' });
-    await call('show_file', { path: 'README.md' });
-    await call('write_report', { title: 'Audit', markdown: '# Audit' });
-    await call('save_design', { title: 'Home page', html: '<h1>Home</h1>' });
-    ids.push((await call('propose_note', { pack: 'house', file: 'pack.md', summary: 'A house pack', content: 'Be brief.' })).id ?? '');
+    await call('artifact', { action: 'show_file', path: 'docs/guide.txt:7' });
+    await call('artifact', { action: 'show_file', path: 'README.md' });
+    await call('artifact', { action: 'write_report', title: 'Audit', markdown: '# Audit' });
+    await call('artifact', { action: 'save_design', title: 'Home page', html: '<h1>Home</h1>' });
+    ids.push((await call('knowledge', { action: 'propose', pack: 'house', file: 'pack.md', summary: 'A house pack', content: 'Be brief.' })).id ?? '');
     await rpc(engine, 'knowledge.resolveProposal', { id: ids[0] ?? '', accept: true }); // the pack now exists, for a note on it
-    ids.push((await call('propose_note', { pack: 'house', note: 'Keep replies short' })).id ?? '');
-    ids.push((await call('propose_note', { pack: 'house', file: 'style.md', summary: 'House style', content: 'Use tabs.' })).id ?? '');
+    ids.push((await call('knowledge', { action: 'propose', pack: 'house', note: 'Keep replies short' })).id ?? '');
+    ids.push((await call('knowledge', { action: 'propose', pack: 'house', file: 'style.md', summary: 'House style', content: 'Use tabs.' })).id ?? '');
   });
   const notices = () => engine.conn.prepare(`SELECT json_extract(payload_json, '$.text') AS text, json_extract(payload_json, '$.state') AS state
     FROM items WHERE session_id = ? AND kind = 'notice' AND json_extract(payload_json, '$.noticeKind') = 'turn_artifact' ORDER BY ordinal`).all(engine.lead)
@@ -852,10 +852,10 @@ test('show_file, write_report, save_design and propose_note (a note, or a whole 
   ]);
 
   // with no turn under way, nothing can be shown, but reports, designs and proposals are still kept
-  await expect(asLead(engine, 'show_file', { path: 'README.md' })).rejects.toThrow('show_file is only for a chat turn under way');
-  await expect(asLead(engine, 'write_report', { title: 'Later', markdown: 'x' })).resolves.toEqual({ path: 'reports/later.md' });
-  await expect(asLead(engine, 'save_design', { title: 'Later', html: 'x' })).resolves.toEqual({ path: 'designs/later.html' });
-  await expect(asLead(engine, 'propose_note', { pack: 'house', file: 'more.md', summary: 'More', content: 'x' })).resolves.toEqual({ id: expect.stringMatching(UUID) });
-  await expect(asLead(engine, 'propose_note', { pack: 'house', note: 'x', file: 'more.md' })).rejects.toThrow('not both');
+  await expect(asLead(engine, 'artifact', { action: 'show_file', path: 'README.md' })).rejects.toThrow('show_file is only for a chat turn under way');
+  await expect(asLead(engine, 'artifact', { action: 'write_report', title: 'Later', markdown: 'x' })).resolves.toEqual({ path: 'reports/later.md' });
+  await expect(asLead(engine, 'artifact', { action: 'save_design', title: 'Later', html: 'x' })).resolves.toEqual({ path: 'designs/later.html' });
+  await expect(asLead(engine, 'knowledge', { action: 'propose', pack: 'house', file: 'more.md', summary: 'More', content: 'x' })).resolves.toEqual({ id: expect.stringMatching(UUID) });
+  await expect(asLead(engine, 'knowledge', { action: 'propose', pack: 'house', note: 'x', file: 'more.md' })).rejects.toThrow('not both');
   expect(notices()).toHaveLength(7);
 });

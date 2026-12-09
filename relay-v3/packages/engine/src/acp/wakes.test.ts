@@ -15,7 +15,7 @@ import { rpc, testEngine } from '../views/fixture';
 import { dispatchProject, mockRunner } from './fixture';
 import { tempRepo, testWorktrees } from '../git/fixture';
 import { coordTools } from '../tools/coord-tools';
-import { withLegacyNames } from '../tools/legacy-aliases.fixture';
+import { composeTools } from '../tools/actions';
 import type { ToolCaller } from '../tools/server';
 import type { AcpSessionOptions } from './session';
 
@@ -282,7 +282,7 @@ test('a worker\'s report wakes Lead without skipping the owner\'s open question 
   const card = (key: string, payload: object): number => Number((engine.conn.prepare(`INSERT INTO items (session_id, item_key, ordinal, kind, payload_json, created_at, updated_at)
     VALUES (?, ?, (SELECT coalesce(max(ordinal), 0) + 1 FROM items WHERE session_id = ?), 'question', ?, 1, 1) RETURNING id`).get(lead, key, lead, JSON.stringify(payload)) as { id: number }).id);
   card('question:a', { title: 'Which views first?', state: 'open' });
-  card('question:b', { title: 'Remove slice 4?', state: 'open', approval: { tool: 'slice_remove', args: { sliceId: 's4' }, approveLabel: 'Remove' } });
+  card('question:b', { title: 'Remove slice 4?', state: 'open', approval: { tool: 'slice', action: 'remove', args: { sliceId: 's4' }, approveLabel: 'Remove' } });
   engine.conn.prepare("UPDATE sessions SET state = 'needs_user' WHERE id = ?").run(lead);
 
   report('Task t1 "Build" completed.');
@@ -378,11 +378,11 @@ test('a started worker is given its role, the rules and its role\'s packs, each 
   made.push({ remove: () => coord.drain() });
   const lead: ToolCaller = { role: 'lead', sessionId: 'lead', dispatchId: null };
   type Ids = Record<'runId' | 'taskId' | 'sessionId', string>;
-  const call = (name: string, args: Record<string, unknown>): Promise<Ids> => Promise.resolve(withLegacyNames(coord.handlers)[name]?.(args, lead)) as Promise<Ids>;
+  const call = (name: string, args: Record<string, unknown>): Promise<Ids> => Promise.resolve(composeTools(coord.handlers)[name]?.(args, lead)) as Promise<Ids>;
 
-  const { runId } = await call('run_create', { objective: 'Ship the parser' });
-  const { taskId } = await call('task_create', { runId, title: 'Parse', spec: 'Write the parser' });
-  const { sessionId } = await call('worker_start', { taskId, agent: 'Coder', worktree: 'current' });
+  const { runId } = await call('workers', { action: 'create_run', objective: 'Ship the parser' });
+  const { taskId } = await call('workers', { action: 'create_task', runId, title: 'Parse', spec: 'Write the parser' });
+  const { sessionId } = await call('workers', { action: 'start', taskId, agent: 'Coder', worktree: 'current' });
   await settle(() => woken.length === 1);
 
   expect(worker.prompts).toHaveLength(1);
@@ -591,11 +591,11 @@ test('finishWorker skips sending report mail when the coordinated run is already
   });
   made.push({ remove: () => coord.drain() });
   const lead: ToolCaller = { role: 'lead', sessionId: 'lead', dispatchId: null };
-  const call = (name: string, args: Record<string, unknown>) => Promise.resolve(withLegacyNames(coord.handlers)[name]?.(args, lead)) as Promise<Record<'runId' | 'taskId', string>>;
+  const call = (name: string, args: Record<string, unknown>) => Promise.resolve(composeTools(coord.handlers)[name]?.(args, lead)) as Promise<Record<'runId' | 'taskId', string>>;
 
-  const { runId } = await call('run_create', { objective: 'Close early' });
-  const { taskId } = await call('task_create', { runId, title: 'Work', spec: 'Do work' });
-  await call('worker_start', { taskId, agent: 'Coder', worktree: 'current' });
+  const { runId } = await call('workers', { action: 'create_run', objective: 'Close early' });
+  const { taskId } = await call('workers', { action: 'create_task', runId, title: 'Work', spec: 'Do work' });
+  await call('workers', { action: 'start', taskId, agent: 'Coder', worktree: 'current' });
   await settle(() => worker.prompts.length === 1);
 
   // Mark the run closed before the worker finishes; finishWorker must not insert a report or wake Lead.

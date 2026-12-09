@@ -20,29 +20,13 @@ test('default-deny: a worker is listed and runs its role\'s tools served here, a
   expect(await server.call(token, 'knowledge_read', { action: 'pack', pack: 'v3' })).toEqual({ ok: true, value: 'done' });
   expect(await server.call(token, 'workers', { action: 'create_run', objective: 'x' })).toEqual({ ok: false, error: 'workers is not given to a worker', unknownTool: true });
   expect(await server.call(token, 'shell', {})).toEqual({ ok: false, error: 'there is no tool named shell', unknownTool: true });
+  // the names Relay's tools had before M46 are gone, not translated
+  expect(await server.call(token, 'knowledge_get', { pack: 'v3' })).toEqual({ ok: false, error: 'there is no tool named knowledge_get', unknownTool: true });
 
   server.revoke(token);
   expect(await server.call(token, 'report_done', REPORT)).toMatchObject({ ok: false });
   expect(server.list('forged')).toBeNull();
   expect(() => new ToolServer({ shell: answer })).toThrow(/shell/);
-});
-
-test('a legacy tool name is called as the domain tool it became, with its arguments translated, though never listed; investigation_save is gone', async () => {
-  const server = new ToolServer({ knowledge_read: echo, slice_run: echo, preview: echo, git_tidy: echo });
-  const token = server.grant(lead());
-
-  expect(server.list(token)?.map(({ name }) => name).sort()).toEqual(['git_tidy', 'knowledge_read', 'preview', 'slice_run']);
-  expect(await server.call(token, 'knowledge_get', { pack: 'v3' })).toEqual({ ok: true, value: { action: 'pack', pack: 'v3' } });
-  expect(await server.call(token, 'failure_settle', { action: 'switch', sliceId: 's-1' })).toEqual({ ok: true, value: { action: 'settle', decision: 'switch', sliceId: 's-1' } });
-  expect(await server.call(token, 'slice_mark', { sliceId: 's-1', as: 'not_done', reason: 'Plan changed' }))
-    .toEqual({ ok: true, value: { action: 'put_back', sliceId: 's-1', reason: 'Plan changed' } });
-  expect(await server.call(token, 'backup_restore', { backup: 'b1' })).toEqual({ ok: true, value: { action: 'restore', backupId: 'b1' } });
-  // git_tidy kept its name: its old `do` call and its new `action` call are both taken
-  expect(await server.call(token, 'git_tidy', { do: 'remove_copy', copy: 'w1' })).toEqual({ ok: true, value: { action: 'remove_copy', copyId: 'w1' } });
-  expect(await server.call(token, 'git_tidy', { action: 'commit_first' })).toEqual({ ok: true, value: { action: 'commit_first' } });
-  // a legacy name of a tool not served here is refused as the new tool's
-  expect(await server.call(token, 'slice_save', { title: 'A', plan: 'B' })).toEqual({ ok: false, error: 'slice is not available in this engine', unknownTool: true });
-  expect(await server.call(token, 'investigation_save', { milestoneId: 'm-1' })).toEqual({ ok: false, error: 'there is no tool named investigation_save', unknownTool: true });
 });
 
 test('a role is shown, and held to, only the actions it may call, with the fields they use; Lead is shown them all', async () => {

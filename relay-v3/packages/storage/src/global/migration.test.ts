@@ -28,6 +28,7 @@ test('global.db migrates once, idempotently, into strict tables that pass the in
     { version: 7, name: 'drop_agent_read_only' },
     { version: 8, name: 'repair_builtin_agent_roles' },
     { version: 9, name: 'governor_partition' },
+    { version: 10, name: 'consolidated_tool_names' },
   ]);
   // a fresh host seeds the built-ins with no retired read_only column
   expect(db.prepare("SELECT name FROM pragma_table_info('agents') WHERE name = 'read_only'").all()).toEqual([]);
@@ -187,4 +188,22 @@ test('008 puts each built-in agent back on its shipped role slug, keeping its te
   // the frozen slugs are exactly what a fresh host seeds
   const migration = GLOBAL_MIGRATIONS[7]!.sql;
   for (const { name, role } of Object.values(DEFAULT_AGENTS)) expect(migration).toContain(`('${name}', '${role}')`);
+});
+
+test('010 renames the tools a built-in agent names to the consolidated ones, leaving custom agents and rewritten text alone', () => {
+  const db = migratedGlobalDb(GLOBAL_MIGRATIONS.slice(0, 9));
+  const writer = DEFAULT_AGENTS.Writer!.instructions;
+  const old = writer.replace('artifact "write_report"', 'write_report');
+  db.exec('DELETE FROM agents');
+  const insert = db.prepare('INSERT INTO agents (name, role, instructions, custom, updated_at) VALUES (?, ?, ?, ?, 1)');
+  insert.run('Writer', 'writer', old, 0);
+  insert.run('Scribe', 'writer', old, 1);
+  insert.run('Researcher', 'researcher', 'Keep reports with write_report.', 0);
+
+  expect(migrate(plainConnection(db), GLOBAL_MIGRATIONS.slice(0, 10))).toBe(1);
+  expect(db.prepare('SELECT name, instructions FROM agents ORDER BY name').all()).toEqual([
+    { name: 'Researcher', instructions: 'Keep reports with write_report.' },
+    { name: 'Scribe', instructions: old },
+    { name: 'Writer', instructions: writer }, // exactly what a fresh host seeds
+  ]);
 });

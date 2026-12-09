@@ -9,7 +9,7 @@ import { addSlice, testProject } from '../pipeline/fixture';
 import type { AgentPrompt, PromptAssembler } from '../knowledge/deliver';
 import type { Snapshots } from '../views/session';
 import { coordTools } from './coord-tools';
-import { withLegacyNames } from './legacy-aliases.fixture';
+import { composeTools } from './actions';
 import { ToolServer, type ToolCaller, type ToolHandler } from './server';
 
 const LEAD = '00000000-0000-4000-8000-00000000000f';
@@ -63,7 +63,7 @@ function setup(then: Then, assemble?: PromptAssembler) {
   });
   const server = new ToolServer(tools.handlers);
   cleanups.push(() => tools.drain());
-  return { conn, tools: withLegacyNames(tools.handlers), mailed, drain: () => tools.drain(), answers };
+  return { conn, tools: composeTools(tools.handlers), mailed, drain: () => tools.drain(), answers };
 }
 
 const call = (tools: Record<string, ToolHandler>, name: string, args: Record<string, unknown> = {}): Promise<unknown> =>
@@ -71,9 +71,9 @@ const call = (tools: Record<string, ToolHandler>, name: string, args: Record<str
 
 async function runWorker(then: Then) {
   const { conn, tools, mailed, drain, answers } = setup(then);
-  const { runId } = await call(tools, 'run_create', { objective: 'Review' }) as { runId: string };
-  const { taskId } = await call(tools, 'task_create', { runId, title: 'Review', spec: 'Review it', role: 'review' }) as { taskId: string };
-  const { dispatchId } = await call(tools, 'worker_start', { taskId, agent: 'Coder' }) as { dispatchId: string };
+  const { runId } = await call(tools, 'workers', { action: 'create_run', objective: 'Review' }) as { runId: string };
+  const { taskId } = await call(tools, 'workers', { action: 'create_task', runId, title: 'Review', spec: 'Review it', role: 'review' }) as { taskId: string };
+  const { dispatchId } = await call(tools, 'workers', { action: 'start', taskId, agent: 'Coder' }) as { dispatchId: string };
   await mailed;
   await drain();
   const dispatch = conn.prepare('SELECT outcome, last_error AS error FROM step_dispatches WHERE id = ?').get(dispatchId) as { outcome: string; error: string | null };
@@ -82,7 +82,7 @@ async function runWorker(then: Then) {
   return { dispatch, task: task.state, messages, answers };
 }
 
-test('a coordinated worker auto-approves permissions and completes via reply or report_done', async () => {
+test('a coordinated worker auto-approves permissions and completes via mail reply or report_done', async () => {
   for (const then of ['reply', 'report'] as const) {
     const { dispatch, task, messages, answers } = await runWorker(then);
     expect(answers).toEqual([{ outcome: { outcome: 'selected', optionId: 'yes' } }]);
@@ -93,24 +93,24 @@ test('a coordinated worker auto-approves permissions and completes via reply or 
   }
 });
 
-test('worker_start finds its agent by name or role ignoring case, refuses an unknown one before writing anything, and gives the worker its packs', async () => {
+test('workers start finds its agent by name or role ignoring case, refuses an unknown one before writing anything, and gives the worker its packs', async () => {
   const prompts: AgentPrompt[] = [];
   const { conn, tools, mailed, drain } = setup('reply', async (input) => (prompts.push(input), input.task));
-  const { runId } = await call(tools, 'run_create', { objective: 'Build' }) as { runId: string };
-  const { taskId } = await call(tools, 'task_create', { runId, title: 'Build', spec: 'Build it' }) as { taskId: string };
+  const { runId } = await call(tools, 'workers', { action: 'create_run', objective: 'Build' }) as { runId: string };
+  const { taskId } = await call(tools, 'workers', { action: 'create_task', runId, title: 'Build', spec: 'Build it' }) as { taskId: string };
   const written = () => conn.prepare('SELECT (SELECT count(*) FROM step_dispatches) AS dispatches, (SELECT count(*) FROM sessions) AS sessions').get();
 
-  await expect(call(tools, 'worker_start', { taskId, agent: 'Nobody' })).rejects.toThrow('No agent Nobody. Agents: Coder');
+  await expect(call(tools, 'workers', { action: 'start', taskId, agent: 'Nobody' })).rejects.toThrow('No agent Nobody. Agents: Coder');
   expect(written()).toEqual({ dispatches: 0, sessions: 1 });
 
-  const { dispatchId } = await call(tools, 'worker_start', { taskId, agent: ' BUILD ' }) as { dispatchId: string };
+  const { dispatchId } = await call(tools, 'workers', { action: 'start', taskId, agent: ' BUILD ' }) as { dispatchId: string };
   await mailed;
   await drain();
   expect(conn.prepare('SELECT agent_name AS agent FROM sessions WHERE dispatch_id = ?').get(dispatchId)).toEqual({ agent: 'Coder' });
   expect(prompts).toEqual([expect.objectContaining({ role: 'build', instructions: 'You write code.', lanes: [], knowledgePacks: ['web'] })]);
 });
 
-// worker_read: Lead reads any dispatch of the project, read-only; worker_stop and send stay with a worker's own chat.
+// worker_read: Lead reads any dispatch of the project, read-only; workers stop and mail send stay with a worker's own chat.
 const OTHER_CHAT = '00000000-0000-4000-8000-0000000000aa';
 const WORKER_D = '00000000-0000-4000-8000-000000000d01';
 const BUILD_D = '00000000-0000-4000-8000-000000000d02';
@@ -153,7 +153,7 @@ function readSetup() {
     snapshots: () => SNAPSHOTS, onMail: () => undefined, now: () => 50,
   });
   cleanups.push(() => tools.drain());
-  return { conn, tools: withLegacyNames(tools.handlers) };
+  return { conn, tools: composeTools(tools.handlers) };
 }
 
 type Read = { kind: string; stepType: string; state: string; items: { ordinal: number }[]; more: { before: number } | null; checkRuns: Record<string, unknown>[] } & Record<string, unknown>;
@@ -203,12 +203,12 @@ test('worker_read reads a command step\'s newest 5 check runs with a 4 KB output
   await expect(call(tools, 'worker_read', { dispatchId: '00000000-0000-4000-8000-000000000dff' })).rejects.toThrow('No dispatch');
 });
 
-test('worker_stop and send refuse pipeline dispatches and other chats\' workers, and worker_read writes nothing', async () => {
+test('workers stop and mail send refuse pipeline dispatches and other chats\' workers, and worker_read writes nothing', async () => {
   const { conn, tools } = readSetup();
   const before = conn.prepare('SELECT count(*) AS n FROM agent_mail').get() as { n: number };
   for (const dispatchId of [BUILD_D, TEST_D, WORKER_D]) {
-    await expect(call(tools, 'worker_stop', { dispatchId })).rejects.toThrow('of yours');
-    await expect(call(tools, 'send', { to: dispatchId, subject: 'Hi', body: 'Stop' })).rejects.toThrow('of yours');
+    await expect(call(tools, 'workers', { action: 'stop', dispatchId })).rejects.toThrow('of yours');
+    await expect(call(tools, 'mail', { action: 'send', to: dispatchId, subject: 'Hi', body: 'Stop' })).rejects.toThrow('of yours');
     await call(tools, 'worker_read', { dispatchId });
   }
   expect(conn.prepare('SELECT count(*) AS n FROM agent_mail').get()).toEqual(before);

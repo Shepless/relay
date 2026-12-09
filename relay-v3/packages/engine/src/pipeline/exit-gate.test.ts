@@ -176,13 +176,13 @@ test('omitted verdict and omitted report_done preserve last assistant text clean
   expect(engine.conn.prepare("SELECT count(*) AS n FROM pipeline_events WHERE slice_id = 's-noverdict' AND kind = 'review_fallback'").get()).toEqual({ n: 1 });
   expect(engine.conn.prepare("SELECT count(*) AS n FROM step_dispatches WHERE step_type = 'repair'").get()).toEqual({ n: 0 });
 
-  const runRes = await engine.tools.call(engine.leadToken, 'run_create', { objective: 'Check fallback' });
+  const runRes = await engine.tools.call(engine.leadToken, 'workers', { action: 'create_run', objective: 'Check fallback' });
   expect(runRes.ok).toBe(true);
   const runId = (runRes.ok ? (runRes.value as { runId: string }).runId : '');
-  const taskRes = await engine.tools.call(engine.leadToken, 'task_create', { runId, title: 'Silent check', spec: 'Investigate silently', role: 'other' });
+  const taskRes = await engine.tools.call(engine.leadToken, 'workers', { action: 'create_task', runId, title: 'Silent check', spec: 'Investigate silently', role: 'other' });
   expect(taskRes.ok).toBe(true);
   const taskId = (taskRes.ok ? (taskRes.value as { taskId: string }).taskId : '');
-  const started = await engine.tools.call(engine.leadToken, 'worker_start', { taskId, agent: 'Researcher', worktree: 'current' });
+  const started = await engine.tools.call(engine.leadToken, 'workers', { action: 'start', taskId, agent: 'Researcher', worktree: 'current' });
   expect(started.ok).toBe(true);
 
   await waitUntil(() => (engine.conn.prepare("SELECT count(*) AS n FROM agent_mail WHERE recipient_session_id = 'lead'").get() as { n: number }).n >= 1);
@@ -411,10 +411,10 @@ test('worker report_done wakes an idle Lead immediately and a busy Lead once its
   cleanups.push(() => engine.close());
   seedProject(engine.conn, 'true');
 
-  const runRes = await engine.tools.call(engine.leadToken, 'run_create', { objective: 'Wake check' });
+  const runRes = await engine.tools.call(engine.leadToken, 'workers', { action: 'create_run', objective: 'Wake check' });
   const runId = (runRes.ok ? (runRes.value as { runId: string }).runId : '');
-  const t1 = await engine.tools.call(engine.leadToken, 'task_create', { runId, title: 'Do worker task 1', spec: 'Run task 1', role: 'other' });
-  const t2 = await engine.tools.call(engine.leadToken, 'task_create', { runId, title: 'Do worker task 2', spec: 'Run task 2', role: 'other' });
+  const t1 = await engine.tools.call(engine.leadToken, 'workers', { action: 'create_task', runId, title: 'Do worker task 1', spec: 'Run task 1', role: 'other' });
+  const t2 = await engine.tools.call(engine.leadToken, 'workers', { action: 'create_task', runId, title: 'Do worker task 2', spec: 'Run task 2', role: 'other' });
   expect(t1.ok && t2.ok).toBe(true);
   task1 = (t1.ok ? (t1.value as { taskId: string }).taskId : '');
   task2 = (t2.ok ? (t2.value as { taskId: string }).taskId : '');
@@ -423,7 +423,7 @@ test('worker report_done wakes an idle Lead immediately and a busy Lead once its
     (engine.conn.prepare("SELECT count(*) AS n FROM agent_mail WHERE recipient_session_id = 'lead' AND read_at IS NULL").get() as { n: number }).n;
 
   // Case A: Lead is idle -> report_done wakes Lead immediately once.
-  const w1 = await engine.tools.call(engine.leadToken, 'worker_start', { taskId: task1, agent: 'Researcher', worktree: 'current' });
+  const w1 = await engine.tools.call(engine.leadToken, 'workers', { action: 'start', taskId: task1, agent: 'Researcher', worktree: 'current' });
   expect(w1.ok).toBe(true);
   await waitUntil(() => leadPrompts.length === 1 && unreadLeadMail() === 0 && !engine.chat.busy('lead'));
   expect(leadPrompts[0]).toContain('Task 1 finished cleanly');
@@ -438,7 +438,7 @@ test('worker report_done wakes an idle Lead immediately and a busy Lead once its
   const ownerTurn = engine.chat.sent('lead');
   await waitUntil(() => releaseLeadTurn !== null && engine.chat.busy('lead'));
 
-  const w2 = await engine.tools.call(engine.leadToken, 'worker_start', { taskId: task2, agent: 'Researcher', worktree: 'current' });
+  const w2 = await engine.tools.call(engine.leadToken, 'workers', { action: 'start', taskId: task2, agent: 'Researcher', worktree: 'current' });
   expect(w2.ok).toBe(true);
   await waitUntil(() => unreadLeadMail() === 1);
   // Flush two setImmediate ticks (WakeScheduler defers via setImmediate) to confirm busy Lead was not woken.
@@ -514,11 +514,11 @@ test('a coordinated worker runs under an agent lease, and one that hangs is kill
   seedProject(engine.conn, 'true');
   await engine.coordinator.recover();
 
-  const created = await engine.tools.call(engine.leadToken, 'run_create', { objective: 'Watchdog' });
+  const created = await engine.tools.call(engine.leadToken, 'workers', { action: 'create_run', objective: 'Watchdog' });
   const runId = created.ok ? (created.value as { runId: string }).runId : '';
-  const task = await engine.tools.call(engine.leadToken, 'task_create', { runId, title: 'Hang here', spec: 'Never finish', role: 'other' });
+  const task = await engine.tools.call(engine.leadToken, 'workers', { action: 'create_task', runId, title: 'Hang here', spec: 'Never finish', role: 'other' });
   const taskId = task.ok ? (task.value as { taskId: string }).taskId : '';
-  const started = await engine.tools.call(engine.leadToken, 'worker_start', { taskId, agent: 'Researcher', worktree: 'current' });
+  const started = await engine.tools.call(engine.leadToken, 'workers', { action: 'start', taskId, agent: 'Researcher', worktree: 'current' });
   const { dispatchId } = started.ok ? started.value as { dispatchId: string } : { dispatchId: '' };
   await waitUntil(() => hung);
   expect(leaseEvents).toEqual([`req:agent:${runId}`]);

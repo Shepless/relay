@@ -62,7 +62,7 @@ export function assemblePrompt(input: PromptInput): Prompt {
     `# Rules for every project\n\n${input.globalRules.trim()}`,
     `# Rules for this project\n\n${input.projectRules.trim()}`,
     ...included.map(packSection),
-    ...(catalog.length > 0 ? [`# Other knowledge packs (read with knowledge_get)\n\n${catalog.join('\n')}`] : []),
+    ...(catalog.length > 0 ? [`# Other knowledge packs (read with knowledge_read "pack")\n\n${catalog.join('\n')}`] : []),
     `# Task\n\n${input.task.trim()}`,
   ];
   return { text: sections.join('\n\n'), included: included.map((pack) => pack.name), overBudget };

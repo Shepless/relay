@@ -8,7 +8,7 @@ import { SessionRecords } from '../acp/records';
 import { ChatReads } from '../views/chat-reads';
 import { LEAD_CHAT } from '../views/fixture';
 import { approvalTools, executeApproval } from './approval-tools';
-import { withLegacyNames } from './legacy-aliases.fixture';
+import { composeTools } from './actions';
 import { settleQuestions } from './lead-tools';
 import { HostBridge } from './preview';
 import type { ToolCaller } from './server';
@@ -61,7 +61,7 @@ function project(dir = mkdtempSync(join(tmpdir(), 'relay-approvals-'))) {
   const cards = () => (conn.prepare("SELECT payload_json AS p FROM items WHERE kind = 'question' ORDER BY ordinal").all() as { p: string }[])
     .map(({ p }) => JSON.parse(p) as { title: string; questionKind: string; state: string; answer: string | null; options: { label: string }[] });
   const chatState = () => (conn.prepare('SELECT state FROM sessions WHERE id = ?').get(LEAD_CHAT) as { state: string }).state;
-  return { dir, conn, places, tools: withLegacyNames(approvalTools(places)), answer, cards, chatState, hostCalls, pipelineCalls };
+  return { dir, conn, places, tools: composeTools(approvalTools(places)), answer, cards, chatState, hostCalls, pipelineCalls };
 }
 
 const CODER = { name: 'Coder', role: 'coder', instructions: 'Code.', tools: [], knowledgePacks: [], custom: false };
@@ -122,7 +122,7 @@ test('each approval action refuses a missing target, else asks on an approval ca
   expect(p.conn.prepare('SELECT count(*) AS n FROM milestones').get()).toEqual({ n: 0 });
 });
 
-test('a card put up before M46/07 under a legacy tool name runs as the action it became, once, on the approve click', async () => {
+test('an approved card put up before M46/07 under a retired tool name is not run, and its answer and Lead\'s note say so', async () => {
   const p = project();
   seed(p.conn, p.dir);
   const title = 'Remove slice "Board"?';
@@ -132,43 +132,44 @@ test('a card put up before M46/07 under a legacy tool name runs as the action it
   });
   p.answer({ [title]: 'Remove slice' });
 
-  expect((await executeApproval(p.places, LEAD_CHAT)).note).toBe('The owner approved, and Relay ran:\n- slice remove: removed');
-  expect((await executeApproval(p.places, LEAD_CHAT)).note).toBe('');
-  expect(p.conn.prepare('SELECT count(*) AS n FROM slices WHERE id = ?').get(SLICE)).toEqual({ n: 0 });
+  const retired = 'not run: Relay no longer has this action, so ask for it again';
+  expect((await executeApproval(p.places, LEAD_CHAT)).note).toBe(`The owner approved, and Relay ran:\n- slice_remove: ${retired}`);
+  expect(p.cards()[0]?.answer).toBe(`Remove slice — ${retired}`);
+  expect(p.conn.prepare('SELECT count(*) AS n FROM slices WHERE id = ?').get(SLICE)).toEqual({ n: 1 });
 });
 
-test('milestone_remove and slice_remove refuse a slice past planned or ever run (and a milestone a release), before any card is put up', async () => {
+test('milestone remove and slice remove refuse a slice past planned or ever run (and a milestone a release), before any card is put up', async () => {
   const p = project();
   seed(p.conn, p.dir);
   const refusal = (kept: number, releases: number) => `has ${kept} slices past planned or run and ${releases} releases`;
   p.conn.db.exec(`UPDATE slices SET state = 'active' WHERE id = '${SLICE}'`);
-  await expect(p.tools.milestone_remove?.({ milestoneId: MILESTONE }, LEAD)).rejects.toThrow(refusal(1, 0));
-  await expect(p.tools.slice_remove?.({ sliceId: SLICE }, LEAD)).rejects.toThrow(`Slice ${SLICE} is active: only a planned slice never run can be removed`);
+  await expect(p.tools.milestone?.({ action: 'remove', milestoneId: MILESTONE }, LEAD)).rejects.toThrow(refusal(1, 0));
+  await expect(p.tools.slice?.({ action: 'remove', sliceId: SLICE }, LEAD)).rejects.toThrow(`Slice ${SLICE} is active: only a planned slice never run can be removed`);
   // Built and put back: planned again, but its run holds it (runs.slice_id is ON DELETE RESTRICT).
   p.conn.db.exec(`UPDATE slices SET state = 'planned' WHERE id = '${SLICE}';
     INSERT INTO runs (id, slice_id, objective, pipeline_json, state, created_at, updated_at, ended_at) VALUES ('run1', '${SLICE}', 'x', '{}', 'ended', 1, 1, 1)`);
-  await expect(p.tools.milestone_remove?.({ milestoneId: MILESTONE }, LEAD)).rejects.toThrow(refusal(1, 0));
-  await expect(p.tools.slice_remove?.({ sliceId: SLICE }, LEAD)).rejects.toThrow(`Slice ${SLICE} is planned but has run`);
+  await expect(p.tools.milestone?.({ action: 'remove', milestoneId: MILESTONE }, LEAD)).rejects.toThrow(refusal(1, 0));
+  await expect(p.tools.slice?.({ action: 'remove', sliceId: SLICE }, LEAD)).rejects.toThrow(`Slice ${SLICE} is planned but has run`);
   p.conn.db.exec(`DELETE FROM runs; INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at)
     VALUES ('rel1', '${MILESTONE}', 'k1', 'v1', 'git-tag', 'pending', 1, 1)`);
-  await expect(p.tools.milestone_remove?.({ milestoneId: MILESTONE }, LEAD)).rejects.toThrow(refusal(0, 1));
+  await expect(p.tools.milestone?.({ action: 'remove', milestoneId: MILESTONE }, LEAD)).rejects.toThrow(refusal(0, 1));
   expect(p.cards()).toEqual([]);
 });
 
-test('agent_remove takes only custom agents and agent_reset only built-in ones: a missing or wrong agent in the list refuses before any card', async () => {
+test('agent remove takes only custom agents and agent reset only built-in ones: a missing or wrong agent in the list refuses before any card', async () => {
   const p = project();
   for (const [tool, args, error] of [
-    ['agent_remove', { agents: ['Helper', 'Coder'] }, 'Coder is built in'],
-    ['agent_remove', { agents: ['Coder', 'Nobody'] }, 'No agent Nobody'],
-    ['agent_reset', { name: 'helper' }, 'Helper is not built in'],
+    ['agent', { action: 'remove', names: ['Helper', 'Coder'] }, 'Coder is built in'],
+    ['agent', { action: 'remove', names: ['Coder', 'Nobody'] }, 'No agent Nobody'],
+    ['agent', { action: 'reset', name: 'helper' }, 'Helper is not built in'],
   ] as const) await expect(p.tools[tool]?.(args, LEAD)).rejects.toThrow(error);
   expect(p.cards()).toEqual([]);
 });
 
-test('an approved slice_remove card whose slice was queued since it went up removes nothing', async () => {
+test('an approved slice remove card whose slice was queued since it went up removes nothing', async () => {
   const p = project();
   seed(p.conn, p.dir);
-  const { card } = (await p.tools.slice_remove?.({ sliceId: SLICE }, LEAD)) as { card: string };
+  const { card } = (await p.tools.slice?.({ action: 'remove', sliceId: SLICE }, LEAD)) as { card: string };
   p.conn.db.exec(`UPDATE slices SET state = 'queued' WHERE id = '${SLICE}'`);
   p.answer({ [card]: 'Remove slice' });
 
@@ -176,13 +177,13 @@ test('an approved slice_remove card whose slice was queued since it went up remo
   expect(p.conn.prepare('SELECT count(*) AS n FROM slices').get()).toEqual({ n: 1 });
 });
 
-test('milestone_remove takes a milestone with its planned slices and decisions on one approval card, shown as a roadmap card in the chat', async () => {
+test('milestone remove takes a milestone with its planned slices and decisions on one approval card, shown as a roadmap card in the chat', async () => {
   const p = project();
   seed(p.conn, p.dir);
   new RoadmapStore(p.conn, now).addSlice({ id: OTHER, milestoneId: MILESTONE, title: 'Inbox', position: 2 });
   p.conn.db.exec(`INSERT INTO decisions (id, milestone_id, n, sentence, reason, created_at) VALUES ('${DECISION}', '${MILESTONE}', 1, 'Keep it', 'v2', 1)`);
 
-  const { card } = (await p.tools.milestone_remove?.({ milestoneId: MILESTONE }, LEAD)) as { card: string };
+  const { card } = (await p.tools.milestone?.({ action: 'remove', milestoneId: MILESTONE }, LEAD)) as { card: string };
   expect({ card, cards: p.cards().length }).toEqual({ card: 'Remove milestone "Views" and its 2 planned slices?', cards: 1 });
   p.answer({ [card]: 'Remove milestone' });
   // As in the engine: approvals run as the owner's turn is taken, before its stream opens, so nothing can be posted.
@@ -199,20 +200,20 @@ test('milestone_remove takes a milestone with its planned slices and decisions o
   })]);
 });
 
-test('release_go puts a release off or dismisses it at once, with no card; failure_settle answers a gate only on the owner\'s approval', async () => {
+test('milestone release puts a release off or dismisses it at once, with no card; slice_run settle answers a gate only on the owner\'s approval', async () => {
   const p = project();
   seed(p.conn, p.dir);
-  expect(await p.tools.release_go?.({ milestoneId: MILESTONE, decision: 'notYet', note: 'After QA' }, LEAD)).toEqual({ done: 'put off' });
-  expect(await p.tools.release_go?.({ milestoneId: MILESTONE, decision: 'dismiss' }, LEAD)).toEqual({ done: 'dismissed' });
-  await expect(p.tools.release_go?.({ milestoneId: MILESTONE, decision: 'dismiss', note: 'No' }, LEAD)).rejects.toThrow('a note goes with notYet');
+  expect(await p.tools.milestone?.({ action: 'release', milestoneId: MILESTONE, decision: 'notYet', note: 'After QA' }, LEAD)).toEqual({ done: 'put off' });
+  expect(await p.tools.milestone?.({ action: 'release', milestoneId: MILESTONE, decision: 'dismiss' }, LEAD)).toEqual({ done: 'dismissed' });
+  await expect(p.tools.milestone?.({ action: 'release', milestoneId: MILESTONE, decision: 'dismiss', note: 'No' }, LEAD)).rejects.toThrow('a note goes with notYet');
   expect(p.cards()).toEqual([]);
 
   // a slice held on a failure is not at a gate, and a gate's answer settles one slice, never a milestone
-  await expect(p.tools.failure_settle?.({ action: 'approve', sliceId: SLICE }, LEAD)).rejects.toThrow('is not waiting at a gate');
-  await expect(p.tools.failure_settle?.({ action: 'approve', milestoneId: MILESTONE }, LEAD)).rejects.toThrow('give its sliceId');
-  await expect(p.tools.failure_settle?.({ action: 'retry', sliceId: SLICE, milestoneId: MILESTONE }, LEAD)).rejects.toThrow('not both');
+  await expect(p.tools.slice_run?.({ action: 'settle', decision: 'approve', sliceId: SLICE }, LEAD)).rejects.toThrow('is not waiting at a gate');
+  await expect(p.tools.slice_run?.({ action: 'settle', decision: 'approve', milestoneId: MILESTONE }, LEAD)).rejects.toThrow('give its sliceId');
+  await expect(p.tools.slice_run?.({ action: 'settle', decision: 'retry', sliceId: SLICE, milestoneId: MILESTONE }, LEAD)).rejects.toThrow('not both');
   p.conn.db.exec(`UPDATE slices SET hold_code = 'waiting_owner', hold_message = 'Waiting for approval at gate' WHERE id = '${SLICE}'`);
-  const { card } = (await p.tools.failure_settle?.({ action: 'request_changes', sliceId: SLICE, note: 'Tighten the copy' }, LEAD)) as { card: string };
+  const { card } = (await p.tools.slice_run?.({ action: 'settle', decision: 'request_changes', sliceId: SLICE, note: 'Tighten the copy' }, LEAD)) as { card: string };
   expect(p.pipelineCalls).toHaveLength(2);
   p.answer({ [card]: 'Request changes' });
   expect((await executeApproval(p.places, LEAD_CHAT)).note).toContain('slice_run settle: changes requested');
@@ -228,10 +229,10 @@ test('only the exact approve answer runs, once: Cancel, an unanswered card or ot
   const p = project();
   seed(p.conn, p.dir);
   const titles: string[] = [];
-  for (const args of [{ sliceId: SLICE }, { name: 'Coder' }, { milestoneId: MILESTONE }, { agents: ['Helper'] }]) {
-    const tool = 'sliceId' in args ? 'slice_remove' : 'name' in args ? 'agent_reset' : 'milestoneId' in args ? 'release_go' : 'agent_remove';
-    titles.push(((await p.tools[tool]?.(args, LEAD)) as { card: string }).card);
-  }
+  for (const [tool, args] of [
+    ['slice', { action: 'remove', sliceId: SLICE }], ['agent', { action: 'reset', name: 'Coder' }],
+    ['milestone', { action: 'release', milestoneId: MILESTONE }], ['agent', { action: 'remove', names: ['Helper'] }],
+  ] as const) titles.push(((await p.tools[tool]?.(args, LEAD)) as { card: string }).card);
   const [slice, reset, release, remove] = titles as [string, string, string, string];
   // The release card stays open: the owner's message answers other cards and sends nothing for it.
   p.answer({ [slice]: 'Remove slice', [reset]: 'Cancel', [remove]: 'Remove agents please' });

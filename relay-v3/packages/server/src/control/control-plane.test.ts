@@ -456,7 +456,7 @@ test("an engine's global.server.status shows only its own project's governor lin
   expect(seen).toMatchObject({ version: '3.0.0', cpu: owner.cpu });
 });
 
-test("a Lead's workflow_save and workflow_remove host calls persist, push snapshot.workflows to the engine and patch every workflows follower live", async () => {
+test("a Lead's workflow save and remove host calls persist, push snapshot.workflows to the engine and patch every workflows follower live", async () => {
   const { store, conn } = openGlobalStore(':memory:', () => 1_000);
   store.projects.add({ id: 'p-a', name: 'A', path: '/projects/a', position: 0 });
   store.workflows.seedDefaults();

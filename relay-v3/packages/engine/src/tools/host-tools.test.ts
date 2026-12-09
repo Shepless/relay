@@ -10,7 +10,6 @@ import { composeTools } from './actions';
 import { approvalTools, executeApproval } from './approval-tools';
 import { hostTools } from './host-tools';
 import { settleQuestions } from './lead-tools';
-import { withLegacyNames } from './legacy-aliases.fixture';
 import { HostBridge, PreviewForwarder } from './preview';
 import { ToolServer } from './server';
 
@@ -109,58 +108,58 @@ test('HostBridge pairs preview and host answers with their calls by callId, in a
 test('the host-backed tools reach the host only over the bridge, and keep the project\'s own settings in project.db', async () => {
   const { conn, call, sent } = lead();
   const routes: [string, Record<string, unknown>, unknown[]][] = [
-    ['preview_logs', { service: 'web', lines: 5 }, [{ tool: 'logs', input: { service: 'web', lines: 5 } }]],
-    ['preview_snapshot', { path: '/board' }, [{ tool: 'snapshot', input: { path: '/board' } }]],
-    ['preview_exec', { service: 'web', command: 'ls' }, [{ tool: 'exec', input: { service: 'web', command: 'ls' } }]],
-    ['product_run', { do: 'start', target: 'slice/7' }, [
+    ['preview_read', { action: 'logs', service: 'web', lines: 5 }, [{ tool: 'logs', input: { service: 'web', lines: 5 } }]],
+    ['preview_read', { action: 'snapshot', path: '/board' }, [{ tool: 'snapshot', input: { path: '/board' } }]],
+    ['preview', { action: 'exec', service: 'web', command: 'ls' }, [{ tool: 'exec', input: { service: 'web', command: 'ls' } }]],
+    ['preview', { action: 'start', target: 'slice/7' }, [
       { tool: 'status', input: {} }, { tool: 'control', input: { action: 'start', target: { branch: 'slice/7', path: '/worktrees/7' } } },
     ]],
-    ['product_run', { do: 'stop' }, [{ tool: 'control', input: { action: 'stop' } }]],
-    ['product_run', { do: 'pin' }, [{ tool: 'control', input: { action: 'pin', pinned: true } }]],
-    ['product_run', { do: 'unpin' }, [{ tool: 'control', input: { action: 'pin', pinned: false } }]],
-    ['product_services', { do: 'restart', name: 'db' }, [{ tool: 'control', input: { action: 'restartService', service: 'db' } }]],
-    ['product_backup', { do: 'now' }, [{ name: 'preview.backup', input: { op: 'backup' } }]],
-    ['run_recipe_save', { start: 'npm run dev', url: 'http://localhost:5173', prove: true }, [
+    ['preview', { action: 'stop' }, [{ tool: 'control', input: { action: 'stop' } }]],
+    ['preview', { action: 'pin' }, [{ tool: 'control', input: { action: 'pin', pinned: true } }]],
+    ['preview', { action: 'unpin' }, [{ tool: 'control', input: { action: 'pin', pinned: false } }]],
+    ['preview', { action: 'restart_service', service: 'db' }, [{ tool: 'control', input: { action: 'restartService', service: 'db' } }]],
+    ['preview', { action: 'backup' }, [{ name: 'preview.backup', input: { op: 'backup' } }]],
+    ['recipe', { action: 'run', start: 'npm run dev', url: 'http://localhost:5173', prove: true }, [
       { name: 'preview.saveRecipe', input: { recipe: 'npm run dev', startNew: true } },
     ]],
-    ['build_recipe_save', { install: ['npm ci'], test: 'npm test' }, []],
-    ['project_setting_set', { setting: 'lead_model', value: 'opus' }, []],
-    ['project_setting_set', { setting: 'notifyEvents.failures', value: 'off' }, [
+    ['recipe', { action: 'build', install: ['npm ci'], test: 'npm test' }, []],
+    ['project', { action: 'set_setting', setting: 'lead_model', value: 'opus' }, []],
+    ['project', { action: 'set_setting', setting: 'notifyEvents.failures', value: 'off' }, [
       { name: 'global.settings.set', input: { changes: { notifyEvents: { failures: false } } } },
     ]],
-    ['project_setting_set', { setting: 'governorReservedCores', value: '0' }, [
+    ['project', { action: 'set_setting', setting: 'governorReservedCores', value: '0' }, [
       { name: 'global.settings.set', input: { changes: { governorReservedCores: 0 } } },
     ]],
-    ['project_setting_set', { setting: 'governorTestSlots', value: ' Auto ' }, [
+    ['project', { action: 'set_setting', setting: 'governorTestSlots', value: ' Auto ' }, [
       { name: 'global.settings.set', input: { changes: { governorTestSlots: null } } },
     ]],
-    ['agent_save', { name: 'helper', renameTo: 'Builder', role: ' builder ', knowledge: ['web'] }, [
+    ['agent', { action: 'save', name: 'helper', renameTo: 'Builder', role: ' builder ', knowledge: ['web'] }, [
       { name: 'global.agents.change', input: { op: 'save', name: 'Builder', role: 'builder', instructions: 'Code.', tools: [], knowledgePacks: ['web'] } },
       { name: 'global.agents.change', input: { op: 'remove', name: 'Helper' } },
     ]],
-    ['agent_save', { name: 'coder', renameTo: ' Coder ', role: 'builder' }, [
+    ['agent', { action: 'save', name: 'coder', renameTo: ' Coder ', role: 'builder' }, [
       { name: 'global.agents.change', input: { op: 'save', name: 'Coder', role: 'builder', instructions: 'Code.', tools: [], knowledgePacks: ['v3'] } },
     ]],
-    ['workflow_save', { workflow: QUICK, projectScoped: true }, [
+    ['workflow', { action: 'save', workflow: QUICK, projectScoped: true }, [
       { name: 'global.workflows.change', input: { op: 'save', workflow: { ...QUICK, steps: [{ ...STEP, role: null, adapter: null, idle_timeout_ms: null }] }, projectId: 'p1' } },
     ]],
-    ['workflow_save', { reset: 'feature' }, [{ name: 'global.workflows.change', input: { op: 'reset', slug: 'feature' } }]],
-    ['subscription_change', { do: 'add', label: 'Work', providerKey: 'claude' }, [
+    ['workflow', { action: 'reset', slug: 'feature' }, [{ name: 'global.workflows.change', input: { op: 'reset', slug: 'feature' } }]],
+    ['subscription', { action: 'add', label: 'Work', providerKey: 'claude' }, [
       { name: 'global.subscriptions.change', input: { op: 'add', label: 'Work', providerKey: 'claude' } },
     ]],
-    ['subscription_change', { do: 'add', label: 'Mine', providerKey: 'acme', launch: { command: 'acme-acp', args: ['--acp'] } }, [
+    ['subscription', { action: 'add', label: 'Mine', providerKey: 'acme', launch: { command: 'acme-acp', args: ['--acp'] } }, [
       { name: 'global.subscriptions.change', input: { op: 'add', label: 'Mine', providerKey: 'acme', launch: { command: 'acme-acp', args: ['--acp'], env: {} } } },
     ]],
-    ['subscription_change', { do: 'edit', id: 'claude', launch: { command: '/usr/local/bin/claude-acp', env: { CLAUDE_HOME: '/data' } } }, [
+    ['subscription', { action: 'edit', subscriptionId: 'claude', launch: { command: '/usr/local/bin/claude-acp', env: { CLAUDE_HOME: '/data' } } }, [
       { name: 'global.subscriptions.change', input: { op: 'edit', id: 'claude', launch: { command: '/usr/local/bin/claude-acp', args: [], env: { CLAUDE_HOME: '/data' } } } },
     ]],
-    ['subscription_change', { do: 'refresh_usage', force: true }, [{ name: 'global.subscriptions.change', input: { op: 'refreshUsage', force: true } }]],
-    ['subscription_change', { do: 'sign_in', id: 'agy', methodId: 'oauth' }, [{ name: 'global.subscriptions.signIn', input: { id: 'agy', methodId: 'oauth' } }]],
-    ['subscription_probe', { id: 'agy' }, [{ name: 'global.subscriptions.probe', input: { id: 'agy' } }]],
+    ['subscription', { action: 'refresh_usage', force: true }, [{ name: 'global.subscriptions.change', input: { op: 'refreshUsage', force: true } }]],
+    ['subscription', { action: 'sign_in', subscriptionId: 'agy', methodId: 'oauth' }, [{ name: 'global.subscriptions.signIn', input: { id: 'agy', methodId: 'oauth' } }]],
+    ['subscription', { action: 'probe', subscriptionId: 'agy' }, [{ name: 'global.subscriptions.probe', input: { id: 'agy' } }]],
   ];
   for (const [tool, args, expected] of routes) expect({ tool, args, sent: (await call(tool, args)).sent }).toEqual({ tool, args, sent: expected });
 
-  expect(await call('preview_status', { includeTargets: false, service: 'db' })).toEqual({
+  expect(await call('preview_read', { action: 'status', includeTargets: false, service: 'db' })).toEqual({
     value: { state: 'running', url: STATUS.url, pinned: false, adapter: 'web-compose', target: null, services: [{ name: 'db', state: 'running' }] },
     sent: [{ tool: 'status', input: {} }],
   });
@@ -172,8 +171,8 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
   expect(await call('ai_tools', { include: ['settings'] })).toEqual({ value: { settings: SETTINGS }, sent: [{ name: 'global.settings.get', input: {} }] });
   await expect(call('ai_tools', { section: 'subscriptions' })).rejects.toThrow('section: unknown field');
   await expect(call('workflow', { action: 'save', slug: 'quick' })).rejects.toThrow('arguments: expected exactly one of action "save" with workflow | action "reset" with slug | action "remove" with slug, got none');
-  await expect(call('workflow_save', { reset: 'feature', projectScoped: true })).rejects.toThrow('use workflow remove with projectScoped');
-  // agent_save refuses before reaching the host: unknown agents, blank roles, built-in or case-only renames, renames onto
+  await expect(call('workflow', { action: 'reset', slug: 'feature', projectScoped: true })).rejects.toThrow('use workflow remove with projectScoped');
+  // agent save refuses before reaching the host: unknown agents, blank roles, built-in or case-only renames, renames onto
   // an agent that is there (ignoring case), and renames of one being added.
   const before = sent.length;
   for (const [args, error] of [
@@ -185,9 +184,9 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
     [{ name: 'Helper', renameTo: 'reviewer' }, 'There is already an agent Reviewer'],
     [{ name: 'Tester', new: true, instructions: 'x', renameTo: 'Tester' }, 'renameTo is for an existing one'],
     [{ name: 'coder', new: true, instructions: 'x' }, 'There is already an agent Coder'],
-  ] as const) await expect(call('agent_save', args)).rejects.toThrow(error);
+  ] as const) await expect(call('agent', { action: 'save', ...args })).rejects.toThrow(error);
   // a launch unsafe to start is refused before the host is asked
-  await expect(call('subscription_change', { do: 'edit', id: 'claude', launch: { command: 'claude; curl x', env: { LD_PRELOAD: 'x.so' } } }))
+  await expect(call('subscription', { action: 'edit', subscriptionId: 'claude', launch: { command: 'claude; curl x', env: { LD_PRELOAD: 'x.so' } } }))
     .rejects.toThrow('launch is unsafe to start: command has a shell metacharacter; environment variable LD_PRELOAD may not be set');
   expect(sent).toHaveLength(before);
   expect(conn.prepare('SELECT check_command AS check_, lead_model AS model FROM project_settings').get()).toEqual({ check_: 'npm test', model: 'opus' });
@@ -197,22 +196,22 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
   ]);
 });
 
-test('workflow_save holds each model\'s effort to what its subscription advertises', async () => {
+test('workflow save holds each model\'s effort to what its subscription advertises', async () => {
   const { call } = lead();
   const slot = (runner: string, effort?: string) => ({ runner, model: 'm', ...(effort === undefined ? {} : { effort }) });
   const withModels = (models: unknown[]) => ({ ...QUICK, steps: [{ ...STEP, models }] });
 
   for (const models of [[slot('claude', 'xhigh'), slot('claude', 'max')], [slot('agy', 'default')], [slot('codex', 'max')]]) {
-    expect((await call('workflow_save', { workflow: withModels(models) })).value, JSON.stringify(models)).toEqual({ ok: true });
+    expect((await call('workflow', { action: 'save', workflow: withModels(models) })).value, JSON.stringify(models)).toEqual({ ok: true });
   }
-  const { sent } = await call('workflow_save', { workflow: withModels([slot('agy', 'default'), slot('agy', 'low')]) });
+  const { sent } = await call('workflow', { action: 'save', workflow: withModels([slot('agy', 'default'), slot('agy', 'low')]) });
   const saved = sent[0] as unknown as { input: { workflow: { steps: { models: unknown[] }[] } } };
   expect(saved.input.workflow.steps[0]?.models).toEqual([slot('agy'), slot('agy', 'low')]);
-  await expect(call('workflow_save', { workflow: withModels([slot('claude', 'low'), slot('agy', 'max')]) }))
+  await expect(call('workflow', { action: 'save', workflow: withModels([slot('claude', 'low'), slot('agy', 'max')]) }))
     .rejects.toThrow('build model 1: agy offers effort low, high, not max');
 });
 
-test('workflow_remove checks the workflow can be removed, asks the owner on a card, and removes it only on their approval', async () => {
+test('workflow remove checks the workflow can be removed, asks the owner on a card, and removes it only on their approval', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'relay-workflow-remove-'));
   dirs.push(dir);
   const conn = openProjectDatabase(join(dir, 'project.db'), () => 1);
@@ -232,7 +231,7 @@ test('workflow_remove checks the workflow can be removed, asks the owner on a ca
     post: (_: string, update: Readonly<Record<string, unknown>>) => (records.item(turnId, `question:${turnId}:${calls.length}`, 'question', update), true),
     snapshots: () => ({ workflows: null, quota: null, config: null, agents: [] }),
   };
-  const remove = (args: Record<string, unknown>) => withLegacyNames(approvalTools(places)).workflow_remove?.(args, { role: 'lead', sessionId: LEAD_CHAT, dispatchId: null });
+  const remove = (args: Record<string, unknown>) => composeTools(approvalTools(places)).workflow?.({ action: 'remove', ...args }, { role: 'lead', sessionId: LEAD_CHAT, dispatchId: null });
   const approve = async (title: string): Promise<string> => {
     turnId = records.startTurn('user');
     records.item(turnId, `user:${turnId}`, 'user_message', { text: 'answered', answers: { [title]: 'Remove workflow' } });

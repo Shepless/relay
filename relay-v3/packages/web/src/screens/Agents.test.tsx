@@ -75,7 +75,7 @@ test('lists built-in then custom agents, edits and saves one, creates and delete
   await screen.fail('global.agents.read', 'unreadable');
   click('Retry'); // a failed read is read again
   expect(screen.calls('global.agents.read')).toEqual([{ name: 'Lead' }, { name: 'Lead' }]);
-  await screen.answer('global.agents.read', agent('Lead', { tools: ['show_file'] }));
+  await screen.answer('global.agents.read', agent('Lead', { tools: ['artifact'] }));
   expect(document.body.textContent).not.toMatch(/model|tier|effort/i);
   expect(() => button('Delete agent')).toThrow(); // built-ins are never deleted
   expect(button('Save').disabled).toBe(true);
@@ -86,7 +86,7 @@ test('lists built-in then custom agents, edits and saves one, creates and delete
   click('Save');
   expect(screen.calls('global.agents.change')).toEqual([{ op: 'save', name: 'Lead', role: 'planner', instructions: 'Plan.', knowledgePacks: [] }]);
   await screen.answer('global.agents.change', DONE);
-  await screen.answer('global.agents.read', agent('Lead', { role: 'planner', tools: ['show_file'] }));
+  await screen.answer('global.agents.read', agent('Lead', { role: 'planner', tools: ['artifact'] }));
   expect(button('Save').disabled).toBe(true); // the re-read draft is the saved agent
 
   click('New agent');
