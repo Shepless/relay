@@ -13,7 +13,7 @@ import { mentionSpans, type Mention } from './composer-trigger';
 import { groupExchanges, type ChatItem, type Exchange, type ExchangeEntry, type QuestionItem, type TurnMeta } from './chat-exchanges';
 import type { ChatCard, ModelRoute } from './chat-text';
 import { ChatMarkdown, replyFilePaths, type FileLinks } from './ChatMarkdown';
-import { ChatReleaseCard } from './ChatReleaseCard';
+import { ChatReleaseCard, type ReleaseActions } from './ChatReleaseCard';
 import { ActivityDivider, WorkGroup } from './ChatWork';
 import { CopyButton } from './CodeBlock';
 import { useFileMeta } from './FileCard';
@@ -112,6 +112,8 @@ interface FeedProps {
   readonly roadmap?: RoadmapOpens | null;
   /** Older and newer pages read as the reader scrolls; without it, the feed shows only the items it is given. */
   readonly history?: FeedHistory | null;
+  /** Release cards follow the `releases` view and decide there; without it, a release card is the plain offer. */
+  readonly releases?: ReleaseActions | null;
 }
 
 /** A feed the owner acts in, given what its cards do; or a read-only one, given only what they read, its cards all settled. */
@@ -142,6 +144,8 @@ interface FeedContext {
   readonly resolveProposal: ArtifactActions['resolveProposal'] | null;
   readonly roadmap: RoadmapOpens | null;
   readonly playbook: PlaybookActions | null;
+  /** Live release actions; null in a read-only feed or without a transport. */
+  readonly releases: ReleaseActions | null;
 }
 
 /** A file opened in the viewer: a project file a reply referenced, at its line, or a sent attachment. */
@@ -173,6 +177,7 @@ function feedAccess(props: ChatFeedProps): FeedAccess {
  */
 export function ChatFeed(props: ChatFeedProps) {
   const { items, turns, running, openNeeds, author = 'Lead', jump = null, roadmap = null, history = null } = props;
+  const releaseActions = props.releases ?? null;
   const list = useRef<VirtualListHandle>(null);
   const paging = useFeedPaging(history, items, list);
   // a feed moved back from the newest end (a search jump) shows none of the newest exchange's live state or offers
@@ -194,8 +199,8 @@ export function ChatFeed(props: ChatFeedProps) {
   const recordUrl = props.artifactActions?.recordUrl;
   const openRecord = useMemo(() => (recordUrl === undefined ? null : (path: string) => setOpened({ path, url: recordUrl(path), line: null })), [recordUrl]);
   const context = useMemo<FeedContext>(
-    () => ({ openNeeds, readOnly, author, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, resolveProposal, roadmap, playbook }),
-    [openNeeds, readOnly, author, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, resolveProposal, roadmap, playbook],
+    () => ({ openNeeds, readOnly, author, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, resolveProposal, roadmap, playbook, releases: readOnly ? null : releaseActions }),
+    [openNeeds, readOnly, author, resolved, onResolve, actions, files, checkFiles, openAttachment, openRecord, resolveProposal, roadmap, playbook, releaseActions],
   );
   const last = exchanges.at(-1);
   const offers = useMemo(() => (turnActions === null || !atLive ? null : offersFor(last, turns, running, turnActions)), [last, turns, running, turnActions, atLive]);
@@ -460,8 +465,9 @@ const ExchangeView = memo(function ExchangeView({ exchange, turns, live, offers,
   const lastEntry = entries.at(-1);
   const newestAnswer = newestAnswerIn(exchange.entries, isNewest);
   const inLiveCards = useMemo(() => (context.roadmap === null ? NO_LIVE_SLICES : liveSlicesByTurn(exchange.entries)), [context.roadmap, exchange.entries]);
+  const boundReleases = useMemo(() => boundReleasesByTurn(exchange.entries), [exchange.entries]);
   const entryView = (entry: ExchangeEntry) => (
-    <Entry key={`${entry.type}:${entry.key}`} entry={entry} live={live && entry === lastEntry} highlight={highlight} inLiveCards={inLiveCards} newestAnswer={newestAnswer} context={context} />
+    <Entry key={`${entry.type}:${entry.key}`} entry={entry} live={live && entry === lastEntry} highlight={highlight} inLiveCards={inLiveCards} boundReleases={boundReleases} newestAnswer={newestAnswer} context={context} />
   );
   const { prompt } = exchange;
   const edited = wasEdited(prompt?.turnId, replies, turns);
@@ -512,6 +518,21 @@ function liveSlicesByTurn(entries: readonly ExchangeEntry[]): LiveSlices {
     if (entry.type === 'roadmap') byTurn.set(entry.items[0]?.turnId ?? null, new Set(scopeIds(netChanges(entry.items)).sliceIds));
   }
   return byTurn;
+}
+
+type BoundReleases = ReadonlyMap<number | null, ReadonlySet<MilestoneId>>;
+const NO_BOUND_RELEASES: BoundReleases = new Map();
+
+/** The milestones each turn's tool-posted release cards name, by turn: a markdown release card of the same turn would say it twice. */
+function boundReleasesByTurn(entries: readonly ExchangeEntry[]): BoundReleases {
+  let named: Map<number | null, Set<MilestoneId>> | null = null;
+  for (const entry of entries) {
+    if (entry.type !== 'release') continue;
+    named ??= new Map();
+    const turn = entry.item.turnId;
+    named.set(turn, (named.get(turn) ?? new Set()).add(entry.milestoneId));
+  }
+  return named ?? NO_BOUND_RELEASES;
 }
 
 interface ReplyViewProps {
@@ -646,13 +667,15 @@ interface EntryProps {
   readonly highlight: number | null;
   /** The slices the exchange's live roadmap cards name, by turn. */
   readonly inLiveCards: LiveSlices;
+  /** The milestones the exchange's tool-posted release cards name, by turn. */
+  readonly boundReleases: BoundReleases;
   /** The id of Lead's newest answer when it is in this exchange. */
   readonly newestAnswer: number | undefined;
   readonly context: FeedContext;
 }
 
 /** One entry of an exchange; `live` only for the last entry of a live exchange, as the turn has moved past the others. */
-function Entry({ entry, live, highlight, inLiveCards, newestAnswer, context }: EntryProps) {
+function Entry({ entry, live, highlight, inLiveCards, boundReleases, newestAnswer, context }: EntryProps) {
   switch (entry.type) {
     case 'roadmap': {
       const { roadmap } = context;
@@ -689,6 +712,12 @@ function Entry({ entry, live, highlight, inLiveCards, newestAnswer, context }: E
           <PlaybookRunCard run={entry.run} actions={context.playbook} openRecord={context.openRecord} />
         </CardFrame>
       );
+    case 'release':
+      return (
+        <CardFrame>
+          <ReleaseEntry item={entry.item} milestoneId={entry.milestoneId} resolveKey={`r:${entry.key}`} context={context} />
+        </CardFrame>
+      );
     case 'questions':
       return (
         <CardFrame>
@@ -704,7 +733,7 @@ function Entry({ entry, live, highlight, inLiveCards, newestAnswer, context }: E
             streaming={live}
             files={context.files}
             renderCard={(card, index) =>
-              card.type === 'slice' && shownLive?.has(card.sliceId) === true ? null : (
+              (card.type === 'slice' && shownLive?.has(card.sliceId) === true) || (card.type === 'release' && boundReleases.get(entry.item.turnId)?.has(card.milestoneId) === true) ? null : (
                 <CardFrame>
                   <InlineChatCard card={card} newest={entry.item.id === newestAnswer} resolveKey={`${entry.item.id}:${index}`} context={context} />
                 </CardFrame>
@@ -747,6 +776,23 @@ function Questions({ items, context, resolveKey }: { readonly items: readonly Qu
       onResolved={(summary) => context.onResolve(resolveKey, summary)}
       answer={context.actions.answer}
       upload={context.actions.upload}
+    />
+  );
+}
+
+/** A release approval Lead's tool posted: it follows its milestone's release live, or is the plain offer where the feed has no transport. */
+function ReleaseEntry({ item, milestoneId, resolveKey, context }: { readonly item: QuestionItem; readonly milestoneId: MilestoneId; readonly resolveKey: string; readonly context: FeedContext }) {
+  return (
+    <ChatReleaseCard
+      milestoneId={milestoneId}
+      title={item.title}
+      cardAt={item.at}
+      settledAnswer={item.answer}
+      releases={context.releases}
+      live={!context.readOnly && item.state === 'open' && item.answer === null}
+      resolved={context.resolved[resolveKey]}
+      onResolved={(choice) => context.onResolve(resolveKey, choice)}
+      fallbackRelease={context.actions.release}
     />
   );
 }

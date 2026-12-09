@@ -1,4 +1,4 @@
-import { isId, type RpcOutput, type RunId, type SessionId } from '@relay-v3/contract';
+import { isId, type MilestoneId, type RpcOutput, type RunId, type SessionId } from '@relay-v3/contract';
 
 /** One structured item of a chat, as `chat.transcript` and the `chat` stream give it. */
 export type ChatItem = NonNullable<RpcOutput<'chat.transcript'>['items']>[number];
@@ -25,6 +25,8 @@ export type ExchangeEntry =
   | { readonly type: 'activity'; readonly key: number; readonly item: ActivityItem }
   /** The chat moved to another AI tool or model, or was compacted: a timeline divider in place. */
   | { readonly type: 'switch'; readonly key: number; readonly item: ModelSwitchItem }
+  /** A release approval Lead's tool posted: one live card of its milestone's release, never a wizard question. */
+  | { readonly type: 'release'; readonly key: number; readonly item: QuestionItem; readonly milestoneId: MilestoneId }
   /** Questions asked together, answered in one wizard. */
   | { readonly type: 'questions'; readonly key: number; readonly items: readonly QuestionItem[] }
   /** What one turn showed or kept (files, reports, designs, proposals), gathered into one card where the first came. */
@@ -234,6 +236,7 @@ type Building =
   | Entry<'answer'>
   | Entry<'activity'>
   | Entry<'switch'>
+  | Entry<'release'>
   | (Entry<'work'> & { readonly items: WorkItem[] })
   | (Entry<'questions'> & { readonly items: QuestionItem[] })
   | (Entry<'artifacts'> & { readonly items: NoticeItem[]; readonly artifacts: TurnArtifact[] })
@@ -284,16 +287,23 @@ const startsOwnRun = (current: Grouping, item: ChatItem): boolean =>
 
 const sameItems = (a: readonly ChatItem[], b: readonly ChatItem[]): boolean => a.length === b.length && a.every((item, index) => item === b[index]);
 
+/** Adds a release approval a tool posted as its own entry, apart from the questions beside it; false for any other item (or a binding naming no milestone). */
+function appendRelease(entries: Building[], item: ChatItem): boolean {
+  if (item.kind !== 'question' || item.binding?.kind !== 'release' || !isId('milestone', item.binding.id)) return false;
+  entries.push({ type: 'release', key: item.id, item, milestoneId: item.binding.id });
+  return true;
+}
+
 function append(entries: Building[], item: Exclude<ChatItem, Of<'user_message'> & { source: 'owner' }>): void {
-  if (isWork(item) || item.kind === 'question') {
+  if (appendRelease(entries, item)) {
+    return;
+  } else if (isWork(item) || item.kind === 'question') {
     appendRun(entries, item);
   } else if (item.kind === 'assistant_message') {
     entries.push({ type: 'answer', key: item.id, item });
   } else if (item.kind === 'model_switch') {
     entries.push({ type: 'switch', key: item.id, item });
-  } else if (item.kind === 'notice' && appendArtifact(entries, item)) {
-    return;
-  } else if (item.kind === 'notice' && appendPlaybook(entries, item)) {
+  } else if (item.kind === 'notice' && appendCard(entries, item)) {
     return;
   } else if (item.kind === 'roadmap_changes') {
     const card = entries.findLast((entry) => entry.type === 'roadmap' && entry.items[0]?.turnId === item.turnId);
@@ -342,6 +352,9 @@ function appendArtifact(entries: Building[], item: NoticeItem): boolean {
   }
   return true;
 }
+
+/** Adds the card a notice carries (a turn's artifact or a playbook run); false for a plain notice. */
+const appendCard = (entries: Building[], item: NoticeItem): boolean => appendArtifact(entries, item) || appendPlaybook(entries, item);
 
 /** Adds a playbook run's card; false when the notice carries none. */
 function appendPlaybook(entries: Building[], item: NoticeItem): boolean {

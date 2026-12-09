@@ -70,6 +70,20 @@ test('an owner-started playbook card opens its own exchange below Lead\'s reply;
   expect(groupExchanges([card(10, 'owner')]).map((exchange) => exchange.entries.map((entry) => entry.type))).toEqual([['playbook']]);
 });
 
+test('a question bound to a release is its own release entry, never in the wizard of the questions beside it; an unbound or unreadable binding stays a question', () => {
+  const milestone = '7e1d2c3b-4a5f-4e6d-8c7b-9a0f1e2d3c4b' as MilestoneId;
+  const question = (id: number, binding?: { kind: 'release' | 'slice'; id: string }): ChatItem => ({
+    kind: 'question', id, ordinal: id, turnId: 1, at: 1, streaming: false, title: `Q${id}`, questionKind: 'approval', state: 'open', answer: null, options: [{ id: '1', label: 'Release' }],
+    ...(binding === undefined ? {} : { binding }),
+  });
+
+  const [exchange] = groupExchanges([asked, question(7), question(8, { kind: 'release', id: milestone }), question(9), question(10, { kind: 'release', id: 'not-a-milestone' }), question(11, { kind: 'slice', id: milestone })]);
+
+  expect(exchange?.entries.map((entry) => entry.type)).toEqual(['questions', 'release']);
+  expect(exchange?.entries.at(1)).toMatchObject({ type: 'release', key: 8, milestoneId: milestone });
+  expect(exchange?.entries.flatMap((entry) => (entry.type === 'questions' ? entry.items.map((item) => item.id) : []))).toEqual([7, 9, 10, 11]);
+});
+
 // Each note verbatim as the engine writes it (coordinator `outcomeNote`, coord-tools `finishWorker` and `reportOf`), joined as wakes.ts `compose` joins them.
 const wakeText = (...notes: string[]) => `You have ${notes.length} new message${notes.length === 1 ? '' : 's'}:\n\n${notes.join('\n\n')}`;
 const said = (source: 'owner' | 'system', text: string): Extract<ChatItem, { kind: 'user_message' }> =>

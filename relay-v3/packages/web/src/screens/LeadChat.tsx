@@ -5,6 +5,7 @@ import { findPlaybookRun, type ChatItem, type PlaybookRun, type PlaybookStep, ty
 import { AgentTranscriptSlideOver } from '../components/AgentTranscriptSlideOver';
 import { BtwCard, useBtwAnswer, type BtwQuestion } from '../components/BtwCard';
 import { ChatFeed, type ChatActions, type FeedJump, type RoadmapOpens, type TurnActions } from '../components/ChatFeed';
+import type { ReleaseActions } from '../components/ChatReleaseCard';
 import { ChatSearchBar } from '../components/ChatSearchBar';
 import { Composer, QueuedBar, useDraftSaver, useSentHistory, type EditingMessage } from '../components/Composer';
 import { withReferences, type Mention } from '../components/composer-trigger';
@@ -104,6 +105,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
   const ready = stream.caughtUp || stream.ended !== null;
   const actions = useChatActions(socket, projectId, opened, picked.update);
   const artifactActions = useArtifactActions(socket, projectId);
+  const releases = useReleaseActions(socket, projectId);
   const turnActions = useTurnActions(socket, projectId, opened, editing, fail, clearError);
   const queue = useQueueActions(socket, projectId, opened, fail, clearError);
   const slice = useSliceOpener(projectId);
@@ -130,7 +132,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
         {!ready || stream.items.length === 0 ? (
           <EmptyState loading={!thread.known || (opened !== null && !ready)} />
         ) : (
-          <ChatFeed key={opened} items={stream.items} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} jump={search.jump} roadmap={slice.roadmap} history={stream} />
+          <ChatFeed key={opened} items={stream.items} turns={stream.turns} running={running} openNeeds={needs.ids} actions={actions} turnActions={turnActions} artifactActions={artifactActions} playbook={playbook.actions} jump={search.jump} roadmap={slice.roadmap} releases={releases} history={stream} />
         )}
         <ChatAlert message={error ?? stream.ended ?? stream.pageError} onReconnect={stream.ended === null ? null : stream.retry} />
         <Composer
@@ -368,6 +370,19 @@ function useChatActions(socket: RelaySocket, projectId: string, sessionId: Sessi
       },
     };
   }, [socket, projectId, sessionId, upload, setRoute]);
+}
+
+/** What the feed's release cards do: decide and retry as the Releases screen does, and go to it; the same object while the project is the same. */
+function useReleaseActions(socket: RelaySocket, projectId: string): ReleaseActions {
+  return useMemo<ReleaseActions>(
+    () => ({
+      projectId,
+      decide: (milestoneId, decision, note) => socket.call('release.decide', { milestoneId, decision, ...(note === undefined || note === '' ? {} : { note }) }, projectId),
+      retry: (milestoneId) => socket.call('pipeline.retry', { target: 'milestone', milestoneId }, projectId),
+      openReleases: () => void (window.location.hash = `${hrefOf('work')}?tab=releases`),
+    }),
+    [socket, projectId],
+  );
 }
 
 /**

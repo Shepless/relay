@@ -55,11 +55,12 @@ export function Work({ projectId }: { readonly projectId: string | null }) {
 function ProjectWork({ projectId }: { readonly projectId: string }) {
   const params = useHashParams();
   const [view, setView] = useState<View>('roadmap');
-  // a link asking for the Roadmap shows it, even when the owner had moved to another tab before following it
+  // a link asking for the Roadmap or Releases shows it, even when the owner had moved to another tab before following it
   const [linked, setLinked] = useState(params);
   if (linked !== params) {
     setLinked(params);
-    if (params.get('tab') === 'roadmap') setView('roadmap');
+    const tab = params.get('tab');
+    if (tab === 'roadmap' || tab === 'releases') setView(tab);
   }
   const highlight = useMemo(() => ({ slices: idsOf<SliceId>(params.get('hl')), milestones: idsOf<MilestoneId>(params.get('hlm')) }), [params]);
   const [opened, setOpened] = useState<SliceId | null>(null);

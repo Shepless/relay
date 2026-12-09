@@ -1076,6 +1076,78 @@ test('answering an owner-input panel mid-turn settles on the card, never surface
   act(() => screen.root.unmount());
 });
 
+const OTHER_MILESTONE = '11111111-0000-4000-8000-000000000001';
+const releaseRow = (over: object = {}) => ({
+  releaseId: 'rel-1', milestoneId: MILESTONE, milestoneCode: 'M6', milestoneTitle: 'Web shell', version: 'v1.2.0', state: 'awaiting_gate', notes: '', notYet: false, notYetNote: null,
+  steps: [], lastError: null, publishPhase: null, commitId: null, releasedAt: null, updatedAt: 0, ...over,
+});
+const releaseApproval = (state: 'open' | 'settled', answer: string | null) => ({
+  kind: 'question', id: 2, ordinal: 2, turnId: 1, at: 5_000, streaming: false, title: 'Release milestone "Web shell"?', questionKind: 'approval', state, answer,
+  options: [{ id: '1', label: 'Release' }], binding: { kind: 'release', id: MILESTONE },
+});
+const sliceApproval = (state: 'open' | 'settled', answer: string | null) => ({
+  kind: 'question', id: 4, ordinal: 4, turnId: 1, at: 5_000, streaming: false, title: 'Remove slice "Board"?', questionKind: 'approval', state, answer,
+  options: [{ id: '1', label: 'Remove slice' }], binding: { kind: 'slice', id: SLICE },
+});
+const releaseCard = (milestoneId: string, title: string) => fenced({ type: 'release', milestoneId, title, stats: [] });
+
+/** A turn whose release approval is a tool card, with a slice approval beside it and an answer repeating the release as markdown cards. */
+async function releaseTurn(screen: ReturnType<typeof renderLeadChat>, approvals: readonly object[]) {
+  await openChat(screen, true);
+  const reply = item(3, 'assistant_message', [releaseCard(MILESTONE, 'Static twin'), releaseCard(OTHER_MILESTONE, 'Other release')].join('\n\n'));
+  screen.say({ type: 'stream.delta', subId: screen.subOf('chat'), seq: 2, stream: { name: 'chat', chunk: { items: [item(1, 'user_message', 'Ship it'), ...approvals, reply], more: false } } });
+  screen.flush();
+  let rev = 0;
+  return (releases: readonly object[]) => screen.say({ type: 'view.patch', subId: screen.subOf('releases'), rev: (rev += 1), view: { name: 'releases', value: { releases } } });
+}
+
+test('a tool-posted release approval is one live card that follows the releases view, decides and retries over the wire and links to Releases; a markdown card of its milestone is not drawn twice', async () => {
+  const screen = renderLeadChat();
+  const show = await releaseTurn(screen, [releaseApproval('open', null)]);
+  expect(screen.sent.filter((message) => message.view?.name === 'releases')).toHaveLength(1);
+  expect(feedText()).not.toContain('Static twin');
+  expect(feedText()).toContain('Other release'); // another milestone's markdown card stays
+  expect(feedText()).not.toContain('Needs your answer'); // the release card is not a wizard question
+
+  show([releaseRow()]);
+  expect(feedText()).toContain('Awaiting you');
+  act(() => textButton('Release v1.2.0').click());
+  const decide = screen.callOf('release.decide');
+  expect(decide).toMatchObject({ projectId: 'p-a', call: { name: 'release.decide', input: { milestoneId: MILESTONE, decision: 'go' } } });
+  await screen.answerCall(decide, { ok: true });
+
+  // the Releases screen moves it on: the chat's card follows without a second subscription
+  show([releaseRow({ state: 'held', lastError: 'docker push refused' })]);
+  expect(feedText()).toContain('Release failed: docker push refused');
+  act(() => textButton('Retry release').click());
+  expect(screen.callOf('pipeline.retry')).toMatchObject({ call: { input: { target: 'milestone', milestoneId: MILESTONE } } });
+
+  show([releaseRow({ state: 'released', releasedAt: 6_000, commitId: 'abcdef1234567890' })]);
+  expect(feedText()).toContain('Released');
+  act(() => textButton('Releases').click());
+  expect(window.location.hash).toBe('#/work?tab=releases');
+  window.location.hash = '';
+  expect(screen.sent.filter((message) => message.view?.name === 'releases')).toHaveLength(1);
+  act(() => screen.root.unmount());
+});
+
+test("an approval settled elsewhere clears \"Needs your answer\", and a release dismissed on the Releases screen shows Dismissed on its chat card", async () => {
+  const screen = renderLeadChat();
+  const show = await releaseTurn(screen, [releaseApproval('open', null), sliceApproval('open', null)]);
+  show([releaseRow()]);
+  expect(feedText()).toContain('Needs your answer');
+
+  show([]);
+  screen.say({
+    type: 'stream.delta', subId: screen.subOf('chat'), seq: 3,
+    stream: { name: 'chat', chunk: { items: [releaseApproval('settled', 'Dismissed'), sliceApproval('settled', 'Slice removed elsewhere')], more: false } },
+  });
+  screen.flush();
+  expect(feedText()).not.toContain('Needs your answer');
+  expect(feedText()).toContain('Dismissed: these slices were not released.');
+  act(() => screen.root.unmount());
+});
+
 const SHELVED = '44444444-5555-4666-8777-888888888888' as SessionId;
 const BUSY = '55555555-6666-4777-8888-999999999999' as SessionId;
 const leadChat = (sessionId: SessionId, title: string, over: object = {}) => ({ ...summary('idle'), sessionId, title, ...over });
