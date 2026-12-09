@@ -122,15 +122,18 @@ test('a silent reviewer is switched and audited without repair, a repair poisoni
 test('two slices editing one file both land through one conflict resolution and retest, and efficiency.report flags their oversubscribing check', async () => {
   const { root, repo, cleanup } = tempRepo();
   cleanups.push(cleanup);
-  // A bad-actor check: eight busy worker threads, whatever RELAY_CPU_BUDGET its lease set. Eight (not four) so that
-  // when the suite itself runs pinned to a few cores (`taskset`) the scheduler's per-thread fairness still hands the
-  // hog well over 1.5 cores against the other Vitest workers; and for just over two 2 s sampling intervals, so the
-  // sampler's ticks at 0, 2 and 4 s see all but the last few hundred ms of its CPU time (one tick at 2 s of a 2.3 s
-  // run lost ~15% of it, and with it the margin over the advisor's 1.5x threshold).
+  // A bad-actor check: seven busy threads (six workers plus the main thread) sharing one 2.3 s wall-clock deadline,
+  // whatever RELAY_CPU_BUDGET its lease set. Seven threads (not four) keep its measured parallelism well above the
+  // advisor's 1.5x threshold even when the suite itself runs pinned to 4 cores (`taskset`) alongside other Vitest
+  // workers; one shared deadline eliminates the staggered worker-boot tail past the 2 s sampler tick without bloating
+  // runtime or starving neighbouring tests.
   commit(repo, {
     'hog.mjs': `import { Worker } from 'node:worker_threads';
-const busy = 'const end = Date.now() + 4300; while (Date.now() < end) {}';
-await Promise.all(Array.from({ length: 8 }, () => new Promise((done) => new Worker(busy, { eval: true }).once('exit', done))));
+const end = Date.now() + 2300;
+const busy = 'const { workerData: end } = require("node:worker_threads"); while (Date.now() < end) {}';
+const workers = Array.from({ length: 6 }, () => new Promise((done) => new Worker(busy, { eval: true, workerData: end }).once('exit', done)));
+while (Date.now() < end) {}
+await Promise.all(workers);
 console.log('budget=' + process.env.RELAY_CPU_BUDGET);
 console.log('Tests  1 passed (1)');
 `,
@@ -185,7 +188,7 @@ console.log('Tests  1 passed (1)');
   await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-left' as SliceId });
   await engine.coordinator.handlers['pipeline.build']({ target: 'slice', sliceId: 's-right' as SliceId });
   const settled = (id: string): boolean => sliceRow(conn, id).state === 'completed' || sliceRow(conn, id).hold !== null;
-  await waitUntil(() => settled('s-left') && settled('s-right'), 45_000);
+  await waitUntil(() => settled('s-left') && settled('s-right'), 30_000);
   expect([sliceRow(conn, 's-left'), sliceRow(conn, 's-right')]).toMatchObject([{ state: 'completed', hold: null }, { state: 'completed', hold: null }]);
   expect(read(repo, 'shared.txt')).toBe('left-one\nright-two\nthree\n');
   expect(resolutions).toBe(1);
@@ -222,4 +225,4 @@ console.log('Tests  1 passed (1)');
   const retest = stepsOf(second!).filter(({ step }) => step === 'test').at(-1)!;
   const read4 = valueOf<{ checkRuns: Record<string, unknown>[] }>(await engine.tools.call(engine.leadToken, 'worker_read', { dispatchId: retest.id }));
   expect(read4.checkRuns).toEqual([expect.objectContaining({ outcome: 'passed', cpuBudget: 1, cpuMs: expect.any(Number), outputTail: expect.stringContaining('budget=1') })]);
-}, 90_000);
+}, 60_000);
