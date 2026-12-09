@@ -48,7 +48,7 @@ export function costSourceOf(reportedDispatches: number, estimatedDispatches: nu
  * Milliseconds from a slice's first queueing to its first completion (else its first release), read from its audit
  * events through `pipeline_events_slice`. NULL when either was never recorded, as for a migrated v2 slice: never 0.
  */
-const deliveryMs = (slice: string): string => `(SELECT
+export const deliveryMs = (slice: string): string => `(SELECT
     coalesce(min(CASE WHEN e.to_state = 'completed' THEN e.at END), min(CASE WHEN e.to_state = 'released' THEN e.at END))
       - min(CASE WHEN e.to_state = 'queued' THEN e.at END)
   FROM pipeline_events AS e WHERE e.slice_id = ${slice})`;
@@ -64,7 +64,8 @@ const SLICE_DISPATCHES = `count(d.id) AS dispatches,
     count(CASE WHEN ${MEASURED} THEN 1 END) AS measuredDispatches,
     count(CASE WHEN ${MEASURED} AND d.attempt = 1 THEN 1 END) AS firstAttempts,
     count(CASE WHEN ${MEASURED} AND d.attempt = 1 AND d.outcome = 'succeeded' AND d.required_repair = 0 THEN 1 END) AS firstPasses,
-    count(CASE WHEN ${MEASURED} AND ${REWORK} THEN 1 END) AS reworkDispatches`;
+    count(CASE WHEN ${MEASURED} AND ${REWORK} THEN 1 END) AS reworkDispatches,
+    count(CASE WHEN d.step_type = 'repair' THEN 1 END) AS repairDispatches`;
 
 interface ReleaseHeaderRow {
   readonly releaseId: string;
@@ -93,6 +94,7 @@ interface ReleaseTotalsRow {
   readonly firstPasses: number;
   readonly measuredDispatches: number;
   readonly reworkDispatches: number;
+  readonly repairDispatches: number;
 }
 
 /**
@@ -135,7 +137,8 @@ const SELECT_RELEASE_TOTALS = `WITH per_slice AS (
     CAST(round(avg(delivery_ms)) AS INTEGER) AS avgDeliveryMs,
     CAST(round(avg(CASE WHEN delivery_ms IS NOT NULL AND rn IN ((n + 1) / 2, (n + 2) / 2) THEN delivery_ms END)) AS INTEGER) AS medianDeliveryMs,
     sum(firstAttempts) AS firstAttempts, sum(firstPasses) AS firstPasses,
-    sum(measuredDispatches) AS measuredDispatches, sum(reworkDispatches) AS reworkDispatches
+    sum(measuredDispatches) AS measuredDispatches, sum(reworkDispatches) AS reworkDispatches,
+    sum(repairDispatches) AS repairDispatches
   FROM ranked GROUP BY release_id`;
 
 /** How one release did across all its slices. Every figure no slice could measure is `null`, never 0. */
@@ -156,6 +159,7 @@ interface ReleaseRollup extends ReleaseHeaderRow {
   readonly firstPassRate: number | null;
   /** Model dispatches that were a repair, a retry or required one, over all model dispatches. */
   readonly reworkRate: number | null;
+  /** Repair steps run, one per repair cycle (the reviews around it are rework, not repairs). */
   readonly repairDispatches: number;
 }
 
@@ -165,7 +169,7 @@ const ratio = (part: number, whole: number): number | null => (whole > 0 ? part 
 const NO_TOTALS: Omit<ReleaseTotalsRow, 'releaseId'> = {
   sliceCount: 0, costedSliceCount: 0, measuredSliceCount: 0, reportedUsd: 0, estimatedUsd: 0, reportedDispatches: 0,
   estimatedDispatches: 0, mixedDispatches: 0, avgDeliveryMs: null, medianDeliveryMs: null, firstAttempts: 0, firstPasses: 0,
-  measuredDispatches: 0, reworkDispatches: 0,
+  measuredDispatches: 0, reworkDispatches: 0, repairDispatches: 0,
 };
 
 function rollupOf(header: ReleaseHeaderRow, t: Omit<ReleaseTotalsRow, 'releaseId'>): ReleaseRollup {
@@ -184,7 +188,7 @@ function rollupOf(header: ReleaseHeaderRow, t: Omit<ReleaseTotalsRow, 'releaseId
     medianDeliveryMs: t.medianDeliveryMs,
     firstPassRate: ratio(t.firstPasses, t.firstAttempts),
     reworkRate: ratio(t.reworkDispatches, t.measuredDispatches),
-    repairDispatches: t.reworkDispatches,
+    repairDispatches: t.repairDispatches,
   };
 }
 
@@ -219,6 +223,7 @@ interface ReleaseSliceRow {
   readonly mixedDispatches: number;
   readonly measuredDispatches: number;
   readonly reworkDispatches: number;
+  readonly repairDispatches: number;
   readonly finalVerdict: string | null;
 }
 
@@ -251,6 +256,7 @@ interface ReleaseSlice {
   readonly costUsd: number | null;
   readonly costSource: CostSource;
   readonly dispatches: number;
+  /** Repair steps run, one per repair cycle. */
   readonly repairs: number;
   /** True when no model dispatch needed rework; null when no model dispatch was measured. */
   readonly firstPass: boolean | null;
@@ -278,7 +284,7 @@ export function readReleaseSlices(conn: SqlConnection, releaseId: string, limit 
       sliceId: row.sliceId, title: row.title, sliceKind: row.sliceKind, state: row.state, hold: holdOf(row),
       workflowSlug: row.workflowSlug, deliveryMs: row.deliveryMs, activeMs: row.activeMs,
       costUsd: costSource === 'unknown' ? null : row.reportedUsd + row.estimatedUsd,
-      costSource, dispatches: row.dispatches, repairs: row.reworkDispatches,
+      costSource, dispatches: row.dispatches, repairs: row.repairDispatches,
       firstPass: row.measuredDispatches > 0 ? row.reworkDispatches === 0 : null,
       finalVerdict: row.finalVerdict,
     };

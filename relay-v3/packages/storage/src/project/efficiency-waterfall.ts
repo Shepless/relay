@@ -1,6 +1,6 @@
 import type { CostSource, LifecycleState, SliceHold } from '@relay-v3/contract';
 import type { SqlConnection } from '../migrations/runner';
-import { clampLimit, costSourceOf, ESTIMATED_USD, holdColumns, holdOf, REPORTED_USD } from './efficiency-releases';
+import { clampLimit, costSourceOf, deliveryMs, ESTIMATED_USD, holdColumns, holdOf, REPORTED_USD } from './efficiency-releases';
 
 const MAX_STEPS = 100;
 const MAX_RUNS = 20;
@@ -42,9 +42,7 @@ const RUN_TOTALS = [
 const SELECT_HEADER = `SELECT s.id AS sliceId, s.title, s.slice_kind AS sliceKind, s.state, ${holdColumns('s')}, s.release_id AS releaseId,
     CASE WHEN ?2 IS NULL THEN (SELECT id FROM runs WHERE slice_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1)
       ELSE (SELECT id FROM runs WHERE id = ?2 AND slice_id = ?1) END AS runId,
-    (SELECT coalesce(min(CASE WHEN e.to_state = 'completed' THEN e.at END), min(CASE WHEN e.to_state = 'released' THEN e.at END))
-        - min(CASE WHEN e.to_state = 'queued' THEN e.at END)
-      FROM pipeline_events AS e WHERE e.slice_id = ?1) AS deliveryMs,
+    ${deliveryMs('?1')} AS deliveryMs,
     (SELECT sum(CASE WHEN w.to_state = 'queued' AND w.kind NOT IN ${HOLD_KINDS} THEN w.next_at - w.at END)
       FROM (SELECT kind, to_state, at, lead(at) OVER (ORDER BY id) AS next_at FROM pipeline_events WHERE slice_id = ?1) AS w) AS queueWaitMs,
     (SELECT sum(CASE WHEN w.kind IN ${HOLD_KINDS} THEN w.next_at - w.at END)
@@ -56,8 +54,9 @@ const SELECT_RUNS = `SELECT id AS runId, state, created_at AS createdAt, ended_a
 
 /**
  * The run's first steps in order, each with up to 20 of its check runs, and the run-wide totals on every row. `st`
- * is cut at the limit after the window sums are taken, so the totals still cover every step. A check run's phase
- * follows its step: a merge step re-runs the checks after the rebase, any other step runs them first.
+ * is cut at the limit after the window sums are taken, so the totals still cover every step. A check run's phase is
+ * `baseline` when a baseline records it (the check as it stood on the base commit, found through `baselines_check_run`),
+ * else follows its step: a merge step re-runs the checks after the rebase, any other step runs them first.
  */
 const SELECT_STEPS = `WITH st AS (
     SELECT d.id AS dispatchId, d.step_name AS stepName, d.step_type AS stepType, d.role, d.attempt, d.runner_kind AS runner,
@@ -74,7 +73,8 @@ const SELECT_STEPS = `WITH st AS (
   SELECT st.*, c.id AS checkRunId, c.command AS checkCommand, c.outcome AS checkOutcome, c.classification AS checkClassification,
     c.duration_ms AS checkDurationMs, c.lease_wait_ms AS leaseWait, c.cpu_ms AS checkCpuMs,
     c.peak_rss_mb AS checkPeakRssMb, c.peak_procs AS checkPeakProcs,
-    CASE WHEN st.stepType = 'merge' THEN 'merge_retest' ELSE 'initial' END AS checkPhase
+    CASE WHEN EXISTS (SELECT 1 FROM baselines AS b WHERE b.check_run_id = c.id) THEN 'baseline'
+      WHEN st.stepType = 'merge' THEN 'merge_retest' ELSE 'initial' END AS checkPhase
   FROM st
   LEFT JOIN check_runs AS c ON c.dispatch_id = st.dispatchId
     AND c.id IN (SELECT k.id FROM check_runs AS k WHERE k.dispatch_id = st.dispatchId ORDER BY k.id LIMIT ${MAX_CHECKS_PER_STEP})
@@ -108,13 +108,15 @@ interface WaterfallRun {
   readonly workflowSlug: string | null;
 }
 
+type CheckPhase = 'initial' | 'merge_retest' | 'baseline';
+
 /** A check run inside a step: how long it took, what it waited for and the CPU and memory it used (null when never measured). */
 interface WaterfallCheckRun {
   readonly checkRunId: number;
   readonly command: string;
   readonly outcome: string;
   readonly classification: string | null;
-  readonly phase: 'initial' | 'merge_retest';
+  readonly phase: CheckPhase;
   readonly durationMs: number;
   readonly leaseWaitMs: number | null;
   readonly cpuMs: number | null;
@@ -234,7 +236,7 @@ interface StepRow extends RunTotals, Omit<WaterfallStep, 'checkRuns' | 'costSour
   readonly checkCpuMs: number | null;
   readonly checkPeakRssMb: number | null;
   readonly checkPeakProcs: number | null;
-  readonly checkPhase: 'initial' | 'merge_retest';
+  readonly checkPhase: CheckPhase;
 }
 
 const NO_TOTALS: RunTotals = {

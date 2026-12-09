@@ -97,8 +97,9 @@ test('release rollups: the newest first, a v2 release reads unmeasured (null), a
   expect(costed?.estimatedCostUsd).toBeCloseTo(1.3);
   expect(costed?.totalCostUsd).toBeCloseTo(4.1);
   expect(costed?.costPerSliceUsd).toBeCloseTo(2.05);
-  // Measured model dispatches (interrupted and command steps left out): a-b a-r b-b b-r b-fix b-r2 = 6, rework = b-r, b-fix, b-r2 = 3.
-  expect(costed).toMatchObject({ repairDispatches: 3, reworkRate: 0.5 });
+  // Measured model dispatches (interrupted and command steps left out): a-b a-r b-b b-r b-fix b-r2 = 6, rework = b-r, b-fix, b-r2 = 3,
+  // of which one repair cycle (b-fix) is the only repair.
+  expect(costed).toMatchObject({ repairDispatches: 1, reworkRate: 0.5 });
   // First attempts: a-b a-r b-b b-r (b-fix and b-r2 are attempt 2); passes: required_repair = 0 and succeeded: a-b a-r b-b.
   expect(costed?.firstPassRate).toBeCloseTo(3 / 4);
 });
@@ -123,7 +124,7 @@ test('release slices: one row per slice in plan order, costs null when uncosted,
     sliceId: 'a', workflowSlug: 'feature', state: 'released', hold: null, deliveryMs: 300, activeMs: 1500, costUsd: 1.5,
     costSource: 'mixed', dispatches: 3, repairs: 0, firstPass: true, finalVerdict: 'approve',
   });
-  expect(b).toMatchObject({ sliceId: 'b', deliveryMs: 800, costSource: 'mixed', dispatches: 5, repairs: 3, firstPass: false, finalVerdict: 'approve' });
+  expect(b).toMatchObject({ sliceId: 'b', deliveryMs: 800, costSource: 'mixed', dispatches: 5, repairs: 1, firstPass: false, finalVerdict: 'approve' });
   expect(b?.costUsd).toBeCloseTo(2.6);
   expect(c).toMatchObject({ sliceId: 'c', deliveryMs: null, costUsd: null, costSource: 'unknown', dispatches: 0, firstPass: null, finalVerdict: null });
 
@@ -159,6 +160,9 @@ function waterfallProject(): DatabaseSync {
       peak_rss_mb, peak_procs, created_at) VALUES ('w', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   for (let i = 0; i < 25; i++) check.run('test', 'npm test', 'passed', 'passed', 100, 10, 90, 512, 4, 1500 + i);
   check.run('merge', 'npm test', 'failed', 'tests_failed', 300, null, null, null, null, 1700);
+  // The check as it stood on the base commit, run under the build step and recorded by a baseline.
+  const baseline = check.run('build', 'npm test', 'failed', 'tests_failed', 0, null, null, null, null, 1000).lastInsertRowid;
+  db.prepare(`INSERT INTO baselines (commit_id, check_run_id, outcome, created_at) VALUES ('base', ?, 'failed', 1000)`).run(baseline);
   return db;
 }
 
@@ -177,7 +181,8 @@ test('slice waterfall: the newest run by default, run-wide totals, check phases 
   expect(water.summary.cacheHitRate).toBeCloseTo(300 / 500);
   expect(water.steps.map((s) => [s.stepName, s.costSource, s.costUsd])).toEqual([['build', 'reported', 1.2], ['test', 'unknown', null], ['merge', 'unknown', null]]);
   expect(water.steps[0]?.summary).toHaveLength(500);
-  const [, test, merge] = water.steps;
+  const [build, test, merge] = water.steps;
+  expect(build?.checkRuns).toEqual([expect.objectContaining({ phase: 'baseline', outcome: 'failed' })]);
   expect(test?.checkRuns).toHaveLength(20); // 25 ran, 20 shown: that is why `truncated` is set
   expect(test?.checkRuns[0]).toMatchObject({ phase: 'initial', durationMs: 100, leaseWaitMs: 10, cpuMs: 90, peakRssMb: 512, peakProcs: 4, classification: 'passed' });
   expect(merge?.checkRuns).toEqual([expect.objectContaining({ phase: 'merge_retest', outcome: 'failed', classification: 'tests_failed', leaseWaitMs: null, cpuMs: null })]);
@@ -265,7 +270,7 @@ test('rollups and waterfall use their indexes with no table scan, in their query
   const release = recorded(db, (conn) => readReleaseRollups(conn, 20));
   expect(release.sql).toHaveLength(2);
   const plans = release.sql.map((sql) => planOf(db, sql, [20]));
-  expect(plans.join('\n')).toMatch(/USING INDEX releases_timeline/);
+  for (const plan of plans) expect(plan).toMatch(/USING (COVERING )?INDEX releases_timeline/);
   expect(plans[1]).toMatch(/SEARCH s USING INDEX slices_release \(release_id=\?\)/);
   expect(plans[1]).toMatch(/SEARCH r USING INDEX runs_slice \(slice_id=\?\)/);
   expect(plans[1]).toMatch(/SEARCH d USING INDEX step_dispatches_run_created \(run_id=\?\)/);
