@@ -15,4 +15,5 @@ export { clientWatching, engineToServer, serverToClient, serverToEngine, type En
 export type { AcpConfigValue, RunnerDialect } from './dialect';
 export type { PreviewAdapter, PreviewAdapterKind, PreviewStart, PreviewTarget } from './preview';
 export { readPlan, validatePlan } from './plan-parser';
+export { COST_SOURCES, estimateCost, MODEL_PRICING, resolveModelRates, type CostSource, type StoredDispatchCostSource, type StoredTurnCostSource } from './pricing';
 export { CHART_TYPES, chartSpec, parseChartSpec, type ChartSpec } from './chart';

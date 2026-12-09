@@ -15,6 +15,7 @@ import hotQueryIndexes from './013_hot_query_indexes';
 import reconcileReleases from './014_reconcile_releases';
 import governorAndEfficiency from './015_governor_and_efficiency';
 import archiveMilestonesAndChats from './016_archive_milestones_and_chats';
+import efficiencyTelemetry from './017_efficiency_telemetry';
 
 /** The numbered migrations of `project.db`, in order. A schema change adds the next file and one line here. */
 export const PROJECT_MIGRATIONS: readonly Migration[] = [
@@ -34,4 +35,5 @@ export const PROJECT_MIGRATIONS: readonly Migration[] = [
   { version: 14, name: 'reconcile_releases', sql: reconcileReleases },
   { version: 15, name: 'governor_and_efficiency', sql: governorAndEfficiency },
   { version: 16, name: 'archive_milestones_and_chats', sql: archiveMilestonesAndChats },
+  { version: 17, name: 'efficiency_telemetry', sql: efficiencyTelemetry },
 ];

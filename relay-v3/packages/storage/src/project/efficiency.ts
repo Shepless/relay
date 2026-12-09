@@ -1,4 +1,4 @@
-import { RUNNER_ABORT_KINDS, type RpcInput, type RpcOutput } from '@relay-v3/contract';
+import { estimateCost, RUNNER_ABORT_KINDS, type RpcInput, type RpcOutput, type StoredDispatchCostSource, type StoredTurnCostSource } from '@relay-v3/contract';
 import type { SQLInputValue } from 'node:sqlite';
 import type { SqlConnection } from '../migrations/runner';
 
@@ -43,7 +43,10 @@ interface DispatchTelemetry {
   readonly cacheReadTokens: number;
   readonly cacheWriteTokens: number;
   readonly thoughtTokens: number;
+  /** Reported turns' cost plus every unreported turn's estimate. */
   readonly costUsd: number;
+  /** Null when no turn was costed (no tokens, or a model Relay does not price). */
+  readonly costSource: StoredDispatchCostSource | null;
   readonly activeMs: number;
   readonly waitMs: number;
   readonly telemetryQuality: 'full' | 'partial' | null;
@@ -60,34 +63,6 @@ interface SliceRollupDelta {
   readonly activeMs: number;
   readonly waitMs: number;
   readonly heldMs: number;
-}
-
-/** Per-million-token USD rates: [input, output/thought, cacheRead, cacheWrite]. */
-const MODEL_RATES: readonly (readonly [RegExp, readonly [number, number, number, number]])[] = [
-  [/fable/i, [8, 40, 0.2, 10]],
-  [/opus/i, [15, 75, 1.5, 18.75]],
-  [/haiku/i, [0.8, 4, 0.08, 1]],
-  [/mini|flash|nano/i, [0.3, 1.2, 0.03, 0.375]],
-  [/sonnet|claude/i, [3, 15, 0.3, 3.75]],
-  [/gpt|codex|\bo[134]\b/i, [2.5, 10, 0.25, 2.5]],
-  [/gemini/i, [1.25, 10, 0.125, 1.25]],
-];
-const DEFAULT_RATES: readonly [number, number, number, number] = [3, 15, 0.3, 3.75];
-
-/** Estimates USD cost from token counts when a runner reports tokens without a dollar figure. */
-function estimateCostUsd(
-  modelId: string | null,
-  tokens: Pick<DispatchTelemetry, 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'thoughtTokens'>,
-): number {
-  const total = tokens.inputTokens + tokens.outputTokens + tokens.cacheReadTokens + tokens.cacheWriteTokens + tokens.thoughtTokens;
-  if (total <= 0) return 0;
-  const [inRate, outRate, cacheReadRate, cacheWriteRate] = (modelId ? MODEL_RATES.find(([pattern]) => pattern.test(modelId))?.[1] : undefined) ?? DEFAULT_RATES;
-  return (
-    tokens.inputTokens * inRate
-    + (tokens.outputTokens + tokens.thoughtTokens) * outRate
-    + tokens.cacheReadTokens * cacheReadRate
-    + tokens.cacheWriteTokens * cacheWriteRate
-  ) / 1_000_000;
 }
 
 /** How far back the rankings look when no `since` is given. */
@@ -211,17 +186,11 @@ const SELECT_RUN_MEASURES = `SELECT total(active_ms) AS activeMs, total(wait_ms)
     total(cost_usd) AS costUsd
   FROM step_dispatches WHERE run_id = ?`;
 
-const SELECT_DISPATCH_TURNS = `SELECT count(*) AS turnCount,
-    coalesce(sum(input_tokens), 0) AS inputTokens,
-    coalesce(sum(output_tokens), 0) AS outputTokens,
-    coalesce(sum(cache_read_tokens), 0) AS cacheReadTokens,
-    coalesce(sum(cache_write_tokens), 0) AS cacheWriteTokens,
-    coalesce(sum(thought_tokens), 0) AS thoughtTokens,
-    total(cost_usd) AS costUsd,
-    coalesce(sum(active_ms), 0) AS activeMs,
-    coalesce(sum(wait_ms), 0) AS waitMs,
-    coalesce(sum(CASE WHEN telemetry_quality = 'full' THEN 1 ELSE 0 END), 0) AS fullTurns,
-    max(model_id) AS modelId
+/** A dispatch's turns, each costed on its own: a long-context tier applies per request, never to a dispatch's sum. */
+const SELECT_DISPATCH_TURNS = `SELECT input_tokens AS inputTokens, output_tokens AS outputTokens,
+    cache_read_tokens AS cacheReadTokens, cache_write_tokens AS cacheWriteTokens, thought_tokens AS thoughtTokens,
+    cost_usd AS costUsd, cost_source AS costSource, active_ms AS activeMs, wait_ms AS waitMs,
+    telemetry_quality AS telemetryQuality, model_id AS modelId
   FROM turns WHERE dispatch_id = ?`;
 
 const ADD_SLICE_ROLLUP = `UPDATE slices SET
@@ -238,18 +207,30 @@ const ADD_SLICE_ROLLUP = `UPDATE slices SET
   WHERE id = (SELECT slice_id FROM runs WHERE id = ?)
   RETURNING id`;
 
-interface DispatchTurnsRow {
-  readonly turnCount: number;
+interface DispatchTurnRow {
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly cacheReadTokens: number;
   readonly cacheWriteTokens: number;
   readonly thoughtTokens: number;
   readonly costUsd: number;
+  readonly costSource: StoredTurnCostSource | null;
   readonly activeMs: number;
   readonly waitMs: number;
-  readonly fullTurns: number;
+  readonly telemetryQuality: 'full' | 'partial' | null;
   readonly modelId: string | null;
+}
+
+/**
+ * What one turn cost and how that is known. A turn stored as estimated, or costed before 017 stamped the source
+ * (always runner-reported then), keeps its figure; an uncosted turn with tokens is estimated now at the dispatch's
+ * model (else its own) list price, and stays uncosted when Relay does not price that model.
+ */
+function turnCost(turn: DispatchTurnRow, modelId: string | null): { readonly usd: number; readonly source: StoredTurnCostSource | null } {
+  if (turn.costSource === 'estimated') return { usd: turn.costUsd, source: 'estimated' };
+  if (turn.costSource === 'reported' || turn.costUsd > 0) return { usd: turn.costUsd, source: 'reported' };
+  const estimate = estimateCost(modelId ?? turn.modelId, turn);
+  return estimate.costSource === 'estimated' && estimate.costUsd > 0 ? { usd: estimate.costUsd, source: 'estimated' } : { usd: 0, source: null };
 }
 
 /** Efficiency and watchdog reads of one `project.db`: each answers in one indexed query. */
@@ -291,22 +272,32 @@ export class EfficiencyStore {
     return this.conn.prepare(SELECT_RUN_MEASURES).get(runId) as unknown as RunMeasures;
   }
 
-  /** Sums a dispatch's `turns` telemetry in one indexed query, estimating USD cost from tokens when turns reported 0. */
+  /**
+   * Sums a dispatch's `turns` telemetry in one indexed query, costing each turn on its own: reported dollars are kept
+   * and every unreported turn is estimated, so a dispatch mixing both never drops the turns its runner left uncosted.
+   */
   dispatchTelemetry(dispatchId: string, modelId: string | null = null): DispatchTelemetry {
-    const row = this.conn.prepare(SELECT_DISPATCH_TURNS).get(dispatchId) as unknown as DispatchTurnsRow;
-    const costUsd = row.costUsd > 0 ? row.costUsd : estimateCostUsd(modelId ?? row.modelId, row);
-    const telemetryQuality = row.turnCount === 0 ? null : row.fullTurns === row.turnCount ? 'full' : 'partial';
+    const turns = this.conn.prepare(SELECT_DISPATCH_TURNS).all(dispatchId) as unknown as DispatchTurnRow[];
+    let inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0, thoughtTokens = 0;
+    let reportedUsd = 0, estimatedUsd = 0, activeMs = 0, waitMs = 0, fullTurns = 0;
+    for (const turn of turns) {
+      inputTokens += turn.inputTokens;
+      outputTokens += turn.outputTokens;
+      cacheReadTokens += turn.cacheReadTokens;
+      cacheWriteTokens += turn.cacheWriteTokens;
+      thoughtTokens += turn.thoughtTokens;
+      activeMs += turn.activeMs;
+      waitMs += turn.waitMs;
+      if (turn.telemetryQuality === 'full') fullTurns += 1;
+      const cost = turnCost(turn, modelId);
+      if (cost.source === 'reported') reportedUsd += cost.usd;
+      else if (cost.source === 'estimated') estimatedUsd += cost.usd;
+    }
+    const costSource = reportedUsd > 0 && estimatedUsd > 0 ? 'mixed' : reportedUsd > 0 ? 'reported' : estimatedUsd > 0 ? 'estimated' : null;
+    const telemetryQuality = turns.length === 0 ? null : fullTurns === turns.length ? 'full' : 'partial';
     return {
-      turnCount: row.turnCount,
-      inputTokens: row.inputTokens,
-      outputTokens: row.outputTokens,
-      cacheReadTokens: row.cacheReadTokens,
-      cacheWriteTokens: row.cacheWriteTokens,
-      thoughtTokens: row.thoughtTokens,
-      costUsd,
-      activeMs: row.activeMs,
-      waitMs: row.waitMs,
-      telemetryQuality,
+      turnCount: turns.length, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, thoughtTokens,
+      costUsd: reportedUsd + estimatedUsd, costSource, activeMs, waitMs, telemetryQuality,
     };
   }
 

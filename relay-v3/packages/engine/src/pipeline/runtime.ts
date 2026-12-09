@@ -229,7 +229,7 @@ const routeCols = (r: StepSlotConfig | null) => [r?.runner ?? null, r?.model ?? 
 
 const NO_TURNS: TurnTotals = {
   turnCount: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
-  thoughtTokens: 0, costUsd: 0, activeMs: 0, waitMs: 0, telemetryQuality: null,
+  thoughtTokens: 0, costUsd: 0, costSource: null, activeMs: 0, waitMs: 0, telemetryQuality: null,
 };
 const positive = (n: number | undefined): number | null => (n !== undefined && n > 0 ? n : null);
 const pickCount = (direct: number | undefined, fromTurns: number): number => positive(direct) ?? positive(fromTurns) ?? direct ?? 0;

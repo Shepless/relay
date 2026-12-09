@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { FAILURE_KINDS, HOLD_CODES, isId, LIFECYCLE_STATES } from '@relay-v3/contract';
 import { afterEach, expect, test } from 'vitest';
 import { plainConnection } from '../global/fixture';
@@ -45,6 +46,7 @@ test('project.db migrates once, idempotently, into 26 strict tables and one FTS5
     { version: 14, name: 'reconcile_releases' },
     { version: 15, name: 'governor_and_efficiency' },
     { version: 16, name: 'archive_milestones_and_chats' },
+    { version: 17, name: 'efficiency_telemetry' },
   ]);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -373,6 +375,13 @@ test('015 carries a 014 project over: governor and efficiency columns arrive unk
   db.close();
 });
 
+/** `sql` seeks (or walks in order) `index` first, with no table scan, temp sort or automatic index. */
+function expectIndexedRead(db: DatabaseSync, sql: string, index: string): void {
+  const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail).join('\n');
+  expect(plan, sql).toMatch(new RegExp(`^(SEARCH|SCAN) \\w+ USING (COVERING )?INDEX ${index}\\b`));
+  expect(plan, sql).not.toMatch(/^SCAN \w+$|TEMP B-TREE|AUTOMATIC/m);
+}
+
 /**
  * The archived/visible lists 016 serves, each read in its partial index's order with no scan of the table and no sort.
  * The chat and done lists name their index, as the engine's chat list does: the planner otherwise seeks an equality index
@@ -390,7 +399,7 @@ test('016 carries a 015 project over: nothing arrives archived, and each archive
   const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 15));
   seedProject(db);
 
-  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(1);
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 15);
   expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
   expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   expect(count(db, 'milestones', 'archived_at IS NOT NULL') + count(db, 'sessions', 'archived_at IS NOT NULL')).toBe(0);
@@ -405,11 +414,59 @@ test('016 carries a 015 project over: nothing arrives archived, and each archive
       SELECT 'y' || i, 'm1', 'Y', i + 10, CASE WHEN i % 10 = 0 THEN 'planned' WHEN i % 2 = 0 THEN 'completed' ELSE 'released' END, i, i FROM n;
     ANALYZE;`);
 
-  for (const [sql, index] of ARCHIVE_READS) {
-    const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((row) => row.detail).join('\n');
-    expect(plan, sql).toMatch(new RegExp(`^(SEARCH|SCAN) \\w+ USING (COVERING )?INDEX ${index}\\b`));
-    expect(plan, sql).not.toMatch(/^SCAN \w+$|TEMP B-TREE|AUTOMATIC/m);
-  }
+  for (const [sql, index] of ARCHIVE_READS) expectIndexedRead(db, sql, index);
+  db.close();
+});
+
+/** The time-window and timeline reads 017 indexes, each a seek (or ordered walk) of its index with no scan or sort. */
+const TELEMETRY_READS: readonly (readonly [sql: string, index: string])[] = [
+  ['SELECT id FROM turns WHERE dispatch_id IS NULL AND created_at >= 10 AND created_at < 20', 'turns_chat_created'],
+  ['SELECT slice_id, kind FROM pipeline_events WHERE at >= 10 AND at < 20 ORDER BY at, slice_id, id', 'pipeline_events_at'],
+  ['SELECT id FROM releases ORDER BY coalesce(released_at, created_at) DESC, id DESC LIMIT 50', 'releases_timeline'],
+];
+
+test('017 carries a 016 project over: costs are attributed truthfully, zero-token dispatches take their turns\' tokens, and the new indexes serve their reads', () => {
+  const db = migratedProjectDb(PROJECT_MIGRATIONS.slice(0, 16));
+  seedProject(db);
+  // d2 summed a reported turn; d3 was costed with no costed turn (estimated); d4 finished without rolling its turns up;
+  // d5 is still running, so its zero totals are not history yet.
+  db.exec(`INSERT INTO step_dispatches (id, run_id, step_name, step_type, state, cost_usd, input_tokens, created_at, updated_at, ended_at) VALUES
+      ('d2', 'r1', 'review', 'agent', 'done', 0.5, 10, 2, 2, 2), ('d3', 'r1', 'plan', 'agent', 'done', 1.2, 10, 3, 3, 3),
+      ('d4', 'r1', 'repair', 'agent', 'done', 0, 0, 4, 4, 4), ('d5', 'r1', 'fix', 'agent', 'running', 0, 0, 5, 5, NULL);
+    INSERT INTO turns (id, session_id, dispatch_id, ordinal, source, state, created_at, cost_usd, input_tokens, output_tokens, cache_read_tokens, thought_tokens, active_ms, wait_ms) VALUES
+      (2, 'w', 'd2', 2, 'agent', 'done', 2, 0.5, 10, 0, 0, 0, 0, 0), (3, 'w', 'd3', 3, 'agent', 'done', 3, 0, 10, 0, 0, 0, 0, 0),
+      (4, 'w', 'd4', 4, 'agent', 'done', 4, 0, 100, 50, 10, 5, 7, 3), (5, 'w', 'd4', 5, 'agent', 'done', 5, 0, 1, 1, 0, 0, 1, 1),
+      (6, 'w', 'd5', 6, 'agent', 'done', 6, 0, 100, 0, 0, 0, 0, 0);`);
+
+  expect(migrate(plainConnection(db), PROJECT_MIGRATIONS)).toBe(PROJECT_MIGRATIONS.length - 16);
+  expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+  expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(db.prepare('SELECT id, cost_source AS source FROM turns ORDER BY id').all()).toEqual(
+    [1, 2, 3, 4, 5, 6].map((id) => ({ id, source: id === 2 ? 'reported' : null })),
+  );
+  expect(db.prepare(`SELECT id, cost_source AS source, cost_usd AS cost, input_tokens AS input, output_tokens AS output,
+      cache_read_tokens AS cacheRead, thought_tokens AS thought, active_ms AS active, wait_ms AS wait FROM step_dispatches ORDER BY id`).all()).toEqual([
+    { id: 'd1', source: null, cost: 0, input: 0, output: 0, cacheRead: 0, thought: 0, active: 0, wait: 0 },
+    { id: 'd2', source: 'reported', cost: 0.5, input: 10, output: 0, cacheRead: 0, thought: 0, active: 0, wait: 0 },
+    { id: 'd3', source: 'estimated', cost: 1.2, input: 10, output: 0, cacheRead: 0, thought: 0, active: 0, wait: 0 },
+    { id: 'd4', source: null, cost: 0, input: 101, output: 51, cacheRead: 10, thought: 5, active: 8, wait: 4 },
+    { id: 'd5', source: null, cost: 0, input: 0, output: 0, cacheRead: 0, thought: 0, active: 0, wait: 0 },
+  ]);
+  // A turn is never 'mixed'; nothing stores 'unknown' (an uncosted row is NULL).
+  db.exec("UPDATE turns SET cost_source = 'estimated' WHERE id = 1; UPDATE step_dispatches SET cost_source = 'mixed' WHERE id = 'd1'");
+  expect(() => db.exec("UPDATE turns SET cost_source = 'mixed' WHERE id = 1")).toThrow(/CHECK/);
+  expect(() => db.exec("UPDATE step_dispatches SET cost_source = 'unknown' WHERE id = 'd1'")).toThrow(/CHECK/);
+
+  db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+    INSERT INTO turns (session_id, dispatch_id, ordinal, source, state, created_at)
+      SELECT 'w', CASE WHEN i % 10 = 0 THEN NULL ELSE 'd1' END, i + 10, 'agent', 'done', i FROM n;
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+    INSERT INTO pipeline_events (slice_id, kind, at) SELECT CASE WHEN i % 2 = 0 THEN 's1' ELSE 's2' END, 'hold', i FROM n;
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500)
+    INSERT INTO releases (id, milestone_id, idempotency_key, title, target, state, created_at, updated_at, released_at)
+      SELECT 'rel' || (i + 1), 'm1', 'k' || i, 'v', 'git-tag', 'done', i, i, CASE WHEN i % 3 = 0 THEN i + 1 END FROM n;
+    ANALYZE;`);
+  for (const [sql, index] of TELEMETRY_READS) expectIndexedRead(db, sql, index);
   db.close();
 });
 
