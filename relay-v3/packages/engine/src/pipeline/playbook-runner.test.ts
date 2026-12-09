@@ -31,7 +31,7 @@ const step = (step_name: string, step_type: 'agent' | 'review', extra: Partial<W
 const playbook = (steps: WorkflowStep[], patch: Partial<Workflow> = {}): Workflow => ({ ...workflow('research'), id: 'wf-pb', slug: 'pb', title: 'Probe', steps, ...patch });
 
 /** What a step's agent does in its turn: says `say`, keeps a report or design, gives a verdict, or never answers (`hang`). */
-interface Turn { readonly say?: string; readonly report?: string; readonly design?: true; readonly verdict?: string; readonly hang?: true }
+interface Turn { readonly say?: string; readonly report?: string; readonly design?: true; readonly verdict?: string; readonly hang?: true; readonly wait?: Promise<void> }
 
 /**
  * A playbook runner on a fresh project with Lead's chat, whose runners answer each step's prompt as `turns` says by step
@@ -69,6 +69,7 @@ function harness(workflows: Workflow[], turns: Record<string, Turn[]>) {
         prompts.push({ step: name, text });
         const turn = queues.get(name)?.shift() ?? {};
         if (turn.hang) return new Promise(() => {});
+        if (turn.wait) await turn.wait;
         await act(token, turn, (say) => runner.peer.notify('session/update', { sessionId: 't1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: say } } }));
         return { stopReason: 'end_turn' };
       },
@@ -246,4 +247,47 @@ test('after a crash, a playbook run is not taken for Lead\'s worker and resumes 
     { step: 'first', attempt: 1, outcome: 'succeeded' }, { step: 'second', attempt: 1, outcome: 'interrupted' }, { step: 'second', attempt: 2, outcome: 'succeeded' },
   ]);
   expect([cardOf(h.conn, runId).count, cardOf(h.conn, runId).card.state, h.mailed]).toEqual([1, 'completed', [LEAD]]);
+});
+
+test('deleting a non-primary chat while a step is in flight still completes the run without a foreign-key error', async () => {
+  const OTHER = '00000000-0000-4000-8000-0000000000aa';
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const h = harness([playbook([step('first', 'agent', { output: 'none' }), step('second', 'agent', { output: 'none' })])], {
+    first: [{ wait: gate, say: 'One.' }], second: [{ say: 'Two.' }],
+  });
+  h.conn.prepare("INSERT INTO sessions (id, agent_name, runner_kind, is_primary_lead, state, created_at, updated_at) VALUES (?, 'Lead', 'claude', 0, 'open', 1, 1)").run(OTHER);
+
+  const { runId } = h.start().run({ slug: 'pb', objective: 'Vanish', sessionId: OTHER as never, initiatedBy: 'lead' });
+  await waitUntil(() => h.prompts.length === 1);
+  h.conn.prepare('DELETE FROM sessions WHERE id = ?').run(OTHER);
+  release();
+  await waitUntil(ended(h.conn, runId));
+
+  expect([runRow(h.conn, runId), h.mailed]).toEqual([{ state: 'completed', kind: 'thinking' }, []]);
+});
+
+test('stopping an undriven usesWorktree playbook removes its copy, and crash resume reconciles a step finished before its card updated', async () => {
+  const h = harness([playbook([step('first', 'agent', { output: 'none' }), step('second', 'agent', { output: 'none' })], { usesWorktree: true })], {
+    first: [{ hang: true }, { hang: true }], second: [{ say: 'Two.' }],
+  });
+
+  // 1. Undriven stop (e.g. after a crash before resume()) removes the run's worktree.
+  const crashed = h.start();
+  const stopped = crashed.run({ slug: 'pb', objective: 'Stop me', sessionId: LEAD as never, initiatedBy: 'owner' });
+  await waitUntil(() => h.prompts.length === 1);
+  await h.start().stop(stopped.runId, 'owner');
+  expect([runRow(h.conn, stopped.runId), h.removed]).toEqual([{ state: 'stopped', kind: 'thinking' }, [stopped.runId]]);
+
+  // 2. Crash after finishDispatch() succeeded but before mark('first', 'succeeded') ran: resume() marks `first` succeeded instead of leaving it running -> failed.
+  const resumed = crashed.run({ slug: 'pb', objective: 'Reconcile', sessionId: LEAD as never, initiatedBy: 'owner' });
+  await waitUntil(() => h.prompts.length === 2);
+  h.conn.prepare("UPDATE step_dispatches SET outcome = 'succeeded', summary = 'One.', ended_at = 2000 WHERE run_id = ? AND step_name = 'first'").run(resumed.runId);
+  h.start().resume();
+  await waitUntil(ended(h.conn, resumed.runId));
+
+  expect(cardOf(h.conn, resumed.runId).card).toMatchObject({
+    state: 'completed', error: null,
+    steps: [{ name: 'first', status: 'succeeded' }, { name: 'second', status: 'succeeded' }],
+  });
 });

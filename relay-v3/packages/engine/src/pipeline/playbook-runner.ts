@@ -103,6 +103,7 @@ const ADD_RUN = `INSERT INTO runs (id, lead_session_id, objective, pipeline_json
   VALUES (?, ?, ?, ?, 'active', ?, ?, 'thinking', ?, ?)`;
 const RUN = `SELECT id AS runId, lead_session_id AS sessionId, objective, pipeline_json AS playbook, ended_at AS endedAt FROM runs
   WHERE id = ? AND slice_id IS NULL AND workflow_kind = 'thinking'`;
+const RUN_CHAT = 'SELECT lead_session_id AS sessionId FROM runs WHERE id = ?';
 /** Open playbook runs, oldest first, through `runs_open`. */
 const OPEN_RUNS = "SELECT id FROM runs WHERE ended_at IS NULL AND slice_id IS NULL AND workflow_kind = 'thinking' ORDER BY created_at";
 const END_RUN = 'UPDATE runs SET state = ?1, updated_at = ?2, ended_at = ?2 WHERE id = ?3 AND ended_at IS NULL';
@@ -219,6 +220,8 @@ export class PlaybookRunner {
     if (driven) {
       driven.abort.abort(new Error(STOP_REASON[actor]));
       await driven.done;
+    } else {
+      await this.options.worktrees.removeForRun(runId).catch(fail(`removing playbook ${runId}'s copy`));
     }
     const run = this.load(runId);
     if (run) this.finish(run, this.cardOf(run), 'stopped', STOP_REASON[actor], actor !== 'lead');
@@ -269,12 +272,17 @@ export class PlaybookRunner {
     let card = this.cardOf(run);
     const mark = (name: string, status: StepStatus, artifacts?: readonly Artifact[]): void => {
       card = { ...card, steps: card.steps.map((each) => (each.name === name ? { ...each, status, ...(artifacts ? { artifacts } : {}) } : each)) };
-      this.conn.transaction(() => this.saveCard(run.sessionId, card, this.now()));
+      this.conn.transaction(() => this.saveCard(this.sessionOf(runId), card, this.now()));
     };
     try {
       const done = this.conn.prepare(DONE_STEPS).all(runId) as unknown as Handed[];
+      const doneNames = new Set(done.map((each) => each.step));
+      if (card.steps.some((each) => doneNames.has(each.name) && each.status !== 'succeeded')) {
+        card = { ...card, steps: card.steps.map((each) => (doneNames.has(each.name) ? { ...each, status: 'succeeded' } : each)) };
+        this.conn.transaction(() => this.saveCard(this.sessionOf(runId), card, this.now()));
+      }
       for (const step of enabledSteps(run.playbook)) {
-        if (done.some((each) => each.step === step.step_name)) continue;
+        if (doneNames.has(step.step_name)) continue;
         if (driven.abort.signal.aborted) return;
         mark(step.step_name, 'running');
         const outcome = await this.runStep(run, step, done, driven);
@@ -433,19 +441,20 @@ export class PlaybookRunner {
   /** Ends the run as `state` with its card, and mails Lead how it ended (what its steps left, on completion) when Lead started it and `notify`. */
   private finish(run: Run, card: PlaybookCard, state: RunState, error: string | null, notify = true): void {
     const at = this.now();
-    const to = notify && run.playbook.initiatedBy === 'lead' ? run.sessionId : null;
     const settled: PlaybookCard = {
       ...card, state, error: error === null ? null : clip(error, CARD_TEXT_BYTES),
       steps: card.steps.map((each) => (each.status === 'running' ? { ...each, status: state === 'stopped' ? 'stopped' : 'failed' } : each)),
     };
-    const ended = this.conn.transaction(() => {
-      if (Number(this.conn.prepare(END_RUN).run(state, at, run.runId).changes) === 0) return false;
+    const mailedTo = this.conn.transaction((): string | null => {
+      if (Number(this.conn.prepare(END_RUN).run(state, at, run.runId).changes) === 0) return null;
       this.conn.changed('runs', run.runId);
-      this.saveCard(run.sessionId, settled, at);
-      if (to !== null) keepMail(this.conn, { runId: run.runId, from: null, to, kind: 'report', body: this.outcomeNote(run, state, error), at }, this.options.blobs);
-      return true;
+      const sessionId = this.sessionOf(run.runId);
+      this.saveCard(sessionId, settled, at);
+      if (!notify || run.playbook.initiatedBy !== 'lead' || sessionId === null) return null;
+      keepMail(this.conn, { runId: run.runId, from: null, to: sessionId, kind: 'report', body: this.outcomeNote(run, state, error), at }, this.options.blobs);
+      return sessionId;
     });
-    if (ended && to !== null) this.options.onMail(to);
+    if (mailedTo !== null) this.options.onMail(mailedTo);
   }
 
   private outcomeNote(run: Run, state: RunState, error: string | null): string {
@@ -458,6 +467,10 @@ export class PlaybookRunner {
   private load(runId: string): Run | undefined {
     const row = this.conn.prepare(RUN).get(runId) as (Omit<Run, 'playbook'> & { playbook: string }) | undefined;
     return row && { ...row, playbook: JSON.parse(row.playbook) as Playbook };
+  }
+
+  private sessionOf(runId: string): string | null {
+    return (this.conn.prepare(RUN_CHAT).get(runId) as { sessionId: string | null } | undefined)?.sessionId ?? null;
   }
 
   private freshCard({ runId, objective, playbook }: Run): PlaybookCard {
