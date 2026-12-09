@@ -14,8 +14,8 @@ test('default-deny: a worker is listed and runs its role\'s tools served here, a
   expect(server.list(token)?.map(({ name }) => name).sort()).toEqual(['knowledge_get', 'report_done']);
   expect(await server.call(token, 'report_done', REPORT)).toEqual({ ok: true, value: 'done' });
   expect(await server.call(token, 'knowledge_get', { pack: 'v3' })).toEqual({ ok: true, value: 'done' });
-  expect(await server.call(token, 'run_create', {})).toEqual({ ok: false, error: 'run_create is not given to a worker' });
-  expect(await server.call(token, 'shell', {})).toEqual({ ok: false, error: 'there is no tool named shell' });
+  expect(await server.call(token, 'run_create', {})).toEqual({ ok: false, error: 'run_create is not given to a worker', unknownTool: true });
+  expect(await server.call(token, 'shell', {})).toEqual({ ok: false, error: 'there is no tool named shell', unknownTool: true });
 
   server.revoke(token);
   expect(await server.call(token, 'report_done', REPORT)).toMatchObject({ ok: false });

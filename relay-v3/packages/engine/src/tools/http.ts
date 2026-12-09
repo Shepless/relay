@@ -14,6 +14,8 @@ interface Listening {
 }
 
 function reply(response: ServerResponse, status: number, body: unknown): void {
+  // A bridge that aborted its fetch (cancelled or timed out) has closed the socket: there is no one left to answer.
+  if (response.destroyed) return;
   response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
 }
 

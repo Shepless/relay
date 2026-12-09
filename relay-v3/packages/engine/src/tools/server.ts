@@ -18,8 +18,13 @@ export type ToolHandler = ((args: Readonly<Record<string, unknown>>, caller: Too
   readonly shownTo?: (caller: ToolCaller) => boolean;
 };
 
-/** What a tool call answers: its value, or why it was refused. */
-export type ToolOutcome = { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: string };
+/**
+ * What a tool call answers: its value, or why it was refused. `unknownTool` marks a name the session is not offered at all
+ * (not in the registry, not its role's, not served here), which MCP answers as invalid params rather than a tool error.
+ */
+export type ToolOutcome =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly error: string; readonly unknownTool?: true };
 
 /** One tool as a session is shown it, with the schema its calls are checked against: only the tools it may call are listed. */
 export interface ToolListing {
@@ -78,10 +83,10 @@ export class ToolServer {
     const caller = this.caller(token);
     if (!caller) return { ok: false, error: 'this session is not known to the ToolServer' };
     const allowed = authorizeTool(name, caller);
-    if (!allowed.ok) return { ok: false, error: allowed.reason };
+    if (!allowed.ok) return { ok: false, error: allowed.reason, unknownTool: true };
     const handler = Object.hasOwn(this.handlers, name) ? this.handlers[name] : undefined;
-    if (!handler) return { ok: false, error: `${name} is not available in this engine` };
-    if (!shown(handler, caller)) return { ok: false, error: `${name} is not available to this session` };
+    if (!handler) return { ok: false, error: `${name} is not available in this engine`, unknownTool: true };
+    if (!shown(handler, caller)) return { ok: false, error: `${name} is not available to this session`, unknownTool: true };
     const given = args ?? {};
     const invalid = validateToolArgs(name, given);
     if (invalid !== null) return { ok: false, error: invalid };

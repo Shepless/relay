@@ -3,7 +3,7 @@
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 
-type MessageId = number | string;
+export type MessageId = number | string;
 
 interface Message {
   readonly jsonrpc?: string;
@@ -23,7 +23,8 @@ export class RpcError extends Error {
 
 /** What the other side may ask of this one: requests are answered with what `request` returns or throws. */
 export interface RpcHandlers {
-  request(method: string, params: unknown): Promise<unknown> | unknown;
+  /** `id` is the caller's own id for the request, which a later notification (MCP's `notifications/cancelled`) may name. */
+  request(method: string, params: unknown, id: MessageId): Promise<unknown> | unknown;
   notification(method: string, params: unknown): void;
 }
 
@@ -97,7 +98,7 @@ export class JsonRpcPeer {
 
   private async answer(id: MessageId, method: string, params: unknown): Promise<void> {
     try {
-      const result = await this.handlers.request(method, params);
+      const result = await this.handlers.request(method, params, id);
       this.write({ jsonrpc: '2.0', id, result: result ?? null });
     } catch (error) {
       const code = error instanceof RpcError ? error.code : INTERNAL_ERROR;

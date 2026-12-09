@@ -1,32 +1,83 @@
+import { once } from 'node:events';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { PassThrough } from 'node:stream';
 import { expect, test } from 'vitest';
 import { JsonRpcPeer } from '../acp/rpc';
 import { serveLoopback, ToolServer } from '../index';
-import { httpToolClient, runBridge } from './bridge';
+import { ENGINE_VERSION } from '../version';
+import { httpToolClient, runBridge, type ToolClient } from './bridge';
 
-test('relay-mcp passes an agent\'s MCP calls to the loopback ToolServer under its session token, which still denies by default', async () => {
-  const tools = new ToolServer({ knowledge_get: () => ({ text: '# v3' }) });
-  const listening = await serveLoopback(tools);
-  const token = tools.grant({ role: 'worker', sessionId: 'w', dispatchId: null });
+/** An MCP client speaking to a fresh bridge over `client`; its requests are numbered from 1. */
+function connect(client: ToolClient): JsonRpcPeer {
   const toBridge = new PassThrough();
   const fromBridge = new PassThrough();
-  runBridge(httpToolClient(listening.url, token), toBridge, fromBridge);
-  const agent = new JsonRpcPeer(fromBridge, toBridge, { request: () => null, notification: () => undefined });
+  runBridge(client, toBridge, fromBridge);
+  return new JsonRpcPeer(fromBridge, toBridge, { request: () => null, notification: () => undefined });
+}
+
+/** A ToolServer stand-in that takes each request and never answers. */
+async function silentToolServer(): Promise<{ url: string; server: Server; close(): Promise<void> }> {
+  const server = createServer(() => undefined);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    server,
+    close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }),
+  };
+}
+
+test('relay-mcp negotiates the protocol, passes calls to the loopback ToolServer under its session token, and words refusals for the agent', async () => {
+  const tools = new ToolServer({ knowledge_get: () => ({ text: '# v3' }), run_create: () => 'made' });
+  const listening = await serveLoopback(tools);
+  const token = tools.grant({ role: 'worker', sessionId: 'w', dispatchId: null });
+  const agent = connect(httpToolClient(listening.url, token));
   try {
+    expect(await agent.request('initialize', { protocolVersion: '2025-06-18' })).toEqual({
+      protocolVersion: '2025-06-18',
+      capabilities: { tools: {} },
+      serverInfo: { name: 'relay-mcp', title: 'Relay MCP', version: ENGINE_VERSION },
+    });
+    expect(await agent.request('initialize', { protocolVersion: '2024-11-05' })).toMatchObject({ protocolVersion: '2025-11-25' });
+    expect(await agent.request('initialize', {})).toMatchObject({ protocolVersion: '2025-11-25' });
+
     const listed = (await agent.request('tools/list', {})) as { tools: { name: string }[] };
-    expect(listed.tools.map(({ name }) => name)).toContain('knowledge_get');
-    expect(listed.tools.map(({ name }) => name)).not.toContain('report_done');
+    expect(listed.tools.map(({ name }) => name)).toEqual(['knowledge_get']);
     expect(await agent.request('tools/call', { name: 'knowledge_get', arguments: { pack: 'v3' } }))
       .toEqual({ content: [{ type: 'text', text: '{"text":"# v3"}' }], isError: false });
-    expect(await agent.request('tools/call', { name: 'report_done', arguments: {} })).toMatchObject({ isError: true });
+    expect(await agent.request('tools/call', { name: 'knowledge_get', arguments: { pack: 3 } })).toMatchObject({ isError: true });
+    // a name the session is not offered, or no name at all, is invalid params, never a run of the tool
+    await expect(agent.request('tools/call', { name: 'run_create', arguments: {} })).rejects.toMatchObject({ code: -32602 });
+    await expect(agent.request('tools/call', { name: 'shell', arguments: {} })).rejects.toMatchObject({ code: -32602 });
+    await expect(agent.request('tools/call', { arguments: {} })).rejects.toMatchObject({ code: -32602 });
 
-    const forged = new PassThrough();
-    const forgedOut = new PassThrough();
-    runBridge(httpToolClient(listening.url, 'forged'), forged, forgedOut);
-    const intruder = new JsonRpcPeer(forgedOut, forged, { request: () => null, notification: () => undefined });
-    await expect(intruder.request('tools/list', {})).rejects.toThrow(/unknown session/);
-    await expect(intruder.request('tools/call', { name: 'knowledge_get', arguments: {} })).rejects.toThrow(/unknown session/);
+    // an engine restart leaves the runner holding a token the ToolServer no longer knows
+    tools.revoke(token);
+    expect(await agent.request('tools/call', { name: 'knowledge_get', arguments: { pack: 'v3' } }))
+      .toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/no longer valid: the engine restarted/) }] });
+    await expect(agent.request('tools/list', {})).rejects.toThrow(/no longer valid/);
   } finally {
     await listening.close();
   }
+});
+
+test('a cancelled or overdue call aborts its loopback request and answers a readable tool error, as does an unreachable engine', async () => {
+  const silent = await silentToolServer();
+  try {
+    const agent = connect(httpToolClient(silent.url, 'token'));
+    const arrived = once(silent.server, 'request') as Promise<[IncomingMessage]>;
+    const cancelled = agent.request('tools/call', { name: 'knowledge_get', arguments: {} });
+    const [request] = await arrived;
+    agent.notify('notifications/cancelled', { requestId: 1, reason: 'the user stopped it' });
+    await once(request.socket, 'close');
+    expect(await cancelled).toEqual({ content: [{ type: 'text', text: 'The call was cancelled by the client.' }], isError: true });
+
+    const impatient = connect(httpToolClient(silent.url, 'token', { listMs: 1, callMs: 1 }));
+    expect(await impatient.request('tools/call', { name: 'knowledge_get', arguments: {} }))
+      .toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/did not answer within/) }] });
+  } finally {
+    await silent.close();
+  }
+  expect(await connect(httpToolClient(silent.url, 'token')).request('tools/call', { name: 'knowledge_get', arguments: {} }))
+    .toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/engine could not be reached \(it may be restarting\)/) }] });
 });

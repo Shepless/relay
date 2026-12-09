@@ -18,8 +18,7 @@ import { ChatQueue } from './views/chat-queue';
 import { wakeDelivery } from './views/chat-writes';
 import { leasedBy, type LeaseClient } from './views/session';
 import { settingsHandlers } from './views/settings-handlers';
-
-const ENGINE_VERSION = '3.0.0';
+import { ENGINE_VERSION } from './version';
 
 const fail = (what: string) => (error: unknown): void => {
   console.error(`relay-engine: ${what}:`, error);
