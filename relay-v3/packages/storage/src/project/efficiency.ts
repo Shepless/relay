@@ -8,7 +8,7 @@ type RunMeasures = RpcOutput<'efficiency.runMeasures'>;
 type CheckStat = RpcOutput<'efficiency.report'>['checkStats'][number];
 
 /** A half-open time window `[since, until)`, epoch ms. */
-interface Window {
+export interface Window {
   readonly since: number;
   readonly until: number;
 }
@@ -99,7 +99,7 @@ const FIRST_PASS = "CASE WHEN attempt = 1 AND outcome = 'succeeded' AND required
  * reported full telemetry or any cache reads, so a runner that leaves cache tokens out never reads as a 0% hit.
  */
 /** A dispatch whose cache figures can be trusted: full telemetry, or a partial runner that did report cache reads. */
-const CACHE_REPORTED = "(telemetry_quality = 'full' OR cache_read_tokens > 0)";
+export const CACHE_REPORTED = "(telemetry_quality = 'full' OR cache_read_tokens > 0)";
 
 const RANKING_COLUMNS = `workflow_slug AS workflowSlug, workflow_kind AS workflowKind, step_name AS stepName,
   runner_kind AS runner, model_id AS model, effort, speed,
