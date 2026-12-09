@@ -84,8 +84,12 @@ export function readSlash(text: string, running: boolean): SlashRead {
   const spec = specOf(word);
   if (spec === undefined) return { ok: false, error: `No command /${word}. Type / to see the commands.` };
   if (running && 'busy' in spec) return { ok: false, error: spec.busy };
-  const rest = (match[2] ?? '').trim();
-  switch (spec.name) {
+  return withArgs(spec.name, (match[2] ?? '').trim());
+}
+
+/** A known command with what follows it, or why that is not what it takes. */
+function withArgs(name: SlashCommandName, rest: string): NonNullable<SlashRead> {
+  switch (name) {
     case 'workflow': {
       const slug = /^\S*/.exec(rest)?.[0] ?? '';
       const objective = rest.slice(slug.length).trim();
@@ -96,7 +100,7 @@ export function readSlash(text: string, running: boolean): SlashRead {
     case 'btw':
       return rest === '' ? { ok: false, error: 'Ask your question after /btw.' } : { ok: true, command: { name: 'btw', question: rest } };
     default:
-      return rest === '' ? { ok: true, command: { name: spec.name } } : { ok: false, error: `/${spec.name} takes nothing after it.` };
+      return rest === '' ? { ok: true, command: { name } } : { ok: false, error: `/${name} takes nothing after it.` };
   }
 }
 

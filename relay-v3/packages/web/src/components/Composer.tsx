@@ -150,7 +150,6 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
       () => setSending(false), // the screen says why; what was typed and attached stays for another try
     );
   };
-  const hint = slash === undefined ? null : slashHint(text);
   return (
     <div {...drop.handlers} className="shrink-0 px-3 pb-3 md:px-6 md:pb-5">
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-1.5">
@@ -211,34 +210,68 @@ export function Composer({ running, onSend, onStop, upload, picker, queued, mete
             {picker}
             <div className="flex-1" />
             {meter}
-            {running && (
-              <Button size="sm" variant="outline" className="h-8 rounded-full" disabled={!canSend} onClick={() => submit(true)}>
-                <Zap /> Steer
-              </Button>
-            )}
-            {running && !hasMessage ? (
-              <Button size="icon" variant="secondary" className="size-8 rounded-full" aria-label="Stop" onClick={onStop}>
-                <Square className="size-3 fill-current" />
-              </Button>
-            ) : (
-              <Button size="icon" className="size-8 rounded-full" aria-label={running ? 'Queue' : 'Send'} disabled={!canSend} onClick={() => submit(false)}>
-                <ArrowUp />
-              </Button>
-            )}
+            <SendControls running={running} hasMessage={hasMessage} canSend={canSend} onSubmit={submit} onStop={onStop} />
           </div>
         </div>
-        {commandError !== null ? (
-          <p role="alert" className="px-1 text-xs text-destructive">
-            {commandError}
-          </p>
-        ) : hint !== null ? (
-          <SlashHint hint={hint} />
-        ) : (
-          <ComposerHint running={running} provider={provider} canSteer={canSteer} commands={slash !== undefined} />
-        )}
+        <ComposerFooter error={commandError} text={text} commands={slash !== undefined} running={running} provider={provider} canSteer={canSteer} />
       </div>
     </div>
   );
+}
+
+interface SendControlsProps {
+  readonly running: boolean;
+  readonly hasMessage: boolean;
+  readonly canSend: boolean;
+  readonly onSubmit: (steer: boolean) => void;
+  readonly onStop: () => void;
+}
+
+/** Send (Queue while Lead replies), with Steer beside it while Lead replies, and Stop in its place while nothing is typed. */
+function SendControls({ running, hasMessage, canSend, onSubmit, onStop }: SendControlsProps) {
+  return (
+    <>
+      {running && (
+        <Button size="sm" variant="outline" className="h-8 rounded-full" disabled={!canSend} onClick={() => onSubmit(true)}>
+          <Zap /> Steer
+        </Button>
+      )}
+      {running && !hasMessage ? (
+        <Button size="icon" variant="secondary" className="size-8 rounded-full" aria-label="Stop" onClick={onStop}>
+          <Square className="size-3 fill-current" />
+        </Button>
+      ) : (
+        <Button size="icon" className="size-8 rounded-full" aria-label={running ? 'Queue' : 'Send'} disabled={!canSend} onClick={() => onSubmit(false)}>
+          <ArrowUp />
+        </Button>
+      )}
+    </>
+  );
+}
+
+interface ComposerFooterProps {
+  /** Why the command typed cannot run. */
+  readonly error: string | null;
+  readonly text: string;
+  /** The `/` commands are on. */
+  readonly commands: boolean;
+  readonly running: boolean;
+  readonly provider: string | undefined;
+  readonly canSteer: boolean;
+}
+
+/** Under the box, one line: why the command typed cannot run, else its argument hint, else the keys. */
+function ComposerFooter({ error, text, commands, running, provider, canSteer }: ComposerFooterProps) {
+  if (error !== null) {
+    return (
+      <p role="alert" className="px-1 text-xs text-destructive">
+        {error}
+      </p>
+    );
+  }
+  const hint = commands ? slashHint(text) : null;
+  if (hint !== null) return <SlashHint hint={hint} />;
+  return <ComposerHint running={running} provider={provider} canSteer={canSteer} commands={commands} />;
 }
 
 /** The box's text metrics, shared by the box and the highlight drawn behind it so the two lay out the same. */

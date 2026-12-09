@@ -53,17 +53,43 @@ function enabledFrom(options: readonly Option[], from: number, step: 1 | -1): nu
 const typedInFull = (trigger: SlashTrigger, option: Option): boolean =>
   trigger.kind === 'command' && option.kind === 'command' && option.spec.args.length === 0 && trigger.query === option.spec.name;
 
+type MenuAction = { readonly kind: 'close' } | { readonly kind: 'move'; readonly index: number } | { readonly kind: 'pick'; readonly option: Option };
+
+/**
+ * What a key does to the open menu: Up and Down move past rows that cannot be chosen, Enter or Tab chooses the row
+ * reached, Escape closes it; null leaves the key to the box (with no row to choose, Enter is left to send).
+ */
+function menuAction(event: KeyboardEvent, trigger: SlashTrigger, options: readonly Option[], index: number): MenuAction | null {
+  if (event.key === 'Escape') return { kind: 'close' };
+  if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && index >= 0) {
+    const step = event.key === 'ArrowDown' ? 1 : -1;
+    return { kind: 'move', index: enabledFrom(options, index + step, step) };
+  }
+  const option = options[index];
+  if (event.shiftKey || (event.key !== 'Enter' && event.key !== 'Tab') || option === undefined || typedInFull(trigger, option)) return null;
+  return { kind: 'pick', option };
+}
+
+/** The trigger under the caret, unless Escape closed the menu for it; a new trigger opens it again. */
+function useOpenTrigger(source: SlashSource | undefined, text: string, caret: number) {
+  const typed = source === undefined ? null : slashTrigger(text, caret);
+  const key = typed === null ? null : `${typed.kind}:${typed.kind === 'playbook' ? typed.from : 0}`;
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  if (key === null && dismissed !== null) setDismissed(null);
+  return { trigger: key !== null && key !== dismissed ? typed : null, dismiss: () => key !== null && setDismissed(key) };
+}
+
+/** The box as a combobox while the menu is open, naming the row reached. */
+const comboboxAria = (ids: ReturnType<typeof useMenuIds>, index: number) =>
+  ({ role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': true, 'aria-controls': ids.listbox, ...(index >= 0 ? { 'aria-activedescendant': ids.option(index) } : {}) }) as const;
+
 /**
  * The `/` menu's state for the box's text and caret: open on a command being typed at the very start, or on a playbook
  * being picked after `/workflow `, until Escape closes it for that trigger. A command Lead's reply makes unusable is
  * listed with its reason and skipped by the arrow keys.
  */
 export function useSlashMenu(source: SlashSource | undefined, text: string, caret: number, running: boolean) {
-  const typed = source === undefined ? null : slashTrigger(text, caret);
-  const key = typed === null ? null : `${typed.kind}:${typed.kind === 'playbook' ? typed.from : 0}`;
-  const [dismissed, setDismissed] = useState<string | null>(null);
-  if (key === null && dismissed !== null) setDismissed(null);
-  const trigger = key !== null && key !== dismissed ? typed : null;
+  const { trigger, dismiss } = useOpenTrigger(source, text, caret);
   const playbooks = source?.playbooks ?? null;
   const options = optionsOf(trigger, playbooks, running);
   // the list as the keys see it: a new one (other rows, or a row enabled or disabled) starts on its first usable row
@@ -78,34 +104,19 @@ export function useSlashMenu(source: SlashSource | undefined, text: string, care
     ids,
     loading: trigger?.kind === 'playbook' && playbooks === null,
     setIndex: (next: number) => setActive({ of: list, index: next }),
-    dismiss: () => key !== null && setDismissed(key),
-    /**
-     * The menu's keys while it is open: Up and Down move past rows that cannot be chosen, Enter or Tab chooses the row
-     * reached, Escape closes it. Answers whether it took the key; with no row to choose, Enter is left to send.
-     */
+    dismiss,
+    /** The menu's keys while it is open (see `menuAction`); answers whether it took the key. */
     onKey(event: KeyboardEvent, pick: (option: Option) => void): boolean {
       if (trigger === null || event.altKey || event.ctrlKey || event.metaKey) return false;
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setDismissed(key);
-        return true;
-      }
-      const option = options[index];
-      if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && index >= 0) {
-        event.preventDefault();
-        const step = event.key === 'ArrowDown' ? 1 : -1;
-        setActive({ of: list, index: enabledFrom(options, index + step, step) });
-        return true;
-      }
-      if (event.shiftKey || (event.key !== 'Enter' && event.key !== 'Tab') || option === undefined || typedInFull(trigger, option)) return false;
+      const action = menuAction(event, trigger, options, index);
+      if (action === null) return false;
       event.preventDefault();
-      pick(option);
+      if (action.kind === 'close') dismiss();
+      else if (action.kind === 'move') setActive({ of: list, index: action.index });
+      else pick(action.option);
       return true;
     },
-    /** The box as a combobox while the menu is open, naming the row reached. */
-    aria: trigger === null
-      ? null
-      : ({ role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': true, 'aria-controls': ids.listbox, ...(index >= 0 ? { 'aria-activedescendant': ids.option(index) } : {}) } as const),
+    aria: trigger === null ? null : comboboxAria(ids, index),
   };
 }
 

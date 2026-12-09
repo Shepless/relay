@@ -1,6 +1,6 @@
 import type { RunId, SessionId, SliceId } from '@relay-v3/contract';
 import { PanelRight, Plus, Search, Sparkles } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
 import { findPlaybookRun, type ChatItem, type PlaybookRun, type PlaybookStep, type TurnMeta } from '../components/chat-exchanges';
 import { AgentTranscriptSlideOver } from '../components/AgentTranscriptSlideOver';
 import { BtwCard, useBtwAnswer, type BtwQuestion } from '../components/BtwCard';
@@ -151,22 +151,7 @@ function ProjectLeadChat({ projectId }: { readonly projectId: string }) {
           mentionSource={mentionSource}
           slash={slash}
           onEscape={cards.close}
-          cards={
-            <>
-              {cards.btw !== null && <BtwCard key={cards.btw.sessionId} btw={cards.btw} answer={cards.answer} onStop={cards.stopBtw} onDismiss={cards.closeBtw} />}
-              {cards.status && (
-                <StatusCard
-                  projectId={projectId}
-                  context={context}
-                  running={running}
-                  providers={providers}
-                  route={picked.route}
-                  onCompact={opened === null ? null : compact}
-                  onDismiss={cards.closeStatus}
-                />
-              )}
-            </>
-          }
+          cards={<ComposerCards cards={cards} projectId={projectId} context={context} running={running} providers={providers} route={picked.route} opened={opened} compact={compact} />}
         />
       </div>
       <LeadRail
@@ -386,10 +371,6 @@ function useChatActions(socket: RelaySocket, projectId: string, sessionId: Sessi
 }
 
 /**
- * The one slice shown in the live slice slide-over, opened from the feed's cards and the rail alike; and the Roadmap,
- * opened on exactly the items a card names.
- */
-/**
  * The cards a command opens above the composer: one `/btw` answer (a new question stops the one still being answered)
  * and the `/status` summary, each until dismissed. Closing an answer still being written stops it; one finished is left
  * as it ended.
@@ -422,6 +403,22 @@ function useComposerCards(socket: RelaySocket, projectId: string, fail: (failure
       closeBtw();
     },
   };
+}
+
+type ComposerCardsProps = Omit<ComponentProps<typeof StatusCard>, 'onDismiss' | 'onCompact'> & {
+  readonly cards: ReturnType<typeof useComposerCards>;
+  readonly opened: SessionId | null;
+  readonly compact: () => Promise<unknown>;
+};
+
+/** Above the composer: the `/btw` answer and the `/status` summary (with Quick Compact once a chat is open), each while open. */
+function ComposerCards({ cards, opened, compact, ...status }: ComposerCardsProps) {
+  return (
+    <>
+      {cards.btw !== null && <BtwCard key={cards.btw.sessionId} btw={cards.btw} answer={cards.answer} onStop={cards.stopBtw} onDismiss={cards.closeBtw} />}
+      {cards.status && <StatusCard {...status} onCompact={opened === null ? null : compact} onDismiss={cards.closeStatus} />}
+    </>
+  );
 }
 
 /** The project's thinking workflows as `/workflow` offers them; null until read. */
@@ -498,6 +495,10 @@ function useMentionSource(socket: RelaySocket, projectId: string): MentionSource
   );
 }
 
+/**
+ * The one slice shown in the live slice slide-over, opened from the feed's cards and the rail alike; and the Roadmap,
+ * opened on exactly the items a card names.
+ */
 function useSliceOpener(projectId: string) {
   const [shown, setShown] = useState<SliceId | null>(null);
   const close = useCallback(() => setShown(null), []);
