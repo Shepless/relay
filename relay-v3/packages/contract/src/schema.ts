@@ -204,6 +204,9 @@ type Tagged<K extends string> = Schema<unknown> & { readonly shape: { readonly [
 
 /** A union of objects told apart by one literal field. */
 export interface DiscriminatedSchema<T> extends Schema<T> {
+  /** The literal field the options are told apart by, and the options themselves: what a parity check walks. */
+  readonly key: string;
+  readonly options: readonly (Schema<unknown> & { readonly shape: Shape })[];
   /**
    * Reads a value from a trusted sender (another part of Relay, over IPC or the server's socket): checked in full when
    * `full`, otherwise only its tag, so a hot hop skips re-walking a payload its sender already built from the contract.
@@ -234,6 +237,8 @@ export function discriminated<K extends string, const O extends readonly [Tagged
   });
   return {
     ...schema,
+    key,
+    options,
     parseTrusted(input, full) {
       if (full) return schema.parse(input);
       const picked = pick(input, ROOT);

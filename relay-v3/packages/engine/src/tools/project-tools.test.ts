@@ -92,6 +92,11 @@ test('the 13 pipeline tools work the real pipeline, roadmap, settings, chats and
   await expect(call(tools, 'try_again', { milestoneId: M2 })).resolves.toEqual({ ok: true });
   await expect(call(tools, 'slice_revert', { sliceId: S3 })).rejects.toThrow();
   await expect(call(tools, 'slice_build', { sliceId: S1, milestoneId: M1 })).rejects.toThrow('either sliceId or milestoneId');
+  // With neither id, whenReady builds every ready slice of the project, as the Work screen's Build ready does.
+  await expect(call(tools, 'slice_build', {})).rejects.toThrow('whenReady: true to build every ready slice of the project');
+  await call(tools, 'slice_mark', { sliceId: S1, as: 'not_done', reason: 'Again' });
+  expect(await call(tools, 'slice_build', { whenReady: true })).toEqual({ queued: [S1, S2, S3] });
+  for (const sliceId of [S2, S3]) await call(tools, 'slice_mark', { sliceId, as: 'not_done', reason: 'Moving it' });
 
   // Only a planned slice moves: S1, still queued, is put back first.
   await call(tools, 'slice_mark', { sliceId: S1, as: 'not_done', reason: 'Moving it' });
@@ -141,6 +146,9 @@ test('the 13 pipeline tools work the real pipeline, roadmap, settings, chats and
   // Chats: listed and read through the chat procedures (a worker's are steered and stopped below); a need one raised dismissed.
   expect(((await call(tools, 'chat_manage', { do: 'list' })) as { chats: { sessionId: string }[] }).chats.map((chat) => chat.sessionId)).toEqual([LEAD]);
   expect(await call(tools, 'chat_manage', { do: 'read', chats: [LEAD] })).toMatchObject({ results: [{ chat: LEAD, result: { items: [] } }] });
+  // Sending posts a new message to the chat as the owner's message box does: queued as its next turn.
+  expect(await call(tools, 'chat_manage', { do: 'send', chats: [LEAD], text: 'Carry on' })).toEqual({ results: [{ chat: LEAD, result: { ok: true } }] });
+  expect(row(conn, "SELECT count(*) AS n FROM turns WHERE session_id = ?", LEAD)).toEqual({ n: 1 });
   conn.db.exec(`UPDATE sessions SET state = 'needs_user' WHERE id = '${LEAD}'`);
   expect(await call(tools, 'needs_dismiss', { chat: LEAD })).toEqual({ dismissed: 1 });
   expect(row(conn, 'SELECT state FROM sessions WHERE id = ?', LEAD)).toEqual({ state: 'idle' });
@@ -476,6 +484,7 @@ test('chat_manage reads, steers mid-turn and stops a worker by its session, from
   expect(await manage('steer', worker, { text: 'Use tabs' })).toEqual({ steered: true });
   expect(hang.steered).toEqual(['Use tabs']);
   expect(await manage('read', worker)).toHaveProperty('items');
+  await expect(manage('send', worker, { text: 'Hi' })).rejects.toThrow('is a worker\'s session: steer it instead');
   expect(await manage('stop', worker)).toEqual({ stopped: true });
   expect(session(worker)).toEqual({ state: 'closed', outcome: 'stopped' });
 

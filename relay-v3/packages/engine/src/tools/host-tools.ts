@@ -183,6 +183,7 @@ export function hostTools(places: HostToolPlaces): Record<string, ToolHandler> {
       if (action === 'status') return status();
       if (action === 'log') return bridge.preview('logs', {});
       if (action === 'stop' || action === 'refresh') return bridge.preview('control', { action });
+      if (action === 'pin' || action === 'unpin') return bridge.preview('control', { action: 'pin', pinned: action === 'pin' });
       const chosen = target === undefined ? {} : { target: targetOf(await status(), target) };
       return bridge.preview('control', { action, ...chosen });
     },
@@ -226,11 +227,15 @@ export function hostTools(places: HostToolPlaces): Record<string, ToolHandler> {
       if (replaces !== undefined) await bridge.host('global.agents.change', { op: 'remove', name: replaces });
       return { saved: save.name };
     },
-    /** The host's subscriptions and workflows as it last pushed them; what a subscription can be added from only when asked. */
+    /**
+     * The host's subscriptions and workflows as it last pushed them; what a subscription can be added from, and the host's
+     * live settings (never pushed to engines), only when asked.
+     */
     ai_tools: async (args) => {
       const include = (args.include as readonly string[] | undefined) ?? ['subscriptions', 'workflows'];
       const fromHost = include.includes('presets') || include.includes('registry') ? await bridge.host('global.subscriptions.registry', {}) : null;
-      const parts: Record<string, unknown> = { ...listed(places.snapshots()), ...fromHost };
+      const hostSettings = include.includes('settings') ? await bridge.host('global.settings.get', {}) : null;
+      const parts: Record<string, unknown> = { ...listed(places.snapshots()), ...fromHost, ...hostSettings };
       return { ...Object.fromEntries(include.map((part) => [part, parts[part]])), ...(fromHost === null ? {} : { fetchedAt: fromHost.fetchedAt }) };
     },
     /** Saves a whole workflow, or resets a built-in one: the tool's schema holds a call to exactly one of the two. */

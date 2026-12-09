@@ -132,11 +132,11 @@ const ACCESS: Readonly<Record<ToolName, ToolAccess>> = {
   preview_snapshot: look(ANY),
   preview_exec: destroy(ANY, [], OUTSIDE),
   // Settings, releases and set-up
-  project_setting_set: change(LEAD, ['global.settings.get', 'global.settings.set', 'release.settings'], SAME),
+  project_setting_set: change(LEAD, ['global.settings.set', 'release.settings'], SAME),
   release_go: card(LEAD, ['release.decide'], false, OUTSIDE),
   release_recipe_save: change(LEAD, ['release.recipe'], SAME),
   project_setup: change(LEAD, ['roadmap.setup']),
-  ai_tools: look(LEAD, ['global.subscriptions.list', 'global.subscriptions.registry', 'global.workflows.list']),
+  ai_tools: look(LEAD, ['global.subscriptions.list', 'global.subscriptions.registry', 'global.workflows.list', 'global.settings.get']),
   workflow_save: change(LEAD, ['global.workflows.change'], SAME),
   workflow_remove: card(LEAD, ['global.workflows.change'], true),
   subscription_change: destroy(LEAD, ['global.subscriptions.change', 'global.subscriptions.signIn'], OUTSIDE),

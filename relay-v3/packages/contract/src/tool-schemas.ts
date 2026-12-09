@@ -243,9 +243,10 @@ export const TOOL_SCHEMAS = {
     deps: texts('The slice ids that must be merged before this one is built.'),
   }),
   slice_remove: tool('Remove slice', 'Ask the owner to remove a slice.', { sliceId }),
-  slice_build: tool('Build slice', 'Start building a slice, or a milestone\'s slices: give exactly one of sliceId or milestoneId.', {}, {
-    ...sliceOrMilestone, whenReady: bool('Queue it to start once what it depends on is merged.'),
-  }, ONE_TARGET),
+  slice_build: tool('Build slice', 'Start building a slice (sliceId) or a milestone\'s ready slices (milestoneId); with neither, whenReady: true '
+    + 'queues every ready slice in the project.', {}, {
+    ...sliceOrMilestone, whenReady: bool('With sliceId: queue it to start once what it depends on is merged. With neither id: build every ready slice of the project.'),
+  }),
   try_again: tool('Try again', 'Try a failed slice or milestone again: give exactly one of sliceId or milestoneId.', {}, sliceOrMilestone, ONE_TARGET),
   slice_mark: tool('Mark slice', 'Put a slice being built back to Planned.', { sliceId, reason: text('Why it goes back.') }, {
     as: choice(['not_done'], 'What it is marked; "not_done" (the default) puts it back to Planned.'),
@@ -268,8 +269,8 @@ export const TOOL_SCHEMAS = {
   }, sliceOrMilestone, ONE_TARGET),
   tests_run: tool('Run tests', 'Run the project\'s tests on a slice, a milestone or the project as it is.', {}, sliceOrMilestone),
   // The running product
-  product_run: tool('Run product', 'The running product: its status and log, or start, stop, restart or refresh it.', {
-    do: choice(['status', 'start', 'stop', 'restart', 'log', 'refresh'], 'What to do.'),
+  product_run: tool('Run product', 'The running product: its status and log, start, stop, restart or refresh it, or pin it (keep it running while idle).', {
+    do: choice(['status', 'start', 'stop', 'restart', 'log', 'refresh', 'pin', 'unpin'], 'What to do: "pin" keeps it running however long it is idle; "unpin" lets it stop.'),
   }, {
     target: str('The branch or folder to start or restart; none keeps the current one.'),
     paths: texts('Not taken: refresh brings the whole product up to date.'),
@@ -315,8 +316,9 @@ export const TOOL_SCHEMAS = {
   }, {
     id: str('The set-up item acted on.'), action: str('Not used; "do" says what to do.'), value: str('The fix\'s value ("fix") or the note ("note").'),
   }),
-  ai_tools: tool('AI tools', 'The host\'s AI tools (subscriptions) and its workflows; the presets and registry agents one can be added from only when asked.', {}, {
-    include: list(choice(['subscriptions', 'workflows', 'presets', 'registry'], 'One part.'), 'What to list (default: subscriptions and workflows).'),
+  ai_tools: tool('AI tools', 'The host\'s AI tools (subscriptions) and its workflows; the presets and registry agents one can be added from, '
+    + 'and the host\'s live settings (theme, Lead default, spill watermark, resource governor cores and test slots), only when asked.', {}, {
+    include: list(choice(['subscriptions', 'workflows', 'presets', 'registry', 'settings'], 'One part.'), 'What to list (default: subscriptions and workflows).'),
   }),
   workflow_save: tool('Save workflow', 'Add a workflow or change one (given whole), or reset a built-in one to its default: give exactly one of workflow or reset.', {}, {
     workflow, reset: text('The slug of a built-in workflow to reset, instead of "workflow".'), projectScoped,
@@ -374,10 +376,10 @@ export const TOOL_SCHEMAS = {
   }),
   agent_remove: tool('Remove agents', 'Ask the owner to remove custom agents.', { agents: { ...texts('The agents removed.'), minItems: 1 } }),
   agent_reset: tool('Reset agent', 'Ask the owner to reset a built-in agent to its default.', { name: text('The built-in agent.') }),
-  chat_manage: tool('Manage chats', 'List chats, or read, steer or stop chats and running workers.', {
-    do: choice(['list', 'read', 'steer', 'stop'], 'What to do.'),
+  chat_manage: tool('Manage chats', 'List chats, read, send to or stop chats, or steer chats and running workers.', {
+    do: choice(['list', 'read', 'send', 'steer', 'stop'], 'What to do: "send" posts a new message to a chat, as the owner\'s message box does; "steer" redirects a turn in flight.'),
   }, {
-    chats: texts('Chat ids, or the session ids of running workers (read, steer, stop).'), text: str('What to steer with.'),
+    chats: texts('Chat ids, or the session ids of running workers (read, steer, stop).'), text: str('What to send or steer with.'),
   }),
   needs_dismiss: tool('Dismiss need', 'Dismiss what a chat needs from the owner.', { chat: text('The chat.') }, {
     question: str('Only this question of it; none dismisses all.'),

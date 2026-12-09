@@ -85,7 +85,7 @@ test('every tool names its fields, and a tool whose fields are all optional take
   for (const name of ['ai_tools', 'inbox', 'preview_status', 'roadmap_status']) expect(issues(name, {}), name).toBeNull();
   expect(issues('ai_tools', { do: 'list' })).toEqual(['do: unknown field']);
   expect(issues('ai_tools', { include: ['presets', 'registry'] })).toBeNull();
-  expect(issues('ai_tools', { include: ['agents'] })).toEqual(['include[0]: expected one of subscriptions, workflows, presets, registry, got "agents"']);
+  expect(issues('ai_tools', { include: ['agents'] })).toEqual(['include[0]: expected one of subscriptions, workflows, presets, registry, settings, got "agents"']);
   expect(issues('milestone_save', { title: 'Screens', purpose: 'Build the screens' })).toBeNull();
   expect(issues('milestone_save', { title: 'Screens', goal: 'Build the screens' })).toEqual(['goal: unknown field']);
   expect(issues('slice_save', { title: 'Board', plan: '# Board', deps: ['s-1', 's-2'] })).toBeNull();

@@ -294,12 +294,17 @@ export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHa
   };
 
   return {
+    /** One slice, a milestone's ready slices, or (neither id, whenReady) every ready slice of the project, as Build ready does. */
     slice_build: (args, caller) => {
+      const lead = isId('session', caller.sessionId) ? { leadSessionId: caller.sessionId } : {};
+      if (args.sliceId === undefined && args.milestoneId === undefined) {
+        if (args.whenReady !== true) throw new Error('give sliceId or milestoneId, or whenReady: true to build every ready slice of the project');
+        return pipeline['pipeline.build']({ target: 'ready', ...lead });
+      }
       const target = sliceOrMilestone(args);
-      const leadSessionId = isId('session', caller.sessionId) ? caller.sessionId : undefined;
       return 'sliceId' in target
-        ? pipeline['pipeline.build']({ target: 'slice', sliceId: target.sliceId, ...(args.whenReady === true ? { whenReady: true } : {}), ...(leadSessionId ? { leadSessionId } : {}) })
-        : pipeline['pipeline.build']({ target: 'ready', milestoneId: target.milestoneId, ...(leadSessionId ? { leadSessionId } : {}) });
+        ? pipeline['pipeline.build']({ target: 'slice', sliceId: target.sliceId, ...(args.whenReady === true ? { whenReady: true } : {}), ...lead })
+        : pipeline['pipeline.build']({ target: 'ready', milestoneId: target.milestoneId, ...lead });
     },
     /** A slice still waiting in the queue is taken out of it; one being built is stopped. */
     slice_stop: (args) => {
@@ -340,8 +345,9 @@ export function pipelineTools(places: PipelineToolPlaces): Record<string, ToolHa
 type ChatAct = (sessionId: SessionId, args: Args) => Promise<unknown>;
 
 /**
- * `chat_manage`: list the chats, or read, steer or stop each chat named in `chats`, each one chat procedure. A worker's
- * session is steered mid-turn and stopped through its runner (never woken as a chat), and read as any chat is.
+ * `chat_manage`: list the chats, or read, send to, steer or stop each chat named in `chats`, each one chat procedure. A
+ * worker's session is steered mid-turn and stopped through its runner (never woken as a chat, so never sent to), and
+ * read as any chat is.
  */
 function chatManage(conn: SqlConnection, chats: ChatProcedures, workers: LiveWorkers): ToolHandler {
   const agentSession = (id: SessionId): boolean => conn.prepare(AGENT_SESSION).get(id) !== undefined;
@@ -352,6 +358,10 @@ function chatManage(conn: SqlConnection, chats: ChatProcedures, workers: LiveWor
   const acts: Record<string, ChatAct> = {
     read: (id) => chats['chat.transcript']({ sessionId: id }),
     stop: async (id) => (agentSession(id) ? { stopped: await workers.stopSession(id) } : chats['chat.end']({ how: 'stop', sessionId: id })),
+    send: (id, args) => {
+      if (agentSession(id)) throw new Error(`${id} is a worker's session: steer it instead`);
+      return chats['chat.send']({ kind: 'message', sessionId: id, text: text(args, 'text') });
+    },
     steer: async (id, args) => {
       const words = text(args, 'text');
       return agentSession(id) ? { steered: await workers.steerSession(id, words) } : chats['chat.send']({ kind: 'steer', sessionId: id, text: words });
@@ -361,7 +371,7 @@ function chatManage(conn: SqlConnection, chats: ChatProcedures, workers: LiveWor
     const action = text(args, 'do');
     if (action === 'list') return chats['chat.list']({});
     const act = acts[action];
-    if (!act) throw new Error(`chat_manage cannot ${action}: it lists, reads, steers and stops`);
+    if (!act) throw new Error(`chat_manage cannot ${action}: it lists, reads, sends, steers and stops`);
     const named = Array.isArray(args.chats) ? (args.chats as string[]).map(sessionId) : [];
     if (named.length === 0) throw new Error(`chat_manage ${action} needs the chats it acts on`);
     const results = [];

@@ -29,9 +29,13 @@ const WORKFLOWS = [
   { workflow: { ...QUICK, id: 'w2', builtIn: false }, scope: 'global', overridden: false },
   { workflow: { ...QUICK, slug: 'feature', title: 'Feature', id: 'w3', builtIn: false }, scope: 'project', overridden: false },
 ];
-/** What the host answers a call: its registry and workflows, or done. */
-const hostOutput = (name: string): unknown =>
-  name === 'global.subscriptions.registry' ? REGISTRY : name === 'global.workflows.list' ? { workflows: WORKFLOWS } : { ok: true };
+/** The host's live settings, as `global.settings.get` answers them. */
+const SETTINGS = { theme: 'midnight', leadDefault: null, spillWatermarkPercent: 90, governorReservedCores: 1, governorTestSlots: null, governorCoresPerTest: 2 };
+/** What the host answers a call: its registry, workflows and settings, or done. */
+const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
+  'global.subscriptions.registry': REGISTRY, 'global.workflows.list': { workflows: WORKFLOWS }, 'global.settings.get': { settings: SETTINGS },
+};
+const hostOutput = (name: string): unknown => HOST_OUTPUT[name] ?? { ok: true };
 /** A subscription as the host pushes it in `snapshot.quota`, advertising `efforts` as its thought_level option. */
 const subscription = (id: string, efforts: string[]) => ({
   id, options: [{ id: 'effort', category: 'thought_level', label: 'Effort', current: null, values: efforts.map((effort) => ({ id: effort, label: effort })) }],
@@ -110,6 +114,8 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
       { tool: 'status', input: {} }, { tool: 'control', input: { action: 'start', target: { branch: 'slice/7', path: '/worktrees/7' } } },
     ]],
     ['product_run', { do: 'stop' }, [{ tool: 'control', input: { action: 'stop' } }]],
+    ['product_run', { do: 'pin' }, [{ tool: 'control', input: { action: 'pin', pinned: true } }]],
+    ['product_run', { do: 'unpin' }, [{ tool: 'control', input: { action: 'pin', pinned: false } }]],
     ['product_services', { do: 'restart', name: 'db' }, [{ tool: 'control', input: { action: 'restartService', service: 'db' } }]],
     ['product_backup', { do: 'now' }, [{ name: 'global.projects.backups', input: { op: 'create', projectId: 'p1' } }]],
     ['run_recipe_save', { start: 'npm run dev', url: 'http://localhost:5173', prove: true }, [
@@ -154,6 +160,8 @@ test('the host-backed tools reach the host only over the bridge, and keep the pr
   expect(await call('ai_tools', { include: ['workflows', 'presets'] })).toEqual({
     value: { workflows: null, presets: [], fetchedAt: null }, sent: [{ name: 'global.subscriptions.registry', input: {} }],
   });
+  // the host's live settings are never pushed, so they are read from it only when asked
+  expect(await call('ai_tools', { include: ['settings'] })).toEqual({ value: { settings: SETTINGS }, sent: [{ name: 'global.settings.get', input: {} }] });
   await expect(call('ai_tools', { section: 'subscriptions' })).rejects.toThrow('section: unknown field');
   await expect(call('workflow_save', { workflow: QUICK, reset: 'feature' })).rejects.toThrow('expected exactly one of workflow | reset, got 2');
   await expect(call('workflow_save', { reset: 'feature', projectScoped: true })).rejects.toThrow('use workflow_remove with projectScoped');

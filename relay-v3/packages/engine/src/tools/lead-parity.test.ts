@@ -2,7 +2,9 @@
 // Lead runs it (an owner's card approved and run through `executeApproval`), and each mapped RPC must be seen reached on
 // a real boundary: the host bridge (host calls and preview commands), the pipeline and chat procedures, or the
 // project, knowledge and settings handlers. A mapping no call reaches is either named below, with its reason, or fails;
-// one named below that a call does reach fails too, so both lists only ever shrink.
+// one named below that a call does reach fails too, so both lists only ever shrink. The same run then holds each RPC
+// reached to its catalog input: every op/action branch and key field of it is sent by some Lead call, or is named in the
+// field exceptions (the owner's by design) or field gaps (to close), under the same shrink-only rule.
 import { DEFAULT_WORKFLOW_TEMPLATES, RPC_CATALOG, TOOL_REGISTRY, type EngineToServer, type Workflow } from '@relay-v3/contract';
 import { BlobStore, openProjectDatabase } from '@relay-v3/storage';
 import { execFileSync } from 'node:child_process';
@@ -60,11 +62,60 @@ const DIRECT_BY_DESIGN: Readonly<Record<string, readonly string[]>> = {
   project_setup: ['roadmap.setup'], // the set-up items over the settings procedures
 };
 
+/**
+ * Branches and fields of RPCs Lead's tools reach (`rpc#op=branch.field`, as `surface` names them) that no Lead call
+ * sends, each with why: what only the owner's window can do, what a Lead tool does another way, and what the plan
+ * below does not call. Like the lists above, it only ever shrinks: a key some call does send fails here.
+ */
+const FIELD_EXCEPTIONS: Readonly<Record<string, string>> = {
+  'pipeline.resolve#of=gate': 'An owner gate waits on the owner\'s own approval: Lead approving it would void the gate. Lead settles failures (failure_settle).',
+  'pipeline.resolve#of=gate.sliceId': 'The owner\'s gate approval, above.',
+  'pipeline.resolve#of=gate.approve': 'The owner\'s gate approval, above.',
+  'pipeline.resolve#of=gate.note': 'The owner\'s gate approval, above.',
+  'chat.send#kind=answer': 'Answers to a question card are the owner\'s: an agent never answers for them.',
+  'chat.send#kind=answer.sessionId': 'The owner\'s answers, above.',
+  'chat.send#kind=answer.answers': 'The owner\'s answers, above.',
+  'chat.send#kind=message.attachments': 'Attachments are files uploaded from the owner\'s browser; agents name files by path.',
+  'chat.send#kind=steer.attachments': 'Attachments are files uploaded from the owner\'s browser; agents name files by path.',
+  'global.subscriptions.change#op=add.launch': 'A launch command, args and env run a program on the owner\'s host: only the owner sets one.',
+  'global.subscriptions.change#op=edit.launch': 'A launch command, args and env run a program on the owner\'s host: only the owner sets one.',
+  'global.workflows.change#op=reset.projectId': 'A project override is reset by removing it: workflow_remove with projectScoped, which the owner approves.',
+  'chat.list#folder': 'The chat rail\'s own folder filter: chat_manage list answers every chat.',
+  'chat.list#before': 'The chat rail\'s lazy paging: chat_manage list answers every chat.',
+  'chat.list#limit': 'The chat rail\'s lazy paging: chat_manage list answers every chat.',
+  'chat.transcript#before': 'The chat window\'s lazy scroll: chat_manage read answers the latest page, chat_history searches the rest.',
+  'chat.transcript#after': 'The chat window\'s lazy scroll: chat_manage read answers the latest page, chat_history searches the rest.',
+  'chat.transcript#around': 'The chat window\'s jump to a search hit: chat_history searches transcripts itself.',
+  'chat.transcript#limit': 'The chat window\'s lazy scroll: chat_manage read answers the latest page, chat_history searches the rest.',
+  'roadmap.item#target=milestone': 'roadmap_item reads a milestone straight from project.db, with its slices and decisions besides its plan.',
+  'roadmap.item#target=milestone.milestoneId': 'roadmap_item reads a milestone straight from project.db, above.',
+  'pipeline.slice#before': 'The slice panel\'s lazy scroll of its events: roadmap_item reads the newest window.',
+  'pipeline.slice#limit': 'The slice panel\'s lazy scroll of its events: roadmap_item reads the newest window.',
+};
+
+/** Branches and fields the owner's window sends and no Lead tool can yet: real field-level parity gaps, each to be closed and removed. */
+const FIELD_GAPS: Readonly<Record<string, string>> = {
+  'pipeline.retry#target=land': 'Retrying a run\'s landing on main.',
+  'pipeline.retry#target=land.runId': 'Retrying a run\'s landing on main.',
+  'pipeline.stop#target=run': 'Stopping a whole run by its id (slice_stop stops a slice, worker_stop one worker).',
+  'pipeline.stop#target=run.runId': 'Stopping a whole run by its id.',
+  'pipeline.stop#target=run.actor': 'Stopping a whole run by its id.',
+  'preview.control#action=start.adapter': 'product_run starts with the adapter last used; the window can pick another.',
+  'preview.control#action=restart.adapter': 'product_run restarts with the adapter last used; the window can pick another.',
+  'release.decide#note': 'release_go\'s card carries no note for the release.',
+  'release.settings#op=get': 'Reading the project\'s release settings (release_by_itself, merge_pull_requests).',
+  'global.subscriptions.registry#refresh': 'ai_tools reads the cached presets and registry; the window can refetch them.',
+  'chat.list#includeDone': 'chat_manage list leaves out chats marked done.',
+  'chat.end#how=close': 'Closing a chat.',
+  'chat.end#how=close.sessionId': 'Closing a chat.',
+  'chat.end#how=delete': 'Deleting chats.',
+  'chat.end#how=delete.sessionIds': 'Deleting chats.',
+};
+
 /** Mapped RPCs no Lead tool call reaches yet, nor does on purpose: real parity gaps, each to be closed and removed. */
 const KNOWN_PARITY_GAPS: Readonly<Record<string, readonly string[]>> = {
   roadmap_status: ['release.list'],
   roadmap_item: ['pipeline.runs'],
-  project_setting_set: ['global.settings.get'],
   efficiency_report: ['efficiency.runMeasures', 'efficiency.stepRankings'], // efficiency.report reads the rankings itself
   relay_health: ['health.get', 'health.act', 'health.logs'],
   product_backup: ['preview.backup'], // calls global.projects.backups instead
@@ -100,14 +151,18 @@ const CUSTOM = {
   steps: DEFAULT_WORKFLOW_TEMPLATES.docs.steps.map(({ step_name, step_type, role, adapter, enabled, models, max_retries, timeout_ms }) =>
     ({ step_name, step_type, ...(role === null ? {} : { role }), ...(adapter === null ? {} : { adapter }), enabled, models, max_retries, timeout_ms })),
 };
-const STATUS = { state: 'running', url: 'http://localhost:5173', pinned: false, adapter: 'web-compose', target: null, services: [{ name: 'web', state: 'running' }], targets: [] };
+const STATUS = {
+  state: 'running', url: 'http://localhost:5173', pinned: false, adapter: 'web-compose', target: null, services: [{ name: 'web', state: 'running' }],
+  targets: [{ branch: 'main', path: '/project' }],
+};
 
 /** What the server answers a host call: just what the tools read of it. */
 const HOST_OUTPUT: Readonly<Record<string, unknown>> = {
   'global.projects.backups': { backups: [{ id: 'b1', at: 0 }] },
-  'global.workflows.list': { workflows: [{ workflow: { slug: 'custom', title: 'Custom', builtIn: false }, scope: 'global', overridden: false }] },
+  'global.workflows.list': { workflows: ['global', 'project'].map((scope) => ({ workflow: { slug: 'custom', title: 'Custom', builtIn: false }, scope, overridden: false })) },
   'global.subscriptions.registry': { presets: [], registry: [], fetchedAt: null },
   'global.server.status': { version: '3.0.0', uptimeMs: 5, updateAvailable: null, diskFreeBytes: 1 },
+  'global.settings.get': { settings: { theme: 'midnight', governorTestSlots: null } },
 };
 /** What the pipeline and chat procedures answer, as the engine session would. */
 const PROCEDURE_OUTPUT: Readonly<Record<string, unknown>> = {
@@ -141,7 +196,7 @@ function leadParity() {
       const output = HOST_OUTPUT[message.call.name] ?? { ok: true };
       queueMicrotask(() => bridge.receive({ type: 'host.answer', callId: message.callId, answer: { name: message.call.name, output } as never }));
     } else if (message.type === 'preview.command') {
-      reached.push({ name: `preview.${message.command.tool}` }); // a preview tool's command, not an RPC's input
+      reached.push({ name: `preview.${message.command.tool}`, input: message.command.input }); // status, logs and control take their RPC's input
       const output = message.command.tool === 'status' ? STATUS : message.command.tool === 'logs' ? { lines: [] } : { ok: true };
       queueMicrotask(() => bridge.receive({ type: 'preview.answer', callId: message.callId, answer: { tool: message.command.tool, output } as never }));
     }
@@ -184,8 +239,8 @@ function leadParity() {
 
 type Parity = ReturnType<typeof leadParity>;
 interface Plan {
-  /** The calls that reach each mapped RPC, run in turn. */
-  readonly calls: () => readonly Readonly<Record<string, unknown>>[];
+  /** The calls that reach each mapped RPC, run in turn, given the project as the tools before left it. */
+  readonly calls: (parity: Parity) => readonly Readonly<Record<string, unknown>>[];
   /** For a tool working directly: what it really answered or changed, given each call's answer. */
   readonly proves?: (answers: readonly unknown[], parity: Parity) => void | Promise<void>;
 }
@@ -199,7 +254,7 @@ const PLAN: Readonly<Record<string, Plan>> = {
     calls: () => [{ title: 'Parity' }, { topic: 'parity', file: 'rules.md', text: '# Rules' }],
     proves: (_, p) => expect([existsSync(join(p.knowledgeDir, 'parity', 'pack.md')), readFileSync(join(p.knowledgeDir, 'parity', 'rules.md'), 'utf8')]).toEqual([true, '# Rules']),
   },
-  knowledge_get: { calls: one({ pack: 'parity' }) },
+  knowledge_get: { calls: () => [{ pack: 'parity' }, { pack: 'parity', file: 'rules.md' }] },
   knowledge_status: {
     calls: () => [{}, { refresh: 'all' }],
     proves: ([status, refresh]) => expect([(status as { topics: { topic: string; standing: string }[] }).topics.map((t) => [t.topic, t.standing]), (refresh as { refresh: unknown }).refresh])
@@ -215,10 +270,15 @@ const PLAN: Readonly<Record<string, Plan>> = {
     proves: (_, p) => expect(count(p, "SELECT count(*) AS n FROM slices WHERE title = 'Follow-up' AND milestone_id = ?", M1)).toBe(1),
   },
   slice_remove: { calls: one({ sliceId: S2 }) },
-  slice_build: { calls: one({ sliceId: S1 }) },
-  try_again: { calls: one({ sliceId: S1 }) },
+  slice_build: { calls: () => [{ sliceId: S1 }, { sliceId: S1, whenReady: true }, { milestoneId: M1 }, { whenReady: true }] },
+  try_again: { calls: () => [{ sliceId: S1 }, { milestoneId: M1 }] },
   slice_mark: { calls: one({ sliceId: S1, as: 'not_done', reason: 'Wrong plan' }) },
-  slice_stop: { calls: one({ sliceId: S1 }) },
+  // the pipeline procedures answer without changing anything here: S1 is queued as a build leaves it, so stopping it
+  // takes it out of the queue, and is put back as that would
+  slice_stop: {
+    calls: (p) => (p.conn.prepare("UPDATE slices SET state = 'queued' WHERE id = ?").run(S1), [{ sliceId: S1 }]),
+    proves: (_, p) => void p.conn.prepare("UPDATE slices SET state = 'planned' WHERE id = ?").run(S1),
+  },
   slice_revert: { calls: one({ sliceId: S1 }) },
   failure_settle: { calls: one({ action: 'switch', sliceId: S1 }) },
   release_go: { calls: one({ milestoneId: M1 }) },
@@ -236,15 +296,22 @@ const PLAN: Readonly<Record<string, Plan>> = {
       .toEqual([[{ scope: 'project', content: '- Be plain' }, { scope: 'project', content: '- Be plain\n- Keep it small\n' }], 1]),
   },
   release_recipe_save: { calls: one({ how: 'tag' }) },
-  project_setting_set: { calls: () => [{ setting: 'notify', value: 'on' }, { setting: 'release_by_itself', value: 'on' }] },
-  product_run: { calls: () => [{ do: 'status' }, { do: 'stop' }] },
+  project_setting_set: {
+    calls: () => Object.entries({
+      notify: 'on', release_by_itself: 'on', merge_pull_requests: 'off', theme: 'midnight', highlight: 'teal', 'notifyEvents.failures': 'off',
+      leadDefault: JSON.stringify(SLOT), spillWatermarkPercent: '90', governorReservedCores: '1', governorTestSlots: 'auto', governorCoresPerTest: '2',
+    }).map(([setting, value]) => ({ setting, value })),
+  },
+  product_run: {
+    calls: () => [{ do: 'status' }, { do: 'start', target: 'main' }, { do: 'restart', target: 'main' }, { do: 'refresh' }, { do: 'stop' }, { do: 'pin' }],
+  },
   product_services: { calls: () => [{ do: 'log', name: 'web' }, { do: 'restart', name: 'web' }] },
   preview_status: { calls: one() },
-  preview_logs: { calls: one() },
+  preview_logs: { calls: one({ lines: 5 }) },
   product_backup: { calls: one({ do: 'list' }) },
   backup_restore: { calls: one({ backup: 'b1' }) },
   run_recipe_save: { calls: one({ start: 'npm start' }) },
-  ai_tools: { calls: () => [{}, { include: ['presets', 'registry'] }], proves: ([tools]) => expect((tools as { workflows: unknown }).workflows).toEqual([FEATURE]) },
+  ai_tools: { calls: () => [{}, { include: ['presets', 'registry', 'settings'] }], proves: ([tools]) => expect((tools as { workflows: unknown }).workflows).toEqual([FEATURE]) },
   agent_read: {
     calls: () => [{}, { name: 'coder' }],
     proves: ([all, coder]) => expect([all, coder]).toEqual([{ agents: [{ name: 'Coder', role: 'coder', custom: false }, { name: 'Helper', role: 'helper', custom: true }] }, CODER]),
@@ -252,17 +319,25 @@ const PLAN: Readonly<Record<string, Plan>> = {
   agent_save: { calls: one({ name: 'Coder', instructions: 'Code well.' }) },
   agent_remove: { calls: one({ agents: ['Helper'] }) },
   agent_reset: { calls: one({ name: 'Coder' }) },
-  workflow_save: { calls: () => [{ workflow: CUSTOM }, { reset: 'feature' }] },
-  workflow_remove: { calls: one({ slug: 'custom' }) },
-  subscription_change: { calls: () => [{ do: 'remove', id: 'claude' }, { do: 'sign_in', id: 'claude' }] },
-  subscription_probe: { calls: one() },
+  workflow_save: { calls: () => [{ workflow: CUSTOM }, { workflow: CUSTOM, projectScoped: true }, { reset: 'feature' }] },
+  workflow_remove: { calls: () => [{ slug: 'custom' }, { slug: 'custom', projectScoped: true }] },
+  subscription_change: {
+    calls: () => [
+      { do: 'add', id: 'work', label: 'Work', providerKey: 'claude' }, { do: 'edit', id: 'work', label: 'Job', providerKey: 'claude' },
+      { do: 'refresh_usage', id: 'work', force: true }, { do: 'check_updates', id: 'work' }, { do: 'update', id: 'work', targetVersion: '2.0.0' },
+      { do: 'carry_on', id: 'work' }, { do: 'remove', id: 'work' }, { do: 'sign_in', id: 'claude', methodId: 'oauth' },
+    ],
+  },
+  subscription_probe: { calls: one({ id: 'claude', force: true }) },
   project_remove: { calls: one({ work: 'later', data: 'keep' }) },
   git_status: { calls: one(), proves: ([git]) => expect(git).toMatchObject({ branch: 'main', hasCommit: true, stashes: [expect.stringMatching(/^stash@\{0\}/)] }) },
   git_tidy: { calls: one({ do: 'drop_stash', stash: 'stash@{0}' }), proves: (_, p) => expect(sh(p.repo, 'stash', 'list')).toBe('') },
   relay_health: { calls: one() },
-  efficiency_report: { calls: one() },
+  efficiency_report: {
+    calls: () => [{}, { workflowSlug: 'feature', workflowKind: 'delivery', stepName: 'build', sliceKind: 'docs', since: 0, until: 42, includeSuggestions: false }],
+  },
   worker_read: { calls: one({ dispatchId: DISPATCH }), proves: ([worker]) => expect(worker).toMatchObject({ dispatchId: DISPATCH, state: 'running' }) },
-  chat_manage: { calls: () => [{ do: 'list' }, { do: 'read', chats: [LEAD] }, { do: 'steer', chats: [LEAD], text: 'Hi' }, { do: 'stop', chats: [LEAD] }] },
+  chat_manage: { calls: () => [{ do: 'list' }, { do: 'read', chats: [LEAD] }, { do: 'send', chats: [LEAD], text: 'Go on' }, { do: 'steer', chats: [LEAD], text: 'Hi' }, { do: 'stop', chats: [LEAD] }] },
   needs_dismiss: { calls: one({ chat: LEAD }), proves: ([dismissed]) => expect(dismissed).toEqual({ dismissed: 1 }) },
 };
 
@@ -280,13 +355,48 @@ async function made(parity: Parity): Promise<void> {
 
 const pairs = (map: Readonly<Record<string, readonly string[]>>): string[] => Object.entries(map).flatMap(([tool, rpcs]) => rpcs.map((rpc) => `${tool} → ${rpc}`));
 
+/** An RPC input's runtime shape: an object's fields (a field `optional` or not, an object field with its own), or a discriminated union's options. */
+interface Field { readonly optional: boolean; readonly shape?: Shape }
+type Shape = Readonly<Record<string, Field>>;
+interface Input { readonly shape?: Shape; readonly key?: string; readonly options?: readonly { readonly shape: Shape }[] }
+type Rpc = keyof typeof RPC_CATALOG;
+
+const tagOf = (field: Field | undefined): string => String((field as { literal?: unknown } | undefined)?.literal);
+
+/**
+ * The parity keys of `shape`'s fields under `at`, or of those `value` gives when one is passed: a required object field
+ * (`changes` of `global.settings.set`) counts by each of its own fields, every other field by its name.
+ */
+function fieldKeys(shape: Shape, at: string, skip: string | undefined, value?: Readonly<Record<string, unknown>>): string[] {
+  return Object.entries(shape).filter(([name]) => name !== skip && (value === undefined || value[name] !== undefined)).flatMap(([name, field]) => {
+    const nested = value?.[name];
+    if (field.optional || field.shape === undefined) return [`${at}${name}`];
+    return fieldKeys(field.shape, `${at}${name}.`, undefined, value === undefined ? undefined : (nested as Readonly<Record<string, unknown>>));
+  });
+}
+
+/**
+ * What one call of `rpc` can do, as parity keys: `rpc#op=save` for each branch of a discriminated input (by its `op`,
+ * `action`, `kind`, `how` or `target`), `rpc#op=save.name` for each field of a branch, `rpc#name` for a plain input's.
+ * Given `value` (an input it was called with), the keys that call reached.
+ */
+function surface(rpc: Rpc, value?: Readonly<Record<string, unknown>>): string[] {
+  const input = RPC_CATALOG[rpc].input as Input;
+  if (input.key === undefined || input.options === undefined) return fieldKeys(input.shape ?? {}, `${rpc}#`, undefined, value);
+  const { key, options } = input;
+  return options.filter((option) => value === undefined || tagOf(option.shape[key]) === value[key]).flatMap((option) => {
+    const branch = `${rpc}#${key}=${tagOf(option.shape[key])}`;
+    return [branch, ...fieldKeys(option.shape, `${branch}.`, key, value)];
+  });
+}
+
 /** Runs every planned call (approving each card) and its proof; answers the RPCs each tool was seen reaching. */
 async function runPlan(parity: Parity): Promise<Map<string, Set<string>>> {
   const seen = new Map<string, Set<string>>();
   for (const [tool, plan] of Object.entries(PLAN)) {
     const answers: unknown[] = [];
     const from = reached.length;
-    for (const args of plan.calls()) {
+    for (const args of plan.calls(parity)) {
       answers.push(await parity.call(tool, args));
       // an owner's card only asks: the owner's approval runs it, once
       if (TOOL_REGISTRY[tool]?.approval !== 'owner') continue;
@@ -303,11 +413,12 @@ async function runPlan(parity: Parity): Promise<Map<string, Set<string>>> {
   return seen;
 }
 
-test('every mapped Lead tool, run as Lead runs it, reaches each RPC it maps on a real boundary, or is named direct by design or a known gap', async () => {
+test('every mapped Lead tool, run as Lead runs it, reaches each RPC it maps on a real boundary, and every op branch and key field of it, or names why not', async () => {
   const mapped = Object.entries(TOOL_REGISTRY)
     .filter(([name, tool]) => tool.audiences.includes('lead') && tool.rpc.some((rpc) => !retiring(name, rpc))).map(([name]) => name);
   expect(Object.keys(PLAN).sort()).toEqual([...mapped].sort());
   const parity = leadParity();
+  const from = reached.length;
   await made(parity);
   const seen = await runPlan(parity);
 
@@ -319,6 +430,19 @@ test('every mapped Lead tool, run as Lead runs it, reaches each RPC it maps on a
     namedButNotMapped: [...listed].filter((pair) => !mappedPairs.some((each) => each.pair === pair)),
     directWithoutProof: Object.keys(DIRECT_BY_DESIGN).filter((tool) => PLAN[tool]?.proves === undefined),
   }).toEqual({ unreached: [], reachedButListed: [], namedButNotMapped: [], directWithoutProof: [] });
+
+  // Field and op parity: of each RPC a Lead tool reaches on a boundary, every branch and key field the window can send,
+  // taken together over every Lead tool that reaches it, is sent by some call, or is named an exception with its reason.
+  const boundary = new Set(mappedPairs.filter(({ hit }) => hit).map(({ pair }) => pair.split(' → ')[1] as Rpc));
+  const sent = new Set(reached.slice(from).filter((call) => boundary.has(call.name as Rpc) && 'input' in call)
+    .flatMap((call) => surface(call.name as Rpc, call.input as Readonly<Record<string, unknown>>)));
+  const offered = [...boundary].flatMap((rpc) => surface(rpc));
+  const excepted = [...Object.keys(FIELD_EXCEPTIONS), ...Object.keys(FIELD_GAPS)];
+  expect({
+    unsent: offered.filter((key) => !sent.has(key) && !excepted.includes(key)),
+    sentButExcepted: excepted.filter((key) => sent.has(key)),
+    exceptedButNotOffered: excepted.filter((key) => !offered.includes(key)),
+  }).toEqual({ unsent: [], sentButExcepted: [], exceptedButNotOffered: [] });
 });
 
 const WORKER_TOOLS = Object.entries(TOOL_REGISTRY).filter(([, tool]) => tool.audiences.includes('worker')).map(([name]) => name).sort();
